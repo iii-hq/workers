@@ -1,0 +1,180 @@
+// What is kept of a session, in the scope `acp-v0.3` of the state worker: its record, and its history with who may write it.
+// Another process may do the same at any moment, so a history is changed only over the one that was read.
+
+const SCOPE = "acp-v0.3"
+const INDEX = "sessions:_index"
+const STATE_WITHIN = 5000
+const UPDATE_TRIES = 16
+const CURSOR_IDS_MOST = 4096
+fn record_key(session: String): String = "sessions:${session}"
+fn history_key(session: String): String = "sessions:${session}:history"
+
+/// What the editor is told when something fails.
+enum Wrong { Wrong { code: Int, why: String } says "${why}" }
+const METHOD_NOT_FOUND = -32601
+const INVALID_PARAMS = -32602
+const INTERNAL_ERROR = -32603
+fn inside(why: String): Wrong = Wrong { code: INTERNAL_ERROR, why }
+fn refuse_(why: String): Wrong = Wrong { code: INVALID_PARAMS, why }
+
+// ── the state worker
+
+fn state_ask(id: String, data: Json): Json throws Wrong = asked(id, data, STATE_WITHIN) ?> { Said { value } => value, Refused { why } => throw inside(said_by(why)) }
+fn state_get(key: String): Json? throws Wrong = asked("state::get", { scope: SCOPE, key }, STATE_WITHIN) ?> {
+  Said { value } => bare(value)
+  Refused { why } => {
+    const text = said_by(why).lower()
+    if text.contains("not found") || text.contains("no such") { None } else { throw inside(said_by(why)) }
+  }
+}
+/// The state worker answers with the value, or with a record that holds it.
+fn bare(v: Json): Json? = v ?> {
+  Object(all) => if all.len() == 0 { None } else if all.has("value") { all.get("value").filter(x => x != null) } else { Some(v) }
+  _ => if v == null { None } else { Some(v) }
+}
+fn state_set(key: String, value: Json) throws Wrong { state_ask("state::set", { scope: SCOPE, key, value })? }
+fn state_delete(key: String) throws Wrong { state_ask("state::delete", { scope: SCOPE, key })? }
+type Swap = { swapped: Bool, current: Json? }
+fn state_swap(key: String, expected: Json?, value: Json): Swap throws Wrong {
+  const plain: Json = { scope: SCOPE, key, value }
+  const r = bare(state_ask("state::compare-and-set", expected ?> { Some(e) => plain.over({ expected: e }), None => plain })?).or(null)
+  return { swapped: flag_at(r, "swapped"), current: r.get("current").filter(c => c != null) }
+}
+
+// ── the record
+
+type Record = {
+  session_id: String, conn_id: String, cwd: String, mcp_servers: Json[]?, created_at_ms: Int, last_activity_ms: Int, mode: String?, config_options: Map<String, Json>?
+  ..
+}
+fn record_in(v: Json): Record throws Wrong = v.read<Record>() ?> { Some(r) => r, None => throw inside("session decode: ${v.misread<Record>().or("")}") }
+fn record_json(r: Record): Json = Record { ..r, mcp_servers: Some(r.mcp_servers.or([])), config_options: Some(r.config_options.or(map())) }
+fn record_of(session: String): Json throws Wrong = state_get(record_key(session))? ?> { Some(v) => v, None => throw refuse_("session not found: ${session}") }
+
+fn index(): Json[] throws Wrong = state_get(INDEX)? ?> { Some(List(all)) => all, _ => [] }
+fn add_to_index(session: String) throws Wrong {
+  const all = index()?
+  const one: Json = session
+  if !all.contains(one) { state_set(INDEX, all.concat([one]))? }
+}
+fn drop_from_index(session: String) throws Wrong { const one: Json = session; state_set(INDEX, index()?.filter(v => v != one))? }
+
+// ── the history
+
+/// Which agent a prompt went to: only the same one can say that it is over.
+type Dispatch = { namespace: String?, brain_function_id: String?, stop_function_id: String? }
+type Claim = { claim_id: String, owner_conn_id: String, started_at_ms: Int, dispatch: Dispatch? }
+/// `cursor_item_ids`: the events that were written already, of an agent that tells them again.
+type History = { entries: Json[], cursor_item_ids: String[], owner_conn_id: String?, active_prompt: Claim?, closed: Bool, closed_by_conn_id: String? }
+fn no_history(): History = { entries: [], cursor_item_ids: [], owner_conn_id: None, active_prompt: None, closed: false, closed_by_conn_id: None }
+
+type KeptDispatch = { namespace: String??, brain_function_id: String??, stop_function_id: String??, .. }
+type KeptClaim = { claim_id: String, owner_conn_id: String, started_at_ms: Int, dispatch: KeptDispatch??, .. }
+type KeptHistory = { entries: Json[], cursor_item_ids: String[]?, owner_conn_id: String??, active_prompt: KeptClaim??, closed: Bool?, closed_by_conn_id: String??, .. }
+fn flat(v: String??): String? = v.then(x => x)
+fn history_in(v: Json?): History throws Wrong {
+  const given = v ?> { Some(x) => x, None => { return no_history() } }
+  // Before there were owners it was the list alone.
+  given ?> { List(entries) => { return History { ..no_history(), entries } }, _ => {} }
+  const k = given.read<KeptHistory>() ?> { Some(k) => k, None => throw inside("handler error: history decode failed: ${given.misread<KeptHistory>().or("")}") }
+  const claim = k.active_prompt.then(c => c).map(c => Claim {
+    claim_id: c.claim_id, owner_conn_id: c.owner_conn_id, started_at_ms: c.started_at_ms,
+    dispatch: c.dispatch.then(d => d).map(d => Dispatch { namespace: flat(d.namespace), brain_function_id: flat(d.brain_function_id), stop_function_id: flat(d.stop_function_id) }),
+  })
+  return { entries: k.entries, cursor_item_ids: k.cursor_item_ids.or([]), owner_conn_id: flat(k.owner_conn_id), active_prompt: claim, closed: k.closed.or(false), closed_by_conn_id: flat(k.closed_by_conn_id) }
+}
+/// With `null` where there is nothing, as it has always been written.
+fn history_json(h: History): Json = KeptHistory {
+  entries: h.entries, cursor_item_ids: Some(h.cursor_item_ids), owner_conn_id: Some(h.owner_conn_id), closed: Some(h.closed), closed_by_conn_id: Some(h.closed_by_conn_id),
+  active_prompt: Some(h.active_prompt.map(c => KeptClaim {
+    claim_id: c.claim_id, owner_conn_id: c.owner_conn_id, started_at_ms: c.started_at_ms,
+    dispatch: Some(c.dispatch.map(d => KeptDispatch { namespace: Some(d.namespace), brain_function_id: Some(d.brain_function_id), stop_function_id: Some(d.stop_function_id) })),
+  })),
+}
+fn history_of(session: String): History throws Wrong = history_in(state_get(history_key(session))?)?
+fn is_owner(h: History, conn: String): Bool = !h.closed && h.owner_conn_id == Some(conn)
+fn owns_history(session: String, conn: String): Bool throws Wrong = is_owner(history_of(session)?, conn)
+
+/// What may be done to a history, and what came of it. Only `Done` is written.
+enum Change_ {
+  Own { conn: String }
+  Restore { conn: String, previous: String? }
+  Begin { claim: Claim, entry: Json }
+  Finish { conn: String, claim: String }
+  Isolate { expected: Claim, claim: Claim }
+  TakeOver { claim: Claim, conn: String }
+  Shut { conn: String }
+  Append { conn: String?, item: String?, entries: Json[] }
+}
+enum Result_ { Done { previous: String? }, AlreadyOwned, Busy { claim: Claim }, NotTheOwner, NotTheSame, AlreadyClosed }
+type Step = { h: History, r: Result_ }
+fn stays(h: History, r: Result_): Step = { h, r }
+fn done(h: History): Step = { h, r: Done { previous: None } }
+fn changed(h: History, c: Change_): Step {
+  if h.closed { return stays(h, AlreadyClosed) }
+  return c ?> {
+    Own { conn } => h.active_prompt ?> {
+      Some(claim) => stays(h, Busy { claim })
+      None => if h.owner_conn_id == Some(conn) { stays(h, AlreadyOwned) } else { { h: History { ..h, owner_conn_id: Some(conn) }, r: Done { previous: h.owner_conn_id } } }
+    }
+    Restore { conn, previous } => if h.active_prompt != None || h.owner_conn_id != Some(conn) { stays(h, NotTheSame) } else { done(History { ..h, owner_conn_id: previous }) }
+    Begin { claim, entry } => if h.owner_conn_id != Some(claim.owner_conn_id) { stays(h, NotTheOwner) } else {
+      h.active_prompt ?> { Some(old) => stays(h, Busy { claim: old }), None => done(History { ..h, active_prompt: Some(claim), entries: h.entries.concat([entry]) }) }
+    }
+    Finish { conn, claim } => if h.active_prompt.map(a => a.owner_conn_id == conn && a.claim_id == claim).or(false) { done(History { ..h, active_prompt: None }) } else { stays(h, NotTheSame) }
+    Isolate { expected, claim } => if h.active_prompt == Some(expected) { done(History { ..h, active_prompt: Some(claim) }) } else { stays(h, NotTheSame) }
+    TakeOver { claim, conn } => if h.active_prompt == Some(claim) { { h: History { ..h, active_prompt: None, owner_conn_id: Some(conn) }, r: Done { previous: h.owner_conn_id } } } else { stays(h, NotTheSame) }
+    Shut { conn } => if h.owner_conn_id != Some(conn) { stays(h, NotTheOwner) } else {
+      h.active_prompt ?> { Some(claim) => stays(h, Busy { claim }), None => done({ entries: [], cursor_item_ids: [], owner_conn_id: None, active_prompt: None, closed: true, closed_by_conn_id: Some(conn) }) }
+    }
+    Append { conn, item, entries } => {
+      if conn.map(c => h.owner_conn_id != Some(c)).or(false) { return stays(h, NotTheOwner) }
+      if item.map(i => h.cursor_item_ids.contains(i)).or(false) { return stays(h, NotTheSame) }
+      const ids = item ?> { Some(i) => h.cursor_item_ids.slice(max(h.cursor_item_ids.len() + 1 - CURSOR_IDS_MOST, 0), h.cursor_item_ids.len()).concat([i]), None => h.cursor_item_ids }
+      done(History { ..h, cursor_item_ids: ids, entries: h.entries.concat(entries) })
+    }
+  }
+}
+fn change_history(session: String, c: Change_, what: String): Result_ throws Wrong {
+  const key = history_key(session)
+  let current = state_get(key)?
+  for _ in 0..UPDATE_TRIES {
+    const s = changed(history_in(current)?, c)
+    if !is_done(s.r) { return s.r }
+    const w = state_swap(key, current, history_json(s.h))?
+    if w.swapped { return s.r }
+    current = w.current
+  }
+  throw inside("handler error: history ${what} safely")
+}
+fn is_done(r: Result_): Bool = r ?> { Done { previous: _ } => true, _ => false }
+fn own_history(session: String, conn: String): Result_ throws Wrong = change_history(session, Own { conn }, "owner changed too frequently to update")?
+fn append(session: String, conn: String, item: String?, entries: Json[]): Bool throws Wrong = is_done(change_history(session, Append { conn: Some(conn), item, entries }, "changed too frequently to append")?)
+
+fn test_claim(id: String, conn: String): Claim = { claim_id: id, owner_conn_id: conn, started_at_ms: 1, dispatch: Some({ namespace: None, brain_function_id: Some("b::run"), stop_function_id: None }) }
+test "who may write a history" {
+  const a = changed(no_history(), Own { conn: "a" })
+  expect a.r == Done { previous: None } && changed(a.h, Own { conn: "a" }).r == AlreadyOwned && changed(a.h, Own { conn: "b" }).r == Done { previous: Some("a") }
+  const p = changed(a.h, Begin { claim: test_claim("1", "a"), entry: "hi" })
+  expect is_done(p.r) && p.h.entries == ["hi"] && changed(a.h, Begin { claim: test_claim("1", "b"), entry: "hi" }).r == NotTheOwner
+  expect changed(p.h, Own { conn: "b" }).r == Busy { claim: test_claim("1", "a") } && changed(p.h, Shut { conn: "a" }).r == Busy { claim: test_claim("1", "a") } && changed(p.h, Finish { conn: "a", claim: "2" }).r == NotTheSame
+  const i = changed(p.h, Isolate { expected: test_claim("1", "a"), claim: test_claim("2", "b") })
+  expect is_done(i.r) && changed(i.h, Finish { conn: "a", claim: "1" }).r == NotTheSame
+  const t = changed(i.h, TakeOver { claim: test_claim("2", "b"), conn: "b" })
+  expect t.r == Done { previous: Some("a") } && t.h.active_prompt == None && t.h.owner_conn_id == Some("b")
+  const s = changed(t.h, Shut { conn: "b" })
+  expect s.h.closed && s.h.entries.is_empty() && changed(s.h, Own { conn: "c" }).r == AlreadyClosed && changed(s.h, Append { conn: None, item: None, entries: ["x"] }).r == AlreadyClosed
+}
+test "an event that is told twice is written once" {
+  const a = changed(changed(no_history(), Own { conn: "a" }).h, Append { conn: Some("a"), item: Some("i"), entries: ["x"] })
+  expect is_done(a.r) && !is_done(changed(a.h, Append { conn: Some("a"), item: Some("i"), entries: ["x"] }).r) && changed(a.h, Append { conn: Some("b"), item: None, entries: ["x"] }).r == NotTheOwner
+  const full = History { ..a.h, cursor_item_ids: (0..CURSOR_IDS_MOST).map(n => "${n}") }
+  const next = changed(full, Append { conn: Some("a"), item: Some("new"), entries: [] }).h.cursor_item_ids
+  expect next.len() == CURSOR_IDS_MOST && next.first() == Some("1") && next.last() == Some("new")
+}
+test "a history is written as the other build reads it" {
+  const h = changed(changed(no_history(), Own { conn: "a" }).h, Begin { claim: test_claim("1", "a"), entry: "hi" }).h
+  const claim: Json = { claim_id: "1", owner_conn_id: "a", started_at_ms: 1, dispatch: { namespace: null, brain_function_id: "b::run", stop_function_id: null } }
+  expect history_json(h) == { entries: ["hi"], cursor_item_ids: [], owner_conn_id: "a", active_prompt: claim, closed: false, closed_by_conn_id: null }
+  expect history_in(Some(history_json(h))) == h && history_in(Some(["x"])).entries == ["x"] && history_in(None) == no_history()
+}

@@ -1,0 +1,12 @@
+iii: v1
+name: home
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [home, dashboard, widgets, views, iii-app]
+description: Keeps the Home of the iii app on the engine, its views and the widgets in each, the same on every device. Agents look at it with `home::look`, change it with `home::apply`, and every change can be undone.
+scripts:
+  build: iiic build .
+  start: ./build/home
+dependencies:
+  state: "latest"

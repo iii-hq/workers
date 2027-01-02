@@ -1,0 +1,406 @@
+// What a function does to the board in memory, before it is written.
+
+/// The ticket that an id or a key names, whatever its case.
+fn find_ticket(b: Board, reference: String): Ticket? {
+  const wanted = reference.trim()
+  if wanted.is_empty() { return None }
+  const by_id = b.tickets.get(wanted)
+  return if by_id != None { by_id } else { b.tickets.values().find(t => t.key.lower() == wanted.lower()) }
+}
+fn ticket_id(b: Board, reference: String): String? = b.find_ticket(reference).map(t => t.id)
+fn ticket_named(b: Board, reference: String): Ticket throws Refusal = b.find_ticket(reference) ?> { Some(t) => t, None => throw refuse("ticket not found: ${reference}") }
+/// Projects and releases go by their id, and then by their name.
+fn find_project(b: Board, reference: String): Project? {
+  const wanted = reference.trim()
+  if wanted.is_empty() { return None }
+  const by_id = b.projects.values().find(p => p.id.is_like(wanted))
+  return if by_id != None { by_id } else { b.projects.values().find(p => p.name.is_same_name(wanted)) }
+}
+fn find_release(b: Board, reference: String): Release? {
+  const wanted = reference.trim()
+  if wanted.is_empty() { return None }
+  const by_id = b.releases.values().find(r => r.id.is_like(wanted))
+  return if by_id != None { by_id } else { b.releases.values().find(r => r.name.is_same_name(wanted)) }
+}
+/// Live subtasks, by ticket number.
+fn live_children(b: Board, parent_id: String): Ticket[] = b.tickets.values().filter(t => t.is_live() && t.parent_id == Some(parent_id)).sorted_by(t => { n: key_number(t.key), key: t.key })
+type Spot = { order: Int, at: String }
+fn spot(t: Ticket): Spot = { order: t.order, at: t.created_at }
+fn in_column(b: Board, status: String): Ticket[] = b.tickets.values().filter(t => t.status == status && t.is_live()).sorted_by(t => t.spot())
+/// The next free place at the bottom of a column, `except` left aside.
+fn next_order(b: Board, status: String, except: String?): Int = b.in_column(status).filter(t => Some(t.id) != except).map(t => t.order).max().or(0) + 1
+fn next_key(mut b: Board, prefix: String): String {
+  const keys = b.tickets.values().map(t => t.key).set()
+  let n = max(b.next_number, 1)
+  while keys.has("${prefix}-${n}") { n += 1 }
+  b.next_number = n + 1
+  return "${prefix}-${n}"
+}
+/// Writes a line in a ticket's activity. Whose session it was is added when the board is written.
+fn recorded(t: Ticket, kind: String, actor: String, at: String, changes: Change[], comment_id: String? = None): Ticket {
+  const line = Activity { id: uuid(), ticket_id: t.id, seq: t.activity.len() + 1, type: kind, actor, at, changes: if changes.is_empty() { None } else { Some(changes) }, comment_id }
+  return Ticket { ..t, activity: t.activity.concat([line]) }
+}
+fn record_on(mut b: Board, id: String, kind: String, actor: String, at: String, changes: Change[]): Unit {
+  b.tickets.get(id) ?> { Some(t) => b.tickets.set(id, Ticket { ..t, updated_at: at }.recorded(kind, actor, at, changes)), None => {} }
+}
+/// The dates of a ticket's work after its status was set: `started_at` the first time it is in a column of work or later,
+/// `done_at` while it is done.
+fn stamped(t: Ticket, stages: Stages, at: String): Ticket {
+  const stage = stages.stage(t.status)
+  const started_at = if t.started_at == None && stage.is_started() { Some(at) } else { t.started_at }
+  return Ticket { ..t, started_at, done_at: if stage == Stage.Done { Some(t.done_at.or(at)) } else { None } }
+}
+
+/// Trimmed pills; one with no text is dropped.
+fn clean_pills(pills: Pill[]): Pill[] = pills.map(p => Pill { icon: p.icon.trim(), text: p.text.trim() }).filter(p => !p.text.is_empty())
+/// Trimmed labels; a repeat in any case of A to Z is dropped, the first spelling stays.
+fn clean_labels(labels: String[]): String[] {
+  let clean: String[] = []
+  for l in labels.map(l => l.trim()).filter(l => !l.is_empty()) { if !clean.any(seen => seen.is_like(l)) { clean.push(l) } }
+  return clean
+}
+fn edited_labels(now: String[], set: String[]?, add: String[], remove: String[]): String[] {
+  const gone = clean_labels(remove)
+  const kept = set.map(s => clean_labels(s)).or(now).filter(l => !gone.any(g => g.is_like(l)))
+  return kept.concat(clean_labels(add).filter(l => !kept.any(k => k.is_like(l))))
+}
+
+// What a ticket belongs to.
+
+/// The id that a caller's reference gives: None when it says nothing or nothing new, `Some(None)` when it takes it away. A
+/// blank one takes it away too.
+fn wanted_reference(said: String??): String?? = said ?> { None => None, Some(r) => Some(trimmed(r)) }
+fn parent_key(b: Board, id: String?): Json = id ?> { Some(id) => b.key_of(id), None => null }
+/// A new parent for `child`, which is None while the ticket is being made. One level only, and the parent must be live.
+fn checked_parent(b: Board, child: Ticket?, reference: String): String throws Refusal {
+  const parent = b.find_ticket(reference) ?> { Some(p) => p, None => throw refuse("unknown parent: ${reference}") }
+  const key = child.map(c => c.key).or("")
+  if child.map(c => !c.is_live()).or(false) { throw refuse("${key} is deleted; restore it before making it a subtask") }
+  if child.map(c => c.id) == Some(parent.id) { throw refuse("${parent.key} cannot be its own parent") }
+  if !parent.is_live() { throw refuse("parent ${parent.key} is deleted") }
+  if parent.parent_id != None { throw refuse("${parent.key} is itself a subtask; subtasks are one level deep") }
+  if child.map(c => !b.live_children(c.id).is_empty()).or(false) { throw refuse("${key} has subtasks and cannot become one; subtasks are one level deep") }
+  return parent.id
+}
+fn next_parent(b: Board, t: Ticket, said: String??): String? throws Refusal = wanted_reference(said) ?> {
+  None => t.parent_id
+  Some(None) => None
+  Some(Some(r)) => if t.parent_id != None && b.ticket_id(r) == t.parent_id { t.parent_id } else { Some(checked_parent(b, t, r)?) }
+}
+fn next_project(b: Board, now: String?, said: String??): String? throws Refusal = wanted_reference(said) ?> {
+  None => now
+  Some(None) => None
+  Some(Some(r)) => b.find_project(r) ?> {
+    None => throw refuse("unknown project: ${r}")
+    Some(p) if p.archived_at != None && now != Some(p.id) => throw refuse("project ${p.name} is archived; restore it before filing tickets under it")
+    Some(p) => Some(p.id)
+  }
+}
+fn next_release(b: Board, now: String?, said: String??): String? throws Refusal = wanted_reference(said) ?> {
+  None => now
+  Some(None) => None
+  Some(Some(r)) => b.find_release(r) ?> { None => throw refuse("unknown release: ${r}"), Some(x) => Some(x.id) }
+}
+/// Points a ticket at another parent, or at none, and writes the line on the old and the new one. Gives the parents written.
+fn reparent(mut b: Board, t: Ticket, next: String?, actor: String, at: String): String[] {
+  b.tickets.set(t.id, Ticket { ..t, parent_id: next })
+  t.parent_id ?> { Some(old) => record_on(mut b, old, "subtask.removed", actor, at, [changed("subtask", t.key, null)]), None => {} }
+  next ?> { Some(new) => record_on(mut b, new, "subtask.added", actor, at, [changed("subtask", null, t.key)]), None => {} }
+  return [t.parent_id, next].compact()
+}
+
+/// What `kanban::ticket::create` is given.
+type NewTicket = {
+  title: String,
+  description: String?,
+  status: String?,
+  priority: String?,
+  assignee: String?,
+  labels: String[]?,
+  pills: Pill[]?,
+  parent: String?,
+  project: String?,
+  release: String?,
+  milestones: String[]?,
+  due_at: String?,
+  criteria: Json[]?,
+  after: String[]?,
+  actor: String?,
+}
+fn create_ticket(mut b: Board, n: NewTicket, s: Settings, at: String): String throws Refusal {
+  const title = n.title.trim()
+  if title.is_empty() { throw refuse("title is required") }
+  const status = trimmed(n.status).or(s.default_status)
+  if !s.has_column(status) { throw refuse("unknown status: ${status}") }
+  const actor = actor_or_user(n.actor)
+  // Every relation is checked before the board is touched.
+  const parent_id = trimmed(n.parent) ?> { Some(r) => Some(checked_parent(b, None, r)?), None => None }
+  const project = next_project(b, None, n.project.map(p => Some(p)))?
+  const release_id = next_release(b, None, n.release.map(r => Some(r)))?
+  const f = filed(b, "\"${title}\"", project, [], Filing { set: n.milestones, add: [], remove: [] })?
+  const due_at = clean_day("due_at", n.due_at.or(""))?
+  const criteria = set_criteria([], n.criteria.or([]))?
+  const after = after_ids(b, "the new ticket", None, [], AskedAfter { set: n.after, remove: [], add: [] })?
+  const t = Ticket {
+    id: uuid(),
+    key: next_key(mut b, s.id_prefix),
+    title,
+    description: n.description.or(""),
+    status,
+    priority: trimmed(n.priority).or(s.priorities.first().or("medium")),
+    assignee: trimmed(n.assignee),
+    labels: clean_labels(n.labels.or([])),
+    pills: clean_pills(n.pills.or([])),
+    parent_id,
+    project_id: f.project_id,
+    release_id,
+    milestone_ids: f.milestone_ids,
+    due_at,
+    criteria,
+    after_ids: after,
+    order: b.next_order(status, None),
+    created_at: at,
+    updated_at: at,
+    created_by: actor,
+    comments: [],
+    activity: [],
+  }
+  const belongs = [changed("parent", null, b.parent_key(parent_id)), changed("project", null, b.project_json(f.project_id)), changed("release", null, b.release_json(release_id))].filter(c => c.to != null)
+  const waits = if after.is_empty() { [] } else { [Change { ..b.after_change([], after), from: null }] }
+  const lines = [changed("status", null, status)].concat(belongs).concat(f.filed_changes()).concat(waits)
+  parent_id ?> { Some(p) => record_on(mut b, p, "subtask.added", actor, at, [changed("subtask", null, t.key)]), None => {} }
+  b.tickets.set(t.id, t.stamped(s.stages, at).recorded("ticket.created", actor, at, lines))
+  return t.id
+}
+
+/// What `kanban::ticket::update` changes. None leaves a field alone, and `Some(None)` clears it. `remove_labels` and
+/// `add_labels` edit the labels that the ticket has when the write runs, so changes at one moment do not overwrite each
+/// other; milestones and after work the same way.
+type Patch = {
+  title: String?,
+  description: String?,
+  priority: String?,
+  assignee: String??,
+  status: String?,
+  labels: String[]?,
+  add_labels: String[]?,
+  remove_labels: String[]?,
+  pills: Pill[]?,
+  parent: String??,
+  project: String??,
+  release: String??,
+  milestones: String[]?,
+  add_milestones: String[]?,
+  remove_milestones: String[]?,
+  add_subtasks: Bool?,
+  due_at: String??,
+  criteria: Json[]?,
+  after: String[]?,
+  add_after: String[]?,
+  remove_after: String[]?,
+}
+type Updated = {
+  id: String,
+  /// The other tickets that this write changed: the old and the new parent, the subtasks put in a milestone.
+  related: String[],
+  /// The milestones that the ticket left because it changed project.
+  left: MilestoneRef[],
+}
+/// The ticket with the fields that belong to it alone as the patch has them.
+fn patched(t: Ticket, p: Patch, s: Settings): Ticket throws Refusal {
+  let next = t
+  const title = p.title.or(t.title).trim()
+  if p.title != None && title.is_empty() { throw refuse("title cannot be empty") }
+  if p.title != None { next.title = title }
+  p.description ?> { Some(d) => { next.description = d.trim() }, None => {} }
+  p.priority ?> { Some(x) => { next.priority = x.trim() }, None => {} }
+  p.assignee ?> { Some(a) => { next.assignee = trimmed(a) }, None => {} }
+  const status = p.status.map(x => x.trim()).or(t.status)
+  if p.status != None && !s.has_column(status) { throw refuse("unknown status: ${status}") }
+  if !t.is_live() && status != t.status { throw refuse("cannot move a deleted ticket") }
+  next.status = status
+  wanted_day("due_at", p.due_at)? ?> { Some(d) => { next.due_at = d }, None => {} }
+  p.criteria ?> { Some(c) => { next.criteria = set_criteria(t.criteria, c)? }, None => {} }
+  next.labels = edited_labels(t.labels, p.labels, p.add_labels.or([]), p.remove_labels.or([]))
+  p.pills ?> { Some(x) => { next.pills = clean_pills(x) }, None => {} }
+  return next
+}
+fn or_null(s: String?): Json = s ?> { Some(x) => x, None => null }
+/// A line for each field that is not what it was, in the order in which the activity has them.
+fn differences(b: Board, t: Ticket, n: Ticket): Change[] {
+  const criteria = if n.criteria == t.criteria { [] } else {
+    [changed("criteria", t.criteria.map(c => c.text), n.criteria.map(c => c.text))].concat(dropped(t.criteria, n.criteria).map(gone => changed("criterion_dropped", gone, null)))
+  }
+  return [
+    changed("title", t.title, n.title),
+    changed("description", t.description, n.description),
+    changed("priority", t.priority, n.priority),
+    changed("assignee", or_null(t.assignee), or_null(n.assignee)),
+    changed("status", t.status, n.status),
+    changed("due_at", or_null(t.due_at), or_null(n.due_at)),
+  ].concat(criteria).concat([
+    b.after_change(t.after_ids, n.after_ids),
+    changed("labels", t.labels, n.labels),
+    changed("pills", t.pills, n.pills),
+  ]).filter(c => c.from != c.to)
+}
+fn update_ticket(mut b: Board, id: String, p: Patch, actor: String, s: Settings, at: String): Updated throws Refusal {
+  const t = b.ticket_named(id)?
+  // Relations are checked before the board is touched.
+  const parent = next_parent(b, t, p.parent)?
+  const project = next_project(b, t.project_id, p.project)?
+  const release_id = next_release(b, t.release_id, p.release)?
+  const filing = Filing { set: p.milestones, add: p.add_milestones.or([]), remove: p.remove_milestones.or([]) }
+  const f = filed(b, t.key, project, t.milestone_ids, filing)?
+  const subtasks = if p.add_subtasks == Some(true) { filed_subtasks(b, t.id, f, filing)? } else { [] }
+  const own = patched(t, p, s)?
+  const after = after_ids(b, t.key, Some(t.id), t.after_ids, AskedAfter { set: p.after, remove: p.remove_after.or([]), add: p.add_after.or([]) })?
+  const next = Ticket { ..own, after_ids: after }
+
+  let changes = b.differences(t, next)
+  let related: String[] = []
+  b.tickets.set(t.id, next)
+  if parent != t.parent_id {
+    changes.push(changed("parent", b.parent_key(t.parent_id), b.parent_key(parent)))
+    related = reparent(mut b, next, parent, actor, at)
+  }
+  changes = changes.concat(file_ticket(mut b, Ticket { ..next, parent_id: parent }, f))
+  for c in subtasks {
+    const lines = b.tickets.get(c.id) ?> { Some(child) => file_ticket(mut b, child, c.filed), None => [] }
+    if !lines.is_empty() {
+      record_on(mut b, c.id, "ticket.updated", actor, at, lines)
+      related.push(c.id)
+    }
+  }
+  if release_id != t.release_id { changes.push(changed("release", b.release_json(t.release_id), b.release_json(release_id))) }
+  if !changes.is_empty() {
+    const moved = b.ticket_named(t.id)?
+    const order = if moved.status == t.status { t.order } else { b.next_order(moved.status, Some(t.id)) }
+    b.tickets.set(t.id, Ticket { ..moved, release_id, order, updated_at: at }.stamped(s.stages, at).recorded("ticket.updated", actor, at, changes))
+  }
+  return Updated { id: t.id, related, left: f.left }
+}
+
+/// Moves a ticket to a column, at a place counted from 0. A new order in the same column leaves no line in the activity, and
+/// moving a ticket to where it already is changes nothing.
+fn move_ticket(mut b: Board, id: String, to: String, index: Int?, actor: String, s: Settings, at: String): String throws Refusal {
+  const status = to.trim()
+  if !s.has_column(status) { throw refuse("unknown status: ${status}") }
+  const t = b.ticket_named(id)?
+  if !t.is_live() { throw refuse("cannot move a deleted ticket") }
+  const column = b.in_column(status).map(x => x.id)
+  let ordered = column.filter(x => x != t.id)
+  ordered.insert(min(max(index.or(ordered.len()), 0), ordered.len()), t.id)
+  if t.status == status && ordered == column { return t.id }
+  let moved = Ticket { ..t, status, updated_at: at }.stamped(s.stages, at)
+  if t.status != status { moved = moved.recorded("ticket.moved", actor, at, [changed("status", t.status, status)]) }
+  b.tickets.set(t.id, moved)
+  number_tickets(mut b, ordered)
+  if t.status != status { number_tickets(mut b, b.in_column(t.status).map(x => x.id)) }
+  return t.id
+}
+/// Writes `ids` as the order of their column, from 1.
+fn number_tickets(mut b: Board, ids: String[]): Unit {
+  for id in ids.indexed() { b.tickets.get(id.value) ?> { Some(t) => b.tickets.set(t.id, Ticket { ..t, order: id.index + 1 }), None => {} } }
+}
+fn delete_ticket(mut b: Board, id: String, actor: String, at: String): String throws Refusal {
+  const t = b.ticket_named(id)?
+  if t.is_live() { b.tickets.set(t.id, Ticket { ..t, deleted_at: at, updated_at: at }.recorded("ticket.deleted", actor, at, [])) }
+  return t.id
+}
+/// Brings a deleted ticket back. A subtask whose parent can no longer hold it comes back detached, and one that comes after a
+/// ticket which was put after it meanwhile no longer comes after that one.
+fn restore_ticket(mut b: Board, id: String, actor: String, at: String): Updated throws Refusal {
+  const t = b.ticket_named(id)?
+  if t.is_live() { return Updated { id: t.id, related: [], left: [] } }
+  const holds = t.parent_id ?> { Some(p) => b.live_ticket(p).map(p => p.parent_id == None).or(false), None => true }
+  let related: String[] = []
+  if !holds {
+    const line = changed("parent", b.parent_key(t.parent_id), null)
+    related = reparent(mut b, t, None, actor, at)
+    b.tickets.set(t.id, b.ticket_named(t.id)?.recorded("ticket.updated", actor, at, [line]))
+  }
+  const after = b.restored_after(t)
+  if after != t.after_ids { b.tickets.set(t.id, Ticket { ..b.ticket_named(t.id)?, after_ids: after }.recorded("ticket.updated", actor, at, [b.after_change(t.after_ids, after)])) }
+  const order = b.next_order(t.status, Some(t.id))
+  // Last, so the newest line names the event: `ticket.restored`.
+  b.tickets.set(t.id, Ticket { ..b.ticket_named(t.id)?, deleted_at: None, updated_at: at, order }.recorded("ticket.restored", actor, at, []))
+  return Updated { id: t.id, related, left: [] }
+}
+fn add_comment(mut b: Board, ticket: String, said: String, parent: String?, author: String?, at: String): Comment throws Refusal {
+  const t = b.ticket_named(ticket)?
+  if !t.is_live() { throw refuse("cannot comment on a deleted ticket") }
+  const body = said.trim()
+  if body.is_empty() { throw refuse("comment body is required") }
+  const parent_id = trimmed(parent) ?> {
+    None => None
+    Some(wanted) => t.comments.find(c => c.id == wanted) ?> { Some(c) => Some(c.parent_id.or(c.id)), None => throw refuse("unknown comment: ${wanted}") }
+  }
+  const c = Comment { id: uuid(), ticket_id: t.id, parent_id, body, author: actor_or_user(author), created_at: at }
+  append_comment(mut b, t, c, at)
+  return c
+}
+fn append_comment(mut b: Board, t: Ticket, c: Comment, at: String): Unit {
+  b.tickets.set(t.id, Ticket { ..t, comments: t.comments.concat([c]), updated_at: at }.recorded("comment.created", c.author, at, [], Some(c.id)))
+}
+
+// Reading.
+
+/// When a ticket last changed, its plan included.
+fn changed_at(b: Board, t: Ticket): String {
+  const plan = b.plans.get(t.id).map(p => p.at).or("")
+  return if plan > t.updated_at { plan } else { t.updated_at }
+}
+/// What to look for. An empty text stands for none: no parent, no project, no assignee.
+type TicketFilter = {
+  status: String?,
+  assignee: String?,
+  include_deleted: Bool?,
+  updated_since: String?,
+  parent_id: String?,
+  project_id: String?,
+  release_id: String?,
+  milestone_id: String?,
+}
+/// A reference in a filter as what the ticket has to have: None for anything, `Some(None)` for a name nobody knows.
+fn facet(said: String?, found: String?): String?? = said ?> { None => None, Some(s) => if s.trim().is_empty() { Some(Some("")) } else { Some(found) } }
+fn fits(f: String??, value: String?): Bool = f ?> { None => true, Some(None) => false, Some(Some(id)) => value.or("") == id }
+fn list_tickets(b: Board, f: TicketFilter): Ticket[] {
+  const status = f.status.or("").trim()
+  const assignee = f.assignee.map(a => a.trim())
+  const since = trimmed(f.updated_since).or("")
+  const parent = facet(f.parent_id, b.ticket_id(f.parent_id.or("")))
+  const project = facet(f.project_id, b.find_project(f.project_id.or("")).map(p => p.id))
+  const release = facet(f.release_id, b.find_release(f.release_id.or("")).map(r => r.id))
+  const milestone = f.milestone_id.map(m => m.trim())
+  let rows = b.tickets.values().filter(t => f.include_deleted == Some(true) || t.is_live())
+  rows = rows.filter(t => (status.is_empty() || t.status == status) && assignee.map(a => t.assignee.or("") == a).or(true))
+  rows = rows.filter(t => since.is_empty() || b.changed_at(t) > since)
+  rows = rows.filter(t => fits(parent, t.parent_id) && fits(project, t.project_id) && fits(release, t.release_id))
+  rows = rows.filter(t => milestone.map(m => if m.is_empty() { t.milestone_ids.is_empty() } else { t.milestone_ids.contains(m) }).or(true))
+  return rows.sorted_by(t => t.spot())
+}
+/// A page of a list: none or 0 as `limit` is all the rest.
+fn page<T>(rows: T[], offset: Int?, limit: Int?): T[] {
+  const rest = rows.skip(max(offset.or(0), 0))
+  return if limit.or(0) > 0 { rest.take(limit.or(0)) } else { rest }
+}
+/// Lowercased `<prefix>-` heads of every key on the board and of the one that new tickets get: a ticket keeps the prefix that
+/// it was numbered with.
+fn key_heads(b: Board, prefix: String): String[] = b.tickets.values().map(t => t.key).filter(k => k.contains("-")).map(k => k.slice(0, k.last_index_of("-").or(0))).concat([prefix]).map(p => "${p.ascii_lower()}-").unique()
+/// The keys that a ticket's title, description and comments name, lowercased. What stands around a key must not be a letter,
+/// a digit, a combining mark, `/` or `-`: `KAN-12` is not in `KAN-120`, `fix/KAN-12-login` or a `.../browse/KAN-12` link.
+fn cited_keys(t: Ticket, heads: String[]): Set<String> {
+  const found = [t.title, t.description].concat(t.comments.map(c => c.body)).flat_map(text => text.match_all(r"[\p{L}\p{N}\p{M}/_-]+").map(m => m.text.ascii_lower()))
+  // A word with `_` in it is looked at in its parts: `_` does not stand in a key's way.
+  return found.flat_map(w => w.split("_")).filter(w => heads.any(h => w.starts_with(h) && w.slice(h.len(), w.len()).matches("^[0-9]+$"))).set()
+}
+type Links = { mentions: Ticket[], mentioned_by: Ticket[] }
+/// The live tickets that this one names by key, and the live tickets that name it, each by number.
+fn ticket_links(b: Board, t: Ticket, prefix: String): Links {
+  const heads = b.key_heads(prefix)
+  const cites = cited_keys(t, heads)
+  const others = b.tickets.values().filter(o => o.is_live() && o.id != t.id).sorted_by(o => key_number(o.key))
+  return Links { mentions: others.filter(o => cites.has(o.key.lower())), mentioned_by: others.filter(o => cited_keys(o, heads).has(t.key.lower())) }
+}

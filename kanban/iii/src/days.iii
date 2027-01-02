@@ -1,0 +1,75 @@
+// Days as a person counts them: an instant falls on a day of the caller's zone, and a due date is over when that day is.
+
+/// Now, in a zone.
+type Calendar = { now: Int, zone: String }
+/// `[from_ms, minutes]`: from that instant on (epoch ms), clocks are that many minutes ahead of UTC, behind it below 0.
+type Offset = Int[]
+
+/// No count in an answer is as large, so a number from here on is an instant: epoch ms of 1973.
+const FIRST_INSTANT = 100000000000
+/// Epoch ms of 2100. No zone says how its clock changes from there on.
+const LAST_CHANGE = 4102444800000
+
+fn calendar(named: String?): Calendar throws Refusal {
+  const zone = trimmed(named).or("UTC")
+  if now().ahead(zone) == None { throw Refused { why: "zone must be the name of a timezone, as America/Sao_Paulo or UTC, got ${zone}" } }
+  return Calendar { now: now(), zone }
+}
+fn day(c: Calendar, at: Int): Date = (at + c.zone_ahead(at) * 1000).utc_day()
+fn utc_day(ms: Int): Date = ((ms - ms.mod(86400000)) / 86400000).date()
+fn zone_ahead(c: Calendar, at: Int): Int = at.ahead(c.zone).or(0)
+fn today_of(c: Calendar): Date = c.day(c.now)
+/// The day of a stored time; None when it is not one. What is stored has happened: a day after today is a clock that was
+/// wrong, and is today.
+fn day_of(c: Calendar, at: String): Date? = at.time().map(t => min_day(c.day(t), c.today_of()))
+fn min_day(a: Date, b: Date): Date = if a < b { a } else { b }
+/// When a day begins, epoch ms. A day whose midnight the clock skips begins at its first instant.
+fn start_instant(c: Calendar, d: Date): Int = d.at(c.zone, 0).or(d.number() * 86400000)
+/// The last millisecond of a day: something due that day is late after it.
+fn end_instant(c: Calendar, d: Date): Int = c.start_instant(d.plus_days(1)) - 1
+
+/// Every instant in an answer, and both ends of every day in it.
+fn instants(c: Calendar, j: Json): Int[] throws Never = j ?> {
+  Int(n) => if n >= FIRST_INSTANT { [n] } else { [] }
+  Text(s) => c.instants_of_text(s)
+  List(items) => items.flat_map(x => c.instants(x))
+  Object(o) => o.values().flat_map(x => c.instants(x))
+  _ => []
+}
+fn instants_of_text(c: Calendar, s: String): Int[] {
+  if !s.matches("^[0-9]") { return [] }
+  return s.time() ?> {
+    Some(t) => [t]
+    None => s.date().map(d => [c.start_instant(d), c.end_instant(d)]).or([])
+  }
+}
+/// The clock of the zone that a request names, over every instant of its answer and a year on. None when it names none.
+fn offsets(c: Calendar, named: String?, answer: Json): Offset[]? {
+  if trimmed(named) == None { return None }
+  // The Unix epoch stands for "never".
+  const all = c.instants(answer).filter(t => t > 0).concat([c.now])
+  const newest = min(all.max().or(c.now), LAST_CHANGE)
+  const year_on = newest.utc_day().plus_months(12).number() * 86400000 + newest.mod(86400000)
+  return Some(c.clock_over(all.min().or(c.now), year_on))
+}
+/// The offset at `from`, then each other one up to `until`, both included.
+fn clock_over(c: Calendar, from: Int, until: Int): Offset[] {
+  let found = [[from, c.zone_ahead(from) / 60]]
+  let at = from.next_clock_change(c.zone)
+  while at.map(t => t <= until).or(false) {
+    const t = at.or(until)
+    found.push([t, c.zone_ahead(t) / 60])
+    at = t.next_clock_change(c.zone)
+  }
+  return found
+}
+
+test "days are the caller's" {
+  const c = Calendar { now: "2026-03-10T02:00:00Z".time()?, zone: "America/New_York" }
+  expect c.today_of().text() == "2026-03-09"
+  expect c.start_instant("2026-03-09".date()?) == "2026-03-09T04:00:00Z".time()?
+  expect c.end_instant("2026-03-07".date()?) == "2026-03-08T04:59:59.999Z".time()?
+  expect c.day_of("2027-01-01T00:00:00Z")?.text() == "2026-03-09"
+  const clock = c.offsets(Some("America/New_York"), { at: "2026-03-01" })?
+  expect clock.map(o => o[1]) == [0 - 300, 0 - 240, 0 - 300]
+}

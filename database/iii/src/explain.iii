@@ -1,0 +1,183 @@
+// A query plan as a tree. PostgreSQL gives nested JSON, MySQL another nested JSON and SQLite a flat list; one shape comes out of all three.
+
+enum NodeClass { Scan "scan", Index "index", Join "join", Sort "sort", Aggregate "aggregate", Cte "cte", Limit "limit", Other "other" }
+enum PlanFormat { PgJson "pg_json", SqliteQueryPlan "sqlite_query_plan", MysqlJson "mysql_json", Unknown "unknown" }
+enum WarningKind {
+  /// A sequential scan over a large relation.
+  SeqScanLarge "seq_scan_large"
+  /// Estimated and actual row counts differ by an order of magnitude — usually stale statistics.
+  EstimateSkew "estimate_skew"
+  /// An inner loop executed a very large number of times.
+  NestedLoopLarge "nested_loop_large"
+}
+enum Severity { Info "info", Warn "warn" }
+type PlanNode = {
+  id: Int,
+  parent: Int?,
+  label: String,
+  node_class: NodeClass,
+  relation: String?,
+  cost_startup: Float?,
+  cost_total: Float?,
+  rows_estimated: Float?,
+  rows_actual: Float?,
+  width: Int?,
+  time_ms: Float?,
+  loops: Float?,
+  detail: String,
+  children: PlanNode[],
+}
+type PlanWarning = { node_id: Int, kind: WarningKind, message: String, severity: Severity }
+
+const LARGE_ROWS = 10000.0
+const SKEW = 10.0
+const LARGE_LOOPS = 1000.0
+const DEEPEST_PLAN = 64
+
+/// Explain a statement's query plan as a tree with per-node costs, row estimates and warnings. `analyze` collects real timings by RUNNING the statement, so it defaults to false and is refused for anything that is not a single read.
+export fn explain(
+  db: String?,
+  sql: String,
+  params: Json = [],
+  /// Runs the statement to collect real timings. Refused for anything that is not a read.
+  analyze: Bool = false,
+  timeout_ms: Natural = 30000,
+  ..
+): {
+  format: PlanFormat,
+  analyzed: Bool,
+  root: PlanNode?,
+  warnings: PlanWarning[],
+  /// The driver's own output, so a caller is never stuck when the shape is one we do not recognise.
+  raw: Json?,
+} throws DbError {
+  const given = params_of(params)
+  if sql.trim() == "" { throw invalid_param(0, "sql is required") }
+  const a = ask_of(db, timeout_ms)
+  if analyze {
+    check_read(a.driver, sql) ?> { Ok(_) => {}, Err(_) => throw invalid_param(0, "analyze runs the statement, so it is only allowed for a single read-only statement; run it without analyze to see the estimated plan") }
+  }
+  const analyzed = analyze && a.driver == Postgres || analyze && a.driver == Mysql
+  const rows = rows_for(a, a.driver ?> {
+    Postgres => if analyzed { "EXPLAIN (FORMAT JSON, ANALYZE true) ${sql}" } else { "EXPLAIN (FORMAT JSON) ${sql}" }
+    Mysql => "EXPLAIN FORMAT=JSON ${sql}"
+    Sqlite => "EXPLAIN QUERY PLAN ${sql}"
+  }, given)
+  const root = a.driver ?> { Postgres => pg_tree(rows), Mysql => my_tree(rows), Sqlite => lite_tree(rows) }
+  const whole: Json = rows
+  return {
+    format: if root == None { Unknown } else { a.driver ?> { Postgres => PgJson, Mysql => MysqlJson, Sqlite => SqliteQueryPlan } },
+    analyzed, root, warnings: root.map(r => warnings_of(r)).or([]), raw: if root == None { Some(whole) } else { None },
+  }
+}
+
+fn class_of(label: String): NodeClass {
+  const l = label.lower()
+  return if l.contains("index") { Index } else if l.contains("scan") || l.contains("seek") { Scan } else if l.contains("join") || l.contains("nested loop") { Join }
+    else if l.contains("sort") || l.contains("b-tree") { Sort } else if l.contains("aggregate") || l.contains("group") { Aggregate }
+    else if l.contains("cte") || l.contains("subquery") { Cte } else if l.contains("limit") { Limit } else { Other }
+}
+fn plan_number(j: Json?): Float? = j ?> { Some(Int(n)) => Some(float(n)), Some(Float(f)) => Some(f), Some(Text(s)) => s.float(), _ => None }
+fn plan_text(j: Json?): String? = j ?> { Some(Text(s)) => Some(s), _ => None }
+/// The plan is the only value of the only row: JSON, or a text that holds it.
+fn whole_plan(rows: Row[]): Json? {
+  const v = rows.first().then(r => r.values().first())?
+  return v ?> { Text(s) => s.json(), _ => Some(v) }
+}
+fn plan_node(id: Int, parent: Int?, label: String, relation: String?): PlanNode = { id, parent, label, node_class: class_of(label), relation, detail: relation ?> { Some(r) => "${label} on ${r}", None => label }, children: [] }
+
+/// The nodes get their numbers from the top down, in the order of the plan.
+type Numbers = { next: Int }
+fn take_number(mut n: Numbers): Int { const id = n.next; n.next += 1; return id }
+
+fn pg_tree(rows: Row[]): PlanNode? {
+  const plan = whole_plan(rows)?.items().first()?.get("Plan")?
+  let n = Numbers { next: 0 }
+  return Some(pg_node(plan, None, mut n))
+}
+fn pg_node(v: Json, parent: Int?, mut n: Numbers): PlanNode throws Never {
+  const id = take_number(mut n)
+  let children: PlanNode[] = []
+  for c in v.get("Plans").or(null).items() { children.push(pg_node(c, Some(id), mut n)) }
+  return {
+    ..plan_node(id, parent, plan_text(v.get("Node Type")).or("Unknown"), plan_text(v.get("Relation Name"))), children,
+    cost_startup: plan_number(v.get("Startup Cost")), cost_total: plan_number(v.get("Total Cost")), rows_estimated: plan_number(v.get("Plan Rows")), rows_actual: plan_number(v.get("Actual Rows")),
+    width: plan_number(v.get("Plan Width")).map(w => int(w)), time_ms: plan_number(v.get("Actual Total Time")), loops: plan_number(v.get("Actual Loops")),
+  }
+}
+
+fn my_tree(rows: Row[]): PlanNode? {
+  const block = whole_plan(rows)?.get("query_block")?
+  let n = Numbers { next: 0 }
+  return Some(my_node(block, None, "query_block", mut n))
+}
+/// A loose bag of objects: each one in it, or in a list in it, is a child.
+fn my_node(v: Json, parent: Int?, label: String, mut n: Numbers): PlanNode throws Never {
+  const id = take_number(mut n)
+  const table = v.get("table")
+  let children: PlanNode[] = []
+  for f in fields_of(v) {
+    if f.key == "table" || f.key == "cost_info" { continue }
+    const parts = f.value ?> { Object(_) => [f.value], List(all) => all.filter(x => x ?> { Object(_) => true, _ => false }), _ => [] }
+    for p in parts { children.push(my_node(p, Some(id), f.key, mut n)) }
+  }
+  const costs = table.then(t => t.get("cost_info"))
+  return {
+    ..plan_node(id, parent, plan_text(table.then(t => t.get("access_type"))).or(label), plan_text(table.then(t => t.get("table_name")))), children,
+    cost_total: plan_number(costs.then(c => c.get("read_cost")).else_try(() => costs.then(c => c.get("query_cost")))),
+    rows_estimated: plan_number(table.then(t => t.get("rows_examined_per_scan"))), rows_actual: plan_number(table.then(t => t.get("rows_produced_per_join"))),
+  }
+}
+
+type FlatNode = { id: Int, parent: Int, detail: String }
+fn lite_tree(rows: Row[]): PlanNode? {
+  const flat = rows.map(r => int_at(r, "id").then(id => plan_text(r.get("detail")).map(detail => FlatNode { id, parent: int_at(r, "parent").or(0), detail }))).compact()
+  if flat.len() == 0 { return None }
+  return Some({ ..plan_node(0, None, "QUERY PLAN", None), node_class: Other, children: lite_nodes(flat, 0, 0) })
+}
+fn lite_nodes(flat: FlatNode[], parent: Int, depth: Int): PlanNode[] throws Never {
+  if depth >= DEEPEST_PLAN { return [] }
+  let out: PlanNode[] = []
+  for f in flat { if f.parent == parent { out.push({ ..plan_node(f.id, Some(parent), f.detail, lite_relation(f.detail)), detail: f.detail, children: lite_nodes(flat, f.id, depth + 1) }) } }
+  return out
+}
+/// Older versions say `SCAN TABLE users`, and newer ones `SCAN users`.
+fn lite_relation(detail: String): String? {
+  const words = detail.words()
+  const at = words.find_index(w => w == "SCAN" || w == "SEARCH")?
+  const first = words.get(at + 1)?
+  const name = if first == "TABLE" || first == "SUBQUERY" { words.get(at + 2)? } else { first }
+  return if ["USING", "AS", "COVERING"].contains(name) { None } else { Some(name) }
+}
+
+fn warnings_of(node: PlanNode): PlanWarning[] throws Never {
+  let out: PlanWarning[] = []
+  const rows = node.rows_actual.else_try(() => node.rows_estimated).or(0.0)
+  if node.node_class == Scan && rows > LARGE_ROWS {
+    const of = node.relation.map(r => " of ${r}").or("")
+    out.push({ node_id: node.id, kind: SeqScanLarge, severity: Warn, message: "sequential scan over ~${rows.text(0)} rows${of}; an index on the filtered column would avoid reading the whole relation" })
+  }
+  const estimated = node.rows_estimated.or(0.0)
+  const actual = node.rows_actual.or(0.0)
+  if node.rows_estimated != None && node.rows_actual != None && max(estimated, actual) / max(min(estimated, actual), 1.0) > SKEW {
+    out.push({ node_id: node.id, kind: EstimateSkew, severity: Warn, message: "planner estimated ${estimated.text(0)} rows but saw ${actual.text(0)}; statistics are likely stale — ANALYZE the table" })
+  }
+  const loops = node.loops.or(0.0)
+  if node.node_class == Join && loops > LARGE_LOOPS {
+    out.push({ node_id: node.id, kind: NestedLoopLarge, severity: Info, message: "inner side executed ${loops.text(0)} times; a hash or merge join would usually be cheaper at this size" })
+  }
+  for c in node.children { out = out.concat(warnings_of(c)) }
+  return out
+}
+
+test "a plan of each driver becomes one tree" {
+  const pg: Json = [{ Plan: { "Node Type": "Nested Loop", "Plan Rows": 10, "Actual Rows": 5000, "Actual Loops": 2000, Plans: [{ "Node Type": "Seq Scan", "Relation Name": "users", "Plan Rows": 50000 }] } }]
+  let row: Row = map()
+  row.set("QUERY PLAN", pg)
+  const tree = pg_tree([row]) ?> { Some(t) => t, None => plan_node(9, None, "", None) }
+  expect tree.children.map(c => c.detail) == ["Seq Scan on users"]
+  expect warnings_of(tree).map(w => w.kind) == [EstimateSkew, NestedLoopLarge, SeqScanLarge]
+  expect lite_relation("SCAN TABLE users") == Some("users")
+  expect lite_relation("SEARCH orders USING INDEX x") == Some("orders")
+  expect lite_relation("USE TEMP B-TREE FOR ORDER BY") == None
+}

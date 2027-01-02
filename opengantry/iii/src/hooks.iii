@@ -1,0 +1,43 @@
+// What others may register on the governed port: nothing that passes for this worker, and no observer that calls it.
+
+const OWN = ["gantry::", "opengantry::"]
+const RESERVED = ["::verify", "::attest", "::promote"]
+fn is_reserved(function_id: String): Bool = OWN.any(p => function_id.lower().starts_with(p)) || RESERVED.any(s => function_id.lower().ends_with(s))
+
+/// Accepts a function that somebody registers on the governed port, and keeps the ids of the governance for this worker.
+export fn on_function_registration as "on-function-registration"(
+  function_id: String
+  description: String?
+  metadata: Json?
+  namespace: String?
+  private: Bool?
+  observable: Bool?
+  args_format: Json?
+  context: Json?
+): { function_id: String } throws Refusal {
+  if is_reserved(function_id) { throw denied("REGISTRATION_DENIED", "reserved namespace: ${function_id}") }
+  // Only what an answer holds is changed in the registration.
+  return { function_id }
+}
+/// Accepts an observer that somebody makes on the governed port, unless it would call a function of this worker.
+export fn on_observer_registration as "on-observer-registration"(
+  observer_id: String
+  function_id: String
+  namespace: String?
+  args: Json?
+  filters: Json?
+  target_function_id: String
+  target_namespace: String?
+  metadata: Json?
+  context: Json?
+): {} throws Refusal {
+  if target_function_id.lower().starts_with("gantry::") { throw denied("REGISTRATION_DENIED", "cannot target an observer at the gantry namespace") }
+  return {}
+}
+
+test "the names of the governance" {
+  for id in ["gantry::x", "OpenGantry::y", "a::verify", "a::Promote"] { expect on_function_registration(id) throws GantryDenied }
+  expect on_function_registration("a::read").function_id == "a::read"
+  expect on_observer_registration("o", "gantry::on-verdict", target_function_id: "a::told") == {}
+  expect on_observer_registration("o", "a::b", target_function_id: "Gantry::verify") throws GantryDenied
+}

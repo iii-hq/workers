@@ -1,0 +1,81 @@
+// SemIf: every question is a whole prompt about its state, and the answer is what the model thinks of the letter that comes
+// next (`semif_phase1/core.py` and `direct.py`).
+
+const MODEL = "qwen3.5-4b"
+const REPO = "bartowski/Qwen_Qwen3.5-4B-GGUF"
+const FILE = "Qwen_Qwen3.5-4B-Q4_K_M.gguf"
+const REVISION = "4168f45a16a1290d65a4ec0fa312ae917a4c15d6"
+const ABOUT = "Qwen3.5-4B Q4_K_M (3.0 GB), SemIf's direct option-logit baseline"
+/// All evaluations of a request go to the model together.
+const PASS = 512
+
+const LETTERS = "ABCDEFGHIJKLMNOP"
+const MOST_OPTIONS = 16
+const SYSTEM = "Apply the supplied criterion to the supplied evidence. Choose exactly one listed option. Respond with only its uppercase letter, with no explanation or reasoning."
+
+type Prompt = { text: String, options: Int }
+type Job = { prompts: Prompt[] }
+
+fn text_of(j: Json?): String = j.or(null) ?> { Null => "", Text(s) => s, other => as_python(other, loose()) }
+fn quoted(text: String): String {
+  const j: Json = text
+  return j.text()
+}
+fn or_else(text: String, other: String): String = if text == "" { other } else { text }
+fn options_of(q: Question): String[] = q ?> {
+  Noul { instructions: _, criteria } => [
+    or_else(text_of(criteria.then(c => c.get("true"))), "Yes, the statement holds."),
+    or_else(text_of(criteria.then(c => c.get("false"))), "No, the statement does not hold."),
+  ]
+  Choice { instructions: _, criteria } => criteria.entries().map(c => if text_of(Some(c.value)) == "" { c.key } else { "${c.key}: ${text_of(Some(c.value))}" })
+  Score { instructions: _, criteria } => criteria.indexed().map(l => "level ${l.index}: ${text_of(Some(l.value))}")
+}
+fn criterion_of(q: Question): String {
+  const instructions = q ?> { Noul { instructions, criteria: _ } => instructions, Choice { instructions, criteria: _ } => instructions, Score { instructions, criteria: _ } => instructions }
+  return or_else(text_of(instructions), "Which option applies?")
+}
+/// The evidence comes first, so that all questions about it share what the model has read.
+fn prompt(evidence: String, criterion: String, options: String[]): Prompt {
+  const listed_ = options.indexed().map(o => "{\"letter\": \"${LETTERS.slice(o.index, o.index + 1)}\", \"description\": ${quoted(o.value)}}").join(", ")
+  const user = "{\"evidence\": ${evidence}, \"criterion\": ${quoted(criterion)}, \"options\": [${listed_}]}"
+  return { text: "<|im_start|>system\n${SYSTEM}<|im_end|>\n<|im_start|>user\n${user}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", options: options.len() }
+}
+fn job_of(e: Evaluation, model: String?, loaded: Loaded[]): Job throws Trouble {
+  const evidence = as_python(e.state, loose())
+  let prompts: Prompt[] = []
+  for q in e.questions.values() {
+    const options = options_of(q)
+    if options.len() > MOST_OPTIONS { throw failed(PayloadTooLarge) }
+    prompts.push(prompt(evidence, criterion_of(q), options))
+  }
+  return { prompts }
+}
+fn keys_of(q: Question): String[] = q ?> {
+  Noul { instructions: _, criteria: _ } => ["true", "false"]
+  Choice { instructions: _, criteria } => criteria.keys()
+  Score { instructions: _, criteria } => level_names(criteria.len())
+}
+/// The answers, from the logits of the letters of each prompt.
+fn answers_in(e: Evaluation, logits: Float[][]): Map<String, Answer>? {
+  if logits.len() != e.questions.len() { return None }
+  let out: Map<String, Answer> = map()
+  for x in e.questions.entries().zip(logits) { out.set(x.left.key, readout(x.left.value, keys_of(x.left.value), shares(x.right)?)) }
+  return Some(out)
+}
+
+test "a question as the model knows it" {
+  const e = Evaluation { ..asked({ team: { type: "choice", criteria: { b: null, a: "x\"y" } } }), state: { m: [1, 2] } }
+  const text = job_of(e, None, []).prompts[0].text
+  expect text.contains("<|im_start|>user\n{\"evidence\": {\"m\": [1, 2]}, \"criterion\": \"Which option applies?\", \"options\": [{\"letter\": \"A\", \"description\": \"a: x\\\"y\"}, {\"letter\": \"B\", \"description\": \"b\"}]}<|im_end|>")
+  expect text.ends_with("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+  expect options_of(e.questions.values()[0]).len() == 2
+}
+test "more options than letters are too many" {
+  let criteria: Map<String, Json> = map()
+  for i in 0..17 { criteria.set("o${i}", null) }
+  expect job_of(Evaluation { id: "x", state: "s", questions: asked({ q: { type: "choice", criteria } }).questions }, None, []) throws Stopped
+}
+test "yes comes first" {
+  const a = answers_in(asked({ q: { type: "noul" } }), [[9.0, 0.0]])?
+  expect a.get("q") ?> { Some(SaidNoul { noul }) => noul > 0.99, _ => false }
+}

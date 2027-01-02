@@ -1,0 +1,12 @@
+iii: v1
+name: web
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [http, client, fetch, rest, api]
+description: Outbound HTTP client on the iii bus (web::fetch).
+scripts:
+  build: iiic build .
+  start: ./build/web
+dependencies:
+  configuration: "latest"

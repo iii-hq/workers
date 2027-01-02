@@ -1,0 +1,119 @@
+// Whether pictures of the screens can be made now, and what a person presses to make it so: the `browser` worker draws them, with a
+// Chromium it may have to bring first.
+
+/// How the refusals begin that a browser which comes later takes away.
+const NO_CHROMIUM = "chromium_missing"
+const NO_WORKER = "pictures need the browser worker"
+/// Between two looks at an install, and looks in which the browser worker may not answer: it is being restarted.
+const STEP_MS = 700
+const LOST = 30
+
+enum PicturesState {
+  PicturesReady "ready"
+  /// There is no Chromium, and it can be installed.
+  ChromiumMissing "missing"
+  Installing "installing"
+  /// Pictures can't be made here, and an install wouldn't help: `why`.
+  PicturesCant "off"
+}
+type Readiness = {
+  state: PicturesState,
+  /// How far the install is, from 0 to 1. Missing: nobody can say.
+  progress: Float?,
+  /// In words for a person: why not, or why the last install didn't end.
+  why: String?,
+}
+/// Why there are no pictures of the screens now.
+type NoPictures = {
+  /// `chromium_missing`: canvas::pictures brings it.
+  code: String,
+  why: String,
+}
+fn no_pictures_now(): NoPictures? = PicturesOff.get("why").map(why => NoPictures { code: if why.starts_with(NO_CHROMIUM) { NO_CHROMIUM } else { "offline" }, why })
+/// Whether pictures fail only for want of a browser, which may come.
+fn is_want(e: Refusal): Bool = e ?> { Offline { why } => is_wanting(why), _ => false }
+fn is_wanting(why: String): Bool = why.starts_with(NO_CHROMIUM) || why.starts_with(NO_WORKER)
+fn wants_browser(): Bool = PicturesOff.get("why").map(w => is_wanting(w)).or(false)
+/// Forgets that there was no browser. Whether anybody was told so.
+fn forget_want(): Bool = wants_browser() && PicturesOff.delete("why")
+
+/// How it is now. When what was missing is there, every screen hears it.
+fn readiness(): Readiness {
+  const r = browser_readiness()
+  if r.state == PicturesReady && forget_want() { tell_pictures() }
+  if r.state == Installing { follow_install() with { wait: false } }
+  return r
+}
+fn browser_readiness(): Readiness {
+  const status: Json = call("browser::chromium::status", {}) with { timeout: ASK_MS } ?> { Ok(v) => v, Err(e) => { return Readiness { state: PicturesCant, why: words_of_refusal(browser_says(e.code, e.message)) } } }
+  // An older one has a Chromium and can't draw a page with it.
+  const info: Json = call("engine::functions::info", { function_id: "browser::render-html" }) with { timeout: ASK_MS } ?> {
+    Ok(v) => v
+    Err(e) => if e.code == "NOT_FOUND" { return Readiness { state: PicturesCant, why: words_of_refusal(browser_says("function_not_found", "")) } } else { null }
+  }
+  return readiness_from(status)
+}
+/// `browser::chromium::status` in the words of `canvas::pictures`.
+fn readiness_from(status: Json): Readiness {
+  if status.get("found") == Some(true) { return Readiness { state: PicturesReady } }
+  const job = status.get("job").or(null)
+  const done = job.get("bytes_done").then(n => n.float())
+  const all = job.get("bytes_total").then(n => n.float()).filter(n => n > 0.0)
+  // Of the bytes of its two long parts; the rest takes moments.
+  const part = all.then(a => done.map(d => min(max(d / a, 0.0), 1.0)))
+  const at = job.get("phase").then(p => p.string()) ?> {
+    Some("resolving") => Some(Some(0.0))
+    Some("downloading") => Some(part.map(p => p * 0.85))
+    Some("extracting") => Some(part.map(p => 0.85 + p * 0.13))
+    Some("verifying") => Some(Some(0.98))
+    _ => None
+  }
+  at ?> { Some(progress) => { return Readiness { state: Installing, progress: progress.map(p => (p * 100.0).round() / 100.0) } }, None => {} }
+  const install = status.get("install").or(null)
+  const none = "there is no Chromium on the engine's machine"
+  if install.get("supported") != Some(true) { return Readiness { state: PicturesCant, why: install.get("reason").then(r => r.string()).or("${none}: install Chrome there") } }
+  const hint = job.get("hint").then(h => h.string())
+  return Readiness { state: ChromiumMissing, why: job.get("error").then(e => e.string()).map(e => hint.map(h => "${e}. ${h}").or(e)).or(none) }
+}
+/// Brings what is missing, once. Whoever asks again hears how far it is.
+fn install_browser(): Readiness {
+  const r = readiness()
+  if r.state != ChromiumMissing { return r }
+  const began: Json = call("browser::chromium::install", {}) with { timeout: ASK_MS } ?> { Ok(v) => v, Err(e) => { return Readiness { state: ChromiumMissing, why: words_of_refusal(browser_says(e.code, e.message)) } } }
+  follow_install() with { wait: false }
+  return Readiness { state: Installing }
+}
+/// Stays with an install to its end, whoever began it, and tells how it ended.
+fn follow_install(): Unit {
+  const t = free_turn("the install of a browser") ?> { Some(t) => t, None => { return } }
+  stay_with_install()
+  t.give()
+  tell_pictures()
+}
+fn stay_with_install(): Unit {
+  let lost = 0
+  while true {
+    sleep(STEP_MS)
+    const state = browser_readiness().state
+    if state == Installing { lost = 0 } else if state == PicturesCant && lost < LOST { lost += 1 } else { break }
+  }
+  const told = forget_want()
+}
+/// Whoever shows a canvas asks for its pictures again.
+fn tell_pictures(): Unit { tell_all(OfPictures) ?> { Ok(u) => {}, Err(e) => { log.warn("nobody heard of the pictures", { why: e.message }) } } }
+
+/// Whether pictures of the screens can be made now, and with `install` the download of the browser that makes them. It answers at once: ask again to know how far it is. canvas::on-change tells every canvas when it ends (`pictures`). For the iii app: a person decides what is installed.
+export fn pictures_state as "pictures"(
+  /// Download the browser that draws them, about 200 MB, if it is what is missing. A person decides it.
+  install: Bool?,
+): Readiness metadata { title: "See if the screens can have pictures" } throws Refusal {
+  const who = for_a_person("canvas::pictures")?
+  return if install == Some(true) { install_browser() } else { readiness() }
+}
+
+test "how far an install is" {
+  expect readiness_from({ found: true }) == Readiness { state: PicturesReady }
+  expect readiness_from({ job: { phase: "downloading", bytes_done: 50, bytes_total: 100 } }) == Readiness { state: Installing, progress: 0.43 }
+  expect readiness_from({ job: { phase: "failed", error: "no room", hint: "free some" }, install: { supported: true } }) == Readiness { state: ChromiumMissing, why: "no room. free some" }
+  expect readiness_from({ install: { supported: false } }) == Readiness { state: PicturesCant, why: "there is no Chromium on the engine's machine: install Chrome there" }
+}

@@ -1,0 +1,220 @@
+// What of a change can be taken back: what nobody set since. The later change of a thing wins.
+//
+// A thing is a view or a widget of it and one of what it has: that it is there, its place, or a key. Each thing has a version,
+// and every change gives the things that it touches a new one. What a change gave can be taken back while it is the version that
+// some thing has now.
+
+/// A change, as its record has it. `back` takes each of `ops` back, the last first. `undo_of`: the number of the change it took
+/// back.
+type Past = { n: Int, ops: Json[], back: Json[], undo_of: Int? }
+/// What takes a change back. `ops`: each with the place, in the change, of the op it takes back.
+type Undoing = { ops: Placed[], left: Left[] }
+type Placed = { at: Int, op: Json }
+/// An op that is not taken back, or not all of it. `by`: the number of the later change that it is left for. `op`: the inverse op
+/// that is not done, of what the later change set.
+type Left = { index: Int, by: Int, op: Json }
+
+// A thing is a text: view, widget and what, with \x01 between them. So the things of a view stand together, its own first.
+
+const THERE = "0"
+const PLACE = "1"
+fn thing(view: String, widget: String, what: String): String = "${view}\u{1}w${widget}\u{1}${what}"
+fn thing_of_view(view: String, what: String): String = "${view}\u{1}\u{1}${what}"
+fn key_what(key: String): String = "2${key}"
+fn what_of(t: String): String = t.split("\u{1}").last().or("")
+fn widget_of(t: String): String? = t.split("\u{1}").get(1).filter(w => w != "").map(w => w.slice(1, w.len()))
+/// All that the widget `id` has in `view`.
+fn of_widget(view: String, id: String): String[] = [THERE, PLACE, key_what("size"), key_what("params")].map(w => thing(view, id, w))
+
+// A version is a text too. `b` and the thing: the one that it had before all these changes. `g`, a number of its own, and the
+// change that gave it.
+
+fn given_by(v: String): Int? = if v.starts_with("g") { v.after(":").int() } else { None }
+/// A thing that an op touched, and the versions it had before and after.
+type Touch = { thing: String, was: String, gets: String }
+/// A later change, by its number, and the inverse op that is not done for it.
+type Stays = { by: Int, op: Json }
+type Things = {
+  now: Map<String, String>,
+  /// Where each version is.
+  at: Map<String, String>,
+  /// Who took a version off its thing last, and the one that came for it.
+  taken: Map<String, { by: Int, next: String }>,
+  given: Int,
+}
+
+/// What takes back the first of `changes`, which are all there were since. `board` is what they made.
+fn undoing(board: Board, changes: Past[]): Undoing {
+  let things = Things { now: map(), at: map(), taken: map(), given: 0 }
+  let touches: Map<Int, Touch[][]> = map()
+  for c in changes {
+    const before = versions_before(c.undo_of.then(n => touches.get(n)).or([]))
+    let each: Touch[][] = []
+    for p in c.ops.zip(c.back.reverse()) { each.push(touch(mut things, c.n, p.left, p.right, before)) }
+    touches.set(c.n, each)
+  }
+  const first = changes.first() ?> { Some(c) => c, None => { return Undoing { ops: [], left: [] } } }
+  const own = touches.get(first.n).or([])
+  // A view or a widget is known to stay after some of its parts went, so it is all done once more, without them.
+  let whole: Map<String, Stays> = map()
+  while true {
+    const known = whole.len()
+    let now_ = things
+    const u = take_back_first(mut now_, board, first, own, mut whole)
+    if whole.len() == known { return u }
+  }
+}
+/// The version there was before each that a change gave.
+fn versions_before(touches: Touch[][]): Map<String, String> {
+  let before: Map<String, String> = map()
+  for t in touches.flat() { before.set(t.gets, t.was) }
+  return before
+}
+fn version(t: Things, x: String): String = t.now.get(x).or("b${x}")
+fn set_version(mut t: Things, x: String, v: String) {
+  const was = t.now.get(x)
+  t.now.set(x, v)
+  was ?> { Some(w) if t.at.get(w) == Some(x) => { t.at.delete(w) }, _ => {} }
+  t.at.set(v, x)
+}
+/// What is known of a view and of all in it.
+fn known_things(t: Things, view: String): String[] = t.now.keys().filter(k => k.starts_with("${view}\u{1}"))
+/// Does `op`, that `back` takes back, as a part of the change `n`, which gives back what is `before` a version.
+fn touch(mut t: Things, n: Int, op: Json, back: Json, before: Map<String, String>): Touch[] {
+  // A widget has all that is its own in the other view too.
+  if field(op, "to_view") != "" {
+    for p in of_widget(field(op, "view"), field(op, "id")).zip(of_widget(field(op, "to_view"), field(op, "id"))) {
+      const goes = version(t, p.left)
+      const comes = version(t, p.right)
+      set_version(mut t, p.right, goes)
+      set_version(mut t, p.left, comes)
+    }
+  }
+  let touches: Touch[] = []
+  for x in touched(t, op, back) {
+    const was = version(t, x)
+    const gets = before.get(was) ?> {
+      Some(v) => v
+      None => {
+        t.given += 1
+        "g${t.given}:${n}"
+      }
+    }
+    set_version(mut t, x, gets)
+    t.taken.set(was, { by: n, next: gets })
+    touches.push({ thing: x, was, gets })
+  }
+  return touches
+}
+/// The things that `op`, that `back` takes back, sets.
+fn touched(t: Things, op: Json, back: Json): String[] {
+  const view = field(op, "view")
+  const id = field(op, "id")
+  return field(op, "op") ?> {
+    "add" | "remove" => of_widget(view, id)
+    "resize" => [thing(view, id, key_what("size"))]
+    "params" => [thing(view, id, key_what("params"))]
+    "move" if field(op, "to_view") != "" => [thing(view, id, THERE), thing(field(op, "to_view"), id, PLACE)].sorted()
+    "move" => [thing(view, id, PLACE)]
+    "move_view" => [thing_of_view(view, PLACE)]
+    "set_view" => keys_of(op).filter(k => k != "view").map(k => thing_of_view(view, key_what(k)))
+    "add_view" => in_view(t, op)
+    _ => in_view(t, back)
+  }
+}
+/// Everything of the view that `op` adds: what it says, and what is known of one that was there before.
+fn in_view(t: Things, op: Json): String[] {
+  const view = field(op, "id")
+  const own = keys_of(op).filter(k => !["id", "at", "items", "made_by", "created_at"].contains(k)).concat(["name", "on", "opens", "temp"])
+  const of_it = [THERE, PLACE].concat(own.map(k => key_what(k))).map(w => thing_of_view(view, w))
+  const items = op.get("items").or([]).items().flat_map(i => of_widget(view, field(i, "id")))
+  return known_things(t, view).concat(of_it).concat(items).unique().sorted()
+}
+/// The keys of an op, but for its name.
+fn keys_of(op: Json): String[] = object(op).keys().filter(k => k != "op")
+
+/// Takes the change `first` back, which touched `own`, but for what stays: `whole` are the views and the widgets it made that do,
+/// by the version of their being there. One that is found to stay is put there.
+fn take_back_first(mut t: Things, board: Board, first: Past, own: Touch[][], mut whole: Map<String, Stays>): Undoing {
+  const before = versions_before(own)
+  let u = Undoing { ops: [], left: [] }
+  for e in first.back.take(own.len()).indexed() {
+    const index = own.len() - 1 - e.index
+    const op = first.ops[index]
+    const by_it = own[index]
+    const back = where_it_is(t, e.value, by_it)
+    const part = part_of(t, back, by_it, whole) ?> { Some(s) => Partly { back: None, stays: [s] }, None => left_of(t, board, back, by_it) }
+    for s in part.stays {
+      // For itself is for whom a part of it stays.
+      const by = if s.by == first.n { u.left.last().map(l => l.by).or(s.by) } else { s.by }
+      const there_ = by_it.find(x => what_of(x.thing) == THERE)
+      if ["add", "add_view"].contains(field(op, "op")) {
+        there_ ?> { Some(x) => { if !whole.has(x.gets) { whole.set(x.gets, { by, op: s.op }) } }, None => {} }
+      }
+      u.left.push({ index, by, op: s.op })
+    }
+    part.back ?> {
+      Some(b) => {
+        const again = touch(mut t, first.n, b, op, before)
+        u.ops.push({ at: index, op: b })
+      }
+      None => {}
+    }
+  }
+  return u
+}
+/// A widget may be in another view since, with what it was given.
+fn where_it_is(t: Things, back: Json, by_it: Touch[]): Json {
+  if !["resize", "params"].contains(field(back, "op")) { return back }
+  return by_it.first().then(x => t.at.get(x.gets)) ?> { Some(x) => with_field(back, "view", x.before("\u{1}")), None => back }
+}
+fn with_field(j: Json, key: String, value: Json): Json {
+  let m = object(j)
+  m.set(key, value)
+  return m
+}
+/// Why an op is not done that is about, or in, what stays whole.
+fn part_of(t: Things, op: Json, by_it: Touch[], whole: Map<String, Stays>): Stays? {
+  const about = ["view", "to_view"].filter(k => op.get(k).then(v => v.string()) != None).flat_map(k => [thing_of_view(field(op, k), THERE), thing(field(op, k), field(op, "id"), THERE)])
+  return about.map(x => version(t, x)).concat(by_it.map(x => x.gets)).map(v => whole.get(v)).compact().first()
+}
+type Partly = { back: Json?, stays: Stays[] }
+/// What can be done of `back`, the inverse of an op that touched `by_it`, and what stays.
+fn left_of(t: Things, board: Board, back: Json, by_it: Touch[]): Partly {
+  const gone = by_it.filter(x => !t.at.has(x.gets))
+  if field(back, "op") == "set_view" {
+    let some = object(back)
+    let stays: Stays[] = []
+    for x in gone.filter(x => what_of(x.thing).starts_with("2")) {
+      const key = what_of(x.thing).slice(1, what_of(x.thing).len())
+      const value = some.get(key).or(null)
+      some.delete(key)
+      const op: Json = { op: "set_view", view: back.get("view") }
+      stays.push({ by: last_taker(t, x.gets), op: with_field(op, key, value) })
+    }
+    return { back: if gone.len() < by_it.len() { Some(some) } else { None }, stays }
+  }
+  const last = gone.map(x => last_taker(t, x.gets)).max()
+  const by = if last == None && field(back, "op") == "remove_view" { last_in(t, board, field(back, "view"), by_it) } else { last }
+  return by ?> { Some(n) => Partly { back: None, stays: [{ by: n, op: back }] }, None => Partly { back: Some(back), stays: [] } }
+}
+/// Who gave the thing that had the version `gone` the one it has.
+fn last_taker(t: Things, gone: String): Int {
+  let by = 0
+  let v = gone
+  // One after the other, each once.
+  for i in 0..t.taken.len() {
+    const next = t.taken.get(v) ?> { Some(x) => x, None => { return by } }
+    by = next.by
+    v = next.next
+    if t.at.has(v) { return by }
+  }
+  return by
+}
+/// Who was the last to set anything that is in a view, or of it, besides what made it, which touched `by_it`.
+fn last_in(t: Things, board: Board, view: String, by_it: Touch[]): Int? {
+  const made = by_it.map(x => x.gets).set()
+  const v = view_of(board, view)
+  return known_things(t, view).filter(x => !made.has(version(t, x)) && is_in(v, widget_of(x))).map(x => given_by(version(t, x))).compact().max()
+}
+fn is_in(view: View?, widget: String?): Bool = widget ?> { None => true, Some(id) => view.then(v => item_at(v, id)) != None }

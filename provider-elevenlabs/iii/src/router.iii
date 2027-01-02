@@ -1,0 +1,131 @@
+// The router: who this provider is, the key it may use, and its list of models.
+
+/// This provider's name with the router, in `provider::elevenlabs::..` and in the router's configuration.
+const PROVIDER = "elevenlabs"
+const ELEVENLABS = "https://api.elevenlabs.io/v1"
+const KEY_NAME = "ELEVENLABS_API_KEY"
+const KEY_HEADER = "xi-api-key"
+const ROUTER_PATIENCE = 15000
+/// How long what the router said of the key and the address counts. It cannot be observed from here when somebody changes them.
+const RESOLVED_FOR = 30000
+
+enum Credential by "type" {
+  ApiKey "api_key" { key: String, .. }
+  Oauth "oauth" { access_token: String, .. }
+}
+/// `credential_source` is `secret` when somebody named one: when that is not there, the key of this process's environment does
+/// not take its place.
+type Resolved = { credential: Credential?, api_url: String?, credential_source: String?, .. }
+resource LastResolved = memory<{ at: Int, r: Resolved }>() aside
+/// What shows the router that this is the same provider as before. It is this worker's own, so it stays while `state` is away.
+resource Token = memory<String>() aside
+fn forget_resolved() { LastResolved.delete("") }
+
+fn token(): String? {
+  const t = Token.get("")
+  if t != None { return t }
+  const kept = call("state::get", { scope: "provider-elevenlabs", key: "registration_token" }) ?> { Ok(v) => v.string(), Err(_) => None }
+  kept ?> { Some(k) => { Token.set("", k) }, None => {} }
+  return kept
+}
+/// The key and the address, as the router has them.
+fn resolve(): Resolved throws Refusal {
+  const said = call("router::provider::resolve", { id: PROVIDER, token: token() }) with { timeout: ROUTER_PATIENCE }
+  const r = said.read<Resolved>() ?> { Some(r) => r, None => throw Failed { why: "router::provider::resolve says what this provider can not read: ${said.misread<Resolved>().or("")}" } }
+  if r.credential != None || r.credential_source == Some("secret") { return r }
+  const own = env("ELEVENLABS_API_KEY").map(k => k.trim()).filter(k => k != "")
+  return Resolved { ..r, credential: own.map(key => ApiKey { key }) }
+}
+/// The same, and the last answer as long as it counts.
+fn resolved(): Resolved throws Refusal {
+  const last = LastResolved.get("").filter(l => uptime() - l.at <= RESOLVED_FOR) ?> { Some(l) => { return l.r }, None => resolve()? }
+  LastResolved.set("", { at: uptime(), r: last })
+  return last
+}
+
+/// Where a call goes, and with which key. `base` has no `/` at its end.
+type Access = { base: String, key: String }
+/// The key, or the token of an account that signs in instead. Somebody pasted it, maybe with the end of its line.
+fn key_of(r: Resolved): String? = r.credential.map(c => c ?> { ApiKey { key } => key.trim(), Oauth { access_token } => access_token.trim() }).filter(k => k != "")
+fn base_of(r: Resolved): String = r.api_url.map(u => u.trim()).filter(u => u != "").or(ELEVENLABS).replace_match(r"/+$", "")
+fn access(): Access throws Refusal {
+  const r = resolved()?
+  const key = key_of(r) ?> { Some(k) => k, None => throw bad("not_configured", "no api_key in the llm-router entry for elevenlabs (set ELEVENLABS_API_KEY or paste the key in Settings)") }
+  return { base: base_of(r), key }
+}
+/// A request to it. `path` starts with `/`.
+fn request(to: Access, method: String, path: String, body: Bytes, kind: String? = None): Request throws Refusal {
+  const url = url_of("${to.base}${path}") ?> { Some(u) => u, None => throw bad("upstream", "the address of the service is not one") }
+  const key = [Header { name: KEY_HEADER, value: to.key }]
+  return { method, url, headers: kind ?> { Some(k) => key.concat([Header { name: "content-type", value: k }]), None => key }, body }
+}
+fn get(to: Access, path: String): Request throws Refusal = request(to, "GET", path, "".bytes())
+fn post_json(to: Access, path: String, body: Json): Request throws Refusal = request(to, "POST", path, body.text().bytes(), Some("application/json"))
+
+// ── being there
+
+type Declaration = {
+  id: String,
+  display_name: String,
+  icon_svg: String,
+  credential_env_var: String,
+  defaults: { api_url: String },
+  /// The router asks for the models again when somebody changes the key.
+  supports_model_listing: Bool,
+  supports_voice_listing: Bool,
+  /// Something to pick before the first list is there.
+  models: Model[],
+  worker_id: String,
+  token: String?,
+}
+/// Speech only, so it has no model for a conversation to start with.
+fn declaration(): Declaration = {
+  id: PROVIDER,
+  display_name: "ElevenLabs",
+  icon_svg: embed("icon.svg"),
+  credential_env_var: KEY_NAME,
+  defaults: { api_url: ELEVENLABS },
+  supports_model_listing: true,
+  supports_voice_listing: true,
+  models: known_models(),
+  worker_id: "provider-elevenlabs",
+  token: token(),
+}
+/// Tells the router who this is, and keeps the token that it gives.
+fn declare() throws Refusal {
+  const said = call("router::provider::register", declaration()) with { timeout: ROUTER_PATIENCE }
+  const fresh = said.get("registration_token").then(t => t.string()).filter(t => Some(t) != Token.get(""))
+  fresh ?> { Some(t) => keep_token(t), None => {} }
+}
+fn keep_token(t: String) throws Refusal {
+  let wait = 200
+  for i in 0..5 {
+    call("state::set", { scope: "provider-elevenlabs", key: "registration_token", value: t }) ?> { Ok(_) => { Token.set("", t); return }, Err(e) => { if i == 4 { throw e } } }
+    sleep(wait)
+    wait = min(wait * 2, 2000)
+  }
+}
+/// Until the router takes it: it can start after this worker. A token that it does not know does not change by itself, so
+/// each try is in the log for who has to clear it.
+fn declare_and_list() {
+  using t = turn("declare") then t.give()
+  let wait = 500
+  while true {
+    const why = declare() ?> { Ok(_) => break, Err(e) => e.message }
+    log.warn("the router did not take this provider; trying again", { why, in_ms: wait })
+    sleep(wait)
+    wait = min(wait * 2, 10000)
+  }
+  log.info("registered with llm-router")
+  refresh_models() ?> { Ok(r) => log.info("the models are listed", { count: r.count }), Err(e) => log.warn("the models could not be listed", { why: e.message }) }
+}
+fn start() { spawn declare_and_list() }
+
+/// Internal: re-declare with llm-router on every router::on-ready event (each router start).
+export fn on_router_ready(): { ok: Bool } metadata { internal: true } misread (why) => Failed { why } {
+  LastResolved.delete("")
+  Token.delete("")
+  declare_and_list() with { wait: false }
+  return { ok: true }
+}
+router::on-ready ~> on_router_ready

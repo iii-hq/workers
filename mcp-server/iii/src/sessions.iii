@@ -1,0 +1,354 @@
+// The sessions of MCP clients: who observes what, and what waits to be read.
+
+type Limits = { sessions: Int, observers: Int, buffered: Int, idle: Int }
+fn limits(): Limits = { sessions: settings().max_sessions, observers: settings().max_observers_per_session, buffered: settings().max_buffered_observations, idle: settings().session_idle_ttl_secs * 1000 }
+
+enum Delivery { Poll, Sse, Target { function_id: String } }
+fn delivery_name(d: Delivery): String = d ?> { Poll => "poll", Sse => "sse", Target { function_id: _ } => "target" }
+fn target_in(d: Delivery): String? = d ?> { Target { function_id } => Some(function_id), _ => None }
+type Request = { function_id: String?, filters: Json?, args: Json?, capture: String[]?, namespace: String?, max_observations: Whole?, expires_in_ms: Whole?, .. }
+type Observed = { id: String, function_id: String, filters: Json?, delivery: Delivery, received: Int, dropped: Int, limit: Int? }
+type Kept = { seq: Int, observer: String, observation: Json }
+/// What goes out on a stream. A gap: what a client missed is not there any more.
+enum Item { Event { id: Int, observation: Json }, Gap { after: Int, through: Int } }
+/// A write that runs. `covered`: a later stream has this item too.
+type Flight = { generation: Int, id: Int, prev: Int, covered: Bool }
+/// A write that was done, on which stream and as which of all.
+type Done = { generation: Int, order: Int }
+type Session = {
+  last_seen: Int, observers: Observed[], buffer: Kept[], dropped: Int, active_profile: String?,
+  /// The stream that is open, if any, is the last of them.
+  streaming: Bool, generation: Int,
+  sent_through: Int, sse_dropped_through: Int, in_flight: Flight[],
+  /// Items whose write failed, with the later writes of them, and the writes of all items.
+  unsent: Map<Int, Done[]>, written: Map<Int, Done[]>, writes: Int,
+}
+resource Sessions = memory<Session>() aside
+resource Counter = memory<Int>() aside
+enum SessionError { Says { why: String } says "${why}" }
+fn unknown(sid: String): SessionError = Says { why: "unknown session: ${sid}" }
+
+// ── a stream: what waits to be written, and who waits for it
+
+type Live = { items: Item[], bell: Turn?, closed: Bool }
+resource Lives = memory<Live>() aside
+fn live_key(sid: String, generation: Int): String = "${sid}/${generation}"
+fn is_open(sid: String, s: Session): Bool = s.streaming && Lives.get(live_key(sid, s.generation)) != None
+/// Puts it in the stream. One that is too far behind is closed: its client comes back and says what it has.
+fn push_live(sid: String, mut s: Session, item: Item) {
+  if !s.streaming { return }
+  const key = live_key(sid, s.generation)
+  const l = Lives.get(key) ?> { Some(l) => l, None => { s = Session { ..s, streaming: false }; return } }
+  if l.items.len() >= max(limits().buffered, 1) { close_live(key); s = Session { ..s, streaming: false }; return }
+  Lives.set(key, Live { ..l, items: l.items.concat([item]) })
+  ring(key)
+}
+fn ring(key: String) {
+  const l = Lives.get(key) ?> { Some(l) => l, None => { return } }
+  const bell = l.bell ?> { Some(b) => b, None => { return } }
+  Lives.set(key, Live { ..l, bell: None })
+  bell.give()
+}
+/// Nothing more comes; what waits is still written.
+fn close_live(key: String) {
+  Lives.get(key) ?> { Some(l) => Lives.set(key, Live { ..l, closed: true }), None => {} }
+  ring(key)
+}
+/// The next item, or None at the end.
+fn next_item(key: String): Item? {
+  while true {
+    const l = Lives.get(key) ?> { Some(l) => l, None => { return None } }
+    l.items.first() ?> { Some(i) => { Lives.set(key, Live { ..l, items: l.items.skip(1) }); return Some(i) }, None => {} }
+    if l.closed { return None }
+    Lives.set(key, Live { ..l, bell: Some(turn("bell ${key}")) })
+    turn("bell ${key}").give()
+  }
+}
+
+// ── sessions
+
+fn create_session(): String throws SessionError {
+  if Sessions.len() >= limits().sessions { throw Says { why: "this MCP server already has ${limits().sessions} sessions (max_sessions); end one with DELETE or wait for an idle one to end" } }
+  const id = uuid()
+  Sessions.set(id, { last_seen: uptime(), observers: [], buffer: [], dropped: 0, active_profile: None, streaming: false, generation: 0, sent_through: 0, sse_dropped_through: 0, in_flight: [], unsent: map(), written: map(), writes: 0 })
+  return id
+}
+/// Opens one. At the limit, the one that was seen least recently ends, but never one with an open stream.
+fn open_session(): { id: String, ended: String? } throws SessionError {
+  if Sessions.len() < limits().sessions { return { id: create_session()?, ended: None } }
+  const old = Sessions.keys().filter(id => Sessions.get(id).map(s => !is_open(id, s)).or(false)).min_by(id => Sessions.get(id).map(s => s.last_seen).or(0))
+  const ended = old ?> { Some(id) => id, None => throw Says { why: "this MCP server already has ${limits().sessions} sessions (max_sessions), each with an open stream; end one with DELETE" } }
+  end_session(ended)
+  return { id: create_session()?, ended: Some(ended) }
+}
+fn touch(sid: String): Bool {
+  const s = Sessions.get(sid) ?> { Some(s) => s, None => { return false } }
+  Sessions.set(sid, Session { ..s, last_seen: uptime() })
+  return true
+}
+fn set_profile(sid: String, profile: String) { Sessions.get(sid) ?> { Some(s) => Sessions.set(sid, Session { ..s, active_profile: Some(profile) }), None => {} } }
+fn end_session(sid: String): Bool {
+  const s = Sessions.get(sid) ?> { Some(s) => s, None => { return false } }
+  Sessions.delete(sid)
+  close_live(live_key(sid, s.generation))
+  for o in s.observers { unwatch(o.id) }
+  return true
+}
+fn end_idle(): Int {
+  let n = 0
+  for id in Sessions.keys() { if Sessions.get(id).map(s => uptime() - s.last_seen > limits().idle).or(false) && end_session(id) { n += 1 } }
+  return n
+}
+fn seen(sid: String): Session throws SessionError {
+  if !touch(sid) { throw unknown(sid) }
+  return Sessions.get(sid) ?> { Some(s) => s, None => throw unknown(sid) }
+}
+
+// ── observers
+
+const CAPTURES = ["input", "output", "error", "caller", "metadata"]
+/// An observer that had all that it asked for, and has nothing left to read.
+fn is_complete(s: Session, o: Observed): Bool {
+  if state_of(o.id) != "disposed" || s.buffer.any(k => k.observer == o.id) { return false }
+  return o.delivery ?> { Target { function_id: _ } => true, _ => o.limit.map(m => o.received >= m).or(false) }
+}
+fn add_observer(sid: String, r: Request, delivery: Delivery): Json throws SessionError {
+  const function_id = r.function_id.or("").trim()
+  if function_id == "" { throw Says { why: "function_id is required" } }
+  const to = delivery ?> { Target { function_id } => Target { function_id: function_id.trim() }, d => d }
+  if target_in(to) == Some("") { throw Says { why: "target_function_id must name a function" } }
+  let s = seen(sid)?
+  if s.observers.len() >= limits().observers { s = Session { ..s, observers: s.observers.filter(o => !is_complete(s, o)) }; Sessions.set(sid, s) }
+  if s.observers.len() >= limits().observers { throw Says { why: "this session already has ${limits().observers} observers (max_observers_per_session). Remove an observer if available or end the session to release all observers." } }
+  r.capture.or([]).find(c => !CAPTURES.contains(c)) ?> { Some(c) => throw Says { why: "observe refused: INVALID_ARGS: unknown capture `${c}`; use ${CAPTURES.join(", ")}" }, None => {} }
+  const limit = r.max_observations.filter(n => n > 0).map(n => int(n))
+  const id = watch(source_of(function_id, r), target_in(to).or(SINK), policy_of_watch(limit, r.expires_in_ms.filter(n => n > 0).map(n => int(n))))
+  Sessions.set(sid, Session { ..s, observers: s.observers.concat([{ id, function_id, filters: some_json(r.filters), delivery: to, received: 0, dropped: 0, limit }]) })
+  trouble_of(id, within: 5000) ?> {
+    Some(e) if state_of(id) != "disposed" => {
+      forget(sid, id)
+      unwatch(id)
+      throw Says { why: "observe refused: ${said_by(e)}" }
+    }
+    _ => {}
+  }
+  const all: Json = { observer_id: id, function_id, state: state_of(id), delivery: delivery_name(to) }
+  const more: Json = { target_function_id: target_in(to) }
+  return more.over(all)
+}
+fn source_of(function_id: String, r: Request): Json {
+  let all: Map<String, Json> = map()
+  all.set("function_id", function_id)
+  r.namespace.filter(n => n != "") ?> { Some(n) => all.set("namespace", n), None => {} }
+  some_json(r.args) ?> { Some(a) => all.set("args", a), None => {} }
+  some_json(r.filters) ?> { Some(f) => all.set("filters", f), None => {} }
+  r.capture ?> { Some(c) => all.set("capture", c), None => {} }
+  return all
+}
+fn policy_of_watch(limit: Int?, expires: Int?): Json = { max_fires: limit, expires_in_ms: expires }
+/// Takes it out of its session, and gives how much of it nobody read.
+fn forget(sid: String, id: String): Int? {
+  const s = Sessions.get(sid) ?> { Some(s) => s, None => { return None } }
+  if !s.observers.any(o => o.id == id) { return None }
+  const buffer = s.buffer.filter(k => k.observer != id)
+  Sessions.set(sid, Session { ..s, observers: s.observers.filter(o => o.id != id), buffer })
+  return Some(s.buffer.len() - buffer.len())
+}
+fn remove_observer(sid: String, id: String): Json throws SessionError {
+  seen(sid)?
+  const discarded = forget(sid, id) ?> { Some(n) => n, None => throw Says { why: "unknown observer: ${id}" } }
+  unwatch(id)
+  return { observer_id: id, removed: true, discarded }
+}
+fn list_observers(sid: String): Json throws SessionError {
+  const s = seen(sid)?
+  return s.observers.map(o => shown_observer(s, o))
+}
+fn shown_observer(s: Session, o: Observed): Json {
+  const all: Json = { observer_id: o.id, function_id: o.function_id, delivery: delivery_name(o.delivery), state: state_of(o.id), buffered: s.buffer.count(k => k.observer == o.id), received: o.received, dropped: o.dropped }
+  const more: Json = { target_function_id: target_in(o.delivery), filters: o.filters }
+  return more.over(all)
+}
+fn some_json(v: Json?): Json? = v.filter(x => x != null)
+
+// ── observations
+
+/// An observation goes to the session of its observer, and nowhere when it is not what that one observes.
+fn deliver(observation: Json): Bool {
+  const id = word_of(observation, "observer_id")
+  const sid = Sessions.keys().find(k => Sessions.get(k).map(s => s.observers.any(o => o.id == id)).or(false)) ?> { Some(k) => k, None => { return false } }
+  let s = Sessions.get(sid) ?> { Some(s) => s, None => { return false } }
+  const o = s.observers.find(o => o.id == id) ?> { Some(o) => o, None => { return false } }
+  if observation.get("function_id").then(f => f.string()).map(f => f != o.function_id).or(false) { return false }
+  if delivery_name(o.delivery) == "target" { return false }
+  const seq = Counter.get("").or(0) + 1
+  Counter.set("", seq)
+  s = with_observer(s, id, o => Observed { ..o, received: o.received + 1 })
+  if o.delivery == Sse { push_live(sid, mut s, Event { id: seq, observation }) }
+  s = Session { ..s, buffer: s.buffer.concat([{ seq, observer: id, observation }]) }
+  while s.buffer.len() > limits().buffered { drop_oldest(mut s) }
+  Sessions.set(sid, s)
+  return true
+}
+fn with_observer(s: Session, id: String, f: (Observed) => Observed): Session = Session { ..s, observers: s.observers.map(o => if o.id == id { f(o) } else { o }) }
+fn is_sse(s: Session, id: String): Bool = s.observers.any(o => o.id == id && o.delivery == Sse)
+fn drop_oldest(mut s: Session) {
+  const k = s.buffer[0]
+  s = Session { ..s, buffer: s.buffer.skip(1) }
+  let lost = true
+  if is_sse(s, k.observer) {
+    // One that a stream wrote is not lost.
+    lost = s.unsent.has(k.seq) || k.seq > s.sent_through
+    s = Session { ..s, sse_dropped_through: max(s.sse_dropped_through, k.seq), unsent: s.unsent.filter((i, d) => i != k.seq), written: s.written.filter((i, d) => i != k.seq) }
+  } else { s = Session { ..s, dropped: s.dropped + 1 } }
+  if lost { s = with_observer(s, k.observer, o => Observed { ..o, dropped: o.dropped + 1 }) }
+}
+/// Reads and takes away what waits for one poll observer, or for all of them.
+fn poll(sid: String, id: String?, most: Int): Json throws SessionError {
+  const s = seen(sid)?
+  id ?> { Some(id) => may_poll(s, id)?, None => {} }
+  const max_ = if most <= 0 { 50 } else { most }
+  let observations: Json[] = []
+  let kept: Kept[] = []
+  let remaining = 0
+  for k in s.buffer {
+    const wanted = !is_sse(s, k.observer) && (id == None || id == Some(k.observer))
+    if wanted && observations.len() < max_ { observations.push(k.observation); continue }
+    if wanted { remaining += 1 }
+    kept.push(k)
+  }
+  Sessions.set(sid, Session { ..s, buffer: kept, dropped: 0 })
+  return { observations, remaining, dropped: s.dropped }
+}
+fn may_poll(s: Session, id: String) throws SessionError {
+  const o = s.observers.find(o => o.id == id) ?> { Some(o) => o, None => throw Says { why: "unknown observer: ${id}" } }
+  if o.delivery == Poll { return }
+  throw Says { why: "observer ${id} does not buffer for polling: it was created with ${if o.delivery == Sse { "iii_observations_sse (its observations arrive on the SSE stream)" } else { "a target_function_id (the engine runs that function instead)" }}" }
+}
+
+// ── a stream of a session
+
+/// Opens the stream of a session, in place of the one before, with what its client does not have yet.
+fn attach(sid: String, last: Int?): { backlog: Item[], generation: Int } throws SessionError {
+  let s = seen(sid)?
+  last ?> { Some(l) => confirm(mut s, l), None => {} }
+  const after = last.or(s.sent_through)
+  let backlog: Item[] = []
+  if s.sse_dropped_through > after { backlog.push(Gap { after, through: s.sse_dropped_through }) }
+  let ids: Int[] = []
+  for k in s.buffer { if (k.seq > after || s.unsent.has(k.seq)) && is_sse(s, k.observer) { backlog.push(Event { id: k.seq, observation: k.observation }); ids.push(k.seq) } }
+  close_live(live_key(sid, s.generation))
+  const generation = s.generation + 1
+  Lives.set(live_key(sid, generation), { items: [], bell: None, closed: false })
+  Sessions.set(sid, Session { ..s, in_flight: s.in_flight.map(f => Flight { ..f, covered: ids.contains(f.id) }), streaming: true, generation })
+  return { backlog, generation }
+}
+/// The client says that it has an item, so it has what the streams that could give it wrote until then.
+fn confirm(mut s: Session, last: Int) {
+  let sources: { generation: Int, order: Int? }[] = []
+  for d in s.written.get(last).or([]) { sources.push({ generation: d.generation, order: Some(d.order) }) }
+  for f in s.in_flight { if f.id == last { sources.push({ generation: f.generation, order: None }) } }
+  if sources.is_empty() { return }
+  s = Session { ..s, unsent: s.unsent.filter((i, writes) => !sources.all(x => writes.any(w => w.generation == x.generation && x.order.map(o => w.order <= o).or(true)))) }
+}
+/// Before an item is written. False when another stream took over.
+fn claim(sid: String, generation: Int, id: Int?): Bool {
+  const s = Sessions.get(sid) ?> { Some(s) => s, None => { return false } }
+  if s.generation != generation { return false }
+  id ?> {
+    Some(i) => Sessions.set(sid, Session { ..s, in_flight: s.in_flight.filter(f => f.generation != generation).concat([{ generation, id: i, prev: s.sent_through, covered: false }]), sent_through: max(s.sent_through, i) })
+    None => {}
+  }
+  return true
+}
+/// After it. What could not be written goes to the stream that is open now, when that one does not have it.
+fn finish(sid: String, generation: Int, id: Int, done: Bool) {
+  let s = Sessions.get(sid) ?> { Some(s) => s, None => { return } }
+  const f = s.in_flight.find(f => f.generation == generation && f.id == id) ?> { Some(f) => f, None => { return } }
+  s = Session { ..s, in_flight: s.in_flight.filter(x => x != f) }
+  if done {
+    const d = Done { generation, order: s.writes + 1 }
+    s = Session { ..s, writes: d.order, written: with_done(s.written, id, d), unsent: if s.unsent.has(id) { with_done(s.unsent, id, d) } else { s.unsent } }
+  } else {
+    let unsent = s.unsent
+    if !unsent.has(id) { unsent.set(id, []) }
+    s = Session { ..s, sent_through: if s.sent_through == id { f.prev } else { s.sent_through }, unsent }
+    if s.generation != generation && !f.covered { s.buffer.find(k => k.seq == id) ?> { Some(k) => push_live(sid, mut s, Event { id, observation: k.observation }), None => {} } }
+  }
+  Sessions.set(sid, s)
+}
+fn with_done(all: Map<Int, Done[]>, id: Int, d: Done): Map<Int, Done[]> {
+  let m = all
+  m.set(id, m.get(id).or([]).concat([d]))
+  return m
+}
+
+// ── tests
+
+fn test_session(buffered: Int = 500): String {
+  InForce.set("", Settings { ..DEFAULTS, max_buffered_observations: Whole(buffered), max_observers_per_session: 2, max_sessions: 2 })
+  return create_session() ?> { Ok(id) => id, Err(_) => "" }
+}
+fn test_observer(sid: String, id: String, delivery: Delivery) {
+  Watches.set(id, { id, frame: null, state: "active", code: "", why: "" })
+  Sessions.get(sid) ?> { Some(s) => Sessions.set(sid, Session { ..s, observers: s.observers.concat([{ id, function_id: "a::f", filters: None, delivery, received: 0, dropped: 0, limit: None }]) }), None => {} }
+}
+fn test_seen(id: String, n: Int): Json = { observer_id: id, function_id: "a::f", input: n }
+fn ids_of(items: Item[]): Int[] = items.map(i => i ?> { Event { id, observation: _ } => id, Gap { after: _, through } => 0 - through })
+test "what is observed waits for who polls" {
+  const sid = test_session(buffered: 2)
+  test_observer(sid, "p", Poll)
+  test_observer(sid, "s", Sse)
+  expect !deliver({ observer_id: "nobody" })
+  expect !deliver({ observer_id: "p", function_id: "b::f" })
+  for n in 1..4 { deliver(test_seen("p", n)) }
+  expect poll(sid, Some("s"), 1) throws Says
+  expect poll(sid, Some("x"), 1) throws Says
+  expect poll(sid, None, 1) == { observations: [test_seen("p", 2)], remaining: 1, dropped: 1 }
+  expect poll(sid, Some("p"), 0) == { observations: [test_seen("p", 3)], remaining: 0, dropped: 0 }
+  deliver(test_seen("p", 4))
+  expect remove_observer(sid, "p") == { observer_id: "p", removed: true, discarded: 1 }
+  expect remove_observer(sid, "p") throws Says
+}
+test "a client that comes back gets all that it does not have" {
+  const sid = test_session(buffered: 3)
+  test_observer(sid, "s", Sse)
+  deliver(test_seen("s", 1))
+  const a = attach(sid, None)
+  expect ids_of(a.backlog) == [1]
+  expect claim(sid, a.generation, Some(1))
+  finish(sid, a.generation, 1, true)
+  // Written, and nobody says that it came.
+  expect ids_of(attach(sid, None).backlog) == []
+  expect ids_of(attach(sid, Some(0)).backlog) == [1]
+  expect !claim(sid, a.generation, Some(1))
+  for n in 2..6 { deliver(test_seen("s", n)) }
+  expect ids_of(attach(sid, Some(1)).backlog) == [-2, 3, 4, 5]
+}
+test "a write that fails is for the next stream" {
+  const sid = test_session()
+  test_observer(sid, "s", Sse)
+  deliver(test_seen("s", 1))
+  const a = attach(sid, None)
+  claim(sid, a.generation, Some(1))
+  // The next stream comes while that write still runs, and its client does not know of the item.
+  const b = attach(sid, None)
+  expect ids_of(b.backlog) == []
+  finish(sid, a.generation, 1, false)
+  const got = next_item(live_key(sid, b.generation)).map(i => ids_of([i]))
+  expect got == Some([1])
+  expect ids_of(attach(sid, None).backlog) == [1]
+}
+test "room for one more session" {
+  const a = test_session()
+  sleep(5)
+  const b = create_session()?
+  expect create_session() throws Says
+  attach(a, None)?
+  const c = open_session()?
+  expect c.ended == Some(b)
+  attach(c.id, None)?
+  expect open_session() throws Says
+  sleep(1800001)
+  expect end_idle() == 2 && Sessions.len() == 0
+}

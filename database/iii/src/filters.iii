@@ -1,0 +1,239 @@
+// Filters and sorts as a caller names them, and the SQL of each driver for them. A value is always a parameter, and a name
+// is always quoted.
+
+enum FilterOp {
+  Contains "contains", NotContains "not_contains", Equals "equals", NotEquals "not_equals", StartsWith "starts_with", EndsWith "ends_with"
+  Gt "gt", Gte "gte", Lt "lt", Lte "lte"
+  /// Inclusive range; needs both `value` and `value2`.
+  Between "between"
+  IsTrue "is_true", IsFalse "is_false", IsNull "is_null", IsNotNull "is_not_null"
+  /// NULL or the empty string. Distinct from `is_null` on purpose.
+  IsEmpty "is_empty"
+  /// Set membership, over `values`.
+  In "in"
+  NotIn "not_in"
+}
+type FilterSpec = {
+  /// The column (ignored with `raw`).
+  column: String?,
+  /// The operator (ignored with `raw`; required otherwise).
+  op: FilterOp?,
+  /// A SQL boolean expression in the driver's dialect (`price > 10 AND name ILIKE 'a%'`), ANDed with the other filters inside its own parentheses. One expression only: no `;`, no comments, no unbalanced parentheses, no placeholders — and it runs read-only, like `database::query`.
+  raw: String?,
+  value: Json?,
+  /// Upper bound for `between`.
+  value2: Json?,
+  /// Operands for `in` / `not_in`.
+  values: Json[]?,
+  /// Postgres only. Rejected elsewhere rather than silently ignored.
+  case_sensitive: Bool?,
+  /// Kept in the list but not applied.
+  disabled: Bool?,
+  ..
+}
+enum Direction { Asc "asc", Desc "desc" }
+enum NullsPosition { First "first", Last "last" }
+/// Type-aware sort modes, applied server-side over the whole table.
+enum SortMode {
+  Usual "default"
+  /// `item2` before `item10`.
+  Natural_ "natural"
+  Length_ "length", AbsoluteValue "absolute_value", Random "random"
+}
+type SortSpec = { column: String, direction: Direction?, nulls: NullsPosition?, mode: SortMode?, .. }
+
+/// The name, quoted for the driver, so that no name ends its quotes.
+fn quote_name(driver: Driver, name: String): String = if driver == Mysql { "`${name.replace("`", "``")}`" } else { "\"${name.replace("\"", "\"\"")}\"" }
+/// Only postgres has a schema above the table.
+fn quote_table(driver: Driver, schema: String?, table: String): String = schema ?> {
+  Some(s) if driver == Postgres => "${quote_name(driver, s)}.${quote_name(driver, table)}"
+  _ => quote_name(driver, table)
+}
+fn mark(driver: Driver, n: Int): String = if driver == Postgres { "$${n}" } else { "?" }
+fn escape_like(s: String): String = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+/// `sql` is the expression without its `WHERE`, and empty without filters.
+type Where = { sql: String, params: Json[] }
+fn where_of(driver: Driver, filters: FilterSpec[], types: Map<String, String>?): Where throws DbError {
+  let params: Json[] = []
+  let parts: String[] = []
+  for f in filters {
+    if f.disabled.or(false) { continue }
+    if f.raw != None {
+      check_raw_filter(driver, f.raw.or(""))
+      parts.push("(${f.raw.or("").trim()})")
+      continue
+    }
+    parts.push(one_filter(driver, f, types, mut params))
+  }
+  return { sql: parts.join(" AND "), params }
+}
+fn needs(f: FilterSpec, op: FilterOp): String? = op ?> {
+  IsTrue | IsFalse | IsNull | IsNotNull | IsEmpty => None
+  In | NotIn => if f.values.or([]).len() == 0 { Some("at least one value in `values`") } else { None }
+  _ => if f.value == None { Some("`value`") } else if op == Between && f.value2 == None { Some("both `value` and `value2`") } else { None }
+}
+fn is_like(op: FilterOp): Bool = op == Contains || op == NotContains || op == StartsWith || op == EndsWith
+
+fn one_filter(driver: Driver, f: FilterSpec, types: Map<String, String>?, mut params: Json[]): String throws DbError {
+  const column = f.column.or("")
+  const op = f.op ?> { Some(op) => op, None => throw invalid_param(0, "filter on `${column}` needs `op` (or `raw` for a SQL expression)") }
+  if column.trim() == "" { throw invalid_param(0, "filter is missing a column") }
+  if types.map(t => t.get(column) == None).or(false) { throw invalid_param(0, "the table has no column `${column}`") }
+  const missing = needs(f, op)
+  if missing != None { throw invalid_param(0, "filter on `${column}` needs ${missing.or("")}") }
+  if f.case_sensitive != None && !(driver == Postgres && is_like(op)) { throw invalid_param(0, "case_sensitive applies only to postgres pattern operators; elsewhere it is determined by the column collation") }
+
+  const col = quote_name(driver, column)
+  const cast = if driver == Postgres { types.then(t => t.get(column)).filter(t => can_cast_to(t)) } else { None }
+  const as_text = if cast.map(t => !is_text_type(t)).or(false) { "CAST(${col} AS TEXT)" } else { col }
+  const value = f.value.or(null)
+  return op ?> {
+    IsNull => "${col} IS NULL"
+    IsNotNull => "${col} IS NOT NULL"
+    IsTrue => "${col} = TRUE"
+    IsFalse => "${col} = FALSE"
+    IsEmpty => "(${col} IS NULL OR ${as_text} = '')"
+    In => "${col} IN (${bind_all(driver, f.values.or([]), cast, mut params)})"
+    NotIn => "(${col} IS NULL OR ${col} NOT IN (${bind_all(driver, f.values.or([]), cast, mut params)}))"
+    Between => {
+      const low = bind(driver, value, cast, mut params)
+      const high = bind(driver, f.value2.or(null), cast, mut params)
+      "${col} BETWEEN ${low} AND ${high}"
+    }
+    Contains | NotContains | StartsWith | EndsWith => {
+      const text = escape_like(comparable(value, column))
+      const pattern = if op == StartsWith { "${text}%" } else if op == EndsWith { "%${text}" } else { "%${text}%" }
+      params.push(pattern)
+      const like = if driver == Postgres && !f.case_sensitive.or(false) { "ILIKE" } else { "LIKE" }
+      const match = "${as_text} ${like} ${mark(driver, params.len())} ESCAPE ${like_escape(driver)}"
+      if op == NotContains { "(${col} IS NULL OR NOT (${match}))" } else { match }
+    }
+    Equals => "${col} = ${bind(driver, value, cast, mut params)}"
+    NotEquals => "${col} <> ${bind(driver, value, cast, mut params)}"
+    Gt => "${col} > ${bind(driver, value, cast, mut params)}"
+    Gte => "${col} >= ${bind(driver, value, cast, mut params)}"
+    Lt => "${col} < ${bind(driver, value, cast, mut params)}"
+    Lte => "${col} <= ${bind(driver, value, cast, mut params)}"
+  }
+}
+fn like_escape(driver: Driver): String = if driver == Mysql { r"'\\'" } else { r"'\'" }
+fn bind_all(driver: Driver, values: Json[], cast: String?, mut params: Json[]): String {
+  let marks: String[] = []
+  for v in values { marks.push(bind(driver, v, cast, mut params)) }
+  return marks.join(", ")
+}
+/// With a type, postgres reads the value from its text with the type's own input function, exactly.
+fn bind(driver: Driver, value: Json, cast: String?, mut params: Json[]): String {
+  params.push(if cast == None { value } else { as_cast_text(value) })
+  return cast ?> { Some(t) => "${mark(driver, params.len())}::text::${t}", None => mark(driver, params.len()) }
+}
+fn as_cast_text(v: Json): Json = v ?> { Text(_) | Null => v, _ => v.text() }
+fn comparable(v: Json, column: String): String throws DbError = v ?> {
+  Text(s) => s
+  Int(_) | Float(_) | Bool(_) => v.text()
+  _ => throw invalid_param(0, "filter on `${column}` needs a text-comparable value")
+}
+/// A type of the catalog that can follow `::`.
+fn can_cast_to(t: String): Bool = t != "" && t.len() <= 200 && t.matches("^[\\p{L}\\p{N} _.\"\\[\\](),]+\$")
+fn is_text_type(t: String): Bool {
+  const s = t.lower()
+  return ["text", "name", "citext"].contains(s) || s.starts_with("character") || s.starts_with("varchar") || s.starts_with("char")
+}
+
+fn raw_refused(why: String): DbError = invalid_param(0, "raw filter refused: ${why}")
+/// Whether a raw filter is ONE expression that stays inside the parentheses that it is wrapped in. Its quotes are read as the
+/// driver reads them, so nothing hides inside of one. This is the outer wall: the inner one is that it runs as a read.
+fn check_raw_filter(driver: Driver, raw: String) throws DbError {
+  const s = raw.trim()
+  if s == "" { throw raw_refused("it is empty") }
+  if s.len() > 4096 { throw raw_refused("longer than 4096 characters") }
+  if s.contains(NUL) { throw raw_refused("it contains a NUL byte") }
+  let i = 0
+  let depth = 0
+  while i < s.len() {
+    const c = s.byte(i)
+    const next = byte_at(s, i + 1)
+    if c == QUOTE || c == DOUBLE_QUOTE || c == BACKTICK && driver != Postgres || c == 91 && driver == Sqlite {
+      i = raw_quoted(driver, s, i)
+      continue
+    }
+    if c == DOLLAR && driver == Postgres && !is_name_byte(byte_at(s, i - 1)) { i = raw_dollar(s, i); continue }
+    if c == SEMICOLON { throw raw_refused("`;` would start another statement") }
+    if c == DASH && next == DASH { throw raw_refused("comments (`--`) are not allowed") }
+    if c == SLASH && next == STAR { throw raw_refused("comments (`/* */`) are not allowed") }
+    if c == HASH && driver == Mysql { throw raw_refused("comments (`#`) are not allowed") }
+    if c == 63 && driver != Postgres { throw raw_refused("placeholders (?) are not allowed; write the value") }
+    if c == 40 { depth += 1 }
+    if c == 41 {
+      if depth == 0 { throw raw_refused("a `)` closes a parenthesis the filter did not open") }
+      depth -= 1
+    }
+    i += 1
+  }
+  if depth != 0 { throw raw_refused("a `(` is never closed") }
+}
+/// Past the quoted part that starts there. Where the settings of a server decide what a backslash in it means, it is refused.
+fn raw_quoted(driver: Driver, s: String, at: Int): Int throws DbError {
+  const open = s.byte(at)
+  const close = if open == 91 { 93 } else { open }
+  const before = byte_at(s, at - 1)
+  const in_e = driver == Postgres && open == QUOTE && (before == 101 || before == 69) && !(is_letter(byte_at(s, at - 2)) || is_digit(byte_at(s, at - 2)) || byte_at(s, at - 2) == 95)
+  const unsure = open == QUOTE && driver != Sqlite && !in_e || open == DOUBLE_QUOTE && driver == Mysql
+  let i = at + 1
+  while i < s.len() {
+    const c = s.byte(i)
+    if c == BACKSLASH && in_e { i += 2; continue }
+    if c == BACKSLASH && unsure { throw raw_refused("a backslash inside a quoted value is ambiguous here (its meaning depends on server settings); use another character") }
+    if c != close { i += 1; continue }
+    if byte_at(s, i + 1) != close { return i + 1 }
+    i += 2
+  }
+  throw raw_refused("a quoted value or identifier is not closed")
+}
+fn raw_dollar(s: String, at: Int): Int throws DbError {
+  if is_digit(byte_at(s, at + 1)) { throw raw_refused("placeholders ($1) are not allowed; write the value") }
+  const tag = at + 1 + run_of(s, at + 1, c => is_letter(c) || is_digit(c) || c == 95)
+  if byte_at(s, tag) != DOLLAR { return at + 1 }
+  const open = s.slice(at, tag + 1)
+  return s.slice_from(tag + 1).index_of(open) ?> { Some(n) => tag + 1 + n + open.len(), None => throw raw_refused("a dollar-quoted value is not closed") }
+}
+
+/// What follows `ORDER BY`, and "" without sorts. A mode that a driver can not do is plain ordering.
+fn order_of(driver: Driver, sorts: SortSpec[]): String throws DbError {
+  if sorts.any(s => s.column.trim() == "") { throw invalid_param(0, "sort is missing a column") }
+  return sorts.map(s => one_sort(driver, s)).join(", ")
+}
+fn one_sort(driver: Driver, s: SortSpec): String {
+  const col = quote_name(driver, s.column)
+  const by = s.mode.or(Usual) ?> {
+    Usual => col
+    Length_ => if driver == Mysql { "CHAR_LENGTH(${col})" } else { "LENGTH(${col})" }
+    AbsoluteValue => "ABS(${col})"
+    Random => if driver == Mysql { "RAND()" } else { "RANDOM()" }
+    Natural_ => if driver == Postgres { "regexp_replace(${col}, '\\d+', lpad(substring(${col} from '\\d+'), 12, '0'))" } else { col }
+  }
+  const term = "${by} ${if s.direction.or(Asc) == Asc { "ASC" } else { "DESC" }}"
+  return s.nulls ?> {
+    None => term
+    Some(n) => if driver == Mysql { "${col} IS NOT NULL = ${if n == First { 1 } else { 0 }}, ${term}" } else { "${term} NULLS ${if n == First { "FIRST" } else { "LAST" }}" }
+  }
+}
+
+fn refuses_raw(driver: Driver, raw: String): Bool = check_raw_filter(driver, raw) ?> { Ok(_) => false, Err(_) => true }
+test "a raw filter stays in its parentheses" {
+  check_raw_filter(Postgres, "a = 'x;--' AND (b > 1 OR c = $q$ ) $q$) AND d = E'\\'' AND a$b = 1")
+  check_raw_filter(Sqlite, "[a;b] = 'x\\' OR \"a\"\"b\" = 1")
+  for bad in ["1) OR (1=1", "a = 1; DROP TABLE t", "a = 1 -- x", "a /* x */ = 1", "(a = 1", "a = 'x", "a = $1", "a = $q$ x", r"a = 'x\'"] { expect refuses_raw(Postgres, bad) }
+  for bad in ["a = ?", "a = 1 # x", "a = \"x\\\""] { expect refuses_raw(Mysql, bad) }
+}
+test "filters become SQL of the driver" {
+  let types: Map<String, String> = map()
+  types.set("price", "numeric(10,2)")
+  const typed = where_of(Postgres, [{ column: "price", op: Gt, value: 10.5 }, { column: "price", op: Contains, value: "5%" }], Some(types))
+  expect typed.sql == "\"price\" > \$1::text::numeric(10,2) AND CAST(\"price\" AS TEXT) ILIKE \$2 ESCAPE '\\'"
+  expect typed.params == ["10.5", "%5\\%%"]
+  const two: Json[] = [1, 2]
+  expect where_of(Mysql, [{ column: "a`b", op: NotIn, values: two }], None).sql == "(`a``b` IS NULL OR `a``b` NOT IN (?, ?))"
+  expect order_of(Mysql, [{ column: "a", nulls: Last }]) == "`a` IS NOT NULL = 0, `a` ASC"
+}

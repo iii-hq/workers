@@ -1,0 +1,93 @@
+// Who calls: the person, an agent or another worker. A client chooses its name, so this is a courtesy to the person, and not a
+// permission.
+
+/// How the names of the person's apps begin: the iii app on Android, on iPhone, iPad and Mac, the one for desktops, and a page in
+/// a browser, which the ADE is. The voice worker knows them by the same.
+const APPS = ["ide-android-", "ide-apple-", "iii-desktop-", "browser:"]
+/// The workers that run an agent's code, and the iii CLI. What they run may have a name of its own after a colon:
+/// `sandbox-code-runner:run`, `iii-cli:call`.
+const AGENTS = ["code-runner", "sandbox-code-runner", "iii-cli"]
+/// The harness of a chat is known quickly or not at all: nobody waits for it.
+const ASK_CALLER = 2000
+/// Characters in a chat's id.
+const MAX_SESSION = 200
+
+/// `session`: the agent's chat, as far as it is known.
+type Calling = { who: Who, session: String? }
+/// What the harness writes in the metadata of a call it makes for an agent.
+type Stamp = { __harness_session: Json?, .. }
+
+/// An agent by its mark, or because it says its chat. None: neither.
+fn marked(stamp: Json?, said_: String?): Calling? throws No {
+  const session = said_.map(s => s.trim()).filter(s => s != "")
+  if session.map(s => s.char_count() > MAX_SESSION || s.matches(r"\s")).or(false) { throw bad_op("session_id is no chat's id") }
+  const mark = stamp.filter(s => s != null)
+  const own = mark.then(m => m.string())
+  if own != None && session != None && own != session { throw bad_op("session_id is another chat's; leave it out, yours is known") }
+  if mark == None && session == None { return None }
+  return Some(Calling { who: Agent, session: own ?> { Some(s) => Some(s), None => session } })
+}
+/// The mark for a call made on this caller's behalf: a worker that keeps something from agents keeps it from them here too.
+fn mark_of(c: Calling): Json? = if c.who == Agent { Some({ __harness_session: c.session ?> { Some(s) => json_text(s), None => true } }) } else { None }
+
+/// Who a connection called `name` is.
+fn who_is(name: String?): Who {
+  const n = name ?> { Some(n) => n, None => { return Worker } }
+  // `<host>:<process id>` is what the SDK calls a program that gave no name. `iii call` is one when telemetry is off, and so is a
+  // script. A person types the first now and then; an agent does all day.
+  if AGENTS.contains(n.before(":")) || n.after(":").matches(r"^[0-9]{1,7}$") { return Agent }
+  return if APPS.any(a => n.starts_with(a)) { Person } else { Worker }
+}
+/// Who made the call that is served, which says the chat `said_`.
+fn calling(said_: String?): Calling throws No {
+  const m: Stamp? = metadata()
+  const agent = marked(m.then(s => s.__harness_session), said_)
+  agent ?> { Some(a) => { return a }, None => {} }
+  const c = caller()
+  const name = c.then(c => c.worker_name) ?> { Some(n) => Some(n), None => c.then(c => c.worker_id).then(id => name_of_connection(id)) }
+  return { who: who_is(name), session: None }
+}
+/// The name of a connection that had none when it called: the first call of a program can overtake its name. The engine lists the
+/// connections that say their process id, which a phone's does not. One that stays without a name is nobody known here.
+fn name_of_connection(id: String): String? {
+  for look in 0..3 {
+    if look > 0 { sleep(50) }
+    const all: Json = call("engine::workers::list", {}) with { timeout: ASK_CALLER } ?> { Ok(a) => a, Err(_) => { return None } }
+    const name = all.get("workers").or([]).items().find(w => field(w, "id") == id).then(w => string_at(w, "name"))
+    if name != None { return name }
+  }
+  return None
+}
+
+/// Which harness each chat runs in.
+resource Harnesses = memory<String>() aside
+/// `c` as a change names it, on `device`.
+fn by_of(c: Calling, device: DeviceName?): By = { kind: c.who, device, session_id: c.session, harness: c.session.then(s => harness_of_chat(s)) }
+fn harness_of_chat(session: String): String? {
+  Harnesses.get(session) ?> { Some(h) => { return Some(h) }, None => {} }
+  const a: Json = call("session::get", { session_id: session }) with { timeout: ASK_CALLER } ?> { Ok(a) => a, Err(_) => { return None } }
+  const harness = a.get("meta").then(m => harness_in(m))?
+  // Chats come and go for as long as the worker runs.
+  if Harnesses.len() >= 1000 { for k in Harnesses.keys() { Harnesses.delete(k) } }
+  Harnesses.set(session, harness)
+  return Some(harness)
+}
+/// The harness of a chat, as `session-manager` reads it. None: there is no such chat.
+fn harness_in(meta: Json): String? {
+  meta ?> { Object(_) => {}, _ => { return None } }
+  return Some([string_at(meta, "harness"), meta.get("metadata").then(m => string_at(m, "agent"))].compact().filter(h => h != "").first().or("iii"))
+}
+
+test "who a connection is" {
+  for n in ["iii-cli:call", "sandbox-code-runner:run", "code-runner", "mac.local:4711"] { expect who_is(Some(n)) == Agent }
+  for n in ["ide-apple-1", "browser:tab", "iii-desktop-x"] { expect who_is(Some(n)) == Person }
+  for n in ["cron", "host:12345678", "my-ide-apple-1"] { expect who_is(Some(n)) == Worker }
+  expect who_is(None) == Worker
+}
+test "an agent says its chat, and never another's" {
+  expect marked(None, None) == None
+  expect marked(Some("s-1"), None) == Some(Calling { who: Agent, session: Some("s-1") })
+  expect marked(Some(true), Some("s-2")) == Some(Calling { who: Agent, session: Some("s-2") })
+  expect marked(Some("s-1"), Some("s-2")) throws No
+  expect marked(None, Some("a b")) throws No
+}

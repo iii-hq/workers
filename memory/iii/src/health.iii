@@ -1,0 +1,104 @@
+// How the readings of sessions have gone since the start.
+
+/// What extraction spent and wrote: model calls, the usage the router reported for them, memory effects, and returned memories not written.
+type PassTally = {
+  /// `router::complete` calls made, failed ones included.
+  calls: Int,
+  /// Prompt tokens the router reported, cached ones included.
+  input_tokens: Int,
+  output_tokens: Int,
+  /// The router's own cost, summed over the calls that carried one; absent when none did.
+  cost_usd: Float?,
+  /// Items in the replies' arrays before any check: memories, rules and malformed ones.
+  returned: Int,
+  /// Of `returned`, the rule items: they become learned rule lines, never memories, so `created` and `dropped` never count them.
+  rules: Int,
+  /// Replies with no JSON array (prose, one word, no text); a `[]` reply is not one. A piece's first call is asked once more after one, and a second reads as nothing to keep; a continuation's is not asked again and leaves the piece `saturated`.
+  no_array: Int,
+  /// Pieces that ended at the cap: the last reply read still reached `max_memories_per_turn` and no further call was made or could be read. The model may have left facts out, and nothing else shows that.
+  saturated: Int,
+  /// Calls made after one whose memories reached `max_memories_per_turn`, asking the same piece for what it left out; failed ones included. Each is also in `calls`.
+  continuations: Int,
+  /// Of `input_tokens`, what the continuations took.
+  continuation_input_tokens: Int,
+  /// Of `output_tokens`, what the continuations took.
+  continuation_output_tokens: Int,
+  created: Int,
+  reinforced: Int,
+  superseded: Int,
+  /// Memories the model returned that were not written, by reason, and items that did not parse, as `malformed`. A rule item that parsed is counted in `rules` only.
+  dropped: Map<String, Int>?,
+  /// Digit-bearing tokens (a port, a version, a count) of the memories past the length and injection checks that neither the excerpt nor the memory a correction replaces writes: values the model may have changed. Counted, never dropped; `total` sums it since boot only.
+  unsourced_values: Int,
+}
+/// How passes have gone since boot, for `memory::doctor`: a pass that fails every time is otherwise only a log line.
+type Health = {
+  passes: Int,
+  /// Passes failed since the last one that succeeded.
+  failed_in_a_row: Int,
+  last_error: String?,
+  /// Passes that ended with runs left for the queue's retry: a backlog draining, not a failure.
+  pending: Int,
+  /// The latest counted pass.
+  last: PassTally,
+  /// Every counted pass since boot.
+  total: PassTally,
+}
+fn no_tally(): PassTally = {
+  calls: 0, input_tokens: 0, output_tokens: 0, cost_usd: None, returned: 0, rules: 0, no_array: 0, saturated: 0, continuations: 0, continuation_input_tokens: 0,
+  continuation_output_tokens: 0, created: 0, reinforced: 0, superseded: 0, dropped: None, unsourced_values: 0,
+}
+/// What the router counted. No price is made up here.
+fn add_usage(mut t: PassTally, reply: Json) {
+  const usage = reply.get("usage").or(null)
+  t.input_tokens += count_in(usage, "input") + count_in(usage, "cache_read") + count_in(usage, "cache_write")
+  t.output_tokens += count_in(usage, "output")
+  usage.get("cost_usd").then(c => c.float()) ?> { Some(c) => { t.cost_usd = Some(t.cost_usd.or(0.0) + c) }, None => {} }
+}
+fn count_in(usage: Json, key: String): Int = max(usage.get(key).then(n => n.int()).or(0), 0)
+fn drop_items(mut t: PassTally, why: String, n: Int) {
+  if n == 0 { return }
+  let dropped: Map<String, Int> = t.dropped.or(map())
+  dropped.set(why, dropped.get(why).or(0) + n)
+  t.dropped = Some(dropped)
+}
+fn dropped_as(t: PassTally, why: String): Int = t.dropped.or(map()).get(why).or(0)
+fn added(a: PassTally, b: PassTally): PassTally {
+  let t: PassTally = {
+    calls: a.calls + b.calls, input_tokens: a.input_tokens + b.input_tokens, output_tokens: a.output_tokens + b.output_tokens, cost_usd: a.cost_usd,
+    returned: a.returned + b.returned, rules: a.rules + b.rules, no_array: a.no_array + b.no_array, saturated: a.saturated + b.saturated,
+    continuations: a.continuations + b.continuations, continuation_input_tokens: a.continuation_input_tokens + b.continuation_input_tokens,
+    continuation_output_tokens: a.continuation_output_tokens + b.continuation_output_tokens, created: a.created + b.created, reinforced: a.reinforced + b.reinforced,
+    superseded: a.superseded + b.superseded, dropped: a.dropped, unsourced_values: a.unsourced_values + b.unsourced_values,
+  }
+  b.cost_usd ?> { Some(c) => { t.cost_usd = Some(a.cost_usd.or(0.0) + c) }, None => {} }
+  for e in b.dropped.or(map()).entries() { drop_items(mut t, e.key, e.value) }
+  return t
+}
+
+/// A pass that ended with parts left for the next try of the queue. It is no failure.
+const PENDING = "extraction pending: remaining runs require retry"
+resource PassHealth = memory<Health>() aside
+fn pass_health(): Health = PassHealth.get("").or({ passes: 0, failed_in_a_row: 0, last_error: None, pending: 0, last: no_tally(), total: no_tally() })
+/// Only a pass that asked the model says anything.
+fn note_pass(failed: String?, tally: PassTally) {
+  const h = pass_health()
+  const waits = failed == Some(PENDING)
+  const bad = failed.is_some() && !waits
+  PassHealth.set("", {
+    passes: h.passes + 1, failed_in_a_row: if bad { h.failed_in_a_row + 1 } else { 0 }, last_error: if bad { failed } else { None },
+    pending: h.pending + if waits { 1 } else { 0 }, last: tally, total: added(h.total, tally),
+  })
+}
+
+test "passes are counted" {
+  let t = no_tally()
+  add_usage(mut t, { usage: { input: 5, cache_read: 2, output: 1, cost_usd: 0.5 } })
+  drop_items(mut t, "malformed", 2)
+  note_pass(None, t)
+  note_pass(Some(PENDING), t)
+  note_pass(Some("down"), no_tally())
+  const h = pass_health()
+  expect h.passes == 3 && h.pending == 1 && h.failed_in_a_row == 1 && h.total.input_tokens == 14 && h.total.cost_usd == Some(1.0)
+  expect h.total.dropped?.get("malformed") == Some(4)
+}

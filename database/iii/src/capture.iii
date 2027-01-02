@@ -1,0 +1,113 @@
+// `capture: native`: the writes of every client. PostgreSQL tells them through triggers and NOTIFY, MySQL through its binary
+// log, a SQLite file through triggers and a table of changes. An event that comes while nobody listens is lost.
+
+/// By database: the pool whose server is listened to, and the connection on which that happens.
+type Listener = { pool: String, link: Link? }
+resource Listeners = memory<Listener>() aside
+
+enum CaptureError { NoCapture "CAPTURE_ERROR" { why: String } says "${why}" }
+
+fn sync_listeners() {
+  const now = in_use().entries
+  for db in Listeners.keys() {
+    const l = Listeners.get(db) ?> { Some(l) => l, None => continue }
+    if now.get(db).map(e => is_native(e)).or(false) && Pools.get(db).map(p => p.id) == Some(l.pool) { continue }
+    Listeners.delete(db)
+    l.link ?> { Some(link) => close_link(link), None => {} }
+    log.info("native capture listener stopped", { db })
+  }
+  for e in now.entries() {
+    if !is_native(e.value) || Listeners.get(e.key) != None { continue }
+    const pool = Pools.get(e.key) ?> { Some(p) => p, None => continue }
+    Listeners.set(e.key, Listener { pool: pool.id })
+    listen(pool) with { wait: false }
+  }
+}
+fn is_wanted(p: Pool): Bool = Listeners.get(p.name).map(l => l.pool) == Some(p.id)
+/// Until the configuration says otherwise. After a fault it waits for 1 s, and up to 30 s when it goes on.
+fn listen(p: Pool) {
+  let pause = 1000
+  while is_wanted(p) {
+    const ended = p.driver ?> { Postgres => hear_postgres(p), Mysql => hear_binlog(p), Sqlite => hear_file(p) }
+    if !is_wanted(p) { return }
+    ended ?> {
+      Some(why) => log.warn("native capture listener error; retrying", { db: p.name, error: why })
+      None => { log.warn("native capture connection closed; reconnecting", { db: p.name }); pause = 1000 }
+    }
+    sleep(pause)
+    pause = min(pause * 2, 30000)
+  }
+}
+fn hear_postgres(p: Pool): String? = listen_postgres(p) ?> { Ok(_) => None, Err(e) => Some(e.message) }
+fn hear_binlog(p: Pool): String? = follow_binlog(p) ?> { Ok(_) => None, Err(e) => Some(e.message) }
+fn hear_file(p: Pool): String? = follow_file(p) ?> { Ok(_) => None, Err(e) => Some(e.message) }
+/// A connection of its own, outside of the pool.
+fn own_link(p: Pool): Link throws CaptureError {
+  const link = open_link(p, uptime() + 30000) ?> { Ok(l) => l, Err(e) => throw NoCapture { why: e.message } }
+  if !is_wanted(p) { close_link(link); throw NoCapture { why: "no longer wanted" } }
+  Listeners.set(p.name, Listener { pool: p.id, link })
+  return link
+}
+
+/// Makes the database tell the writes of this table.
+fn install(p: Pool, table: String) throws CaptureError {
+  const link = take_link(p) ?> { Ok(l) => l, Err(Failed { body }) => throw NoCapture { why: "db `${p.name}`: acquiring connection: ${told(body)}" } }
+  using held = link then give_back(p, held)
+  held ?> {
+    Pg { l } => install_postgres(l, table) ?> { Ok(_) => {}, Err(Failed { body }) => throw NoCapture { why: "installing native capture triggers on `${table}`: ${words_of(body, "message")}${install_hint(words_of(body, "message"), table)}" } }
+    My { l } => check_binlog(l, p.name, table)
+    Lite { l } => install_file(l, table) ?> { Ok(_) => {}, Err(Failed { body }) => throw NoCapture { why: "installing native capture triggers on `${table}`: ${words_of(body, "message")}" } }
+  }
+}
+/// `table` or `schema.table`, each part in double quotes.
+fn quote_target(table: String): String throws DbError {
+  const t = table.trim()
+  if t == "" { throw driver_error("database", None, "table name is empty") }
+  const parts = t.split(".")
+  if parts.len() > 2 { throw driver_error("database", None, "table `${t}` must be `table` or `schema.table`") }
+  return parts.map(p => p.trim()).map(p => if p.len() > 1 && p.starts_with("\"") && p.ends_with("\"") { p.slice(1, p.len() - 1) } else { p }).map(p => "\"${p.replace("\"", "\"\"")}\"").join(".")
+}
+
+// PostgreSQL
+
+const CHANNEL = "iii_row_changed"
+
+fn install_postgres(l: PgLink, table: String) throws DbError {
+  const sql = triggers_sql(quote_target(table))
+  pg_simple(l, "START TRANSACTION ISOLATION LEVEL READ COMMITTED")
+  put_triggers(l, sql) ?> { Ok(_) => {}, Err(Failed { body }) => { pg_simple(l, "ROLLBACK") ?> { Ok(_) => {}, Err(_) => link_broke(l.id) }; throw Failed { body } } }
+}
+fn put_triggers(l: PgLink, sql: String) throws DbError {
+  pg_simple(l, "SELECT pg_advisory_xact_lock(1768515886, 1919907683)")
+  pg_simple(l, sql)
+  pg_simple(l, "COMMIT")
+}
+/// The hint has to fit the fault: advice on privileges for a table that is not there sends people the wrong way.
+fn install_hint(why: String, table: String): String {
+  if why.contains("does not exist") { return ". Note: the table name is quoted verbatim into DDL and quoted postgres identifiers are case-sensitive — `${table}` must match the table's actual spelling" }
+  if why.contains("permission denied") || why.contains("must be owner") { return ". The configured role needs TRIGGER privilege on the table (or ownership) and CREATE on its schema" }
+  return ""
+}
+
+type Note = { table: String, op: Op, n: Int, keys: Map<String, Json>[]?, .. }
+fn listen_postgres(p: Pool) throws CaptureError {
+  const link = own_link(p)
+  link ?> {
+    Pg { l } => {
+      pg_simple(l, "LISTEN ${CHANNEL}", uptime() + 30000) ?> { Ok(_) => {}, Err(Failed { body }) => throw NoCapture { why: told(body) } }
+      log.info("native capture listening", { db: p.name, channel: CHANNEL })
+      while true {
+        const m = read_message(l.c, 0 - 1) ?> { Ok(m) => m, Err(e) => { close_link(link); if e.code == "DISCONNECTED" { return }; throw NoCapture { why: e.message } } }
+        if m.kind == "A" { tell_note(p.name, m.body) }
+      }
+    }
+    _ => throw NoCapture { why: "internal: postgres listener without postgres settings" }
+  }
+}
+fn tell_note(db: String, body: Bytes) {
+  let r = Reader { b: body, at: 4, over: false }
+  if take_text(mut r) != CHANNEL { return }
+  const n = take_text(mut r).json().or(null).read<Note>() ?> { Some(n) => n, None => { log.warn("unparseable payload on ${CHANNEL}; dropped", { db }); return } }
+  const keys = n.keys.or([])
+  tell_rows(db, Some(n.table), n.op, n.n, keys, n.keys != None && keys.len() < n.n)
+}

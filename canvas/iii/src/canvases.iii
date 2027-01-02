@@ -1,0 +1,296 @@
+// A canvas as a whole: starting one, what it holds, what was agreed.
+
+/// Rounds in the strip of `canvas::get`.
+const STRIP = 30
+
+/// A canvas without its screens.
+type Head = {
+  canvas_id: String,
+  title: String,
+  project: String?,
+  tags: String[]?,
+  archived: Bool?,
+  created_at: Int,
+  updated_at: Int,
+  /// Where its files are on the engine's machine.
+  folder: String,
+  /// The conversation that hears its notes. Missing: nobody does.
+  agent: AgentView?,
+}
+type AgentView = {
+  session_id: String,
+  harness: String?,
+  /// What people call the harness: "Claude Code".
+  harness_name: String?,
+  title: String?,
+}
+/// Whether the person's notes reach the agent.
+type Reach = { reach_you: Bool, why_not: String? }
+
+fn root_of(c: Canvas): String = Data.at(c.home).path
+fn head_of(c: Canvas): Head = Head {
+  canvas_id: c.home, title: c.file.title, project: c.file.project, tags: some_of(c.file.tags), archived: only_true(c.file.archived),
+  created_at: c.file.created_at, updated_at: c.file.updated_at, folder: root_of(c), agent: c.file.agent.map(a => agent_view(a)),
+}
+fn agent_view(a: Agent): AgentView = AgentView { session_id: a.session_id, harness: a.harness, harness_name: a.harness_name, title: a.title }
+fn project_from(name: String?): String? throws Refusal {
+  if name == None { return None }
+  return Some(line(name.or(""), 80, "the project's name")?).filter(p => p != "")
+}
+fn tags_from(tags: String[]): String[] throws Refusal {
+  let kept: String[] = []
+  for tag in tags {
+    const t = line(tag.replace_match(r"^#+", m => ""), 40, "a tag")?
+    if t != "" && !kept.any(k => fold(k) == fold(t)) { kept.push(t) }
+  }
+  if kept.len() > 20 { throw Bad { why: "a canvas has at most 20 tags" } }
+  return kept
+}
+
+/// A screen to come.
+type BoardPlan = {
+  /// Its id, and its file's name: "payment" is `boards/payment.html`. Small letters, digits and hyphens.
+  board: String,
+  /// What a person calls it. Missing: made from the id.
+  title: String?,
+  /// Points. Missing: a phone, 390 by 844. A screen that is drawn keeps the size it has, whatever is said here.
+  w: Int?,
+  h: Int?,
+  /// The title of its group: "When it goes wrong". Made when there is none.
+  section: String?,
+}
+fn outline_of(p: BoardPlan): Outline = Outline { id: p.board, title: p.title, section: p.section, w: p.w, h: p.h }
+
+/// Starts a canvas: a surface where the person sees the screens you draw, plays them and writes notes on them. Name in `boards` the screens to come: their outlines are there at once and the first round is open. Then draw each with canvas::board::write. `notes.reach_you` says whether the person's notes come to this conversation by themselves.
+export fn create(
+  /// What it is about, in a few words: "Checkout in one page".
+  title: String,
+  /// The project it belongs to, by the name a person gives it.
+  project: String?,
+  tags: String[] = [],
+  /// The screens to come, in order, as in canvas::plan.
+  boards: BoardPlan[] = [],
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): {
+  canvas_id: String,
+  title: String,
+  /// Where its files are: `boards/<id>.html` can be edited with any tool.
+  folder: String,
+  notes: Reach,
+  /// The round being drawn, when screens were planned.
+  round: Int?,
+} metadata { title: "Start a canvas" } throws Refusal {
+  const who = asking(session_id)?
+  const in_project = project_from(project)?
+  const with_tags = tags_from(tags)?
+  let c = fresh_canvas(title)?
+  c.file.project = in_project
+  c.file.tags = with_tags
+  const round = if boards.is_empty() { None } else { Some(plan(mut c, boards.map(b => outline_of(b)))?) }
+  make(mut c)?
+  const notes = who.session ?> {
+    Some(s) => reach_for(c.home, s)
+    None => Reach { reach_you: false, why_not: "not yet: this call didn't say which conversation is yours. Say it in `session_id` from the next one on, and they come to it by themselves. If you have none, run canvas::notes::wait" }
+  }
+  return { canvas_id: c.home, title: c.file.title, folder: root_of(c), notes, round }
+}
+/// Ties the conversation to the canvas. One that can't be reached doesn't stop anything: its notes wait to be read.
+fn reach_for(id: String, session: String): Reach = tie_talk(id, session) ?> { Ok(u) => Reach { reach_you: true }, Err(e) => Reach { reach_you: false, why_not: e.message } }
+fn tie_talk(id: String, session: String): Unit throws Refusal { give_to(id, listen_for(id, session)?)? }
+/// From here on the conversation has the canvas. Gives who had it.
+fn give_to(id: String, a: Agent): Agent? throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  const before = tie(mut c, a)
+  keep(mut c)?
+  return before
+}
+
+type OpenRound = { round: RoundHead, notes: NoteView[] }
+fn open_round(c: Canvas, r: Round?): OpenRound? = r.map(r => OpenRound { round: round_head(r, watch_of(c)), notes: note_views(c, r.notes, Some(r)) })
+type Everything = {
+  canvas: Head,
+  boards: BoardView[],
+  sections: SectionView[],
+  /// The notes not sent yet.
+  notes: NoteView[],
+  /// The round being drawn, with its notes and how far it is.
+  drawing: OpenRound?,
+  /// Notes sent that no agent read yet.
+  waiting: OpenRound?,
+  /// The last rounds, the newest first: 30 at most.
+  rounds: RoundHead[],
+  /// There are older ones: canvas::rounds::list.
+  more_rounds: Bool,
+  /// The round whose screens these are, when one was asked for.
+  shown: Int?,
+  news: News?,
+  /// Lines in agreed.md: canvas::agreed::read.
+  agreed: Int,
+  /// Bytes its old versions and pictures take on disk, once they are over 500 MB. They go as rounds grow old: `keep_days` of canvas::settings.
+  history_bytes: Int?,
+  /// Nothing can be written to the engine's disk, and why: this is how the canvas was the last time something could.
+  disk_trouble: String?,
+  no_pictures: NoPictures?,
+  /// For its times, when `viewer_timezone` was given.
+  clock: Clock?,
+}
+/// All that is on a canvas: its screens, sections, notes not sent, the round being drawn and the last ones. With `round`, the screens as they were after it. To read a screen's HTML there is canvas::board::read, and to see it canvas::look.
+export fn get_canvas as "get"(
+  canvas_id: String,
+  /// The screens as they were after this round, or as they are so far while it is open. 0: before the first one.
+  round: U32?,
+  /// An IANA timezone, such as America/Sao_Paulo: the answer has its `clock`.
+  viewer_timezone: String?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): Everything metadata { title: "Open a canvas" } throws Refusal {
+  const who = asking(session_id)?
+  const zone = viewer(viewer_timezone)?
+  const all = everything(canvas_id, round.map(n => int(n)))?
+  fonts_soon(canvas_id)
+  return Everything { ..all, no_pictures: no_pictures_now(), clock: clock_over(zone, times_of(all)) }
+}
+fn everything(id: String, n: Int?): Everything throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = look_canvas(id)?
+  const w = watch_of(c)
+  const numbers = round_numbers(c)?
+  const rounds = numbers.reverse().take(STRIP).map(n => round_of(mut c, n) ?> { Ok(r) => Some(round_head(r, w)), Err(e) => None }).compact()
+  const then = if n == None { ShownIn { scene: scene(c), changed: [] } } else { shown_in(mut c, n.or(0))? }
+  return Everything {
+    canvas: head_of(c), boards: if n == None { boards_now(mut c)? } else { boards_then(c, then.scene, then.changed) }, sections: section_views(then.scene),
+    notes: note_views(c, c.file.notes, None), drawing: open_round(c, drawing(c)), waiting: open_round(c, waiting(c)), rounds, more_rounds: numbers.len() > STRIP,
+    shown: n, news: news_of(mut c)?, agreed: agreed_of(c) ?> { Ok(t) => t.lines().count(l => l.trim() != ""), Err(e) => 0 }, history_bytes: heavy_history(c)?, disk_trouble: c.trouble,
+  }
+}
+/// Every time in an answer that can be the oldest.
+fn times_of(a: Everything): Int[] {
+  const open = [a.drawing, a.waiting].compact()
+  const rounds = a.rounds.concat(open.map(o => o.round)).map(r => r.created_at)
+  const notes = a.notes.concat(open.flat_map(o => o.notes)).map(n => n.at)
+  return [a.canvas.created_at, a.canvas.updated_at].concat(a.boards.map(b => b.drawn_at).compact()).concat(rounds).concat(notes)
+}
+/// Brings the fonts while the caller goes on. The canvas tells when it looks different.
+fn fonts_soon(id: String): Unit { if config.fetch_google_fonts { bring_fonts_alone(id) with { wait: false } } }
+fn bring_fonts_alone(id: String): Unit throws Refusal {
+  const t = free_turn("fonts soon ${id}") ?> { Some(t) => t, None => { return } }
+  bring_fonts(id) ?> { Ok(u) => {}, Err(e) => { log.debug("its fonts can't be brought", { canvas: id, why: e.message }) } }
+  t.give()
+}
+/// Waits for them. They would be kept for the next time: on a disk with no room a page is drawn without them all the same.
+fn fonts_now(id: String): Unit throws Refusal {
+  if !config.fetch_google_fonts { return }
+  bring_fonts(id) ?> { Ok(u) => {}, Err(NoDisk { why }) => {}, Err(e) => throw e }
+}
+
+/// Changes a canvas's title, project or tags, or puts it away. `seen_round` says that the person saw everything up to that round.
+export fn update(
+  canvas_id: String,
+  title: String?,
+  /// "" takes it out of its project.
+  project: String?,
+  /// All its tags from now on.
+  tags: String[]?,
+  /// Puts it away, or back. Nothing of it is deleted.
+  archived: Bool?,
+  /// The person saw everything up to this round.
+  seen_round: U32?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): { canvas: Head } metadata { title: "Rename, tag or archive a canvas" } throws Refusal {
+  const who = asking(session_id)?
+  const in_project = project_from(project)?
+  const with_tags = tags_from(tags.or([]))?
+  const named_now = if title == None { "" } else { title_from(title.or(""))? }
+  using t = gate(canvas_id)? then t.give()
+  let c = open_canvas(canvas_id)?
+  const was = c.file
+  if title != None { c.file.title = named_now }
+  if project != None { c.file.project = in_project }
+  if tags != None { c.file.tags = with_tags }
+  c.file.archived = archived.or(c.file.archived)
+  c.file.seen_round = max(c.file.seen_round, min(seen_round.map(n => int(n)).or(0), c.file.last_round))
+  if c.file != was {
+    const only_seen = c.file == CanvasFile { ..was, seen_round: c.file.seen_round }
+    changed_in(mut c, OfCanvas)
+    // Looking at a canvas doesn't put it first in the list.
+    if only_seen { c.file.updated_at = was.updated_at }
+  }
+  keep(mut c)?
+  return { canvas: head_of(c) }
+}
+
+/// Deletes a canvas with its folder: screens, rounds and notes. Only a person does this; to put one away there is canvas::update with `archived`.
+export fn delete_for_good as "delete"(canvas_id: String): { canvas_id: String, title: String } metadata { title: "Delete a canvas for good" } throws Refusal {
+  const who = for_a_person("canvas::delete")?
+  const was = delete_canvas(canvas_id)?
+  was.then(f => f.agent) ?> { Some(a) => stop_hearing(a), None => {} }
+  return { canvas_id, title: was.map(f => f.title).or("") }
+}
+
+type Agreed = {
+  /// agreed.md: what the person and the agents settled, a line each.
+  text: String,
+  lines: String[],
+}
+/// A line of it without its mark.
+fn bare(l: String): String = l.trim().replace_match(r"^[-*]+", m => "").trim()
+fn agreed_view(text: String): Agreed = Agreed { text, lines: text.lines().map(l => bare(l)).filter(l => l != "" && !l.starts_with("#")) }
+/// What the person and the agents settled for this canvas (agreed.md). Read it before you draw.
+export fn read_agreed as "agreed::read"(
+  canvas_id: String,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): Agreed metadata { title: "See what was agreed" } throws Refusal {
+  const who = asking(session_id)?
+  using t = gate(canvas_id)? then t.give()
+  return agreed_view(agreed_of(look_canvas(canvas_id)?)?)
+}
+/// Keeps what the person said or accepted and every later screen must follow: `add` puts lines at the end, `remove` takes lines out, `text` replaces the whole. One plain line for each, with its exceptions: "Prices always with R$, but in the list".
+export fn write_agreed as "agreed::write"(
+  canvas_id: String,
+  /// The whole of it, in place of what is there.
+  text: String?,
+  /// Lines to add at the end: "Prices always with R$".
+  add: String[] = [],
+  /// Lines to take out, as `lines` of canvas::agreed::read has them.
+  remove: String[] = [],
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): Agreed metadata { title: "Write down what was agreed" } throws Refusal {
+  const who = asking(session_id)?
+  if text == None && add.is_empty() && remove.is_empty() { throw Bad { why: "say in `add` what was agreed, in `remove` what isn't any more, or the whole of it in `text`" } }
+  let more: String[] = []
+  for a in add { more.push(line(a, 500, "a line")?) }
+  using t = gate(canvas_id)? then t.give()
+  let c = open_canvas(canvas_id)?
+  may_draw(mut c, who.session)?
+  const was = agreed_of(c)?
+  agree(mut c, was, with_lines(without_lines(text.or(was), remove)?, more))?
+  keep(mut c)?
+  return agreed_view(agreed_of(c)?)
+}
+fn without_lines(text: String, gone: String[]): String throws Refusal {
+  let now = text
+  for g in gone {
+    const left = now.lines().filter(l => bare(l) != bare(g))
+    if left.len() == now.lines().len() { throw NotFound { why: "no line says ${quote(first_letters(g, 80))}. canvas::agreed::read has them as they are" } }
+    now = left.map(l => "${l}\n").join("")
+  }
+  return now
+}
+fn with_lines(text: String, add: String[]): String {
+  const known = agreed_view(text).lines
+  let now = text
+  for l in add.filter(l => l != "" && !known.contains(l)) { now = "${now}${if now == "" || now.ends_with("\n") { "" } else { "\n" }}- ${l}\n" }
+  return now
+}
+
+test "what was agreed, line by line" {
+  expect agreed_view("# Shop\n- A\n* B\n\n").lines == ["A", "B"]
+  expect with_lines("- A", ["A", "", "C"]) == "- A\n- C\n"
+  expect without_lines("- A\n- B\n", ["* A"]) == "- B\n"
+  expect without_lines("- A\n", ["Z"]) throws NotFound
+}

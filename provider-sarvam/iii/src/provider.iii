@@ -1,0 +1,69 @@
+// Sarvam AI: models of the languages of India, for chats and for speech.
+
+/// Every machine, unless the environment names some: `api.sarvam.ai:443, gateway.example.com:443`. Where a call goes the
+/// router says with each one, so it is not known here. A proxy of this machine's environment has to be among them too.
+resource Machines = tls(env "PROVIDER_SARVAM_HOSTS", "*")
+/// The same without TLS, for a gateway on this machine or in its network, and for the way to a proxy.
+resource PlainMachines = tcp(env "PROVIDER_SARVAM_HOSTS", "*")
+
+const PROVIDER = "sarvam"
+const API = "https://api.sarvam.ai/v1/chat/completions"
+const KEY_NAME = "SARVAM_API_KEY"
+fn own_key(): String? = env("SARVAM_API_KEY")
+const MOST_TOKENS = 8192
+
+fn ways(): Ways = {
+  thinks_in: ["reasoning_content"],
+  text_first: false,
+  order: OneOfEach,
+  most_calls: 129,
+  filters_as: Some("sarvam"),
+  cached_in: ["input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens"],
+  missed_in: [],
+  written_in: [],
+  reasoned_in: ["completion_tokens_details.reasoning_tokens"],
+  wants_something: false,
+  ping_every: 2000,
+  waits_for_ever: false,
+  remembers: true,
+  looks_first: true,
+  secret_stands: true,
+}
+/// Chats take the key as a bearer and speech takes it in a header of its own. With both, a gateway for either is content.
+fn headers_for(a: Access): Header[] = [bearer(a.secret), own_header(a), AS_JSON]
+fn own_header(a: Access): Header = { name: "api-subscription-key", value: a.secret }
+fn own_event(mut a: Answering, e: Json): Frame[]? = None
+fn limit_reached(model: String, status: Int, body: String): Frame? = None
+fn other_try(mut q: Ask, status: Int, body: String): Bool = false
+
+fn declaration(): Declaration = {
+  id: PROVIDER,
+  display_name: "Sarvam AI",
+  credential_env_var: KEY_NAME,
+  defaults: { api_url: API, max_tokens: MOST_TOKENS },
+  supports_model_listing: true,
+  default_models: ["sarvam-105b"],
+  default_thinking_level: Some(Minimal),
+  worker_id: "provider-sarvam",
+  icon_svg: embed("icon.svg"),
+  token: token(),
+}
+fn start() {
+  spawn declare_and_list()
+}
+
+// ── how it goes wrong
+
+fn code_means(code: String): ErrorKind? = code ?> {
+  "context_length_exceeded" => Some(ContextOverflow)
+  "insufficient_quota" => Some(Permanent)
+  "invalid_api_key" | "account_deactivated" => Some(AuthExpired)
+  _ => None
+}
+fn type_means(type: String): ErrorKind? = type ?> {
+  "authentication_error" | "permission_error" => Some(AuthExpired)
+  "rate_limit_error" => Some(RateLimited)
+  "server_error" => Some(Transient)
+  _ => None
+}
+fn kind_of_error(status: Int?, body: String): ErrorKind = kind_from(status, body, code_means, type_means, _ => None, TOO_LONG.concat(["maximum prompt length", "prompt is too long"]))

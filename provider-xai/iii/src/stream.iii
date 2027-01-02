@@ -1,0 +1,72 @@
+// The answer that the router asks for.
+
+/// Stream an xAI chat completion: resolve credentials, call the upstream Chat Completions API, and relay AssistantMessageEvent frames to writer_ref.
+export fn stream(
+  writer_ref: Sink<Frame>,
+  /// Stable conversation identity for provider cache affinity.
+  session_id: String?,
+  system_prompt: String?,
+  /// Ordered sections behind `system_prompt` (always forwarded alongside the flat string, which equals the sections joined with "\n\n").
+  system_sections: Section[]?,
+  cache_intent: Json?,
+  model: String,
+  messages: Message[],
+  tools: Callable[]?,
+  response_format: ReplyAs?,
+  thinking_level: Level?,
+  max_output_tokens: Int?,
+  provider_options: Json?,
+  model_meta: Known?,
+  resolution_key: String?,
+  /// Send this call only to an endpoint on this machine, and fail it otherwise (`provider_scaffold::http::require_local`).
+  local_only: Bool?,
+  ..
+): { ok: Bool } metadata { internal: true, chat_inputs: [{ route: "chat_completions", kind: "text", transport: "inline" }, { route: "chat_completions", kind: "image", transport: "inline" }, { route: "responses", kind: "text", transport: "inline" }] } throws Refusal misread (why) => InvalidRequest { why: "bad ProviderStreamInput: ${why}" } {
+  // Before the first wait: it can be stopped while it is still being prepared.
+  using run = begin(resolution_key) then finish(run)
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad ProviderStreamInput: ${why}" }, None => {} }
+  conclude(writer_ref, answer(run, writer_ref, { model, prompt: system_prompt.or(""), messages, tools: tools.or([]), response_format, level: thinking_level, options: provider_options.or(null), known: model_meta, session: session_id.then(affinity), intent: cache_intent.or(null) }, max_output_tokens, local_only.or(false)))
+  return { ok: true }
+}
+type Asked = { model: String, prompt: String, messages: Message[], tools: Callable[], response_format: ReplyAs?, level: Level?, options: Json, known: Known?, session: String?, intent: Json }
+
+/// Prepares the call, and lets it run. What it gives is the last frame, and None when nobody wants one any more.
+fn answer(run: Run, out: Sink<Frame>, x: Asked, most: Int?, here_only: Bool): Frame? {
+  const a = access_for(x.model, most, here_only) ?> { Ok(a) => a, Err(CannotAsk { last }) => { return Some(last) } }
+  if searches(x.tools) { return with_searches(run, out, x, a) }
+  const known = if x.known != None { x.known } else { known_to_router(x.model) }
+  let warnings: String[] = []
+  const effort = effort_or_warning(x, known, mut warnings)
+  const fast = speed_for(x.options, x.model, known, asked_speed(x.options) == "fast", mut warnings)
+  if is_stopped(run) { return None }
+  const q = asking(out, x.model, a, body_of(x, effort, fast, a.max_tokens.or(MOST_TOKENS)), warnings)
+  const card = known.then(k => k.speeds.or([]).find(s => s.speed == asked_speed(x.options))).then(s => s.pricing)
+  return relay(run, Ask { ..q, headers: q.headers.concat(conversation(x.session)), fast: if fast { Some(Fast { card, served: false, warned: false }) } else { None } })
+}
+/// The same conversation goes to the same machine, where its start is in the cache.
+fn conversation(session: String?): Header[] = session ?> { Some(s) => [{ name: "x-grok-conv-id", value: s }], None => [] }
+
+type ChatBody = {
+  model: String,
+  max_completion_tokens: Int,
+  messages: Row[],
+  stream: Bool,
+  stream_options: { include_usage: Bool },
+  tools: Tool[]?,
+  reasoning_effort: String?,
+  response_format: Json?,
+  service_tier: String?,
+}
+fn body_of(x: Asked, effort: String?, fast: Bool, most: Int): Json = ChatBody {
+  model: x.model,
+  max_completion_tokens: most,
+  messages: rows_of(x.messages, x.prompt, as_it_is()),
+  stream: true,
+  stream_options: { include_usage: true },
+  tools: tools_of(x.tools),
+  reasoning_effort: effort,
+  response_format: x.response_format.map(format_of),
+  service_tier: if fast { Some("priority") } else { None },
+}
+/// A schema is kept to the letter. Without one it is some object, and the caller's messages have to say `JSON`.
+fn format_of(r: ReplyAs): Json = r.schema ?> { Some(schema) => { type: "json_schema", json_schema: { name: "response", strict: true, schema } }, None => { type: "json_object" } }

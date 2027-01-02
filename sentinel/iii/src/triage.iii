@@ -1,0 +1,147 @@
+// Which groups deserve a person's attention. Most of what an engine calls an error is no defect: a function called while its worker
+// started, a caller told that its id does not exist, a token that does not fit here. Those are real and counted, but a crash must not be
+// buried under them. So each group gets a label once, `triage.delay_ms` after it was first seen: by a rule where one fits, else by the
+// judge. A label never moves a group, and one without a label is shown.
+
+const JUDGE = "judge::evaluate"
+/// Groups of one sweep, and so of one question to the judge.
+const TRIAGE_BATCH = 128
+const JUDGE_BUDGET = 60000
+/// The judge's own way to its provider needs some time on top.
+const JUDGE_WAIT = 65000
+const JUDGE_PAUSE = 300000
+const JUDGED_CHARS = 1000
+/// A wrong call or a fault of the setup that comes so often and for so long is a program that repeats it, and nobody's single mistake.
+const PERSISTENT_TIMES = 20
+const PERSISTENT_SPAN = HOUR
+
+fn is_relevant(status: GroupStatus, kind: TriageKind?, count: Int, first_seen_ms: Int, last_seen_ms: Int): Bool {
+  const persistent = count >= PERSISTENT_TIMES && last_seen_ms - first_seen_ms >= PERSISTENT_SPAN
+  if status == GroupStatus.Regressed { return true }
+  return kind ?> { None => true, Some(Defect) => true, Some(CallerError) => persistent, Some(Environment) => persistent, _ => false }
+}
+/// The same for a list in the database. The label is stored with its kind first, so a plain LIKE finds it.
+fn relevant_sql(): String =
+  "(status = 'regressed' OR triage IS NULL OR ${kind_sql(Defect)} OR ((${kind_sql(CallerError)} OR ${kind_sql(Environment)}) AND occurrence_count >= ${PERSISTENT_TIMES} AND last_seen_ms - first_seen_ms >= ${PERSISTENT_SPAN}))"
+fn kind_sql(kind: TriageKind): String = "triage LIKE '{\"kind\":\"${wire_name(kind)}\"%'"
+
+type Untriaged = { id: String, service_name: String, function_id: String?, exception_type: String?, message: String, source: String, count: Int, sessions: Int, first_seen_ms: Int, last_seen_ms: Int }
+fn untriaged(seen_before: Int, offset: Int): Untriaged[] throws Refusal =
+  query("SELECT g.id, g.namespace, g.service_name, g.function_id, g.exception_type, g.message_sample, g.source, g.occurrence_count, g.first_seen_ms, g.last_seen_ms, (SELECT COUNT(*) FROM sentinel_group_sessions s WHERE s.group_id = g.id) AS sessions_affected FROM sentinel_groups g WHERE g.triage IS NULL AND g.archived = 0 AND g.first_seen_ms <= ? ORDER BY g.first_seen_ms, g.id LIMIT ? OFFSET ?", [seen_before, TRIAGE_BATCH, offset])
+    .map(r => Untriaged {
+      id: text_in(r, "id").or(""), service_name: text_in(r, "service_name").or(""), function_id: text_in(r, "function_id"), exception_type: text_in(r, "exception_type"), message: text_in(r, "message_sample").or(""),
+      source: text_in(r, "source").or(""), count: count_in(Some(r), "occurrence_count"), sessions: count_in(Some(r), "sessions_affected"), first_seen_ms: int_in(r, "first_seen_ms").or(0), last_seen_ms: int_in(r, "last_seen_ms").or(0),
+    })
+/// The text is written here, with the kind first: `relevant_sql` looks at the beginning.
+fn triage_text(t: GroupTriage): String {
+  const rest_of: Json = { confidence: t.confidence, source: t.source, model: t.model, at_ms: t.at_ms }
+  return "{\"kind\":\"${wire_name(t.kind)}\"," + rest(rest_of.text(), 1)
+}
+fn label(id: String, t: GroupTriage) throws Refusal { execute("UPDATE sentinel_groups SET triage = ? WHERE id = ? AND triage IS NULL", [triage_text(t), id]) }
+
+/// Groups without a label that the sweeps went past already. Else those that the judge can't label would keep every newer one waiting.
+resource Sweep = memory<Int>() aside
+/// How many groups got their label.
+fn triage_due(c: Config, at: Int): Int throws Refusal {
+  if !c.enabled || !c.triage.enabled { return 0 }
+  const offset = Sweep.get("offset").or(0)
+  const due = untriaged(at - c.triage.delay_ms, offset)?
+  const labelled = label_all(due, c.triage, at)?
+  // Those with a label leave the list, and the rest of this page is now right behind `offset`. A short page was the last one.
+  Sweep.set("offset", if due.len() < TRIAGE_BATCH { 0 } else { offset + max(due.len() - labelled, 0) })
+  return labelled
+}
+fn label_all(due: Untriaged[], c: TriageConfig, at: Int): Int throws Refusal {
+  let labelled = 0
+  let asking: Json[] = []
+  for g in due {
+    const missing = missing_function(g)
+    if missing.map(m => is_registered(m.namespace, m.function_id)).or(false) {
+      // The function is there, so the caller was right. Briefly away is a start; for longer, its worker was down or somewhere else.
+      const kind: TriageKind = if g.last_seen_ms - g.first_seen_ms <= c.delay_ms { Transient } else { Environment }
+      label(g.id, { kind, confidence: 1.0, source: Rule, at_ms: at })?
+      labelled = labelled + 1
+      continue
+    }
+    asking.push(evaluation(g, missing, at))
+  }
+  if asking.is_empty() || at < Sweep.get("paused_until").or(0) || !is_registered(None, JUDGE) { return labelled }
+  const reply = ask_judge(asking, c) ?> {
+    Ok(r) => r
+    Err(e) => { log.warn("the judge did not triage; asking again later", { reason: e.message, groups: asking.len() }); Sweep.set("paused_until", at + JUDGE_PAUSE); return labelled }
+  }
+  for r in fields_of(reply.get("results").or(null)) {
+    const answer = r.value.get("answers").then(a => a.get("kind")).or(null)
+    const kind: TriageKind = word_of(answer, "choice").then(k => kind_named(k)) ?> { Some(k) => k, None => { continue } }
+    label(r.key, { kind, confidence: answer.get("confidence").then(x => x.float()).or(0.0), source: Judge, model: word_of(reply, "model"), at_ms: at })?
+    labelled = labelled + 1
+  }
+  return labelled
+}
+fn kind_named(k: String): TriageKind? { const j: Json = k; return j.read<TriageKind>() }
+enum NoJudgement { Judged { why: String } says "${why}" }
+fn ask_judge(asking: Json[], c: TriageConfig): Json throws NoJudgement {
+  const more: Json = { model: filled(Some(c.model)), provider: c.provider }
+  const request: Json = more.over({ timeout_ms: JUDGE_BUDGET, evaluations: asking })
+  const reply: Json = call(JUDGE, request) with { timeout: JUDGE_WAIT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw Judged { why: "sentinel/dependency: ${JUDGE}: ${e.code}: ${e.message}" } }
+  if word_of(reply, "status") != Some("ok") { throw Judged { why: word_of(reply, "code").or("error") } }
+  return reply
+}
+
+/// The function that a "not found" names, and the namespace where it was looked for when the message says so. The group's own one is no
+/// help: a function that is not there has no owner.
+type MissingFunction = { function_id: String, namespace: String? }
+fn missing_function(g: Untriaged): MissingFunction? = g.message.find_match(r"Function (?P<id>\S+) not found(?: in namespace (?P<namespace>[^\s.]+))?") ?> {
+  Some(m) => Some({ function_id: m.id, namespace: m.namespace })
+  // The engine's own span: the function that failed is the one that is missing.
+  None => if g.message.trim() == "Function not found" { g.function_id.map(f => MissingFunction { function_id: f }) } else { None }
+}
+fn evaluation(g: Untriaged, missing: MissingFunction?, at: Int): Json {
+  const state: Json = {
+    worker: g.service_name, function: text_or_null(g.function_id), exception: text_or_null(g.exception_type), message: first_chars_marked(g.message, JUDGED_CHARS), source: g.source, occurrences: g.count,
+    sessions_affected: g.sessions, active_minutes: max(g.last_seen_ms - g.first_seen_ms, 0) / 60000, minutes_since_last: max(at - g.last_seen_ms, 0) / 60000,
+  }
+  let more: Map<String, Json> = map()
+  missing ?> { Some(m) => more.set("missing_function", { id: m.function_id, registered_now: false }), None => {} }
+  const extra: Json = more
+  return { id: g.id, state: extra.over(state), questions: { kind: KIND_QUESTION } }
+}
+fn first_chars_marked(t: String, most: Int): String = if t.char_count() > most { first_chars(t, most) + "…" } else { t }
+/// A choice: a yes or no ("should someone fix this?") gave about the same answer for all of them.
+const KIND_QUESTION = Question {
+  type: "choice",
+  instructions: "An error monitor grouped this failure on a backend made of workers that call each other's functions by id through an engine. `worker` reported it; `iii` is the engine itself, reporting a call it could not route. Most of what reaches the monitor is not a bug: only call it a defect when the reporting worker's own code is at fault.",
+  criteria: {
+    defect: "The reporting worker's own code failed on input it should handle: a crash or panic, an internal error, an unhandled case, corrupted or malformed output.",
+    caller_error: "The request was rejected because the caller sent something invalid, and the message says what: wrong argument types, a missing field, an unknown id, session or path, an invalid state transition, a pattern that matched nothing.",
+    transient: "Brief unavailability that went away on its own: a dependency starting or restarting, a dropped connection, a timeout during a burst, or a function that belonged to a browser tab, console session or temporary process (its id carries a uuid or hash) that has since closed.",
+    environment: "This deployment's setup: credentials, tokens, missing files, ports, mismatched worker versions, or a function whose worker is not installed or not running here.",
+    test_traffic: "Produced on purpose by tests, probes or deliberately fake ids.",
+  },
+}
+type Question = { type: String, instructions: String, criteria: Criteria }
+type Criteria = { defect: String, caller_error: String, transient: String, environment: String, test_traffic: String }
+
+/// Looks each minute, and the first time a minute after the groups may be read.
+fn keep_triaging() {
+  while true {
+    // Until then a group may still hold a secret, and a judge reads it.
+    if is_ready() && may_jobs_go() {
+      triage_due(settings(), now()) ?> { Ok(0) => {}, Ok(labelled) => log.info("triaged groups", { labelled }), Err(e) => log.warn("could not triage groups", { error: e.message }) }
+    }
+    sleep(60000)
+  }
+}
+
+fn told_of(message: String): Untriaged = { id: "grp_1", service_name: "iii", function_id: Some("a::b"), message, source: "trace", count: 1, sessions: 0, first_seen_ms: 0, last_seen_ms: 0 }
+test "what is missing is read out of the message" {
+  expect missing_function(told_of("remote error: Function shop::pay not found in namespace eu. Try")) == Some(MissingFunction { function_id: "shop::pay", namespace: Some("eu") })
+  expect missing_function(told_of(" Function not found ")) == Some(MissingFunction { function_id: "a::b" })
+  expect missing_function(told_of("no")) == None
+}
+test "noise is a label that stays rare, and the stored text begins with its kind" {
+  expect is_relevant(New, None, 1, 0, 0) && is_relevant(Regressed, Some(TestTraffic), 1, 0, 0) && !is_relevant(New, Some(TestTraffic), 100, 0, 9000000)
+  expect is_relevant(New, Some(CallerError), 20, 0, 3600000) && !is_relevant(New, Some(CallerError), 19, 0, 3600000)
+  expect triage_text({ kind: CallerError, confidence: 0.5, source: Judge, at_ms: 3 }).starts_with("{\"kind\":\"caller_error\",\"")
+  expect kind_sql(Defect) == "triage LIKE '{\"kind\":\"defect\"%'"
+}

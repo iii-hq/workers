@@ -1,0 +1,150 @@
+// The rules of the settings: `shell::*` allows, `!shell::*` denies, and an object says more. The first that matches decides.
+
+enum Action { Allows "allow", Denies "deny" }
+enum Constraint { Equals "equals" (Json), Fits "matches" (String) }
+type RuleEntry = { function: String, action: Action, rule_id: String?, modes: Mode[]?, args: Map<String, Constraint>? }
+/// `namespace`: None for every one. `modes`: None for all.
+type Rule = { rule_id: String, namespace: String?, pattern: String, denies: Bool, modes: Mode[]?, args: Map<String, Constraint> }
+/// What of a call the rules look at. `implicit`: where a call without `namespace` runs.
+type Target = { id: String, namespace: String?, implicit: String? }
+/// Which argument of a call a rule turned on, and how.
+type MatchedConstraint = { field: String, operator: String, value: Json }
+enum Found {
+  Allowed
+  Denied { rule_id: String, matched: MatchedConstraint? }
+  Nothing
+}
+
+/// `laptop/shell::*` is `shell::*` in the namespace `laptop`. An id that holds a `/`, as `openai-codex::codex/gpt`, stays whole.
+fn split_namespace(pattern: String): { namespace: String?, id: String } =
+  if pattern.matches(r"^[^/:]+/") { { namespace: Some(pattern.before("/")), id: pattern.after("/") } } else { { namespace: None, id: pattern } }
+/// What would match nothing, and so quietly deny nothing.
+fn is_dead(pattern: String): Bool = pattern.matches(r"^(/|[^/:]*[*?\[{][^/:]*/|[^/:]+//|[^/:]+/$|([^/:]+/)?(hub|peer)::)")
+
+/// None when it can not be read: then the list is not valid as a whole.
+fn rule_of(entry: Json): Rule? = entry ?> {
+  Text(s) => shorthand(s)
+  _ => if entry.misread<RuleEntry>() == None { entry.read<RuleEntry>().then(e => structured(e)) } else { None }
+}
+fn shorthand(text: String): Rule? {
+  const denies = text.starts_with("!")
+  const p = if denies { text.slice(1, text.len()) } else { text }
+  if is_dead(p) || denies && p == "" { return None }
+  const s = split_namespace(p)
+  return Some(Rule { rule_id: p, namespace: s.namespace, pattern: s.id, denies, args: map() })
+}
+fn structured(e: RuleEntry): Rule? {
+  const args = e.args.or(map())
+  if e.function == "" || is_dead(e.function) { return None }
+  if args.values().any(c => c ?> { Fits(p) => p.pattern() == None, _ => false }) { return None }
+  const s = split_namespace(e.function)
+  return Some(Rule { rule_id: e.rule_id.filter(r => r != "").or(e.function), namespace: s.namespace, pattern: s.id, denies: e.action == Denies, modes: e.modes, args })
+}
+type Rules = { all: Rule[], valid: Bool }
+/// Of a list with a line that nobody can read, only the lines that deny run: a typo in one never loosens another.
+fn rules_in(c: Config): Rules {
+  const read = c.rules.map(r => rule_of(r))
+  const valid = read.all(r => r != None)
+  return Rules { all: read.compact().filter(r => valid || r.denies), valid }
+}
+/// What the auto mode of a new session trusts: what the rules allow in it by name.
+fn trusted_in_auto(c: Config): String[] {
+  const entries = c.rules.map(r => r.read<RuleEntry>()).compact()
+  return if rules_in(c).valid { entries.filter(e => e.action == Allows && e.modes.or([]).contains(Auto)).map(e => e.function) } else { [] }
+}
+
+/// `*` is any text.
+fn glob_fits(pattern: String, id: String): Bool {
+  const parts = pattern.split("*")
+  if parts.len() == 1 { return pattern == id }
+  if !id.starts_with(parts[0]) { return false }
+  let rest = id.slice(parts[0].len(), id.len())
+  for p in parts.slice(1, parts.len() - 1) {
+    const at = rest.index_of(p) ?> { Some(i) => i, None => { return false } }
+    rest = rest.slice(at + p.len(), rest.len())
+  }
+  return rest.ends_with(parts[parts.len() - 1])
+}
+/// No id has more than one line. If one comes, nothing allows it by a glob.
+fn names(r: Rule, id: String): Bool = glob_fits(r.pattern, id) && (r.denies || r.pattern == id || !id.contains("\n"))
+fn applies_in(r: Rule, mode: Mode): Bool = r.modes ?> { Some(modes) => modes.contains(mode), None => true }
+/// A call that names no namespace is denied by a rule for one, and not allowed by it.
+fn is_in(r: Rule, namespace: String?): Bool = r.namespace == None || (if namespace == None { r.denies } else { r.namespace == namespace })
+/// Machines were once a part of the id: `shell::exec` of `laptop` was `laptop::shell::exec`. What denies that still does.
+fn old_id(t: Target): String? = t.namespace.filter(n => Some(n) != t.implicit).map(n => "${n}::${t.id}")
+
+enum Fit { Misses, Meets { matched: MatchedConstraint? } }
+/// All constraints hold; a field that is not there is `null`. Answers the first one.
+fn args_fit(r: Rule, args: Json): Fit {
+  if r.args.is_empty() { return Meets { matched: None } }
+  const fields = args ?> { Object(all) => all, _ => { return Misses } }
+  let first: MatchedConstraint? = None
+  for c in r.args.entries().sorted_by(e => e.key) {
+    const actual = fields.get(c.key).or(null)
+    const m = c.value ?> {
+      Equals(v) => { if actual != v { return Misses }; MatchedConstraint { field: c.key, operator: "equals", value: v } }
+      Fits(p) => { if !is_fit(actual, p) { return Misses }; MatchedConstraint { field: c.key, operator: "matches", value: p } }
+    }
+    if first == None { first = Some(m) }
+  }
+  return Meets { matched: first }
+}
+fn is_fit(actual: Json, pattern: String): Bool = actual.string().then(s => pattern.pattern().map(p => p.fits(s))).or(false)
+fn found(r: Rule, matched: MatchedConstraint?): Found = if r.denies { Denied { rule_id: r.rule_id, matched } } else { Allowed }
+fn first_match(rules: Rule[], t: Target, args: Json, mode: Mode): Found {
+  old_id(t) ?> {
+    Some(old) => { for r in rules { if r.denies && r.namespace == None && applies_in(r, mode) && names(r, old) { args_fit(r, args) ?> { Meets { matched } => { return found(r, matched) }, Misses => {} } } } }
+    None => {}
+  }
+  for r in rules {
+    if applies_in(r, mode) && is_in(r, t.namespace) && names(r, t.id) { args_fit(r, args) ?> { Meets { matched } => { return found(r, matched) }, Misses => {} } }
+  }
+  return Nothing
+}
+/// Whether what the rules say of this function depends on its arguments.
+fn turns_on_arguments(rules: Rule[], t: Target, mode: Mode): Bool = rules.any(r =>
+    !r.args.is_empty() && applies_in(r, mode) && ((r.namespace == None || t.namespace == None || r.namespace == t.namespace) && names(r, t.id) || r.denies && r.namespace == None && old_id(t).map(old => names(r, old)).or(false)))
+
+/// The first pattern of a floor list that covers the call. Each is as a rule that denies.
+fn covering(patterns: FloorPattern[], t: Target): String? {
+  const rules = patterns.map(p => { const s = split_namespace(p); return Rule { rule_id: p, namespace: s.namespace, pattern: s.id, denies: true, args: map() } })
+  return first_match(rules, t, null, Manual) ?> { Denied { rule_id, matched: _ } => Some(rule_id), _ => None }
+}
+
+fn at(namespace: String?, id: String): Target = Target { id, namespace, implicit: Some("home") }
+fn said(rules: Json[], t: Target, args: Json = {}, mode: Mode = Manual): String = first_match(rules_in(Config { ..config, rules }).all, t, args, mode) ?> { Allowed => "allow", Denied { rule_id, matched: _ } => "deny ${rule_id}", Nothing => "-" }
+test "a glob" {
+  expect glob_fits("shell::*", "shell::") && glob_fits("*", "a::b") && glob_fits("*::get", "state::get") && glob_fits("a*b*c", "a-x-b-y-c") && glob_fits("state::*::read", "state::users::read")
+  expect !glob_fits("*::get", "state::set") && !glob_fits("a*b*c", "a-x-c-y-b") && !glob_fits("shell::run", "shell::runner") && !glob_fits("ab*b", "ab")
+}
+test "the first rule that matches decides" {
+  expect said(["!shell::rm", "shell::*"], at(Some("home"), "shell::rm")) == "deny shell::rm"
+  expect said(["shell::*", "!shell::rm"], at(Some("home"), "shell::rm")) == "allow"
+  expect said([{ function: "a::b", action: "deny", rule_id: "no", modes: ["auto"] }], at(None, "a::b")) == "-"
+  expect said([{ function: "a::b", action: "deny", rule_id: "no", modes: ["auto"] }], at(None, "a::b"), mode: Auto) == "deny no"
+}
+test "a namespace" {
+  expect said(["laptop/shell::*"], at(Some("laptop"), "shell::x")) == "allow"
+  expect said(["laptop/shell::*"], at(Some("home"), "shell::x")) == "-"
+  expect said(["laptop/shell::*"], at(None, "shell::x")) == "-"
+  expect said(["!laptop/shell::*"], at(None, "shell::x")) == "deny laptop/shell::*"
+  expect said(["shell::*", "!laptop::shell::x"], at(Some("laptop"), "shell::x")) == "deny laptop::shell::x"
+  expect said(["laptop::shell::x"], at(Some("laptop"), "shell::x")) == "-"
+}
+test "arguments" {
+  const rules: Json[] = [{ function: "net::get", action: "deny", args: { host: { matches: "^10\\." } } }, { function: "net::get", action: "allow", args: { port: { equals: 80 }, z: { equals: null } } }]
+  expect said(rules, at(None, "net::get"), { host: "10.1" }) == "deny net::get"
+  expect said(rules, at(None, "net::get"), { host: 10, port: 80 }) == "allow"
+  expect said(rules, at(None, "net::get"), "10.1") == "-"
+}
+test "a line that can not be read leaves only the denies" {
+  const all: Json[] = ["!*/x", "!", "peer::a", { function: "a", action: "allow", arg: {} }, { function: "a", action: "maybe" }, { function: "a", action: "allow", args: { x: { matches: "(" } } }, { function: "a", action: "allow", args: { x: { equals: 1, matches: "a" } } }, 5]
+  for bad in all {
+    expect said([bad, "ok::*", "!no::*"], at(None, "ok::a")) == "-"
+    expect said([bad, "ok::*", "!no::*"], at(None, "no::a")) == "deny no::*"
+  }
+}
+test "the floor covers a call that names no namespace" {
+  expect covering([FloorPattern("laptop/shell::*")], at(None, "shell::x")) == Some("laptop/shell::*")
+  expect covering([FloorPattern("laptop/shell::*")], at(Some("home"), "shell::x")) == None
+}

@@ -1,0 +1,210 @@
+// How a provider says itself to the router, and gives it its models. Whoever does it first under an id gets a token, and only who
+// has that token changes it after. What goes wrong half way is undone.
+
+const ICON_MOST = 32768
+
+/// Provider self-declaration at attach time (token-gated upsert); composes the configuration entry schema and reconciles static models.
+export fn provider_register as "provider::register"(
+  id: String,
+  display_name: String?,
+  credential_env_var: String?,
+  defaults: Json?,
+  config_schema: Json?,
+  supports_model_listing: Bool?,
+  /// `true` when the provider serves `provider::<id>::voices`, so `router::voices::list` asks it. Absent means it is not asked unless a caller names it.
+  supports_voice_listing: Bool?,
+  models: Model[]?,
+  worker_id: String?,
+  /// The provider's mark: one self-contained `<svg>` document, monochrome, drawn with a square `viewBox` and no fixed size. Consoles paint it as a `currentColor` mask next to the provider's models, so colour and scripts are ignored. Keep it under [`PROVIDER_ICON_SVG_MAX_BYTES`]; the router drops anything larger or not starting with `<svg`.
+  icon_svg: String?,
+  /// Chat model ids the provider recommends as a starting point. The order in which the list first names each variant sets the variant rank. `router::provider::list` reports the newest catalog model of the best-ranked variant as `default_model` (see `registry::availability::resolve_default_model`).
+  default_models: String[]?,
+  /// The thinking level to use with the default model when a caller names none. Absent means omit the level.
+  default_thinking_level: ThinkingLevel?,
+  /// Guidance a console shows under a context-overflow failure on one of this provider's models, for causes the console cannot fix by compacting (a self-hosted server started with a small window, say). One or two plain sentences, optionally with a link to the provider's docs. `router::provider::list` carries it verbatim.
+  context_overflow_hint: String?,
+  /// `true` when the provider works without a credential (a local server started without a key): the router then reports it `configured` with no key. A key that is set is still resolved and sent. Absent means a key is required.
+  credential_optional: Bool?,
+  /// Where requests run when `api_url` cannot tell. `local`: on this machine while no `api_url` is set. `remote`: always off this machine, whatever `api_url` says (a CLI or an account service). Absent, a loopback `api_url` is local, any other is remote, and none is unknown.
+  locality: Locality?,
+  /// Registration token proving ownership on re-register (omit on first declare).
+  token: String?,
+  ..
+): { ok: Bool, id: String, registration_token: String }
+metadata { internal: true }
+throws RouterError misread (why) => InvalidRequest { why } {
+  const d = Declaration { id, display_name, credential_env_var, defaults, config_schema, supports_model_listing, supports_voice_listing, models: models.map(ms => ms.map(readable)), worker_id, icon_svg: icon_svg.then(renderable), default_models, default_thinking_level, context_overflow_hint, credential_optional, locality }
+  sound(d)
+  const done = declared(d, token)
+  on_provider_changed(id, "register")
+  // Whoever follows `available` would otherwise stay with the last `unavailable`.
+  if done.is_back { on_provider_changed(id, "available") }
+  const count = models.or([]).len()
+  if count > 0 { on_models_changed(id, Count(count)) }
+  return { ok: true, id, registration_token: done.token }
+}
+
+/// An icon that is none costs the icon, and not the provider.
+fn renderable(svg: String): String? {
+  const s = svg.trim()
+  return if (s.starts_with("<svg") || s.starts_with("<?xml")) && s.ends_with("</svg>") && s.len() <= ICON_MOST { Some(s) } else { None }
+}
+fn sound(d: Declaration) throws RouterError {
+  if !d.id.matches(r"^[a-z0-9_-]{1,64}$") { throw InvalidRequest { why: "invalid provider id: ${d.id}" } }
+  d.defaults.filter(x => x != null).then(x => x.misread<Defaults>()) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  // A key in a form that shows it would be read by everybody who opens the settings.
+  for f in fields(d.config_schema.or(null).get("properties").or(null)).entries() {
+    if f.key.matches(r"(?i)(key|token|secret|password)") && f.value.get("writeOnly") != Some(true) {
+      throw InvalidRequest { why: "config_schema field \"${f.key}\" looks secret-bearing and must set writeOnly: true" }
+    }
+  }
+  for m in d.models.or([]) {
+    if m.provider != d.id { throw InvalidRequest { why: "static model ${m.id} declares provider ${m.provider}, expected ${d.id}" } }
+  }
+}
+
+fn forms_with(d: Declaration?): Map<String, Json> {
+  let all: Map<String, Json> = map()
+  for r in all_records() { all.set(r.declaration.id, form_of(r.declaration)) }
+  d ?> { Some(d) => { all.set(d.id, form_of(d)) }, None => {} }
+  return all
+}
+/// The form first, then the models, and the token last: a token that is kept and that nobody was told would lock the provider out.
+fn declared(d: Declaration, token: String?): { token: String, is_back: Bool } throws RouterError {
+  using t = turn("entry") then t.give()
+  const was = Records.get(d.id)
+  was ?> {
+    Some(r) => { if !is_token_of(r, token) { throw RegistrationRejected { why: "provider ${d.id} is bound to another worker; re-binding is an operator action" } } }
+    None => {}
+  }
+  const mine = token.or_else(() => uuid())
+  const before = forms_with(None)
+  without_old_prompts()
+  put_form(forms_with(Some(d))) ?> { Some(e) => throw undone(e, [put_form(before).map(f => "configuration: ${in_words(f)}")]), None => {} }
+
+  const models = d.models.filter(ms => !ms.is_empty())
+  models ?> {
+    Some(ms) => {
+      keep("catalog", catalog_with(d.id, ms)) ?> { Some(e) => throw undone(e, [put_form(before).map(f => "configuration: ${in_words(f)}")]), None => {} }
+    }
+    None => {}
+  }
+  const r = Record {
+    declaration: d,
+    token_hash: was.map(w => w.token_hash).or(hashed(mine)),
+    worker_id: if d.worker_id != None { d.worker_id } else { was.then(w => w.worker_id) },
+    // It calls, so it is there. A chat that does not find it says otherwise.
+    available: true,
+    registered_at: was.map(w => w.registered_at).or(now()),
+    generation: was.map(w => w.generation).or(0) + 1,
+    discovery: was.then(w => w.discovery),
+    embeds: Records.get(d.id).map(w => w.embeds).or(false),
+    last_live: now(),
+    lease: None,
+  }
+  keep_records(d.id, r) ?> {
+    Some(e) => {
+      const catalog = if models == None { None } else { keep("catalog", catalog_now()).map(f => "catalog: ${in_words(f)}") }
+      const form = put_form(before).map(f => "configuration: ${in_words(f)}")
+      throw undone({ code: "router/invalid_request", message: "registry persist failed: ${in_words(e)}" }, [catalog, form])
+    }
+    None => {}
+  }
+  const is_back = Records.get(d.id).map(w => !w.available).or(false)
+  Records.set(d.id, r)
+  models ?> { Some(ms) => { Slices.set(d.id, ms) }, None => {} }
+  return { token: mine, is_back }
+}
+/// What went wrong, and what of it could not be undone.
+fn undone(e: Failed, left: String?[]): RouterError {
+  const rest = left.compact()
+  return if rest.is_empty() { coded(e.code, e.message) } else { Plain { why: "${in_words(e)}; registration rollback incomplete: ${rest.join("; ")}" } }
+}
+
+// ── a provider's own list of its models
+
+/// Optional token-gated discovery completion. Failures preserve the slice.
+type DiscoveryReport = { attempt: String, outcome: Outcome, http_status: Count?, code: DiscoveryCode? }
+
+fn went_well(o: Outcome): Bool = o == Success || o == Empty
+/// Nobody can use its models until somebody does something about it.
+fn blocks(o: Outcome): Bool = [Billing, Authentication, Permission, Outcome.NotConfigured].contains(o)
+
+/// Replace a provider's catalog slice — the only catalog write path (token-gated).
+export fn models_reconcile as "models::reconcile"(
+  /// Optional token-gated discovery completion. Failures preserve the slice.
+  discovery: DiscoveryReport?,
+  /// Provider whose catalog slice is being replaced.
+  provider: String = "",
+  /// Registration token gating the write (optional).
+  token: String?,
+  /// The full replacement set of models for this provider.
+  models: Model[] = [],
+  ..
+): { provider: String, count: Count }
+metadata { internal: true }
+throws RouterError misread (why) => InvalidRequest { why } {
+  const count = reconciled(discovery, provider, token, models.map(readable))
+  // Also when nothing changed: that the provider answered is the news.
+  if discovery != None { on_provider_changed(provider, "discovery") }
+  on_models_changed(provider, Count(count))
+  return { provider, count: Count(count) }
+}
+fn reconciled(report: DiscoveryReport?, provider: String, token: String?, models: Model[]): Int throws RouterError {
+  using t = turn("entry") then t.give()
+  const r = proven(provider, token)
+  if models.any(m => m.provider != provider) { throw InvalidRequest { why: "model provider mismatch" } }
+  const d = report ?> {
+    Some(d) => d
+    // A provider from before the reports replaces them, and that is all.
+    None => {
+      keep("catalog", catalog_with(provider, models)) ?> { Some(e) => throw coded(e.code, e.message), None => {} }
+      Slices.set(provider, models)
+      return models.len()
+    }
+  }
+  const e = current()
+  have_secret_of(e, provider)
+  // Only the last attempt counts, and only as long as its key and its address are still the ones.
+  if r.lease != Some(Lease { attempt: d.attempt, of: fingerprint(e, resolved(e, r.declaration)) }) { throw InvalidRequest { why: "discovery attempt superseded; retry" } }
+  if d.http_status.map(s => s < 100 || s > 599).or(false) { throw InvalidRequest { why: "invalid discovery HTTP status" } }
+
+  const before = Slices.get(provider).or([])
+  const keeps = !went_well(d.outcome) && d.outcome != Outcome.NotConfigured
+  const outcome = if !went_well(d.outcome) { d.outcome } else if models.is_empty() { Empty } else { Success }
+  const status = DiscoveryStatus {
+    outcome,
+    http_status: d.http_status,
+    code: if went_well(outcome) { None } else { d.code },
+    stale: keeps && !blocks(outcome) && !before.is_empty(),
+    checked_at_ms: now(),
+  }
+  if !keeps { keep("catalog", catalog_with(provider, models)) ?> { Some(e) => throw coded(e.code, e.message), None => {} } }
+  const next = Record { ..Records.get(provider).or(r), discovery: Some(status), lease: None }
+  keep_records(provider, next) ?> {
+    Some(e) => {
+      if !keeps { keep("catalog", catalog_now()) ?> { Some(e) => throw coded(e.code, e.message), None => {} } }
+      throw coded(e.code, e.message)
+    }
+    None => {}
+  }
+  Records.set(provider, next)
+  if keeps { return before.len() }
+  Slices.set(provider, models)
+  return models.len()
+}
+
+test "an icon that is none is left out" {
+  expect renderable(" <svg viewBox='0 0 1 1'></svg>\n") == Some("<svg viewBox='0 0 1 1'></svg>")
+  expect renderable("<svg></svg><script></script>") == None
+  expect renderable("<img src=x>") == None
+  expect renderable("<svg>${"a".repeat(ICON_MOST)}</svg>") == None
+}
+test "a declaration that would show a key is refused" {
+  const open: Json = { properties: { apiKey: { type: "string" } } }
+  const closed: Json = { properties: { apiKey: { type: "string", writeOnly: true } } }
+  sound(Declaration { ..plain_declaration("a"), config_schema: Some(closed) })
+  expect sound(Declaration { ..plain_declaration("a"), config_schema: Some(open) }) throws InvalidRequest
+  expect sound(plain_declaration("A")) throws InvalidRequest
+  expect sound(Declaration { ..plain_declaration("a"), models: Some([plain_model("b", "m")]) }) throws InvalidRequest
+}

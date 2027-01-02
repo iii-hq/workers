@@ -1,0 +1,57 @@
+// The clock of a person's zone, for a page that has no data of zones: the days are those of that zone, and an answer says how
+// far its clocks are ahead.
+
+/// A stretch during which a zone's clock keeps one offset.
+type ClockOffset = {
+  /// Where it starts, epoch ms. It ends where the next one starts.
+  from: Int,
+  /// Seconds to add to UTC to read the clock.
+  seconds: Int,
+}
+/// A timezone's clock over the instants of a response: local time = instant + the offset of the last entry that starts at or before it.
+type Clock = {
+  /// The IANA name; `UTC` when the one asked for is unknown.
+  timezone: String,
+  /// The worker's time when it answered, epoch ms.
+  now: Int,
+  /// In order; the first covers the earliest instant of the response.
+  offsets: ClockOffset[],
+}
+const DAY = 86400000
+fn zone_named(name: String?): String = name.map(n => n.trim()).filter(n => now().ahead(n).is_some()).or("UTC")
+fn clock_over(zone: String, at: Int, from: Int, until: Int): Clock {
+  let offsets: ClockOffset[] = [{ from, seconds: from.ahead(zone).or(0) }]
+  let next = from.next_clock_change(zone)
+  while next.map(n => n <= until).or(false) {
+    const n = next.or(0)
+    offsets.push({ from: n, seconds: n.ahead(zone).or(0) })
+    next = n.next_clock_change(zone)
+  }
+  return { timezone: zone, now: at, offsets }
+}
+/// The number of the day since 1970, on this clock.
+fn day_of(c: Clock, at: Int): Int {
+  const o = c.offsets.reverse().find(o => o.from <= at) ?> { Some(x) => x, None => c.offsets[0] }
+  const shown = at + o.seconds * 1000
+  return (shown - shown.mod(DAY)) / DAY
+}
+/// Its midnight, or the first moment after it where the clocks jump over midnight.
+fn day_start(c: Clock, day: Int): Int {
+  const shown = day * DAY
+  let start = shown - c.offsets[0].seconds * 1000
+  for o in c.offsets.skip(1) {
+    if day_of(c, o.from - 1) >= day { break }
+    start = max(shown - o.seconds * 1000, o.from)
+  }
+  return start
+}
+
+test "days on a clock that changes" {
+  const from = "2026-03-27T00:00:00Z".time()?
+  const until = "2026-04-02T00:00:00Z".time()?
+  const c = clock_over("Europe/Berlin", 0, from, until)
+  expect c.offsets.map(o => o.seconds) == [3600, 7200] && c.offsets[1].from == "2026-03-29T01:00:00Z".time()?
+  const day = day_of(c, "2026-03-29T12:00:00Z".time()?)
+  expect day.date().text() == "2026-03-29" && day_start(c, day) == "2026-03-28T23:00:00Z".time()? && day_start(c, day + 1) == "2026-03-29T22:00:00Z".time()?
+  expect zone_named(Some("Nowhere/Town")) == "UTC"
+}

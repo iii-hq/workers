@@ -1,0 +1,57 @@
+// What is frozen of a failure. This is the JSON in `sentinel_occurrences.evidence`.
+type EvidenceTruncated = {
+  spans: Int,
+  logs: Int,
+  attributes: Int,
+}
+type EvidenceWorker = {
+  service_name: String,
+  version: String?,
+}
+type EvidenceEvent = {
+  name: String,
+  timestamp_unix_nano: Int,
+  attributes: Map<String, String>,
+}
+type EvidenceSpan = {
+  span_id: String,
+  parent_span_id: String?,
+  name: String,
+  service_name: String,
+  function_id: String?,
+  start_time_unix_nano: Int,
+  /// Zero while the span is still open — the engine's own convention for a
+  /// pending span, kept rather than normalized so a half-finished trace
+  /// reads as one.
+  end_time_unix_nano: Int,
+  status: String,
+  status_description: String?,
+  attributes: Map<String, String>,
+  events: EvidenceEvent[],
+  depth: Int,
+}
+type EvidenceLog = {
+  timestamp_unix_nano: Int,
+  severity_text: String,
+  body: String,
+  span_id: String?,
+  attributes: Map<String, String>,
+}
+type EvidenceBundle = {
+  version: Int,
+  captured_at_ms: Int,
+  /// True once the settle pass re-read the trace: ancestors that were still
+  /// open at capture are closed here.
+  settled: Bool,
+  trace_id: String,
+  /// The leaf error span this bundle is about.
+  origin_span_id: String,
+  /// Ancestors that carry the same failure upward. They are context, not
+  /// groups of their own.
+  propagated_through: String[],
+  trace_tags: Map<String, String>,
+  spans: EvidenceSpan[],
+  logs: EvidenceLog[],
+  worker: EvidenceWorker,
+  truncated: EvidenceTruncated,
+}

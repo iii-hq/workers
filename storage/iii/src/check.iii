@@ -1,0 +1,110 @@
+// A bucket that is not saved yet, tried once beside all others. That it does not work is an answer and no error.
+
+type Checked = {
+  /// Whether the bucket was reached and listed.
+  ok: Bool,
+  /// `s3` | `r2` | `gcs` | `local` | `worker` | `unknown`.
+  provider: String,
+  /// Wall time of the whole attempt.
+  latency_ms: Int,
+  /// Why the probe failed (credentials scrubbed). Absent on success.
+  message: String?,
+  /// `config` | `secrets` | `endpoint` | `auth` | `bucket` | `list`. Absent on success.
+  stage: Stage?,
+  /// The provider said the bucket does not exist (`saveBucket` with `create_bucket: true` creates it, for s3 and r2).
+  bucket_missing: Bool?,
+  /// Whether presigned GETs from this bucket are fetchable by clients. Present once the backend was built.
+  direct_downloads: Bool?,
+}
+fn no_good(provider: String, stage: Stage, message: String): Checked = { ok: false, provider, latency_ms: 0, message: Some(message), stage: Some(stage) }
+/// What each test that runs found.
+resource Findings = memory<Checked>() aside
+
+/// Test a candidate bucket entry (or a stored one by name) with a throwaway client and freshly resolved secrets: lists one object at the root. Live buckets are untouched; reports ok/provider/latency, the failing stage (config, secrets, endpoint, auth, bucket, list) and bucket_missing; failures are data, not errors.
+export fn test_bucket as "testBucket"(
+  /// The candidate entry (`provider` and its fields), as `saveBucket` takes it. Absent: test the stored bucket `name` as it is.
+  bucket: Json?,
+  /// The stored bucket `"__redacted__"` values come from (and the default provider-side bucket when the entry has no `bucket`).
+  name: String?,
+  /// Sensitive values apart from `bucket` (`access_key_id`, `secret_access_key`, `session_token`, `credentials_json`, `notifications_api_token`), merged over it.
+  credentials: Json?,
+  /// Overall budget. Default 10000, capped at 30000.
+  timeout_ms: Natural?,
+): Checked throws StorageError {
+  const started = uptime()
+  const within = timeout_ms.or(10000).clamp(1, 30000)
+  const id = uuid()
+  find_out(id, bucket.filter(b => b != null), name, credentials.filter(c => c != null)) with { wait: false }
+  while Findings.get(id) == None && uptime() - started < within { sleep(5) }
+  const hint = text_in(bucket.or(null), "provider")
+  const found = Findings.get(id).or(no_good(if hint == "" { "unknown" } else { hint }, AtEndpoint, "timed out after ${within}ms"))
+  Findings.set(id, found)
+  Findings.delete(id)
+  return { ..found, latency_ms: uptime() - started }
+}
+fn find_out(id: String, bucket: Json?, name: String?, credentials: Json?) {
+  const found = candidate_to_try(bucket, name, credentials) ?> { Ok(t) => tried(t.label, t.entry), Err(Unready { provider, why }) => no_good(provider, AtConfig, why) }
+  Findings.set(id, found)
+  // Nobody waits for one that comes after the time is over.
+  sleep(60000)
+  Findings.delete(id)
+}
+
+enum NoTry { Unready { provider: String, why: String } says "${why}" }
+fn stored_buckets(raw: Bool): Map<String, Json>? = ask_configuration(raw) ?> { Ok(v) => buckets_in(v) ?> { Ok(all) => Some(all), Err(_) => None }, Err(_) => None }
+fn stored_both(): { raw: Map<String, Json>, expanded: Map<String, Json>? } {
+  return { raw: stored_buckets(true).or(map()), expanded: stored_buckets(false) }
+}
+/// The entry to try, when its credentials may go where it points.
+fn candidate_to_try(bucket: Json?, name: String?, credentials: Json?): { label: String, entry: Entry } throws NoTry {
+  if bucket == None && credentials != None { throw Unready { provider: "unknown", why: "`credentials` need a `bucket` to test; to test a stored bucket as it is, send only its `name`" } }
+  const both = stored_both()
+  const stored = name.then(n => both.raw.get(n))
+  const expanded = name.then(n => both.expanded.then(all => all.get(n)))
+  const sent = bucket.else_try(() => expanded).else_try(() => stored) ?> {
+    Some(b) => b
+    None => throw Unready { provider: "unknown", why: name ?> { Some(n) => "no stored bucket named `${n}`; send `bucket`", None => "send `bucket` (the entry to test) or the `name` of a stored bucket" } }
+  }
+  const hint = filled(sent, "provider").or("unknown")
+  const c = if bucket == None { Candidate { entry: sent, kept: [], templates: [] } } else {
+    candidate_of(sent, credentials, stored) ?> { Ok(c) => c, Err(Wrong { why }) => throw Unready { provider: hint, why: if name == None && why.contains("no stored value") { "${why} (pass `name` to use the stored bucket's values)" } else { why } } }
+  }
+  const entry = with_expanded(c, expanded)
+  template_paths(entry, "").first() ?> { Some(p) => throw Unready { provider: hint, why: "`bucket.${p}` is a \${VAR} template the configuration worker could not expand; fix the stored value, or use env://NAME" }, None => {} }
+  if name == None && text_in(entry, "bucket") == "" { throw Unready { provider: hint, why: "`bucket.bucket` (the provider-side bucket) is required when testing without a `name`" } }
+  const label = name.or("candidate")
+  const e = parse_bucket(label, entry) ?> { Good { entry: e } => e, Bad { why } => throw Unready { provider: hint, why } }
+  if bucket != None { check_places(entry, c.kept, name, expanded.else_try(() => stored), both.expanded.or(both.raw)) ?> { Ok(_) => {}, Err(Wrong { why }) => throw Unready { provider: e.provider, why } } }
+  return { label, entry: e }
+}
+fn check_places(entry: Json, kept: String[], name: String?, stored: Json?, all: Map<String, Json>) throws Unfit {
+  if name != None && kept.len() > 0 { stored ?> { Some(s) => check_kept(entry, s, name.or(""), kept), None => throw Wrong { why: "nothing stored to keep" } } }
+  check_bound(entry, uses_in(all), None)
+}
+/// A template that was kept stands for what the configuration worker makes of it.
+fn with_expanded(c: Candidate, expanded: Json?): Json {
+  let entry = c.entry
+  for p in c.templates { at_path(expanded.or(null), p) ?> { Some(Text(v)) => { entry = with_path(entry, p, v) }, _ => {} } }
+  return entry
+}
+
+fn tried(label: String, e: Entry): Checked {
+  const m = material_of(e, true) ?> { Ok(m) => m, Err(NoBucket { why }) => { return no_good(e.provider, why.stage, why.message) } }
+  if e.provider == "local" { return tried_on_disk(underlying(e, label)) }
+  const b = backend_from(label, e, m, true) ?> { Ok(b) => b, Err(Trouble { fault }) => { const why = why_unbuilt(fault, m); return no_good(e.provider, why.stage, why.message) } }
+  const downloads = Some(direct_downloads(b))
+  return probe(b) ?> {
+    None => { ok: true, provider: e.provider, latency_ms: 0, direct_downloads: downloads }
+    Some(f) => { ok: false, provider: e.provider, latency_ms: 0, message: Some(scrubbed(m, f.message)), stage: Some(f.stage), bucket_missing: if f.missing { Some(true) } else { None }, direct_downloads: downloads }
+  }
+}
+/// It works when its folder can be written, or the nearest one above it that is there. Nothing stays behind.
+fn tried_on_disk(folder: String): Checked {
+  const own = LocalObjects.at("buckets").at(folder)
+  const there = [own, LocalObjects.at("buckets")].find(f => f.exists())
+  const file = ".iii-storage-probe-${uuid().replace("-", "").take(16)}"
+  const f = there ?> { Some(d) => d.at(file), None => LocalObjects.at(file) }
+  f.write("probe".bytes()) ?> { Ok(_) => {}, Err(e) => { return no_good("local", AtBucket, "${f.folder().path} is not writable: ${e.message}") } }
+  f.remove() ?> { Ok(_) => {}, Err(_) => {} }
+  return { ok: true, provider: "local", latency_ms: 0, direct_downloads: Some(true) }
+}

@@ -1,0 +1,14 @@
+iii: v1
+name: provider-elevenlabs
+language: iii
+edition: 1
+functions: provider::elevenlabs
+license: Apache-2.0
+tags: [speech, elevenlabs, stt, tts, provider]
+description: ElevenLabs speech provider worker; implements provider::elevenlabs::transcribe and provider::elevenlabs::speak behind llm-router's router::transcribe and router::speak.
+scripts:
+  build: iiic build .
+  start: ./build/provider-elevenlabs
+dependencies:
+  state: "latest"
+  llm-router: "latest"

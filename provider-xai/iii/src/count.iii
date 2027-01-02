@@ -1,0 +1,151 @@
+// How many tokens a prompt has. xAI counts no prompts, and only turns text into tokens. So the prompt is written as it is sent,
+// xAI turns it into tokens, and what it puts on the bill beyond the text is added here.
+//
+// Nobody publishes those numbers. They were measured on 2026-10-27 against `prompt_tokens` of grok-build-0.1, grok-4.3,
+// grok-4.20, grok-4.5, grok-4.6 and grok-4.7.
+
+const COUNTING = 20000
+/// Each row, with the line break after it.
+const PER_ROW = 4
+/// Once for functions at all, and then for each.
+const ANY_TOOLS = 29
+const PER_TOOL = 1
+/// Around each picture.
+const PER_PICTURE = 31
+const ANY_SCHEMA = 8
+const ANY_OBJECT = 20
+/// Once for the tools that xAI runs, and then each has its own.
+const ANY_SEARCH = 367
+/// A picture has one token for each square of this many points, and two around them. A larger one is made smaller first.
+const SQUARE = 32
+const MOST_SQUARES = 2401
+
+/// Count prompt tokens for {model, system_prompt?, tools?, messages, response_format?} with Grok's tokenizer upstream plus xAI's measured prompt overhead; never runs the model and costs nothing.
+export fn count_tokens(
+  /// Model id the prompt targets; selects the tokenizer upstream.
+  model: String,
+  /// System prompt counted as its own framed wire row when present.
+  system_prompt: String?,
+  /// Function invocation schemas; each serialized schema counts toward the total.
+  tools: Callable[]?,
+  /// Wire agent messages, the same shape `provider::xai::stream` accepts. Must be non-empty.
+  messages: Message[],
+  /// The turn's structured-output request, when it has one; its schema is billed as prompt.
+  response_format: ReplyAs?,
+  /// The turn's reasoning level; it maps to the `reasoning_effort` the stream sends, which changes the preamble xAI bills.
+  thinking_level: Level?,
+  ..
+): {
+  model: String,
+  /// Prompt tokens for the assembled request: Grok's tokenizer over the rendered text, xAI's measured overhead on top.
+  tokens: Int,
+  /// Always `tokenizer`: a real vocabulary produced the count, but the upstream metered the text rather than the request.
+  estimator: String,
+} metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad CountTokensRequest: ${why}" }, None => {} }
+  if messages.is_empty() { throw NotDone { why: "invalid_input: messages must not be empty" } }
+  const a = access(resolved()?, None) ?> { Ok(a) => a, Err(e) => throw NotDone { why: e.message } }
+  const searching = if searches(tools.or([])) { config.tool_sources } else { [] }
+  const p = written(model, rows_of(messages, system_prompt.or(""), as_it_is()), tools_of(tools.or([])).or([]), response_format, thinking_level, searching)
+  return { model, tokens: p.fixed + tokens_in(a, model, p.text.join("\n")), estimator: "tokenizer" }
+}
+fn tokens_in(a: Access, model: String, text: String): Int throws Refusal {
+  if text == "" { return 0 }
+  const reply = posted(beside(a.url, ["/chat/completions"], "tokenize-text"), headers_for(a), { model, text }, COUNTING)
+  return reply.get("token_ids") ?> { Some(List(all)) => all.len(), _ => throw no_count_in(reply) }
+}
+
+/// What is turned into tokens, and what is on the bill besides.
+type Prompt = { text: String[], fixed: Int }
+fn written(model: String, rows: Row[], tools: Tool[], format: ReplyAs?, level: Level?, searching: ToolSource[]): Prompt {
+  const effort = if searching.is_empty() { effort_for(level, model) } else { None }
+  const fixed = preamble(model, effort) + rows.len() * PER_ROW + rows.map(pictures_in).sum() + if tools.is_empty() { 0 } else { ANY_TOOLS + tools.len() * PER_TOOL }
+  const text = rows.flat_map(texts_in).concat(tools.map(t => python_json(t.function)))
+  if !searching.is_empty() { return { text, fixed: fixed + ANY_SEARCH + searching.map(search_cost).sum() } }
+  const f = format ?> { Some(f) => f, None => { return { text, fixed } } }
+  return f.schema ?> { Some(s) => { text: text.concat([python_json(s)]), fixed: fixed + ANY_SCHEMA }, None => { text, fixed: fixed + ANY_OBJECT } }
+}
+fn texts_in(row: Row): String[] {
+  const own = row.content ?> { Some(Text(t)) => [t], Some(List(parts)) => parts.map(p => p.get("text").then(t => t.string())).compact(), _ => [] }
+  return own.concat(row.tool_calls.or([]).flat_map(c => [c.function.name, c.function.arguments]))
+}
+fn pictures_in(row: Row): Int = row.content.or(null).items().map(p => dig_text(p, "image_url.url")).compact().map(u => picture_cost(if u.contains(",") { u.after(",") } else { u }) + PER_PICTURE).sum()
+
+/// What xAI puts in front of every prompt: the bill for "hi" without its one token and its row.
+fn preamble(model: String, effort: String?): Int {
+  const id = model.lower()
+  if starts_like(id, ["grok-build", "grok-code", "grok-4.20"]) { return 182 }
+  // grok-3 and the grok-4 with a dash behind it are served as grok-4.3.
+  if id == "grok-4" || starts_like(id, ["grok-4.3", "grok-3", "grok-4-"]) {
+    if id.contains("non-reasoning") || effort == Some("none") { return 180 }
+    return if effort == Some("high") || effort == Some("xhigh") { 182 } else { 188 }
+  }
+  if id.starts_with("grok-4.5") { return 490 }
+  // It grew with each release, so the largest one is the safe guess for one that nobody has measured.
+  return if id.starts_with("grok-4.6") { 632 } else { 1238 }
+}
+/// Nobody has measured the collections: xAI refuses them without the names of some, which are never sent.
+fn search_cost(t: ToolSource): Int = t ?> { WebSearch => 479, XSearch => 978, CodeInterpreter => 215, CollectionsSearch => 0 }
+
+/// From the size that the picture itself says. One that says none counts as the largest.
+fn picture_cost(data: String): Int {
+  const size = size_of(start_in_bytes(data)) ?> { Some(s) => s, None => { return MOST_SQUARES + 2 } }
+  const squares = up(size.width) * up(size.height)
+  if squares <= MOST_SQUARES { return squares + 2 }
+  const scale = (float(MOST_SQUARES * SQUARE * SQUARE) / float(size.width * size.height)).sqrt()
+  return down(size.width, scale) * down(size.height, scale) + 2
+}
+fn up(n: Int): Int = (n + SQUARE - 1) / SQUARE
+fn down(n: Int, scale: Float): Int = max(int((float(n) * scale).floor()) / SQUARE, 1)
+/// Its size is near its start.
+fn start_in_bytes(data: String): Bytes {
+  const clean = data.take(262144).replace_match("[^A-Za-z0-9+/_-]", "")
+  return clean.slice(0, clean.len() / 4 * 4).from_base64().or("".bytes())
+}
+/// Of a PNG or a JPEG: xAI takes no others.
+fn size_of(b: Bytes): { width: Int, height: Int }? {
+  if b.len() >= 24 && b.slice(0, 8) == "89504e470d0a1a0a".from_hex()? { return Some({ width: big(b, 16, 4), height: big(b, 20, 4) }) }
+  if b.len() < 4 || big(b, 0, 2) != 65496 { return None }
+  let at = 2
+  while at + 9 <= b.len() && b.at(at) == 255 {
+    const mark = int(b.at(at + 1))
+    // Three of these marks say other things.
+    if mark >= 192 && mark <= 207 && ![196, 200, 204].contains(mark) { return Some({ width: big(b, at + 7, 2), height: big(b, at + 5, 2) }) }
+    at += 2 + big(b, at + 2, 2)
+  }
+  return None
+}
+fn big(b: Bytes, at: Int, count: Int): Int = (0..count).fold(0, (n, i) => n * 256 + int(b.at(at + i)))
+
+/// JSON as Python writes it, with a blank after each `:` and `,`. xAI reads the schemas like that.
+fn python_json(j: Json): String throws Never = j ?> {
+  Object(all) => "{${all.entries().map(e => "${quoted(e.key)}: ${python_json(e.value)}").join(", ")}}"
+  List(all) => "[${all.map(x => python_json(x)).join(", ")}]"
+  _ => j.text()
+}
+fn quoted(text: String): String {
+  const j: Json = text
+  return j.text()
+}
+
+fn hi(model: String, level: Level? = None, tools: Tool[] = [], searching: ToolSource[] = []): Prompt = written(model, rows_of(user_says([{ type: "text", text: "hi" }]), "", as_it_is()), tools, None, level, searching)
+test "a word costs what xAI billed for it" {
+  for c in [
+    { model: "grok-build-0.1", bill: 187 }, { model: "grok-4.20-0309-reasoning", bill: 187 }, { model: "grok-4.3", bill: 193 }, { model: "grok-4.5", bill: 495 }, { model: "grok-4.6", bill: 637 }, { model: "grok-4.7", bill: 1243 },
+    { model: "grok-code-fast-1", bill: 187 }, { model: "grok-4-0709", bill: 193 }, { model: "grok-3-mini", bill: 193 }, { model: "grok-5", bill: 1243 }, { model: "grok-4-fast-non-reasoning", bill: 185 },
+  ] { expect hi(c.model).fixed + 1 == c.bill }
+  expect [Off, Minimal, Low, High].map(l => hi("grok-4.3", Some(l)).fixed + 1) == [185, 185, 193, 187]
+}
+test "functions are counted as Python writes them" {
+  const t = tools_of([{ name: "docs::read", description: "Read one segment.", parameters: { type: "object", properties: { segment: { type: "integer" } } } }])?
+  const p = hi("grok-build-0.1", None, t)
+  expect p.text == ["hi", "{\"description\": \"Read one segment.\", \"name\": \"docs__read\", \"parameters\": {\"properties\": {\"segment\": {\"type\": \"integer\"}}, \"type\": \"object\"}}"]
+  expect p.fixed - hi("grok-build-0.1").fixed == 30
+  expect hi("grok-4.3", None, [], [WebSearch, XSearch]).fixed - hi("grok-4.3").fixed == 367 + 479 + 978
+}
+fn png(width: Int, height: Int): String = "89504e470d0a1a0a0000000d49484452${width.text(16).pad_start(8, "0")}${height.text(16).pad_start(8, "0")}0802000000".from_hex().or("".bytes()).base64()
+test "a picture costs by its size" {
+  for c in [{ w: 256, h: 256, n: 66 }, { w: 800, h: 600, n: 477 }, { w: 100, h: 50, n: 10 }, { w: 2048, h: 1536, n: 2354 }, { w: 3000, h: 1000, n: 2354 }, { w: 4096, h: 4096, n: 2403 }] { expect picture_cost(png(c.w, c.h)) == c.n }
+  expect picture_cost("ffd8ffe000040000ffc0000b0802580320010111000000".from_hex()?.base64()) == 477
+  expect picture_cost("not a picture") == 2403
+}

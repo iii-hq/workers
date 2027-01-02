@@ -1,0 +1,286 @@
+// How a change is told to a person: who did it, and to what, by the names on the screen.
+
+/// Things that a sentence names; it counts the others.
+const MOST_SAID = 3
+/// The names that devices have which nobody named, in a sentence.
+const PLAIN = [{ name: "Phone", said: "a phone" }, { name: "Tablet", said: "a tablet" }, { name: "Computer", said: "a computer" }, { name: "Device", said: "a device" }]
+
+/// Whom a change is one's own to: a chat, whatever agent speaks in it, or a device.
+enum Whose { Chat "chat" (String), Device "device" (String) }
+fn whose(by: By): Whose? = by.kind ?> {
+  Agent => by.session_id.map(id => Chat(id))
+  Person => by.device.map(d => Device(d.id))
+  Worker => None
+}
+
+/// The titles that widgets have on their cards, by kind, and the names that people see of the workers that declare some.
+type Titles = { titles: Map<String, String>, workers: Map<String, String> }
+/// Those of the iii app's own widgets, and the declared ones.
+fn titles_with(declared: Map<String, String>, workers: Map<String, String>): Titles {
+  let all: Map<String, String> = map()
+  for w in TABLE.built_in { all.set(w.kind, w.title) }
+  return { titles: all.merge(declared), workers }
+}
+/// What a widget is called. `card`: as its card has it. `whole`: the same with its worker's name: "Live (Queue)". `alone`: it says
+/// by itself what it is.
+type Title = { card: String, whole: String, alone: Bool }
+fn title_of(t: Titles, kind: String): Title {
+  const own = built_in(kind)
+  const alone = own ?> { Some(w) => w.alone.or(false), None => TABLE.declared.get(kind).then(k => k.alone).or(false) }
+  const parts = kind.split_once("/")
+  // Nobody sees the name of the worker of Chat.
+  const worker = parts ?> { Some(p) => Some(p.before), None => if alone { None } else { own.then(w => w.worker) } }
+  const id = parts ?> { Some(p) => p.after, None => kind }
+  // Without its worker here nobody knows its title: its id is the nearest.
+  const card = t.titles.get(kind).or(capital(id.replace_match("[-_]", " ")))
+  const name = worker.map(w => t.workers.get(w).or(capital(w)))
+  return { card, whole: name ?> { Some(n) if n != card => "${card} (${n})", _ => card }, alone }
+}
+
+/// What sentences are made of. `board`: Home, as whoever hears it sees it. `changes`: the one it is about and all after it, the
+/// newest last; they know what is not on Home any more. `to`: whom it is said to.
+type Telling = { board: Board, changes: Record[], titles: Titles, to: By }
+
+/// Why something is not taken back: what a later change did. `who` in a sentence, and `starting` one.
+enum Reason {
+  Did { who: String, starting: String, verb: String, what: String, leaves: Leaves },
+  /// The time of the temporary view of this name came.
+  Ended(String),
+}
+/// What there is after it.
+enum Leaves {
+  LeavesIt,
+  /// Its settings, or its hours.
+  LeavesThem,
+  /// The view of this name, for what is in it.
+  LeavesView(String),
+  LeavesNothing,
+}
+
+/// Who made a change, in a sentence and at the start of one.
+fn who_did(t: Telling, by: By): { who: String, starting: String } {
+  if whose(by) != None && whose(by) == whose(t.to) { return { who: "you", starting: "You" } }
+  const device = by.device.map(d => d.name)
+  const plain = PLAIN.find(p => Some(p.name) == device).map(p => p.said)
+  const who = by.kind ?> {
+    Person => plain ?> {
+      Some(p) => p
+      None => device ?> {
+        // As the person wrote it, wherever it is.
+        Some(name) => { return { who: name, starting: name } }
+        None => "the person"
+      }
+    }
+    Agent => {
+      const other = by.session_id != None && t.to.session_id != None && t.to.kind == Agent
+      const on = plain ?> { Some(p) => Some(p), None => device }
+      "an agent${by.harness.map(h => " of ${h}").or("")}${if other { " in another chat" } else { "" }}${on.map(d => " on ${d}").or("")}"
+    }
+    Worker => "a worker"
+  }
+  return { who, starting: who.slice(0, 1).upper() + who.slice(1, who.len()) }
+}
+
+/// What a record's ops were, those of them that `back` takes back, each with its place: "the size of Engine and the settings of
+/// Live".
+fn what_was(t: Telling, r: Record, back: Placed[]): String {
+  const each = back.sorted_by(p => p.at).flat_map(p => each_of(t, r.changed.ops[p.at], p.op)).unique()
+  if each.is_empty() { return "a change" }
+  const more = each.len() - MOST_SAID
+  return joined(if more > 0 { each.take(MOST_SAID).concat(["${more} more"]) } else { each })
+}
+/// What `op` was, of which `back` takes back all or some keys.
+fn each_of(t: Telling, op: Json, back: Json): String[] {
+  const id = field(op, "id")
+  const at = field(op, "view")
+  const view = view_named(t, at)
+  return field(op, "op") ?> {
+    "add" => ["${called(t, id, at, op)} added to ${view}"]
+    "remove" => ["${called(t, id, at, back)} removed from ${view}"]
+    "move" if string_at(op, "to_view") != None => ["${called(t, id, at, op)} moved to ${view_named(t, field(op, "to_view"))}"]
+    "move" => ["the place of ${widget_named(t, id, at, back)}"]
+    "resize" => ["the size of ${widget_named(t, id, at, back)}"]
+    "params" => ["the settings of ${widget_named(t, id, at, back)}"]
+    "add_view" => ["${view_named(t, id)} added"]
+    "remove_view" => ["${view} removed"]
+    "move_view" => ["the place of ${view}"]
+    _ => set_keys(back).map(k => key_said(k, view))
+  }
+}
+
+/// What `later` did, so that `back`, which takes back something of an earlier change, is not done.
+fn why_left(t: Telling, later: Record, back: Json): Reason {
+  const id = field(back, "id")
+  const view = string_at(back, "view").or(id)
+  if later.back.any(b => field(b, "id") == view && ended_by(b, later.changed.at)) { return Ended(view_named(t, view)) }
+  const op = blocking(t, later, back)
+  const stays = if field(back, "op") == "remove_view" { view_of(t.board, view) } else { None }
+  const done = op ?> {
+    Some(o) => told_op(t, later, o, back, stays != None)
+    None => { verb: "changed", what: if id == "" || id == view { view_named(t, view) } else { widget_named(t, id, view, back) } }
+  }
+  const leaves = stays ?> {
+    Some(v) => if done.verb == "renamed" { LeavesIt } else { LeavesView("\"${v.name}\"") }
+    None if done.verb == "removed" => LeavesNothing
+    None if field(back, "op") == "params" || back.get("opens") != None => LeavesThem
+    None => LeavesIt
+  }
+  const by = who_did(t, later.changed.by)
+  return Did { who: by.who, starting: by.starting, verb: done.verb, what: done.what, leaves }
+}
+fn ended_by(back: Json, at: Int): Bool = back.get("temp").then(x => x.get("until")).then(u => u.int()).map(u => u <= at).or(false)
+/// The op of `later` that is in the way of `back`. The last one about it is the one that holds.
+fn blocking(t: Telling, later: Record, back: Json): Json? {
+  const ops = later.changed.ops.reverse()
+  const name = field(back, "op")
+  const id = field(back, "id")
+  const view = string_at(back, "view").or(id)
+  const to_view = string_at(back, "to_view").or(view)
+  const near = ops.filter(o => is_in_view(o, view) || is_in_view(o, to_view))
+  const found = name ?> {
+    "remove_view" => near.find(o => (field(o, "op") == "add" || field(o, "to_view") == view) && view_of(t.board, view).then(v => item_at(v, field(o, "id"))) != None)
+    "set_view" => near.find(o => field(o, "op") == name && o.get(set_keys(back).first().or("")) != None)
+    "move_view" => near.find(o => field(o, "op") == name)
+    "add_view" => None
+    _ => {
+      const about = near.filter(o => field(o, "id") == id && field(o, "op") != "add_view")
+      // Whether it is there is what the last to put or take it says.
+      const puts = name == "add" || name == "remove"
+      const own = about.find(o => field(o, "op") == name || puts && (string_at(o, "to_view") != None || ["add", "remove"].contains(field(o, "op"))))
+      // It may be in another view since.
+      [own, about.first(), ops.find(o => field(o, "id") == id && field(o, "op") != "add_view")].compact().first()
+    }
+  }
+  return found ?> { Some(o) => Some(o), None => near.first() }
+}
+fn is_in_view(op: Json, view: String): Bool = field(op, if field(op, "op") == "add_view" { "id" } else { "view" }) == view || field(op, "to_view") == view
+/// What the op `op` of `later` did. `placed`: with the view that it did it in, always.
+fn told_op(t: Telling, later: Record, op: Json, back: Json, placed: Bool): { verb: String, what: String } {
+  const id = field(op, "id")
+  const at = field(op, "view")
+  const view = view_named(t, at)
+  const title = called(t, id, at, op)
+  const widget = if placed { "${title} in ${view}" } else { widget_named(t, id, at, op) }
+  return field(op, "op") ?> {
+    "add" => { verb: "put", what: "${title} in ${view}" }
+    "remove" => { verb: "removed", what: "${title} from ${view}" }
+    "move" if string_at(op, "to_view") != None => {
+      const to = view_named(t, field(op, "to_view"))
+      if placed { { verb: "put", what: "${title} in ${to}" } } else { { verb: "moved", what: "${title} to ${to}" } }
+    }
+    "move" => { verb: "moved", what: widget }
+    "resize" => { verb: "changed", what: "the size of ${widget}" }
+    "params" => { verb: "changed", what: "the settings of ${widget}" }
+    "add_view" => { verb: "added", what: view_named(t, id) }
+    "remove_view" => { verb: "removed", what: view }
+    "move_view" => { verb: "moved", what: view }
+    _ => {
+      const key = set_keys(back).find(k => op.get(k) != None) ?> { Some(k) => k, None => set_keys(op).first().or("") }
+      const new = field(op, key)
+      known_before(t, at, later) ?> {
+        Some(old) if key == "name" && old != new => { verb: "renamed", what: "\"${old}\" to \"${new}\"" }
+        _ => { verb: "changed", what: key_said(key, view) }
+      }
+    }
+  }
+}
+/// The name of a view that whoever hears it knew before `later`: the one in their own last change of it.
+fn known_before(t: Telling, view: String, later: Record): String? {
+  const own = whose(t.to)
+  const first = t.changes.first().map(c => c.n)
+  const before = t.changes.reverse().filter(c => c.n < later.n && (own != None && whose(c.changed.by) == own || first == Some(c.n)))
+  return before.flat_map(c => c.changed.views).find(v => v.id == view).map(v => v.name)
+}
+/// A widget by its title, and by its view when another one has the same.
+fn widget_named(t: Telling, id: String, view: String, op: Json): String {
+  const title = called(t, id, view, op)
+  const own = view_of(t.board, view).filter(v => has_titled(t, v, id, title)) ?> { Some(v) => Some(v), None => t.board.views.find(v => has_titled(t, v, id, title)) }
+  const there_ = own ?> { Some(v) => v, None => { return title } }
+  const same = t.board.views.filter(v => v.id != there_.id).any(v => v.items.any(i => titled(t, i.kind) == title))
+  return if same { "${title} in \"${there_.name}\"" } else { title }
+}
+fn has_titled(t: Telling, v: View, id: String, title: String): Bool = item_at(v, id).map(at => titled(t, v.items[at].kind) == title).or(false)
+/// The title of the widget `id` of `view`, that `op` may know the kind of. Another view can have another widget with that id, so
+/// it is looked for in its own first; it may be in none by now, or in another one.
+fn called(t: Telling, id: String, view: String, op: Json): String {
+  const kinds = [string_at(op, "kind"), kind_known(t, id, Some([view, field(op, "to_view")])), kind_known(t, id, None)]
+  return kinds.compact().first() ?> { Some(kind) => titled(t, kind), None => "a widget" }
+}
+/// The kind of the widget `id` in `views`, or in any: on Home, else as the changes left it, else, of one that came and went in
+/// one, as it came.
+fn kind_known(t: Telling, id: String, views: String[]?): String? {
+  for v in all_views(t).filter(v => is_one_of(views, v.id)) {
+    item_at(v, id) ?> { Some(at) => { return Some(v.items[at].kind) }, None => {} }
+  }
+  for op in t.changes.reverse().flat_map(c => c.changed.ops.concat(c.back)).filter(o => is_one_of(views, field(o, if is_list(o.get("items").or(null)) { "id" } else { "view" }))) {
+    op.get("items").or([]).items().concat([op]).find(w => field(w, "id") == id && string_at(w, "kind") != None) ?> { Some(w) => { return string_at(w, "kind") }, None => {} }
+  }
+  return None
+}
+fn is_one_of(views: String[]?, id: String): Bool = views ?> { Some(own) => own.contains(id), None => true }
+/// Those on Home, and then as the changes left them, the newest first.
+fn all_views(t: Telling): View[] = t.board.views.concat(t.changes.reverse().flat_map(c => c.changed.views))
+/// A kind's title, with its worker's name when it does not say by itself what it is, or when another widget on Home has the same.
+fn titled(t: Telling, kind: String): String {
+  const title = title_of(t.titles, kind)
+  const same = t.board.views.any(v => v.items.any(i => i.kind != kind && title_of(t.titles, i.kind).card == title.card))
+  return if title.alone && !same { title.card } else { title.whole }
+}
+fn view_named(t: Telling, id: String): String = name_known(t, id).map(n => "\"${n}\"").or("a view")
+/// The name of a view, the last it had when it is gone.
+fn name_known(t: Telling, id: String): String? {
+  all_views(t).find(v => v.id == id) ?> { Some(v) => { return Some(v.name) }, None => {} }
+  return t.changes.flat_map(c => c.back).find(o => field(o, "op") == "add_view" && field(o, "id") == id).map(o => field(o, "name"))
+}
+/// What the key of a view says of it.
+fn key_said(key: String, view: String): String = key ?> {
+  "on" => "where ${view} shows"
+  "opens" => "the hours of ${view}"
+  "temp" => "how long ${view} stays"
+  _ => "the ${key} of ${view}"
+}
+/// What an op of a view sets.
+fn set_keys(op: Json): String[] = object(op).keys().filter(k => k != "op" && k != "view")
+
+/// Why nothing was done, or not all, in one sentence: "Ana's phone changed the size of tmux since, so it stays".
+fn stays_said(reasons: Reason[]): String {
+  let did: { who: String, starting: String, verb: String, what: String, leaves: Leaves }[] = []
+  let parts: String[] = []
+  for r in reasons {
+    r ?> {
+      Did { who, starting, verb, what, leaves } => {
+        const d = { who, starting, verb, what, leaves }
+        if !did.contains(d) { did.push(d) }
+      }
+      Ended(_) => {}
+    }
+  }
+  // One who did several things is named once, and so is what was done.
+  let clauses: { start: String, whats: String[] }[] = []
+  const few = did.take(MOST_SAID)
+  for e in few.indexed() {
+    const d = e.value
+    const last = if e.index == 0 { None } else { Some(few[e.index - 1]) }
+    last ?> {
+      Some(l) if l.who == d.who && l.verb == d.verb => {
+        const c = clauses.len() - 1
+        clauses[c].whats.push(d.what)
+      }
+      Some(l) if l.who == d.who => clauses.push({ start: d.verb, whats: [d.what] })
+      Some(_) => clauses.push({ start: "${d.who} ${d.verb}", whats: [d.what] })
+      None => clauses.push({ start: "${d.starting} ${d.verb}", whats: [d.what] })
+    }
+  }
+  const more = did.len() - MOST_SAID
+  const rest = if more <= 0 { "" } else if more == 1 { ", and one more thing changed" } else { ", and ${more} more things changed" }
+  const so = if did.any(d => d.leaves == LeavesNothing) { "so that stays as it is" } else {
+    did.first().filter(d => did.len() == 1).map(d => d.leaves) ?> {
+      Some(LeavesView(view)) => "so ${view} stays"
+      Some(LeavesIt) => "so it stays"
+      _ => "so they stay"
+    }
+  }
+  if !clauses.is_empty() { parts.push("${clauses.map(c => "${c.start} ${joined(c.whats)}").join(", and ")}${rest} since, ${so}") }
+  const ended = reasons.map(r => r ?> { Ended(view) => Some(view), _ => None }).compact().unique()
+  return parts.concat(ended.map(v => "${v} was temporary, and its time came")).join(". ")
+}

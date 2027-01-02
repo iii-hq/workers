@@ -1,0 +1,142 @@
+// The country a text is read with: `pt-BR` and not `pt-PT`.
+//
+// ElevenLabs refuses a region in `language_code`. Its models that read audio tags take the accent as one, before the text; the
+// others have nothing but the voice. A tag is charged as text, so `speak` sends one only when `voice_settings.accent` asks.
+
+/// A country whose accent can be asked for.
+type Accent = {
+  /// BCP-47: what `voice_settings.accent` of `speak` takes.
+  tag: String,
+  /// How the models are told, in English.
+  words: String,
+}
+fn all_accents(): Accent[] = [
+  { tag: "pt-BR", words: "Brazilian Portuguese" },
+  { tag: "pt-PT", words: "European Portuguese" },
+  { tag: "en-US", words: "American English" },
+  { tag: "en-GB", words: "British English" },
+  { tag: "en-AU", words: "Australian English" },
+  { tag: "en-CA", words: "Canadian English" },
+  { tag: "en-IN", words: "Indian English" },
+  { tag: "en-IE", words: "Irish English" },
+  { tag: "en-ZA", words: "South African English" },
+  { tag: "en-NZ", words: "New Zealand English" },
+  { tag: "es-ES", words: "Castilian Spanish" },
+  { tag: "es-MX", words: "Mexican Spanish" },
+  { tag: "es-AR", words: "Argentinian Spanish" },
+  { tag: "es-CO", words: "Colombian Spanish" },
+  { tag: "es-CL", words: "Chilean Spanish" },
+  { tag: "es-PE", words: "Peruvian Spanish" },
+  { tag: "fr-FR", words: "Parisian French" },
+  { tag: "fr-CA", words: "Canadian French" },
+  { tag: "fr-BE", words: "Belgian French" },
+  { tag: "fr-CH", words: "Swiss French" },
+  { tag: "de-DE", words: "Standard German" },
+  { tag: "de-AT", words: "Austrian German" },
+  { tag: "de-CH", words: "Swiss German" },
+  { tag: "zh-CN", words: "Mainland Mandarin Chinese" },
+  { tag: "zh-TW", words: "Taiwanese Mandarin" },
+  { tag: "ar-EG", words: "Egyptian Arabic" },
+  { tag: "ar-SA", words: "Saudi Arabic" },
+  { tag: "ar-MA", words: "Moroccan Arabic" },
+  { tag: "ar-AE", words: "Emirati Arabic" },
+  { tag: "ar-LB", words: "Lebanese Arabic" },
+  { tag: "nl-NL", words: "Netherlands Dutch" },
+  { tag: "nl-BE", words: "Flemish Dutch" },
+  { tag: "it-IT", words: "Standard Italian" },
+  { tag: "it-CH", words: "Swiss Italian" },
+  { tag: "ko-KR", words: "Seoul Korean" },
+  { tag: "ja-JP", words: "Tokyo Japanese" },
+  { tag: "hi-IN", words: "Standard Hindi" },
+  { tag: "ru-RU", words: "Moscow Russian" },
+]
+type Label = { language: String, accent: String, region: String }
+/// What ElevenLabs writes in the `accent` of a voice, for those that name a country of its `language`. "standard" and "latin
+/// american" name none.
+fn labels(): Label[] = [
+  { language: "pt", accent: "brazilian", region: "BR" },
+  { language: "pt", accent: "european", region: "PT" },
+  { language: "pt", accent: "portuguese", region: "PT" },
+  { language: "en", accent: "american", region: "US" },
+  { language: "en", accent: "us", region: "US" },
+  { language: "en", accent: "british", region: "GB" },
+  { language: "en", accent: "english", region: "GB" },
+  { language: "en", accent: "australian", region: "AU" },
+  { language: "en", accent: "canadian", region: "CA" },
+  { language: "en", accent: "indian", region: "IN" },
+  { language: "en", accent: "irish", region: "IE" },
+  { language: "en", accent: "south african", region: "ZA" },
+  { language: "en", accent: "new zealand", region: "NZ" },
+  { language: "es", accent: "peninsular", region: "ES" },
+  { language: "es", accent: "castilian", region: "ES" },
+  { language: "es", accent: "mexican", region: "MX" },
+  { language: "es", accent: "argentine", region: "AR" },
+  { language: "es", accent: "argentinian", region: "AR" },
+  { language: "es", accent: "colombian", region: "CO" },
+  { language: "es", accent: "chilean", region: "CL" },
+  { language: "es", accent: "peruvian", region: "PE" },
+  { language: "fr", accent: "parisian", region: "FR" },
+  { language: "fr", accent: "canadian", region: "CA" },
+  { language: "fr", accent: "quebec", region: "CA" },
+  { language: "fr", accent: "belgian", region: "BE" },
+  { language: "fr", accent: "swiss", region: "CH" },
+  { language: "de", accent: "austrian", region: "AT" },
+  { language: "de", accent: "swiss", region: "CH" },
+  { language: "zh", accent: "beijing mandarin", region: "CN" },
+  { language: "zh", accent: "taiwan mandarin", region: "TW" },
+  { language: "ar", accent: "egyptian", region: "EG" },
+  { language: "ar", accent: "saudi", region: "SA" },
+  { language: "ar", accent: "moroccan", region: "MA" },
+  { language: "ar", accent: "lebanese", region: "LB" },
+  { language: "nl", accent: "flemish", region: "BE" },
+  { language: "nl", accent: "belgian", region: "BE" },
+  { language: "it", accent: "swiss", region: "CH" },
+]
+
+/// The language and the country of a BCP-47 tag, as `pt-BR`.
+fn country(tag: String): String? {
+  const parts = tag.trim().split_match("[-_]")
+  const language = parts[0].lower()
+  if !language.matches(r"^[a-z]{2,3}$") { return None }
+  return parts.skip(1).find(p => p.matches(r"^([A-Za-z]{2}|[0-9]{3})$")).map(region => "${language}-${region.upper()}")
+}
+/// The tag that is read before the text, for `accent` (`pt-BR`); none for a country without one here.
+fn tag_of(accent: String): String? {
+  const wanted = country(accent)?
+  return all_accents().find(a => a.tag == wanted).map(a => "[${a.words} accent]")
+}
+/// The country that the labels of a voice name, as `pt-BR`.
+fn labelled(language: String, accent: String): String? {
+  const l = language.trim().lower().split_match("[-_]")[0]
+  const a = accent.trim().lower().replace("_", " ").replace("-", " ")
+  return labels().find(x => x.language == l && x.accent == a).map(x => "${l}-${x.region}")
+}
+/// The language of a tag, as ElevenLabs takes it: it refuses `pt-BR` with an HTTP 400 and takes `pt`.
+fn language_code(tag: String?): String? = tag.map(t => t.trim().split_match("[-_]")[0].lower()).filter(c => c != "")
+
+/// The countries whose accent speak can ask for with voice_settings.accent, and which of the named models are told it. Calls nobody and spends nothing.
+export fn accents(
+  /// Text-to-speech models to tell of; none when omitted.
+  models: String[] = [],
+  ..
+): {
+  /// The countries, those of one language together.
+  accents: Accent[],
+  /// Of the `models` asked about, those that are told the accent. With the others the voice alone decides, and `speak` leaves it out.
+  told: String[],
+} metadata { internal: true } misread (why) => Failed { why } {
+  return { accents: all_accents(), told: models.filter(reads_audio_tags) }
+}
+
+test "a country comes out of a tag, and its accent out of the country" {
+  expect country(" PT_br ") == Some("pt-BR")
+  expect country("zh-Hans-CN") == Some("zh-CN")
+  expect country("es-419") == Some("es-419")
+  expect country("pt") == None && country("-BR") == None && country("") == None
+  expect tag_of("pt-br") == Some("[Brazilian Portuguese accent]")
+  expect tag_of("es-419") == None
+  expect labelled("pt", " Brazilian") == Some("pt-BR")
+  expect labelled("en-US", "south_african") == Some("en-ZA")
+  expect labelled("en", "standard") == None
+  expect language_code(Some(" pt-BR ")) == Some("pt") && language_code(Some("")) == None
+}

@@ -1,0 +1,98 @@
+// What a call can touch, as the engine knows it (`engine::fx::check`): for the person who decides, and for the effect sets
+// that let a call run unasked. Nothing is guessed: what nobody knows is not there, and no set lets it run.
+
+const TOUCH_BUDGET = 500
+/// What a person can read before they decide.
+const MOST_SHOWN = 24
+
+/// One thing that a call can touch.
+type Touch = {
+  /// `delete`, `write`, `read`, `observe`, `connect`, `io`, or `unknown`: nobody knows what this function does.
+  kind: String,
+  /// The resource, connection or function. Absent when it has no name.
+  name: String?,
+  /// The same, for people: `changes Entry of state`.
+  text: String,
+}
+/// What a worker that the call starts may touch from then on.
+type Grant = {
+  worker: String,
+  /// The call gives it limits, and the engine holds it to them.
+  limited: Bool,
+  /// Each thing it may do, for people.
+  may: String[],
+}
+/// What the person who decides on a held call should know about it.
+type Reach = {
+  /// What the call itself can touch, also through the functions it calls. Absent when the engine could not say. Empty: it touches nothing.
+  touches: Touch[]?,
+  /// The workers that the call starts, with what each may touch.
+  grants: Grant[]?,
+}
+
+/// None: no answer in time. An older engine leaves out what it does not know and then says that the call is allowed, so
+/// only an answer with `touches` counts.
+fn fx_of(t: Target, arguments: Json, sets: EffectSet[]?, budget: Int): Json? {
+  const ms = min(budget, TOUCH_BUDGET)
+  if ms <= 0 { return None }
+  const a_call: { function_id: String, payload: Json, namespace: String? } = { function_id: t.id, payload: arguments, namespace: runs_in(t) }
+  const question: { calls: Json, touches: Bool, allowed_effects: EffectSet[]? } = { calls: [a_call], touches: true, allowed_effects: sets }
+  const answer = call("engine::fx::check", question) with { timeout: ms } ?> { Ok(v) => v, Err(e) => { log.debug("the engine did not say what a call touches", { kind: failure_kind(e.code), function_id: t.id }); return None } }
+  return answer.get("decisions")?.at(0).filter(d => is_list(d.get("touches").or(null)))
+}
+fn runs_in(t: Target): String? = if t.namespace == None { t.implicit } else { t.namespace }
+/// Only a clear yes counts.
+fn is_within(t: Target, arguments: Json, sets: EffectSet[]): Bool = !sets.is_empty() && fx_of(t, arguments, Some(sets), TOUCH_BUDGET).then(d => d.get("allowed")) == Some(true)
+fn reach_of(t: Target, arguments: Json, budget: Int): Reach? {
+  const touches: Touch[]? = fx_of(t, arguments, None, budget).then(d => d.get("touches")).then(x => x.read<Touch[]>()).map(all => shortened(all))
+  const grants = grants_of(t, arguments)
+  return if touches == None && grants.is_empty() { None } else { Some(Reach { touches, grants: if grants.is_empty() { None } else { Some(grants) } }) }
+}
+fn shortened(all: Touch[]): Touch[] = if all.len() <= MOST_SHOWN { all } else { all.take(MOST_SHOWN).concat([Touch { kind: "unknown", text: "and ${all.len() - MOST_SHOWN} more" }]) }
+
+/// The workers that a `compose::add` starts, from the call's own arguments: what the person reads is what Compose gets.
+fn grants_of(t: Target, args: Json): Grant[] {
+  if t.id != "compose::add" { return [] }
+  const one = args.get("worker").filter(w => w != null)
+  return args.get("workers").or(null).items().concat([one].compact()).map(w => grant_of(w))
+}
+fn grant_of(entry: Json): Grant {
+  const worker = entry.string().or(entry.get("worker").then(w => w.string()).or("a worker"))
+  const sets = entry.get("fx").then(f => f.get("allowed_effects")).or(null).items()
+  if sets.is_empty() { return Grant { worker, limited: false, may: ["The call gives it no limits: a worker that is new here may touch anything."] } }
+  const may = sets.flat_map(s => s.string() ?> { Some(name) => ["whatever the effect set ${name} allows"], None => described(s) })
+  if may.is_empty() { return Grant { worker, limited: true, may: ["nothing of other workers"] } }
+  return Grant { worker, limited: true, may: if may.len() > MOST_SHOWN { may.take(MOST_SHOWN).concat(["and ${may.len() - MOST_SHOWN} more"]) } else { may } }
+}
+type Verb = { key: String, verb: String, all: String }
+/// The most far-reaching first.
+fn described(set_: Json): String[] {
+  const effects = set_.get("effects").or(null)
+  const verbs: Verb[] = [{ key: "delete", verb: "delete", all: "delete anything" }, { key: "write", verb: "change", all: "change anything" }, { key: "read", verb: "read", all: "read anything" }, { key: "connects", verb: "connect to the address in", all: "connect to any address" }]
+  let may = verbs.flat_map(v => granted(v, effects.get(v.key).or(null), set_.get("grade").then(g => g.string()).or("")))
+  if effects.get("io") == Some(true) { may.push("reach the outside world, such as files, processes or the network") }
+  return may.concat(set_.get("unknown").or(null) ?> {
+    Text(t) => if t == "all" { ["call functions that nobody knows the effects of"] } else { [] }
+    List(all) => all.map(n => n.string()).compact().map(n => "call ${n}, and nobody knows what that does")
+    _ => []
+  })
+}
+fn granted(v: Verb, what: Json, grade: String): String[] = what ?> {
+  Null => []
+  List(names) => names.map(n => n.string()).compact().map(n => "${v.verb} ${plain(n)}")
+  Text(t) => if t != "all" { ["${v.verb} ${what}"] } else if v.key == "connects" && grade != "confirmed" && grade != "enforced" {
+    // Below `confirmed` a limit can not name the addresses, so nobody chose this.
+    ["${v.all}: the functions that it calls do not prove where they connect to"]
+  } else { [v.all] }
+  _ => ["${v.verb} ${what}"]
+}
+/// `state:Entry` is the resource `Entry` of `state`, and `state` is all of it.
+fn plain(name: String): String = if name.contains(":") && !name.after(":").starts_with(":") { "${name.after(":")} of ${name.before(":")}" } else { "everything of ${name}" }
+
+test "what a new worker may do, in words" {
+  const args: Json = { workers: ["web", { worker: "notes", fx: { allowed_effects: ["reads", { grade: "declared", effects: { write: ["state:Note", "mail"], connects: "all", io: true }, unknown: ["a::b"] }] } }] }
+  const all = grants_of(at(None, "compose::add"), args)
+  expect all.map(g => g.limited) == [false, true]
+  expect all[1].may == ["whatever the effect set reads allows", "change Note of state", "change everything of mail", "connect to any address: the functions that it calls do not prove where they connect to", "reach the outside world, such as files, processes or the network", "call a::b, and nobody knows what that does"]
+  expect grants_of(at(None, "compose::remove"), args) == []
+}

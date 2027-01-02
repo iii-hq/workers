@@ -1,0 +1,58 @@
+// The files of the store: one log for each session, and one folder for the attachments of each.
+resource Data = folder(setting "adapter.config.data_dir", "data/session-manager")
+
+/// A session id as a file name: what is no ASCII letter, figure, `-`, `_` or `.` becomes `%` and two hex digits.
+fn encoded(id: String): String {
+  if id.matches(r"^[A-Za-z0-9._-]*$") { return id }
+  let out: String[] = []
+  for c in id.bytes().list() {
+    const n = int(c)
+    const plain = n >= 48 && n <= 57 || n >= 65 && n <= 90 || n >= 97 && n <= 122 || n == 45 || n == 46 || n == 95
+    out.push(if plain { n.char() } else { "%${n.text(16).upper().pad_start(2, "0")}" })
+  }
+  return out.join("")
+}
+/// None when it has a `%` without two hex digits after it, or is no text.
+fn decoded(name: String): String? {
+  if !name.contains("%") { return Some(name) }
+  if !name.matches(r"^([^%]|%[0-9A-Fa-f]{2})*$") { return None }
+  return name.replace("+", "%2B").url_decode()
+}
+
+fn log_file(session: String): File = Data.at("${encoded(session)}.jsonl")
+fn attachments_folder(): File = Data.at("attachments")
+/// `.` and `..` would be another folder, so they are encoded whole: deleting the session removes its folder.
+fn session_folder(session: String): File {
+  const name = if session == "." || session == ".." { session.replace(".", "%2E") } else { encoded(session) }
+  return attachments_folder().at(name)
+}
+fn session_file(session: String, id: String, extension: String): File = session_folder(session).at("${encoded(id)}.${extension}")
+
+fn failed(doing: String, f: File, why: String): SessionError = Storage { why: "${doing} ${f.path}: ${why}" }
+
+fn info_of(f: File): FileInfo? throws SessionError = f.info() ?> { Ok(i) => i, Err(e) => throw failed("stat", f, e.message) }
+fn size_of_file(f: File): Int? throws SessionError = info_of(f).map(i => i.size)
+fn read_all(f: File): Bytes? throws SessionError = f.read() ?> {
+  Ok(b) => Some(b)
+  Err(NoFile { path }) => None
+  Err(e) => throw failed("read", f, e.message)
+}
+fn read_some(f: File, from: Int, most: Int): Bytes throws SessionError = f.read_part(from, most) ?> {
+  Ok(b) => b
+  Err(e) => throw failed("read", f, e.message)
+}
+fn put_file(f: File, b: Bytes) throws SessionError = f.write(b) ?> { Ok(_) => {}, Err(e) => throw failed("write", f, e.message) }
+fn add_to_file(f: File, b: Bytes) throws SessionError = f.append(b) ?> { Ok(_) => {}, Err(e) => throw failed("append to", f, e.message) }
+fn remove_file(f: File): Bool throws SessionError = f.remove() ?> { Ok(was) => was, Err(e) => throw failed("remove", f, e.message) }
+fn move_file(f: File, to: File) throws SessionError = f.move(to) ?> { Ok(_) => {}, Err(e) => throw failed("rename", f, e.message) }
+fn new_folder(f: File) throws SessionError = f.make_folder() ?> { Ok(_) => {}, Err(e) => throw failed("create", f, e.message) }
+fn files_in(f: File): File[] throws SessionError = f.list() ?> {
+  Ok(all) => all
+  Err(NoFile { path }) => []
+  Err(e) => throw failed("read", f, e.message)
+}
+fn with_extension(files: File[], extension: String): File[] = files.filter(f => f.name().ends_with(".${extension}") && f.name().len() > extension.len() + 1)
+fn stem(f: File): String {
+  const name = f.name()
+  return name.slice(0, name.last_index_of(".").or(name.len()))
+}

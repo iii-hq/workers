@@ -1,0 +1,287 @@
+/// The reply that answers a question.
+fn reply_to(t: Ticket, c: Comment): Comment? = t.comments.find(r => r.parent_id == Some(c.id) && r.answer != None)
+/// The comments whose question waits for an answer.
+fn asked(t: Ticket): Comment[] = t.comments.filter(c => c.question != None && t.reply_to(c) == None)
+fn open_questions(t: Ticket): Int = t.asked().len()
+
+// Questions that agents ask, and the choices they made without asking, as pairs of comments on a card. The harness says what
+// is true of a question; the board mirrors it, and keeps it when the session is gone.
+
+type OptionSaid = { label: String, description: String?, recommended: Bool?, .. }
+type QuestionSaid = {
+  header: String,
+  question: String,
+  multi_select: Bool?,
+  options: OptionSaid[]?,
+  /// `false` on a harness worker's question that takes only its options.
+  free_text: Bool?,
+  ..
+}
+type AboutSaid = { ticket: String?, blocks: String[]?, class: String?, why: String?, .. }
+fn clean_question(q: QuestionSaid): AskQuestion = {
+  header: q.header,
+  question: q.question,
+  multi_select: q.multi_select.or(false),
+  options: q.options.or([]).map(o => AskOption { label: o.label, description: o.description, recommended: o.recommended.or(false) }),
+  free_text: q.free_text.filter(f => !f),
+}
+fn clean_about(a: AboutSaid): AskAbout = { ticket: a.ticket, blocks: a.blocks.or([]), class: a.class.or("scope"), why: a.why }
+
+enum AskState { Open "open", Answering "answering", Answered "answered", Dismissed "dismissed", Withdrawn "withdrawn", Expired "expired" }
+/// A question as the harness keeps it: its events and its list have the whole of it.
+type AskEntry = {
+  session_id: String,
+  question_id: String,
+  questions: QuestionSaid[],
+  about: AboutSaid?,
+  /// Unix epoch milliseconds, as stored by the harness.
+  asked_at: Int,
+  asked_by: String?,
+  state: AskState,
+  answer_text: String?,
+  by: AnswerBy?,
+  outcome: Outcome?,
+  settled_at: Int?,
+  ..
+}
+fn question_text(q: AskQuestion, why: String?): String {
+  const options = q.options.map(o => "\n- ${o.label}${o.description.filter(d => !d.is_empty()).map(d => ": ${d}").or("")}${if o.recommended { " (recommended)" } else { "" }}")
+  return "⛔ Needs you — ${q.header}: ${q.question}${why.map(w => "\n${w}").or("")}${options.join("")}"
+}
+fn question_body(q: Question): String = q.questions.map(x => question_text(x, q.about.then(a => a.why))).join("\n\n")
+fn answer_author(a: Answer): String = a.by.map(b => b.user.or(b.channel)).or("harness")
+
+/// A comment that a write added, with its ticket as it was right after.
+type Added = { comment: Comment, ticket: Ticket }
+fn add_to(mut b: Board, ticket_id: String, c: Comment, at: String): Added throws Refusal {
+  append_comment(mut b, b.ticket_named(ticket_id)?, c, at)
+  return Added { comment: c, ticket: b.ticket_named(ticket_id)? }
+}
+/// Saves the comments of one write together, then tells each of them in their order.
+fn finish_comments(edit: Edit, added: Added[]): Unit throws Refusal {
+  const b = signed(edit.board, edit.by, edit.at)
+  keep(edit.before, b)?
+  for a in added {
+    const t = edit.by.map(by => signed_ticket(a.ticket, by, edit.at)).or(a.ticket)
+    if is_change_observed() { tell_ticket(b, t, "comment.created", Some(a.comment), edit.s, edit.at) }
+    if is_comment_observed() { tell_comment(b, t, a.comment, edit.s, edit.at) }
+  }
+  working_after_write()
+}
+
+type Mirrored = { ticket: Ticket, comment: Comment }
+fn mirrored(b: Board, e: AskEntry): Mirrored? {
+  for t in b.tickets.values() {
+    const c = t.comments.find(c => c.recorded_by == None && c.question.map(q => q.session_id == e.session_id && q.question_id == e.question_id).or(false))
+    c ?> { Some(c) => { return Some(Mirrored { ticket: t, comment: c }) }, None => {} }
+  }
+  return None
+}
+fn time_text(ms: Int): String throws Refusal = if ms.abs() > 8000000000000000 { throw refuse("invalid harness question timestamp: ${ms}") } else { ms.iso() }
+/// The answer that an entry brings. A withdrawn one has no human answer and nobody who gave it.
+fn answer_of(e: AskEntry): Answer? throws Refusal {
+  if ![AskState.Answered, AskState.Dismissed, AskState.Withdrawn].contains(e.state) { return None }
+  const outcome = e.outcome ?> { Some(o) => o, None => throw refuse("settled ask is missing outcome") }
+  if outcome == Outcome.Withdrawn { return Some(Answer { answer_text: e.answer_text.or("Withdrawn by the asker."), by: e.by, outcome }) }
+  const answer_text = e.answer_text ?> { Some(t) => t, None => throw refuse("settled ask is missing answer_text") }
+  if e.by == None { throw refuse("settled ask is missing by") }
+  return Some(Answer { answer_text, by: e.by, outcome })
+}
+/// Puts a question, and its answer, on its card: the one that the question names, else the one of its session. A pair that is
+/// there stays on its card, also when the session is linked to another.
+fn mirror(mut b: Board, e: AskEntry, session_ticket: String?, at: String): Added[] throws Refusal {
+  const known = b.mirrored(e)
+  const named = e.about.then(a => a.ticket)
+  const reference = if named != None { named } else { session_ticket }
+  const on = if known != None { known.map(k => k.ticket) } else { reference.then(r => b.find_ticket(r)) }
+  const t = on ?> { Some(t) => t, None => { return [] } }
+  const answer = answer_of(e)?
+  let added: Added[] = []
+  const asked_in = known ?> {
+    Some(k) => k.comment
+    None => {
+      const q = Question { session_id: e.session_id, question_id: e.question_id, questions: e.questions.map(q => clean_question(q)), about: e.about.map(a => clean_about(a)), asked_at: e.asked_at }
+      const c = Comment { id: uuid(), ticket_id: t.id, body: question_body(q), author: e.asked_by.or(e.session_id), created_at: time_text(e.asked_at)?, question: q }
+      added.push(add_to(mut b, t.id, c, at)?)
+      c
+    }
+  }
+  if t.reply_to(asked_in) != None { return added }
+  answer ?> {
+    Some(a) => added.push(add_to(mut b, t.id, Comment { id: uuid(), ticket_id: t.id, parent_id: asked_in.id, body: a.answer_text, author: answer_author(a), created_at: e.settled_at ?> { Some(ms) => time_text(ms)?, None => at }, answer: a }, at)?)
+    None => {}
+  }
+  return added
+}
+/// The card that a question's session was started for.
+fn session_ticket(session: String): String? throws Never {
+  const found: Json = call("session::get", { session_id: session }) with { timeout: 10000 }
+  return found.get("meta").then(m => m.get("metadata")).then(m => m.get("kanban_ticket")).then(t => t.string())
+}
+fn mirror_entry(e: AskEntry): Unit {
+  const asks = board()?.mirrored(e) == None && e.about.then(a => a.ticket) == None
+  const on = if asks { session_ticket(e.session_id) } else { None }
+  using t = turn("board") then t.give()
+  let edit = begin()?
+  edit.by = None
+  const added = mirror(mut edit.board, e, on, edit.at)?
+  if !added.is_empty() { finish_comments(edit, added)? }
+}
+/// Internal: mirror a harness question or settlement onto its card.
+export fn on_ask as "question::on-ask"(input: AskEntry): Ack metadata { internal: true } {
+  mirror_entry(input)
+  return Ack { ok: true }
+}
+/// Internal: mirror a harness question or settlement onto its card.
+export fn on_ask_settled as "question::on-ask-settled"(input: AskEntry): Ack metadata { internal: true } {
+  mirror_entry(input)
+  return Ack { ok: true }
+}
+harness::on-ask ~> (e: AskEntry) => { on_ask(e) }
+harness::on-ask-settled ~> (e: AskEntry) => { on_ask_settled(e) }
+
+/// Goes through all questions of the harness, closed ones too, so that one settled while this worker was away gets its answer.
+fn mirror_all(): Unit throws Refusal {
+  let cursor: String? = None
+  while true {
+    const page: Json = call("harness::ask::list", { limit: 100, cursor }) with { timeout: 10000 }
+    for row in page.rows_in("entries") {
+      mirror_entry(row.read<AskEntry>() ?> { Some(e) => e, None => throw refuse("harness ask list: ${row.misread<AskEntry>().or("no entry")}") })
+    }
+    const next = page.get("cursor").then(c => c.string())
+    if next == None { return }
+    if next == cursor { throw refuse("harness ask list repeated its cursor") }
+    cursor = next
+  }
+}
+fn keep_mirroring(): Unit {
+  while true {
+    mirror_all() ?> {
+      Ok(u) => { return }
+      Err(e) => log.warn("kanban question reconciliation failed; will retry", { error: e.message })
+    }
+    sleep(5000)
+  }
+}
+
+type QuestionView = {
+  comment: CommentView,
+  /// open, answered, dismissed, withdrawn, expired_default, not_delivered or recorded.
+  state: String,
+  answer: CommentView??,
+}
+fn question_state(c: Comment, reply: Comment?): String {
+  if c.recorded_by != None { return "recorded" }
+  const outcome: Json = reply.then(r => r.answer).map(a => a.outcome)
+  return outcome.string().or("open")
+}
+fn question_view(t: Ticket, c: Comment): QuestionView {
+  const reply = t.reply_to(c)
+  return QuestionView { comment: c.shown(), state: question_state(c, reply), answer: Some(reply.map(r => r.shown())) }
+}
+/// Record a material choice made by an agent without asking: append a question and its answer atomically, tagged recorded_by with the profile. Does not answer a harness ask.
+export fn question_record as "question::record"(
+  /// Ticket uuid or key.
+  ticket_id: String,
+  questions: QuestionSaid[],
+  answer_text: String,
+  /// Profile that made this material choice without asking a person.
+  recorded_by: String,
+  /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+  about: AboutSaid?,
+): QuestionView {
+  const profile = recorded_by.trim()
+  if profile.is_empty() || answer_text.trim().is_empty() { throw refuse("recorded_by and answer_text are required") }
+  if questions.is_empty() || questions.any(q => q.header.trim().is_empty() || q.question.trim().is_empty()) { throw refuse("questions need a header and question") }
+  using turn_ = turn("board") then turn_.give()
+  let e = begin(session_id)?
+  const t = e.board.ticket_named(ticket_id)?
+  if !t.is_live() { throw refuse("cannot record a question on a deleted ticket") }
+  const session = e.by.map(a => a.session_id).or("recorded:${profile}")
+  const q = Question { session_id: session, question_id: uuid(), questions: questions.map(q => clean_question(q)), about: about.map(a => clean_about(a)), asked_at: e.at.time().or(0) }
+  const root = add_to(mut e.board, t.id, Comment { id: uuid(), ticket_id: t.id, body: question_body(q), author: profile, created_at: e.at, question: q, recorded_by: profile }, e.at)?
+  const a = Answer { answer_text, by: AnswerBy { channel: "agent", user: profile }, outcome: Outcome.Answered }
+  const reply = add_to(mut e.board, t.id, Comment { id: uuid(), ticket_id: t.id, parent_id: root.comment.id, body: answer_text, author: profile, created_at: e.at, answer: a }, e.at)?
+  finish_comments(e, [root, reply])?
+  return QuestionView { comment: root.comment.shown(), state: "recorded", answer: Some(Some(reply.comment.shown())) }
+}
+type QuestionList = { questions: QuestionView[], count: Int, cursor: String?? }
+/// List mirrored questions and recorded choices with their derived state and answer reply, newest first; filter by state, project or release and page with cursor. Merge client-side with harness::ask::list for authoritative transient state.
+export fn question_list as "question::list"(
+  /// open, answered, dismissed, withdrawn, expired_default, not_delivered or recorded.
+  state: String?,
+  /// Project id or name; empty string selects no project.
+  project: String?,
+  /// Release id or name; empty string selects no release.
+  release: String?,
+  /// Default 100, maximum 500.
+  limit: Int?,
+  /// Continue after this question comment id from the preceding page.
+  cursor: String?,
+): QuestionList {
+  const tickets = board()?.list_tickets(TicketFilter { project_id: project, release_id: release, include_deleted: true })
+  const all = tickets.flat_map(t => t.comments.filter(c => c.question != None).map(c => question_view(t, c))).sorted_by(q => { at: q.comment.created_at, id: q.comment.id }).reverse()
+  const start = cursor ?> {
+    None => 0
+    Some(id) => all.find_index(q => q.comment.id == id) ?> { Some(i) => i + 1, None => throw refuse("invalid question cursor") }
+  }
+  const rows = all.skip(start).filter(q => state.map(s => s == q.state).or(true))
+  const shown_rows = rows.take(max(1, min(limit.or(100), 500)))
+  const next = if rows.len() > shown_rows.len() { shown_rows.last().map(q => q.comment.id) } else { None }
+  return QuestionList { questions: shown_rows, count: shown_rows.len(), cursor: Some(next) }
+}
+
+type StructuredAnswer = { header: String, choice: String?, choices: String[]?, other: String?, skipped: Bool? }
+fn answer_line(a: StructuredAnswer): String {
+  const values = as_list(a.choice).concat(a.choices.or([])).concat(as_list(trimmed(a.other)))
+  return "${a.header}: ${if a.skipped == Some(true) { "(skipped)" } else { values.join(", ") }}"
+}
+/// Answer or dismiss a harness question from its ticket; forwards to the harness with by.channel kanban, or records not_delivered when the harness entry is gone. People only.
+export fn question_answer as "question::answer"(
+  ticket_id: String,
+  comment_id: String,
+  /// Structured harness answers: header and choice, choices, other or skipped.
+  answers: StructuredAnswer[]?,
+  dismissed: Bool = false,
+  user: String,
+): Json {
+  if user.trim().is_empty() || dismissed == (answers != None) || answers.map(a => a.is_empty()).or(false) { throw refuse("user and exactly one of answers or dismissed are required") }
+  const t = board()?.ticket_named(ticket_id)?
+  const c = t.comments.find(c => c.id == comment_id) ?> { Some(c) => c, None => throw refuse("question comment not found on this ticket") }
+  const q = c.question ?> { Some(q) => q, None => throw refuse("comment is not a question") }
+  if c.recorded_by != None { throw refuse("a recorded choice is not a harness question") }
+  // The harness closes the question, and its event writes the reply here.
+  const request: Json = { session_id: q.session_id, question_id: q.question_id, by: { channel: "kanban", user }, dismissed: if dismissed { Some(true) } else { None }, answers }
+  call("harness::ask::answer", request) with { timeout: 10000 } ?> {
+    Ok(v) => { return v }
+    Err(e) if e.message.contains("harness/invalid_request: ask entry not found") => {}
+    Err(e) => throw e
+  }
+  const text = answers.map(a => a.map(x => answer_line(x)).join("\n")).or("Let the agent decide.")
+  return { outcome: keep_answer(t.id, comment_id, Answer { answer_text: text, by: AnswerBy { channel: "kanban", user }, outcome: Outcome.NotDelivered })? }
+}
+/// The answer to a question that the harness no longer has, unless there is one. Gives the outcome of the one that counts.
+fn keep_answer(ticket_id: String, comment_id: String, a: Answer): Outcome throws Refusal {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const known = e.board.ticket_named(ticket_id)?.comments.find(c => c.parent_id == Some(comment_id)  && c.answer != None).then(c => c.answer)
+  known ?> { Some(k) => { return k.outcome }, None => {} }
+  const added = add_to(mut e.board, ticket_id, Comment { id: uuid(), ticket_id, parent_id: comment_id, body: a.answer_text, author: answer_author(a), created_at: e.at, answer: a }, e.at)?
+  finish_comments(e, [added])?
+  return a.outcome
+}
+
+test "a question is mirrored once, and its answer once" {
+  let b = test_board([card("KAN-1", "p")])
+  const asked = AskEntry { session_id: "s", question_id: "q", questions: [{ header: "Scope", question: "All?", options: Some([OptionSaid { label: "Yes", recommended: true }]) }], about: AboutSaid { ticket: "KAN-1", why: "It is large." }, asked_at: 1767225600000, asked_by: "deepwork", state: Open }
+  const first = mirror(mut b, asked, None, "2026-01-02T00:00:00.000Z")?
+  expect first.len() == 1
+  expect first[0].comment.body == "⛔ Needs you — Scope: All?\nIt is large.\n- Yes (recommended)"
+  expect first[0].comment.created_at == "2026-01-01T00:00:00.000Z"
+  expect b.ticket_named("KAN-1")?.open_questions() == 1
+  const settled = AskEntry { ..asked, state: Answered, outcome: Outcome.Answered, answer_text: "Yes", by: AnswerBy { channel: "web", user: "ana" } }
+  expect mirror(mut b, settled, None, "2026-01-03T00:00:00.000Z")?.map(a => a.comment.author) == ["ana"]
+  expect mirror(mut b, settled, None, "2026-01-04T00:00:00.000Z")? == []
+  expect b.ticket_named("KAN-1")?.open_questions() == 0
+}

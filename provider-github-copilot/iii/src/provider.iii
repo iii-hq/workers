@@ -1,0 +1,113 @@
+// GitHub Copilot, on a subscription: where it is, how it speaks, and what its errors mean. The files from `provider-openai/iii`
+// take all of that from here.
+
+/// Every machine, unless the environment names some: `github.com:443, api.github.com:443, api.individual.githubcopilot.com:443`.
+/// GitHub says itself which one answers for an account. A proxy of this machine's environment has to be among them too.
+resource Machines = tls(env "PROVIDER_GITHUB_COPILOT_HOSTS", "*")
+/// The same without TLS, for a gateway on this machine or in its network, and for the way to a proxy.
+resource PlainMachines = tcp(env "PROVIDER_GITHUB_COPILOT_HOSTS", "*")
+
+/// Its name with the router, in `provider::github-copilot::..` and in the router's configuration.
+const PROVIDER = "github-copilot"
+const API = "https://api.githubcopilot.com/chat/completions"
+const MOST_TOKENS = 8192
+
+fn ways(): Ways = {
+  thinks_in: ["reasoning", "reasoning_content"],
+  text_first: false,
+  order: OneOfEach,
+  most_calls: 256,
+  filters_as: Some("copilot"),
+  cached_in: ["input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens"],
+  missed_in: [],
+  written_in: ["input_tokens_details.cache_write_tokens", "prompt_tokens_details.cache_write_tokens"],
+  reasoned_in: ["completion_tokens_details.reasoning_tokens"],
+  cost_in: Some("cost"),
+  wants_something: false,
+  ping_every: 30000,
+  waits_for_ever: true,
+  remembers: false,
+  looks_first: false,
+  secret_stands: false,
+}
+/// The program that this says it is. Without them nobody is answered.
+fn client_headers(): Header[] = [
+  { name: "copilot-integration-id", value: "vscode-chat" },
+  { name: "editor-version", value: "vscode/1.99.0" },
+  { name: "editor-plugin-version", value: "copilot-chat/0.26.0" },
+  { name: "user-agent", value: "GitHubCopilotChat/0.26.0" },
+]
+/// `agent`: nobody typed this, and the plan counts it so.
+fn by_agent(): Header = { name: "x-initiator", value: "agent" }
+fn headers_for(a: Access): Header[] = [bearer(a.secret), AS_JSON, { name: "openai-intent", value: "conversation-panel" }, by_agent()].concat(client_headers())
+fn own_event(mut a: Answering, e: Json): Frame[]? = None
+fn other_try(mut q: Ask, status: Int, body: String): Bool = false
+
+fn declaration(): Declaration = {
+  id: PROVIDER,
+  display_name: "GitHub Copilot",
+  // No address: one from here would count more than the one that GitHub names for the account.
+  defaults: { max_tokens: MOST_TOKENS },
+  supports_model_listing: true,
+  default_models: ["terra", "sol", "astra", "luna"].flat_map(kind => ["6.1", "6", "5.6"].map(v => "copilot/gpt-${v}-${kind}")).concat(["sonnet-5.5", "sonnet-5", "opus-5.5", "opus-5", "fable-5.1", "haiku-5.5", "haiku-4.5"].map(m => "copilot/claude-${m}")),
+  default_thinking_level: Minimal,
+  locality: "remote",
+  worker_id: "provider-github-copilot",
+  icon_svg: embed("icon.svg"),
+  token: token(),
+}
+fn start() {
+  spawn declare_and_list()
+}
+
+// ── how it goes wrong
+
+fn code_means(code: String): ErrorKind? = code ?> {
+  "context_length_exceeded" => Some(ContextOverflow)
+  // A bill, and not a limit that passes: trying again helps nobody.
+  "insufficient_quota" | "insufficient_credits" => Some(Permanent)
+  "invalid_api_key" | "invalid_authentication_error" | "account_deactivated" => Some(AuthExpired)
+  _ => None
+}
+fn type_means(type: String): ErrorKind? = type ?> {
+  "invalid_authentication_error" | "invalid_api_key" | "authentication_error" | "permission_error" | "permission_denied_error" => Some(AuthExpired)
+  "rate_limit_reached_error" | "rate_limit_error" => Some(RateLimited)
+  "insufficient_quota" => Some(Permanent)
+  "engine_overloaded_error" | "server_error" | "internal_server_error" => Some(Transient)
+  _ => None
+}
+/// 402: nothing is left to pay with. 403: the plan does not have Copilot, or not this model. 408: its own patience.
+fn status_means(status: Int): ErrorKind? = status ?> { 402 | 403 => Some(Permanent), 408 => Some(Transient), _ => None }
+/// It says the status again in `error.code`, and that one counts when it can be one.
+fn kind_of_error(status: Int?, body: String): ErrorKind {
+  const e = json_of(body).then(j => j.get("error")).or(null)
+  const code = dig_count(e, "code").filter(c => c >= 100 && c <= 599)
+  if code != None { return kind_by_status(code, dig_text(e, "message").or(""), status_means, TOO_LONG) }
+  return kind_from(status, body, code_means, type_means, status_means, TOO_LONG)
+}
+const LONGEST_ERROR = 2000
+/// A gateway can answer with a whole page.
+fn limit_reached(model: String, status: Int, body: String): Frame? =
+  if body.len() <= LONGEST_ERROR { None } else { Some(refused(model, kind_of_error(Some(status), body), "${start_bytes(body, LONGEST_ERROR)}…")) }
+/// At most so many bytes of it, and no half character.
+fn start_bytes(text: String, most: Int): String {
+  let end = min(most, text.len())
+  while end > 0 && is_inside(text, end) { end -= 1 }
+  return text.slice(0, end)
+}
+/// This account may not have that model. Only the code says it, and not a text that holds the words: a model goes for it.
+fn is_not_in_plan(body: String): Bool = json_of(body).then(j => dig_text(j, "error.code")) == Some("model_not_supported")
+
+test "what an error means" {
+  expect kind_of_error(None, "{\"error\":{\"code\":429,\"message\":\"slow down\"}}") == RateLimited
+  expect kind_of_error(Some(403), "no access") == Permanent && kind_of_error(Some(401), "") == AuthExpired && kind_of_error(Some(402), "") == Permanent
+  expect kind_of_error(Some(400), "{\"error\":{\"code\":400,\"message\":\"maximum context length is 10\"}}") == ContextOverflow
+  // No status is that high.
+  expect kind_of_error(Some(500), "{\"error\":{\"code\":65937}}") == Transient
+  expect is_not_in_plan("{\"error\":{\"code\":\"model_not_supported\"}}") && !is_not_in_plan("{\"error\":{\"message\":\"model_not_supported\"}}") && !is_not_in_plan("model_not_supported")
+}
+test "a long error is cut between two characters" {
+  const long = "a${"é".repeat(1500)}"
+  expect limit_reached("m", 500, long) ?> { Some(Broke { error }) => error.error_message.map(m => m.len()) == Some(1999 + 3), _ => false }
+  expect limit_reached("m", 500, "short") == None
+}

@@ -1,0 +1,154 @@
+// The functions that run SQL, each call on a connection of its own.
+
+// What they have in common
+
+/// Some callers can only send text, so a list may also come as a text that holds one.
+fn params_of(params: Json): Json[] throws DbError = params ?> {
+  List(all) => all
+  Text(s) => s.json() ?> { Some(List(all)) => all, _ => throw invalid_param(0, "params string is not a JSON array") }
+  _ => throw invalid_param(0, "params must be a JSON array or a string containing one")
+}
+fn refuse_empty(sql: String, driver: String) throws DbError { if sql.trim() == "" { throw driver_error(driver, None, "empty SQL") } }
+fn name_shown(d: Driver): String = d ?> { Postgres => "Postgres", Mysql => "Mysql", Sqlite => "Sqlite" }
+fn check_sql(sql: String, driver: String) throws DbError {
+  refuse_empty(sql, driver)
+  refuse_control(sql)
+  refuse_session_prepared(sql)
+}
+
+type Query = {
+  rows: Map<String, Json>[],
+  row_count: Int,
+  columns: Column[],
+  /// More rows existed past `max_rows` (always false without it).
+  truncated: Bool,
+  /// Time the database spent running the statement and returning its rows (pool acquisition excluded), in milliseconds.
+  elapsed_ms: Int,
+}
+fn shown(r: Rows): Query = { rows: objects(r.columns, r.rows), row_count: r.rows.len(), columns: r.columns, truncated: r.truncated, elapsed_ms: r.elapsed_ms }
+/// Reads on the way to an answer: no history, every row.
+fn read_rows(db: String, sql: String, params: Json[], timeout_ms: Int): Query throws DbError {
+  const pool = pool_of(db)
+  check_sql(sql, name_shown(pool.driver))
+  return shown(read_on(pool, sql, params, timeout_ms, None))
+}
+
+/// Run a read-only SQL query and return the result rows.
+export fn query(
+  /// Logical database name. Optional — omitting it targets the sole configured database, or `primary` when several are configured.
+  db: String?,
+  sql: String also "query",
+  params: Json = [],
+  timeout_ms: Natural = 30000,
+  /// Return at most this many rows; `truncated` says whether more existed. The worker stops reading after `max_rows + 1` rows (a postgres portal fetch, mysql's `sql_select_limit`, sqlite's lazy stepping) and never rewrites the SQL. Absent: every row.
+  max_rows: Natural?,
+  ..
+): Query throws DbError {
+  const name = resolve_db(db)
+  const pool = pool_of(name)
+  check_sql(sql, name_shown(pool.driver))
+  const given = params_of(params)
+  const started = uptime()
+  const got = shown(read_on(pool, sql, given, timeout_ms, max_rows))
+  record_history(name, sql, uptime() - started, got.row_count) with { wait: false }
+  return got
+}
+
+type Executed = {
+  affected_rows: Int,
+  /// SQLite/MySQL: the engine's last insert id, INSERT only. Postgres has none, so it is the first column of the first `RETURNING` row of an INSERT — put the key first: `RETURNING id, name`.
+  last_insert_id: String?,
+  /// The rows the SQL's `RETURNING` clause produced (or a `SELECT`/`VALUES` sent here). Empty without such a clause.
+  returned_rows: Map<String, Json>[],
+  /// Time the database spent running the statement (pool acquisition excluded), in milliseconds.
+  elapsed_ms: Int,
+}
+/// Run a write statement (INSERT/UPDATE/DELETE/DDL); put RETURNING in the SQL to get rows back and into row-changed events. The `returning` option never adds the clause.
+export fn execute(
+  /// Logical database name. Optional — omitting it targets the sole configured database, or `primary` when several are configured.
+  db: String?,
+  /// The write statement. To get rows back — and to have them ride the `database::on-row-changed` event this write fires — put a `RETURNING` clause in the SQL itself: `INSERT INTO t (n) VALUES (?) RETURNING id` (SQLite, Postgres; MySQL has no RETURNING). Without one the response has `returned_rows: []` and the event carries only `affected_rows`.
+  sql: String also "query",
+  params: Json = [],
+  /// Optional, and NOT what produces rows: this never adds a `RETURNING` clause or projects columns — write the clause into `sql`. SQLite refuses a non-empty list when the statement returns no rows (`RETURNING_MISMATCH`), so a write cannot silently lose its identity; Postgres and MySQL ignore the list with a warning.
+  returning: String[] = [],
+  ..
+): Executed throws DbError = run_write(resolve_db(db), sql, params, returning)
+fn run_write(db: String, sql: String, params: Json, returning: String[] = []): Executed throws DbError {
+  const pool = pool_of(db)
+  check_sql(sql, name_shown(pool.driver))
+  const w = write_on(pool, sql, params_of(params), returning)
+  const returned_rows = objects(w.columns, w.rows)
+  tell_write(db, sql, w.affected_rows, returned_rows)
+  return { affected_rows: w.affected_rows, last_insert_id: w.last_insert_id, returned_rows, elapsed_ms: w.elapsed_ms }
+}
+
+type StatementIn = {
+  /// One statement. A `RETURNING` clause in the SQL (SQLite, Postgres) puts the rows in this step's `results[].rows` and on the `database::on-row-changed` event fired for it after commit.
+  sql: String also "query",
+  params: Json?,
+  ..
+}
+type Step = { affected_rows: Int, rows: Json[][] }
+type Batch = { committed: Bool, results: Step[]?, failed_index: Int?, error: Json? }
+
+/// Run a list of SQL statements in one atomic transaction. A statement's RETURNING rows come back in results[].rows and ride its row-changed event.
+export fn transaction(
+  /// Logical database name. Optional — omitting it targets the sole configured database, or `primary` when several are configured.
+  db: String?,
+  statements: StatementIn[],
+  isolation: String?,
+  ..
+): Batch throws DbError = run_batch(db, statements, isolation)
+
+/// Run an ordered batch of SQL statements atomically (bare strings or {sql, params} objects); rolls back on first failure. A statement's RETURNING rows come back in results[].rows.
+export fn execute_batch as "executeBatch"(
+  /// Logical database name. Optional — omitting it targets the sole configured database, or `primary` when several are configured.
+  db: String?,
+  /// Statements to run in order inside one transaction. Put dynamic values in `params`, not inline in the SQL.
+  statements: Json,
+  /// Optional: `read_committed` | `repeatable_read` | `serializable`.
+  isolation: String?,
+  ..
+): Batch throws DbError = run_batch(db, batch_of(statements), isolation)
+fn batch_of(statements: Json): StatementIn[] throws DbError {
+  const all: Json[] = statements ?> {
+    List(all) => all
+    Text(s) => s.json() ?> { Some(List(all)) => all, _ => throw invalid_param(0, "statements string is not a JSON array") }
+    _ => throw invalid_param(0, "statements must be a JSON array or a string containing one")
+  }
+  return all.indexed().map(s => s.value ?> {
+    Text(sql) => StatementIn { sql }
+    _ => s.value.read<StatementIn>() ?> { Some(x) => x, None => throw invalid_param(s.index, "a statement is its SQL, or an object with `sql` and `params`") }
+  })
+}
+
+fn isolation_of(name: String?): Isolation? throws DbError = name ?> {
+  None => None
+  Some("read_committed") => Some(ReadCommitted)
+  Some("repeatable_read") => Some(RepeatableRead)
+  Some("serializable") => Some(Serializable)
+  Some(other) => throw invalid_param(0, "unknown isolation `${other}`")
+}
+const CONTROL_FORMS = "transaction-control SQL (BEGIN/START TRANSACTION/COMMIT/ROLLBACK/SAVEPOINT/RELEASE/END/SET TRANSACTION, including comment-prefixed forms)"
+
+/// A statement that fails is an answer here, not an error.
+fn run_batch(db: String?, statements: StatementIn[], isolation: String?): Batch throws DbError {
+  const name = resolve_db(db)
+  const pool = pool_of(name)
+  const level = isolation_of(isolation)
+  let all: Statement[] = []
+  for s in statements.indexed() {
+    const sql = s.value.sql
+    if sql.trim() == "" { throw invalid_param(s.index, "empty SQL statement") }
+    if controls_transaction(sql) { throw invalid_param(s.index, "${CONTROL_FORMS} is not allowed inside an atomic batch; the worker issues BEGIN/COMMIT/ROLLBACK itself") }
+    refuse_session_prepared(sql, s.index)
+    all.push({ sql, params: params_of(s.value.params.or([])) })
+  }
+  const done = run_all(pool, all, level) ?> {
+    Ok(d) => d
+    Err(Failed { body }) => return { committed: false, failed_index: if code_of(body) == "DRIVER_ERROR" { body.get("failed_index").then(i => i.int()) } else { None }, error: Some(body) }
+  }
+  for z in all.zip(done) { tell_write(name, z.left.sql, z.right.affected_rows, objects(z.right.columns, z.right.rows)) }
+  return { committed: true, results: Some(done.map(w => Step { affected_rows: w.affected_rows, rows: w.rows })) }
+}

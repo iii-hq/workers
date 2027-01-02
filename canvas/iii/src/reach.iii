@@ -1,0 +1,111 @@
+// Pages and pictures that are on this machine already: what a caller may take from it, and where an export may write.
+
+/// A call names a place anywhere on the engine's machine. Who asks decides how much of it is looked at.
+resource Disk = folder("/")
+fn on_disk(path: String): File = Disk.at(path.replace_match(r"^/+", m => ""))
+fn path_of(f: File): String = "/${f.path.without_start(Disk.path).replace_match(r"^/+", m => "")}"
+/// Where it really is, once every link is followed.
+fn real_path(path: String): String? = on_disk(path).real() ?> { Ok(f) => Some(path_of(f)), Err(e) => None }
+fn parts_of(path: String): String[] = path.split("/").filter(p => p != "" && p != ".")
+/// Whether a place is this folder, or in it.
+fn is_under(path: String, folder: String): Bool {
+  const inside = parts_of(folder)
+  return parts_of(path).take(inside.len()) == inside
+}
+fn climbs(path: String): Bool = parts_of(path).contains("..")
+fn is_link(path: String): Bool = on_disk(path).info() ?> { Ok(i) => i.map(x => x.kind == Link).or(false), Err(e) => false }
+/// Each folder on the way to a place, and the place itself.
+fn on_the_way(path: String): String[] {
+  const parts = parts_of(path)
+  return (1..parts.len() + 1).map(n => "/${parts.take(n).join("/")}")
+}
+
+/// What a file that somebody named is for: a screen, or what a page uses.
+enum Purpose { AScreen, AnAsset }
+/// From where on this machine a caller may take files.
+enum MayReach {
+  /// The person, who can read all of it anyway.
+  Anything
+  /// A conversation that is held to folders: what is in every one of them.
+  InFolders { folders: String[] }
+  /// A conversation that is held to none, or that nobody knows: only the canvas's own folder. The whole disk would be too much to
+  /// give to who can't be told apart.
+  OwnCanvas { root: String }
+}
+fn outside(place: String, folder: String, instead: String): Refusal = Forbidden { why: "${place} is outside ${folder}, the folder this conversation is held to: ${instead}" }
+fn beyond(r: MayReach, place: String, folder: String): Refusal = r ?> {
+  OwnCanvas(root) => Forbidden { why: "${place} is outside the canvas's folder, and this conversation is held to no folder of its own. Send the bytes (`html`, `image`, or `data` of an asset), or put the file in ${root}, in `boards/` or `assets/`: the canvas takes in by itself what is there" }
+  _ => outside(place, folder, "use a file in it, or send the bytes")
+}
+/// A file that somebody named on this machine. It becomes part of the canvas, which anybody who opens it can read: only what a
+/// screen is made of is taken, and an agent gets nothing from outside of its reach.
+fn from_path(path: String, purpose: Purpose, reach: MayReach): Bytes throws Refusal {
+  const name = first_letters(path, 200)
+  if !path.starts_with("/") { throw Bad { why: "`path` is a full path, from the root of the disk" } }
+  const real = real_path(path)
+  const folders = reach ?> { Anything => [], InFolders(all) => all, OwnCanvas(root) => [root] }
+  for f in folders { if !is_inside(path, real, f) { throw beyond(reach, name, f) } }
+  const place = real ?> { Some(p) => p, None => throw NotFound { why: "${name}: there is no such file" } }
+  const b = plain_bytes(place, name)?
+  // What was read is what was judged: nobody put a link on the way meanwhile.
+  if real_path(place) != Some(place) { throw Unsupported { why: "${name}: it was moved while it was being read" } }
+  const taken = picture_of(b) != None || (purpose ?> { AScreen => is_page(b.text().or("")), AnAsset => is_of_pages(place, b) })
+  if !taken {
+    throw Unsupported { why: "${name}: ${purpose ?> {
+      AScreen => "this is no HTML page, PNG, JPEG, WebP or GIF"
+      AnAsset => "from the disk come CSS, JavaScript, JSON, SVG, WOFF2, WOFF, TTF, OTF, PNG, JPEG, WebP and GIF, and no JSON of a hidden folder: send the bytes of anything else in `data`"
+    }}" }
+  }
+  return b
+}
+/// Outside, what isn't there says the same as what is, also at the end of a link.
+fn is_inside(path: String, real: String?, folder: String): Bool = real ?> {
+  Some(p) => real_path(folder).map(f => is_under(p, f)).or(false)
+  None => is_under(path, folder) && !climbs(path) && !on_the_way(path).skip(parts_of(folder).len()).any(p => is_link(p))
+}
+fn plain_bytes(place: String, name: String): Bytes throws Refusal {
+  const f = on_disk(place)
+  const info = f.info() ?> { Ok(i) => i, Err(e) => throw Unsupported { why: "${name}: ${e.message}" } }
+  if info.map(i => i.kind != Plain).or(true) { throw Unsupported { why: "${name}: this is no file" } }
+  const b = f.read_part(0, MOST_FILE + 1) ?> { Ok(b) => b, Err(e) => throw Unsupported { why: "${name}: ${e.message}" } }
+  if b.len() > MOST_FILE { throw TooBig { why: "a file has at most 8 MB" } }
+  return b
+}
+/// Whether a file is one of those that a page is made with: its own name says so, and so do its bytes. A name can't make a key of
+/// a file. Programs keep their settings, and what opens doors, in the JSON of hidden folders.
+fn is_of_pages(place: String, b: Bytes): Bool {
+  const text = b.text().filter(t => !t.contains("\u{0}"))
+  const mark = b.slice(0, min(4, b.len())).hex()
+  return named_as(place).ext.lower() ?> {
+    "css" | "js" | "mjs" => text != None
+    "svg" => text.map(t => t.contains("<svg")).or(false)
+    "json" => !parts_of(place).any(p => p.starts_with(".")) && text.then(t => t.json()) != None
+    "woff2" => mark == "774f4632"
+    "woff" => mark == "774f4646"
+    "ttf" | "otf" => ["00010000", "4f54544f", "74727565"].contains(mark)
+    _ => false
+  }
+}
+
+test "who may take which file" {
+  const home = "/w"
+  on_disk("/w/in/.s").make_folder()
+  on_disk("/w/in/a.css").write_text("p{}")
+  on_disk("/w/secret.css").write_text("p{}")
+  on_disk("/w/in/out.css").link(on_disk("/w/secret.css"))
+  on_disk("/w/in/key.pem").write_text("---")
+  on_disk("/w/in/.s/k.json").write_text("{}")
+  const held = InFolders { folders: ["/w/in"] }
+  expect from_path("/w/in/a.css", AnAsset, held) == "p{}".bytes()
+  expect from_path("/w/secret.css", AnAsset, held) throws Forbidden
+  expect from_path("/w/in/out.css", AnAsset, held) throws Forbidden
+  expect from_path("/w/in/../secret.css", AnAsset, held) throws Forbidden
+  expect from_path("/w/nothing.css", AnAsset, held) throws Forbidden
+  expect from_path("/w/in/nothing.css", AnAsset, held) throws NotFound
+  expect from_path("/w/secret.css", AnAsset, OwnCanvas { root: "/w/in" }) throws Forbidden
+  expect from_path("/w/secret.css", AnAsset, Anything) == "p{}".bytes()
+  expect from_path("/w/in/key.pem", AnAsset, Anything) throws Unsupported
+  expect from_path("/w/in/.s/k.json", AnAsset, Anything) throws Unsupported
+  expect from_path("/w/in/a.css", AScreen, Anything) throws Unsupported
+  expect from_path("a.css", AnAsset, Anything) throws Bad
+}

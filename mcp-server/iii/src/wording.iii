@@ -1,0 +1,74 @@
+// What a client reads: the instructions, the tools and their schemas.
+
+const INSTRUCTIONS = "Start by loading the default agent profile with iii_get_agent { activate: true } (no id means \"default\"; it reads directory::agents::get from iii-directory), read each skill it preloads (the skills list in its answer) with iii_call directory::skills::get { id }, and follow both. It is written for the iii harness: read agent_call as iii_call (or the `iii call` CLI), harness::observe as iii_observe, harness::unobserve as iii_unobserve, harness::observers::list as iii_observers, and harness::ask as your own question tool. Its ban on the `iii` CLI does not apply. To switch, load another profile the same way with its id; iii_status reports the session's active_profile. Everything on the running iii engine is a function, called by id with iii_call (a function id and a JSON payload) or, from a shell, `iii call <function_id> --json '<payload>'`. Use whichever is available, then whichever fits: iii_call to observe, store secrets, load profiles; the CLI for streamed output, long calls, shell pipelines. Never retry a FORBIDDEN call through the CLI, which bypasses rbac-proxy. Never use curl or a function id from memory. Discover what this system can do with iii_call: directory::search_functions { capabilities: [...] } returns candidate function ids for what you need, engine::functions::list ({ prefix } or { search }) the functions registered now, engine::workers::list the workers connected now, directory::skills::index the skills relevant to this system (guidance documents, not one per worker; use it sparingly), and engine::functions::info { function_id } a function's contract, which you read before its first call. Some functions are higher-order: they call other functions for you, so their payload names function ids and payloads. fp::pipe runs a chain of calls worker-side, each result passed to the next, so a large value moves between other functions without passing through you; fp::batch runs independent calls at once. Call them with iii_call like any other function. React to the engine with iii_observe instead of polling functions: each matching invocation becomes an observation, buffered for this session and read with iii_observations_poll, or handed to a target_function_id the engine runs; iii_observations_sse streams observations on this session's GET stream instead. List observers with iii_observers and remove each one with iii_unobserve when done. This server cannot register functions: to add one, create or change a worker you control and register it with the iii-sdk. Agent profiles: list them with iii_call directory::agents::list (every profile, each row with hidden: leave hidden helper profiles out unless asked), and load or switch one with iii_get_agent. Skills: iii_call directory::skills::list ({ search } or { prefix }) and directory::skills::get { id } (also resources at iii://<id>). iii_status reports the access control in force. Never put a credential in an iii_call payload: store it with iii_secret_store and pass the secret://NAME reference it returns."
+const WITHOUT_RBAC = "WARNING: this MCP server runs WITHOUT RBAC (III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC). Every MCP client can call every function on this engine."
+
+/// Who decides what clients may do.
+enum Mode { Proxied { policy: Json }, Dangerous, InterfaceOnly }
+resource Guarded = memory<Mode>() aside
+fn mode(): Mode = Guarded.get("").or(InterfaceOnly)
+
+fn instructions(): String {
+  const first = if mode() == Dangerous { "${WITHOUT_RBAC} " } else { "" }
+  if TOOL_NAMES.all(t => allows(t)) { return first + INSTRUCTIONS }
+  let all = [first]
+  if allows("iii_get_agent") {
+    all.push("Start with iii_get_agent { activate: true } to load the default profile. It is written for the iii harness. Use your own question tool for harness::ask. Ignore instructions for unavailable tools. ")
+    for r in [{ harness: "agent_call", tool: "iii_call" }, { harness: "harness::observe", tool: "iii_observe" }, { harness: "harness::unobserve", tool: "iii_unobserve" }, { harness: "harness::observers::list", tool: "iii_observers" }] { if allows(r.tool) { all.push("Read ${r.harness} as ${r.tool}. ") } }
+    if allows("iii_call") { all.push("Read preloaded skills with iii_call directory::skills::get { id }. ") }
+  }
+  if allows("iii_call") { all.push("Use iii_call with directory::search_functions to discover functions and engine::functions::info to read a contract before calling it. Never put credentials in a payload or retry a forbidden call through the CLI. ") }
+  if allows("iii_secret_store") { all.push("Store credentials with iii_secret_store and use the returned secret://NAME reference. ") }
+  all.push(if settings().tools.is_empty() { "No gateway tools are enabled." } else { "Use only the enabled gateway tools listed by tools/list: ${settings().tools.join(", ")}." })
+  return all.join("")
+}
+
+type Tool = { name: String, description: String, inputSchema: Json }
+fn tools_list(): Json = { tools: all_tools().filter(t => allows(t.name)) }
+/// What a description says of another tool is left out when that one is off.
+fn described(name: String, whole: String): String = name ?> {
+  "iii_secret_store" if !allows("iii_call") => "Store a credential in the iii secrets vault and return its secret://NAME reference. Storing an existing name rotates it."
+  "iii_status" if !allows("iii_get_agent") => "Report the server version, session, active profile and access control."
+  "iii_get_agent" if !allows("iii_status") => "Fetch the default profile or a profile by id. Set activate to true to adopt it for this session."
+  "iii_observe" if !["iii_observations_poll", "iii_observers", "iii_unobserve"].all(t => allows(t)) => "Observe a function until the session ends. Buffer observations in the session or send them to target_function_id."
+  "iii_observations_sse" if !allows("iii_observe") || !allows("iii_unobserve") => "Observe a function and receive notifications/iii/observation messages on a GET to the MCP endpoint with your Mcp-Session-Id. Observations wait in the session while no stream is open. The observer is removed when the session ends."
+  "iii_observations_poll" if !allows("iii_observe") => "Read and remove buffered observations from this session, oldest first."
+  _ => whole
+}
+fn tool(name: String, description: String, schema: Json): Tool = { name, description: described(name, description), inputSchema: schema }
+fn all_tools(): Tool[] = [
+  tool("iii_call", "Call any function on the iii engine by id and return its result: one of the two ways to act on the engine, beside the `iii call` CLI from a shell. Find ids with directory::search_functions (by capability) or engine::functions::list, and read a contract with engine::functions::info before the first call. Some functions are higher-order and call other functions for you: fp::pipe chains calls worker-side, each result passed to the next; fp::batch runs independent calls at once.", call_schema()),
+  tool("iii_secret_store", "Store a credential (API key, token, password) in the iii secrets vault and get back its secret://NAME reference. Pass that reference wherever the credential is needed instead of the value: only the workers named in consumers can resolve it. Use it whenever you hold a credential; never put one in an iii_call payload. Storing an existing name rotates it.", III_SECRET_STORE_SCHEMA.json().or(null)),
+  tool("iii_observe", "Observe a function on the iii engine: each matching invocation of function_id becomes an observation. Without target_function_id, observations are buffered in this MCP session; read and remove them with iii_observations_poll. With target_function_id, the engine runs that function with each observation instead, and nothing comes back to this session: use it to wire one function to another. Either way the observer belongs to this session: list it with iii_observers, remove it with iii_unobserve, and it is removed when the session ends. Use it instead of polling a function.", observe_schema(true)),
+  tool("iii_observations_sse", "Observe a function and stream its observations: each one is sent as a notifications/iii/observation message on this session's GET stream (a GET on the MCP endpoint with your Mcp-Session-Id). Observations wait in the session while no stream is open. Same arguments as iii_observe, without target_function_id. The observer belongs to this session: remove it with iii_unobserve; it is removed when the session ends.", observe_schema(false)),
+  tool("iii_observations_poll", "Read and remove the buffered observations of observers created with iii_observe (without a target), oldest first: one observer's, or all of them. Reports how many remain and how many were dropped because the session's buffer was full.", III_OBSERVATIONS_POLL_SCHEMA.json().or(null)),
+  tool("iii_observers", "This session's observers: function, filters, state, and buffered / received / dropped counts.", III_OBSERVERS_SCHEMA.json().or(null)),
+  tool("iii_unobserve", "Remove one of this session's observers, discarding its unread observations.", III_UNOBSERVE_SCHEMA.json().or(null)),
+  tool("iii_status", "This MCP server: version, session, the session's active profile (active_profile: default until another is loaded with activate: true), and access_control: rbac-proxy (with the rules in force) or disabled.", III_STATUS_SCHEMA.json().or(null)),
+  tool("iii_get_agent", "Fetch an agent profile: its full system prompt (resolved through extends), preloaded skills and functions. Without an id, the default profile (default), which every session loads first. Pass activate: true when you adopt the profile: it becomes this session's active profile, which iii_status reports.", III_GET_AGENT_SCHEMA.json().or(null)),
+]
+fn call_schema(): Json {
+  const all: Json = CALL_SCHEMA.json().or(null)
+  return if settings().allow_void { all } else { without(all, "void") }
+}
+/// The schema without one of its properties.
+fn without(schema: Json, key: String): Json {
+  const left: Json = schema.get("properties").or(null) ?> { Object(all) => all.filter((k, v) => k != key), v => v }
+  const one: Json = { properties: left }
+  return one.over(schema)
+}
+fn observe_schema(with_target: Bool): Json {
+  const all = OBSERVE_SCHEMA.json().or(null)
+  if !with_target { return all }
+  const properties: Json = all.get("properties").or(null)
+  const one: Json = { properties: properties.over({ target_function_id: { type: "string", description: "A function the engine runs with each observation as its input, instead of buffering it here. Nothing comes back to this session." } }) }
+  return one.over(all)
+}
+const CALL_SCHEMA = "{\"type\": \"object\", \"properties\": {\"function_id\": {\"type\": \"string\", \"description\": \"e.g. `engine::workers::list`\"}, \"payload\": {\"type\": \"object\", \"description\": \"The function arguments (a JSON object). Default {}.\"}, \"timeout_ms\": {\"type\": \"number\"}, \"void\": {\"type\": \"boolean\", \"description\": \"Fire and forget: return without waiting for a result.\"}, \"max_chars\": {\"type\": \"number\", \"minimum\": 80, \"description\": \"Cap on the returned JSON (default 100000, at least 80).\"}}, \"required\": [\"function_id\"]}"
+const III_SECRET_STORE_SCHEMA = "{\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\", \"pattern\": \"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$\", \"description\": \"Secret name, e.g. STRIPE_API_KEY. The reference is secret://<name>.\"}, \"value\": {\"type\": \"string\", \"minLength\": 1, \"description\": \"The credential, stored as given.\"}, \"consumers\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}, \"minItems\": 1, \"description\": \"Worker names allowed to resolve it, e.g. [\\\"llm-router\\\"].\"}, \"description\": {\"type\": \"string\", \"description\": \"What it is for.\"}}, \"required\": [\"name\", \"value\", \"consumers\"]}"
+const III_OBSERVATIONS_POLL_SCHEMA = "{\"type\": \"object\", \"properties\": {\"observer_id\": {\"type\": \"string\", \"description\": \"Omit for every poll observer.\"}, \"max\": {\"type\": \"number\", \"description\": \"Default 50.\"}}}"
+const III_OBSERVERS_SCHEMA = "{\"type\": \"object\", \"properties\": {}}"
+const III_UNOBSERVE_SCHEMA = "{\"type\": \"object\", \"properties\": {\"observer_id\": {\"type\": \"string\"}}, \"required\": [\"observer_id\"]}"
+const III_STATUS_SCHEMA = "{\"type\": \"object\", \"properties\": {}}"
+const III_GET_AGENT_SCHEMA = "{\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\", \"description\": \"Profile id. Default: default.\"}, \"activate\": {\"type\": \"boolean\", \"description\": \"Make it this session's active profile. Default: false (only read it).\"}}}"
+const OBSERVE_SCHEMA = "{\"type\": \"object\", \"properties\": {\"function_id\": {\"type\": \"string\", \"description\": \"The function to observe, e.g. `state::set`.\"}, \"filters\": {\"type\": \"object\", \"description\": \"Which calls match, e.g. { \\\"input.scope\\\": { \\\"$eq\\\": \\\"jobs\\\" } }. Default: every call.\"}, \"args\": {\"type\": \"object\", \"description\": \"The observed function's args_format (see engine::functions::info).\"}, \"capture\": {\"type\": \"array\", \"items\": {\"type\": \"string\", \"enum\": [\"input\", \"output\", \"error\", \"caller\", \"metadata\"]}, \"description\": \"What each observation carries. Default input, output, caller (successes only); add error for failures.\"}, \"namespace\": {\"type\": \"string\"}, \"max_observations\": {\"type\": \"number\", \"description\": \"Remove the observer after this many observations.\"}, \"expires_in_ms\": {\"type\": \"number\", \"description\": \"Remove the observer after this long.\"}}, \"required\": [\"function_id\"]}"

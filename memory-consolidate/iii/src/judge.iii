@@ -1,0 +1,161 @@
+// The optional tier that asks a model about two things, in one call for a bank: whether groups with the same words in another
+// order say the same, and which memories that were seen often are standing instructions, which go as a line into the bank's
+// `learned` rule. What the judge declines is kept in the state worker with the texts it saw, so it is asked again only after
+// an edit.
+const JUDGE_SYSTEM = "You judge memory-bank hygiene candidates. Reply ONLY with a JSON object (no prose, no code fences):\n{\"merge_groups\": [int], \"promotions\": [{\"id\": string, \"rule\": string}], \"covered\": [string]}\nRules:\n- merge_groups: indices of REORDER groups whose texts state the SAME fact with the same meaning. Word-order changes that swap roles (\"Alice manages Bob\" vs \"Bob manages Alice\") are NOT the same — when unsure, leave the group out.\n- promotions: candidates that are standing instructions about how an assistant should behave (style, format, workflow). Phrase `rule` as ONE imperative line under 200 characters. Facts about people or the world are never promoted — omit them.\n- learned_lines are the rules already in force. A candidate that one of them already states, in the same or other words, is never promoted: list its id in covered instead.\n- Empty lists are the normal answer."
+const LEARNED_HEADER = "# Learned\nStanding instructions captured automatically from conversations. Edit or delete lines freely — extraction appends new ones and rewrites a line the user corrects.\n"
+const LEARNED = "learned"
+const RULE_TRIES = 3
+
+type Promotion = { id: String, rule: String, .. }
+type Judgement = { groups: Int[], promotions: Promotion[], covered: String[] }
+/// What the judge declined in a bank, `judged:<bank>`: candidates by id, and groups, each as id and text.
+type Judged = { rejected: Map<String, String>?, declined: Map<String, String>[]?, .. }
+
+fn ask_about_order(mut w: Work, rows: Row[], threshold: Int) {
+  const groups = w.groups.filter(g => is_read_only_group(g) && !g.loser_ids.is_empty())
+  const promotable = threshold > 0 && rows.any(r => r.corroboration >= threshold)
+  if groups.is_empty() && !promotable { return }
+  const before = judged_in(w.bank) ?> { Ok(j) => j, Err(e) => { w.notes.push("llm tier skipped: judged ledger unreadable: ${e.message}"); return } }
+  const declined = before.declined.or([])
+  const open = groups.filter(g => !declined.contains(members_of(g)))
+  let known: String[] = []
+  let candidates: Row[] = []
+  if promotable {
+    promoted_in(w.bank) ?> {
+      Ok(ids) => { known = ids; candidates = promotion_candidates(rows, threshold, ids, before.rejected.or(map())) }
+      Err(e) => w.notes.push("promotion skipped: ledger unreadable: ${e.message}")
+    }
+  }
+  if open.is_empty() && candidates.is_empty() { return }
+  if out_of_calls(w) { w.notes.push("llm tier deferred: per-run LLM call cap reached"); return }
+  let learned = ""
+  if !candidates.is_empty() { learned_rule(w.bank) ?> { Ok(t) => { learned = t }, Err(e) => { w.notes.push("promotion skipped: ${e.message}"); candidates = [] } } }
+  if open.is_empty() && candidates.is_empty() { return }
+  // No router, or a reply that does not read: nothing is kept, and the work that is done stays done.
+  const j = judgement(mut w, question(open, candidates, learned)) ?> { Ok(j) => j, Err(e) => { w.notes.push("llm tier skipped: ${e.message}"); return } }
+  const after = judged_after(before, open, candidates, j, rows, groups)
+  if after != before { state_set("judged:${w.bank}", after) ?> { Ok(_) => {}, Err(e) => w.notes.push("judged ledger not saved: ${e.message}") } }
+  for i in j.groups.unique().sorted() { open.get(i) ?> { Some(g) => { w.llm_merged += merge_group(mut w, g, rows, SAME_MEANING) }, None => {} } }
+  // Only what was offered: the judge cannot invent a target. And with no line in the rule, nothing can be covered by one.
+  const offered = candidates.map(c => c.id)
+  const has_lines = learned.lines().any(l => l.starts_with("- "))
+  const covered = j.covered.filter(id => has_lines && offered.contains(id))
+  promote_rules(mut w, j.promotions.filter(p => offered.contains(p.id)), covered, known)
+}
+fn judged_in(bank: String): Judged throws Refused {
+  const got_2 = state_get("judged:${bank}")
+  const j = got_2 ?> { Some(j) => j, None => { return { rejected: None, declined: None } } }
+  return j.read<Judged>() ?> { Some(j) => j, None => throw Refused { why: "it does not read" } }
+}
+fn promoted_in(bank: String): String[] throws Refused {
+  const got_3 = state_get("promoted:${bank}")
+  const j = got_3 ?> { Some(j) => j, None => { return [] } }
+  return j.read<String[]>() ?> { Some(l) => l, None => throw Refused { why: "it does not read" } }
+}
+fn members_of(g: PlannedGroup): Map<String, String> {
+  let m: Map<String, String> = map()
+  m.set(g.winner_id, normal(g.winner_text))
+  for p in g.loser_ids.zip(g.loser_texts) { m.set(p.left, normal(p.right)) }
+  return m
+}
+/// A pinned one may be here too: the line goes into the rule, and the memory stays as it is.
+fn promotion_candidates(rows: Row[], threshold: Int, promoted: String[], rejected: Map<String, String>): Row[] {
+  if threshold == 0 { return [] }
+  const fit = rows.filter(r => r.corroboration >= threshold && !promoted.contains(r.id) && rejected.get(r.id) != Some(normal(r.text)) && reinforces(r))
+  return fit.sorted_by(r => r.id).sorted_by(r => -r.corroboration).take(20)
+}
+fn question(groups: PlannedGroup[], candidates: Row[], learned: String): String {
+  const base: Json = {
+    reorder_groups: groups.indexed().map(g => { index: g.index, texts: [g.value.winner_text].concat(g.value.loser_texts) }),
+    promotion_candidates: candidates.map(r => { id: r.id, text: r.text, times_observed: r.corroboration + 1 }),
+  }
+  if candidates.is_empty() { return base.text() }
+  return base.over({ learned_lines: rule_lines(learned) }).text()
+}
+fn rule_lines(rule: String): String[] = rule.lines().filter(l => l.starts_with("- ")).map(l => l.after("- "))
+
+fn judgement(mut w: Work, what: String): Judgement throws Refused {
+  const said = complete(mut w, JUDGE_SYSTEM, what, 1024)?
+  return read_judgement(reply_text(said))
+}
+/// `{}` and empty lists say that nothing is to do. Anything misshapen is an error, so it never passes for "declined all".
+fn read_judgement(text: String): Judgement throws Refused {
+  const j = object_in(text)
+  const groups = j.get("merge_groups")
+  const promotions = j.get("promotions")
+  const covered = j.get("covered")
+  const empty: Json = {}
+  if groups == None && promotions == None && covered == None && j != empty { throw Refused { why: "unparseable judge reply: none of merge_groups, promotions, covered" } }
+  const g = groups.or([]).read<Int[]>() ?> { Some(g) if g.all(n => n >= 0) => g, _ => throw Refused { why: "unparseable judge reply: merge_groups" } }
+  const p = promotions.or([]).read<Promotion[]>() ?> { Some(p) => p, None => throw Refused { why: "unparseable judge reply: promotions" } }
+  return { groups: g, promotions: p, covered: covered.map(c => c.items()).or([]).map(c => c.string()).compact() }
+}
+
+fn judged_after(before: Judged, open: PlannedGroup[], candidates: Row[], j: Judgement, rows: Row[], groups: PlannedGroup[]): Judged {
+  let declined = before.declined.or([])
+  for g in open.indexed() {
+    const m = members_of(g.value)
+    if !j.groups.contains(g.index) && !declined.contains(m) { declined.push(m) }
+  }
+  const named = j.promotions.map(p => p.id).concat(j.covered)
+  let rejected = before.rejected.or(map())
+  for r in candidates { if !named.contains(r.id) { rejected.set(r.id, normal(r.text)) } }
+  // Only what is still live as it was judged, so this never outgrows the bank.
+  const live = rows.key_by(r => r.id)
+  const formed = groups.map(g => members_of(g))
+  return { rejected: Some(rejected.filter((id, text) => live.get(id).map(r => normal(r.text)) == Some(text))), declined: Some(declined.filter(d => formed.contains(d))) }
+}
+
+/// Each try starts from a fresh read and says so (`expected`), since the rule may have changed while the judge thought.
+fn promote_rules(mut w: Work, promotions: Promotion[], covered: String[], known: String[]) {
+  if promotions.is_empty() && covered.is_empty() { return }
+  for i in 0..RULE_TRIES {
+    const rule = learned_rule(w.bank) ?> { Ok(t) => t, Err(e) => { w.notes.push("promotion skipped: ${e.message}"); return } }
+    const next = with_lines(rule, promotions)
+    if next.added > 0 {
+      const why = ask("memory::rule::set", { bank: w.bank, name: LEARNED, content: next.text, expected: rule }) ?> { Ok(_) => "", Err(e) => e.message }
+      if why.contains("rule_changed") { continue }
+      if why != "" { w.errors.push("promotion write failed: ${why}"); return }
+    }
+    w.promoted += next.added
+    // After the rule: a ledger that is lost only asks again, and one written first would drop a line whose write then fails.
+    const all = known.concat(next.ids).concat(covered).unique().sorted()
+    if all.len() > known.len() { state_set("promoted:${w.bank}", all) ?> { Ok(_) => {}, Err(e) => w.notes.push("promotion ledger not saved: ${e.message}") } }
+    return
+  }
+  w.notes.push("promotion deferred: the learned rule kept changing")
+}
+fn learned_rule(bank: String): String throws Refused {
+  const rules = ask("memory::rule::list", { bank }).get("rules").map(r => r.items()).or([])
+  return rules.find(r => text_at(r, "name") == LEARNED).map(r => text_at(r, "content")).or("")
+}
+type Lines = { text: String, added: Int, ids: String[] }
+/// The rule with the lines that it does not have yet, and the ids whose line it has now.
+fn with_lines(rule: String, promotions: Promotion[]): Lines {
+  let seen = rule_lines(rule).map(l => normal(l))
+  let text = if rule.trim() == "" { LEARNED_HEADER } else { "${rule.trim_end()}\n" }
+  let added = 0
+  let ids: String[] = []
+  for p in promotions {
+    const line = p.rule.trim()
+    if line.len() < 3 || line.len() > 300 { continue }
+    ids.push(p.id)
+    if seen.contains(normal(line)) { continue }
+    seen.push(normal(line))
+    text += "- ${line}\n"
+    added += 1
+  }
+  return { text, added, ids }
+}
+
+test "what the judge answers" {
+  expect read_judgement("```json\n{\"merge_groups\": [1], \"covered\": null}\n```") == { groups: [1], promotions: [], covered: [] }
+  expect read_judgement("{}") == { groups: [], promotions: [], covered: [] }
+  for bad in ["nothing", "{\"error\": \"x\"}", "{\"merge_groups\": null}", "{\"merge_groups\": [-1]}", "{\"promotions\": [{\"id\": 1}]}"] { expect read_judgement(bad) throws Refused }
+}
+test "lines for the learned rule" {
+  const a = with_lines("", [{ id: "1", rule: " Answer in Portuguese. " }, { id: "2", rule: "answer in portuguese" }, { id: "3", rule: "x" }])
+  expect a.added == 1 && a.ids == ["1", "2"] && a.text.ends_with("corrects.\n- Answer in Portuguese.\n")
+  expect with_lines(a.text, [{ id: "4", rule: "Answer in Portuguese" }]).added == 0
+}

@@ -1,0 +1,48 @@
+// What this worker does for the `judge` hub, which checks what comes back. So it is left out where functions are looked for.
+
+/// Evaluate Noul, Choice and Score questions against arbitrary JSON state using the OpenAI Decisions API. Results are atomic; stats retain known accepted usage and mark unknown counters incomplete. No credentials are accepted in the request.
+export fn evaluate(
+  options: RequestOptions?,
+  request_id: String?,
+  model: String?,
+  timeout_ms: Positive,
+  expires_at_unix_ms: U64?,
+  /// 1 to 512 of them, each with an id of its own.
+  evaluations: Evaluation[],
+): EvaluateReply metadata { internal: true } misread (_) => (Unreadable) {
+  const a = access() ?> { Ok(a) => a, Err(Unusable { why }) => { return refused(no_key(why), no_stats()) } }
+  const l = limits()
+  const c = begin_call(request_id, int(timeout_ms), expires_at_unix_ms, options, l) ?> { Ok(c) => c, Err(Stopped { failure }) => { return refused(failure, no_stats()) } }
+  return judged(c, { evaluations, model, a, l, began: uptime() })
+}
+
+/// List the Decisions models this key can use (only supported ones), with descriptions and release dates; empty when none is visible. Shares evaluation credentials, transport limits and permits; performs no inference. With auth: codex it returns the built-in catalog without HTTP: success means a Codex session reaches the worker, not that OpenAI accepts it.
+export fn list_models as "models::list"(
+  options: RequestOptions?,
+  request_id: String?,
+  timeout_ms: Positive = 30000,
+  expires_at_unix_ms: U64?,
+): ModelsReply metadata { internal: true } misread (_) => (Unreadable) {
+  const a = access() ?> { Ok(a) => a, Err(Unusable { why }) => { return NotListed { code: MissingKey, provider_error: no_key(why).provider_error, stats: no_stats() } } }
+  const l = limits()
+  const c = begin_call(request_id, int(timeout_ms), expires_at_unix_ms, options, l) ?> { Ok(c) => c, Err(Stopped { failure }) => { return not_listed(failure.code) } }
+  return listed(c, a, l, uptime())
+}
+
+/// Signal cancellation of an active evaluation or model listing owned by the calling worker. Returns whether a signal was accepted; does not roll back provider work. Requires the same worker replica as the original call.
+export fn cancel(request_id: String): CancelReply metadata { internal: true } misread (_) => (Unreadable) {
+  return cancel_named(who(), request_id) ?> { Ok(cancelled) => Signalled { cancelled }, Err(Stopped { failure }) => NotSignalled { code: failure.code } }
+}
+
+const MISSING = "no API key: save one in the judge-openai settings, or export OPENAI_API_KEY in its process and restart it"
+/// Whether evaluations hold a usable key (api_key, a secret:// reference or OPENAI_API_KEY at boot; with auth: codex, a Codex session from provider-openai-codex), with the fix when they do not. No call to OpenAI; never returns the key.
+export fn status(): {
+  /// An evaluation would get past credentials. Says nothing about whether the upstream accepts it.
+  configured: Bool,
+  /// Why not, naming the fix and never a value.
+  reason: String?,
+} metadata { internal: true } {
+  const a = access() ?> { Ok(a) => a, Err(Unusable { why }) => { return { configured: false, reason: Some(why) } } }
+  if a.codex { return sign_in() ?> { Ok(_) => { configured: true, reason: None }, Err(Unusable { why }) => { configured: false, reason: Some(why) } } }
+  return if a.key != None { { configured: true, reason: None } } else { { configured: false, reason: Some(MISSING) } }
+}

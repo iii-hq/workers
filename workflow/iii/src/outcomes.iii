@@ -1,0 +1,222 @@
+// What became of the nodes that are at work.
+
+enum Outcome {
+  AtWork
+  Delivered { value: Json }
+  Broke { why: String }
+  /// The provider failed for a moment, so the same session may go on later.
+  Passing { why: String }
+  Stopped
+}
+/// Between the first answer that a turn is over and the one that counts: while the harness hands a notification to a session that
+/// waits for it, its last turn reads as completed.
+const CONFIRM_MS = 2000
+const MOST_CORRECTIONS = 2
+const MOST_CONTINUES = 1
+/// The harness has tried again at once, so this waits for the minute of a rate limit to pass.
+const CONTINUE_AFTER_MS = 60000
+const SWEEP_EVERY_MS = 60000
+/// What must be left of a node's time: to go on reads the whole session again, for nothing if it is stopped right after.
+const LEAST_TO_CONTINUE_MS = 300000
+const CONTINUE = "The provider failed temporarily and your previous turn ended before you delivered your result. Continue from where you stopped: everything above still stands, so do not repeat calls that already returned. Then deliver the complete result as your instructions say."
+
+/// The text has the code of the error: whether a send was refused or only failed is read in it, also in what is stored.
+fn harness(function_id: String, args: Json): Json throws Refusal = call(function_id, args) with { timeout: patience() } ?> { Ok(v) => v, Err(e) => throw refuse(remote_error(e.code, e.message)) }
+fn remote_error(code: String, message: String): String = "remote error (${code}): ${message}"
+fn text_at(j: Json, field: String): String? = j.get(field).then(x => x.string())
+/// The session waits for an observer, or is about to hear of it. An older harness has another name for it.
+fn is_observing(status: Json): Bool = status.get("observing") == Some(true) || status.get("expects_wake") == Some(true)
+/// What the status of its session says of a node. The last turn of the session counts and not the one that was sent: an agent may
+/// end a turn to wait for something, and its result is in a later one. After a result was delivered, whoever still observes is a
+/// leftover.
+fn outcome_of(status: Json, abort: Bool, submitted: Bool): Outcome {
+  const state = status.text_at("status").or("running")
+  const failure = status.get("failure").or(null)
+  if state == "failed" && failure.text_at("code") == Some(EXCEEDED_CODE) { return Broke { why: "${EXCEEDED}${status.text_at("result_error").or("failed")}" } }
+  if status == null || !submitted && status.is_observing() { return AtWork }
+  const error = status.text_at("result_error")
+  return state ?> {
+    "completed" => {
+      if error != None { return Broke { why: error.or("") } }
+      // A session that was stopped while it waited reads as completed, until the harness has written down the stop.
+      if abort { return AtWork }
+      const value = status.get("result").or(null)
+      return oversize(value) ?> {
+        Some(n) => Broke { why: "node result is ${n} bytes, exceeds the cap of ${MOST_BYTES} (oversized output rejected; pass a reference, not the blob)" }
+        None => Delivered { value }
+      }
+    }
+    "failed" => if failure.get("retryable") == Some(true) { Passing { why: error.or("failed") } } else { Broke { why: error.or("failed") } }
+    "cancelled" => Stopped
+    _ => AtWork
+  }
+}
+
+type Polled = { uid: String, session_id: String, submitted: Bool }
+type Seen = { uid: String, outcome: Outcome, observing: Bool }
+fn at_work(r: Run): Polled[] = r.nodes.entries().filter(e => e.value.state == NodeState.Running && e.value.retry_at == None).map(e => e.value.session_id.map(s => Polled { uid: e.key, session_id: s, submitted: e.value.submitted })).compact()
+/// None when nobody answers: that node stays as it is, and the others do not wait for it.
+fn look_at(p: Polled, abort: Bool): Seen? = harness("harness::status", { session_id: p.session_id, verbose: true }) ?> {
+  Ok(s) => Some(Seen { uid: p.uid, outcome: outcome_of(s, abort, p.submitted), observing: s.is_observing() })
+  Err(e) => {
+    log.warn("reconcile: harness::status poll failed; leaving node Running", { node: p.uid, session_id: p.session_id, error: e.message })
+    return None
+  }
+}
+/// What is over, asked twice. A run that is being stopped ends whatever they say, so there once is enough.
+fn outcomes(r: Run): Seen[] {
+  const all = r.at_work()
+  const over = all.map(p => look_at(p, r.abort)).compact().filter(s => s.outcome != Outcome.AtWork)
+  if r.abort || over.is_empty() { return over }
+  sleep(CONFIRM_MS)
+  return all.filter(p => over.any(s => s.uid == p.uid)).map(p => look_at(p, r.abort)).compact()
+}
+
+/// Writes down what became of each node. A result that a node delivered counts, also when its turn failed after that.
+fn reconcile(g: Graph, mut r: Run): Unit throws Trouble {
+  let stopped: String[] = []
+  let leftover: String[] = []
+  const seen = r.outcomes()
+  const at = now()
+  for s in seen {
+    const outcome = g.settled_as(mut r, s, at)
+    if outcome == Outcome.AtWork { continue }
+    if s.observing { leftover = leftover.concat(as_list(r.checkpoint(s.uid).then(c => c.session_id))) }
+    outcome ?> {
+      Delivered { value } => {
+        put_result(r.run_id, s.uid, value)?
+        r.change(s.uid, c => Checkpoint { ..c, state: NodeState.Done, result_ref: result_key(r.run_id, s.uid) })
+      }
+      Broke { why } => { r.change(s.uid, c => Checkpoint { ..c, state: NodeState.Failed, result_error: without_schema(why) }) }
+      Passing { why } => { r.change(s.uid, c => Checkpoint { ..c, state: NodeState.Failed, result_error: without_schema(why) }) }
+      Stopped => {
+        r.change(s.uid, c => Checkpoint { ..c, state: NodeState.Cancelled, result_error: "cancelled" })
+        stopped.push(s.uid)
+      }
+      AtWork => {}
+    }
+  }
+  if g.look_at_caller(mut r, stopped) { g.send_continues(mut r, at) }
+  if leftover.is_empty() { return }
+  // Written first: a stopped session ends as cancelled, and would cancel a node that is still stored as running.
+  r.settle_ended(at)
+  r.updated_at = max(r.updated_at, at)
+  put_run(r)?
+  for session_id in leftover { stop_session(session_id) }
+}
+fn as_list<T>(x: T?): T[] = [x].compact()
+fn submitted_result(r: Run, uid: String): Json? throws Trouble {
+  if !r.checkpoint(uid).map(c => c.submitted).or(false) { return None }
+  return get_result(r.run_id, uid)?
+}
+/// When what was delivered can't be read, the node stays as it is: its last message never takes the place of it.
+fn settled_as(g: Graph, mut r: Run, s: Seen, at: Int): Outcome {
+  if s.outcome == Outcome.AtWork || s.outcome == Outcome.Stopped { return s.outcome }
+  const own = submitted_result(r, s.uid) ?> {
+    Ok(v) => v
+    Err(e) => {
+      log.warn("reconcile: submitted result unreadable; retrying next tick", { run_id: r.run_id, node: s.uid, error: e.message })
+      return AtWork
+    }
+  }
+  if own != None { return Delivered { value: own.or(null) } }
+  return s.outcome ?> {
+    Delivered { value } => {
+      const output = g.node(s.uid.base_id()).then(n => n.agent.json_output()) ?> { Some(o) => o, None => { return s.outcome } }
+      const a = answer_in(output, value)
+      if a.wrong == None { return Delivered { value: a.value } }
+      return correct(mut r, s.uid, "${NOT_SUBMITTED}, and the final message does not settle it either: ${with_schema(output, a.wrong.or(""))}")
+    }
+    Passing { why } => if g.continue_later(mut r, s.uid, at) { AtWork } else { Broke { why } }
+    _ => s.outcome
+  }
+}
+/// Tells the session what was wrong, twice at most. When that can't be sent, the next step does it again.
+fn correct(mut r: Run, uid: String, reason: String): Outcome {
+  const c = r.checkpoint(uid).or(pending())
+  const session_id = c.session_id ?> { Some(s) => s, None => { return Broke { why: "JSON node result rejected: ${reason}" } } }
+  if c.corrections >= MOST_CORRECTIONS { return Broke { why: "JSON node result rejected: ${reason}" } }
+  harness("harness::send", { session_id, idempotency_key: "${session_id}#correction${c.corrections}", message: prompt_again(reason) }) ?> {
+    Ok(v) => { r.change(uid, x => Checkpoint { ..x, corrections: x.corrections + 1 }) }
+    Err(e) => log.warn("reconcile: JSON node correction send failed; retrying next tick", { run_id: r.run_id, node: uid, error: e.message })
+  }
+  return AtWork
+}
+
+/// Whether enough of a node's time is left then. A hold that is still open counts up to it.
+fn can_continue(c: Checkpoint, allowed: Int, at: Int): Bool = c.pending_at.or(at) + allowed + c.held_ms + c.held_since.map(s => max(0, at - s)).or(0) - at >= LEAST_TO_CONTINUE_MS
+/// A node without side effects goes on once after a passing failure, in its own session.
+fn continue_later(g: Graph, mut r: Run, uid: String, at: Int): Bool {
+  const c = r.checkpoint(uid).or(pending())
+  const read_only = g.node(uid.base_id()).then(n => n.read_only) == Some(true)
+  const sent_by = at + CONTINUE_AFTER_MS + SWEEP_EVERY_MS
+  if r.abort || !read_only || c.transient_retries >= MOST_CONTINUES || !c.can_continue(time_allowed(g.def, uid), sent_by) { return false }
+  r.change(uid, x => Checkpoint { ..x, transient_retries: x.transient_retries + 1, retry_at: at + CONTINUE_AFTER_MS })
+  log.info("reconcile: read-only node failed transiently; continuing it in a minute", { run_id: r.run_id, node: uid })
+  return true
+}
+/// Whoever stops the caller stops all nodes below it. A node whose failure counts as finished would then let its readers start,
+/// and one that waits to go on was not stopped at all. So the caller is asked, and the run ends with it. False when nobody can
+/// say: nothing goes on then, and those nodes are asked again with the next step.
+fn look_at_caller(g: Graph, mut r: Run, stopped: String[]): Bool {
+  const waiting = r.nodes.values().any(c => c.state == NodeState.Running && c.retry_at != None)
+  const tolerated = stopped.filter(uid => g.is_tolerant(uid.base_id()))
+  if r.abort || !waiting && tolerated.is_empty() { return true }
+  const session_id = r.caller_session_id ?> { Some(s) => s, None => { return true } }
+  return harness("harness::status", { session_id }) ?> {
+    Ok(s) => {
+      if s.text_at("status") == Some("cancelled") { r.abort = true }
+      return true
+    }
+    Err(e) => {
+      log.warn("reconcile: caller status poll failed; re-checking next pass", { run_id: r.run_id, caller: session_id, error: e.message })
+      for uid in tolerated { r.change(uid, c => Checkpoint { ..c, state: NodeState.Running, result_error: None }) }
+      return false
+    }
+  }
+}
+fn send_continues(g: Graph, mut r: Run, at: Int): Unit {
+  if r.abort { return }
+  const due = r.nodes.entries().filter(e => e.value.state == NodeState.Running && e.value.retry_at.map(t => t <= at).or(false))
+  for e in due { e.value.session_id ?> { Some(s) => { g.send_continue(mut r, e.key, s) }, None => {} } }
+}
+/// The session is asked first: somebody may have gone on with it.
+fn send_continue(g: Graph, mut r: Run, uid: String, session_id: String): Unit {
+  const status = harness("harness::status", { session_id, verbose: true }) ?> {
+    Ok(s) => s
+    Err(e) => {
+      log.warn("reconcile: status read before a transient retry failed; retrying next pass", { run_id: r.run_id, node: uid, error: e.message })
+      return
+    }
+  }
+  const c = r.checkpoint(uid).or(pending())
+  const why = outcome_of(status, false, c.submitted) ?> {
+    Passing { why } => why
+    _ => {
+      r.change(uid, x => Checkpoint { ..x, retry_at: None })
+      return
+    }
+  }
+  if !c.can_continue(time_allowed(g.def, uid), now()) {
+    r.change(uid, x => Checkpoint { ..x, retry_at: None, state: NodeState.Failed, result_error: without_schema(why) })
+    return
+  }
+  // It names no options, so the turn has the model, the functions and the folder of its session.
+  harness("harness::send", { session_id, idempotency_key: "${session_id}#transient-retry", message: CONTINUE }) ?> {
+    Ok(v) => { r.change(uid, x => Checkpoint { ..x, retry_at: None, turn_id: v.text_at("turn_id") }) }
+    Err(e) => {
+      log.warn("reconcile: transient retry send failed", { run_id: r.run_id, node: uid, error: e.message })
+      if e.message.is_refused_send() { r.change(uid, x => Checkpoint { ..x, state: NodeState.Failed, result_error: "transient retry refused: ${e.message}" }) }
+    }
+  }
+}
+
+test "a session that waits for something is still at work" {
+  expect outcome_of({ status: "completed", result: "x", observing: true }, false, false) == Outcome.AtWork
+  expect outcome_of({ status: "completed", result: "x", observing: true }, false, true) == Outcome.Delivered { value: "x" }
+  expect outcome_of({ status: "completed", result: "x" }, true, false) == Outcome.AtWork
+  expect outcome_of(null, false, false) == Outcome.AtWork
+  expect outcome_of({ status: "failed", result_error: "no", failure: { retryable: true } }, false, false) == Outcome.Passing { why: "no" }
+  expect outcome_of({ status: "failed", observing: true, failure: { code: "harness.budget_exceeded" } }, false, false) == Outcome.Broke { why: "run budget exceeded: failed" }
+  expect outcome_of({ status: "cancelled" }, false, false) == Outcome.Stopped
+}

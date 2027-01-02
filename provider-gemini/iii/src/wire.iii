@@ -1,0 +1,188 @@
+// The conversation as Gemini's Interactions API has it: a list of steps, where the `type` of each says whose it is.
+//
+// Nothing stays with Google, so all of it goes out every time. Each step depends only on its own message: then a turn starts
+// with the same bytes as the one before, and Google's cache finds them.
+
+enum Item by "type" {
+  ItemText "text" { text: String }
+  ItemPicture "image" { data: String, mime_type: String }
+}
+enum Step by "type" {
+  UserSays "user_input" { content: Item[] }
+  ModelThinks "thought" { signature: String }
+  ModelSays "model_output" { content: Item[] }
+  ModelCalls "function_call" { id: String, name: String, arguments: Json }
+  /// `name`: as in its call, or it is refused.
+  FunctionGives "function_result" { call_id: String, name: String, result: Item[], is_error: Bool }
+}
+type Tool = { type: String, name: String, description: String, parameters: Json? }
+
+fn outside(function_id: String): String = function_id.replace("::", "__")
+fn name_inside(name: String): String = name.replace("__", "::")
+
+const INTERRUPTED = "Tool call was interrupted before completing. Continue without its output."
+/// A text with nothing in it is refused.
+const NOTHING = "(empty result)"
+/// A call without a thought before it is refused. This one in place of a thought is what Google names for calls of another model.
+const NO_SIGNATURE = "skip_thought_signature_validator"
+/// Any other kind is refused, and with it each later turn of the conversation.
+const PICTURES = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/tiff"]
+/// Only from the user, and not in what a function gave.
+const USER_PICTURES = ["image/heic", "image/heif"]
+
+fn item_of(b: Block, kinds: String[], mut warnings: String[]): Item? = b ?> {
+  // Blanks are taken, and nothing at all is not.
+  Words { text } if text != "" => Some(ItemText { text })
+  Picture { mime, data } => {
+    if kinds.contains(mime) { return Some(ItemPicture { data, mime_type: mime }) }
+    warnings.push("image omitted: unsupported type ${mime}")
+    Some(ItemText { text: "[image omitted: unsupported type ${mime}]" })
+  }
+  _ => None
+}
+/// What a function gave. One that was denied says so in front, with why in one line, for the model to read.
+fn given(content: Block[], details: Json, mut warnings: String[]): Item[] {
+  const words = content.map(b => b ?> { Words { text } => Some(text), _ => None }).compact().join("\n")
+  const body = if details.get("status") == Some("denied") { "[PERMISSION_DENIED]\n${details}\n\n${words}" } else { words }
+  let out: Item[] = if body == "" { [] } else { [ItemText { text: body }] }
+  for b in content { b ?> { Picture => item_of(b, PICTURES, mut warnings) ?> { Some(i) => { out.push(i) }, None => {} }, _ => {} } }
+  return if out.is_empty() { [ItemText { text: NOTHING }] } else { out }
+}
+/// What the model said, thought and called in one message. Each message starts with a thought, its own or the stand-in: then
+/// no call is without one, whatever stood before.
+fn steps_of(content: Block[], provider: String): Step[] {
+  let out: Step[] = []
+  for b in content {
+    b ?> {
+      Words { text } if text != "" => { out.push(ModelSays { content: [ItemText { text }] }) }
+      Calls { id, function_id, arguments } => { out.push(ModelCalls { id, name: outside(function_id), arguments: if is_object(arguments) { arguments } else { nothing_in_it() } }) }
+      // The signature goes back, and never the words. Another provider's Google can not check.
+      Thought { text: _, signature: Some(s) } if provider == PROVIDER => { out.push(ModelThinks { signature: s }) }
+      _ => {}
+    }
+  }
+  const thinks_first = out.first() ?> { Some(ModelThinks) | None => true, _ => false }
+  return if thinks_first { out } else { [ModelThinks { signature: NO_SIGNATURE }].concat(out) }
+}
+fn nothing_in_it(): Json = {}
+
+/// What the model calls in this message, by the id of the call.
+type Called = { id: String, name: String }
+fn called_in(m: Message): Called[] = m ?> { FromModel { content, provider: _ } => content.map(b => b ?> { Calls { id, function_id } => Some(Called { id, name: outside(function_id) }), _ => None }).compact(), _ => [] }
+/// A word of the user can come while a function still runs, and then stands between the call and its result. Google wants the
+/// result right after the call, so it is moved up.
+fn results_moved_up(all: Message[]): Message[] {
+  let owner: Map<String, Int> = map()
+  for m in all.indexed() { for c in called_in(m.value) { owner.set(c.id, m.index) } }
+  let attached: Map<Int, Message[]> = map()
+  let moved: Set<Int> = set()
+  for m in all.indexed() {
+    m.value ?> {
+      FromFunction { function_call_id } => owner.get(function_call_id) ?> {
+        Some(at) if at < m.index => {
+          attached.update(at, [], l => l.concat([m.value]))
+          moved.add(m.index)
+        }
+        _ => {}
+      }
+      _ => {}
+    }
+  }
+  if moved.is_empty() { return all }
+  let out: Message[] = []
+  for m in all.indexed() {
+    if !moved.has(m.index) { out.push(m.value) }
+    for r in attached.get(m.index).or([]) { out.push(r) }
+  }
+  return out
+}
+fn steps(said: Message[], mut warnings: String[]): Step[] {
+  const all = results_moved_up(said)
+  let names: Map<String, String> = map()
+  for c in all.flat_map(m => called_in(m)) { names.set(c.id, c.name) }
+  let answered = all.map(m => m ?> { FromFunction { function_call_id } => Some(function_call_id), _ => None }).compact().set()
+  let out: Step[] = []
+  let result_at: Map<String, Int> = map()
+  for m in all {
+    m ?> {
+      FromUser { content } => {
+        let items: Item[] = []
+        for b in content { item_of(b, PICTURES.concat(USER_PICTURES), mut warnings) ?> { Some(i) => { items.push(i) }, None => {} } }
+        if !items.is_empty() { out.push(UserSays { content: items }) }
+      }
+      FromModel { content, provider } => {
+        for s in steps_of(content, provider) { out.push(s) }
+        // A call without a result is refused. It gets one that says so, once.
+        for c in called_in(m) {
+          if answered.has(c.id) { continue }
+          answered.add(c.id)
+          out.push(FunctionGives { call_id: c.id, name: names.get(c.id).or(c.name), result: [ItemText { text: INTERRUPTED }], is_error: true })
+        }
+      }
+      FromFunction { function_call_id, content, details, is_error } => {
+        // One whose call is gone is refused too, and so are two for one call: the last one counts.
+        const name = names.get(function_call_id) ?> { Some(n) => n, None => continue }
+        const step = FunctionGives { call_id: function_call_id, name, result: given(content, details.or(null), mut warnings), is_error }
+        result_at.get(function_call_id) ?> {
+          Some(i) => { out[i] = step }
+          None => {
+            result_at.set(function_call_id, out.len())
+            out.push(step)
+          }
+        }
+      }
+      FromApp => {}
+    }
+  }
+  return out
+}
+fn is_models_own(s: Step): Bool = s ?> { ModelSays | ModelThinks => true, _ => false }
+/// What goes out. Google refuses a conversation that ends with the model's own words, which is what is left of an answer that
+/// was cut off, and one that starts with a call, which is how a shortened one can start. None when nothing is left.
+fn input_of(said: Message[], mut warnings: String[]): Step[]? {
+  let all = steps(said, mut warnings)
+  const before = all.len()
+  while all.last().map(is_models_own).or(false) { all.pop() }
+  if all.len() < before { warnings.push("trailing partial assistant message dropped: the conversation must end with a user turn") }
+  const from_user = all.first()? ?> { UserSays => true, _ => false }
+  return Some(if from_user { all } else { [UserSays { content: [ItemText { text: "(continued from earlier in the conversation)" }] }].concat(all) })
+}
+
+// ── functions, and a reply that is JSON
+
+fn tools_of(all: Callable[]): Tool[] = all.map(f => { type: "function", name: outside(f.name), description: f.description, parameters: if is_object(f.parameters) { Some(as_google_reads(f.parameters)) } else { None } })
+type Format = { type: String, mime_type: String, schema: Json? }
+fn format_of(r: ReplyAs): Format = { type: "text", mime_type: "application/json", schema: r.schema.map(s => as_google_reads(s)) }
+
+/// Keys whose value has schemas by names, and the names mean nothing.
+const NAMED_SCHEMAS = ["properties", "definitions", "$defs", "patternProperties"]
+/// Keys whose value is no schema.
+const LITERALS = ["enum", "const", "default", "examples", "required"]
+/// A schema without `allOf` and `const`: Google takes both and does not look at them, so the model would never see what they
+/// say. What stands in `allOf` moves up, and `const` is an `enum` of one.
+fn as_google_reads(schema: Json): Json throws Never = schema ?> { Object(all) => object_as_read(all), List(all) => all.map(s => as_google_reads(s)), _ => schema }
+fn object_as_read(all: Map<String, Json>): Json throws Never {
+  let out: Map<String, Json> = map()
+  for e in all.entries() {
+    if e.key != "allOf" { out.set(e.key, if LITERALS.contains(e.key) { e.value } else if NAMED_SCHEMAS.contains(e.key) { named_as_read(e.value) } else { as_google_reads(e.value) }) }
+  }
+  out.get("const") ?> {
+    Some(only) => {
+      out.delete("const")
+      if !out.has("enum") { out.set("enum", [only]) }
+    }
+    None => {}
+  }
+  for m in all.get("allOf").or(null).items() { as_google_reads(m) ?> { Object(member) => move_up(mut out, member), _ => {} } }
+  return out
+}
+fn named_as_read(named: Json): Json throws Never = named ?> { Object(all) => all.map_values(s => as_google_reads(s)), _ => named }
+/// What the schema says itself counts. `properties` and `required` are put together.
+fn move_up(mut into: Map<String, Json>, member: Map<String, Json>) throws Never {
+  for e in member.entries() {
+    const own = into.get(e.key) ?> { Some(o) => o, None => { into.set(e.key, e.value); continue } }
+    if e.key == "required" {
+      into.set(e.key, own.items().concat(e.value.items().filter(n => !own.items().contains(n))))
+    } else if e.key == "properties" && is_object(own) && is_object(e.value) { into.set(e.key, own.over(e.value)) }
+  }
+}

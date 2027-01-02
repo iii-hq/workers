@@ -1,0 +1,1 @@
+{"worker": "router", "functions": [{"id": "router::complete", "request": {"type": "object", "properties": {"model": {}, "system_prompt": {}, "messages": {}, "max_output_tokens": {}}, "required": ["model", "system_prompt", "messages", "max_output_tokens"], "x-iii-args": ["model", "system_prompt", "messages", "max_output_tokens"]}, "response": {}}]}

@@ -1,0 +1,140 @@
+// What the router hears while an answer is written: the same from every provider.
+
+enum Stop { End "end", Length "length", FunctionCall "function_call", Aborted "aborted", Failed "error" }
+enum ErrorKind { AuthExpired "auth_expired", RateLimited "rate_limited", ContextOverflow "context_overflow", Transient "transient", Permanent "permanent" }
+type Usage = { input: Int?, output: Int?, cache_read: Int?, cache_write: Int?, reasoning: Int?, cost_usd: Float? }
+/// An answer as far as it has come.
+type Said = {
+  role: String,
+  content: Block[],
+  stop_reason: Stop,
+  native_stop_reason: String?,
+  error_message: String?,
+  error_kind: ErrorKind?,
+  warnings: String[]?,
+  usage: Usage?,
+  model: String,
+  provider: String,
+  timestamp: Int,
+}
+/// One thing that is told. Where a part starts or ends comes all there is so far, and in between only what is new.
+enum Frame by "type" {
+  Start "start" { partial: Said }
+  TextStart "text_start" { partial: Said }
+  TextDelta "text_delta" { delta: String }
+  TextEnd "text_end" { partial: Said }
+  ThinkingStart "thinking_start" { partial: Said }
+  ThinkingDelta "thinking_delta" { delta: String }
+  ThinkingEnd "thinking_end" { partial: Said }
+  CallStart "functioncall_start" { partial: Said }
+  CallDelta "functioncall_delta" { delta: String, id: String }
+  CallEnd "functioncall_end" { partial: Said }
+  Uses "usage" { usage: Usage }
+  Ping "ping"
+  Stopped "stop" { stop_reason: Stop, error_message: String? }
+  Done "done" { message: Said }
+  Broke "error" { error: Said }
+}
+fn is_last(f: Frame): Bool = f ?> { Done | Broke => true, _ => false }
+
+enum PartKind { IsText, IsThought, IsCall }
+/// A part of the answer. `pieces`: what came of it, put together where it is shown.
+type Written = { kind: PartKind, index: Int, pieces: String[], signature: String?, id: String, name: String }
+/// A call at the fast speed. `card`: what it costs, when the catalog says it. `served`: whether Google ran it so.
+type Fast = { card: Card?, served: Bool }
+type Answering = {
+  model: String,
+  parts: Written[],
+  /// Which part is being written. One at a time: the router puts what is new to the one that is open.
+  open: Int?,
+  /// The model has begun. A thought can have a signature and no text, so text alone does not show it.
+  begun: Bool,
+  usage: Usage?,
+  stop: Stop,
+  native_stop: String?,
+  error: String?,
+  warnings: String[],
+  fast: Fast?,
+  ended: Bool,
+}
+fn answering(model: String, warnings: String[]): Answering = { model, parts: [], begun: false, stop: End, warnings, ended: false }
+
+/// Somebody else's `api_url` can say any index, so there is an end to what one answer can hold.
+const MOST_PARTS = 4096
+
+/// The parts of the answer, in the order in which they came. One with nothing in it is left out, and so is a call without a
+/// name: nobody can run it. A thought that is only a signature stays, because the signature is what goes back.
+fn content(a: Answering): Block[] {
+  let out: Block[] = []
+  for p in a.parts {
+    const text = p.pieces.join("")
+    p.kind ?> {
+      IsText => { if text != "" { out.push(Words { text }) } }
+      IsThought => { if text != "" || p.signature != None { out.push(Thought { text, signature: p.signature }) } }
+      IsCall => { if p.name != "" { out.push(Calls { id: p.id, function_id: p.name, arguments: arguments_of(text) }) } }
+    }
+  }
+  return out
+}
+fn said(a: Answering): Said = {
+  role: "assistant",
+  content: content(a),
+  stop_reason: a.stop,
+  native_stop_reason: a.native_stop,
+  error_message: a.error,
+  warnings: if a.warnings.is_empty() { None } else { Some(a.warnings) },
+  usage: a.usage,
+  model: a.model,
+  provider: PROVIDER,
+  timestamp: now(),
+}
+/// The last frame of an answer that went wrong, with what there is of it.
+fn broke(a: Answering, kind: ErrorKind, message: String): Frame = Broke { error: Said { ..said(a), stop_reason: Failed, error_message: Some(message), error_kind: Some(kind) } }
+/// The same, when nothing of an answer came.
+fn refused(model: String, why: String, kind: ErrorKind = Permanent): Frame = broke(answering(model, []), kind, why)
+
+/// The open part, if any, is over.
+fn close_open(mut a: Answering): Frame[] {
+  const k = a.open ?> { Some(k) => k, None => { return [] } }
+  a.open = None
+  a.parts[k].pieces = [a.parts[k].pieces.join("")]
+  const partial = said(a)
+  return a.parts[k].kind ?> { IsText => [TextEnd { partial }], IsThought => [ThinkingEnd { partial }], IsCall => [CallEnd { partial }] }
+}
+fn place_at(a: Answering, index: Int): Int? = a.parts.find_index(p => p.index == index)
+/// Where the part with this index is. A new one is opened, and the one before it ends. One that has ended is never opened
+/// again: the router takes the last part of what it is shown for the open one.
+fn opened(mut a: Answering, index: Int, fresh: Written, mut out: Frame[]): Int? {
+  const there = place_at(a, index)
+  if there != None { return there }
+  if a.parts.len() >= MOST_PARTS { return None }
+  for f in close_open(mut a) { out.push(f) }
+  a.parts.push(fresh)
+  const k = a.parts.len() - 1
+  a.open = Some(k)
+  const partial = said(a)
+  out.push(fresh.kind ?> { IsText => TextStart { partial }, IsThought => ThinkingStart { partial }, IsCall => CallStart { partial } })
+  return Some(k)
+}
+fn fresh(kind: PartKind, index: Int, id: String = "", name: String = ""): Written = { kind, index, pieces: [], id, name }
+/// More of a part. What comes for one that has ended is kept, and seen where the next part starts or ends.
+fn add(mut a: Answering, kind: PartKind, index: Int, text: String, mut out: Frame[]) {
+  const k = opened(mut a, index, fresh(kind, index), mut out) ?> { Some(k) => k, None => { return } }
+  if a.parts[k].kind != kind { return }
+  a.parts[k].pieces.push(text)
+  if a.open != Some(k) { return }
+  out.push(kind ?> { IsText => TextDelta { delta: text }, IsThought => ThinkingDelta { delta: text }, IsCall => CallDelta { delta: text, id: a.parts[k].id } })
+}
+/// Nothing new of the part that is open, so that the router sees that it goes on: once there is an answer, a ping does not
+/// count for it.
+fn heartbeat(a: Answering): Frame? = a.parts[a.open?].kind ?> { IsText => Some(TextDelta { delta: "" }), IsThought => Some(ThinkingDelta { delta: "" }), IsCall => None }
+
+/// Why an answer is not whole that ended without the last word. `tail`: what came after the last whole event.
+fn cut_short(a: Answering, tail: String): String? {
+  if a.ended { return None }
+  if tail != "" { return Some("the body ended inside an event frame (${tail.len()} undecoded bytes) [phase=sse-decode reason=partial_frame]") }
+  if a.parts.indexed().any(p => p.value.kind == IsCall && (a.open == Some(p.index) || is_unfinished(p.value.pieces.join("")))) { return Some("the body ended inside a function call's arguments [phase=sse-decode reason=open_function_call]") }
+  if a.parts.is_empty() { return Some("the body ended before any output [phase=sse-decode reason=empty]") }
+  return Some("the body ended before the completion event [phase=sse-decode reason=no_terminator]")
+}
+fn is_unfinished(arguments: String): Bool = arguments.trim() != "" && (json_of(arguments) ?> { Some(Object(_)) => false, _ => true })

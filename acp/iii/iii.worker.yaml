@@ -1,0 +1,6 @@
+iii: v1
+name: acp
+language: iii
+edition: 1
+license: Apache-2.0
+description: Agent Client Protocol surface — stdio JSON-RPC, exposes iii agents as ACP sessions

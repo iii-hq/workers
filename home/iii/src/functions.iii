@@ -1,0 +1,351 @@
+// What the home worker does for others: reading Home, changing it, and pointing at something on it.
+
+/// Widgets in an answer when nobody says how many, and in one to a search.
+const MANY = 40
+const FOUND = 10
+const MAX_MANY = 500
+/// How long widgets are lit.
+const LIT_FOR = 8000
+const MIN_LIT = 500
+const MAX_LIT = 120000
+
+/// What the other chats do now, for whoever looks from the chat `own`.
+fn now_for(own: String?): String = chats_now([own, chat_known(NOW_WITHIN)].compact())
+/// The caller of a function that only the person's apps may call: anybody that is not known to be one is refused. What it wanted
+/// is done by `instead`.
+fn the_person(id: String, instead: String): Calling throws No {
+  const c = calling(None)
+  if c.who != Person { throw no(PERSON_ONLY, "only the iii app calls ${id}, for the device it runs on. ${instead}") }
+  return c
+}
+
+/// Home as its devices keep it. Keys of a newer version are in the views and the widgets as they came.
+type Shown = {
+  /// The format, 1.
+  v: Int,
+  /// Goes up by one with each change.
+  rev: Int,
+  /// The views in the order of the tabs: `{ id, name, items: [{ id, kind, size, params? }], on?, opens?: { from, to }, temp?: { device, until }, made_by?, created_at, updated_at }`.
+  views: Json[],
+}
+fn board_shown(b: Board): Shown = { v: b.v, rev: b.rev, views: b.views.map(v => view_json(v)) }
+/// Home as its devices keep it: { v, rev, views: [{ id, name, items: [{ id, kind, size, params? }], … }] }, the views in the order of the tabs, the widgets of each in reading order. To read it yourself, home::look says the same in words.
+export fn get_home as "get"(): Shown metadata { title: "Read Home" } throws Refusal {
+  return stored_now() ?> { Ok(s) => board_shown(s.board), Err(No { code, why, data }) => throw refusal(code, why, data) }
+}
+
+type LookAnswer = {
+  /// The board's revision.
+  rev: Int,
+  /// The id of the view that `text` describes; null when Home has none.
+  view: String??,
+  text: String,
+  /// What this call did, as a sentence for the person: "Looked at Today, 14 widgets".
+  did: String,
+  /// The devices that show Home now, the one looking last first.
+  devices: Looking[],
+}
+/// What the person's Home shows, in words: who is looking and at which view, the views in order, and the widgets of one view with their ids, sizes and settings; and at the end which other chats work or wait for the person now. Without `view`, the view the person is looking at. Call it before home::apply: it has every id that takes.
+export fn look(
+  /// A view's id or name. Left out: the one the person is looking at, else the first.
+  view: String?,
+  ..
+): LookAnswer metadata { title: "Look at Home" } throws Refusal misread (why) => unreadable(why) {
+  return look_at(view) ?> { Ok(a) => a, Err(No { code, why, data }) => throw refusal(code, why, data) }
+}
+fn look_at(named: String?): LookAnswer throws No {
+  const b = stored_now().board
+  const devices = looking_at(b)
+  const view = named ?> { Some(n) => Some(b.views[find_view(b, n)]), None => open_on(b, devices.first()) }
+  const own = calling(None) ?> { Ok(c) => c.session, Err(_) => None }
+  return { rev: b.rev, view: Some(view.map(v => v.id)), text: home_in_words(b, view, devices, now_for(own)), did: looked(view), devices }
+}
+
+type WidgetsAnswer = {
+  widgets: Widget[],
+  /// How many more there are.
+  more: Int?,
+  /// When nothing answers the `search`: the widgets with the words most like its own. They may have nothing to do with it.
+  nearest: Widget[]?,
+  /// With `view`: up to 8 kinds that go with it and are not in it, the best first.
+  fits: String[]?,
+}
+/// What can go on Home, from the iii app and from every worker of this engine. `search` finds widgets by what they show ("queue stuck") or the question they answer ("is the shop ok"); when none does, `nearest` has the ones with the most similar words. `kind` answers one widget with its `params` and the values they take now: ask before setting any. `view` adds `fits`: the kinds that go with what is in that view.
+export fn widgets(
+  /// Words for what it should show, or a worker's name.
+  search: String?,
+  /// Only this one, with its settings.
+  kind: String?,
+  /// A view's id or name, for `fits`.
+  view: String?,
+  /// How many at most. Left out: 40, or the 10 best of a `search`.
+  limit: Natural?,
+  ..
+): WidgetsAnswer metadata { title: "Find widgets for Home" } throws Refusal misread (why) => unreadable(why) {
+  return find_widgets(search, kind, view, limit.map(n => int(n))) ?> { Ok(a) => a, Err(No { code, why, data }) => throw refusal(code, why, data) }
+}
+type Natural = Int where it >= 0
+fn find_widgets(search: String?, kind: String?, view: String?, limit: Int?): WidgetsAnswer throws No {
+  const c = calling(None)
+  const fits = view ?> { Some(n) => Some(fits_named(n)), None => None }
+  kind ?> {
+    Some(k) => {
+      const wanted = k.trim()
+      const w = widget_now(wanted, mark_of(c)) ?> {
+        Some(w) => w
+        None => {
+          const known = known_kind(catalog().kinds, wanted)
+          throw bad_op("${wanted} is the iii app's, but the worker it shows is not on this engine")
+        }
+      }
+      return { widgets: [w], fits }
+    }
+    None => {}
+  }
+  const all = found(search.or(""))
+  const most = max(1, min(limit.or(if search == None { MANY } else { FOUND }), MAX_MANY))
+  return {
+    widgets: all.take(most),
+    more: if all.len() > most { Some(all.len() - most) } else { None },
+    nearest: if all.is_empty() { search.map(s => nearest_widgets(s)) } else { None },
+    fits,
+  }
+}
+fn fits_named(named: String): String[] throws No {
+  const b = stored_now().board
+  return fits(b.views[find_view(b, named)])
+}
+
+// ---- changing
+
+/// Changes Home on every device at once: { ops: [{ op: "add", view: "Today", kind: "system/machine", size: "M" }] }. One call for one intention, with all its ops: they are done together or not at all, and home::undo takes the call back whole. The ops are add, remove, move, resize, params, add_view, set_view, remove_view and move_view. An answer that needs a view of its own is an add_view with temp: true. Remove a view only when the person asks for it.
+export fn apply(
+  /// 1 to 200, done in order. Each has `op` and its keys; `view` is a view's id or name, also of one that an earlier op of the same call added. `add { view, kind, size?, params? }` puts a widget in a view. `remove { view, id }` takes it off. `move { view, id, to_view? }`. `resize { view, id, size }`. `params { view, id, params, merge? }`: all of its settings, or with `merge` only those to change; `null` takes them away. `add_view { name, items?: [{ kind, size?, params? }], copy?: a view, on?: ["computer", "phone"], opens?: { from: "HH:MM", to: "HH:MM" }, temp?: true }`. `set_view { view, name?, on?, opens?, temp?: false }`: what is left out stays, `null` takes `on` or `opens` away, and `temp: false` keeps a temporary view. `remove_view { view }`. `move_view { view }`. At most one of `at` (an index from 0), `before` and `after` (an id) says where; without them, the end.
+  ops: Json[],
+  /// Up to 64 characters of your own that name this change, and no other; not beginning with `home:`. The same call sent again with the same one is done once and answered the same.
+  change_id: String?,
+  /// What it is for, in a few words; devices show it: "A view for release 2.4".
+  note: String?,
+  /// The device it is done on, when a device does it: its id or name, or `{id, name}` as it says it itself.
+  device: Json?,
+  /// `false` leaves out the ops that cannot be done and does the rest: for a device that was offline. `true` when left out: all or nothing.
+  strict: Bool?,
+  /// Refuses the change when the board is at another revision.
+  if_rev: Int?,
+  /// Your chat, if you are an agent that runs outside iii: what `printenv III_SESSION_ID` prints.
+  session_id: String?,
+  ..
+): Answer metadata { title: "Change Home" } throws Refusal misread (why) => unreadable(why) {
+  return applied(ops, change_id, note, device, strict.or(true), if_rev, session_id) ?> { Ok(a) => a, Err(No { code, why, data }) => throw refusal(code, why, data) }
+}
+fn applied(ops: Json[], change_id: String?, note: String?, device: Json?, strict: Bool, if_rev: Int?, session_id: String?): Answer throws No {
+  const c = calling(session_id)
+  const stored = stored_now()
+  const which = which_of(device)
+  const looking = looking_at(stored.board)
+  const all = known_devices(looking, stored)
+  const sent = print_of(ops)
+  // Before any name is looked up: a device that a repeat names may be gone, or have another name.
+  change_id ?> {
+    Some(id) => {
+      const named = device_of(all, c, which) ?> { Ok(d) => d, Err(_) => None }
+      const before = answered(id, by_of(c, named), sent)
+      before ?> { Some(a) => { return a }, None => {} }
+    }
+    None => {}
+  }
+  const on = device_of(all, c, which)
+  // A person's app knows its own id better than this worker does, which may not have heard of it since it started.
+  const clean = with_devices(all, ops, c.who == Person && !strict).map(o => clean_names(o))
+  const kinds = if strict { kinds_with(clean.flat_map(o => kinds_in(o))) } else { catalog().kinds }
+  const asked = Asked { ops: clean, sent, change_id, note, strict, if_rev, by: by_of(c, on), device: [on.map(d => d.id), looking.first().map(d => d.id)].compact().first(), titles: titles() }
+  return apply_ops(asked, kinds)
+}
+/// The names that an op gives views, and finds them by, as Home keeps them: without what cannot be seen. A name on two lines is
+/// left for the reducer to refuse.
+fn clean_names(op: Json): Json {
+  let o = object(op)
+  for k in ["name", "view", "to_view", "copy"] {
+    string_at(op, k) ?> { Some(name) if !has_controls(name) => o.set(k, line(name, name.len())), _ => {} }
+  }
+  return if o.is_empty() { op } else { json_map(o) }
+}
+/// The kinds of the widgets that an op adds.
+fn kinds_in(op: Json): String[] = op.get("items").or([]).items().concat([op]).map(w => string_at(w, "kind")).compact()
+
+/// Takes back a change of Home: the one with `change_id` (the `change.id` that home::apply answered), or the last one that your chat made. What somebody changed after it stays as they left it: `skipped` says what and who, and with nothing left to take back it is refused. It never guesses at another change: when the refusal names one, its last line is data, with the `change_id` of `earlier` (yours) or `last` (the last of anybody). Call again with it only if the person means that change. Undoing an undo does the change again.
+export fn undo(
+  /// The change to take back. Left out: the last one of your chat, or of `device` when a device asks, that was not undone yet.
+  change_id: String?,
+  /// The device it is done on, when a device does it: its id or name, or `{id, name}` as it says it itself.
+  device: Json?,
+  /// Your chat, if you are an agent that runs outside iii.
+  session_id: String?,
+  ..
+): Answer metadata { title: "Undo a change of Home" } throws Refusal misread (why) => unreadable(why) {
+  const c = calling(session_id) ?> { Ok(c) => c, Err(No { code, why, data }) => throw refusal(code, why, data) }
+  const by = undone_by(c, device) ?> { Ok(by) => by, Err(No { code, why, data }) => throw refusal(code, why, data) }
+  return undo_change(change_id, by, titles()) ?> {
+    Ok(a) => a
+    Err(No { code, why, data }) => throw if c.who == Agent { to_agent(code, why, data) } else { refusal(code, why, data) }
+  }
+}
+fn undone_by(c: Calling, device: Json?): By throws No {
+  const stored = stored_now()
+  return by_of(c, device_of(known_devices(looking_at(stored.board), stored), c, which_of(device)))
+}
+
+// ---- pointing
+
+type ShowAnswer = {
+  /// The device that shows it; null when no device shows Home.
+  device: DeviceName??,
+  /// What this call did, as a sentence for the person: "Pointed at Engine and 2 more".
+  did: String,
+}
+/// Points at Home without changing it: opens `view` on the device that is looking, and lights `widgets` (ids of that view) for a few seconds while the others dim. Answers which device, null when no device shows Home.
+export fn show(
+  /// A view's id or name, to open there.
+  view: String?,
+  /// Ids of widgets to light: of `view`, else of the view the device shows.
+  widgets: String[]?,
+  /// How long they are lit. 8000 when left out.
+  for_ms: Natural?,
+  /// A device's id or name, from home::look. Left out: the one looking last.
+  device: Json?,
+  /// Puts out what is lit.
+  clear: Bool?,
+  /// Your chat, if you are an agent that runs outside iii.
+  session_id: String?,
+  ..
+): ShowAnswer metadata { title: "Point at something on Home" } throws Refusal misread (why) => unreadable(why) {
+  return point_at(view, widgets.filter(w => !w.is_empty()), for_ms.map(n => int(n)).or(LIT_FOR), device, clear.or(false), session_id) ?> { Ok(a) => a, Err(No { code, why, data }) => throw refusal(code, why, data) }
+}
+fn point_at(named: String?, ids: String[]?, for_ms: Int, device: Json?, clear: Bool, session_id: String?): ShowAnswer throws No {
+  const c = calling(session_id)
+  if named == None && ids == None && !clear { throw bad_op("show needs a view, widgets, or clear: true") }
+  const stored = stored_now()
+  const b = stored.board
+  const looking = looking_at(b)
+  const wanted = device_said(known_devices(looking, stored), which_of(device))
+  const target = if device.filter(d => d != null) == None { looking.first() } else { looking.find(d => Some(d.id) == wanted.map(w => w.id)) }
+  const view = named ?> { Some(n) => Some(b.views[find_view(b, n)]), None => None }
+  const shown_there = view ?> { Some(v) => Some(v), None => open_on(b, target) }
+  shown_there ?> {
+    Some(v) => { for id in ids.or([]) { if item_at(v, id) == None { throw unknown_widget(v, id) } } }
+    None => {}
+  }
+  const t = target ?> { Some(t) => t, None => { return { device: Some(None), did: NOBODY_LOOKS } } }
+  const by = by_of(c, None)
+  const did = pointed({ board: b, changes: [], titles: titles(), to: by }, view, shown_there, ids)
+  // Of the moment: nobody hears it when the engine is away.
+  if connected() { tell_show(now(), t.id, view.map(v => v.id), ids, max(MIN_LIT, min(for_ms, MAX_LIT)), clear, by) with { wait: false } }
+  return { device: Some(Some(DeviceName { id: t.id, name: t.name })), did }
+}
+/// Something is pointed at on Home: observe it. Only the device with the id `device` follows it. Only the home worker calls it.
+export event on_show as "on-show"(
+  /// The id of the device it is for.
+  device: String,
+  /// The id of the view to open.
+  view: String?,
+  /// The ids of the widgets to light.
+  widgets: String[]?,
+  for_ms: Int,
+  /// Put out what is lit.
+  clear: Bool,
+  by: By,
+) for () metadata { title: "Something on Home was pointed at" }
+fn tell_show(at: Int, device: String, view: String?, widgets: String[]?, for_ms: Int, clear: Bool, by: By) {
+  using t = turn("tell") then t.give()
+  if !connected() || now() - at > MOMENT { return }
+  on_show(device, view, widgets, for_ms, clear, by) with { timeout: DELIVERY } ?> { Ok(_) => {}, Err(e) => log.warn("event not sent", { function_id: "home::on-show", why: shown(e.code, e.message) }) }
+}
+
+// ---- for the iii app
+
+type ImportAnswer = {
+  rev: Int,
+  /// The id of the view this device opens.
+  view: String,
+  board: Shown,
+}
+/// For the iii app: brings the Home a device had before there were views, once. Answers the view it is in and the board.
+export fn import_layout as "import"(
+  device: Device,
+  /// The layout as the device has it: `[{id, kind, size, params?}]`.
+  items: Json[],
+  /// Whether the person changed it, or it is as it came.
+  saved: Bool,
+  ..
+): ImportAnswer metadata { title: "Bring a device's Home here" } throws Refusal misread (why) => unreadable(why) {
+  return imported(device, items, saved) ?> { Ok(a) => a, Err(No { code, why, data }) => throw refusal(code, why, data) }
+}
+fn imported(device: Device, items: Json[], saved: Bool): ImportAnswer throws No {
+  const c = the_person("home::import", "To put widgets on Home, call home::apply")
+  const d = itself(device)
+  const done = bring_layout(d, items, saved, by_of(c, Some(device_name(d))))
+  return { rev: done.board.rev, view: done.view, board: board_shown(done.board) }
+}
+/// For the iii app: says which device shows Home, and at which view. Said when Home shows, when the view changes, every 60 seconds while it shows, and with visible: false when it goes.
+export fn here(
+  device: Device,
+  /// The id of the view it shows.
+  view: String?,
+  /// `false`: Home is no longer on its screen.
+  visible: Bool,
+  /// The person just did something on it, so it is the one looking last.
+  touched: Bool?,
+  ..
+): Heard metadata { title: "Say which device shows Home" } throws Refusal misread (why) => unreadable(why) {
+  const d = here_from(device) ?> { Ok(d) => d, Err(No { code, why, data }) => throw refusal(code, why, data) }
+  device_says(d, view, visible, touched.or(false))
+  return { ok: true }
+}
+fn here_from(device: Device): Device throws No {
+  const c = the_person("home::here", "To see who is looking at Home call home::look, and to open a view there home::show")
+  return itself(device)
+}
+
+// ---- the devices this worker heard of
+
+/// A device that a call names: by its id or name, or as it says it itself.
+enum Which { Nobody, Named(String), Own(Device) }
+fn which_of(j: Json?): Which throws No {
+  return j.or(null) ?> {
+    Null => Nobody
+    Text(named) => Named(named)
+    d => d.read<Device>() ?> { Some(d) => Own(d), None => throw bad_op("this cannot be read: `device` is a device's id or name, or {id, name}") }
+  }
+}
+fn known_devices(looking: Looking[], stored: Stored): DeviceName[] = looking.map(d => DeviceName { id: d.id, name: d.name }).concat(stored.devices.entries().map(e => DeviceName { id: e.key, name: e.value.name }))
+/// The device with this id, or this name.
+fn device_named(all: DeviceName[], named: String): DeviceName throws No {
+  const n = named.trim()
+  const names = all.map(d => d.name).unique().sorted()
+  return [all.find(d => d.id == n), all.find(d => d.name.lower() == n.lower())].compact().first() ?> {
+    Some(d) => d
+    None => throw bad_op("no device is called \"${n}\": ${if names.is_empty() { "no device has opened Home yet" } else { "the devices of Home are ${quoted(names)}" }}. Leave it out for the one that is looking")
+  }
+}
+fn device_said(all: DeviceName[], which: Which): DeviceName? throws No = which ?> {
+  Nobody => None
+  Named(n) => Some(device_named(all, n))
+  Own(d) => Some(device_name(itself(d)))
+}
+/// The device the caller says it does something on. Only a person's app can be one that nobody heard of; what another says of such
+/// a one is left out, and it does not rename one there is.
+fn device_of(all: DeviceName[], c: Calling, which: Which): DeviceName? throws No {
+  const said_ = device_said(all, which)
+  return if c.who == Person { said_ } else { said_.then(s => all.find(d => d.id == s.id)) }
+}
+/// Puts ids where the ops name a temporary view's device. With `own`, one that is not known is the caller's own id, and stays.
+fn with_devices(all: DeviceName[], ops: Json[], own: Bool): Json[] throws No {
+  let out: Json[] = []
+  for e in ops.indexed() {
+    const temp = e.value.get("temp").or(null)
+    const named = string_at(temp, "device") ?> { Some(n) => n, None => { out.push(e.value); continue } }
+    const id = device_named(all, named) ?> { Ok(d) => d.id, Err(No { code, why }) => if own { named } else { throw no(code, "ops[${e.index}]: ${why}") } }
+    out.push(with_field(e.value, "temp", with_field(temp, "device", id)))
+  }
+  return out
+}

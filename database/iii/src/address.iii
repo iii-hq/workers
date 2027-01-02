@@ -1,0 +1,38 @@
+/// A connection url, in its parts. `user` and `password` as they are written there, with their `%` signs.
+type Address = { scheme: String, user: String, password: String?, host: String, port: Int?, path: String, query: Pair[] }
+type Pair = { key: String, value: String }
+
+fn address_of(url: String): Address? {
+  const m = url.trim().find_match(r"^(?<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?<authority>[^/?#]*)(?<path>/[^?#]*)?(\?(?<query>[^#]*))?(#[\s\S]*)?$")?
+  const at = m.authority.last_index_of("@")
+  const who = m.authority.slice(0, at.or(0))
+  const place = at.map(i => m.authority.slice(i + 1, m.authority.len())).or(m.authority)
+  const spot = place.find_match(r"^(?<host>\[[0-9a-fA-F:.%]+\]|[^:\[\]\s]*)(:(?<port>\d{0,5}))?$")?
+  const port = spot.port.then(p => p.int())
+  if port.map(p => p > 65535).or(false) { return None }
+  return Some({
+    scheme: m.scheme.lower(), user: who.before(":"), password: if who.contains(":") { Some(who.after(":")) } else { None },
+    host: spot.host.replace("[", "").replace("]", ""), port, path: m.path.or(""), query: pairs_of(m.query.or("")),
+  })
+}
+fn pairs_of(query: String): Pair[] = query.split("&").filter(p => p != "").map(p => Pair { key: form_plain(p.before("=")), value: form_plain(p.after("=")) })
+fn form_plain(s: String): String = plain(s.replace("+", " "))
+/// Without its `%` signs.
+fn plain(s: String): String = s.url_decode().or(s)
+fn text(a: Address): String {
+  const host = if a.host.contains(":") { "[${a.host}]" } else { a.host }
+  const who = a.password ?> { Some(p) => "${a.user}:${p}@", None => if a.user == "" { "" } else { "${a.user}@" } }
+  const query = a.query.map(p => "${p.key.url_encode()}=${p.value.url_encode()}").join("&")
+  return "${a.scheme}://${who}${host}${a.port.map(p => ":${p}").or("")}${a.path}${if query == "" { "" } else { "?${query}" }}"
+}
+fn param(a: Address, key: String): String? = a.query.find(p => p.key.lower() == key).map(p => p.value)
+
+/// The url without who connects, for a log or an answer. Everything before the last `@` goes, also where a driver and a url
+/// library would cut a password in two different places.
+fn redact_url(url: String): String {
+  if !url.contains("://") { return url }
+  const rest = url.after("://")
+  const at = rest.last_index_of("@")
+  if rest.starts_with("/") || at == None { return url }
+  return "${url.before("://")}://***@${rest.slice(at.or(0) + 1, rest.len())}"
+}

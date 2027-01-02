@@ -1,0 +1,64 @@
+// Names: of a run, of each node, copy and pass in it, and of the session of each attempt.
+
+fn new_run_id(): String = "r_${uuid().replace("-", "")}"
+/// The uid of a node, or of copy `i` of a fanout: `find#3`. In a loop the group is a pass, so copy 3 of pass 2 is `find#it2#3`.
+fn copy_uid(group: String, copy: Int? = None): String = copy ?> { Some(i) => "${group}#${i}", None => group }
+/// The uid of pass `k` of a node; the first keeps the node's id.
+fn pass_uid(id: String, k: Int): String = if k == 0 { id } else { "${id}#it${k}" }
+
+/// What a uid says: `find#it2#3` is copy 3 in pass 2 of `find`.
+type Uid = { id: String, pass: Int, copy: Int? }
+fn whole_number(s: String): Int? = s.find_match(r"^[0-9]{1,9}$").then(m => s.int())
+fn pass_number(s: String): Int? = if s.starts_with("it") { s.after("it").whole_number() } else { None }
+/// A text that is no uid is an id with nothing behind it.
+fn uid_of(uid: String): Uid {
+  const whole = Uid { id: uid, pass: 0 }
+  const parts = uid.split("#")
+  if parts.len() == 2 {
+    return parts[1].pass_number() ?> {
+      Some(k) => Uid { id: parts[0], pass: k }
+      None => parts[1].whole_number().map(i => Uid { id: parts[0], pass: 0, copy: i }).or(whole)
+    }
+  }
+  if parts.len() == 3 { return parts[1].pass_number().then(k => parts[2].whole_number().map(i => Uid { id: parts[0], pass: k, copy: i })).or(whole) }
+  return whole
+}
+fn base_id(uid: String): String = uid.split("#")[0]
+/// For sorting: passes and copies go by their number.
+type UidOrder = { id: String, pass: Int, copy: Int }
+fn place(uid: String): UidOrder {
+  const u = uid_of(uid)
+  return UidOrder { id: u.id, pass: u.pass, copy: u.copy.or(-1) }
+}
+
+/// The session of one attempt, which is also the key that keeps a send from being taken twice.
+fn attempt_session(run_id: String, uid: String, attempt: Int): String = "wf_${run_id}_${uid}@r${attempt}"
+fn attempt_sessions(run_id: String, uid: String, retries: Int): String[] = (0..retries + 1).map(a => attempt_session(run_id, uid, a))
+fn result_key(run_id: String, uid: String): String = "${run_id}/${uid}"
+
+/// 16 hex digits of FNV-1a 64. It shows that something changed, and resists no forger.
+fn digest(text: String): String {
+  let high = 0xcbf29ce4
+  let low = 0x84222325
+  for i in 0..text.len() {
+    const mixed = low ^ text.byte(i)
+    // The prime is 2^40 + 0x1b3.
+    const product = mixed * 0x1b3
+    high = (high * 0x1b3 + (mixed << 8) + (product >> 32)) % 0x100000000
+    low = product % 0x100000000
+  }
+  return "${high.text(16).pad_start(8, "0")}${low.text(16).pad_start(8, "0")}"
+}
+
+test "a uid says its pass and its copy" {
+  expect uid_of("v#it2") == Uid { id: "v", pass: 2 }
+  expect uid_of("read#3") == Uid { id: "read", pass: 0, copy: 3 }
+  expect uid_of("find#it2#3") == Uid { id: "find", pass: 2, copy: 3 }
+  expect uid_of("a#b") == Uid { id: "a#b", pass: 0 }
+  expect ["f#10", "f#2", "f"].sorted_by(u => u.place()) == ["f", "f#2", "f#10"]
+}
+test "a digest is FNV-1a" {
+  expect digest("") == "cbf29ce484222325"
+  expect digest("a") == "af63dc4c8601ec8c"
+  expect digest("foobar") == "85944171f73967e8"
+}

@@ -1,0 +1,116 @@
+const DAY = "2026-12-27T10:00:00.000Z"
+const SOON = "2026-12-27T10:10:00.000Z"
+fn at(text: String): Int = text.time().or(0)
+fn a_team(): Team {
+  let t = no_team()
+  set_up(mut t, "clara", "wss://team.example.com", at(DAY)) ?> { Ok(_) => {}, Err(_) => {} }
+  return t
+}
+fn joins(mut t: Team, name: String, admin: Bool): Entry throws IdentityError = use_invite(mut t, add_invite(mut t, name, admin, "clara", at(DAY)).code, at(DAY))
+fn account(subject: String, handle: String): Account = {
+  subject, handle, display_name: Some("Ana Souza"), avatar_url: Some("https://avatars.example.com/7.png"), machine: "session-${subject}", admin: None, expires_at: SOON,
+}
+
+test "an invite works once and for a week" {
+  let none = no_team()
+  expect add_invite(mut none, "ana", false, "user", at(DAY)) throws Failed
+  let t = a_team()
+  const made = add_invite(mut t, "ana", false, "clara", at(DAY))
+  expect is_code(made.code) && !is_code(" ${made.code}") && !is_code(made.code.slice(0, 67))
+  expect invite_for(t, made.code, at("2027-01-03T09:59:59.000Z")).is_some()
+  expect invite_for(t, made.code, at("2027-01-03T10:00:00.000Z")) == None
+  expect use_invite(mut t, "idi_other", at(DAY)) throws InviteRefused
+  const joined = use_invite(mut t, made.code, at(DAY))
+  expect joined.person.name == "ana"
+  expect by_token(t, joined.token) == Some(joined.person)
+  expect by_token(t, made.code) == None
+  expect use_invite(mut t, made.code, at(DAY)) throws InviteRefused
+  const file: Json = t
+  expect !file.text().contains(joined.token) && !file.text().contains(made.code)
+}
+test "two machines of one person, and all of them out at once" {
+  let t = a_team()
+  const laptop = joins(mut t, "ana", false)
+  const desktop = joins(mut t, "Ana", false)
+  expect desktop.person.name == "ana" && t.members.len() == 1
+  machine_leaves(mut t, laptop.person.machine)
+  expect by_token(t, laptop.token) == None
+  expect by_token(t, desktop.token).is_some()
+  expect take_off(mut t, "ANA") == "ana"
+  expect by_token(t, desktop.token) == None
+  expect !roster(t, at(DAY)).members[0].active
+  expect take_off(mut t, "ana") throws Failed
+}
+test "an invite goes with the right of who made it" {
+  let t = a_team()
+  const ana = joins(mut t, "ana", true).person
+  const eve = add_invite(mut t, "eve", true, "ana", at(DAY)).code
+  const of_clara = add_invite(mut t, "bia", false, "clara", at(DAY)).code
+  expect still(t, ana) == Some(ana)
+  take_off(mut t, "ana")
+  expect use_invite(mut t, eve, at(DAY)) throws InviteRefused
+  expect still(t, ana) == None
+  expect add_invite(mut t, "ana", false, "ana", at(DAY)) throws Failed
+  expect use_invite(mut t, of_clara, at(DAY)).person.name == "bia"
+  const back = joins(mut t, "ana", false).person
+  expect !back.admin
+  expect still(t, ana) == None
+  expect add_invite(mut t, "eve", false, "ana", at(DAY)) throws Failed
+  expect add_invite(mut t, "ana", true, "ana", at(DAY)) throws Failed
+  expect add_invite(mut t, "Ana", false, "ana", at(DAY)).invite.name == "ana"
+}
+test "what an account may do ends with the account" {
+  let t = a_team()
+  expect admit(mut t, "iii-cloud", { ..account("7", "bia"), admin: Some(true) }, at(DAY))?.admin
+  expect add_invite(mut t, "bia", false, "bia", at(DAY)) throws Failed
+  const code = add_invite(mut t, "eve", true, "bia", at(DAY)).code
+  expect !joins(mut t, "bia", false).person.admin
+  expect roster(t, at(DAY)).members[0].admin
+  expect !admit(mut t, "iii-cloud", account("7", "bia"), at(DAY))?.admin
+  expect use_invite(mut t, code, at(DAY)) throws InviteRefused
+  joins(mut t, "bia", true)
+  expect admit(mut t, "iii-cloud", account("7", "bia"), at(DAY))?.admin
+}
+test "names" {
+  for good in ["ana", " @Ana ", "ana.souza", "joão-2"] { expect clean_name(good).len() > 2 }
+  for bad in ["", "ana souza", "-ana", "ana.", "User", "host", "Kanban-Dispatch", "a/b"] { expect clean_name(bad) throws Failed }
+  let t = a_team()
+  joins(mut t, "ana", false)
+  add_invite(mut t, "bia", false, "clara", at(DAY))
+  const wanted = [{ key: "Ana", value: "Ana-2" }, { key: "ana", value: "ana-3" }, { key: "bia", value: "bia-2" }, { key: "clara", value: "clara-2" }, { key: "user", value: "user-2" }, { key: "José da Silva", value: "José-da-Silva" }, { key: " / ", value: "member" }]
+  for e in wanted { expect admit(mut t, "iii-cloud", account(e.key.hex_name(), e.key), at(DAY))?.name == e.value }
+  expect clean_name(admit(mut t, "iii-cloud", account("8", "x".repeat(200)), at(DAY))?.name) == "x".repeat(35)
+}
+fn hex_name(s: String): String = s.sha256().hex().slice(0, 8)
+test "an account is one member whatever it is called later" {
+  let t = a_team()
+  const first = admit(mut t, "iii-cloud", account("7", "ana"), at(DAY))?
+  expect first.name == "ana" && first.provider == "iii-cloud" && first.display_name == "Ana Souza"
+  const again = admit(mut t, "iii-cloud", { ..account("7", "ana-souza"), avatar_url: Some("javascript:alert(1)"), expires_at: "2026-12-27T10:20:00.000Z" }, at(SOON))?
+  expect again.name == "ana" && again.avatar_url == Some(None) && again.since == DAY
+  const later = "2026-12-30T09:00:00.000Z"
+  admit(mut t, "iii-cloud", { ..account("7", "ana"), machine: "desktop", expires_at: "2026-12-30T10:00:00.000Z" }, at(later))
+  expect t.members[0].machines.len() == 2
+  admit(mut t, "iii-cloud", { ..account("7", "ana"), machine: "desktop", expires_at: "2026-12-30T10:00:00.000Z" }, at("2027-03-28T10:00:00.000Z"))
+  expect t.members[0].machines.len() == 1
+  take_off(mut t, "ana")
+  expect admit(mut t, "iii-cloud", account("7", "ana"), at(DAY)) == None
+  expect t.members.len() == 1
+  joins(mut t, "ana", false)
+  expect admit(mut t, "iii-cloud", account("7", "ana"), at(DAY))?.name == "ana"
+}
+test "a provider that answers nonsense lets nobody in" {
+  const good = account("7", "ana")
+  expect wrong_with(good, at(DAY)) == None
+  for bad in [{ ..good, subject: " " }, { ..good, machine: "a::b" }, { ..good, machine: "" }, { ..good, expires_at: DAY }, { ..good, expires_at: "soon" }, { ..good, expires_at: "2027-01-01" }] { expect wrong_with(bad, at(DAY)).is_some() }
+}
+test "the file is private, in the layout of the other worker, and only written when it changed" {
+  save_team(no_team(), team_now())
+  expect !team_file().exists()
+  save_setup("clara", "wss://h")
+  expect team_file().read_text() == "{\n  \"host\": \"clara\",\n  \"url\": \"wss://h\",\n  \"members\": [],\n  \"invites\": []\n}"
+  expect team_file().info().map(i => i.mode % 512) == Some(384)
+  team_file().write_text("{ not json")
+  expect save_setup("bia", "wss://h") throws Unavailable
+  expect team_file().read_text() == "{ not json"
+}

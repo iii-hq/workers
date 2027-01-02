@@ -1,0 +1,199 @@
+// What can be told without a model, from the whole transcript: contracts that were asked for again, and failed calls that were
+// repeated as they were.
+
+const REPEATED_CONTRACT_DISCOVERY = "repeated_contract_discovery"
+const REPEATED_TOOL_ERROR = "repeated_tool_error"
+const CONTRACT_INFO = "engine::functions::info"
+/// Older transcripts look a type up here, and then `NOT_FOUND` is the answer they expect.
+const STORED_TYPE_LOOKUP = "engine::triggers::info"
+const UNCHANGED = "unchanged_in_context"
+
+type Detection = { diagnostics: Diagnostic[], probes: ExcludedProbe[], unreadable: Int }
+/// A call that the model made, at its place in the transcript.
+type Made = { place: Int, id: String, target: String, payload: Json }
+type Came = { place: Int, call_id: String, function_id: String, is_error: Bool, details: Json, content: Json }
+
+fn id_of(entry: Json): String = text_at(entry, "entry_id").or("")
+fn role_of(entry: Json): String = text_at(entry, "message/role").or("")
+/// The turn of an entry: its id is `e_<turn>_…`, and a turn is `t_<hex>`. What belongs to the session has none.
+fn turn_of(entry_id: String): String? = if entry_id.starts_with("e_t_") { Some("t_${entry_id.after("e_t_").before("_")}") } else { None }
+fn is_registry_notice(entry: Json): Bool = text_at(entry, "custom/custom_type") == Some("model_notice") && text_at(entry, "custom/data/kind") == Some("registry-changed")
+
+fn detect(session_id: String, entries: Json[]): Detection {
+  const replies = entries.indexed().filter(e => role_of(e.value) == "assistant").map(e => { place: e.index, calls: calls_in(seek(e.value, "message")) })
+  const made = replies.flat_map(r => r.calls.or([]).map(c => Made { ..c, place: r.place }))
+  const came = entries.indexed().filter(e => role_of(e.value) == "function_result").map(e => result_at(e.index, seek(e.value, "message")))
+  const errors = repeated_errors(session_id, entries, made, came)
+  return {
+    diagnostics: came.map(r => rediscovery(session_id, entries, made, came, r)).compact().concat(errors.map(e => e.found).compact()),
+    probes: errors.map(e => e.probe).compact(),
+    unreadable: replies.count(r => r.calls == None),
+  }
+}
+fn result_at(place: Int, m: Json): Came = {
+  place, call_id: text_at(m, "function_call_id").or(""), function_id: text_at(m, "function_id").or(""),
+  is_error: seek(m, "is_error") == true, details: seek(m, "details"), content: seek(m, "content"),
+}
+/// The calls of a reply, and None when it is no reply that one can read.
+fn calls_in(message: Json): Made[]? {
+  const blocks = seek(message, "content") ?> { List(all) => all, _ => { return None } }
+  if blocks.any(b => text_at(b, "type") == None) { return None }
+  const calls = blocks.filter(b => text_at(b, "type") == Some("function_call"))
+  if calls.any(c => text_at(c, "id") == None || text_at(c, "function_id") == None) { return None }
+  return Some(calls.filter(c => text_at(c, "function_id") != Some("submit_result")).map(c => unwrapped(text_at(c, "id").or(""), text_at(c, "function_id").or(""), seek(c, "arguments"))))
+}
+/// A call through `agent_call` is a call of the function that it names.
+fn is_wrapper(function_id: String): Bool = function_id == "agent_call" || function_id == "agent_trigger"
+fn unwrapped(id: String, function_id: String, arguments: Json): Made {
+  if !is_wrapper(function_id) { return { place: 0, id, target: function_id, payload: arguments } }
+  const named = text_at(arguments, "function")
+  const target = named.or(function_id)
+  let payload: Json = arguments.get("payload") ?> {
+    Some(Text(t)) => json_of(t).filter(j => is_object(j)).or(t)
+    Some(p) => p
+    // The arguments lie beside `function`.
+    None => fields_of(arguments).filter((k, v) => k != "function" && (named == None || (k != "description" && k != "namespace")))
+  }
+  const space = named.then(_ => text_at(arguments, "namespace")).map(n => n.trim()).filter(n => n != "")
+  if target == CONTRACT_INFO && is_object(payload) && text_at(payload, "namespace").or("").trim() == "" && space != None { payload = with_field(payload, "namespace", space.or("")) }
+  for marker in ["_partial", "_raw", "_invalid"] {
+    if is_object(payload) && payload.get(marker) == None { arguments.get(marker) ?> { Some(m) => { payload = with_field(payload, marker, m) }, None => {} } }
+  }
+  return { place: 0, id, target, payload }
+}
+fn with_field(j: Json, name: String, value: Json): Json {
+  let out = fields_of(j)
+  out.set(name, value)
+  return out
+}
+
+// ── contracts that were there already
+
+/// Where a contract had come from.
+type Source = { function_id: String, came: Came, resent: Bool }
+/// All that this answer told was in the context before: it says so itself, or it brings the same contract once more.
+fn rediscovery(session_id: String, entries: Json[], made: Made[], came: Came[], r: Came): Diagnostic? {
+  if r.function_id != CONTRACT_INFO || r.is_error { return None }
+  const call = made.filter(c => c.place < r.place && c.id == r.call_id).last()?
+  const items = contracts(shown_object(r.content)?)
+  const earlier = came.filter(c => c.place < call.place && c.function_id == CONTRACT_INFO && !c.is_error)
+  const sources = items.map(i => source_of(i, r, earlier)).compact()
+  if items.is_empty() || sources.len() < items.len() { return None }
+  const latest = sources.map(s => s.came.place).max()?
+  const notices = (latest + 1..call.place).filter(i => is_registry_notice(entries[i]))
+  const asked = sources.map(s => made.filter(c => c.place < s.came.place && c.id == s.came.call_id).last().map(c => c.place)).compact()
+  const resent = sources.count(s => s.resent)
+  const how = if resent == 0 { " and received only `${UNCHANGED}`" } else { " (${resent} re-sent in full with the Harness's already-in-context note)" }
+  const between = if notices.is_empty() { "" } else { " ${notices.len()} registry-changed notice(s) reached the model in between." }
+  return Some(Diagnostic {
+    ..found(REPEATED_CONTRACT_DISCOVERY, session_id, entries, call, [call.id], CONTRACT_INFO, asked.concat(sources.map(s => s.came.place)).concat(notices).concat([call.place, r.place])),
+    observation: "Call ${call.id} re-requested contract(s) ${sources.map(s => s.function_id).join(", ")} that were already in context${how}; the same schemas were supplied by call(s) ${sources.map(s => s.came.call_id).unique().sorted().join(", ")}.${between}",
+    correlation: if notices.is_empty() { Correlation::Unknown } else { HarnessNoticeCorrelated },
+  })
+}
+fn source_of(item: Json, r: Came, earlier: Came[]): Source? {
+  const function_id = text_at(item, "function_id")?
+  if text_at(item, "contract_status") == Some(UNCHANGED) {
+    const id = text_at(item, "source_function_call_id")?
+    return earlier.find(c => c.call_id == id && raw_contract(c.details, function_id) != None).map(c => Source { function_id, came: c, resent: false })
+  }
+  text_at(item, "note")?
+  const current = raw_contract(r.details, function_id)?
+  return earlier.filter(c => raw_contract(c.details, function_id).map(x => is_same(x, current)).or(false)).last().map(c => Source { function_id, came: c, resent: true })
+}
+/// Many contracts lie under `functions`; a single one is the answer itself.
+fn contracts(j: Json): Json[] = seek(j, "functions") ?> { List(all) => all, _ => if is_object(j) { [j] } else { [] } }
+fn raw_contract(details: Json, function_id: String): Json? = contracts(details).find(i =>
+  text_at(i, if i.get("function_id") == None { "id" } else { "function_id" }) == Some(function_id) && i.get("error") == None &&
+    ["request_schema", "request_format", "parameters"].any(k => seek(i, k) != null))
+/// What the model saw: the first text that is a JSON object.
+fn shown_object(content: Json): Json? = content.items().map(b => text_at(b, "text").then(t => json_of(t)).filter(j => is_object(j))).compact().first()
+
+// ── calls that failed twice
+
+/// Either a diagnostic, or a probe that had to fail.
+type Repeated = { found: Diagnostic?, probe: ExcludedProbe? }
+/// Two calls after each other in one turn, with the same target and arguments, where the first failure was there to be seen
+/// before the second call, and both failed with the same code.
+fn repeated_errors(session_id: String, entries: Json[], made: Made[], came: Came[]): Repeated[] =
+  made.zip(made.skip(1)).map(p => repeated_error(session_id, entries, p.left, p.right, came)).compact()
+fn repeated_error(session_id: String, entries: Json[], first: Made, second: Made, came: Came[]): Repeated? {
+  const turn_id = turn_of(id_of(entries[first.place]))?
+  if first.target == "" || first.target != second.target || first.id == second.id || turn_of(id_of(entries[second.place])) != Some(turn_id) || !is_same(first.payload, second.payload) { return None }
+  const a = failure_of(came, first, second.place)?
+  const b = failure_of(came, second, entries.len())?
+  const code = error_code(a.details)?
+  if error_code(b.details) != Some(code) { return None }
+  if is_expected(first, code) { return Some({ probe: Some({ session_id, turn_id: Some(turn_id), target: first.target, code, calls: [first.id, second.id] }) }) }
+  return Some({ found: Some(Diagnostic {
+    ..found(REPEATED_TOOL_ERROR, session_id, entries, second, [first.id, second.id], first.target, [first.place, a.place, second.place, b.place]),
+    observation: "Calls ${first.id} and ${second.id} to ${first.target} used equivalent arguments; the second was sent after the first failed with `${code}` and failed with the same code.",
+  }) })
+}
+fn failure_of(came: Came[], c: Made, before: Int): Came? = came.find(r => r.place > c.place && r.place < before && r.call_id == c.id && r.function_id == c.target && r.is_error)
+fn error_code(details: Json): String? = [text_at(details, "error/code"), text_at(details, "code")].compact().first().filter(c => c.trim() != "")
+fn is_expected(c: Made, code: String): Bool {
+  const space = seek(c.payload, "namespace")
+  return c.target == STORED_TYPE_LOOKUP && code.lower() == "not_found" && (space == null || space == "default")
+}
+
+/// The turn is the one of the call that stands for it all.
+fn found(rule_id: String, session_id: String, entries: Json[], anchor: Made, call_ids: String[], target: String, places: Int[]): Diagnostic {
+  const turn_id = turn_of(id_of(entries[anchor.place]))
+  return {
+    rule_id, rule_version: RULES_VERSION, fingerprint: "${rule_id}\n${session_id}\n${turn_id.or("")}\n${call_ids.join("\n")}".sha256().hex(),
+    session_id, turn_id, target, observation: "", correlation: Correlation::Unknown,
+    evidence: places.unique().sorted().map(i => EntryRef { session_id, entry_id: id_of(entries[i]) }),
+  }
+}
+
+// ── tests
+
+fn made_by(step: Int, calls: Json[]): Json = { entry_id: "e_t_aaa_${step}_assistant", message: { role: "assistant", model: "m", provider: "p", content: calls } }
+fn through(id: String, name: String, payload: Json): Json = { type: "function_call", id, function_id: "agent_call", arguments: { "function": name, description: "work", payload } }
+fn answer_to(id: String, name: String, is_error: Bool, details: Json, shown: Json): Json =
+  { entry_id: "e_t_aaa_${id}", message: { role: "function_result", function_call_id: id, function_id: name, is_error, details, content: [{ type: "text", text: shown.text() }] } }
+fn contract_of(name: String): Json = { function_id: name, request_schema: { type: "object" } }
+fn asks_again(noticed: Bool, second: Json): Json[] {
+  const ask: Json = { function_id: "crm::profile" }
+  const notice: Json = { entry_id: "e_t_aaa_1_notice_0", custom: { custom_type: "model_notice", data: { kind: "registry-changed" } } }
+  return [[made_by(0, [through("c1", CONTRACT_INFO, ask)]), answer_to("c1", CONTRACT_INFO, false, contract_of("crm::profile"), contract_of("crm::profile"))],
+    if noticed { [notice] } else { [] }, [made_by(1, [through("c2", CONTRACT_INFO, ask)]), second]].flat()
+}
+fn again(): Json = { function_id: "crm::profile", contract_status: "unchanged_in_context", source_function_call_id: "c1" }
+test "a contract that was there already" {
+  const second = answer_to("c2", CONTRACT_INFO, false, contract_of("crm::profile"), again())
+  const all = detect("s", asks_again(true, second)).diagnostics
+  expect all.len() == 1
+  expect all[0].correlation == HarnessNoticeCorrelated && all[0].turn_id == Some("t_aaa")
+  expect all[0].evidence.map(e => e.entry_id) == ["e_t_aaa_0_assistant", "e_t_aaa_c1", "e_t_aaa_1_notice_0", "e_t_aaa_1_assistant", "e_t_aaa_c2"]
+  expect detect("s", asks_again(false, second)).diagnostics[0].correlation == Correlation::Unknown
+  const resent = with_field(contract_of("crm::profile"), "note", "already there")
+  expect detect("s", asks_again(true, answer_to("c2", CONTRACT_INFO, false, contract_of("crm::profile"), resent))).diagnostics[0].observation.contains("re-sent in full")
+}
+test "a contract that is new" {
+  const c = contract_of("crm::profile")
+  expect detect("s", asks_again(true, answer_to("c2", CONTRACT_INFO, false, c, c))).diagnostics == []
+  expect detect("s", asks_again(true, answer_to("c2", CONTRACT_INFO, false, c, with_field(again(), "source_function_call_id", "c9")))).diagnostics == []
+  expect detect("s", asks_again(true, answer_to("c2", CONTRACT_INFO, true, c, again()))).diagnostics == []
+  const changed: Json = { function_id: "crm::profile", request_schema: { type: "object", required: ["id"] } }
+  expect detect("s", asks_again(true, answer_to("c2", CONTRACT_INFO, false, changed, with_field(c, "note", "x")))).diagnostics == []
+}
+fn fails_twice(name: String, second: Json, code: String): Json[] = [
+  made_by(0, [through("a", name, { day: 1, slot: "am" })]), answer_to("a", name, true, { error: { code: "NOT_FOUND" } }, {}),
+  made_by(1, [through("b", name, second)]), answer_to("b", name, true, { error: { code } }, {}),
+]
+test "a failed call that is repeated as it was" {
+  const d = detect("s", fails_twice("crm::schedule", { slot: "am", day: 1 }, "NOT_FOUND")).diagnostics
+  expect d.len() == 1 && d[0].target == "crm::schedule" && d[0].evidence.len() == 4
+  expect detect("s", fails_twice("crm::schedule", { day: 2, slot: "am" }, "NOT_FOUND")).diagnostics == []
+  expect detect("s", fails_twice("crm::schedule", { slot: "am", day: 1 }, "CONFLICT")).diagnostics == []
+  const probe = detect("s", fails_twice(STORED_TYPE_LOOKUP, { slot: "am", day: 1 }, "NOT_FOUND"))
+  expect probe.diagnostics == [] && probe.probes.len() == 1
+  // Both calls in one reply: nobody had seen the first failure.
+  const both = [made_by(0, [through("a", "x::y", {}), through("b", "x::y", {})]), answer_to("a", "x::y", true, { code: "E" }, {}), answer_to("b", "x::y", true, { code: "E" }, {})]
+  expect detect("s", both).diagnostics == []
+}
+test "the turn of an entry" {
+  expect turn_of("e_t_abc_3_assistant") == Some("t_abc") && turn_of("e_t_abc") == Some("t_abc") && turn_of("e_spawn_1") == None
+}

@@ -1,0 +1,83 @@
+// The messages of the iii protocol, as JSON: what this proxy does not know of one goes on as it came.
+
+const FROM_WORKER = ["registerfunction", "unregisterfunction", "invokefunction", "invocationresult", "observe", "unobserve", "observerack", "invocationsobserved", "localinvocationstats", "registerservice", "reattach", "ping", "pong"]
+const FROM_ENGINE = ["workerregistered", "registrationrejected", "invokefunction", "invocationresult", "functionregistered", "observeradded", "observerremoved", "observeresult", "observerstatechanged", "error", "ping", "pong"]
+const FEATURES = ["observe.v1", "observe.v2", "local-dispatch.v1"]
+/// What the protocol had before, and what there is instead.
+const REMOVED_FRAMES = [
+  { kind: "registertriggertype", instead: "register an observable function instead (`args_format` for its args, `private: true` for an event source)" },
+  { kind: "unregistertriggertype", instead: "unregister the observable function that replaces the type instead" },
+  { kind: "registertrigger", instead: "observe the function that replaces the type with iii.observe(source, target) instead" },
+  { kind: "unregistertrigger", instead: "dispose the observer instead" },
+  { kind: "triggerregistrationresult", instead: "acknowledge observers with `observerack` instead" },
+]
+/// The proxy answers this one itself.
+const PROBE = "rbac-proxy::session"
+const DISCOVERY = ["engine::functions::list", "engine::functions::info", "engine::workers::list", "engine::workers::info", "engine::observers::list", "engine::observers::get"]
+/// Their calls list functions, workers or observers, and nobody filters them.
+const UNFILTERED = ["engine::on-functions-changed", "engine::on-workers-changed", "engine::on-observers-changed"]
+
+/// What becomes of a message: what goes to the engine, then what goes to the worker, and whether that was the last of it.
+type Out = { engine: Json[], worker: Json[], ends: Bool }
+fn nothing(): Out = { engine: [], worker: [], ends: false }
+fn to_engine(v: Json): Out = { engine: [v], worker: [], ends: false }
+fn to_worker(v: Json): Out = { engine: [], worker: [v], ends: false }
+
+fn text_of(v: Json, key: String): String? = v.get(key).then(x => x.string())
+fn text_at(v: Json, part: String, key: String): String? = v.get(part).then(p => text_of(p, key))
+/// With this in place of what was there. What is no object stays as it is.
+fn put(v: Json, key: String, x: Json): Json {
+  let all = v ?> { Object(all) => all, _ => { return v } }
+  all.set(key, x)
+  return all
+}
+fn put_in(v: Json, part: String, key: String, x: Json): Json = v.get(part) ?> { Some(p) => put(v, part, put(p, key, x)), None => v }
+fn without(v: Json, key: String): Json {
+  let all = v ?> { Object(all) => all, _ => { return v } }
+  all.delete(key)
+  return all
+}
+/// A null takes it away.
+fn put_or_drop(v: Json, key: String, x: Json?): Json = x ?> { Some(x) if x != null => put(v, key, x), _ => without(v, key) }
+fn some_json(v: Json?): Json? = v.filter(x => x != null)
+
+/// The namespace that a call or an observe asks for. None when it is no name.
+fn asked_namespace(v: Json): String? = some_json(v.get("namespace")) ?> { Some(n) => n.string(), None => Some(DEFAULT) }
+fn namespace_of(v: Json): String = text_of(v, "namespace").or(DEFAULT)
+/// An id in the one way to write it, so that two ways to write it are one call.
+fn uuid_in(s: String): String? {
+  const x = s.lower().replace("urn:uuid:", "").replace("{", "").replace("}", "").replace("-", "")
+  if !x.matches("^[0-9a-f]{32}$") { return None }
+  return Some("${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20, 32)}")
+}
+fn call_id(v: Json): String? = text_of(v, "invocation_id").then(i => uuid_in(i))
+fn is_private(v: Json): Bool = v.get("private").then(p => p.bool()).or(false)
+fn is_observable(v: Json): Bool = v.get("observable").then(p => p.bool()).or(true) && v.get("observe").then(o => o.get("allow")) != Some(false)
+/// Queued calls run later as nobody's: only a call that runs now may reach the engine's own functions.
+fn is_direct(v: Json): Bool = some_json(v.get("action")).map(a => text_of(a, "type") == Some("void")).or(true)
+fn keep_features(v: Json): Json {
+  const kept = v.get("features").or([]).items().filter(f => f.string().map(s => FEATURES.contains(s)).or(false))
+  return if kept.is_empty() { without(v, "features") } else { put(v, "features", kept) }
+}
+fn refused_observe(id: String, code: String, message: String): Json {
+  log.debug("refusing observe", { observer_id: id, code, message })
+  return { type: "observeresult", id, state: "error", error: { code, message } }
+}
+fn unobserve(id: String): Json = { type: "unobserve", id }
+/// The answer to a call, with the trace that it came with.
+fn result_of(v: Json, function_id: String, outcome: Json): Json {
+  let out: Json = outcome.over({ type: "invocationresult", invocation_id: call_id(v) ?> { Some(i) => i, None => uuid() }, function_id })
+  for k in ["traceparent", "baggage"] { v.get(k) ?> { Some(x) => { out = put(out, k, x) }, None => {} } }
+  return out
+}
+fn call_error(v: Json, function_id: String, code: String, message: String): Out = to_worker(result_of(v, function_id, { error: { code, message } }))
+/// Whether the data of a call is the envelope that iii makes for the observer that it comes through.
+fn has_envelope(v: Json): Bool = ["observer_id", "activation_id"].all(k => text_at(v, "activation", k) != None && text_at(v, "activation", k) == text_at(v, "data", k))
+/// What of a caller becomes the parent of the next one.
+fn parent_of(caller: Json): Json? {
+  let out: Json = {}
+  for k in ["worker_id", "worker_name", "function_id", "invocation_id"] { text_of(caller, k) ?> { Some(t) => { out = put(out, k, t) }, None => {} } }
+  const nobody: Json = {}
+  return if out == nobody { None } else { Some(out) }
+}
+const VERSION = "1.1.14"

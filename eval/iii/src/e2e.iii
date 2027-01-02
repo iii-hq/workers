@@ -1,0 +1,132 @@
+// The executions of the E2E, as far as a comparison needs them.
+
+/// A whole execution with its transcripts is megabytes.
+const E2E_DETAIL_TIMEOUT = 60000
+
+/// Link a baseline and a candidate E2E execution (read through e2e::dashboard::execution-get) to one suggestion of a terminal analysis. The link records report availability and, when the suggestion's scenario is known, the evidence computed from the runs; it is not a verdict and starts no campaign.
+export fn attach_validation as "attach-validation"(
+  evaluation_id: String,
+  suggestion_index: U64,
+  baseline_execution_id: String,
+  candidate_execution_id: String,
+  /// Look both executions up and return the link without saving it.
+  dry_run: Bool = false,
+): AttachValidationResponse throws EvalError {
+  const a = baseline_execution_id.trim()
+  const b = candidate_execution_id.trim()
+  if a == "" || b == "" || a == b { throw InvalidRequest { why: "baseline and candidate must be two distinct E2E execution ids" } }
+  // What can not be attached never reaches the E2E.
+  suggestion_at(finished(evaluation_id, "attach E2E results").assets, int(suggestion_index))
+  const pair = fetch_pair(int(suggestion_index), a, b)
+  if dry_run { return { link: pair.link, saved: false } }
+  return { link: save_pair(evaluation_id, pair, false), saved: true }
+}
+
+type Pair = { link: ValidationLink, baseline: Json, candidate: Json }
+/// Reads both, while nothing is locked.
+fn fetch_pair(suggestion_index: Int, baseline_id: String, candidate_id: String): Pair throws EvalError {
+  const a = bundle(baseline_id, "baseline")
+  const b = bundle(candidate_id, "candidate")
+  const baseline = execution_of(baseline_id, a)
+  const candidate = execution_of(candidate_id, b)
+  return { link: { suggestion_index, baseline, candidate, comparability: comparability(baseline, candidate), attached_at: now() }, baseline: a, candidate: b }
+}
+/// The same pair once more takes the place of its link, and keeps when it was attached first: then there were results to see.
+fn save_pair(evaluation_id: String, p: Pair, own_run: Bool): ValidationLink throws EvalError {
+  using t = turn(analysis_lock(evaluation_id)) then t.give()
+  const done = finished(evaluation_id, "attach E2E results")
+  suggestion_at(done.assets, p.link.suggestion_index)
+  const before = done.assets.validations.or([])
+  const same = before.find(l => is_same_pair(l, p.link))
+  const link = { ..p.link, attached_at: same.map(l => l.attached_at).or(p.link.attached_at) }
+  const all = if same == None { before.concat([link]) } else { before.map(l => if is_same_pair(l, link) { link } else { l }) }
+  const assets = { ..done.assets, validations: Some(all) }
+  put_assets(assets)
+  put_record({ ..done.record, counters: { ..done.record.counters, validations: all.len() }, updated_at: now() })
+  record_evidence(assets, { ..p, link }, own_run)
+  return link
+}
+fn is_same_pair(a: ValidationLink, b: ValidationLink): Bool =
+  a.suggestion_index == b.suggestion_index && a.baseline.execution_id == b.baseline.execution_id && a.candidate.execution_id == b.candidate.execution_id
+
+/// The codes before the colon are what the console looks at.
+fn bundle(id: String, role: String): Json throws EvalError = ask("e2e::dashboard::execution-get", { execution_id: id }, E2E_DETAIL_TIMEOUT) ?> {
+  Ok(j) => j
+  Err(e) => throw lookup_error(id, role, told(e))
+}
+fn lookup_error(id: String, role: String, why: String): EvalError = if why.contains("execution not found") || why.contains("invalid execution id") {
+  InvalidRequest { why: "e2e_execution_not_found(${role}): E2E execution ${id} was not found; the id may be wrong or the execution deleted" }
+} else {
+  Dependency { why: "e2e_unavailable: the E2E service could not read execution ${id}: ${why}" }
+}
+
+/// Only the version of the Harness may differ. What nobody knows is not the same.
+fn comparability(a: E2eExecutionRef, b: E2eExecutionRef): Comparability {
+  const checks = [
+    compared("scenarios", scenario_texts(a, s => None), scenario_texts(b, s => None)),
+    compared("behavior_sha256", scenario_texts(a, s => s.behavior_sha256), scenario_texts(b, s => s.behavior_sha256)),
+    compared("contract_fingerprint", scenario_texts(a, s => s.contract_fingerprint), scenario_texts(b, s => s.contract_fingerprint)),
+    compared("model", a.model, b.model), compared("provider", a.provider, b.provider),
+    compared("e2e_revision", a.e2e_revision, b.e2e_revision), compared("engine_version", a.engine_version, b.engine_version),
+  ]
+  return { comparable: checks.all(c => c.matches), checks }
+}
+fn compared(field: String, baseline: String?, candidate: String?): ComparabilityCheck = { field, baseline, candidate, matches: baseline != None && baseline == candidate }
+/// Sorted, as the E2E lists them in any order.
+fn scenario_texts(e: E2eExecutionRef, field: (E2eScenario) => String?): String? {
+  const all = e.scenarios.map(s => "${s.scenario_id}=${field(s).or("")}").sorted()
+  return if all.is_empty() { None } else { Some(all.join(", ")) }
+}
+
+/// The first of these places that has a text.
+fn first_text(j: Json, places: String[]): String? = places.map(p => text_at(j, p)).compact().first()
+fn execution_of(execution_id: String, b: Json): E2eExecutionRef {
+  const summary = "manifest/executions/0"
+  const system = "detail/reports/0/report/system_under_test"
+  const subject = "detail/reports/0/report/subject"
+  const reports = items_at(b, "detail/reports").map(r => E2eReportRef { scenario_id: text_at(r, "scenario_id").or(""), subject_id: text_at(r, "subject_id"), available: seek(r, "available") == true })
+  const availability = first_text(b, ["detail/availability", "${summary}/availability"])
+  const cohorts = items_at(b, "detail/plan_execution/measurements/cohorts")
+  const metrics = seek(b, "detail/scenario_metrics") ?> { List(all) => all, _ => items_at(b, "${summary}/scenario_metrics") }
+  const judged = if is_object(seek(b, "detail/assessment_summary")) { seek(b, "detail/assessment_summary") } else { seek(b, "${summary}/assessment_summary") }
+  return {
+    execution_id, label: first_text(b, ["${summary}/label", "detail/label"]), status: first_text(b, ["${summary}/status", "detail/status"]),
+    conclusion: first_text(b, ["${summary}/conclusion", "detail/conclusion"]), started_at: first_text(b, ["${summary}/started_at", "detail/started_at"]).then(t => t.time()),
+    availability, reports_available: !reports.is_empty() && reports.all(r => r.available) && availability != Some("unavailable"), reports,
+    evidence_error: text_at(b, "detail/evidence_error"), model: first_text(b, ["${subject}/model", "${summary}/parameters/model"]), provider: first_text(b, ["${subject}/provider", "${summary}/parameters/provider"]),
+    harness_version: first_text(b, ["${system}/harness_version", "${summary}/release/version"]), engine_version: first_text(b, ["${system}/engine_version", "${summary}/engine_version"]),
+    e2e_revision: first_text(b, ["${system}/e2e_revision", "${summary}/source/sha"]), scenarios: metrics.map(m => scenario_of(m, cohorts)),
+    assessments: whole_at(judged, "assessment_count").map(total => E2eAssessments { total, passed: whole_at(judged, "assessment_outcomes/passed").or(0) }),
+  }
+}
+/// Some counts come as `1.0`.
+fn count_at(j: Json, path: String): Int? = float_at(j, path).map(x => if x > 0.0 { int(min(x.round(), 4294967295.0)) } else { 0 })
+fn scenario_of(s: Json, cohorts: Json[]): E2eScenario {
+  const scenario_id = text_at(s, "scenario_id").or("")
+  // Two cohorts of one scenario, one for each subject, can not be told apart here.
+  const fitting = cohorts.filter(c => text_at(c, "scenario_id") == Some(scenario_id))
+  const cohort: Json = if fitting.len() == 1 { fitting[0] } else { null }
+  const completed_runs = count_at(cohort, "aggregate/completed_runs")
+  let measures: Map<String, E2eMeasure> = map()
+  for m in ["function_calls", "function_call_errors", "tokens", "duration_seconds", "cost_usd"] { measures.set(m, { average: float_at(s, "averages/${m}"), samples: count_at(s, "samples/${m}").or(0) }) }
+  return {
+    scenario_id, behavior_sha256: text_at(s, "behavior_sha256"), contract_fingerprint: text_at(s, "contract_fingerprint"), run_count: count_at(s, "run_count").or(0), measures,
+    pass_rate: float_at(cohort, "aggregate/pass_rate"), mean_score: float_at(cohort, "aggregate/mean_score"), completed_runs, planned_runs: count_at(cohort, "aggregate/planned_runs"),
+    cost_usd_per_run: per_run(float_at(cohort, "aggregate/cost/total_usd"), completed_runs), total_tokens_per_run: per_run(float_at(cohort, "aggregate/total_tokens_consumed"), completed_runs),
+    median_wall_time_ms: float_at(cohort, "aggregate/robustness/median_wall_time_ms"), p50_function_calls: float_at(cohort, "consumption/p50_function_calls"),
+  }
+}
+fn per_run(total: Float?, runs: Int?): Float? = runs.filter(n => n > 0).then(n => total.map(t => t / float(n)))
+
+test "what an execution says, and what may not differ" {
+  const b: Json = {
+    manifest: { executions: [{ label: "x", status: "done", started_at: "2026-10-02T14:33:13Z", engine_version: "0.28.0", source: { sha: "abc" }, parameters: { model: "m", provider: "p" } }] },
+    detail: { reports: [{ scenario_id: "a", available: true }], scenario_metrics: [{ scenario_id: "a", behavior_sha256: "h", contract_fingerprint: "f", run_count: 2.0, averages: { tokens: 10.0 }, samples: { tokens: 2 } }],
+      plan_execution: { measurements: { cohorts: [{ scenario_id: "a", aggregate: { completed_runs: 2, cost: { total_usd: 3.0 } } }] } } },
+  }
+  const e = execution_of("e1", b)
+  expect e.started_at == Some(1790951593000) && e.reports_available && e.model == Some("m")
+  expect e.scenarios[0].run_count == 2 && e.scenarios[0].cost_usd_per_run == Some(1.5) && e.scenarios[0].pass_rate == None
+  expect comparability(e, { ..e, harness_version: Some("2") }).comparable
+  expect !comparability(e, { ..e, model: Some("other") }).comparable && !comparability({ ..e, model: None }, { ..e, model: None }).comparable
+}

@@ -1,0 +1,194 @@
+// The functions that look at tables without SQL from the caller.
+
+fn ask_of(db: String?, within: Int): Ask throws DbError {
+  const name = resolve_db(db)
+  return { db: name, driver: pool_of(name).driver, within }
+}
+fn required(name: String, value: String) throws DbError { if value.trim() == "" { throw invalid_param(0, "${name} is required") } }
+
+/// List every table and view in a database, with its kind and (on postgres) its schema. Reads the driver's own catalog, so no dialect-specific SQL is needed from the caller.
+export fn list_tables as "listTables"(
+  /// Logical database name. Optional — omitting it targets the sole configured database, or `primary` when several are configured.
+  db: String?,
+  timeout_ms: Natural = 30000,
+  ..
+): { tables: TableRef[], count: Int } throws DbError execution { idempotent } {
+  const tables = tables_in(ask_of(db, timeout_ms))
+  return { tables, count: tables.len() }
+}
+
+type TableDescription = {
+  table: String,
+  schema: String?,
+  kind: TableKind,
+  columns: ColumnDesc[],
+  indexes: IndexDesc[],
+  /// Planner estimate, never a `COUNT(*)`. Absent when the driver has no cheap estimate (sqlite) or has not analyzed the table yet.
+  row_count_estimate: Int?,
+}
+fn described(a: Ask, only: Only?, with_indexes: Bool): TableDescription[] throws DbError {
+  const tables = tables_in(a)
+  const columns = columns_in(a, only)
+  const indexes = if with_indexes { indexes_in(a, only) } else { map() }
+  const estimates = estimates_in(a, only)
+  return tables.map(t => {
+    const key = table_key(t.schema, t.name)
+    return columns.get(key).map(c => TableDescription { table: t.name, schema: t.schema, kind: t.kind, columns: c.sorted_by(x => x.position), indexes: indexes.get(key).or([]), row_count_estimate: estimates.get(key) })
+  }).compact()
+}
+/// `analytics.events` is a table in a schema. Use `schema` when the name itself has a dot.
+fn qualified_name(name: String): Only {
+  const at = name.index_of(".").or(0)
+  return if at == 0 || at == name.len() - 1 { { table: name } } else { { schema: Some(name.slice(0, at)), table: name.slice(at + 1, name.len()) } }
+}
+
+/// Describe one table or view: columns with type, nullability, default, primary-key membership and foreign-key target; plus indexes and a planner row estimate. Foreign keys are structured (schema, table, column), not a joined string.
+export fn describe_table as "describeTable"(
+  db: String?,
+  /// Table or view name; may be schema-qualified (`analytics.events`) on postgres. Use `schema` when the name itself contains a dot.
+  table: String,
+  schema: String?,
+  timeout_ms: Natural = 30000,
+  ..
+): TableDescription throws DbError execution { idempotent } = describe_one(ask_of(db, timeout_ms), table, schema)
+fn describe_one(a: Ask, table: String, schema: String?): TableDescription throws DbError {
+  let only = if schema == None && a.driver == Postgres { qualified_name(table) } else { Only { schema, table } }
+  if a.driver == Postgres && only.schema == None {
+    const where_it_is = rows_for(a, "SELECT n.nspname AS table_schema FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = $1 AND c.relkind IN ('r', 'p', 'v', 'm') AND ${PG_OWN} ORDER BY pg_table_is_visible(c.oid) DESC, n.nspname LIMIT 1", [as_json(only.table)])
+    only = Only { ..only, schema: where_it_is.first().then(r => text_at(r, "table_schema")) }
+  }
+  return described(a, Some(only), true).first() ?> { Some(t) => t, None => throw driver_error("${a.driver}", None, "no such table: ${table}") }
+}
+
+type Schema = {
+  tables: TableDescription[],
+  count: Int,
+  /// True when `max_tables` cut the result short. Never silently truncate.
+  truncated: Bool,
+}
+const MOST_TABLES = 2000
+/// Describe every table at once — the same shape as describeTable, but one catalog query per aspect across the whole database instead of one call per table. Use this to reason about relationships; set include_indexes only when you need them.
+export fn describe_schema as "describeSchema"(
+  db: String?,
+  /// Restrict to these tables. Omit for every table in the database.
+  tables: String[]?,
+  /// Indexes cost one extra catalog query. Off by default because the common caller (a relationship diagram) only needs columns and keys.
+  include_indexes: Bool = false,
+  max_tables: Natural = 500,
+  timeout_ms: Natural = 30000,
+  ..
+): Schema throws DbError execution { idempotent } = whole_schema(ask_of(db, timeout_ms), tables, include_indexes, max_tables)
+fn whole_schema(a: Ask, tables: String[]?, with_indexes: Bool, most: Int): Schema throws DbError {
+  const wanted = tables.map(all => all.map(t => if a.driver == Postgres { qualified_name(t) } else { Only { table: t } }))
+  const all = described(a, None, with_indexes).filter(d => wanted ?> { None => true, Some(w) => w.any(o => o.table == d.table && (o.schema == None || o.schema == d.schema)) })
+  const limit = min(most, MOST_TABLES)
+  const kept = all.take(limit)
+  return { tables: kept, count: kept.len(), truncated: all.len() > limit }
+}
+
+type Page = {
+  rows: Map<String, Json>[],
+  columns: Column[],
+  page: Int,
+  page_size: Int,
+  /// Derived from a sentinel row, so it is correct without a count.
+  has_more: Bool,
+  /// Total matching the same filters. Absent when not requested.
+  total: Int?,
+  /// Time the database spent on the page (and the count, when asked), in milliseconds.
+  elapsed_ms: Int,
+}
+/// Read a table page by page with typed filters and sorts, without writing SQL. Filters are structured (column, op, value) and compile to a parameterised WHERE for the driver in hand; the total honours the same filters. Use an equality filter at page_size 1 to follow a foreign key.
+export fn browse_table as "browseTable"(
+  db: String?,
+  table: String,
+  schema: String?,
+  /// Zero-based.
+  page: Natural = 0,
+  page_size: Natural = 50,
+  /// Applied in order; sort priority is position in the list.
+  sort: SortSpec[] = [],
+  /// Combined with AND. A filter with `raw` is a SQL boolean expression (see `FilterSpec::raw`), ANDed in its own parentheses.
+  filters: FilterSpec[] = [],
+  /// A filtered `COUNT(*)` is a second query and can be expensive on a large table. Turn it off while the caller is still typing.
+  include_total: Bool = true,
+  timeout_ms: Natural = 30000,
+  ..
+): Page throws DbError execution { idempotent } {
+  required("table", table)
+  const a = ask_of(db, timeout_ms)
+  const size = page_size.clamp(1, 1000)
+  // PostgreSQL compares a parameter only with a column of its own type, so the types of the columns are needed.
+  const types = if a.driver == Postgres && filters.any(f => !f.disabled.or(false) && f.raw == None) { Some(types_of(describe_one(a, table, schema))) } else { None }
+  const wanted = where_of(a.driver, filters, types)
+  const order = order_of(a.driver, sort)
+  const from = "FROM ${quote_table(a.driver, schema, table)}${if wanted.sql == "" { "" } else { " WHERE ${wanted.sql}" }}"
+  const got = read_rows(a.db, "SELECT * ${from}${if order == "" { "" } else { " ORDER BY ${order}" }} LIMIT ${size + 1} OFFSET ${page * size}", wanted.params, a.within)
+  const counted = if include_total { Some(read_rows(a.db, "SELECT COUNT(*) AS total ${from}", wanted.params, a.within)) } else { None }
+  return {
+    rows: got.rows.take(size), columns: got.columns, page, page_size: size, has_more: got.rows.len() > size,
+    total: counted.then(c => c.rows.first()).then(r => int_at(r, "total")), elapsed_ms: got.elapsed_ms + counted.map(c => c.elapsed_ms).or(0),
+  }
+}
+fn types_of(d: TableDescription): Map<String, String> {
+  let out: Map<String, String> = map()
+  for c in d.columns { out.set(c.name, c.type) }
+  return out
+}
+
+type DistinctValue = {
+  /// The value as JSON (`null` for NULL), the same encoding as query rows.
+  value: Json,
+  /// Rows holding it.
+  count: Int,
+}
+const MOST_VALUES = 500
+/// List the distinct values of one column, most frequent first, with their row counts — for a filter's value picker. `search` narrows by a case-insensitive substring of the text form.
+export fn distinct_values as "distinctValues"(
+  db: String?,
+  table: String,
+  /// Postgres schema; ignored elsewhere.
+  schema: String?,
+  column: String,
+  /// Keep values whose text form contains this, case-insensitively.
+  search: String?,
+  /// Default 50, at most 500.
+  limit: Natural?,
+  timeout_ms: Natural = 30000,
+  ..
+): {
+  values: DistinctValue[],
+  /// More distinct values exist past `limit`.
+  truncated: Bool,
+  elapsed_ms: Int,
+} throws DbError execution { idempotent } {
+  required("table", table)
+  required("column", column)
+  const a = ask_of(db, timeout_ms)
+  if limit == Some(0) { throw invalid_param(0, "limit must be 1-${MOST_VALUES}") }
+  const most = min(limit.or(50), MOST_VALUES)
+  const sought = search.map(s => s.trim()).filter(s => s != "")
+  const sql = distinct_sql(a.driver, schema, table, column, sought != None, most + 1)
+  const got = read_rows(a.db, sql, sought ?> { Some(s) => [as_json("%${escape_like(s)}%")], None => [] }, a.within)
+  const values = got.rows.map(r => DistinctValue { value: r.get("value").or(null), count: int_at(r, "count").or(0) })
+  return { values: values.take(most), truncated: values.len() > most, elapsed_ms: got.elapsed_ms }
+}
+fn distinct_sql(driver: Driver, schema: String?, table: String, column: String, searched: Bool, most: Int): String {
+  const col = quote_name(driver, column)
+  const predicate = if !searched { "" } else {
+    driver ?> {
+      Postgres => " WHERE CAST(${col} AS TEXT) ILIKE $1 ESCAPE ${like_escape(driver)}"
+      Mysql => " WHERE LOWER(CAST(${col} AS CHAR)) LIKE LOWER(?) ESCAPE ${like_escape(driver)}"
+      Sqlite => " WHERE LOWER(CAST(${col} AS TEXT)) LIKE LOWER(?) ESCAPE ${like_escape(driver)}"
+    }
+  }
+  return "SELECT ${col} AS value, COUNT(*) AS count FROM ${quote_table(driver, schema, table)}${predicate} GROUP BY ${col} ORDER BY COUNT(*) DESC, ${col} LIMIT ${most}"
+}
+
+test "the SQL for the values of a column" {
+  const sql = distinct_sql(Postgres, Some("s"), "t", "a\"b", true, 51)
+  expect sql.starts_with("SELECT \"a\"\"b\" AS value, COUNT(*) AS count FROM \"s\".\"t\" WHERE CAST(\"a\"\"b\" AS TEXT) ILIKE $1 ESCAPE ")
+  expect sql.ends_with(" GROUP BY \"a\"\"b\" ORDER BY COUNT(*) DESC, \"a\"\"b\" LIMIT 51")
+  expect qualified_name("a.b") == Only { schema: Some("a"), table: "b" }
+  expect qualified_name(".b") == Only { table: ".b" }
+}

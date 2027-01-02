@@ -1,0 +1,331 @@
+// A page: what it says and uses, which bytes a version of it is made of, and how it is written out whole, so that it needs nothing
+// from the network. A page is read here and never run.
+
+/// The most characters that a page may have once it is whole, as the iii app's `maxHtmlChars`.
+const MOST_CHARS = 2000000
+/// What is written of one page before the rest is only counted.
+const MOST_WRITTEN = 6000000
+/// Styles that are brought into one page.
+const MOST_STYLES = 500
+const MOST_ASSETS = 400
+
+/// Whether an address says itself how it is read, as `https:`.
+fn has_scheme(address: String): Bool = address.matches(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
+/// Whether nothing has to be fetched for it: it carries its bytes, or points into the page.
+fn is_own(address: String): Bool = address == "" || address.matches(r"(?i)^(?:#|data:|blob:|about:blank$)")
+/// The file of the canvas that an address means, written in a file of `base`. Only `assets/` is there for a page.
+fn asset(base: String, address: String): String? {
+  if is_own(address) || has_scheme(address) || address.starts_with("//") { return None }
+  const path = address.split_match(r"[?#]")[0].url_decode()?
+  return resolve(base, path).filter(p => p.starts_with("assets/"))
+}
+
+type Wanted = { base: String, use: Use, address: String }
+/// What a page tells without being run.
+type Facts = {
+  said: Said,
+  /// Its addresses in order, without those that carry their own bytes.
+  uses: Wanted[],
+  /// Its letters past the plain ones: they decide what a font has to have.
+  letters: Int[],
+}
+fn links(f: Facts): String[] = f.uses.filter(u => u.use == Anchor).map(u => u.address)
+fn letters_of(text: String): Int[] = text.replace_match(r"[\x00-\x7e]+", m => "").chars().unique().map(c => c.code())
+fn facts_of_page(html: String): Facts {
+  let job = new_job(Gather)
+  const page = walk_page(mut job, html)
+  return Facts { said: page.said, uses: job.asked.filter(u => u.use == Anchor || !is_own(u.address)), letters: letters_of(decoded(html)) }
+}
+
+/// What is done with the addresses of a page while it is gone through.
+enum Goal {
+  Gather,
+  WriteWhole,
+  Rename,
+  /// The page is one folder down from the files it uses.
+  OneDown,
+}
+type Weight = { place: String, chars: Int, times: Int }
+type WontLoad = { address: String, why: String }
+type Job = {
+  goal: Goal,
+  asked: Wanted[],
+  /// Of a page that is written whole: which files it has, and in the folder of which canvas their bytes are.
+  version: Version?,
+  home: String,
+  weights: Map<String, Weight>,
+  /// Characters written from files, and those that are only counted.
+  written: Int,
+  counted: Int,
+  /// The styles that are being written, one in the other, and how many there were.
+  open: String[],
+  styles: Int,
+  wont_load: WontLoad[],
+  failed: Refusal?,
+  /// Files that have another name now.
+  moved: Map<String, String>,
+  renamed: Bool,
+}
+fn new_job(goal: Goal): Job = Job { goal, asked: [], home: "", weights: map(), written: 0, counted: 0, open: [], styles: 0, wont_load: [], moved: map(), renamed: false }
+fn turn_of(mut job: Job, base: String, use: Use, address: String): Turned throws Never = job.goal ?> {
+  Gather => {
+    job.asked.push(Wanted { base, use, address })
+    return Keep
+  }
+  Rename => {
+    const now = other_name(job, base, address) ?> { Some(a) => a, None => { return Keep } }
+    job.renamed = true
+    return Address { to: now }
+  }
+  WriteWhole => written(mut job, base, use, address)
+  OneDown => if asset("", address) == None || address.starts_with("../") { Keep } else { Address { to: "../${address.replace_match(r"^(?:\./)+", m => "").replace_match(r"^/+", m => "")}" } }
+}
+
+/// The bytes that a screen is made of. It is kept as JSON under its own sha256, so the same version always draws the same.
+type Version = {
+  w: Int,
+  h: Int,
+  source: Source,
+  /// What the page uses, by its place in the canvas.
+  assets: Map<String, String>?,
+  /// Google's styles that it asks for and that are here, and where.
+  fonts: Map<String, String>?,
+  /// Files that it asks for and that were not there.
+  missing: String[]?,
+  /// Addresses of Google's fonts that are not fetched yet.
+  waiting: String[]?,
+}
+/// The sha256 of the page, or of the picture.
+type Source = { page: String?, picture: String? }
+fn sha(s: Source): String = s.page.or(s.picture.or(""))
+fn in_order(m: Map<String, String>): Map<String, String>? {
+  let all: Map<String, String> = map()
+  for k in m.keys().sorted() { all.set(k, m.get(k).or("")) }
+  return if all.is_empty() { None } else { Some(all) }
+}
+fn listed_names(s: String[]): String[]? = if s.is_empty() { None } else { Some(s.unique().sorted()) }
+fn version_of_picture(sha: String, w: Int, h: Int): Version = Version { w, h, source: Source { picture: sha } }
+/// Every sha256 that it needs.
+fn shas(v: Version): String[] = [v.source.sha()].concat(v.assets.map(a => a.values()).or([]))
+/// As it is kept: the same for the same version.
+fn kept_text(v: Version): String {
+  const j: Json = v
+  return j.text()
+}
+/// What tells a change that somebody made: the version without its fonts, which come later than the page.
+fn ink(v: Version): String {
+  const assets = v.assets.or(map()).filter((place, s) => !place.starts_with("${FONTS}/"))
+  const missing = v.missing.or([]).filter(p => !p.starts_with("${FONTS}/"))
+  return kept_text(Version { ..v, fonts: None, waiting: None, assets: in_order(assets), missing: listed_names(missing) }).sha256().hex().slice(0, 16)
+}
+/// Every place from which it takes a file, or would.
+fn places(v: Version): String[] {
+  const fonts = v.waiting.or([]).flat_map(a => [font_style(a).map(s => style_place(s)), font_file(a).map(f => file_place(f))].compact())
+  return v.assets.or(map()).keys().concat(v.missing.or([])).concat(fonts).unique().sorted()
+}
+
+/// The version of a page, from what it uses and the files that are there. `fresh` has the files that were looked at already.
+fn version_of_page(mut c: Canvas, mut fresh: Map<String, String>, sha: String, f: Facts, w: Int, h: Int): Version throws Refusal {
+  let assets: Map<String, String> = map()
+  let missing: String[] = []
+  let styles: String[] = []
+  let letters = f.letters
+  let open = f.uses
+  while true {
+    const u = open.pop() ?> { Some(u) => u, None => break }
+    if u.use == Anchor || u.use == Hint || u.use == Frame || u.use == Icon { continue }
+    if u.use == Style && font_style(u.address) != None {
+      styles.push(font_style(u.address).or(""))
+      continue
+    }
+    const place = asset(u.base, u.address) ?> { Some(p) => p, None => { continue } }
+    if assets.has(place) || missing.contains(place) { continue }
+    const found = if assets.len() < MOST_ASSETS { file_sha(mut c, mut fresh, place)? } else { None }
+    if found == None {
+      missing.push(place)
+      continue
+    }
+    assets.set(place, found.or(""))
+    // A style names more files, and scripts have words too.
+    const ext = named_as(place).ext
+    if ext != "css" && ext != "js" && ext != "mjs" { continue }
+    const text = lossy(object(c.home, found.or(""))?.or("".bytes()))
+    letters = letters.concat(letters_of(text)).unique()
+    if ext == "css" {
+      let inner = new_job(Gather)
+      const same = rewrite_css(mut inner, text, folder_of(place))
+      open = open.concat(inner.asked)
+    }
+  }
+  return with_fonts(mut c, mut fresh, Version { w, h, source: Source { page: sha }, assets, missing }, styles.unique().sorted(), letters)?
+}
+fn with_fonts(mut c: Canvas, mut fresh: Map<String, String>, v: Version, styles: String[], letters: Int[]): Version throws Refusal {
+  let assets = v.assets.or(map())
+  let fonts: Map<String, String> = map()
+  let waiting: String[] = []
+  for address in styles {
+    const place = style_place(address)
+    const style = file_sha(mut c, mut fresh, place)?
+    if style == None {
+      waiting.push(address)
+      continue
+    }
+    assets.set(place, style.or(""))
+    for face in faces(lossy(object(c.home, style.or(""))?.or("".bytes()))).filter(f => f.serves(letters)) {
+      for file in face.files {
+        file_sha(mut c, mut fresh, file_place(file))? ?> { Some(s) => { assets.set(file_place(file), s) }, None => { waiting.push(file) } }
+      }
+    }
+    fonts.set(address, place)
+  }
+  return Version { ..v, assets: in_order(assets), fonts: in_order(fonts), missing: listed_names(v.missing.or([])), waiting: listed_names(waiting) }
+}
+
+/// A page that needs nothing.
+type Whole = {
+  html: String,
+  chars: Int,
+  /// The files in it, the heaviest first.
+  weights: Weight[],
+  /// What it asks for and won't get.
+  wont_load: WontLoad[],
+}
+const OUTSIDE = "it is on the network, and a screen reaches nothing there"
+const NOWHERE_ = "only files under assets/ can be used"
+const GONE_ = "there is no such file in assets/, or it is over 8 MB"
+const FRAMED = "a page inside a page isn't shown"
+const NO_FONT = "this font hasn't been fetched from Google"
+const HEAVY = "the page is far too heavy already"
+/// The page of a version with all that it uses in it.
+fn whole_page(home: String, v: Version): Whole throws Refusal {
+  const sha = v.source.page ?> { Some(s) => s, None => throw Unsupported { why: "this screen is a picture" } }
+  const page = object(home, sha)? ?> { Some(b) => b, None => throw too_old() }
+  let job = Job { ..new_job(WriteWhole), version: v, home }
+  const done = walk_page(mut job, lossy(page))
+  job.failed ?> { Some(r) => throw r, None => {} }
+  const weights = job.weights.values().sorted_by(w => w.place).sorted_by(w => -w.chars)
+  return Whole { html: done.html, chars: done.html.char_count() + job.counted, weights, wont_load: job.wont_load }
+}
+fn wont(mut job: Job, address: String, why: String): Turned {
+  const short = address.chars().take(300).join("")
+  if !job.wont_load.any(w => w.address == short) && job.wont_load.len() < 100 { job.wont_load.push(WontLoad { address: short, why }) }
+  return Keep
+}
+/// The bytes that the version has for a place.
+fn bytes_at(mut job: Job, place: String): Bytes? {
+  const sha = job.version.then(v => v.assets).then(a => a.get(place))?
+  return object(job.home, sha) ?> {
+    Ok(Some(b)) => Some(b)
+    Ok(None) => {
+      job.failed = too_old()
+      return None
+    }
+    Err(e) => {
+      job.failed = NoDisk { why: e.message }
+      return None
+    }
+  }
+}
+/// Counts what a file takes in the page. Whether there is room for it.
+fn weigh(mut job: Job, place: String, chars: Int): Bool {
+  const w = job.weights.get(place).or(Weight { place, chars: 0, times: 0 })
+  job.weights.set(place, Weight { place, chars: w.chars + chars, times: w.times + 1 })
+  if job.written + chars <= MOST_WRITTEN {
+    job.written += chars
+    return true
+  }
+  job.counted += chars
+  return false
+}
+/// A file as an address of its own.
+fn data_of(mut job: Job, place: String, b: Bytes): String? {
+  const start = "data:${mime_of(named_as(place).ext, b)};base64,"
+  return if weigh(mut job, place, start.len() + (b.len() + 2) / 3 * 4) { Some("${start}${b.base64()}") } else { None }
+}
+fn written(mut job: Job, base: String, use: Use, address: String): Turned {
+  if use == Anchor { return Keep }
+  // Nothing is fetched ahead of time, and nobody sees an icon.
+  if use == Hint || use == Icon { return Drop }
+  if use == Frame { return if is_own(address) { Keep } else { wont(mut job, address, FRAMED) } }
+  const style = if use == Style { font_style(address) } else { None }
+  if style != None { return written_font(mut job, style.or("")) }
+  if is_own(address) { return Keep }
+  const place = asset(base, address) ?> { Some(p) => p, None => { return wont(mut job, address, if has_scheme(address) || address.starts_with("//") { OUTSIDE } else { NOWHERE_ }) } }
+  const b = bytes_at(mut job, place) ?> { Some(b) => b, None => { return wont(mut job, address, GONE_) } }
+  if use == Style { return written_style(mut job, place, b) }
+  if use == Script { return if weigh(mut job, place, b.len()) { Inside { text: lossy(b) } } else { wont(mut job, address, HEAVY) } }
+  const part = if address.contains("#") { "#${address.after("#")}" } else { "" }
+  return data_of(mut job, place, b) ?> { Some(d) => Address { to: "${d}${part}" }, None => wont(mut job, address, HEAVY) }
+}
+/// A style with what it uses. One that brings itself in again is nothing there, as in a browser.
+fn written_style(mut job: Job, place: String, b: Bytes): Turned {
+  job.styles += 1
+  if job.open.contains(place) || job.styles > MOST_STYLES { return Drop }
+  if !weigh(mut job, place, b.len()) { return wont(mut job, place, HEAVY) }
+  job.open.push(place)
+  const text = rewrite_css(mut job, lossy(b), folder_of(place))
+  const last = job.open.pop()
+  return Inside { text }
+}
+/// The faces of a style of Google's that this page draws with.
+fn written_font(mut job: Job, address: String): Turned {
+  const place = job.version.then(v => v.fonts).then(f => f.get(address)).or("")
+  const style = if place == "" { None } else { bytes_at(mut job, place) }
+  if style == None {
+    const said = wont(mut job, address, NO_FONT)
+    return Drop
+  }
+  const waiting = job.version.then(v => v.waiting).or([])
+  let out: String[] = []
+  for face in faces(lossy(style.or("".bytes()))) {
+    if face.files.any(f => waiting.contains(f)) {
+      const said = wont(mut job, address, NO_FONT)
+      continue
+    }
+    const rule = written_face(mut job, face)
+    if rule != None { out.push(rule.or("")) }
+  }
+  return Inside { text: out.join("") }
+}
+/// None when a file of it is not there: then it is for letters that this page does not have.
+fn written_face(mut job: Job, face: Face): String? {
+  let rule = face.rule
+  for m in face.rule.match_all(r"(?i)url\(\s*(\x22[^\x22]*\x22|'[^']*'|[^\s\x22'()]*)\s*\)") {
+    const file = font_file(css_text(m.text.slice(4, m.text.len() - 1).trim()))?
+    const b = bytes_at(mut job, file_place(file))?
+    const data = data_of(mut job, file_place(file), b)
+    if data == None { const said = wont(mut job, file, HEAVY) }
+    rule = rule.replace(m.text, as_url(data?))
+  }
+  return Some(rule)
+}
+
+/// An address with the new name of its file. The folder is the same, so only the last part of it is another.
+fn other_name(job: Job, base: String, address: String): String? {
+  const name = name_of(job.moved.get(asset(base, address)?)?)
+  const path = address.split_match(r"[?#]")[0]
+  const folder = path.last_index_of("/").map(i => path.slice(0, i + 1)).or("")
+  return Some("${folder}${name.replace("%", "%25").replace(" ", "%20").replace("#", "%23").replace("?", "%3F")}${address.slice(path.len(), address.len())}")
+}
+/// Bytes as text, with a mark in place of each that belongs to none.
+fn lossy(b: Bytes): String {
+  b.text() ?> { Some(t) => { return t }, None => {} }
+  let out: String[] = []
+  let i = 0
+  while i < b.len() {
+    let step = 0
+    for n in [64, 16, 4, 3, 2, 1] {
+      const t = if step == 0 && i + n <= b.len() { b.slice(i, i + n).text() } else { None }
+      if t != None {
+        out.push(t.or(""))
+        step = n
+      }
+    }
+    if step == 0 {
+      out.push("\u{fffd}")
+      step = 1
+    }
+    i += step
+  }
+  return out.join("")
+}

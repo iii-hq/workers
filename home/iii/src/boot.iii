@@ -1,0 +1,64 @@
+// What runs beside the calls: reading the board and the widgets when the engine changes, and taking temporary views off in time.
+
+/// Workers come many at a time when an engine starts.
+const SETTLE = 1000
+/// How often the loops look.
+const LOOK_EVERY = 250
+
+fn start() {
+  Wanted.set("board", true)
+  Wanted.set("widgets", true)
+  spawn tend_board()
+  spawn tend_widgets()
+}
+/// Reads the board as soon as State is there, again whenever somebody wants it, and takes temporary views off when their time
+/// comes.
+fn tend_board() {
+  // When the next try is; 0: none is wanted.
+  let read_at = 0
+  let expire_at = 0
+  while true {
+    if Wanted.delete("board") { read_at = max(uptime(), 1) }
+    if read_at > 0 && uptime() >= read_at {
+      read_at = refresh() ?> {
+        Ok(_) => 0
+        Err(Away { why }) => {
+          log.debug("no board from State yet", { why })
+          uptime() + RETRY_AFTER
+        }
+      }
+    }
+    if uptime() >= expire_at {
+      expire() ?> {
+        Ok(_) => {}
+        Err(No { why }) => {
+          log.warn("a temporary view stays past its time", { why })
+          expire_at = uptime() + RETRY_AFTER
+        }
+      }
+    }
+    sleep(LOOK_EVERY)
+  }
+}
+fn tend_widgets() {
+  while true {
+    if Wanted.delete("widgets") {
+      while read_catalog() != None { sleep(RETRY_AFTER) }
+    }
+    sleep(LOOK_EVERY)
+    if Wanted.get("widgets") != None { sleep(SETTLE) }
+  }
+}
+fn engine_changed() {
+  look_again()
+  Wanted.set("widgets", true)
+}
+
+/// Called by the engine when a worker brings functions or takes them with it. Without the list that it tells: the readers ask for
+/// it when they are ready.
+engine::on-functions-changed ~> () => { engine_changed() }
+/// Internal: reads the board and the widgets there are again when the functions of this engine change.
+export fn on_engine_change as "on-engine-change"(function_id: String?, ..): Heard metadata { internal: true } {
+  engine_changed()
+  return { ok: true }
+}

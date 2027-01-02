@@ -1,0 +1,92 @@
+// The answer that the router asks for.
+
+/// Stream an OpenAI Codex completion: resolve a ChatGPT OAuth token from the provider session, call the upstream Responses API, and relay AssistantMessageEvent frames to writer_ref.
+export fn stream(
+  writer_ref: Sink<Frame>,
+  /// Stable conversation identity for provider cache affinity.
+  session_id: String?,
+  system_prompt: String?,
+  cache_intent: Json?,
+  model: String,
+  messages: Message[],
+  tools: Callable[]?,
+  thinking_level: Level?,
+  max_output_tokens: Int?,
+  provider_options: Json?,
+  model_meta: Known?,
+  resolution_key: String?,
+  /// Send this call only to an endpoint on this machine, and fail it otherwise (`provider_scaffold::http::require_local`).
+  local_only: Bool?,
+  ..
+): { ok: Bool } metadata { internal: true } throws Refusal misread (why) => InvalidRequest { why: "bad ProviderStreamInput: ${why}" } {
+  // Before the first wait: it can be stopped while it is still being prepared.
+  using run = begin(resolution_key) then finish(run)
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad ProviderStreamInput: ${why}" }, None => {} }
+  // The sign-in is one of an account service, wherever the address leads.
+  const last = if local_only.or(false) { Some(refused(model, Permanent, "provider/not_local: the call is local_only and this provider always uses a remote account service")) } else {
+    answer(run, { out: writer_ref, conversation: first_of(session_id.filter(s => s.trim() != ""), resolution_key), intent: cache_intent.or(null), system_prompt: system_prompt.or(""), model, messages, tools: tools.or([]), level: thinking_level, options: provider_options.or(null), known: model_meta })
+  }
+  conclude(writer_ref, last)
+  return { ok: true }
+}
+/// `conversation`: what stays the same while it goes on, or else the name of this one call.
+type Asked = { out: Sink<Frame>, conversation: String?, intent: Json, system_prompt: String, model: String, messages: Message[], tools: Callable[], level: Level?, options: Json, known: Known? }
+enum CannotAsk { CannotAsk { kind: ErrorKind, why: String } says "${why}" }
+
+/// Prepares the call, and lets it run. What it gives is the last frame, and None when nobody wants one any more.
+fn answer(run: Run, x: Asked): Frame? = prepared(x) ?> {
+  Ok(q) => if is_stopped(run) { None } else { relay(run, q) }
+  Err(CannotAsk { kind, why }) => Some(refused(x.model, kind, why))
+}
+fn prepared(x: Asked): Ask throws CannotAsk {
+  const s = settings()
+  const who = signed_in(said_by(x.options.get("account"))) ?> { Ok(w) => w, Err(Stuck { what, text }) => throw CannotAsk { kind: kind_of(what), why: text } }
+  const to = access(s, who.held) ?> { Ok(a) => a, Err(e) => throw CannotAsk { kind: kind_of_access(e.code), why: e.message } }
+  const known = if x.known != None { x.known } else { known_to_router(x.model) }
+  let warnings: String[] = []
+  const model = upstream_id(x.model)
+  const own = own_effort(x.options, known) ?> { Ok(e) => e, Err(e) => throw CannotAsk { kind: Permanent, why: e.message } }
+  const effort = if own != None { own } else { reasoning_for(x.level, model, known, mut warnings) }
+  const fast = speed_for(x.options, x.model, known, mut warnings)
+  const same = x.conversation.then(affinity)
+  const body = body_of(x, model, reasons(model, known), effort, cache_key(x.options, x.intent, x.conversation), fast)
+  return { out: x.out, model: x.model, to, auth: who.auth, more: same.map(affinity_headers).or([]), body, warnings }
+}
+fn signed_in(account: String?): { auth: CallAuth, held: Held? } throws Trouble {
+  let auth = auth_on(account)
+  const held = credential_for(mut auth, None)
+  return { auth, held }
+}
+/// The backend finds what it has in its cache by these. They only ever hold a name made from the conversation's.
+fn affinity_headers(id: String): Header[] = ["session-id", "thread-id", "x-client-request-id"].map(name => Header { name, value: id })
+
+type Tool_ = { type: String, name: String, description: String, parameters: Json }
+type Body = {
+  model: String,
+  input: Json[],
+  stream: Bool,
+  store: Bool,
+  include: String[],
+  tools: Tool_[]?,
+  reasoning: { summary: String?, effort: String? }?,
+  prompt_cache_key: String?,
+  service_tier: String?,
+}
+fn tools_out(all: Callable[]): Tool_[]? = if all.is_empty() { None } else { Some(all.map(f => Tool_ { type: "function", name: outside(f.name), description: f.description, parameters: f.parameters })) }
+/// Nothing is stored there, so the whole conversation goes along with its sealed reasoning. A limit of tokens is not sent: the
+/// backend refuses it, and has its own.
+fn body_of(x: Asked, model: String, thinks: Bool, effort: String?, key: String?, fast: Bool): Json {
+  // This one refuses to sum up what it thought.
+  const summary = if thinks && model != "gpt-5.3-codex-spark" { Some("auto") } else { None }
+  return Body {
+    model,
+    input: input_of(x.messages, x.system_prompt, x.model),
+    stream: true,
+    store: false,
+    include: ["reasoning.encrypted_content"],
+    tools: tools_out(x.tools),
+    reasoning: if summary == None && effort == None { None } else { Some({ summary, effort }) },
+    prompt_cache_key: key,
+    service_tier: if fast { Some("priority") } else { None },
+  }
+}

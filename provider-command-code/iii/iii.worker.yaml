@@ -1,0 +1,14 @@
+iii: v1
+name: provider-command-code
+language: iii
+edition: 1
+functions: provider::command-code
+license: Apache-2.0
+tags: [llm, command-code, provider, openai, anthropic]
+description: Command Code provider worker; routes Claude models to the Anthropic Messages API and other models to OpenAI Chat Completions behind llm-router.
+scripts:
+  build: iiic build .
+  start: ./build/provider-command-code
+dependencies:
+  state: "latest"
+  llm-router: "latest"

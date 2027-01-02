@@ -1,0 +1,71 @@
+// Who a ticket can be assigned to: the profiles of iii-directory when it is there, else the files of the agents folder.
+
+resource Profiles = folder(setting "agents_path", "agents") read
+
+type AgentProfile = {
+  /// Agent profile id used as the ticket assignee.
+  id: String,
+  name: String,
+  description: String??,
+  logo: String??,
+  icon: String??,
+  color: String??,
+  model: String??,
+}
+type AgentList = {
+  /// directory | agents-folder | unavailable
+  source: String,
+  agents: AgentProfile[],
+  error: String?,
+}
+fn profile(id: String, field: (String) => String?): AgentProfile = {
+  id,
+  name: field("name").or(id),
+  description: Some(field("description")),
+  logo: Some(field("logo")),
+  icon: Some(field("icon")),
+  color: Some(field("color")),
+  model: Some(field("model")),
+}
+/// The lines between the first two `---` of a file.
+fn front_of(text: String): String[] = if text.starts_with("---") { text.slice(3, text.len()).split("\n---")[0].lines() } else { [] }
+fn front_field(front: String[], key: String): String? {
+  const line = front.find(l => l.contains(":") && l.before(":").trim() == key && !unquoted(l.after(":").trim()).is_empty())?
+  return Some(unquoted(line.after(":").trim()))
+}
+fn unquoted(s: String): String = if s.len() > 1 && (s.starts_with("\"") && s.ends_with("\"") || s.starts_with("'") && s.ends_with("'")) { s.slice(1, s.len() - 1) } else { s }
+fn profile_of_file(id: String, text: String): AgentProfile {
+  const front = front_of(text)
+  return profile(id, key => front_field(front, key))
+}
+fn profiles_in_folder(): AgentProfile[] {
+  const files = Profiles.list() ?> { Ok(f) => f, Err(e) => { return [] } }
+  let found: AgentProfile[] = []
+  for f in files.filter(f => f.path.ends_with(".md")) {
+    const name = f.path.split("/").last().or("")
+    f.read_text() ?> { Ok(text) => found.push(profile_of_file(name.slice(0, name.len() - 3), text)), Err(e) => {} }
+  }
+  return found.sorted_by(p => p.id)
+}
+/// List assignable agent profiles, resolved through iii-directory with a fallback to the configured agents folder.
+export fn agent_list as "agent::list"(): AgentList {
+  const error = call("directory::agents::list", {}) with { timeout: 10000 } ?> {
+    Ok(v) => {
+      const agents = v.rows_in("agents").filter(a => !a.text_in("id").is_empty()).map(a => profile(a.text_in("id"), key => trimmed(Some(a.text_in(key)))))
+      if !agents.is_empty() { return AgentList { source: "directory", agents } }
+      None
+    }
+    Err(e) => Some(e.message)
+  }
+  const agents = profiles_in_folder()
+  return AgentList { source: if agents.is_empty() { "unavailable" } else { "agents-folder" }, agents, error }
+}
+
+test "a profile is read from the top of its file" {
+  const p = profile_of_file("deep", "---\nname: \"Deep work\"\ncolor: 'teal'\nmodel:\n---\ndescription: no\n")
+  expect p.name == "Deep work"
+  expect p.color == Some(Some("teal"))
+  expect p.model == Some(None)
+  expect p.description == Some(None)
+  expect profile_of_file("x", "text").name == "x"
+}

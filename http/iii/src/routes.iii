@@ -1,0 +1,98 @@
+// One route for each observer of `http::on-request`, and which of them a request is for.
+
+/// `target`: as the engine lists the observer. It is asked for again when it is older than `TARGET_AGE`.
+type Route = { id: String, method: String, path: String, public_webhook: Bool, middleware: String[] }
+type Matched = { route: Route, params: Map<String, String> }
+resource Routes = memory<Route>()
+
+enum NotObserved {
+  RouteConflict "HTTP_ROUTE_CONFLICT" { why: String } says "${why}"
+}
+
+/// One call per HTTP request the http worker receives (OPTIONS requests are answered by its CORS layer). Observe it with args { method, path } (plus optional public_webhook and middleware_function_ids) to serve that route: the worker calls the target with the HttpRequest (path template, path_params, query_params, headers, body, and the request_body and response channels), and its return value ({ status_code, headers, body }, or null after streaming to the response channel) is the response. A request without a route gets 404 (405 when the path has routes on other methods); a request the observer's filters reject gets 422. Filters read the request as the server received it: input.method, input.path, input.query_params, input.headers, input.body. Only the http worker calls it.
+export event on_request as "on-request"(
+  method: String,
+  /// The request's path, e.g. `/orders/42`.
+  path: String,
+  query_params: Map<String, String>,
+  headers: Map<String, String>,
+  /// The body parsed as JSON; `null` when it is empty, not JSON, or over the server's body limit.
+  body: Json,
+) for (
+  /// HTTP method of the route (`GET`, `POST`, …), case insensitive.
+  method: String,
+  /// Route template, e.g. `/users/:id` or `/users/{id}`. `:name` segments arrive in `path_params`.
+  path: String,
+  /// Also expose this route on the restricted webhook listener. Explicit opt-in only; the default keeps the route on the normal listener.
+  public_webhook: Bool?,
+  /// Functions run before the target, in list order, after any global middleware. The iii fx tier of the worker that adds the route, if it has one, must allow each of them.
+  middleware_function_ids: String[]?,
+) if false
+joins (id, asked) => {
+  const r = Route { id, method: asked.method.upper(), path: template(asked.path), public_webhook: asked.public_webhook.or(false), middleware: asked.middleware_function_ids.or([]) }
+  add_route(r)
+  Targets.delete(id)
+  log.info("[REGISTERED] Endpoint ${r.method} ${r.path}", { observer: id })
+}
+leaves (id, asked) => {
+  Targets.delete(id)
+  Routes.get(id) ?> { Some(r) => log.info("[UNREGISTERED] Endpoint ${r.method} ${r.path}", { observer: id }), None => {} }
+  Routes.delete(id)
+}
+
+/// `/tasks/{tid}` as `/tasks/:tid`. Only a whole part of the path is a parameter.
+fn template(path: String): String = path.split("/").map(s => s.find_match(r"^\{(?<name>[^{}]+)\}$") ?> { Some(m) => ":${m.name}", None => s }).join("/")
+/// Two routes of one shape would take the same requests, whatever they call their parameters.
+fn shape(r: Route): String = "${r.method}:${r.path.split("/").map(s => if s.starts_with(":") { "{}" } else { s }).join("/")}"
+fn add_route(r: Route): Unit throws NotObserved {
+  Routes.list().find(o => o.id != r.id && shape(o) == shape(r)) ?> {
+    Some(o) => throw RouteConflict { why: "Route '${r.method} ${r.path}' conflicts with already-registered route '${o.method} ${o.path}': routes with identical structure but different path-parameter names are not supported" }
+    None => {}
+  }
+  Routes.set(r.id, r)
+}
+/// The values of the parameters when the path fits. `exact`: for the restricted listener, where an empty part is one too and
+/// fits no parameter.
+fn params_in(template: String, path: String, exact: Bool): Map<String, String>? {
+  const t = template.split("/").filter(s => exact || s != "")
+  const p = path.split("/").filter(s => exact || s != "")
+  if t.len() != p.len() { return None }
+  let all: Map<String, String> = map()
+  for i in 0..t.len() {
+    if t[i].starts_with(":") {
+      if p[i] == "" { return None }
+      all.set(t[i].slice(1, t[i].len()), p[i])
+    } else if t[i] != p[i] { return None }
+  }
+  return Some(all)
+}
+/// The routes that a listener has. `public`: the restricted one, which has only those that ask for it.
+fn routes_of(public: Bool): Route[] = Routes.list().filter(r => !public || r.public_webhook)
+/// The route for a request: of several the one with the fewest parameters.
+fn route_for(method: String, path: String, public: Bool): Matched? {
+  const m = if public { method } else { method.upper() }
+  return routes_of(public).filter(r => r.method == m).flat_map(r => [params_in(r.path, path, public).map(params => Matched { route: r, params })].compact()).min_by(x => x.route.path.split("/").count(s => s.starts_with(":")))
+}
+/// The methods that routes have on this path.
+fn methods_on(path: String, public: Bool): String[] = routes_of(public).filter(r => params_in(r.path, path, public) != None).map(r => r.method).unique().sorted()
+
+fn test_route(id: String, method: String, path: String, public_webhook: Bool = false): Route = Route { id, method, path: template(path), public_webhook, middleware: [] }
+test "which route a request is for" {
+  add_route(test_route("a", "GET", "/items/{id}"))?
+  add_route(test_route("b", "GET", "/items/copy"))?
+  add_route(test_route("c", "POST", "/items/:id", public_webhook: true))?
+  expect add_route(test_route("d", "GET", "/items/:other")) throws RouteConflict
+  add_route(test_route("a", "GET", "/items/:other"))?
+  expect route_for("get", "/items/copy", false)?.route.id == "b"
+  expect route_for("GET", "//items/7/", false)?.params.get("other") == Some("7")
+  expect route_for("GET", "/items/7/x", false) == None
+  expect methods_on("/items/7", false) == ["GET", "POST"]
+  // The restricted listener knows only what asks for it, and takes a path as it is.
+  expect route_for("GET", "/items/7", true) == None
+  expect route_for("post", "/items/7", true) == None
+  expect route_for("POST", "/items/7", true)?.route.id == "c"
+  expect route_for("POST", "/items/7/", true) == None
+  expect route_for("POST", "/items/", true) == None
+  expect methods_on("/items/7", true) == ["POST"]
+  expect template("/a/{b}/{c}d/{}") == "/a/:b/{c}d/{}"
+}

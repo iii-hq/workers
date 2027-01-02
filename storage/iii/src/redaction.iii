@@ -1,0 +1,162 @@
+// The `"__redacted__"` round trip: a stored credential never leaves the worker, and a client that never saw it can still keep it.
+
+const SECRET_FIELDS = ["secret_access_key", "session_token", "credentials_json", "notifications.api_token"]
+/// What `credentials` may hold, and where it goes in the entry.
+const CREDENTIALS = { access_key_id: "access_key_id", secret_access_key: "secret_access_key", session_token: "session_token", credentials_json: "credentials_json", notifications_api_token: "notifications.api_token" }
+
+fn and(j: Json, field: String, value: Json): Json = j ?> {
+  Object(all) => {
+    let next = all
+    next.set(field, value)
+    const whole: Json = next
+    whole
+  }
+  _ => j
+}
+fn at_path(j: Json, path: String): Json? = if path.contains(".") { j.get(path.before(".")).then(c => c.get(path.after("."))) } else { j.get(path) }
+fn text_in(j: Json, path: String): String = at_path(j, path) ?> { Some(Text(s)) => s, _ => "" }
+fn with_path(j: Json, path: String, value: Json): Json {
+  if !path.contains(".") { return j.and(path, value) }
+  const parent = path.before(".")
+  const none: Json = {}
+  return j.and(parent, j.get(parent).or(none).and(path.after("."), value))
+}
+
+/// A malformed reference and a template with a default (`${VAR:hunter2}`) are values, not names of one.
+fn names_a_value(value: String): Bool {
+  const s = value.trim()
+  return reference_in(s) ?> { Named { key: _ } => true, Malformed => false, Literal => s.matches(r"^\$\{[^}:]*:?\}$") && !s.slice(2, s.len()).contains("\${") && s != "\${}" }
+}
+fn is_literal(value: String): Bool = value != "" && value.trim() != REDACTED && !names_a_value(value)
+
+/// An entry without its literal credentials. What is no field of its provider may be one that was misspelled, so it goes too.
+fn redacted(entry: Json): Json {
+  let out = entry
+  for path in SECRET_FIELDS {
+    const v = text_in(out, path)
+    if v != "" && !names_a_value(v) { out = with_path(out, path, REDACTED) }
+  }
+  if entry_keys(provider_in(entry)) == None {
+    for f in fields_of(entry) { if f.key != "provider" { out = out.and(f.key, REDACTED) } }
+    return out
+  }
+  for path in unknown_keys(entry) { out = with_path(out, path, REDACTED) }
+  const endpoint = text_in(out, "endpoint_url")
+  return if has_userinfo(endpoint) { out.and("endpoint_url", without_userinfo(endpoint)) } else { out }
+}
+fn has_userinfo(url: String): Bool = url.trim().matches(r"^[a-zA-Z][a-zA-Z0-9+.-]*:[/\\]*[^/?#\\]*@")
+fn without_userinfo(url: String): String = url.trim().replace_match(r"^(?<scheme>[a-zA-Z][a-zA-Z0-9+.-]*:[/\\]*)[^/?#\\]*@", m => m.scheme)
+
+/// Where a text holds a `${..}` template.
+fn template_paths(j: Json, path: String): String[] throws Never = j ?> {
+  Text(s) => if s.contains("\${") { [path] } else { [] }
+  Object(all) => all.entries().flat_map(e => template_paths(e.value, if path == "" { e.key } else { "${path}.${e.key}" }))
+  _ => []
+}
+fn has_redacted(j: Json): Bool throws Never = j ?> {
+  Text(s) => s.trim() == REDACTED
+  List(all) => all.any(x => has_redacted(x))
+  Object(all) => all.values().any(x => has_redacted(x))
+  _ => false
+}
+
+enum Unfit { Wrong { why: String } says "${why}" }
+fn no_literal(field: String): String {
+  const key = if field == "notifications.api_token" { "notifications_api_token" } else { field }
+  return "`bucket.${field}` holds a literal credential; send it as a secret:// or env:// reference, or in the request's `credentials` (\"credentials\": { \"${key}\": \"…\" })"
+}
+fn credential_path(key: String): String? = key ?> {
+  "access_key_id" | "secret_access_key" | "session_token" | "credentials_json" => Some(key)
+  "notifications_api_token" => Some("notifications.api_token")
+  _ => None
+}
+/// The entry with `credentials` put in. No other key may come this way, so nobody hides a whole entry in it.
+fn with_credentials(entry: Json, credentials: Json): Json throws Unfit {
+  if credentials == null { return entry }
+  credentials ?> { Object(_) => {}, _ => throw Wrong { why: "`credentials` must be an object" } }
+  let out = entry
+  for f in fields_of(credentials) {
+    const path = credential_path(f.key) ?> { Some(p) => p, None => throw Wrong { why: "`credentials.${f.key}` is not a credential field (access_key_id, secret_access_key, session_token, credentials_json, notifications_api_token)" } }
+    if f.value == null { continue }
+    f.value ?> { Text(_) => {}, _ => throw Wrong { why: "`credentials.${f.key}` must be a string" } }
+    out ?> { Object(_) => {}, _ => throw Wrong { why: "`bucket` must be an object" } }
+    if path.contains(".") { out.get(path.before(".")) ?> { Some(Object(_)) => {}, None => {}, _ => throw Wrong { why: "`bucket.${path.before(".")}` must be an object" } } }
+    out = with_path(out, path, f.value)
+  }
+  return out
+}
+type Restored = { entry: Json, fields: String[] }
+/// The stored values again wherever the placeholder stands.
+fn restored(entry: Json, stored: Json?): Restored throws Unfit {
+  let out = entry
+  let fields: String[] = []
+  for path in SECRET_FIELDS {
+    if text_in(out, path).trim() != REDACTED { continue }
+    const value = at_path(stored.or(null), path) ?> { Some(Text(s)) if s.trim() != REDACTED => s, _ => throw Wrong { why: "`${path}` is \"${REDACTED}\" but there is no stored value to keep; send the value" } }
+    out = with_path(out, path, value)
+    fields.push(path)
+  }
+  if has_redacted(out) { throw Wrong { why: "\"${REDACTED}\" is only accepted in secret_access_key, session_token, credentials_json and notifications.api_token" } }
+  return { entry: out, fields }
+}
+
+/// An entry that a caller sent, as it can be used. `kept`: the fields whose value is the stored one, which go only where that
+/// one goes. `templates`: those of them that are `${VAR}` templates.
+type Candidate = { entry: Json, kept: String[], templates: String[] }
+fn candidate_of(sent: Json, credentials: Json?, stored: Json?): Candidate throws Unfit {
+  sent ?> { Object(_) => {}, _ => throw Wrong { why: "`bucket` must be an object" } }
+  let entry = sent
+  // A key that nobody knows was shown as the placeholder, and goes back as it was.
+  let unknown: String[] = []
+  for path in unknown_keys(entry) {
+    const was = at_path(stored.or(null), path)
+    if text_in(entry, path).trim() == REDACTED && was != None { entry = with_path(entry, path, was.or(null)); unknown.push(path) }
+  }
+  check_known(entry, unknown)
+  if has_userinfo(text_in(entry, "endpoint_url")) { throw Wrong { why: "`bucket.endpoint_url` carries credentials (user:password@); put them in access_key_id and secret_access_key" } }
+  CREDENTIAL_PATHS.find(p => is_malformed(text_in(entry, p))) ?> { Some(p) => throw Wrong { why: "`bucket.${p}` ${MALFORMED}" }, None => {} }
+  const templates = template_paths(entry, "")
+  templates.find(p => stored == None || at_path(entry, p) != at_path(stored.or(null), p)) ?> {
+    Some(p) => throw Wrong { why: "`bucket.${p}` is a \${VAR} template; templates read the engine's environment, which nothing gates. Use env://NAME (the secrets worker decides who may read it), or leave the stored template unchanged" }
+    None => {}
+  }
+  SECRET_FIELDS.find(p => is_literal(text_in(entry, p)) && !templates.contains(p)) ?> { Some(p) => throw Wrong { why: no_literal(p) }, None => {} }
+  for f in fields_of(credentials.or(null)) {
+    const text = f.value.string().or("")
+    if text.contains("\${") { throw Wrong { why: "`credentials.${f.key}` holds a \${VAR} template; send the value itself, or env://NAME in `bucket`" } }
+    if is_malformed(text) { throw Wrong { why: "`credentials.${f.key}` ${MALFORMED}" } }
+  }
+  const whole = with_credentials(entry, credentials.or(null))
+  unknown_keys(whole).find(k => !unknown.contains(k)) ?> { Some(k) => throw Wrong { why: "`credentials` sets `${k}`, which is not a ${provider_in(whole)} bucket field" }, None => {} }
+  const back = restored(whole, stored)
+  return { entry: back.entry, kept: back.fields.concat(templates), templates }
+}
+fn check_known(entry: Json, allowed: String[]) throws Unfit {
+  const provider = provider_in(entry)
+  if entry_keys(provider) == None { throw Wrong { why: "`bucket.provider` must be one of s3, r2, gcs, local" } }
+  const unknown = unknown_keys(entry).filter(k => !allowed.contains(k))
+  if unknown.len() > 0 { throw Wrong { why: "`bucket.${unknown.join("`, `bucket.")}` is not a ${provider} bucket field (fields are case-sensitive; see the storage configuration schema)" } }
+}
+
+test "what is a secret and what only names one" {
+  expect names_a_value("secret://DB") && names_a_value("\${DB}") && names_a_value("\${DB:}")
+  expect !names_a_value("\${DB:hunter2}") && !names_a_value("secret:// hunter2") && !names_a_value("hunter2")
+}
+test "a round trip keeps what the client never saw" {
+  const stored: Json = { provider: "s3", region: "x", access_key_id: "AK", secret_access_key: "hunter2", secret_acces_key: "typo", session_token: "\${TOKEN}", endpoint_url: "http://h:9000" }
+  const shown_to_client = redacted(stored)
+  expect text_in(shown_to_client, "secret_access_key") == REDACTED && text_in(shown_to_client, "secret_acces_key") == REDACTED
+  expect text_in(shown_to_client, "session_token") == "\${TOKEN}"
+  const back = candidate_of(shown_to_client, None, Some(stored)) ?> { Ok(c) => c.entry == stored && c.kept == ["secret_access_key", "session_token"], Err(_) => false }
+  expect back
+  expect text_in(redacted({ provider: "s3", region: "x", endpoint_url: "http://u:p@h/x" }), "endpoint_url") == "http://h/x"
+}
+fn why_unfit(entry: Json, credentials: Json?): String = candidate_of(entry, credentials, None) ?> { Ok(_) => "", Err(Wrong { why }) => why }
+test "a caller's entry is refused for what it must not hold" {
+  expect why_unfit({ provider: "s3", region: "x", secret_access_key: "hunter2" }, None).starts_with("`bucket.secret_access_key` holds a literal credential")
+  expect why_unfit({ provider: "s3", region: "\${R}" }, None).contains("is a \${VAR} template")
+  expect why_unfit({ provider: "s3", region: "x", endpoint_url: "https://a:b@h" }, None).contains("carries credentials")
+  expect why_unfit({ provider: "s3", region: "x" }, Some({ bucket: "evil" })).starts_with("`credentials.bucket` is not a credential field")
+  expect why_unfit({ provider: "s3", region: "x" }, Some({ credentials_json: "{}" })).contains("is not a s3 bucket field")
+  expect why_unfit({ provider: "s3", region: "x" }, Some({ secret_access_key: "hunter2" })) == ""
+}

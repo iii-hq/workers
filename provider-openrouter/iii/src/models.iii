@@ -1,0 +1,135 @@
+// The models, as `GET /api/v1/models` describes them: names, limits, prices and what each one can do.
+
+/// Before every name, so that `anthropic/claude-x` does not look like a model of Anthropic's own provider.
+const PREFIX = "openrouter/"
+fn upstream_id(id: String): String = if id.starts_with(PREFIX) { id.slice(PREFIX.len(), id.len()) } else { id }
+/// Some say that they can write nearly their whole window. None does, and what is kept free for it the conversation loses.
+const MOST_OUTPUT = 131072
+
+type Pricing = { input: Float?, output: Float?, cache_read: Float?, cache_write: Float? }
+type SpeedCard = { speed: String, description: String, pricing: Pricing? }
+type Model = {
+  id: String,
+  provider: String,
+  display_name: String?,
+  context_window: Int,
+  max_output_tokens: Int,
+  supports_thinking: Bool,
+  supports_xhigh: Bool?,
+  /// None when the list does not say it.
+  supports_thinking_off: Bool?,
+  reasoning_efforts: { effort: String }[]?,
+  supports_tools: Bool,
+  supports_vision: Bool,
+  supports_cache: Bool?,
+  supports_structured_output: Bool,
+  pricing: Pricing?,
+  speeds: SpeedCard[]?,
+}
+fn words_at(j: Json, path: String): String[] = dig(j, path).or(null).items().map(x => x.string()).compact()
+/// They say dollars for a token, as a text. One of zero is a price too.
+fn for_million(prices: Json, name: String): Float? = dig(prices, name).then(p => p.string()).then(p => p.trim().float()).map(p => p * 1000000.0)
+fn prices_in(j: Json): Pricing? {
+  const p = Pricing { input: for_million(j, "prompt"), output: for_million(j, "completion"), cache_read: for_million(j, "input_cache_read"), cache_write: for_million(j, "input_cache_write") }
+  return if p.input == None && p.output == None { None } else { Some(p) }
+}
+fn model_of(row: Json): Model? {
+  const id = dig_text(row, "id")?
+  const window = dig_count(row, "context_length").filter(n => n > 0).or(32768)
+  const most = dig_count(row, "top_provider.max_completion_tokens").filter(n => n > 0).or(16384)
+  const can = words_at(row, "supported_parameters")
+  const thinks = can.contains("reasoning")
+  const efforts = words_at(row, "reasoning.supported_efforts")
+  const prices = row.get("pricing").or(null)
+  const off = if !thinks { None } else if dig(row, "reasoning.mandatory") == Some(true) { Some(false) } else if efforts.is_empty() { None } else { Some(efforts.contains("none")) }
+  return Some({
+    id: "${PREFIX}${id}",
+    provider: PROVIDER,
+    display_name: dig_text(row, "name"),
+    context_window: window,
+    max_output_tokens: max(min(min(most, window / 2), MOST_OUTPUT), 1),
+    supports_thinking: thinks,
+    supports_xhigh: if thinks { Some(efforts.contains("xhigh")) } else { None },
+    supports_thinking_off: off,
+    reasoning_efforts: if efforts.is_empty() { None } else { Some(efforts.map(effort => ({ effort }))) },
+    supports_tools: can.contains("tools"),
+    supports_vision: words_at(row, "architecture.input_modalities").contains("image"),
+    supports_cache: if for_million(prices, "input_cache_read") == None { None } else { Some(true) },
+    supports_structured_output: can.contains("structured_outputs"),
+    pricing: prices_in(prices),
+  })
+}
+/// It calls functions, writes text, and answers while one waits. Of a batch only the name says that it does not.
+fn is_useful(row: Json): Bool = !dig_text(row, "id").or("").ends_with(":batch") && words_at(row, "supported_parameters").contains("tools") && words_at(row, "architecture.output_modalities").contains("text")
+fn models_of(list: Json): Model[] = list.get("data").or(null).items().filter(is_useful).map(model_of).compact()
+
+/// Refresh the OpenRouter catalog slice from GET /api/v1/models — ids, context windows, pricing, and capabilities all come from the live listing — and reconcile it through the router; returns the model count written.
+export fn refresh_models(): { ok: Bool, count: Int } throws Refusal {
+  const r = resolve()
+  const key = r.credential ?> {
+    Some(ApiKey { key }) => key
+    Some(Oauth { access_token }) => access_token
+    // Somebody took the key away, and its models go with it.
+    None => { reconcile([]); return { ok: true, count: 0 } }
+  }
+  const said = r.api_url.map(u => u.trim()).filter(u => u != "").or(API)
+  const url = url_of(said).then(u => sibling(u, ["/chat/completions"], "models")) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "no models endpoint for the configured api_url: it must end in /chat/completions" } }
+  const models = models_at(url, key).map(models_of).or([])
+  reconcile(models.map(with_speed))
+  look_for_speeds(url, key, models)
+  return { ok: true, count: models.len() }
+}
+
+// ── the faster ones, which the list does not show
+
+/// What was last found of each model: an empty list when it has none. One that could not be looked at keeps it.
+resource Speeds = memory<SpeedCard[]>() aside
+fn with_speed(m: Model): Model = Model { ..m, speeds: Speeds.get(m.id).filter(s => !s.is_empty()) }
+/// How many still look, and whether one found something new.
+type Looking = { lanes: Int, changed: Bool }
+resource Looks = memory<Looking>() aside
+const LANES = 16
+/// Each model has a list of who serves it. That takes a while, so it goes on behind the call, and the router hears again only when
+/// something changed.
+fn look_for_speeds(url: Url, key: String, models: Model[]) {
+  const id = uuid()
+  Looks.set(id, { lanes: LANES, changed: false })
+  for lane in 0..LANES { look_in_lane(id, lane, url, key, models) with { wait: false } }
+}
+fn look_in_lane(id: String, lane: Int, url: Url, key: String, models: Model[]) {
+  for m in models.indexed().filter(m => m.index % LANES == lane) {
+    const found = speeds_at(Url { ..url, path: "${url.path}/${upstream_id(m.value.id)}/endpoints" }, key) ?> { Some(s) => s, None => continue }
+    if Speeds.get(m.value.id) == Some(found) { continue }
+    Speeds.set(m.value.id, found)
+    Looks.get(id) ?> { Some(l) => { Looks.set(id, Looking { ..l, changed: true }) }, None => {} }
+  }
+  const l = Looks.get(id).or({ lanes: 1, changed: false })
+  Looks.set(id, Looking { ..l, lanes: l.lanes - 1 })
+  if l.lanes > 1 { return }
+  Looks.delete(id)
+  if l.changed { reconcile(models.map(with_speed)) ?> { Ok(_) => {}, Err(e) => log.warn("openrouter: reconcile after the speed-tier probe failed", { why: e.message }) } }
+}
+fn speeds_at(url: Url, key: String): SpeedCard[]? {
+  const said = ask({ method: "GET", url, headers: [bearer(key)], body: "" }, 8000) ?> { Ok(s) => s, Err(_) => { return None } }
+  return if is_good(said.head) { json_of(said.body).map(fast_in) } else { None }
+}
+/// Who serves it with priority, at a price of its own. What it cost in the end the answer says.
+fn fast_in(list: Json): SpeedCard[] {
+  const e = dig(list, "data.endpoints").or(null).items().find(e => e.get("service_tier") == Some("priority")) ?> { Some(e) => e, None => { return [] } }
+  return [{ speed: "fast", description: "Routes to the priority endpoint ${e.get("tag").then(t => t.string()).or("priority")}: faster responses at that endpoint's price", pricing: prices_in(e.get("pricing").or(null)) }]
+}
+
+test "a row of the list is a model" {
+  const row: Json = { id: "anthropic/claude-x", name: "Claude X", context_length: 1000000, top_provider: { max_completion_tokens: 943718 }, architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] }, supported_parameters: ["tools", "reasoning"], reasoning: { supported_efforts: ["low", "xhigh"] }, pricing: { prompt: "0.000003", completion: "0.000015", input_cache_read: "0.0000003" } }
+  const list: Json = { data: [row, { id: "a/b:batch", supported_parameters: ["tools"], architecture: { output_modalities: ["text"] } }, { id: "a/c", architecture: { output_modalities: ["text"] } }] }
+  const all = models_of(list)
+  expect all.len() == 1 && all[0].id == "openrouter/anthropic/claude-x" && all[0].max_output_tokens == 131072
+  expect all[0].supports_xhigh == Some(true) && all[0].supports_thinking_off == Some(false) && all[0].supports_cache == Some(true)
+  expect fixed(all[0].pricing.then(p => p.output).or(0.0), 3) == "15.000"
+  expect upstream_id("anthropic/claude-x") == "anthropic/claude-x" && upstream_id(all[0].id) == "anthropic/claude-x"
+}
+test "the faster way is found by its tier" {
+  const list: Json = { data: { endpoints: [{ tag: "a" }, { tag: "anthropic/fast", service_tier: "priority", pricing: { prompt: "0.00001" } }] } }
+  expect fast_in(list)[0].description == "Routes to the priority endpoint anthropic/fast: faster responses at that endpoint's price"
+  expect fast_in({ data: { endpoints: [] } }) == []
+}

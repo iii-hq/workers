@@ -1,0 +1,129 @@
+// What stands in front of every function on the governed port. Whatever is missing, spoiled or written anew ends here, and never at the
+// function that was asked for.
+
+type Context = { msn_id: String?, holder_id: String?, repo_root: String?, worktree_path: String?, mission_rel_path: String?, mission_rel: String?, verdict_token: String? }
+
+const PROMOTES = ["::promote", "::deploy", "::merge", "::publish", "::apply", "::push"]
+fn is_promote(function_id: String): Bool = PROMOTES.any(p => function_id.lower().contains(p))
+
+/// A session on a lease, from before the checks until the call is over.
+type Session = { place: String, id: String, holder: String }
+
+/// Checks a call that came through the governed port, and makes it when the lease, the verdict and the scope of its mission allow it.
+export fn middleware(function_id: String, payload: Json?, context: Context?): Json throws Refusal {
+  const c = context.or(Context {})
+  const root = root_of(c)?
+  const place = lease_place(root)?
+  if rows_at(place) == None { throw denied("LEASE_STORE_CORRUPTED", "lease store corrupted; repair .gitagent/leases.json before promote") }
+  const asked = Asked { function_id, payload, root, place, id: filled(c.msn_id), mission: first_of(c.mission_rel_path, c.mission_rel), token: first_of(c.verdict_token, payload.then(p => p.get("verdict_token")).then(t => t.string())) }
+  return asked.id.then(id => filled(c.holder_id).map(holder => Session { place, id, holder })) ?> { Some(s) => with_session(s, asked), None => checked(asked) }
+}
+fn filled(s: String?): String? = s.filter(x => x != "")
+type Asked = { function_id: String, payload: Json?, root: String, place: String, id: String?, mission: String?, token: String? }
+
+fn with_session(s: Session, a: Asked): Json throws Refusal {
+  const bound = bind(s.place, s.id, a.mission)?
+  using held = held_by(s)? then leave(s)
+  return checked(a)
+}
+fn held_by(s: Session): Bool throws Refusal = acquire(s.place, s.id, s.holder)
+fn leave(s: Session) { release(s.place, s.id, s.holder) ?> { Ok(_) => {}, Err(e) => log.error("the session stays on its lease", { msn_id: s.id, why: e.message }) } }
+
+fn checked(a: Asked): Json throws Refusal {
+  const row = a.id.then(id => lease(a.place, id))
+  const mission = first_of(row.then(r => mission_of(r)), filled(a.mission))
+  if !is_promote(a.function_id) { return in_scope(a, mission) }
+  if row.map(r => r.state()) == Some(DIRTY) { throw denied("LINEAGE_DIRTY", "lineage dirty; re-verify required") }
+  const id = a.id ?> { Some(i) => i, None => throw denied("MSN_ID_MISSING", "promote refused: msn_id required") }
+  check_promote(a.root, id, mission, a.token)?
+  return promoted(a, id, mission)
+}
+/// One promote of a mission at a time.
+fn promoted(a: Asked, id: String, mission: String?): Json throws Refusal {
+  using claim = claimed(a.place, id)? then give_back(a.place, id)
+  return in_scope(a, mission)
+}
+fn claimed(place: String, id: String): Bool throws Refusal {
+  if !transition(place, id, ACTIVE, PROMOTING)? { throw denied("LEASE_NOT_PROMOTABLE", "lease is not in active state; re-verify required") }
+  return true
+}
+fn give_back(place: String, id: String) { transition(place, id, PROMOTING, ACTIVE) ?> { Ok(_) => {}, Err(e) => log.error("the lease stays promoting", { msn_id: id, why: e.message }) } }
+
+fn in_scope(a: Asked, mission: String?): Json throws Refusal {
+  mission.filter(m => a.id != None) ?> { Some(m) => check_scope(a.root, m, a.function_id)?, None => {} }
+  return forwarded(a.function_id, a.payload.or({}))
+}
+fn check_scope(root: String, mission: String, function_id: String) throws Refusal {
+  why_out(root, mission, function_id) ?> {
+    Ok(None) => {}
+    Ok(Some(why)) => throw denied("SCOPE_VIOLATION", why)
+    Err(e) => throw denied("SCOPE_LOAD_FAILED", "mission scope load failed: ${e.message}")
+  }
+}
+fn why_out(root: String, mission: String, function_id: String): String? throws KernelError = out_of_scope(read_manifest(root)?, read_mission(root, mission)?, function_id)
+/// The call itself. What the function says about a failure is passed on.
+fn forwarded(function_id: String, payload: Json): Json throws Refusal = call(function_id, payload) ?> { Ok(v) => v, Err(e) => throw Failed { why: "${e.code}: ${e.message}" } }
+
+/// A repository with a mission, its keys and a token for it.
+fn a_repo(): { root: String, mission: String, token: String } throws FileError | KernelError {
+  const root = "/repo"
+  const mission = ".gitagent/missions/MSN-0175.md"
+  on_disk("${root}/.gitagent/missions").make_folder()
+  on_disk("${root}/.gitagent/foreman").make_folder()
+  on_disk("${root}/.config/gantry").make_folder()
+  on_disk("${root}/${MANIFEST}").write_text(MANIFEST_TEXT)
+  on_disk("${root}/${mission}").write_text(MISSION)
+  on_disk("${root}/${ORG_FILE}").write_text("{\"org_id\":\"demo-org\"}")
+  on_disk("${root}/.config/gantry/pepper-keyring.json").write_text("[{\"org_id\":\"demo-org\",\"pepper_version\":1,\"pepper\":\"demo-pepper\"}]", OWN_FILE)
+  const c = claims_for(root, mission)?
+  return { root, mission, token: a_token(c, now() / 1000 + 3600) }
+}
+fn a_token(c: Claims, exp: Int): String {
+  const p = Payload { schema_version: 1, msn_id: c.msn_id, mission_sha256: c.mission_sha256, findings_digest: c.findings_digest, gate_command: c.gate_command, org_id: c.org_id, pepper_version: 1, exp, nonce: "ab" }
+  const t: Json = { payload: p, hmac: sign(p, "demo-pepper").hex() }
+  return t.text().bytes().base64url()
+}
+fn said(function_id: String, c: Context): String = middleware(function_id, {}, c) ?> { Ok(_) => "called", Err(e) => e.message.before("]").after("[") }
+
+test "a promote needs the token of its mission as it is now" {
+  const r = a_repo()?
+  const c = Context { msn_id: "MSN-0175", worktree_path: r.root, verdict_token: r.token }
+  const place = lease_place(r.root)?
+  expect said("src::promote", { ..c, msn_id: None }) == "MSN_ID_MISSING"
+  expect said("src::promote", { ..c, verdict_token: None }) == "VERDICT_TOKEN_MISSING"
+  expect said("src::promote", c) == "MISSION_REL_MISSING"
+  expect bind(place, "MSN-0175", r.mission)?
+  check_promote(r.root, "MSN-0175", r.mission, r.token)?
+  expect check_promote(r.root, "MSN-0176", r.mission, r.token) throws GantryDenied
+  expect said("other::promote", c) == "SCOPE_VIOLATION"
+  expect lease(place, "MSN-0175").map(x => x.state()) == Some(ACTIVE)
+  expect said("src::promote", { ..c, verdict_token: a_token(claims_for(r.root, r.mission)?, now() / 1000 - 1) }) == "VERDICT_TOKEN_INVALID"
+  expect transition(place, "MSN-0175", ACTIVE, TOMBSTONED)?
+  expect said("src::promote", c) == "LEASE_NOT_PROMOTABLE"
+  expect transition(place, "MSN-0175", TOMBSTONED, DIRTY)?
+  expect said("src::promote", c) == "LINEAGE_DIRTY"
+  expect transition(place, "MSN-0175", DIRTY, ACTIVE)?
+  on_disk("${r.root}/${r.mission}").write_text("${MISSION}\nmore\n")
+  expect said("src::promote", c) == "VERDICT_TOKEN_INVALID"
+  on_disk("${r.root}/${r.mission}").remove()
+  expect said("src::promote", c) == "MISSION_NOT_FOUND"
+  on_disk(place).write_text("{\"leases\": null}")
+  expect said("math::add", c) == "LEASE_STORE_CORRUPTED"
+}
+test "a keyring that others can read is no keyring" {
+  const r = a_repo()?
+  on_disk("${r.root}/.config/gantry/pepper-keyring.json").allow(420)
+  expect check_promote(r.root, "MSN-0175", r.mission, r.token) throws Failed
+}
+test "a session ends with its call, whatever came of it" {
+  const r = a_repo()?
+  const c = Context { msn_id: "MSN-0175", holder_id: "h", worktree_path: r.root, mission_rel_path: r.mission }
+  expect said("other::read", c) == "SCOPE_VIOLATION"
+  const row = lease(lease_place(r.root)?, "MSN-0175")?
+  expect sessions(row) == []
+  expect mission_of(row) == Some(r.mission)
+}
+test "what promotes" {
+  for id in ["a::deploy", "A::Merge-it", "x::push"] { expect is_promote(id) }
+  for id in ["a::read", "deploy::a", "promote"] { expect !is_promote(id) }
+}

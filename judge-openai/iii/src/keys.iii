@@ -1,0 +1,110 @@
+// The key of the settings. `secret://NAME` names one that the `secrets` worker keeps: it is asked for when a call needs it,
+// stays in memory for a while, and is in no log. One that can not be had is an error that says what to do, and the key of
+// the environment never takes its place. The same file is in `judge-openai` and `judge-typesafe`.
+
+const SCHEME = "secret://"
+/// A key is asked for again after this, should the word of its change be lost. One that could not be had sooner.
+const KEY_COUNTS = 300000
+const NO_KEY_COUNTS = 10000
+
+enum NoSecret {
+  /// Nobody knows it, or this worker may not, or nobody answers, or something else went wrong: `why` is its code.
+  NotThere
+  NotAllowed
+  NobodyAnswers
+  NoReference
+  Other { code: String }
+}
+type Secret = { value: String?, missing: NoSecret?, at: Int }
+resource Secrets = memory<Secret>() aside
+
+enum Given { Unset, Literal(String), Named(String), Malformed, Unsupported { scheme: String } }
+fn reading(key: String?): Given {
+  const k = key ?> { Some(k) => k, None => { return Unset } }
+  const scheme = k.trim().find_match(r"^(?<name>[A-Za-z][A-Za-z0-9+.-]*)://") ?> { Some(m) => m.name, None => { return Literal(k) } }
+  if scheme.lower() != "secret" { return Unsupported { scheme } }
+  const name = k.trim().slice(SCHEME.len(), k.trim().len())
+  return if name.matches(r"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$") { Named(name) } else { Malformed }
+}
+/// What somebody has to do. It names the secret, never a value: a reference that is none may be a key somebody pasted.
+fn advice(why: NoSecret, name: String): String = why ?> {
+  NotThere => "secret ${name} not found in the secrets worker; store it there or fix the reference"
+  NotAllowed => "${WORKER} is not allowed to read secret ${name}; add ${WORKER} to the secret's consumers"
+  NobodyAnswers => "secrets worker is not running; start it to resolve ${SCHEME}${name}"
+  NoReference => "api_key holds a malformed secret reference; the name after ${SCHEME} must match ^[A-Za-z_][A-Za-z0-9_.-]{0,127}$"
+  Other { code } => "secrets::resolve failed for secret ${name} (${code})"
+}
+fn because(code: String, message: String): NoSecret {
+  const says = ["SECRET_NOT_FOUND", "SECRET_FORBIDDEN", "INVALID_REFERENCE"].find(w => code.upper() == w || message.contains(w))
+  return says ?> {
+    Some("SECRET_NOT_FOUND") => NotThere
+    Some("SECRET_FORBIDDEN") => NotAllowed
+    Some(_) => NoReference
+    None => if ["FUNCTION_NOT_FOUND", "TIMEOUT", "ENGINE_LOST"].contains(code.upper()) { NobodyAnswers } else { Other { code } }
+  }
+}
+fn ask_for(name: String): Secret {
+  const none = Secret { at: uptime() }
+  return call("secrets::resolve", { ref: "${SCHEME}${name}" }) with { timeout: 3000 } ?> {
+    Ok(v) => v.get("value").then(k => k.string()).filter(k => k != "") ?> { Some(k) => Secret { ..none, value: Some(k) }, None => Secret { ..none, missing: Some(Other { code: "malformed_response" }) } }
+    Err(e) => Secret { ..none, missing: Some(because(e.code, e.message)) }
+  }
+}
+fn secret(name: String): Secret {
+  const last = Secrets.get(name)
+  last.filter(s => uptime() - s.at < (if s.value != None { KEY_COUNTS } else { NO_KEY_COUNTS })) ?> { Some(s) => { return s }, None => {} }
+  const s = ask_for(name)
+  // While the secrets worker is away it changes nothing, so the key that it gave goes on.
+  const kept = if s.missing == Some(NobodyAnswers) { Secrets.get(name).filter(o => o.value != None).map(o => Secret { ..o, at: uptime() }) } else { None }
+  Secrets.set(name, kept.or(s))
+  return kept.or(s)
+}
+
+enum NoKey { Unusable { why: String } says "${why}" }
+/// The key for a call: the one of the settings, or else the one that the environment has.
+fn key_of_settings(configured: String?, own: String?): String? throws NoKey {
+  const k = reading(configured) ?> {
+    Unset => None
+    Literal(k) => Some(k)
+    Malformed => throw Unusable { why: advice(NoReference, "") }
+    // The rest of it may be a key.
+    Unsupported { scheme } => throw Unusable { why: "api_key uses an unsupported ${scheme}:// reference; use ${SCHEME}NAME" }
+    Named(name) => {
+      const s = secret(name)
+      s.missing ?> { Some(why) => throw Unusable { why: advice(why, name) }, None => {} }
+      s.value
+    }
+  }
+  const good = k.map(k => k.trim()).filter(k => k != "")
+  return if good != None { good } else { own.map(k => k.trim()).filter(k => k != "") }
+}
+
+type SecretChanged = { name: String?, ref: String?, .. }
+/// Internal: drop a cached secret:// API key after the secrets worker changed it.
+export fn on_secret_change as "on-secret-change"(
+  output: SecretChanged?,
+  ..
+): { ok: Bool } metadata { internal: true } {
+  const name = output.then(o => if o.name != None { o.name } else { reading(o.ref) ?> { Named(n) => Some(n), _ => None } })
+  name ?> { Some(n) => { Secrets.delete(n) }, None => {} }
+  return { ok: name != None }
+}
+secrets::on-changed ~> on_secret_change
+
+test "a reference is never a key" {
+  expect reading(Some("sk-1")) == Literal("sk-1")
+  expect reading(Some(" SECRET://OPENAI_API_KEY ")) == Named("OPENAI_API_KEY")
+  expect reading(Some("secret://1x")) == Malformed
+  expect reading(Some("secret://a b")) == Malformed
+  expect reading(Some("vault://x")) == Unsupported { scheme: "vault" }
+  expect key_of_settings(Some("secret://"), Some("own")) throws Unusable
+  expect key_of_settings(Some("vault://x"), Some("own")) throws Unusable
+  expect key_of_settings(Some("  "), Some(" own ")) == Some("own")
+  expect key_of_settings(Some("mine"), Some("own")) == Some("mine")
+}
+test "why a secret can not be had" {
+  expect because("secret_not_found", "") == NotThere
+  expect because("handler_error", "SECRET_FORBIDDEN: no") == NotAllowed
+  expect because("function_not_found", "") == NobodyAnswers
+  expect because("X", "secret") == Other { code: "X" }
+}

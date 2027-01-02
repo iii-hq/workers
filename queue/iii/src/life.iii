@@ -1,0 +1,39 @@
+/// What the engine tells when functions or workers come and go.
+type EngineChange = { event: String?, worker_id: String?, .. }
+/// Internal: wake queue deliveries held on an engine change (a target function registering, an engine restart) when functions or workers come and go.
+export fn on_engine_change as "on-engine-change"(output: EngineChange?, ..): { ok: Bool } metadata { internal: true } {
+  const who = output.then(c => c.worker_id)
+  who ?> {
+    Some(id) => output.then(c => c.event) ?> {
+      Some("worker_metadata_updated") => caller_came(id)
+      Some("worker_disconnected") => caller_left(id)
+      _ => {}
+    }
+    None => {}
+  }
+  engine_changed()
+  return { ok: true }
+}
+
+/// The queue worker that is built into the engine serves the same queues.
+fn refuse_beside_the_builtin(): Unit throws QueueError {
+  const workers = call("engine::workers::list", {}) with { timeout: 5000 } ?> { Ok(a) => a.read<WorkersAnswer>(), Err(e) => throw handler_error("failed to query engine::workers::list: ${e.message}") }
+  if workers.map(w => w.workers.any(x => x.id == Some("iii-queue") || x.name == Some("iii-queue"))).or(false) {
+    throw handler_error("cannot start the queue worker: the built-in iii-queue worker is active and serves the same queues. Remove iii-queue from the engine config, then start this worker.")
+  }
+}
+fn start() throws QueueError | FileError | StoreError {
+  refuse_beside_the_builtin()
+  Open.set("", opened())
+  expect_changes()
+  if over_redis() { start_redis() } else if open_as().on_disk {
+    load_store()
+    restore_routes()
+    compact_from_time_to_time() with { wait: false }
+    log.info("queue store ready", { store: "file_based" })
+  } else { log.info("queue store ready; jobs do not survive restarts", { store: "in_memory" }) }
+  offer_older_ids()
+  show_screens()
+  read_from_time_to_time() with { wait: false }
+}
+fn stop() { stop_dispatch() }

@@ -1,0 +1,101 @@
+// The address of an engine, and an invite: an address, `#` and a code.
+
+/// `host[:port]` of an engine URL, in lower case: what a server is known by, and the only part of its address that is shown.
+fn host_of(url: String): String {
+  const scheme = if url.contains("://") { url.before("://") } else { "" }
+  const rest = if url.contains("://") { url.after("://") } else { url }
+  const host = rest.replace_match(r"[/?#][\s\S]*$", "").replace_match(r"^[\s\S]*@", "")
+  const usual = scheme ?> { "wss" => ":443", "ws" => ":80", _ => "" }
+  return (if usual != "" && host.ends_with(usual) { host.slice(0, host.len() - usual.len()) } else { host }).lower()
+}
+
+/// Whether a host is on a network of one's own, as far as its name says.
+fn is_private(host: String): Bool {
+  if host.starts_with("[") {
+    const name = host.after("[").before("]")
+    return groups_of(name) ?> { Some(g) => is_private_v6(g), None => is_private_name(name) }
+  }
+  const name = host.before(":")
+  return numbers_of(name) ?> { Some(n) => is_private_v4(n), None => is_private_name(name) }
+}
+fn is_private_name(name: String): Bool = !name.contains(".") || [".localhost", ".local", ".internal", ".lan", ".home.arpa", ".ts.net"].any(e => name.ends_with(e))
+fn numbers_of(name: String): Int[]? {
+  if !name.matches(r"^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$") { return None }
+  return Some(name.split(".").map(p => p.int().or(0)))
+}
+fn is_private_v4(n: Int[]): Bool {
+  const a = n[0]
+  const b = n[1]
+  // The last is what tailscale and carriers give.
+  return a == 127 || a == 10 || a == 172 && b >= 16 && b < 32 || a == 192 && b == 168 || a == 169 && b == 254 || a == 100 && b >= 64 && b < 128
+}
+/// The eight numbers of an IPv6 address, or None when it is none.
+fn groups_of(name: String): Int[]? {
+  const last = name.split(":").last().or("")
+  const v4 = numbers_of(last)
+  if last.contains(".") && v4 == None { return None }
+  const n = v4.or([])
+  const text = if v4.is_some() { name.slice(0, name.len() - last.len()) + "${hex_of(n, 0)}:${hex_of(n, 2)}" } else { name }
+  const halves = text.split("::")
+  if halves.len() > 2 || !text.contains(":") { return None }
+  const sides = halves.map(h => if h == "" { [] } else { h.split(":") })
+  if sides.any(s => s.any(g => !g.matches(r"^[0-9A-Fa-f]{1,4}$"))) { return None }
+  const front = sides[0]
+  const back = if halves.len() == 2 { sides[1] } else { [] }
+  const gap = 8 - front.len() - back.len()
+  if halves.len() == 1 && gap != 0 || halves.len() == 2 && gap < 1 { return None }
+  let all = front
+  for i in 0..gap { all.push("0") }
+  return Some(all.concat(back).map(g => g.int_of(16).or(0)))
+}
+fn hex_of(n: Int[], i: Int): String = (n[i] * 256 + n[i + 1]).text(16)
+fn is_private_v6(g: Int[]): Bool {
+  // An IPv4 address in the clothes of an IPv6 one.
+  if g.take(5).all(x => x == 0) && g[5] == 65535 {
+    const c = g[6]
+    const d = g[7]
+    return is_private_v4([c / 256, c % 256, d / 256, d % 256])
+  }
+  const a = g[0]
+  return g.take(7).all(x => x == 0) && g[7] == 1 || a >= 64512 && a < 65024 || a >= 65152 && a < 65216
+}
+
+/// Throws why this address can never connect, or must not.
+fn check_url(url: String) throws IdentityError {
+  if !url.matches(r"^wss?://") || host_of(url) == "" { throw Failed { why: "an address starts with wss:// (or ws://) and names a host" } }
+  const rest = url.after("://")
+  if rest.matches(r"[?#]") || rest.before("/").contains("@") { throw Failed { why: "the address carries more than a host and a path" } }
+  const host = host_of(url)
+  if url.starts_with("ws://") && !is_private(host) {
+    throw Failed { why: "ws://${host} sends invites and tokens for anybody on the way to read; use wss:// there. ws:// is for a private network: its addresses, a name without a dot, or one that ends in .local, .internal, .lan, .home.arpa or .ts.net" }
+  }
+}
+
+type Opening = { url: String, code: String }
+fn read_invite(invite: String): Opening throws IdentityError {
+  const text = invite.trim()
+  const code = text.after("#")
+  if !text.contains("#") || !code.starts_with(CODE_PREFIX) { throw Failed { why: "this is not an invite to a team; paste all of it, from ws to the end" } }
+  const url = text.before("#").replace_match("/+$", "")
+  check_url(url)
+  // The server could only say that it does not know the code, and a door in front of it not even that.
+  if !is_code(code) { throw Failed { why: "part of this invite is missing; copy all of it and paste it again" } }
+  return { url, code }
+}
+
+test "a server is known by its host" {
+  const wanted = [{ key: "wss://Team.example.com", value: "team.example.com" }, { key: "wss://team.example.com:443/_iii/ws", value: "team.example.com" }, { key: "ws://10.0.0.4:49200/x", value: "10.0.0.4:49200" }, { key: "ws://h:80", value: "h" }, { key: "ws://h:443", value: "h:443" }, { key: "wss://ana:hunter2@h:1/x?token=hunter2", value: "h:1" }, { key: "team.example.com", value: "team.example.com" }]
+  for e in wanted { expect host_of(e.key) == e.value }
+}
+test "an address that can never connect says why" {
+  for good in ["wss://team.example.com/", "ws://127.0.0.1:49200", "ws://192.168.0.7:49134/x", "ws://100.101.2.3:49134", "ws://[::1]:49134", "ws://[fd7a:115c::1]:49134", "ws://[::ffff:10.0.0.1]:1", "ws://box:49134", "ws://Box.local", "ws://box.tail1234.ts.net:49134"] { check_url(good) }
+  for bad in ["ws://team.example.com", "ws://8.8.8.8:49134", "ws://100.128.0.1", "ws://[2606:4700::1]:80", "ws://[::ffff:8.8.8.8]:1", "ws://notlocal.example", "https://h", "h", "wss://", "wss://a:hunter2@h", "wss://h/?t=hunter2"] {
+    const why = check_url(bad) ?> { Ok(_) => "", Err(e) => e.message }
+    expect why != "" && !why.contains("hunter2")
+  }
+}
+test "an invite is an address and a code" {
+  const code = "idi_" + "1f".repeat(32)
+  expect read_invite(" wss://team.example.com/#${code} \n") == { url: "wss://team.example.com", code }
+  for bad in ["", "wss://h", code, "wss://h#${code.after("_")}", "https://h#${code}", "wss://h#idi_", "wss://h#${code.slice(0, 67)}"] { expect read_invite(bad) throws Failed }
+}

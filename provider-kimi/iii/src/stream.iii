@@ -1,0 +1,61 @@
+// The answer that the router asks for.
+
+/// Stream a Kimi (Moonshot) chat completion: resolve credentials, call the upstream Chat Completions API, and relay AssistantMessageEvent frames to writer_ref.
+export fn stream(
+  writer_ref: Sink<Frame>,
+  /// Stable conversation identity for provider cache affinity.
+  session_id: String?,
+  system_prompt: String?,
+  /// Ordered sections behind `system_prompt` (always forwarded alongside the flat string, which equals the sections joined with "\n\n").
+  system_sections: Section[]?,
+  cache_intent: Json?,
+  model: String,
+  messages: Message[],
+  tools: Callable[]?,
+  response_format: ReplyAs?,
+  thinking_level: Level?,
+  max_output_tokens: Int?,
+  provider_options: Json?,
+  model_meta: Known?,
+  resolution_key: String?,
+  /// Send this call only to an endpoint on this machine, and fail it otherwise (`provider_scaffold::http::require_local`).
+  local_only: Bool?,
+  ..
+): { ok: Bool } throws Refusal misread (why) => InvalidRequest { why: "bad ProviderStreamInput: ${why}" } {
+  // Before the first wait: it can be stopped while it is still being prepared.
+  using run = begin(resolution_key) then finish(run)
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad ProviderStreamInput: ${why}" }, None => {} }
+  conclude(writer_ref, answer(run, { out: writer_ref, session_id, intent: cache_intent.or(null), system_prompt: system_prompt.or(""), model, messages, tools: tools.or([]), response_format, most: max_output_tokens, options: provider_options.or(null), here_only: local_only.or(false) }))
+  return { ok: true }
+}
+type Asked = { out: Sink<Frame>, session_id: String?, intent: Json, system_prompt: String, model: String, messages: Message[], tools: Callable[], response_format: ReplyAs?, most: Int?, options: Json, here_only: Bool }
+
+type Body = {
+  model: String,
+  max_tokens: Int,
+  messages: Row[],
+  stream: Bool,
+  stream_options: { include_usage: Bool },
+  tools: Tool[]?,
+  response_format: { type: String }?,
+  prompt_cache_key: String?,
+}
+/// Prepares the call, and lets it run. What it gives is the last frame, and None when nobody wants one any more.
+///
+/// How much it thinks each model decides by itself, so the level is not told to it.
+fn answer(run: Run, x: Asked): Frame? {
+  const a = access_for(x.model, x.most, x.here_only) ?> { Ok(a) => a, Err(CannotAsk { last }) => { return Some(last) } }
+  const warnings = if x.response_format.then(r => r.schema) == None { [] } else { ["response_format json_schema degraded to json_object: Moonshot supports json_object mode only"] }
+  const body = Body {
+    model: x.model,
+    max_tokens: a.max_tokens.or(MOST_TOKENS),
+    messages: rows_in_turn(x.messages, x.system_prompt),
+    stream: true,
+    stream_options: { include_usage: true },
+    tools: tools_of(x.tools),
+    response_format: x.response_format.map(_ => ({ type: "json_object" })),
+    prompt_cache_key: cache_key(x.options, x.intent, x.session_id),
+  }
+  if is_stopped(run) { return None }
+  return relay(run, asking(x.out, x.model, a, body, warnings))
+}

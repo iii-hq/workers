@@ -1,0 +1,204 @@
+// What the agent writes, as it writes it, in the thread: with Slack's streams, or with a message that is edited where a
+// workspace has no streams. Each entry of the transcript is a message of its own, because a stream only grows, so what is
+// said after a function call can not go on in the one before it.
+//
+// All that changes the answer of a session is done under `turn("session ..")`, one after the other, and the entry's revision
+// says what is older than what Slack has.
+
+/// A message of a session's transcript.
+type Spoken = {
+  role: String,
+  content: Json[]?,
+  /// When it was written or finished, epoch ms. A replay of the store keeps it.
+  timestamp: Int,
+  ..
+}
+fn text_of(m: Spoken): String = m.content.or([]).filter(b => text_in(b, "type") == Some("text")).flat_map(b => [text_in(b, "text")].compact()).join("")
+
+/// The turn that a session runs, as the harness told it.
+type Running = { turn_id: String, started_at: Int }
+resource Turns = memory<Running>() aside
+/// What Slack has of an entry that is not the current one. `ts` only of a message that can still be edited.
+type Sent = { ts: String?, start: Int, text: String, revision: Int }
+/// The answers of a turn. `ts` is the message that grows now, and `start` where in the entry's text it begins: a long answer
+/// goes on in another message.
+type Reply = {
+  channel: String,
+  thread_ts: String,
+  /// Slack wants both of them for a stream in a channel, and neither in a direct message.
+  user: String?,
+  team: String?,
+  entry_id: String,
+  earlier: Map<String, Sent>,
+  ts: String?,
+  /// The message is edited, and no stream.
+  edited: Bool,
+  start: Int,
+  text: String,
+  revision: Int,
+}
+resource Replies = memory<Reply>() aside
+
+/// Without a turn that is known, as after a restart in the middle of one, this is how old a message of the present may be.
+const RECENT = 60000
+/// The store tells every message of every session again when it loads, and an old answer can be rewritten late. Neither
+/// belongs in the thread once more.
+fn is_current(session_id: String, written_at: Int): Bool = written_at >= Turns.get(session_id).map(t => t.started_at).or(now() / 1000 * 1000 - RECENT)
+
+fn first_reply(t: Target, entry_id: String): Reply {
+  const direct = t.channel.starts_with("D")
+  return Reply {
+    channel: t.channel, thread_ts: t.thread_ts, user: if direct { None } else { t.recipient_user_id }, team: if direct { None } else { t.team },
+    entry_id, earlier: map(), edited: false, start: 0, text: "", revision: 0,
+  }
+}
+/// One state of an entry. `revision` is 0 for its first.
+fn show_reply(session_id: String, entry_id: String, m: Spoken, revision: Int) throws Failed {
+  const text = text_of(m)
+  if text.trim() == "" { return }
+  const known = Replies.get(session_id) ?> { Some(r) => r.entry_id == entry_id || r.earlier.has(entry_id), None => false }
+  if !known && !is_current(session_id, m.timestamp) { return }
+  using lock = turn("session ${session_id}") then lock.give()
+  let r = Replies.get(session_id) ?> { Some(r) => r, None => session_target(session_id) ?> { Some(t) => first_reply(t, entry_id), None => { return } } }
+  if r.entry_id != entry_id {
+    // Two entries that are written within a few milliseconds can come the wrong way round, so an earlier one can still have
+    // words to bring. It goes on where it stopped.
+    const before = r.earlier.get(entry_id)
+    if before ?> { Some(s) => revision <= s.revision || !grows(s, text), None => false } { return }
+    end_stream(r)
+    r = turned_to(r, entry_id, before)
+  }
+  Replies.set(session_id, r)
+  // Older than what Slack has.
+  if r.ts != None && revision != 0 && revision <= r.revision { return }
+  // A stream takes nothing back, so what was rewritten is not said a second time.
+  if !(r.ts != None && r.edited) && !text.starts_with(r.text) {
+    log.warn("assistant text rewritten mid-stream; skipping append", { session_id })
+  } else {
+    deliver(session_id, mut r, text)
+  }
+  r.revision = max(r.revision, revision)
+  Replies.set(session_id, r)
+}
+/// The same answer with another entry as the current one. `before`: what Slack has of that one.
+fn turned_to(r: Reply, entry_id: String, before: Sent?): Reply {
+  let earlier = r.earlier
+  earlier.delete(entry_id)
+  // A stream that was ended takes no more. An edited message does.
+  earlier.set(r.entry_id, Sent { ts: if r.edited { r.ts } else { None }, start: r.start, text: r.text, revision: r.revision })
+  const next = before.or(Sent { start: 0, text: "", revision: 0 })
+  // Without a message of its own to go on in, the rest opens one.
+  return Reply { ..r, entry_id, earlier, ts: next.ts, edited: next.ts != None, start: if next.ts != None { next.start } else { next.text.len() }, text: next.text, revision: next.revision }
+}
+/// Whether this says more of an earlier entry than Slack has. Only an edited message takes what was rewritten.
+fn grows(s: Sent, text: String): Bool = if text.starts_with(s.text) { text.len() > s.text.len() } else { s.ts != None }
+
+/// Brings Slack up to this text, in as many messages as it takes. What reached Slack is kept after each step, so the next
+/// revision goes on from there when one was refused.
+fn deliver(session_id: String, mut r: Reply, text: String) throws Failed {
+  while true {
+    if r.ts == None {
+      start_stream(r) ?> {
+        Ok(ts) => { r.ts = Some(ts); r.edited = false }
+        Err(e) => {
+          log.warn("startStream failed; using chat.update fallback", { why: e.message })
+          const end = message_end(text, r.start, r.start)
+          const posted = as_bot("chat.postMessage", { channel: r.channel, thread_ts: r.thread_ts, markdown_text: part(text, r.start, r.start, end) })
+          r.ts = Some(ts_of(posted, "chat.postMessage"))
+          r.edited = true
+          r.text = text.slice(0, end)
+        }
+      }
+      Replies.set(session_id, r)
+    }
+    const ts = r.ts.or("")
+    const end = message_end(text, r.start, if r.edited { r.start } else { r.text.len() })
+    if r.edited {
+      if r.text != text.slice(0, end) { as_bot("chat.update", { channel: r.channel, ts, markdown_text: part(text, r.start, r.start, end) }) }
+    } else {
+      const more = part(text, r.start, r.text.len(), end)
+      if more != "" { as_bot("chat.appendStream", { channel: r.channel, ts, chunks: [{ type: "markdown_text", text: more }] }) }
+    }
+    r.text = text.slice(0, end)
+    Replies.set(session_id, r)
+    if end == text.len() { return }
+    end_stream(r)
+    r.ts = None
+    r.edited = false
+    r.start = end
+    Replies.set(session_id, r)
+  }
+}
+fn start_stream(r: Reply): String throws Failed = ts_of(as_bot("chat.startStream", { channel: r.channel, thread_ts: r.thread_ts, recipient_user_id: r.user, recipient_team_id: r.team }), "chat.startStream")
+fn ts_of(answer: Json, method: String): String throws Failed = text_in(answer, "ts") ?> { Some(t) => t, None => throw Failed { why: "${method}: missing ts" } }
+fn end_stream(r: Reply) { if r.ts != None && !r.edited { try_as_bot("chat.stopStream", { channel: r.channel, ts: r.ts }) } }
+
+/// Slack refuses a message, or a stream as a whole, above 12,000 characters. Past the first number a message ends with its
+/// line, and at the second it ends anyway. The rest is room for a code fence and for what Slack escapes.
+const LINE_END_FROM = 10000
+const MOST_CHARS = 11000
+/// Where the message ends that begins at `start`: at the end of the text, or where the answer goes on in another one. Never
+/// before `sent`, which Slack has.
+fn message_end(text: String, start: Int, sent: Int): Int {
+  if text.len() - start <= LINE_END_FROM { return text.len() }
+  const from = max(after_chars(text, start, LINE_END_FROM), sent)
+  const limit = max(after_chars(text, start, MOST_CHARS), from)
+  const room = text.slice(from, limit)
+  return room.index_of("\n") ?> {
+    Some(line) => from + line + 1
+    None if limit == text.len() => limit
+    None => room.last_index_of(" ") ?> { Some(space) => from + space + 1, None => limit }
+  }
+}
+fn after_chars(text: String, start: Int, n: Int): Int {
+  let at = start
+  for i in 0..n {
+    if at >= text.len() { return text.len() }
+    at += width(text.byte(at))
+  }
+  return at
+}
+/// A piece of the text as Slack gets it, in the message that begins at `start`: a block of code that is cut in two is closed
+/// in the one and opened again in the next.
+fn part(text: String, start: Int, from: Int, end: Int): String {
+  const open = if from == start && in_code(text.slice(0, start)) { "```\n" } else { "" }
+  const before = text.slice(0, end)
+  const close = if end < text.len() && in_code(before) { if before.ends_with("\n") { "```" } else { "\n```" } } else { "" }
+  return "${open}${text.slice(from, end)}${close}"
+}
+fn in_code(text: String): Bool = text.lines().count(l => l.trim_start().starts_with("```")) % 2 == 1
+
+/// The turn is over, so its last stream ends, and with it the status of the thread.
+fn finish_reply(session_id: String) {
+  using lock = turn("session ${session_id}") then lock.give()
+  const r = Replies.get(session_id) ?> { Some(r) => r, None => { return } }
+  Replies.delete(session_id)
+  end_stream(r)
+  try_as_bot("assistant.threads.setStatus", { channel_id: r.channel, thread_ts: r.thread_ts, status: "" })
+}
+/// The same without a word to Slack, when there is no bot to say it.
+fn forget_reply(session_id: String) {
+  using lock = turn("session ${session_id}") then lock.give()
+  Replies.delete(session_id)
+}
+
+test "a long answer goes on in another message" {
+  expect message_end("short", 0, 0) == 5
+  const line = "${"a".repeat(99)}\n"
+  expect message_end(line.repeat(150), 0, 0) == 10100
+  expect message_end("é".repeat(12000), 0, 0) == 22000
+  expect message_end("${"a".repeat(10500)} ${"b".repeat(2000)}", 0, 0) == 10501
+  expect message_end(line.repeat(150), 0, 10950) == 11000
+}
+test "a block of code is closed and opened again" {
+  const text = "```\none\ntwo\n```\nend"
+  expect part(text, 0, 0, 8) == "```\none\n```"
+  expect part(text, 8, 8, text.len()) == "```\ntwo\n```\nend"
+  expect part(text, 0, 4, 7) == "one\n```"
+}
+test "an earlier entry that has more to say" {
+  expect grows(Sent { start: 0, text: "hel", revision: 1 }, "hello")
+  expect !grows(Sent { start: 0, text: "hello", revision: 1 }, "hello")
+  expect !grows(Sent { start: 0, text: "abc", revision: 1 }, "xyz")
+  expect grows(Sent { ts: Some("1"), start: 0, text: "abc", revision: 1 }, "xyz")
+}

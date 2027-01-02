@@ -1,0 +1,97 @@
+// What is common to all transforms: JSON as one text, pointers into it, and errors that say what to do.
+
+/// Every failure of this worker. `why` is for the model that called.
+enum Failed {
+  Failed "invocation_failed" { why: String } says "handler error: ${why}"
+  Unreadable "invocation_failed" { why: String } says "serialization error: ${why}"
+}
+
+/// A value has one text: without spaces, and the names of an object in their order.
+fn written(j: Json): String throws Never = j ?> {
+  Object(all) => "{${all.entries().map(e => "${quoted(e.key)}:${written(e.value)}").join(",")}}"
+  List(all) => "[${all.map(x => written(x)).join(",")}]"
+  Text(s) => quoted(s)
+  Int(_) | Float(_) => number_text(j)
+  _ => j.text()
+}
+fn quoted(s: String): String {
+  const j: Json = s
+  return j.text()
+}
+/// `1.0` stays apart from `1`, as two kinds of numbers.
+fn number_text(j: Json): String = if is_whole(j) { j.text() } else { float_text(j.float().or(0.0)) }
+/// A whole number that fits into 64 bits, with a sign or without.
+fn is_whole(j: Json): Bool {
+  const t = j.text()
+  return t.matches(r"^-?\d+$") && t != "-0" && t.decimal().map(d => fits(d)).or(false)
+}
+fn fits(d: Decimal): Bool = d >= "-9223372036854775808".decimal().or(0) && d <= "18446744073709551615".decimal().or(0)
+/// As Rust writes it: an exponent without a plus or a zero before it, and none down to a hundred-thousandth.
+fn float_text(x: Float): String {
+  const t = "${x}"
+  if !t.contains("e") { return if t.contains(".") { t } else { "${t}.0" } }
+  const digits = t.before("e").replace(".", "")
+  if t.ends_with("e-05") { return if digits.starts_with("-") { "-0.0000${digits.slice(1, digits.len())}" } else { "0.0000${digits}" } }
+  return "${t.before("e")}e${t.after("e").replace("+", "").replace("-0", "-")}"
+}
+fn is_same(a: Json, b: Json): Bool = written(a) == written(b)
+/// The text of a value: a string is its own.
+fn text_of(j: Json): String = j.string().or(written(j))
+fn size_of(j: Json): Int = text_of(j).char_count()
+
+fn kind_of(j: Json): String = j ?> {
+  Null => "null"
+  Bool(_) => "boolean"
+  Int(_) | Float(_) => "number"
+  Text(_) => "string"
+  List(_) => "array"
+  Object(_) => "object"
+}
+/// The names of a pointer, without its escapes. None when it is none.
+fn names_in(pointer: String): String[]? {
+  if pointer == "" { return Some([]) }
+  if !pointer.starts_with("/") { return None }
+  return Some(pointer.slice(1, pointer.len()).split("/").map(t => t.replace("~1", "/").replace("~0", "~")))
+}
+/// What a JSON pointer selects. `""` is the whole value.
+fn pointed(j: Json, pointer: String): Json? {
+  let at = j
+  for name in names_in(pointer)? {
+    at = at ?> {
+      Object(all) => all.get(name)?
+      List(all) => {
+        const i = name.find_match(r"^(0|[1-9]\d{0,9})$").then(m => m.text.int())?
+        if i >= all.len() { return None }
+        all[i]
+      }
+      _ => { return None }
+    }
+  }
+  return Some(at)
+}
+fn keys_of(j: Json): String = j ?> { Object(all) => all.keys().join(", "), _ => kind_of(j) }
+
+fn failed(why: String): Failed = Failed { why }
+/// A value of the wrong kind. Of an object it names the fields: mostly the answer of a function was piped on as it came, and
+/// one field of it was meant.
+fn needs(name: String, what: String, got: Json): Failed = failed(got ?> {
+  Object(all) if !all.is_empty() => "${name} needs ${what} but got an object with keys: ${keys_of(got)} — insert a fp::get step before this one to select the field"
+  _ => "${name} needs ${what} (got ${kind_of(got)})"
+})
+fn list_of(name: String, value: Json): Json[] throws Failed = value ?> { List(all) => all, _ => throw needs(name, "an array value", value) }
+
+test "a value has one text" {
+  expect written("{ \"b\": [1, 1.0, 1.50, 1e3], \"a\": \"\\u00e9\" }".json()?) == "{\"a\":\"é\",\"b\":[1,1.0,1.5,1000.0]}"
+  expect !is_same(1, "1.0".json()?)
+  expect is_whole("18446744073709551615".json()?) && !is_whole("18446744073709551616".json()?)
+}
+test "pointers" {
+  const j: Json = { a: [{ "x/y": 1, "m~n": 2 }], "": 3 }
+  expect pointed(j, "") == Some(j)
+  expect pointed(j, "/a/0/x~1y") == Some(1)
+  expect pointed(j, "/a/0/m~0n") == Some(2)
+  expect pointed(j, "/") == Some(3)
+  expect pointed(j, "/a/00") == None
+  expect pointed(j, "/a/1") == None
+  expect pointed(j, "a") == None
+}

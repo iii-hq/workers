@@ -1,0 +1,9 @@
+// The input and the output of this program, where the editor speaks: the one place that stands for what iii does not have yet.
+
+enum NoPipe { NoPipe { why: String } says "${why}" }
+/// The next line that the editor wrote, without its end. None when it closed its side.
+fn next_line(): String? throws NoPipe { throw NoPipe { why: "iii-acp: this build is written in iii, which cannot read from standard input or write to standard output yet; use the Rust build in an editor" } }
+/// One whole line for the editor. Nothing else may ever be written there.
+fn put_line(text: String): Bool = false
+/// Ends this program, as the editor is gone.
+fn end_program() { log.info("stdin closed") }

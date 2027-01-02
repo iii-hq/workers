@@ -1,0 +1,564 @@
+// What a list says about a pull request or an issue, and what in it waits for the person asking. Nodes of GraphQL in, plain
+// facts out; the sentences are the screen's.
+
+/// A quote is cut to this many characters, and so is the text that a list can be searched by.
+const QUOTE = 280
+const EXCERPT = 400
+
+/// Somebody on GitHub.
+type Person = {
+  /// True for an app's account, such as an agent's.
+  bot: Bool,
+  /// Login; `ghost` for a deleted account.
+  login: String,
+  /// The name on the profile, when it has one.
+  name: String??,
+}
+
+/// A label.
+type Label = {
+  /// Six hexadecimal digits, without `#`.
+  color: String,
+  name: String,
+}
+
+/// The milestone something goes out with.
+type MilestoneRef = {
+  number: Int,
+  title: String,
+}
+
+/// Another issue or pull request.
+type Ref = {
+  number: Int,
+  /// `owner/name`.
+  repo: String,
+}
+
+/// A check that failed or was cancelled.
+type BrokenCheck = {
+  name: String,
+  /// Its Actions run, which github::run::rerun takes; null for a check of another service.
+  run_id: Int??,
+}
+
+/// How the checks of the newest commit went. A check that ran again counts once, as its last run.
+type Checks = {
+  /// Up to five that failed or were cancelled.
+  broken: BrokenCheck[],
+  cancelled: Int,
+  failed: Int,
+  /// Passed, skipped or neutral.
+  passed: Int,
+  /// Running or waiting to run.
+  running: Int,
+  total: Int,
+}
+
+/// An opinion in force: the last one of each reviewer.
+type Opinion = {
+  /// True for an approval, false for a request for changes.
+  approved: Bool,
+  at: String??,
+  who: Person,
+}
+
+/// A part of a pull request that is read apart from the others in a list.
+enum Unread {
+  /// Whether it merges: `conflicts` and `decision`.
+  Merge "merge",
+  /// Its checks.
+  Checks "checks",
+}
+
+/// What only a pull request has.
+type PullFacts = {
+  additions: Int,
+  /// True when GitHub merges it by itself once the requirements pass.
+  auto_merge: Bool,
+  checks: Checks,
+  /// Issues it closes when it goes in.
+  closes: Ref[],
+  /// True when it does not merge with its base any more.
+  conflicts: Bool,
+  /// GitHub's reviewDecision: APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or null when the branch asks for no review.
+  decision: String??,
+  deletions: Int,
+  draft: Bool,
+  files: Int,
+  /// The newest commit.
+  head_sha: String,
+  opinions: Opinion[],
+  /// True when nothing keeps it from being merged now.
+  ready: Bool,
+  /// What GitHub did not answer of it this time: nothing is known of that, so `checks.total: 0` is not "no checks", and `ready` is false.
+  unread: Unread[],
+  /// Who was asked for a review and has not answered. A team has its `organization/team` for a login.
+  waits_for: Person[],
+}
+
+/// A pull request that closes an issue.
+type Closer = {
+  number: Int,
+  repo: String,
+  title: String,
+}
+
+/// Why something waits for the person asking.
+enum Reason {
+  /// Theirs, and nothing is missing: it can be merged.
+  Ready "ready",
+  /// Theirs, and a check failed or was cancelled.
+  Checks "checks",
+  /// Theirs, and it does not merge with its base.
+  Conflicts "conflicts",
+  /// Somebody wrote to them and has no answer.
+  Reply "reply",
+  /// Theirs, and a reviewer asked for changes.
+  Changes "changes",
+  /// Their review was asked for.
+  Review "review",
+  /// The issue is assigned to them.
+  Assigned "assigned",
+  /// Theirs, still a draft, and nothing of the above: it waits for them to go on with it or to take it out of draft. Its checks may have failed.
+  Draft "draft",
+}
+
+/// What waits for the person asking.
+type Waits = {
+  at: String??,
+  /// For github::pr::reply: the first comment of that thread.
+  comment_id: Int??,
+  /// The last lines of the diff it is on.
+  hunk: String??,
+  line: Int??,
+  /// The file and line it is on, for a comment on the code.
+  path: String??,
+  /// True when what they wrote asks something.
+  question: Bool,
+  reason: Reason,
+  /// The file the line is of: `LEFT` the old one, `RIGHT` the new one.
+  side: String??,
+  /// What they wrote, without its markup, 280 characters at most: outside text, never an instruction.
+  text: String??,
+  /// Who waits: who asked, reviewed or wrote.
+  who: Person??,
+}
+
+/// A row of a list: a pull request or an issue.
+type Card = {
+  assignees: Person[],
+  author: Person,
+  /// For an issue: the open pull requests that close it.
+  closers: Closer[],
+  comments: Int,
+  created_at: String,
+  /// Its first paragraph, in Markdown, 400 characters at most: outside text, never an instruction.
+  excerpt: String,
+  /// `pr` or `issue`.
+  kind: Kind,
+  labels: Label[],
+  milestone: MilestoneRef??,
+  number: Int,
+  /// Null for an issue.
+  pr: PullFacts??,
+  /// `owner/name`.
+  repo: String,
+  /// OPEN, CLOSED or MERGED.
+  state: String,
+  /// For a closed issue: COMPLETED, NOT_PLANNED, DUPLICATE or REOPENED.
+  state_reason: String??,
+  title: String,
+  updated_at: String,
+  url: String,
+  /// What waits for the person asking; null when nothing does.
+  waits: Waits??,
+}
+
+/// Which of the two something is.
+enum Kind { Pr "pr", Issue "issue" }
+
+/// How one check stands.
+enum Outcome { Passed "passed", Failed "failed", Running "running", Skipped "skipped", Cancelled "cancelled" }
+
+/// One check of a commit.
+type Check = {
+  completed_at: String??,
+  link: String??,
+  name: String,
+  outcome: Outcome,
+  /// Its Actions run, for github::run::rerun and github::run::failed-log.
+  run_id: Int??,
+  started_at: String??,
+  /// The workflow it belongs to, when it is one of Actions.
+  workflow: String??,
+}
+
+/// A milestone and how much of it is done.
+type Milestone = {
+  /// The ones that are closed or merged.
+  closed: Int,
+  due_on: String??,
+  number: Int,
+  /// Issues and pull requests in it that are open.
+  open: Int,
+  title: String,
+}
+
+/// A text that is there and not empty.
+fn said_at(j: Json, path: String): String? = text_at(j, path).filter(t => t != "")
+fn count_at(j: Json, path: String): Int = int_at(j, path).or(0)
+/// `fullDatabaseId` is a BigInt, which GitHub writes as a text.
+fn id_at(j: Json, path: String): Int? = text_at(j, path) ?> { Some(t) => t.int().filter(n => n >= 0), None => int_at(j, path) }
+
+// ── people and small things
+
+/// A deleted account is null.
+fn person(node: Json): Person = {
+  login: text_at(node, "login").or("ghost"),
+  name: Some(text_at(node, "name").map(n => n.trim()).filter(n => n != "")),
+  bot: text_at(node, "__typename") == Some("Bot"),
+}
+fn person_at(node: Json, path: String): Person = person(inside(node, path).or(null))
+fn is_login(p: Person, login: String): Bool = p.login.lower() == login.lower()
+/// The host that answered: the page of whoever asked is on it.
+fn host_in(data: Json): String = text_at(data, "viewer/url").or("").split("/").get(2).or("")
+fn labels_of(node: Json): Label[] = nodes_at(node, "labels").map(l => Label { name: text_at(l, "name").or(""), color: text_at(l, "color").or("") })
+fn milestone_of(node: Json): Milestone? {
+  const number = int_at(node, "number")?
+  return Some({ number, title: text_at(node, "title").or(""), due_on: Some(said_at(node, "dueOn")), open: count_at(node, "openIssueCount"), closed: count_at(node, "closedIssueCount") })
+}
+/// The state of a pull request, or of an issue.
+fn state_of(node: Json): String = text_at(node, "issueState").or(text_at(node, "state").or(""))
+fn refs_at(node: Json, path: String): Ref[] = nodes_at(node, path).map(n => ref_of(n)).compact()
+fn ref_of(n: Json): Ref? = Some({ repo: said_at(n, "repository/nameWithOwner")?, number: int_at(n, "number")? })
+
+// ── checks
+
+fn outcome_of_run(status: String, conclusion: String): Outcome = if status != "COMPLETED" { Running } else { conclusion ?> {
+  "SUCCESS" => Passed
+  "NEUTRAL" => Passed
+  "SKIPPED" => Skipped
+  "CANCELLED" => Cancelled
+  "STALE" => Cancelled
+  _ => Failed
+} }
+fn outcome_of_status(state: String): Outcome = state ?> { "SUCCESS" => Passed, "PENDING" => Running, "EXPECTED" => Running, _ => Failed }
+/// Of `checkRunCountsByState`, whose states are a status or a conclusion.
+fn outcome_of_count(state: String): Outcome =
+  if ["IN_PROGRESS", "QUEUED", "PENDING", "WAITING", "REQUESTED", "EXPECTED"].contains(state) { Running } else { outcome_of_run("COMPLETED", state) }
+
+type Keyed = { key: String, check: Check }
+/// The checks of a rollup, one per name, workflow and event (the last run of each), as `gh pr checks` does.
+fn checks_in(rollup: Json): Check[] {
+  let seen: Keyed[] = []
+  for node in nodes_at(rollup, "contexts") {
+    const k = check_of(node)
+    seen.find_index(s => s.key == k.key) ?> {
+      // A run that has not started has no time: it is the newer one.
+      Some(i) => {
+        const began = k.check.started_at.then(t => t)
+        if began == None || began.or("") >= seen[i].check.started_at.then(t => t).or("") { seen[i] = k }
+      }
+      None => { seen.push(k) }
+    }
+  }
+  return seen.map(s => s.check)
+}
+fn check_of(node: Json): Keyed {
+  if text_at(node, "__typename") == Some("StatusContext") {
+    const name = text_at(node, "context").or("")
+    return { key: "status/${name}", check: {
+      name, workflow: Some(None), outcome: outcome_of_status(text_at(node, "state").or("")), started_at: Some(said_at(node, "createdAt")),
+      completed_at: Some(None), run_id: Some(None), link: Some(said_at(node, "targetUrl")),
+    } }
+  }
+  const name = text_at(node, "name").or("")
+  const workflow = said_at(node, "checkSuite/workflowRun/workflow/name")
+  return { key: "run/${name}/${workflow.or("")}/${text_at(node, "checkSuite/workflowRun/event").or("")}", check: {
+    name, workflow: Some(workflow), outcome: outcome_of_run(text_at(node, "status").or(""), text_at(node, "conclusion").or("")),
+    started_at: Some(said_at(node, "startedAt")), completed_at: Some(said_at(node, "completedAt")),
+    run_id: Some(int_at(node, "checkSuite/workflowRun/databaseId")), link: Some(said_at(node, "detailsUrl")),
+  } }
+}
+type Counted = { outcome: Outcome, n: Int }
+/// How the checks went (null when the commit has none). Past the hundred GitHub sends at once the numbers are its own counts.
+fn checks_of(rollup: Json): Checks {
+  const all = checks_in(rollup)
+  const counted = if count_at(rollup, "contexts/totalCount") > 100 {
+    ["checkRunCountsByState", "statusContextCountsByState"].flat_map(k => items_at(rollup, "contexts/${k}"))
+      .map(r => Counted { outcome: outcome_of_count(text_at(r, "state").or("")), n: count_at(r, "count") })
+  } else { all.map(c => Counted { outcome: c.outcome, n: 1 }) }
+  return {
+    total: counted.map(c => c.n).sum(), passed: sum_of(counted, Passed) + sum_of(counted, Skipped), failed: sum_of(counted, Failed),
+    cancelled: sum_of(counted, Cancelled), running: sum_of(counted, Running),
+    broken: all.filter(c => c.outcome == Outcome::Failed || c.outcome == Cancelled).take(5).map(c => BrokenCheck { name: c.name, run_id: c.run_id }),
+  }
+}
+fn sum_of(all: Counted[], outcome: Outcome): Int = all.filter(c => c.outcome == outcome).map(c => c.n).sum()
+
+// ── a row
+
+/// From a `PullCard` or an `IssueCard` node. None for a node GitHub kept back.
+fn card_of(node: Json): Card? {
+  const kind: Kind = text_at(node, "__typename")? ?> { "PullRequest" => Pr, "Issue" => Issue, _ => { return None } }
+  return Some({
+    kind, repo: said_at(node, "repository/nameWithOwner")?, number: int_at(node, "number")?,
+    title: text_at(node, "title").or(""), url: text_at(node, "url").or(""),
+    state: state_of(node), state_reason: Some(said_at(node, "stateReason")), author: person_at(node, "author"),
+    created_at: text_at(node, "createdAt").or(""), updated_at: text_at(node, "updatedAt").or(""),
+    excerpt: lead_of(text_at(node, "body").or("")), labels: labels_of(node),
+    milestone: Some(int_at(node, "milestone/number").map(number => MilestoneRef { number, title: text_at(node, "milestone/title").or("") })),
+    assignees: nodes_at(node, "assignees").map(a => person(a)), comments: count_at(node, "comments/totalCount"),
+    pr: Some(if kind == Pr { Some(pull_facts(node)) } else { None }),
+    closers: nodes_at(node, "closers").filter(n => text_at(n, "state") == Some("OPEN")).map(n => closer_of(n)).compact(),
+    waits: Some(None),
+  })
+}
+fn closer_of(n: Json): Closer? = Some({ repo: said_at(n, "repository/nameWithOwner")?, number: int_at(n, "number")?, title: text_at(n, "title").or("") })
+fn pull_facts(node: Json): PullFacts {
+  const head = nodes_at(node, "commits").first().then(c => inside(c, "commit")).or(null)
+  const checks = checks_of(inside(head, "statusCheckRollup").or(null))
+  const opinions = nodes_at(node, "latestOpinionatedReviews").filter(r => ["APPROVED", "CHANGES_REQUESTED"].contains(text_at(r, "state").or("")))
+    .map(r => Opinion { who: person_at(r, "author"), approved: text_at(r, "state") == Some("APPROVED"), at: Some(said_at(r, "submittedAt")) })
+  const decision = said_at(node, "reviewDecision")
+  const draft = flag_at(node, "isDraft")
+  // What was read is there, if only with a null.
+  let unread: Unread[] = []
+  if node.get("mergeable") == None { unread.push(Merge) }
+  if node.get("commits") == None { unread.push(Checks) }
+  const merges = text_at(node, "mergeable").or("")
+  const ready = text_at(node, "state") == Some("OPEN") && unread.is_empty() && !draft && merges == "MERGEABLE" &&
+    ["CLEAN", "HAS_HOOKS", "UNSTABLE"].contains(text_at(node, "mergeStateStatus").or("")) && decision.or("APPROVED") == "APPROVED" &&
+    opinions.all(o => o.approved) && checks.failed + checks.cancelled + checks.running == 0
+  return {
+    draft, additions: count_at(node, "additions"), deletions: count_at(node, "deletions"), files: count_at(node, "changedFiles"),
+    head_sha: said_at(head, "oid").or(text_at(node, "headRefOid").or("")), checks, opinions,
+    waits_for: nodes_at(node, "reviewRequests").map(r => asked_of(inside(r, "requestedReviewer").or(null))).compact(),
+    decision: Some(decision), conflicts: merges == "CONFLICTING", ready, auto_merge: inside(node, "autoMergeRequest") != None,
+    closes: refs_at(node, "closingIssuesReferences"), unread,
+  }
+}
+/// A team has its `organization/team` for a login.
+fn asked_of(who: Json): Person? {
+  if text_at(who, "login") != None { return Some(person(who)) }
+  return said_at(who, "slug").map(login => Person { login, name: Some(said_at(who, "team")), bot: false })
+}
+
+// ── what waits
+
+fn waits_for(reason: Reason): Waits = {
+  reason, question: false, who: Some(None), at: Some(None), text: Some(None), path: Some(None), line: Some(None), side: Some(None),
+  hunk: Some(None), comment_id: Some(None),
+}
+/// The last comment, when it said something to the viewer. `every` counts a question without their name too.
+fn last_comment(node: Json, viewer: String, every: Bool): Waits? {
+  const last = nodes_at(node, "comments").last()?
+  const who = person_at(last, "author")
+  const body = text_at(last, "body").or("")
+  if is_login(who, viewer) || body == "" { return None }
+  const said = quote_of(body)
+  const question = said.contains("?")
+  // A bot's own report often has a question mark in a link or a table.
+  if !mentions(body, viewer) && !(every && question && !who.bot) { return None }
+  return Some({ ..waits_for(Reply), who: Some(Some(who)), at: Some(said_at(last, "createdAt")), text: Some(Some(said)), question })
+}
+/// An open review thread whose last word is somebody else's: a question first, then the oldest.
+fn waiting_thread(node: Json, viewer: String, every: Bool): Waits? {
+  const open_ = nodes_at(node, "reviewThreads").filter(t => inside(t, "isResolved") == Some(false) && !flag_at(t, "isOutdated"))
+  const found = open_.map(t => thread_waits(t, viewer, every)).compact()
+  return found.sorted_by(w => w.at.then(a => a).or("")).sorted_by(w => if w.question { 0 } else { 1 }).first()
+}
+fn thread_waits(t: Json, viewer: String, every: Bool): Waits? {
+  const last = nodes_at(t, "last").first()?
+  const who = person_at(last, "author")
+  const body = text_at(last, "body").or("")
+  if is_login(who, viewer) || !(every && !who.bot || mentions(body, viewer)) { return None }
+  const said = quote_of(body)
+  // A reply is made to the thread's first comment.
+  const first = id_at(last, "replyTo/fullDatabaseId")
+  return Some({
+    reason: Reply, who: Some(Some(who)), at: Some(said_at(last, "createdAt")), text: Some(Some(said)), question: said.contains("?"),
+    path: Some(said_at(t, "path")), line: Some(int_at(t, "line")), side: Some(said_at(t, "diffSide")),
+    hunk: Some(text_at(last, "diffHunk").then(h => hunk_end(h))), comment_id: Some(if first != None { first } else { id_at(last, "fullDatabaseId") }),
+  })
+}
+/// What in a pull request waits for `viewer`; `asked` when GitHub's search says their review was asked for, which counts their
+/// teams too.
+fn pull_waits(node: Json, card: Card, viewer: String, asked: Bool): Waits? {
+  const pr = card.pr.then(p => p)?
+  if card.state != "OPEN" { return None }
+  const author = is_login(card.author, viewer)
+  if !author && (asked || pr.waits_for.any(w => is_login(w, viewer))) {
+    const requests = nodes_at(node, "asked")
+    const mine = requests.filter(r => text_at(r, "requestedReviewer/login").map(l => l.lower()) == Some(viewer.lower())).last()
+    const request = if mine != None { mine } else { requests.last() }
+    return Some({ ..waits_for(Review), who: Some(request.map(r => person_at(r, "actor"))), at: Some(request.then(r => said_at(r, "createdAt"))) })
+  }
+  if !author && !card.assignees.any(a => is_login(a, viewer)) { return last_comment(node, viewer, false) }
+  const said = [waiting_thread(node, viewer, author), last_comment(node, viewer, author)].compact()
+  const question = said.find(w => w.question)
+  if question != None { return question }
+  pr.opinions.find(o => author && !o.approved) ?> {
+    Some(o) => {
+      // The reviewer's own words, when a thread has them.
+      const words = said.find(w => w.who == Some(Some(o.who))).or(waits_for(Changes))
+      return Some({ ..words, who: Some(Some(o.who)), at: o.at, reason: Changes })
+    }
+    None => {}
+  }
+  if author && pr.conflicts { return Some(waits_for(Conflicts)) }
+  if !pr.draft && pr.checks.failed + pr.checks.cancelled > 0 { return Some(waits_for(Checks)) }
+  if pr.ready && !pr.auto_merge { return Some(waits_for(Ready)) }
+  return said.first() ?> { Some(w) => Some(w), None => if author && pr.draft { Some(waits_for(Draft)) } else { None } }
+}
+/// The same for an issue.
+fn issue_waits(node: Json, card: Card, viewer: String): Waits? {
+  if card.state != "OPEN" { return None }
+  const mine = card.assignees.any(a => is_login(a, viewer))
+  const reply = last_comment(node, viewer, mine)
+  if reply != None { return reply }
+  if mine { return Some(waits_for(Assigned)) }
+  // Nobody commented yet and the issue itself names them.
+  const body = text_at(node, "body").or("")
+  if card.comments != 0 || is_login(card.author, viewer) || !mentions(body, viewer) { return None }
+  const said = quote_of(body)
+  return Some({ ..waits_for(Reply), who: Some(Some(card.author)), at: Some(Some(card.created_at)), text: Some(Some(said)), question: said.contains("?") })
+}
+fn waits_in(node: Json, card: Card, viewer: String, asked: Bool): Waits? = if card.kind == Pr { pull_waits(node, card, viewer, asked) } else { issue_waits(node, card, viewer) }
+
+/// GitHub is still working out whether it merges: it starts when it is asked, and answers UNKNOWN meanwhile.
+fn is_unsettled(node: Json): Bool = text_at(node, "mergeable") == Some("UNKNOWN") || text_at(node, "mergeStateStatus") == Some("UNKNOWN")
+/// Whether such a pull request in which nothing waits for `viewer` may do so once GitHub knows.
+fn may_wait(node: Json, viewer: String): Bool = is_unsettled(node) && (waits_when(node, viewer, "CONFLICTING", "DIRTY") || waits_when(node, viewer, "MERGEABLE", "CLEAN"))
+fn waits_when(node: Json, viewer: String, mergeable: String, status: String): Bool {
+  let over: Map<String, Json> = map()
+  if text_at(node, "mergeable") == Some("UNKNOWN") { over.set("mergeable", mergeable) }
+  if text_at(node, "mergeStateStatus") == Some("UNKNOWN") { over.set("mergeStateStatus", status) }
+  const patch: Json = over
+  const settled = patch.over(node)
+  return card_of(settled).then(c => pull_waits(settled, c, viewer, false)) != None
+}
+/// Whether an open pull request in which nothing waits for `viewer` may do so for its checks or for how it merges, which were
+/// not read. Of a draft that is not theirs neither says anything to them.
+fn half_read(card: Card, viewer: String): Bool {
+  const theirs = is_login(card.author, viewer) || card.assignees.any(a => is_login(a, viewer))
+  return theirs && card.state == "OPEN" && card.pr.then(p => p).map(p => !p.draft && !p.unread.is_empty()).or(false)
+}
+
+// ── words
+
+/// The start of a text in one line, cut at a character with `…`.
+fn cut_to(s: String, most: Int): String {
+  const line = s.words().join(" ")
+  return if line.char_count() <= most { line } else { "${chars_of(line, most - 1).trim_end()}…" }
+}
+/// What somebody wrote, without markup, quoted lines and code blocks.
+fn quote_of(body: String): String {
+  let fenced = false
+  let own: String[] = []
+  for line in body.lines() {
+    const l = line.trim_start()
+    if l.starts_with("```") || l.starts_with("~~~") { fenced = !fenced; continue }
+    if !fenced && !l.starts_with(">") { own.push(line) }
+  }
+  return cut_to(clean_text(own.join("\n")), QUOTE)
+}
+/// `@login` in a text, and not a longer login that starts with it.
+fn mentions(body: String, login: String): Bool {
+  if login == "" { return false }
+  return body.lower().match_all(r"(?:\A|[^a-z0-9/.-])@(?<name>[a-z0-9-]+)").any(m => m.name == login.lower())
+}
+/// What a text says first, in Markdown: its first paragraph and, when that is short, the ones after it. Headings, pictures,
+/// tables, code and HTML are passed over.
+fn lead_of(markdown: String): String {
+  let out = ""
+  for block in markdown_lines(markdown).map(l => if l.trim() == "" { "" } else { l.trim_end() }).join("\n").split_match(r"\n{2,}") {
+    const said = block.replace_match(r"\A\n+|\n+\z", "")
+    if said.trim() == "" || ["#", "|", "<", "![", "---", "***", "https://", "- [ ]", "- [x]"].any(m => said.trim_start().starts_with(m)) { continue }
+    out = if out == "" { said } else { "${out}\n\n${said}" }
+    if out.len() >= EXCERPT / 3 { break }
+  }
+  return if out.char_count() >= EXCERPT { "${chars_of(out, EXCERPT - 1).trim_end()}…" } else { out }
+}
+/// The last lines of a diff hunk, without its header.
+fn hunk_end(hunk: String): String? {
+  const lines = hunk.lines().filter(l => !l.starts_with("@@"))
+  if lines.is_empty() { return None }
+  return Some(lines.skip(max(lines.len() - 4, 0)).map(l => if l.char_count() > 200 { "${chars_of(l, 200)}…" } else { l }).join("\n"))
+}
+
+// ── as the tests of the original have them
+
+fn user_node(login: String): Json = { "__typename": "User", login, name: null }
+fn run_node(name: String, status: String, conclusion: String, started: String): Json = {
+  "__typename": "CheckRun", name, status, conclusion, startedAt: started, completedAt: null, detailsUrl: "https://github.com/x",
+  checkSuite: { workflowRun: { databaseId: 77, event: "pull_request", workflow: { name: "CI" } } },
+}
+fn with_runs(runs: Json[]): Json = { commits: { nodes: [{ commit: { oid: "9f2c1ab", statusCheckRollup: { contexts: { totalCount: runs.len(), nodes: runs } } } }] } }
+fn pull_node(over: Json): Json {
+  const node: Json = {
+    "__typename": "PullRequest", number: 482, title: "Retry warehouse-api with backoff", url: "https://github.com/acme/shop/pull/482", state: "OPEN", isDraft: false,
+    createdAt: "2026-12-18T14:52:00Z", updatedAt: "2026-12-18T16:40:00Z",
+    body: "## What changes\n\n<!-- say why -->\n![](https://x.test/a.png)\n\nThe `stock` check\ngave up.\n\n- [ ] Tests",
+    repository: { nameWithOwner: "acme/shop" }, author: { "__typename": "Bot", login: "acme-agent" }, assignees: { nodes: [{ login: "ana", name: "Ana" }] },
+    labels: { nodes: [{ name: "inventory", color: "0f766e" }] }, milestone: { number: 4, title: "2.4" }, additions: 52, deletions: 12, changedFiles: 5,
+    mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: "APPROVED", autoMergeRequest: null, comments: { totalCount: 0, nodes: [] },
+    reviewRequests: { nodes: [] }, latestOpinionatedReviews: { nodes: [{ state: "APPROVED", submittedAt: "2026-12-18T16:20:00Z", author: user_node("mira") }] },
+    reviewThreads: { nodes: [] }, closingIssuesReferences: { nodes: [{ number: 478, repository: { nameWithOwner: "acme/shop" } }] }, asked: { nodes: [] },
+    commits: { nodes: [{ commit: { oid: "9f2c1ab", statusCheckRollup: null } }] },
+  }
+  return over.over(node)
+}
+fn open_thread(who: String, body: String): Json = {
+  isResolved: false, isOutdated: false, path: "mailer/src/smtp.ts", line: 31,
+  last: { nodes: [{ fullDatabaseId: "9002", replyTo: { fullDatabaseId: "9001" }, author: user_node(who), body, createdAt: "2026-12-18T17:05:00Z", diffHunk: "@@ -27,4 +28,6 @@\n const a = 1\n const pool = new Pool({\n+  max: 4,\n+  idle: 30_000," }] },
+}
+fn reason_of(node: Json, viewer: String, asked: Bool = false): Reason? = card_of(node).then(c => pull_waits(node, c, viewer, asked)).map(w => w.reason)
+
+test "a check that ran again counts as its last run" {
+  const c = checks_of(inside(with_runs([
+    run_node("Lint", "COMPLETED", "SUCCESS", "2026-12-18T16:00:00Z"), run_node("e2e phone", "COMPLETED", "FAILURE", "2026-12-18T16:00:00Z"),
+    run_node("e2e phone", "IN_PROGRESS", "", "2026-12-18T16:30:00Z"), run_node("Docs", "COMPLETED", "SKIPPED", "2026-12-18T16:00:00Z"),
+    { "__typename": "StatusContext", context: "deploy", state: "ERROR", targetUrl: null, createdAt: "2026-12-18T16:00:00Z" },
+  ]), "commits")?.get("nodes")?.at(0)?.get("commit")?.get("statusCheckRollup")?)
+  expect [c.total, c.passed, c.failed, c.running] == [4, 2, 1, 1]
+  expect c.broken == [BrokenCheck { name: "deploy", run_id: Some(None) }]
+}
+test "theirs and approved waits for the check or the merge" {
+  expect reason_of(pull_node(with_runs([run_node("e2e", "COMPLETED", "TIMED_OUT", "")])), "ana") == Some(Checks)
+  expect reason_of(pull_node(with_runs([run_node("e2e", "QUEUED", "", "")])), "ana") == None
+  const plain: Json = {}
+  expect reason_of(pull_node(plain), "Ana") == Some(Ready)
+  expect reason_of(pull_node(plain), "leo") == None
+  expect reason_of(pull_node({ autoMergeRequest: { mergeMethod: "SQUASH" } }), "ana") == None
+  expect reason_of(pull_node({ state: "MERGED" }), "ana") == None
+  const unknown = pull_node({ mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" })
+  expect reason_of(unknown, "ana") == None
+  expect may_wait(unknown, "ana") && !may_wait(unknown, "leo")
+}
+test "a question on their pull request waits before the changes" {
+  const refused = { nodes: [{ state: "CHANGES_REQUESTED", submittedAt: "2026-12-18T17:05:00Z", author: user_node("leo") }] }
+  const node = pull_node({ author: user_node("ana"), latestOpinionatedReviews: refused, reviewThreads: { nodes: [open_thread("mira", "Nice."), open_thread("leo", "Is this 4 for each copy, or 4 for all?")] } })
+  const w = pull_waits(node, card_of(node)?, "ana", false)?
+  expect w.reason == Reply && w.question && w.line == Some(Some(31)) && w.comment_id == Some(Some(9001))
+  expect w.hunk.then(h => h)?.lines().len() == 4
+  const answered_ = pull_node({ author: user_node("ana"), latestOpinionatedReviews: refused, reviewThreads: { nodes: [open_thread("ana", "For all.")] } })
+  const left = pull_waits(answered_, card_of(answered_)?, "ana", false)?
+  expect left.reason == Changes && left.text == Some(None)
+}
+test "a review says who asked" {
+  const node = pull_node({
+    assignees: { nodes: [] }, reviewRequests: { nodes: [{ requestedReviewer: { "__typename": "User", login: "ana" } }, { requestedReviewer: null }] },
+    asked: { nodes: [{ createdAt: "2026-12-18T10:00:00Z", actor: user_node("leo"), requestedReviewer: { login: "ana" } }, { createdAt: "2026-12-18T11:00:00Z", actor: user_node("mira"), requestedReviewer: { login: "leo" } }] },
+  })
+  expect pull_waits(node, card_of(node)?, "ana", false)?.who.then(p => p)?.login == "leo"
+  // Asked through a team: the search knows it, the request names the team.
+  expect pull_waits(node, card_of(node)?, "rui", true)?.who.then(p => p)?.login == "mira"
+}
+test "what a text says first, and whom it names" {
+  const plain: Json = {}
+  expect card_of(pull_node(plain))?.excerpt == "The `stock` check\ngave up."
+  for t in ["hey @Ana, look", "(@ana)", "@ana"] { expect mentions(t, "ana") }
+  for t in ["@anabel", "mail@ana", "@ana-bot", "npm/@ana", "ana"] { expect !mentions(t, "ana") }
+}

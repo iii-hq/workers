@@ -1,0 +1,30 @@
+// The settings.
+
+config "Workflow" {
+  /// Default wait guard for a parked pending call before the sweep resolves it with an error. Milliseconds.
+  default_pending_timeout_ms: Int = 1800000,
+  /// Cron expression (6-field) for the pending-call expiry sweep. The one structural field: a change replaces the `cron::on-tick` observer live.
+  sweep_expression: String = "0 * * * * *",
+  /// RPC timeout for `engine::*` and generic `iii.call` dispatch. Milliseconds.
+  dispatch_timeout_ms: Int = 30000,
+  /// Maximum number of retry attempts per node before the sweep marks it failed. Hot-applies via config-cell swap (not structural).
+  max_node_retries: U32 = 1,
+  /// Append the workflow orchestration guidance to every agent system prompt except node sessions and the kit's workflow profile, via the harness `pre-generate` hook. On by default; turn it off to shrink prompts (the harness's `# Granted functions` catalog still advertises the `workflow::*` ids). Hot-applies — the worker binds or unbinds the hook on change.
+  inject_guidance: Bool = true,
+  /// Live node sessions a run may hold at once when its `workflow::start` omits `max_concurrency`; start writes it into the run's definition, so a change reaches new runs only. At least 1. Unset means the available parallelism of the host running the worker minus 2, between 1 and 16.
+  default_max_concurrency: Workers?,
+}
+type Workers = U32 where it >= 1
+
+resource Cpu = folder("/sys/devices/system/cpu") read
+/// How many processors this machine has, from a list as `0-3,8`. Only Linux says it in a file; elsewhere it is 1.
+fn processors(): Int = Cpu.at("online").read_text() ?> { Ok(t) => max(1, count_processors(t)), Err(e) => 1 }
+fn count_processors(list: String): Int = list.trim().split(",").map(r => {
+  const first = r.before("-").int()
+  const last = r.split("-").last().then(x => x.int())
+  return first.then(a => last.map(b => b - a + 1)).or(0)
+}).sum()
+/// How many sessions a run has at once that does not say it.
+fn usual_concurrency(): Int = config.default_max_concurrency.map(n => int(n)).or((processors() - 2).clamp(1, 16))
+
+test "a list of processors" { expect count_processors("0-3,8\n") == 5 }

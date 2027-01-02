@@ -1,0 +1,176 @@
+// The Antigravity CLI, `agy`: where it is, what it sees of this computer, and what its words mean.
+
+const PROVIDER = "antigravity"
+const WORKER = "provider-antigravity"
+const NAME = "Antigravity (CLI)"
+/// The official installer (macOS and Linux). It puts agy in ~/.local/bin.
+const INSTALL = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+
+/// The home folder: agy is looked for in it, and has its own folder there.
+resource Home = folder(env "HOME", "/")
+/// Each answer has an empty folder of its own there, for as long as it takes.
+resource Temporary = folder(env "TMPDIR", "/tmp")
+/// What the system says of itself, such as its name.
+resource System = folder("/proc/sys/kernel") read
+
+fn home_path(): String = env("HOME").filter(h => h != "").or("/")
+/// agy's own folder.
+fn agy_folder(): File = Home.at(".gemini/antigravity-cli")
+fn host(): String = System.at("hostname").read_text() ?> { Ok(name) => name.trim(), Err(_) => env("HOSTNAME").or("") }
+
+// ── where it is
+
+/// Empty, or an absolute path: another one would depend on where the worker was started.
+type AgyPath = String where it.len() <= 4096 && it.matches("^$|^/")
+/// Set up the Antigravity CLI.
+config "Antigravity" metadata { ui_form: "provider-antigravity" } {
+  /// Absolute path to agy. Leave empty to find it on its own.
+  agy_bin: AgyPath = "",
+}
+fn config_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or(WORKER)
+
+enum FoundBy { Setting "setting", Env "env", Home_ "home", Path "path" }
+type Agy = { path: String, source: FoundBy }
+fn agy(): Agy = find_agy(config.agy_bin, env("AGY_BIN"), Home.at(".local/bin/agy").exists())
+fn bin(): String = agy().path
+/// The saved setting, then AGY_BIN, then where the installer puts it, and then `agy` on PATH. `in_home`: it is there.
+fn find_agy(saved: String, said: String?, in_home: Bool): Agy {
+  if saved.trim() != "" { return { path: from_here(saved.trim()), source: Setting } }
+  const named = said.or("").trim()
+  if named != "" { return { path: from_here(named), source: Env } }
+  return if in_home { { path: "${without_end(home_path())}/.local/bin/agy", source: Home_ } } else { { path: "agy", source: Path } }
+}
+/// A turn runs agy in a folder of its own, so a relative path starts where the worker runs. A name alone is for PATH.
+fn from_here(path: String): String = if path.starts_with("/") || !path.contains("/") { path } else { "${without_end(env("PWD").or(""))}/${if path.starts_with("./") { path.slice(2, path.len()) } else { path }}" }
+fn without_end(path: String): String = path.replace_match(r"/+\.?$", "")
+
+// ── what it sees
+
+/// All that agy gets of this worker's environment: home, locale and temp, the keyring, the ways to sign in that its docs list,
+/// and the way to the network. `III_*` and other secrets stay out.
+fn agy_env(): Map<String, String> {
+  const all = [
+    { name: "HOME", value: env("HOME") }, { name: "PATH", value: env("PATH") }, { name: "USER", value: env("USER") },
+    { name: "LOGNAME", value: env("LOGNAME") }, { name: "LANG", value: env("LANG") }, { name: "LC_ALL", value: env("LC_ALL") },
+    { name: "LC_CTYPE", value: env("LC_CTYPE") }, { name: "TERM", value: env("TERM") }, { name: "TMPDIR", value: env("TMPDIR") },
+    { name: "SHELL", value: env("SHELL") }, { name: "XDG_CONFIG_HOME", value: env("XDG_CONFIG_HOME") },
+    { name: "XDG_CACHE_HOME", value: env("XDG_CACHE_HOME") }, { name: "XDG_DATA_HOME", value: env("XDG_DATA_HOME") },
+    { name: "XDG_RUNTIME_DIR", value: env("XDG_RUNTIME_DIR") }, { name: "DBUS_SESSION_BUS_ADDRESS", value: env("DBUS_SESSION_BUS_ADDRESS") },
+    { name: "GEMINI_API_KEY", value: env("GEMINI_API_KEY") }, { name: "GOOGLE_GEMINI_BASE_URL", value: env("GOOGLE_GEMINI_BASE_URL") },
+    { name: "AGY_ADC_AUTH", value: env("AGY_ADC_AUTH") }, { name: "GOOGLE_CLOUD_PROJECT", value: env("GOOGLE_CLOUD_PROJECT") },
+    { name: "GOOGLE_CLOUD_LOCATION", value: env("GOOGLE_CLOUD_LOCATION") }, { name: "GOOGLE_CLOUD_QUOTA_PROJECT", value: env("GOOGLE_CLOUD_QUOTA_PROJECT") },
+    { name: "GOOGLE_APPLICATION_CREDENTIALS", value: env("GOOGLE_APPLICATION_CREDENTIALS") },
+    { name: "HTTP_PROXY", value: env("HTTP_PROXY") }, { name: "HTTPS_PROXY", value: env("HTTPS_PROXY") },
+    { name: "ALL_PROXY", value: env("ALL_PROXY") }, { name: "NO_PROXY", value: env("NO_PROXY") },
+    { name: "http_proxy", value: env("http_proxy") }, { name: "https_proxy", value: env("https_proxy") },
+    { name: "all_proxy", value: env("all_proxy") }, { name: "no_proxy", value: env("no_proxy") },
+    { name: "SSL_CERT_FILE", value: env("SSL_CERT_FILE") }, { name: "SSL_CERT_DIR", value: env("SSL_CERT_DIR") },
+    { name: "NODE_EXTRA_CA_CERTS", value: env("NODE_EXTRA_CA_CERTS") }, { name: "CURL_CA_BUNDLE", value: env("CURL_CA_BUNDLE") },
+    { name: "REQUESTS_CA_BUNDLE", value: env("REQUESTS_CA_BUNDLE") },
+  ]
+  let out: Map<String, String> = map()
+  for v in all { v.value ?> { Some(value) => { out.set(v.name, value) }, None => {} } }
+  return out
+}
+
+// ── what a failure means
+
+enum ErrorKind { AuthExpired "auth_expired", RateLimited "rate_limited", ContextOverflow "context_overflow", Transient "transient", Permanent "permanent" }
+/// agy did not do it. `message` is for the person who chats.
+enum AgyError { AgyFailed { message: String, kind: ErrorKind } says "${message}" }
+
+/// Its words for a spent quota (agy 1.5.22). Not "quota exceeded": Google also says that for the limits of a minute, after which
+/// agy tries again by itself.
+const QUOTA = r"(?i)quota reached|individual quota|upgrade your subscription|exhausted your quota|quota exhausted|usage limit reached"
+const TOO_OFTEN = r"(?i)\b429\b|RESOURCE_EXHAUSTED|rate.?limit|too many requests"
+const SIGNED_OUT = r"(?i)UNAUTHENTICATED|\b401\b|auth(entication)? required|not signed in|not logged in|please sign in|sign in again|log ?in again|interactive login"
+const TOO_LONG = r"(?i)context (window|length)|too many tokens|prompt is too long"
+const BAD_REQUEST = r"(?i)(invalid|unknown|unsupported) model|unknown flag|flag provided but not defined|unknown command"
+/// `passes`: what nobody knows is worth another try.
+fn kind_of(text: String, passes: Bool): ErrorKind {
+  // The quota of a subscription is not there again in seconds, and the router tries `rate_limited` again.
+  if text.find_match(QUOTA) != None { return Permanent }
+  if text.find_match(TOO_OFTEN) != None { return RateLimited }
+  if text.find_match(SIGNED_OUT) != None { return AuthExpired }
+  if text.find_match(TOO_LONG) != None { return ContextOverflow }
+  return if text.find_match(BAD_REQUEST) != None || !passes { Permanent } else { Transient }
+}
+
+/// Why agy does not start, for the person who chats: what is wrong, on which machine, and what to do.
+fn setup_error(e: Failure, host: String): String = e.code ?> {
+  "no_program" => "The Antigravity CLI is not installed on ${host} (${e.message}). Install it there with `${INSTALL}`, or set the agy path in Settings > Antigravity."
+  "can_not_run" => e.message
+  _ => "${e.message} on ${host}; set the agy path in Settings > Antigravity or AGY_BIN"
+}
+
+// ── signing in, for a person at a terminal
+
+/// The command as somebody pastes it into a shell.
+fn login_command(bin: String, version: String?): String {
+  const a = shell_word(bin)
+  return if version.map(too_old).or(false) { "${a} update && ${a} login" } else { "${a} login" }
+}
+/// `agy login`, `agy logout` and `agy login --status` came with 1.5.28. One whose version is not three numbers is asked.
+fn too_old(version: String): Bool {
+  let n: Int[] = []
+  for part in version.split_match(r"[.\- ]") { part.int() ?> { Some(x) => { n.push(x) }, None => break } }
+  return n.len() >= 3 && (n[0] < 1 || n[0] == 1 && (n[1] < 5 || n[1] == 5 && n[2] < 28))
+}
+fn shell_word(word: String): String = if word.matches(r"^[A-Za-z0-9_./-]+$") { word } else { "'${word.replace("'", "'\\''")}'" }
+
+// ── running it for an answer
+
+const KEPT = 4096
+/// The last bytes of a text, and never half of a character.
+fn end_of_text(text: String): String {
+  let from = max(text.len() - KEPT, 0)
+  while from < text.len() && text.byte(from) >= 128 && text.byte(from) < 192 { from += 1 }
+  return text.slice(from, text.len())
+}
+type Version = { version: String?, error: String? }
+fn version_of(bin: String): Version {
+  return output_of({ bin, args: ["--version"], env: agy_env(), folder: home_path() }, 5000) ?> {
+    Ok(o) => if o.ok { { version: Some(o.out.trim()).filter(v => v != "") } } else { { error: Some("Command failed: ${bin} --version\n${o.err}") } }
+    Err(TookTooLong) => { error: Some("Command failed: ${bin} --version\n") }
+    Err(e) => { error: Some(e.message) }
+  }
+}
+/// How `agy ..` ended, whatever it said.
+fn agy_output(bin: String, args: String[], within: Int): Output throws AgyError {
+  return output_of({ bin, args, env: agy_env(), folder: home_path() }, within) ?> {
+    Ok(o) => o
+    Err(TookTooLong) => throw AgyFailed { message: "agy ${args.join(" ")} timed out after ${within / 1000}s", kind: Transient }
+    Err(e) => throw AgyFailed { message: setup_error(e, host()), kind: Permanent }
+  }
+}
+/// What `agy ..` wrote, when it went well.
+fn agy_says(bin: String, args: String[], within: Int): String throws AgyError {
+  const o = agy_output(bin, args, within)
+  if o.ok { return o.out }
+  // One that answers in JSON says why there, and nothing among its errors.
+  const words_ = end_of_text(if o.err == "" { o.out } else { o.err })
+  throw failure(bin, "agy ${args.join(" ")} exited with ${o.code.map(c => "${c}").or("null")}: ${words_.trim()}", words_)
+}
+/// A failure that agy told in `words_`. One that is signed out says how to sign in.
+fn failure(bin: String, detail: String, words_: String): AgyError {
+  const kind = kind_of(words_, false)
+  return AgyFailed { message: if kind == AuthExpired { signed_out(bin, detail) } else { detail }, kind }
+}
+fn signed_out(bin: String, detail: String): String =
+  "The Antigravity CLI is not signed in on ${host()}. Run `${login_command(bin, version_of(bin).version)}` in a terminal there, then try again. (agy: ${detail.trim()})"
+
+test "the saved path wins, and then AGY_BIN" {
+  expect find_agy(" /a/agy ", Some("/b/agy"), true) == Agy { path: "/a/agy", source: Setting }
+  expect find_agy("", Some("/b/agy"), true).source == Env && find_agy("", Some(" "), true).source == Home_
+  expect find_agy("", None, false) == Agy { path: "agy", source: Path }
+}
+test "what agy says of a failure decides who tries again" {
+  expect kind_of("RESOURCE_EXHAUSTED (code 429): You have exhausted your quota on this model.", true) == Permanent
+  expect kind_of("RESOURCE_EXHAUSTED (code 429): Quota exceeded for requests per minute", true) == RateLimited
+  expect kind_of("Authentication required", false) == AuthExpired && kind_of("error: unknown flag: --x", true) == Permanent
+  expect kind_of("model not found", false) == Permanent && kind_of("stream reset", true) == Transient
+}
+test "the command to sign in can be pasted, and an old agy is renewed first" {
+  expect login_command("/opt/agy", Some("1.6.1")) == "/opt/agy login" && login_command("/opt/agy", Some("1.5.27")) == "/opt/agy update && /opt/agy login"
+  expect login_command("/a b/it's", None) == "'/a b/it'\\''s' login" && !too_old("dev") && !too_old("1.5.28-rc1")
+}

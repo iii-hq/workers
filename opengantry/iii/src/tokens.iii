@@ -1,0 +1,91 @@
+// The token of a verdict, which is for one state of one mission: what it must say is worked out again from the files at each promote, so
+// a mission that was written anew needs a new one.
+
+const TOKEN_VERSION = 1
+/// The digest of `[]`: a verdict that passed has no findings.
+const NO_FINDINGS = "[]".sha256().hex()
+
+type Claims = { msn_id: String, mission_sha256: String, findings_digest: String, gate_command: String, org_id: String }
+type Payload = { schema_version: Int, msn_id: String, mission_sha256: String, findings_digest: String, gate_command: String, org_id: String, pepper_version: Int, exp: Int, nonce: String }
+type Signed = { payload: Json, hmac: String }
+
+fn claims_for(root: String, mission: String): Claims throws KernelError {
+  const place = beside(root, mission)
+  const body = on_disk(place).read() ?> {
+    Ok(b) => b
+    Err(NoFile) => throw Kernel { code: "ENOENT", why: "ENOENT: no such file or directory, stat '${place}'" }
+    Err(e) => throw fault(e.message)
+  }
+  const m = read_mission(root, mission)?
+  const gate = given(m.gate) ?> { Some(g) => g, None => throw Kernel { code: "MISSION_NO_GATE", why: "gantry verify: MISSION_NO_GATE — no deterministic gate (Command) found in ${m.place}" } }
+  const id = given(m.id) ?> { Some(i) => i, None => throw Kernel { code: "MISSION_MSN_MISSING", why: "buildVerdictExpectedClaims: mission msn_id required" } }
+  return Claims { msn_id: id, mission_sha256: body.sha256().hex(), findings_digest: NO_FINDINGS, gate_command: gate, org_id: org_of(root)? }
+}
+fn org_of(root: String): String throws KernelError {
+  const local = on_disk(beside(root, ORG_FILE)).read_text() ?> { Ok(t) => t.json().then(j => j.get("org_id")).then(x => x.string()), Err(_) => None }
+  return first_of(given(env("GANTRY_ORG_ID")), given(local)) ?> { Some(o) => o, None => throw Kernel { code: "ORG_ID_MISSING", why: "org_id required (GANTRY_ORG_ID or ORG.export.local org_id)" } }
+}
+/// What was wrong with the mission, as a denial.
+fn claims_denial(code: String, why: String): Refusal = code ?> {
+  "ENOENT" => denied("MISSION_NOT_FOUND", why)
+  "" => denied(if why.contains("GXT_MISSION_SCHEMA_INVALID") || why.contains("schema validation failed") { "MISSION_SCHEMA_INVALID" } else if why.contains("missing MISSION schema") { "MISSION_SCHEMA_MISSING" } else { "VERDICT_CLAIMS_FAILED" }, why)
+  _ => denied(code, why)
+}
+
+type Pepper = { org_id: String, version: Int, pepper: String }
+fn keyring_place(root: String): String = given(env("GANTRY_VERDICT_KEYRING")) ?> { Some(p) => tidy(if p.starts_with("~/") { "${env("HOME").or("")}/${p.slice(2, p.len())}" } else { p }), None => beside(root, ".config/gantry/pepper-keyring.json") }
+/// The secrets that tokens are signed with. A file that others may read holds no secrets.
+fn peppers_at(place: String): Pepper[] throws Refusal {
+  const info = on_disk(place).info() ?> { Ok(Some(i)) => i, Ok(None) => throw Failed { why: "pepper keyring not found: ${place}" }, Err(NoFile) => throw Failed { why: "pepper keyring not found: ${place}" }, Err(e) => throw Failed { why: e.message } }
+  // What a link names is asked about, and not the link.
+  const mode = if info.kind == Link { mode_behind(place)? } else { info.mode }
+  if mode % 512 != OWN_FILE { throw Failed { why: "pepper keyring must have mode 0600: ${place}" } }
+  const text = on_disk(place).read_text() ?> { Ok(t) => t, Err(e) => throw Failed { why: e.message } }
+  return peppers_in(text.json() ?> { Some(j) => j, None => throw Failed { why: "pepper keyring is not valid JSON: ${place}" } })
+}
+fn mode_behind(place: String): Int throws Refusal = on_disk(place).real() ?> { Ok(f) => f.info() ?> { Ok(Some(i)) => i.mode, _ => -1 }, Err(e) => throw Failed { why: e.message } }
+fn peppers_in(raw: Json): Pepper[] throws Refusal {
+  const list = if is_list(raw) { raw } else { raw.get("entries").or(null) }
+  if !is_list(list) { throw Failed { why: "pepper keyring must be a JSON array of entries" } }
+  return list.items().indexed().map(x => pepper_in(x.value, x.index)?)
+}
+fn pepper_in(row: Json, index: Int): Pepper throws Refusal {
+  const org = row.get("org_id").then(x => x.string()).or("").trim()
+  const pepper = row.get("pepper").then(x => x.string()).or("")
+  if org == "" || pepper == "" { throw Failed { why: "pepper keyring entry ${index}: org_id and pepper are required" } }
+  const version = row.get("pepper_version") ?> { Some(Int(n)) => n, Some(Text(t)) => t.trim().int().or(0), _ => 0 }
+  if version < 1 { throw Failed { why: "pepper keyring entry ${index}: pepper_version must be a positive integer" } }
+  return Pepper { org_id: org, version, pepper }
+}
+
+/// What is signed.
+fn message(p: Payload): String = ["v${p.schema_version}", p.msn_id, p.mission_sha256, p.findings_digest, p.gate_command, p.org_id, "${p.exp}", p.nonce].join("\u{1f}")
+fn sign(p: Payload, pepper: String): Bytes = message(p).hmac(pepper.bytes())
+fn token_in(token: String): Signed throws Refusal = token.from_base64().then(b => b.text()).then(t => t.json()).then(j => j.read<Signed>()).filter(s => is_object(s.payload)) ?> { Some(s) => s, None => throw Failed { why: "verdict token is not valid base64url JSON" } }
+fn says(p: Payload, c: Claims): Bool = p.schema_version == TOKEN_VERSION && p.msn_id == c.msn_id && p.mission_sha256 == c.mission_sha256 && p.findings_digest == c.findings_digest && p.gate_command == c.gate_command && p.org_id == c.org_id
+fn is_valid(token: String, c: Claims, keyring: String): Bool throws Refusal {
+  const signed = token_in(token)?
+  const p = signed.payload.read<Payload>() ?> { Some(p) => p, None => { return false } }
+  if !says(p, c) || p.exp < now() / 1000 { return false }
+  const pepper = peppers_at(keyring)?.find(x => x.org_id == c.org_id && x.version == p.pepper_version) ?> { Some(x) => x, None => { return false } }
+  return sign(p, pepper.pepper).hex().bytes().same(signed.hmac.lower().bytes())
+}
+
+/// Lets a promote through only with a token for the mission as it is now.
+fn check_promote(root: String, id: String, mission: String?, token: String?) throws Refusal {
+  const t = token.filter(x => x != "") ?> { Some(t) => t, None => throw denied("VERDICT_TOKEN_MISSING", "promote refused: verdict token required") }
+  const place = mission.filter(x => x != "") ?> { Some(m) => m, None => throw denied("MISSION_REL_MISSING", "promote refused: no mission bound on lease; run gantry::verify first") }
+  const c = claims_for(root, place) ?> { Ok(c) => c, Err(Kernel { code, why }) => throw claims_denial(code, why) }
+  if c.msn_id != id { throw denied("MSN_MISMATCH", "token msn_id does not match context ${id}") }
+  if !is_valid(t, c, keyring_place(root))? { throw denied("VERDICT_TOKEN_INVALID", "promote refused: verdict token does not match current mission revision") }
+}
+
+/// As the kernel of OpenGantry 3.2.5 signs it.
+const MINTED = "eyJwYXlsb2FkIjp7InNjaGVtYV92ZXJzaW9uIjoxLCJtc25faWQiOiJNU04tMDE3NSIsIm1pc3Npb25fc2hhMjU2IjoiYWIiLCJmaW5kaW5nc19kaWdlc3QiOiJjZCIsImdhdGVfY29tbWFuZCI6Im5wbSB0ZXN0Iiwib3JnX2lkIjoiZGVtby1vcmciLCJwZXBwZXJfdmVyc2lvbiI6MSwiZXhwIjoxNzk4ODU5ODgzLCJub25jZSI6ImFkNjJmZGJkN2ZlOGQ2Mzc5ZTE1YTk2NWRlNzZhYTkwIn0sImhtYWMiOiIwN2JjNDQ3YzJmOWYwZTVmNWEzMDExMmU0ZTk2ZTkxYTRiNWY2OTg0YjY3YWY1NjA3MzYyMzk2NDQ4Nzc3ZDFmIn0"
+test "a token of the original is read and signed the same way" {
+  const t = token_in(MINTED)?
+  const p = t.payload.read<Payload>()?
+  expect p.gate_command == "npm test"
+  expect sign(p, "demo-pepper").hex() == t.hmac
+  expect token_in("no token") throws Failed
+}

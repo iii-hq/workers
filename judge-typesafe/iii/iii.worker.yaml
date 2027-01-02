@@ -1,0 +1,12 @@
+iii: v1
+name: judge-typesafe
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [evaluation, noul, choice, score, typesafe, relevance]
+description: TypeSafe evaluation (judge-typesafe::evaluate), model listing (judge-typesafe::models::list) and caller-scoped cancellation (judge-typesafe::cancel), with typed usage, provider errors, per-call retries and worker-owned credentials.
+scripts:
+  build: iiic build .
+  start: ./build/judge-typesafe
+dependencies:
+  configuration: "latest"

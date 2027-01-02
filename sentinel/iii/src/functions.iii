@@ -1,0 +1,200 @@
+// What others call. The names, the arguments and the answers are those of the wire.
+
+/// Health and counters: whether ingest is enabled, the state of the engine's telemetry stores, per-source ingest counters (including values redacted on capture and traces lost before capture), group and investigation counts, and which mapped repositories are present on this machine.
+export fn status(): StatusResponse metadata { title: "Check that it is watching for errors" } {
+  const c = settings()
+  const refused = config_error()
+  count_parked()
+  same_as_count() ?> { Ok(n) => note_pass({ ..stored_pass(), groups_same_as_another: n }), Err(_) => {} }
+  return {
+    enabled: c.enabled && is_ready() && refused.is_none(), engine: { trace_store: TraceStore.get("").or(Unknown), logs: true }, sources: { trace: c.sources.trace.enabled, log: c.sources.log.enabled }, ingest: ingest_status(),
+    stored: stored_pass(), groups: group_counts() ?> { Ok(g) => g, Err(_) => { open: 0, regressed: 0, ignored: 0, resolved: 0 } }, investigations: investigation_counts() ?> { Ok(i) => i, Err(_) => { running: 0, open_sessions: 0 } },
+    repositories: c.projects.map(p => RepositoryStatus { id: p.id, path: p.path, exists: is_folder(p.path), workers: p.workers }), ignore_services: c.ignore_services, config_error: refused,
+  }
+}
+
+/// List error groups, regressions first. Filters by state, worker, time window and a search over title, message, function id and worker; defaults to the open states.
+export fn groups_list as "groups::list"(
+  /// Defaults to the open states.
+  status: GroupStatus[]?,
+  service_name: String?,
+  /// Only groups seen since this moment.
+  since_ms: Int?,
+  /// Matches the title, the message sample, the function id and the worker.
+  search: String?,
+  /// Absent lists both sides.
+  relevance: Relevance?,
+  /// Also return each group's diagnosis in short.
+  with_diagnosis: Bool = false,
+  offset: Count?,
+  limit: Count?,
+): GroupsListResponse metadata { title: "List the problems, returned ones first" } throws Refusal = list_groups({ status, service_name, since_ms, search, relevance, with_diagnosis, offset, limit })?
+/// When the errors came: the count of every hour that had any, per group, for up to the 30 days the counts are kept, and with `times` the moment of each error still on record. Says where the range begins when it had to be cut, and carries the clock of `viewer_timezone` so the reader can write local times. Reads only.
+export fn groups_activity as "groups::activity"(
+  /// At most 200. Absent is every group with errors in the range.
+  group_ids: String[]?,
+  /// Defaults to a day before `to_ms`. Hourly counts are kept for `retention.buckets_days`.
+  from_ms: Int?,
+  /// Defaults to now.
+  to_ms: Int?,
+  /// Also return the moment of each error still on record.
+  times: Bool = false,
+  /// The IANA timezone `clock` is for. UTC when absent or unknown.
+  viewer_timezone: String?,
+): ActivityResponse metadata { title: "See how many errors came each hour" } throws Refusal = activity_of({ group_ids, from_ms, to_ms, times, viewer_timezone }, settings().retention.buckets_days, now())?
+/// The open and ignored groups as choices (`value`, `label`, `detail`), for the settings of a widget that shows one of them. Reads only.
+export fn groups_options as "groups::options"(): GroupOptionsResponse metadata { title: "List the problems a widget can show" } throws Refusal = group_options()?
+/// Read one error group with its latest occurrence, and whether that occurrence's trace is still readable in the engine or only as the frozen snapshot.
+export fn groups_get as "groups::get"(group_id: String): GroupGetResponse metadata { title: "See one problem and its last error" } throws Refusal = group_whole(group_id)?
+/// Mark a group resolved. With until_version_change, occurrences on the resolved version keep counting without reopening it — the fix is not deployed there yet.
+export fn groups_resolve as "groups::resolve"(
+  group_id: String,
+  /// Occurrences on the version that was resolved keep counting without reopening the group — the fix is not deployed here yet. Refused (`invalid_request`) for a group without a `last_version`.
+  until_version_change: Bool = false,
+): GroupStateResponse metadata { title: "Close a problem that is solved" } throws Refusal {
+  const by = who_decides("sentinel::groups::resolve", { group_id, until_version_change })?
+  return announced(decide(group_id, Resolve { until_version_change }, by)?)
+}
+/// Ignore a group forever, for a number of further occurrences, or until the worker version changes. Occurrences keep counting either way.
+export fn groups_ignore as "groups::ignore"(group_id: String, rule: IgnoreRule): GroupStateResponse metadata { title: "Silence a problem, and still count it" } throws Refusal {
+  const by = who_decides("sentinel::groups::ignore", { group_id, rule })?
+  return announced(decide(group_id, Ignore { rule }, by)?)
+}
+/// Take a group off the ignore list and back into the open list.
+export fn groups_unignore as "groups::unignore"(group_id: String): GroupStateResponse metadata { title: "Hear a silenced problem again" } throws Refusal {
+  return announced(decide(group_id, Unignore, whoever())?)
+}
+/// Reopen a resolved or ignored group, clearing the rule that closed it.
+export fn groups_reopen as "groups::reopen"(group_id: String): GroupStateResponse metadata { title: "Open a closed problem again" } throws Refusal {
+  return announced(decide(group_id, Reopen, whoever())?)
+}
+/// Take back the last decision a person made on a group (resolve, ignore, unignore, reopen): everything it changed returns to what it was. Refused once anything else moved the group since.
+export fn groups_undo as "groups::undo"(group_id: String): GroupStateResponse metadata { title: "Take back the last decision on a problem" } throws Refusal {
+  // It may close again what a person reopened.
+  const by = who_decides("sentinel::groups::undo", { group_id })?
+  return announced(undo(group_id, by)?)
+}
+/// Write on a group where its fix is: the http or https address of a pull request, an issue or a page, and what to call it. It replaces the link the group had; without `url` it takes it off. It resolves nothing.
+export fn groups_link as "groups::link"(
+  group_id: String,
+  /// An http or https address, at most 2000 bytes.
+  url: String?,
+  /// What to call it, at most 200 characters. The address when absent.
+  title: String?,
+): GroupLinkResponse metadata { title: "Link a problem to its fix" } throws Refusal {
+  const done = link_group(group_id, url, title)?
+  // A link changes what a group shows and not where it is: the event says the status that it has, without a reason.
+  group_by_id(group_id) ?> { Ok(Some(g)) => tell_group({ op: Status, group_id, status: g.state.status, occurrence_count: g.state.occurrence_count }), _ => {} }
+  return done
+}
+/// Every move a group has made, newest first: what changed it, why, and whether it came from the pipeline, from an agent or from a person.
+export fn groups_history as "groups::history"(group_id: String, offset: Count?, limit: Count?): GroupHistoryResponse metadata { title: "See a problem's history" } throws Refusal = history_of(group_id, offset.or(0), page_size(limit))?
+/// List the recorded occurrences of one group, newest first, each saying whether its frozen evidence is still kept.
+export fn occurrences_list as "occurrences::list"(
+  group_id: String,
+  offset: Count?,
+  limit: Count?,
+  /// Cut each message at this many characters. Left out, each comes whole: up to 64 KiB of them, 200 times.
+  message_max_chars: Count?,
+): OccurrencesListResponse metadata { title: "List a problem's errors, newest first" } throws Refusal = occurrences_of(group_id, offset.or(0), page_size(limit), message_max_chars)?
+/// Read the frozen evidence of one occurrence: the span tree, the logs of that trace and the session tags, captured before the engine's ring discarded them. Reports pruned when retention has removed it.
+export fn evidence_get as "evidence::get"(
+  occurrence_id: String,
+  /// Answer with what the error said too, whole.
+  with_message: Bool = false,
+): EvidenceGetResponse metadata { title: "See what was kept about one error" } throws Refusal = evidence_of(occurrence_id, with_message)?
+/// List every diagnosis recorded against a group, newest first. Each recording is a version and none are overwritten, so the same failure diagnosed twice can be compared.
+export fn diagnoses_list as "diagnoses::list"(group_id: String, offset: Count?, limit: Count?): DiagnosesListResponse metadata { title: "See what agents found about a problem" } throws Refusal = diagnoses_page(group_id, offset.or(0), page_size(limit))?
+fn page_size(limit: Int?): Int = min(limit.or(SHOWN), SHOWN_MOST)
+
+/// Open an investigation on a group: a harness session beside the page that starts from the frozen evidence. Mode assisted runs a first pass immediately; mode chat only seats the evidence and waits for a person. A first pass already running is returned rather than duplicated.
+export fn investigate(
+  group_id: String,
+  /// Defaults to `assisted`.
+  mode: InvestigationMode?,
+  /// Catalog id, or a raw model id alongside `provider`. Falls back to the configured one.
+  model: String?,
+  provider: String?,
+  /// Defaults to the most recent occurrence that still has evidence.
+  occurrence_id: String?,
+  /// Something the person asking already knows or suspects, at most 2000 bytes. The agent reads it as unverified. Ignored when `existing`.
+  hypothesis: String?,
+): InvestigateResponse metadata { title: "Ask an agent why a problem happens" } throws Refusal {
+  const started = start_investigation({ group_id, mode: mode.or(Assisted), model, provider, occurrence_id, hypothesis }, asking_agent())?
+  broadcast(started.news)
+  return started.answer
+}
+/// Investigate 2 to 5 issues in one read-only session using an installed profile and a required idempotency request_id. Overlapping active investigations are refused atomically.
+export fn investigate_many as "investigate_many"(
+  /// 2 to 5 different ones.
+  group_ids: String[],
+  profile_id: String,
+  /// At most 2000 bytes.
+  hypothesis: String?,
+  /// 1 to 128 bytes. The same one again gets the same answer.
+  request_id: String,
+): InvestigateManyResponse metadata { title: "Ask an agent about 2 to 5 problems" } throws Refusal {
+  const started = start_joint({ group_ids, profile_id, hypothesis, request_id }, asking_agent())?
+  broadcast(started.news)
+  return started.answer
+}
+/// The models an investigation can run on, as the `model` and `provider` that sentinel::investigate takes, with a name to show: for a person to pick one when the configuration names none. The one the latest investigation ran on comes first. Reads only.
+export fn investigate_models as "investigate::models"(): InvestigationModelsResponse metadata { title: "List models that can look for a cause" } throws Refusal =
+  { models: offered_models(ask_mesh("router::models::list", { capability: "tools" })?, list_investigations(None, [], 0, 1)?.investigations.first()) }
+/// Read one investigation and every diagnosis it recorded, newest first.
+export fn investigations_get as "investigations::get"(investigation_id: String): InvestigationGetResponse metadata { title: "See one investigation and what it found" } throws Refusal {
+  const i = need_investigation(investigation_id)?
+  return { investigation: with_waiting([i])[0], diagnoses: diagnoses_of(investigation_id)?, notes: notes_of(investigation_id)? }
+}
+/// List investigations, newest first, optionally narrowed to one group or a set of states.
+export fn investigations_list as "investigations::list"(group_id: String?, status: InvestigationStatus[]?, offset: Count?, limit: Count?): InvestigationsListResponse metadata { title: "List investigations, newest first" } throws Refusal {
+  const page = list_investigations(group_id, status.or([]), offset.or(0), page_size(limit))?
+  return { ..page, investigations: with_waiting(page.investigations) }
+}
+/// Stop an investigation's first pass. The group returns to the state it was in unless a diagnosis was already recorded.
+export fn investigations_cancel as "investigations::cancel"(investigation_id: String): InvestigationSummary metadata { title: "Stop the agent looking into a problem" } throws Refusal {
+  const stopped = cancel_investigation(investigation_id)?
+  broadcast(stopped.news)
+  return stopped.answer
+}
+
+// What an investigation calls.
+
+/// Record what an investigation concluded about a group. Called by the agent from inside its own investigation session; the session's identity comes from the invocation, never from the payload. Each call is a new version and the most recent one stands.
+export fn diagnosis_record as "diagnosis::record"(group_id: String, diagnosis: Diagnosis): DiagnosisRecordResponse metadata { title: "Write down the cause an agent found" } throws Refusal {
+  const done = record_finding(group_id, diagnosis)?
+  broadcast(done.news)
+  return done.answer
+}
+/// Leave one short sentence for the person waiting on an investigation: what was just ruled out, or found. Called by the agent from inside its own investigation while its first pass runs; the session's identity comes from the invocation, never from the payload. At most 20 per investigation.
+export fn diagnosis_note as "diagnosis::note"(
+  /// One short sentence, at most 300 characters.
+  text: String,
+): DiagnosisNoteResponse metadata { title: "Leave a note while looking for the cause" } throws Refusal {
+  const done = write_note(text)?
+  broadcast(done.news)
+  return { left: done.left }
+}
+/// Read a trace from the live engine through the redactor, for an investigation comparing the frozen snapshot with what is there now. Answers null once the trace has left the engine's ring.
+export fn trace_get as "trace::get"(
+  trace_id: String,
+  /// Also return the flat span list, for a trace whose shape matters more than its tree.
+  include_spans: Bool = false,
+): TraceGetResponse metadata { title: "Read one trace, with secrets hidden" } throws Refusal = live_trace(trace_id, include_spans)?
+/// Read logs from the live engine through the redactor, for an investigation.
+export fn logs_list as "logs::list"(
+  trace_id: String?,
+  service_name: String?,
+  /// `error`, `warn`, `info`, … Matched by the engine.
+  level: String?,
+  since_ms: Int?,
+  limit: Count?,
+): LogsListResponse metadata { title: "Read the logs, with secrets hidden" } throws Refusal = live_logs({ trace_id, service_name, level, since_ms, limit })?
+/// Read up to 200 lines of a regular source file jailed to a Sentinel project mapped to an authorized investigation member. Session identity is mandatory; absolute paths, traversal and symlinks are refused.
+export fn source_read as "source::read"(
+  group_id: String,
+  /// Relative to the repository configured for this member's worker.
+  path: String,
+  line_from: Count?,
+  line_to: Count?,
+): SourceReadResponse metadata { title: "Read the code of a failing worker" } throws Refusal = read_source(group_id, path, line_from, line_to)?

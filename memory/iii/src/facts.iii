@@ -1,0 +1,271 @@
+// Whether two lines say the same, and whether one tells that the other changed. All of it goes by words alone.
+
+/// Words that turn a statement round. Texts that differ in them never say the same.
+const NEGATIONS = ["no", "not", "never", "nor", "without"]
+/// Weekdays and months are values, also in small letters. "may" is far more often a verb.
+const CALENDAR = [
+  "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april", "june", "july", "august",
+  "september", "october", "november", "december",
+]
+/// Words that tell of a change, as the judge of memory-consolidate has them.
+const CHANGE_MARKERS = ["now", "longer", "anymore", "moved", "switched", "instead", "rescheduled", "replaced", "migrated"]
+/// The same in Portuguese, in their forms. None is an English word.
+const CHANGE_MARKERS_PT = [
+  "agora", "migrou", "migramos", "migraram", "migrei", "mudou", "mudamos", "mudaram", "mudei", "moveu", "movemos", "moveram", "movi", "trocou",
+  "trocamos", "trocaram", "troquei", "substituiu", "substituímos", "substituíram", "substituí", "remarcou", "remarcamos", "remarcaram", "remarquei",
+  "reagendou", "reagendamos", "reagendaram", "reagendei",
+]
+/// A change only after "foi" or "foram": alone they are adjectives.
+const CHANGED_PT = [
+  "migrado", "migrada", "mudado", "mudada", "movido", "movida", "trocado", "trocada", "substituído", "substituída", "remarcado", "remarcada",
+  "reagendado", "reagendada",
+]
+/// A change only with the preposition and an infinitive: "passou a usar", "deixou de ser".
+const STARTED_PT = ["passou", "passamos", "passaram", "passei", "passa", "passam"]
+const STOPPED_PT = ["deixou", "deixamos", "deixaram", "deixei", "deixa", "deixam", "parou", "paramos", "pararam", "parei"]
+const NEGATIONS_PT = ["não", "nao"]
+/// The Portuguese words that count for nothing. Only `supersedes_pt` reads them.
+const FUNCTION_WORDS_PT = [
+  "o", "os", "um", "uma", "uns", "umas", "de", "da", "dos", "das", "em", "no", "na", "nos", "nas", "num", "numa", "ao", "aos", "à", "às", "para",
+  "pra", "por", "pelo", "pela", "pelos", "pelas", "com", "e", "ou", "mas", "que", "se", "como", "quando", "onde", "porque", "é", "são", "ser",
+  "sendo", "foi", "foram", "era", "está", "estão", "estar", "tem", "têm", "ele", "ela", "eles", "elas", "eu", "nós", "você", "seu", "sua", "seus",
+  "suas", "meu", "minha", "nosso", "nossa", "esse", "essa", "este", "esta", "isso", "isto", "nesse", "nessa", "neste", "nesta", "quem", "qual",
+  "todo", "toda", "todos", "todas", "também", "ainda", "só", "mais", "mesmo", "mesma", "outro", "outra", "muito", "então",
+]
+
+/// A word without the ending of a plural or a verb: "versions" is "version", "replies" is "reply", "merging" is "merg".
+fn stem(w: String): String {
+  if w.ends_with("ies") && w.len() >= 5 { return w.slice(0, w.len() - 3) + "y" }
+  const es = Some(w.slice(0, max(w.len() - 2, 0))).filter(s => w.ends_with("es") && ["s", "x", "z", "ch", "sh"].any(e => s.ends_with(e)))
+  const cut = if es.is_some() { es } else { ["ing", "ed", "s"].find(e => w.ends_with(e)).map(e => w.slice(0, w.len() - e.len())) }
+  return cut.filter(s => s.len() >= 3).or(w)
+}
+/// One word in two forms, and never only the same beginning ("main", "maintainers").
+fn same_word(a: String, b: String): Bool {
+  const x = stem(a)
+  const y = stem(b)
+  const short = if x.len() <= y.len() { x } else { y }
+  const long = if x.len() <= y.len() { y } else { x }
+  return short == long || (short.len() >= 4 && long.len() == short.len() + 1 && long.starts_with(short))
+}
+fn is_content(w: String): Bool = NEGATIONS.contains(w) || !is_stopword(w)
+fn content_words(text: String): Set<String> = tokenize(text).filter(w => is_content(w)).set()
+
+/// The word that a statement leads with, which in English is what it is about. "the user's sister" leads with "sister".
+fn lead(text: String): String? {
+  const w = tokenize(text)
+  const first = w.find_index(t => is_content(t)) ?> { Some(i) => i, None => { return None } }
+  if w[first] != "user" || w.get(first + 1) != Some("s") { return Some(stem(w[first])) }
+  return w.skip(first + 2).find(t => is_content(t)).map(t => stem(t))
+}
+
+/// The same fact in other words: four in five of the words, the same numbers and the same negations. It is strict, as joining two
+/// facts loses one.
+fn near_duplicate(a: String, b: String): Bool {
+  const x = content_words(a)
+  const y = content_words(b)
+  if min(x.len(), y.len()) < 3 || marked(x) != marked(y) { return false }
+  return x.intersect(y).len() * 5 >= x.union(y).len() * 4
+}
+fn has_digit(w: String): Bool = w.matches("[0-9]")
+fn marked(words: Set<String>): Set<String> = words.list().filter(w => has_digit(w) || NEGATIONS.contains(w)).set()
+
+/// The words with a capital that do not begin a sentence.
+fn names(text: String): Set<String> {
+  let out: Set<String> = set()
+  let initial = true
+  for m in text.match_all(r"([\p{Alphabetic}\p{N}]*)([^\p{Alphabetic}\p{N}]?)") {
+    const word = m.groups[0].or("")
+    if !initial && word.matches(r"^\p{Uppercase}") { out.add(word.lower()) }
+    initial = (initial && word == "") || [".", "!", "?"].contains(m.groups[1].or(""))
+  }
+  return out
+}
+/// What holds a statement to one value: numbers, negations, names and dates.
+fn values(text: String, named: Set<String>): Set<String> =
+  content_words(text).list().filter(w => has_digit(w) || NEGATIONS.contains(w) || named.has(w) || CALENDAR.contains(stem(w))).map(w => stem(w)).set()
+fn other_words(text: String, given: Set<String>): Set<String> = content_words(text).list().map(w => stem(w)).filter(w => w != "user" && !given.has(w)).set()
+fn leads_apart(a: String, b: String): Bool = lead(a).map(w => !content_words(b).list().any(c => stem(c) == w)).or(false)
+
+/// The same fact for a turn that is told of it: equal values, the same subject, and three in five of the words of the shorter.
+/// It is looser than `near_duplicate`, since a line that is hidden is back in the next turn.
+fn same_fact(a: String, b: String): Bool {
+  const named = names(a).union(names(b))
+  const va = values(a, named)
+  if va != values(b, named) || (leads_apart(a, b) && leads_apart(b, a)) { return false }
+  const wa = other_words(a, va)
+  const wb = other_words(b, va)
+  const shorter = min(wa.len(), wb.len())
+  if shorter < 2 { return false }
+  if va.list().all(v => NEGATIONS.contains(v)) { return near_duplicate(a, b) }
+  return wa.intersect(wb).len() * 5 >= shorter * 3
+}
+
+fn word_at(w: String[], i: Int): String = if i < 0 { "" } else { w.get(i).or("") }
+fn is_infinitive(w: String): Bool = w.ends_with("ar") || w.ends_with("er") || w.ends_with("ir")
+/// A Portuguese word or phrase of change. An English line never has one.
+fn pt_change(text: String, w: String[]): Bool = w.indexed().any(x => pt_change_at(text, w, x.index, x.value))
+fn pt_change_at(text: String, w: String[], i: Int, t: String): Bool {
+  if t == "agora" { return agora_changes(text, w, i) }
+  // "não usa mais" and "não se usa mais", but no comparison ("não é mais rápido que") and no amount ("não tem mais de 200").
+  if NEGATIONS_PT.contains(t) { return (1..4).any(d => word_at(w, i + d) == "mais" && (d < 3 || word_at(w, i + 1) == "se") && !compares(w, i + d)) }
+  if STARTED_PT.contains(t) { return word_at(w, i + 1) == "a" && is_infinitive(word_at(w, i + 2)) }
+  if STOPPED_PT.contains(t) { return word_at(w, i + 1) == "de" && is_infinitive(word_at(w, i + 2)) }
+  if CHANGED_PT.contains(stem(t)) { return ["foi", "foram"].contains(word_at(w, i - 1)) }
+  return CHANGE_MARKERS_PT.contains(t)
+}
+/// "até agora" and "agora vou" tell of no change, "Agora" in the middle of a sentence is a name, and a line without an accent
+/// and without a Portuguese word is English.
+fn agora_changes(text: String, w: String[], i: Int): Bool =
+  !["até", "ate", "por"].contains(word_at(w, i - 1)) && !["vou", "vamos", "que", "mesmo"].contains(word_at(w, i + 1)) && !names(text).has("agora") && w.any(t => is_portuguese(t))
+fn is_portuguese(w: String): Bool = w.matches(r"[^\x00-\x7F]") || (FUNCTION_WORDS_PT.contains(w) && !is_stopword(w))
+fn compares(w: String[], mais: Int): Bool {
+  const after = word_at(w, mais + 2)
+  const amount = ["de", "do", "da"].contains(word_at(w, mais + 1)) && (after.matches("^[0-9]") || after == "um" || after == "uma")
+  return word_at(w, mais + 1) == "que" || after == "que" || amount
+}
+/// Without such a word a text supersedes nothing.
+fn states_a_change(text: String): Bool {
+  const w = tokenize(text)
+  return w.any(t => CHANGE_MARKERS.contains(t)) || pt_change(text, w)
+}
+
+/// `left` is a whole value of the older text at this place, and no piece of a longer one: "from 10 to" is not the month of
+/// 2026-10-01.
+fn whole_at(old: String[], i: Int, left: String[], given: Set<String>): Bool =
+  old.skip(i).take(left.len()) == left && !given.has(word_at(old, i - 1)) && !given.has(word_at(old, i + left.len()))
+/// The values that stand first in these words, as stems.
+fn leading_values(w: String[], given: Set<String>): String[] {
+  let out: String[] = []
+  for t in w {
+    if !given.has(stem(t)) { break }
+    out.push(stem(t))
+  }
+  return out
+}
+/// `new` says `old` again as a change: a word of change, other values, a word that both have, and either half of the other words
+/// of `old` or the value that `new` left ("from VS Code to Neovim"). Which one is newer is checked before.
+fn supersedes(old: String, new: String): Bool {
+  if !states_a_change(new) { return false }
+  const w = tokenize(new)
+  if pt_change(new, w) { return supersedes_pt(old, new, w) }
+  const named = names(old).union(names(new))
+  const vo = values(old, named)
+  const vn = values(new, named)
+  if vo == vn { return false }
+  const held = other_words(old, vo).minus(CHANGE_MARKERS.map(m => stem(m)).set())
+  const shared = held.intersect(other_words(new, vn)).len()
+  if shared == 0 { return false }
+  return shared * 2 >= held.len() || left_in(old, new, w, vo, vn)
+}
+fn left_in(old: String, new: String, w: String[], vo: Set<String>, vn: Set<String>): Bool {
+  const from = w.index_of("from") ?> { Some(i) => i, None => { return false } }
+  const after = w.skip(from + 1)
+  const left = leading_values(after, vn)
+  if left.is_empty() || after.get(left.len()) != Some("to") { return false }
+  const old_words = tokenize(old).map(t => stem(t))
+  return (0..old_words.len()).any(i => whole_at(old_words, i, left, vo)) && lead(old).map(l => content_words(new).list().any(c => stem(c) == l)).or(false)
+}
+/// The same read in Portuguese, and stricter, as real banks showed wrong pairs: a line on a ticket falls only to a line that names
+/// it, and half of the words is enough only beside a value that both have.
+fn supersedes_pt(old: String, new: String, w: String[]): Bool {
+  const named_work = ticket_keys(new).concat(pull_requests(new))
+  if !ticket_keys(old).concat(pull_requests(old)).all(k => named_work.contains(k)) { return false }
+  const named = names(old).union(names(new))
+  const before = tokenize(old)
+  const vo = values_pt(old, before, named)
+  const vn = values_pt(new, w, named)
+  if vo == vn { return false }
+  const marks = [CHANGE_MARKERS_PT, CHANGED_PT, STARTED_PT, STOPPED_PT].flat().map(m => stem(m)).set()
+  const held = words_pt(before, vo).minus(marks)
+  const said = words_pt(w, vn)
+  const shared = held.intersect(said).len()
+  if shared == 0 { return false }
+  const anchored = vo.intersect(vn).list().any(v => !NEGATIONS_PT.contains(v))
+  return shared * 3 >= held.len() * 2 || (anchored && shared * 2 >= held.len()) || left_in_pt(before, w, vo, vn, said)
+}
+/// "no" is "em o" here, and "nao" is "não".
+fn values_pt(text: String, w: String[], named: Set<String>): Set<String> {
+  let v = values(text, named)
+  v.delete("no")
+  if w.any(t => NEGATIONS_PT.contains(t)) { v.add("não") }
+  return v
+}
+fn words_pt(w: String[], given: Set<String>): Set<String> =
+  w.filter(t => is_content(t) && !FUNCTION_WORDS_PT.contains(t)).map(t => stem(t)).filter(t => !given.has(t) && !["user", "usuário", "usuária"].contains(t)).set()
+/// Portuguese says whose it is after the noun, so every word of `old` in front of the value has to be in `new`.
+fn left_in_pt(before: String[], w: String[], vo: Set<String>, vn: Set<String>, said: Set<String>): Bool {
+  const old = before.map(t => stem(t))
+  for x in w.indexed() {
+    if !["de", "do", "da", "dos", "das"].contains(x.value) { continue }
+    const after = w.skip(x.index + 1)
+    const left = leading_values(after, vn)
+    if left.is_empty() || !["para", "pra"].contains(word_at(after, left.len())) { continue }
+    if (0..old.len()).any(k => whole_at(old, k, left, vo) && words_pt(before.take(k), vo).within(said)) { return true }
+  }
+  return false
+}
+
+/// Whether the user's own lines back a rule: at least half of its words are in them in some form. The model reads the assistant's
+/// lines too, and what the assistant took from a web page must not become a rule.
+fn stated_by_user(rule: String, said: Set<String>): Bool = backed(content_words(rule), said)
+fn backed(words: Set<String>, said: Set<String>): Bool {
+  const own = words.list().filter(w => w != "user" && !NEGATIONS.contains(w))
+  const shared = own.filter(w => said.list().any(u => same_word(w, u))).len()
+  return shared >= 1 && shared * 2 >= own.len()
+}
+
+/// The tokens of a text that have a digit: runs of letters, digits and `_`, with a point or a comma between digits. A mark before
+/// a last group of three is a thousands separator and goes, and a date as YYYY-MM-DD is passed over.
+fn value_tokens(text: String): String[] = text.split_match(r"\s+").filter(c => has_digit(c)).flat_map(c => tokens_in(c.chars()))
+fn digit_at(c: String[], i: Int): Bool = i >= 0 && i < c.len() && c[i].matches("^[0-9]$")
+fn tokens_in(c: String[]): String[] {
+  let out: String[] = []
+  let token = ""
+  let i = 0
+  while i < c.len() {
+    if token == "" && date_at(c, i) { i += 10; continue }
+    const mark = c[i] == "." || c[i] == ","
+    if (mark || c[i] == "_") && thousands_at(c, i) { i += 1; continue }
+    if (mark && digit_at(c, i - 1) && digit_at(c, i + 1)) || c[i].matches(r"^[\p{Alphabetic}\p{N}_]$") { token += c[i] } else if token != "" { out.push(token); token = "" }
+    i += 1
+  }
+  if token != "" { out.push(token) }
+  return out
+}
+fn date_at(c: String[], i: Int): Bool = i + 10 <= c.len() && c.slice(i, i + 10).join("").matches(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$") && !digit_at(c, i + 10)
+/// One to three digits, and then groups of exactly three: "1,234,567", never "22,80,443".
+fn thousands_at(c: String[], i: Int): Bool {
+  let n = 0
+  while digit_at(c, i - n - 1) { n += 1 }
+  const grouped = i - n >= 2 && [".", ",", "_"].contains(c[i - n - 1]) && digit_at(c, i - n - 2)
+  return n >= 1 && n <= 3 && (!grouped || n == 3) && (1..4).all(k => digit_at(c, i + k)) && !digit_at(c, i + 4)
+}
+/// How many values of a text are in none of its sources: the model may have changed them. They are counted, never dropped.
+fn unsourced_values(text: String, sources: String[]): Int {
+  // "22,80,443" in a source also holds each of its parts. One comma may be that of a decimal.
+  const held = sources.flat_map(s => value_tokens(s)).flat_map(t => if t.count(",") > 1 { [t].concat(t.split(",")) } else { [t] }).set()
+  return value_tokens(text).filter(t => has_digit(t) && !held.has(t) && !(t.contains(",") && t.split(",").all(p => held.has(p)))).len()
+}
+
+test "the same fact, and a change of it" {
+  expect near_duplicate("The user ships to production every Thursday night", "User ships to production every Thursday night now")
+  expect same_fact("User takes 10 mg of zinc every morning.", "User takes 10 mg of iron every morning.")
+  expect !same_fact("The billing service runs on Postgres 16.", "The ledger service runs on Postgres 16.")
+  expect supersedes("The user lives in Lisbon.", "The user now lives in Porto.") && !supersedes("The user lives in Lisbon.", "The user lives in Porto.")
+  expect supersedes("User's code editor is VS Code, with the Vim keybindings extension enabled.", "User switched her code editor from VS Code to Neovim, configured with lazy.nvim.")
+  expect !supersedes("User has a passport renewal appointment at 14:00 on 2026-10-27.", "User moved her dentist appointment from 2026-10-15 to 9:30 on 2026-10-20.")
+  expect supersedes("A daily é às 9.", "A daily não é mais às 9, agora é às 10.")
+}
+test "values that no source has" {
+  const ports = "user [2026-10-14 Wednesday]: open ports 22,80,443 and cap 1_234_567"
+  expect unsourced_values("Open ports 22, 80 and 443; cap 1234567.", [ports]) == 0 && unsourced_values("Open port 8443.", [ports]) == 1
+  expect unsourced_values("The user flies on 2026-10-23.", [ports]) == 0
+  expect unsourced_values("The limit is 1,000 or 1_000.", ["o limite é 1.000"]) == 0
+  expect unsourced_values("The runner is ubuntu-22.4.", ["ubuntu-22.04"]) == 1
+}
+test "what the user said" {
+  const said = content_words("dont bump the version by hand in this repo, the release bot does it")
+  expect stated_by_user("Never bump versions by hand in this repository.", said)
+  expect !stated_by_user("Always pair on code reviews.", said) && !same_word("main", "maintainers")
+}

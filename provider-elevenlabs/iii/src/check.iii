@@ -1,0 +1,259 @@
+// What the key may do, for the person who just typed it.
+//
+// The keys of ElevenLabs carry permissions, none of them given unless chosen, and no request reads them back. So each one is asked
+// for with a request that spends nothing: the lists as they are, and speech with a request that cannot be carried out (no text, no
+// recording). ElevenLabs does not say that the permission is looked at before the rest, so another refusal of such a request
+// proves nothing: that line is `unknown`, and `spend: true` settles it with the smallest real request.
+
+/// Where a person edits their keys, from the ElevenLabs help center.
+const MANAGE_URL = "https://elevenlabs.io/app/developers/api-keys"
+const CHECK_PATIENCE = 8000
+/// One of their models of a low price.
+const PROVES_WITH = "eleven_flash_v2_5"
+/// Far more than two letters take, and any answer but a list.
+const MOST_SMALL = 524288
+
+enum CheckState {
+  Yes "yes"
+  No "no"
+  /// Nobody could tell; `says` says why.
+  Unknown "unknown"
+}
+/// One thing a key may or may not do.
+type Check = {
+  /// `signs_in`, `reads_aloud`, `writes_speech`, `lists_voices`, `shows_credits`, or one of the provider's own.
+  id: String,
+  /// What a person calls it.
+  name: String,
+  state: CheckState,
+  /// One sentence: what it means, or what stops working.
+  says: String,
+  /// On `no`: how to give the key that permission.
+  how: String?,
+  /// On `unknown`: what `spend: true` would use to settle it.
+  proof: String?,
+}
+/// What is left of the account's credits, in the service's own unit.
+type CreditsLeft = { left: Int, limit: Int, resets_at_ms: Int? }
+/// A short sound the account paid for, to be heard instead of paid again.
+type Sample = {
+  audio_base64: String,
+  /// `audio/mpeg`, `audio/wav`.
+  mime: String,
+}
+
+/// What came of one request.
+enum Outcome {
+  Done { j: Json }
+  /// It says that it went well, and is not what was asked for: a web page, a gateway's own answer, one without an end.
+  NotTheirs
+  NotAllowed
+  NotInPlan
+  /// The account has no access to the voice or the model of the request.
+  NoAccess
+  KeyRefused
+  /// Refused for a reason that is not the permission.
+  Refused
+  /// A 403 that names no permission: an address that the key does not take, a plan.
+  Barred
+  CreditsOver
+  Busy
+  /// It failed on its own, or could not be reached.
+  Trouble
+}
+/// What an answer that went well has to be.
+enum Wanted { AVoiceList, ASubscription, ATranscript, ASound }
+
+/// What the ElevenLabs key may do behind router::provider::check: signs in, reads aloud, writes speech, lists voices, shows credits. Spends nothing unless spend is true.
+export fn check(
+  /// Settle what a free request cannot, with the smallest real one.
+  spend: Bool?,
+  ..
+): {
+  checks: Check[],
+  /// Absent when the key may not show them.
+  credits: CreditsLeft?,
+  /// The page of the service where keys are edited.
+  manage_url: String?,
+  /// With `spend: true`: what the key read aloud to prove it may.
+  sample: Sample?,
+} metadata { internal: true } throws Refusal misread (why) => Failed { why } {
+  // The key may have been typed a moment ago.
+  forget_resolved()
+  const to = access()?
+  const pays = spend.or(false)
+  const all = try_all(to, pays)
+  return { checks: checks_of(all, pays), credits: credits_of(all.subscription), manage_url: Some(MANAGE_URL), sample: sample_of(all.reads, pays) }
+}
+type Tried = { voices: Outcome, subscription: Outcome, reads: Outcome, writes: Outcome }
+fn try_all(to: Access, pays: Bool): Tried {
+  const t1 = spawn try_voices(to)
+  const t2 = spawn try(to, get(to, "/user/subscription"), ASubscription)
+  const t3 = spawn try_reading(to, pays)
+  const t4 = spawn try_writing(to, pays)
+  return Tried { voices: t1.join(), subscription: t2.join(), reads: t3.join(), writes: t4.join() }
+}
+fn try_voices(to: Access): Outcome {
+  second(to.base) ?> {
+    Some(base) => {
+      const o = try(to, get({ base, key: to.key }, "/voices?page_size=1&include_total_count=false"), AVoiceList)
+      if o != Refused { return o }
+    }
+    None => {}
+  }
+  return try(to, get(to, "/voices"), AVoiceList)
+}
+/// First without a text, to a voice that is none. When only that was wrong with it, and it may cost something, two letters.
+fn try_reading(to: Access, pays: Bool): Outcome {
+  const free = try(to, post_json(to, "/text-to-speech/iii-key-check", {}), ASound)
+  if !pays || free != Refused { return free }
+  return try(to, post_json(to, "/text-to-speech/${GEORGE}?output_format=mp3_44100_128", { text: "Hi", model_id: PROVES_WITH }), ASound)
+}
+/// The same without a recording, and then with a second of silence.
+fn try_writing(to: Access, pays: Bool): Outcome {
+  const model = text_part("model_id", WRITES_WITH)
+  const free = try(to, post_form(to, "/speech-to-text", [model]), ATranscript)
+  if !pays || free != Refused { return free }
+  const silence = wav_of("0000".repeat(8000).from_hex().or("".bytes()).concat("0000".repeat(8000).from_hex().or("".bytes())), 16000)
+  return try(to, post_form(to, "/speech-to-text", [model, { name: "file", data: silence, file: Some("silence.wav"), kind: None }]), ATranscript)
+}
+fn try(to: Access, r: Request, want: Wanted): Outcome {
+  // One with a line break in it cannot even be sent.
+  if to.key.matches("[\\x00-\\x08\\x0a-\\x1f\\x7f]") { return KeyRefused }
+  const most = if want == AVoiceList { MOST_LIST } else { MOST_SMALL }
+  const g = fetch(r, most, most, CHECK_PATIENCE) ?> { Ok(g) => g, Err(_) => { return Trouble } }
+  if g.broke != None { return Trouble }
+  if !is_good(g.head) { return refusal_of(g.head.status, lossy(g.body)) }
+  return if g.whole { found(g.body, want) } else { NotTheirs }
+}
+fn found(body: Bytes, want: Wanted): Outcome {
+  if want == ASound { return if is_mp3(body) { Done { j: body.base64() } } else { NotTheirs } }
+  const j = body.text().then(json_of).or(null)
+  const theirs = want ?> {
+    AVoiceList => j.get("voices") ?> { Some(List(_)) => true, _ => false }
+    ASubscription => j.get("tier").then(t => t.string()) != None || j.get("character_limit").then(n => n.int()).or(-1) >= 0
+    _ => j.get("text").then(t => t.string()) != None
+  }
+  return if theirs { Done { j } } else { NotTheirs }
+}
+fn refusal_of(status: Int, body: String): Outcome = reason(status, body) ?> {
+  Permission => NotAllowed
+  Plan => NotInPlan
+  Access => NoAccess
+  Key => KeyRefused
+  Credits => CreditsOver
+  _ => status ?> { 403 => Barred, 429 => Busy, s if s >= 500 => Trouble, _ => Refused }
+}
+
+// ── in words
+
+/// `proof`: what a request that settles it costs.
+type Line = { id: String, name: String, yes: String, no: String, how: String, proof: String? }
+fn reads_line(): Line = { id: "reads_aloud", name: "Reads aloud", yes: "This key may read aloud.", no: "This key may not read aloud. The rest works without it.", how: "On ElevenLabs' API keys page, edit this key and allow Text to Speech.", proof: "Reads the word \"Hi\": two characters, paid by your account." }
+fn writes_line(): Line = { id: "writes_speech", name: "Writes what you say", yes: "This key may write what you say.", no: "This key may not write what you say. The rest works without it.", how: "On ElevenLabs' API keys page, edit this key and allow Speech to Text.", proof: "Writes one second of silence: one second of audio, paid by your account." }
+fn voices_line(): Line = { id: "lists_voices", name: "Lists your voices", yes: "Your voices can be chosen by name.", no: "This key may not list your voices. ElevenLabs reads with its own voice until you type the id of another.", how: "On ElevenLabs' API keys page, edit this key and set Voices to Read." }
+fn credits_line(): Line = { id: "shows_credits", name: "Shows your credits", yes: "Your credits can be shown here.", no: "This key may not show your credits. Everything else works without it.", how: "On ElevenLabs' API keys page, edit this key and allow User." }
+fn key_line(): Line = { id: "signs_in", name: "Signs in", yes: "ElevenLabs knows this key.", no: "ElevenLabs does not accept this key. It may be mistyped, expired or deleted.", how: "Copy the key again from ElevenLabs' API keys page, or create one there." }
+
+fn checks_of(t: Tried, pays: Bool): Check[] {
+  const key = signs_in([t.voices, t.subscription, t.reads, t.writes])
+  const no_key = key.state == No
+  return [key, settled(reads_line(), t.reads, no_key, pays), settled(writes_line(), t.writes, no_key, pays), settled(voices_line(), t.voices, no_key, pays), settled(credits_line(), t.subscription, no_key, pays)]
+}
+/// After the real request there is nothing left to prove.
+fn settled(l: Line, o: Outcome, no_key: Bool, pays: Bool): Check {
+  const c = check_of(l, o, no_key)
+  return if pays && c.proof != None { Check { ..c, proof: None, says: "ElevenLabs refused it for a reason that is not the key." } } else { c }
+}
+fn in_state(l: Line, state: CheckState, says: String): Check = { id: l.id, name: l.name, state, says, how: if state == No { Some(l.how) } else { None } }
+fn check_of(l: Line, o: Outcome, no_key: Bool): Check {
+  const why = o ?> {
+    Done { j: _ } => { return in_state(l, Yes, l.yes) }
+    NotAllowed => { return in_state(l, No, l.no) }
+    NotInPlan => { return Check { ..in_state(l, No, "The key is fine. Your ElevenLabs plan does not include this."), how: "Choose a plan that includes it on ElevenLabs' site." } }
+    _ if no_key => "Not known: ElevenLabs does not accept this key."
+    Refused if l.proof != None => { return Check { ..in_state(l, Unknown, "ElevenLabs did not refuse it, and says no more until it is used."), proof: l.proof } }
+    Refused => "The address of this provider does not answer this."
+    NotTheirs => "Not known: what answered is not ElevenLabs. Check the address of this provider."
+    NoAccess => "The key is fine. Your ElevenLabs account has no access to the voice or the model this was tried with."
+    KeyRefused | Barred => "ElevenLabs refused this and named no permission. If the key only works from some addresses, add the one of this engine."
+    CreditsOver => "Not known: your ElevenLabs account has no credits left to try it."
+    Busy => "Not known: ElevenLabs is getting too many requests from your account."
+    Trouble => "Not known: the engine got no answer from ElevenLabs."
+  }
+  return in_state(l, Unknown, why)
+}
+/// A key that lacks a permission is a key that they know. Otherwise the first list tells most: speech is refused for its own
+/// reasons.
+fn signs_in(all: Outcome[]): Check {
+  const l = key_line()
+  if all.any(shows_key) { return in_state(l, Yes, l.yes) }
+  return if all.contains(KeyRefused) { in_state(l, No, l.no) } else { check_of(l, all[0], false) }
+}
+fn shows_key(o: Outcome): Bool = o ?> { Done { j: _ } | NotAllowed | NotInPlan | NoAccess | CreditsOver => true, _ => false }
+fn credits_of(o: Outcome): CreditsLeft? {
+  const j = o ?> { Done { j } => j, _ => { return None } }
+  const used = whole_in(j, "character_count")?
+  const limit = whole_in(j, "character_limit")?
+  return Some({ left: max(limit - used, 0), limit, resets_at_ms: j.get("next_character_count_reset_unix").then(n => n.int()).map(n => n * 1000) })
+}
+fn whole_in(j: Json, name: String): Int? = j.get(name).then(n => n.int()).filter(n => n >= 0)
+/// What was paid for can be heard.
+fn sample_of(o: Outcome, pays: Bool): Sample? = o ?> { Done { j } if pays => j.string().map(audio_base64 => ({ audio_base64, mime: "audio/mpeg" })), _ => None }
+
+fn states(voices_: Outcome, subscription: Outcome, reads: Outcome, writes: Outcome, pays: Bool): String = checks_of({ voices: voices_, subscription, reads, writes }, pays).map(c => state_letter(c)).join("")
+fn state_letter(c: Check): String {
+  expect (c.how != None) == (c.state == No)
+  return c.state ?> { Yes => "y", No => "n", Unknown => if c.proof == None { "?" } else { "p" } }
+}
+test "what the key may do, from what came" {
+  const d = Done { j: null }
+  expect states(d, d, Refused, Refused, false) == "yppyy"
+  expect states(d, d, Refused, Refused, true) == "y??yy"
+  expect states(d, d, d, d, true) == "yyyyy"
+  expect states(NotAllowed, NotAllowed, d, NotAllowed, true) == "yynnn"
+  expect states(KeyRefused, KeyRefused, KeyRefused, KeyRefused, true) == "n????"
+  expect states(CreditsOver, CreditsOver, CreditsOver, CreditsOver, true) == "y????"
+  expect states(NoAccess, NoAccess, NoAccess, NoAccess, true) == "y????"
+  for o in [Barred, Busy, Trouble, NotTheirs, Refused] { expect states(o, o, o, o, true) == "?????" }
+  expect states(d, d, d, NotInPlan, false) == "yynyy"
+}
+test "an answer that is not theirs is never a yes" {
+  for body in ["<!doctype html><title>Sign in</title>", "", "{}", "null"] {
+    for want in [AVoiceList, ASubscription, ATranscript, ASound] { expect found(body.bytes(), want) == NotTheirs }
+  }
+  expect found("fffb90640000".from_hex()?, ASound) == Done { j: "//uQZAAA" }
+  expect found("fffe3c006800".from_hex()?, ASound) == NotTheirs
+  expect credits_of(found("{\"tier\":\"starter\",\"character_count\":2000,\"character_limit\":30000,\"next_character_count_reset_unix\":1800000000}".bytes(), ASubscription)) == Some({ left: 28000, limit: 30000, resets_at_ms: Some(1800000000000) })
+}
+
+// ── all of it, with a service on this machine
+
+resource TestDoor = port("7083")
+/// Answers each request as an account would whose key may read aloud and nothing else.
+fn test_account(l: Listener, count: Int) {
+  for _ in 0..count {
+    const c = l.accept() ?> { Ok(c) => c, Err(_) => { return } }
+    const head = c.read_until("\r\n\r\n".bytes()) ?> { Ok(b) => b.text().or(""), Err(_) => { return } }
+    const size = head.lower().find_match(r"content-length: (?<n>\d+)").then(m => m.n.int()).or(0)
+    const body = c.read_exact(size) ?> { Ok(b) => lossy(b), Err(_) => { return } }
+    const no = "{\"detail\":{\"code\":\"missing_permissions\",\"message\":\"test-key\"}}"
+    const yes = head.contains("/text-to-speech/") && body.contains("\"text\"")
+    const answer = if yes { "HTTP/1.1 200 OK\r\ncontent-type: audio/mpeg\r\ncontent-length: 6\r\ncharacter-cost: 2\r\n\r\n".bytes().concat("fffb90640000".from_hex().or("".bytes())) } else if head.contains("/text-to-speech/") { "HTTP/1.1 422 No\r\ncontent-length: 2\r\n\r\n{}".bytes() } else { "HTTP/1.1 401 No\r\ncontent-length: ${no.len()}\r\n\r\n${no}".bytes() }
+    c.write(answer.slice(0, answer.len())) ?> { Ok(_) => {}, Err(_) => {} }
+    c.close()
+  }
+}
+test "a key that may only read aloud, asked for real" {
+  const l = TestDoor.listen()
+  // Both lists of voices are no and not "not here", so the old one is not asked for.
+  spawn test_account(l, 6)
+  const to = Access { base: "http://127.0.0.1:7083/v1", key: "test-key" }
+  const t = try_all(to, true)
+  expect checks_of(t, true).map(state_letter).join("") == "yynnn"
+  expect sample_of(t.reads, true) == Some({ audio_base64: "//uQZAAA", mime: "audio/mpeg" })
+  LastResolved.set("", { at: uptime(), r: { credential: Some(ApiKey { key: to.key }), api_url: Some(to.base) } })
+  const spoken: Json = call("provider::elevenlabs::speak", { text: "Hi" })
+  expect spoken.get("audio_base64") == Some("//uQZAAA") && spoken.get("characters_billed") == Some(2) && spoken.get("voice") == Some(GEORGE)
+  l.close()
+}

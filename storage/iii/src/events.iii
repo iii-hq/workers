@@ -1,0 +1,77 @@
+// The two events of this worker, and who hears them. A provider's queue keeps a message until every target has answered, so
+// the targets are called here and their answers are read. The engine's own delivery does not say what a target answered.
+
+const HANDLER_TIMEOUT = 60000
+
+/// Called once per object written to a configured bucket whose notifications source is wired up; returns the event { bucket, key, size, etag, content_type, created_at, raw_event_id }. Observers pass args { bucket, handler_timeout_ms? } (default 60000); each target receives the event and acks it by returning null or { ack: true }. The caller gets { acked }: true when every matching target acked, and the notifications source acks the upstream message only then. Only the storage worker calls it.
+export event on_object_created as "on-object-created"(bucket: String, key: String, size: Int, etag: String, content_type: String?, created_at: String, raw_event_id: String) for (
+  /// Worker bucket name (a key of `buckets:` in the configuration) whose notifications source is wired up.
+  bucket: String,
+  /// How long the target may take to ack one event, in milliseconds. Default 60000.
+  handler_timeout_ms: Natural?,
+) if false
+joins (id, asked) => { admit(id, asked.bucket, asked.handler_timeout_ms, true) }
+leaves (id, asked) => { Watchers.delete(id) }
+
+/// Called once per object removed from a configured bucket whose notifications source is wired up; returns the event { bucket, key, deleted_at, raw_event_id }. Observers pass args { bucket, handler_timeout_ms? } (default 60000); each target receives the event and acks it by returning null or { ack: true }. The caller gets { acked }: true when every matching target acked, and the notifications source acks the upstream message only then. Only the storage worker calls it.
+export event on_object_deleted as "on-object-deleted"(bucket: String, key: String, deleted_at: String, raw_event_id: String) for (
+  /// Worker bucket name (a key of `buckets:` in the configuration) whose notifications source is wired up.
+  bucket: String,
+  /// How long the target may take to ack one event, in milliseconds. Default 60000.
+  handler_timeout_ms: Natural?,
+) if false
+joins (id, asked) => { admit(id, asked.bucket, asked.handler_timeout_ms, false) }
+leaves (id, asked) => { Watchers.delete(id) }
+
+type Watcher = { id: String, bucket: String, timeout: Int, created: Bool }
+resource Watchers = memory<Watcher>() aside
+/// The buckets whose events can come: they work, and so does what tells of their objects.
+resource Wired = memory<Bool>() aside
+enum Refusal { NoSource "CONFIG_ERROR" { bucket: String } says "bucket `${bucket}` has no notifications source configured: an s3, gcs or r2 bucket takes `notifications:` in worker config; a worker bucket has no object events" }
+
+fn admit(id: String, bucket: String, timeout: Int?, created: Bool) throws Refusal {
+  wait_until_ready()
+  if Wired.get(bucket) == None { throw NoSource { bucket } }
+  Watchers.set(id, { id, bucket, timeout: timeout.or(HANDLER_TIMEOUT), created })
+  log.info("object event observer added", { observer: id, bucket })
+}
+/// After another configuration. They can not be refused any more, so they stay and hear nothing. See the gaps file.
+fn tell_unsourced(sourced: String[]) {
+  for w in Watchers.list() { if !sourced.contains(w.bucket) { log.warn("object event observer hears nothing: its bucket has no notifications source", { observer: w.id, bucket: w.bucket }) } }
+}
+
+fn event_id(created: Bool): String = if created { "storage::on-object-created" } else { "storage::on-object-deleted" }
+fn payload_of(e: ObjectEvent): Json {
+  const type_: Json = e.content_type ?> { Some(t) => t, None => null }
+  return if e.created { { bucket: e.bucket, key: e.key, size: e.size, etag: e.etag, content_type: type_, created_at: e.at, raw_event_id: e.raw_event_id } } else { { bucket: e.bucket, key: e.key, deleted_at: e.at, raw_event_id: e.raw_event_id } }
+}
+/// Whether all who observe the bucket have taken it. So it is when there is nobody: a queue would send it again for ever.
+fn dispatch(e: ObjectEvent, within: Int? = None): Bool {
+  const watchers = Watchers.list().filter(w => w.bucket == e.bucket && w.created == e.created)
+  if is_reserved(e.key) || watchers.len() == 0 { return true }
+  const all = call("engine::observers::list", { function_id: event_id(e.created) }) with { timeout: 5000 } ?> {
+    Ok(v) => items_in(v, "observers")
+    Err(x) => { log.warn("object event call failed; not acking", { function_id: event_id(e.created), error: x.message }); return false }
+  }
+  const payload = payload_of(e)
+  return watchers.at_once(w => hears(w, all.find(o => text_in(o, "id") == w.id).or(null), payload, within)).all(yes => yes)
+}
+fn hears(w: Watcher, row: Json, payload: Json, within: Int?): Bool {
+  const target = text_in(row, "target.function_id")
+  if row == null || !row.get("filters").or({}).takes({ input: payload }) { return true }
+  if text_in(row, "state") != "active" { log.warn("object event target is not there; not acking", { observer: w.id, target }); return false }
+  const timeout = min(w.timeout, within.or(w.timeout))
+  return call(target, payload) with { namespace: text_in(row, "target.namespace"), timeout } ?> {
+    Ok(answer) => is_ack(answer)
+    Err(x) => { log.warn("object event target failed; not acking", { observer: w.id, target, error: x.message }); false }
+  }
+}
+/// Everything but `{ ack: false }` is one, also nothing.
+fn is_ack(answer: Json): Bool = answer.get("ack") != Some(false)
+
+test "what a target says to an event" {
+  const no: Json = { ack: false }
+  const yes: Json = { ack: true }
+  expect is_ack(null) && is_ack(yes) && is_ack("x") && !is_ack(no)
+  expect dispatch({ bucket: "a", key: "k", size: 0, etag: "", at: "", created: true, raw_event_id: "" })
+}

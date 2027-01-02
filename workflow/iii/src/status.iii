@@ -1,0 +1,275 @@
+// What a run looks like from outside.
+
+const MOST_DETAILS = 100
+
+type StatusView = {
+  run_id: String,
+  status: RunStatus,
+  /// `workflow::pause` holds the run: no new node starts until `workflow::resume`. Omitted when false.
+  paused: Bool?,
+  /// The run's display title, when it has one.
+  title: String?,
+  /// The run that `workflow::start`'s `from_run` named.
+  from_run: String?,
+  /// Node uids settled `done` at start with their result in `from_run`: they did not run in this run and add no usage. Omitted when empty.
+  reused_nodes: String[]?,
+  /// Per-node state keyed by node uid. Definition nodes that have not started are `pending`; an unexpanded fanout is listed once under its node id (in a loop, each unexpanded pass under `<id>#it<k>`), and so is a skipped one. `skipped`: the node's `when` did not hold (or it passed on a skip, as a function node does when a node it reads was skipped), or `workflow::skip` settled it, maybe partway through its run; it is neither failed nor cancelled, and its readers get `null`.
+  nodes: Map<String, NodeState>,
+  /// Errors for nodes that failed, keyed by node uid — e.g. "no provider registered for model …". Present so a caller can diagnose a `failed` run without digging into stored state. Omitted when no node carries an error.
+  node_errors: Map<String, String>?,
+  /// Nodes that have a stored result: node uid → result_ref (its key in state). Fetch the value with `workflow::node-result { run_id, node_uid }`. Lets a caller recover partial work from a run that failed partway (the run-level `result` is only set on a Completed run). Omitted when empty.
+  node_results: Map<String, String>?,
+  result: Json?,
+  /// Run-level failure summary (set when `status == failed`).
+  result_error: String?,
+  created_at: Int,
+  updated_at: Int,
+  /// Node uid counts per definition `phase` (`failed` includes `cancelled`, and never `skipped`); nodes without a phase are left out. Omitted when empty.
+  phases: Map<String, PhaseCounts>?,
+  /// Usage summed over every node and attempt: the stored total of the ended attempts plus, with `details: true`, the live usage of the sent ones still running. Without details a running attempt is left out and `complete` is false; with them its read is a snapshot, which can be complete once its turns settle.
+  usage: Usage,
+  /// Only with `details: true`: per-node detail keyed by node uid.
+  node_details: Map<String, NodeDetail>?,
+  /// `node_details` was cut at 100 nodes.
+  details_truncated: Bool?,
+  /// Only for a run started with `max_total_tokens` or `max_cost_usd`: the limits and, once a node was sent, the run ledger's `total`, `used`, `reserved` and `remaining` tokens and US dollars, read live.
+  budget: BudgetStatus?,
+  /// Once the run ended: why each loop ended, on its last pass. Only `condition` passed; `max_repeats`, `stall`, `node_cap`, `pass_failed` and `run_ended` gave up, whatever the last result says. Omitted for a run without a loop.
+  loop_ends: LoopEnd[]?,
+  /// Once the run ended, for a request with `accept`: `accepted`, `conditions_met` (no reviewer named) or `not_accepted` with `unmet`, and `reviewed`, the passes the last verdict was about. A completed run can be `not_accepted`.
+  acceptance: Acceptance?,
+  /// Passes and retries beyond each node's first attempt, summed over the run. Omitted when all are 0.
+  counters: Counters?,
+}
+type Counters = {
+  /// Loop passes after the first, of every loop node.
+  loop_repeats: Int,
+  /// New attempts the sweep started for nodes that timed out.
+  refires: Int,
+  /// Messages sent for a JSON answer that did not parse or match its schema, in each node's latest attempt: a refire starts its count again.
+  corrections: Int,
+  /// Continues sent after a transient provider failure.
+  transient_retries: Int,
+}
+type PhaseCounts = {
+  total: Int,
+  done: Int,
+  /// Failed and cancelled nodes.
+  failed: Int,
+  /// The cancelled ones among `failed`.
+  cancelled: Int,
+  running: Int,
+  /// Nodes that never ran because their `when` did not hold.
+  skipped: Int,
+}
+/// One node in `node_details`. Definition fields come from the run's definition; `harness_status`, `observing` (with `expects_wake`), `last_generate_at`, `usage` and an observed `model` are read live and omitted when that read fails.
+type NodeDetail = {
+  state: NodeState,
+  /// Settled at start with its result in `from_run`.
+  reused: Bool?,
+  label: String?,
+  phase: String?,
+  /// The model the node session last ran; for a node without a profile, the definition's model until one is observed.
+  model: String?,
+  profile: String?,
+  /// The current attempt's session.
+  session_id: String?,
+  /// 0 for the first attempt; each timeout refire adds one.
+  attempt: Int?,
+  /// Epoch ms of the current attempt's send.
+  started_at: Int?,
+  /// Epoch ms the node ended.
+  finished_at: Int?,
+  /// Ms the current attempt has run: `finished_at`, or now while it runs, minus `started_at`.
+  elapsed_ms: Int?,
+  /// `harness::status` turn status; running nodes only.
+  harness_status: String?,
+  /// Epoch ms the continue of the node's transient provider failure is due; while set, `harness_status` reads the failed turn.
+  retry_at: Int?,
+  /// The session is observing (waits on an observer's notification); running nodes only.
+  observing: Bool?,
+  /// Deprecated alias of `observing`, kept for readers built before the rename: always the same value.
+  expects_wake: Bool?,
+  /// Epoch ms of the last model request anywhere in the node's session tree.
+  last_generate_at: Int?,
+  /// `harness::metrics` totals of the current attempt's session tree, plus `complete`.
+  usage: Json?,
+  /// The longest `depends_on` path from a source to the node in the definition: 0 for a node with no dependencies, and without the definition.
+  depth: Int,
+  /// A call of the node's session, or of a direct sub-agent, waits for a person in an approval-gate hold; running nodes only.
+  waiting_approval: Bool?,
+  /// The held calls, from `approval::list-pending`.
+  pending_calls: PendingCall[]?,
+}
+
+fn unless_empty<T>(list: T[]): T[]? = if list.is_empty() { None } else { Some(list) }
+fn unless_none<V>(m: Map<String, V>): Map<String, V>? = if m.len() == 0 { None } else { Some(m) }
+fn only_true(b: Bool): Bool? = if b { Some(true) } else { None }
+
+/// Each node that there is, and as pending each one of the definition that has not started.
+fn states(g: Graph, r: Run): Map<String, NodeState> {
+  let all = r.nodes.map_values(c => c.state)
+  for id in g.def.nodes.keys() {
+    const waiting = if g.is_fanout(id) { g.groups_of(r, id).filter(group => !r.fanout_src.has(group)) } else { [id] }
+    for uid in waiting { if !all.has(uid) { all.set(uid, NodeState.Pending) } }
+  }
+  return all
+}
+fn phases(g: Graph, all: Map<String, NodeState>): Map<String, PhaseCounts> {
+  let found: Map<String, PhaseCounts> = map()
+  for e in all.entries() {
+    const phase = g.node(e.key.base_id()).then(n => n.phase) ?> { Some(p) => p, None => { continue } }
+    const s = e.value
+    found.update(phase, PhaseCounts { total: 0, done: 0, failed: 0, cancelled: 0, running: 0, skipped: 0 }, c => PhaseCounts {
+      total: c.total + 1,
+      done: c.done + is(s == NodeState.Done),
+      failed: c.failed + is(s == NodeState.Failed || s == NodeState.Cancelled),
+      cancelled: c.cancelled + is(s == NodeState.Cancelled),
+      running: c.running + is(s == NodeState.Running),
+      skipped: c.skipped + is(s == NodeState.Skipped),
+    })
+  }
+  return found
+}
+fn is(b: Bool): Int = if b { 1 } else { 0 }
+fn counters(g: Graph, r: Run): Counters? {
+  const all = r.nodes.values()
+  const c = Counters {
+    loop_repeats: g.def.nodes.entries().filter(e => e.value.loop != None).map(e => r.last_pass(e.key)).sum(),
+    refires: all.map(x => x.retries).sum(),
+    corrections: all.map(x => x.corrections).sum(),
+    transient_retries: all.map(x => x.transient_retries).sum(),
+  }
+  return if c.loop_repeats + c.refires + c.corrections + c.transient_retries == 0 { None } else { Some(c) }
+}
+/// Longest way from a node without dependencies to each one. A chain can be as long as there are nodes, so no function calls
+/// itself here: a node is counted when all that it depends on are.
+fn depths(def: Definition): Map<String, Int> {
+  let found: Map<String, Int> = map()
+  let open = def.nodes.keys()
+  while !open.is_empty() {
+    let later: String[] = []
+    for id in open {
+      const deps = def.nodes.get(id).map(n => n.depends_on).or([]).filter(d => def.nodes.has(d))
+      if deps.any(d => !found.has(d)) {
+        later.push(id)
+        continue
+      }
+      found.set(id, deps.map(d => found.get(d).or(0) + 1).max().or(0))
+    }
+    if later.len() == open.len() { return found }
+    open = later
+  }
+  return found
+}
+/// What runs first, and then what waits, failed, was cancelled, is done or was skipped.
+fn by_interest(all: Map<String, NodeState>): String[] = all.entries().sorted_by(e => e.key.place()).sorted_by(e => e.value ?> { Running => 0, Pending => 1, Failed => 2, Cancelled => 3, Done => 4, Skipped => 5 }).map(e => e.key)
+fn detail(g: Graph, r: Run, uid: String, state: NodeState, live: Live, held: PendingCall[], depth: Int, at: Int): NodeDetail {
+  const n = g.node(uid.base_id())
+  const c = r.checkpoint(uid)
+  const session_id = c.then(x => x.session_id)
+  const running = state == NodeState.Running
+  // A profile may pin another model, so the one of the definition is not told as a fact.
+  const written_model = n.filter(x => x.agent.profile == None).then(x => x.agent.model).filter(m => m != "")
+  const ended = c.then(x => x.finished_at)
+  const calls = if running { held } else { [] }
+  return NodeDetail {
+    state,
+    reused: only_true(c.map(x => x.reused).or(false)),
+    label: n.then(x => x.label),
+    phase: n.then(x => x.phase),
+    model: if live.model != None { live.model } else { written_model },
+    profile: n.then(x => x.agent.profile),
+    session_id,
+    attempt: if session_id == None { None } else { c.map(x => x.retries) },
+    started_at: c.then(x => x.pending_at),
+    finished_at: ended,
+    // One that waits for its next attempt still has the time of the last one.
+    elapsed_ms: if state == NodeState.Pending { None } else { c.then(x => x.pending_at).map(p => max(0, ended.or(at) - p)) },
+    harness_status: live.harness_status,
+    retry_at: if running { c.then(x => x.retry_at) } else { None },
+    observing: live.observing,
+    expects_wake: live.observing,
+    last_generate_at: live.last_generate_at,
+    usage: live.usage,
+    depth,
+    waiting_approval: only_true(!calls.is_empty()),
+    pending_calls: unless_empty(calls),
+  }
+}
+fn empty_definition(): Definition = { version: 1, nodes: map(), output: { from: [] } }
+/// The run with what it has used so far: what is over, and of the rest what was read now.
+fn usage_now(r: Run, live: Map<String, Live>): Usage = r.nodes.entries().filter(e => !e.value.state.has_ended() && e.value.was_sent() && e.value.session_id != None).fold(r.usage, (sum, e) => sum.plus(attempt_usage(live.get(e.key))))
+
+/// Return a snapshot of a workflow run (status, per-node state with unstarted nodes as pending, node_errors, node_results, phases, result, result_error, counters of loop repeats and retries; once ended, loop_ends and the `accept` verdict as acceptance), or null if not found. `details: true` adds node_details: label, phase, model, session, timings, live usage, harness status and approval holds (waiting_approval) per node (at most 100 nodes). Each call costs a turn: do not poll in a loop; observe `workflow::on-run-completed` with args `{run_id}` (workers: pass `notify` to workflow::start) to be pushed the outcome.
+export fn status(
+  /// The `run_id` returned by `workflow::start`.
+  run_id: String,
+  /// Also return `node_details` (at most 100 nodes: running first, then pending, failed, cancelled, done, skipped). Reads each node's usage and harness status live, and the running nodes' approval holds, and adds the running attempts' usage to `usage`.
+  details: Bool = false,
+): StatusView? {
+  const r = get_run(run_id)? ?> { Some(r) => r, None => { return None } }
+  // While a run is being deleted its definition goes first: then only what has started is known.
+  const g = graph(get_definition(run_id)?.or(empty_definition()))
+  const all = g.states(r)
+  const shown = if details { by_interest(all).take(MOST_DETAILS) } else { [] }
+  const targets = shown.map(uid => r.checkpoint(uid).filter(c => c.pending_at != None).then(c => c.session_id).map(s => Target { uid, session_id: s, running: r.state_of(uid) == Some(NodeState.Running) })).compact()
+  const live = live_all(targets)
+  const held: Map<String, PendingCall[]> = if targets.any(t => t.running) { all_holds(LIVE_MS).or(map()) } else { map() }
+  const budget = r.budget.map(b => budget_status(b, r.read_ledger()))
+  const deep = if details { depths(g.def) } else { map() }
+  const at = now()
+  let found: Map<String, NodeDetail> = map()
+  for uid in shown {
+    const session_id = r.checkpoint(uid).then(c => c.session_id).or("")
+    const calls = if session_id == "" { [] } else { held.get(session_id).or([]) }
+    found.set(uid, g.detail(r, uid, all.get(uid).or(NodeState.Pending), live.get(uid).or({}), calls, deep.get(uid.base_id()).or(0), at))
+  }
+  const view = StatusView {
+    run_id,
+    status: r.status,
+    // The flag stays when a paused run ends, and then nothing is held.
+    paused: only_true(r.paused && !r.status.is_over()),
+    title: r.title,
+    from_run: r.from_run,
+    reused_nodes: unless_empty(r.nodes.entries().filter(e => e.value.reused).map(e => e.key)),
+    nodes: all,
+    node_errors: unless_none(field_of_nodes(r, c => c.result_error)),
+    node_results: unless_none(field_of_nodes(r, c => c.result_ref)),
+    result: r.result,
+    result_error: r.result_error,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+    phases: unless_none(g.phases(all)),
+    usage: usage_now(r, live),
+    node_details: unless_none(found),
+    details_truncated: only_true(details && all.len() > MOST_DETAILS),
+    budget,
+    loop_ends: r.loop_ends,
+    acceptance: r.acceptance,
+    counters: g.counters(r),
+  }
+  return Some(view)
+}
+fn field_of_nodes(r: Run, field: (Checkpoint) => String?): Map<String, String> {
+  let found: Map<String, String> = map()
+  for e in r.nodes.entries() { field(e.value) ?> { Some(v) => { found.set(e.key, v) }, None => {} } }
+  return found
+}
+type NodeResult = {
+  /// The node's stored JSON result, or null if the node has not completed (or produced no stored result). Always serialized — even when absent it is an explicit `{ "result": null }`, so callers never special-case a missing key.
+  result: Json,
+}
+/// Fetch the stored JSON result of one node: `node_uid` is the node id, '{node_id}#{i}' for a fanout item, '{node_id}#it{k}' for loop pass k ('#it0' is the first pass), or '{node_id}#it{k}#{i}' for copy i of a fanout in loop pass k (the bare id of a node in a loop is its last pass; workflow::status lists the done passes under `node_results`). Returns {result: null} when that node is not done.
+export fn node_result as "node-result"(
+  /// The `run_id` returned by `workflow::start`.
+  run_id: String,
+  /// The node id, `"{node_id}#{i}"` for a fanout item, `"{node_id}#it{k}"` for loop pass k (`#it0` is the first pass), or `"{node_id}#it{k}#{i}"` for copy i of a fanout in loop pass k; the bare id of a loop node or body node returns its last pass. `uid` is accepted as an alias.
+  node_uid: String also "uid",
+): NodeResult {
+  const r = get_run(run_id)? ?> { Some(r) => r, None => { return NodeResult { result: null } } }
+  const u = uid_of(node_uid)
+  const uid = if u.id == node_uid { r.last_uid(node_uid) } else { copy_uid(pass_uid(u.id, u.pass), u.copy) }
+  // What was delivered is there before the node has settled, and is not its result until then.
+  return NodeResult { result: if r.is_done(uid) { get_result(run_id, uid)?.or(null) } else { null } }
+}

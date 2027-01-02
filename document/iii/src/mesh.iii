@@ -1,0 +1,45 @@
+// Calls to workers that may not be there: `browser`, `llm-router` and `state` are installed only by who wants `document::ocr`.
+
+enum Trouble { CallFailed { id: String, code: String, why: String } says "${why}" }
+
+fn ask(id: String, input: Json): Json throws Trouble = call(id, input) with { timeout: max(int(config.ocr_timeout_ms), 1) } ?> {
+  Ok(v) => v
+  Err(e) => throw CallFailed { id, code: e.code, why: e.message }
+}
+/// As `ask`, for a caller who is told what to do about it.
+fn need(id: String, input: Json): Json throws DocumentError = ask(id, input) ?> { Ok(v) => v, Err(CallFailed { id, code, why }) => throw refused(advice(id, code, why)) }
+
+/// Whether nobody has this function. One that is there can also have looked for something in vain.
+fn is_missing(id: String, code: String, why: String): Bool {
+  if !["function_not_found", "not_found"].contains(code.lower()) { return false }
+  const text = why.replace_match(r"\.+$", "").replace_match("^Function ", "")
+  const parts = text.split_once(" ") ?> { Some(p) => p, None => { return false } }
+  const reason = parts.after
+  return parts.before.replace_match("^['\"`]+|['\"`]+$", "") == id &&
+    (["not registered", "is not registered", "not found"].contains(reason) || reason.starts_with("not found in namespace "))
+}
+fn in_words(code: String, why: String): String = code ?> {
+  "TIMEOUT" => "invocation timed out"
+  "engine_lost" | "not_connected" => "iii is not connected"
+  _ => "remote error (${code}): ${why}"
+}
+fn advice(id: String, code: String, why: String): String {
+  const error = in_words(code, why)
+  if !is_missing(id, code, why) { return "${id} failed: ${error}" }
+  return id.before("::") ?> {
+    "browser" => "reading a scanned PDF needs the browser worker to render its pages; install it with `iii call compose::add worker=browser`"
+    "router" => "transcribing needs a model through llm-router; install it with `iii call compose::add worker=llm-router` and configure a provider"
+    _ => "${id} is not available: ${error}"
+  }
+}
+
+test "a worker that is not there, and one that failed" {
+  const page = "browser::render-pdf-page"
+  expect is_missing(page, "function_not_found", "Function browser::render-pdf-page not found in namespace default.")
+  expect is_missing(page, "NOT_FOUND", "'browser::render-pdf-page' is not registered")
+  const others = ["PDF page not found", "browser::render-pdf-page-extra not registered", "Function browser::other not found", "Function not found"]
+  for why in others { expect !is_missing(page, "NOT_FOUND", why) }
+  expect !is_missing(page, "handler_error", "browser::render-pdf-page not found")
+  expect advice("browser::screenshot", "NOT_FOUND", "browser::screenshot not registered").contains("iii call compose::add worker=browser")
+  expect advice("browser::navigate", "x", "scheme `file` is not allowed") == "browser::navigate failed: remote error (x): scheme `file` is not allowed"
+}

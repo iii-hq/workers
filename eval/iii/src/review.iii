@@ -1,0 +1,232 @@
+// What people decide about a suggestion: where it stands, by what a validation is judged, and their verdict.
+
+const MAX_TEXT_CHARS = 500
+const MAX_RATIONALE_CHARS = 4000
+const MAX_AUTHOR_CHARS = 80
+const MAX_CONTROLS = 20
+/// The most runs of a scenario that one side of a validation asks for.
+const MAX_RUNS = 20
+
+fn invalid(why: String): EvalError = InvalidRequest { why }
+
+/// Record what a person decided about a suggestion of a terminal analysis: move its lifecycle (new, accepted, in_progress, shipped, rejected, duplicate), register the criterion a validation is judged by, or record a verdict. A verdict of validated_improvement is refused unless the criterion was registered before the first attached pair or run and both sides have min_runs completed runs. The author is `by`, else the eval host's user, else the caller's identity.
+export fn review(
+  evaluation_id: String,
+  suggestion_index: U64,
+  action: ReviewAction,
+  /// `set_lifecycle`: the status to move to (never back to `new`; a shipped suggestion stays shipped, to complete its `pr` or `version`). `shipped` needs a `pr` (here or already recorded), `rejected` a `reason`, `duplicate` a `duplicate_of`.
+  status: LifecycleStatus?,
+  pr: String?,
+  version: String?,
+  reason: String?,
+  duplicate_of: String?,
+  /// `set_lifecycle`: shown in the history.
+  note: String?,
+  /// `set_criterion`. Refused once a criterion exists and a run started or a pair was attached: a criterion chosen after the results proves nothing.
+  criterion: CriterionInput?,
+  /// `set_criterion`: the scenario to measure; defaults to the one the suggestion's plan names.
+  scenario_id: String?,
+  /// `set_verdict`. `validated_improvement` is refused unless a criterion was registered before the first attached pair or run, and the evidence has `min_runs` completed runs on both sides.
+  outcome: ValidationOutcome?,
+  rationale: String?,
+  controls_checked: String[] = [],
+  /// The author when the caller has no identity.
+  by: String?,
+): SuggestionReview throws EvalError {
+  const author = author_of(by)
+  using t = turn(analysis_lock(evaluation_id)) then t.give()
+  const assets = finished(evaluation_id, "review suggestions").assets
+  const row = row_of(assets, evaluation_id, int(suggestion_index))
+  const next = action ?> {
+    SetLifecycle => { ..row, lifecycle: moved(row.lifecycle, { status, pr, version, reason, duplicate_of, note }, author) }
+    SetCriterion => with_criterion(row, criterion ?> { Some(c) => c, None => throw invalid("criterion is required for set_criterion") }, scenario_id, first_results(row, assets) != None, author)
+    SetVerdict => { ..row, verdict: Some(verdict_of(row, assets, outcome, rationale, controls_checked, author)) }
+  }
+  put_review(next)
+  return next
+}
+
+/// List the stored suggestion reviews (lifecycle, criterion, run, evidence, verdict) and, per analysis with suggestions, how many sit at each lifecycle status.
+export fn reviews(
+  /// Only this analysis; absent means every analysis.
+  evaluation_id: String?,
+): ReviewsResponse throws EvalError {
+  const rows = stored_reviews().filter(r => evaluation_id.map(id => r.evaluation_id == id).or(true)).sorted_by(r => r.suggestion_index).sorted_by(r => r.evaluation_id)
+  const all = newest_first(records().filter(r => evaluation_id.map(id => r.evaluation_id == id).or(true) && r.counters.suggestions > 0))
+  return { reviews: rows, summaries: all.map(r => summary_of(r, rows.filter(x => x.evaluation_id == r.evaluation_id))) }
+}
+/// A suggestion without a row is new.
+fn summary_of(r: AnalysisRecord, rows: SuggestionReview[]): ReviewSummary {
+  const all = (0..r.counters.suggestions).map(i => rows.find(x => x.suggestion_index == i).map(x => x.lifecycle.status).or(LifecycleStatus::New))
+  return {
+    evaluation_id: r.evaluation_id, suggestions: r.counters.suggestions, new: all.count(s => s == LifecycleStatus::New), accepted: all.count(s => s == Accepted),
+    in_progress: all.count(s => s == InProgress), shipped: all.count(s => s == Shipped), rejected: all.count(s => s == LifecycleStatus::Rejected), duplicate: all.count(s => s == Duplicate),
+  }
+}
+
+// ── rows
+
+/// An analysis that has ended, with its evidence. `action` ends the refusal: "attach E2E results after the analysis finishes".
+fn finished(evaluation_id: String, action: String): { record: AnalysisRecord, assets: AnalysisAssets } throws EvalError {
+  const stored = record(evaluation_id)
+  const r = stored ?> { Some(r) => r, None => throw NotFound { id: evaluation_id } }
+  if !is_over(r.status) { throw Conflict { why: "${action} after the analysis finishes" } }
+  return { record: r, assets: assets_of(evaluation_id) }
+}
+fn suggestion_at(assets: AnalysisAssets, index: Int): Suggestion throws EvalError {
+  const all = assets.investigation.map(i => i.suggestions).or([])
+  return all.get(index) ?> { Some(s) => s, None => throw invalid("suggestion_index ${index} does not exist (${all.len()} suggestion(s))") }
+}
+/// The stored row, or the one of a suggestion that nobody has touched, which is stored when somebody does.
+fn row_of(assets: AnalysisAssets, evaluation_id: String, index: Int): SuggestionReview throws EvalError {
+  const stored = stored_review(evaluation_id, index)
+  stored ?> { Some(r) => { return r }, None => {} }
+  const s = suggestion_at(assets, index)
+  const cited = assets.snapshot.map(x => x.diagnostics).or([]).filter(d => d.evidence.any(e => s.evidence.contains(e)))
+  return {
+    evaluation_id, suggestion_index: index, title: s.title, harness_component: s.harness_component, scenario_id: named_scenario(s.validation),
+    patterns: cited.map(d => pattern_of(d)).unique().sorted(), lifecycle: { status: LifecycleStatus::New, history: [] },
+  }
+}
+fn rows_of(assets: AnalysisAssets, evaluation_id: String): SuggestionReview[] throws EvalError =
+  (0..assets.investigation.map(i => i.suggestions.len()).or(0)).map(i => row_of(assets, evaluation_id, i))
+/// When there first were results to see, as early as can be. An execution counts from its own start, so an old pair that is
+/// attached today was not unseen until today.
+fn first_results(row: SuggestionReview, assets: AnalysisAssets): Int? {
+  const links = assets.validations.or([]).filter(l => l.suggestion_index == row.suggestion_index)
+  const own = row.run.filter(r => was_requested(r)).map(r => r.started_at)
+  return links.flat_map(l => [Some(l.attached_at), l.baseline.started_at, l.candidate.started_at]).concat([own, row.first_run_at]).compact().min()
+}
+fn was_requested(r: ValidationRun): Bool = r.baseline_execution_id != None || r.candidate_execution_id != None
+
+// ── authors and texts
+
+/// The name that the console sends, or the user of this machine, or who calls. A browser's own id names nobody, so it is last.
+fn author_of(by: String?): String throws EvalError {
+  const host = [env("USER"), env("LOGNAME")].compact().find(n => n.trim() != "")
+  const name = [by, host, caller().then(c => c.worker_id)].compact().map(n => n.trim()).find(n => n != "") ?> {
+    Some(n) => n
+    None => throw invalid("`by` is required: the host has no user and the caller no identity")
+  }
+  if name.char_count() > MAX_AUTHOR_CHARS { throw invalid("the author is longer than ${MAX_AUTHOR_CHARS} characters") }
+  return name
+}
+/// Nothing but spaces is nothing.
+fn short(field: String, value: String?, most: Int = MAX_TEXT_CHARS): String? throws EvalError {
+  const t = value.map(v => v.trim()).filter(v => v != "")
+  if t.map(v => v.char_count() > most).or(false) { throw invalid("${field} is longer than ${most} characters") }
+  return t
+}
+fn required(field: String, value: String?, most: Int): String throws EvalError {
+  const t = short(field, value, most)
+  return t ?> { Some(v) => v, None => throw invalid("${field} is required") }
+}
+
+// ── the three actions
+
+type Move = { status: LifecycleStatus?, pr: String?, version: String?, reason: String?, duplicate_of: String?, note: String? }
+fn moved(now_: Lifecycle, m: Move, by: String): Lifecycle throws EvalError {
+  const status = m.status ?> { Some(s) => s, None => throw invalid("status is required for set_lifecycle") }
+  const ships = status == Shipped
+  if status == LifecycleStatus::New { throw invalid("a suggestion cannot go back to new") }
+  if now_.status == Shipped && !ships { throw Conflict { why: "a shipped suggestion stays shipped; recurrence is measured from its version" } }
+  const new_pr = short("pr", m.pr)
+  const pr = if new_pr != None { new_pr } else { now_.pr }
+  const new_version = short("version", m.version)
+  if new_version != None && !ships { throw invalid("version only applies to a shipped suggestion") }
+  const version = if new_version != None { new_version } else if ships { now_.version } else { None }
+  if version != None && version.then(v => version_of(v)) == None { throw invalid("version `${version.or("")}` is not a semantic version like 1.8.43") }
+  const reason = short("reason", m.reason)
+  const duplicate_of = short("duplicate_of", m.duplicate_of)
+  if status == LifecycleStatus::Rejected && reason == None { throw invalid("a rejection needs a reason") }
+  if status == Duplicate && duplicate_of == None { throw invalid("a duplicate needs duplicate_of") }
+  if ships && pr == None { throw invalid("a shipped suggestion needs the pr that shipped it") }
+  const note = short("note", m.note)
+  return {
+    status, pr, version, reason: if status == LifecycleStatus::Rejected { reason } else { None }, duplicate_of: if status == Duplicate { duplicate_of } else { None },
+    history: now_.history.concat([{ status, at: now(), by, note }]),
+  }
+}
+/// The same criterion once more keeps when it was registered. Another one is refused as soon as there are results, as one that
+/// is chosen after them proves nothing.
+fn with_criterion(row: SuggestionReview, c: CriterionInput, scenario: String?, results: Bool, by: String): SuggestionReview throws EvalError {
+  const named = short("scenario_id", scenario)
+  const scenario_id = [named, row.scenario_id].compact().first() ?> { Some(s) => s, None => throw invalid("scenario_id is required: the suggestion's plan names no scenario") }
+  if !c.min_effect.is_finite() || c.min_effect <= 0.0 { throw invalid("min_effect must be a number above 0") }
+  if c.metric == PassRate && c.min_effect > 100.0 { throw invalid("a pass rate cannot move by more than 100 percentage points: min_effect is at most 100") }
+  if c.min_runs < 1 || c.min_runs > MAX_RUNS { throw invalid("min_runs must be between 1 and ${MAX_RUNS}") }
+  const pattern = short("pattern", c.pattern)
+  if c.metric == SignalPerRun && !pattern.map(p => row.patterns.contains(p)).or(false) {
+    throw invalid("signal_per_run needs a pattern the suggestion cites: ${if row.patterns.is_empty() { "it cites none, so choose another metric" } else { row.patterns.join(", ") }}")
+  }
+  if c.metric != SignalPerRun && pattern != None { throw invalid("pattern only applies to signal_per_run") }
+  const next = Criterion { metric: c.metric, pattern, direction: c.direction, min_effect: c.min_effect, min_runs: c.min_runs, scenario_id, registered_at: now(), registered_by: by }
+  if row.criterion.map(o => { ..next, registered_at: o.registered_at, registered_by: o.registered_by } == o).or(false) { return row }
+  if row.criterion != None && results { throw Conflict { why: "criterion_frozen: results already exist for this suggestion, so its criterion can no longer change" } }
+  return { ..row, criterion: Some(next), evidence: row.evidence.map(e => measured(e, Some(next))) }
+}
+fn verdict_of(row: SuggestionReview, assets: AnalysisAssets, wanted: ValidationOutcome?, why: String?, controls: String[], by: String): Verdict throws EvalError {
+  const outcome = wanted ?> { Some(o) => o, None => throw invalid("outcome is required for set_verdict") }
+  const rationale = required("rationale", why, MAX_RATIONALE_CHARS)
+  if controls.len() > MAX_CONTROLS { throw invalid("controls_checked has more than ${MAX_CONTROLS} items") }
+  const controls_checked = controls.map(c => required("a control", Some(c), MAX_TEXT_CHARS))
+  const refused = if outcome == ValidatedImprovement { improvement_refusal(row, first_results(row, assets)) } else { None }
+  if refused != None { throw Conflict { why: "verdict_refused: ${refused.or("")}" } }
+  return { outcome, rationale, controls_checked, by, at: now(), criterion_snapshot: row.criterion }
+}
+/// Why nobody can say that this is an improvement: that takes a criterion from before the first result, and the runs for it.
+fn improvement_refusal(row: SuggestionReview, first: Int?): String? {
+  const c = row.criterion ?> { Some(c) => c, None => { return Some("no criterion was registered; register one before the E2E results") } }
+  const since = first ?> { Some(t) => t, None => { return Some("no E2E results are attached or running for this suggestion") } }
+  if c.registered_at > since { return Some("the criterion was registered after the first E2E execution started, so results could already be seen; one chosen after them cannot validate") }
+  const e = row.evidence ?> { Some(e) => e, None => { return Some("no evidence was computed from the attached runs") } }
+  if e.scenario_id != c.scenario_id { return Some("the evidence is of scenario ${e.scenario_id}, the criterion measures ${c.scenario_id}") }
+  const few = [{ name: "baseline", side: e.baseline }, { name: "candidate", side: e.candidate }].find(x => x.side.n < c.min_runs)
+  return few.map(x => "the ${x.name} has ${x.side.n} completed run(s), the criterion needs ${c.min_runs}")
+}
+
+// ── after a release
+
+/// For a suggestion marked shipped with its version, how often its patterns were found per analysis on Harness versions before it against from it on. Analyses without a semantic Harness version are left out and counted.
+export fn recurrence(evaluation_id: String, suggestion_index: U64): RecurrenceResponse throws EvalError {
+  const stored = stored_review(evaluation_id, int(suggestion_index))
+  const row = stored ?> { Some(r) => r, None => throw invalid("recurrence_unavailable: the suggestion is not marked shipped") }
+  const version = row.lifecycle.version.filter(v => row.lifecycle.status == Shipped).or("")
+  const shipped = version_of(version) ?> { Some(v) => v, None => throw invalid("recurrence_unavailable: mark the suggestion shipped with its version first") }
+  // Without `coverage` nothing was looked at yet, and then no signal says nothing.
+  const seen = records().filter(r => r.coverage != None).map(r => { record: r, version: r.harness_version.then(v => version_of(v)) })
+  const known = seen.filter(x => x.version != None).partition(x => x.version.map(v => is_before(v, shipped)).or(false))
+  return {
+    evaluation_id: row.evaluation_id, suggestion_index: row.suggestion_index, version, before: recurrence_in(known.yes.map(x => x.record), row.patterns),
+    from_version: recurrence_in(known.no.map(x => x.record), row.patterns), without_version: seen.count(x => x.version == None),
+  }
+}
+fn recurrence_in(all: AnalysisRecord[], patterns: String[]): RecurrenceWindow = { analyses: all.len(), patterns: patterns.map(p => how_often(all.map(r => r.signals.then(s => s.get(p)).or(0)), p)) }
+fn how_often(counts: Int[], pattern: String): RecurrencePattern = {
+  pattern, occurrences: counts.sum(), analyses_with: counts.count(n => n > 0), per_analysis: if counts.is_empty() { None } else { Some(float(counts.sum()) / float(counts.len())) },
+}
+
+// ── tests
+
+fn row_for_test(): SuggestionReview = { evaluation_id: "e", suggestion_index: 0, title: "t", harness_component: "c", scenario_id: Some("sc"), patterns: ["r:x"], lifecycle: { status: LifecycleStatus::New, history: [] } }
+fn criterion_for_test(): CriterionInput = { metric: CostUsd, direction: Decrease, min_effect: 0.1, min_runs: 2 }
+test "the ways of a suggestion" {
+  const fresh = row_for_test().lifecycle
+  expect moved(fresh, { status: Some(Shipped) }, "a") throws InvalidRequest
+  const out = moved(fresh, { status: Some(Shipped), pr: Some("#1"), version: Some("1.8.43") }, "a")
+  expect out.history.len() == 1 && out.version == Some("1.8.43")
+  expect moved(out, { status: Some(Accepted) }, "a") throws Conflict
+  expect moved(out, { status: Some(Shipped), version: Some("1.9.0") }, "a").pr == Some("#1")
+  expect moved(fresh, { status: Some(LifecycleStatus::Rejected) }, "a") throws InvalidRequest
+  expect moved(fresh, { status: Some(Accepted), version: Some("1.0.0") }, "a") throws InvalidRequest
+}
+test "a criterion comes before the results" {
+  const c = criterion_for_test()
+  const row = with_criterion(row_for_test(), c, None, true, "a")
+  expect with_criterion(row, c, None, true, "b") == row
+  expect with_criterion(row, { ..c, min_effect: 0.2 }, None, true, "b") throws Conflict
+  expect with_criterion(row, { ..c, min_effect: 0.2 }, None, false, "b").criterion.map(c => c.min_effect) == Some(0.2)
+  expect with_criterion(row, { ..c, metric: SignalPerRun, pattern: Some("r:y") }, None, false, "b") throws InvalidRequest
+  expect improvement_refusal(row, Some(0)) == Some("the criterion was registered after the first E2E execution started, so results could already be seen; one chosen after them cannot validate")
+  expect improvement_refusal(row_for_test(), None) == Some("no criterion was registered; register one before the E2E results")
+}

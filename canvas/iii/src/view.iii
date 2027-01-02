@@ -1,0 +1,271 @@
+// What a canvas looks like to who asks: the shapes that the answers share.
+
+/// Letters of a version that name it in an answer.
+const VERSION_LETTERS = 16
+/// Screens that a round's line names.
+const NAMED_SCREENS = 60
+/// What the browser draws in one picture.
+const MOST_PIXELS = 40000000.0
+/// The function that gives the bytes of a picture or a page.
+const FILE_FUNCTION = "canvas::file"
+
+/// A list, when there is something in it.
+fn some_of<T>(all: T[]): T[]? = if all.is_empty() { None } else { Some(all) }
+/// True, or nothing.
+fn only_true(b: Bool): Bool? = if b { Some(true) } else { None }
+
+/// Bytes the iii app asks for in parts (`media.file`).
+type FileRef = {
+  /// Always `canvas::file`.
+  fn: String,
+  payload: FileOf,
+  /// Names the content: the same key is always the same bytes.
+  key: String,
+}
+/// One of a picture's sizes, for `Canvas.boards[].files` and `Image`.
+type PictureRef = {
+  /// How many pixels wide it is.
+  w: Int,
+  fn: String,
+  payload: FileOf,
+  key: String,
+}
+/// Which bytes of a canvas.
+type FileOf = {
+  canvas_id: String,
+  /// A screen as it was at one moment.
+  version: String?,
+  /// Pixels. Missing: the page itself, or the picture that a still screen is.
+  width: Int?,
+  /// A file `canvas::export` made.
+  export: String?,
+}
+fn short(version: String): String = version.take(VERSION_LETTERS)
+
+/// The widths that a page's picture is made in: small for a table full of them, one to look at, and one to come close. No larger
+/// than the browser draws, and no smaller.
+fn widths(w: Int, h: Int): Int[] {
+  const wide = float(max(w, 1))
+  const most = [(MOST_PIXELS * wide / float(max(h, 1))).sqrt().floor(), wide * 2.0].min().or(wide)
+  const full = int(most)
+  const small = int([[(wide / 4.0).ceil(), 320.0].max().or(320.0), most].min().or(most))
+  return [small].concat([960].filter(x => small < x && x < full)).concat([full].filter(x => small < x))
+}
+fn file_ref(canvas_id: String, version: String, width: Int?): FileRef {
+  const v = short(version)
+  return FileRef { fn: FILE_FUNCTION, payload: FileOf { canvas_id, version: v, width }, key: width.map(w => "${v}-${w}").or(v) }
+}
+fn as_picture(f: FileRef, w: Int): PictureRef = PictureRef { w, fn: f.fn, payload: f.payload, key: f.key }
+fn pictures(canvas_id: String, s: Shown): PictureRef[] {
+  const version = s.version ?> { Some(v) => v, None => { return [] } }
+  if s.picture { return [file_ref(canvas_id, version, None).as_picture(s.w * 2)] }
+  return widths(s.w, s.h).map(w => file_ref(canvas_id, version, Some(w)).as_picture(w))
+}
+fn page_ref(canvas_id: String, s: Shown): FileRef? = s.version.filter(v => !s.picture).map(v => file_ref(canvas_id, v, None))
+
+enum BoardKind {
+  /// A page: it can be played.
+  Live "live"
+  /// A picture.
+  Still "still"
+}
+/// How far a screen is, in the words of `Canvas.boards[].state`.
+enum BoardState {
+  /// Only its outline: it isn't drawn yet.
+  Planned "planned"
+  /// It is being drawn now.
+  InDrawing "drawing"
+  ReadyToSee "ready"
+}
+/// A screen on the canvas.
+type BoardView = {
+  id: String,
+  title: String,
+  kind: BoardKind,
+  state: BoardState,
+  section: String?,
+  x: Int,
+  y: Int,
+  w: Int,
+  h: Int,
+  /// Changes whenever the screen looks different.
+  version: String?,
+  /// Its picture at growing widths. Empty while it isn't drawn.
+  files: PictureRef[]?,
+  /// The page whole, for `HtmlView.src`. Of a live screen.
+  page: FileRef?,
+  /// Where its links go: what `HtmlView` says of a press, and the screen.
+  links: LinkTo[]?,
+  /// When it was last drawn.
+  drawn_at: Int?,
+  /// What the round shown, or the last one, did to it.
+  change: ChangeKind?,
+  /// Why its file can't be shown.
+  trouble: String?,
+}
+type LinkTo = {
+  href: String,
+  /// The screen it opens.
+  board: String,
+}
+/// A group of screens, and where its name stands.
+type SectionView = {
+  id: String,
+  title: String,
+  /// The left and the top of its screens.
+  x: Int,
+  y: Int,
+  boards: Int,
+}
+enum NoteState {
+  /// Not sent yet.
+  Draft "draft"
+  /// Sent, and its turn hasn't come.
+  InLine "waiting"
+  /// The agent is on it.
+  Doing "doing"
+  NoteDone "done"
+  /// The agent asked something back, and the person hasn't answered. It may have done a part of it already: then there is an `answer` too.
+  AskedBack "asked"
+  /// Its round ended without an answer.
+  NotAnswered "not_answered"
+}
+/// Something said about a screen.
+type NoteView = {
+  id: String,
+  /// Its number on the canvas: in its round, or among those not sent.
+  n: Int,
+  state: NoteState,
+  /// The screen. Missing: it is about the whole canvas.
+  board: String?,
+  board_title: String?,
+  /// The place, in fractions of the screen. Missing: all of it.
+  x: Float?,
+  y: Float?,
+  words: String,
+  by: By,
+  at: Int,
+  /// The note whose question it answers.
+  reply_to: String?,
+  answer: SaidAt?,
+  question: SaidAt?,
+}
+/// A round in a line of the strip.
+type RoundHead = {
+  round: Int,
+  kind: Kind,
+  status: Status,
+  title: String,
+  /// What was asked in words.
+  about: String?,
+  /// What the agent said when it ended.
+  summary: String?,
+  by: By?,
+  notes: Int,
+  answered: Int,
+  /// How far the screens it has to draw are, for `Blocks`: what was planned, what its notes are on, and what was drawn besides. A drawn screen that is `waiting` is going to change. Once it is over, what it did.
+  steps: Step[]?,
+  /// What it changed, once it is over.
+  changed: Change[]?,
+  /// How many it changed: `changed` names 60 at most.
+  changes: Int,
+  created_at: Int,
+  done_at: Int?,
+  /// No answer came for long enough to say so.
+  stuck: Bool?,
+  /// Why, in a sentence for the person.
+  why_stuck: String?,
+  /// When it waits for an agent that is busy with something else: since when that one is, as far as was seen.
+  busy_since: Int?,
+  brought: Brought?,
+}
+fn round_head(r: Round, w: Watch): RoundHead {
+  const trouble = trouble_of(r, w)
+  return RoundHead {
+    round: r.n, kind: r.kind, status: r.status, title: title_of_round(r), about: r.about, summary: r.summary, by: r.by,
+    notes: r.notes.len(), answered: r.notes.count(n => is_answered(n)), steps: some_of(steps(r).take(NAMED_SCREENS)),
+    changed: some_of(r.changed.take(NAMED_SCREENS)), changes: r.changed.len(), created_at: r.created_at, done_at: r.done_at,
+    stuck: only_true(trouble != None), why_stuck: trouble.map(t => trouble_words(t, w.now)), busy_since: busy_since(trouble), brought: r.brought,
+  }
+}
+
+/// The notes of a round, or the ones not sent when there is none.
+fn note_views(c: Canvas, all: Note[], r: Round?): NoteView[] {
+  const read = r.map(r => r.status == Drawing && r.read_at != None).or(false)
+  const first = all.find(n => !is_asking(c, n) && !is_answered(n)).filter(n => read).map(n => n.id)
+  return all.indexed().map(e => note_view(c, e.value, e.index + 1, state_of(c, e.value, r, first)))
+}
+/// `first`: the note that the agent is on.
+fn state_of(c: Canvas, n: Note, r: Round?, first: String?): NoteState {
+  if r == None { return Draft }
+  if is_asking(c, n) { return AskedBack }
+  if is_answered(n) { return NoteDone }
+  if r.map(r => is_over(r.status)).or(false) { return NotAnswered }
+  return if first == Some(n.id) { Doing } else { InLine }
+}
+fn note_view(c: Canvas, n: Note, at: Int, state: NoteState): NoteView = NoteView {
+  id: n.id, n: at, state, board: n.board, board_title: n.board.then(id => c.file.boards.find(b => b.id == id)).map(b => b.title),
+  x: n.x, y: n.y, words: n.words, by: n.by, at: n.at, reply_to: n.reply_to, answer: n.answer, question: n.question,
+}
+
+/// The screen being drawn now, if one is.
+fn being_drawn(c: Canvas): String? = drawing(c).then(r => steps(r).find(s => s.state == StepDrawing)).map(s => s.board)
+/// The screens as they are now.
+fn boards_now(mut c: Canvas): BoardView[] throws Refusal {
+  const on = being_drawn(c)
+  const changed = round_numbers(c)?.last() ?> {
+    Some(n) => round_of(mut c, n) ?> { Ok(r) => r.changed, Err(e) => [] }
+    None => []
+  }
+  let all: BoardView[] = []
+  for b in c.file.boards {
+    const v = board_view(c.home, shown(b), changed)
+    all.push(BoardView { ..v, state: if on == Some(b.id) { InDrawing } else { v.state }, trouble: b.trouble, drawn_at: if b.version == None { None } else { Some(b.drawn_at) }, links: some_of(links_of(c, b)?) })
+  }
+  return all
+}
+/// The screens of an earlier moment. What was dropped has no picture.
+fn boards_then(c: Canvas, s: Scene, changed: Change[]): BoardView[] throws Refusal {
+  let all: BoardView[] = []
+  for b in s.boards.filter(b => b.version != None) {
+    const v = board_view(c.home, b, changed)
+    all.push(if is_kept(c, b.version.or("")) { v } else { BoardView { ..v, files: None, page: None } })
+  }
+  return all
+}
+fn board_view(canvas_id: String, s: Shown, changed: Change[]): BoardView = BoardView {
+  id: s.id, title: s.title, kind: if s.picture { Still } else { Live }, state: if s.version == None { Planned } else { ReadyToSee }, section: s.section,
+  x: s.x, y: s.y, w: s.w, h: s.h, version: s.version.map(v => short(v)), files: some_of(pictures(canvas_id, s)), page: page_ref(canvas_id, s),
+  change: changed.find(ch => ch.board == s.id).map(ch => ch.what),
+}
+
+/// What a page says. None for a picture, or before it is drawn.
+fn facts_of(c: Canvas, b: Board): Facts? throws Refusal {
+  const seen = b.seen.filter(s => b.version != None && !is_picture(b)) ?> { Some(s) => s, None => { return None } }
+  return Some(facts_by(c.home, seen.sha)?)
+}
+/// The links of a page that go to another screen.
+fn links_of(c: Canvas, b: Board): LinkTo[] throws Refusal {
+  const f = facts_of(c, b)? ?> { Some(f) => f, None => { return [] } }
+  return links(f).unique().map(href => leads_to(c, href).map(to => LinkTo { href, board: to })).compact().take(NAMED_SCREENS)
+}
+/// The screen that a link names: by its file, or by its id.
+fn leads_to(c: Canvas, href: String): String? {
+  if has_scheme(href) || href.starts_with("#") { return None }
+  const name = name_of(href.before("?").before("#")).url_decode().or("")
+  if name == "" { return None }
+  const stem = name.last_index_of(".").map(i => name.slice(0, i)).or(name)
+  const by_file = c.file.boards.find(b => b.file == Some(name)).map(b => b.id)
+  return if by_file == None { c.file.boards.find(b => stem != "" && b.id == stem).map(b => b.id) } else { by_file }
+}
+fn section_views(s: Scene): SectionView[] = s.sections.map(one => {
+  const inside = s.boards.filter(b => b.section == Some(one.id))
+  return if inside.is_empty() { None } else { Some(SectionView { id: one.id, title: one.title, x: inside.map(b => b.x).min().or(0), y: inside.map(b => b.y).min().or(0), boards: inside.len() }) }
+}).compact()
+
+test "the widths of a picture" {
+  expect widths(390, 844) == [320, 780]
+  expect widths(1440, 900) == [360, 960, 2880]
+  expect widths(40, 40) == [80]
+  expect widths(3840, 20000) == [960, 2771]
+}

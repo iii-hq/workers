@@ -1,0 +1,673 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "opengantry",
+  "source": {
+    "iii.worker.yaml": "sha256:37f96f2826e6e1b8d9e5cc90bd7a68c2d4c084bba4c42c6dc4a1cec26708e528",
+    "src/hooks.iii": "sha256:de46777e11c5f8d40c0a6de7fcd4bee8b6ff0220a9b0d707632ff2e8e8f6399a",
+    "src/leases.iii": "sha256:be763b45627cccc879293321d81fe27290afb0c93084dbf8a011ac00a031eb77",
+    "src/middleware.iii": "sha256:861dbf92bc616649a98ee1c5188b443427f055862ea2d35f0e0ea0a9f1349322",
+    "src/missions.iii": "sha256:c3d08fcb3f009bc0da46bace6c8d6641c1e8cb1b9e3ef61b4981543c0fb4c29f",
+    "src/places.iii": "sha256:8143c75565beed973fe0b39a377404466e6689f3065cf22eedc6c326542689cd",
+    "src/refusals.iii": "sha256:25dc8398807b95ee69a8653f1af5f71316c60bd4d1c009a1251f1aabb2f6e1ed",
+    "src/tokens.iii": "sha256:5858714f389016703c1cd37f4b2f4737329522392a5b09e503b9c8edc7207f1d",
+    "src/verify.iii": "sha256:b9da7c598b156d01ca868412c64c8120b8aefc5531a328c90342c31244bd98b5"
+  },
+  "functions": [
+    {
+      "id": "gantry::middleware",
+      "description": "Checks a call that came through the governed port, and makes it when the lease, the verdict and the scope of its mission allow it.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "function_id": {
+            "type": "string"
+          },
+          "payload": {},
+          "context": {
+            "type": "object",
+            "properties": {
+              "msn_id": {
+                "type": "string"
+              },
+              "holder_id": {
+                "type": "string"
+              },
+              "repo_root": {
+                "type": "string"
+              },
+              "worktree_path": {
+                "type": "string"
+              },
+              "mission_rel_path": {
+                "type": "string"
+              },
+              "mission_rel": {
+                "type": "string"
+              },
+              "verdict_token": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "title": "Context"
+          }
+        },
+        "required": [
+          "function_id"
+        ],
+        "title": "middleware input",
+        "x-iii-args": [
+          "function_id",
+          "payload",
+          "context"
+        ]
+      },
+      "response": {},
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "`Machine` is every file of the machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "opengantry:env.GANTRY_III_LEASE_STORE",
+          "place": {
+            "variable": "GANTRY_III_LEASE_STORE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "opengantry:env.GANTRY_VERDICT_KEYRING",
+          "place": {
+            "variable": "GANTRY_VERDICT_KEYRING"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "opengantry:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "opengantry:env.GANTRY_ORG_ID",
+          "place": {
+            "variable": "GANTRY_ORG_ID"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "opengantry:Machine",
+          "place": {
+            "folder": "/"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "opengantry:Machine",
+          "place": {
+            "folder": "/"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "opengantry:Machine",
+          "place": {
+            "folder": "/"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "hint": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "hint"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "gantry::on-function-registration",
+      "description": "Accepts a function that somebody registers on the governed port, and keeps the ids of the governance for this worker.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "function_id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "metadata": {},
+          "namespace": {
+            "type": "string"
+          },
+          "private": {
+            "type": "boolean"
+          },
+          "observable": {
+            "type": "boolean"
+          },
+          "args_format": {},
+          "context": {}
+        },
+        "required": [
+          "function_id"
+        ],
+        "title": "on_function_registration input",
+        "x-iii-args": [
+          "function_id",
+          "description",
+          "metadata",
+          "namespace",
+          "private",
+          "observable",
+          "args_format",
+          "context"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "function_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "function_id"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "hint": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "hint"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "gantry::on-observer-registration",
+      "description": "Accepts an observer that somebody makes on the governed port, unless it would call a function of this worker.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "observer_id": {
+            "type": "string"
+          },
+          "function_id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "args": {},
+          "filters": {},
+          "target_function_id": {
+            "type": "string"
+          },
+          "target_namespace": {
+            "type": "string"
+          },
+          "metadata": {},
+          "context": {}
+        },
+        "required": [
+          "observer_id",
+          "function_id",
+          "target_function_id"
+        ],
+        "title": "on_observer_registration input",
+        "x-iii-args": [
+          "observer_id",
+          "function_id",
+          "namespace",
+          "args",
+          "filters",
+          "target_function_id",
+          "target_namespace",
+          "metadata",
+          "context"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "hint": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "hint"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "gantry::on-verdict",
+      "description": "Called once per completed gantry::verify with its verdict: { status, error_code, repo_root, msn_id, mission_rel_path }. Private: observe it; only opengantry calls it.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo_root": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "msn_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mission_rel_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "on_verdict input",
+        "x-iii-args": [
+          "status",
+          "error_code",
+          "repo_root",
+          "msn_id",
+          "mission_rel_path"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo_root": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "msn_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mission_rel_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "observer_args": false
+    },
+    {
+      "id": "gantry::verify",
+      "description": "Verify a mission by running the repo's own build and test gates. Returns a signed verdict token bound to that mission revision, which promote-class calls must carry.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "repo_root": {
+            "type": "string"
+          },
+          "msn_id": {
+            "type": "string"
+          },
+          "mission_rel_path": {
+            "type": "string"
+          },
+          "options": {}
+        },
+        "required": [
+          "repo_root"
+        ],
+        "title": "verify input",
+        "x-iii-args": [
+          "repo_root",
+          "msn_id",
+          "mission_rel_path",
+          "options"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "number"
+          },
+          "msn_id": {
+            "type": "string"
+          },
+          "mission_file_path": {
+            "type": "string"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "failed_gate": {
+                  "type": "string"
+                },
+                "offending_file": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "number"
+                },
+                "severity": {
+                  "type": "string"
+                },
+                "resolution_hint": {
+                  "type": "string"
+                }
+              },
+              "required": [],
+              "title": "Finding"
+            }
+          },
+          "fix_hints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "next_actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "Verdict"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "`Machine` is every file of the machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "gantry::on-verdict",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "opengantry:Busy",
+          "place": {
+            "memory": "Busy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "opengantry:env.GANTRY_III_LEASE_STORE",
+          "place": {
+            "variable": "GANTRY_III_LEASE_STORE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "opengantry:Busy",
+          "place": {
+            "memory": "Busy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "opengantry:Machine",
+          "place": {
+            "folder": "/"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "opengantry:Machine",
+          "place": {
+            "folder": "/"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "opengantry:Machine",
+          "place": {
+            "folder": "/"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "hint": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "hint"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "places": [
+    {
+      "name": "opengantry:Machine",
+      "place": {
+        "folder": "/"
+      },
+      "access": "all"
+    }
+  ]
+}

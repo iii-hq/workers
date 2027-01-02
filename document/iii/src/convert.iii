@@ -1,0 +1,15 @@
+// Reading a document. The original does it with the library `anydoc`, of which only the CSV part is here: see `README.md`.
+
+type Embedded = { media_type: String, origin_part: String, bytes: Bytes }
+
+/// Whether this worker can read it by now.
+fn is_read(f: Format): Bool = f == Csv
+fn markdown_of(b: Bytes, f: Format): String throws DocumentError =
+  if f.is_read() { csv_markdown(b) } else { throw not_read("markdown conversion", f) }
+/// The images and objects in a document, in its order. A CSV has none.
+fn embedded_in(b: Bytes, f: Format, doing: String): Embedded[] throws DocumentError =
+  if f.is_read() { [] } else { throw not_read(doing, f) }
+fn not_read(doing: String, f: Format): DocumentError {
+  const name: Json = f
+  return refused("${doing} failed: format_unavailable: this version of the document worker does not read ${name.string().or("")} yet, only csv")
+}

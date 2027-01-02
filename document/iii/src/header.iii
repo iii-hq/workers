@@ -1,0 +1,78 @@
+// Whether the first row names the columns. The format does not say so, but the data does: a name stands above numbers, dates
+// or yes and no without being one of them.
+
+/// A screenful shows it.
+const SAMPLE_ROWS = 50
+/// Longer than this it is prose.
+const MAX_LABEL = 64
+enum Kind { Number, YesNo, Day, Words }
+
+fn has_header(rows: String[][]): Bool {
+  if rows.len() < 2 { return false }
+  const head = rows[0]
+  const body = rows.slice(1, min(rows.len(), SAMPLE_ROWS + 1))
+  if head.len() != most_usual(body.map(r => r.len())).value { return false }
+  // Columns without content do not show. Content past the last name is a column without one.
+  const width = [head].concat(body).map(r => content_width(r)).max().or(0)
+  if width == 0 || width > head.len() || !are_labels(head.take(width)) { return false }
+
+  let names = 0
+  let values = 0
+  for c in 0..width {
+    const below = body.map(r => r.get(c).or("").trim()).filter(v => v != "")
+    if below.is_empty() { continue }
+    const label = head[c].trim()
+    const kind = main_kind(below)
+    if kind != None && kind != Some(Words) {
+      if kind_of(label) == Some(Words) { names += 1 } else { values += 1 }
+    } else if below.any(v => v.lower() == label.lower()) { values += 1 }
+  }
+  // Words above words: only the shape is left to tell.
+  return if names == 0 && values == 0 { head.take(width).all(v => v.char_count() <= MAX_LABEL) } else { names > values }
+}
+fn content_width(row: String[]): Int {
+  let n = row.len()
+  while n > 0 && row[n - 1].trim() == "" { n -= 1 }
+  return n
+}
+/// Each column has its own name. Only the first may have none: pandas and R write their index so.
+fn are_labels(head: String[]): Bool {
+  const named = (if head.first().or("").trim() == "" { head.slice(1, head.len()) } else { head }).map(v => v.trim().lower())
+  return !named.contains("") && named.unique().len() == named.len()
+}
+/// What nine of ten values are. A few `N/A` do not count.
+fn main_kind(values: String[]): Kind? {
+  const kinds = values.map(v => kind_of(v)).compact()
+  return [Kind::Number, Kind::YesNo, Kind::Day, Kind::Words].find(k => kinds.filter(x => x == k).len() * 10 >= values.len() * 9)
+}
+fn kind_of(value: String): Kind? {
+  const v = value.trim()
+  if v == "" { return None }
+  if is_number(v) { return Some(Number) }
+  if ["true", "false", "yes", "no"].contains(v.lower()) { return Some(YesNo) }
+  return Some(if is_day(v) { Day } else { Words })
+}
+/// As files write one: with a sign, with marks between the digits, with an exponent, with `%`.
+fn is_number(v: String): Bool = v.replace_match(r"%$", "").replace_match(r"[, _\x{a0}]", "").matches(r"^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$")
+/// Three groups of digits in any order, with a time or without, or only a time.
+fn is_day(v: String): Bool {
+  const date = v.split_match("[T ]").first().or("")
+  const time = v.slice(min(date.len() + 1, v.len()), v.len()).replace_match("Z+$", "").before(".")
+  return if date.matches(r"^[0-9]{1,4}(?:(?:-[0-9]{1,4}){2}|(?:/[0-9]{1,4}){2}|(?:\.[0-9]{1,4}){2})$") { time == "" || is_clock(time) } else { time == "" && is_clock(date) }
+}
+fn is_clock(text: String): Bool = text.matches(r"^[0-9]{1,4}(:[0-9]{1,4}){1,2}$")
+
+test "what a value is" {
+  expect ["1,234.5", "-3e5", "12%", "inf", "1."].map(v => is_number(v)) == [true, true, true, false, true]
+  expect ["2026-01-31", "31/1/2026 10:00", "2026-01-31T10:00:00.123Z", "10:30", "January", "1-2"].map(v => is_day(v)) == [true, true, true, true, false, false]
+}
+test "which first row names the columns" {
+  expect has_header([["scenario", "rate"], ["echo", "21480"], ["fanout", "2184"]])
+  expect !has_header([["1", "2"], ["3", "4"]])
+  expect has_header([["name", "city"], ["ann", "rome"]])
+  expect !has_header([["ann", "rome"], ["ann", "oslo"]])
+  expect !has_header([["a", "a"], ["1", "2"]])
+  expect has_header([["", "x", "y"], ["0", "5", "6"]])
+  expect !has_header([["A title"], ["a", "1"], ["b", "2"]])
+  expect !has_header([["only"]])
+}

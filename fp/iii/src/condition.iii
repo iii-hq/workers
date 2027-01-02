@@ -1,0 +1,50 @@
+// The comparison of `fp::when`, as a condition of an observer in the harness.
+
+type ConditionConfig = {
+  /// JSON pointer into the event; defaults to the whole event.
+  path: String?,
+  /// Comparison to run.
+  op: Op,
+  /// Right-hand side for the comparison ops; rejected for exists/not_empty.
+  to: Json?,
+  /// Invert the verdict — the only way to fire when the path is ABSENT (a path that never resolves then fires on every event).
+  negate: Bool?,
+  ..
+}
+type Decision = { decision: Verdict, reason: String }
+enum Verdict { Allow "allow", Skip "skip" }
+
+/// Harness observer guard: compare a JSON pointer inside the observed event and answer { decision: "allow" | "skip", reason }; config is { path?, op, to?, negate? } with the fp::when ops. A pointer that resolves to nothing SKIPS rather than erroring.
+export fn condition(event: Json, condition_config: ConditionConfig?, ..): Decision execution { idempotent } misread (why) => Unreadable { why } = condition_config ?> {
+  Some(c) => decided(event, c)
+  None => throw failed("fp::condition needs `condition_config` { path?, op, to?, negate? } — as an observer's guard it goes in `conditions: [{ function_id, config }]`")
+}
+/// The reason goes onto the record of the delivery, so it says what was there.
+fn decided(event: Json, c: ConditionConfig): Decision throws Failed {
+  const negate = c.negate.or(false)
+  const path = c.path.or("")
+  const passed = holds(event, c.path, c.op, c.to) != negate
+  const seen = pointed(event, path).map(v => summary(v)).or("nothing")
+  const place = if path == "" { "the event" } else { "`${path}`" }
+  return { decision: if passed { Allow } else { Skip }, reason: "fp::condition: ${place} is ${seen}, ${expected_text(c)}${if negate { " (negated)" } else { "" }}" }
+}
+fn expected_text(c: ConditionConfig): String = c.op ?> {
+  Exists => "expected: exists"
+  NotEmpty => "expected: not_empty"
+  _ => "expected ${sign(c.op)} ${c.to.map(t => summary(t)).or("?")}"
+}
+fn sign(op: Op): String = op ?> { Eq => "==", Ne => "!=", Gt => ">", Ge => ">=", Lt => "<", Le => "<=", Exists => "exists", NotEmpty => "not_empty" }
+fn summary(j: Json): String {
+  const t = written(j)
+  return if t.char_count() > 80 { "${t.chars().take(80).join("")}…" } else { t }
+}
+
+test "a condition says what it saw" {
+  const event: Json = { new_value: { findings: 4, status: "done" } }
+  expect condition(event, Some({ path: Some("/new_value/findings"), op: Ge, to: Some(3) })).decision == Allow
+  const skipped = condition(event, Some({ path: Some("/new_value/findings"), op: Ge, to: Some(9) }))
+  expect skipped == { decision: Skip, reason: "fp::condition: `/new_value/findings` is 4, expected >= 9" }
+  expect condition(event, Some({ path: Some("/zz"), op: Exists, negate: Some(true) })) == { decision: Allow, reason: "fp::condition: `/zz` is nothing, expected: exists (negated)" }
+  expect condition(event, None) throws Failed
+  expect condition(event, Some({ path: Some("/new_value/status"), op: Gt, to: Some(1) })) throws Failed
+}

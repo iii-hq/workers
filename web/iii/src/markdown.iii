@@ -1,0 +1,290 @@
+// A page as Markdown, in the style of the original's converter: `#` headings, `*` lists, fenced code, tables with bars.
+
+/// Elements that stand on lines of their own.
+const OWN_LINES = set(["address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem", "nav", "noframes", "ol", "optgroup", "option", "p", "param", "pre", "script", "search", "section", "style", "summary", "table", "tbody", "td", "textarea", "tfoot", "th", "thead", "title", "tr", "track", "ul"])
+
+// An empty name is a text. `Set.has("")` is true of every set at the moment.
+fn on_own_lines(name: String): Bool = name != "" && OWN_LINES.has(name)
+
+fn markdown_of(page: Page): String {
+  let p = page
+  combine(mut p)
+  return bare(ends_cut(written(p, HTML, false).or(""), BLANK), BREAK)
+}
+
+const BREAK = [10]
+const BLANK = [9, 10, 13, 32]
+const SPACE = [32]
+fn starts_at(t: String, set: Int[]): Int {
+  let i = 0
+  while i < t.len() && set.contains(t.byte(i)) { i += 1 }
+  return i
+}
+fn ends_at(t: String, set: Int[]): Int {
+  let i = t.len()
+  while i > 0 && set.contains(t.byte(i - 1)) { i -= 1 }
+  return i
+}
+fn starts_cut(t: String, set: Int[]): String { const i = starts_at(t, set); return if i == 0 { t } else { t.slice(i, t.len()) } }
+fn ends_cut(t: String, set: Int[]): String { const i = ends_at(t, set); return if i == t.len() { t } else { t.slice(0, i) } }
+/// Without these at both ends.
+fn bare(t: String, set: Int[]): String = starts_cut(ends_cut(t, set), set)
+fn apart(t: String): String = "\n\n${t}\n\n"
+fn lines_of(t: String): String[] = (if t.ends_with("\n") { t.slice(0, t.len() - 1) } else { t }).split("\n").map(l => if l.ends_with("\r") { l.slice(0, l.len() - 1) } else { l })
+
+/// `<b>a</b><b>b</b>` is one `<b>`: two in a row would read `**a****b**`.
+fn combine(mut p: Page) {
+  for id in 0..p.nodes.len() {
+    if p.nodes[id].kids.len() < 2 { continue }
+    let kept: Int[] = []
+    for k in p.nodes[id].kids {
+      const before = kept.last().or(-1)
+      if before >= 0 && go_together(p, before, k) {
+        const t = p.nodes[before].kids[0]
+        p.nodes[t].text = "${p.nodes[t].text}${p.nodes[p.nodes[k].kids[0]].text}"
+      } else { kept.push(k) }
+    }
+    p.nodes[id].kids = kept
+  }
+}
+fn go_together(p: Page, a: Int, b: Int): Bool {
+  const x = p.nodes[a]
+  const y = p.nodes[b]
+  if x.name == "" || x.name == "a" || on_own_lines(x.name) || same_mark(x.name) != same_mark(y.name) { return false }
+  return x.kids.len() == 1 && y.kids.len() == 1 && p.nodes[x.kids[0]].name == "" && p.nodes[y.kids[0]].name == "" && x.attrs == y.attrs
+}
+fn same_mark(name: String): String = name ?> { "em" => "i", "strong" => "b", _ => name }
+
+/// Writes a node behind what is there. `first`: nothing stands before it in its block, so blanks in front of it go.
+fn write(mut out: String, p: Page, id: Int, first: Bool, pre: Bool) throws Never {
+  const n = p.nodes[id]
+  if n.name != "" {
+    written(p, id, pre) ?> { Some(t) => append(mut out, t, pre), None => {} }
+    return
+  }
+  if pre {
+    out = "${out}${if p.nodes[n.up].name == "pre" && n.text.matches("^[`~]") { "\\" } else { "" }}${n.text}"
+    return
+  }
+  const t = if is_plain(n.text) { n.text } else { escaped(n.text).replace_match(r"[ \t\n\r\f]+", " ") }
+  out = "${out}${if first || out.ends_with(" ") { starts_cut(t, SPACE) } else { t }}"
+}
+/// Two empty lines in a row become one, and so do two blanks.
+fn append(mut out: String, t: String, pre: Bool) {
+  if pre || out == "" {
+    out = "${out}${t}"
+    return
+  }
+  const before = out.len() - ends_at(out, BREAK)
+  const after = starts_at(t, BREAK)
+  const extra = min(max(before + after - 2, 0), after)
+  const rest = if extra > 0 { t.slice(extra, t.len()) } else if before == 0 && after == 0 && out.ends_with(" ") && t.starts_with(" ") { t.slice(1, t.len()) } else { t }
+  out = "${out}${rest}"
+}
+/// What is in an element.
+fn inside(p: Page, id: Int, pre: Bool): String throws Never {
+  const n = p.nodes[id]
+  let out = ""
+  let first = !pre && on_own_lines(n.name)
+  for k in n.kids {
+    const block = on_own_lines(p.nodes[k].name)
+    if block && out.ends_with(" ") { out = ends_cut(out, SPACE) }
+    const size = out.len()
+    write(mut out, p, k, first, pre)
+    if out.len() > size { first = block }
+  }
+  return out
+}
+/// An element as Markdown, or None when nothing is written for it.
+fn written(p: Page, id: Int, pre: Bool): String? throws Never {
+  const n = p.nodes[id]
+  const code = pre || n.name == "pre" || n.name == "code"
+  return n.name ?> {
+    "script" | "style" | "meta" | "link" => None
+    "img" => image(n)
+    "a" => Some(anchor(n, inside(p, id, code)))
+    "ul" => list(p, n, inside(p, id, code))
+    "ol" => list(p, n, numbered(p, n, pre))
+    "li" => Some(item(p, n, starts_cut(inside(p, id, code), BLANK)))
+    "blockquote" => Some(apart(lines_of(ends_cut(starts_cut(inside(p, id, code), BREAK), BLANK)).map(l => "> ${l}").join("\n")))
+    "code" => Some(if p.nodes[n.up].name == "pre" { fenced(n, p.nodes[n.up], inside(p, id, code)) } else { ticked(bare(inside(p, id, code), BLANK)) })
+    "strong" | "b" => marked(inside(p, id, code), "**")
+    "i" | "em" => marked(inside(p, id, code), "*")
+    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Some(apart("${"#".repeat(n.name.byte(1) - 48)} ${bare(inside(p, id, code), BLANK)}"))
+    "br" => Some("  \n")
+    "hr" => Some(apart("* * *"))
+    "table" => table(p, id, pre)
+    "span" => Some(span(p, n, inside(p, id, code), code))
+    _ => Some(if on_own_lines(n.name) { apart(bare(inside(p, id, code), BREAK)) } else { inside(p, id, code) })
+  }
+}
+
+/// Text that Markdown and this program leave as it is.
+fn is_plain(t: String): Bool = t == "" || !t.matches(r"^[=~>\-+#0-9]|[\\*_`\[\]<\t\n\r\f\v]|  ")
+/// Text that would mean something in Markdown, as what it says.
+fn escaped(t: String): String {
+  const marks = if t.matches(r"^[=~>\-+#0-9]|[\\*_`\[\]]") {
+    const front = if t.matches(r"^(?:[=~>]|[\-+] |#+ )") { "\\" } else { "" }
+    "${front}${t.replace_match(r"[\\*_`\[\]]", m => "\\${m.text}")}".replace_match(r"^(?<n>\d+)\. ", m => "${m.n}\\. ")
+  } else { t }
+  return marks.replace_match(r"<(?:!(?:\\?\[CDATA\\?\[)?|\?|/?[a-zA-Z])", m => if m.text.ends_with("[") { m.text } else { "\\${m.text}" })
+}
+
+fn anchor(n: Node, inner: String): String {
+  const href = attr(n, "href") ?> { Some(h) => address_in_marks(h), None => { return inner } }
+  const title = attr(n, "title").map(t => " \"${lines_of(t).map(l => bare(l, BLANK).replace("\"", "\\\"")).filter(l => l != "").join("\n")}\"").or("")
+  const end = ends_at(inner, BLANK)
+  return "[${bare(inner, BLANK)}](${href}${title})${if end == 0 { "" } else { inner.slice(end, inner.len()) }}"
+}
+fn address_in_marks(t: String): String {
+  const e = t.replace("(", "\\(").replace(")", "\\)")
+  return if e.contains(" ") { "<${e}>" } else { e }
+}
+fn image(n: Node): String? {
+  const link = n.attrs.filter(a => a.name == "src" || a.name == "href").last()?
+  const alt = attr(n, "alt").map(t => quoted_lines(t)).or("")
+  const title = attr(n, "title").map(t => " \"${quoted_lines(t)}\"").or("")
+  return Some("![${alt}](${address_in_marks(link.value)}${title})")
+}
+fn quoted_lines(t: String): String = lines_of(t).map(l => bare(l, BLANK).replace("\"", "\\\"")).filter(l => l != "").join("\n")
+/// Bold or italic. Blanks at its ends stay outside the marks, or they would not count.
+fn marked(inner: String, mark: String): String? {
+  const t = inner.trim()
+  if t == "" { return None }
+  const from = inner.index_of(t).or(0)
+  return Some("${inner.slice(0, from)}${mark}${t}${mark}${inner.slice(from + t.len(), inner.len())}")
+}
+fn ticked(code: String): String {
+  const runs = code.match_all("`+").map(m => m.text.len())
+  const edge = code.starts_with("`") || code.ends_with("`")
+  let size = if edge { runs.max().or(0) + 1 } else { 1 }
+  while !edge && runs.contains(size) { size += 1 }
+  const ticks = "`".repeat(size)
+  return if edge { "${ticks} ${code} ${ticks}" } else { "${ticks}${code}${ticks}" }
+}
+fn fenced(code: Node, pre: Node, inner: String): String {
+  const text = if inner.ends_with("\n") { inner.slice(0, inner.len() - 1) } else { inner }
+  const fence = "`".repeat(max(3, text.match_all("`+").map(m => m.text.len()).max().or(0) + 1))
+  const language = language_of(code) ?> { Some(l) => l, None => language_of(pre).or("") }
+  return "${fence}${language}\n${text}\n${fence}"
+}
+fn language_of(n: Node): String? = attr(n, "class").then(c => c.split(" ").find(w => w.starts_with("language-"))).map(w => w.after("language-"))
+fn span(p: Page, n: Node, inner: String, pre: Bool): String {
+  if n.attrs.len() == 1 && n.kids.len() == 1 && p.nodes[n.kids[0]].name == "" {
+    const text = p.nodes[n.kids[0]].text
+    if attr(n, "class") == Some("math math-inline") { return "$${text}$" }
+    if attr(n, "class") == Some("math math-display") { return "$$${text}$$" }
+  }
+  return if pre { inner } else { bare(inner, BREAK) }
+}
+
+fn list(p: Page, n: Node, inner: String): String? {
+  const t = bare(inner, BREAK)
+  if t == "" { return None }
+  return Some(if p.nodes[n.up].name == "li" { "\n${t}\n" } else { apart(t) })
+}
+fn item(p: Page, n: Node, inner: String): String = if p.nodes[n.up].name == "ol" { "\n${inner}\n" } else { "\n*   ${indented(inner, 4)}" }
+fn indented(t: String, by: Int): String = lines_of(t).map(l => ends_cut(l, BLANK)).indexed().map(l => if l.index == 0 || l.value == "" { l.value } else { "${" ".repeat(by)}${l.value}" }).join("\n")
+fn numbered(p: Page, n: Node, pre: Bool): String throws Never {
+  const start = max(attr(n, "start").then(s => s.int()).filter(s => s <= 2147483647).or(1), 1)
+  const wide = (start + n.kids.count(k => p.nodes[k].name == "li") - 1).text().len()
+  let number = start
+  let out = ""
+  for k in n.kids {
+    let t = ""
+    write(mut t, p, k, true, pre)
+    if p.nodes[k].name == "li" {
+      const mark = "${number}.".pad_end(wide + 3)
+      t = "\n${mark}${indented(starts_cut(t, BREAK), mark.len())}"
+      number += 1
+    }
+    if t == "" { continue }
+    const body = starts_cut(t, BREAK)
+    const upper = ends_cut(out, BREAK)
+    out = "${upper}${"\n".repeat(min(max(out.len() - upper.len(), t.len() - body.len()), 2))}${body}"
+  }
+  return out
+}
+
+/// A table with headings is one in Markdown too. Without them, or inside a cell, its cells are text.
+fn table(p: Page, id: Int, pre: Bool): String? throws Never {
+  const n = p.nodes[id]
+  const in_cell = stands_in_cell(p, id)
+  if in_cell || !has_headings(p, id) { return Some(inside(p, id, pre)) }
+  let captions: String[] = []
+  let heads: String[] = []
+  let rows: String[][] = []
+  for k in n.kids {
+    const part = p.nodes[k]
+    if part.name == "caption" { captions.push(cell_text(p, k, pre)) }
+    if part.name == "thead" {
+      const row = part.kids.find(r => p.nodes[r].name == "tr").or(k)
+      heads = cells(p, row, "th", pre)
+      if heads.len() == 0 { heads = cells(p, row, "td", pre) }
+    }
+    if part.name != "tbody" && part.name != "tfoot" { continue }
+    for r in part.kids {
+      if p.nodes[r].name != "tr" { continue }
+      if heads.len() == 0 && !n.kids.any(x => p.nodes[x].name == "thead") {
+        heads = cells(p, r, "th", pre)
+        if heads.len() > 0 { continue }
+      }
+      const row = cells(p, r, "td", pre)
+      if row.len() > 0 { rows.push(row) }
+    }
+  }
+  if heads.len() == 0 && rows.len() == 0 {
+    const t = bare(inside(p, id, pre), BREAK)
+    return if t == "" { None } else { Some(apart(t)) }
+  }
+  const count = max(heads.len(), rows.map(r => r.len()).max().or(0))
+  // The width is that of the text before its bars and line ends are replaced, as in the original.
+  let wide: Int[] = []
+  for i in 0..count { wide.push(max(heads.get(i).map(c => c.char_count()).or(0), rows.map(r => r.get(i).map(c => c.char_count()).or(0)).max().or(0))) }
+  const top = if heads.len() == 0 { [] } else { [table_row(heads, wide), "| ${wide.map(w => "-".repeat(w)).join(" | ")} |"] }
+  return Some("\n\n${captions.map(c => "${c}\n").join("")}${top.concat(rows.map(r => table_row(r, wide))).join("\n")}\n\n")
+}
+fn table_row(row: String[], wide: Int[]): String = "| ${wide.indexed().map(w => bare(row.get(w.index).or("").replace("\n", " ").replace("\r", "").replace("|", "&#124;"), BLANK).pad_end(w.value)).join(" | ")} |"
+fn cells(p: Page, row: Int, kind: String, pre: Bool): String[] throws Never = p.nodes[row].kids.filter(k => p.nodes[k].name == kind).map(k => cell_text(p, k, pre))
+fn cell_text(p: Page, id: Int, pre: Bool): String throws Never = bare(written(p, id, pre).or(""), BLANK)
+fn stands_in_cell(p: Page, id: Int): Bool {
+  let at = p.nodes[id].up
+  while at >= 0 {
+    if p.nodes[at].name == "td" || p.nodes[at].name == "th" { return true }
+    at = p.nodes[at].up
+  }
+  return false
+}
+fn has_headings(p: Page, id: Int): Bool throws Never = p.nodes[id].kids.any(k => p.nodes[k].name != "table" && (p.nodes[k].name == "th" || p.nodes[k].name == "thead" || has_headings(p, k)))
+
+/// Elements that plain text leaves out.
+const NOT_TEXT = set(["script", "style", "noscript", "iframe", "object", "embed"])
+/// Elements after which plain text goes on in a new line.
+const LINE_AFTER = set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "section", "article", "header", "footer", "blockquote", "pre", "table", "ul", "ol"])
+fn plain_text(p: Page): String = text_in_page(p, HTML).replace_match(r"\n{3,}", "\n\n").trim()
+fn text_in_page(p: Page, id: Int): String throws Never {
+  const n = p.nodes[id]
+  if n.name == "" { return n.text }
+  if NOT_TEXT.has(n.name) { return "" }
+  if n.name == "br" { return "\n" }
+  return "${n.kids.map(k => text_in_page(p, k)).join("")}${if LINE_AFTER.has(n.name) { "\n" } else { "" }}"
+}
+
+test "pages as Markdown" {
+  for c in [
+    { html: "<h1>Hello</h1><p>World <b>bold</b><strong> too</strong> <em> x </em>.</p>", want: "# Hello\n\nWorld **bold too** *x* ." },
+    { html: "<ul><li>a</li><li>b<ul><li>c</li></ul></li></ul>", want: "*   a\n*   b\n    *   c" },
+    { html: "<ol start=9><li>a</li>\n<li><p>b</p><p>c</p></li></ol>", want: "9.   a\n10.  b\n\n     c" },
+    { html: "<pre><code class=\"x language-rs\">a  *b*\n</code></pre>", want: "```rs\na  *b*\n```" },
+    { html: "a <code>x`y</code> <code>`</code>", want: "a ``x`y`` `` ` ``" },
+    { html: "<blockquote><p>a</p><p>b</p></blockquote>c<br>d<hr>e", want: "> a\n> \n> b\n\nc  \nd\n\n* * *\n\ne" },
+    { html: "<table><tr><th>A</th><th>Bcd</th></tr><tr><td>1|2</td></tr></table>", want: "| A   | Bcd |\n| --- | --- |\n| 1&#124;2 |     |" },
+    { html: "<table><tr><td>1</td><td>2</td></tr></table>", want: "1\n\n2" },
+    { html: "<a href=\"/a (b)\" title='t \"q\"'> x </a>|<img src=/i.png alt=\"a\n\nb\">", want: "[x](</a \\(b\\)> \"t \\\"q\\\"\") |![a\nb](/i.png)" },
+    { html: "1. a_b [c] &lt;div&gt; # - <p># x</p><p>- y</p>", want: "1\\. a\\_b \\[c\\] \\<div> # -\n\n\\# x\n\n\\- y" },
+    { html: "<html><head><title>T</title><style>x</style></head><body>\n<nav><a href=/>h</a></nav>\n<main>x</main></body></html>", want: "T\n\n[h](/)\n\nx" },
+  ] { expect markdown_of(page_of(c.html)) == c.want }
+}
+test "pages as text" {
+  expect plain_text(page_of("<title>T</title><h1>a</h1><p>b<br>c</p><script>x</script><ul><li>d</li><li>e</li></ul>")) == "Ta\nb\nc\nd\ne"
+}

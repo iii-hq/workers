@@ -1,0 +1,102 @@
+// What a turn is at, in the status line of its thread: the words that the model gives to each call, and after a minute for
+// how long. Slack drops a status after two minutes, so it is said again each minute. Every change is made under the same
+// `turn` as the answers, so a status does not land after the one that follows it.
+
+const AGAIN = 60000
+const MOST_WORDS = 150
+
+/// `id`: this showing of it, so that the one who repeats it knows when another one took its place. `at`: when its entry was
+/// written. `paused`: not shown, while a person has to decide or the turn speaks.
+type Step = { id: String, entry_id: String, at: Int, words: String, since: Int, paused: Bool, target: Target }
+resource Steps = memory<Step>() aside
+
+enum Doing { Calls { words: String }, Speaks }
+fn doing(block: Json): Doing? {
+  const kind = text_in(block, "type").or("")
+  if kind == "text" && text_in(block, "text").or("").trim() != "" { return Some(Speaks) }
+  if kind != "function_call" || text_in(block, "function_id") != Some("agent_call") { return None }
+  const a = block.get("arguments").or(null)
+  // Arguments that are still being written have no last word yet.
+  if a.get("_partial") != None { return None }
+  const words = text_in(a, "description").or("").trim()
+  return if words == "" { None } else { Some(Calls { words: words.chars().take(MOST_WORDS).join("") }) }
+}
+/// Whether what was written then is of the turn that runs.
+fn runs(session_id: String, at: Int): Bool = Turns.get(session_id) ?> { Some(t) => at >= t.started_at, None => false }
+fn show_progress(session_id: String, entry_id: String, m: Spoken) {
+  if !runs(session_id, m.timestamp) { return }
+  m.content.or([]).reverse().flat_map(b => [doing(b)].compact()).first() ?> {
+    Some(Calls { words }) => show_step(session_id, entry_id, m.timestamp, words)
+    Some(Speaks) => pause_step(session_id, Some(m.timestamp))
+    None => {}
+  }
+}
+/// Said before, or older than what is shown: two entries can come the wrong way round.
+fn is_old_step(session_id: String, entry_id: String, at: Int, words: String): Bool = Steps.get(session_id) ?> { Some(s) => if s.entry_id == entry_id { s.words == words } else { at < s.at }, None => false }
+fn show_step(session_id: String, entry_id: String, at: Int, words: String) {
+  if is_old_step(session_id, entry_id, at, words) { return }
+  const target = session_target(session_id) ?> { Some(t) => t, None => { return } }
+  step_under_lock(session_id, entry_id, at, words, target)
+}
+fn step_under_lock(session_id: String, entry_id: String, at: Int, words: String, target: Target) {
+  using lock = turn("session ${session_id}") then lock.give()
+  if !is_old_step(session_id, entry_id, at, words) && runs(session_id, at) { keep_step(session_id, Step { id: uuid(), entry_id, at, words, since: uptime(), paused: false, target }) }
+}
+/// Whoever calls it has the session's `turn`.
+fn keep_step(session_id: String, s: Step) {
+  say_step(s)
+  Steps.set(session_id, s)
+  repeat_step(session_id, s.id) with { wait: false }
+}
+fn repeat_step(session_id: String, id: String) {
+  while true {
+    sleep(AGAIN)
+    if !say_again(session_id, id) { return }
+  }
+}
+fn say_again(session_id: String, id: String): Bool {
+  using lock = turn("session ${session_id}") then lock.give()
+  const s = Steps.get(session_id).filter(s => s.id == id && !s.paused) ?> { Some(s) => s, None => { return false } }
+  say_step(s)
+  return true
+}
+/// A person has to decide, or the message that was written at `at` speaks. Slack itself clears the status when the app writes.
+fn pause_step(session_id: String, at: Int?) {
+  if Steps.get(session_id) == None { return }
+  using lock = turn("session ${session_id}") then lock.give()
+  const s = Steps.get(session_id) ?> { Some(s) => s, None => { return } }
+  if at ?> { Some(t) => t > s.at, None => true } { Steps.set(session_id, Step { ..s, paused: true }) }
+}
+/// The person decided: the step that was paused goes on, and without one these words say what does.
+fn resume_step(session_id: String, words: String) {
+  if resumed(session_id) { return }
+  const t = Turns.get(session_id) ?> { Some(t) => t, None => { return } }
+  show_step(session_id, "", t.started_at, words)
+}
+/// Whether there was a step at all.
+fn resumed(session_id: String): Bool {
+  using lock = turn("session ${session_id}") then lock.give()
+  const s = Steps.get(session_id) ?> { Some(s) => s, None => { return false } }
+  if s.paused && runs(session_id, s.at) { keep_step(session_id, Step { ..s, id: uuid(), since: uptime(), paused: false }) }
+  return true
+}
+/// The turn is over.
+fn clear_step(session_id: String) {
+  using lock = turn("session ${session_id}") then lock.give()
+  const s = Steps.get(session_id) ?> { Some(s) => s, None => { return } }
+  Steps.delete(session_id)
+  try_as_bot("assistant.threads.setStatus", { channel_id: s.target.channel, thread_ts: s.target.thread_ts, status: "" })
+}
+fn say_step(s: Step) {
+  const minutes = (uptime() - s.since) / 60000
+  const words = if minutes == 0 { s.words } else { "${s.words} (${minutes} min)" }
+  try_as_bot("assistant.threads.setStatus", { channel_id: s.target.channel, thread_ts: s.target.thread_ts, status: "is working…", loading_messages: [words] })
+}
+
+test "what a turn is at" {
+  expect doing({ type: "function_call", function_id: "agent_call", arguments: { description: " Reading " } }) == Some(Calls { words: "Reading" })
+  expect doing({ type: "function_call", function_id: "agent_call", arguments: { description: "Rea", _partial: "x" } }) == None
+  expect doing({ type: "function_call", function_id: "other", arguments: { description: "x" } }) == None
+  expect doing({ type: "text", text: "hi" }) == Some(Speaks)
+  expect doing({ type: "text", text: " " }) == None
+}

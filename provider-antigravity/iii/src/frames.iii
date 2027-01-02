@@ -1,0 +1,128 @@
+// What the router hears while agy answers: thinking and text, then the calls, and one last frame.
+
+enum Stop { End "end", Length "length", FunctionCall "function_call", Aborted "aborted", Failed "error" }
+enum Span { FiveHour "five_hour", Week "week" }
+/// What a kind alone does not say: the limit of the account is reached, so trying again in a moment helps nobody.
+type ErrorDetails = { usage_limit: Bool, window: Span?, resets_at_ms: Int? }
+type Usage = { input: Int?, output: Int?, cache_read: Int?, reasoning: Int? }
+/// An answer as far as it has come.
+type Said = {
+  role: String,
+  content: Part[],
+  stop_reason: Stop,
+  error_message: String?,
+  error_kind: ErrorKind?,
+  error_details: ErrorDetails?,
+  warnings: String[]?,
+  usage: Usage?,
+  model: String,
+  provider: String,
+  timestamp: Int,
+}
+enum Part by "type" {
+  SaidWords "text" { text: String }
+  SaidThought "thinking" { text: String }
+  SaidCall "function_call" { id: String, function_id: String, arguments: Json }
+}
+/// One thing that is told. Where a part starts or ends comes all there is so far, and in between only what is new.
+enum Frame by "type" {
+  Start "start" { partial: Said }
+  TextStart "text_start" { partial: Said }
+  TextDelta "text_delta" { delta: String }
+  TextEnd "text_end" { partial: Said }
+  ThinkingStart "thinking_start" { partial: Said }
+  ThinkingDelta "thinking_delta" { delta: String }
+  ThinkingEnd "thinking_end" { partial: Said }
+  CallStart "functioncall_start" { partial: Said }
+  CallDelta "functioncall_delta" { delta: String, id: String }
+  CallEnd "functioncall_end" { partial: Said }
+  Uses "usage" { usage: Usage }
+  Ping "ping"
+  Stopped "stop" { stop_reason: Stop, error_message: String? }
+  Done "done" { message: Said }
+  Broke "error" { error: Said }
+}
+
+enum Writes { Nothing_, Text, Thinking }
+/// What was told so far. `gone`: nobody reads it any more. `over`: the last frame is out.
+type Telling = { out: Sink<Frame>?, told: Frame[], model: String, content: Part[], writes: Writes, warnings: String[], started: Bool, over: Bool, gone: Bool }
+/// Without an `out` the frames stay in `told`, for the tests.
+fn telling(out: Sink<Frame>?, model: String): Telling = { out, told: [], model, content: [], writes: Nothing_, warnings: [], started: false, over: false, gone: false }
+fn tell(mut w: Telling, f: Frame) {
+  if w.gone { return }
+  w.out ?> { Some(out) => { if !out.send(f) { w.gone = true } }, None => { w.told.push(f) } }
+}
+fn said(w: Telling, stop: Stop): Said = { role: "assistant", content: w.content, stop_reason: stop, warnings: if w.warnings.is_empty() { None } else { Some(w.warnings) }, model: w.model, provider: PROVIDER, timestamp: now() }
+
+fn start_telling(mut w: Telling) {
+  if w.started { return }
+  w.started = true
+  tell(mut w, Start { partial: said(w, End) })
+}
+fn end_part(mut w: Telling) {
+  const was = w.writes
+  w.writes = Nothing_
+  if w.over { return }
+  const partial = said(w, End)
+  was ?> { Nothing_ => {}, Text => tell(mut w, TextEnd { partial }), Thinking => tell(mut w, ThinkingEnd { partial }) }
+}
+/// Puts more to the text or to the thinking, and starts a new part when something else came between.
+fn write(mut w: Telling, kind: Writes, delta: String) {
+  if delta == "" || w.over { return }
+  start_telling(mut w)
+  if w.writes != kind {
+    end_part(mut w)
+    w.writes = kind
+    w.content.push(if kind == Text { SaidWords { text: "" } } else { SaidThought { text: "" } })
+    const partial = said(w, End)
+    tell(mut w, if kind == Text { TextStart { partial } } else { ThinkingStart { partial } })
+  }
+  const at = w.content.len() - 1
+  w.content[at] = w.content[at] ?> { SaidWords { text } => SaidWords { text: "${text}${delta}" }, SaidThought { text } => SaidThought { text: "${text}${delta}" }, other => other }
+  tell(mut w, if kind == Text { TextDelta { delta } } else { ThinkingDelta { delta } })
+}
+/// A whole call: agy gives all arguments at once.
+fn tell_call(mut w: Telling, id: String, function_id: String, arguments: Json) {
+  if w.over { return }
+  start_telling(mut w)
+  end_part(mut w)
+  w.content.push(SaidCall { id, function_id, arguments: {} })
+  tell(mut w, CallStart { partial: said(w, FunctionCall) })
+  tell(mut w, CallDelta { delta: arguments.text(), id })
+  w.content[w.content.len() - 1] = SaidCall { id, function_id, arguments }
+  tell(mut w, CallEnd { partial: said(w, FunctionCall) })
+}
+fn finish_telling(mut w: Telling, stop: Stop, usage: Usage?) {
+  if w.over { return }
+  start_telling(mut w)
+  end_part(mut w)
+  const counted = usage.filter(u => u != Usage {})
+  counted ?> { Some(u) => tell(mut w, Uses { usage: u }), None => {} }
+  tell(mut w, Stopped { stop_reason: stop })
+  tell(mut w, Done { message: Said { ..said(w, stop), usage: counted } })
+  w.over = true
+}
+/// Before anything was told the router tries again, and after that it is the end.
+fn tell_failure(mut w: Telling, message: String, kind: ErrorKind, details: ErrorDetails? = None) {
+  if w.over { return }
+  end_part(mut w)
+  tell(mut w, Broke { error: Said { ..said(w, Failed), error_message: Some(message), error_kind: Some(kind), error_details: details } })
+  w.over = true
+}
+
+/// What a frame is called, for the tests.
+fn name_of(f: Frame): String {
+  const j: Json = f
+  return j.get("type").then(t => t.string()).or("")
+}
+test "an answer is told in parts, and nothing comes after its last word" {
+  let w = telling(None, "antigravity/default")
+  write(mut w, Thinking, "hm")
+  write(mut w, Text, "a")
+  write(mut w, Text, "b")
+  tell_call(mut w, "c", "a::b", { x: 1 })
+  finish_telling(mut w, FunctionCall, Some({}))
+  tell_failure(mut w, "late", Transient)
+  expect w.told.map(name_of) == ["start", "thinking_start", "thinking_delta", "thinking_end", "text_start", "text_delta", "text_delta", "text_end", "functioncall_start", "functioncall_delta", "functioncall_end", "stop", "done"]
+  expect w.content == [SaidThought { text: "hm" }, SaidWords { text: "ab" }, SaidCall { id: "c", function_id: "a::b", arguments: { x: 1 } }]
+}

@@ -1,0 +1,288 @@
+// The listeners, and the connections that come in.
+
+/// On this machine, at the port that the settings say.
+resource Near = port(setting "port", "3111")
+resource NearHook = port(setting "webhook_listener.port", "3112")
+/// For others too. Where that is has to be known when the worker is added, so the environment says it, and it has to say
+/// the same as the settings.
+resource Far = port(env "HTTP_LISTEN", "0.0.0.0:3111")
+resource FarHook = port(env "HTTP_WEBHOOK_LISTEN", "0.0.0.0:3112")
+
+enum DoorError {
+  NotHere "LISTEN_FAILED" { why: String } says "${why}"
+}
+/// `host` and `port`: what the settings said when it opened.
+type Open = { l: Listener, host: String, port: Int }
+/// `normal` and `webhook`.
+resource Doors = memory<Open>() aside
+resource Reload = memory<String>() aside
+/// The connections that serve a request now.
+resource Busy = memory<Bool>() aside
+/// Requests that hold a slot, and those that wait for one.
+resource Slots = memory<Int>() aside
+resource Waiting = memory<Turn[]>() aside
+
+fn is_loopback(host: String): Bool = host == "127.0.0.1" || host == "localhost"
+/// Opens the one that the settings ask for, and never another one.
+fn open_door(name: String, host: String, number: Int): Open throws DoorError {
+  const near = if name == "normal" { Near } else { NearHook }
+  const far = if name == "normal" { Far } else { FarHook }
+  const there = "${if host.contains(":") && !host.starts_with("[") { "[${host}]" } else { host }}:${number}"
+  const at = if is_loopback(host) && near.at == "${number}" { near } else if far.at == there { far } else {
+    throw NotHere { why: "the settings ask for ${there}, and this worker may listen on ${far.at} and on 127.0.0.1:${near.at}. Set ${if name == "normal" { "HTTP_LISTEN" } else { "HTTP_WEBHOOK_LISTEN" }}=${there} in its environment and add it again" }
+  }
+  const l = at.listen() ?> { Ok(l) => l, Err(Unreachable { address: _, why }) => throw NotHere { why: "no free port on ${host} in ${number}: ${why}" }, Err(e) => throw NotHere { why: e.message } }
+  log.info("iii-http listening", { address: l.address(), listener: name })
+  return { l, host, port: number }
+}
+fn hook_of(): { host: String, port: Int }? = config.webhook_listener.map(w => { host: w.host.or("127.0.0.1"), port: w.port.map(p => int(p)).or(3112) })
+
+fn start() {
+  const normal = open_door("normal", config.host, config.port)
+  const hook = hook_of() ?> { Some(w) => open_door("webhook", w.host, w.port) ?> { Ok(o) => Some(o), Err(e) => { normal.l.close(); throw e } }, None => None }
+  Doors.set("normal", normal)
+  let_in(normal.l, false) with { wait: false }
+  hook ?> { Some(o) => { Doors.set("webhook", o); let_in(o.l, true) with { wait: false } }, None => {} }
+}
+/// The requests that run have two seconds to end.
+fn stop() {
+  using t = turn("reload") then t.give()
+  close_door("normal")
+  close_door("webhook")
+  const until = uptime() + 2000
+  while Busy.len() > 0 && uptime() < until { sleep(10) }
+}
+fn close_door(name: String) {
+  Doors.get(name) ?> { Some(o) => o.l.close(), None => false }
+  Doors.delete(name)
+}
+
+/// Opens what the settings ask for now, and closes what they do not. What fails leaves everything as it was. The place of a
+/// listener is fixed while the worker runs, so another port or host is such a failure, and says so.
+fn reload(): Unit throws DoorError {
+  const was = Doors.get("normal") ?> { Some(o) => o, None => { return } }
+  const same_port = config.port != 0 && was.l.port() == config.port
+  const normal = if was.host == config.host && (was.port == config.port || same_port) { None } else { Some(open_door("normal", config.host, config.port)?) }
+  const want = hook_of()
+  const has = Doors.get("webhook").map(o => { host: o.host, port: o.port })
+  const hook = if want == has { None } else { want ?> { Some(w) => Some(open_door("webhook", w.host, w.port) ?> { Ok(o) => o, Err(e) => { normal ?> { Some(n) => n.l.close(), None => false }; throw e } }), None => None } }
+  normal ?> { Some(o) => { close_door("normal"); Doors.set("normal", o); let_in(o.l, false) with { wait: false } }, None => {} }
+  if want != has { close_door("webhook") }
+  hook ?> { Some(o) => { Doors.set("webhook", o); let_in(o.l, true) with { wait: false } }, None => {} }
+}
+/// Waits for its turn, and keeps why it failed for who asks.
+fn reload_in_turn() {
+  using t = turn("reload") then t.give()
+  reload() ?> {
+    Ok(_) => { Reload.delete("") }
+    Err(e) => {
+      log.error("http reload failed; keeping previous listeners", { error: e.message })
+      Reload.set("", e.message)
+    }
+  }
+}
+type Change = { id: String, event_type: String, .. }
+configuration::on-updated ~> (e: Change) if e.event_type == "configuration:updated" => {
+  if e.id != entry_id() { return }
+  // The settings themselves are read by this one, and it may not have run yet.
+  call("http::on-config-change", { id: e.id }) ?> { Ok(_) => {}, Err(f) => log.warn("the settings were not read", { code: f.code }) }
+  reload_in_turn()
+}
+fn entry_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("http")
+
+/// Returns this HTTP instance's configuration entry ID, without its value.
+export fn configuration_id as "configuration-id"(): { id: String } metadata { internal: true } = { id: entry_id() }
+
+/// Where the public HTTP server listens: its host, its port and the base URL to open from this machine (for example http://127.0.0.1:3111). Read-only; use it instead of assuming port 3111.
+export fn status(): {
+  /// The bound interface (`0.0.0.0` serves every network interface). None while the server is stopped.
+  host: String?,
+  /// The bound port (the OS-assigned one for port 0). None while stopped.
+  port: Int?,
+  /// The base URL to open from this machine, e.g. `http://127.0.0.1:3111`: loopback when the server listens on every interface.
+  url: String?,
+  /// Last configuration reload failure, e.g. the port is already in use; cleared by the next successful reload.
+  last_reload_error: String?,
+} {
+  using t = turn("reload") then t.give()
+  const at = Doors.get("normal").map(o => o.l.address())
+  return { host: at.map(a => host_in(a)), port: Doors.get("normal").map(o => o.l.port()), url: at.map(a => local_url(a)), last_reload_error: Reload.get("") }
+}
+fn host_in(address: String): String = address.slice(0, address.last_index_of(":").or(address.len())).replace("[", "").replace("]", "")
+/// What somebody on this machine opens for a listener.
+fn local_url(address: String): String {
+  const host = host_in(address) ?> { "0.0.0.0" => "127.0.0.1", "::" => "[::1]", h => if h.contains(":") { "[${h}]" } else { h } }
+  return "http://${host}:${address.split(":").last().or("")}"
+}
+/// Internal: the restricted webhook listener this process has actually bound and the last reload error.
+export fn webhook_listener_status as "webhook-listener::status"(): {
+  /// The listener this process has bound: the last successfully applied configuration (a failed bind keeps the previous one). None when the listener is off or the server is stopped.
+  applied: WebhookListenerConfig?,
+  /// Last configuration reload failure, e.g. the port is already in use; cleared by the next successful reload.
+  last_reload_error: String?,
+} metadata { internal: true } {
+  using t = turn("reload") then t.give()
+  const o = Doors.get("webhook")
+  return { applied: o.map(o => { host: Some(o.host), port: PortNumber.of(o.l.port()) }), last_reload_error: Reload.get("") }
+}
+
+// ── connections
+
+fn let_in(l: Listener, public: Bool) {
+  while true {
+    const c = l.accept() ?> {
+      Ok(c) => c
+      // It was closed here, or the system has no more connections for now.
+      Err(e) => { if !Doors.list().any(o => o.l == l) { return }; log.warn("a connection can not be taken", { code: e.code }); sleep(100); continue }
+    }
+    serve_connection(c, public) with { wait: false }
+    watch_connection(c) with { wait: false }
+  }
+}
+fn serve_connection(c: Connection, public: Bool) {
+  using open = c then open.close()
+  while true {
+    const a = next_request(c, -1) ?> { Ok(a) => a, Err(e) => { refuse_request(c, e); return } }
+    Busy.set("${c.id}", true)
+    const goes_on = serve(c, a, public)
+    Busy.delete("${c.id}")
+    if !goes_on || !a.keep || Doors.len() == 0 { return }
+  }
+}
+fn refuse_request(c: Connection, e: Failure) = refuse(c, e.code ?> { "Gone" => Gone, "HeadTooLarge" => HeadTooLarge, _ => NoRequest { why: e.message } })
+/// A client that goes away ends the wait for its answer.
+fn watch_connection(c: Connection) {
+  while is_there(c, within: 1000) { sleep(20) }
+  Reading.get("${c.id}") ?> { Some(s) => s.c.close(), None => false }
+  Reading.delete("${c.id}")
+}
+
+/// One request and its answer. False when the connection is of no more use.
+fn serve(c: Connection, a: Asked, public: Bool): Bool {
+  const since = uptime()
+  const until = since + config.default_timeout
+  // The restricted listener faces the internet: what no public route takes ends here, before its body is read and before
+  // anything else answers it.
+  if public && route_for(a.method, a.path, true) == None {
+    const allowed = methods_on(a.path, true)
+    const ok = if allowed.is_empty() { answer_json(c, a, 404, [], error_body("NOT_FOUND", "Not Found", None)) } else { answer_json(c, a, 405, [{ name: "allow", value: allowed.join(", ") }], error_body("METHOD_NOT_ALLOWED", "Method Not Allowed", None)) }
+    return ok && a.length == 0
+  }
+  if !take_slot(until) { return answer(c, a, 504, [], "".bytes()) && a.length == 0 }
+  if a.method == "OPTIONS" {
+    give_slot()
+    return answer(c, a, 200, cors_headers(a), "".bytes()) && a.length == 0
+  }
+  const body = body_of(c, a, BODY_MOST) ?> {
+    Ok(b) => Some(b)
+    Err(BodyTooLarge { most: _ }) => None
+    Err(e) => { give_slot(); refuse_request(c, e); return false }
+  }
+  const r = inbound(a, body, public)
+  const reply = reply_to(c, r, until)
+  give_slot()
+  const ok = reply ?> {
+    Late => answer(c, a, 504, [], "".bytes())
+    Whole { status, headers, body: b } => answer(c, a, status, headers.concat(cors_headers(a)), b)
+    Parts { status, headers, first, s } => pass_on(c, a, status, headers.concat(cors_headers(a)), first, s)
+  }
+  Reading.delete("${c.id}")
+  const code = reply ?> { Late => 504, Whole { status, headers: _, body: _ } => status, Parts { status, headers: _, first: _, s: _ } => status }
+  const named = route_for(a.method, a.path, public).map(m => m.route.path).or(a.path)
+  log.info("[CALLED] Endpoint ${a.method} ${named} ${code} (${uptime() - since}ms)", { "http.request.method": a.method, "http.route": named, "http.response.status_code": code })
+  return ok && body != None
+}
+fn inbound(a: Asked, body: Bytes?, public: Bool): Inbound {
+  let headers: Map<String, String> = map()
+  // A value that is no plain text is none that a function could rely on.
+  for h in a.headers { if h.value.matches(r"^[\x20-\x7e\t]*$") { headers.set(h.name, h.value) } }
+  const json = body.then(b => b.text()).then(t => json_in(t)).or(null)
+  const trace = headers.get("traceparent").then(t => t.find_match(r"^[0-9a-f]{2}-(?<id>[0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$")).map(m => m.id).or("")
+  return { method: a.method, path: a.path, query_params: query_of(a), headers, json, body, public, trace }
+}
+/// The answer as its target writes it. What is between two parts of it may take as long as a whole request.
+fn pass_on(c: Connection, a: Asked, status: Int, headers: Header[], first: Bytes?, s: Socket): Bool {
+  using end = s then end.c.close()
+  if !begin_answer(c, a, status, headers) { return false }
+  if is_bare(status) { return true }
+  let next = first
+  while true {
+    next ?> { Some(b) => { if !add_answer(c, a, b) { return false } }, None => break }
+    next = next_part(s)
+  }
+  return end_answer(c, a) && a.minor == 1
+}
+fn next_part(s: Socket): Bytes? {
+  while true {
+    next_message(s, within: config.default_timeout) ?> {
+      Ok(Raw { data }) => { return Some(data) }
+      Ok(Ended { code: _, why: _ }) => { return None }
+      Ok(_) => {}
+      Err(Quiet) => { log.warn("Streaming drain idle timeout; ending stream"); return None }
+      Err(_) => { return None }
+    }
+  }
+}
+
+/// Which pages of other origins may read an answer. It answers every `OPTIONS` by itself.
+fn cors_headers(a: Asked): Header[] {
+  const origins = config.cors.then(c => c.allowed_origins).or([])
+  const methods = config.cors.then(c => c.allowed_methods).or([])
+  const origin = header(a, "origin").or("")
+  let out: Header[] = []
+  if origins.is_empty() || origins.contains("*") { out.push({ name: "access-control-allow-origin", value: "*" }) } else if origins.contains(origin) { out.push({ name: "access-control-allow-origin", value: origin }) }
+  out.push({ name: "vary", value: "origin, access-control-request-method, access-control-request-headers" })
+  if a.method == "OPTIONS" {
+    out.push({ name: "access-control-allow-methods", value: if methods.is_empty() { "*" } else { methods.join(",") } })
+    out.push({ name: "access-control-allow-headers", value: "*" })
+  } else if config.cors == None { out.push({ name: "access-control-expose-headers", value: "*" }) }
+  return out
+}
+
+/// Waits for a slot: no more requests run at once than the settings say. False when it took too long.
+fn take_slot(until: Int): Bool {
+  while Slots.get("").or(0) >= config.concurrency_request_limit {
+    if uptime() >= until { return false }
+    // Whoever is done gives the turn away, and else the time does.
+    const mine = "slot ${uuid()}"
+    const t = turn(mine)
+    Waiting.set("", Waiting.get("").or([]).concat([t]))
+    give_later(t, until - uptime()) with { wait: false }
+    turn(mine).give()
+  }
+  Slots.set("", Slots.get("").or(0) + 1)
+  return true
+}
+fn give_later(t: Turn, ms: Int) { sleep(ms); t.give() }
+fn give_slot() {
+  Slots.set("", Slots.get("").or(1) - 1)
+  let all = Waiting.get("").or([])
+  // One that waited too long is there still, and nobody waits for it.
+  while !all.is_empty() { if all.remove(0).give() { break } }
+  Waiting.set("", all)
+}
+
+test "where somebody on this machine opens it" {
+  expect local_url("0.0.0.0:3111") == "http://127.0.0.1:3111"
+  expect local_url("[::]:3111") == "http://[::1]:3111"
+  expect local_url("192.168.0.2:80") == "http://192.168.0.2:80"
+}
+test "it listens where the settings say, or not at all" {
+  expect open_door("normal", "0.0.0.0", 3111).l.close()
+  expect open_door("normal", "127.0.0.1", 3111).l.close()
+  expect open_door("normal", "0.0.0.0", 3200) throws NotHere
+}
+test "pages of other origins" {
+  const a = asked_in("OPTIONS / HTTP/1.1\r\norigin: https://a.example\r\n\r\n")?
+  expect cors_headers(a)[0].value == "*"
+  with config = { ..config, cors: Some({ allowed_origins: Some(["https://b.example"]), allowed_methods: Some(["GET", "POST"]) }) }
+  expect cors_headers(a).map(h => h.name) == ["vary", "access-control-allow-methods", "access-control-allow-headers"]
+  expect cors_headers(a)[1].value == "GET,POST"
+}
+test "no more at once than the settings say" {
+  with config = { ..config, concurrency_request_limit: 1 }
+  expect take_slot(uptime() + 1000)
+  expect !take_slot(uptime() + 20)
+  give_slot()
+  expect take_slot(uptime() + 1000)
+}

@@ -1,0 +1,117 @@
+// What a write does, and to which table, read from its SQL.
+
+/// The kind of row change a statement makes.
+enum Op {
+  Insert "insert"
+  Update "update"
+  Delete "delete"
+  /// A write that is none of the above: a CTE-wrapped statement, `MERGE`, a driver-specific form.
+  Other "other"
+}
+type Mutation = { op: Op, table: String? }
+
+/// `None` is no change of rows: a read, DDL, the control of a transaction.
+fn classify(sql: String): Mutation? {
+  const s = without_noise(sql)
+  const first = s.words().first()?
+  const rest = s.slice(first.len(), s.len()).trim_start()
+  return first.upper() ?> {
+    "INSERT" | "REPLACE" => Some(Mutation { op: Insert, table: first_name(after_modifiers(rest)) })
+    "UPDATE" => Some(Mutation { op: Update, table: first_name(after_or(rest)) })
+    "DELETE" => after_word(s, "FROM").map(t => Mutation { op: Delete, table: first_name(t) })
+    "WITH" => if ["INSERT", "UPDATE", "DELETE", "MERGE"].any(k => after_word(s, k) != None) { Some(Mutation { op: Other }) } else { None }
+    "MERGE" | "UPSERT" => Some(Mutation { op: Other, table: after_word(s, "INTO").then(t => first_name(t)) })
+    _ => None
+  }
+}
+
+fn without_noise(sql: String): String {
+  let s = sql.trim_start()
+  while true {
+    if s.starts_with("--") { s = if s.contains("\n") { s.after("\n").trim_start() } else { "" } } else if s.starts_with("/*") {
+      const rest = s.slice(2, s.len())
+      s = if rest.contains("*/") { rest.after("*/").trim_start() } else { "" }
+    } else { return s }
+  }
+}
+/// What stands after the first `word` that is a word of its own.
+fn after_word(sql: String, word: String): String? {
+  const upper = sql.upper()
+  if upper.len() != sql.len() { return None }
+  let from = 0
+  while true {
+    const at = from + upper.slice(from, upper.len()).index_of(word)?
+    const end = at + word.len()
+    if !goes_on_at(sql, at - 1) && !goes_on_at(sql, end) { return Some(sql.slice(end, sql.len())) }
+    from = end
+  }
+}
+fn goes_on_at(s: String, at: Int): Bool {
+  const c = byte_at(s, at)
+  return is_letter(c) || is_digit(c) || c == 95 || c >= 128
+}
+
+/// The one table that a SELECT reads. Of joins and lists nothing is said.
+fn table_after_from(sql: String): String? {
+  const rest = after_word(without_noise(sql), "FROM")?
+  const ends = ["WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "UNION"].map(k => after_word(rest, k).map(t => rest.len() - t.len() - k.len())).compact()
+  const sources = rest.slice(0, ends.min().or(rest.len()))
+  return if sources.contains(",") || after_word(sources, "JOIN") != None { None } else { first_name(sources) }
+}
+
+/// Behind `OR REPLACE`, `OR IGNORE` and their like.
+fn after_or(s: String): String {
+  if !s.matches(r"^(?i)or\s") { return s }
+  const action = s.slice(2, s.len()).trim_start()
+  return action.slice(word_end(action), action.len()).trim_start()
+}
+fn word_end(s: String): Int = run_of(s, 0, c => !is_blank_byte(c))
+fn after_modifiers(s: String): String {
+  let rest = after_or(s)
+  while true {
+    rest = rest.trim_start()
+    const end = word_end(rest)
+    const word = rest.slice(0, end).upper()
+    if word == "INTO" { return rest.slice(end, rest.len()) }
+    if !["LOW_PRIORITY", "DELAYED", "HIGH_PRIORITY", "IGNORE"].contains(word) { return rest }
+    rest = rest.slice(end, rest.len())
+  }
+}
+
+/// `t`, `"t"`, `[t]`, `schema.t`, `t(a, b)`: the name without its quotes.
+fn first_name(s: String): String? {
+  let out = ""
+  let open = ""
+  for c in s.trim_start().chars() {
+    if open != "" { if c == (if open == "[" { "]" } else { open }) { open = "" } else { out = out + c } } else if c == "\"" || c == "`" || c == "[" { open = c } else if c.trim() == "" || c == "(" || c == "," || c == ";" { break } else { out = out + c }
+  }
+  return if out.trim() == "" { None } else { Some(out.trim()) }
+}
+
+type Table = { schema: String?, table: String }
+/// The last part is the table. Both are without quotes and in small letters, so that `public.Orders` and `orders` are one.
+fn split_table(t: String): Table {
+  const parts = t.split(".")
+  const schema = if parts.len() > 1 { Some(bare(parts[parts.len() - 2])).filter(s => s != "") } else { None }
+  return { schema, table: bare(parts.last().or(t)) }
+}
+fn bare(part: String): String {
+  const t = part.trim()
+  const quoted = t.len() > 1 && (t.starts_with("\"") && t.ends_with("\"") || t.starts_with("`") && t.ends_with("`") || t.starts_with("[") && t.ends_with("]"))
+  return (if quoted { t.slice(1, t.len() - 1) } else { t }).lower()
+}
+
+test "what a write does, and to which table" {
+  expect classify("insert into orders (a) values (1)") == Some(Mutation { op: Insert, table: Some("orders") })
+  expect classify("-- a note\n/* b */ REPLACE LOW_PRIORITY INTO `Orders` values (1)") == Some(Mutation { op: Insert, table: Some("Orders") })
+  expect classify("INSERT OR IGNORE INTO t(a) values (1)") == Some(Mutation { op: Insert, table: Some("t") })
+  expect classify("update or replace public.\"Orders\" set a = 1") == Some(Mutation { op: Update, table: Some("public.Orders") })
+  expect classify("delete from [from] where x") == Some(Mutation { op: Delete, table: Some("from") })
+  expect classify("with x as (select 1) insert into t select * from x") == Some(Mutation { op: Other })
+  expect classify("with x as (select 1 as updated_at) select * from x") == None
+  expect classify("select 1") == None
+  expect classify("merge into t using s on true") == Some(Mutation { op: Other, table: Some("t") })
+  expect split_table("Shop.\"Orders\"") == Table { schema: Some("shop"), table: "orders" }
+  expect table_after_from("select nme from users where x = 1") == Some("users")
+  expect table_after_from("select * from a join b on true") == None
+}

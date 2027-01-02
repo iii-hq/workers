@@ -1,0 +1,235 @@
+// Speech to text and text to speech. Who asks names a model or a provider, or neither, and the router finds who serves it.
+
+const TRANSCRIBE_PATIENCE = 300000
+const SPEAK_PATIENCE = 120000
+/// Somebody talks for so long at most.
+const LIVE_PATIENCE = 1800000
+
+type Target = { provider: String, model: String? }
+fn door(m: SpeechModality): String = if m == SpeechModality.Stt { "transcribe" } else { "speak" }
+/// None as a model: the provider's own default.
+fn speech_target(want: SpeechModality, model: String?, provider: String?, all: Model[]): Target throws RouterError {
+  const asked = model.map(m => m.trim()).filter(m => m != "")
+  const from = provider.map(p => p.trim()).filter(p => p != "")
+  const w = asked ?> {
+    Some(m) => {
+      const x = meant(from, m)
+      { provider: x.provider, model: Some(x.model) }
+    }
+    None => { provider: from, model: None }
+  }
+  const d = door(want)
+  w.provider ?> {
+    Some(p) => {
+      if Records.get(p) == None { throw UnknownProvider { why: "Provider \"${p}\" is not registered. Choose a configured provider and try again." } }
+      return { provider: p, model: w.model }
+    }
+    None => {}
+  }
+  const fitting = all.filter(m => modality(m) == Some(want))
+  const id = w.model ?> {
+    Some(id) => id
+    None => {
+      return fitting.map(m => m.provider).filter(p => Records.get(p) != None).sorted().first() ?> {
+        Some(p) => { provider: p, model: None }
+        None => throw NoProviderForModel { why: "No registered provider has declared a ${d} model. Add a speech provider worker or pass provider explicitly." }
+      }
+    }
+  }
+  const owners = fitting.filter(m => m.id == id).map(m => m.provider).unique().sorted()
+  if owners.len() == 1 { return { provider: owners[0], model: Some(id) } }
+  if owners.len() > 1 { throw AmbiguousModel { why: "Model \"${id}\" is served by ${owners.join(", ")}; pass provider to choose one." } }
+  all.find(m => m.id == id && m.speech != None).then(modality) ?> {
+    Some(other) => throw InvalidRequest { why: "Model \"${id}\" is a ${door(other)} model; router::${d} needs a ${d} model." }
+    None => throw NoProviderForModel { why: "No registered provider serves the ${d} model \"${id}\". router::models::list with modality \"${if want == SpeechModality.Stt { "stt" } else { "tts" }}\" names the choices." }
+  }
+}
+/// When nothing is named, the first one that writes while somebody speaks comes before one that does not.
+fn live_target(model: String?, provider: String?, all: Model[]): Target throws RouterError {
+  if model.map(m => m.trim()).or("") == "" && provider.map(p => p.trim()).or("") == "" {
+    speech_target(SpeechModality.Stt, None, None, all.filter(m => m.speech.then(s => s.streaming).or(false))) ?> { Ok(t) => { return t }, Err(_) => {} }
+  }
+  return speech_target(SpeechModality.Stt, model, provider, all)
+}
+fn no_speech(p: String, surface: String): RouterError = Plain { why: "router/no_speech_provider: provider \"${p}\" has no ${surface} surface (provider::${p}::${surface}); choose a speech provider or install one" }
+
+// ── speech to text
+
+/// One timed span of a transcript; times are absent when the provider gives none.
+type TranscriptSegment = { text: String, start_secs: Float?, end_secs: Float?, .. }
+type Transcript = {
+  provider: String,
+  model: String,
+  /// The whole transcript.
+  text: String,
+  /// Timed spans when the provider produces them.
+  segments: TranscriptSegment[]?,
+  /// Language the provider detected or was told (BCP-47).
+  language: String?,
+  duration_secs: Float?,
+}
+type TranscriptReply = { model: String, text: String, segments: TranscriptSegment[]?, language: String?, duration_secs: Float?, .. }
+fn transcript(p: String, surface: String, said: Json): Transcript throws RouterError {
+  const r = said.read<TranscriptReply>() ?> { Some(r) => r, None => throw unreadable("provider::${p}::${surface} returned no usable transcript", said.misread<TranscriptReply>()) }
+  if r.model == "" { throw Plain { why: "router/bad_provider_response: provider::${p}::${surface} returned no model" } }
+  return { provider: p, model: r.model, text: r.text, segments: r.segments.filter(s => !s.is_empty()), language: r.language, duration_secs: r.duration_secs }
+}
+
+/// Speech to text through provider::<id>::transcribe: {model?, provider?, audio_base64, mime?, language?} to {provider, model, text, segments?}. Resolves the provider from the catalog's stt models when none is named.
+export fn transcribe(
+  /// Speech-to-text model id (an `stt` model from `router::models::list`); the provider's default when omitted.
+  model: String?,
+  /// Provider id; resolved from the model's catalog owner when omitted.
+  provider: String?,
+  /// The audio, base64. WAV unless `mime` says otherwise.
+  audio_base64: String,
+  /// MIME type of the audio: `audio/wav` (default), `audio/mpeg`, `audio/webm`, `audio/ogg`, `audio/flac`.
+  mime: String?,
+  /// BCP-47 language hint; the model detects the language when omitted.
+  language: String?,
+  /// Vocabulary or context hint for the recognizer, when the provider takes one.
+  prompt: String?,
+  ..
+): Transcript metadata { internal: true } throws RouterError {
+  if audio_base64.trim() == "" { throw InvalidRequest { why: "audio_base64 must not be empty" } }
+  const t = speech_target(SpeechModality.Stt, model, provider, all_models())
+  const said = call("provider::${t.provider}::transcribe", { model: t.model, audio_base64, mime: mime.or("audio/wav"), language, prompt }) with { timeout: TRANSCRIBE_PATIENCE } ?> {
+    Ok(v) => v
+    Err(e) if is_missing(e.code) => throw no_speech(t.provider, "transcribe")
+    Err(e) => throw e
+  }
+  return transcript(t.provider, "transcribe", said)
+}
+
+/// Speech to text while it is said, through provider::<id>::transcribe_live: {model?, provider?, audio, sample_rate?, partials, language?}. audio is a stream of mono pcm16 to read, partials a stream to write {text} messages into; the reply, once audio ends, is router::transcribe's. The service is paid for all the sound sent, silence too.
+export fn transcribe_live(
+  /// Speech-to-text model id (an `stt` model with `speech.streaming`); the provider's default when omitted.
+  model: String?,
+  /// Provider id; resolved from the model's catalog owner when omitted.
+  provider: String?,
+  /// The sound while it is said: the `read` end of a stream of 16-bit little-endian mono PCM. Its end is the end of the speech; aborted, nothing is written.
+  audio: Ref,
+  /// Samples a second of `audio`; 16000 when omitted.
+  sample_rate: Count?,
+  /// The `write` end of a stream that gets the text so far as messages, `{text}`, each in place of the one before. The reply holds the final text.
+  partials: Ref,
+  /// BCP-47 language hint; the model detects the language when omitted.
+  language: String?,
+  ..
+): Transcript metadata { internal: true } throws RouterError {
+  const t = live_target(model, provider, all_models())
+  const rate = sample_rate.map(r => int(r)).or(16000)
+  const said = call("provider::${t.provider}::transcribe_live", { model: t.model, audio, sample_rate: rate, partials, language }) with { timeout: LIVE_PATIENCE } ?> {
+    Ok(v) => v
+    Err(e) if is_missing(e.code) => throw no_speech(t.provider, "transcribe_live")
+    Err(e) => throw e
+  }
+  return transcript(t.provider, "transcribe_live", said)
+}
+
+// ── text to speech
+
+/// When one word of the input text is spoken, in seconds from the start of the returned audio.
+type SpokenWord = {
+  /// The word as it appears in the input text.
+  text: String,
+  /// Seconds from the start of the audio to where the word begins.
+  start: Float,
+  /// Seconds from the start of the audio to where the word ends.
+  end: Float,
+  ..
+}
+type Spoken = {
+  provider: String,
+  model: String,
+  /// The audio, base64.
+  audio_base64: String,
+  /// MIME type of the audio, e.g. `audio/mpeg`.
+  mime: String,
+  /// Voice the provider used.
+  voice: String?,
+  /// Playback length: the provider's figure, else measured from the audio (PCM or float WAV, single-track Ogg Opus, MP3, PCM with a `rate` in `mime`).
+  duration_secs: Float?,
+  /// Word timings, when asked for with `words` and the provider has them: the input text split on whitespace, markup tags left out, in order.
+  words: SpokenWord[]?,
+  /// Characters the provider billed for this call, when it reports them. Absent means unknown, not zero.
+  characters_billed: Count?,
+}
+/// The last three are read one by one: what does not fit is left out, and the sound is still there.
+type SpokenReply = { model: String, audio_base64: String, mime: String?, voice: String?, duration_secs: Json?, words: Json?, characters_billed: Json?, .. }
+
+/// Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?, language?, speed?, words?, settings?} to {provider, model, audio_base64, mime, voice?, duration_secs?, words?, characters_billed?}. Resolves the provider from the catalog's tts models when none is named.
+export fn speak(
+  /// Text-to-speech model id (a `tts` model from `router::models::list`); the provider's default when omitted.
+  model: String?,
+  /// Provider id; resolved from the model's catalog owner when omitted.
+  provider: String?,
+  /// Text to speak.
+  text: String,
+  /// Voice id or name as the provider knows it; the provider's default when omitted.
+  voice: String?,
+  /// Audio container wanted: `mp3` (default), `wav`, `pcm16`, `opus` (Ogg Opus). Providers answer with what they can and say so in `mime`.
+  format: String?,
+  /// BCP-47 language hint for multilingual voices.
+  language: String?,
+  /// Speaking-rate multiplier; 1.0 is the voice's own pace.
+  speed: Float?,
+  /// Ask for word timings; returned as `words` when the provider has them.
+  words: Bool?,
+  /// Provider-specific voice settings, forwarded as a nested `voice_settings` object.
+  settings: Map<String, Json>?,
+  ..
+): Spoken metadata { internal: true } throws RouterError {
+  if text.trim() == "" { throw InvalidRequest { why: "text must not be empty" } }
+  const t = speech_target(SpeechModality.Tts, model, provider, all_models())
+  const wanted = format.or("mp3")
+  let ask: Map<String, Json> = map()
+  ask.set("model", t.model)
+  ask.set("text", text)
+  ask.set("voice", voice)
+  ask.set("format", wanted)
+  ask.set("language", language)
+  ask.set("speed", speed)
+  // Only when somebody asks for them: a provider can refuse what it does not know.
+  if words == Some(true) { ask.set("words", true) }
+  settings.filter(s => !s.is_empty()) ?> { Some(s) => { ask.set("voice_settings", s) }, None => {} }
+  const said = call("provider::${t.provider}::speak", ask) with { timeout: SPEAK_PATIENCE } ?> {
+    Ok(v) => v
+    Err(e) if is_missing(e.code) => throw no_speech(t.provider, "speak")
+    Err(e) => throw e
+  }
+  return spoken(t.provider, wanted, words == Some(true), said)
+}
+fn spoken(p: String, format: String, words: Bool, said: Json): Spoken throws RouterError {
+  const r = said.read<SpokenReply>() ?> { Some(r) => r, None => throw unreadable("provider::${p}::speak returned no usable audio", said.misread<SpokenReply>()) }
+  if r.model == "" { throw Plain { why: "router/bad_provider_response: provider::${p}::speak returned no model" } }
+  if r.audio_base64 == "" { throw Plain { why: "router/bad_provider_response: provider::${p}::speak returned empty audio_base64" } }
+  const mime = r.mime.or(format ?> { "wav" => "audio/wav", "pcm16" => "audio/pcm", "opus" => "audio/ogg", _ => "audio/mpeg" })
+  // There is sound, so 0 says that nobody knows.
+  const told = r.duration_secs.then(d => d.float()).filter(d => d.is_finite() && d > 0.0)
+  return {
+    provider: p,
+    model: r.model,
+    audio_base64: r.audio_base64,
+    mime,
+    voice: r.voice,
+    duration_secs: if told != None { told } else { length_of(r.audio_base64, mime) },
+    words: r.words.filter(_ => words).then(w => w.read<SpokenWord[]>()),
+    characters_billed: r.characters_billed.then(c => c.float()).filter(c => c >= 0.0 && c.floor() == c && c < 9000000000000000000.0).map(c => Count(int(c))),
+  }
+}
+fn length_of(base64: String, mime: String): Float? = base64.replace_match(r"\s+", "").from_base64().then(b => seconds_of(b, mime))
+
+test "who serves a speech model" {
+  const stt = SpeechModel { modality: SpeechModality.Stt }
+  const all = [{ ..plain_model("a", "ears"), speech: Some(stt) }, { ..plain_model("b", "ears2"), speech: Some({ ..stt, streaming: Some(true) }) }, { ..plain_model("b", "voice"), speech: Some({ ..stt, modality: SpeechModality.Tts }) }]
+  for p in ["a", "b"] { Records.set(p, { declaration: plain_declaration(p), token_hash: "", available: true, registered_at: 0, generation: 1, embeds: false, last_live: 0 }) }
+  const hear = SpeechModality.Stt
+  expect speech_target(hear, None, None, all) == Target { provider: "a" }
+  expect speech_target(hear, Some("b::ears2"), None, all) == Target { provider: "b", model: "ears2" }
+  expect speech_target(hear, Some("ears"), None, all) == Target { provider: "a", model: "ears" }
+  expect live_target(None, Some(" "), all) == Target { provider: "b" }
+  expect speech_target(hear, Some("voice"), None, all) ?> { Err(e) => e.message == "Model \"voice\" is a speak model; router::transcribe needs a transcribe model.", _ => false }
+  expect speech_target(hear, Some("x"), None, all) ?> { Err(e) => e.message.contains("with modality \"stt\" names"), _ => false }
+  expect speech_target(hear, None, Some("z"), all) throws UnknownProvider
+}

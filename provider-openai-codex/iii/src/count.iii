@@ -1,0 +1,83 @@
+// How many tokens a prompt has. The backend does not say it, so it is counted here over what the stream would send, with what
+// the bill of the Responses API puts on top of each item.
+
+/// Count prompt tokens for {model, system_prompt?, tools?, messages} locally with the tiktoken tokenizers; never runs the model and costs nothing.
+export fn count_tokens(
+  /// Model id the prompt targets; selects the tokenizer (o200k_base for gpt-4o/gpt-5/o-series and anything unknown-modern, cl100k_base for gpt-3.5 and non-o gpt-4 families).
+  model: String,
+  /// System prompt counted as its own wire message when present.
+  system_prompt: String?,
+  /// Function invocation schemas; each serialized schema counts toward the total.
+  tools: Callable[]?,
+  /// Wire agent messages, the same shape `provider::openai-codex::stream` accepts. Must be non-empty.
+  messages: Message[],
+  ..
+): {
+  model: String,
+  /// Estimated prompt tokens for the assembled request.
+  tokens: Int,
+  /// Always `tiktoken`: a local tokenizer produced the estimate.
+  estimator: String,
+} metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad CountTokensRequest: ${why}" }, None => {} }
+  if messages.is_empty() { throw NotDone { why: "invalid_input: messages must not be empty" } }
+  let tokens = 2
+  for item in input_of(messages, system_prompt.or(""), model) { tokens += item_tokens(model, item) }
+  tools_out(tools.or([])) ?> {
+    Some(all) => {
+      // All of them stand in one block.
+      tokens += 16
+      for t in all { const j: Json = t; tokens += tokens_of(model, j.text()) }
+    }
+    None => {}
+  }
+  return { model, tokens, estimator: "tiktoken" }
+}
+/// Not there yet: this needs the vocabularies `o200k_base` and `cl100k_base`.
+fn tokens_of(model: String, text: String): Int throws Refusal { throw NotDone { why: "provider/not_supported: the tokens of ${model} can not be counted on this machine yet" } }
+
+/// What an item costs beside its text was measured on the Responses API. A call and its result are 20 together.
+fn item_tokens(model: String, item: Json): Int throws Refusal = dig_text(item, "type").or("") ?> {
+  "function_call" => 10 + tokens_of(model, dig_text(item, "name").or("")) + tokens_of(model, dig_text(item, "arguments").or(""))
+  "function_call_output" => 10 + (item.get("output").or(null) ?> { List(parts) => part_tokens(model, parts), _ => tokens_of(model, dig_text(item, "output").or("")) })
+  // About as many as the model wrote. It is never less.
+  "reasoning" => (dig_text(item, "encrypted_content").or("").len() + 15) / 16
+  _ => (if item.get("role") == Some("assistant") { 6 } else { 4 }) + part_tokens(model, item.get("content").or(null).items())
+}
+fn part_tokens(model: String, parts: Json[]): Int throws Refusal {
+  let n = 0
+  for p in parts { n += if p.get("type") == Some("input_image") { image_tokens(model, dig_text(p, "image_url").or("")) } else { tokens_of(model, dig_text(p, "text").or("")) } }
+  return n
+}
+
+// ── pictures
+
+fn image_tokens(model: String, url: String): Int = image_cost(model, url.split_once(";base64,").then(u => u.after.from_base64()).then(measures))
+/// Older models bill tiles of 512 pixels, and the others patches of 32 up to a most. Who cannot read the size counts the most.
+fn image_cost(model: String, size: Measures?): Int {
+  const bare = model.split("/").last().or(model)
+  const minor = bare.find_match(r"^gpt-5\.(?<minor>\d+)").then(m => m.minor.int())
+  const early = bare == "gpt-5" || bare.starts_with("gpt-5-") || minor == Some(1)
+  const is_small = bare.contains("-mini") || bare.contains("-nano")
+  if early && !is_small { return 70 + 140 * size.map(tiles).or(8) }
+  const most = if early { 4096 } else if minor.map(m => m >= 2 && m <= 5).or(false) { 10000 } else { 30000 }
+  const patches = size.map(s => min(up(s.width, 32) * up(s.height, 32), most)).or(most)
+  return if early && bare.contains("-nano") { (3 * patches + 1) / 2 } else { 6 * patches / 5 + 1 }
+}
+fn up(pixels: Int, by: Int): Int = (max(pixels, 1) + by - 1) / by
+/// It is made to fit into 2048 by 2048, and then its short side into 768. It never grows.
+fn tiles(s: Measures): Int {
+  const w = float(max(s.width, 1))
+  const h = float(max(s.height, 1))
+  const fit = min(2048.0 / max(w, h), 1.0)
+  const short = min(768.0 / (min(w, h) * fit), 1.0)
+  return up(int((w * fit * short).round()), 512) * up(int((h * fit * short).round()), 512)
+}
+
+fn cost_at(model: String, width: Int, height: Int): Int = image_cost(model, Some({ width, height }))
+test "a picture costs what its model bills" {
+  expect cost_at("codex/gpt-5", 1024, 1024) == 70 + 140 * 4 && cost_at("gpt-5.1", 4096, 1024) == 70 + 140 * 4
+  expect image_cost("gpt-5", None) == 70 + 140 * 8
+  expect cost_at("gpt-6-sol", 1024, 1024) == 6 * 1024 / 5 + 1 && cost_at("gpt-5-nano", 32, 32) == 2
+  expect image_cost("gpt-5.4", None) == 12001
+}

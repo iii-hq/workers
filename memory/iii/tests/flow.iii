@@ -1,0 +1,128 @@
+// Whole passes and turns, against a session-manager, a state and a router that only play their parts.
+resource Path = memory<Json>()
+resource Kept = memory<Json>()
+resource Replies = memory<String>()
+resource Sent = memory<Json>()
+
+fn speak(items: Json[]) { for x in items.indexed() { Path.set("${x.index}".pad_start(3, "0"), x.value) } }
+fn on_path(): Json[] = Path.keys().sorted().map(k => Path.get(k).or(null))
+fn page_after(after: Json?): Json {
+  const all = on_path()
+  const at = all.find_index(i => i.get("entry_id") == after).map(i => i + 1).or(0)
+  return { messages: all.skip(at), next_cursor: null }
+}
+fn put(key: String, value: Json): Json { Kept.set(key, value); return null }
+/// The replies in their order, and what was asked.
+fn answer(messages: Json): Json {
+  const n = Sent.len()
+  Sent.set("${n}", messages)
+  return { message: { content: [{ type: "text", text: Replies.get("${n}").or("[]") }], stop_reason: "end" }, usage: { input: 10, output: 2 } }
+}
+fn asked_text(n: Int): String = text_of(Sent.get("${n}").then(m => m.items().first()).then(m => m.get("content")))
+fn says(id: String, role: String, text: String, origin: Json?): Json = { entry_id: id, message: { role, content: [{ type: "text", text }], timestamp: 1767225600000 }, origin }
+fn replied(id: String, turn: String, bank: String): Json = says(id, "assistant", "Noted, I will do so.", Some({ turn_id: turn, memory_extraction: true, memory_bank: bank, memory_derived: false }))
+fn a_job(turn: String, until: String): Job = { session_id: "s", turn_id: Some(turn), bank: Some("main"), derived: None, agent: None, skip: None, until: Some(until) }
+fn cursor_now(): Json? = Kept.get("s").then(v => v.get("last_entry_id"))
+fn ready() {
+  InUse.set("", { ..config, local_only: false, embeddings_enabled: false, extraction_model: "p::m" })
+  ensure_bank("main")
+}
+
+test "a turn is read once" {
+  ready()
+  speak([says("1", "user", "I live in Porto and never want emoji in your replies. My key is AKIAABCDEFGHIJKLMNOP", None), replied("2", "t", "main")])
+  Replies.set("0", "[{\"text\":\"The user lives in Porto.\",\"scope\":\"user\",\"entities\":[\"user\"]},{\"text\":\"Never use emoji in replies.\",\"kind\":\"rule\",\"scope\":\"user\"}]")
+  with session::get = (session_id) => { meta: { kind: "user", metadata: {} } }
+  with session::messages = (session_id, limit, roles, include_image_data, cursor, after_entry_id, from_entry_id) => page_after(after_entry_id)
+  with session::list = (limit, order, metadata, cursor) => { sessions: [] }
+  with state::get = (scope, key) => Kept.get(key.string().or("")).or(null)
+  with state::set = (scope, key, value) => put(key.string().or(""), value)
+  with router::complete = (model, system_prompt, messages, max_output_tokens, local_only, retry_max) => answer(messages)
+  hold_job(a_job("t", "2"))
+  extract_job("s", Some("t"), Some("main"), false, None, false, Some("2"))
+  expect live_memories("main").map(m => m.text) == ["The user lives in Porto."] && bullets(learned_of("main")) == ["Never use emoji in replies."]
+  expect asked_text(0).contains("user [2026-01-01 Thursday]: I live in Porto") && !asked_text(0).contains("AKIAABCDEFGHIJKLMNOP")
+  expect cursor_now() == Some("2") && pending_slot("s") == None && !holds_job(a_job("t", "2"))
+  const m = live_memories("main")[0]
+  expect m.source?.first_entry_id == Some("1") && m.source?.entry_id == Some("2")
+  // The queue gives it again, and then it is no job of ours any more.
+  expect extract_job("s", Some("t"), Some("main"), false, None, false, Some("2")) throws Forbidden
+  try_run(a_job("t", "2"))
+  expect Sent.len() == 1 && pass_health().passes == 1
+}
+test "a reply that fails is read again" {
+  ready()
+  speak([says("1", "user", "The staging port of this service is 4000 from now on.", None), replied("2", "t", "main")])
+  Replies.set("0", "[{\"text\":\"The staging")
+  Replies.set("1", "[{\"text\":\"The staging port is 4000.\"}]")
+  with session::get = (session_id) => { meta: { metadata: {} } }
+  with session::messages = (session_id, limit, roles, include_image_data, cursor, after_entry_id, from_entry_id) => page_after(after_entry_id)
+  with session::list = (limit, order, metadata, cursor) => { sessions: [] }
+  with state::get = (scope, key) => Kept.get(key.string().or("")).or(null)
+  with state::set = (scope, key, value) => put(key.string().or(""), value)
+  with router::complete = (model, system_prompt, messages, max_output_tokens, local_only, retry_max) => answer(messages)
+  expect try_run(a_job("t", "2")) throws Stop
+  expect cursor_now() == None && pending_slot("s").is_some() && pass_health().failed_in_a_row == 1
+  try_run(a_job("t", "2"))
+  expect live_memories("main").map(m => m.text) == ["The staging port is 4000."] && cursor_now() == Some("2") && pending_slot("s") == None
+  expect pass_health().last_error == None && pass_health().total.created == 1
+}
+test "a turn of another bank, and one that ran without memory" {
+  ready()
+  ensure_bank("other")
+  const without: Json = { turn_id: "b", memory_extraction: false }
+  speak([
+    says("1", "user", "In this place the code word is heron, keep it.", None), replied("2", "a", "other"), says("3", "user", "This here must be told to nobody at all.", None),
+    says("4", "assistant", "As you wish, nothing is kept.", Some(without)), says("5", "user", "The release day of the project is Tuesday.", None), replied("6", "c", "main"),
+  ])
+  Replies.set("0", "[{\"text\":\"The code word is heron.\"}]")
+  Replies.set("1", "[{\"text\":\"The release day is Tuesday.\"}]")
+  with session::get = (session_id) => { meta: { metadata: {} } }
+  with session::messages = (session_id, limit, roles, include_image_data, cursor, after_entry_id, from_entry_id) => page_after(after_entry_id)
+  with session::list = (limit, order, metadata, cursor) => { sessions: [] }
+  with state::get = (scope, key) => Kept.get(key.string().or("")).or(null)
+  with state::set = (scope, key, value) => put(key.string().or(""), value)
+  with router::complete = (model, system_prompt, messages, max_output_tokens, local_only, retry_max) => answer(messages)
+  try_run(a_job("c", "6"))
+  expect live_memories("other").map(m => m.text) == ["The code word is heron."] && live_memories("main").map(m => m.text) == ["The release day is Tuesday."]
+  expect Sent.len() == 2 && !asked_text(0).contains("nobody") && !asked_text(1).contains("nobody") && cursor_now() == Some("6")
+}
+test "a run that another job left goes first" {
+  ready()
+  speak([says("1", "user", "The staging port of this service is 4000 from now on.", None), replied("2", "t", "main")])
+  Replies.set("0", "[{\"text\":\"The staging")
+  Replies.set("1", "[{\"text\":\"The staging port is 4000.\"}]")
+  Replies.set("2", "[{\"text\":\"The release day is Tuesday.\"}]")
+  with session::get = (session_id) => { meta: { metadata: {} } }
+  with session::messages = (session_id, limit, roles, include_image_data, cursor, after_entry_id, from_entry_id) => page_after(after_entry_id)
+  with session::list = (limit, order, metadata, cursor) => { sessions: [] }
+  with state::get = (scope, key) => Kept.get(key.string().or("")).or(null)
+  with state::set = (scope, key, value) => put(key.string().or(""), value)
+  with router::complete = (model, system_prompt, messages, max_output_tokens, local_only, retry_max) => answer(messages)
+  expect try_run(a_job("t", "2")) throws Stop
+  Path.set("002", says("3", "user", "The release day of the project is Tuesday.", None))
+  Path.set("003", replied("4", "u", "main"))
+  try_run(a_job("u", "4"))
+  expect live_memories("main").map(m => m.text).sorted() == ["The release day is Tuesday.", "The staging port is 4000."]
+  expect ranges_of("s") == [] && pending_slot("s") == None && cursor_now() == Some("4")
+}
+test "the end of a turn goes into the queue" {
+  ready()
+  Delivered.set("", true)
+  speak([says("1", "user", "hello", None), replied("2", "t", "main")])
+  with session::messages-tail = (session_id, limit, include_custom, include_image_data) => page_after(None)
+  turn_completed(Some({ session_id: Some("s"), turn_id: Some("t"), parent: None, parent_session_id: None }))
+  expect holds_job(a_job("t", "2"))
+  // That of a sub-agent does not.
+  turn_completed(Some({ session_id: Some("other"), turn_id: Some("t"), parent: Some({}), parent_session_id: None }))
+  expect !holds_job(Job { ..a_job("t", "2"), session_id: "other" })
+}
+test "past conversations" {
+  ready()
+  const hit: Json = { session_id: "old", updated_at: 9, snippet: { entry_id: "1", origin: { memory_bank: "main" } } }
+  const entry: Json = { id: "1", timestamp: 9, message: { role: "user", content: [{ type: "text", text: "The dentist is on Friday" }], timestamp: 1767225600000 } }
+  with session::search = (query, limit, kinds, roots, origin) => { results: [hit] }
+  with session::get-message = (session_id, entry_id, include_image_data) => { entry: entry }
+  const r = conversations("dentist", None, None, None, None)
+  expect r.retrieval == SEARCHED && r.lines.map(l => l.text) == ["The dentist is on Friday"] && r.hint == Some(HINT)
+}

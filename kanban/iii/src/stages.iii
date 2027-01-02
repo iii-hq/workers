@@ -1,0 +1,72 @@
+// What a column means. A column says so itself with `stage` in the settings. One that does not is worked out from its place.
+
+/// What a column means.
+enum Stage { Todo "todo", Doing "doing", Review "review", Done "done", Canceled "canceled" }
+type Column = {
+  /// Stable column id stored on tickets.
+  id: String,
+  /// Name shown on the board.
+  label: String,
+  /// What the column means: todo, doing, review, done or canceled.
+  stage: Stage?,
+}
+/// The stage of every column of a board, by column id.
+type Stages = { of_column: Map<String, Stage> }
+
+fn stage_named(name: String): Stage? = name.trim().lower() ?> {
+  "todo" => Some(Stage.Todo)
+  "doing" => Some(Stage.Doing)
+  "review" => Some(Stage.Review)
+  "done" => Some(Stage.Done)
+  "canceled" => Some(Stage.Canceled)
+  _ => None
+}
+/// Work that is still to be done: neither done nor canceled.
+fn is_open(s: Stage): Bool = s != Stage.Done && s != Stage.Canceled
+/// Work that has begun, or is over.
+fn is_started(s: Stage): Bool = s != Stage.Todo && s != Stage.Canceled
+/// The stage of a column the board has now.
+fn known(s: Stages, status: String): Stage? = s.of_column.get(status)
+/// A status that names no column any more is work not started: it stays in the counts.
+fn stage(s: Stages, status: String): Stage = s.known(status).or(Stage.Todo)
+
+/// `In review`, `in_review` and `IN-REVIEW` are one name.
+fn plain(name: String): String = name.replace(" ", "").replace("_", "").replace("-", "").lower()
+fn is_named(c: Column, names: String[]): Bool = names.contains(plain(c.id)) || names.contains(plain(c.label))
+fn said_stage(c: Column, done: String, canceled: String?): Stage? {
+  if c.stage != None { return c.stage }
+  if c.id == done { return Some(Stage.Done) }
+  return if Some(c.id) == canceled { Some(Stage.Canceled) } else { None }
+}
+fn is_not_started(c: Column): Bool = c.stage == Some(Stage.Todo) || (c.stage == None && c.is_named(["todo"]))
+/// Each column's own `stage`, or the one its place gives it:
+/// - `done` and `canceled` are the two columns that the settings name;
+/// - the first of the others is `todo`, and so is one named `todo` with everything to its left;
+/// - the last one before `done` is `review` when it is named so, or when two or more stand between `todo` and `done`;
+/// - the rest is `doing`.
+fn stages_of(columns: Column[], done: String, canceled: String?): Stages {
+  const said = columns.map(c => c.said_stage(done, canceled))
+  const open = said.indexed().filter(s => s.value.map(v => v.is_open()).or(true)).map(s => s.index)
+  const end = said.find_index(s => s == Some(Stage.Done)).or(columns.len())
+  const start = open.filter(i => i < end && columns[i].is_not_started()).last().or(open.first().or(-1))
+  const between = open.filter(i => i > start && i < end)
+  const review = between.last().filter(i => between.len() > 1 || columns[i].is_named(["review", "inreview"]))
+  let of_column: Map<String, Stage> = map()
+  for c in columns.indexed() {
+    const worked_out = if Some(c.index) == review { Stage.Review } else if c.index <= start { Stage.Todo } else { Stage.Doing }
+    of_column.set(c.value.id, said[c.index].or(worked_out))
+  }
+  return Stages { of_column }
+}
+
+fn open_column(name: String): Column = { id: name.lower().replace(" ", "_"), label: name }
+fn stages_by_place(names: String[]): Stage[] {
+  const columns = names.map(n => open_column(n))
+  const s = stages_of(columns, "done", Some("canceled"))
+  return columns.map(c => s.stage(c.id))
+}
+test "the place of a column says what it means" {
+  expect stages_by_place(["Backlog", "To do", "In progress", "In review", "Done", "Canceled"]) == [Stage.Todo, Stage.Todo, Stage.Doing, Stage.Review, Stage.Done, Stage.Canceled]
+  expect stages_by_place(["Ideas", "Making", "Done"]) == [Stage.Todo, Stage.Doing, Stage.Done]
+  expect stages_by_place(["Ideas", "Review", "Done"]) == [Stage.Todo, Stage.Review, Stage.Done]
+}

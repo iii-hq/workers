@@ -1,0 +1,207 @@
+// Looks after the rounds that wait for an agent. An event is delivered once at most: this makes sure that no note a person sent is
+// lost, and that none costs a turn more than it has to.
+
+/// A conversation between two turns looks idle for a moment: it is so once it was for this long.
+const STEADY = 1500
+/// How long an agent has to read what it was told, once it is idle.
+const TO_READ = 20000
+/// What didn't work is tried again after this long.
+const LATER = 30000
+/// Looks between two at a canvas where nothing is about to happen.
+const SELDOM = 15
+
+/// What to do about a canvas.
+enum Act {
+  /// The conversation that draws hears the notes too: nobody else does.
+  TakeUp { session: String }
+  /// The turn is over, and so is what was drawn in it.
+  EndIt { round: Int }
+  /// The turn is over, and the notes that came meanwhile weren't read.
+  TellIt { round: Int }
+  /// It was told, and read nothing.
+  Remind { round: Int }
+}
+fn decide(o: OpenOne, heard: Heard, at: Int): Act[] {
+  const takes = o.stranger.filter(s => o.agent == None || heard.agent == Ended).map(s => TakeUp { session: s })
+  const ends = o.drawing.filter(d => !d.announced && has_ended(heard.drawer)).map(d => EndIt { round: d.round })
+  if ends != None { return [takes, ends].compact() }
+  return [takes, o.unread.then(u => about_unread(o, u, heard, at))].compact()
+}
+fn about_unread(o: OpenOne, u: OpenNotes, heard: Heard, at: Int): Act? {
+  // One that was announced and never ended is in nobody's way.
+  const free = o.drawing.map(d => d.announced && has_ended(heard.drawer)).or(true)
+  if u.told_at == None {
+    // When nobody can tell whether the turn it was drawn in ended, a minute has to do.
+    const waited = heard.agent == Unknown && o.drawing == None && at - u.since >= MINUTE
+    return if heard.agent == Idle && free || waited { Some(TellIt { round: u.round }) } else { None }
+  }
+  return if heard.agent == Idle && !u.reminded && at - u.told_at.or(0) >= TO_READ { Some(Remind { round: u.round }) } else { None }
+}
+/// Whether something may be about to happen there.
+fn is_eager(o: OpenOne): Bool = o.stranger != None || o.drawing.map(d => !d.announced).or(false) || o.unread.map(u => !u.reminded).or(false)
+
+/// A conversation, as it was at the last look.
+type KnownTalk = { talk: Talk, since: Int, title: String? }
+resource KnownTalks = memory<KnownTalk>() aside
+/// What didn't work, by canvas, and when it is tried again.
+resource NotBefore = memory<Int>() aside
+/// What the screens know of the rounds that got stuck.
+type KnownTrouble = { trouble: Trouble? }
+resource KnownTroubles = memory<KnownTrouble>() aside
+
+/// Looks once at every canvas on which something is going on. `all`: also where nothing is about to happen.
+fn watch_once(all: Bool): Unit {
+  const open = open_ones()
+  const ids = open.map(o => o.canvas_id)
+  for k in KnownTroubles.keys().filter(k => !ids.contains(k.before("/"))) { KnownTroubles.delete(k) }
+  for k in NotBefore.keys().filter(k => !ids.contains(k.before("/"))) { NotBefore.delete(k) }
+  // Each conversation is asked about once, whatever it draws.
+  let asked: Map<String, Talk> = map()
+  for o in open.filter(o => all || is_eager(o)) { watch_canvas(o, mut asked) }
+  if all { for s in KnownTalks.keys().filter(s => asked.get(s) == None) { KnownTalks.delete(s) } }
+}
+fn watch_canvas(o: OpenOne, mut asked: Map<String, Talk>): Unit {
+  const agent = o.agent.map(a => ask_talk(mut asked, a)).or(Unknown)
+  const busy_since = if agent == Busy { o.agent.then(a => KnownTalks.get(a)).map(k => k.since) } else { None }
+  const drawer = o.drawing.then(d => d.session).map(s => ask_talk(mut asked, s)).or(Unknown)
+  const heard = Heard { agent, busy_since, drawer }
+  hear(o.canvas_id, heard)
+  retitle(o)
+  for a in decide(o, heard, now()) { act(o, a) }
+  if agent == Busy || agent == Idle { judged(o.canvas_id) }
+  say_trouble(o, heard)
+}
+fn ask_talk(mut asked: Map<String, Talk>, session: String): Talk {
+  const known = asked.get(session)
+  if known != None { return known.or(Unknown) }
+  const t = talk_of(session)
+  asked.set(session, t)
+  return t
+}
+/// What a conversation is doing, once it is sure.
+fn talk_of(session: String): Talk {
+  const seen = look_at_talk(session) ?> {
+    Ok(s) => s
+    Err(e) => {
+      log.debug("nobody can tell what it does", { session, why: e.message })
+      return_unknown()
+    }
+  }
+  const at = now()
+  const since = KnownTalks.get(session).filter(k => k.talk == seen.talk).map(k => k.since).or(at)
+  KnownTalks.set(session, KnownTalk { talk: seen.talk, since, title: seen.title })
+  // Idle or gone, but only just: it may be between two turns.
+  return if has_ended(seen.talk) && at - since < STEADY { Busy } else { seen.talk }
+}
+fn return_unknown(): TalkSeen = TalkSeen { talk: Unknown }
+
+/// A conversation gets its title once it is under way.
+fn retitle(o: OpenOne): Unit {
+  const session = o.agent.or("")
+  const title = KnownTalks.get(session).then(k => k.title).filter(t => session != "" && o.agent_title != Some(t))
+  if title == None { return }
+  retitle_now(o.canvas_id, session, title.or("")) ?> { Ok(u) => {}, Err(e) => { log.debug("its agent keeps its old title", { canvas: o.canvas_id, why: e.message }) } }
+}
+fn retitle_now(id: String, session: String, title: String): Unit throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  retitle_agent(mut c, session, title)
+  keep(mut c)?
+}
+fn act(o: OpenOne, a: Act): Unit {
+  const what = a ?> { TakeUp(s) => "take_up", EndIt(n) => "end", TellIt(n) => "tell", Remind(n) => "remind" }
+  const key = "${o.canvas_id}/${what}"
+  if NotBefore.get(key).map(t => t > now()).or(false) { return }
+  do_it(o, a) ?> {
+    Ok(u) => { NotBefore.delete(key) }
+    Err(e) => {
+      log.warn("a round wasn't looked after", { canvas: o.canvas_id, what, why: e.message })
+      NotBefore.set(key, now() + LATER)
+    }
+  }
+}
+fn do_it(o: OpenOne, a: Act): Unit throws Refusal {
+  a ?> {
+    TakeUp(session) => take_up(o, session)?
+    EndIt(round) => end_it(o.canvas_id, round)?
+    TellIt(round) => tell_it(o.canvas_id, round)?
+    Remind(round) => remind(o.canvas_id, round)?
+  }
+}
+fn end_it(id: String, n: Int): Unit throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  const ended = end_unannounced(mut c, n)?
+  keep(mut c)?
+}
+fn tell_it(id: String, n: Int): Unit throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  const told = tell_held(mut c, n)?
+  keep(mut c)?
+}
+fn take_up(o: OpenOne, session: String): Unit throws Refusal {
+  const a = listen_for(o.canvas_id, session) ?> {
+    Ok(a) => a
+    // Whoever said so isn't a conversation of this engine.
+    Err(NotFound { why }) => { return judged(o.canvas_id) }
+    Err(e) => throw e
+  }
+  if !tie_if_free(o, a)? { stop_hearing(a) }
+}
+/// A person may have given it to another one meanwhile.
+fn tie_if_free(o: OpenOne, a: Agent): Bool throws Refusal {
+  using t = gate(o.canvas_id)? then t.give()
+  let c = open_canvas(o.canvas_id)?
+  const free = c.file.agent.map(n => n.session_id) == o.agent
+  if free { const before = tie(mut c, a) }
+  keep(mut c)?
+  return free
+}
+/// Puts the observer back if it is gone, and says it in the conversation.
+fn remind(id: String, n: Int): Unit throws Refusal {
+  const r = reminder_now(id, n)? ?> { Some(r) => r, None => { return } }
+  const a = listen_for(id, r.session_id)?
+  say_to(r.session_id, r.text, r.key)?
+  write_reminded(id, n, a)?
+}
+fn reminder_now(id: String, n: Int): Reminder? throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  const r = reminder(c, n)
+  keep(mut c)?
+  return r
+}
+fn write_reminded(id: String, n: Int, a: Agent): Unit throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  if c.file.agent.map(x => x.session_id) == Some(a.session_id) {
+    const before = tie(mut c, a)
+    reminded(mut c, n)
+  }
+  keep(mut c)?
+}
+/// Tells the screens when a round gets stuck, or goes on: nothing on disk says so.
+fn say_trouble(o: OpenOne, heard: Heard): Unit {
+  for t in troubles(o, heard, now()) {
+    const key = "${o.canvas_id}/${t.round}"
+    if KnownTroubles.get(key).then(k => k.trouble) != t.trouble {
+      KnownTroubles.set(key, KnownTrouble { trouble: t.trouble })
+      round_looks_different(o.canvas_id, o.drawing.map(d => d.round))
+    }
+  }
+}
+
+test "what is done about the notes that wait" {
+  const idle = Heard { agent: Idle, drawer: Unknown }
+  const o = OpenOne { canvas_id: "c", agent: "a", unread: OpenNotes { round: 2, sent_at: 0, since: 0, reminded: false } }
+  expect decide(o, idle, 1000) == [TellIt { round: 2 }]
+  expect decide(o, unheard(), 1000) == [] && decide(o, unheard(), MINUTE) == [TellIt { round: 2 }]
+  const told = OpenOne { ..o, unread: OpenNotes { round: 2, sent_at: 0, since: 0, told_at: 10, reminded: false } }
+  expect decide(told, idle, 1000) == [] && decide(told, idle, 10 + TO_READ) == [Remind { round: 2 }]
+  const drawing_ = OpenOne { ..o, drawing: OpenDrawing { round: 1, announced: false, session: "a", last_sign: 0 } }
+  expect decide(drawing_, Heard { agent: Idle, drawer: Idle }, 1000) == [EndIt { round: 1 }]
+  expect decide(drawing_, Heard { agent: Busy, drawer: Busy }, 1000) == []
+  const gone = OpenOne { ..o, stranger: "b", unread: None }
+  expect decide(gone, Heard { agent: Ended, drawer: Unknown }, 0) == [TakeUp { session: "b" }] && decide(gone, idle, 0) == []
+}

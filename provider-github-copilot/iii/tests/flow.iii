@@ -1,0 +1,41 @@
+// The list of models and its verdicts, with a router and a `state` that are made up.
+
+resource Kept = memory<Json>()
+fn put_kept(key: Json, value: Json): Json { Kept.set(key.string().or(""), value); return null }
+fn kept_at(key: Json): Json = Kept.get(key.string().or("")).or(null)
+
+test "nobody is signed in, and then there are no models" {
+  with state::get = (scope, key) => kept_at(key)
+  with router::provider::resolve = (id) => { configured: false }
+  with router::models::reconcile = (provider, models) => put_kept("list", models)
+  Kept.set("list", [{ id: "copilot/a" }])
+  expect signed_in() == None && auth_status() == AuthState { signed_in: false }
+  expect refresh_models().count == 0
+  expect Kept.get("list") == Some([])
+}
+test "a model that the plan does not have goes, and stays away for a day" {
+  with state::get = (scope, key) => kept_at(key)
+  with state::set = (scope, key, value) => put_kept(key, value)
+  with router::models::list = (provider) => { models: kept_at("list") }
+  with router::models::reconcile = (provider, models) => put_kept("list", models)
+  Kept.set("list", [{ id: "copilot/a", context_window: 5, odd: 1 }, { id: "copilot/b" }])
+  drop_model("copilot/b")
+  expect Kept.get("list") == Some([{ id: "copilot/a", context_window: 5, odd: 1 }])
+  expect verdicts().verdicts.get("b") == Some(false)
+  const old: Json = { taken_at: now() / 1000 - 86401, verdicts: { b: false } }
+  Kept.set(VERDICTS, old)
+  expect verdicts().verdicts.get("b") == None
+}
+test "the stored sign-in is used, and the editor's is not written over it" {
+  with state::get = (scope, key) => kept_at(key)
+  Kept.set(OAUTH, "gho_x")
+  expect signed_in() == Some(Github { token: "gho_x" })
+  LastTicket.set("", { token: "t", expires_at: 0, api_url: Some("https://x.example/chat/completions") })
+  expect ticket_for(Github { token: "gho_x" }).token == "t"
+  forget_resolved()
+  expect LastTicket.get("") == None
+}
+test "a router that is not there is asked again" {
+  with state::get = (scope, key) => null
+  expect declare() != None
+}

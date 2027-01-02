@@ -1,0 +1,159 @@
+// Files: up to Slack, and down from it. The token of a download goes to the one machine that it is for.
+
+/// Upload a file to Slack and optionally share it to a channel.
+export fn files_upload as "files::upload"(
+  filename: String,
+  /// UTF-8 text content. Provide this OR `content_base64`.
+  content: String?,
+  /// Base64-encoded binary content. Provide this OR `content`.
+  content_base64: String?,
+  /// Channel id to share the file into.
+  channel_id: String?,
+  title: String?,
+  initial_comment: String?,
+  thread_ts: String?,
+  /// Upload with the configured user token (`xoxp-`), as that person, instead of the bot. Default false; with no `bot_token` the user token is used.
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to upload to (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): { ok: Bool, file_id: String } throws Failed {
+  if content != None && content_base64 != None { throw Failed { why: "files.upload: provide content OR content_base64, not both" } }
+  if content == None && content_base64 == None { throw Failed { why: "files.upload: content or content_base64 is required" } }
+  const bytes = content ?> {
+    Some(text) => text.bytes()
+    None => content_base64.then(b => b.from_base64()) ?> { Some(b) => b, None => throw Failed { why: "files.upload: invalid content_base64: this is not base64" } }
+  }
+  const x = credentials("files.getUploadURLExternal", { workspace, use_user_token })
+  const place = slack_with(x, "files.getUploadURLExternal", { filename, length: bytes.len() })
+  const to = text_in(place, "upload_url") ?> { Some(u) => u, None => throw Failed { why: "files.upload: missing upload_url" } }
+  const file_id = text_in(place, "file_id") ?> { Some(id) => id, None => throw Failed { why: "files.upload: missing file_id" } }
+  const url = url_of(to) ?> { Some(u) => u, None => throw Failed { why: "files.upload post: the address is no URL" } }
+  const mark = "iii-${uuid()}"
+  const name = filename.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")
+  const before = "--${mark}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"${name}\"\r\n\r\n".bytes()
+  const r = Request { method: "POST", url, headers: [{ name: "content-type", value: "multipart/form-data; boundary=${mark}" }], body: before.concat(bytes).concat("\r\n--${mark}--\r\n".bytes()) }
+  const a = ask(r, 1.hours()) ?> { Ok(a) => a, Err(e) => throw Failed { why: "files.upload post: ${e.message}" } }
+  if !is_good(a.head) { throw Failed { why: "files.upload: upload returned HTTP ${status(a.head)}" } }
+  slack_with(x, "files.completeUploadExternal", { files: [{ id: file_id, title }], channel_id, initial_comment, thread_ts })
+  return { ok: true, file_id }
+}
+
+const MOST_REDIRECTS = 5
+fn no_file(why: String): Failed = Failed { why: "files.download: ${why}" }
+/// The only machine that a download's token may go to.
+fn files_of(root: String): Url throws Failed {
+  const api = url_of(root) ?> { Some(u) => u, None => throw no_file("api_base_url is not a URL") }
+  if is_loopback(api.host) { return Url { ..api, path: "/" } }
+  if api.tls && api.host == "slack.com" { return Url { tls: true, host: "files.slack.com", port: 443, path: "/" } }
+  if api.tls && api.host == "slack-gov.com" { throw no_file("GovSlack's file host is not documented, so downloads from a slack-gov.com workspace are refused rather than sending the token to a guessed host") }
+  throw no_file("no known Slack file host for API host ${api.host}; downloads are refused")
+}
+fn same_origin(a: Url, b: Url): Bool = a.tls == b.tls && a.host == b.host && a.port == b.port
+enum Hop { WithToken, WithoutToken, Refused }
+/// Where a redirect may lead. Once the token was left behind it does not come back.
+fn hop(to: Url, home: Url, kept: Bool): Hop {
+  if same_origin(to, home) { return if kept { WithToken } else { WithoutToken } }
+  const slacks = to.host == "slack.com" || to.host.ends_with(".slack.com") || to.host.ends_with(".slack-edge.com")
+  return if to.tls && to.port == 443 && slacks { WithoutToken } else { Refused }
+}
+/// Slack answers a token that it does not take with its page to sign in. That is a web page for a file that is none, or one at
+/// an address that is no file's any more.
+fn is_sign_in(content_type: String, is_page: Bool, first: Url, last: Url): Bool {
+  const at = last.path.before("?")
+  return content_type.trim().starts_with("text/html") && (!is_page || at != first.path.before("?") && !at.contains("/files-pri/"))
+}
+
+/// A file as Slack describes it, and what reads it.
+type Found = { x: Credentials, file: Json }
+fn find_file(id: String, route: Route): Found throws Failed {
+  const x = credentials("files.info", route)
+  return { x, file: slack_with(x, "files.info", { file: id }).get("file").or(null) }
+}
+fn says(f: Found, key: String): String? = text_in(f.file, key)
+fn size_said(f: Found): Int? = f.file.get("size").then(n => n.int())
+/// The file itself. Of one that somebody uploaded Slack says the exact size, and the page to sign in has another. Slack's own
+/// kinds (snippets, posts, canvases) come in another form than the size counts.
+fn original(f: Found, most: Int): Bytes throws Failed {
+  const size = size_said(f)
+  if size.or(0) > most { throw no_file("file is ${size.or(0)} bytes, above the ${most}-byte limit") }
+  const b = file_at(f, "url_private_download", most)
+  const exact = says(f, "mode") ?> { Some(m) => m == "hosted", None => true }
+  if exact && size != None && size != Some(b.len()) { throw no_file("the download is not the file (got ${b.len()} bytes, expected ${size.or(0)}); it may be Slack's sign-in page: reconnect the workspace or check the token's files:read scope") }
+  return b
+}
+/// What is at one of the file's addresses: the file, or a preview of it.
+fn file_at(f: Found, key: String, most: Int): Bytes throws Failed {
+  const said = says(f, key) ?> { Some(u) => u, None => throw no_file("the file has no ${key} (external or deleted file)") }
+  const first = url_of(said) ?> { Some(u) => u, None => throw no_file("${key} is not a URL") }
+  const home = files_of(f.x.root)
+  if !same_origin(first, home) { throw no_file("refusing to send the token to ${first.host}; only ${home.host} is allowed") }
+  const is_page = says(f, "mimetype").or("").starts_with("text/html")
+  const within = max(f.x.within, 1000)
+  let at = first
+  let kept = true
+  for i in 0..MOST_REDIRECTS + 1 {
+    const until = uptime() + within
+    const r = Request { method: "GET", url: at, headers: if kept { [bearer(f.x.token)] } else { [] }, body: "".bytes() }
+    let a = opened(r, until) ?> { Ok(a) => a, Err(e) => throw no_file(e.message) }
+    if a.head.status < 300 || a.head.status >= 400 { return file_body(mut a, first, at, is_page, until, most) }
+    a.c.close()
+    const location = header(a.head, "location") ?> { Some(l) => l, None => throw no_file("HTTP ${status(a.head)} without a location") }
+    at = redirected(at, location) ?> { Some(u) => u, None => throw no_file("redirect location is not a URL") }
+    hop(at, home, kept) ?> {
+      WithToken => {}
+      WithoutToken => { kept = false }
+      Refused => throw no_file("refusing a redirect to ${if at.tls { "https" } else { "http" }} ${at.host}: the token goes only to ${home.host}, and only https Slack hosts are followed without it")
+    }
+  }
+  throw no_file("more than ${MOST_REDIRECTS} redirects")
+}
+fn file_body(mut a: Answer, first: Url, last: Url, is_page: Bool, until: Int, most: Int): Bytes throws Failed {
+  const length = header(a.head, "content-length").then(n => n.int()).or(0)
+  const why = if !is_good(a.head) { "HTTP ${status(a.head)}" } else if is_sign_in(header(a.head, "content-type").or(""), is_page, first, last) { "Slack answered with its sign-in page instead of the file; the token may have expired or lack the files:read scope" } else if length > most { "file is ${length} bytes, above the ${most}-byte limit" } else { "" }
+  if why != "" { a.c.close(); throw no_file(why) }
+  return read_all(mut a, until, most) ?> { Ok(b) => b, Err(TooLong { most: m }) => throw no_file("file is above the ${m}-byte limit"), Err(e) => throw no_file(e.message) }
+}
+
+/// Download a Slack file's content (base64) by file id, up to a size limit.
+export fn files_download as "files::download"(
+  /// File id, e.g. `F0123ABC`.
+  file: String,
+  /// The configured Slack workspace the file is in (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  /// Download with the configured user token (`xoxp-`), as that person, instead of the bot. Default false; with no `bot_token` the user token is used.
+  use_user_token: Bool = false,
+  /// Refuse a file larger than this many bytes. Defaults to, and cannot exceed, the `max_download_bytes` setting.
+  max_bytes: Natural?,
+  ..
+): {
+  name: String,
+  mimetype: String?,
+  /// Bytes downloaded.
+  size: Int,
+  content_base64: String,
+} throws Failed {
+  const limit = int(settings().max_download_bytes)
+  const f = find_file(file, { workspace, use_user_token })
+  const b = original(f, min(max_bytes.map(n => int(n)).or(limit), limit))
+  return { name: says(f, "name").or(file), mimetype: says(f, "mimetype"), size: b.len(), content_base64: b.base64() }
+}
+
+test "where the token of a download goes" {
+  const home = files_of(SLACK_ROOT)?
+  expect files_of(GOV_ROOT) throws Failed
+  expect hop(url_of("https://files.slack.com/files-pri/x")?, home, true) == WithToken
+  expect hop(url_of("https://files.slack.com/files-pri/x")?, home, false) == WithoutToken
+  expect hop(url_of("https://files-origin.slack.com/x")?, home, true) == WithoutToken
+  for u in ["http://files.slack.com/x", "https://slack.com.evil.example/x", "https://evilslack.com/x", "https://a.slack.com:8443/x"] { expect hop(url_of(u)?, home, true) == Refused }
+  expect redirected(home, "/a/b?c")?.path == "/a/b?c"
+  expect redirected(url_of("https://files.slack.com/a/b?q")?, "c")?.path == "/a/c"
+  expect redirected(home, "//evil.example/x")?.host == "evil.example"
+}
+test "the page to sign in is no file" {
+  const first = url_of("https://files.slack.com/files-pri/T1-F1/a.pdf")?
+  expect is_sign_in("text/html; charset=utf-8", false, first, first)
+  expect !is_sign_in("text/html", true, first, first)
+  expect is_sign_in("text/html", true, first, url_of("https://slack.com/signin")?)
+  expect !is_sign_in("application/pdf", false, first, first)
+}

@@ -1,0 +1,114 @@
+// What a change did, in one sentence for the person.
+
+const NOTHING_DID = "Changed nothing"
+const NOBODY_LOOKS = "No device shows Home now"
+/// Characters of a sentence, without that it was taken back.
+const MOST_DEED = 160
+const SIZES = ["S", "M", "L", "XL"]
+
+fn widgets_said(n: Int): String = count_of(n, "widget")
+fn looked(view: View?): String = view ?> { None => "Looked at Home, which has no view", Some(v) => "Looked at ${counted(v)}" }
+/// That something was pointed at: the widgets of `there_`, else `view`, which was opened. Neither: what was lit was put out.
+fn pointed(t: Telling, view: View?, there_: View?, widgets: String[]?): String {
+  const did = widgets ?> {
+    Some(ids) => {
+      const first = called(t, ids[0], there_.map(v => v.id).or(""), {})
+      if ids.len() == 1 { "Pointed at ${first}" } else { "Pointed at ${first} and ${ids.len() - 1} more" }
+    }
+    None => view ?> { Some(v) => "Opened ${v.name}", None => "Stopped pointing" }
+  }
+  return line(did, MOST_DEED)
+}
+
+/// The ops of one kind on one view.
+type Deed = { verb: String, view: String, ops: Json[] }
+/// What was meant by a record, in one sentence, and of things that have nothing to do with each other the first.
+fn deed_said(t: Telling, r: Record): String = line(all_deeds(t, r), MOST_DEED)
+fn all_deeds(t: Telling, r: Record): String {
+  const deeds = deeds_of(r)
+  const first = deeds.first() ?> { Some(d) => d, None => { return NOTHING_DID } }
+  const more = deeds.len() - 1
+  if more > 0 && deeds.all(d => !d.verb.ends_with("_view") && d.view == first.view) {
+    return if deeds.all(d => d.verb == "move" || d.verb == "resize") { "Rearranged ${name_said(t, first.view)}" } else { "Changed ${with_count(t, first.view)}" }
+  }
+  const said_ = sentence(t, r, first)
+  return if more == 0 { said_ } else { "${said_}, and ${count_of(more, "more change")}" }
+}
+fn deeds_of(r: Record): Deed[] {
+  const ops = r.changed.ops
+  const made = ops.filter(o => field(o, "op") == "add_view")
+  const views = made.map(o => field(o, "id")).set()
+  const passing = made.any(o => there(o, "temp") != None)
+  const passed = r.back.filter(o => field(o, "op") == "add_view" && there(o, "temp") != None).map(o => field(o, "id")).set()
+  let deeds: Deed[] = []
+  for op in ops {
+    const name = field(op, "op")
+    const brings = name == "move" && string_at(op, "to_view") != None
+    const verb = if brings { "bring" } else { name }
+    const view = field(op, if name == "add_view" { "id" } else if brings { "to_view" } else { "view" })
+    // What fills a view is part of making it, and so is the temporary view that made room for this one.
+    const aside = verb != "add_view" && views.has(view) || verb == "remove_view" && passing && passed.has(view)
+    if !aside {
+      deeds.find_index(d => d.verb == verb && d.view == view) ?> { Some(at) => deeds[at].ops.push(op), None => deeds.push({ verb, view, ops: [op] }) }
+    }
+  }
+  return deeds
+}
+fn sentence(t: Telling, r: Record, d: Deed): String {
+  const view = name_said(t, d.view)
+  const ids = d.ops.map(o => field(o, "id")).unique()
+  const what = if ids.len() == 1 { called(t, ids[0], field(d.ops[0], "view"), d.ops[0]) } else { widgets_said(ids.len()) }
+  return d.verb ?> {
+    "add_view" => "Made the view ${with_count(t, d.view)}"
+    "remove_view" => "Removed the view ${view}"
+    "move_view" => "Moved the view ${view}"
+    "set_view" => view_set_said(r, d, view)
+    "add" => "Added ${what} to ${view}"
+    "remove" => "Removed ${what} from ${view}"
+    "bring" => "Moved ${what} to ${view}"
+    "move" => if ids.len() > 1 { "Rearranged ${view}" } else { "Moved ${what}" }
+    "resize" => {
+      const grew = d.ops.map(o => growth(r, o))
+      if grew.all(g => g.or(0) > 0) { "Made ${what} bigger" } else if grew.all(g => g.or(0) < 0) { "Made ${what} smaller" } else { "Changed the size of ${what}" }
+    }
+    "params" => "Changed the settings of ${what}"
+    _ => "Changed ${view}"
+  }
+}
+/// How many sizes larger a widget became by `op`; None when one of the two is no size that is known here.
+fn growth(r: Record, op: Json): Int? {
+  const back = r.back.reverse().find(b => field(b, "id") == field(op, "id") && field(b, "view") == field(op, "view") && string_at(b, "size") != None)?
+  return Some(SIZES.index_of(field(op, "size"))? - SIZES.index_of(field(back, "size"))?)
+}
+/// What was set of a view.
+fn view_set_said(r: Record, d: Deed, view: String): String {
+  return ["name", "on", "opens", "temp"].filter(k => d.ops.any(o => o.get(k) != None)).join(" ") ?> {
+    "name" => r.back.reverse().find(b => field(b, "view") == d.view && string_at(b, "name") != None) ?> {
+      Some(was) => "Renamed ${field(was, "name")} to ${view}"
+      None => "Renamed a view to ${view}"
+    }
+    "on" => "Changed where ${view} shows"
+    "opens" => "Changed the hours of ${view}"
+    "temp" => "Kept the view ${view}"
+    _ => "Changed the view ${view}"
+  }
+}
+fn name_said(t: Telling, view: String): String = name_known(t, view).or("a view")
+/// A view and how much there is in it now.
+fn with_count(t: Telling, view: String): String = view_of(t.board, view) ?> { Some(v) => counted(v), None => name_said(t, view) }
+fn counted(v: View): String = if v.items.is_empty() { v.name } else { "${v.name}, ${widgets_said(v.items.len())}" }
+
+/// That the change of which `did` tells was taken back, whole or not. Taking an undo back does the change again.
+fn undid(did: String?, whole: Bool): String {
+  const said_ = did ?> { Some(d) => d, None => { return "Undid an earlier change" } }
+  [inside(said_, "Undid “", "”"), inside(said_, "Undid part of “", "”")].compact().first() ?> { Some(first) => { return "Did “${first}” again" }, None => {} }
+  const first = inside(said_, "Did “", "” again").or(said_)
+  return if whole { "Undid “${first}”" } else { "Undid part of “${first}”" }
+}
+fn inside(t: String, before: String, after: String): String? = if t.starts_with(before) && t.ends_with(after) && t.len() >= before.len() + after.len() { Some(t.slice(before.len(), t.len() - after.len())) } else { None }
+
+test "an undo goes back and forth" {
+  expect undid(Some("Made Queue bigger"), true) == "Undid “Made Queue bigger”"
+  expect undid(Some("Undid “Made Queue bigger”"), true) == "Did “Made Queue bigger” again"
+  expect undid(Some("Did “Made Queue bigger” again"), false) == "Undid part of “Made Queue bigger”"
+}

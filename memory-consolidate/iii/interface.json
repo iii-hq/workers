@@ -1,0 +1,1665 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "memory-consolidate",
+  "source": {
+    "iii.worker.yaml": "sha256:f324982d0adf13d17640289db67be011963ce2a090a25126c84312531b5d9856",
+    "src/aliases.iii": "sha256:09b405c84a33fea8b83457e75964a8da01f31e58048ac0ab67041073dcf0ec46",
+    "src/duplicates.iii": "sha256:0b7268daed3c9c89cbb178ec316aa122d8b684a4aef81a72bf5839802a623670",
+    "src/json.iii": "sha256:28e2a4afc6cb1592ddcc909f20f4fc7a76be233d44266fe2a3c04d0685701224",
+    "src/judge.iii": "sha256:6a56d10ebe92c94d331e3fcc25650fc48a8708a280903f8400d0f5790b041441",
+    "src/main.iii": "sha256:a2648dbf7c167a3af81c420b19e17d1d582be2c1fd95b9302e80f4a578a04dbe",
+    "src/promote.iii": "sha256:15113f4d55bd774027bb0e51b07ba3aed2a662550cfdbb60ab54024bae38a53a",
+    "src/report.iii": "sha256:f3017b85f0109441bbef7589dd3603150860f5223838bbe46a33a0e3fb810d85",
+    "src/rows.iii": "sha256:a4a754dce1e398f13004b7a75e81500698aa5d25261dd695b245545ad4bfd475",
+    "src/semantic.iii": "sha256:e7105f49b27618200b9846324df86c636b40c13b719b16e96b23769dee0c3f31",
+    "src/settings.iii": "sha256:435203701ca83896bfd06dead835e4b0c2d12aef3c942572c68ca0ca1fbb0f2c",
+    "src/talk.iii": "sha256:0bff632e1e723b850f1760cf1a1d650d88702f69d0afb7b3099a6c3c468045cb",
+    "src/verify.iii": "sha256:2856d75143b902f29c98d924e2fbbbc9e3188506a1675d439cd60fa09d52a022",
+    "src/words.iii": "sha256:d48be4b1fdd9fb3009856cbde928c9657018548ee8329d06b69a41563f62adb0"
+  },
+  "functions": [
+    {
+      "id": "memory-consolidate::alias-undo",
+      "description": "Undo an entity-handle alias merge: every memory the merge retagged that is live, unpinned, still carries the canonical handle and does not already carry `from` gets it back through memory::update, and the pair is recorded as distinct so no pass merges it again.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "bank": {
+            "type": "string",
+            "description": "Bank of the merge."
+          },
+          "from": {
+            "type": "string",
+            "description": "The handle the merge retagged away."
+          }
+        },
+        "required": [
+          "bank",
+          "from"
+        ],
+        "title": "alias_undo input",
+        "x-iii-args": [
+          "bank",
+          "from"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "bank": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string",
+            "description": "The handle the merge had retagged to."
+          },
+          "restored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Memories given `from` back."
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Recorded memories left alone: gone, retired, pinned, no longer carrying `to`, already carrying `from`, or carrying more than eight handles."
+          }
+        },
+        "required": [
+          "bank",
+          "from",
+          "to",
+          "restored",
+          "skipped"
+        ],
+        "title": "Undone"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "memory-consolidate::observer-1",
+      "description": "Runs after cron::on-tick",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `router::complete` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "memory-consolidate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::complete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::complete",
+          "from": {
+            "function": "router::complete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "memory-consolidate::observer-2",
+      "description": "Runs after http::on-request",
+      "request": null,
+      "response": {},
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `router::complete` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "memory-consolidate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::complete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::complete",
+          "from": {
+            "function": "router::complete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "memory-consolidate::observer-3",
+      "description": "Runs after http::on-request",
+      "request": null,
+      "response": {},
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `router::complete` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "memory-consolidate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::complete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::complete",
+          "from": {
+            "function": "router::complete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "memory-consolidate::observer-4",
+      "description": "Runs after http::on-request",
+      "request": null,
+      "response": {},
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `router::complete` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "memory-consolidate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::complete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::complete",
+          "from": {
+            "function": "router::complete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "memory-consolidate::observer-6",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "memory-consolidate:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "memory-consolidate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "memory-consolidate::on-config-change",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "memory-consolidate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "memory-consolidate::on-tick",
+      "description": "Internal: schedule heartbeat (observer of cron::on-tick + boot catch-up backstop). Runs a pass only when interval_hours have elapsed since the last one.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "expression": {
+            "type": "string"
+          },
+          "scheduled_time": {
+            "type": "string"
+          },
+          "actual_time": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "title": "on_tick input",
+        "x-iii-args": [
+          "expression",
+          "scheduled_time",
+          "actual_time"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "ran": {
+            "type": "boolean",
+            "description": "A pass actually ran (false = not due yet or disabled)."
+          }
+        },
+        "required": [
+          "ran"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `router::complete` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "memory-consolidate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::complete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::complete",
+          "from": {
+            "function": "router::complete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "memory-consolidate::rest",
+      "description": "Internal: target of the memory-consolidate REST routes, the http::on-request observers with args { method: POST, path: /memory-consolidate/run | /memory-consolidate/status | /memory-consolidate/alias-undo }. Receives the HttpRequest, runs the function the route's path names with the request's JSON body, and returns the HttpResponse { status_code, body }: 200 with the function's result, or 400/404/500 with { error }.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The matched route's path: `/memory-consolidate/run`, `/memory-consolidate/status` or `/memory-consolidate/alias-undo`."
+          },
+          "body": {
+            "description": "The request body parsed as JSON; `null` when it is empty or not JSON."
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "rest input",
+        "x-iii-args": [
+          "path",
+          "body"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "status_code": {
+            "type": "integer"
+          },
+          "body": {}
+        },
+        "required": [
+          "status_code",
+          "body"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `router::complete` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "memory-consolidate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::complete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::complete",
+          "from": {
+            "function": "router::complete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "memory-consolidate::run",
+      "description": "Run one consolidation pass now (all configured banks, or one bank). Deterministic near-duplicate dedup, entity-handle alias merge (a spelling variant retagged through memory::update, a near spelling only once a judge confirms it), plus the optional LLM tiers when enabled (reorder judge; semantic merge/supersede of new memories, each with a reason; promotion of a decision written with a ticket key, rewritten without the key, which moves to its entities; verify of notes against their source transcript, replacing a contradicted one), applied strictly through memory::supersede, memory::update and memory::correct; pinned memories are untouchable. dry_run plans without writing.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "bank": {
+            "type": "string",
+            "description": "Consolidate only this bank (must be in the configured allowlist, when one is set)."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "Override the configured dry_run for this call."
+          }
+        },
+        "required": [],
+        "title": "run input",
+        "x-iii-args": [
+          "bank",
+          "dry_run"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "banks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "bank": {
+                  "type": "string"
+                },
+                "scanned": {
+                  "type": "integer",
+                  "description": "Live memories scanned."
+                },
+                "live_chars": {
+                  "type": "integer",
+                  "description": "Characters (not bytes) in the scanned memories' texts."
+                },
+                "ticket_lines": {
+                  "type": "integer",
+                  "description": "Scanned memories that name a ticket key (`KAN-162`)."
+                },
+                "agent_notes": {
+                  "type": "integer",
+                  "description": "Scanned notes an agent saved from inside a turn."
+                },
+                "transient": {
+                  "type": "integer",
+                  "description": "Scanned memories tagged `transient`."
+                },
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "winner_id": {
+                        "type": "string"
+                      },
+                      "winner_text": {
+                        "type": "string"
+                      },
+                      "loser_ids": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "loser_texts": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Texts of the losers, aligned with `loser_ids` (the judge tier and human review need the words, not just ids)."
+                      },
+                      "skipped_pinned": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Losers left alone because they are pinned (pinned is untouchable)."
+                      },
+                      "report_only": {
+                        "type": "boolean",
+                        "description": "True = surfaced for review only (token-set match: same words, different order — potentially different meaning). Never written automatically."
+                      }
+                    },
+                    "required": [
+                      "winner_id",
+                      "winner_text",
+                      "loser_ids",
+                      "loser_texts"
+                    ],
+                    "title": "PlannedGroup"
+                  }
+                },
+                "superseded": {
+                  "type": "integer",
+                  "description": "Supersedes actually applied (0 on dry runs)."
+                },
+                "reinforced": {
+                  "type": "integer",
+                  "description": "Winner reinforcements applied (one per absorbed duplicate)."
+                },
+                "llm_merged": {
+                  "type": "integer",
+                  "description": "Reorder groups merged after the LLM judge confirmed equivalence."
+                },
+                "promoted": {
+                  "type": "integer",
+                  "description": "Standing-instruction lines the judge promoted into the bank's `learned` rule."
+                },
+                "capped": {
+                  "type": "integer",
+                  "description": "Work left behind by the per-run cap; the next pass picks it up."
+                },
+                "errors": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Real failures (reads, writes). Any error keeps the pass due."
+                },
+                "notes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Soft skips (an optional tier unavailable, a sibling too old) — telemetry only: they never block the checkpoint, so an absent router cannot re-run the whole pass on every heartbeat."
+                },
+                "aliases": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "from": {
+                        "type": "string",
+                        "description": "The handle retagged away."
+                      },
+                      "to": {
+                        "type": "string",
+                        "description": "The canonical handle: on more live memories, then the older, then the smaller string."
+                      },
+                      "tier": {
+                        "title": "AliasTier",
+                        "type": "string",
+                        "enum": [
+                          "spelling",
+                          "near"
+                        ]
+                      },
+                      "similarity": {
+                        "type": "number",
+                        "description": "pg_trgm similarity of the two handles."
+                      },
+                      "applied": {
+                        "type": "boolean",
+                        "description": "Memories were retagged this pass (never on a dry run)."
+                      },
+                      "ids": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Memories retagged; on a dry run, the ones that would be."
+                      },
+                      "skipped_pinned": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Memories left alone because they are pinned."
+                      },
+                      "reason": {
+                        "type": "string",
+                        "description": "The rule, the judge's reason, or what the pair waits for."
+                      }
+                    },
+                    "required": [
+                      "from",
+                      "to",
+                      "tier",
+                      "similarity",
+                      "applied",
+                      "reason"
+                    ],
+                    "title": "AliasAction"
+                  },
+                  "description": "Entity-handle alias pairs: merged (memories retagged through `memory::update`, each spending the per-run supersede cap), judged distinct, waiting for the judge, or ambiguous. A dry run lists what it would merge, `applied: false`."
+                },
+                "semantic": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "title": "ActionKind",
+                        "type": "string",
+                        "enum": [
+                          "merge",
+                          "supersede"
+                        ]
+                      },
+                      "keep_id": {
+                        "type": "string",
+                        "description": "Merge survivor / supersede replacement."
+                      },
+                      "keep_text": {
+                        "type": "string"
+                      },
+                      "retire_id": {
+                        "type": "string",
+                        "description": "Merge duplicate / supersede outdated record."
+                      },
+                      "retire_text": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "keep_id",
+                      "keep_text",
+                      "retire_id",
+                      "retire_text",
+                      "reason"
+                    ],
+                    "title": "SemanticAction"
+                  },
+                  "description": "Applied semantic-tier decisions, each with the judge's reason (the tier never runs on dry runs)."
+                },
+                "semantic_rejected": {
+                  "type": "integer",
+                  "description": "Judge actions dropped by validation (unknown alias, pinned target, wrong direction, a lost number, ...)."
+                },
+                "semantic_failed": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "New memories the judge could not decide even alone while another reply of the pass parsed (a poison input); skipped past the cursor."
+                },
+                "semantic_pending": {
+                  "type": "integer",
+                  "description": "Live memories after the semantic cursor when the tier started, counted before its per-run cap: above the cap, later passes have work left. Zero (left out) also when the tier did not read its cursor."
+                },
+                "verified": {
+                  "type": "integer",
+                  "description": "Notes the verify tier found supported by their source transcript."
+                },
+                "corrected": {
+                  "type": "integer",
+                  "description": "Notes the verify tier replaced through `memory::correct` (each one also spends the per-run supersede cap; not counted in `superseded`)."
+                },
+                "verify_skipped": {
+                  "type": "integer",
+                  "description": "Notes the verify tier passed without a verdict or a write (no span, reinforced, session gone, record changed, ...); a note lists why."
+                },
+                "verify_rejected": {
+                  "type": "integer",
+                  "description": "Verify-tier judge replies refused: a correction that failed a guard (quote, numbers, length), or a reply cut short or never parsed."
+                },
+                "decisions_promoted": {
+                  "type": "integer",
+                  "description": "Durable lines the promote tier rewrote without their ticket key through `memory::correct`, the key kept as an entity (each also spends the per-run supersede cap; not counted in `superseded`)."
+                },
+                "decisions_refused": {
+                  "type": "integer",
+                  "description": "Promote-tier rewrites the check refused (more dropped than the ticket keys and the connector words next to them); never written."
+                },
+                "llm_calls": {
+                  "type": "integer",
+                  "description": "Model call attempts by the judge, alias, semantic, promote and verify tiers, failed ones included."
+                },
+                "llm_input_tokens": {
+                  "type": "integer",
+                  "description": "Prompt tokens the router reported, cached ones included."
+                },
+                "llm_output_tokens": {
+                  "type": "integer",
+                  "description": "Output tokens the router reported."
+                },
+                "llm_cost_usd": {
+                  "type": "number",
+                  "description": "The router's cost in USD, summed over the calls the router priced; absent when none."
+                }
+              },
+              "required": [
+                "bank",
+                "scanned",
+                "live_chars",
+                "ticket_lines",
+                "agent_notes",
+                "transient",
+                "groups",
+                "superseded",
+                "reinforced"
+              ],
+              "title": "BankReport"
+            }
+          },
+          "superseded": {
+            "type": "integer",
+            "description": "Total supersedes applied across banks this pass."
+          },
+          "checkpointed": {
+            "type": "boolean",
+            "description": "The pass completed cleanly AND its last-run checkpoint persisted. False = the schedule will retry the pass next check."
+          }
+        },
+        "required": [
+          "dry_run",
+          "banks",
+          "superseded",
+          "checkpointed"
+        ],
+        "title": "RunResult"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `router::complete` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "memory-consolidate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::complete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::complete",
+          "from": {
+            "function": "router::complete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "memory-consolidate::status",
+      "description": "Check the consolidation schedule and last pass: enabled, interval, last run, due, and the reports of the last 30 passes (newest first), each with per-bank results and LLM calls, tokens and cost; only the newest lists its groups, alias pairs and semantic actions.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "status input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "interval_hours": {
+            "type": "integer"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "last_run": {
+            "type": "integer",
+            "description": "Milliseconds since epoch of the last completed pass; 0 = never."
+          },
+          "due": {
+            "type": "boolean",
+            "description": "A scheduled pass is overdue right now."
+          },
+          "reports": {
+            "type": "array",
+            "items": {},
+            "description": "The last 30 passes, newest first: `{ ms, dry_run, banks }`. Older passes' banks leave out `groups`, `aliases` and `semantic`."
+          }
+        },
+        "required": [
+          "enabled",
+          "interval_hours",
+          "dry_run",
+          "last_run",
+          "due",
+          "reports"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "memory-consolidate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    }
+  ],
+  "life": {
+    "start": {
+      "effects": [
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "memory-consolidate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "memory-consolidate:Automatic",
+          "place": {
+            "memory": "Automatic"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::complete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::complete",
+          "from": {
+            "function": "router::complete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "grade": "declared",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `router::complete` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      }
+    }
+  },
+  "observes": [
+    "configuration::on-updated",
+    "cron::on-tick",
+    "http::on-request"
+  ]
+}

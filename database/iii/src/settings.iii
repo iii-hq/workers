@@ -1,0 +1,314 @@
+/// Top-level worker config registered with the `configuration` worker.
+config "Database" metadata { ui_form: "database" } {
+  /// Named connection pools. Keys are logical database names referenced by RPC handlers (for example `primary`). Without an entry there is `primary`, the file `./data/iii.db`.
+  databases: Map<String, Entry> = map(),
+  /// Maximum entries kept per database in the console query history (`database::history`, stored on the `state` worker). Oldest entries are dropped first. Default `0`: history is off, so a query costs no `state::get`/`state::set`; set a positive number to record it. Applied live.
+  history_max_entries: Natural = 0,
+  /// Maximum JSON-serialized size in bytes of one database's stored query history; oldest entries are dropped until the list fits. The hard guard that keeps history from growing into a value large enough to break the `state` worker's connection. `0` disables history recording; it only applies when `history_max_entries` is above `0`. Default `262144`. Applied live.
+  history_max_bytes: Natural = 262144,
+}
+type Natural = Int where it >= 0
+
+const PRIMARY = "primary"
+const PRIMARY_URL = "sqlite:./data/iii.db"
+/// What a client sends back in place of a stored password it was never shown. Never valid in the stored configuration.
+const REDACTED = "__redacted__"
+const NUL = "\u{0}"
+
+enum Driver { Postgres "postgres", Mysql "mysql", Sqlite "sqlite" }
+enum TlsMode {
+  /// No TLS. Plaintext connection. Local-dev only.
+  Disable "disable"
+  /// TLS when the server offers it; plaintext only when the server does not offer TLS at all. A failed certificate check is an error, never a fallback.
+  Prefer "prefer"
+  /// TLS handshake required; certificate chain validated. The default.
+  Require "require"
+  /// Same checks as `require`, named after libpq's `sslmode=verify-ca`.
+  VerifyCa "verify-ca"
+  /// TLS handshake required; certificate chain validated; certificate hostname must match the server host.
+  VerifyFull "verify-full"
+}
+enum Capture {
+  /// Classify the SQL this worker executes. Writes from other clients are invisible. The default.
+  Statements "statements"
+  /// Capture writes from any client, including other processes. Observers must name a table.
+  Native "native"
+}
+
+/// Per-database connection settings: either a connection `url` (whose scheme selects the driver) or the structured form (`driver`, `host`, `port`, `user`, `password`, `database`) — never both.
+type Entry = {
+  /// Connection URL. Driver is inferred from the scheme: `sqlite:`, `postgres://` or `postgresql://`, or `mysql://`. Mutually exclusive with the structured form (`driver` and its fields).
+  url: String?,
+  /// Structured form: the driver. Mutually exclusive with `url`.
+  driver: Driver?,
+  /// Structured form (postgres/mysql): server host name or IP. Through an `ssh` tunnel, the host as the SSH server resolves it.
+  host: String?,
+  /// Structured form (postgres/mysql): server port. Default 5432 / 3306.
+  port: Int?,
+  /// Structured form (postgres/mysql): user name.
+  user: String?,
+  /// Structured form (postgres/mysql): password — a literal, `secret://NAME` (the secrets worker's vault) or `env://NAME` (an environment variable the secrets worker reads). Resolved through `secrets::resolve`; never echoed back.
+  password: String?,
+  /// Structured form: database name (postgres/mysql), or the database file path on the engine host (sqlite; `:memory:` for an in-memory one).
+  database: String?,
+  /// File-backed sqlite: the path of the database plus `-journal`, the file sqlite writes beside it. With it the worker keeps the file between writes.
+  journal: String?,
+  pool: PoolRules?,
+  tls: TlsRules?,
+  /// Reach the server through an SSH tunnel (postgres/mysql).
+  ssh: SshRules?,
+  /// How clients draw this connection (icon, color). Metadata only.
+  display: Display?,
+  /// Absolute path of a folder on the engine host that holds this connection's `.sql` query files. Metadata only: the worker never reads it.
+  folder: String?,
+  /// How `database::on-row-changed` events are captured for this database. `statements` (default) classifies the SQL this worker executes; `native` makes writes from ANY client fire too. Postgres: triggers + LISTEN/NOTIFY. File-backed sqlite: a trigger-fed changelog drained on filesystem wake-up. MySQL: the binlog replication stream (needs REPLICATION SLAVE + CLIENT).
+  capture: Capture?,
+  ..
+}
+type PoolRules = {
+  /// Maximum number of open connections in the pool (1-500). 10 when it is left out.
+  max: Int?,
+  /// Close idle connections after this many milliseconds (at most 24 h). 30000 when it is left out.
+  idle_timeout_ms: Int?,
+  /// Fail pool acquisition when no connection is available within this many milliseconds (1 ms to 10 min). 5000 when it is left out.
+  acquire_timeout_ms: Int?,
+  ..
+}
+/// TLS settings for a single database. Applies to postgres and mysql.
+type TlsRules = {
+  /// TLS mode: `disable` (plaintext), `prefer` (TLS when the server offers it), `require` (default), `verify-ca`, or `verify-full`.
+  mode: TlsMode?,
+  /// Optional CA certificate(s): a path to a PEM file, the PEM itself, `secret://NAME` or `env://NAME`.
+  ca_cert: String?,
+  /// Client certificate (chain) for mutual TLS: a path, the PEM itself, `secret://NAME` or `env://NAME`. Requires `client_key`.
+  client_cert: String?,
+  /// Private key of `client_cert` (PEM: PKCS#8, PKCS#1 or SEC1): a path, the PEM itself, `secret://NAME` or `env://NAME`.
+  client_key: String?,
+  /// When true (default), the system/native trust store is loaded in addition to any `ca_cert` bundle. Set to `false` to trust only the `ca_cert` certificates.
+  trust_native: Bool?,
+  ..
+}
+/// SSH tunnel to the database server (postgres/mysql).
+type SshRules = {
+  /// SSH server host name or IP.
+  host: String,
+  /// SSH server port. Default 22.
+  port: Int?,
+  /// SSH user name.
+  user: String,
+  /// Password authentication — a literal, `secret://NAME` or `env://NAME`.
+  password: String?,
+  /// Private key authentication: the key itself (OpenSSH or PEM; RSA, ECDSA or Ed25519), a path to it on the engine host, `secret://NAME` or `env://NAME`. Tried before the password when both are set.
+  private_key: String?,
+  /// Passphrase of an encrypted `private_key` — a literal, `secret://NAME` or `env://NAME`.
+  passphrase: String?,
+  /// Pin the server's host key by its OpenSSH SHA-256 fingerprint (`SHA256:…`, as `ssh-keygen -lf` prints it). A different key is refused. When absent, any key is accepted and `testConnection` reports the one it saw so a client can pin it.
+  host_key: String?,
+  ..
+}
+/// How a client draws a connection. The worker only stores it.
+type Display = {
+  /// A Lucide icon name (`database`, `server`, `cloud`, …).
+  icon: String?,
+  /// `#RRGGBB`.
+  color: String?,
+  ..
+}
+fn pool_max(e: Entry): Int = e.pool.then(p => p.max).or(10)
+fn idle_timeout(e: Entry): Int = e.pool.then(p => p.idle_timeout_ms).or(30000)
+fn acquire_timeout(e: Entry): Int = e.pool.then(p => p.acquire_timeout_ms).or(5000)
+fn tls_mode(e: Entry): TlsMode = e.tls.then(t => t.mode).or(Require)
+fn trusts_native(e: Entry): Bool = e.tls.then(t => t.trust_native).or(true)
+fn is_native(e: Entry): Bool = e.capture == Some(Native)
+
+/// The entries as they are stored, or the one that stands for none.
+fn entries(): Map<String, Entry> {
+  if config.databases.len() > 0 { return config.databases }
+  let one: Map<String, Entry> = map()
+  one.set(PRIMARY, Entry { url: PRIMARY_URL })
+  return one
+}
+
+fn driver_in(url: String): Driver? {
+  const s = url.lower()
+  if s.starts_with("postgres://") || s.starts_with("postgresql://") { return Some(Postgres) }
+  if s.starts_with("mysql://") { return Some(Mysql) }
+  return if s.starts_with("sqlite:") { Some(Sqlite) } else { None }
+}
+/// Of an entry that `fault_in` has nothing to say about.
+fn driver_of(e: Entry): Driver = e.url.then(u => driver_in(u)).else_try(() => e.driver).or(Sqlite)
+
+type Endpoint = { host: String, port: Int }
+/// The server's host and port, from either form.
+fn endpoint(e: Entry): Endpoint? {
+  const usual = driver_of(e) ?> { Postgres => 5432, Mysql => 3306, Sqlite => { return None } }
+  if e.url ?> { Some(_) => true, None => false } {
+    const a = address_of(e.url.or(""))?
+    return if a.host == "" { None } else { Some({ host: a.host, port: a.port.or(usual) }) }
+  }
+  return Some({ host: e.host?, port: e.port.or(usual) })
+}
+/// The database (schema, on mysql) the entry names, from either form.
+fn database_name(e: Entry): String? {
+  const named = if e.url != None && driver_of(e) != Sqlite { e.url.then(u => address_of(u)).map(a => a.path.replace_match("^/+", m => "")) } else { e.database }
+  return named.filter(n => n != "")
+}
+/// The url to show a reader: credentials removed. For the structured form, a url assembled from its fields.
+fn display_url(e: Entry): String {
+  if e.url != None { return redact_url(e.url.or("")) }
+  const driver = driver_of(e)
+  if driver == Sqlite { return "sqlite:${e.database.or(PRIMARY_URL)}" }
+  const at = endpoint(e).or({ host: "", port: 0 })
+  const host = if at.host.contains(":") { "[${at.host}]" } else { at.host }
+  return "${driver}://${if is_blank(e.user) { "" } else { "***@" }}${host}:${at.port}/${e.database.or("")}"
+}
+fn is_blank(s: String?): Bool = s.or("").trim() == ""
+
+type Field = { name: String, value: String }
+/// Every field whose value may be a `secret://` / `env://` reference.
+fn sensitive_fields(e: Entry): Field[] = [
+  named("password", e.password), named("tls.ca_cert", e.tls.then(t => t.ca_cert)), named("tls.client_cert", e.tls.then(t => t.client_cert)),
+  named("tls.client_key", e.tls.then(t => t.client_key)), named("ssh.password", e.ssh.then(s => s.password)),
+  named("ssh.private_key", e.ssh.then(s => s.private_key)), named("ssh.passphrase", e.ssh.then(s => s.passphrase)),
+].compact()
+fn named(name: String, value: String?): Field? = value.map(v => Field { name, value: v })
+
+/// Why an entry can not be used. It names the entry and the field, never a value: a misplaced one may be a password.
+fn fault_in(name: String, e: Entry): String? {
+  const why = pool_fault(e).else_try(() => form_fault(e)).else_try(() => journal_fault(e)).else_try(() => secret_fault(e)).else_try(() => ssh_fault(e)).else_try(() => look_fault(e)).else_try(() => capture_fault(e))?
+  return Some(if why.starts_with("unknown url scheme") { why.replace("{db}", "`${name}`") } else { "db `${name}`: ${why}" })
+}
+fn pool_fault(e: Entry): String? {
+  if pool_max(e) < 1 || pool_max(e) > 500 { return Some("`pool.max` must be 1-500") }
+  if idle_timeout(e) < 0 || idle_timeout(e) > 86400000 { return Some("`pool.idle_timeout_ms` must be at most 86400000 (24 h)") }
+  if acquire_timeout(e) < 1 || acquire_timeout(e) > 600000 { return Some("`pool.acquire_timeout_ms` must be 1-600000 (10 min)") }
+  return None
+}
+fn structured(e: Entry): String[] {
+  const all = [if e.host != None { "host" } else { "" }, if e.port != None { "port" } else { "" }, if e.user != None { "user" } else { "" }, if e.password != None { "password" } else { "" }, if e.database != None { "database" } else { "" }]
+  return all.filter(f => f != "")
+}
+fn form_fault(e: Entry): String? {
+  if e.url != None && e.driver != None { return Some("`url` and `driver` are mutually exclusive — use either the url or the structured form (driver, host, port, user, password, database)") }
+  return e.url ?> {
+    Some(url) => url_fault(e, url)
+    None => e.driver ?> {
+      None => Some("set either `url` or `driver` (structured form: driver, host, port, user, password, database)")
+      Some(Sqlite) => file_fault(e)
+      Some(driver) => server_fault(e, driver)
+    }
+  }
+}
+fn url_fault(e: Entry, url: String): String? {
+  const field = structured(e).first()
+  if field != None { return Some("`${field.or("")}` belongs to the structured form and cannot be combined with `url` — put it in the url, or replace the url with `driver` and its fields") }
+  const driver = driver_in(url) ?> { Some(d) => d, None => { return Some("unknown url scheme for db {db}: ${redact_url(url)}") } }
+  if url.contains(REDACTED) { return Some("`url` holds the redaction placeholder `${REDACTED}`; send the real password or keep the stored url") }
+  return retargeting(driver, url).map(why => "`url` ${why}")
+}
+fn server_fault(e: Entry, driver: Driver): String? {
+  if is_blank(e.host) { return Some("`host` is required for ${driver}") }
+  if is_blank(e.user) { return Some("`user` is required for ${driver}") }
+  if e.port.map(p => p < 1 || p > 65535).or(false) { return Some("`port` must be 1-65535") }
+  return None
+}
+fn file_fault(e: Entry): String? {
+  if is_blank(e.database) { return Some("`database` (the file path) is required for sqlite") }
+  if climbs(e.database.or("")) { return Some("`database` must not climb with `..` segments; write the path it means") }
+  return structured(e).find(f => f != "database").map(f => "`${f}` does not apply to sqlite (a local file); only `database` (its path) does")
+}
+fn climbs(path: String): Bool = path.split_match(r"[/\\]").contains("..")
+/// What makes a url connect somewhere other than where its host says, or carry a password outside of it.
+fn retargeting(driver: Driver, url: String): String? {
+  if driver == Sqlite { return None }
+  const banned = if driver == Postgres { ["host", "hostaddr", "port", "service", "password"] } else { ["socket", "password"] }
+  const query = url.before("#").after("?")
+  const key = pairs_of(query).map(p => p.key).find(k => banned.contains(k.lower()))
+  if key != None { return Some("must not set `${key.or("")}` as a parameter: it changes where the connection (and its password) goes — use the structured form (driver, host, port, user, password, database) instead") }
+  const authority = url.after("://").split_match("[/?]")[0]
+  const hosts = authority.slice(authority.last_index_of("@").map(i => i + 1).or(0), authority.len())
+  if driver == Postgres && hosts.contains(",") { return Some("names several hosts; a connection has one server — use the structured form") }
+  return None
+}
+fn secret_fault(e: Entry): String? {
+  for f in sensitive_fields(e) {
+    if f.value == REDACTED { return Some("`${f.name}` holds the redaction placeholder `${REDACTED}`; send the real value or keep the stored one") }
+    if is_malformed(f.value) { return Some("`${f.name}` ${MALFORMED}") }
+  }
+  const tls = e.tls
+  if tls.then(t => t.client_cert).is_some() != tls.then(t => t.client_key).is_some() { return Some("mutual TLS needs both `tls.client_cert` and `tls.client_key`") }
+  return None
+}
+fn ssh_fault(e: Entry): String? {
+  const ssh = e.ssh?
+  if driver_of(e) == Sqlite { return Some("`ssh` does not apply to sqlite (a local file)") }
+  if ssh.host.trim() == "" { return Some("`ssh.host` is required") }
+  if ssh.user.trim() == "" { return Some("`ssh.user` is required") }
+  if ssh.port.map(p => p < 1 || p > 65535).or(false) { return Some("`ssh.port` must be 1-65535") }
+  if ssh.password == None && ssh.private_key == None { return Some("`ssh` needs `password` or `private_key` (or both)") }
+  if ssh.passphrase != None && ssh.private_key == None { return Some("`ssh.passphrase` is set without `ssh.private_key`") }
+  if ssh.host_key.map(k => !k.matches(r"^SHA256:[A-Za-z0-9+/]{43}=*$")).or(false) { return Some("`ssh.host_key` must be an OpenSSH SHA-256 fingerprint (`SHA256:` followed by base64, as `ssh-keygen -lf` prints it)") }
+  if e.url != None && endpoint(e) == None { return Some("`ssh` needs the url to name the server host") }
+  return None
+}
+fn look_fault(e: Entry): String? {
+  const color = e.display.then(d => d.color)
+  if color.map(c => !c.matches("^#[0-9a-fA-F]{6}$")).or(false) {
+    const shown: Json = color.or("")
+    return Some("`display.color` must be #RRGGBB (got ${shown.text()})")
+  }
+  if e.display.then(d => d.icon).map(i => !i.matches("^[a-z0-9-]{1,64}$")).or(false) { return Some("`display.icon` must be a Lucide icon name (lowercase letters, digits and `-`)") }
+  const folder = e.folder?
+  if !folder.matches(r"^(/|[A-Za-z]:[\\/])") || folder.contains(NUL) { return Some("`folder` must be an absolute path on the engine host") }
+  if climbs(folder) { return Some("`folder` must not climb with `..` segments; write the path it means") }
+  return None
+}
+fn capture_fault(e: Entry): String? {
+  if !is_native(e) { return None }
+  return driver_of(e) ?> {
+    Postgres => None
+    Mysql => if database_name(e) == None { Some("`capture: native` on mysql requires the url to name a database (mysql://host/dbname) — binlog events are filtered to that schema") } else { None }
+    Sqlite => if e.url.else_try(() => e.database).or("").contains(":memory:") { Some("`capture: native` requires a file-backed sqlite database; `:memory:` is per-connection and cannot be observed") } else { None }
+  }
+}
+/// `journal` names the file sqlite uses for this entry, or why not. Only for a plain path, which sqlite takes as it is.
+fn journal_fault(e: Entry): String? {
+  const journal = e.journal?
+  const driver = driver_of(e)
+  if driver != Sqlite { return Some("`journal` does not apply to ${driver}; only a sqlite file has one") }
+  const file = e.url.map(u => u.slice(7, u.len())).else_try(() => e.database).or("")
+  const is_url = file.slice(0, 5).lower() == "file:"
+  if file.starts_with(":memory:") || is_url && (file.contains(":memory:") || file.contains("mode=memory")) { return Some("`journal` requires a file-backed sqlite database; one in memory writes no journal") }
+  if is_url || file.contains("?") { return Some("`journal` needs a plain path (`sqlite:PATH`), with no `file:` and no `?`") }
+  if tidy_path(journal) != tidy_path("${file}-journal") { return Some("`journal` must be `${file}-journal`, the path of the database plus `-journal`") }
+  return None
+}
+fn tidy_path(path: String): String = path.split("/").indexed().filter(p => p.index == 0 || p.value != "." && p.value != "").filter(p => p.value != ".").map(p => p.value).join("/")
+
+/// A name for a connection: it is in every call, a key of what is stored, and a part of mentions.
+fn name_fault(name: String): String? {
+  if name.matches(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$") { return None }
+  const shown: Json = name
+  return Some("connection name ${shown.text()} must be 1-64 letters, digits, `_`, `-` or `.`, starting with a letter, digit or `_`")
+}
+fn is_sql_name(s: String): Bool = s.matches("^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+
+const ENTRY_KEYS = ["url", "driver", "host", "port", "user", "password", "database", "journal", "pool", "tls", "ssh", "display", "folder", "capture"]
+/// The keys of an entry that are no fields, as dotted paths: its reader would leave them out without a word, and one may be a password.
+fn unknown_keys(entry: Json): String[] {
+  let out: String[] = []
+  for e in fields_of(entry) {
+    if !ENTRY_KEYS.contains(e.key) { out.push(e.key); continue }
+    const known = e.key ?> {
+      "tls" => ["mode", "ca_cert", "client_cert", "client_key", "trust_native"]
+      "ssh" => ["host", "port", "user", "password", "private_key", "passphrase", "host_key"]
+      "display" => ["icon", "color"]
+      "pool" => ["max", "idle_timeout_ms", "acquire_timeout_ms"]
+      _ => continue
+    }
+    for x in fields_of(e.value) { if !known.contains(x.key) { out.push("${e.key}.${x.key}") } }
+  }
+  return out.sorted()
+}
+type JsonField = { key: String, value: Json }
+fn fields_of(j: Json): JsonField[] = j ?> { Object(all) => all.entries().map(e => JsonField { key: e.key, value: e.value }), _ => [] }

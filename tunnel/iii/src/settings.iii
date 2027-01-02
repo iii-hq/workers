@@ -1,0 +1,131 @@
+// What the operator allows. It counts from the start on: another target would change what a lease of today stands for.
+
+/// Tunnel provider, authorized origins and lifecycle limits (restart to apply)
+config "Tunnel" metadata { ui_form: "tunnel" } {
+  /// Left out, the worker takes opentunnel on a fresh install, and cloudflared where it already ran on it.
+  provider: Provider?,
+  /// Operator allowlist. Only literal loopback IP HTTP(S) origins are accepted (`http://` only, and DNS-label ids, with provider `opentunnel`). Left out, it is `{ webhooks: "http://127.0.0.1:3112" }`.
+  targets: Map<String, String>?,
+  /// Target ids whose local service reads a PROXY protocol v2 header: the first bytes of every connection then carry the visitor's address. Provider `opentunnel` only.
+  proxy_protocol: String[] = [],
+  /// Prerequisite executable; never downloaded by this worker. Ignored by provider `opentunnel`.
+  cloudflared: String = "cloudflared",
+  state_path: String = "data/tunnel/leases.json",
+  startup_timeout_ms: Int = 30000,
+  /// Additional process attempts after the first, per lease cohort.
+  max_retries: Int = 3,
+  retry_initial_ms: Int = 1000,
+  retry_max_ms: Int = 30000,
+  /// After the fast retry budget is spent, keep trying once per cooldown while leases remain, so a transient outage cannot park a leased tunnel forever. 0 keeps `failed` terminal until leases end or the worker restarts.
+  failed_cooldown_ms: Int = 300000,
+  /// A generation continuously ready for this long restores the retry budget. Crash-after-connect loops shorter than this still consume it. 0 disables.
+  retry_budget_reset_ms: Int = 600000,
+  max_leases: Int = 1024,
+  max_lease_seconds: Int = 2592000,
+}
+enum Provider {
+  /// cloudflared Quick Tunnel child processes (operator-provided binary).
+  Cloudflared "cloudflared"
+  /// OpenTunnel, in-process: TLS ends in this worker, the hostname is stable.
+  Opentunnel "opentunnel"
+}
+enum Unfit { Unfit "INVALID_CONFIGURATION" { why: String } says "${why}" }
+
+/// Where the leases are. `state_path` has to be in it.
+resource Data = folder(env "TUNNEL_STATE_DIR", "data/tunnel")
+/// Where the worker of before had them.
+resource Legacy = folder("data/quick-tunnel") read
+/// The settings of this run.
+resource InForce = memory<Config>() aside
+
+fn in_force(): Config = InForce.get("").or(config)
+fn targets_of(c: Config): Map<String, String> = c.targets.or(map())
+fn provider(): Provider = in_force().provider.or(Opentunnel)
+fn provider_name(): String = provider() ?> { Cloudflared => "cloudflared", Opentunnel => "opentunnel" }
+fn mode_of(tunnel: String): String? = if in_force().proxy_protocol.contains(tunnel) { Some("v2") } else { None }
+
+/// What is stored, if all of it fits. `config` alone reads a `null` as a default, and passes over what it does not know.
+fn stored(): Config throws Unfit {
+  const id = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("tunnel")
+  const v = call("configuration::get", { id }) with { namespace: "default" } ?> { Ok(v) => v.get("value").or(null), Err(e) => throw Unfit { why: "the configuration can not be read: ${e.message}" } }
+  if v == null { throw Unfit { why: "missing tunnel config" } }
+  return config_in(v)?
+}
+fn config_in(v: Json): Config throws Unfit {
+  const whole = v.over({
+    targets: { webhooks: "http://127.0.0.1:3112" }, proxy_protocol: [], cloudflared: "cloudflared", state_path: "data/tunnel/leases.json", startup_timeout_ms: 30000, max_retries: 3, retry_initial_ms: 1000,
+    retry_max_ms: 30000, failed_cooldown_ms: 300000, retry_budget_reset_ms: 600000, max_leases: 1024, max_lease_seconds: 2592000,
+  })
+  whole.misread<Config>() ?> { Some(why) => throw Unfit { why }, None => {} }
+  const c = whole.read<Config>() ?> { Some(c) => c, None => throw Unfit { why: "the configuration does not fit" } }
+  const all = Config { ..c, provider: Some(c.provider.or(unnamed_provider(c.state_path))), proxy_protocol: c.proxy_protocol.unique() }
+  check_config(all)?
+  return all
+}
+/// A worker that ran before this setting was there stays on what it ran on.
+fn unnamed_provider(state_path: String): Provider {
+  const p = if Data.at("opentunnel").exists() || !state_file(state_path).exists() { Opentunnel } else { Cloudflared }
+  log.info("configuration names no provider; set `provider` to choose explicitly", { provider: p })
+  return p
+}
+fn state_file(state_path: String): File = Data.at(state_path.split("/").last().or(""))
+
+fn check_config(c: Config) throws Unfit {
+  if targets_of(c).len() == 0 || targets_of(c).len() > 32 { throw Unfit { why: "targets must contain 1..=32 entries" } }
+  const open = c.provider == Some(Opentunnel)
+  for t in targets_of(c).entries() {
+    if !is_id(t.key) { throw Unfit { why: "invalid target identifier" } }
+    if !is_origin(t.value) { throw Unfit { why: "targets must be HTTP(S) literal loopback origins without credentials, path, query or fragment" } }
+    if open && (!t.value.starts_with("http://") || !t.key.matches("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")) { throw Unfit { why: "opentunnel targets must be http:// origins with lowercase DNS-label ids" } }
+  }
+  if c.proxy_protocol.any(id => !targets_of(c).has(id)) || !c.proxy_protocol.is_empty() && !open { throw Unfit { why: "proxy_protocol needs provider opentunnel and ids listed in targets" } }
+  const listed = targets_of(c).entries().filter(t => c.proxy_protocol.contains(t.key)).map(t => port_of(t.value))
+  const others = targets_of(c).entries().filter(t => !c.proxy_protocol.contains(t.key)).map(t => port_of(t.value))
+  if listed.any(p => others.contains(p)) { throw Unfit { why: "targets on the same port must all be in proxy_protocol or none" } }
+  const fits = [
+    c.cloudflared.trim() != "" && (!c.cloudflared.contains("/") || c.cloudflared.starts_with("/")) && c.state_path != "",
+    c.startup_timeout_ms >= 50 && c.startup_timeout_ms <= 300000,
+    c.max_retries >= 0 && c.max_retries <= 10 && c.retry_initial_ms > 0 && c.retry_initial_ms <= c.retry_max_ms && c.retry_max_ms <= 300000,
+    (c.failed_cooldown_ms == 0 || c.failed_cooldown_ms >= c.retry_max_ms) && c.failed_cooldown_ms <= 3600000 && c.retry_budget_reset_ms >= 0 && c.retry_budget_reset_ms <= 86400000,
+    c.max_leases >= 1 && c.max_leases <= 100000 && c.max_lease_seconds >= 1 && c.max_lease_seconds <= 2592000,
+  ].all(ok => ok)
+  if !fits { throw Unfit { why: "invalid executable, state path or lifecycle limits" } }
+  const folder = if c.state_path.contains("/") { c.state_path.slice(0, c.state_path.last_index_of("/").or(0)) } else { "." }
+  if folder != env("TUNNEL_STATE_DIR").or("data/tunnel") { throw Unfit { why: "state_path is in ${folder}, and this worker may only write to ${env("TUNNEL_STATE_DIR").or("data/tunnel")}. Set TUNNEL_STATE_DIR=${folder} in its environment and add it again" } }
+}
+fn is_id(id: String): Bool = id.matches("^[A-Za-z0-9_:.-]{1,128}$")
+/// This machine by its number, and nothing but a port: a name could lead elsewhere.
+fn is_origin(s: String): Bool = s.matches(r"^https?://(127\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)|\[::1\])(:\d{1,5})?/?$") && port_of(s) > 0 && port_of(s) <= 65535
+fn port_of(origin: String): Int = origin.find_match(r":(?<port>\d+)/?$").then(m => m.port.int()).or(if origin.starts_with("https") { 443 } else { 80 })
+
+/// The leases and identities of `quick-tunnel` come along, once.
+fn adopt_legacy(state_path: String) throws Unfit {
+  if state_path != "data/tunnel/leases.json" || Data.exists() || !Legacy.exists() { return }
+  throw Unfit { why: "the data of quick-tunnel is in data/quick-tunnel: stop and remove quick-tunnel, rename the folder to data/tunnel, and start again" }
+}
+
+fn with_target(id: String, origin: String, more: Json): Json {
+  let targets: Map<String, String> = map()
+  targets.set(id, origin)
+  const t: Json = { targets }
+  return more.over(t)
+}
+test "only this machine, by its number" {
+  const none: Json = {}
+  expect targets_of(config_in(none)).has("webhooks")
+  for o in ["http://127.0.0.1:3112", "http://[::1]:80/", "http://127.9.9.9"] { expect targets_of(config_in(with_target("a", o, {}))).get("a") == Some(o) }
+  for o in ["http://localhost:1", "http://127.0.0.1.evil.example", "http://u@127.0.0.1", "http://127.0.0.1:1/x", "http://127.0.0.1:1?q", "http://127.0.0.1:1#f", "http://10.0.0.1", "ftp://127.0.0.1", "http://127.0.0.1:0", "http://127.0.0.1:99999", "http://127.0.0.1@evil", "http://2130706433"] { expect config_in(with_target("a", o, {})) throws Unfit }
+  expect config_in(with_target("A_b", "http://127.0.0.1", {})) throws Unfit
+  expect config_in(with_target("a", "https://127.0.0.1", {})) throws Unfit
+  expect targets_of(config_in(with_target("A_b", "https://127.0.0.1", { provider: "cloudflared" }))).len() == 1
+}
+test "who reads the header of a visitor" {
+  const two: Json = { a: "http://127.0.0.1:1", b: "http://127.0.0.1:1" }
+  expect config_in({ targets: two, proxy_protocol: ["a"] }) throws Unfit
+  expect config_in({ targets: two, proxy_protocol: ["a", "b"] }).proxy_protocol.len() == 2
+  expect config_in({ targets: two, proxy_protocol: ["c"] }) throws Unfit
+  expect config_in({ targets: two, proxy_protocol: ["a", "b"], provider: "cloudflared" }) throws Unfit
+  for w in [{ max_retries: 11 }, { max_retries: -1 }] { expect config_in(w) throws Unfit }
+  expect config_in({ tragets: two }) throws Unfit
+  expect config_in({ cloudflared: "./x" }) throws Unfit
+}

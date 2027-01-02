@@ -1,0 +1,42 @@
+// The titles of the conversations that memories come from. A title is a person's own words: it goes to a caller outside of a turn
+// only, and into no log.
+
+const TITLE_FRESH = 60000
+const TITLES_KEPT = 4096
+/// What one call waits for all of them. One that is missing by then has no title.
+const TITLES_WAIT = 4000
+type KeptTitle = { title: String?, read: Int }
+resource Titles = memory<KeptTitle>() aside
+
+fn is_fresh(t: KeptTitle): Bool = uptime() - t.read < TITLE_FRESH
+fn title_in(meta: Json): String? = meta.get("title").then(t => t.string()).map(t => t.trim()).filter(t => t != "")
+/// None: it has none, it was deleted, or nobody answered.
+fn title_of(session_id: String, timeout: Int = 5000): String? {
+  Titles.get(session_id).filter(t => is_fresh(t)) ?> { Some(t) => { return t.title }, None => {} }
+  // No answer is asked for again the next time.
+  const found = session_meta(session_id, timeout) ?> { Ok(r) => r, Err(_) => { return None } }
+  const title = found.then(r => title_in(r.meta))
+  if Titles.len() >= TITLES_KEPT { for k in Titles.keys() { if !Titles.get(k).map(t => is_fresh(t)).or(false) { Titles.delete(k) } } }
+  if Titles.len() < TITLES_KEPT { Titles.set(session_id, { title, read: uptime() }) }
+  return title
+}
+type Titled = { id: String, title: String? }
+fn titled(id: String, timeout: Int): Titled = { id, title: title_of(id, timeout) }
+/// By session id, 200 at most, eight at a time. One without a title is left out.
+fn titles_of(sessions: String[]): Map<String, String> {
+  const until = uptime() + TITLES_WAIT
+  let out: Map<String, String> = map()
+  for group in sessions.unique().take(200).chunks(8) {
+    const left = until - uptime()
+    if left <= 0 { break }
+    for t in group.map(id => spawn titled(id, left)).map(r => r.join()) { t.title ?> { Some(x) => { out.set(t.id, x) }, None => {} } }
+  }
+  return out
+}
+
+test "titles" {
+  expect title_in({ title: " Trip " }) == Some("Trip") && title_in({ title: " " }) == None
+  Titles.set("a", { title: Some("Trip"), read: uptime() })
+  Titles.set("b", { title: None, read: uptime() })
+  expect titles_of(["a", "b", "a"]).entries().map(e => e.value) == ["Trip"]
+}

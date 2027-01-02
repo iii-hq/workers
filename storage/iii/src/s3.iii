@@ -1,0 +1,287 @@
+// The S3 protocol, which AWS, Cloudflare R2, MinIO and others speak.
+
+/// `endpoint`: None for AWS itself. `keys`: None for those of the machine. `fast`: one try, for a test that has to answer soon.
+/// `scope`: buckets with the same one are reached with the same credentials, so one copies from the other.
+type S3Bucket = { provider: String, name: String, region: String, endpoint: Url?, path_style: Bool, keys: Keys?, fast: Bool, scope: String }
+type S3Call = { method: String, key: String, query: Pair[], headers: Header[], body: Bytes, most: Int?, within: Int? }
+type S3Answer = { head: Head, body: Bytes }
+/// A call that got no answer. `timed_out`: and not because nobody was there.
+enum NoS3 {
+  Keyless says "no credentials"
+  Silent { why: String, timed_out: Bool } says "${why}"
+}
+
+fn s3_bucket(provider: String, name: String, region: String, endpoint: Url?, path_style: Bool, keys: Keys?, fast: Bool): S3Bucket {
+  const scope = "${provider}|${endpoint.map(u => text(u)).or("")}|${region.trim()}|${path_style}|${keys.map(k => k.id).or("credential chain")}"
+  return { provider, name, region: region.trim(), endpoint, path_style, keys, fast, scope }
+}
+/// R2 is S3 at an address of the account, in the region `auto`.
+fn r2_bucket(name: String, account: String, keys: Keys, endpoint: Url?, fast: Bool): S3Bucket throws BackendError {
+  if endpoint != None && !fast { log.warn("R2 backend is using a custom endpoint_url override; ensure this is intentional", { endpoint: endpoint.map(u => text(u)) }) }
+  if endpoint == None && !account.matches("^[0-9a-fA-F]{32}$") { throw provider_fault("CONFIG", "`account_id` is not a Cloudflare account id (32 hex characters)") }
+  const at = endpoint.or({ tls: true, host: "${account}.r2.cloudflarestorage.com", port: 443, path: "/" })
+  return s3_bucket("r2", name, "auto", Some(at), false, Some(keys), fast)
+}
+
+// Where an object is
+
+fn aws_host(region: String): String = "s3.${region}.amazonaws.com${if region.starts_with("cn-") { ".cn" } else { "" }}"
+/// Whether the bucket can be the first part of a host name.
+fn in_host(b: S3Bucket, host: String): Bool {
+  const is_address = host.starts_with("[") || host.matches(r"^\d+\.\d+\.\d+\.\d+$")
+  return !b.path_style && !is_address && b.name.matches("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
+}
+/// Without the query. A path with `//` or a dot in it goes as it is: S3 reads it as the key.
+fn s3_url(b: S3Bucket, key: String): Url {
+  const base = b.endpoint.or({ tls: true, host: aws_host(if b.region == "" { "us-east-1" } else { b.region }), port: 443, path: "/" })
+  const start = base.path.before("?").replace_match("/+$", m => "")
+  const path = if key == "" { "" } else { path_encoded(key) }
+  return if in_host(b, base.host) { { ..base, host: "${b.name}.${base.host}", path: "${start}/${path}" } } else { { ..base, path: "${start}/${b.name.url_encode()}${if path == "" { "" } else { "/${path}" }}" } }
+}
+fn with_query(u: Url, query: String): Url = if query == "" { u } else { { ..u, path: "${u.path}?${query}" } }
+
+// Calls
+
+const TRIES = 3
+fn s3_signer(b: S3Bucket, service: String = "s3"): Signer throws NoS3 {
+  const keys = b.keys.else_try(() => ambient_keys()) ?> { Some(k) => k, None => throw Keyless }
+  return { keys, region: if b.region == "" { "us-east-1" } else { b.region }, service }
+}
+fn s3_call(method: String, key: String, query: Pair[], headers: Header[]): S3Call = { method, key, query, headers, body: "".bytes() }
+/// A large body takes its time, and a server that says nothing at all does not hold the call for ever.
+fn patience(body: Bytes): Int = 300000 + body.len() / 10
+/// The answer, whatever it says. A server that is busy or broken is asked again.
+fn ask_s3(b: S3Bucket, c: S3Call): S3Answer throws NoS3 {
+  const signer = s3_signer(b)
+  const url = s3_url(b, c.key)
+  for attempt in 1..TRIES + 1 {
+    const last = b.fast || attempt == TRIES
+    const headers = signed_headers(signer, c.method, authority(url), url.path, c.query, c.headers, c.body, now())
+    ask({ method: c.method, url: with_query(url, query_text(c.query)), headers, body: c.body }, c.within.or(patience(c.body)), c.most) ?> {
+      Ok(a) if last || !is_busy(a.head, a.body) => return { head: a.head, body: a.body }
+      Ok(_) => {}
+      Err(NoAnswer) if last => throw Silent { why: "${authority(url)} did not answer in time", timed_out: true }
+      Err(e) if last => throw Silent { why: net_words(e.code, e.message, authority(url)), timed_out: false }
+      Err(_) => {}
+    }
+    sleep(int(random() * float(1000 * attempt)))
+  }
+  throw Silent { why: "no answer", timed_out: false }
+}
+fn is_busy(h: Head, body: Bytes): Bool = h.status >= 500 || h.status == 429 || h.status == 400 && body.text().or("").contains("<Code>RequestTimeout")
+fn net_words(code: String, message: String, place: String): String = "no connection to ${place}: ${if message == "" || message == code { code } else { message }}"
+
+/// S3 begins to answer some calls with 200 before it knows how they end, so an error can also be in the body.
+fn is_refused(a: S3Answer): Bool = !is_good(a.head) || a.body.len() < 65536 && a.body.text().or("").matches(r"^\s*(<\?xml[^>]*>\s*)?<Error>")
+fn s3_code(a: S3Answer): String = tag(a.body.text().or(""), "Code").or("")
+fn s3_words(a: S3Answer): String {
+  const code = s3_code(a)
+  const message = tag(a.body.text().or(""), "Message").or("")
+  return "HTTP ${a.head.status}${if code == "" { "" } else { " ${code}" }}${if code == "" || message == "" { "" } else { ": ${message}" }}"
+}
+fn s3_fault(a: S3Answer): Fault {
+  const code = s3_code(a)
+  if a.head.status == 404 && code != "NoSuchUpload" { return NotFound }
+  if a.head.status == 401 || a.head.status == 403 { return AuthFailed { message: s3_words(a) } }
+  return Provider { inner_code: if code == "" { None } else { Some(code) }, message: s3_words(a) }
+}
+fn s3_silence(why: String, timed_out: Bool): BackendError = provider_fault(if timed_out { Some("Timeout") } else { None }, why)
+const KEYLESS = "the credential provider was not enabled: no keys in the bucket, the environment, the AWS files or the metadata service"
+/// The answer, whatever it says, or that there was none.
+fn heard(b: S3Bucket, c: S3Call): S3Answer throws BackendError = ask_s3(b, c) ?> {
+  Ok(a) => a
+  Err(Keyless) => throw provider_fault(None, KEYLESS)
+  Err(Silent { why, timed_out }) => throw s3_silence(why, timed_out)
+}
+/// The answer, when it is a good one.
+fn do_s3(b: S3Bucket, c: S3Call): S3Answer throws BackendError {
+  const a = heard(b, c)
+  if is_refused(a) { throw Trouble { fault: s3_fault(a) } }
+  return a
+}
+/// The same for a write that must not replace an object: 412 says that there is one.
+fn do_create(b: S3Bucket, c: S3Call, if_none_match: Bool): S3Answer throws BackendError {
+  const a = heard(b, c)
+  if if_none_match && a.head.status == 412 { throw Trouble { fault: Taken } }
+  if is_refused(a) { throw Trouble { fault: s3_fault(a) } }
+  return a
+}
+fn integrity_fault(message: String): BackendError = provider_fault("INVALID_INTEGRITY", message)
+
+// Objects
+
+const OCTETS = "application/octet-stream"
+fn version_query(version_id: String?): Pair[] = [version_id.map(v => Pair { key: "versionId", value: v })].compact()
+fn object_headers(content_type: String?, cache_control: String?, metadata: Map<String, String>): Header[] {
+  const own = [content_type.map(v => Header { name: "content-type", value: v }), cache_control.map(v => Header { name: "cache-control", value: v })].compact()
+  return own.concat(metadata.entries().map(m => Header { name: "x-amz-meta-${m.key}", value: m.value }))
+}
+fn only_new(yes: Bool): Header[] = if yes { [{ name: "if-none-match", value: "*" }] } else { [] }
+fn put_s3(b: S3Bucket, r: PutRequest): Written throws BackendError {
+  const headers = object_headers(Some(r.content_type), r.cache_control, r.metadata).concat(only_new(r.if_none_match))
+  const a = do_create(b, { ..s3_call("PUT", r.key, [], headers), body: r.body }, r.if_none_match)
+  return written(a, r.body.len())
+}
+fn written(a: S3Answer, size: Int): Written = { etag: header(a.head, "etag").or(""), size, version_id: header(a.head, "x-amz-version-id") }
+
+fn metadata_in(h: Head): Map<String, String> {
+  let out: Map<String, String> = map()
+  for x in h.headers { if x.name.starts_with("x-amz-meta-") { out.set(x.name.after("x-amz-meta-"), x.value) } }
+  return out
+}
+fn modified_in(h: Head): String = header(h, "last-modified").then(t => http_time(t)).map(t => stamp(t)).or(stamp(now()))
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+/// `Wed, 21 Oct 2015 07:28:00 GMT`.
+fn http_time(text: String): Int? {
+  const m = text.find_match(r"^\w{3}, (?<day>\d\d) (?<month>\w{3}) (?<year>\d{4}) (?<clock>\d\d:\d\d:\d\d) GMT$")?
+  const month = MONTHS.index_of(m.month)? + 1
+  return "${m.year}-${"${month}".pad_start(2, "0")}-${m.day}T${m.clock}Z".time()
+}
+fn length_in(h: Head): Int? = header(h, "content-length").then(n => n.int()).filter(n => n >= 0)
+
+fn read_s3(b: S3Bucket, r: ReadRequest): ObjectRead throws BackendError {
+  if r.range ?> { Some(ByteRange { offset: _, length: Some(0) }) => true, _ => false } { return nothing_read(b, r) }
+  const range = r.range.map(x => Header { name: "range", value: "bytes=${x.offset}-${x.length ?> { Some(n) if n < 1 << 62 => "${x.offset + n - 1}", _ => "" }}" })
+  // A body over the cap is not fetched: then the headers alone say how long it is.
+  const a = heard(b, { ..s3_call("GET", r.key, version_query(r.version_id), [range].compact()), most: r.cap })
+  if range != None && a.head.status == 416 { return nothing_read(b, r) }
+  if is_refused_read(a) { throw Trouble { fault: s3_fault(a) } }
+  // A server that does not know ranges sends everything.
+  const part = header(a.head, "content-range").then(c => content_range(c))
+  const size = part.map(p => p.size).else_try(() => length_in(a.head)).or(a.body.len())
+  const at = span(r.range, size)
+  check_cap(if part == None { size } else { at.to - at.from }, r.cap)
+  const skipped = at.from - part.map(p => p.from).or(0)
+  const headers = ObjectHeaders { cache_control: header(a.head, "cache-control"), metadata: metadata_in(a.head) }
+  return { body: a.body.slice(max(skipped, 0), skipped + at.to - at.from), content_type: header(a.head, "content-type").or(OCTETS), etag: header(a.head, "etag").or(""), last_modified: modified_in(a.head), size, offset: at.from, headers }
+}
+/// An object may be a text that looks like an error, so here only the status counts.
+fn is_refused_read(a: S3Answer): Bool = !is_good(a.head)
+/// No bytes to read: what the object is, when the offset is in it.
+fn nothing_read(b: S3Bucket, r: ReadRequest): ObjectRead throws BackendError {
+  const h = head_s3(b, { key: r.key, version_id: r.version_id, checksum_mode: false })
+  const at = span(r.range, h.size)
+  return { body: "".bytes(), content_type: h.content_type, etag: h.etag, last_modified: h.last_modified, size: h.size, offset: at.from, headers: ObjectHeaders { cache_control: h.cache_control, metadata: h.metadata.or(map()) } }
+}
+fn content_range(value: String): { from: Int, size: Int }? {
+  const m = value.trim().find_match(r"^bytes\s*(?<from>\d+)\s*-\s*\d+\s*/\s*(?<size>\d+)$")?
+  return Some({ from: m.from.int()?, size: m.size.int()? })
+}
+fn head_s3(b: S3Bucket, r: HeadRequest): ObjectHead throws BackendError {
+  const mode = if r.checksum_mode { [Header { name: "x-amz-checksum-mode", value: "ENABLED" }] } else { [] }
+  const a = do_s3(b, s3_call("HEAD", r.key, version_query(r.version_id), mode))
+  const checksum = header(a.head, "x-amz-checksum-sha256")
+  const kind = header(a.head, "x-amz-checksum-type")
+  const composite = checksum.map(c => is_composite(c, kind, None)).or(false)
+  return {
+    metadata: metadata_in(a.head), checksum_sha256: checksum, checksum_type: if composite { Some("COMPOSITE") } else { kind },
+    content_type: header(a.head, "content-type").or(OCTETS), cache_control: header(a.head, "cache-control"), etag: header(a.head, "etag").or(""), last_modified: modified_in(a.head), size: length_in(a.head).or(0),
+  }
+}
+fn remove_s3(b: S3Bucket, key: String, version_id: String?): Bool throws BackendError = do_s3(b, s3_call("DELETE", key, version_query(version_id), [])) ?> {
+  Ok(_) => true
+  Err(Trouble { fault: NotFound }) => false
+  Err(e) => throw e
+}
+fn remove_many_s3(b: S3Bucket, keys: String[]): Deletion[] throws BackendError {
+  const xml = "<Delete xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">${keys.map(k => "<Object><Key>${escaped(k)}</Key></Object>").join("")}<Quiet>false</Quiet></Delete>"
+  const body = xml.bytes()
+  const a = do_s3(b, { ..s3_call("POST", "", [{ key: "delete", value: "" }], [{ name: "content-type", value: "application/xml" }, { name: "content-md5", value: body.md5().base64() }]), body })
+  const said_back = a.body.text().or("")
+  const gone = blocks(said_back, "Deleted").map(d => tag(d, "Key").or("")).set()
+  let faults: Map<String, Fault> = map()
+  for e in blocks(said_back, "Error") {
+    const message = tag(e, "Message").or("")
+    const code = tag(e, "Code")
+    faults.set(tag(e, "Key").or(""), if code == Some("AccessDenied") { AuthFailed { message } } else { Provider { inner_code: code, message } })
+  }
+  return keys.map(key => Deletion { key, fault: faults.get(key).else_try(() => if gone.has(key) { None } else { Some(Provider { message: "the provider did not report this key" }) }) })
+}
+fn list_query(prefix: String?, delimiter: String?, cursor: String?, limit: Int): Pair[] = [
+  Some(Pair { key: "list-type", value: "2" }), Some(Pair { key: "max-keys", value: "${min(limit, 1000)}" }), prefix.map(v => Pair { key: "prefix", value: v }),
+  delimiter.map(v => Pair { key: "delimiter", value: v }), cursor.map(v => Pair { key: "continuation-token", value: v }),
+].compact()
+fn list_s3(b: S3Bucket, r: ListRequest): Listing throws BackendError {
+  const xml = do_s3(b, s3_call("GET", "", list_query(Some(r.prefix), r.delimiter, r.cursor, r.limit), [])).body.text().or("")
+  const objects = blocks(xml, "Contents").map(c => tag(c, "Key").map(key => Listed {
+    key, etag: tag(c, "ETag").or(""), size: tag(c, "Size").then(n => n.int()).or(0), last_modified: tag(c, "LastModified").then(t => t.time()).map(t => stamp(t)).or(stamp(now())),
+  })).compact()
+  return { objects, common_prefixes: blocks(xml, "CommonPrefixes").map(c => tag(c, "Prefix")).compact(), next_cursor: tag(xml, "NextContinuationToken") }
+}
+fn sign_s3(b: S3Bucket, r: SignRequest): Signed throws BackendError {
+  const query = if r.put { [] } else { [r.disposition.map(v => Pair { key: "response-content-disposition", value: v }), r.response_type.map(v => Pair { key: "response-content-type", value: v })].compact() }
+  const headers = if r.put { [r.content_type.map(v => Header { name: "content-type", value: v })].compact().concat(only_new(r.if_none_match)) } else { [] }
+  const url = signed_s3_url(b, if r.put { "PUT" } else { "GET" }, r.key, query, headers, r.expires_in_seconds)
+  let shown_to_client: Map<String, String> = map()
+  for h in headers { shown_to_client.set(if h.name == "content-type" { "Content-Type" } else { "If-None-Match" }, h.value) }
+  return { url, expires_at: expiry(r.expires_in_seconds), headers: shown_to_client }
+}
+fn signed_s3_url(b: S3Bucket, method: String, key: String, query: Pair[], headers: Header[], expires: Int): String throws BackendError {
+  const signer = s3_signer(b) ?> { Ok(s) => s, Err(_) => throw provider_fault(None, KEYLESS) }
+  const url = s3_url(b, key)
+  return text(with_query(url, signed_query(signer, method, authority(url), url.path, query, headers, expires, now())))
+}
+
+// The bucket itself
+
+const ELSEWHERE = "the bucket lives in another region or needs another endpoint"
+fn probe_s3(b: S3Bucket): ProbeFailure? {
+  const a = ask_s3(b, s3_call("GET", "", list_query(None, Some("/"), None, 1), [])) ?> {
+    Ok(a) => a
+    Err(Keyless) => { return Some({ stage: AtAuth, message: "no credentials to sign with: set access_key_id and secret_access_key, or configure the AWS default credential chain on the engine host (${KEYLESS})", missing: false }) }
+    Err(Silent { why, timed_out: _ }) => { return Some({ stage: AtEndpoint, message: why, missing: false }) }
+  }
+  if !is_refused(a) { return None }
+  const message = s3_words(a)
+  const status = a.head.status
+  return Some(s3_code(a) ?> {
+    "NoSuchBucket" => { stage: AtBucket, message, missing: true }
+    "PermanentRedirect" | "AuthorizationHeaderMalformed" | "IllegalLocationConstraintException" => { stage: AtBucket, message: "${message} (${ELSEWHERE})", missing: false }
+    "AccessDenied" => { stage: AtAuth, message: "${message} (the key may not list this bucket; a key limited to some buckets is also denied a bucket that does not exist)", missing: false }
+    "InvalidAccessKeyId" | "SignatureDoesNotMatch" | "ExpiredToken" | "InvalidToken" | "TokenRefreshRequired" | "InvalidSecurity" | "Unauthorized" => { stage: AtAuth, message, missing: false }
+    _ if status == 404 => { stage: AtBucket, message, missing: true }
+    _ if status == 401 || status == 403 => { stage: AtAuth, message, missing: false }
+    _ if status == 301 => { stage: AtBucket, message: "${message} (${ELSEWHERE})", missing: false }
+    _ => { stage: AtList, message, missing: false }
+  })
+}
+fn head_bucket(b: S3Bucket): Unit throws BackendError { do_s3(b, s3_call("HEAD", "", [], [])) }
+fn during(operation: String, f: Fault): BackendError = Trouble { fault: f ?> {
+  AuthFailed { message } => AuthFailed { message: "${operation}: ${message}" }
+  Provider { inner_code, message } => Provider { inner_code, message: "${operation}: ${message}" }
+  other => other
+} }
+fn ensure_s3(b: S3Bucket): Bool throws BackendError {
+  const there = heard(b, s3_call("HEAD", "", [], [])) ?> { Ok(a) => a, Err(Trouble { fault }) => throw during("HeadBucket", fault) }
+  const status = there.head.status
+  if is_good(there.head) { return false }
+  if status == 401 || status == 403 { throw Trouble { fault: AuthFailed { message: "HeadBucket: HTTP ${status} (the key may not read this bucket, or another account owns the name)" } } }
+  if status == 301 { throw provider_fault("PermanentRedirect", "HeadBucket: HTTP 301 (${ELSEWHERE})") }
+  if status != 404 { throw during("HeadBucket", s3_fault(there)) }
+  // The region is said, except AWS's first one, which refuses to hear its own name. R2 knows none.
+  const named_region = b.provider == "s3" && !["", "us-east-1", "auto"].contains(b.region.lower())
+  const body = if named_region { "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><LocationConstraint>${escaped(b.region)}</LocationConstraint></CreateBucketConfiguration>" } else { "" }
+  const made = heard(b, { ..s3_call("PUT", "", [], []), body: body.bytes() }) ?> { Ok(a) => a, Err(Trouble { fault }) => throw during("CreateBucket", fault) }
+  if !is_refused(made) { return true }
+  const code = s3_code(made)
+  return code ?> {
+    "BucketAlreadyOwnedByYou" => false
+    "BucketAlreadyExists" => throw provider_fault(code, "CreateBucket: ${s3_words(made)} (another account owns this name; pick another provider-side bucket)")
+    "AccessDenied" => throw Trouble { fault: AuthFailed { message: "CreateBucket: ${s3_words(made)} (the key may not create buckets)" } }
+    _ => throw during("CreateBucket", s3_fault(made))
+  }
+}
+fn address_in(name: String, endpoint: String?, path_style: Bool): String = text(s3_url(s3_bucket("s3", name, "eu-west-1", endpoint.then(e => url_of(e)), path_style, None, true), "a b/ü"))
+test "the address of an object" {
+  expect address_in("docs", None, false) == "https://docs.s3.eu-west-1.amazonaws.com/a%20b/%C3%BC"
+  expect address_in("my.docs", None, false) == "https://s3.eu-west-1.amazonaws.com/my.docs/a%20b/%C3%BC"
+  expect address_in("docs", Some("http://127.0.0.1:9000"), false) == "http://127.0.0.1:9000/docs/a%20b/%C3%BC"
+  expect address_in("docs", Some("http://minio:9000/"), true) == "http://minio:9000/docs/a%20b/%C3%BC"
+  expect address_in("docs", Some("https://s3.example"), false) == "https://docs.s3.example/a%20b/%C3%BC"
+}
+test "what S3 says, for a person" {
+  const a = S3Answer { head: { status: 403, reason: "", headers: [] }, body: "<?xml version=\"1.0\"?>\n<Error><Code>AccessDenied</Code><Message>No &amp; no</Message></Error>".bytes() }
+  expect s3_fault(a) == AuthFailed { message: "HTTP 403 AccessDenied: No & no" }
+  expect is_refused({ ..a, head: { status: 200, reason: "", headers: [] } })
+  expect http_time("Wed, 21 Oct 2015 07:28:00 GMT").map(t => stamp(t)) == Some("2015-10-21T07:28:00Z")
+}

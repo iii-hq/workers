@@ -1,0 +1,397 @@
+// Sessions themselves: making, naming, archiving, forking and deleting them.
+
+fn must_meta(session: String): SessionMeta throws SessionError {
+  const found = get_meta(session)
+  return found ?> { Some(m) => m, None => throw NotFound { why: "session ${session} does not exist" } }
+}
+fn checked_harness(id: String) throws SessionError {
+  if id.len() <= 64 && id.matches(r"^[a-z][a-z0-9-]*$") { return }
+  const shown: Json = id
+  throw InvalidRequest { why: "harness must be a worker name (lowercase letters, digits and '-', starting with a letter, at most 64 characters), got ${shown.text()}" }
+}
+fn keys_of(m: Map<String, Json>?): String[] = m.map(all => all.keys()).or([])
+
+fn new_session(id: String, title: String?, description: String?, kind: SessionKind?, harness: String?, metadata: Map<String, Json>?): SessionMeta throws SessionError {
+  const at = now()
+  const meta = SessionMeta {
+    session_id: id, title: title.or(""), description: description.or(""), status: Idle, status_reason: None,
+    kind: Some(kind.or(User)), harness, metadata, forked_from: None, draft: None, draft_attachments: None,
+    created_at: at, updated_at: at, message_count: 0,
+  }
+  put_meta(meta)
+  told_created(meta)
+  return meta
+}
+fn told_created(m: SessionMeta) = tell_created({
+  session_id: m.session_id, title: m.title, description: m.description, status: m.status, forked_from: m.forked_from, harness: m.harness, created_at: m.created_at,
+}, m.metadata)
+fn told_meta(m: SessionMeta, at: Int) = tell_meta({
+  session_id: m.session_id, title: m.title, description: m.description, metadata: m.metadata, harness: m.harness, timestamp: at,
+}, m.metadata)
+
+/// Create a session at status idle; calls session::on-created.
+export fn create(
+  /// Session title; may be refined later with `session::set-meta`. Default "".
+  title: String?,
+  /// Session description. Default "".
+  description: String?,
+  /// Session kind. Default `user`.
+  kind: SessionKind?,
+  /// The harness that runs the session (`iii`, or the agent worker that runs it, such as `claude-code`); a worker-style name. Only `session::set-harness` changes it later. Omit to leave it unrecorded, which reads as `metadata.agent`, then `iii`.
+  harness: String?,
+  /// App-defined metadata persisted onto `SessionMeta` — the tenancy hook (e.g. `{ "owner": "u_1" }`) that `session::list` filters on and every session event carries as `session_metadata`. `archived_at` is refused (`session/invalid_request`): only `session::archive` writes it.
+  metadata: Map<String, Json>?,
+  ..
+): { session_id: String, meta: SessionMeta } metadata { internal: true, trace_hidden: true } throws SessionError {
+  harness ?> { Some(h) => checked_harness(h), None => {} }
+  refuse_archived_at(keys_of(metadata))
+  const meta = new_session(id_of("s"), title, description, kind, harness, metadata)
+  return { session_id: meta.session_id, meta }
+}
+
+/// Idempotently ensure a session with a given id exists; calls session::on-created only when it creates.
+export fn ensure(
+  /// Caller-chosen session id to ensure.
+  session_id: String,
+  /// Title applied only when the session is created.
+  title: String?,
+  /// Description applied only when the session is created.
+  description: String?,
+  /// Kind applied only when the session is created. Defaults to `user`.
+  kind: SessionKind?,
+  /// Harness applied only when the session is created (`iii`, or the agent worker that runs it, such as `claude-code`); a worker-style name. Omit to leave it unrecorded, which reads as `metadata.agent`, then `iii`.
+  harness: String?,
+  /// Metadata applied only when the session is created; then `archived_at` is refused (`session/invalid_request`): only `session::archive` writes it.
+  metadata: Map<String, Json>?,
+  ..
+): {
+  session_id: String,
+  meta: SessionMeta,
+  /// True when this call created the session (and called `session::on-created`).
+  created: Bool,
+} metadata { internal: true, trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  if session_id == "" { throw InvalidRequest { why: "session_id must not be empty" } }
+  harness ?> { Some(h) => checked_harness(h), None => {} }
+  const old = get_meta(session_id)
+  old ?> { Some(meta) => { return { session_id, meta, created: false } }, None => {} }
+  // A session that is there takes no metadata, so a caller who repeats a stored map passes.
+  refuse_archived_at(keys_of(metadata))
+  return { session_id, meta: new_session(session_id, title, description, kind, harness, metadata), created: true }
+}
+
+/// Read one session's metadata (null when unknown).
+export fn get(session_id: String, ..): { meta: SessionMeta }? metadata { trace_hidden: true } throws SessionError {
+  const found = get_meta(session_id)
+  return found.map(m => { meta: m })
+}
+
+/// Update a session's title/description/metadata; calls session::on-meta-updated.
+export fn set_meta as "set-meta"(
+  session_id: String,
+  /// New title (omit to keep the current one).
+  title: String?,
+  /// New description (omit to keep the current one).
+  description: String?,
+  /// New metadata object — **replaces** the stored one wholesale, except `archived_at`: only `session::archive` / `session::unarchive` change it, so the stored value (or its absence) is kept whatever this map holds.
+  metadata: Map<String, Json>?,
+  ..
+): { meta: SessionMeta } metadata { internal: true, trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  const old = must_meta(session_id)
+  if title == None && description == None && metadata == None { return { meta: old } }
+  let next = old.metadata
+  metadata ?> {
+    Some(given) => {
+      let all = given
+      old.metadata.then(m => m.get(ARCHIVED_AT)) ?> { Some(at) => all.set(ARCHIVED_AT, at), None => { all.delete(ARCHIVED_AT) } }
+      next = Some(all)
+    }
+    None => {}
+  }
+  const at = now()
+  const meta = { ..old, title: title.or(old.title), description: description.or(old.description), metadata: next, updated_at: at }
+  put_meta(meta)
+  told_meta(meta, at)
+  return { meta }
+}
+
+/// Merge a session's title/description and named metadata keys (`set` replaces each key whole, `unset` removes keys, every other key is kept) under the session's write lock; calls session::on-meta-updated once with the merged metadata.
+export fn patch_meta as "patch-meta"(
+  session_id: String,
+  /// New title (omit to keep the current one).
+  title: String?,
+  /// New description (omit to keep the current one).
+  description: String?,
+  /// Top-level metadata keys to write; each value replaces that key whole. Keys not named here or in `unset` are left as stored.
+  set: Map<String, Json>?,
+  /// Top-level metadata keys to remove. A key named in both `set` and `unset` is refused (`session/invalid_request`), and so is `archived_at` in either: only `session::archive` and `session::unarchive` write it.
+  unset: String[]?,
+  /// Bump `updated_at` (default true, as `session::set-meta` does). `false` keeps it as it is, for writes that are not activity (a conversation moved into a project) and must not re-order lists sorted by it; the write and its `session::on-meta-updated` happen all the same.
+  touch: Bool?,
+  ..
+): {
+  /// The session after the merge.
+  meta: SessionMeta,
+} metadata { internal: true, trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  const added = set.or(map())
+  const gone = unset.or([])
+  gone.find(k => added.has(k)) ?> { Some(k) => throw InvalidRequest { why: "metadata key `${k}` is named in both `set` and `unset`" }, None => {} }
+  refuse_archived_at(added.keys().concat(gone))
+  const old = must_meta(session_id)
+  const merged = without_keys(old.metadata, gone).or(map()).merge(added)
+  const touched = !added.is_empty() || !gone.is_empty()
+  const next = { ..old, title: title.or(old.title), description: description.or(old.description), metadata: if touched { Some(merged) } else { old.metadata } }
+  return { meta: write_if_changed(old, next, touch.or(true)) }
+}
+fn without_keys(m: Map<String, Json>?, gone: String[]): Map<String, Json>? = m.map(all => all.filter((k, v) => !gone.contains(k)))
+/// Writes and tells a change of the metadata; nothing of it when there is none.
+fn write_if_changed(old: SessionMeta, next: SessionMeta, touch: Bool): SessionMeta throws SessionError {
+  if next.title == old.title && next.description == old.description && next.harness == old.harness && next.metadata.or(map()) == old.metadata.or(map()) { return old }
+  const at = now()
+  const meta = { ..next, updated_at: if touch { at } else { old.updated_at } }
+  put_meta(meta)
+  told_meta(meta, at)
+  return meta
+}
+
+/// Archive a root conversation: set metadata.archived_at (now, or `at` for an import: epoch ms, at most now) under the session's write lock without bumping updated_at. Only session::archive and session::unarchive write archived_at. Its sub-agents and side chats count as archived with it. Already archived: changed false, the first archived_at kept, no event. Calls session::on-meta-updated.
+export fn archive(
+  /// A root conversation: a session whose metadata has no `spawned_by`, `parent_session_id` or `side_chat_of` (`session/invalid_request` otherwise; an unknown session is `session/not_found`).
+  session_id: String,
+  /// The archive date to record (epoch ms), for an import or a demo seed: at most now (`session/invalid_request` otherwise). Default now.
+  at: Int?,
+  ..
+): {
+  /// The session after the call.
+  meta: SessionMeta,
+  /// False when it was already archived: the first `archived_at` stays and no event fires.
+  changed: Bool,
+} metadata { trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  const moment = now()
+  const when = at.or(moment)
+  if when < 0 || when > moment { throw InvalidRequest { why: "at must be an epoch-ms date no later than now (${moment}), got ${when}" } }
+  const old = root_meta(session_id, "archived")
+  if archived_at(old).is_some() { return { meta: old, changed: false } }
+  let all = old.metadata.or(map())
+  all.set(ARCHIVED_AT, when)
+  const meta = { ..old, metadata: Some(all) }
+  put_meta(meta)
+  told_meta(meta, moment)
+  return { meta, changed: true }
+}
+
+/// Unarchive a root conversation: remove metadata.archived_at under the session's write lock without bumping updated_at, so it returns to its old place in the list. Not archived: changed false, no event. Calls session::on-meta-updated.
+export fn unarchive(
+  /// A root conversation, as `session::archive` takes.
+  session_id: String,
+  ..
+): {
+  /// The session after the call.
+  meta: SessionMeta,
+  /// False when it was not archived (no event fires).
+  changed: Bool,
+} metadata { trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  const moment = now()
+  const old = root_meta(session_id, "unarchived")
+  if !has_key(old, ARCHIVED_AT) { return { meta: old, changed: false } }
+  const meta = { ..old, metadata: without_keys(old.metadata, [ARCHIVED_AT]) }
+  put_meta(meta)
+  told_meta(meta, moment)
+  return { meta, changed: true }
+}
+fn root_meta(session: String, doing: String): SessionMeta throws SessionError {
+  const m = must_meta(session)
+  if is_child(m) { throw InvalidRequest { why: "only a root conversation can be ${doing}; ${session} is a sub-agent or a side chat (it counts as archived with its root)" } }
+  return m
+}
+
+/// Move a session to another harness: store `harness` (a worker name) and remove the metadata keys named in `unset`, under the session's write lock; calls session::on-meta-updated with the new harness. Internal: harness::switch is its caller.
+export fn set_harness as "set-harness"(
+  session_id: String,
+  /// The harness that runs the session from now on: a worker name (lowercase letters, digits and `-`, starting with a letter, at most 64 characters).
+  harness: String,
+  /// Top-level metadata keys to remove in the same write (a switch removes `model`, `thinking_level`, `speed`); `archived_at` is refused (`session/invalid_request`): only `session::unarchive` removes it.
+  unset: String[]?,
+  ..
+): {
+  /// The session after the write.
+  meta: SessionMeta,
+} metadata { internal: true, trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  checked_harness(harness)
+  const gone = unset.or([])
+  refuse_archived_at(gone)
+  const old = must_meta(session_id)
+  const metadata = if gone.is_empty() { old.metadata } else { Some(without_keys(old.metadata, gone).or(map())) }
+  return { meta: write_if_changed(old, { ..old, harness: Some(harness), metadata }, true) }
+}
+
+/// Park (or clear) the session's unsent composer input — text and attachment ids; event-silent, read back on SessionMeta.draft / draft_attachments.
+export fn set_draft as "set-draft"(
+  session_id: String,
+  /// The unsent input to park. Omit, or send empty/whitespace-only text, to clear the stored draft text.
+  draft: String?,
+  /// Attachments parked with the draft, by id (uploaded beforehand with `session::put-attachment`; an unknown id is `session/invalid_request`). Omit to leave the parked attachments unchanged — a text-only save must not drop them — or send `[]` to clear them.
+  attachment_ids: String[]?,
+  ..
+): {
+  /// The draft text as stored after this call (`null` when cleared).
+  draft: String??,
+  /// The parked attachments as stored after this call, in request order.
+  attachments: AttachmentMeta[],
+} metadata { internal: true, trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  const old = must_meta(session_id)
+  const text = draft.filter(d => d.trim() != "")
+  const parked = attachment_ids ?> { None => old.draft_attachments, Some(ids) => parked_attachments(session_id, ids) }
+  // No event, and `updated_at` stays: a draft is saved at every keystroke, which must not move the session in a list.
+  if text != old.draft || parked != old.draft_attachments { put_meta({ ..old, draft: text, draft_attachments: parked }) }
+  return { draft: Some(text), attachments: parked.or([]) }
+}
+fn parked_attachments(session: String, ids: String[]): AttachmentMeta[]? throws SessionError {
+  if ids.is_empty() { return None }
+  const stored = list_metas_of(session).key_by(a => a.attachment_id)
+  let out: AttachmentMeta[] = []
+  for id in ids.unique() {
+    stored.get(id) ?> {
+      Some(a) => out.push(a)
+      None => throw InvalidRequest { why: "unknown attachment ${id}; upload it with session::put-attachment or session::upload-start first" }
+    }
+  }
+  return Some(out)
+}
+
+/// Set status idle/working/done/error; calls session::on-status-changed (no-op when unchanged).
+export fn set_status as "set-status"(
+  session_id: String,
+  /// Target status: `idle` / `working` / `done` / `error`.
+  status: SessionStatus,
+  /// Short cause/phase stored as `status_reason` — kept on `error` (failure cause), `working` (live phase detail), and `done` (for terminal detail such as `stopped`); cleared on `idle`.
+  reason: String?,
+  ..
+): { status: SessionStatus, previous_status: SessionStatus } metadata { internal: true, trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  const old = must_meta(session_id)
+  const why = if status == Idle { None } else { reason }
+  if old.status == status && old.status_reason == why { return { status, previous_status: status } }
+  const at = now()
+  put_meta({ ..old, status, status_reason: why, updated_at: at })
+  tell_status({ session_id, status, previous_status: old.status, status_reason: why, timestamp: at }, old.metadata)
+  return { status, previous_status: old.status }
+}
+
+/// Delete a session and its entries; calls session::on-deleted.
+export fn delete(session_id: String, ..): {
+  /// False when the session did not exist (no event fires).
+  deleted: Bool,
+} metadata { internal: true, trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  using s = session_id then stale(s)
+  const old = get_meta(session_id)
+  const meta = old ?> { Some(m) => m, None => { return { deleted: false } } }
+  // The leaf goes first: a reader in between then finds no transcript, and not a leaf whose entries are gone.
+  clear_leaf(session_id)
+  delete_entries(session_id)
+  remove_attachments(session_id)
+  delete_meta(session_id)
+  tell_deleted({ session_id, timestamp: now() }, meta.metadata)
+  return { deleted: true }
+}
+
+/// Copy history up to an entry into a new session (copy-on-fork); calls session::on-created.
+export fn fork(
+  /// Source session.
+  session_id: String,
+  /// Fork point: the root -> entry path is copied (copy-on-fork, fresh entry ids) and becomes the new session's active path.
+  entry_id: String,
+  /// Title for the new session (default: the source's title).
+  title: String?,
+  ..
+): {
+  /// The new session's id (`forked_from` is set on its meta).
+  session_id: String,
+  meta: SessionMeta,
+} metadata { internal: true, trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  // Writing the copy must not push the source out of the index: each part of it would be read anew.
+  using p = session_id then unpin(p)
+  pin(session_id)
+  const source = must_meta(session_id)
+  const all = summaries(session_id).key_by(s => s.id)
+  if !all.has(entry_id) { throw missing_entry(entry_id, session_id) }
+  const path = active_path(all, entry_id)
+  const to = id_of("s")
+  const at = now()
+  // All new ids first, so a bookkeeping entry can name one that comes later.
+  let ids: Map<String, String> = map()
+  for s in path { ids.set(s.id, id_of("e")) }
+  let attached: String[] = []
+  let copied = 0
+  each_entry(session_id, path.map(s => { id: s.id, size: s.size }), e => {
+    attached = attached.concat(e.message.map(m => attachment_ids(m.content)).or([])).unique()
+    put_entry(to, fork_copy(e, ids))
+    copied += 1
+    return true
+  })
+  if copied != path.len() { throw raced(session_id) }
+  // The messages keep their blocks, so what they point at goes along under the same id. Other uploads stay behind.
+  for id in attached {
+    if !copy_attachment(session_id, id, to) {
+      log.warn("fork: message references an attachment the store does not have; skipping", { session_id, attachment_id: id })
+    }
+  }
+  set_leaf(to, ids.get(entry_id).or(""))
+  const meta = {
+    ..source, session_id: to, title: title.or(source.title), status: Idle, status_reason: None,
+    metadata: without_keys(source.metadata, [ARCHIVED_AT]), forked_from: Some(session_id), draft: None, draft_attachments: None,
+    created_at: at, updated_at: at, message_count: path.count(s => s.role.is_some()),
+  }
+  put_meta(meta)
+  told_created(meta)
+  return { session_id: to, meta }
+}
+fn fork_copy(e: SessionEntry, ids: Map<String, String>): SessionEntry = {
+  ..e, id: ids.get(e.id).or(""), parent_id: Some(parent_of_entry(e).then(p => ids.get(p))), revision: Some(0),
+  data: e.data.map(d => d.map(j => followed(e.custom_type.or(""), j, ids))),
+}
+/// The ids of entries in a bookkeeping record follow their entries; one that is not on the copied path stays.
+fn followed(custom_type: String, data: Json, ids: Map<String, String>): Json {
+  return custom_type ?> {
+    "compaction" => data.get("tail_start_entry_id") ?> { Some(id) => with_key(data, "tail_start_entry_id", moved_id(id, ids)), None => data }
+    "message_order" => {
+      let out = data
+      data.get("after") ?> { Some(id) => { out = with_key(out, "after", moved_id(id, ids)) }, None => {} }
+      data.get("moved") ?> { Some(List(all)) => { out = with_key(out, "moved", all.map(id => moved_id(id, ids))) }, _ => {} }
+      return out
+    }
+    _ => data
+  }
+}
+
+fn with_key(j: Json, key: String, v: Json): Json {
+  let one: Map<String, Json> = map()
+  one.set(key, v)
+  const field: Json = one
+  return field.over(j)
+}
+fn moved_id(j: Json, ids: Map<String, String>): Json = j.string().then(s => ids.get(s)) ?> { Some(n) => n, None => j }
+
+/// Move the active path to end at a given entry (branch switch).
+export fn set_active_leaf as "set-active-leaf"(
+  session_id: String,
+  /// The entry the active path should end at. Subsequent `session::append` without `parent_id` chains from here.
+  entry_id: String,
+  ..
+): { active_leaf: String } metadata { internal: true, trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  must_meta(session_id)
+  if !has_entry(session_id, entry_id) { throw missing_entry(entry_id, session_id) }
+  set_leaf(session_id, entry_id)
+  return { active_leaf: entry_id }
+}
+fn missing_entry(entry: String, session: String): SessionError = EntryNotFound { why: "entry ${entry} does not exist in session ${session}" }
+fn raced(session: String): SessionError = Storage { why: "session ${session} kept losing entries while a page of it was read" }

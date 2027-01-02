@@ -1,0 +1,150 @@
+// Repositories, their releases, and what runs in them.
+
+const REPO_WHOLE = "name,nameWithOwner,description,url,defaultBranchRef,visibility,isPrivate,isFork,isArchived,stargazerCount,forkCount,primaryLanguage,repositoryTopics,latestRelease,pushedAt,updatedAt,homepageUrl"
+const REPO_ROW = "name,nameWithOwner,description,url,visibility,isPrivate,isFork,isArchived,stargazerCount,primaryLanguage,pushedAt"
+
+/// View a repository's metadata: description, default branch, visibility, stars, language, topics, and latest release.
+export fn repo_view as "repo::view"(
+  /// Target repository, "owner/name".
+  repo: String,
+  ..
+): ValueResponse metadata { title: "See what a repository is" } throws GhError = value_from("repo::view", ["repo", "view", full(repo_of(repo)), "--json", REPO_WHOLE])
+
+/// List the repositories owned by a user or organization. owner defaults to the authenticated user.
+export fn repo_list as "repo::list"(
+  /// Maximum number of results (gh default: 30).
+  limit: U32?,
+  /// User or organization login (default: the authenticated user).
+  owner: String?,
+  ..
+): ValueResponse metadata { title: "List someone's repositories" } throws GhError {
+  const whose = owner ?> { Some(o) => [owner_of(o)], None => [] }
+  return value_from("repo::list", ["repo", "list"].concat(whose).concat(["--json", REPO_ROW]).concat(opt_count("--limit", limit)))
+}
+
+// ── releases
+
+const RELEASE_ROW = "tagName,name,isDraft,isLatest,isPrerelease,createdAt,publishedAt"
+const RELEASE_WHOLE = "tagName,name,body,isDraft,isPrerelease,author,assets,targetCommitish,url,createdAt,publishedAt"
+
+/// List a repository's releases with their tags and draft/prerelease flags.
+export fn release_list as "release::list"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Maximum number of results (gh default: 30).
+  limit: U32?,
+  ..
+): ValueResponse metadata { title: "List releases" } throws GhError = value_from("release::list", ["release", "list", "-R", full(repo_of(repo)), "--json", RELEASE_ROW].concat(opt_count("--limit", limit)))
+
+/// View one release by tag, including its notes and attached assets.
+export fn release_view as "release::view"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Release tag (e.g. "v1.2.0").
+  tag: String,
+  ..
+): ValueResponse metadata { title: "Read one release" } throws GhError = value_from("release::view", ["release", "view", word_of(tag), "-R", full(repo_of(repo)), "--json", RELEASE_WHOLE])
+
+/// Create a GitHub release for a tag, optionally as a draft or prerelease. generate_notes autogenerates notes from merged PRs.
+export fn release_create as "release::create"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Create as draft.
+  draft: Bool?,
+  /// Autogenerate notes from merged PRs since the last release.
+  generate_notes: Bool?,
+  /// Release notes body (markdown).
+  notes: String?,
+  /// Mark as prerelease.
+  prerelease: Bool?,
+  /// Tag to release (created at target if it does not exist).
+  tag: String,
+  /// Target branch or commit SHA for the tag (gh default: the default branch).
+  target: String?,
+  /// Release title.
+  title: String?,
+  ..
+): TextResponse metadata { title: "Create a release" } throws GhError {
+  const args = ["release", "create", word_of(tag), "-R", full(repo_of(repo))].concat(opt("--title", title)).concat(opt("--notes", notes))
+    .concat(on("--generate-notes", generate_notes)).concat(on("--draft", draft)).concat(on("--prerelease", prerelease)).concat(opt("--target", target))
+  return text_from("release::create", args)
+}
+
+// ── workflows and their runs
+
+const RUN_ROW = "databaseId,number,displayTitle,name,workflowName,headBranch,headSha,event,status,conclusion,attempt,createdAt,startedAt,updatedAt,url"
+
+/// List recent GitHub Actions runs (CI builds) in a repository. Filter by workflow, branch, or status.
+export fn run_list as "run::list"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Filter by branch.
+  branch: String?,
+  /// Maximum number of results (gh default: 20).
+  limit: U32?,
+  /// Filter by status (e.g. completed, in_progress, queued, failure, success).
+  status: String?,
+  /// Filter by workflow (file name, e.g. "ci.yml").
+  workflow: String?,
+  ..
+): ValueResponse metadata { title: "List the latest workflow runs" } throws GhError {
+  const args = ["run", "list", "-R", full(repo_of(repo)), "--json", RUN_ROW].concat(opt("--workflow", workflow)).concat(opt("--branch", branch))
+  return value_from("run::list", args.concat(opt("--status", status)).concat(opt_count("--limit", limit)))
+}
+
+/// View one workflow run with its jobs and their steps.
+export fn run_view as "run::view"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Workflow run id (databaseId from github::run::list).
+  run_id: U64,
+  ..
+): ValueResponse metadata { title: "See one run, step by step" } throws GhError = value_from("run::view", on_one("run", "view", run_id, repo).concat(["--json", "${RUN_ROW},jobs"]))
+
+/// Rerun a workflow run. failed reruns only the failed jobs.
+export fn run_rerun as "run::rerun"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Rerun only the failed jobs.
+  failed: Bool?,
+  /// Workflow run id.
+  run_id: U64,
+  ..
+): TextResponse metadata { title: "Run a workflow again" } throws GhError = text_from("run::rerun", on_one("run", "rerun", run_id, repo).concat(on("--failed", failed)))
+
+/// Cancel a workflow run that is still in progress.
+export fn run_cancel as "run::cancel"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Workflow run id.
+  run_id: U64,
+  ..
+): TextResponse metadata { title: "Stop a run" } throws GhError = text_from("run::cancel", on_one("run", "cancel", run_id, repo))
+
+/// List the workflow definitions (.github/workflows files) in a repository. all includes disabled workflows.
+export fn workflow_list as "workflow::list"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Include disabled workflows.
+  all: Bool?,
+  ..
+): ValueResponse metadata { title: "List a repository's workflows" } throws GhError = value_from("workflow::list", ["workflow", "list", "-R", full(repo_of(repo)), "--json", "id,name,path,state"].concat(on("--all", all)))
+
+/// Trigger a workflow run (workflow_dispatch) on a branch or tag. inputs become -f key=value pairs.
+export fn workflow_run as "workflow::run"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// workflow_dispatch inputs, each passed as `-f key=value`.
+  inputs: Map<String, String>?,
+  /// Branch or tag to run on (gh default: the repo default branch).
+  ref: String?,
+  /// Workflow file name (e.g. "release.yml") or numeric id.
+  workflow: String,
+  ..
+): TextResponse metadata { title: "Start a workflow" } throws GhError {
+  const args = ["workflow", "run", word_of(workflow), "-R", full(repo_of(repo))].concat(opt("--ref", ref))
+  return text_from("workflow::run", args.concat(fields_of(inputs)))
+}
+
+/// Each as `-f key=value`, by their names.
+fn fields_of(fields: Map<String, String>?): String[] = fields.or(map()).entries().sorted_by(e => e.key).flat_map(e => ["-f", "${e.key}=${e.value}"])

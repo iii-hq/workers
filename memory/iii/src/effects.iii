@@ -1,0 +1,191 @@
+// What a run writes. Each memory carries a receipt in the same write, so that another try of the run does nothing twice.
+
+/// The receipt of one item of a plan, in one bank.
+fn effect_receipt(source: String, bank: String, effect: Int): String {
+  const key: Json = [source, bank, effect]
+  return key.text().sha256().hex()
+}
+/// Where an item goes: the bank of its agent, which retires nothing, or up into the layer what holds for the user everywhere, unless it corrects what this bank
+/// holds. A correction retires its line only in the bank that it lands in: what holds in one repository never takes it from the others.
+type Landing = { agent: String?, up: Bool, retires: Bool }
+fn lands(i: Item, agents: String[], has_layer: Bool, target_up: Bool?): Landing {
+  const agent = i.agent_in(agents)
+  if agent.is_some() { return { agent, up: false, retires: false } }
+  const up = has_layer && i.is_user_item() && target_up != Some(false)
+  return { agent: None, up, retires: target_up == Some(up) }
+}
+
+/// The banks that a run writes to. `layer`: only when it is needed.
+type Places = { own: String, layer: String?, agents: String[] }
+fn every_place(p: Places): String[] = [p.own].concat([p.layer].compact()).concat(p.agents)
+/// A person can delete a bank while the model thinks, so it is looked up once more.
+fn open_places(r: Run, plan: Plan, items: Numbered[]): Places throws PassStop | MemoryError {
+  const own = r.scope.bank
+  if own != r.c.default_bank && is_deleted(own) { throw Stop { why: "extraction bank deleted during run" } }
+  open_place(own, r.c)
+  const taken = items.map(n => n.item).filter(i => r.c.rule_learning_enabled || !i.is_rule_item())
+  const layer = r.layer_in().filter(l => taken.any(i => i.is_user_item()) || !plan.layered.is_empty())
+  layer ?> { Some(l) => open_place(l, r.c), None => {} }
+  const agents = taken.map(i => i.agent_in(plan.agents)).compact().map(a => agent_bank(a)).unique().sorted()
+  for a in agents {
+    if is_deleted(a) { throw Stop { why: "extraction agent bank deleted during run" } }
+    open_place(a, r.c)
+  }
+  return { own, layer, agents }
+}
+fn open_place(bank: String, c: Config) throws MemoryError { if ensure_extraction_bank(bank, c.default_bank) { tell_bank(BankCreated, bank) } }
+
+/// The place of an item in its plan stays when others are dropped: its receipt names it.
+type Numbered = { at: Int, item: Item }
+/// The run as it writes. `drops` joins the count only once all is written, as another try counts them again.
+type Writing = { r: Run, plan: Plan, source: String, places: Places, said: Set<String>, transcript: String, parts: Int, said_at: Int }
+fn write_plan(r: Run, plan: Plan, source: String, parts: String[], transcript: String, mut t: PassTally) throws PassStop | MemoryError {
+  let drops = no_tally()
+  const items = plan.items.indexed().map(x => Numbered { at: x.index, item: x.value })
+  // For an agent that was not listed there is no bank, and never that of the user instead.
+  const kept = items.filter(n => !n.item.is_agent_item() || n.item.agent_in(plan.agents).is_some())
+  drop_items(mut drops, "unknown_agent", items.filter(n => !n.item.is_rule_item() && !kept.contains(n)).len())
+  if !kept.is_empty() {
+    const w: Writing = {
+      r, plan, source, places: open_places(r, plan, kept), said: said_words(r.entries), transcript, parts: parts.len(), said_at: said_at(r.entries, now()),
+    }
+    if r.c.rule_learning_enabled { learn_rules(w, kept.filter(n => n.item.is_rule_item()).map(n => n.item)) }
+    write_memories(w, kept.filter(n => !n.item.is_rule_item()), mut drops, mut t)
+  }
+  t = added(t, drops)
+}
+
+fn write_memories(w: Writing, items: Numbered[], mut drops: PassTally, mut t: PassTally) throws PassStop | MemoryError {
+  const most = w.r.c.max_memories_per_turn * w.parts * (1 + MAX_CONTINUATIONS)
+  drop_items(mut drops, "over_cap", max(items.len() - most, 0))
+  let touched: Set<String> = set()
+  let saved = 0
+  for n in items.take(most) {
+    const bank = write_one(w, n, mut drops, mut t)
+    bank ?> { Some(b) => { touched.add(b); saved += 1 }, None => {} }
+  }
+  if saved == 0 { return }
+  log.info("extraction pass saved memories", { session_id: w.r.session, bank: w.r.scope.bank, saved })
+  for b in touched.list() { backfill_soon(b) }
+}
+/// The bank that it created or reinforced a memory in.
+fn write_one(w: Writing, n: Numbered, mut drops: PassTally, mut t: PassTally): String? throws PassStop | MemoryError {
+  const item = n.item
+  const text = redact(item.text.trim()).text
+  if !fits_length(text) { drop_items(mut drops, "length", 1); return None }
+  if reads_as_order("extracted memory", text) { log.warn("dropped an extracted memory: content rejected"); drop_items(mut drops, "rejected", 1); return None }
+  const target = item.replaces.then(k => w.plan.known.get(k - 1)).filter(m => m.is_live() && !m.pinned)
+  drops.unsourced_values += unsourced_values(text, [w.transcript, target.map(m => m.text).or("")])
+  const landing = lands(item, w.plan.agents, w.places.layer.is_some(), target.map(m => w.plan.layered.has(m.id)))
+  // An edit made later must not send the same item to another bank.
+  if every_place(w.places).any(b => extraction_seen(b, effect_receipt(w.source, b, n.at))) { return None }
+  const place = landing.agent ?> { Some(a) => seen_in(agent_bank(a), text), None => re_observed(w, text, landing, target) }
+  const was = place.existing
+  const again = was.then(m => reinforced(m, text, w, landing.retires))
+  if was.is_some() && again.is_none() { drop_items(mut drops, "known", 1); return None }
+  const is_new = was.is_none()
+  let m = again.map(a => a.memory).or(new_memory(w, item, text))
+  // In the layer every bank reads it, whatever names the model gave it.
+  if Some(place.bank) == w.r.layer_in() || (item.is_user_item() && w.r.scope.bank == w.r.c.default_bank) { m.entities = into_layer(m.entities) }
+  const correction = target.filter(o => landing.retires && o.id != m.id)
+  const event = if is_new { Some(Created) } else if again.map(a => a.counted).or(false) { Some(Updated) } else { None }
+  if event.is_none() && correction.is_none() { drop_items(mut drops, "known", 1); return None }
+  const effect = commit_effect(place.bank, effect_receipt(w.source, place.bank, n.at), m, was, correction) ?> { Ok(x) => x, Err(e) => throw Stop { why: "memory commit failed: ${e.message}" } }
+  effect ?> {
+    NothingDone => { drop_items(mut t, "conflict", 1); return None }
+    Done { retired } => tell_effect(place.bank, event, m, retired, mut t)
+  }
+  return event.map(_ => place.bank)
+}
+fn tell_effect(bank: String, event: ItemEvent?, m: Memory, retired: Memory?, mut t: PassTally) {
+  event ?> {
+    Some(e) => {
+      if e == Created { t.created += 1 } else { t.reinforced += 1 }
+      tell_change(bank, e, m, by(Agent, None, if e == Updated { Some(Said) } else { None }))
+    }
+    None => {}
+  }
+  retired ?> { Some(r) => { t.superseded += 1; tell_change(bank, Superseded, r, by(Agent, Some("corrected in a later conversation"))) }, None => {} }
+}
+
+/// The bank where a memory lands, and the record there that it says again.
+type Place = { bank: String, existing: Memory? }
+fn seen_in(bank: String, text: String): Place {
+  const same = Memories.get(bank, fingerprint(text))
+  return { bank, existing: if same.is_some() { same } else { near_twin(text, near_in(bank, text)) } }
+}
+fn near_in(bank: String, text: String): Memory[] = lexical_hits(bank, text, 5, false).map(h => h.memory)
+fn others(list: Memory[], target: Memory?): Memory[] = list.filter(m => Some(m.id) != target.map(o => o.id))
+fn near_twin(text: String, list: Memory[]): Memory? = list.find(m => m.is_live() && near_duplicate(text, m.text))
+/// The very fact first. Going up, one that this bank holds stays here. Then the same in other words, unless the item differs on purpose, and never
+/// the line that it corrects.
+fn re_observed(w: Writing, text: String, l: Landing, target: Memory?): Place {
+  const own = w.places.own
+  const layer = w.places.layer
+  const at = if l.up { layer.or(own) } else { own }
+  const id = fingerprint(text)
+  const same = Memories.get(at, id)
+  if same.is_some() { return { bank: at, existing: same } }
+  if l.up && Memories.get(own, id).is_some() { return { bank: own, existing: Memories.get(own, id) } }
+  if l.retires { return { bank: at, existing: None } }
+  const above = if l.up { near_twin(text, others(near_in(at, text), target)) } else { None }
+  above ?> { Some(m) => { return { bank: at, existing: Memories.get(at, m.id) } }, None => {} }
+  const twin = near_twin(text, others(w.plan.known.concat(near_in(own, text)), target)) ?> { Some(m) => m, None => { return { bank: at, existing: None } } }
+  const bank = if w.plan.layered.has(twin.id) { layer.or(own) } else { own }
+  return { bank, existing: Memories.get(bank, twin.id) }
+}
+
+/// `counted`: the user's own lines say it again. An assistant that repeats a memory which it was told is not the user. Without that it stays as it is, and only
+/// when it takes the place of the line that the item corrects.
+type Reinforced = { memory: Memory, counted: Bool }
+fn reinforced(m: Memory, text: String, w: Writing, retires: Bool): Reinforced? {
+  if !m.is_live() || m.pinned { return None }
+  // Each memory of the user says "user". The user, who writes "I", hardly ever does.
+  let words = content_words(text)
+  words.delete("user")
+  if !backed(words, w.said) { return if retires { Some({ memory: m, counted: false }) } else { None } }
+  const memory = Memory { ..m, corroboration: m.corroboration + 1, updated_at: now(), stated_at: Some(max(m.last_stated(), w.said_at)), revision: m.revision + 1 }
+  return Some({ memory, counted: true })
+}
+/// It points back at the entries that it came from, the first and the last.
+fn new_memory(w: Writing, i: Item, text: String): Memory {
+  const at = now()
+  return {
+    id: fingerprint(text), text, entities: short_labels(i.entities), tags: short_labels(i.tags), confidence: if i.confidence == Some("inferred") { Inferred } else { Extracted },
+    corroboration: 0, pinned: false, source: Some(Provenance { ..no_source(), session_id: Some(w.r.session), entry_id: w.r.entries.last().map(e => e.id), first_entry_id: w.r.entries.first().map(e => e.id) }),
+    created_at: at, updated_at: at, invalid_at: None, superseded_by: None, revision: 0, stated_at: Some(w.said_at),
+  }
+}
+fn short_labels(list: String[]?): String[] = clean_fields(list.or([])).kept.map(l => l.trim().lower()).filter(l => l != "").take(8)
+
+fn a_run(text: String): Run = { session: "s", turn: None, scope: named_scope("main"), entries: [said("e1", "user", text)], c: { ..config, embeddings_enabled: false } }
+fn a_plan(items: Item[], known: Memory[]): Plan = { known, layered: no_subjects(), learned: [], agents: [], items }
+fn write_it(r: Run, p: Plan, source: String): PassTally {
+  if plan_of(source).is_none() { save_plan(source, true) }
+  let t = no_tally()
+  write_plan(r, p, source, ["x"], r.entries[0].text, mut t)
+  return t
+}
+test "a run does nothing twice" {
+  const r = a_run("I live in Porto now")
+  const old = fact("The user lives in Lisbon.")
+  ensure_bank("main")
+  commit_all("main", [{ to: old, from: None }])
+  const plan = a_plan([Item { ..no_item("The user lives in Porto."), replaces: Some(1), scope: Some("user") }], [old])
+  const t = write_it(r, plan, "run 1")
+  expect t.created == 1 && t.superseded == 1
+  const m = live_memories("main")[0]
+  expect m.entities == ["user"] && m.source?.entry_id == Some("e1") && Memories.get("main", old.id)?.superseded_by == Some(m.id)
+  expect write_it(r, plan, "run 1").created == 0
+  // Another run says it again, in the user's own words.
+  const again = write_it(r, a_plan([no_item("The user lives in Porto.")], [m]), "run 2")
+  expect again.reinforced == 1 && Memories.get("main", m.id)?.corroboration == 1
+  // And one where only the assistant did.
+  expect write_it(a_run("go on"), a_plan([no_item("The user lives in Porto.")], [m]), "run 3").dropped_as("known") == 1
+}
+test "where an item goes" {
+  const user = Item { ..no_item("x"), scope: Some("user") }
+  expect lands(user, [], true, None) == { agent: None, up: true, retires: false } && lands(user, [], true, Some(false)) == { agent: None, up: false, retires: true }
+  expect lands(no_item("x"), [], true, Some(true)) == { agent: None, up: false, retires: false }
+  expect lands(Item { ..no_item("x"), scope: Some("agent"), agent: Some("a") }, ["a"], true, None).agent == Some("a")
+}

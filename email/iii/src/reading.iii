@@ -1,0 +1,242 @@
+// A letter that came: its headers, its texts and what is attached. Much of what arrives is not as it should be, so each step
+// takes what it can.
+
+/// A letter as text. Most are UTF-8. In another one each character stands for one byte, and `is_wide` says so.
+type Raw = { text: String, is_wide: Bool }
+fn raw_of(b: Bytes): Raw = b.text() ?> { Some(text) => { text, is_wide: false }, None => { text: b.list().map(x => int(x).char()).join(""), is_wide: true } }
+fn bytes_in(r: Raw, text: String): Bytes = if r.is_wide { text.chars().map(c => u8(c.code() & 255)).bytes() } else { text.bytes() }
+
+type Field = { name: String, value: String }
+/// The headers at the start of a text, each in one line.
+fn headers_of(text: String): Field[] {
+  const head = text.find_match(r"^\r?\n|\r?\n\r?\n").map(m => text.slice(0, m.start)).or(text)
+  return head.replace_match(r"\r?\n[ \t]+", " ").split("\n").filter(l => l.matches(r"^[^\s:]+[ \t]*:")).map(l => Field { name: l.before(":").trim().lower(), value: l.after(":").trim() })
+}
+fn body_after(text: String): String = text.find_match(r"^\r?\n|\r?\n\r?\n").map(m => text.slice(m.end, text.len())).or("")
+fn field(h: Field[], name: String): String? = h.find(f => f.name == name).map(f => f.value)
+
+// ── the values of headers
+
+/// A text with its encoded words read.
+fn unworded(text: String): String {
+  // What stands between two of them is not part of the text.
+  const close = text.replace_match(r"\?=\s+=\?", "?==?")
+  return close.replace_match(r"=\?(?<set>[^?\s*]+)(?:\*[^?\s]*)?\?(?<how>[bBqQ])\?(?<data>[^?]*)\?=", m => in_charset(if m.how.lower() == "b" { base64_of(m.data) } else { unquoted(m.data.replace("_", " ")) }, m.set))
+}
+fn subject_in(h: Field[]): String? = field(h, "subject").map(s => unworded(s)).filter(s => s != "")
+fn message_id_in(h: Field[]): String? {
+  const v = field(h, "message-id")?
+  return v.find_match(r"<(?<id>[^<>]+)>").map(m => m.id.trim()).or(v)
+}
+/// The bare addresses of a header, without names and groups.
+fn addresses_in(h: Field[], name: String): String[] {
+  const plain = field(h, name).or("").replace_match(r"\x22(?:[^\x22\\]|\\.)*\x22(?<at>@)?", m => if m.at == None { "" } else { m.text }).replace_match(r"\([^()]*\)", "")
+  return plain.split_match(r"[,;]").flat_map(one => [address_in(one)].compact())
+}
+fn address_in(one: String): String? = one.find_match(r"<(?<in_it>[^<>]*)>") ?> {
+  Some(m) => Some(m.in_it.replace_match(r"\s+", "")).filter(a => a != "")
+  None => one.trim().split_match(r"[\s:]+").find(w => w.contains("@"))
+}
+/// The date of a letter in the form of RFC 3339, in the zone of whoever wrote it.
+fn date_in(h: Field[]): String? {
+  const m = field(h, "date").or("").find_match(r"(?<d>\d{1,2})\s+(?<mon>[A-Za-z]{3})[a-z]*\s+(?<y>\d{2,4})\s+(?<hh>\d{1,2}):(?<mm>\d{2})(?::(?<ss>\d{2}))?(?:\s*(?<z>[+-]\d{4}|[A-Za-z]+))?")?
+  const month = MONTHS.index_of(m.mon.capitalize())? + 1
+  const y = m.y.int().or(0)
+  const year = if m.y.len() == 2 { if y < 50 { 2000 + y } else { 1900 + y } } else if m.y.len() == 3 { 1900 + y } else { y }
+  const z = zone_of(m.z.or("+0000"))
+  const zone = if z == "+0000" || z == "-0000" { "Z" } else { "${z.slice(0, 3)}:${z.slice(3, 5)}" }
+  return Some("${"${year}".pad_start(4, "0")}-${two(month)}-${two(m.d.int().or(0))}T${two(m.hh.int().or(0))}:${m.mm}:${m.ss.or("00")}${zone}")
+}
+fn two(n: Int): String = "${n}".pad_start(2, "0")
+fn zone_of(z: String): String = z.upper() ?> {
+  "EST" | "CDT" => "-0500"
+  "EDT" => "-0400"
+  "CST" | "MDT" => "-0600"
+  "MST" | "PDT" => "-0700"
+  "PST" => "-0800"
+  other => if other.matches(r"^[+-]\d{4}$") { other } else { "+0000" }
+}
+/// A value with its parameters, such as `text/plain; charset=utf-8`.
+type Kind = { name: String, with_: Map<String, String> }
+fn kind_in(h: Field[], name: String): Kind? {
+  const v = field(h, name)?
+  let pieces: Map<String, String> = map()
+  let order: String[] = []
+  for m in v.match_all(r";\s*(?<key>[^\s=;*]+)(?<part>\*\d+)?(?<star>\*)?\s*=\s*(?:\x22(?<q>(?:[^\x22\\]|\\.)*)\x22|(?<bare>[^;]*))") {
+    const key = m.key.lower()
+    const said = m.q ?> { Some(q) => q.replace_match(r"\\(?<c>.)", x => x.c), None => m.bare.or("").trim() }
+    if !pieces.has(key) { order.push(key) }
+    // `utf-8''a%20b`, and a long one in numbered pieces.
+    const plain = if m.star == None { unworded(said) } else { (if said.matches(r"^[^']*'[^']*'") { said.after("'").after("'") } else { said }).replace("+", "%2B").url_decode().or(said) }
+    pieces.set(key, if m.part == None { plain } else { "${pieces.get(key).or("")}${plain}" })
+  }
+  return Some({ name: v.before(";").trim().lower(), with_: pieces })
+}
+
+// ── characters
+
+fn base64_of(text: String): Bytes {
+  const clean = text.replace_match(r"[^A-Za-z0-9+/]", "")
+  return clean.slice(0, if clean.len() % 4 == 1 { clean.len() - 1 } else { clean.len() }).pad_end((clean.len() + 3) / 4 * 4, "=").from_base64().or("".bytes())
+}
+/// Of quoted-printable, in which a line that ends with `=` goes on.
+fn unquoted(text: String): Bytes {
+  const t = text.replace_match(r"[ \t]+(?<nl>\r?\n|$)", m => m.nl).replace_match(r"=\r?\n", "")
+  const parts = t.split("=")
+  let out: Bytes[] = [parts[0].bytes()]
+  for p in parts.skip(1) { out.push(p.slice(0, min(2, p.len())).from_hex().filter(b => b.len() == 1).map(b => b.concat(p.slice(2, p.len()).bytes())).or("=${p}".bytes())) }
+  return joined(out)
+}
+fn joined(all: Bytes[]): Bytes {
+  let now_ = all
+  while now_.len() > 1 { now_ = now_.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
+  return now_.first().or("".bytes())
+}
+/// What the bytes 0x80 to 0x9f are in the character set of Windows for the west. The rest is that of ISO 8859-1.
+const OF_WINDOWS = ["€", "\u{81}", "‚", "ƒ", "„", "…", "†", "‡", "ˆ", "‰", "Š", "‹", "Œ", "\u{8d}", "Ž", "\u{8f}", "\u{90}", "‘", "’", "“", "”", "•", "–", "—", "˜", "™", "š", "›", "œ", "\u{9d}", "ž", "Ÿ"]
+fn in_charset(b: Bytes, name: String): String = name.lower().replace("_", "-") ?> {
+  "windows-1252" | "cp1252" | "iso-8859-1" | "latin1" | "latin-1" | "l1" => b.list().map(x => western(int(x))).join("")
+  "iso-8859-15" | "latin-9" => b.list().map(x => western_15(int(x))).join("")
+  // Others are not in the library of the language.
+  _ => lossy(b)
+}
+fn western(x: Int): String = if x >= 128 && x < 160 { OF_WINDOWS[x - 128] } else { x.char() }
+fn western_15(x: Int): String = x ?> { 164 => "€", 166 => "Š", 168 => "š", 180 => "Ž", 184 => "ž", 188 => "Œ", 189 => "œ", 190 => "Ÿ", _ => x.char() }
+
+// ── the parts
+
+enum Body { Words { text: String, is_html: Bool }, Other { size: Int } }
+type Part = { headers: Field[], body: Body }
+/// `html` and `text`: the parts that show the letter, and `files` those that are attached, by their places in `parts`.
+type Read = { parts: Part[], html: Int[], text: Int[], files: Int[] }
+/// Where a part stands. `need_html`, `need_text`: whether a part that is shown belongs to that view.
+type Around = { kind: String, in_alternative: Bool, need_html: Bool, need_text: Bool, count: Int }
+
+fn read_letter(b: Bytes): Read {
+  const r = raw_of(b)
+  let out = Read { parts: [], html: [], text: [], files: [] }
+  let around = Around { kind: "message", in_alternative: false, need_html: true, need_text: true, count: 0 }
+  read_part(r, r.text, mut around, mut out, 0)
+  return out
+}
+fn read_part(r: Raw, text: String, mut a: Around, mut out: Read, depth: Int) throws Never {
+  const headers = headers_of(text)
+  const body = body_after(text)
+  a.count += 1
+  const kind = kind_in(headers, "content-type")
+  const name = kind.map(k => k.name) ?> { Some(n) => n, None => if a.kind == "multipart/digest" { "message/rfc822" } else { "text/plain" } }
+  const between = kind.then(k => k.with_.get("boundary"))
+  if name.starts_with("multipart/") && between != None && depth < 50 {
+    const pieces = cut_at(body, between.or(""))
+    if pieces.len() > 0 {
+      read_pieces(r, pieces, name, a, mut out, depth)
+      return
+    }
+  }
+  const how = field(headers, "content-transfer-encoding").or("").lower()
+  if (name == "message/rfc822" || name == "message/global") && how != "base64" && how != "quoted-printable" {
+    out.files.push(out.parts.len())
+    out.parts.push({ headers, body: Other { size: bytes_in(r, body).len() } })
+    return
+  }
+  const data = if how == "base64" { base64_of(body) } else if how == "quoted-printable" { unquoted_in(r, body) } else { bytes_in(r, body) }
+  const is_broken = name.starts_with("multipart/") && between != None
+  const is_text = name.starts_with("text/") || is_broken
+  const is_html = name == "text/html"
+  const is_plain = name == "text/plain"
+  const is_media = name.matches("^(image|audio|video)/")
+  const named = kind.map(k => k.with_.has("name")).or(false)
+  const is_attached = kind_in(headers, "content-disposition").map(d => d.name == "attachment").or(false)
+  const inline = (is_plain || is_html || is_media) && !is_attached && (a.count == 1 || a.kind != "multipart/related" && (is_media || !named))
+  let to_html = false
+  let to_text = false
+  if a.kind == "multipart/alternative" {
+    to_html = is_html
+    to_text = is_plain
+  } else if inline {
+    if a.in_alternative && is_html { a.need_text = false }
+    if a.in_alternative && is_plain { a.need_html = false }
+    to_html = a.need_html
+    to_text = a.need_text
+  }
+  const at = out.parts.len()
+  if to_html { out.html.push(at) }
+  if to_text { out.text.push(at) }
+  // A text that is only in the view of the other kind is a file, too.
+  if !is_text || !(to_html && is_html) && !(to_text && !is_html) { out.files.push(at) }
+  const set = kind.then(k => k.with_.get("charset"))
+  out.parts.push({ headers, body: if is_text { Words { text: set.map(s => in_charset(data, s)).or(lossy(data)), is_html } } else { Other { size: data.len() } } })
+}
+fn read_pieces(r: Raw, pieces: String[], name: String, a: Around, mut out: Read, depth: Int) {
+  const html_before = out.html.len()
+  const text_before = out.text.len()
+  let inner = Around { kind: name, in_alternative: a.in_alternative || name == "multipart/alternative", need_html: a.need_html, need_text: a.need_text, count: 0 }
+  for p in pieces { read_part(r, p, mut inner, mut out, depth + 1) }
+  if name != "multipart/alternative" || !inner.need_html || !inner.need_text { return }
+  // Only one of the two kinds was there, and shows in both views.
+  if out.text.len() == text_before && out.html.len() > html_before { out.text = out.text.concat(out.html.skip(html_before)) } else if out.html.len() == html_before && out.text.len() > text_before { out.html = out.html.concat(out.text.skip(text_before)) }
+}
+/// Quoted-printable in which single bytes can stand as they are.
+fn unquoted_in(r: Raw, text: String): Bytes = if r.is_wide { unquoted(text.replace_match(r"[\x{80}-\x{ff}]", m => "=${hex_of(m.text.code())}")) } else { unquoted(text) }
+/// The parts between the lines with the mark, without what stands before the first one and after the last one.
+fn cut_at(body: String, mark: String): String[] {
+  const line = "--${mark}"
+  let out: String[] = []
+  let begin = -1
+  let from = 0
+  while from <= body.len() {
+    const at = body.slice(from, body.len()).index_of(line) ?> { Some(i) => from + i, None => break }
+    from = at + line.len()
+    const rest = body.slice(from, min(from + 200, body.len())).find_match(r"^(?<last>--)?[ \t]*(?:\r?\n|$)")
+    if at > 0 && body.byte(at - 1) != 10 || rest == None { continue }
+    if begin >= 0 { out.push(body.slice(begin, max(begin, if at > 1 && body.byte(at - 2) == 13 { at - 2 } else { at - 1 }))) }
+    begin = from + rest.map(m => m.end).or(0)
+    if rest.map(m => m.last != None).or(false) { return out }
+  }
+  if begin >= 0 { out.push(body.slice(begin, body.len())) }
+  return out
+}
+fn shown_html(r: Read): String? = r.html.first().then(i => r.parts.get(i)).then(p => p.body ?> {
+  Words { text, is_html: true } => Some(text)
+  Words { text, is_html: _ } => Some("<html><body>${text.replace("\r", "").replace("<", "&lt;").replace("\n", "<br/>")}</body></html>")
+  _ => None
+})
+fn shown_text(r: Read): String? = r.text.first().then(i => r.parts.get(i)).then(p => p.body ?> {
+  Words { text, is_html: true } => Some(text_of_html(text))
+  Words { text, is_html: _ } => Some(text)
+  _ => None
+})
+/// The words of a page, with a line end for `<br>` and the end of a paragraph.
+fn text_of_html(html: String): String {
+  const words = html.replace_match(r"(?s)<!--.*?-->", "").replace_match(r"(?is)<head[\s>].*?</head\s*>", "").replace_match(r"\s+", " ")
+  const lines = words.replace_match(r"(?i)\s*(?:<br[^>]*>|</p\s*>)\s*", "\n").replace_match(r"<[^>]*>", "")
+  return lines.replace_match(r"&(?:#[xX](?<hex>[0-9a-fA-F]{1,6})|#(?<n>\d{1,7})|(?<name>[A-Za-z]{2,8}));", m => entity(m.hex.then(h => h.int_of(16)) ?> { Some(n) => Some(n), None => m.n.then(n => n.int()) }, m.name, m.text)).trim_start()
+}
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: "\u{a0}", copy: "©", reg: "®", trade: "™", euro: "€", pound: "£", cent: "¢", yen: "¥", sect: "§", deg: "°", hellip: "…", ndash: "–", mdash: "—", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", laquo: "«", raquo: "»", bull: "•", middot: "·", times: "×", zwnj: "\u{200c}", shy: "\u{ad}", auml: "ä", ouml: "ö", uuml: "ü", Auml: "Ä", Ouml: "Ö", Uuml: "Ü", szlig: "ß", eacute: "é", egrave: "è", ecirc: "ê", aacute: "á", agrave: "à", acirc: "â", atilde: "ã", oacute: "ó", ocirc: "ô", otilde: "õ", iacute: "í", uacute: "ú", ccedil: "ç", ntilde: "ñ" }
+fn entity(code: Int?, name: String?, as_it_is: String): String = code ?> {
+  Some(n) => if n > 0 && n < 1114112 && !(n >= 55296 && n < 57344) { n.char() } else { "\u{FFFD}" }
+  None => name.then(n => entities().get(n)).then(t => t.string()).or(as_it_is)
+}
+fn entities(): Json = ENTITIES
+
+test "a letter with two views and a file" {
+  const mail = "From: =?utf-8?q?J=C3=B6rg?= <j@example.com>\r\nTo: \"B, C\" <b@example.com>, c@example.com\r\nSubject: =?UTF-8?B?w6k=?=\r\n =?utf-8?q?_x?=\r\nDate: Thu, 28 May 2026 10:14:00 +0200\r\nMessage-ID: <abc@mx>\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\npreamble\r\n--m\r\nContent-Type: multipart/alternative; boundary=m-2\r\n\r\n--m-2\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nh=E9llo=\r\n you\r\n--m-2\r\nContent-Type: text/html\r\n\r\n<p>hi</p>\r\n--m-2--\r\n\r\n--m\r\nContent-Type: application/pdf; name=a.pdf\r\nContent-Disposition: attachment; filename*=utf-8''%C3%A9.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nAAEC\r\n--m--\r\nend"
+  const r = read_letter(mail.bytes())
+  const h = headers_of(mail)
+  expect addresses_in(h, "from") == ["j@example.com"] && addresses_in(h, "to") == ["b@example.com", "c@example.com"]
+  expect subject_in(h) == Some("é x") && message_id_in(h) == Some("abc@mx") && date_in(h) == Some("2026-05-28T10:14:00+02:00")
+  expect shown_text(r) == Some("héllo you") && shown_html(r) == Some("<p>hi</p>")
+  expect r.files.len() == 1
+  const f = r.parts[r.files[0]]
+  expect f.body == Other { size: 3 }
+  expect kind_in(f.headers, "content-disposition")?.with_.get("filename") == Some("é.pdf")
+}
+test "a letter of one text" {
+  const r = read_letter("Subject: x\n\na < b\nc".bytes())
+  expect shown_text(r) == Some("a < b\nc")
+  expect shown_html(r) == Some("<html><body>a &lt; b<br/>c</body></html>")
+  expect r.files.is_empty()
+  const page = read_letter("Content-Type: text/html; charset=windows-1252\n\n<head><title>t</title></head>a&nbsp;<br>\n b &amp; c<!-- x -->".bytes())
+  expect shown_text(page) == Some("a\u{a0}\nb & c")
+  expect raw_of("ff".from_hex()?).text.code() == 255
+}

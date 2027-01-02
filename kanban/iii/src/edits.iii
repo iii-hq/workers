@@ -1,0 +1,41 @@
+// A write of the board, from what it was to what everyone is told of it. One at a time: whoever writes has the turn `board`
+// from `begin` to after `finish`.
+
+type Edit = {
+  before: Kept,
+  board: Board,
+  /// The time that this write puts on all it changes.
+  at: String,
+  s: Settings,
+  by: Agent?,
+}
+fn begin(said: String? = None): Edit throws Refusal {
+  const by = agent(said)?
+  const before = kept_board()?
+  return Edit { before, board: before.board, at: next_time(before.board), s: settings(), by }
+}
+/// What a write did to tickets: its own ticket first, which is announced under the name of the call when it differs from how
+/// it was, then the ones that it changed besides, as `ticket.updated`.
+type Touched = { own: String?, related: String[], comment: Comment? }
+fn is_changed(e: Edit, id: String): Bool = e.before.board.tickets.get(id) != e.board.tickets.get(id)
+/// Saves the board and tells who observes it. Gives the board as it is now.
+fn finish(edit: Edit, event: String = "ticket.updated", touched: Touched = { related: [] }): Board throws Refusal {
+  const b = signed(edit.board, edit.by, edit.at)
+  keep(edit.before, b)?
+  const own = if touched.own.map(id => edit.is_changed(id)).or(false) { touched.own } else { None }
+  const tickets = [own].compact().concat(touched.related).map(id => b.tickets.get(id)).compact()
+  if is_change_observed() {
+    for t in tickets.indexed() {
+      const first = t.index == 0
+      tell_ticket(b, t.value, if first { event } else { "ticket.updated" }, if first { touched.comment } else { None }, edit.s, edit.at)
+    }
+    tell_plans(edit.before.board, b, edit.at)
+  }
+  if is_comment_observed() && !tickets.is_empty() { touched.comment ?> { Some(c) => tell_comment(b, tickets[0], c, edit.s, edit.at), None => {} } }
+  if tickets.matter(edit.s.dispatch) { poke_dispatch() }
+  working_after_write()
+  return b
+}
+/// A write that touched no ticket.
+fn finish_plan(edit: Edit): Board throws Refusal = finish(edit)?
+fn finish_ticket(edit: Edit, event: String, id: String, related: String[] = []): TicketView throws Refusal = view_of(finish(edit, event, Touched { own: id, related })?, id, edit.s)?

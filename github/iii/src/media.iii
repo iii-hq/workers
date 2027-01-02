@@ -1,0 +1,481 @@
+// `github::pr::artifact-media`: the bytes of a picture, a video or an HTML page of a pull request, in parts, for the iii app's
+// `media.file`.
+//
+// The addresses come from Markdown that strangers write, so:
+// - only GitHub's own hosts are asked, by exact name and over https, and every redirect is checked against them again;
+// - the token goes to github.com alone, and never follows a redirect;
+// - what came is judged by its bytes, never by what the server calls it: SVG and HTML are no picture;
+// - a file has a size and a time it may take.
+// What was fetched stays in a folder that only this user can read, under a name that holds who gh was signed in as: another
+// login never reads it.
+
+/// Where an address may point.
+const HOSTS = ["github.com", "raw.githubusercontent.com", "user-images.githubusercontent.com", "private-user-images.githubusercontent.com"]
+/// Where github.com sends a request for its files on to, besides those.
+const STORES = ["github-production-user-asset-6210df.s3.amazonaws.com", "objects.githubusercontent.com", "media.githubusercontent.com"]
+/// The same hosts as the two lists.
+resource FileHosts = tls("github.com:443, raw.githubusercontent.com:443, user-images.githubusercontent.com:443, private-user-images.githubusercontent.com:443, github-production-user-asset-6210df.s3.amazonaws.com:443, objects.githubusercontent.com:443, media.githubusercontent.com:443")
+resource Cache = folder(setting "media.path", "./data/github-media")
+
+/// Bytes of a part, as the iii app asks for them.
+const PART = 786432
+/// What the iii app shows at most.
+const PICTURE_BYTES = 8388608
+const FILE_BYTES = 104857600
+/// Everything kept on disk, whatever the configuration says.
+const KEPT_MB = 200
+/// For a file: from the first byte asked for to the last one.
+const TAKES = 300000
+/// Between two pieces of it.
+const SILENCE = 20000
+/// A part is answered before the caller gives up.
+const PART_TAKES = 25000
+/// How long the first part waits, besides that, for the end of a picture that says there how it was held.
+const END_TAKES = 4000
+const REDIRECTS = 4
+/// Files fetched at once.
+const LANES = 4
+/// Where a picture says its size: most of them in the first bytes, a photo after what its camera wrote.
+const HEAD_BYTES = 65536
+
+/// `github::pr::artifact-media` response.
+type MediaResponse = {
+  /// The bytes from `offset`, in base64. Empty past the end.
+  data: String,
+  /// The whole file's size, in bytes.
+  size: Int,
+  /// What its bytes are: image/png, image/jpeg, image/gif, image/webp, video/mp4, video/quicktime, video/webm or text/html.
+  mime: String,
+  /// Of a picture, asked for from its first byte: how wide and how tall the whole one is, in pixels, also when a smaller one was asked for. Asked for with `length: 1`, it is little else.
+  width: Int?,
+  height: Int?,
+}
+
+/// Read-only. Part of a file a pull request or an issue shows, as `{ data, size, mime }` with `data` in base64: a picture or a video attached on GitHub (`url`), or an artifact that is an HTML page (`artifact`). Only GitHub's own hosts are read. Ask for it part by part with `offset` and `length`.
+export fn pr_artifact_media as "pr::artifact-media"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Pull request or issue it is shown in.
+  number: U64,
+  /// Number of an artifact that is an HTML page.
+  artifact: U64?,
+  /// How many bytes at most (786,432, which is also the most).
+  length: U64?,
+  /// With `url`: who has to be signed in at github.com, by login. With anybody else the call is refused with `account_changed`: for who keeps the answer under that name.
+  login: String?,
+  /// First byte wanted (0 by default).
+  offset: U64?,
+  /// Address of a picture or a video, as github::pr::artifact gives it in `media`, or as written in a text of github::item. Or give `artifact`.
+  url: String?,
+  /// Which of its versions; the last one when omitted.
+  version: U64?,
+  /// Of a picture: one made smaller, for somewhere it is drawn this many pixels wide. It is 384, 768, 1152 or 1600 wide, the first that is enough, as a JPEG or, when something is seen through it, a PNG; of one that moves, its first frame. The whole one when that is no wider, or can't be made smaller.
+  width: U32?,
+  ..
+): MediaResponse metadata { title: "Load a picture, a video or a report" } throws GhError {
+  const r = repo_of(repo)
+  const from = int(offset.or(0))
+  const most = min(max(int(length.or(786432)), 1), PART)
+  if (url != None) == (artifact != None) { throw InvalidRequest { message: "give `url` or `artifact`, one of the two" } }
+  artifact ?> { Some(a) => { return page_part(r, int(number), int(a), version.map(v => int(v)), from, most) }, None => {} }
+  const at = url.then(u => file_address(u)) ?> { Some(a) => a, None => throw Forbidden { message: "only files attached on GitHub are read" } }
+  const account = account_of(Some("github.com"))
+  const who = login_of(account)
+  if login.map(l => l.lower() != who.lower()).or(false) { throw another_account() }
+  return file_part({ at, login: who, token: account.token, offset: from, length: most, width: width.then(w => width_for(int(w))) })
+}
+
+fn page_part(r: Repo, number: Int, artifact: Int, version: Int?, offset: Int, length: Int): MediaResponse throws GhError {
+  const whole = whole_artifact(r, number, artifact, false).whole
+  const page = version_in(whole, version).filter(_ => whole.kind == Html) ?> { Some(v) => v.body.bytes(), None => throw NotFound { message: "artifact ${artifact} has no such page" } }
+  const from = min(offset, page.len())
+  return { data: page.slice(from, min(from + length, page.len())).base64(), size: page.len(), mime: "text/html" }
+}
+
+// ── the address
+
+/// An https address without a port and a user. `path` has its query.
+type FileAddress = { host: String, path: String }
+fn address_text(a: FileAddress): String = "https://${a.host}${a.path}"
+/// An address that leads somewhere else than it seems to, by a `..` or a backslash, is none.
+fn https_address(text: String): FileAddress? {
+  const m = text.trim().find_match(r"\A(?i:https)://(?<host>[A-Za-z0-9.-]+)(?::443)?(?<path>[/?][^#\\\x00-\x1f\x7f]*)?(?:#.*)?\z")?
+  const path = m.path.or("/")
+  const whole = encoded(if path.starts_with("/") { path } else { "/${path}" })
+  if whole.before("?").split("/").any(p => p.matches(r"(?i)\A(?:\.|%2e){1,2}\z")) { return None }
+  return Some({ host: m.host.lower(), path: whole })
+}
+fn encoded(path: String): String = path.replace_match(r"[^!#-;=?-_a-z~]", m => m.text.bytes().list().map(b => "%${int(b).text(16).upper().pad_start(2, "0")}").join(""))
+fn segments(a: FileAddress): String[] = a.path.before("?").split("/").skip(1)
+/// An address this fetches: one of GitHub's files, at one of `HOSTS`.
+fn file_address(url: String): FileAddress? {
+  const a = https_address(url)?
+  if !HOSTS.contains(a.host) { return None }
+  if a.host != "github.com" { return Some(a) }
+  const p = segments(a)
+  const attached = p.len() == 3 && p[0] == "user-attachments" && p[1] == "assets" && p[2] != ""
+  const older = p.len() == 5 && p[2] == "assets" && p[3].matches(r"\A[0-9]*\z") && p[4] != ""
+  const in_tree = p.len() >= 5 && (p[2] == "raw" || p[2] == "blob")
+  if !attached && !older && !in_tree { return None }
+  // A file's page is not the file.
+  return Some(if in_tree && p[2] == "blob" { { ..a, path: "/${p[0]}/${p[1]}/raw/${a.path.slice(p[0].len() + p[1].len() + 8, a.path.len())}" } } else { a })
+}
+/// The next address of a redirect, when it is one that may be followed.
+fn hop(from: FileAddress, location: String): FileAddress? {
+  const next = if location == "" { return None } else if location.starts_with("//") { "https:${location}" } else if location.starts_with("/") { "https://${from.host}${location}" } else if location.contains("://") { location } else { return None }
+  return https_address(next).filter(a => HOSTS.contains(a.host) || STORES.contains(a.host))
+}
+fn is_commit_at(p: String[], i: Int): Bool = p.len() > i + 1 && p[i].matches(r"\A[0-9a-fA-F]{40}\z")
+/// The bytes behind it never change: an attachment has an id of its own, and a commit its files. Those of a branch do. The iii
+/// app keeps the same ones (`isFixed` in `native-ui/src/model/text.ts`).
+fn is_fixed(a: FileAddress): Bool {
+  const p = segments(a)
+  return a.host ?> {
+    "user-images.githubusercontent.com" => true
+    "github.com" => p.len() == 3 && p[0] == "user-attachments" || p.len() == 5 && p[2] == "assets" || p.len() >= 5 && p[2] == "raw" && is_commit_at(p, 3)
+    "raw.githubusercontent.com" => is_commit_at(p, 2)
+    _ => false
+  }
+}
+/// The name of a file: who fetched it and from where, and for one that can change, the hour.
+fn cache_name(login: String, a: FileAddress): String =
+  ["${login.lower()}\u{0}", "${address_text(a)}\u{0}", "${if is_fixed(a) { 0 } else { now() / 3600000 }}\u{0}"].join("").sha256().hex()
+
+// ── one file of GitHub's
+
+type FileAnswer = { c: Connection, size: Int?, left: Int, chunked: Bool, over: Bool }
+/// The answer at the end of the redirects.
+fn open_file(from: FileAddress, token: String?): FileAnswer throws GhError {
+  let at = from
+  for n in 0..REDIRECTS + 1 {
+    // As gh writes it.
+    const signed = token.filter(t => n == 0 && at.host == "github.com" && !t.matches(r"[^!-~]")).map(t => "authorization: token ${t}\r\n").or("")
+    const a = asked_file(at, signed) ?> { Ok(a) => a, Err(e) => throw unreached(e.code) }
+    if a.status == 200 { return a.answer }
+    a.answer.c.close()
+    if a.status >= 300 && a.status < 400 {
+      at = hop(at, a.location) ?> { Some(next) => next, None => throw Forbidden { message: "GitHub sent the file on to a host this does not read" } }
+      continue
+    }
+    throw a.status ?> {
+      // GitHub answers 404 for a file the token may not see.
+      401 | 403 => Forbidden { message: "GitHub refused the file" }
+      404 | 410 => NotFound { message: "GitHub does not have the file, or not for this login" }
+      429 => RateLimited { message: "GitHub asks to wait" }
+      other => GithubError { message: "GitHub answered ${other}" }
+    }
+  }
+  throw GithubError { message: "GitHub sent the file on too many times" }
+}
+/// The address may hold a signature: it stays out of the message.
+fn unreached(code: String): GhError = Offline { message: if code.lower().contains("no_answer") { "GitHub did not answer in time" } else { "GitHub could not be reached" } }
+enum FileHttpError { NotHttp says "the answer is no HTTP" }
+type FileHead = { status: Int, location: String, answer: FileAnswer }
+fn asked_file(at: FileAddress, signed: String): FileHead throws NetError | FileHttpError {
+  const c = FileHosts.connect("${at.host}:443", within: 10000)
+  return said_file(c, at, signed) ?> { Ok(h) => h, Err(e) => { c.close(); throw e } }
+}
+fn header_in(lines: String[], name: String): String? = lines.skip(1).find(l => l.before(":").trim().lower() == name).map(l => l.after(":").trim())
+fn said_file(c: Connection, at: FileAddress, signed: String): FileHead throws NetError | FileHttpError {
+  c.write_text("GET ${at.path} HTTP/1.1\r\nhost: ${at.host}\r\naccept: */*\r\nuser-agent: iii-github/${VERSION}\r\n${signed}connection: close\r\n\r\n", within: SILENCE)
+  while true {
+    const lines = lossy(c.read_until("\r\n\r\n".bytes(), most: 262144, within: SILENCE)).split("\r\n")
+    const status = lines[0].find_match(r"\AHTTP/1\.[01] (?<status>\d{3})(?: .*)?\z").then(m => m.status.int()) ?> { Some(s) => s, None => throw NotHttp }
+    // `100 Continue` and its like come before the answer.
+    if status < 200 { continue }
+    const chunked = header_in(lines, "transfer-encoding").or("").lower().contains("chunked")
+    const size = header_in(lines, "content-length").then(n => n.int()).filter(n => n >= 0 && !chunked)
+    return { status, location: header_in(lines, "location").or(""), answer: { c, size, left: if chunked { 0 } else { size.or(-1) }, chunked, over: size == Some(0) } }
+  }
+}
+/// The next piece of it, and None after the last one.
+fn file_piece(mut a: FileAnswer): Bytes? throws NetError | FileHttpError {
+  if a.over { return None }
+  if a.chunked && a.left == 0 {
+    const line = a.c.read_until("\r\n".bytes(), most: 4096, within: SILENCE).text().or("").before(";").trim()
+    const size = line.int_of(16) ?> { Some(n) if n >= 0 => n, _ => throw NotHttp }
+    if size == 0 { a.over = true; return None }
+    // The end of its line belongs to the piece.
+    a.left = size + 2
+  }
+  const b = a.c.read(if a.left < 0 { 65536 } else { min(a.left, 65536) }, within: SILENCE)
+  if b.len() == 0 {
+    if a.left >= 0 { throw Disconnected { why: "it ended in the middle of its answer" } }
+    a.over = true
+    return None
+  }
+  if a.left < 0 { return Some(b) }
+  a.left -= b.len()
+  if !a.chunked { a.over = a.left == 0; return Some(b) }
+  return Some(b.slice(0, if a.left >= 2 { b.len() } else { max(b.len() + a.left - 2, 0) }))
+}
+
+// ── what it is
+
+fn starts_at(b: Bytes, i: Int, what: String): Bool = b.len() >= i + what.len() && b.slice(i, i + what.len()).text() == Some(what)
+fn hex_at(b: Bytes, i: Int, count: Int): String = if b.len() >= i + count { b.slice(i, i + count).hex() } else { "" }
+/// What the bytes are, for what the iii app shows.
+fn sniff(start: Bytes): String? {
+  if hex_at(start, 0, 8) == "89504e470d0a1a0a" { return Some("image/png") }
+  if hex_at(start, 0, 3) == "ffd8ff" { return Some("image/jpeg") }
+  if starts_at(start, 0, "GIF87a") || starts_at(start, 0, "GIF89a") { return Some("image/gif") }
+  if starts_at(start, 0, "RIFF") && starts_at(start, 8, "WEBP") { return Some("image/webp") }
+  if hex_at(start, 0, 4) == "1a45dfa3" { return Some("video/webm") }
+  if !starts_at(start, 4, "ftyp") || start.len() < 12 { return None }
+  if starts_at(start, 8, "qt  ") { return Some("video/quicktime") }
+  return if ["avif", "avis", "heic", "heix", "mif1", "msf1"].any(k => starts_at(start, 8, k)) { None } else { Some("video/mp4") }
+}
+fn most_of(mime: String): Int = if mime.starts_with("image/") { PICTURE_BYTES } else { FILE_BYTES }
+
+type Shape = { width: Int, height: Int }
+fn as_seen(s: Shape, turn_: Int): Shape = if turn_ >= 5 && turn_ <= 8 { { width: s.height, height: s.width } } else { s }
+fn big_number(b: Bytes, i: Int, size: Int): Int? = hex_at(b, i, size).int_of(16).filter(_ => b.len() >= i + size)
+fn little_number(b: Bytes, i: Int, size: Int): Int? = if b.len() < i + size { None } else { Some((0..size).map(k => b.at(i + k) << (8 * k)).sum()) }
+/// Whether a picture that begins so says only at its end how it was held: a WebP with something of its camera, which comes after
+/// the picture.
+fn turns_late(start: Bytes): Bool = sniff(start) == Some("image/webp") && starts_at(start, 12, "VP8X") && start.len() > 20 && start.at(20) & 8 != 0
+/// How wide and how tall the picture that begins so is, as it is seen.
+fn shape(start: Bytes): Shape? {
+  const s = sniff(start)? ?> {
+    "image/png" => Shape { width: big_number(start, 16, 4)?, height: big_number(start, 20, 4)? }
+    "image/gif" => Shape { width: little_number(start, 6, 2)?, height: little_number(start, 8, 2)? }
+    "image/webp" => webp_shape(start)?
+    "image/jpeg" => jpeg_shape(start)?
+    _ => { return None }
+  }
+  return Some(s).filter(s => s.width > 0 && s.height > 0)
+}
+fn webp_shape(b: Bytes): Shape? {
+  if starts_at(b, 12, "VP8X") { return Some({ width: little_number(b, 24, 3)? + 1, height: little_number(b, 27, 3)? + 1 }) }
+  if starts_at(b, 12, "VP8L") {
+    const bits = little_number(b, 21, 4)?
+    return Some({ width: (bits & 0x3fff) + 1, height: (bits >> 14 & 0x3fff) + 1 })
+  }
+  if starts_at(b, 12, "VP8 ") { return Some({ width: little_number(b, 26, 2)? & 0x3fff, height: little_number(b, 28, 2)? & 0x3fff }) }
+  return None
+}
+fn jpeg_shape(b: Bytes): Shape? {
+  let held = 1
+  let i = 2
+  while true {
+    if big_number(b, i, 1)? != 0xff { return None }
+    const mark = big_number(b, i + 1, 1)?
+    // Padding, and markers that stand alone.
+    if mark == 0xff { i += 1; continue }
+    if mark == 1 || mark >= 0xd0 && mark <= 0xd8 { i += 2; continue }
+    if mark >= 0xc0 && mark <= 0xcf && mark != 0xc4 && mark != 0xc8 && mark != 0xcc {
+      return Some(as_seen({ width: big_number(b, i + 7, 2)?, height: big_number(b, i + 5, 2)? }, held))
+    }
+    const size = max(big_number(b, i + 2, 2)?, 2)
+    if mark == 0xe1 && hex_at(b, i + 4, 6) == "457869660000" { held = exif_turn(b.slice(i + 10, max(min(i + 2 + size, b.len()), i + 10))).or(held) }
+    i += 2 + size
+  }
+}
+fn exif_number(b: Bytes, little: Bool, i: Int, size: Int): Int? = if little { little_number(b, i, size) } else { big_number(b, i, size) }
+/// How the camera was held, 1 to 8, from what it wrote.
+fn exif_turn(b: Bytes): Int? {
+  const little = starts_at(b, 0, "II")
+  if !little && !starts_at(b, 0, "MM") { return None }
+  const first = exif_number(b, little, 4, 4)?
+  for n in 0..exif_number(b, little, first, 2)? {
+    const at = first + 2 + 12 * n
+    if exif_number(b, little, at, 2)? == 0x0112 { return exif_number(b, little, at + 8, 2).filter(t => t >= 1 && t <= 8) }
+  }
+  return None
+}
+/// The same for a file. One that says it at its end is read there, piece by piece.
+fn shape_of(f: File, start: Bytes): Shape? {
+  const whole = shape(start)?
+  if !turns_late(start) { return Some(whole) }
+  let at = 12
+  while true {
+    const head = some_of(f, at, 8)?
+    const size = little_number(head, 4, 4)?
+    if starts_at(head, 0, "EXIF") {
+      const said = some_of(f, at + 8, min(size, HEAD_BYTES))?
+      return Some(as_seen(whole, exif_turn(if hex_at(said, 0, 6) == "457869660000" { said.slice(6, said.len()) } else { said }).or(1)))
+    }
+    at += 8 + size + size.mod(2)
+  }
+}
+
+// ── the file
+
+type Wanted = {
+  at: FileAddress, login: String, token: String?, offset: Int, length: Int,
+  /// Made smaller, to one of `WIDTHS`.
+  width: Int?,
+}
+/// How a fetch goes.
+type Progress = { written: Int, size: Int?, mime: String?, over: Bool, failed: GhProblem? }
+type GhProblem = { code: String, message: String }
+/// The fetches going on, and for a moment the ones that ended, by name of their file.
+resource Fetches = memory<Progress>() aside
+/// When each was read last: a file's own time is when it came.
+resource ReadAt = memory<Int>() aside
+
+const WIDTHS = [384, 768, 1152, 1600]
+fn width_for(wanted: Int): Int? = WIDTHS.find(w => w >= wanted)
+/// A picture made narrower, as the parts of it that were asked for; None when it is answered whole. Needs pictures that can be
+/// opened and written: until then every one is answered whole, as the original does with what it can not make smaller.
+fn smaller(_w: Wanted, _width: Int): MediaResponse? = None
+
+fn no_folder(why: String): GhError = StorageFailure { message: "the media folder: ${why}" }
+/// The media folder, for this user alone. One that was there before keeps nothing of the mode it had.
+fn private_folder() throws GhError {
+  Cache.make_folder() ?> { Ok(_) => {}, Err(e) => throw no_folder(e.message) }
+  Cache.allow(448) ?> { Ok(_) => {}, Err(e) => throw no_folder(e.message) }
+}
+/// A part of the file at an address: from the disk, or from the fetch that brings it, as soon as that part is there.
+fn file_part(w: Wanted): MediaResponse throws GhError {
+  private_folder()
+  w.width.then(n => smaller(w, n)) ?> { Some(small) => { return small }, None => {} }
+  const name = cache_name(w.login, w.at)
+  // From the start, enough of it to know its shape.
+  const read_too = if w.offset == 0 { max(w.length, HEAD_BYTES) } else { w.length }
+  if !fetching(name, w) { return kept_part(name, w, read_too) }
+  const p = part_there(name, w.offset + read_too)
+  // The fetch may finish, and move the file, between the two.
+  const coming = Cache.at("${name}.part")
+  const f = if p.over || !coming.exists() { Cache.at(name) } else { coming }
+  const b = some_of(f, w.offset, read_too) ?> { Some(b) => b, None => Cache.at(name).read_part(w.offset, read_too) ?> { Ok(b) => b, Err(e) => throw no_folder(e.message) } }
+  // Not for long: without its shape it is a picture all the same.
+  if w.offset == 0 && turns_late(b) { wait_for_end(name) }
+  return answer_of(Cache.at(name), b, p.size.or(p.written), p.mime.or("application/octet-stream"), w)
+}
+fn kept_part(name: String, w: Wanted, read_too: Int): MediaResponse throws GhError {
+  const f = Cache.at(name)
+  const b = f.read_part(w.offset, read_too) ?> { Ok(b) => b, Err(e) => throw no_folder(e.message) }
+  const size = f.info() ?> { Ok(Some(i)) => i.size, Ok(None) => throw no_folder("it is gone"), Err(e) => throw no_folder(e.message) }
+  ReadAt.set(name, now())
+  return answer_of(f, b, size, kept_mime(f).or("application/octet-stream"), w)
+}
+fn answer_of(f: File, b: Bytes, size: Int, mime: String, w: Wanted): MediaResponse {
+  const s = if w.offset == 0 { shape_of(f, b) } else { None }
+  return { data: b.slice(0, min(w.length, b.len())).base64(), size, mime, width: s.map(s => s.width), height: s.map(s => s.height) }
+}
+fn some_of(f: File, from: Int, most: Int): Bytes? = f.read_part(from, most) ?> { Ok(b) => Some(b), Err(_) => None }
+/// The start of a kept file says what it is.
+fn kept_mime(f: File): String? = some_of(f, 0, 16).then(b => sniff(b))
+
+/// Whether a fetch brings it, one that goes on or a new one; false when it is on the disk already.
+fn fetching(name: String, w: Wanted): Bool {
+  using t = turn("fetch ${name}") then t.give()
+  if Fetches.get(name).map(p => !p.over).or(false) { return true }
+  if kept_mime(Cache.at(name)) != None { return false }
+  Fetches.set(name, { written: 0, over: false })
+  const going = spawn fetch_whole(name, w.at, w.token)
+  return true
+}
+/// How the fetch stands once the file is there up to `end`, or why it failed.
+fn part_there(name: String, end: Int): Progress throws GhError {
+  const until = uptime() + PART_TAKES
+  while uptime() < until {
+    const p = Fetches.get(name) ?> { Some(p) => p, None => throw GithubError { message: "the fetch stopped" } }
+    p.failed ?> { Some(f) => throw failure(f.code, f.message), None => {} }
+    if p.over || p.mime != None && p.size.map(size => p.written >= min(end, size)).or(false) { return p }
+    sleep(25)
+  }
+  throw TimedOut { message: "the file is still coming; ask again" }
+}
+fn wait_for_end(name: String) {
+  const until = uptime() + END_TAKES
+  while uptime() < until && Fetches.get(name).map(p => !p.over).or(false) { sleep(25) }
+}
+fn fetch_whole(name: String, at: FileAddress, token: String?) {
+  const until = uptime() + TAKES
+  const failed = fetched(name, at, token, until) ?> {
+    Ok(_) => None
+    Err(e) => { const gone = Cache.at("${name}.part").remove(); Some(GhProblem { code: e.code, message: e.message }) }
+  }
+  Fetches.set(name, Progress { ..Fetches.get(name).or({ written: 0, over: true }), over: true, failed })
+  // Long enough for who waits for it to see how it ended.
+  sleep(5000)
+  if Fetches.get(name).map(p => p.over).or(false) { Fetches.delete(name) }
+}
+fn fetched(name: String, at: FileAddress, token: String?, until: Int) throws GhError {
+  using lane = turn("media lane ${name.slice(0, 2).int_of(16).or(0).mod(LANES)}") then lane.give()
+  const a = open_file(at, token)
+  using c = a.c then c.close()
+  const part = Cache.at("${name}.part")
+  // Left by a worker that stopped half way, or put there by somebody: a new file, never what a link points to.
+  part.remove() ?> { Ok(_) => {}, Err(e) => throw no_folder(e.message) }
+  part.create("".bytes(), mode: 384) ?> { Ok(_) => {}, Err(e) => throw no_folder(e.message) }
+  const written = written_to(part, name, a, until)
+  if a.size.map(s => s != written).or(false) { throw Offline { message: "the file stopped half way" } }
+  part.move(Cache.at(name)) ?> { Ok(_) => {}, Err(e) => throw no_folder(e.message) }
+  make_room(min(settings().media.max_mb.map(n => int(n)).or(KEPT_MB), KEPT_MB) * 1048576, name)
+}
+fn written_to(part: File, name: String, from: FileAnswer, until: Int): Int throws GhError {
+  let a = from
+  let start = "".bytes()
+  let mime: String? = None
+  let written = 0
+  while true {
+    if uptime() > until { throw TimedOut { message: "the file took too long" } }
+    const b = file_piece(mut a) ?> { Ok(Some(b)) => b, Ok(None) => break, Err(e) => throw unreached(e.code) }
+    written += b.len()
+    if mime == None {
+      start = start.concat(b.slice(0, min(b.len(), 16)))
+      if start.len() >= 12 || a.size.map(s => s <= written).or(false) {
+        mime = sniff(start)
+        if mime == None { throw Unsupported { message: "this is not a picture or a video" } }
+      }
+    }
+    const limit = mime.map(m => most_of(m)).or(PICTURE_BYTES)
+    if max(a.size.or(0), written) > limit { throw TooBig { message: "over ${limit / 1048576} MB" } }
+    part.append(b) ?> { Ok(_) => {}, Err(e) => throw no_folder(e.message) }
+    Fetches.set(name, { written, size: a.size, mime, over: false })
+  }
+  if written == 0 || mime == None { throw Unsupported { message: "the file is empty" } }
+  return written
+}
+type Kept = { file: File, at: Int, size: Int }
+fn kept_file(f: File): Kept? = f.info() ?> { Ok(Some(i)) if i.kind == Plain => Some({ file: f, at: max(i.changed, ReadAt.get(f.name()).or(0)), size: i.size }), _ => None }
+/// Removes the files read longest ago until the rest fits in `most`, and what a stopped fetch left behind.
+fn make_room(most: Int, keep: String) {
+  const files = (Cache.list() ?> { Ok(all) => all, Err(_) => { return } }).map(f => kept_file(f)).compact().sorted_by(k => k.at)
+  let total = files.map(k => k.size).sum()
+  for k in files {
+    const part = k.file.name().ends_with(".part")
+    const left_behind = part && k.at < now() - 3600000
+    if !left_behind && (total <= most || part || k.file.name() == keep) { continue }
+    const gone = k.file.remove() ?> { Ok(g) => g, Err(_) => false }
+    if gone { total -= k.size; ReadAt.delete(k.file.name()) }
+  }
+}
+/// Says how large the pictures are that `login` read here before. Nothing is fetched for it.
+fn measured(all: Media[], login: String): Media[] throws Never = all.map(m => {
+  if !m.readable || m.kind != Picture { return m }
+  const s = file_address(m.url).then(a => { const f = Cache.at(cache_name(login, a)); some_of(f, 0, HEAD_BYTES).then(b => shape_of(f, b)) })
+  return Media { ..m, width: s.map(s => s.width), height: s.map(s => s.height) }
+})
+
+fn read_address(url: String): String = file_address(url).map(a => address_text(a)).or("")
+test "addresses that are read" {
+  expect read_address("https://github.com/user-attachments/assets/1#x") == "https://github.com/user-attachments/assets/1"
+  expect read_address("https://github.com/a/b/blob/main/c d.png?x=1") == "https://github.com/a/b/raw/main/c%20d.png?x=1"
+  expect read_address("https://github.com/a/b/assets/12/id") != "" && read_address("https://github.com/a/b/assets/x/id") == ""
+  for url in ["http://github.com/user-attachments/assets/1", "https://github.com:8443/user-attachments/assets/1", "https://me@github.com/user-attachments/assets/1", "https://github.com.evil.test/user-attachments/assets/1", "https://github.com/settings/tokens", "https://github.com/a/b/raw/../../../settings/x", "https://github.com/a/b/raw/%2e%2E/x/y", "https://objects.githubusercontent.com/x", "https://github.com/a\\b/raw/c/d"] { expect read_address(url) == "" }
+}
+test "redirects that are followed" {
+  const from = FileAddress { host: "github.com", path: "/user-attachments/assets/1" }
+  expect hop(from, "https://objects.githubusercontent.com/x?s=1").map(a => a.host) == Some("objects.githubusercontent.com")
+  expect hop(from, "/a/b").map(a => address_text(a)) == Some("https://github.com/a/b")
+  for to in ["http://github.com/x", "https://169.254.169.254/x", "//evil.test/x", "https://github.com@evil.test/", ""] { expect hop(from, to) == None }
+}
+fn fixed_at(url: String): Bool? = file_address(url).map(a => is_fixed(a))
+test "what never changes" {
+  expect fixed_at("https://github.com/user-attachments/assets/1") == Some(true)
+  expect fixed_at("https://raw.githubusercontent.com/a/b/main/c.png") == Some(false)
+  expect fixed_at("https://raw.githubusercontent.com/a/b/${"a1".repeat(20)}/c.png") == Some(true)
+}
+test "what bytes are" {
+  const png = "89504e470d0a1a0a0000000d494844520000000300000005".from_hex().or("".bytes())
+  expect sniff(png) == Some("image/png") && shape(png) == Some({ width: 3, height: 5 })
+  expect sniff("<svg xmlns=x>".bytes()) == None && sniff("xxxxftypheic".bytes()) == None
+  expect sniff("xxxxftypisom".bytes()) == Some("video/mp4")
+  // Held on its side, said by the camera.
+  const jpeg = "ffd8ffe1001e45786966000049492a00080000000100120103000100000006000000ffc0000b080003000501012200".from_hex().or("".bytes())
+  expect shape(jpeg) == Some({ width: 3, height: 5 })
+}

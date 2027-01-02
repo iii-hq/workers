@@ -1,0 +1,131 @@
+// What a pass asks of others: memory, state and the router.
+const SCOPE = "memory_consolidate"
+
+/// A call, whose failure says which function it was.
+fn ask(id: String, what: Json): Json throws Refused {
+  const said: Json = call(id, what) with { timeout: if id.starts_with("state::") { 5000 } else { 15000 } } ?> { Ok(v) => v, Err(e) => throw Refused { why: "${id}: ${words_of(e.code, e.message)}" } }
+  return said
+}
+fn words_of(code: String, message: String): String = code ?> { "TIMEOUT" => "invocation timed out", "engine_lost" => "iii is not connected", _ => "remote error (${code}): ${message}" }
+/// None when nothing is stored. A failed read is never that: it would read as "start over".
+fn state_get(key: String): Json? throws Refused {
+  const said = call("state::get", { scope: SCOPE, key }) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => throw Refused { why: "state::get ${key}: state::get: ${words_of(e.code, e.message)}" } }
+  const j: Json = said
+  const value = j.get("value").or(j)
+  return if value == null { None } else { Some(value) }
+}
+fn state_set(key: String, value: Json) throws Refused {
+  const said: Json = call("state::set", { scope: SCOPE, key, value }) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => throw Refused { why: "state::set ${key}: state::set: ${words_of(e.code, e.message)}" } }
+}
+
+// ── the model
+
+resource Automatic = memory<{ model: String, at: Int }>() aside
+/// How long an automatic pick is used again. A pass makes up to `max_llm_calls_per_run` model calls, and each one needs it.
+const PICK_KEPT = 60000
+
+/// The configured one as it is, without a question to the router, or the automatic one.
+fn model_for(configured: String): String throws Refused {
+  if configured != "" { return configured }
+  const last = Automatic.get("")
+  const fresh = last.filter(p => uptime() - p.at < PICK_KEPT)
+  if fresh.is_some() { return fresh.map(p => p.model).or("") }
+  const providers = router_list("router::provider::list", "providers")
+  const by_default = automatic_model(providers, [])
+  const pick = if by_default.model.is_some() { by_default } else { automatic_model(providers, router_list("router::models::list", "models")) }
+  const model = pick.model ?> { Some(m) => m, None => throw Refused { why: pick.why } }
+  if last.map(p => p.model) != Some(model) { log.info("automatic consolidation model", { model, reason: pick.why }) }
+  Automatic.set("", { model, at: uptime() })
+  return model
+}
+fn router_list(id: String, key: String): Json[] throws Refused {
+  const said: Json = call(id, {}) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => throw Refused { why: "${id}: ${words_of(e.code, e.message)}" } }
+  return said.get(key).map(l => l.items()).or([])
+}
+type Provider = { id: String?, available: Bool?, configured: Bool?, credential_env_var: String?, default_model: String?, .. }
+type Model = { provider: String?, id: String?, .. }
+/// The model as `provider::id`, and why it or why none.
+type Pick = { model: String?, why: String }
+/// A provider is usable when it is available and signed in, or owns its sign-in (no variable for a key). First the default
+/// model of the first usable provider by id, else the first listed chat model of a usable one by provider and then id. The
+/// same rule is in `memory` and in the settings form of `ade`, and all run `memory/tests/fixtures/automatic-model-cases.json`.
+fn automatic_model(providers: Json[], models: Json[]): Pick {
+  const all = providers.map(p => p.read<Provider>()).compact().sorted_by(p => p.id.or(""))
+  const usable = all.filter(p => is_usable(p) && p.id.is_some())
+  const default = usable.find(p => is_chat(p.default_model.or("")))
+  if default.is_some() { return { model: default.map(p => "${p.id.or("")}::${p.default_model.or("")}"), why: "provider_default" } }
+  const listed = models.map(m => m.read<Model>()).compact().filter(m => m.provider.is_some() && is_chat(m.id.or("")) && usable.any(p => p.id == m.provider))
+  const first = listed.sorted_by(m => m.id.or("")).sorted_by(m => m.provider.or("")).first()
+  if first.is_some() { return { model: first.map(m => "${m.provider.or("")}::${m.id.or("")}"), why: "first_listed_model" } }
+  const skips = if all.is_empty() { "no provider is registered" } else { all.map(p => skipped(p)).join("; ") }
+  return { model: None, why: "no usable model: ${skips}; set llm_model" }
+}
+fn is_usable(p: Provider): Bool = p.available == Some(true) && (p.configured == Some(true) || p.credential_env_var == None)
+/// By its name. One like `bge-m3` passes, and then the call fails and names the model.
+fn is_chat(id: String): Bool = id != "" && !id.lower().contains("embed") && !id.lower().contains("rerank")
+fn skipped(p: Provider): String {
+  const id = p.id.or("")
+  if p.available != Some(true) { return "${id} is unavailable" }
+  if !is_usable(p) { return "${id} is not configured (${p.credential_env_var.or("")})" }
+  const model = p.default_model.or("")
+  return if model == "" { "${id} declares no default and lists no chat model" } else { "${id} defaults to ${model}, not a chat model, and lists no chat model" }
+}
+
+/// One `router::complete` call, counted and with its usage added. A failed call and a provider's error reply both end in
+/// `(model <id>)`.
+fn complete(mut w: Work, system: String, prompt: String, most: Int): Json throws Refused {
+  w.llm_calls += 1
+  const model = model_for(w.model)
+  const messages = [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: now() }]
+  const said: Json = call("router::complete", { model, system_prompt: system, messages, max_output_tokens: most }) with { timeout: 60000 } ?> {
+    Ok(v) => v
+    Err(e) => throw Refused { why: "router::complete: ${words_of(e.code, e.message)} (model ${model})" }
+  }
+  const m = said.get("message").or(null)
+  // A provider's failure comes as a reply, not as a failed call.
+  if text_at(m, "stop_reason") == "error" { throw Refused { why: "router::complete: provider error ${m.get("error_kind").then(k => k.string()).or("unknown")}: ${text_at(m, "error_message")} (model ${model})" } }
+  add_usage(mut w, said.get("usage").or(null))
+  return said
+}
+fn text_at(j: Json, key: String): String = j.get(key).then(v => v.string()).or("")
+/// Never prices a call that the router did not.
+fn add_usage(mut w: Work, usage: Json) {
+  w.input_tokens += count_at(usage, "input") + count_at(usage, "cache_read") + count_at(usage, "cache_write")
+  w.output_tokens += count_at(usage, "output")
+  usage.get("cost_usd").then(c => c.float()) ?> { Some(c) => { w.cost = Some(w.cost.or(0.0) + c) }, None => {} }
+}
+fn count_at(j: Json, key: String): Int = j.get(key).then(n => n.int()).or(0)
+/// The text of a reply. What a model thinks also has `text`, and a brace in it would start the JSON that the judges read.
+fn reply_text(reply: Json): String = reply.get("message").then(m => m.get("content")).map(c => c.items()).or([]).filter(p => text_at(p, "type") == "text").map(p => p.get("text").then(t => t.string())).compact().join("\n")
+
+/// How an attempt ended.
+enum Heard {
+  Reply { text: String }
+  /// The router, a sign-in, a quota: the tier stops for this bank, and its cursor stays.
+  Down { why: String }
+  /// Something about this input, such as a cut reply: the batch is halved.
+  Odd { why: String }
+}
+fn hear(mut w: Work, system: String, prompt: String, most: Int): Heard {
+  const said = complete(mut w, system, prompt, most) ?> { Ok(v) => v, Err(e) => { return if e.message.contains("context_overflow") { Odd { why: e.message } } else { Down { why: e.message } } } }
+  return if said.get("message").map(m => text_at(m, "stop_reason")) == Some("length") { Odd { why: "judge reply truncated" } } else { Reply { text: reply_text(said) } }
+}
+/// From the first `{` to the last `}`, since models put prose or fences around it.
+fn object_in(text: String): Json throws Refused {
+  const m = text.find_match(r"\{[\s\S]*\}") ?> { Some(m) => m, None => throw Refused { why: "judge reply has no JSON object" } }
+  return json_in(m.text).filter(j => is_object(j)) ?> { Some(j) => j, None => throw Refused { why: "unparseable judge reply: it is no JSON" } }
+}
+fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }
+
+test "the automatic model" {
+  const openai: Json = { id: "openai", available: false, configured: true, credential_env_var: "K", default_model: "gpt" }
+  const llama: Json = { id: "llamacpp", available: true, configured: true, credential_env_var: null, default_model: "nomic-embed-text" }
+  const keyless: Json = { id: "anthropic", available: true, configured: false, credential_env_var: "A", default_model: "claude" }
+  const codex: Json = { id: "openai-codex", available: true, configured: false, credential_env_var: null, default_model: "codex" }
+  expect automatic_model([openai, llama, keyless, codex], []) == { model: Some("openai-codex::codex"), why: "provider_default" }
+  expect automatic_model([openai, llama, keyless], [{ provider: "anthropic", id: "claude" }, { provider: "llamacpp", id: "chat-8B" }]) == { model: Some("llamacpp::chat-8B"), why: "first_listed_model" }
+  const none: Json = { id: "a", available: true, configured: true }
+  const second: Json = { id: "a-b", available: true, configured: true }
+  expect automatic_model([second, none], [{ provider: "a-b", id: "c" }, { provider: "a", id: "z" }]).model == Some("a::z")
+  expect automatic_model([keyless, llama], []).why == "no usable model: anthropic is not configured (A); llamacpp defaults to nomic-embed-text, not a chat model, and lists no chat model; set llm_model"
+}

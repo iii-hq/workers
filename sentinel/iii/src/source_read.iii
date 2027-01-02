@@ -1,0 +1,50 @@
+// The code of a worker that failed, for an investigation of several problems: one file within the project that is mapped to a member's
+// worker. Nothing that the agent or its profile says can name another folder.
+
+const SOURCE_KINDS = ["rs", "ts", "tsx", "js", "jsx", "py", "go", "java", "kt", "swift", "c", "h", "cpp", "cs", "rb", "md", "toml"]
+const SOURCE_BYTES = 262144
+const ANSWER_BYTES = 12000
+type SourceReadResponse = { group_id: String, path: String, content: String, line_from: Int, truncated: Bool, redactions: Int }
+
+fn read_source(group_id: String, path: String, line_from: Int?, line_to: Int?): SourceReadResponse throws Refusal {
+  const session_id = filled(asking_agent()) ?> { Some(s) => s, None => throw NoInvestigation { why: "source reads require invocation session identity" } }
+  const i = investigation_of_chat(session_id)? ?> { Some(i) => i, None => throw NoInvestigation { why: "unknown investigation session" } }
+  if !is_investigation_session(session_id) || !members_of(i.id)?.contains(group_id) { throw NotThisGroup { why: "source read is not an authorized member" } }
+  const worker = query("SELECT service_name FROM sentinel_groups WHERE id = ?", [group_id]).first().then(r => word_of(r, "service_name")) ?> { Some(w) => w, None => throw NotFound { what: "member issue" } }
+  const c = settings()
+  const project = project_of(c, worker) ?> { Some(p) => p, None => throw NoEvidence { why: "source_unavailable: no authorized Sentinel project mapping" } }
+  const from = line_from.or(1)
+  const to = line_to.or(from + 199)
+  if from < 1 || to < from || to - from >= 200 || from > 100000 { throw InvalidRequest { why: "source window must be 1..200 lines" } }
+  const text = source_text(project.path, path)?
+  const safe = redact_source(redactor_of(c), text) ?> { Ok(s) => s, Err(e) => throw NoEvidence { why: e.message } }
+  const content = safe.text.lines().slice(min(from - 1, safe.text.lines().len()), min(to, safe.text.lines().len())).join("\n")
+  return { group_id, path, content: content.take(ANSWER_BYTES), line_from: from, truncated: content.len() > ANSWER_BYTES, redactions: safe.hits }
+}
+fn not_a_source(): Refusal = NoEvidence { why: "source_unavailable: path must be a regular non-symlink file inside its mapped project" }
+fn has_source_name(path: String): Bool {
+  if path == "" || path.len() > 1024 || path.contains("\u{0}") || path.starts_with("/") { return false }
+  const parts = path.split("/").filter(p => p != "")
+  const last = parts.last().or("")
+  return !parts.any(p => p.starts_with(".")) && last.contains(".") && SOURCE_KINDS.contains(last.split(".").last().or(""))
+}
+/// A file larger than this is refused whole: its beginning can't say whether a key ends after it.
+/// No folder on the way may be a link. Each is looked at before the file is opened, and not as it is opened: who can write in the project
+/// could put a link there in between. See gaps/sentinel.md.
+fn source_text(root: String, path: String): String throws Refusal {
+  if !has_source_name(path) { throw not_a_source() }
+  let at = Disk.at(root.replace_match(r"^/+", m => "")).real() ?> { Ok(f) => f, Err(_) => throw not_a_source() }
+  const parts = path.split("/").filter(p => p != "")
+  for i in 0..parts.len() {
+    at = at.at(parts[i])
+    const info = at.info() ?> { Ok(Some(x)) => x, _ => throw not_a_source() }
+    if i + 1 < parts.len() && info.kind != Folder || i + 1 == parts.len() && info.kind != Plain { throw not_a_source() }
+  }
+  const bytes = at.read_part(0, SOURCE_BYTES + 1) ?> { Ok(b) => b, Err(_) => throw NoEvidence { why: "source_unavailable: cannot read file" } }
+  if bytes.len() > SOURCE_BYTES { throw NoEvidence { why: "source_unavailable: file exceeds safe whole-file redaction limit (262144 bytes)" } }
+  return bytes.text() ?> { Some(t) => t, None => throw NoEvidence { why: "source_unavailable: non-UTF8 or oversized character boundary" } }
+}
+test "only a source file within the project has a name that is taken" {
+  expect ["src/a.rs", "a//b.ts", "README.md"].all(p => has_source_name(p))
+  expect !["", "/etc/a.rs", "../a.rs", "src/../a.rs", ".env", "a/.git/x.rs", "a", "a.pem", "src/.hidden.rs"].any(p => has_source_name(p))
+}

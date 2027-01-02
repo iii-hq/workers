@@ -1,0 +1,324 @@
+type Whole = Int where it >= 0
+
+/// Message role discriminator.
+enum Role {
+  User "user",
+  Assistant "assistant",
+  FunctionResult "function_result",
+  Custom "custom",
+}
+/// Why an assistant message stopped generating.
+enum StopReason {
+  End "end",
+  Length "length",
+  FunctionCall "function_call",
+  Aborted "aborted",
+  Error "error",
+}
+/// Coarse error classification carried by failed assistant messages.
+enum ErrorKind {
+  AuthExpired "auth_expired",
+  RateLimited "rate_limited",
+  ContextOverflow "context_overflow",
+  Transient "transient",
+  Permanent "permanent",
+}
+/// Token / cost accounting reported by providers.
+type Usage = {
+  input: Whole?,
+  output: Whole?,
+  cache_read: Whole?,
+  cache_write: Whole?,
+  reasoning: Whole?,
+  cost_usd: Float?,
+  ..
+}
+
+/// The atomic unit of message content. A message's `content` is an ordered array of these.
+enum ContentBlock by "type" {
+  Text "text" {
+    text: String,
+    ..
+  }
+  Image "image" {
+    /// MIME type, e.g. `image/png`.
+    mime: String,
+    /// Base64-encoded image bytes. Empty when the reader asked for `include_image_data: false` and the block carries an `attachment_id`: the original is then one `session::get-attachment` away.
+    data: String,
+    /// The stored original this inline copy was made from, when the writer also parked it with `session::put-attachment`. Lets a transcript reader skip the inline bytes and fetch them lazily; model-bound consumers ignore it.
+    attachment_id: String?,
+    ..
+  }
+  /// Reference to an attachment kept in the session's attachment store (`session::put-attachment` / `session::get-attachment`). The bytes are never inline; consumers that hand content to a model drop this block and rely on the text expansion that travels beside it.
+  Attached "file" {
+    /// Id returned by `session::put-attachment`.
+    attachment_id: String,
+    /// Original filename.
+    name: String,
+    /// MIME type, e.g. `application/pdf`.
+    mime: String,
+    /// Original byte length.
+    size: Int,
+    ..
+  }
+  Thinking "thinking" {
+    text: String,
+    signature: String?,
+    ..
+  }
+  FunctionCall "function_call" {
+    /// Unique per call, echoed by the result.
+    id: String,
+    /// The iii function id to invoke.
+    function_id: String,
+    /// Model-produced arguments (JSON).
+    arguments: Json??,
+    ..
+  }
+  FunctionResult "function_result" {
+    function_call_id: String,
+    content: ContentBlock[],
+    is_error: Bool?,
+    ..
+  }
+}
+
+/// The canonical transcript message union, discriminated by `role`.
+enum AgentMessage by "role" {
+  User "user" {
+    content: ContentBlock[],
+    /// Milliseconds since epoch.
+    timestamp: Int,
+    ..
+  }
+  Assistant "assistant" {
+    content: ContentBlock[],
+    stop_reason: StopReason,
+    /// Provider's raw finish reason, passed through untouched.
+    native_stop_reason: String?,
+    error_message: String?,
+    error_kind: ErrorKind?,
+    /// Report-and-continue notices (e.g. dropped unsupported param).
+    warnings: String[]?,
+    usage: Usage?,
+    /// The AGENT worker that produced this turn (`claude-code`, `pi`), when one says so. Distinct from `provider`, which names who served the model: two agents can run the same model, and a reader given only a model cannot tell which agent answered. Optional, because the harness's own turns have no agent worker to name.
+    agent: String?,
+    /// The reply is still streaming: `stop_reason` is a placeholder until the final write sets the real one and clears this flag. A streaming message whose turn is no longer running was abandoned mid-stream (the writer failed or crashed before its final write).
+    streaming: Bool?,
+    model: String,
+    provider: String,
+    /// Milliseconds since epoch.
+    timestamp: Int,
+    ..
+  }
+  FunctionResult "function_result" {
+    /// Echoes the `function_call` block id this result answers.
+    function_call_id: String,
+    function_id: String,
+    content: ContentBlock[],
+    /// Opaque structured payload kept alongside the rendered content.
+    details: Json??,
+    is_error: Bool?,
+    /// Milliseconds since epoch.
+    timestamp: Int,
+    ..
+  }
+  /// Escape hatch for app-specific transcript items (system notices, UI markers, attachments, ...).
+  Custom "custom" {
+    /// App-defined discriminator.
+    custom_type: String,
+    content: ContentBlock[],
+    display: String?,
+    details: Json?,
+    /// Milliseconds since epoch.
+    timestamp: Int,
+    ..
+  }
+}
+
+/// A message as it is kept and answered: the fields of its role, as `AgentMessage` has them.
+type Message = {
+  role: Role,
+  content: ContentBlock[],
+  /// Milliseconds since epoch.
+  timestamp: Int,
+  stop_reason: StopReason?,
+  /// Provider's raw finish reason, passed through untouched.
+  native_stop_reason: String?,
+  error_message: String?,
+  error_kind: ErrorKind?,
+  /// Report-and-continue notices (e.g. dropped unsupported param).
+  warnings: String[]?,
+  usage: Usage?,
+  /// The AGENT worker that produced this turn, when one says so.
+  agent: String?,
+  /// The reply is still streaming: `stop_reason` is a placeholder until the final write sets the real one and clears this flag.
+  streaming: Bool?,
+  model: String?,
+  provider: String?,
+  /// Echoes the `function_call` block id this result answers.
+  function_call_id: String?,
+  function_id: String?,
+  /// Opaque structured payload kept alongside the rendered content.
+  details: Json??,
+  is_error: Bool?,
+  /// App-defined discriminator of a `custom` message.
+  custom_type: String?,
+  display: String?,
+  ..
+}
+
+/// Bookkeeping payload of a `kind: "custom"` session entry.
+type CustomPayload = {
+  /// App-defined discriminator (e.g. `"compaction"`).
+  custom_type: String,
+  /// Opaque app data.
+  data: Json??,
+  ..
+}
+
+/// Metadata of one stored attachment. The bytes live in the session's attachment store (`session::get-attachment`), never inline in the transcript: a message references them through a `file` block carrying the same `attachment_id`.
+type AttachmentMeta = {
+  /// Store-generated id (`a_<uuid>`), unique within the session.
+  attachment_id: String,
+  session_id: String,
+  /// Original filename, as uploaded.
+  name: String,
+  /// MIME type, as uploaded (`application/octet-stream` when unknown).
+  mime: String,
+  /// Decoded byte length.
+  size: Int,
+  /// Lowercase hex SHA-256 of the bytes.
+  sha256: String,
+  /// Milliseconds since epoch.
+  created_at: Int,
+  ..
+}
+
+enum EntryKind { MessageEntry "message", CustomEntry "custom" }
+/// The entry envelope giving each stored item identity, ordering and a parent link (used for forking): `message` is there for the kind `message`, `custom_type` and `data` for the kind `custom`, which is bookkeeping about the conversation (e.g. the harness's compaction record).
+type SessionEntry = {
+  kind: EntryKind,
+  id: String,
+  parent_id: String??,
+  /// Milliseconds since epoch (entry creation time).
+  timestamp: Int,
+  /// Starts at 0; increments on every content update.
+  revision: Int?,
+  /// Opaque writer-supplied correlation (e.g. `{ turn_id }`).
+  origin: Map<String, Json>?,
+  message: Message?,
+  custom_type: String?,
+  data: Json??,
+  ..
+}
+
+/// Coarse session lifecycle status, rendered directly by consumers.
+enum SessionStatus {
+  Idle "idle",
+  Working "working",
+  Done "done",
+  Error "error",
+}
+/// Who a session is for. `user` (the default) is a human-facing chat — what the console lists by default; `automation` is a machine-driven run; `e2e` is a session created by an end-to-end suite (harness-e2e). Consumers filter on it (`session::list` `kinds`); the store never changes behaviour on it.
+enum SessionKind {
+  User "user",
+  Automation "automation",
+  E2e "e2e",
+}
+
+/// A session's metadata record.
+type SessionMeta = {
+  session_id: String,
+  title: String,
+  description: String,
+  status: SessionStatus,
+  /// Short lifecycle detail retained on `working`, `done`, and `error`.
+  status_reason: String?,
+  /// Who the session is for (`user` by default, `automation`, `e2e`). Fixed at creation — `session::set-meta` never changes it. Records written before this field existed read back as `user`.
+  kind: SessionKind?,
+  /// The harness that runs the session: the agent loop, its tools and its sign-in. `iii` is the harness worker's own loop; an agent worker that runs sessions names itself (`claude-code`). Set at creation and changed only by `session::set-harness` (harness::switch, between turns); `session::fork` copies the current value. Absent on records written before this field existed and on sessions created without one: such a session runs in the harness its `metadata.agent` names, else in `iii` (what `session::list` `harnesses` matches on).
+  harness: String?,
+  /// App-defined; the tenancy hook (e.g. `{ "owner": "u_1" }`) that `session::list` filters on and every session event carries as `session_metadata`.
+  metadata: Map<String, Json>?,
+  /// Source session id when created by `session::fork`.
+  forked_from: String?,
+  /// Unsent composer input parked on the session (`session::set-draft`), so a client reload restores what the user was typing. Never set by `session::set-meta`; absent when nothing is parked.
+  draft: String?,
+  /// Attachments parked with the draft (`session::set-draft` `attachment_ids`), resolved to their stored metadata so a client can rebuild the composer's chips and fetch the bytes back. Absent when none are parked; never copied by `session::fork`.
+  draft_attachments: AttachmentMeta[]?,
+  /// Milliseconds since epoch.
+  created_at: Int,
+  /// Milliseconds since epoch.
+  updated_at: Int,
+  /// Number of `kind: "message"` entries (custom entries are bookkeeping and not counted).
+  message_count: Int,
+  ..
+}
+
+/// Which sessions `session::list` and `session::search` keep by archive state: `exclude` leaves out every session that counts as archived, `only` keeps only those, `any` (the default) keeps every session. A session counts as archived when it or an ancestor (followed through `metadata.parent_session_id`, else `metadata.side_chat_of`) has `metadata.archived_at`, so a sub-agent or a side chat of an archived conversation is archived with it.
+enum ArchivedFilter {
+  Exclude "exclude",
+  Only "only",
+  Any "any",
+}
+/// The disk space a conversation takes: its session and every session that has it as an ancestor (sub-agents, side chats), which is what deleting the conversation's tree frees.
+type SessionSize = {
+  /// `transcript_bytes + attachment_bytes`.
+  bytes: Int,
+  /// The length of each session log of the tree as stored, superseded records included.
+  transcript_bytes: Int,
+  /// The size on disk of every attachment file of the tree (data and sidecar).
+  attachment_bytes: Int,
+  /// Sessions in the tree, the conversation itself included.
+  sessions: Int,
+}
+
+fn nullable<T>(x: T?): T?? = Some(x)
+fn metas_kind(m: SessionMeta): SessionKind = m.kind.or(User)
+
+/// The harness that runs the session: what was recorded, else `metadata.agent`, which agent workers wrote before the field existed, else `iii`.
+fn harness_of(m: SessionMeta): String = m.harness.filter(h => h != "").or(word_in(m, "agent").or("iii"))
+/// A metadata field that is a text with something in it.
+fn word_in(m: SessionMeta, key: String): String? = m.metadata.then(all => all.get(key)).then(v => v.string()).filter(v => v != "")
+fn has_key(m: SessionMeta, key: String): Bool = m.metadata.map(all => all.has(key)).or(false)
+
+fn is_message(e: SessionEntry): Bool = e.kind == MessageEntry
+fn parent_of_entry(e: SessionEntry): String? = e.parent_id.or(None)
+
+/// A message as it is stored: what the original writes even when it was left out is there.
+fn kept(m: AgentMessage): Message {
+  const j: Json = m
+  return normal(j.read<Message>().or(Message { role: User, content: [], timestamp: 0 }))
+}
+fn normal(m: Message): Message {
+  const content = m.content.map(b => normal_block(b))
+  return m.role ?> {
+    FunctionResult => { ..m, content, details: Some(m.details.or(None)), is_error: Some(m.is_error.or(false)) }
+    Assistant => { ..m, content, streaming: m.streaming.filter(s => s) }
+    _ => { ..m, content }
+  }
+}
+fn normal_block(b: ContentBlock): ContentBlock throws Never = b ?> {
+  FunctionCall { id, function_id, arguments } => FunctionCall { id, function_id, arguments: Some(arguments.or(None)) }
+  FunctionResult { function_call_id, content, is_error } => FunctionResult { function_call_id, content: content.map(c => normal_block(c)), is_error }
+  other => other
+}
+fn payload_of(e: SessionEntry): CustomPayload = { custom_type: e.custom_type.or(""), data: Some(e.data.or(None)) }
+
+/// Each `attachment_id` that the blocks name, once and in their order: `file` blocks, and images with a stored original.
+fn attachment_ids(blocks: ContentBlock[]): String[] throws Never = blocks.flat_map(b => b ?> {
+  Attached { attachment_id } => [attachment_id]
+  Image { attachment_id: Some(id) } => [id]
+  FunctionResult { content } => attachment_ids(content)
+  _ => []
+}).unique()
+/// Without the inline bytes of each image that can be fetched by its `attachment_id`.
+fn without_images(blocks: ContentBlock[]): ContentBlock[] throws Never = blocks.map(b => b ?> {
+  Image { mime, data: _, attachment_id: Some(id) } => Image { mime, data: "", attachment_id: Some(id) }
+  FunctionResult { function_call_id, content, is_error } => FunctionResult { function_call_id, content: without_images(content), is_error }
+  other => other
+})
+fn file_block(a: AttachmentMeta): ContentBlock = Attached { attachment_id: a.attachment_id, name: a.name, mime: a.mime, size: a.size }
+
+fn id_of(kind: String): String = "${kind}_${uuid().replace("-", "")}"

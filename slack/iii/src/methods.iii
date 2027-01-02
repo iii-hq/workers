@@ -1,0 +1,542 @@
+// Slack's methods as functions of the mesh: each one takes what Slack takes, and gives what Slack says.
+//
+// The Rust worker hands on any field that it does not know. Here each one that Slack documents has its name, and a field that
+// nobody knows is refused instead of being dropped: `slack::call` takes those.
+
+
+// ── messages
+
+/// Post a message to a channel, DM, or thread.
+export fn chat_post_message as "chat::post-message"(
+  /// Channel, DM, or user id to post to (e.g. `C0123ABC` or `U0123ABC`).
+  channel: String,
+  text: String?,
+  /// Block Kit blocks (array). Mutually exclusive with `markdown_text`.
+  blocks: Json?,
+  /// Markdown body (≤12000 chars). Mutually exclusive with `blocks`/`text`.
+  markdown_text: String?,
+  /// Parent message ts to reply in a thread.
+  thread_ts: String?,
+  as_user: Bool?,
+  attachments: Json?,
+  icon_emoji: String?,
+  icon_url: String?,
+  username: String?,
+  link_names: Bool?,
+  metadata: Json?,
+  mrkdwn: Bool?,
+  parse: String?,
+  reply_broadcast: Bool?,
+  unfurl_links: Bool?,
+  unfurl_media: Bool?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "chat.postMessage", { channel, text, blocks, markdown_text, thread_ts, as_user, attachments, icon_emoji, icon_url, username, link_names, metadata, mrkdwn, parse, reply_broadcast, unfurl_links, unfurl_media })
+/// Edit an existing message by ts.
+export fn chat_update as "chat::update"(
+  channel: String,
+  /// ts of the message to edit.
+  ts: String,
+  text: String?,
+  blocks: Json?,
+  markdown_text: String?,
+  as_user: Bool?,
+  attachments: Json?,
+  file_ids: Json?,
+  link_names: Bool?,
+  metadata: Json?,
+  parse: String?,
+  reply_broadcast: Bool?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "chat.update", { channel, ts, text, blocks, markdown_text, as_user, attachments, file_ids, link_names, metadata, parse, reply_broadcast })
+/// Delete a message by ts.
+export fn chat_delete as "chat::delete"(
+  channel: String,
+  ts: String,
+  /// Slack's own `chat.delete` parameter, passed through unchanged (to choose the token, use `use_user_token`).
+  as_user: Bool?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "chat.delete", { channel, ts, as_user })
+/// Post a message visible only to one user.
+export fn chat_post_ephemeral as "chat::post-ephemeral"(
+  channel: String,
+  /// User who will see the ephemeral message.
+  user: String,
+  text: String?,
+  blocks: Json?,
+  thread_ts: String?,
+  markdown_text: String?,
+  as_user: Bool?,
+  attachments: Json?,
+  icon_emoji: String?,
+  icon_url: String?,
+  username: String?,
+  link_names: Bool?,
+  parse: String?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "chat.postEphemeral", { channel, user, text, blocks, thread_ts, markdown_text, as_user, attachments, icon_emoji, icon_url, username, link_names, parse })
+/// Schedule a message to post at a future time.
+export fn chat_schedule_message as "chat::schedule-message"(
+  channel: String,
+  /// Unix epoch seconds to post at.
+  post_at: Int,
+  text: String?,
+  blocks: Json?,
+  thread_ts: String?,
+  markdown_text: String?,
+  as_user: Bool?,
+  attachments: Json?,
+  link_names: Bool?,
+  metadata: Json?,
+  parse: String?,
+  reply_broadcast: Bool?,
+  unfurl_links: Bool?,
+  unfurl_media: Bool?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "chat.scheduleMessage", { channel, post_at, text, blocks, thread_ts, markdown_text, as_user, attachments, link_names, metadata, parse, reply_broadcast, unfurl_links, unfurl_media })
+/// Get a permalink URL for a message.
+export fn chat_get_permalink as "chat::get-permalink"(
+  channel: String,
+  message_ts: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "chat.getPermalink", { channel, message_ts })
+
+// ── conversations
+
+/// List channels/DMs the bot can see.
+export fn conversations_list as "conversations::list"(
+  /// Comma-separated types: `public_channel,private_channel,mpim,im`.
+  types: String?,
+  limit: U32?,
+  cursor: String?,
+  exclude_archived: Bool?,
+  team_id: String?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "conversations.list", { types, limit, cursor, exclude_archived, team_id })
+/// Get metadata for one conversation.
+export fn conversations_info as "conversations::info"(
+  channel: String,
+  include_locale: Bool?,
+  include_num_members: Bool?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "conversations.info", { channel, include_locale, include_num_members })
+/// Fetch a conversation's message history.
+export fn conversations_history as "conversations::history"(
+  channel: String,
+  limit: U32?,
+  cursor: String?,
+  oldest: String?,
+  latest: String?,
+  inclusive: Bool?,
+  include_all_metadata: Bool?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "conversations.history", { channel, limit, cursor, oldest, latest, inclusive, include_all_metadata })
+/// Fetch the replies in a thread.
+export fn conversations_replies as "conversations::replies"(
+  channel: String,
+  /// Parent thread ts.
+  ts: String,
+  limit: U32?,
+  cursor: String?,
+  oldest: String?,
+  latest: String?,
+  inclusive: Bool?,
+  include_all_metadata: Bool?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "conversations.replies", { channel, ts, limit, cursor, oldest, latest, inclusive, include_all_metadata })
+/// Create a channel.
+export fn conversations_create as "conversations::create"(
+  name: String,
+  is_private: Bool?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "conversations.create", { name, is_private })
+/// Invite users to a channel.
+export fn conversations_invite as "conversations::invite"(
+  channel: String,
+  /// Comma-separated user ids.
+  users: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "conversations.invite", { channel, users })
+/// Join a public channel.
+export fn conversations_join as "conversations::join"(
+  channel: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "conversations.join", { channel })
+/// List member ids of a conversation.
+export fn conversations_members as "conversations::members"(
+  channel: String,
+  limit: U32?,
+  cursor: String?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "conversations.members", { channel, limit, cursor })
+/// Open a direct message (DM) or group DM channel with users.
+export fn conversations_open as "conversations::open"(
+  /// Comma-separated user ids to open a DM/MPIM with.
+  users: String?,
+  channel: String?,
+  prevent_creation: Bool?,
+  return_im: Bool?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "conversations.open", { users, channel, prevent_creation, return_im })
+/// Set a channel topic.
+export fn conversations_set_topic as "conversations::set-topic"(
+  channel: String,
+  topic: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "conversations.setTopic", { channel, topic })
+/// Set a channel purpose.
+export fn conversations_set_purpose as "conversations::set-purpose"(
+  channel: String,
+  purpose: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "conversations.setPurpose", { channel, purpose })
+/// Archive a channel.
+export fn conversations_archive as "conversations::archive"(
+  channel: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "conversations.archive", { channel })
+
+// ── reactions, pins and bookmarks
+
+/// Add an emoji reaction to a message.
+export fn reactions_add as "reactions::add"(
+  channel: String,
+  /// Message ts to react to.
+  timestamp: String,
+  /// Emoji name without colons (e.g. `thumbsup`).
+  name: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "reactions.add", { channel, timestamp, name })
+/// Remove an emoji reaction from a message.
+export fn reactions_remove as "reactions::remove"(
+  channel: String,
+  /// Message ts to react to.
+  timestamp: String,
+  /// Emoji name without colons (e.g. `thumbsup`).
+  name: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "reactions.remove", { channel, timestamp, name })
+/// Get reactions on a message.
+export fn reactions_get as "reactions::get"(
+  channel: String,
+  timestamp: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "reactions.get", { channel, timestamp })
+/// Pin a message to a channel.
+export fn pins_add as "pins::add"(
+  channel: String,
+  /// Message ts to pin/unpin.
+  timestamp: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "pins.add", { channel, timestamp })
+/// List a channel's pinned items.
+export fn pins_list as "pins::list"(
+  channel: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "pins.list", { channel })
+/// Add a bookmark to a channel.
+export fn bookmarks_add as "bookmarks::add"(
+  channel_id: String,
+  title: String,
+  /// Bookmark type, e.g. `link`.
+  type: String,
+  link: String?,
+  emoji: String?,
+  entity_id: String?,
+  access_level: String?,
+  parent_id: String?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "bookmarks.add", { channel_id, title, type, link, emoji, entity_id, access_level, parent_id })
+
+// ── files and people
+
+/// Get metadata for a file.
+export fn files_info as "files::info"(
+  file: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "files.info", { file })
+/// List files visible to the bot.
+export fn files_list as "files::list"(
+  channel: String?,
+  user: String?,
+  count: U32?,
+  page: U32?,
+  show_files_hidden_by_limit: Bool?,
+  team_id: String?,
+  ts_from: Json?,
+  ts_to: Json?,
+  types: String?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "files.list", { channel, user, count, page, show_files_hidden_by_limit, team_id, ts_from, ts_to, types })
+/// List workspace users.
+export fn users_list as "users::list"(
+  limit: U32?,
+  cursor: String?,
+  include_locale: Bool?,
+  team_id: String?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "users.list", { limit, cursor, include_locale, team_id })
+/// List the conversations a user is a member of (the token's own user by default).
+export fn users_conversations as "users::conversations"(
+  /// Comma-separated types: `public_channel,private_channel,mpim,im` (default `public_channel`).
+  types: String?,
+  exclude_archived: Bool?,
+  limit: U32?,
+  cursor: String?,
+  /// Whose conversations to list; default the token's own user (with a user token, the person; with a bot token, the bot).
+  user: String?,
+  team_id: String?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "users.conversations", { types, exclude_archived, limit, cursor, user, team_id })
+/// Get a Slack user's account details: name, timezone, team, and admin/bot flags.
+export fn users_info as "users::info"(
+  user: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "users.info", { user })
+/// Look up a Slack workspace user by their email address.
+export fn users_lookup_by_email as "users::lookup-by-email"(
+  email: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "users.lookupByEmail", { email })
+/// Get a user's profile fields: display name, title, phone, and status.
+export fn users_profile_get as "users::profile-get"(
+  user: String?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "users.profile.get", { user })
+/// Search messages in the workspace by keyword. Requires a configured user_token.
+export fn search_messages as "search::messages"(
+  query: String,
+  sort: String?,
+  count: U32?,
+  cursor: String?,
+  highlight: Bool?,
+  page: U32?,
+  sort_dir: String?,
+  team_id: String?,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_with(credentials_in(settings(), "search.messages", workspace, UserToken), "search.messages", { query, sort, count, cursor, highlight, page, sort_dir, team_id })
+
+// ── views and assistant threads
+
+/// Open a Block Kit modal.
+export fn views_open as "views::open"(
+  /// Interaction trigger_id (expires ~3s after the interaction).
+  trigger_id: String,
+  /// Block Kit view object.
+  view: Json,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "views.open", { trigger_id, view })
+/// Publish the App Home tab for a user.
+export fn views_publish as "views::publish"(
+  user_id: String,
+  /// Block Kit view of type `home`.
+  view: Json,
+  hash: String?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "views.publish", { user_id, view, hash })
+/// Update an open view.
+export fn views_update as "views::update"(
+  view: Json,
+  view_id: String?,
+  external_id: String?,
+  hash: String?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "views.update", { view, view_id, external_id, hash })
+/// Push a new modal onto the stack.
+export fn views_push as "views::push"(
+  trigger_id: String,
+  view: Json,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "views.push", { trigger_id, view })
+/// Set the assistant-thread status (the thinking indicator).
+export fn assistant_set_status as "assistant::set-status"(
+  channel_id: String,
+  thread_ts: String,
+  /// Status text, e.g. `"is thinking..."`. Empty string clears it.
+  status: String,
+  loading_messages: String[]?,
+  icon_emoji: String?,
+  icon_url: String?,
+  username: String?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+): Json throws Failed = slack_as({ workspace, use_user_token }, "assistant.threads.setStatus", { channel_id, thread_ts, status, loading_messages, icon_emoji, icon_url, username })
+/// Set the assistant-thread title.
+export fn assistant_set_title as "assistant::set-title"(
+  channel_id: String,
+  thread_ts: String,
+  title: String,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "assistant.threads.setTitle", { channel_id, thread_ts, title })
+type SuggestedPrompt = {
+  /// Clickable label shown to the user.
+  title: String,
+  /// Text sent to the assistant when the prompt is clicked.
+  message: String,
+  ..
+}
+/// Set suggested prompts for an assistant thread (≤4).
+export fn assistant_set_suggested_prompts as "assistant::set-suggested-prompts"(
+  channel_id: String,
+  thread_ts: String,
+  /// Up to 4 prompts.
+  prompts: SuggestedPrompt[],
+  title: String?,
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "assistant.threads.setSuggestedPrompts", { channel_id, thread_ts, prompts, title })
+
+// ── any other
+
+/// Check a token and return the identity it acts as (auth.test): the bot's, or the user's with use_user_token, in the default or the named workspace.
+export fn auth_test as "auth::test"(
+  /// Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)
+  use_user_token: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token }, "auth.test", {})
+/// Call any Slack Web API method by name with arbitrary params (escape hatch).
+export fn any_method as "call"(
+  /// Slack Web API method name, e.g. `chat.postMessage`, `team.info`.
+  method: String,
+  /// Method params object (defaults to `{}`).
+  params: Json?,
+  /// Use the configured user token (`xoxp-`) instead of the bot token. With no `bot_token` configured, the user token is used either way.
+  as_user: Bool = false,
+  /// The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  ..
+): Json throws Failed = slack_as({ workspace, use_user_token: as_user }, method, params.or({}))

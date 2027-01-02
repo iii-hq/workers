@@ -1,0 +1,14 @@
+iii: v1
+name: provider-deepseek
+language: iii
+edition: 1
+functions: provider::deepseek
+license: Apache-2.0
+tags: [llm, deepseek, chat-completions, provider]
+description: DeepSeek Chat Completions provider worker; implements provider::deepseek::stream and provider::deepseek::refresh_models behind llm-router.
+scripts:
+  build: iiic build .
+  start: ./build/provider-deepseek
+dependencies:
+  state: "latest"
+  llm-router: "latest"

@@ -1,0 +1,134 @@
+// The answer that the router asks for.
+
+/// Stream a Command Code completion using the model's required native dialect and relay AssistantMessageEvent frames to writer_ref.
+export fn stream(
+  writer_ref: Sink<Frame>,
+  /// Stable conversation identity for provider cache affinity.
+  session_id: String?,
+  system_prompt: String?,
+  /// Ordered sections behind `system_prompt` (always forwarded alongside the flat string, which equals the sections joined with "\n\n").
+  system_sections: Section[]?,
+  cache_intent: Json?,
+  model: String,
+  messages: Message[],
+  tools: Callable[]?,
+  response_format: ReplyAs?,
+  thinking_level: Level?,
+  max_output_tokens: Int?,
+  provider_options: Json?,
+  model_meta: Known?,
+  resolution_key: String?,
+  /// Send this call only to an endpoint on this machine, and fail it otherwise (`provider_scaffold::http::require_local`).
+  local_only: Bool?,
+  ..
+): { ok: Bool } metadata { internal: true } throws Refusal misread (why) => InvalidRequest { why: "bad ProviderStreamInput: ${why}" } {
+  // Before the first wait: it can be stopped while it is still being prepared.
+  using run = begin(resolution_key) then finish(run)
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad ProviderStreamInput: ${why}" }, None => {} }
+  conclude(writer_ref, answer(run, writer_ref, { model, prompt: system_prompt.or(""), messages, tools: tools.or([]), response_format, level: thinking_level }, max_output_tokens, local_only.or(false)))
+  return { ok: true }
+}
+type Asked = { model: String, prompt: String, messages: Message[], tools: Callable[], response_format: ReplyAs?, level: Level? }
+const NOTHING_SAID = "refusing to call Command Code with an empty messages array"
+
+/// Prepares the call, and lets it run. What it gives is the last frame, and None when nobody wants one any more.
+fn answer(run: Run, out: Sink<Frame>, x: Asked, most: Int?, here_only: Bool): Frame? {
+  if x.messages.is_empty() { return Some(refused(x.model, Permanent, NOTHING_SAID)) }
+  const a = access_for(x.model, most, here_only) ?> { Ok(a) => a, Err(CannotAsk { last }) => { return Some(last) } }
+  let warnings = if x.level == None { [] } else { ["thinking_level ignored: the Command Code catalog does not report a portable reasoning-control capability"] }
+  const body = body_of(x, a.max_tokens.or(MOST_TOKENS), mut warnings) ?> { Some(b) => b, None => { return Some(refused(x.model, Permanent, NOTHING_SAID)) } }
+  if is_stopped(run) { return None }
+  const q = asking(out, x.model, a, body, warnings)
+  return relay(run, Ask { ..q, url: route(a.url, if is_claude(x.model) { "messages" } else { "chat/completions" }) })
+}
+
+type ClaudeBody = { model: String, max_tokens: Int, messages: Turn[], stream: Bool, tools: ClaudeTool[]?, system: String? }
+type ChatBody = { model: String, max_tokens: Int, messages: Row[], stream: Bool, stream_options: { include_usage: Bool }, tools: Tool[]?, response_format: Json? }
+/// None when nothing of the conversation can be sent.
+fn body_of(x: Asked, most: Int, mut warnings: String[]): Json? {
+  const model = own_id(x.model)
+  if !is_claude(model) {
+    const messages = chat_rows(x.messages, x.prompt)
+    if messages.is_empty() { return None }
+    return Some(ChatBody { model, max_tokens: most, messages, stream: true, stream_options: { include_usage: true }, tools: tools_of(x.tools), response_format: x.response_format.map(format_of) })
+  }
+  let messages = turns_of(x.messages)
+  if without_last_reply(mut messages) { warnings.push("trailing partial assistant message dropped: Anthropic Messages does not support assistant prefill") }
+  if messages.is_empty() { return None }
+  if x.response_format != None { warnings.push("response_format ignored: Command Code's /messages route uses the native Anthropic schema") }
+  return Some(ClaudeBody { model, max_tokens: most, messages, stream: true, tools: claude_tools(x.tools), system: if x.prompt == "" { None } else { Some(x.prompt) } })
+}
+/// A schema is kept to the letter. Without one it is some object, and the caller's messages have to say `JSON`.
+fn format_of(r: ReplyAs): Json = r.schema ?> { Some(schema) => { type: "json_schema", json_schema: { name: "response", strict: true, schema } }, None => { type: "json_object" } }
+
+/// What a function gave, with its pictures, until the next message shows that no more comes.
+type Waiting = { row: Row, urls: String[] }
+/// The conversation as a chat completion has it. A call is answered by what stands between it and the next message, and what is
+/// left over there goes.
+fn chat_rows(all: Message[], prompt: String): Row[] {
+  let out: Row[] = if prompt == "" { [] } else { [{ role: "system", content: Some(prompt) }] }
+  let calls: String[] = []
+  let results: Waiting[] = []
+  for at in places(all) {
+    all[at] ?> {
+      FromUser { content } => {
+        out = out.concat(results_for(calls, mut results))
+        calls = []
+        out.push(row_of_user(content, as_it_is()))
+      }
+      FromModel { content, provider: _ } => {
+        out = out.concat(results_for(calls, mut results))
+        calls = called_in(all[at])
+        row_of_model(content, as_it_is()) ?> { Some(r) => { out.push(r) }, None => {} }
+      }
+      FromFunction { function_call_id, content, details } => { results.push({ row: row_of_result(function_call_id, said_by_function(content, details.or(null), as_it_is())), urls: data_urls(content) }) }
+      FromApp => {}
+    }
+  }
+  return out.concat(results_for(calls, mut results))
+}
+/// One row for each call, from the last result that is still there, and then what there is to see.
+fn results_for(calls: String[], mut results: Waiting[]): Row[] {
+  let out: Row[] = []
+  let shown: Shown[] = []
+  for id in calls {
+    results.indexed().filter(r => r.value.row.tool_call_id == Some(id)).last() ?> {
+      Some(r) => {
+        out.push(r.value.row)
+        if !r.value.urls.is_empty() { shown.push({ id, urls: r.value.urls }) }
+        results.remove(r.index)
+      }
+      None => { out.push(row_of_result(id, INTERRUPTED)) }
+    }
+  }
+  results.clear()
+  return if shown.is_empty() { out } else { out.concat([row_of_shown(shown)]) }
+}
+
+test "pictures of functions follow after all results of the turn" {
+  const rows = chat_rows(conversation([
+    { role: "assistant", provider: "x", content: [called("c1"), called("c2")] },
+    { role: "function_result", function_call_id: "c1", content: [{ type: "text", text: "shot" }, { type: "image", mime: "image/png", data: "QUJD" }], is_error: false },
+    { role: "user", content: [{ type: "text", text: "next" }] },
+  ]), "")
+  expect rows.map(r => r.role) == ["assistant", "tool", "tool", "user", "user"]
+  expect rows[1].content == Some("shot") && rows[2].content == Some(INTERRUPTED) && rows[4].content == Some("next")
+  expect rows[3].content?.items()[1].get("image_url")?.get("url") == Some("data:image/png;base64,QUJD")
+}
+fn called(id: String): Json = { type: "function_call", id, function_id: "shell::exec", arguments: {} }
+test "each model is asked in its own format" {
+  const x = Asked { model: "command-code/anthropic/claude-x", prompt: "be", messages: user_says([{ type: "text", text: "hi" }]), tools: [], response_format: Some({ type: "json" }) }
+  let warnings: String[] = []
+  const b = body_of(x, 5, mut warnings).or(null)
+  expect b == { model: "anthropic/claude-x", max_tokens: 5, messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], stream: true, system: "be" } && warnings.len() == 1
+  const c = body_of(Asked { ..x, model: "command-code/gpt" }, 5, mut warnings).or(null)
+  expect c.get("model") == Some("gpt") && c.get("messages")?.items().len() == 2 && c.get("response_format")?.get("type") == Some("json_object") && warnings.len() == 1
+}
+test "a chat answer: an empty usage is none, and the last word ends what is open" {
+  let a = answering("command-code/gpt", [])
+  expect on_block(mut a, "data: {\"choices\":[],\"usage\":{}}").is_empty() && said(a).usage == None
+  on_block(mut a, "data: {\"choices\":[{\"delta\":{\"reasoning\":\"hm\",\"content\":\"Hi\"}}],\"usage\":{\"prompt_tokens\":12,\"prompt_tokens_details\":{\"cached_tokens\":5}}}")
+  expect a.usage == Usage { input: Some(7), cache_read: Some(5) }
+  const end = on_block(mut a, "data: [DONE]")
+  expect end.len() == 3 && (end[0] ?> { TextEnd => true, _ => false })
+}

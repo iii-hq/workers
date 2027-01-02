@@ -1,0 +1,146 @@
+// A label turned into a project, a release or a milestone.
+
+enum ConvertInto { Project "project", Release "release", Milestone "milestone" }
+type Conversion = {
+  label: String,
+  into: ConvertInto,
+  id: String?,
+  name: String?,
+  project: String?,
+  description: String?,
+  target_at: String?,
+  /// Moves tickets that sit in another one too.
+  replace: Bool,
+  remove_label: Bool,
+  mark_released_if_done: Bool,
+}
+/// Ticket keys per outcome. A bucket says where a ticket was before the conversion; with `replace`, `in_other` tickets are
+/// moved all the same.
+type Buckets = { added: String[], already_here: String[], in_other: String[], deleted: String[] }
+enum Bucket { Added, AlreadyHere, InOther, Gone }
+enum Target {
+  Existing { id: String }
+  /// `project_id` is the project that a milestone is a step of; empty for the others.
+  New { name: String, description: String, target_at: String?, project_id: String }
+}
+type Sorted = { ticket: Ticket, bucket: Bucket }
+/// What a conversion would do, worked out without writing.
+type ConvertPlan = { target: Target, label: String, rows: Sorted[] }
+fn existing(t: Target): String? = t ?> { Existing { id } => Some(id), _ => None }
+fn keys_in(p: ConvertPlan, bucket: Bucket): String[] = p.rows.filter(r => r.bucket == bucket).map(r => r.ticket.key)
+fn buckets(p: ConvertPlan): Buckets = { added: p.keys_in(Added), already_here: p.keys_in(AlreadyHere), in_other: p.keys_in(InOther), deleted: p.keys_in(Gone) }
+
+fn refuse_archived(b: Board, project_id: String): Unit throws Refusal {
+  b.projects.get(project_id).filter(p => p.archived_at != None) ?> { Some(p) => throw refuse("project ${p.name} is archived; restore it before filing tickets under it"), None => {} }
+}
+fn milestone_target(b: Board, c: Conversion): Target throws Refusal {
+  trimmed(c.id) ?> { Some(r) => { return Existing { id: named_milestone(b, r, c.project)?.id } }, None => {} }
+  const name = trimmed(c.name) ?> { Some(n) => n, None => throw refuse("pass id (an existing milestone), or name and project (a milestone of that project to create, or reuse by name)") }
+  const said = trimmed(c.project) ?> { Some(p) => p, None => throw refuse("a milestone is a step of a project: pass the project (id or name) ${name} is in") }
+  const project = b.find_project(said) ?> { Some(p) => p.id, None => throw refuse("project not found: ${said}; kanban::project::list shows the ones there are") }
+  b.milestones_of(project).find(m => m.id == name || m.name.is_same_name(name)) ?> { Some(m) => { return Existing { id: m.id } }, None => {} }
+  return New { name: clean_milestone_name(b, project, name, None)?, description: clean_milestone_description(c.description)?, target_at: clean_day("target_at", c.target_at.or(""))?, project_id: project }
+}
+fn target_of(b: Board, c: Conversion): Target throws Refusal {
+  if c.into == ConvertInto.Milestone { return milestone_target(b, c) }
+  const is_release = c.into == ConvertInto.Release
+  const kind = if is_release { "release" } else { "project" }
+  const said = trimmed(c.id)
+  const name = trimmed(c.name)
+  const reference = if said != None { said } else { name }
+  if reference == None { throw refuse("pass id (an existing ${kind}) or name (${kind} to create, or reuse by name)") }
+  const found = if is_release { b.find_release(reference.or("")).map(r => r.id) } else { b.find_project(reference.or("")).map(p => p.id) }
+  found ?> { Some(id) => { return Existing { id } }, None => {} }
+  if said != None { throw refuse("${kind} not found: ${said.or("")}") }
+  const target_at = if is_release { clean_day("target_at", c.target_at.or(""))? } else { None }
+  return New { name: name.or(""), description: c.description.or("").trim(), target_at, project_id: "" }
+}
+fn bucket_of(t: Ticket, into: ConvertInto, here: String?, project: String?): Bucket {
+  if !t.is_live() { return Gone }
+  const now = if into == ConvertInto.Release { t.release_id } else { t.project_id }
+  if now == None { return Added }
+  if into != ConvertInto.Milestone { return if now == here { AlreadyHere } else { InOther } }
+  if now != project { return InOther }
+  // One more milestone of the project it is in already.
+  return if t.milestone_ids.any(id => Some(id) == here) { AlreadyHere } else { Added }
+}
+fn plan_convert(b: Board, c: Conversion): ConvertPlan throws Refusal {
+  const label = c.label.trim()
+  if label.is_empty() { throw refuse("label is required") }
+  const target = target_of(b, c)?
+  const here = target.existing()
+  // The project that the tickets end up in, when the conversion decides it.
+  const project = c.into ?> {
+    Release => None
+    Project => here
+    Milestone => target ?> { New { project_id } => Some(project_id), Existing { id } => b.milestones.get(id).map(m => m.project_id) }
+  }
+  project ?> { Some(p) => refuse_archived(b, p)?, None => {} }
+  const carrying = b.tickets.values().filter(t => t.labels.any(l => l.is_like(label))).sorted_by(t => { n: key_number(t.key), key: t.key })
+  return ConvertPlan { target, label, rows: carrying.map(t => Sorted { ticket: t, bucket: bucket_of(t, c.into, here, project) }) }
+}
+
+/// The project, release or milestone that the tickets go to; a new one is made. Gives its id.
+fn make_target(mut b: Board, p: ConvertPlan, into: ConvertInto, at: String): String throws Refusal {
+  const n = p.target ?> { Existing { id } => { return id }, New { name, description, target_at, project_id } => { name, description, target_at, project_id } }
+  if into == ConvertInto.Milestone {
+    const id = add_milestone(mut b, n.project_id, MilestoneFields { name: n.name, description: n.description, target_at: Some(n.target_at) }, None, at)?
+    b.milestones.get(id) ?> { Some(m) => b.milestones.set(id, Milestone { ..m, source_label: p.label }), None => {} }
+    return id
+  }
+  const id = uuid()
+  if into == ConvertInto.Project {
+    b.projects.set(id, Project { id, name: n.name, description: n.description, source_label: p.label, created_at: at, updated_at: at })
+  } else {
+    b.releases.set(id, Release { id, name: n.name, description: n.description, target_at: n.target_at, source_label: p.label, created_at: at, updated_at: at })
+  }
+  return id
+}
+/// Files one ticket, and gives the lines of its activity.
+fn convert_ticket(mut b: Board, t: Ticket, into: ConvertInto, id: String): Change[] throws Refusal {
+  if into == ConvertInto.Release {
+    b.tickets.set(t.id, Ticket { ..t, release_id: id })
+    return [changed("release", b.release_json(t.release_id), b.release_json(Some(id)))]
+  }
+  // A ticket that changes project leaves the milestones of the one it was in.
+  const step = if into == ConvertInto.Milestone { [id] } else { [] }
+  const project = if into == ConvertInto.Milestone { b.milestones.get(id).map(m => m.project_id) } else { Some(id) }
+  return file_ticket(mut b, t, filed(b, t.key, project, t.milestone_ids, Filing { add: step, remove: [] })?)
+}
+type Converted = { id: String, created: Bool, changed: String[] }
+/// Carries out a plan that was made on this same board.
+fn convert(mut b: Board, p: ConvertPlan, c: Conversion, s: Settings, at: String): Converted throws Refusal {
+  const id = make_target(mut b, p, c.into, at)?
+  let written: Ticket[] = []
+  for row in p.rows {
+    const moves = row.bucket == Added || (row.bucket == InOther && c.replace)
+    const unlabels = c.remove_label && (moves || row.bucket == AlreadyHere)
+    let lines = if moves { convert_ticket(mut b, row.ticket, c.into, id)? } else { [] }
+    if unlabels {
+      const kept = row.ticket.labels.filter(l => !l.is_like(p.label))
+      lines.push(changed("labels", row.ticket.labels, kept))
+      b.tickets.get(row.ticket.id) ?> { Some(t) => b.tickets.set(t.id, Ticket { ..t, labels: kept }), None => {} }
+    }
+    if !lines.is_empty() {
+      record_on(mut b, row.ticket.id, "ticket.updated", "user", at, lines)
+      written.push(row.ticket)
+    }
+  }
+  if c.mark_released_if_done && c.into == ConvertInto.Release { release_if_done(mut b, id, written, s, at) }
+  return Converted { id, created: p.target.existing() == None, changed: written.map(t => t.id) }
+}
+/// Marks a release as released when each of its tickets is done or canceled and one at least is done, dated at the last of
+/// them: when the work ended, and not when it was converted.
+fn release_if_done(mut b: Board, id: String, before: Ticket[], s: Settings, at: String): Unit {
+  const tickets = b.tickets.values().filter(t => t.is_live() && t.release_id == Some(id))
+  const done = tickets.any(t => t.status == s.done_status) && tickets.all(t => t.status == s.done_status || s.is_canceled(t.status))
+  const ended = tickets.map(t => before.find(x => x.id == t.id).or(t).updated_at).max()
+  b.releases.get(id).filter(r => done && r.released_at == None) ?> { Some(r) => b.releases.set(id, Release { ..r, released_at: ended, updated_at: at }), None => {} }
+}
+/// The project, release or milestone as it is now. None for one that is not there.
+fn entity_view(b: Board, into: ConvertInto, id: String, s: Settings): Json? throws Refusal = into ?> {
+  Project => b.projects.get(id).map(p => json_of(b.project_view(p, s)))
+  Release => b.releases.get(id).map(r => json_of(b.release_view(r, s)))
+  Milestone => if b.live_milestone(id) == None { None } else { Some(json_of(milestone_now(b, id, s)?)) }
+}
+fn json_of<T>(x: T): Json = x

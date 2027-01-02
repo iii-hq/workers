@@ -1,0 +1,223 @@
+// How this worker is set up, and the Slack workspaces that it knows.
+
+/// Connect Slack workspaces, with a bot or your own user token, and set chat defaults.
+config "Slack" metadata { ui_form: "slack" } {
+  /// Slack bot token (`xoxb-`). Required unless `user_token` is set; the bridge needs it. Falls back to the worker process's `SLACK_BOT_TOKEN` env var when blank; also supports `"${SLACK_BOT_TOKEN}"`, or `secret://NAME` to read it from the secrets worker on each use.
+  bot_token: String = "",
+  /// Slack user token (`xoxp-`). Required unless `bot_token` is set. Used by `slack::search::messages`, by any function called with `use_user_token: true`, and by every function when there is no `bot_token`. Falls back to `SLACK_USER_TOKEN` when unset/blank. Accepts `secret://NAME`.
+  user_token: String?,
+  /// Optional Slack app-level token (`xapp-`). When set, the inbound bridge runs in **Socket Mode** (the worker dials out to Slack over a WebSocket; no public URL, signing secret, or Event Subscriptions URL needed). Takes precedence over the HTTP/events ingress. Falls back to `SLACK_APP_TOKEN` when unset/blank. Accepts `secret://NAME`.
+  app_token: String?,
+  /// Slack signing secret. Required to enable the inbound bridge (HMAC verify). Falls back to `SLACK_SIGNING_SECRET` when unset/blank. Accepts `secret://NAME`.
+  signing_secret: String?,
+  /// Root of the Slack Web API: `https://slack.com/api` (default) or GovSlack's `https://slack-gov.com/api`. Nothing else is accepted, so a token (possibly from the secrets worker) cannot be sent to another host. A loopback `http://` root (a local stand-in for tests) is accepted only when the worker's process sets `SLACK_ALLOW_LOOPBACK_API=1`.
+  api_base_url: String = "https://slack.com/api",
+  /// Public root of the iii engine (e.g. `https://engine.example`). Slack posts events to `{public_base_url}/slack/events`. Required to enable the bridge.
+  public_base_url: String?,
+  /// Optional default channel id used as a fallback target for proactive sends.
+  default_channel: String?,
+  /// Optional allowlist of channel ids the bridge responds in (empty = all).
+  allowed_channels: String[] = [],
+  /// Optional allowlist of team ids the bridge accepts (empty = all).
+  allowed_teams: String[] = [],
+  /// Bridge: answer only full members of the bot's own workspace, and only in conversations no other organization is in. Guests and outside people are told so, and their approval clicks do nothing. Read from Slack on every message (scopes `users:read` and `channels:read`, `groups:read`, `im:read`, `mpim:read`); what cannot be read is refused. Default false.
+  internal_only: Bool = false,
+  /// Bridge: fire a harness turn in channels only on an explicit @bot mention. DMs always run a turn. Default true.
+  require_mention: Bool = true,
+  /// Bridge: on the first mention in a thread, pull prior replies into the session for context. Default true.
+  backfill_thread: Bool = true,
+  /// Bridge: cap on backfilled/pending context messages (budget guard).
+  backfill_max_messages: U32 = 50,
+  /// Bridge: model for harness sends. OPTIONAL and provider-agnostic — if unset the first model from `router::models::list` is used; if set it is validated against that list.
+  default_model: ModelRef?,
+  /// Bridge: optional system prompt appended to every harness send.
+  system_prompt: String?,
+  /// Bridge: globs passed to `harness::send` `options.functions.allow`.
+  functions_allow: String[] = ["slack::*"],
+  /// Timeout for Slack Web API and engine RPCs (ms).
+  timeout_ms: Natural = 10000,
+  /// Largest file `slack::files::download` returns, in bytes (default 10 MiB, at most 32 MiB: the content travels base64-encoded, a third larger, in one engine message, which the SDK caps at 64 MiB). A call's `max_bytes` may lower it, never raise it.
+  max_download_bytes: Natural = 10485760,
+  /// More Slack workspaces, by name (`^[a-z0-9][a-z0-9_-]{0,63}$`). Each has its own `bot_token` and/or `user_token` and optionally `api_base_url`. Functions pick one with their `workspace` argument. The top-level tokens remain the default workspace.
+  workspaces: Map<String, WorkspaceConfig> = map(),
+  /// Names the entry of `workspaces` that is the default workspace (used when a call names none, and by the bridge) instead of the top-level tokens, which must then be empty.
+  default_workspace: String?,
+}
+type Natural = Int where it >= 0
+/// Provider + model id pair forwarded to `harness::send`. Provider-agnostic: validated against `router::models::list`, never a baked-in default.
+type ModelRef = { provider: String, id: String }
+/// One named workspace's credentials.
+type WorkspaceConfig = {
+  /// Bot token (`xoxb-`) for this workspace. Literal, `${ENV}`, or `secret://NAME`.
+  bot_token: String?,
+  /// User token (`xoxp-`) for this workspace. Literal, `${ENV}`, or `secret://NAME`.
+  user_token: String?,
+  /// Slack Web API root for this workspace; the top-level `api_base_url` when unset.
+  api_base_url: String?,
+}
+
+/// What a function of this worker says when it could not do its work.
+enum Failed { Failed "invocation_failed" { why: String } says "handler error: ${why}" }
+
+const SLACK_ROOT = "https://slack.com/api"
+const GOV_ROOT = "https://slack-gov.com/api"
+/// 32 MiB: in base64 a third more, and with the rest of the answer still below the 64 MiB of one message of the engine.
+const MOST_DOWNLOAD = 33554432
+const NO_BOT = "the bridge needs a bot_token in the default workspace; it stays off while only a user_token is set"
+
+/// The last settings that were good. Bad ones do not take their place.
+resource Good = memory<Config>() aside
+/// The settings as they count now.
+fn settings(): Config {
+  const now_ = with_environment(config)
+  const why = refused(now_) ?> { Some(w) => w, None => { Good.set("", now_); return now_ } }
+  return Good.get("") ?> { Some(before) => before, None => now_ }
+}
+fn is_set(s: String?): Bool = s.or("").trim() != ""
+fn given(s: String?): String? = s.filter(t => t.trim() != "")
+/// What is blank comes from the environment. With a `default_workspace` the top holds no tokens, so none is put there.
+fn with_environment(c: Config): Config {
+  const named = given(c.default_workspace).map(n => n.trim())
+  const bot = if named == None && !is_set(Some(c.bot_token)) { given(env("SLACK_BOT_TOKEN")).map(t => t.trim()).or(c.bot_token) } else { c.bot_token }
+  const user = if named == None && !is_set(c.user_token) { given(env("SLACK_USER_TOKEN")).map(t => t.trim()) } else { c.user_token }
+  return Config {
+    ..c,
+    bot_token: bot,
+    user_token: user,
+    app_token: if is_set(c.app_token) { c.app_token } else { given(env("SLACK_APP_TOKEN")).map(t => t.trim()) },
+    signing_secret: if is_set(c.signing_secret) { c.signing_secret } else { given(env("SLACK_SIGNING_SECRET")).map(t => t.trim()) },
+    api_base_url: if c.api_base_url.trim() == "" { SLACK_ROOT } else { c.api_base_url },
+    default_workspace: named,
+  }
+}
+
+/// The process says it, and never the settings: whoever can write those must not be able to send a token elsewhere.
+fn loopback_is_fine(): Bool = env("SLACK_ALLOW_LOOPBACK_API") == Some("1")
+/// The Web API root without a slash at its end, or why a token may not go there.
+fn api_root(raw: String, loopback: Bool): { root: String?, why: String } {
+  const why = "must be ${SLACK_ROOT} or ${GOV_ROOT}; tokens (possibly from the secrets worker) are sent there"
+  const said = raw.trim().replace_match(r"/+$", "")
+  if said.matches(r"[?#@]") { return { root: None, why } }
+  const u = url_of(said) ?> { Some(u) => u, None => { return { root: None, why } } }
+  const root = text(u).replace_match(r"/+$", "")
+  const good = root == SLACK_ROOT || root == GOV_ROOT || loopback && !u.tls && is_loopback(u.host)
+  return { root: if good { Some(root) } else { None }, why }
+}
+fn is_loopback(host: String): Bool = host == "localhost" || host == "[::1]" || host.matches(r"^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$")
+
+/// A workspace with the credentials that a call uses. `top`: the tokens at the top of the settings, and no entry of
+/// `workspaces`, not even one that is named `default`.
+type Workspace = { name: String, is_default: Bool, top: Bool, bot_token: String?, user_token: String?, api_base_url: String }
+fn has_bot(w: Workspace): Bool = w.bot_token != None
+fn has_user(w: Workspace): Bool = w.user_token != None
+/// Where one of its fields is in the settings, for who reads a message about it.
+fn field(w: Workspace, name: String): String = if w.top { name } else { "workspaces.${w.name}.${name}" }
+fn root_of(w: Workspace): String throws Failed {
+  const r = api_root(w.api_base_url, loopback_is_fine())
+  return r.root ?> { Some(root) => root, None => throw Failed { why: "${field(w, "api_base_url")}: ${r.why}" } }
+}
+
+fn top_level(c: Config): Workspace = { name: "default", is_default: true, top: true, bot_token: given(Some(c.bot_token)), user_token: given(c.user_token), api_base_url: c.api_base_url }
+fn entry(c: Config, name: String, w: WorkspaceConfig): Workspace = {
+  name, is_default: c.default_workspace == Some(name), top: false,
+  bot_token: given(w.bot_token), user_token: given(w.user_token), api_base_url: given(w.api_base_url).or(c.api_base_url),
+}
+fn default_of(c: Config): Workspace {
+  const name = c.default_workspace.or("")
+  return c.workspaces.get(name) ?> { Some(w) if c.default_workspace != None => entry(c, name, w), _ => top_level(c) }
+}
+/// Every one of them, the default first.
+fn all_workspaces(c: Config): Workspace[] {
+  const first = default_of(c)
+  return [first].concat(c.workspaces.entries().sorted_by(e => e.key).filter(e => e.key != first.name).map(e => entry(c, e.key, e.value)))
+}
+/// The one that a call names. Nothing, and `default`, is the default one.
+fn workspace(c: Config, name: String?): Workspace throws Failed {
+  const asked = name.or("").trim()
+  if asked == "" || asked == "default" { return default_of(c) }
+  return c.workspaces.get(asked) ?> {
+    Some(w) => entry(c, asked, w)
+    None => throw Failed { why: "unknown workspace ${quoted(asked)}; configured: ${all_workspaces(c).map(w => w.name).join(", ")}" }
+  }
+}
+fn quoted(s: String): String {
+  const j: Json = s
+  return j.text()
+}
+
+/// Why these settings can not be used.
+fn refused(c: Config): String? {
+  const r = api_root(c.api_base_url, loopback_is_fine())
+  if r.root == None { return Some("api_base_url: ${r.why}") }
+  if c.max_download_bytes > MOST_DOWNLOAD { return Some("max_download_bytes must be at most ${MOST_DOWNLOAD} (32 MiB): a download is returned base64-encoded in one engine message, which the SDK caps at 64 MiB") }
+  for e in c.workspaces.entries().sorted_by(e => e.key) {
+    if !e.key.matches(r"^[a-z0-9][a-z0-9_-]{0,63}$") { return Some("workspace name ${quoted(e.key)} must match ^[a-z0-9][a-z0-9_-]{0,63}$") }
+    const w = entry(c, e.key, e.value)
+    if !has_bot(w) && !has_user(w) { return Some("workspace ${e.key}: set bot_token or user_token (or both)") }
+    const own = api_root(w.api_base_url, loopback_is_fine())
+    if own.root == None { return Some("${field(w, "api_base_url")}: ${own.why}") }
+  }
+  const top = top_level(c)
+  const has_tokens = has_bot(top) || has_user(top)
+  const has_entry = c.workspaces.has("default")
+  return c.default_workspace ?> {
+    Some(name) if !c.workspaces.has(name) => Some("default_workspace ${quoted(name)} is not in workspaces (configured: ${c.workspaces.keys().sorted().join(", ")})")
+    Some(name) if has_tokens => Some("default_workspace is ${name}, so the top-level bot_token and user_token must be empty; put the tokens in one place")
+    // Every call that names it would get the default one, so nobody could reach it.
+    Some(name) if name != "default" && has_entry => Some("a workspace named default must also be default_workspace (it is ${name}): the name default always means the default workspace")
+    Some(_) => None
+    None if has_entry => Some("a workspace named default must also be default_workspace: the name default always means the default workspace")
+    None if !has_tokens => Some("set bot_token or user_token (or both) in configuration, or export SLACK_BOT_TOKEN or SLACK_USER_TOKEN")
+    None => None
+  }
+}
+
+// ── the way in
+
+fn public_root(c: Config): String? = given(c.public_base_url.map(u => u.trim().replace_match(r"/+$", "")))
+/// Over a WebSocket that this worker opens, so without an address of its own.
+fn by_socket(c: Config): Bool = has_bot(default_of(c)) && is_set(c.app_token)
+/// Slack posts to the engine. The WebSocket comes first.
+fn by_http(c: Config): Bool = has_bot(default_of(c)) && !is_set(c.app_token) && is_set(c.signing_secret) && public_root(c) != None
+/// Why a way in that is set up stays closed.
+fn way_in_blocked(c: Config): String? =
+  if !has_bot(default_of(c)) && (is_set(c.app_token) || is_set(c.signing_secret) && public_root(c) != None) { Some(NO_BOT) } else { None }
+
+fn blank_settings(): Config = Config { ..config, bot_token: "", user_token: None, app_token: None, signing_secret: None }
+test "a user token is enough, and keeps the bridge off" {
+  const c = Config { ..blank_settings(), user_token: Some("secret://SLACK_USER_TOKEN"), app_token: Some("xapp-1") }
+  expect refused(c) == None
+  expect !by_socket(c) && !by_http(c)
+  expect way_in_blocked(c) == Some(NO_BOT)
+  expect by_socket(Config { ..c, bot_token: "xoxb" })
+  expect refused(blank_settings()) != None
+  const http = Config { ..c, bot_token: "xoxb", app_token: Some(" "), signing_secret: Some("s"), public_base_url: Some("https://engine.example/") }
+  expect by_http(http) && !by_socket(http)
+  expect public_root(http) == Some("https://engine.example")
+}
+test "a token goes only to Slack" {
+  expect api_root("https://slack-gov.com/api/", false).root == Some(GOV_ROOT)
+  expect api_root("HTTPS://Slack.com:443/api", false).root == Some(SLACK_ROOT)
+  for u in ["http://127.0.0.1:8080/api", "http://localhost:9/api", "http://[::1]:9/api"] {
+    expect api_root(u, false).root == None
+    expect api_root(u, true).root == Some(u)
+  }
+  for u in ["http://slack.com/api", "https://evil.example/api", "https://slack.com.evil.example/api", "https://slack.com@evil.example/api", "https://slack.com/api?x=1", "https://slack.com:8443/api", "https://slack.com/api#x", "https://slack.com", "nonsense", "http://127.0.0.1.evil.example/api"] { expect api_root(u, true).root == None }
+}
+test "which workspace a call means" {
+  let all: Map<String, WorkspaceConfig> = map()
+  all.set("gov", WorkspaceConfig { bot_token: Some("xoxb-gov"), api_base_url: Some(GOV_ROOT) })
+  all.set("acme", WorkspaceConfig { user_token: Some("secret://ACME_USER") })
+  const c = Config { ..blank_settings(), user_token: Some("xoxp-top"), workspaces: all }
+  expect refused(c) == None
+  expect workspace(c, None)?.user_token == Some("xoxp-top")
+  expect field(workspace(c, Some("acme"))?, "user_token") == "workspaces.acme.user_token"
+  expect workspace(c, Some("gov"))?.api_base_url == GOV_ROOT
+  expect workspace(c, Some("nope")) ?> { Ok(_) => "", Err(e) => e.message } == "handler error: unknown workspace \"nope\"; configured: default, acme, gov"
+  const named = Config { ..c, user_token: None, default_workspace: Some("acme") }
+  expect refused(named) == None
+  expect workspace(named, Some("default"))?.name == "acme"
+  expect all_workspaces(named).map(w => w.name) == ["acme", "gov"]
+  expect refused(Config { ..c, default_workspace: Some("acme") }) != None
+  expect refused(Config { ..named, default_workspace: Some("nope") }) != None
+}

@@ -1,0 +1,121 @@
+// Credentials: where the token for the admin API comes from, and that none of them leaves this worker.
+
+/// `secret://NAME` or `env://NAME`, in the one way to write it.
+fn reference_of(raw: String): String? {
+  const m = raw.trim().find_match(r"^(?i:(?<store>secret|env))://(?<name>[A-Za-z_][A-Za-z0-9_.-]{0,127})$")?
+  return Some("${m.store.lower()}://${m.name}")
+}
+fn resolved(raw: String): String throws Failed {
+  const ref = reference_of(raw) ?> { Some(r) => r, None => throw Failed { why: "invalid_reference: a credential must be secret://NAME or env://NAME" } }
+  const a: Json = call("secrets::resolve", { ref }) with { timeout: 5000 } ?> {
+    Ok(a) => a
+    Err(e) => throw Failed { why: "secret_unavailable: ${ref} could not be resolved (${shown(e.code, e.message)}); store it in the secrets worker with `tailscale` among its consumers" }
+  }
+  return said_at(a, "value") ?> { Some(v) => v, None => throw Failed { why: "secret_unavailable: secrets::resolve answered ${ref} without a value" } }
+}
+
+// ── the token
+
+/// `until`: on the clock of `uptime`. `of`: the settings that it came from, as a hash.
+type Token = { token: String, until: Int, of: String }
+resource Tokens = memory<Token>() aside
+/// So long before its end a token is asked for again, and so long one counts that does not say when it ends.
+const EARLY = 60000
+const USUAL_LIFE = 300000
+type NewToken = { token: String, life: Int }
+
+fn token_for(s: ApiSettings): String throws Failed {
+  const of = [s.root, s.auth_provider, s.client_id, s.client_secret, s.scopes, s.api_key].join("\u{0}").sha256().hex()
+  const kept = Tokens.get("").filter(t => t.of == of && uptime() < t.until)
+  kept ?> { Some(t) => { return t.token }, None => {} }
+  const fresh = new_token(s)
+  Tokens.set("", { token: fresh.token, until: uptime() + max(fresh.life - EARLY, 0), of })
+  return fresh.token
+}
+fn new_token(s: ApiSettings): NewToken throws Failed {
+  const why = token_of_provider(s.auth_provider) ?> { Found { token } => { return token }, Nothing { why } => why }
+  if s.client_id != "" && s.client_secret != "" { return token_of_client(s, resolved(s.client_secret)) }
+  if s.api_key != "" { return { token: resolved(s.api_key), life: USUAL_LIFE } }
+  throw Failed { why: "no_credentials: the admin API needs a credential: ${why}; or set api.oauth_client_id with api.oauth_client_secret (secret://NAME), or api.api_key (secret://NAME)" }
+}
+enum Provided { Found { token: NewToken }, Nothing { why: String } }
+fn token_of_provider(provider: String): Provided {
+  const nobody = Nothing { why: "no worker serves auth::get_token" }
+  if provider == "" { return Nothing { why: "api.auth_provider is empty" } }
+  if !is_served() { return nobody }
+  const a: Json = call("auth::get_token", { provider }) with { timeout: 5000 } ?> {
+    Ok(a) => a
+    Err(e) => { return if shown(e.code, e.message).lower().matches(r"function[_ ]not[_ ]found") { nobody } else { Nothing { why: "auth::get_token failed: ${shown(e.code, e.message)}" } } }
+  }
+  return token_in(a, now()) ?> {
+    Some(t) if t.life == 0 => Nothing { why: "auth::get_token answered an expired token for `${provider}`" }
+    Some(token) => Found { token }
+    None if a == null => Nothing { why: "auth::get_token has no credential for `${provider}`" }
+    None => Nothing { why: "auth::get_token answered `${provider}` without an access_token or api_key" }
+  }
+}
+/// Asked first, so that the engine does not log a call of nobody each time.
+fn is_served(): Bool {
+  const a: Json = call("engine::functions::list", { prefix: "auth::" }) with { timeout: 5000 } ?> { Ok(a) => a, Err(_) => { return true } }
+  const all = a ?> { List(l) => l, _ => a.get("functions") ?> { Some(f) => f.items(), None => a.get("items").map(i => i.items()).or([]) } }
+  return all.any(f => ["function_id", "id", "name"].map(k => text_at(f, k)).compact().first() == Some("auth::get_token"))
+}
+fn token_in(a: Json, at: Int): NewToken? {
+  const c = a.get("credential").or(a)
+  said_at(c, "access_token") ?> {
+    Some(token) => { return Some({ token, life: count_at(c, "expires_at").map(e => max(e - at / 1000, 0) * 1000).or(USUAL_LIFE) }) }
+    None => {}
+  }
+  return ["api_key", "key", "password"].map(k => said_at(c, k)).compact().first().map(token => { token, life: USUAL_LIFE })
+}
+fn token_of_client(s: ApiSettings, secret: String): NewToken throws Failed {
+  const scopes: String[] = if s.scopes == "" { [] } else { ["scope=${s.scopes.url_encode()}"] }
+  const form = ["grant_type=client_credentials", "client_id=${s.client_id.url_encode()}", "client_secret=${secret.url_encode()}"].concat(scopes).join("&")
+  const url = api_url(s.root, "/oauth/token", [])
+  const t = ask({ method: "POST", url, headers: [{ name: "content-type", value: "application/x-www-form-urlencoded" }], body: form.bytes() }, s.timeout) ?> {
+    Ok(t) => t
+    Err(e) => throw Failed { why: "unavailable: the OAuth token endpoint did not answer: ${e.message}" }
+  }
+  const body = json_of(lossy(t.body)).or(null)
+  if !is_good(t.head) {
+    const detail = scrubbed(text_at(body, "message").or(text_at(body, "error").or("")).replace(secret, WITHHELD))
+    throw Failed { why: "unauthorized: the OAuth client `${s.client_id}` was refused (${status(t.head)})${if detail == "" { "" } else { ": ${detail}" }}" }
+  }
+  const token = said_at(body, "access_token") ?> { Some(t) => t, None => throw Failed { why: "unauthorized: the OAuth token endpoint answered without an access_token" } }
+  return { token, life: count_at(body, "expires_in").map(n => n * 1000).or(USUAL_LIFE) }
+}
+
+// ── what is never shown
+
+const WITHHELD = "[withheld]"
+const CREDENTIALS = ["key", "authkey", "apikey", "secret", "clientsecret", "token", "accesstoken", "refreshtoken", "password", "privatekey", "s3secretaccesskey", "gcscredentials"]
+/// A text without the keys in it.
+fn scrubbed(t: String): String = t.replace_match(r"tskey-[a-zA-Z0-9_-]*", WITHHELD)
+/// The same value with `[withheld]` in place of each credential.
+fn withheld(j: Json): Json throws Never = j ?> {
+  Object(o) => without_credentials(o)
+  List(l) => l.map(v => withheld(v))
+  Text(t) => if t.trim_start().starts_with("tskey-") { WITHHELD } else { scrubbed(t) }
+  _ => j
+}
+fn without_credentials(o: Map<String, Json>): Json throws Never {
+  let out: Map<String, Json> = map()
+  for e in o.entries() {
+    const secret = CREDENTIALS.contains(e.key.lower().replace("_", "").replace("-", "")) && e.value.string().or("") != ""
+    out.set(e.key, if secret { WITHHELD } else { withheld(e.value) })
+  }
+  return out
+}
+
+test "what a provider answers" {
+  const at = 1000000
+  expect token_in({ access_token: "t", expires_at: 1090 }, at) == Some({ token: "t", life: 90000 })
+  expect token_in({ access_token: "t", expires_at: 1 }, at).map(t => t.life) == Some(0)
+  expect token_in({ credential: { access_token: "", password: "p" } }, at) == Some({ token: "p", life: USUAL_LIFE })
+  expect token_in(null, at) == None && token_in({ other: 1 }, at) == None
+}
+test "no credential is shown" {
+  const j: Json = { Auth_Key: "x", note: "use tskey-auth-k1-abc, please", list: [" tskey-api-1", { token: "" }], key: 7 }
+  expect withheld(j) == { Auth_Key: "[withheld]", note: "use [withheld], please", list: ["[withheld]", { token: "" }], key: 7 }
+  expect reference_of(" SECRET://a.b-c ") == Some("secret://a.b-c") && reference_of("secret://1x") == None && reference_of("vault://x") == None
+}

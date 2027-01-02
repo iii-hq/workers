@@ -1,0 +1,243 @@
+// Rounds, as they are asked for: what was asked, what was drawn for it, and going back.
+
+fn round_title(title: String?): String? throws Refusal {
+  if title == None { return None }
+  return Some(line(title.or(""), 60, "the title")?).filter(t => t != "")
+}
+/// Begins a round for something the person asked in the conversation, so that what you change now is kept together, with what was asked. A round that is open and has nothing drawn yet, as after canvas::create with `boards`, takes these words and goes on. Not for notes: canvas::notes::read begins theirs.
+export fn begin_round as "rounds::start"(
+  canvas_id: String,
+  /// What the person asked for, in their words.
+  about: String,
+  /// Two or three words for it: "A tip step". Missing: the beginning of `about`.
+  title: String?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): { round: Int, title: String } metadata { title: "Begin a round" } throws Refusal {
+  const who = asking(session_id)?
+  const called = round_title(title)?
+  using t = gate(canvas_id)? then t.give()
+  let c = open_canvas(canvas_id)?
+  may_draw(mut c, who.session)?
+  const n = start_round(mut c, about, called, None)?
+  const r = round_of(mut c, n)?
+  keep(mut c)?
+  return { round: n, title: title_of_round(r) }
+}
+
+type Changed_ = { board: String, title: String, what: ChangeKind }
+type NoteBrief = { note: String, words: String }
+type NextRound = { round: Int, notes: Int }
+fn briefly(all: Note[]): NoteBrief[] = all.map(n => NoteBrief { note: n.id, words: first_letters(n.words, 120) })
+fn changes_of(r: Round): Changed_[] {
+  const known = [r.after, r.before].compact().flat_map(s => s.boards)
+  return r.changed.map(ch => Changed_ { board: ch.board, title: known.find(b => b.id == ch.board).map(b => b.title).or(ch.board), what: ch.what })
+}
+type Finished = {
+  round: Int,
+  title: String,
+  /// It had ended already: this is that round again, and nothing was done.
+  already: Bool?,
+  changed: Changed_[],
+  /// Notes that got no answer: the person sees "Not answered".
+  unanswered: NoteBrief[]?,
+  /// Screens you planned and didn't draw. They stay as outlines: draw them, or take them off.
+  not_drawn: String[]?,
+  /// Screens of this round nobody looked at as they are now: canvas::look at them before you tell the person that it is done.
+  not_looked_at: String[]?,
+  /// Notes came while you were drawing: canvas::notes::read.
+  next: NextRound?,
+}
+/// Ends the round and says what changed since it began. The person gets the new screens with `summary` over them. Refused once if a note has no answer.
+export fn end_the_round as "rounds::finish"(
+  canvas_id: String,
+  /// Two or three words for the round, as in canvas::rounds::start. Missing: it keeps the one it has.
+  title: String?,
+  /// One or two plain sentences for the person: what is different now.
+  summary: String?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): Finished metadata { title: "End a round" } throws Refusal {
+  const who = asking(session_id)?
+  const words = if summary == None { None } else { Some(line(summary.or(""), 1000, "the summary")?).filter(s => s != "") }
+  const called = round_title(title)?
+  using t = gate(canvas_id)? then t.give()
+  let c = open_canvas(canvas_id)?
+  may_draw(mut c, who.session)?
+  const how = finish_round(mut c, called, words)?
+  // Also that it was refused once.
+  keep(mut c)?
+  return how ?> {
+    Closed(round) => finished(c, round, false)
+    Already(round) => finished(c, round, true)
+    Open { n, notes } => throw Unanswered { why: "round ${n} has notes without an answer: ${briefly(notes).map(b => "${b.note} (\"${b.words}\")").join(", ")}. Answer each with canvas::notes::answer, then finish. Asked again now, it ends and they show \"Not answered\"" }
+  }
+}
+fn finished(c: Canvas, r: Round, already: Bool): Finished {
+  const undrawn = r.plan.filter(id => c.file.boards.any(b => b.id == id && b.version == None))
+  const drawn = r.changed.filter(ch => ch.what == IsNew || ch.what == IsChanged).map(ch => ch.board)
+  // Without a browser there is nothing to look at.
+  const unseen = if no_pictures_now() == None { drawn.filter(id => c.file.boards.any(b => b.id == id && is_unseen(b))) } else { [] }
+  return Finished {
+    round: r.n, title: title_of_round(r), already: only_true(already), changed: changes_of(r), unanswered: some_of(briefly(unanswered(r))),
+    not_drawn: some_of(undrawn), not_looked_at: some_of(unseen), next: waiting(c).map(w => NextRound { round: w.n, notes: w.notes.len() }),
+  }
+}
+
+/// A round whose file somebody or something spoiled.
+type UnreadableRound = {
+  round: Int,
+  /// The file, on the engine's machine.
+  file: String,
+  why: String,
+}
+/// The rounds of a canvas, the newest first: what was asked, what changed, and how far the open one is.
+export fn list_rounds as "rounds::list"(
+  canvas_id: String,
+  /// Only the ones before this round.
+  before: U32?,
+  /// 30, 100 at most.
+  limit: U32?,
+  /// An IANA timezone, such as America/Sao_Paulo: the answer has its `clock`.
+  viewer_timezone: String?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): {
+  /// The newest first.
+  rounds: RoundHead[],
+  /// There are older ones: ask again with `before`.
+  more: Bool,
+  /// The ones among them that can't be read, and why.
+  unreadable: UnreadableRound[]?,
+  /// Nothing can be written to the engine's disk, and why: this is how the canvas was the last time something could.
+  disk_trouble: String?,
+  /// For its times, when `viewer_timezone` was given.
+  clock: Clock?,
+} metadata { title: "See the rounds of a canvas" } throws Refusal {
+  const who = asking(session_id)?
+  const zone = viewer(viewer_timezone)?
+  const most = clamped(limit.map(n => int(n)).or(30), 1, 100)
+  using t = gate(canvas_id)? then t.give()
+  let c = look_canvas(canvas_id)?
+  const w = watch_of(c)
+  const numbers = round_numbers(c)?.filter(n => before.map(b => n < int(b)).or(true))
+  let rounds: RoundHead[] = []
+  let spoiled: UnreadableRound[] = []
+  // One that can't be read doesn't hide the others.
+  for n in numbers.reverse().take(most) {
+    round_of(mut c, n) ?> { Ok(r) => { rounds.push(round_head(r, w)) }, Err(e) => { spoiled.push(UnreadableRound { round: n, file: full_path(c.home, round_place(n)), why: e.message }) } }
+  }
+  return { rounds, more: numbers.len() > most, unreadable: some_of(spoiled), disk_trouble: c.trouble, clock: clock_over(zone, rounds.map(r => r.created_at)) }
+}
+
+/// A screen on one side of a round.
+type Side = {
+  version: String,
+  w: Int,
+  h: Int,
+  /// Empty: its bytes were dropped.
+  files: PictureRef[],
+}
+type BeforeAfter = {
+  board: String,
+  title: String,
+  what: ChangeKind,
+  /// Missing: it wasn't there.
+  before: Side?,
+  /// Missing: it isn't there any more.
+  after: Side?,
+}
+fn side_of(c: Canvas, s: Scene, id: String): Side? {
+  const b = s.boards.find(b => b.id == id && b.version != None)?
+  return Some(Side { version: short(b.version.or("")), w: b.w, h: b.h, files: if is_kept(c, b.version.or("")) { pictures(c.home, b) } else { [] } })
+}
+/// One round: its notes with their answers, and each screen it changed before and after.
+export fn get_round as "rounds::get"(
+  canvas_id: String,
+  round: U32,
+  /// An IANA timezone, such as America/Sao_Paulo: the answer has its `clock`.
+  viewer_timezone: String?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): {
+  round: Int,
+  kind: Kind,
+  status: Status,
+  title: String,
+  /// What was asked in words.
+  about: String?,
+  /// What the agent said when it ended.
+  summary: String?,
+  by: By?,
+  notes: Int,
+  answered: Int,
+  /// How far the screens it has to draw are, for `Blocks`: what was planned, what its notes are on, and what was drawn besides. A drawn screen that is `waiting` is going to change. Once it is over, what it did.
+  steps: Step[]?,
+  /// What it changed, once it is over.
+  changed: Change[]?,
+  /// How many it changed: `changed` names 60 at most.
+  changes: Int,
+  created_at: Int,
+  done_at: Int?,
+  /// No answer came for long enough to say so.
+  stuck: Bool?,
+  /// Why, in a sentence for the person.
+  why_stuck: String?,
+  /// When it waits for an agent that is busy with something else: since when that one is, as far as was seen.
+  busy_since: Int?,
+  brought: Brought?,
+  /// Its notes with their answers.
+  items: NoteView[],
+  /// Each screen it changed, before and after. While it is being drawn, so far.
+  boards: BeforeAfter[],
+  /// The bytes of its screens were dropped: it can't be brought back.
+  dropped: Bool?,
+  /// Nothing can be written to the engine's disk, and why: this is how the canvas was the last time something could.
+  disk_trouble: String?,
+  /// For its times, when `viewer_timezone` was given.
+  clock: Clock?,
+} metadata { title: "See what a round changed" } throws Refusal {
+  const who = asking(session_id)?
+  const zone = viewer(viewer_timezone)?
+  using t = gate(canvas_id)? then t.give()
+  let c = look_canvas(canvas_id)?
+  const kept = round_of(mut c, int(round))?
+  const now = shown_in(mut c, int(round))?
+  const r = Round { ..kept, changed: now.changed }
+  const was = r.before.or(Scene { sections: [], boards: [] })
+  const h = round_head(r, watch_of(c))
+  const items = note_views(c, r.notes, Some(r))
+  const gone = is_over(r.status) && now.scene.boards.map(b => b.version).compact().any(v => !is_kept(c, v))
+  return {
+    round: h.round, kind: h.kind, status: h.status, title: h.title, about: h.about, summary: h.summary, by: h.by, notes: h.notes, answered: h.answered,
+    steps: h.steps, changed: h.changed, changes: h.changes, created_at: h.created_at, done_at: h.done_at, stuck: h.stuck, why_stuck: h.why_stuck, busy_since: h.busy_since, brought: h.brought,
+    items, boards: changes_of(r).map(ch => BeforeAfter { board: ch.board, title: ch.title, what: ch.what, before: side_of(c, was, ch.board), after: side_of(c, now.scene, ch.board) }),
+    dropped: only_true(gone), disk_trouble: c.trouble,
+    // Notes are written before the round they make is sent.
+    clock: clock_over(zone, items.map(n => n.at).concat([r.created_at])),
+  }
+}
+
+/// Makes a new round whose screens are those of an earlier one, or takes only some screens from it. Nothing that came after is lost.
+export fn bring_round_back as "rounds::bring-back"(
+  canvas_id: String,
+  /// The screens as they were after this round; 0 for before the first one. To undo round 5, bring back 4.
+  round: U32,
+  /// Only these screens. Missing: the whole canvas.
+  boards: String[]?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): {
+  /// The new round it made. Nothing after the old one is lost.
+  round: RoundHead,
+  /// The screens are back, and not all that goes with them could be written.
+  disk_trouble: String?,
+} metadata { title: "Bring an earlier round back" } throws Refusal {
+  const who = asking(session_id)?
+  using t = gate(canvas_id)? then t.give()
+  let c = open_canvas(canvas_id)?
+  may_draw(mut c, who.session)?
+  const r = bring_back(mut c, int(round), boards.filter(b => !b.is_empty()), Some(by_of(who)))?
+  keep(mut c)?
+  return { round: round_head(r, watch_of(c)), disk_trouble: c.trouble }
+}

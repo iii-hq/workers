@@ -1,0 +1,19 @@
+iii: v1
+name: llm-router
+language: iii
+edition: 1
+functions: router
+license: Apache-2.0
+tags:
+  - llm
+  - router
+  - models
+  - providers
+description: One front door + provider protocol in front of every LLM provider.
+scripts:
+  build: ./build.sh
+  start: ./build/llm-router
+dependencies:
+  state: "latest"
+  configuration: "latest"
+  secrets: "latest"

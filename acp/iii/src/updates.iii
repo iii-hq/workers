@@ -1,0 +1,113 @@
+// What goes to the editor while an agent works: each update is in the history first, and then on its line.
+
+/// The id of this process: whoever holds it may write into a session.
+resource Conn_ = memory<String>() aside
+fn conn_id(): String = Conn_.get("").or("")
+resource Sequence = memory<Int>() aside
+/// The sessions of this editor, with their observers in the order of the feeds.
+resource Owned = memory<String[]>() aside
+/// How many updates of each session came from events.
+resource Visible = memory<Int>() aside
+resource Flushing = memory<Bool>() aside
+fn visible(session: String): Int = Visible.get(session).or(0)
+fn on_event_id(): String = "acp::__on_event::${conn_id()}"
+
+fn write_frame_line(v: Json) { if !put_line(v.text()) { log.error("stdout write failed") } }
+/// With a number that grows, so that an editor can tell what came first.
+fn notify(method: String, params: Json) {
+  const n = Sequence.get("").or(0)
+  Sequence.set("", n + 1)
+  const number: Json = { "iii.dev/seq": n }
+  const meta = params.get("_meta").filter(m => is_object(m)).or({})
+  const whole: Json = { _meta: number.over(meta) }
+  write_frame_line({ jsonrpc: "2.0", method, params: whole.over(params) })
+}
+fn emit_update(session: String, update: Json) {
+  const params: Json = { sessionId: session, update }
+  if append_in_turn(session, update) { notify("session/update", params) }
+}
+fn append_in_turn(session: String, update: Json): Bool {
+  using t = turn("history ${session}") then t.give()
+  return append(session, conn_id(), None, [update]) ?> { Ok(b) => b, Err(_) => false }
+}
+
+/// What an observer of an agent worker got.
+fn receive(given: Json) {
+  const e = event_in(given) ?> { Some(e) => e, None => { log.warn("ignoring agent event delivery that does not follow the feed contract"); return } }
+  if Owned.get(e.session) == None { return }
+  apply_in_turn(e)
+  flush_later(e.session)
+}
+fn apply_in_turn(e: FeedEvent) {
+  using t = turn("history ${e.session}") then t.give()
+  for x in in_turn(e, now()) { apply(x) }
+}
+fn flush(session: String, all: Bool) {
+  using t = turn("history ${session}") then t.give()
+  for x in overdue(session, now(), all) { apply(x) }
+}
+/// Something may be missing: waits for it a moment, and then tells the rest.
+fn flush_later(session: String) {
+  if next_due(session) == None || Flushing.get(session) != None { return }
+  Flushing.set(session, true)
+  flush_when_due(session) with { wait: false }
+}
+fn flush_when_due(session: String) {
+  while true {
+    const at = next_due(session) ?> { Some(t) => t, None => break }
+    pause(max(at - now(), 0))
+    flush(session, false)
+  }
+  Flushing.delete(session)
+}
+fn apply(e: FeedEvent) {
+  const updates = updates_of(e.event) ?> { Some(u) => u, None => { return } }
+  // Cursor tells an event again after a break, with the same id.
+  const item = if e.id.starts_with("cursor-") { Some(e.id) } else { None }
+  const written = append(e.session, conn_id(), item, updates) ?> { Ok(b) => b, Err(x) => { log.warn("append_history failed for agent event", { error: x.message, session_id: e.session }); return } }
+  if !written { return }
+  Visible.set(e.session, visible(e.session) + updates.len())
+  for update in updates { notify("session/update", { sessionId: e.session, update }) }
+}
+
+// ── who tells it
+
+fn own_session(session: String) {
+  if Owned.get(session) != None { return }
+  Owned.set(session, if brain().function == None { [] } else { brain().feeds.map(f => observe_feed(session, f)) })
+}
+fn observe_feed(session: String, feed: String): String = watch({ function_id: feed, args: { session_id: session } }, on_event_id(), { capture: ["output"] })
+fn release_session(session: String) {
+  for o in Owned.get(session).or([]) { unwatch(o) }
+  Owned.delete(session)
+  forget_streams(session)
+  Visible.delete(session)
+}
+/// Every feed has to be there, and take this session's observer.
+fn check_feeds(session: String) throws Wrong {
+  let missing: String[] = []
+  for f in brain().feeds {
+    asked("engine::functions::info", { function_id: f }, 5000) ?> {
+      Said { value: _ } => {}
+      Refused { why } => if says_not_found(said_by(why)) { missing.push(f) } else { log.warn("could not verify the agent event function; continuing", { error: said_by(why), function_id: f }) }
+    }
+  }
+  feed_trouble(brain().feeds, missing) ?> { Some(why) => throw inside(why), None => {} }
+  check_observers(session)?
+}
+const OBSERVER_WITHIN = 3000
+fn check_observers(session: String) throws Wrong {
+  const old = Owned.get(session) ?> { Some(o) => o, None => { return } }
+  let all: String[] = []
+  for o in old.indexed() {
+    if ["error", "disposed"].contains(state_of(o.value)) { unwatch(o.value); all.push(observe_feed(session, brain().feeds[o.index])) } else { all.push(o.value) }
+  }
+  Owned.set(session, all)
+  let refused: NotObserved[] = []
+  for o in all.indexed() {
+    const feed = brain().feeds[o.index]
+    trouble_of(o.value, OBSERVER_WITHIN) ?> { Some(why) => refused.push({ feed, why }), None => {} }
+    if state_of(o.value) == "pending" { log.warn("agent event observer is not active yet; live updates may start late", { function_id: feed, session_id: session }) }
+  }
+  refused_trouble(refused) ?> { Some(why) => throw inside(why), None => {} }
+}

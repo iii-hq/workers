@@ -1,0 +1,90 @@
+// What is kept, and for how long. What a round said is kept always; how it looked, for as long as the settings say.
+
+/// The rounds that keep how they looked, however old.
+const ALWAYS = 20
+/// Whoever asked for an export has fetched it by then.
+const FETCHED = 3600000
+const HALF_WRITTEN = 60000
+/// A version is a short list of names; this is more than the longest.
+const A_VERSION = 262144
+/// Bytes of history that a person is told of.
+const MUCH = 500000000
+
+/// From when on everything is kept: the last day, and before it as much as the rounds that went on in it. Between how a round began
+/// and how it ended there is what its agent may still go back to.
+fn lately(mut c: Canvas, numbers: Int[]): Int throws Refusal {
+  const day = c.now - DAY
+  let since = day
+  for n in numbers {
+    const r = round_of(mut c, n)?
+    if r.done_at.map(t => t >= day).or(true) { since = min(since, r.started_at.or(since)) }
+  }
+  return since
+}
+/// Deletes the bytes that no kept round needs. How many files went. A round that can't be read may need anything: then nothing goes.
+fn sweep_canvas(mut c: Canvas, days: Int): Int throws Refusal {
+  const numbers = round_numbers(c)?
+  const recent = lately(mut c, numbers)? * NANOS
+  const since = c.now - days * DAY
+  let versions = c.file.boards.map(b => b.version).compact()
+  for at in numbers.indexed() {
+    const r = round_of(mut c, at.value)?
+    if at.index >= numbers.len() - ALWAYS || r.done_at.map(t => t >= since).or(true) { versions = versions.concat([r.before, r.after].compact().flat_map(s => s.boards).map(b => b.version).compact()) }
+  }
+  let kept = c.file.boards.map(b => b.seen).compact().map(s => s.sha).concat(c.file.files.values().map(s => s.sha))
+  const objects = all_objects(c.home)?
+  const new = objects.filter(o => o.stat.time >= recent)
+  kept = kept.concat(new.map(o => o.name))
+  // A version, unless it is a page or a picture.
+  versions = versions.concat(new.filter(o => o.stat.size < A_VERSION).map(o => o.name)).unique()
+  for id in versions { version_at(c, id) ?> { Ok(v) => { kept = kept.concat(shas(v)) }, Err(e) => {} } }
+  const named = versions.concat([""]).set()
+  // `<version>-<width>.png`.
+  for f in files_in(c.home, "shots")? { if !named.has(f.name.split_match(r"[-.]")[0]) && f.stat.time < recent { const gone = remove_file(c.home, "shots/${f.name}")? } }
+  for f in files_in(c.home, "exports")? { if f.stat.time < (now() - FETCHED) * NANOS { const gone = remove_file(c.home, "exports/${f.name}")? } }
+  sweep_halves(c)?
+  const needed = kept.concat(versions).concat([""]).set()
+  let swept = 0
+  for o in objects { if !needed.has(o.name) && remove_file(c.home, object_place(o.name))? { swept += 1 } }
+  return swept
+}
+/// Files that the worker in Rust had in hand when it was stopped. Where people save too, what nobody else has is kept first.
+fn sweep_halves(c: Canvas): Unit throws Refusal {
+  for folder in ["", "boards", "assets", "rounds", "shots", "exports"].concat(folders_in(c.home, "objects")?.map(s => "objects/${s}")) {
+    for f in entries_of(c.home, folder)?.filter(f => f.name().starts_with(HALF)) {
+      const i = look_at(f)? ?> { Some(i) => i, None => { continue } }
+      if i.kind != Plain || i.changed >= now() - HALF_WRITTEN { continue }
+      if i.size > MOST_FILE {
+        log.warn("a file that was left half written is too large to be kept with the versions, and stays", { canvas: c.home, file: f.name() })
+        continue
+      }
+      const place = f.name().slice(HALF.len(), f.name().len()).after("-")
+      if folder == "boards" || folder == "assets" || folder == "" && (place == "" || place == "agreed.md") { f.read() ?> { Ok(b) => { const sha = keep_object(c.home, b)? }, Err(e) => { continue } } }
+      f.remove() ?> { Ok(u) => {}, Err(e) => {} }
+    }
+  }
+}
+/// Whether what a version draws with is still here.
+fn is_kept(c: Canvas, version: String): Bool = has_object(c.home, version) ?> { Ok(b) => b, Err(e) => false }
+type SizeThen = { at: Int, size: Int }
+resource SizesInMind = memory<SizeThen>() aside
+/// What all its versions and their pictures take on the disk, once that is much. It is measured now and then.
+fn heavy_history(c: Canvas): Int? throws Refusal {
+  const known = SizesInMind.get(c.home).filter(m => c.now >= m.at && c.now < m.at + 10 * MINUTE)
+  const size = known ?> { Some(m) => m.size, None => all_objects(c.home)?.concat(files_in(c.home, "shots")?).map(f => f.stat.size).sum() }
+  if known == None { SizesInMind.set(c.home, SizeThen { at: c.now, size }) }
+  return if size > MUCH { Some(size) } else { None }
+}
+/// Goes through every canvas.
+fn sweep_all(days: Int): Int {
+  let swept = 0
+  for id in canvas_ids() ?> { Ok(ids) => ids, Err(e) => [] } { sweep_one(id, days) ?> { Ok(n) => { swept += n }, Err(e) => { log.warn("the old versions of a canvas stay for now", { canvas: id, why: e.message }) } } }
+  return swept
+}
+fn sweep_one(id: String, days: Int): Int throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  const n = sweep_canvas(mut c, days)?
+  keep(mut c)?
+  return n
+}

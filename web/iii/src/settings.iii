@@ -1,0 +1,27 @@
+// What the configuration entry `web` holds.
+
+/// Limits for fetching web pages, and the worker that reads them first.
+config "web" {
+  /// Per-request timeout used when the caller omits `timeout_ms`.
+  default_timeout_ms: Whole = 30000,
+  /// Hard ceiling on per-request timeout.
+  max_timeout_ms: Whole = 120000,
+  /// Body cap used in page-reading mode when the caller omits `max_bytes`.
+  default_response_bytes: Whole = 262144,
+  /// Hard ceiling on response body bytes accepted before truncation.
+  max_response_bytes: Whole = 5242880,
+  /// Max HTML body size the page-reading transforms will process.
+  max_transform_bytes: Whole = 1048576,
+  /// Max redirect hops before giving up.
+  max_redirects: Whole = 5,
+  /// User-Agent we identify ourselves as outside page-reading mode.
+  user_agent: String = "iii-harness/0.1 (+web::fetch)",
+  /// Allow requests to loopback (`127.0.0.0/8`, `::1`). Other private ranges stay blocked regardless.
+  allow_loopback: Bool = true,
+  /// Append the `web::fetch` usage guidance to every agent system prompt via the harness `pre-generate` hook. On by default; turn it off to shrink prompts (the harness's `# Granted functions` catalog still advertises `web::fetch`). Hot-applies — the worker binds or unbinds the hook on change.
+  inject_guidance: Bool = true,
+  /// Optional trusted worker that receives page URLs and caller baggage. Web checks the initial URL. Verify that the reader guards any connections it opens itself, including redirects. For a plain page-reading request (`format` is `markdown` or `text`, a GET with no body that follows redirects, without the content options, with no headers beyond content negotiation, no URL userinfo, no query unless enabled, and `timeout_ms` of about 4.3 s or more) `web::fetch` asks `<page_reader>::web::fetch` first. Its answer is returned, `timeout` (still reading) included; a pass, any other failure, a late reply or a reader that is not running ends in the usual fetch, except that past `offset` 0 a failing or late reader is an error instead. A plain worker name (no `::`), not `web`; unset or empty means no page reader.
+  page_reader: String?,
+  /// Forward URLs with query strings to the configured reader. Off by default because queries can contain signed links or access tokens.
+  page_reader_allow_query: Bool = false,
+}

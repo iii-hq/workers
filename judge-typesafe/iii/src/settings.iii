@@ -1,0 +1,17 @@
+/// TypeSafe Jev decision model.
+config "Judge TypeSafe" metadata { ui_form: "judge-typesafe" } {
+  /// Provider credential, or a secret://NAME reference (e.g. secret://TYPESAFE_API_KEY) resolved through the secrets worker at call time. A nonblank value overrides TYPESAFE_API_KEY captured at boot; a reference that does not resolve fails with missing_key instead of falling back to it.
+  api_key: String?,
+  /// Default model for requests that omit their model.
+  model: NotBlank = "jev-latest",
+  /// Maximum encoded body bytes for each provider evaluation.
+  max_request_bytes: Positive = 8388608,
+  /// Maximum response bytes, including streamed bodies.
+  max_response_bytes: Positive = 8388608,
+  /// Maximum relative deadline for evaluations and model listing.
+  max_timeout_ms: Positive = 300000,
+}
+type NotBlank = String where it.trim() != ""
+
+const WORKER = "judge-typesafe"
+fn start() { log.info("JEV worker ready") }

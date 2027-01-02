@@ -1,0 +1,79 @@
+// SHA-256 of bytes that come one after the other. The library has it only for bytes that are all there at once, and an
+// upload of any size is not. See the gaps file.
+
+/// `first`: the only piece so far, for which the library is enough.
+type Hash = { h: Int[], rest: Bytes, size: Int, first: Bytes? }
+const LOW = 0xffffffff
+const ROUNDS = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]
+fn new_hash(): Hash = { h: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19], rest: "".bytes(), size: 0 }
+fn turned(x: Int, by: Int): Int = (x >> by | x << (32 - by)) & LOW
+fn with_bytes(s: Hash, b: Bytes): Hash {
+  if b.len() == 0 { return s }
+  if s.size == 0 { return { ..s, size: b.len(), first: Some(b) } }
+  const before = s.first ?> { Some(f) => blocks_of(s.h, f), None => { h: s.h, rest: s.rest } }
+  const after = blocks_of(before.h, before.rest.concat(b))
+  return { h: after.h, rest: after.rest, size: s.size + b.len() }
+}
+fn digest(s: Hash): Bytes {
+  s.first ?> { Some(f) => { return f.sha256() }, None => {} }
+  if s.size == 0 { return "".sha256() }
+  const end = "80${"00".repeat((119 - s.rest.len()).mod(64))}${hex_of(s.size * 8, 16)}".from_hex().or("".bytes())
+  const last = blocks_of(s.h, s.rest.concat(end))
+  return last.h.map(x => hex_of(x, 8)).join("").from_hex().or("".bytes())
+}
+fn hex_of(x: Int, digits: Int): String = x.text(16).pad_start(digits, "0")
+fn blocks_of(start: Int[], b: Bytes): { h: Int[], rest: Bytes } {
+  let h = start
+  let w = 0..64
+  let at = 0
+  while at + 64 <= b.len() {
+    for i in 0..16 { const p = at + i * 4; w[i] = b.at(p) << 24 | b.at(p + 1) << 16 | b.at(p + 2) << 8 | b.at(p + 3) }
+    for i in 16..64 {
+      const x = w[i - 15]
+      const y = w[i - 2]
+      w[i] = (w[i - 16] + (turned(x, 7) ^ turned(x, 18) ^ x >> 3) + w[i - 7] + (turned(y, 17) ^ turned(y, 19) ^ y >> 10)) & LOW
+    }
+    h = after_block(h, w)
+    at += 64
+  }
+  return { h, rest: b.slice(at, b.len()) }
+}
+fn after_block(s: Int[], w: Int[]): Int[] {
+  let a = s[0]
+  let b = s[1]
+  let c = s[2]
+  let d = s[3]
+  let e = s[4]
+  let f = s[5]
+  let g = s[6]
+  let h = s[7]
+  for i in 0..64 {
+    const one = h + (turned(e, 6) ^ turned(e, 11) ^ turned(e, 25)) + (e & f ^ (e ^ LOW) & g) + ROUNDS[i] + w[i]
+    const two = (turned(a, 2) ^ turned(a, 13) ^ turned(a, 22)) + (a & b ^ a & c ^ b & c)
+    h = g
+    g = f
+    f = e
+    e = (d + one) & LOW
+    d = c
+    c = b
+    b = a
+    a = (one + two) & LOW
+  }
+  return [a, b, c, d, e, f, g, h].zip(s).map(p => (p.left + p.right) & LOW)
+}
+
+test "a hash in pieces is the hash of the whole" {
+  const whole = "The quick brown fox jumps over the lazy dog. ".repeat(40).bytes()
+  for cut in [1, 55, 56, 63, 64, 65, 700] {
+    let s = new_hash()
+    let at = 0
+    while at < whole.len() { s = with_bytes(s, whole.slice(at, min(at + cut, whole.len()))); at += cut }
+    expect digest(s).hex() == whole.sha256().hex()
+  }
+  expect digest(new_hash()).hex() == "".sha256().hex()
+}

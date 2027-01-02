@@ -1,0 +1,14 @@
+iii: v1
+name: kanban
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [kanban, tickets, board, agents, console-ui]
+description: File-backed kanban board — tickets, threaded comments, agent assignment, the kanban::on-change and kanban::on-comment event functions, and an injectable console board with agent profiles for planning and review.
+scripts:
+  build: iiic build .
+  start: ./build/kanban
+dependencies:
+  configuration: "latest"
+  # ui-runtime runs this worker's screen in the iii app for an iPhone or iPad, which run no script themselves.
+  ui-runtime: "latest"

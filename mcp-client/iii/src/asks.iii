@@ -1,0 +1,10 @@
+// What this worker asks the secrets worker and the configuration worker. In a file of its own, as the tests that connect to
+// a server have another one.
+
+fn ask_vault(id: String, input: Json): Json throws VaultError = call(id, input) with { timeout: 10000 } ?> { Ok(r) => r, Err(e) => throw vault_error(e.code, call_words(e.code, e.message)) }
+
+enum SettingsAway { SettingsAway { why: String } says "${why}" }
+fn stored_settings(id: String): Json throws SettingsAway = call("configuration::get", { id, raw: true }) with { namespace: "default", timeout: 5000 } ?> {
+  Ok(v) => v
+  Err(e) => if e.code == "NOT_FOUND" { null } else { throw SettingsAway { why: call_words(e.code, e.message) } }
+}

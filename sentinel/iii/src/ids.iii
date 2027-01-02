@@ -1,0 +1,39 @@
+// Ids begin with the time, so that their order is the order in which they were made.
+
+/// An investigation's session has its id behind this. A trace of such a session is this worker looking at itself.
+const SESSION_PREFIX = "sentinel-inv-"
+
+resource Counted = memory<Int>() aside
+fn hex(n: Int, digits: Int): String {
+  let left = n
+  let out = ""
+  for _ in 0..digits { out = "0123456789abcdef".slice(left % 16, left % 16 + 1) + out; left = left / 16 }
+  return out
+}
+/// A UUID v7 without its dashes. What is made within a millisecond counts on, and the time never goes back.
+fn ordered(): String {
+  const at = max(now(), Counted.get("at").or(0))
+  const n = if Counted.get("at") == Some(at) { Counted.get("n").or(0) + 1 } else { random_int(0, 1023) }
+  Counted.set("at", if n > 4095 { at + 1 } else { at })
+  Counted.set("n", if n > 4095 { 0 } else { n })
+  const chance = uuid().replace("-", "")
+  return "${hex(at + if n > 4095 { 1 } else { 0 }, 12)}7${hex(if n > 4095 { 0 } else { n }, 3)}${hex(8 + random_int(0, 3), 1)}${chance.slice(17, 32)}"
+}
+fn new_id(of: String): String = "${of}_${ordered()}"
+fn session_of(investigation_id: String): String = SESSION_PREFIX + investigation_id
+fn is_investigation_session(session_id: String): Bool = session_id.starts_with(SESSION_PREFIX)
+
+const HOUR = 3600000
+const DAY = 86400000
+/// The hour that a moment falls in, where its count is kept.
+fn hour_of(at_ms: Int): Int = at_ms - ((at_ms % HOUR) + HOUR) % HOUR
+
+test "ids come in order, and have the shape of a v7" {
+  let last = ""
+  for _ in 0..50 {
+    const id = new_id("grp")
+    expect id.matches(r"^grp_[0-9a-f]{12}7[0-9a-f]{3}[89ab][0-9a-f]{15}$") && id > last
+    last = id
+  }
+  expect hour_of(3600001) == 3600000 && hour_of(0) == 0
+}

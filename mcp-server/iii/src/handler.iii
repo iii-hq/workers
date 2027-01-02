@@ -1,0 +1,138 @@
+// The MCP endpoint: one HTTP request, one answer.
+
+const PROTOCOL = "2025-06-18"
+const SERVER_ERROR = -32000
+const INVALID_REQUEST = -32600
+const METHOD_NOT_FOUND = -32601
+const INVALID_PARAMS = -32602
+const INTERNAL_ERROR = -32603
+
+type Reply = { status: Int, rpc: Json?, session_id: String?, stream: { session: String, last: Int? }? }
+fn with_rpc(status: Int, rpc: Json): Reply = { status, rpc: Some(rpc), session_id: None, stream: None }
+fn empty(status: Int): Reply = { status, rpc: None, session_id: None, stream: None }
+fn rpc_result(id: Json, result: Json): Json = { jsonrpc: "2.0", id: Some(id), result: Some(result) }
+fn rpc_error(id: Json, code: Int, message: String): Json = { jsonrpc: "2.0", id: Some(id), error: { code, message } }
+fn refuse_all(status: Int, why: String): Reply = with_rpc(status, rpc_error(null, SERVER_ERROR, why))
+/// An id is a text or a whole number. Anything else is as none.
+fn rpc_id(body: Json): Json? = body.get("id").filter(i => i ?> { Text(_) => true, Int(_) => true, _ => false })
+
+/// A header of a request, by its name in any case. One that is no text is there and says nothing.
+fn header_of(headers: Json, name: String): String? = headers ?> {
+  Object(all) => all.entries().find(e => e.key.lower() == name).then(e => e.value ?> { Text(s) => Some(s), List(l) => l.first().then(x => x.string()), _ => Some("") })
+  _ => None
+}
+
+/// Whether a web page may do this. Without an Origin it is no page; one of this machine may.
+fn origin_allowed(headers: Json, allowed: String[]): Bool {
+  const origin = header_of(headers, "origin") ?> { Some(o) => o, None => { return true } }
+  if allowed.contains(origin) { return true }
+  const m = origin.find_match(r"^https?://(?<host>\[[^/\]]*\]|[^/:\[][^/:]*)(:[^/]*)?$") ?> { Some(m) => m, None => { return false } }
+  const host = m.host.lower()
+  return ["localhost", "127.0.0.1", "[::1]"].contains(host) || host.ends_with(".localhost")
+}
+
+fn handle_http(method_: String, headers: Json, body: Json): Reply {
+  if settings().interface_only { return refuse_all(503, "Service Unavailable: this mcp-server runs interface_only (it registers its functions and serves nothing)") }
+  if !origin_allowed(headers, settings().allowed_origins) { return refuse_all(403, "Forbidden: this Origin may not use the MCP server (see allowed_origins)") }
+  const sid = header_of(headers, "mcp-session-id").filter(s => s != "")
+  return method_.upper() ?> {
+    "DELETE" => sid ?> { None => refuse_all(400, "Bad Request: DELETE needs an Mcp-Session-Id header"), Some(s) => if end_session(s) { empty(200) } else { refuse_all(404, "Session not found") } }
+    "GET" => handle_get(sid, header_of(headers, "last-event-id").filter(v => v != ""))
+    "POST" => handle_post(sid, body)
+    _ => refuse_all(405, "Method Not Allowed: use POST, GET for the session's stream, and DELETE to end a session")
+  }
+}
+fn handle_get(sid: String?, last: String?): Reply {
+  const from = last.map(l => if l.trim().matches("^[0-9]{1,18}$") { l.trim().int() } else { None })
+  if from == Some(None) { return refuse_all(400, "Bad Request: Last-Event-ID is not an event id from this server") }
+  return sid ?> {
+    None => refuse_all(400, "Bad Request: GET needs an Mcp-Session-Id header")
+    Some(s) => if touch(s) { Reply { ..empty(200), stream: Some({ session: s, last: from.then(f => f) }) } } else { refuse_all(404, "Session not found: initialize again") }
+  }
+}
+fn handle_post(header: String?, body: Json): Reply {
+  if body.items().len() > 0 || body.text() == "[]" { return with_rpc(200, rpc_error(null, INVALID_REQUEST, "Batch requests are not supported")) }
+  const method_ = body.get("method").then(m => m.string())
+  if body.get("jsonrpc") != Some("2.0") || method_ == None { return with_rpc(200, rpc_error(rpc_id(body).or(null), INVALID_REQUEST, "Invalid JSON-RPC request")) }
+  const begins = method_ == Some("initialize")
+  const id = rpc_id(body)
+  if begins && id == None { return empty(202) }
+  let sid = header
+  if begins {
+    const s = open_session() ?> { Ok(s) => s, Err(e) => { return refuse_all(503, e.message) } }
+    s.ended ?> { Some(old) => log.info("max_sessions reached: ended the least recently used session", { session: old }), None => {} }
+    sid = Some(s.id)
+  } else if sid != None && !touch(sid.or("")) { return refuse_all(404, "Session not found: initialize again") }
+  const rpc = id ?> { Some(i) => answer_rpc(method_.or(""), body.get("params").or(null), i, sid), None => { return empty(202) } }
+  return Reply { ..with_rpc(200, rpc), session_id: if begins { sid } else { None } }
+}
+fn answer_rpc(method_: String, params: Json, id: Json, sid: String?): Json = method_ ?> {
+  "initialize" => rpc_result(id, { protocolVersion: PROTOCOL, capabilities: { tools: nothing(), resources: nothing() }, serverInfo: { name: "mcp-server", version: VERSION }, instructions: instructions() })
+  "ping" => rpc_result(id, nothing())
+  "tools/list" => rpc_result(id, tools_list())
+  "tools/call" => answer_tool(params, id, sid)
+  "resources/list" => from_directory(id, resources_list())
+  "resources/read" => from_directory(id, resources_read(params.get("uri").then(u => u.string()).or("")))
+  "resources/templates/list" => rpc_result(id, { resourceTemplates: [{ uriTemplate: "iii://{id}", name: "iii-skill", title: "iii skill", description: "A skill from the engine's iii-directory, by id (e.g. iii://kanban).", mimeType: "text/markdown" }] })
+  other => rpc_error(id, METHOD_NOT_FOUND, "Method not found: ${other}")
+}
+fn answer_tool(params: Json, id: Json, sid: String?): Json {
+  const name = params.get("name").then(n => n.string()).or("")
+  if name == "" { return rpc_error(id, INVALID_PARAMS, "tools/call requires a non-empty string name") }
+  const args = params.get("arguments").filter(a => is_object(a)).or(nothing())
+  return rpc_result(id, call_tool(sid, name, args).or(refused("unknown tool: ${name} (see tools/list for available tools)")))
+}
+fn from_directory(id: Json, h: Heard): Json = h ?> { Said { value } => rpc_result(id, value), Refused { why } => rpc_error(id, INTERNAL_ERROR, said_by(why)) }
+
+// ── skills, as resources
+
+fn resources_list(): Heard = ask("directory::skills::list", { include_description: true }) ?> {
+  Said { value } => { const rows = if value.items().len() > 0 { value.items() } else { value.get("skills").or(null).items() }; Said { value: { resources: rows.flat_map(r => skill_resource(r)) } } }
+  Refused { why } => if is_missing(why) { Said { value: { resources: no_rows() } } } else { Refused { why } }
+}
+fn no_rows(): Json[] = []
+fn skill_resource(row: Json): Json[] {
+  const id = row.get("id").then(i => i.string()) ?> { Some(i) => i, None => { return [] } }
+  return [{ uri: "iii://${id}", name: id, title: row.get("title").then(t => t.string()).or(id), description: row.get("description").then(d => d.string()), mimeType: "text/markdown" }]
+}
+fn resources_read(uri: String): Heard {
+  const none: Json = { contents: no_rows() }
+  if !uri.starts_with("iii://") || uri == "iii://" { return Said { value: none } }
+  return ask("directory::skills::get", { id: uri.slice(6, uri.len()) }) ?> {
+    Said { value } => Said { value: { contents: [{ uri, mimeType: "text/markdown", text: value.get("body").then(b => b.string()).or("") }] } }
+    Refused { why } => if is_missing(why) || why.message.contains("D110") || why.message.contains("not_found") { Said { value: none } } else { Refused { why } }
+  }
+}
+
+test "where a request may come from" {
+  for o in ["http://localhost:5173", "https://app.localhost", "http://127.0.0.1", "http://[::1]:3000", "https://ok.example"] { expect origin_allowed({ Origin: o }, ["https://ok.example"]) }
+  for o in ["https://evil.example", "http://localhost.evil.example", "http://127.0.0.1.evil.example", "null", "", "file://localhost", "http://localhost/x", "http://evil/@localhost", "http://evil.example:80@localhost"] { expect !origin_allowed({ origin: o }, ["https://ok.example"]) }
+  expect !origin_allowed({ origin: 1 }, [])
+  expect origin_allowed({ origin: ["http://localhost", "https://evil.example"] }, [])
+  expect origin_allowed(null, [])
+}
+test "what a request gets" {
+  InForce.set("", DEFAULTS)
+  Guarded.set("", Dangerous)
+  const one: Json = { jsonrpc: "2.0", id: 1, method: "ping" }
+  expect handle_http("POST", null, one).rpc == Some(rpc_result(1, nothing()))
+  expect test_code(handle_http("POST", null, [one])) == Some(INVALID_REQUEST)
+  expect test_code(handle_http("POST", null, { id: "a", method: "ping" })) == Some(INVALID_REQUEST)
+  expect test_code(handle_http("POST", null, { jsonrpc: "2.0", id: 1, method: "prompts/list" })) == Some(METHOD_NOT_FOUND)
+  expect test_code(handle_http("POST", null, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "" } })) == Some(INVALID_PARAMS)
+  expect handle_http("POST", null, { jsonrpc: "2.0", method: "notifications/x" }).status == 202
+  expect handle_http("POST", { origin: "https://evil.example" }, one).status == 403
+  expect handle_http("PUT", null, one).status == 405
+  expect handle_http("POST", { "mcp-session-id": "gone" }, one).status == 404
+  const open = handle_http("POST", null, { jsonrpc: "2.0", id: 1, method: "initialize" })
+  const sid = open.session_id?
+  expect open.rpc.then(r => r.get("result")).then(r => r.get("instructions")).then(i => i.string()).or("").starts_with(WITHOUT_RBAC)
+  expect handle_http("GET", { "Mcp-Session-Id": sid, "last-event-id": "x" }, null).status == 400
+  expect handle_http("GET", { "Mcp-Session-Id": sid, "last-event-id": "7" }, null).stream == Some({ session: sid, last: Some(7) })
+  expect handle_http("DELETE", { "Mcp-Session-Id": sid }, null).status == 200
+  expect handle_http("DELETE", { "Mcp-Session-Id": sid }, null).status == 404
+  expect handle_http("DELETE", null, null).status == 400
+  InForce.set("", Settings { ..DEFAULTS, interface_only: true })
+  expect handle_http("POST", null, one).status == 503
+}
+fn test_code(r: Reply): Json? = r.rpc.then(j => j.get("error")).then(e => e.get("code"))

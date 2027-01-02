@@ -1,0 +1,169 @@
+// Under which bank each part of a session is read. What its own turn noted decides, never the job that comes by first. What nobody knows is
+// not read, and the cursor passes it.
+
+/// `scope`: None when it is not read.
+type Interval = { scope: Scope?, turn: String?, entries: SourceEntry[] }
+enum RowPolicy { RowOff, RowUnknown, RowOn { scope: Scope } }
+
+fn row_scope(r: Row): RowPolicy {
+  const a = r.attestation
+  if a.policy == "off" { return RowOff }
+  const bank = a.bank ?> { Some(b) => b, None => { return RowUnknown } }
+  const names_fit = [Some(bank), a.layer].compact().all(n => validate_name(n) ?> { Ok(_) => true, Err(_) => false })
+  if a.policy != "on" || !names_fit || a.agent.map(g => !g.starts_with("agent-") || g == "agent-").or(false) { return RowUnknown }
+  const agent = a.agent.map(g => g.after("agent-"))
+  return RowOn { scope: { bank, derived: a.derived.or(false) || a.layer.is_some() || agent.is_some(), agent } }
+}
+/// The row speaks of this very entry and its text.
+fn row_fits(r: Row, item: Json): Bool {
+  const a = r.attestation
+  const fits = source_bytes(item) ?> { Ok(_) => true, Err(_) => false }
+  const text = join_text(item.get("message").then(m => m.get("content")).or(null)) ?> { Ok(t) => t, Err(_) => { return false } }
+  return fits && id_of(item) == a.entry_id && role_of(item) == "user" && item.get("origin").map(o => o == null).or(true) && ["direct", "invoked-agent"].contains(r.source_kind) && a.text_sha256 == text.sha256().hex()
+}
+fn has_ended_badly(r: Row): Bool = r.attestation.terminal.exchange_finished && ["failed", "cancelled"].contains(r.attestation.terminal.status)
+
+/// `legacy`: a job without a turn may still read parts that nothing was noted on. It holds for the whole job only, never for what is left
+/// of it. A request whose turn failed or was cancelled before a reply stands alone when a row proves it.
+type Policy = { job: Job, fallback: Scope?, history: Row[], default_bank: String, legacy: Bool }
+fn intervals_of(entries: SourceEntry[], items: Json[], p: Policy): Interval[] throws PassStop {
+  let legacy = p.legacy
+  let out: Interval[] = []
+  let waiting: SourceEntry[] = []
+  for x in entries.indexed() {
+    const e = x.value
+    const rows = p.history.filter(r => r.attestation.entry_id == e.id)
+    // No row, or those of several turns, prove nothing.
+    if rows.len() != 1 { waiting.push(e); continue }
+    const item = items.find(i => id_of(i) == e.id) ?> { Some(i) => i, None => throw Stop { why: "history source missing" } }
+    const answered = entries.get(x.index + 1).map(n => n.role == "assistant").or(false)
+    if rows[0].attestation.session_id != p.job.session_id || !row_fits(rows[0], item) || !has_ended_badly(rows[0]) || answered { waiting.push(e); continue }
+    if !waiting.is_empty() { out = out.concat(noted_intervals(waiting, items, p, legacy)) }
+    waiting = []
+    legacy = false
+    out.push(proved_interval(rows[0], e, p))
+  }
+  return if waiting.is_empty() { out } else { out.concat(noted_intervals(waiting, items, p, legacy)) }
+}
+/// A layer that is noted is exact: when the default bank was changed since, the request is not read, and never goes elsewhere.
+fn proved_interval(r: Row, e: SourceEntry, p: Policy): Interval throws PassStop {
+  const a = r.attestation
+  const scope: Scope? = row_scope(r) ?> { RowOn { scope } => Some(scope), RowOff => None, RowUnknown => { return { scope: None, turn: Some(a.turn_id), entries: [e] } } }
+  if scope.map(s => layer_of(s, p.default_bank) != a.layer).or(false) { return { scope: None, turn: Some(a.turn_id), entries: [e] } }
+  if p.job.until == Some(e.id) && (p.job.turn_id != Some(a.turn_id) || scope != p.fallback || (p.job.skip == Some(true)) != scope.is_none()) {
+    throw Stop { why: "history job/source policy mismatch" }
+  }
+  return { scope, turn: Some(a.turn_id), entries: [e] }
+}
+fn noted_intervals(entries: SourceEntry[], items: Json[], p: Policy, legacy: Bool): Interval[] throws PassStop {
+  const noted = items.any(i => entries.any(e => e.id == id_of(i)) && i.get("origin").then(o => o.get("memory_extraction")).is_some())
+  if legacy && p.job.turn_id.is_none() && !noted { return [{ scope: p.fallback, turn: None, entries }] }
+  return stamped_intervals(entries, items, p)
+}
+
+/// What the hook noted on a reply. None: nobody knows, so it is not read.
+type Stamp = { scope: Scope? }
+fn stamp_of(item: Json?, p: Policy): Stamp? {
+  const turn = item.then(i => origin_text(i, "turn_id"))?
+  const stamp = item.then(i => i.get("origin")).then(o => o.get("memory_extraction"))
+  if stamp == Some(false) { return Some({ scope: None }) }
+  if stamp == Some(true) {
+    const page: Json = { messages: [{ origin: item.then(i => i.get("origin")) }] }
+    return stamped_bank(page, turn).map(s => Stamp { scope: Some(s) })
+  }
+  // The hook missed a step of the job's own turn: then the bank of the job holds.
+  return if stamp.is_none() && p.job.turn_id == Some(turn) { Some({ scope: p.fallback }) } else { None }
+}
+fn stamped_intervals(entries: SourceEntry[], items: Json[], p: Policy): Interval[] throws PassStop {
+  let out: Interval[] = []
+  let waiting: SourceEntry[] = []
+  for e in entries {
+    waiting.push(e)
+    if e.role != "assistant" { continue }
+    const item = items.find(i => id_of(i) == e.id)
+    const turn = item.then(i => origin_text(i, "turn_id"))
+    const stamp = stamp_of(item, p) ?> { Some(s) => s, None => { out.push({ scope: None, turn, entries: waiting }); waiting = []; continue } }
+    if Some(e.id) == p.job.until {
+      if p.job.turn_id.is_some() && p.job.turn_id != turn { throw Stop { why: "extraction job/source turn mismatch" } }
+      // Turned off or on while the turn ran, the job only does less. Two banks are a contradiction.
+      if p.job.skip != Some(true) && stamp.scope.is_some() && stamp.scope != p.fallback { throw Stop { why: "extraction job/source policy mismatch" } }
+    }
+    const cut = opening_of(waiting, items, turn.or(""))
+    if cut > 0 { out.push({ scope: None, turn: None, entries: waiting.take(cut) }) }
+    const own = waiting.skip(cut)
+    waiting = []
+    const last = out.last().filter(l => l.turn.is_some() && l.turn == turn && l.scope == stamp.scope)
+    // The steps of a turn are read as one.
+    if last.is_some() { out[out.len() - 1].entries = out[out.len() - 1].entries.concat(own) } else { out.push({ scope: stamp.scope, turn, entries: own }) }
+  }
+  // What comes after the last reply waits for the pass that reads its end.
+  return out
+}
+/// The harness writes requests without a turn. A turn keeps the one that opened it. Earlier ones, whose turn failed before a reply, and those of
+/// another turn are not read.
+fn opening_of(entries: SourceEntry[], items: Json[], turn: String): Int {
+  let cut = entries.len()
+  let request = false
+  while cut > 0 {
+    const e = entries[cut - 1]
+    const of = items.find(i => id_of(i) == e.id).then(i => origin_text(i, "turn_id"))
+    if of.is_some() && of != Some(turn) { break }
+    if of.is_none() && e.role == "user" {
+      if request { break }
+      request = true
+    }
+    cut -= 1
+  }
+  return cut
+}
+
+/// The source of a run as the model reads it, with a mark over its whole text that shows an edit.
+fn captured(scope: Scope, turn: String?, entries: SourceEntry[]): Pending throws PassStop | MemoryError {
+  if [Some(scope.bank), scope.agent, turn].compact().any(id => !bounded(id)) { throw Stop { why: "extraction scope byte bound" } }
+  const read = entries.map(e => SourceEntry { ..e, text: model_text(e.role, e.text) })
+  entries_within(read)
+  return { version: 1, source_digest: digest_of(entries), entries: read, bank: scope.bank, derived: scope.derived, agent: scope.agent, turn_id: turn, attempts: 0 }
+}
+fn is_capture_of(p: Pending, i: Interval, entries: SourceEntry[]): Bool {
+  const scope = i.scope ?> { Some(s) => s, None => { return false } }
+  return captured(scope, i.turn, entries) ?> { Ok(c) => same_source(p, c), Err(_) => false }
+}
+/// The entries of the path that a saved run is of, when they still are what was saved.
+fn part_on_path(p: Pending, intervals: Interval[]): SourceEntry[]? {
+  const n = p.entries.len()
+  for i in intervals {
+    if i.scope.is_none() || i.turn != p.turn_id { continue }
+    for at in 0..max(i.entries.len() - n + 1, 0) {
+      const part = i.entries.slice(at, at + n)
+      if part[0].id == p.entries[0].id && is_capture_of(p, i, part) { return Some(part) }
+    }
+  }
+  return None
+}
+
+fn item_of(id: String, role: String, origin: Json?): Json = { entry_id: id, message: { role, content: [{ type: "text", text: "text ${id}" }], timestamp: 1767225600000 }, origin }
+fn stamped_reply(id: String, turn: String, bank: String): Json = item_of(id, "assistant", Some({ turn_id: turn, memory_extraction: true, memory_bank: bank, memory_derived: false }))
+fn policy_for(until: String, turn: String): Policy = {
+  job: { session_id: "s", turn_id: Some(turn), bank: Some("main"), derived: None, agent: None, skip: None, until: Some(until) }, fallback: Some(named_scope("main")), history: [], default_bank: "main",
+  legacy: false,
+}
+test "each turn is read into its own bank" {
+  const items = [item_of("1", "user", None), stamped_reply("2", "a", "other"), item_of("3", "user", None), item_of("4", "user", None), stamped_reply("5", "b", "main")]
+  const entries = items.map(i => entry_from(i)).compact()
+  const out = intervals_of(entries, items, policy_for("5", "b"))
+  expect out.map(i => i.scope.map(s => s.bank).or("-")) == ["other", "-", "main"]
+  expect out.map(i => i.entries.map(e => e.id).join(",")) == ["1,2", "3", "4,5"]
+  expect intervals_of(entries, items, policy_for("5", "x")) throws Stop
+}
+test "a request that failed is read by its proof" {
+  const items = [item_of("1", "user", None), item_of("2", "user", None)]
+  const entries = items.map(i => entry_from(i)).compact()
+  const row: Row = {
+    source_kind: "direct", attestation: {
+      version: 1, session_id: "s", turn_id: "t1", entry_id: "1", text_sha256: "text 1".sha256().hex(), policy: "on", bank: Some("main"), layer: None, agent: None, derived: None,
+      terminal: { status: "failed", exchange_finished: true },
+    },
+  }
+  const out = intervals_of(entries, items, Policy { ..policy_for("2", "t2"), history: [row] })
+  expect out.len() == 1 && out[0].scope == Some(named_scope("main")) && out[0].turn == Some("t1")
+}

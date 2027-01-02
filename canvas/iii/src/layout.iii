@@ -1,0 +1,106 @@
+// Where the screens stand: in rows by themselves, until somebody puts one somewhere.
+
+/// Between a screen and the next one, between two sections in a row, and between rows: the names of screens and sections stand there,
+/// and keep their size on the glass, so a phone that shows a canvas at a fifth needs five times as many points.
+const GAP = 120
+const SECTION_GAP = 240
+const ROW_GAP = 300
+/// What a section's name takes there, however narrow its screens are.
+const NAME_ROOM = 700
+/// How long a row gets, unless one screen is longer.
+const ROW = 3700
+/// The `x` of a screen that has no place yet.
+const NOWHERE = -2147483648
+/// How far from the middle anything may stand.
+const FAR = 1000000
+/// A screen that nobody gave a size.
+const PHONE_W = 390
+const PHONE_H = 844
+
+fn is_wide(w: Int): Bool = w >= 40 && w <= 3840
+fn is_tall(h: Int): Bool = h >= 40 && h <= 20000
+fn right(b: Board): Int = b.x + b.w
+fn bottom(b: Board): Int = b.y + b.h
+fn meet(a: Board, b: Board): Bool = a.x < right(b) && b.x < right(a) && a.y < bottom(b) && b.y < bottom(a)
+/// The screens that stand on another one.
+fn overlaps(all: Board[]): String[] = all.filter(b => all.any(o => o.id != b.id && meet(b, o))).map(b => b.id)
+
+type Spot = { x: Int, y: Int }
+/// The places of screens in rows: the ones in no section first, then each section in its order. A section never shares its rows once
+/// it needs more than one, so that its name stands over it alone.
+fn in_rows(all: Board[], sections: String[]): Board[] {
+  let spots: Map<String, Spot> = map()
+  let x = 0
+  let y = 0
+  let tall = 0
+  for group in [""].concat(sections) {
+    const members = all.filter(b => b.section.filter(s => sections.contains(s)).or("") == group)
+    if members.is_empty() { continue }
+    if x > 0 && x + members.map(b => b.w + GAP).sum() - GAP > ROW {
+      x = 0
+      y += tall + ROW_GAP
+      tall = 0
+    }
+    const first = y
+    const start = x
+    for b in members {
+      if x > 0 && x + b.w > ROW {
+        x = 0
+        y += tall + ROW_GAP
+        tall = 0
+      }
+      spots.set(b.id, Spot { x, y })
+      x += b.w + GAP
+      tall = max(tall, b.h)
+    }
+    x += SECTION_GAP - GAP
+    if group != "" { x = max(x, start + NAME_ROOM) }
+    if y > first {
+      x = 0
+      y += tall + ROW_GAP
+      tall = 0
+    }
+  }
+  return all.map(b => spots.get(b.id).map(s => Board { ..b, x: s.x, y: s.y }).or(b))
+}
+fn tidy(mut c: Canvas): Unit { c.file.boards = in_rows(c.file.boards, c.file.sections.map(s => s.id)) }
+/// Gives a place to the screens that have none.
+fn arrange(mut c: Canvas): Unit {
+  if !c.file.placed {
+    tidy(mut c)
+    return
+  }
+  for i in 0..c.file.boards.len() { if c.file.boards[i].x == NOWHERE { c.file.boards[i] = spot_for(c.file.boards[i], c.file.boards.filter(b => b.x != NOWHERE)) } }
+}
+/// Beside the last one of its section, or below all.
+fn spot_for(b: Board, others: Board[]): Board {
+  const end = others.filter(o => o.section == b.section).sorted_by(o => right(o)).sorted_by(o => bottom(o)).last()
+  const beside = end.map(e => Board { ..b, x: right(e) + GAP, y: e.y }) ?> { Some(s) => s, None => b }
+  if end != None && !others.any(o => meet(o, beside)) { return beside }
+  return Board { ..b, x: others.map(o => o.x).min().or(0), y: others.map(o => bottom(o) + ROW_GAP).max().or(0) }
+}
+
+type Size = { w: Int, h: Int }
+/// The size that a picture of a screen had on the device it was taken on: phones take three or two points for each of theirs, and
+/// computers two.
+fn natural(width: Int, height: Int): Size {
+  const tall = height > width
+  const points = if tall && width >= 1080 && width <= 1320 { 3.0 } else if tall && width >= 640 || width >= 2048 { 2.0 } else { 1.0 }
+  const w = float(width) / points
+  const h = float(height) / points
+  // As it is, unless no screen can be that large, or that small.
+  const fits = min(max(1.0, max(40.0 / w, 40.0 / h)), min(3840.0 / w, 20000.0 / h))
+  return Size { w: min(max(int((w * fits - 0.001).ceil()), 40), 3840), h: min(max(int((h * fits - 0.001).ceil()), 40), 20000) }
+}
+
+test "a picture has the size of its screen" {
+  expect natural(1170, 2532) == Size { w: 390, h: 844 }
+  expect natural(2880, 1800) == Size { w: 1440, h: 900 }
+  expect natural(1000, 800) == Size { w: 1000, h: 800 }
+  expect natural(10, 20) == Size { w: 40, h: 80 }
+}
+test "screens stand in rows, each section with its own" {
+  const all = ["a", "b", "c"].map(id => Board { ..new_board(id, id), w: 390, h: 844, section: if id == "a" { None } else { Some("pay") } })
+  expect in_rows(all, ["pay"]).map(b => Spot { x: b.x, y: b.y }) == [Spot { x: 0, y: 0 }, Spot { x: 630, y: 0 }, Spot { x: 1140, y: 0 }]
+  expect overlaps([Board { ..all[0], x: 0 }, Board { ..all[1], x: 100 }, Board { ..all[2], x: 900 }]) == ["a", "b"]
+}

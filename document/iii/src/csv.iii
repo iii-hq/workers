@@ -1,0 +1,122 @@
+// CSV and its kin with semicolons, tabs or bars, as a markdown table.
+
+/// What is in a field stays as it was written, without control characters.
+fn csv_markdown(b: Bytes): String {
+  const text = csv_text(b)
+  let rows = records(text, delimiter_of(text), None).map(r => r.map(f => clean(f)))
+  while rows.last().filter(r => content_width(r) == 0).is_some() { rows.pop() }
+  return table(rows, has_header(rows))
+}
+
+/// What is marked as UTF-16 is that. Else it is UTF-8, and when it is not, Windows-1252.
+fn csv_text(b: Bytes): String {
+  if b.begins("fffe".from_hex().or(b)) { return utf16(b, false) }
+  if b.begins("feff".from_hex().or(b)) { return utf16(b, true) }
+  const plain = if b.len() >= 3 && b.slice(0, 3).hex() == "efbbbf" { b.slice(3, b.len()) } else { b }
+  return plain.text() ?> { Some(t) => t, None => plain.list().map(c => windows(int(c))).join("") }
+}
+fn utf16(b: Bytes, larger_first: Bool): String {
+  let out: String[] = []
+  let i = 2
+  while i < b.len() {
+    const a = pair_at(b, i, larger_first)
+    const z = if i + 3 < b.len() { pair_at(b, i + 2, larger_first) } else { 0 }
+    const two = a >= 55296 && a < 56320 && z >= 56320 && z < 57344
+    out.push(if two { (65536 + (a - 55296) * 1024 + z - 56320).char() } else { unit(a) })
+    i += if two { 4 } else { 2 }
+  }
+  return out.join("")
+}
+fn pair_at(b: Bytes, at: Int, larger_first: Bool): Int {
+  if at + 1 >= b.len() { return 65533 }
+  return if larger_first { b.at(at) * 256 + b.at(at + 1) } else { b.at(at + 1) * 256 + b.at(at) }
+}
+/// One half of a pair alone is no character.
+fn unit(n: Int): String = if n >= 55296 && n < 57344 { "\u{fffd}" } else { n.char() }
+/// What Windows-1252 has from 128 up to 159. A blank stands for the five places that it leaves open.
+const WINDOWS = "€ ‚ƒ„…†‡ˆ‰Š‹Œ Ž  ‘’“”•–—˜™š›œ žŸ"
+fn windows(c: Int): String {
+  if c < 128 || c > 159 { return c.char() }
+  return WINDOWS.chars().get(c - 128).filter(x => x != " ").or(c.char())
+}
+
+/// The records of a text, or the first ones. Quotes count only where a field starts, and a quote in quotes is written twice.
+fn records(text: String, delimiter: Int, most: Int?): String[][] {
+  let out: String[][] = []
+  let at = 0
+  while at < text.len() && (most == None || out.len() < most.or(0)) {
+    if is_end(text.byte(at)) {
+      at += 1
+      continue
+    }
+    let row: String[] = []
+    let more = true
+    while more {
+      const f = field_at(text, at, delimiter)
+      row.push(f.text)
+      at = f.end + 1
+      more = f.end < text.len() && text.byte(f.end) == delimiter
+    }
+    out.push(row)
+  }
+  return out
+}
+fn is_end(byte: Int): Bool = byte == 10 || byte == 13
+/// A field, and the place of the delimiter or the line's end behind it.
+fn field_at(text: String, from: Int, delimiter: Int): { text: String, end: Int } {
+  let at = from
+  let said = ""
+  if at < text.len() && text.byte(at) == 34 {
+    at += 1
+    let open = true
+    while open {
+      const start = at
+      while at < text.len() && text.byte(at) != 34 { at += 1 }
+      said = "${said}${text.slice(start, at)}"
+      open = at + 1 < text.len() && text.byte(at + 1) == 34
+      if open { said = "${said}\"" }
+      at = min(at + (if open { 2 } else { 1 }), text.len())
+    }
+  }
+  const rest = at
+  while at < text.len() && text.byte(at) != delimiter && !is_end(text.byte(at)) { at += 1 }
+  return { text: "${said}${text.slice(rest, at)}", end: at }
+}
+
+/// The one of `,`, `;`, tab and `|` that cuts the first records most evenly. A comma wins a tie.
+fn delimiter_of(text: String): Int {
+  let best = 44
+  let most = 0
+  for d in [44, 59, 9, 124] {
+    const usual = most_usual(records(text, d, Some(20)).map(r => r.len()))
+    // One that never cuts tells nothing.
+    if usual.value < 2 { continue }
+    const score = usual.times * 1000 + min(usual.value, 500)
+    if score > most {
+      most = score
+      best = d
+    }
+  }
+  return best
+}
+/// The number that is there most often, and of two such the larger one.
+fn most_usual(all: Int[]): { value: Int, times: Int } {
+  let times: Map<Int, Int> = map()
+  for n in all { times.set(n, times.get(n).or(0) + 1) }
+  let value = 0
+  let most = 0
+  for n in all {
+    const t = times.get(n).or(0)
+    if t > most || (t == most && n > value) {
+      most = t
+      value = n
+    }
+  }
+  return { value, times: most }
+}
+
+/// On one line, without what nobody sees. The joiners of Arabic, of Indic writing and of emojis stay.
+fn clean(text: String): String =
+  if !text.matches(r"[\x00-\x1f\x7f-\x{a0}\x{ad}\x{200b}\x{feff}]") { text } else {
+    text.replace_match(r"\r\n|[\r\n\x{a0}]", " ").replace_match(r"[\x00-\x08\x0b-\x1f\x7f-\x{9f}\x{ad}\x{200b}\x{feff}]", "")
+  }

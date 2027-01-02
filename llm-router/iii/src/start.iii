@@ -1,0 +1,23 @@
+// What happens before anybody can call the router. What was kept comes first, then the settings, and the news last.
+
+fn start() {
+  load_manifest()
+  load_records()
+  load_catalog()
+  first_entry()
+  LastSlices.set("", slices(current().value))
+  // Somebody can have saved between the reading and the first event. The same as an event does, so that nothing is left out.
+  if !on_config_changed(None).ok { log.warn("boot config reconcile kept the snapshot; authoritative re-read failed") }
+  show_screens()
+  Started.set("", true)
+  tell_unheard() with { wait: false }
+  // Nobody waits for the keys here. When the secrets worker is not there yet, they are read when it comes.
+  warm_up() with { wait: false }
+}
+fn warm_up() { have_secrets(references(current()).keys()) }
+fn first_entry() {
+  using t = turn("entry") then t.give()
+  without_old_prompts()
+  put_form(forms_with(None)) ?> { Some(e) => throw coded(e.code, e.message), None => {} }
+  apply(read_entry())
+}

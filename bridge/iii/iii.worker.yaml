@@ -1,0 +1,12 @@
+iii: v1
+name: bridge
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [bridge, remote, websocket, federation, engine]
+description: Bridge two iii engines — expose local functions on a remote engine and invoke/forward remote functions locally.
+scripts:
+  build: iiic build .
+  start: ./build/bridge
+dependencies:
+  configuration: "latest"

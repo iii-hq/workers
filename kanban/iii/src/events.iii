@@ -1,0 +1,229 @@
+// What this worker tells: `kanban::on-change` after each write, and `kanban::on-comment` for each new comment.
+//
+// An observer asks for the whole ticket or for its summary. An event of this language has one form for all who hear it, so a
+// change is told twice, once in each form, and `form` says which one it is.
+
+enum PlanKind { Project "project", Release "release", Milestone "milestone" }
+enum TicketDetail { Full "full", Summary "summary" }
+/// Something by its id and its name: an observer may know it by either.
+type Known = { id: String, name: String }
+
+const TICKET_EVENTS = ["ticket.created", "ticket.updated", "ticket.moved", "ticket.deleted", "ticket.restored", "comment.created"]
+const CONFIG_EVENT = "config.updated"
+const PROGRESS_EVENT = "ticket.progress"
+const PLAN_EVENT = "plan.updated"
+const WORKING_EVENT = "working.updated"
+const ASKED_FOR = [PROGRESS_EVENT, PLAN_EVENT, WORKING_EVENT]
+
+/// Whether `event` is among the ones that an observer names. One that names none gets all but those that come only when named:
+/// a plan is written as often as once a minute, maybe by the very agent that observes.
+fn names_event(events: String[]?, event: String): Bool {
+  const named = events.or([]).map(e => e.trim()).filter(e => !e.is_empty())
+  return if named.is_empty() { !ASKED_FOR.contains(event) } else { named.contains(event) }
+}
+fn is_ticket(said: String?, id: String?, key: String?): Bool = trimmed(said) ?> { None => true, Some(r) => r.is_like(id.or("")) || r.is_like(key.or("")) }
+fn is_among(said: String?, found: Known[]?): Bool = trimmed(said) ?> { None => true, Some(r) => found.or([]).any(k => r.is_like(k.id) || r.is_same_name(k.name)) }
+/// What an event is about, as observers select it.
+type Subject = { ticket_id: String?, ticket_key: String?, parent_id: String?, parent_key: String?, releases: Known[]?, projects: Known[]? }
+/// What an observer selects.
+type Wanted = { ticket_id: String?, parent_id: String?, release_id: String?, project_id: String?, events: String[]? }
+/// An event that names no ticket reaches no observer of a ticket or of a parent. Only `plan.updated` of a release reaches one
+/// of that release.
+fn is_wanted(w: Wanted, event: String, about: Subject): Bool {
+  if !names_event(w.events, event) || !is_among(w.project_id, about.projects) && event != CONFIG_EVENT { return false }
+  if about.ticket_id == None {
+    const of_ticket = trimmed(w.ticket_id) != None || trimmed(w.parent_id) != None
+    return !of_ticket && is_among(w.release_id, about.releases)
+  }
+  const in_family = is_ticket(w.parent_id, about.ticket_id, about.ticket_key) || is_ticket(w.parent_id, about.parent_id, about.parent_key)
+  return is_ticket(w.ticket_id, about.ticket_id, about.ticket_key) && in_family && is_among(w.release_id, about.releases)
+}
+
+type CommentWanted = { ticket_id: String?, parent_id: String?, author: String?, exclude_author: String?, root_only: Bool? }
+fn is_wanted_comment(w: CommentWanted, about: Subject, author: String, is_reply: Bool): Bool {
+  if !is_wanted(Wanted { ticket_id: w.ticket_id, parent_id: w.parent_id }, "comment.created", about) { return false }
+  if trimmed(w.author).map(a => a != author).or(false) || trimmed(w.exclude_author) == Some(author) { return false }
+  return !(is_reply && w.root_only == Some(true))
+}
+
+/// Called after every kanban mutation with the whole ticket (parent, subtasks and progress included). Four events are shorter: ticket.progress (a plan or a criterion changed) carries the ticket's summary, config.updated follows a configuration reload, plan.updated { kind, id, project_id } says a project, release or milestone changed, and working.updated { project_ids } that who works on a ticket did. Observe it with args { ticket_id?, parent_id?, release_id?, project_id?, ticket?, events? }: ticket_id and parent_id match the uuid or the human key (parent_id also selects each subtask); release_id and project_id take an id or a name (tickets in it and tickets moved out of it); an observer with ticket_id or parent_id gets no event without a ticket, one with release_id only that release's plan.updated. ticket.progress, plan.updated and working.updated come only to an observer whose events names them; without events, all the others do. Each observer's target receives the event, or with ticket: "summary" the event with its ticket cut to the board-card fields.
+export event on_change as "on-change"(
+  /// ticket.created, ticket.updated, ticket.moved, ticket.deleted, ticket.restored, ticket.progress, comment.created, config.updated, plan.updated or working.updated.
+  event: String,
+  ticket_id: String?,
+  ticket_key: String?,
+  /// The whole ticket, or its summary when the observer asked for `ticket: summary`.
+  ticket: Json?,
+  comment: CommentView??,
+  activity: Activity??,
+  /// Of `plan.updated`: what changed. Read it again to know how it is.
+  kind: PlanKind?,
+  /// Of `plan.updated`: id of the project, release or milestone.
+  id: String?,
+  /// Of `plan.updated`: the project it is, or the one the milestone is of; null for a release.
+  project_id: String??,
+  /// Of `working.updated`: the projects of the tickets whose worker changed.
+  project_ids: String[]?,
+  at: String,
+  /// Which form of the ticket this is.
+  form: TicketDetail,
+  /// The releases the ticket is in or this write took it out of.
+  releases: Known[]?,
+  /// The same for the projects.
+  projects: Known[]?,
+  /// Id and key of the ticket's parent.
+  parent: Known?,
+) for (
+  /// Ticket uuid or human key. Omit for every ticket.
+  ticket_id: String?,
+  /// Ticket uuid or human key of a parent: the parent itself and each of its subtasks.
+  parent_id: String?,
+  /// Release id or name: a ticket in the release and a ticket a write just moved out of it.
+  release_id: String?,
+  /// Project id or name: a ticket in the project, a ticket a write just moved out of it, the project itself and its milestones, and who works in it.
+  project_id: String?,
+  /// `full` (default) delivers the whole ticket; `summary` only its board-card fields.
+  ticket: TicketDetail?,
+  /// Event names to deliver (ticket.created, ticket.updated, ticket.moved, ticket.deleted, ticket.restored, ticket.progress, comment.created, config.updated, plan.updated, working.updated). Omit for all but ticket.progress, plan.updated and working.updated, which only come when named.
+  events: String[]?,
+) if asked.ticket.or(TicketDetail.Full) == form && is_wanted(
+  Wanted { ticket_id: asked.ticket_id, parent_id: asked.parent_id, release_id: asked.release_id, project_id: asked.project_id, events: asked.events },
+  event,
+  Subject { ticket_id, ticket_key, parent_id: parent.map(p => p.id), parent_key: parent.map(p => p.name), releases, projects },
+)
+joins (id, asked) => { Observers.set(id, "change") }
+leaves (id, asked) => { Observers.delete(id) }
+
+/// Called once per comment created. Observe it with args { ticket_id? | parent_id?, author?, exclude_author?, root_only?, ticket? }: ticket_id is one ticket, parent_id a ticket and all its subtasks (uuid or human key); one of them is required (TICKET_OR_PARENT_REQUIRED). Each observer's target receives the event, or with ticket: "summary" the event with its ticket cut to the board-card fields.
+export event on_comment as "on-comment"(
+  /// Always `comment.created`.
+  event: String,
+  ticket_id: String,
+  ticket_key: String,
+  /// The whole ticket, or its summary when the observer asked for `ticket: summary`.
+  ticket: Json,
+  comment: CommentView,
+  author: String,
+  at: String,
+  /// Which form of the ticket this is.
+  form: TicketDetail,
+  /// Id and key of the ticket's parent.
+  parent: Known?,
+) for (
+  /// Ticket uuid or human key. Give this or `parent_id`; an observer with neither is rejected.
+  ticket_id: String?,
+  /// Ticket uuid or human key of a parent: comments on the parent or on any of its subtasks.
+  parent_id: String?,
+  /// Only comments by exactly this author.
+  author: String?,
+  /// Every author except this one — pass your own profile id.
+  exclude_author: String?,
+  /// Ignore replies; only top-level comments.
+  root_only: Bool?,
+  /// `full` (default) delivers the whole ticket; `summary` only its board-card fields.
+  ticket: TicketDetail?,
+) if asked.ticket.or(TicketDetail.Full) == form && is_wanted_comment(
+  CommentWanted { ticket_id: asked.ticket_id, parent_id: asked.parent_id, author: asked.author, exclude_author: asked.exclude_author, root_only: asked.root_only },
+  Subject { ticket_id, ticket_key, parent_id: parent.map(p => p.id), parent_key: parent.map(p => p.name) },
+  author,
+  comment.parent_id.or(None) != None,
+)
+joins (id, asked) => {
+  if trimmed(asked.ticket_id) == None && trimmed(asked.parent_id) == None { throw TicketOrParentRequired }
+  Observers.set(id, "comment")
+}
+leaves (id, asked) => { Observers.delete(id) }
+
+enum ObserverError { TicketOrParentRequired "TICKET_OR_PARENT_REQUIRED" says "kanban::on-comment needs ticket_id or parent_id" }
+
+/// Which of the two functions each observer is at, by its id.
+resource Observers = memory<String>() aside
+/// How many observers `kanban::on-change` and `kanban::on-comment` have.
+type ObserverCounts = { change: Int, comment: Int }
+fn observer_counts(): ObserverCounts {
+  const at = Observers.list()
+  return ObserverCounts { change: at.count(f => f == "change"), comment: at.count(f => f == "comment") }
+}
+fn is_change_observed(): Bool = Observers.list().contains("change")
+fn is_comment_observed(): Bool = Observers.list().contains("comment")
+
+// Telling.
+
+const FORMS = [TicketDetail.Full, TicketDetail.Summary]
+/// The names that the changes of this write say the ticket was taken from.
+fn names_left(t: Ticket, field: String, at: String): String[] = t.activity.filter(a => a.at == at).flat_map(a => a.changes.or([])).filter(c => c.field == field).map(c => c.from.string()).compact()
+fn releases_of(b: Board, t: Ticket, at: String): Known[] {
+  const left = t.names_left("release", at)
+  return b.releases.values().filter(r => Some(r.id) == t.release_id || left.contains(r.name)).map(r => Known { id: r.id, name: r.name })
+}
+fn projects_of(b: Board, t: Ticket, at: String): Known[] {
+  const left = t.names_left("project", at)
+  return b.projects.values().filter(p => Some(p.id) == t.project_id || left.contains(p.name)).map(p => Known { id: p.id, name: p.name })
+}
+/// Tells that a ticket changed. `ticket.progress` carries the summary in both forms.
+fn tell_ticket(b: Board, t: Ticket, event: String, comment: Comment?, s: Settings, at: String): Unit {
+  const parent = t.parent_id.then(id => b.tickets.get(id)).map(p => Known { id: p.id, name: p.key })
+  const known_releases = b.releases_of(t, at)
+  const known_projects = b.projects_of(t, at)
+  const short: Json = b.summary(t, s.stages)
+  for form in FORMS {
+    const ticket: Json = if form == TicketDetail.Summary || event == PROGRESS_EVENT { short } else { b.ticket_view(t, s) }
+    on_change(event, ticket_id: t.id, ticket_key: t.key, ticket, comment: Some(comment.map(c => c.shown())), activity: Some(t.activity.last()), at, form, releases: known_releases, projects: known_projects, parent)
+  }
+}
+fn tell_comment(b: Board, t: Ticket, c: Comment, s: Settings, at: String): Unit {
+  const parent = t.parent_id.then(id => b.tickets.get(id)).map(p => Known { id: p.id, name: p.key })
+  for form in FORMS {
+    const ticket: Json = if form == TicketDetail.Summary { b.summary(t, s.stages) } else { b.ticket_view(t, s) }
+    on_comment(event: "comment.created", ticket_id: t.id, ticket_key: t.key, ticket, comment: c.shown(), author: c.author, at, form, parent)
+  }
+}
+fn tell_config(): Unit { for form in FORMS { on_change(event: CONFIG_EVENT, at: now().iso(), form) } }
+fn tell_working(project_ids: String[], projects: Known[]): Unit { for form in FORMS { on_change(event: WORKING_EVENT, project_ids, at: now().iso(), form, projects) } }
+
+/// A project, a release or a milestone that a write made, changed or deleted.
+type PlanChange = { kind: PlanKind, id: String, project_id: String?, releases: Known[], projects: Known[] }
+/// Something by the names that it has and had.
+fn names_of(id: String, now: String?, before: String?): Known[] = [now, before].compact().unique().map(name => Known { id, name })
+/// What differs between two boards. A milestone whose place only moved to make room for another is not told: that one is.
+fn plan_changes(before: Board, b: Board): PlanChange[] {
+  let all: PlanChange[] = []
+  const project_names = b.projects.map_values(p => names_of(p.id, p.name, before.projects.get(p.id).map(x => x.name)))
+  for p in b.projects.values().filter(p => before.projects.get(p.id) != Some(p)) { all.push(PlanChange { kind: PlanKind.Project, id: p.id, project_id: p.id, releases: [], projects: project_names.get(p.id).or([]) }) }
+  for m in b.milestones.values() {
+    if before.milestones.get(m.id).map(was => was.updated_at == m.updated_at && was.deleted_at == m.deleted_at).or(false) { continue }
+    all.push(PlanChange { kind: PlanKind.Milestone, id: m.id, project_id: m.project_id, releases: [], projects: project_names.get(m.project_id).or([]) })
+  }
+  const changed_releases = b.releases.values().filter(r => before.releases.get(r.id) != Some(r)).map(r => r.id)
+  const gone = before.releases.keys().filter(id => !b.releases.has(id))
+  for id in changed_releases.concat(gone) {
+    all.push(PlanChange { kind: PlanKind.Release, id, releases: names_of(id, b.releases.get(id).map(r => r.name), before.releases.get(id).map(r => r.name)), projects: [] })
+  }
+  return all
+}
+fn tell_plans(before: Board, b: Board, at: String): Unit {
+  for p in plan_changes(before, b) {
+    for form in FORMS { on_change(event: PLAN_EVENT, kind: p.kind, id: p.id, project_id: Some(p.project_id), at, form, releases: p.releases, projects: p.projects) }
+  }
+}
+
+test "observers get what they ask for" {
+  const about = Subject { ticket_id: "u1", ticket_key: "KAN-1", parent_id: "u2", parent_key: "KAN-2", releases: [Known { id: "r", name: "Web" }], projects: [Known { id: "p", name: "My  App" }] }
+  expect is_wanted({}, "ticket.updated", about)
+  expect !is_wanted({}, "ticket.progress", about)
+  expect is_wanted({ events: ["ticket.progress"] }, "ticket.progress", about)
+  expect is_wanted({ ticket_id: "kan-1" }, "ticket.updated", about)
+  expect is_wanted({ parent_id: "KAN-2" }, "ticket.updated", about)
+  expect is_wanted({ parent_id: "u1" }, "ticket.updated", about)
+  expect !is_wanted({ parent_id: "KAN-3" }, "ticket.updated", about)
+  expect is_wanted({ project_id: " my  app ", release_id: "R" }, "ticket.updated", about)
+  expect !is_wanted({ project_id: "other" }, "ticket.updated", about)
+}
+test "events without a ticket reach nobody who observes one" {
+  expect is_wanted({ project_id: "p" }, "config.updated", {})
+  expect !is_wanted({ release_id: "r" }, "config.updated", {})
+  expect !is_wanted({ ticket_id: "KAN-1" }, "config.updated", {})
+  const plan = Subject { releases: [Known { id: "r", name: "Web" }], projects: [] }
+  expect is_wanted({ release_id: "web", events: ["plan.updated"] }, "plan.updated", plan)
+  expect !is_wanted({ release_id: "web", project_id: "p", events: ["plan.updated"] }, "plan.updated", plan)
+}

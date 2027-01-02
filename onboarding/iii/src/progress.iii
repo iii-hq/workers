@@ -1,0 +1,121 @@
+// How far somebody is: one key of the state worker for each, so a reload goes on where it was.
+
+const SCOPE = "learn-iii"
+const STATE_WITHIN = 10000
+/// Each step that closes is told here, so nobody has to read this worker's state.
+const STEP_TOPIC = "onboarding:steps:complete"
+/// `state` refuses what is large, and a step needs to show what the event was like, not all of it.
+const FIRED_MOST = 4000
+
+enum Refusal {
+  Unknown "invocation_failed" { what: String, id: String } says "unknown ${what}: ${id}"
+}
+/// What is there, and `null` for nothing: the page reads these fields whether or not anything is stored.
+fn or_null(x: String?): Json = x ?> { Some(v) => v, None => null }
+
+fn progress_key(subject: String): String = "progress:${subject}"
+/// What a change does to the stored value. Only the named paths are touched, so two that write at once lose nothing.
+type Merge = { type: String, path: String[]?, value: Json }
+fn merge(value: Json, path: String[]? = None): Merge = { type: "merge", path, value }
+fn write(subject: String, ops: Merge[]) {
+  call("state::update", { scope: SCOPE, key: progress_key(subject), ops }) with { timeout: STATE_WITHIN }
+}
+
+type Kept = { tours: Json, updated_at: Json, subscribed_at: Json }
+fn stored(subject: String): Kept = kept_in(call("state::get", { scope: SCOPE, key: progress_key(subject) }) with { timeout: STATE_WITHIN })
+/// A reset leaves a `null` for its tour, because `state::update` removes at the top only. Nobody sees these.
+fn kept_in(p: Json): Kept = { tours: only_read(p.get("tours").or(null)), updated_at: p.get("updated_at").or(null), subscribed_at: p.get("subscribed_at").or(null) }
+fn only_read(tours: Json): Json {
+  const all: Map<String, Json> = tours ?> { Object(all) => all.filter((id, t) => is_object(t)), _ => map() }
+  return all
+}
+fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }
+fn is_closed(tours: Json, tour_id: String, step_id: String): Bool = tours.get(tour_id).then(t => t.get("steps")).then(s => s.get(step_id)).then(s => s.get("status")).then(s => s.string()) == Some("complete")
+fn is_done(t: Tour, seen: Json): Bool = t.steps.all(s => is_closed(seen, t.id, s.id))
+
+/// List every available tour in curriculum order with its id, title, description, and step count. Call this to find out what learn-iii content exists.
+export fn list_tours as "tours::list"(): { tours: { id: String, title: String, description: String, step_count: Int }[] } = {
+  tours: tours().map(t => { id: t.id, title: t.title, description: t.description, step_count: t.steps.len() })
+}
+/// Fetch one tour by id with every step: id, title, body, and the CSS anchor the console page spotlights for that step.
+export fn get_tour as "tours::get"(id: String): { tour: Tour } throws Refusal = {
+  tour: tour_of(id) ?> { Some(t) => t, None => throw Unknown { what: "tour", id } }
+}
+/// Read an operator’s tour progress: per tour, the status of every step and the observed event that closed it, plus which tour to offer next.
+export fn progress as "progress::get"(subject: String = "local"): { tours: Json, updated_at: Json, subscribed_at: Json, next_tour_id: Json } {
+  const p = stored(subject)
+  const next = tours().find(t => !is_done(t, p.tours)).map(t => t.id)
+  return { tours: p.tours, updated_at: p.updated_at, subscribed_at: p.subscribed_at, next_tour_id: or_null(next) }
+}
+
+/// The event that closed a step.
+type Event = { function_id: String?, payload: Json? }
+/// `fired` only when an event closed the step, so the page can tell it from a step that the operator closed.
+type Closed = { status: String, at: Int, fired: Json }
+fn cut(payload: Json): Json {
+  const text = payload.text()
+  return if text.len() <= FIRED_MOST { payload } else { { truncated: true, bytes: text.len(), head: text.take(FIRED_MOST) } }
+}
+fn closed(s: Step, by: Event?, at: Int): Closed {
+  const e = by ?> { Some(e) => e, None => { return { status: "complete", at, fired: null } } }
+  const id = if e.function_id == None { s.condition.map(c => c.function_id) } else { e.function_id }
+  return { status: "complete", at, fired: { function_id: or_null(id), payload: cut(e.payload.or(null)), at } }
+}
+
+/// Mark one tour step complete. Pass `fired` when an observed event closed it — the observed function id and the event are kept as the evidence the tour shows back.
+export fn complete as "steps::complete"(subject: String = "local", tour_id: String, step_id: String, fired: Event?): { step: Closed } throws Refusal {
+  const found = step_of(tour_id, step_id) ?> { Some(f) => f, None => throw Unknown { what: "step", id: "${tour_id}/${step_id}" } }
+  // A step is told once: not again for a reload, or when the agent reports it a second time.
+  const told = is_closed(stored(subject).tours, tour_id, step_id)
+  const at = now()
+  const step = closed(found.step, fired, at)
+  write(subject, [merge(one(step_id, step), Some(["tours", tour_id, "steps"])), merge({ updated_at: at }, Some(["tours", tour_id])), merge({ updated_at: at })])
+  if !told { publish(STEP_TOPIC, { tour_id, tour_title: found.tour.title, step_number: found.number, step_id, step_title: found.step.title }) }
+  return { step }
+}
+/// An object with this one field.
+fn one(key: String, value: Json): Json {
+  let all: Map<String, Json> = map()
+  all.set(key, value)
+  return all
+}
+/// Best effort: without the `queue` worker it is in the log, and the step is closed all the same.
+fn publish(topic: String, data: Json) {
+  call("iii::durable::publish", { topic, data }) with { timeout: STATE_WITHIN } ?> {
+    Ok(_) => {}
+    Err(e) => log.error("could not publish", { topic, why: e.message })
+  }
+}
+
+/// Forget every step of one tour, so it starts from the beginning again.
+export fn reset as "steps::reset"(subject: String = "local", tour_id: String): { reset: Bool } throws Refusal {
+  if tour_of(tour_id) == None { throw Unknown { what: "tour", id: tour_id } }
+  write(subject, [merge(one(tour_id, null), Some(["tours"])), merge({ updated_at: now() })])
+  // The chat of the last run goes too: a turn that ends there must not close the first step of this one.
+  call("state::delete", { scope: SCOPE, key: "chat_session" }) with { timeout: STATE_WITHIN } ?> { Ok(_) => {}, Err(_) => {} }
+  return { reset: true }
+}
+
+test "what is kept, and which tour is next" {
+  const t = tours()[0]
+  const after_reset = kept_in({ tours: { "learn-iii": null }, updated_at: 5 })
+  expect after_reset.tours.text() == "{}"
+  expect after_reset.subscribed_at == null
+  expect kept_in(null).updated_at == null
+  const one_closed: Json = { "learn-iii": { steps: { message: { status: "complete", at: 1, fired: null } } } }
+  expect is_closed(one_closed, "learn-iii", "message")
+  expect !is_closed(one_closed, "learn-iii", "tabs")
+  expect !is_done(t, one_closed)
+  expect is_done(Tour { ..t, steps: [t.steps[0]] }, one_closed)
+}
+test "what nobody knows is refused before anything is written" {
+  expect complete(tour_id: "learn-iii", step_id: "nope") throws Unknown
+  expect reset(tour_id: "nope") throws Unknown
+}
+test "what closed a step is kept, and cut when it is large" {
+  const s = step_of("learn-iii", "message")?.step
+  expect closed(s, None, 7).fired == null
+  expect closed(s, Some(Event { payload: { a: 1 } }), 7).fired == { function_id: "harness::on-turn-completed", payload: { a: 1 }, at: 7 }
+  expect closed(s, Some(Event { function_id: "x::y" }), 7).fired == { function_id: "x::y", payload: null, at: 7 }
+  expect cut("a".repeat(5000)).get("bytes").then(b => b.int()) == Some(5002)
+}

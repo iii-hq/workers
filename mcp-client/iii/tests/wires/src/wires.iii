@@ -1,0 +1,202 @@
+// An MCP server that is none, and who signs in for it. `Mode` says how it behaves, and `Asks` keeps what it was asked.
+
+resource TestPort = port("8090")
+const HERE = "http://127.0.0.1:8090"
+resource Mode = memory<String>() aside
+resource Asks = memory<String[]>() aside
+fn mode(key: String): String = Mode.get(key).or("")
+fn asks_of(part: String): Int = Asks.get("").or([]).count(a => a.contains(part))
+
+fn test_server(l: Listener) { while true { const c = l.accept() ?> { Ok(c) => c, Err(_) => { return } }; test_visit(c) with { wait: false } } }
+fn test_visit(c: Connection) {
+  while true {
+    const a = next_request(c, 5000) ?> { Ok(a) => a, Err(_) => { c.close(); return } }
+    const body = body_of(c, a, 1000000)?.text().or("")
+    Asks.set("", Asks.get("").or([]).concat(["${a.method} ${a.path} ${header(a, "authorization").or("-")} ${body}"]))
+    if a.path == "/mcp" { test_mcp(c, a, body.json().or(null)) } else { test_sign_in(c, a, body) }
+    if !a.keep { c.close(); return }
+  }
+}
+fn test_mcp(c: Connection, a: Asked, v: Json) {
+  const token = header(a, "authorization").or("")
+  if mode("token") != "" && token != "Bearer ${mode("token")}" {
+    const all: Header[] = if mode("sign-in") != "" { [{ name: "www-authenticate", value: "Bearer resource_metadata=\"${HERE}/.well-known/oauth-protected-resource\"" }] } else { [] }
+    answer(c, a, 401, all, "no: hush".bytes())
+    return
+  }
+  if mode("busy") != "" { Mode.delete("busy"); answer(c, a, 429, [{ name: "retry-after", value: "1" }], "".bytes()); return }
+  if a.method == "GET" {
+    if mode("changes") == "" { answer(c, a, 405, [], "".bytes()); return }
+    begin_answer(c, a, 200, [{ name: "content-type", value: "text/event-stream" }])
+    while mode("changes") != "now" { pause(20); if mode("changes") == "" { return } }
+    Mode.delete("changes")
+    add_answer(c, a, event_text("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}").bytes())
+    pause(500)
+    end_answer(c, a)
+    return
+  }
+  if a.method == "DELETE" { answer(c, a, 200, [], "".bytes()); return }
+  if v.get("id") == None { answer(c, a, 202, [], "".bytes()); return }
+  const method = word_of(v, "method")
+  const params = v.get("params").or(null)
+  const result: Json = method ?> {
+    "initialize" => { protocolVersion: "2025-06-18", serverInfo: { name: "Fake", version: "1" }, instructions: "Be kind", capabilities: { tools: { listChanged: true }, resources: {}, prompts: {} } }
+    "tools/list" => if params.get("cursor") == None { { tools: [test_tool("echo", true)], nextCursor: "2" } } else { { tools: if mode("more") == "" { [test_tool("plain", false)] } else { [test_tool("plain", false), test_tool("third", false)] } } }
+    "prompts/list" => { prompts: [{ name: "greet", arguments: [{ name: "who", required: true }] }] }
+    "resources/templates/list" => { resourceTemplates: [] }
+    "resources/list" => { resources: [{ uri: "a://1", name: "one" }] }
+    "prompts/get" => { messages: [{ role: "user", content: { type: "text", text: "hi ${word_of(params.get("arguments").or(null), "who")}" } }] }
+    "tools/call" => { content: [{ type: "text", text: "got ${params.get("arguments").or(null).text()}" }] }
+    _ => null
+  }
+  const whole: Json = { jsonrpc: "2.0", id: v.get("id").or(null), result }
+  const session: Header[] = if method == "initialize" { [{ name: "mcp-session-id", value: uuid() }] } else { [] }
+  if method == "tools/call" {
+    answer(c, a, 200, session.concat([{ name: "content-type", value: "text/event-stream" }]), event_text(whole.text()).bytes())
+    return
+  }
+  answer_json(c, a, 200, session, whole)
+}
+fn test_tool(name: String, reads: Bool): Json = { name, description: "The ${name}", inputSchema: { type: "object", properties: { text: { type: "string" } } }, annotations: { readOnlyHint: reads } }
+fn test_sign_in(c: Connection, a: Asked, body: String) {
+  const v: Json = a.path ?> {
+    "/.well-known/oauth-protected-resource" => { resource: "${HERE}/mcp", authorization_servers: [HERE], scopes_supported: ["read"] }
+    "/.well-known/oauth-authorization-server" => { issuer: HERE, authorization_endpoint: "${HERE}/authorize", token_endpoint: "${HERE}/token", registration_endpoint: "${HERE}/register", code_challenge_methods_supported: ["S256"], response_types_supported: ["code"] }
+    "/register" => { client_id: "c1", redirect_uris: body.json().then(b => b.get("redirect_uris")).or([]) }
+    "/token" => { access_token: mode("token"), token_type: "Bearer", expires_in: 3600, refresh_token: "r1" }
+    _ => null
+  }
+  if v == null { answer(c, a, 404, [], "".bytes()) } else { answer_json(c, a, if a.path == "/register" { 201 } else { 200 }, [], v) }
+}
+
+fn begin_test(): Listener {
+  const l = TestPort.listen()?
+  test_server(l) with { wait: false }
+  Public.set("", "https://me.example")
+  offer_all()
+  return l
+}
+fn wait_for(name: String, state: State): Bool {
+  for _ in 0..2000 { if state_now(name) == state { return true }; pause(10) }
+  return false
+}
+fn own(id: String, data: Json): Json = own_function(id, { data, caller: { worker_id: "w", worker_name: mode("caller") } }) ?> { Ok(v) => v, Err(e) => { failed: "${e.code}: ${e.message}" } }
+fn with_entry(name: String, entry: Json) {
+  let all: Map<String, Json> = map()
+  all.set(name, entry)
+  Stored.set("", all)
+  reload_after_change()?
+}
+fn end_test(l: Listener) { stop(); Mode.delete("changes"); l.close(); pause(50) }
+fn view(name: String): ServerView? = Servers.get(name).map(s => view_of_server(s, map()))
+
+test "a server is approved, connected and called" {
+  const l = begin_test()
+  Mode.set("changes", "wait")
+  Vault.set("KEY", "hush")
+  Mode.set("token", "hush")
+  with_entry("fake", { url: "${HERE}/mcp", auth: { type: "bearer", token: "secret://KEY" } })
+  expect wait_for("fake", Unapproved)
+  expect asks_of("") == 0
+  expect own("mcp-client::servers::approve", { server: "fake" }) == { approved: true }
+  expect wait_for("fake", Ready)
+  const v = view("fake")?
+  expect v.approved && v.tools.map(t => t.name) == ["echo", "plain"] && v.capabilities.prompts && v.has_instructions && v.protocol_version == Some(Some("2025-06-18"))
+  expect v.resource_functions.map(f => f.name) == ["list", "read"] && v.prompts.map(p => p.function_id) == ["mcp::fake::prompts::greet"]
+  expect Offered.keys().filter(k => k.starts_with("mcp::")).sorted() == ["mcp::fake::echo", "mcp::fake::instructions", "mcp::fake::plain", "mcp::fake::prompts::greet", "mcp::fake::resources::list", "mcp::fake::resources::read"]
+  expect own("mcp::fake::echo", { text: "a", _caller_worker_id: "x" }) == { content: [{ type: "text", text: "got {\"text\":\"a\"}" }] }
+  expect own("mcp::fake::instructions", {}) == { content: [{ type: "text", text: "Be kind" }] }
+  expect own("mcp::fake::prompts::greet", { who: "you" }).text().contains("hi you")
+  expect own("mcp::fake::resources::list", {}).text().contains("a://1")
+  Mode.set("more", "1")
+  Mode.set("changes", "now")
+  for _ in 0..500 { if Registered.get("mcp::fake::third") == None { pause(10) } }
+  expect Registered.get("mcp::fake::third") != None
+  // The key is another one now: the refused call reads it again and goes out once more.
+  Mode.set("token", "hush2")
+  Vault.set("KEY", "hush2")
+  expect own("mcp::fake::plain", { text: "b" }) == { content: [{ type: "text", text: "got {\"text\":\"b\"}" }] }
+  Mode.set("token", "other")
+  const refused = own("mcp::fake::plain", {}).text()
+  expect refused.contains("invocation_failed: handler error: ") && !refused.contains("hush")
+  expect wait_for("fake", AuthFailed)
+  Stored.set("", {})
+  reload_after_change()?
+  expect Servers.get("fake") == None && Registered.len() == 0 && Vault.get("MCP_CLIENT_APPROVALS").map(t => !t.contains("fake")).or(false)
+  end_test(l)
+}
+test "a busy server is tried again, and a mistake is none" {
+  const l = begin_test()
+  Mode.set("busy", "1")
+  const entry: Json = { url: "${HERE}/mcp" }
+  Vault.set("MCP_CLIENT_APPROVALS", "")
+  Vault.delete("MCP_CLIENT_APPROVALS")
+  with_entry("fake", entry)
+  expect own("mcp-client::servers::approve", { server: "fake", fingerprint: fingerprint(entry) }) == { approved: true }
+  expect wait_for("fake", Ready) && asks_of("\"initialize\"") == 2
+  expect own("mcp-client::servers::approve", { server: "fake", fingerprint: "x" }) == { failed: "invocation_failed: handler error: `fingerprint` must be 64 lower-case hex characters" }
+  expect own("mcp-client::servers::reconnect", {}) == { failed: "invocation_failed: handler error: expected a server or a manual server and fingerprint" }
+  expect own("mcp-client::servers::reconnect", { server: "no" }) == { failed: "invocation_failed: handler error: no MCP server named `no` is configured" }
+  expect own("mcp-client::servers::reconnect", { server: "fake" }) == { state: "connecting" } && wait_for("fake", Ready)
+  expect own("mcp-client::managed::list", {}) == { error: { code: "NOT_OWNER" } }
+  end_test(l)
+}
+test "a person signs in and out" {
+  const l = begin_test()
+  Mode.set("token", "t1")
+  Mode.set("sign-in", "1")
+  const entry: Json = { url: "${HERE}/mcp" }
+  with_entry("fake", entry)
+  own("mcp-client::servers::approve", { server: "fake" })
+  expect wait_for("fake", NeedsLogin) && view("fake")?.auth == "oauth"
+  const begun_ = own("mcp-client::login::start", { server: "fake" })
+  const at = web_of(word_of(begun_, "authorize_url"))?
+  expect first_pair(at, "client_id") == Some("c1") && first_pair(at, "redirect_uri") == Some("https://me.example/mcp-client/oauth/callback") && first_pair(at, "code_challenge_method") == Some("S256")
+  const state = first_pair(at, "state")?
+  const query: Json = { code: "abc", state, iss: HERE }
+  const page = own("mcp-client::oauth-callback", { query_params: query })
+  expect word_of(page, "body").contains("Connected") && state_now("fake") == Ready
+  expect word_of(own("mcp-client::oauth-callback", { query_params: query }), "body").contains("could not be completed")
+  expect Vault.get("MCP_CLIENT_FAKE_OAUTH").map(t => t.contains("t1")).or(false)
+  expect own("mcp::fake::echo", { text: "a" }).get("content") != None
+  own("mcp-client::servers::reconnect", { server: "fake" })
+  expect wait_for("fake", Ready)
+  expect own("mcp-client::login::sign-out", { server: "fake" }) == { state: "needs_login" }
+  expect own("mcp::fake::echo", {}).text().contains("handler error")
+  end_test(l)
+}
+test "a worker manages its own sign-in" {
+  const l = begin_test()
+  Mode.set("token", "t1")
+  Mode.set("sign-in", "1")
+  Mode.set("caller", "ide")
+  Managers.set("", rules_in("{\"ide\":{\"ide-\":\"${HERE}/mcp\"}}", Some("[\"reader\"]"))?)
+  const entry = own("mcp-client::managed::list", {}).get("templates").then(t => t.at(0)).then(t => t.get("entry"))?
+  const print_ = fingerprint(entry)
+  const put: Json = { server: "ide-a", entry, fingerprint: print_ }
+  expect own("mcp-client::managed::put", put) == { server: "ide-a", fingerprint: print_, created: true }
+  Mode.set("caller", "other")
+  expect own("mcp-client::servers::approve", { server: "ide-a", fingerprint: print_ }) == { failed: "invocation_failed: handler error: managed MCP entry unavailable to this caller" }
+  expect own("mcp-client::managed::put", put) == { error: { code: "NOT_OWNER" } }
+  Mode.set("caller", "ide")
+  own("mcp-client::servers::approve", { server: "ide-a", fingerprint: print_ })
+  expect wait_for("ide-a", NeedsLogin)
+  const at = web_of(word_of(own("mcp-client::login::start", { server: "ide-a" }), "authorize_url"))?
+  const query: Json = { code: "abc", state: first_pair(at, "state")?, iss: HERE }
+  // Only our own route may finish it.
+  expect word_of(own("mcp-client::oauth-callback", { query_params: query }), "body").contains("could not be completed")
+  Route.set("", "o1")
+  expect word_of(own_function("mcp-client::oauth-callback", { data: { query_params: query }, activation: { observer_id: "o1" } })?, "body").contains("Connected")
+  const b = own("mcp-client::managed::binding", { server: "ide-a" })
+  expect b.get("signed_in") == Some(true) && b.get("identity") == Some(null)
+  Mode.set("caller", "reader")
+  const expected: Json = { fingerprint: print_, generation: word_of(b, "generation"), identity: null }
+  const wrong: Json = { fingerprint: print_, generation: "0", identity: null }
+  expect own("mcp-client::managed::invoke", { server: "ide-a", tool: "echo", arguments: { text: "a" }, expect: expected }).text().contains("got {")
+  expect own("mcp-client::managed::invoke", { server: "ide-a", tool: "plain", arguments: {}, expect: expected }) == { error: { code: "TOOL_REFUSED" } }
+  expect own("mcp-client::managed::invoke", { server: "ide-a", tool: "echo", arguments: {}, expect: wrong }) == { error: { code: "BINDING_MISMATCH" } }
+  Mode.set("caller", "ide")
+  expect own("mcp-client::managed::remove", { server: "ide-a", fingerprint: print_ }) == { removed: true }
+  expect Servers.get("ide-a") == None
+  end_test(l)
+}

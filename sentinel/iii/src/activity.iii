@@ -1,0 +1,52 @@
+// When the errors came: what each bar, grid and lane reads. The answer has a limit and never leaves out in silence: when there is more than
+// it takes, the range begins later, `from_ms` says where and `cut` that it does. Within it each group is whole.
+
+const ASKED_GROUPS = 200
+const HOURS_MOST = 5000
+const TIMES_MOST = 3000
+type ActivityWanted = { group_ids: String[]?, from_ms: Int?, to_ms: Int?, times: Bool, viewer_timezone: String? }
+type HourRow = { group_id: String, at_ms: Int, count: Int }
+
+fn activity_of(w: ActivityWanted, kept_days: Int, at: Int): ActivityResponse throws Refusal {
+  if w.group_ids.map(i => i.len() > ASKED_GROUPS).or(false) { throw InvalidRequest { why: "at most ${ASKED_GROUPS} group_ids" } }
+  const to_ms = min(w.to_ms.or(at), at + HOUR)
+  const wanted = w.from_ms.or(to_ms - DAY)
+  if wanted >= to_ms { throw InvalidRequest { why: "from_ms must be before to_ms" } }
+  // The hour of the oldest count that is kept: whole hours go.
+  const oldest = hour_of(at - kept_days * DAY) + HOUR
+  const begin = hour_of(max(wanted, oldest))
+  const all = hours_between(w.group_ids, begin, to_ms)?
+  const full = all.len() > HOURS_MOST
+  // The newest first: the oldest hour that fits may lack some groups, so the range begins with the next one.
+  const from_ms = if full { all[HOURS_MOST].at_ms + HOUR } else { begin }
+  const rows = all.filter(r => r.at_ms >= from_ms).reverse()
+  const ids = rows.map(r => r.group_id).unique()
+  const times = if w.times && !ids.is_empty() { times_between(ids, from_ms, to_ms)?.reverse() } else { [] }
+  const by_id = rows.group_by(r => r.group_id)
+  const moments = times.group_by(t => t.group_id)
+  const groups = ids.sorted().map(g => lane(g, by_id.get(g).or([]), if moments.is_empty() { [] } else { moments.get(g).or([]) }, w.times))
+  return { clock: clock_around(w.viewer_timezone, at), from_ms, to_ms, cut: wanted < oldest || full, groups: groups.sorted_by(g => 0 - g.hours.last().map(h => h.at_ms).or(0)) }
+}
+fn lane(group_id: String, hours: HourRow[], times: HourRow[], with_times: Bool): GroupActivity = {
+  group_id, hours: hours.map(h => HourCount { at_ms: h.at_ms, count: h.count }), times: if times.is_empty() { None } else { Some(times.map(t => t.at_ms)) },
+  // Rows go before counts do: fewer moments than were counted means that some are gone.
+  times_cut: when_true(with_times && times.len() < hours.map(h => h.count).sum()),
+}
+fn hour_rows(rows: Json[], at: String): HourRow[] =
+  rows.filter(r => word_of(r, "group_id").is_some() && int_in(r, at).is_some()).map(r => HourRow { group_id: word_of(r, "group_id").or(""), at_ms: int_in(r, at).or(0), count: count_in(Some(r), "count") })
+fn hours_between(ids: String[]?, from: Int, to: Int): HourRow[] throws Refusal {
+  if ids.map(i => i.is_empty()).or(false) { return [] }
+  const range: Json[] = [from, to]
+  const which = ids ?> { Some(i) => "group_id IN (${holes(i.len())})", None => "group_id IN (SELECT id FROM sentinel_groups WHERE archived = 0)" }
+  const params = range.concat(ids.or([]).map(i => text_or_null(Some(i)))).concat([HOURS_MOST + 1])
+  return hour_rows(query("SELECT group_id, hour_ms, count FROM sentinel_buckets WHERE hour_ms >= ? AND hour_ms < ? AND count > 0 AND ${which} ORDER BY hour_ms DESC, group_id LIMIT ?", params), "hour_ms")
+}
+/// To the end of the last hour that is counted, so that both tell of the same errors.
+fn times_between(ids: String[], from: Int, to: Int): HourRow[] throws Refusal {
+  const range: Json[] = [from, hour_of(to - 1) + HOUR]
+  return hour_rows(query("SELECT group_id, at_ms FROM sentinel_occurrences WHERE at_ms >= ? AND at_ms < ? AND group_id IN (${holes(ids.len())}) ORDER BY at_ms DESC LIMIT ?", range.concat(ids.map(i => text_or_null(Some(i)))).concat([TIMES_MOST])), "at_ms")
+}
+test "fewer moments than were counted are said" {
+  const h = HourRow { group_id: "g", at_ms: 0, count: 3 }
+  expect lane("g", [h], [h, h], true).times_cut == Some(true) && lane("g", [h], [h, h, h], true).times_cut == None && lane("g", [h], [], false) == { group_id: "g", hours: [{ at_ms: 0, count: 3 }] }
+}

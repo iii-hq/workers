@@ -1,0 +1,135 @@
+// How many tokens a model takes, and how many a provider counts in a request. Both come from llm-router, and without it the
+// estimates of this worker and small limits stand in.
+
+/// How the model limits were resolved.
+enum ModelResolved { Inline "inline", Router "router", Fallback "fallback" }
+type Resolved = { window: Int, max_output: Int, input_limit: Int?, thinking: Map<String, Whole>, vision: Bool?, by: ModelResolved }
+
+/// The record of a model that `llm-router` serves, as far as this worker reads it.
+type Model = {
+  id: String,
+  context_window: Whole,
+  max_output_tokens: Whole,
+  input_limit: Whole?,
+  /// Reasoning-token budgets per thinking tier.
+  thinking_budgets: Map<String, Whole>?,
+  supports_vision: Bool?,
+  ..
+}
+type ModelBudget = { model: Model, effective_max_output_tokens: Whole, .. }
+
+fn resolved(m: ModelInput): Resolved throws ContextError {
+  m.limits ?> {
+    Some(l) => { return { window: int(l.context_window), max_output: int(l.max_output_tokens), input_limit: l.input_limit.map(n => int(n)), thinking: map(), vision: None, by: Inline } }
+    None => {}
+  }
+  const why = budget_of(m) ?> {
+    Ok(Some(b)) => { return from_router(b) }
+    Ok(None) => "model ${m.id} is not in the router catalog"
+    Err(NoAnswer_ { why }) => "router unavailable: ${why}"
+  }
+  if !config.allow_fallback_limits { throw ModelUnresolved { why } }
+  log.warn("using conservative fallback limits", { model: m.id, reason: why })
+  return { window: 8192, max_output: 1024, input_limit: None, thinking: map(), vision: None, by: Fallback }
+}
+/// A model in the catalog that does not say that it sees does not see.
+fn from_router(b: ModelBudget): Resolved = {
+  window: int(b.model.context_window), max_output: min(int(b.effective_max_output_tokens), int(b.model.max_output_tokens)), input_limit: b.model.input_limit.map(n => int(n)),
+  thinking: b.model.thinking_budgets.or(map()), vision: Some(b.model.supports_vision.or(false)), by: Router,
+}
+fn default_reserve(window: Int): Int {
+  const pct = int(config.reserved_pct)
+  // As `window * pct / 100`, for any size.
+  return min(int(config.reserved_tokens_cap), window / 100 * pct + window % 100 * pct / 100)
+}
+fn level_name(l: ThinkingLevel): String = l ?> { Off => "off", Minimal => "minimal", Low => "low", Medium => "medium", High => "high", Xhigh => "xhigh" }
+fn usable_of(r: Resolved, reserve: Int, level: ThinkingLevel?): Int {
+  const thinking = level.then(l => r.thinking.get(level_name(l))).map(n => int(n)).or(0)
+  return less(less(r.input_limit.or(less(r.window, r.max_output)), reserve), thinking)
+}
+/// What a summary leaves word by word, unless its caller says it: a quarter of the budget, from 2000 to 8000 tokens.
+fn recent_budget(budget: Int): Int = min(max(budget / 4, 2000), 8000)
+
+// ── what the router knows
+
+enum NoAnswer_ { NoAnswer_ { why: String } says "${why}" }
+/// A failed call in words, as the other workers write one.
+fn in_words(code: String, message: String): String = code ?> {
+  "TIMEOUT" => "invocation timed out"
+  "engine_lost" | "not_connected" => "iii is not connected"
+  "invocation_failed" => "handler error: ${message}"
+  _ => "remote error (${code}): ${message}"
+}
+fn is_unroutable(code: String): Bool = code.lower() == "function_not_found"
+
+/// A model that nobody knows is asked for again soon, and a failure is never kept.
+const KNOWN_FOR = 60000
+const UNKNOWN_FOR = 5000
+resource Budgets = memory<{ budget: ModelBudget?, at: Int }>() aside
+
+fn budget_of(m: ModelInput): ModelBudget? throws NoAnswer_ {
+  const key = "${m.provider.map(p => "=${p}").or("")}\n${m.id}"
+  const kept = Budgets.get(key).filter(k => now() - k.at <= (if k.budget == None { UNKNOWN_FOR } else { KNOWN_FOR }))
+  kept ?> { Some(k) => { return k.budget }, None => {} }
+  const budget = ask_budget(m)
+  Budgets.set(key, { budget, at: now() })
+  return budget
+}
+fn ask_budget(m: ModelInput): ModelBudget? throws NoAnswer_ {
+  const question: { id: String, provider: String? } = { id: m.id, provider: m.provider }
+  const name = "router::models::budget"
+  const answer = call(name, question) with { timeout: 5000 } ?> {
+    Ok(v) => v
+    // An older router has only the catalog.
+    Err(e) if is_unroutable(e.code) => { return ask_model(question) }
+    Err(e) => throw NoAnswer_ { why: in_words(e.code, e.message) }
+  }
+  if answer == null { return None }
+  const found = model_in(name, answer)
+  const model = found ?> { Some(j) => j, None => { return None } }
+  if answer.get("effective_max_output_tokens").then(n => n.read<Whole>()) == None { throw NoAnswer_ { why: "${name} response has no `effective_max_output_tokens` field" } }
+  return answer.read<ModelBudget>() ?> { Some(b) => Some(b), None => throw unreadable(name, model) }
+}
+fn ask_model(question: Json): ModelBudget? throws NoAnswer_ {
+  const name = "router::models::get"
+  const answer = call(name, question) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => throw NoAnswer_ { why: in_words(e.code, e.message) } }
+  if answer == null { return None }
+  const found = model_in(name, answer)
+  const record = found ?> { Some(j) => j, None => { return None } }
+  const model = record.read<Model>() ?> { Some(x) => x, None => throw unreadable(name, record) }
+  return Some({ model, effective_max_output_tokens: model.max_output_tokens })
+}
+fn model_in(name: String, answer: Json): Json? throws NoAnswer_ = answer.get("model") ?> {
+  None => throw NoAnswer_ { why: "${name} response has no `model` field" }
+  Some(j) => if j == null { None } else { Some(j) }
+}
+fn unreadable(name: String, model: Json): NoAnswer_ = NoAnswer_ { why: "${name} returned an unparseable model: ${model.misread<Model>().or("a field is missing")}" }
+
+type ModelsChanged = { provider: String?, .. }
+/// Internal: flush the model-budget cache when the router's catalog changes.
+export fn on_models_changed as "on-models-changed"(output: ModelsChanged?, ..): { ok: Bool } metadata { internal: true, trace_hidden: true } {
+  for k in Budgets.keys() { Budgets.delete(k) }
+  return { ok: true }
+}
+router::models::on-changed ~> on_models_changed
+
+/// What of a turn changes the prompt that a provider bills, beside the prompt itself.
+type Knobs = { thinking_level: ThinkingLevel?, response_format: Json? }
+/// How many tokens the provider of a model counts. It fails where nobody can count, and then the estimate holds.
+fn counted(m: ModelInput, system_prompt: String, tools: AgentFunction[], messages: Message[], k: Knobs, within: Int = 10000): Int throws NoAnswer_ {
+  const question: { model: String, system_prompt: String, tools: AgentFunction[], messages: Message[], provider: String?, thinking_level: ThinkingLevel?, response_format: Json? } = {
+    model: m.id, system_prompt, tools, messages, provider: m.provider, thinking_level: k.thinking_level, response_format: k.response_format,
+  }
+  const answer = call("router::count_tokens", question) with { timeout: max(1, min(within, 10000)) } ?> { Ok(v) => v, Err(e) => throw NoAnswer_ { why: in_words(e.code, e.message) } }
+  return answer.get("tokens").then(n => n.read<Whole>()).map(n => int(n)) ?> { Some(n) => n, None => throw NoAnswer_ { why: "router::count_tokens response has no `tokens` field" } }
+}
+
+test "the budget of a model" {
+  const r = Resolved { window: 200000, max_output: 8000, input_limit: None, thinking: map(), vision: None, by: Inline }
+  expect default_reserve(200000) == 20000 && default_reserve(8192) == 819 && default_reserve(150) == 15
+  expect usable_of(r, 20000, None) == 172000 && usable_of({ ..r, input_limit: Some(1000) }, 20000, None) == 0
+  const model: Json = { model: { id: "m", provider: "p", context_window: 1000, max_output_tokens: 100, thinking_budgets: { high: 50 } }, effective_max_output_tokens: 200 }
+  const known = model.read<ModelBudget>().map(b => from_router(b)).or(r)
+  expect usable_of(known, 0, Some(High)) == 850 && usable_of(known, 0, Some(Low)) == 900 && known.vision == Some(false)
+  expect recent_budget(100) == 2000 && recent_budget(20000) == 5000 && recent_budget(900000) == 8000
+}

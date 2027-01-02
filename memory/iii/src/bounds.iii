@@ -1,0 +1,168 @@
+// Limits on what comes in from a session and is kept of it, and the rows that say how its turns ended.
+
+const ROW_BYTES = 16 * 1024
+const HISTORY_BYTES = 4 * 1024 * 1024
+const SOURCE_BYTES = 1024 * 1024
+const PATH_BYTES = 4 * 1024 * 1024
+const TEXT_BYTES = 96 * 1024
+const RECORD_BYTES = 8 * 1024 * 1024
+const SOURCE_TEXT_BYTES = 1024 * 1024
+
+enum Bound { Bound { why: String } says "${why}" }
+
+fn charge(mut total: Int, amount: Int, cap: Int) throws Bound {
+  total += amount
+  if total > cap { throw Bound { why: "history byte bound" } }
+}
+fn bounded(s: String): Bool = s.len() <= 256 && s.trim() != ""
+
+/// How many bytes a value can take as JSON, six for each byte of a text. Depth and count are limited before anything is copied.
+fn value_bytes(v: Json, cap: Int): Int throws Bound {
+  let nodes = 0
+  let bytes = 0
+  walk(v, 0, mut nodes, mut bytes, cap)
+  return bytes
+}
+fn walk(v: Json, depth: Int, mut nodes: Int, mut bytes: Int, cap: Int) throws Bound {
+  if depth > 32 { throw Bound { why: "history nesting bound" } }
+  charge(mut nodes, 1, 65536)
+  charge(mut bytes, 2, cap)
+  v.string() ?> { Some(s) => { charge(mut bytes, s.len() * 6, cap); return }, None => {} }
+  const o: Map<String, Json>? = v.read()
+  o ?> {
+    Some(fields) => {
+      for e in fields.entries() {
+        charge(mut bytes, e.key.len() * 6 + 4, cap)
+        walk(e.value, depth + 1, mut nodes, mut bytes, cap)
+      }
+      return
+    }
+    None => {}
+  }
+  if !is_list(v) { charge(mut bytes, 32, cap); return }
+  for x in v.items() {
+    charge(mut bytes, 1, cap)
+    walk(x, depth + 1, mut nodes, mut bytes, cap)
+  }
+}
+fn is_list(v: Json): Bool {
+  const l: Json[]? = v.read()
+  return l.is_some()
+}
+fn is_object(v: Json): Bool {
+  const o: Map<String, Json>? = v.read()
+  return o.is_some()
+}
+/// The same limits on what the caller gave, and on what lies on the disk.
+fn given_within(v: Json, cap: Int) throws MemoryError { value_bytes(v, cap) ?> { Ok(_) => {}, Err(e) => throw InvalidInput { why: e.message } } }
+fn stored_within(v: Json, cap: Int) throws MemoryError { value_bytes(v, cap) ?> { Ok(_) => {}, Err(e) => throw Storage { why: e.message } } }
+
+/// How a turn ended, as the harness attests it. Only its own worker writes such rows, never what a queue carries.
+type Row = {
+  source_kind: String,
+  attestation: {
+    version: Int, session_id: String, turn_id: String, entry_id: String, text_sha256: String, policy: String, bank: String?, layer: String?, agent: String?,
+    /// The turn's directory chose the bank. Older rows do not say it.
+    derived: Bool?,
+    terminal: { status: String, exchange_finished: Bool },
+  },
+}
+fn rows_bytes(rows: Row[]) throws Bound {
+  let count = 0
+  let total = 2
+  let turns: Set<String> = set()
+  for row in rows {
+    charge(mut count, 1, 1024)
+    const a = row.attestation
+    let size = 1024
+    const texts = [a.session_id, a.turn_id, a.entry_id, a.text_sha256, a.policy, a.terminal.status].concat([a.bank, a.layer, a.agent].compact())
+    for s in [row.source_kind].concat(texts) {
+      if !bounded(s) { throw Bound { why: "history string bound" } }
+      charge(mut size, s.len() * 6, ROW_BYTES)
+    }
+    if turns.has(a.turn_id) { throw Bound { why: "history duplicate turn" } }
+    turns.add(a.turn_id)
+    charge(mut total, size, HISTORY_BYTES)
+  }
+}
+
+/// What one entry of a session takes: its text by its real cost, and every other field by the careful one.
+fn source_bytes(item: Json): Int throws Bound {
+  let size = 2
+  for e in fields_of(item, "history source schema") {
+    charge(mut size, e.key.len() * 6 + 4, SOURCE_BYTES)
+    if e.key != "message" { charge(mut size, value_bytes(e.value, SOURCE_BYTES), SOURCE_BYTES); continue }
+    for f in fields_of(e.value, "history message schema") {
+      charge(mut size, f.key.len() * 6 + 4, SOURCE_BYTES)
+      if f.key == "content" { charge_content(mut size, f.value) } else { charge(mut size, value_bytes(f.value, SOURCE_BYTES), SOURCE_BYTES) }
+    }
+  }
+  return size
+}
+type Field = { key: String, value: Json }
+fn fields_of(v: Json, why: String): Field[] throws Bound {
+  const o: Map<String, Json>? = v.read()
+  return o ?> { Some(m) => m.entries().map(e => Field { key: e.key, value: e.value }), None => throw Bound { why } }
+}
+fn charge_content(mut size: Int, content: Json) throws Bound {
+  content_bytes(content)
+  content.string() ?> { Some(s) => { charge(mut size, string_bytes(s), SOURCE_BYTES); return }, None => {} }
+  if !is_list(content) { charge(mut size, value_bytes(content, SOURCE_BYTES), SOURCE_BYTES); return }
+  charge(mut size, 2, SOURCE_BYTES)
+  if content.items().len() > 4096 { throw Bound { why: "history content block bound" } }
+  for part in content.items() {
+    if part.get("type") != Some("text") { charge(mut size, value_bytes(part, SOURCE_BYTES), SOURCE_BYTES); continue }
+    charge(mut size, 3, SOURCE_BYTES)
+    for f in fields_of(part, "history source schema") {
+      charge(mut size, f.key.len() * 6 + 4, SOURCE_BYTES)
+      const text = if f.key == "text" { f.value.string() } else { None }
+      const cost = text ?> { Some(s) => string_bytes(s), None => value_bytes(f.value, SOURCE_BYTES) }
+      charge(mut size, cost, SOURCE_BYTES)
+    }
+  }
+}
+fn string_bytes(s: String): Int throws Bound {
+  const cost = s.len() + 2 + s.match_all(r"[\x22\\\n\r\t\x08\x0C]").len() + 5 * s.match_all(r"[\x00-\x07\x0B\x0E-\x1F]").len()
+  if cost > SOURCE_BYTES { throw Bound { why: "history byte bound" } }
+  return cost
+}
+fn texts_in(content: Json): String[] = content.string() ?> {
+  Some(s) => [s]
+  None => content.items().filter(p => p.get("type") == Some("text")).map(p => p.get("text").or(null).string()).compact()
+}
+/// Counted before the texts are joined, the line breaks between them too.
+fn content_bytes(content: Json): Int throws Bound {
+  const texts = texts_in(content)
+  const bytes = texts.map(t => t.len()).sum() + max(texts.len() - 1, 0)
+  if bytes > SOURCE_TEXT_BYTES { throw Bound { why: "history byte bound" } }
+  return bytes
+}
+fn join_text(content: Json): String throws Bound {
+  content_bytes(content)
+  return texts_in(content).join("\n")
+}
+/// The ids of an answer of `session::messages`. Sizes are not limited here: of a long entry only what a model reads is kept.
+fn check_page(reply: Json) throws Bound {
+  if reply.get("next_cursor").or(null).string().map(c => !bounded(c)).or(false) { throw Bound { why: "history cursor byte bound" } }
+  const items = reply.get("messages").or(null)
+  if !is_list(items) || items.items().len() > 100 { throw Bound { why: "history page bound" } }
+  for item in items.items() {
+    if !item.get("entry_id").or(null).string().map(s => bounded(s)).or(false) { throw Bound { why: "history entry id byte bound" } }
+    const origin = item.get("origin").or(null)
+    for f in ["turn_id", "memory_bank", "memory_agent", "memory_layer", "agent"] {
+      if origin.get(f).or(null).string().map(s => !bounded(s)).or(false) { throw Bound { why: "history origin byte bound" } }
+    }
+  }
+}
+
+test "how many bytes" {
+  const v: Json = { a: ["é", 1, null] }
+  // Four nodes of 2 and the object, its name 10, three places, a text of 2 bytes, and 32 for each of the others.
+  expect value_bytes(v, 1000) == 2 + 10 + 2 + 3 + 2 + 12 + 34 + 34
+  expect value_bytes(v, 50) throws Bound
+  const item: Json = { entry_id: "e", message: { role: "user", content: [{ type: "text", text: "a\n\"" }] } }
+  expect source_bytes(item) > 7
+  expect join_text("x") == "x"
+  const two: Json = [{ type: "text", text: "a" }, { type: "image" }, { type: "text", text: "b" }]
+  expect join_text(two) == "a\nb"
+}

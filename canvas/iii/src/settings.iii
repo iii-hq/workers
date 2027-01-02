@@ -1,0 +1,50 @@
+// The engine's settings for this worker, kept by `configuration`.
+
+/// Canvas
+config {
+  /// How many days the screens of old rounds can be seen and brought back. The last 20 rounds always can.
+  keep_days: Int where it >= 1 && it <= 3650 = 90,
+  /// Fetch the Google fonts a screen asks for, once, and keep them with the canvas.
+  fetch_google_fonts: Bool = true,
+  /// Where canvas::export writes when it isn't told where. A full path on the engine's machine.
+  exports_folder: String?,
+  /// Where the canvases are kept. Read when the worker starts.
+  data_dir: String where it.trim() != "" = "data/canvas",
+}
+
+fn config_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("canvas")
+/// The engine's settings for every canvas; with none given it only reads them. A person decides these.
+export fn settings(
+  /// Days the screens of old rounds can be seen and brought back: 1 to 3650.
+  keep_days: U32?,
+  fetch_google_fonts: Bool?,
+  /// A full path on the engine's machine. "" for none.
+  exports_folder: String?,
+): {
+  keep_days: Int,
+  fetch_google_fonts: Bool,
+  exports_folder: String?,
+  /// Where the canvases are on the engine's machine.
+  folder: String,
+} metadata { title: "See or change Canvas's settings" } throws Refusal {
+  const who = for_a_person("canvas::settings")?
+  const days = keep_days.map(n => int(n)).or(config.keep_days)
+  const fonts = fetch_google_fonts.or(config.fetch_google_fonts)
+  const now_ = config.exports_folder.filter(f => f.trim() != "")
+  const folder = if exports_folder == None { now_ } else { exports_folder.map(f => f.trim()).filter(f => f != "") }
+  if days < 1 || days > 3650 { throw Bad { why: "old rounds are kept from 1 to 3650 days" } }
+  if folder.map(f => !f.starts_with("~/") && !f.starts_with("/")).or(false) { throw Bad { why: "the folder for exports is a full path, such as /home/ana/screens" } }
+  let changed: Map<String, Json> = map()
+  if days != config.keep_days { changed.set("keep_days", days) }
+  if fonts != config.fetch_google_fonts { changed.set("fetch_google_fonts", fonts) }
+  if folder != now_ { changed.set("exports_folder", folder) }
+  if !changed.is_empty() { save_settings(changed)? }
+  return { keep_days: days, fetch_google_fonts: fonts, exports_folder: folder, folder: Data.path }
+}
+/// As it was written, with the variables it names: only what changes is touched.
+fn save_settings(changed: Map<String, Json>): Unit throws Refusal {
+  const id = config_id()
+  const entry: Json = call("configuration::get", { id, raw: true }) with { timeout: ASK_MS, namespace: "default" } ?> { Ok(v) => v, Err(e) => throw Offline { why: "the settings can't be saved: ${e.message}" } }
+  const value: Json = fields_of(entry.get("value").or(null)).merge(changed)
+  const done: Json = call("configuration::set", { id, value }) with { timeout: ASK_MS, namespace: "default" } ?> { Ok(v) => v, Err(e) => throw Offline { why: "the settings can't be saved: ${e.message}" } }
+}

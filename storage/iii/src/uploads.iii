@@ -1,0 +1,316 @@
+// Uploads that go through this worker in chunks, for a client that can not reach the provider.
+
+/// What of a session is fixed, and what is not. `generation`: of the configuration that its bucket had at the start. `memory`: what it may
+/// hold here. `last`: the last chunk, so that it is known when it comes again.
+type Session = {
+  id: String, bucket: String, key: String, provider: String, generation: String, size: Int, memory: Int,
+  received: Int, hash: Hash, last: { offset: Int, size: Int, sha256: String }?, prepared: Bool, relay: Relay, at: Int, progressed: Bool,
+}
+enum EndReason { LockedNow, Removed, Changed, Stopping }
+type Finished = {
+  etag: String,
+  size: Int,
+  version_id: String?,
+  /// `iii://storage/<bucket>/<key>`. Absent for a key no reference can name.
+  uri: String?,
+}
+/// How a session ended: an object, or why this worker ended it.
+type Settled = { finished: Finished?, sha256: String?, reason: EndReason?, bucket: String, at: Int }
+type Leftover = { id: String, bucket: String, since: Int, relay: Relay }
+
+/// Each call on a session takes its turn, from the first look to the last effect.
+resource Sessions = memory<Session>() aside
+resource Settlements = memory<Settled>() aside
+/// Given up, and the provider has not yet removed what it holds of them.
+resource Leftovers = memory<Leftover>() aside
+/// The worker is stopping.
+resource Closed = memory<Bool>() aside
+
+const CHUNK = 8388608
+const IDLE_SESSION = 3600000
+const IDLE_EMPTY = 300000
+const SETTLED_KEPT = 600000
+const LEFTOVER_KEPT = 3600000
+const LEFTOVERS_MOST = 1024
+const SWEEP = 30000
+
+fn limit_in(name: String, otherwise: Int, least: Int, most: Int): Int = env_number(name).filter(n => n >= least && n <= most).or(otherwise)
+fn env_number(name: String): Int? = name ?> { "STORAGE_RELAY_MAX_SESSIONS" => env("STORAGE_RELAY_MAX_SESSIONS").then(v => v.int()), _ => env("STORAGE_RELAY_MEMORY_MIB").then(v => v.int()) }
+fn sessions_most(): Int = limit_in("STORAGE_RELAY_MAX_SESSIONS", 32, 1, 10000)
+fn memory_most(): Int = limit_in("STORAGE_RELAY_MEMORY_MIB", 512, 80, 1048576) * MIB
+
+fn is_closed(): Bool = Closed.get("").or(false)
+fn upload_turn(id: String): Turn = turn("upload ${id}")
+fn time_left(s: Session): Int = max(s.at + (if s.progressed { IDLE_SESSION } else { IDLE_EMPTY }) - uptime(), 0)
+fn ends_at(s: Session): String = stamp(now() + time_left(s))
+/// When a place or some memory can be free again, in seconds.
+fn retry_after(): Int = Sessions.list().map(s => time_left(s)).sorted().first().map(ms => max(ms / 1000, 1)).or(1)
+
+/// Changes when the bucket is configured in another way. None when it is not there.
+fn generation_of(a: Applied, bucket: String): String? {
+  const e = a.entries.get(bucket)?
+  const entry: Json = e
+  const local: Json = if e.provider == "local" { a.local.map(l => local_json(l)).or(null) } else { null }
+  return Some("${entry.text()}${local.text()}".sha256().hex())
+}
+fn local_json(l: LocalProvider): Json { const j: Json = l; return j }
+fn why_changed(a: Applied, bucket: String): EndReason {
+  if a.entries.get(bucket).map(e => is_read_only(e)).or(false) { return LockedNow }
+  return if a.entries.get(bucket) == None && a.invalid.get(bucket) == None { Removed } else { Changed }
+}
+fn over(s: Session): EndReason? {
+  if is_closed() { return Some(Stopping) }
+  const a = in_use()
+  return if generation_of(a, s.bucket) == Some(s.generation) { None } else { Some(why_changed(a, s.bucket)) }
+}
+
+// How sessions end
+
+fn ended_error(id: String, bucket: String, why: EndReason): StorageError {
+  const reason = why ?> {
+    LockedNow => { return read_only_bucket(bucket) }
+    Removed => "bucket `${bucket}` was removed"
+    Changed => "the configuration of bucket `${bucket}` changed"
+    Stopping => "the worker is stopping"
+  }
+  return failed({ code: "UPLOAD_ABORTED", upload_id: id, reason })
+}
+fn settled_of(id: String): Settled? = Settlements.get(id).filter(s => uptime() - s.at < SETTLED_KEPT)
+fn gone(id: String): StorageError = settled_of(id) ?> {
+  Some(s) => s.reason ?> { Some(why) => ended_error(id, s.bucket, why), None => no_session(id) }
+  None => no_session(id)
+}
+fn no_session(id: String): StorageError = failed({ code: "UPLOAD_NOT_FOUND", upload_id: id })
+fn end_session(s: Session, reason: EndReason?): StorageError {
+  discard(s.bucket, s.relay)
+  if reason != None { Settlements.set(s.id, { reason, bucket: s.bucket, at: uptime() }) }
+  Sessions.delete(s.id)
+  return gone(s.id)
+}
+/// Until the provider has removed it, it is asked again.
+fn discard(bucket: String, relay: Relay) {
+  const all = Leftovers.list()
+  if all.len() >= LEFTOVERS_MOST { all.sorted_by(l => l.since).first() ?> { Some(l) => given_up(l), None => {} } }
+  const l = Leftover { id: uuid(), bucket, since: uptime(), relay }
+  Leftovers.set(l.id, l)
+  remove_staged(l) ?> { Some(why) => log.warn("a relay upload's staged bytes were not removed; trying again later", { bucket, error: why }), None => {} }
+}
+fn given_up(l: Leftover) {
+  Leftovers.delete(l.id)
+  log.warn("a relay upload's staged bytes stay at the provider, until it expires them", { bucket: l.bucket })
+}
+/// Why it is still there, if it is.
+fn remove_staged(l: Leftover): String? {
+  using t = turn("leftover ${l.id}") then t.give()
+  if Leftovers.get(l.id) == None { return None }
+  return relay_abort(l.relay) ?> { Ok(_) => { Leftovers.delete(l.id); None }, Err(e) => Some(e.message) }
+}
+/// One after the other for each bucket, and no more this time for one that does not answer.
+fn retry_leftovers() {
+  const all = Leftovers.list()
+  all.map(l => l.bucket).unique().at_once(bucket => {
+    for l in all.filter(l => l.bucket == bucket) { if remove_staged(l) != None { break } }
+    bucket
+  })
+  for l in Leftovers.list() { if uptime() - l.since >= LEFTOVER_KEPT { given_up(l) } }
+}
+fn keep_uploads() {
+  while true {
+    sleep(SWEEP)
+    for id in Settlements.keys() { if settled_of(id) == None { Settlements.delete(id) } }
+    end_idle() with { wait: false }
+    retry_leftovers()
+  }
+}
+fn end_idle() {
+  Sessions.list().filter(s => time_left(s) == 0).at_once(s => end_if_idle(s.id))
+}
+fn end_if_idle(id: String) {
+  using t = upload_turn(id) then t.give()
+  Sessions.get(id) ?> { Some(s) if time_left(s) == 0 => { end_session(s, None); log.info("aborted an idle relay upload session", { bucket: s.bucket }) }, _ => {} }
+}
+/// After another configuration was published.
+fn end_changed_uploads(a: Applied) {
+  for s in Sessions.list() { if generation_of(a, s.bucket) != Some(s.generation) { end_changed(s.id, why_changed(a, s.bucket)) with { wait: false } } }
+}
+fn end_changed(id: String, why: EndReason) {
+  using t = upload_turn(id) then t.give()
+  Sessions.get(id) ?> { Some(s) => { end_session(s, Some(why)); log.info("aborted a relay upload session: its bucket's configuration changed", { bucket: s.bucket }) }, None => {} }
+}
+/// What is under way has 10 seconds.
+fn end_all_uploads() {
+  Closed.set("", true)
+  for s in Sessions.list() { end_changed(s.id, Stopping) with { wait: false } }
+  const until = uptime() + 10000
+  while uptime() < until && Sessions.len() + Leftovers.len() > 0 { sleep(50) }
+  if Sessions.len() + Leftovers.len() > 0 { log.warn("stopping before every relay upload was removed: what they staged stays at the provider") }
+}
+
+/// The session for a chunk or the end, in its turn. Its bucket can be unusable for a moment: then it stays, for another try.
+fn entered(id: String): Session throws StorageError {
+  const s = Sessions.get(id) ?> { Some(s) => s, None => throw gone(id) }
+  if time_left(s) == 0 { throw end_session(s, None) }
+  check_session(s)
+  return s
+}
+fn check_session(s: Session): Unit throws StorageError {
+  over(s) ?> { Some(why) => throw end_session(s, Some(why)), None => {} }
+  backend_of(s.bucket) ?> { Ok(_) => {}, Err(e) => throw e }
+}
+
+// Functions
+
+fn is_header_value(v: String): Bool = v.trim() != "" && !has_control(v)
+
+/// Open a relay upload: an object of any size sent through the worker in ordered chunks (uploadChunk, at most `chunk_bytes` each), committed by uploadFinish. For clients that cannot reach the provider. The `upload_id` is a bearer capability (whoever holds it can send, finish or abort). A session that received no byte for 5 minutes (none yet) or an hour is aborted, and so is one whose bucket is removed, reconfigured or made read-only. Refused with TOO_MANY_UPLOADS or UPLOAD_BUSY (with `retry_after_seconds`) when the worker's session cap or relay memory budget is reached.
+export fn upload_start as "uploadStart"(
+  bucket: String,
+  key: String,
+  /// Defaults to `application/octet-stream`.
+  content_type: String?,
+  /// The object's exact size in bytes: `storage::uploadFinish` needs all of them.
+  size: Natural,
+  /// `"*"`: the upload creates the object only when `key` holds none (checked at the start and, atomically, at `storage::uploadFinish`: `OBJECT_EXISTS`).
+  if_none_match: IfNoneMatch?,
+): {
+  /// The session's id. Whoever holds it can send, finish or abort the upload: keep it as private as the bytes.
+  upload_id: String,
+  /// The largest chunk `storage::uploadChunk` takes, decoded (8 MiB).
+  chunk_bytes: Int,
+  /// When the session ends if no byte arrives (5 minutes before the first one, an hour after; each chunk moves it).
+  expires_at: String,
+} throws StorageError {
+  check_key(key)
+  const type_ = content_type.or(OCTETS)
+  if !is_header_value(type_) { throw config_error("invalid request: `content_type` must be a non-empty header value") }
+  if is_closed() { throw stopping(bucket) }
+  const a = in_use()
+  const b = writable_of(bucket)
+  if Sessions.len() >= sessions_most() { throw too_many() }
+  if if_none_match != None { ensure_absent(b, bucket, key) }
+  const relay = begin_relay(b, key, type_, size, if_none_match != None) ?> { Ok(r) => r, Err(Trouble { fault }) => throw for_caller(fault, provider_of(b), bucket, key) }
+  const s = Session { id: "relay-${uuid().replace("-", "")}", bucket, key, provider: provider_of(b), generation: generation_of(a, bucket).or(""), size, memory: relay_memory(relay) + min(size, CHUNK), hash: new_hash(), relay, at: uptime(), received: 0, prepared: false, progressed: false }
+  no_place(s) ?> { Some(why) => { discard(bucket, relay); throw why }, None => {} }
+  // The configuration can have changed since.
+  over(s) ?> { Some(why) => throw end_session(s, Some(why)), None => {} }
+  return { upload_id: s.id, chunk_bytes: CHUNK, expires_at: ends_at(s) }
+}
+fn stopping(bucket: String): StorageError = bucket_unavailable(bucket, AtEndpoint, "the storage worker is stopping; retry")
+fn too_many(): StorageError = failed({ code: "TOO_MANY_UPLOADS", limit: sessions_most(), retry_after_seconds: retry_after() })
+/// Adds it, or says why there is no place for it.
+fn no_place(s: Session): StorageError? {
+  using t = turn("upload places") then t.give()
+  const all = Sessions.list()
+  if is_closed() { return Some(stopping(s.bucket)) }
+  const held = all.map(o => o.memory).fold(0, (a, b) => a + b)
+  if held + s.memory > memory_most() { return Some(failed({ code: "UPLOAD_BUSY", budget_bytes: memory_most(), needed_bytes: s.memory, retry_after_seconds: retry_after() })) }
+  if all.len() >= sessions_most() { return Some(too_many()) }
+  Sessions.set(s.id, s)
+  return None
+}
+/// Before anything is written. The write itself says it again, in one step with it.
+fn ensure_absent(b: Backend, bucket: String, key: String): Unit throws StorageError {
+  head(b, { key, checksum_mode: false }) ?> {
+    Ok(_) => throw object_exists(bucket, key)
+    Err(Trouble { fault: NotFound }) => {}
+    Err(Trouble { fault }) => throw for_caller(fault, provider_of(b), bucket, key)
+  }
+}
+
+/// Append the next chunk (base64, at most 8 MiB decoded) of a relay upload at `offset` = the bytes received so far. The last chunk sent again byte for byte is answered without being written twice; any other offset is UPLOAD_OFFSET_MISMATCH.
+export fn upload_chunk as "uploadChunk"(
+  upload_id: String,
+  /// Where the chunk starts: the `received` of the previous answer. The last chunk sent again with the same bytes (its answer was lost) is answered again without being written twice.
+  offset: Natural,
+  /// At most `chunk_bytes` (8 MiB) once decoded.
+  body_base64: String,
+): {
+  /// Bytes the session holds.
+  received: Int,
+  /// When the session ends if no further byte arrives.
+  expires_at: String,
+} throws StorageError {
+  const size = decoded_len(body_base64)
+  if size > CHUNK { throw body_too_large(size, CHUNK) }
+  using t = upload_turn(upload_id) then t.give()
+  let s = entered(upload_id)
+  if offset != s.received {
+    if s.last ?> { Some(l) if l.offset == offset && l.size == size => bytes_in(body_base64).sha256().hex() == l.sha256, _ => false } { return { received: s.received, expires_at: ends_at(s) } }
+    throw failed({ code: "UPLOAD_OFFSET_MISMATCH", upload_id, offset, received: s.received })
+  }
+  if s.received + size > s.size { throw body_too_large(s.received + size, s.size) }
+  const body = bytes_in(body_base64)
+  if body.len() > 0 { s = with_chunk(s, body) }
+  return { received: s.received, expires_at: ends_at(s) }
+}
+fn bytes_in(body: String): Bytes throws StorageError = strict_base64(body) ?> { Some(b) => b, None => throw bad_base64("the body is not padded standard base64") }
+fn with_chunk(s: Session, body: Bytes): Session throws StorageError {
+  let relay = s.relay
+  relay_write(mut relay, body) ?> { Ok(_) => {}, Err(Trouble { fault }) => { end_session({ ..s, relay }, None); throw for_caller(fault, s.provider, s.bucket, s.key) } }
+  const hash = relay.pending ?> { Some(_) => s.hash, None => with_bytes(s.hash, body) }
+  const next = Session { ..s, relay, hash, last: Some({ offset: s.received, size: body.len(), sha256: body.sha256().hex() }), received: s.received + body.len(), at: uptime(), progressed: true }
+  Sessions.set(s.id, next)
+  return next
+}
+/// On the disk the pending file has its own already.
+fn hash_of(s: Session): String = digest(s.relay.pending.map(p => p.hash).or(s.hash)).base64()
+
+/// Commit a relay upload once every byte arrived, checking the optional SHA-256 (base64) first. Answers etag, size and the object's `uri`.
+export fn upload_finish as "uploadFinish"(
+  upload_id: String,
+  /// The SHA-256 of the whole object, base64: checked against the bytes received before anything is committed (`CHECKSUM_MISMATCH`).
+  sha256: String?,
+): Finished throws StorageError {
+  if sha256.map(h => !is_sha256(h)).or(false) { throw config_error("invalid request: `sha256` must be the base64 SHA-256 of the object") }
+  using t = upload_turn(upload_id) then t.give()
+  if Sessions.get(upload_id) == None {
+    settled_of(upload_id) ?> { Some(Settled { finished: Some(f), sha256: Some(was), reason: _, bucket: _, at: _ }) => { check_sum(upload_id, sha256, was); return f }, _ => throw gone(upload_id) }
+  }
+  let s = entered(upload_id)
+  if s.received < s.size { throw failed({ code: "UPLOAD_INCOMPLETE", upload_id, received: s.received, size: s.size }) }
+  const actual = hash_of(s)
+  check_sum(upload_id, sha256, actual) ?> { Ok(_) => {}, Err(e) => { end_session(s, None); throw e } }
+  let relay = s.relay
+  if !s.prepared {
+    relay_prepare(mut relay) ?> { Ok(_) => {}, Err(Trouble { fault }) => { end_session({ ..s, relay }, None); throw for_caller(fault, s.provider, s.bucket, s.key) } }
+    s = { ..s, relay, prepared: true }
+    Sessions.set(s.id, s)
+  }
+  check_session(s)
+  const w = relay_finish(mut relay) ?> { Ok(w) => w, Err(Trouble { fault }) => { end_session({ ..s, relay }, None); throw for_caller(fault, s.provider, s.bucket, s.key) } }
+  const finished = Finished { etag: w.etag, size: w.size, version_id: w.version_id, uri: object_uri(s.bucket, s.key) }
+  Settlements.set(s.id, { finished: Some(finished), sha256: Some(actual), bucket: s.bucket, at: uptime() })
+  Sessions.delete(s.id)
+  return finished
+}
+fn check_sum(upload_id: String, expected: String?, actual: String): Unit throws StorageError {
+  expected ?> { Some(e) if e != actual => throw failed({ code: "CHECKSUM_MISMATCH", upload_id, expected: e, actual }), _ => {} }
+}
+
+/// Abort a relay upload and remove what it staged.
+export fn upload_abort as "uploadAbort"(upload_id: String): {
+  /// True when an open session was aborted; false when there was none (already finished, aborted or expired).
+  aborted: Bool,
+} throws StorageError {
+  using t = upload_turn(upload_id) then t.give()
+  const s = Sessions.get(upload_id) ?> { Some(s) => s, None => { return { aborted: false } } }
+  end_session(s, None)
+  return { aborted: true }
+}
+
+test "an upload in chunks" {
+  let all: Map<String, Entry> = map()
+  all.set("up", { provider: "local" })
+  apply({ entries: all, invalid: map() })
+  const u = upload_start("up", "big.bin", None, 6, Any)
+  expect upload_chunk(u.upload_id, 0, "abc".bytes().base64()).received == 3
+  expect upload_chunk(u.upload_id, 0, "abc".bytes().base64()).received == 3
+  const code = upload_chunk(u.upload_id, 1, "x".bytes().base64()) ?> { Ok(_) => "", Err(Failed { body }) => words_of(body, "code") }
+  expect code == "UPLOAD_OFFSET_MISMATCH"
+  expect upload_finish(u.upload_id) ?> { Ok(_) => false, Err(Failed { body }) => words_of(body, "code") == "UPLOAD_INCOMPLETE" }
+  upload_chunk(u.upload_id, 3, "def".bytes().base64())
+  const done = upload_finish(u.upload_id, "abcdef".sha256().base64())
+  expect done.size == 6 && done.uri == Some("iii://storage/up/big.bin") && upload_finish(u.upload_id) == done
+  expect !upload_abort(u.upload_id).aborted
+  expect upload_start("up", "big.bin", None, 6, Any) ?> { Ok(_) => false, Err(Failed { body }) => words_of(body, "code") == "OBJECT_EXISTS" }
+}

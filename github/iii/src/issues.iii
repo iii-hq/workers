@@ -1,0 +1,131 @@
+// Issues.
+
+const ISSUE_ROW = "number,title,state,url,author,labels,assignees,milestone,createdAt,updatedAt"
+const ISSUE_WHOLE = "number,title,state,url,author,labels,assignees,milestone,createdAt,updatedAt,body,stateReason,comments,closedAt"
+
+/// Issue state filter.
+enum IssueState { Open "open", Closed "closed", All "all" }
+
+/// List issues in a repository. Filter by state, author, labels, assignee, or a search query.
+export fn issue_list as "issue::list"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Filter by assignee login.
+  assignee: String?,
+  /// Filter by author login.
+  author: String?,
+  /// Filter by labels (all must match).
+  labels: String[]?,
+  /// Maximum number of results (gh default: 30).
+  limit: U32?,
+  /// Search query narrowing the list further (GitHub search syntax).
+  search: String?,
+  /// Filter by state (gh default: open).
+  state: IssueState?,
+  ..
+): ValueResponse metadata { title: "List issues" } throws GhError {
+  const args = ["issue", "list", "-R", full(repo_of(repo)), "--json", ISSUE_ROW]
+    .concat(opt("--state", state.map(s => "${s}"))).concat(opt_count("--limit", limit)).concat(opt("--author", author))
+    .concat(each("--label", labels)).concat(opt("--assignee", assignee)).concat(opt("--search", search))
+  return value_from("issue::list", args)
+}
+
+/// View one issue with its body and comments.
+export fn issue_view as "issue::view"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Issue number.
+  number: U64,
+  ..
+): ValueResponse metadata { title: "Read one issue and its comments" } throws GhError = value_from("issue::view", on_one("issue", "view", number, repo).concat(["--json", ISSUE_WHOLE]))
+
+/// Open a new issue in a repository, with optional labels and assignees.
+export fn issue_create as "issue::create"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Assignee logins.
+  assignees: String[]?,
+  /// Issue body (markdown).
+  body: String,
+  /// Labels to apply.
+  labels: String[]?,
+  /// Issue title.
+  title: String,
+  ..
+): TextResponse metadata { title: "Create an issue" } throws GhError {
+  const args = ["issue", "create", "-R", full(repo_of(repo)), "--title", title, "--body", body]
+  return text_from("issue::create", args.concat(each("--label", labels)).concat(each("--assignee", assignees)))
+}
+
+/// Edit an issue's title, body, labels, assignees, or milestone.
+export fn issue_edit as "issue::edit"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Issue number.
+  number: U64,
+  /// Assignee logins to add. `@me` is the signed-in person.
+  add_assignees: String[]?,
+  /// Labels to add.
+  add_labels: String[]?,
+  /// New body (markdown).
+  body: String?,
+  /// Title of the milestone to put it in, in place of the one it has.
+  milestone: String?,
+  /// Assignee logins to remove. `@me` is the signed-in person.
+  remove_assignees: String[]?,
+  /// Labels to remove.
+  remove_labels: String[]?,
+  /// Take it out of its milestone.
+  remove_milestone: Bool?,
+  /// New title.
+  title: String?,
+  ..
+): TextResponse metadata { title: "Change an issue" } throws GhError {
+  const args = on_one("issue", "edit", number, repo).concat(opt("--title", title)).concat(opt("--body", body))
+    .concat(each("--add-label", add_labels)).concat(each("--remove-label", remove_labels))
+    .concat(each("--add-assignee", add_assignees)).concat(each("--remove-assignee", remove_assignees))
+    .concat(opt("--milestone", milestone)).concat(on("--remove-milestone", remove_milestone))
+  return text_from("issue::edit", args)
+}
+
+/// Comment on an issue. Returns the URL of the new comment.
+export fn issue_comment as "issue::comment"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Issue number.
+  number: U64,
+  /// Comment body (markdown).
+  body: String,
+  ..
+): TextResponse metadata { title: "Comment on an issue" } throws GhError = text_from("issue::comment", on_one("issue", "comment", number, repo).concat(["--body", body]))
+
+/// Close reason. The wire value is kebab-case; gh's flag value for `not-planned` is the space-separated "not planned".
+enum CloseReason { Completed "completed", NotPlanned "not-planned" }
+
+/// Close an issue, optionally with a closing comment and a completed / not-planned reason.
+export fn issue_close as "issue::close"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Issue number.
+  number: U64,
+  /// Closing comment.
+  comment: String?,
+  /// Close reason.
+  reason: CloseReason?,
+  ..
+): TextResponse metadata { title: "Close an issue" } throws GhError {
+  // gh writes it with a space.
+  const why = reason.map(r => r ?> { Completed => "completed", NotPlanned => "not planned" })
+  return text_from("issue::close", on_one("issue", "close", number, repo).concat(opt("--comment", comment)).concat(opt("--reason", why)))
+}
+
+/// Reopen a closed issue, optionally with a comment.
+export fn issue_reopen as "issue::reopen"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Issue number.
+  number: U64,
+  /// Comment to reopen it with.
+  comment: String?,
+  ..
+): TextResponse metadata { title: "Open an issue again" } throws GhError = text_from("issue::reopen", on_one("issue", "reopen", number, repo).concat(opt("--comment", comment)))

@@ -1,0 +1,162 @@
+// How many agents a project may have at once: the sum of `max_running` of the dispatch rules that name it.
+// `kanban::project::agents` changes it in the worker's configuration, where the rules are.
+//
+// A pace was made by the agents there were. So whenever the number of a project changes while this worker runs, by that
+// function or by hand, the project keeps when, from how many and to how many.
+
+const MAX_AGENTS = 99
+/// The changes that a project keeps at most, the newest: before them, the agents are taken to be the ones that the oldest of
+/// them began with.
+const MAX_CHANGES = 100
+
+type Starter = { rule: DispatchRule, entry: DispatchProject }
+/// Whether an earlier rule takes every card that this one would: the dispatch gives a card to the first rule that wants it.
+fn covers(s: Starter, r: DispatchRule): Bool {
+  const names = [s.rule.assignee, s.rule.agent_of()]
+  return names.contains(r.assignee) && names.contains(r.agent_of()) && r.actors.or([]).all(a => s.rule.actors.or([]).contains(a))
+}
+/// The rules that start agents on a project, each with its first place for it.
+fn starters(b: Board, rules: DispatchRule[], project_id: String): Starter[] {
+  let found: Starter[] = []
+  for r in rules {
+    const entry = r.projects.find(p => b.active_project(p.project) == Some(project_id)) ?> { Some(p) => p, None => { continue } }
+    if !found.any(s => s.covers(r)) { found.push(Starter { rule: r, entry }) }
+  }
+  return found
+}
+/// None when no rule names the project.
+fn limit_of(b: Board, rules: DispatchRule[], project_id: String): Int? {
+  const all = starters(b, rules, project_id)
+  return if all.is_empty() { None } else { Some(all.map(s => s.entry.most()).sum()) }
+}
+
+/// How many agents there were at once between two moments, as a mean over the time. The changes are read backwards from
+/// `limit`, what there is now. One that doesn't end where the next begins says that others were missed, and nothing before
+/// it is known: then, as before the first one, the agents are the ones that the oldest change still understood began with.
+fn mean_agents(changes: LimitChange[], limit: Int, from: Int, until: Int): Float {
+  let agents = limit
+  let end = until
+  let sum = 0.0
+  for c in changes.reverse() {
+    const at = c.at.time() ?> { Some(at) => min(max(at, from), end), None => { break } }
+    if c.to != agents || c.from == 0 { break }
+    sum += float(agents) * float(end - at)
+    agents = c.from
+    end = at
+  }
+  return (sum + float(agents) * float(end - from)) / float(until - from)
+}
+/// What a pace that was made between two moments is multiplied by to say when things land: the agents there are now, or as
+/// many as are `tried`, over the ones that made it. 1 when no rule starts agents on the project.
+fn speed(changes: LimitChange[], limit: Int?, tried: Int?, from: Int, until: Int): Float = limit ?> { None => 1.0, Some(l) => float(tried.or(l)) / mean_agents(changes, l, from, until) }
+
+/// Keeps on each project that the rules `next` give another number of agents that it changed `at`. What is older than the
+/// days of a pace, in any zone, goes. A project that no rule named, or names no more, keeps nothing: nobody knows who worked
+/// on it then.
+fn note_agents(mut b: Board, before: DispatchRule[], next: DispatchRule[], at: String): Unit {
+  const oldest = at.time().or(0) - (WINDOW + 1) * 86400000
+  for p in b.projects.values() {
+    const from = limit_of(b, before, p.id) ?> { Some(n) => n, None => { continue } }
+    const to = limit_of(b, next, p.id) ?> { Some(n) => n, None => { continue } }
+    if from == to { continue }
+    const kept = p.agents_changes.or([]).filter(c => c.at.time().map(t => t >= oldest).or(false)).concat([LimitChange { at, from, to }])
+    b.projects.set(p.id, Project { ..p, agents_changes: kept.skip(max(0, kept.len() - MAX_CHANGES)) })
+  }
+}
+
+/// One rule's part of a change.
+type RuleShare = {
+  /// The agent the rule starts.
+  agent: String,
+  from: Int,
+  to: Int,
+}
+/// What the change does, or would do.
+type AgentsChange = {
+  /// The agents the project could have at once before.
+  from: Int,
+  to: Int,
+  /// The dispatch rules that name the project, in their order.
+  rules: RuleShare[],
+}
+/// A rule that names the project, and where its number is in the stored settings.
+type RulePlace = { rule: Int, entry: Int, agent: String, has: Int, queue: Int, running: Int }
+/// A rule as the dispatch reads it. None for one that it would drop, as one that is not even a rule.
+fn read_rule(raw: Json): DispatchRule? = raw.read<DispatchRule>().then(r => clean_rule(r))
+fn text_in(j: Json, field: String): String = j.get(field).then(x => x.string()).or("").trim()
+fn rows_in(j: Json, field: String): Json[] = j.get(field) ?> { Some(List(rows)) => rows, _ => [] }
+fn rule_places(b: Board, rules: Json[], project_id: String): RulePlace[] {
+  const read = rules.indexed().map(r => read_rule(r.value).map(rule => { at: r.index, raw: r.value, rule })).compact()
+  let places: RulePlace[] = []
+  for s in starters(b, read.map(r => r.rule), project_id) {
+    const from = read.find(r => r.rule == s.rule) ?> { Some(r) => r, None => { continue } }
+    const entries = from.raw.rows_in("projects")
+    const entry = entries.indexed().find(e => e.value.text_in("project") == s.entry.project && e.value.text_in("root") == s.entry.root) ?> { Some(e) => e.index, None => { continue } }
+    const mine = b.tickets.values().filter(t => t.project_id == Some(project_id))
+    places.push(RulePlace { rule: from.at, entry, agent: s.rule.agent_of(), has: s.entry.most(), queue: mine.count(t => t.waits(s.rule)), running: mine.count(t => t.runs(s.rule)) })
+  }
+  return places
+}
+/// Each agent more goes to the rule with the longest queue left, each one less comes from the one with the fewest running,
+/// and every rule keeps one.
+fn share(places: RulePlace[], agents: Int): Int[] {
+  let to = places.map(p => p.has)
+  while to.sum() < agents {
+    const left = places.indexed().sorted_by(p => 0 - (p.value.queue - max(0, to[p.index] - p.value.has)))
+    to[left[0].index] = to[left[0].index] + 1
+  }
+  while to.sum() > agents {
+    const fewest = places.indexed().filter(p => to[p.index] > 1).sorted_by(p => { running: p.value.running, has: 0 - to[p.index] })
+    if fewest.is_empty() { break }
+    to[fewest[0].index] = to[fewest[0].index] - 1
+  }
+  return to
+}
+type ChangedRules = { answer: AgentsChange, rules: Json[] }
+/// The rules `stored` with the agents of a project changed. `read` are the same with each `${VAR}` read, which is what the
+/// dispatch goes by. Everything else is left as it was: a field this worker doesn't know, a `${VAR}`.
+fn change_agents(b: Board, read: Json[], stored: Json[], reference: String, agents: Int): ChangedRules throws Refusal {
+  const p = b.find_project(reference) ?> { Some(p) => p, None => throw refuse("project not found: ${reference}; kanban::project::list shows the ones there are") }
+  if p.archived_at != None { throw refuse("project ${p.name} is archived; restore it first") }
+  const places = rule_places(b, read, p.id)
+  const least = places.len()
+  if least == 0 { throw refuse("no dispatch rule names project ${p.name}, so nothing starts agents on it; add one in the kanban configuration's `dispatch`") }
+  if agents < least || agents > MAX_AGENTS {
+    const range = "agents must be from ${least} to ${MAX_AGENTS}, got ${agents}"
+    throw refuse(if least == 1 { range } else { "${range}: ${least} dispatch rules name project ${p.name} and each keeps at least one" })
+  }
+  const to = share(places, agents)
+  let rules = stored
+  for x in places.indexed().filter(x => x.value.has != to[x.index]) { rules[x.value.rule] = with_most(rules[x.value.rule], x.value.entry, to[x.index]) }
+  return ChangedRules { answer: { from: places.map(p => p.has).sum(), to: to.sum(), rules: places.indexed().map(x => RuleShare { agent: x.value.agent, from: x.value.has, to: to[x.index] }) }, rules }
+}
+fn with_most(rule: Json, entry: Int, most: Int): Json {
+  let entries = rule.rows_in("projects")
+  if entry < entries.len() { entries[entry] = entries[entry].and("max_running", most) }
+  return rule.and("projects", entries)
+}
+
+test "agents are shared by the longest queue and taken from the fewest running" {
+  const a = RulePlace { rule: 0, entry: 0, agent: "a", has: 2, queue: 1, running: 2 }
+  const b = RulePlace { rule: 1, entry: 0, agent: "b", has: 1, queue: 5, running: 0 }
+  expect share([a, b], 5) == [2, 3]
+  expect share([a, b], 2) == [1, 1]
+  expect share([a, b], 1) == [1, 1]
+}
+test "a pace is measured by the agents that made it" {
+  const change = { at: "2026-09-11T00:00:00.000Z", from: 1, to: 3 }
+  const from = "2026-09-01T00:00:00.000Z".time().or(0)
+  const until = "2026-09-21T00:00:00.000Z".time().or(0)
+  expect mean_agents([change], 3, from, until) == 2.0
+  expect speed([change], Some(3), Some(6), from, until) == 3.0
+  // Another number came in between that nobody noted.
+  expect mean_agents([change], 4, from, until) == 4.0
+  expect speed([], None, None, from, until) == 1.0
+}
+test "changing the agents leaves the rest of the rules as it was" {
+  const stored: Json[] = [{ assignee: "deepwork", model: "m/x", mine: 1, projects: [{ project: "App", root: "/r", note: "n" }] }]
+  const done = change_agents(test_board([]), stored, stored, "app", 3) ?> { Ok(c) => c, Err(e) => throw e }
+  expect done.answer == AgentsChange { from: 1, to: 3, rules: [{ agent: "deepwork", from: 1, to: 3 }] }
+  const want: Json[] = [{ assignee: "deepwork", model: "m/x", mine: 1, projects: [{ project: "App", root: "/r", note: "n", max_running: 3 }] }]
+  expect done.rules == want
+}

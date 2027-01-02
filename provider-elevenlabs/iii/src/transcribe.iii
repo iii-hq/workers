@@ -1,0 +1,141 @@
+// Speech to text, of a whole recording.
+
+/// ElevenLabs answers `scribe_v1`, the default of before, with this one, at its price (their changelog of 2026-11-30).
+const WRITES_WITH = "scribe_v3"
+/// Scribe takes files of up to 5 GB; the engine does not, and a transcript of this much sound takes minutes.
+const MOST_RECORDING = 104857600
+const WRITE_PATIENCE = 280000
+/// Words further apart than this, in seconds, start a new segment.
+const GAP = 0.8
+
+type Segment = { text: String, start_secs: Float?, end_secs: Float? }
+type Transcript = {
+  model: String,
+  text: String,
+  /// Sentences, cut at punctuation or a pause, with word timings.
+  segments: Segment[]?,
+  /// Language Scribe detected (ISO 639-3, e.g. `eng`).
+  language: String?,
+  duration_secs: Float?,
+}
+type WireWord = { text: String?, start: Float?, end: Float?, type: String?, .. }
+type WireTranscript = { language_code: String?, text: String, words: WireWord[]?, .. }
+
+/// Speech to text on ElevenLabs Scribe behind router::transcribe: base64 audio in, text with timed segments and the detected language out.
+export fn transcribe(
+  /// Speech-to-text model id; `scribe_v3` when omitted.
+  model: String?,
+  /// The audio, base64. Any common container; `mime` names it.
+  audio_base64: String,
+  /// MIME type of the audio; `audio/wav` when omitted.
+  mime: String?,
+  /// ISO 639-1 or 639-3 language code, or a BCP-47 tag, of which the language goes out (`pt-BR` as `pt`); detected when omitted.
+  language: String?,
+  /// Accepted for the shared contract; Scribe takes no prompt.
+  prompt: String?,
+  ..
+): Transcript metadata { internal: true } throws Refusal misread (why) => Failed { why } {
+  const sound = recording(audio_base64)?
+  const with_ = model.filter(m => m.trim() != "").or(WRITES_WITH)
+  const to = access()?
+  const kind = mime.or("audio/wav")
+  const plain = kind.before(";").trim()
+  if !plain.matches(r"^[!#$&^_.+A-Za-z0-9-]+/[!#$&^_.+A-Za-z0-9-]+$") { throw invalid("mime `${kind}`: it is none") }
+  let form = [Part { name: "file", data: sound, file: Some("audio.${extension_for(plain)}"), kind: Some(plain) }, text_part("model_id", with_), text_part("timestamps_granularity", "word"), text_part("diarize", "false"), text_part("tag_audio_events", "false")]
+  language_code(language) ?> { Some(l) => { form.push(text_part("language_code", l)) }, None => {} }
+  const wire = write_down(to, form)?
+  const words = wire.words.or([])
+  const segments = segments_of(words)
+  return { model: with_, text: wire.text.trim(), segments: if segments.is_empty() { None } else { Some(segments) }, language: wire.language_code, duration_secs: words.map(w => w.end).compact().max() }
+}
+fn recording(audio_base64: String): Bytes throws Refusal {
+  const encoded = audio_base64.trim()
+  if encoded.len() > MOST_RECORDING / 3 * 4 + 4 { throw invalid("audio_base64 is ${encoded.len()} characters, more than a ${MOST_RECORDING}-byte file encodes to") }
+  const sound = encoded.from_base64() ?> { Some(b) => b, None => throw invalid("audio_base64 is not base64") }
+  if sound.len() == 0 { throw invalid("audio is empty") }
+  if sound.len() > MOST_RECORDING { throw invalid("audio is ${sound.len()} bytes, over the ${MOST_RECORDING}-byte limit") }
+  return sound
+}
+fn write_down(to: Access, form: Part[]): WireTranscript throws Refusal {
+  const g = fetch(post_form(to, "/speech-to-text", form)?, MOST_TRANSCRIPT, MOST_REFUSAL, WRITE_PATIENCE) ?> { Ok(g) => g, Err(e) => throw bad("upstream", e.message) }
+  const j = good_json(g, MOST_TRANSCRIPT, to.key)?
+  return j.read<WireTranscript>() ?> { Some(t) => t, None => throw bad("bad_response", said(j.misread<WireTranscript>().or(""), to.key)) }
+}
+fn extension_for(mime: String): String = mime ?> {
+  "audio/mpeg" | "audio/mp3" => "mp3"
+  "audio/webm" | "video/webm" => "webm"
+  "audio/ogg" | "audio/opus" => "ogg"
+  "audio/flac" | "audio/x-flac" => "flac"
+  "audio/mp4" | "audio/m4a" | "audio/x-m4a" => "m4a"
+  "audio/aac" => "aac"
+  _ => "wav"
+}
+
+/// Sentences: cut at the end of one, or at a pause. What only sounds, such as laughter, is left out.
+fn segments_of(words: WireWord[]): Segment[] {
+  let out: Segment[] = []
+  let now_ = Segment { text: "" }
+  for w in words {
+    const text = w.text.or("")
+    if w.type == Some("audio_event") { continue }
+    if w.type == Some("spacing") {
+      now_.text = "${now_.text}${text}"
+      continue
+    }
+    if w.start.or(0.0) - now_.end_secs.or(w.start.or(0.0)) > GAP {
+      keep(mut out, now_)
+      now_ = Segment { text: "" }
+    }
+    now_ = { text: "${now_.text}${text}", start_secs: if now_.start_secs != None { now_.start_secs } else { w.start }, end_secs: if w.end != None { w.end } else { now_.end_secs } }
+    if text.trim_end().matches("[.?!。？！]$") {
+      keep(mut out, now_)
+      now_ = Segment { text: "" }
+    }
+  }
+  keep(mut out, now_)
+  return out
+}
+fn keep(mut out: Segment[], s: Segment) { if s.text.trim() != "" { out.push(Segment { ..s, text: s.text.trim() }) } }
+
+// ── a form with a file
+
+type Part = { name: String, data: Bytes, file: String?, kind: String? }
+fn text_part(name: String, text: String): Part = { name, data: text.bytes() }
+fn post_form(to: Access, path: String, parts: Part[]): Request throws Refusal {
+  const mark = uuid().replace("-", "")
+  let all: Bytes[] = []
+  for p in parts {
+    const file = p.file.map(f => "; filename=\"${f}\"").or("")
+    const kind = p.kind.map(k => "\r\nContent-Type: ${k}").or("")
+    all.push("--${mark}\r\nContent-Disposition: form-data; name=\"${p.name}\"${file}${kind}\r\n\r\n".bytes())
+    all.push(p.data)
+    all.push("\r\n".bytes())
+  }
+  all.push("--${mark}--\r\n".bytes())
+  return request(to, "POST", path, joined(all), Some("multipart/form-data; boundary=${mark}"))
+}
+/// 16-bit samples of one channel, in a WAV file.
+fn wav_of(pcm: Bytes, rate: Int): Bytes {
+  const head = ["RIFF".bytes(), little(36 + pcm.len(), 4), "WAVEfmt ".bytes(), little(16, 4), little(1, 2), little(1, 2), little(rate, 4), little(rate * 2, 4), little(2, 2), little(16, 2), "data".bytes(), little(pcm.len(), 4)]
+  return joined(head).concat(pcm)
+}
+/// The last byte counts most.
+fn little(n: Int, count: Int): Bytes {
+  let out: U8[] = []
+  for i in 0..count { out.push(u8(n >> 8 * i & 255)) }
+  return out.bytes()
+}
+
+fn word(text: String, start: Float, end: Float): WireWord = { text, start, end, type: "word" }
+test "words become sentences at punctuation and pauses" {
+  const space = WireWord { text: " ", type: "spacing" }
+  const found = segments_of([word("Hello", 0.0, 0.4), space, word("there.", 0.5, 0.9), space, WireWord { text: "(laughter)", start: 0.9, end: 1.0, type: "audio_event" }, word("Second", 1.0, 1.3), space, word("bit", 1.4, 1.6), space, word("later", 3.0, 3.4)])
+  expect found == [{ text: "Hello there.", start_secs: 0.0, end_secs: 0.9 }, { text: "Second bit", start_secs: 1.0, end_secs: 1.6 }, { text: "later", start_secs: 3.0, end_secs: 3.4 }]
+}
+test "a recording that is none goes nowhere" {
+  expect recording("  ") throws Failed
+  expect recording("no base64!") throws Failed
+  expect recording("YWJj")? == "abc".bytes()
+  const w = wav_of("abcd".bytes(), 16000)
+  expect w.len() == 48 && duration_of(w, "audio/wav") == Some(0.000125)
+}

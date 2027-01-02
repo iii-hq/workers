@@ -1,0 +1,74 @@
+// The `database` worker, as this store uses it: every write is one transaction or one statement, and nothing holds a connection.
+
+type Statement = { sql: String, params: Json[] }
+type Step = { affected_rows: Int, rows: Json[] }
+
+resource Drivers = memory<String>() aside
+fn database(): String = Drivers.get("name").or(settings().database)
+/// The connection that this run works on: a change in the settings moves the store with the next start.
+fn hold_database() { if Drivers.get("name") == None { Drivers.set("name", settings().database) } }
+fn is_postgres(): Bool throws Refusal {
+  const known = Drivers.get("driver")
+  if known.is_some() { return known == Some("postgres") }
+  const all = call("database::listDatabases", {}) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => items_of(v, "databases"), Err(e) => throw no_answer("database::listDatabases", e.code, e.message) }
+  const driver = all.find(d => word_of(d, "name") == Some(database())).then(d => word_of(d, "driver"))
+  const kind = driver ?> { Some(d) => d, None => throw Down { why: "database ${database()} is not configured in the database worker" } }
+  if kind != "sqlite" && kind != "postgres" { throw Down { why: "database ${database()} is ${kind}; sentinel runs on sqlite or postgres" } }
+  Drivers.set("driver", kind)
+  return kind == "postgres"
+}
+/// `?` as `$1`, `$2` for Postgres, but not within quotes or a comment.
+fn numbered(sql: String): String {
+  let out: String[] = []
+  let n = 0
+  for m in sql.match_all(r"'[^']*'|\x22[^\x22]*\x22|--[^\n]*|\?|[^?'\x22-]+|-") {
+    if m.text == "?" { n = n + 1; out.push("$" + "${n}") } else { out.push(m.text) }
+  }
+  return out.join("")
+}
+fn in_dialect(sql: String): String throws Refusal {
+  return if is_postgres()? { numbered(sql) } else { sql }
+}
+
+fn query(sql: String, params: Json[]): Json[] throws Refusal {
+  const text = in_dialect(sql)
+  const answer = call("database::query", { db: database(), sql: text, params }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("database::query", e.code, e.message) }
+  return items_of(answer, "rows").filter(r => is_object(r))
+}
+fn execute(sql: String, params: Json[]): Int throws Refusal {
+  const text = in_dialect(sql)
+  const answer = call("database::execute", { db: database(), sql: text, params }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("database::execute", e.code, e.message) }
+  return whole(answer, "affected_rows")
+}
+/// All of them, or none when one fails. One that was taken back answers `committed: false` and is no error to the worker.
+fn transact(all: Statement[]): Step[] throws Refusal {
+  const statements = all.map(s => Statement { ..s, sql: in_dialect(s.sql) })
+  const answer = call("database::transaction", { db: database(), statements }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("database::transaction", e.code, e.message) }
+  if answer.get("committed").then(c => c.bool()) != Some(true) {
+    const at = answer.get("failed_index").then(i => i.int()).map(i => " at statement ${i}").or("")
+    throw Down { why: "transaction rolled back${at}: ${answer.get("error").map(e => e.text()).or("no detail")}" }
+  }
+  return items_of(answer, "results").map(s => Step { affected_rows: whole(s, "affected_rows"), rows: items_of(s, "rows") })
+}
+fn did_write(step: Step?): Bool = step.map(s => s.affected_rows > 0 || !s.rows.is_empty()).or(false)
+/// Whether somebody else wrote the same first. SQLite says so in words, and Postgres by its number.
+fn is_conflict(why: String): Bool = why.lower().matches("unique|constraint|23505")
+
+/// How an enum is called on the wire: `"${status}"` would put quotes around it.
+fn wire_name(e: Json): String = e.string().or("")
+fn text_or_null(t: String?): Json = t ?> { Some(t) => t, None => null }
+fn int_or_null(n: Int?): Json = n ?> { Some(n) => n, None => null }
+fn bit(yes: Bool): Json = if yes { 1 } else { 0 }
+fn holes(n: Int): String = ["?"].map(h => "?, ".repeat(max(n - 1, 0)) + h).join("")
+
+fn text_in(row: Json, column: String): String? = filled(word_of(row, column))
+/// Postgres hands a large number over as a text, so that nobody rounds it.
+fn int_in(row: Json, column: String): Int? = row.get(column).then(v => v.int().map(n => Some(n)).or(v.string().then(t => t.int())))
+fn count_in(row: Json?, column: String): Int = max(row.then(r => int_in(r, column)).or(0), 0)
+/// SQLite has no Bool: its column holds 0 or 1.
+fn flag_in(row: Json, column: String): Bool = row.get(column).map(v => v.bool().or(v.int().or(0) != 0)).or(false)
+
+test "placeholders get their numbers, and quotes and comments are left alone" {
+  expect numbered("a = ? AND b = '?' -- why?\n AND \"c?\" > ?") == "a = $1 AND b = '?' -- why?\n AND \"c?\" > $2"
+  expect holes(3) == "?, ?, ?" && holes(1) == "?"
+}

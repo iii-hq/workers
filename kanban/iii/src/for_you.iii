@@ -1,0 +1,138 @@
+// What waits for the person: an agent's open question, a ticket that is ready to be looked at, and one of their own that is
+// due soon.
+
+/// A ticket of the person's is told this many days before it is due.
+const SOON = 7
+/// Characters of a question, and of what goes with it, that an answer carries.
+const QUESTION_CHARS = 300
+const DETAIL_CHARS = 200
+
+enum Need {
+  /// An agent asked a question and waits for the answer.
+  Ask "ask"
+  /// In review with everything that done means met, nobody working on it.
+  Ready "ready"
+  /// The person's own, not in review, due within a week or late.
+  Yours "yours"
+}
+/// An option of a question, as a person picks it.
+type PersonChoice = {
+  /// What kanban::question::answer takes as the choice.
+  label: String,
+  detail: String,
+  /// The one the agent would pick.
+  advised: Bool,
+}
+/// The first question of an ask.
+type Asked = {
+  /// The comment the question is; kanban::question::answer takes it.
+  comment_id: String,
+  /// What names the question in the answer.
+  header: String,
+  text: String,
+  /// Why it is asked; empty when the agent didn't say.
+  context: String,
+  options: PersonChoice[],
+  /// More than one option may be picked.
+  multi_select: Bool,
+  /// An answer in the person's own words is taken.
+  free_text: Bool,
+  /// Other questions of the same ask: the answer must have them all.
+  more: Int,
+}
+/// One thing that waits for the person.
+type ForYou = {
+  kind: Need,
+  ticket: TicketRef,
+  project_id: String??,
+  /// Who asked, who did the work, or who gave the ticket to the person.
+  who: String,
+  /// Since when it waits, epoch ms.
+  at: Int,
+  /// The question, or the ticket's title.
+  title: String,
+  /// The day the ticket is due, `YYYY-MM-DD`.
+  due: String??,
+  /// Null unless the kind is ask.
+  question: Asked??,
+}
+/// At most `most` characters, with what was left out told by "…".
+fn cut(text: String, most: Int): String {
+  const all = text.trim()
+  return if all.char_count() <= most { all } else { "${all.chars().take(most).join("").trim_end()}…" }
+}
+fn is_yours(t: Ticket, today: Date): Bool = t.assignee.map(a => a.trim()) == Some("user") && stored_day(t.due_at).map(due => today.until(due) <= SOON).or(false)
+/// Why a ticket waits for the person; `busy` when a session works on it. One with an open question waits for the answer first.
+fn need(t: Ticket, stages: Stages, busy: Bool, today: Date): Need? {
+  if !t.is_live() { return None }
+  if t.open_questions() > 0 { return Some(Need.Ask) }
+  return stages.stage(t.status) ?> {
+    Review => if !busy && !t.criteria.is_empty() && t.criteria.all(c => c.met) { Some(Need.Ready) } else { None }
+    Todo | Doing => if t.is_yours(today) { Some(Need.Yours) } else { None }
+    Done | Canceled => None
+  }
+}
+fn ms(at: String): Int = at.time().or(0)
+/// The last write that changed `field`, or the ticket's first one.
+fn last_change(t: Ticket, field: String): Activity? {
+  const last = t.activity.filter(a => a.changes.or([]).any(c => c.field == field)).last()
+  return if last != None { last } else { t.activity.first() }
+}
+fn asked_of(c: Comment): Asked? {
+  const q = c.question?
+  const first = q.questions.first()?
+  return Some(Asked {
+    comment_id: c.id,
+    header: first.header,
+    text: cut(first.question, QUESTION_CHARS),
+    context: cut(q.about.then(a => a.why).or(""), QUESTION_CHARS),
+    options: first.options.map(o => PersonChoice { label: o.label, detail: cut(o.description.or(""), DETAIL_CHARS), advised: o.recommended }),
+    multi_select: first.multi_select,
+    free_text: first.free_text.or(true),
+    more: q.questions.len() - 1,
+  })
+}
+/// What a ticket has for the person: an entry for each open question, or one for the other two.
+fn for_you_in(t: Ticket, stages: Stages, busy: Bool, today: Date): ForYou[] {
+  const row = ForYou { kind: Need.Ask, ticket: ticket_ref(t, stages), project_id: Some(t.project_id), who: "", at: 0, title: t.title, due: Some(t.due_at), question: Some(None) }
+  return need(t, stages, busy, today) ?> {
+    None => []
+    Some(Ask) => t.asked().map(c => {
+      const q = asked_of(c)
+      return ForYou { ..row, who: c.author, at: c.question.map(x => x.asked_at).or(ms(c.created_at)), title: q.map(x => x.text).or(t.title), question: Some(q) }
+    })
+    Some(Ready) => {
+      const moved = last_change(t, "status")
+      const at = t.criteria.map(c => c.at).concat([moved.map(a => a.at)]).compact().max()
+      const who = t.assignee.filter(a => a != "user").or(moved.map(a => a.actor).or(""))
+      [ForYou { ..row, kind: Need.Ready, who, at: at.map(x => ms(x)).or(0) }]
+    }
+    Some(Yours) => {
+      const given = last_change(t, "assignee")
+      [ForYou { ..row, kind: Need.Yours, who: given.map(a => a.actor).or("user"), at: ms(given.map(a => a.at).or(t.created_at)) }]
+    }
+  }
+}
+/// Everything that waits for the person, newest first. Of an archived project only the questions: an agent waits for its
+/// answer, wherever its project was put.
+fn for_you(b: Board, tickets: Ticket[], stages: Stages, busy: Set<String>, today: Date): ForYou[] {
+  const all = tickets.flat_map(t => {
+    const archived = t.project_id.then(id => b.projects.get(id)).then(p => p.archived_at) != None
+    return for_you_in(t, stages, busy.has(t.id), today).filter(f => !archived || f.kind == Need.Ask)
+  })
+  return all.sorted_by(f => f.ticket.key).sorted_by(f => 0 - f.at)
+}
+
+test "a question comes before what is ready, and that before what is due" {
+  const today = "2026-09-10".date()?
+  const stages = usual().stages
+  const met = Criterion { id: "c", text: "Builds", met: true }
+  const review = Ticket { ..card("KAN-1", "p"), status: "in_review", criteria: [met] }
+  expect need(review, stages, false, today) == Some(Need.Ready)
+  expect need(review, stages, true, today) == None
+  expect need(Ticket { ..review, criteria: [met, Criterion { ..met, met: false }] }, stages, false, today) == None
+  const mine = Ticket { ..card("KAN-2", "p"), assignee: "user", due_at: "2026-09-17" }
+  expect need(mine, stages, false, today) == Some(Need.Yours)
+  expect need(Ticket { ..mine, due_at: "2026-09-18" }, stages, false, today) == None
+  expect cut("  abcdef ", 3) == "abc…"
+}

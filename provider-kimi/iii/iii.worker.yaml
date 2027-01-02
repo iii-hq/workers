@@ -1,0 +1,14 @@
+iii: v1
+name: provider-kimi
+language: iii
+edition: 1
+functions: provider::kimi
+license: Apache-2.0
+tags: [llm, kimi, moonshot, chat-completions, provider]
+description: Moonshot (Kimi) Chat Completions provider worker; implements provider::kimi::stream and provider::kimi::refresh_models behind llm-router.
+scripts:
+  build: iiic build .
+  start: ./build/provider-kimi
+dependencies:
+  state: "latest"
+  llm-router: "latest"

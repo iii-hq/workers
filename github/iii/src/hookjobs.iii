@@ -1,0 +1,217 @@
+// What comes in and what goes out. Each is a job on the disk before anybody is told that it arrived; the queue worker hands it
+// back to `process`, and it is gone only when it is done. So it can run twice, and it is never lost.
+
+fn done_job(id: String) throws HookFailure { change(d => without_job(d, id)) }
+fn without_job(d: Data, id: String): Data { let e = d; e.jobs.delete(id); e.publications.delete(id); return e }
+
+// ── in
+
+fn header_of(headers: Map<String, String>, name: String): String? = headers.entries().find(e => e.key.lower() == name).map(e => e.value)
+fn is_signed(secret: String, raw: Bytes, signature: String): Bool {
+  const m = signature.find_match(r"\Asha256=(?<hex>[0-9a-fA-F]+)\z") ?> { Some(m) => m, None => { return false } }
+  return m.hex.lower().from_hex().map(given => raw.hmac(secret.bytes()).same(given)).or(false)
+}
+/// Takes what GitHub sent, once it is surely from the webhook that this worker made. Twice the same is one.
+fn accept(endpoint: String, headers: Map<String, String>, raw: Bytes) throws HookFailure {
+  const h = started()
+  if raw.len() > h.max_body_bytes { throw TooLarge }
+  const known = data().repos.entries().find(e => e.value.endpoint_id == endpoint && endpoint != "") ?> { Some(e) => e, None => throw BadSignature }
+  if !is_signed(known.value.secret, raw, header_of(headers, "x-hub-signature-256").or("")) { throw BadSignature }
+  const hook_id = header_of(headers, "x-github-hook-id").filter(v => v.matches(r"\A\+?[0-9]{1,18}\z")).then(v => v.replace("+", "").int())
+  if hook_id == None || hook_id != known.value.hook_id { throw BadSignature }
+  const delivery = header_of(headers, "x-github-delivery").filter(s => s != "" && s.len() <= 128) ?> { Some(d) => d, None => throw Invalid { why: "missing delivery" } }
+  const event = header_of(headers, "x-github-event") ?> { Some(e) => e, None => throw Invalid { why: "missing event" } }
+  const body = raw.text().then(t => json_of(t)) ?> { Some(b) => b, None => throw BadJson { why: "the delivery is no JSON" } }
+  if text_at(body, "repository/full_name").map(r => r.lower()) != Some(known.key.lower()) { throw BadSignature }
+  const key = "${hook_id.or(0)}:${delivery}"
+  change(d => {
+    if d.deliveries.has(key) { return d }
+    if d.jobs.len() >= h.max_pending { throw NoRoom }
+    let e = d
+    e.deliveries.add(key)
+    e.jobs.set("inbox:${key}", Inbox { repo: known.key, event, delivery, body })
+    return e
+  })
+}
+type WebReply = { status_code: Int, body: String }
+/// Internal raw-stream authenticated GitHub webhook ingress; public HTTP route only.
+export fn webhooks_receive as "webhooks::receive"(headers: Map<String, String>, path_params: Map<String, String>, request_body: Stream<String>, ..): WebReply metadata { title: "Take in an event from GitHub" } {
+  const until = uptime() + 7000
+  const why = received(headers, path_params.get("endpoint_id").or(""), request_body, until) ?> { Ok(_) => "", Err(e) => e.code }
+  if why == "" {
+    // On the disk is enough for 202. What goes on from here has all the time.
+    drain("outbox publication failed; durable jobs retained") with { wait: false }
+    return { status_code: 202, body: "durably accepted" }
+  }
+  return reply_for(why)
+}
+fn reply_for(code: String): WebReply {
+  if code == code_of_failure(BadSignature) { return { status_code: 401, body: "invalid signature or hook" } }
+  if code == code_of_failure(TooLarge) { return { status_code: 413, body: "payload too large" } }
+  if code == code_of_failure(Invalid { why: "" }) || code == code_of_failure(BadJson { why: "" }) { return { status_code: 400, body: "invalid delivery" } }
+  return { status_code: 503, body: "not accepted; operator redelivery required" }
+}
+fn fail_as(f: HookFailure) throws HookFailure {
+  let same = f
+  throw same
+}
+fn code_of_failure(f: HookFailure): String = fail_as(f) ?> { Ok(_) => "", Err(e) => e.code }
+fn received(headers: Map<String, String>, endpoint: String, request_body: Stream<String>, until: Int) throws HookFailure {
+  const d = data()
+  const most = started().max_body_bytes
+  if header_of(headers, "content-length").then(v => v.int()).map(n => n > most).or(false) { throw TooLarge }
+  let parts: String[] = []
+  let size = 0
+  for p in request_body {
+    size += p.len()
+    if size > most { throw TooLarge }
+    if uptime() > until { throw Disabled }
+    parts.push(p)
+  }
+  accept(endpoint, headers, parts.join("").bytes())
+}
+/// Internal: hand the jobs that wait to the queue, and say it when that fails.
+fn drain(otherwise: String) { publish_failure() ?> { Some(why) => { log.error(otherwise, { error: why }) }, None => {} } }
+
+// ── out
+
+/// A job goes to the queue at most five times, a minute apart, and a hundred jobs at once.
+const PUBLISH_TIMES = 5
+const PUBLISH_EVERY = 60
+fn can_go(d: Data, id: String, at: Int): Bool {
+  const waits = d.jobs.get(id) ?> { Some(ReviewNotify { event: _, target: _, payload: _, due_at, first_at: _ }) => due_at > now(), Some(_) => false, None => true }
+  return !waits && d.publications.get(id).map(p => p.get(1).or(0) < PUBLISH_TIMES && at - p.get(0).or(0) >= PUBLISH_EVERY).or(true)
+}
+/// Sends out the names of the jobs that wait. They stay on the disk until they are done, not until they are sent.
+fn publish_pending() throws HookFailure {
+  const at = now() / 1000
+  const d = data()
+  for id in d.jobs.keys().filter(id => can_go(d, id, at)).sorted().take(100) {
+    if !claimed(id, at) { continue }
+    ask_worker("iii::durable::publish", { topic: started().queue, data: { job_id: id } }) ?> {
+      Said { answer: _ } => {}
+      NotSaid { code: _, message } => {
+        const why = "engine operation failed: ${message}"
+        record_failure("outbox publication failed: ${why}")
+        throw EngineFailed { why: message }
+      }
+    }
+  }
+}
+/// Whether this is the one that sends it.
+fn claimed(id: String, at: Int): Bool throws HookFailure {
+  using t = turn("webhook claim") then t.give()
+  if !can_go(data(), id, at) { return false }
+  change(d => { let e = d; e.publications.set(id, [at, d.publications.get(id).then(p => p.get(1)).or(0) + 1]); return e })
+  return true
+}
+/// Internal durable job consumer; commit effects before queue ack.
+export fn webhooks_process as "webhooks::process"(job_id: String, ..): OperationResponse metadata { internal: true } throws GhError = process(job_id) ?> { Ok(r) => r, Err(e) => throw handler_error(e.message) }
+fn process(id: String): OperationResponse throws HookFailure {
+  using o = operation() then o.give()
+  const job = data().jobs.get(id) ?> { Some(j) => j, None => { return done_so_far() } }
+  if id.starts_with(TUNNEL_JOB) { process_tunnel_job(id, job); return done_so_far() }
+  const usual = usual_policy()
+  job ?> {
+    Inbox { repo, event, delivery, body } => { process_inbox(id, { repo, event, delivery, body }, usual) }
+    Notify { event, target } => { if !process_notify(id, event, target, usual) { return done_so_far() } }
+    ReviewNotify { event, target, payload, due_at, first_at: _ } => { if !process_review(id, event, target, payload, due_at, usual) { return done_so_far() } }
+  }
+  const published = publish_failure()
+  fail_with(first_failure([published, cleanup_failure()]))
+  return done_so_far()
+}
+fn process_tunnel_job(id: String, job: Job) throws HookFailure {
+  const t = job ?> { Inbox { repo: _, event: _, delivery: _, body } => body.read<TunnelSnapshot>(), _ => throw Invalid { why: "invalid tunnel lifecycle job" } }
+  process_tunnel(t ?> { Some(t) => t, None => throw BadJson { why: "the tunnel's status can not be read" } }) ?> { Ok(_) => {}, Err(e) => { record_failure(e.message); throw e } }
+  done_job(id)
+}
+fn process_inbox(id: String, s: Incoming, usual: Policy) throws HookFailure {
+  let current: Map<String, Snapshot> = map()
+  for w in data().watches.values().filter(w => is_relevant(w, s)) { current.set(w.spec.watch_id, snapshot_of(hub("GET", "repos/${w.spec.repo}/pulls/${w.spec.number}"), w.snapshot)) }
+  change(d => {
+    let e = without_job(d, id)
+    for c in current.entries() {
+      const seen = d.watches.get(c.key) ?> { Some(w) => looked_at(w, s, c.value), None => continue }
+      e.watches.set(c.key, seen.watch)
+      seen.event ?> { Some(event) => { keep_event(mut e, event, s.delivery, usual) }, None => {} }
+    }
+    return e
+  })
+}
+/// False when it was for somebody who left.
+fn process_notify(id: String, event: PrEvent, target: Subscriber, usual: Policy): Bool throws HookFailure {
+  const sub = data().subscribers.get(target.id) ?> { Some(s) => s, None => { done_job(id); return false } }
+  const p = policy_for(sub, usual)
+  if p.profile == NotificationProfile::All {
+    // A crash before the job is gone tells the same event_id again.
+    notify(target.id, event)
+    done_job(id)
+    return true
+  }
+  // What it wants to hear changed since.
+  change(d => {
+    let e = without_job(d, id)
+    if !e.event_history.has(event.event_id) { e.event_history.set(event.event_id, { event, created_at: now() }) }
+    route(mut e, event, sub, p, now())
+    return e
+  })
+  return true
+}
+/// False when nothing was told: it is too early, or nobody wants it any more.
+fn process_review(id: String, event: PrEvent, target: Subscriber, payload: CompactEvent, due_at: Int, usual: Policy): Bool throws HookFailure {
+  if due_at > now() { change(d => { let e = d; e.publications.delete(id); return e }); return false }
+  const d = data()
+  const sub = d.subscribers.get(target.id).filter(s => takes(s.filter, event)) ?> { Some(s) => s, None => { done_job(id); return false } }
+  const p = policy_for(sub, usual)
+  const watch = d.watches.get(event.watch_id)
+  if payload.kind == "digest" {
+    pruned_digest(payload, watch.then(w => head_at(w.snapshot))) ?> { Some(digest) => { notify(sub.id, digest) }, None => {} }
+    done_job(id)
+    return true
+  }
+  if payload.category == OfCi && !still_so(event, payload, sub, p, watch) { done_job(id); return false }
+  notify(sub.id, payload)
+  done_job(id)
+  return true
+}
+/// Whether what was said of the checks still holds. One look at GitHub before a success is told, and never one on a clock.
+fn still_so(event: PrEvent, payload: CompactEvent, sub: Subscriber, p: Policy, watch: Watch?): Bool throws HookFailure {
+  const w = watch ?> { Some(w) => w, None => { return false } }
+  if payload.kind == "ci.failed" && !p.notify_ci_failures || payload.kind == "ci.passed" && !p.notify_ci_success || w.snapshot.head_sha != payload.head_sha { return false }
+  if payload.kind != "ci.passed" { return true }
+  const pull = snapshot_of(hub("GET", "repos/${event.repo}/pulls/${event.number}"), w.snapshot)
+  const s = with_workflows(event.repo, with_checks(event.repo, pull), p)
+  if s.head_sha == payload.head_sha && selected_passed(s, p) { return true }
+  change(d => { let e = d; release_success(mut e, sub, event, p); return e })
+  return false
+}
+
+// ── whose login it is
+
+type MyLogin = { login: String?, epoch: Int, at: Int }
+/// For `ignore_self`. One that was found holds as long as gh runs with the same token; a try that failed, as with the token of
+/// an app, is made again after five minutes.
+resource MyLogins = memory<MyLogin>() aside
+fn usual_policy(): Policy throws HookFailure {
+  const p = settings_hooks().notifications
+  return if wants_me(p, data()) { { ..p, me: my_login() } } else { p }
+}
+fn my_login(): String? {
+  const epoch = token_epoch()
+  MyLogins.get("") ?> { Some(m) if m.epoch == epoch && (m.login != None || uptime() - m.at < 300000) => { return m.login }, _ => {} }
+  MyLogins.set("", { epoch, at: uptime() })
+  const login = hub("GET", "user") ?> { Ok(u) => said_at(u, "login"), Err(_) => None }
+  // The token that the call ran with says whose login this is.
+  MyLogins.set("", { login, epoch: token_epoch(), at: uptime() })
+  return login
+}
+
+test "a delivery that GitHub signed" {
+  const raw = "{\"a\":1}".bytes()
+  const good = "sha256=${raw.hmac("s".bytes()).hex()}"
+  expect is_signed("s", raw, good) && is_signed("s", raw, "sha256=${good.after("=").upper()}")
+  expect !is_signed("t", raw, good) && !is_signed("s", "{}".bytes(), good) && !is_signed("s", raw, "sha256=") && !is_signed("s", raw, good.after("="))
+  expect reply_for(code_of_failure(BadSignature)).status_code == 401 && reply_for(code_of_failure(NoRoom)).status_code == 503
+  expect reply_for(code_of_failure(Invalid { why: "x" })).status_code == 400
+}

@@ -1,0 +1,169 @@
+// The voices of every provider that lists them. One that fails costs its own voices, and not those of the others.
+
+const VOICES_PATIENCE = 10000
+
+/// One voice `router::speak` can be given as `voice` (with this `provider`).
+type Voice = {
+  /// The provider that serves the voice; pass it to `router::speak` too.
+  provider: String,
+  /// The `tts` model the voice belongs to: the provider's, else the requested one. Absent when the voice is not tied to one model.
+  model: String?,
+  /// Pass as `voice` to `router::speak`.
+  id: String,
+  /// Display name; the id when the provider gives none.
+  name: String,
+  /// BCP-47 tags; empty when the provider does not say.
+  languages: String[],
+  /// As the provider labels it, e.g. `female`.
+  gender: String?,
+  /// The provider's own description of the voice.
+  description: String?,
+  /// `https` address of a recorded sample: hearing it there costs nothing. Without one, hearing the voice takes a `router::speak`.
+  preview_url: String?,
+  /// The caller's account made this voice (cloned or designed it). Absent when the provider does not say.
+  own: Bool?,
+  /// As the provider names it, e.g. `premade` or `cloned`.
+  category: String?,
+}
+/// A provider whose voices are missing from the list: it was asked and failed, or it serves the requested model but was not asked (not connected, or not listing voices). The other voices are still listed.
+type VoiceListingFailure = {
+  /// The provider id.
+  provider: String,
+  /// Why, starting with an error code when one is known (`router/...`, or the provider's own, e.g. `provider/not_configured`).
+  message: String,
+}
+
+/// List the voices router::speak can use: {provider?, model?, language?, search?} to {voices: [{provider, model?, id, name, languages, gender?, description?, preview_url?, own?, category?}], errors?, more?}, gathered from provider::<id>::voices on providers that declare supports_voice_listing.
+export fn voices_list as "voices::list"(
+  /// Only this provider's voices. Without it, every provider that lists voices is asked.
+  provider: String?,
+  /// Only voices for this `tts` model (`provider::model` also works).
+  model: String?,
+  /// Only voices that speak this BCP-47 language (`de` matches `de-DE`). Voices that declare no languages are kept.
+  language: String?,
+  /// Only voices this text is found in: the name, the description, the languages or the category, or whatever the provider searches.
+  search: String?,
+  ..
+): {
+  /// Sorted by provider, then name, then id.
+  voices: Voice[],
+  /// Providers whose voices are missing; see [`VoiceListingFailure`].
+  errors: VoiceListingFailure[]?,
+  /// Providers that have more voices than they listed: `search` finds the others.
+  more: String[]?,
+} throws RouterError {
+  const t = who_to_ask(filled_in(provider), filled_in(model), all_records(), all_models())
+  const w = Wanting { model: t.model, language: filled_in(language), search: filled_in(search) }
+  const said = t.providers.at_once(p => ask_voices(p, w))
+  let voices: Voice[] = []
+  let more: String[] = []
+  let errors = t.skipped
+  for x in t.providers.zip(said) {
+    x.right ?> {
+      Listed_ { reply } => {
+        if reply.more == Some(true) { more.push(x.left) }
+        voices = voices.concat(voices_in(x.left, reply, w))
+      }
+      NotListed { e } => {
+        if t.named { throw coded(e.code, e.message) }
+        errors.push({ provider: x.left, message: "${e.code}: ${e.message}" })
+      }
+    }
+  }
+  voices.sort_by(v => "${v.provider}\u{0}${v.name}\u{0}${v.id}")
+  return { voices, errors: Some(errors).filter(e => !e.is_empty()), more: Some(more).filter(m => !m.is_empty()) }
+}
+fn filled_in(s: String?): String? = s.map(t => t.trim()).filter(t => t != "")
+type Wanting = { model: String?, language: String?, search: String? }
+
+/// `named`: who asked said which one, so its failure is theirs. `skipped`: serves the model and is not asked.
+type ToAsk = { providers: String[], model: String?, named: Bool, skipped: VoiceListingFailure[] }
+fn who_to_ask(provider: String?, model: String?, records: Record[], catalog: Model[]): ToAsk throws RouterError {
+  const w = model ?> {
+    Some(m) => {
+      const x = meant(provider, m)
+      { provider: x.provider, model: Some(x.model) }
+    }
+    None => { provider, model: None }
+  }
+  const tts = Some(SpeechModality.Tts)
+  w.provider ?> {
+    Some(p) => {
+      if !records.any(r => r.declaration.id == p) { throw UnknownProvider { why: "Provider \"${p}\" is not registered. Choose a configured provider and try again." } }
+      // It can know a model before the catalog does. One that is known as another kind has no voices.
+      catalog.find(m => m.provider == p && Some(m.id) == w.model && modality(m) != tts) ?> { Some(m) => throw NoProviderForModel { why: "Model ${p}::${m.id} is not a text-to-speech model." }, None => {} }
+      return { providers: [p], model: w.model, named: true, skipped: [] }
+    }
+    None => {}
+  }
+  const id = w.model ?> { Some(id) => id, None => { return { providers: records.filter(r => r.available && lists_voices(r)).map(r => r.declaration.id).unique().sorted(), model: None, named: false, skipped: [] } } }
+  const serve = catalog.filter(m => m.id == id && modality(m) == tts).map(m => m.provider)
+  const owners = records.filter(r => serve.contains(r.declaration.id))
+  if owners.is_empty() { throw NoProviderForModel { why: "No registered provider serves the speak model \"${id}\". router::models::list with modality \"tts\" names the choices." } }
+  const skipped = owners.filter(r => !r.available || !lists_voices(r)).map(r => VoiceListingFailure {
+    provider: r.declaration.id,
+    message: if !r.available { "router/provider_unavailable: provider \"${r.declaration.id}\" is not connected" } else { "router/no_voice_listing: provider \"${r.declaration.id}\" serves this model but does not declare supports_voice_listing" },
+  })
+  return { providers: owners.filter(r => r.available && lists_voices(r)).map(r => r.declaration.id).sorted(), model: w.model, named: false, skipped }
+}
+fn lists_voices(r: Record): Bool = r.declaration.supports_voice_listing == Some(true)
+
+type VoicesReply = { voices: Json[], searched: Json?, more: Json?, .. }
+enum Voices { Listed_ { reply: VoicesReply }, NotListed { e: Failed } }
+fn ask_voices(p: String, w: Wanting): Voices {
+  const id = "provider::${p}::voices"
+  let ask: Map<String, Json> = map()
+  ask.set("model", w.model)
+  ask.set("language", w.language)
+  // A provider from before the search sees what it always saw.
+  w.search ?> { Some(s) => { ask.set("search", s) }, None => {} }
+  const declares = Records.get(p).map(lists_voices).or(false)
+  const said = call(id, ask) with { timeout: VOICES_PATIENCE } ?> {
+    Ok(v) => v
+    Err(e) if is_missing(e.code) && !declares => { return NotListed { e: { code: "router/no_voice_listing", message: "Provider ${p} has no voices surface (${id})." } } }
+    Err(e) if is_missing(e.code) || is_timeout(e.code) => { return NotListed { e: { code: "router/provider_unavailable", message: "Provider ${p} did not answer ${id}." } } }
+    Err(e) => { return NotListed { e: provider_failed(p, "list its voices", { code: e.code, message: e.message }) } }
+  }
+  return said.read<VoicesReply>() ?> { Some(reply) => Listed_ { reply }, None => NotListed { e: { code: "router/bad_provider_response", message: "${id} did not return a voices array." } } }
+}
+
+type GivenVoice = { id: String, name: String?, model: String?, languages: String[]?, gender: String?, description: String?, preview_url: Json?, own: Json?, category: Json?, .. }
+/// A provider can leave out what it was asked for, so the router looks too. One voice that cannot be read costs that voice.
+fn voices_in(p: String, r: VoicesReply, w: Wanting): Voice[] {
+  const search = w.search.filter(_ => r.searched != Some(true))
+  const all = r.voices.map(v => v.read<GivenVoice>()).compact().filter(v => v.id.trim() != "")
+  const fitting = all
+    .filter(v => w.model == None || v.model == None || w.model == v.model)
+    .filter(v => w.language.map(l => v.languages.or([]).is_empty() || v.languages.or([]).any(s => same_language(l, s))).or(true))
+  return fitting.map(v => Voice {
+    provider: p,
+    model: if v.model != None { v.model } else { w.model },
+    id: v.id,
+    name: v.name.filter(n => n.trim() != "").or(v.id),
+    languages: v.languages.or([]),
+    gender: v.gender,
+    description: v.description,
+    preview_url: filled_in(v.preview_url.then(u => u.string())).filter(u => u.starts_with("https://")),
+    own: v.own.then(o => o.bool()),
+    category: filled_in(v.category.then(c => c.string())),
+  }).filter(v => search.map(s => is_found(v, s)).or(true))
+}
+/// `de` and `de-DE` are, `de-DE` and `de-AT` are not.
+fn same_language(a: String, b: String): Bool {
+  const x = a.trim().replace("_", "-").lower()
+  const y = b.trim().replace("_", "-").lower()
+  return x != "" && (x == y || y.starts_with("${x}-") || x.starts_with("${y}-"))
+}
+fn is_found(v: Voice, search: String): Bool = [v.name, v.description.or(""), v.category.or("")].concat(v.languages).any(t => t.lower().contains(search.lower()))
+
+test "voices are the ones that were asked for" {
+  const r = VoicesReply { voices: [{ id: "a", languages: ["de-DE"], preview_url: "http://x", own: "yes" }, { id: "b", name: "Bea", model: "m2", description: "Warm" }, { id: 3 }, { id: " " }] }
+  expect voices_in("p", r, {}).map(v => v.name) == ["a", "Bea"]
+  expect voices_in("p", r, {})[0].preview_url == None
+  expect voices_in("p", r, { model: "m1" }).map(v => v.model) == [Some("m1")]
+  expect voices_in("p", r, { language: "fr" }).map(v => v.id) == ["b"]
+  expect voices_in("p", r, { search: "warm" }).map(v => v.id) == ["b"]
+  expect voices_in("p", { ..r, searched: Some(true) }, { search: "zzz" }).len() == 2
+  expect same_language("zh_hant", "zh-Hant-TW")
+  expect !same_language("de-DE", "de-AT")
+}

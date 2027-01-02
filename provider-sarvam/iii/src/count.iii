@@ -1,0 +1,117 @@
+// How many tokens a prompt has. Sarvam has no route for it, so it is counted here: what its published templates make of the
+// conversation, with its published words.
+
+/// Count prompt tokens for {model, system_prompt?, tools?, messages} locally with Sarvam's own published vocabulary and chat template; never runs the model and costs nothing.
+export fn count_tokens(
+  /// Model id the prompt targets; reported back unchanged.
+  model: String,
+  /// System prompt counted as its own wire message when present.
+  system_prompt: String?,
+  /// Function invocation schemas; each serialized schema counts toward the total.
+  tools: Callable[]?,
+  /// Wire agent messages, the same shape `provider::sarvam::stream` accepts. Must be non-empty.
+  messages: Message[],
+  ..
+): {
+  model: String,
+  /// Prompt tokens for the assembled request.
+  tokens: Int,
+  /// `tokenizer` when Sarvam's own vocabulary and template produced the count; `tiktoken` for the estimate kept for other ids and a cold offline cache.
+  estimator: String,
+} metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad CountTokensRequest: ${why}" }, None => {} }
+  if messages.is_empty() { throw NotDone { why: "invalid_input: messages must not be empty" } }
+  const rows = rows_of(messages, system_prompt.or(""), as_it_is())
+  const name = model.lower()
+  if name.starts_with("sarvam-") {
+    const m = name == "sarvam-m"
+    const all = tools_of(tools.or([])).or([])
+    return { model, tokens: tokens_of(if m { "sarvamai/sarvam-m" } else { "sarvamai/sarvam-30b" }, if m { prompt_of_m(rows, all) } else { prompt_of(rows, all) }), estimator: "tokenizer" }
+  }
+  const c = counted(system_prompt.or(""), tools.or([]), messages)
+  return { model, tokens: tokens_of("o200k_base", c.rows.concat(c.schemas).join("\n")) + framing(c), estimator: "tiktoken" }
+}
+/// Not there yet: this needs the words of these models, and the library has none.
+fn tokens_of(vocabulary: String, text: String): Int throws Refusal {
+  throw NotDone { why: "provider/not_supported: tokens can not be counted with ${vocabulary} yet" }
+}
+
+/// What sarvam-30b and sarvam-105b read, as their `chat_template.jinja` has it, for the rows that are sent here.
+fn prompt_of(rows: Row[], tools: Tool[]): String {
+  let out = ["[@BOS@]\n"]
+  if !tools.is_empty() { out.push("<|start_of_turn|><|tool_declare|>\n<tools>\n${tools.map(t => "${python_json(t)}\n").join("")}</tools><|end_of_turn|>\n") }
+  const last_user = rows.indexed().filter(r => r.value.role == "user").last().map(r => r.index).or(-1)
+  for r in rows.indexed() {
+    const row = r.value
+    row.role ?> {
+      "user" | "system" => { out.push("<|start_of_turn|><|${row.role}|>\n${visible(row)}<|end_of_turn|>\n") }
+      "assistant" => { out.push("<|start_of_turn|><|assistant|>\n${model_turn(row, r.index > last_user)}<|end_of_turn|>\n") }
+      _ => {
+        // Results that follow each other are one turn.
+        const starts = r.index == 0 || rows[r.index - 1].role != "tool"
+        const ends = rows.get(r.index + 1).map(n => n.role != "tool").or(true)
+        out.push("${if starts { "<|start_of_turn|><|observation|>" } else { "" }}\n<tool_response>\n${visible(row)}\n</tool_response>${if ends { "<|end_of_turn|>\n" } else { "" }}")
+      }
+    }
+  }
+  return "${out.join("")}<|start_of_turn|><|assistant|>\n"
+}
+/// Thinking goes back only after the last word of the user.
+fn model_turn(row: Row, thinks_again: Bool): String {
+  const s = split_thought(visible(row))
+  const thought = if thinks_again { s.thought.trim() } else { "" }
+  const answer = s.answer.trim()
+  return "<think>${thought}</think>${if answer == "" { "" } else { "\n${answer}" }}${row.tool_calls.or([]).map(call_text).join("")}"
+}
+fn call_text(c: RowCall): String {
+  const values = (json_of(c.function.arguments).or(null) ?> { Object(all) => all.entries(), _ => [] }).map(e => "<arg_key>${e.key}</arg_key>\n<arg_value>${e.value.string().or(python_json(e.value))}</arg_value>\n")
+  return "\n<tool_call>${c.function.name}\n${values.join("")}</tool_call>"
+}
+
+const ASKED_TO_THINK = "Think deeply before answering the user's question. Do the thinking inside <think>...</think> tags."
+/// What sarvam-m reads, which always thinks. Its template has no place for functions, so they count as the bare text.
+fn prompt_of_m(rows: Row[], tools: Tool[]): String {
+  const own = rows.first().filter(r => r.role == "system")
+  const rest = if own == None { rows } else { rows.skip(1) }
+  const system = (own ?> { Some(r) => ["${ASKED_TO_THINK}\n\n${visible(r)}"], None => ["You are a helpful assistant. ${ASKED_TO_THINK}"] }).concat(tools.map(t => python_json(t)))
+  return "<s>[SYSTEM_PROMPT]${system.join("\n\n")}[/SYSTEM_PROMPT]${rest.indexed().map(r => turn_of_m(r.value, r.index + 1 == rest.len())).join("")}"
+}
+fn turn_of_m(row: Row, last: Bool): String {
+  if row.role == "tool" { return visible(row) }
+  if row.role != "assistant" { return "[INST]${visible(row)}[/INST]${if last { "<think>\n" } else { "" }}" }
+  const s = split_thought(visible(row))
+  const thought = if last && s.thought != "" { "<think>\n${s.thought}\n</think>\n\n" } else { "" }
+  return "${thought}${s.answer}${row.tool_calls.or([]).map(c => "${c.function.name}${c.function.arguments}").join("")}</s>"
+}
+
+/// The text of a row. Its pictures leave nothing.
+fn visible(row: Row): String = row.content ?> {
+  Some(c) => c.string().or(c.items().filter(p => p.get("type") == Some("text")).map(p => dig_text(p, "text")).compact().join(""))
+  None => ""
+}
+/// The thinking that stands in the text itself, and the rest.
+fn split_thought(text: String): { thought: String, answer: String } {
+  const end = text.last_index_of("</think>") ?> { Some(at) => at, None => { return { thought: "", answer: text } } }
+  const head = text.before("</think>").replace_match(r"\n+$", "")
+  const from = head.last_index_of("<think>").map(at => at + 7).or(0)
+  return { thought: head.slice(from, head.len()).replace_match(r"^\n+", ""), answer: text.slice(end + 8, text.len()).replace_match(r"^\n+", "") }
+}
+/// JSON as Python writes it, which is how the template does: with a blank after each `:` and `,`.
+fn python_json(j: Json): String throws Never = j ?> {
+  Object(all) => "{${all.entries().map(e => "${quoted(e.key)}: ${python_json(e.value)}").join(", ")}}"
+  List(all) => "[${all.map(x => python_json(x)).join(", ")}]"
+  _ => j.text()
+}
+fn quoted(text: String): String {
+  const j: Json = text
+  return j.text()
+}
+
+/// The prompts that Sarvam's templates make, as the Rust worker has them.
+const PROMPTS = embed("golden/sarvam_prompts.json")
+type Golden = { model: String, messages: Row[], tools: Tool[], prompt: String }
+test "a conversation is written as Sarvam's templates write it" {
+  const all = json_of(PROMPTS)?.read<Map<String, Golden>>()?
+  expect all.len() == 6
+  for g in all.values() { expect (if g.model == "sarvam-m" { prompt_of_m(g.messages, g.tools) } else { prompt_of(g.messages, g.tools) }) == g.prompt }
+}

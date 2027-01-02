@@ -1,0 +1,110 @@
+// Telling that a run ended: the event, and the function that the caller of the run named.
+
+/// A workflow run reached a terminal state (completed, failed or cancelled); the event is {run_id, status, result, result_error, failed_nodes, loop_ends, acceptance}: loop_ends says why each loop ended (only `condition` passed), acceptance whether the result met the request's `accept` (only `accepted` was approved by a reviewer). To wait for one run, observe it with args {run_id}: a run that already ended is replayed at once, and an unknown or collected run is refused with UNKNOWN_RUN. Without args it reports every run; `filters` on input.run_id or input.status narrow that but get no replay, so never wait for one run with filters. Delivery is at-least-once: dedup on run_id. A replay reaches a call target as the bare event, not the observed envelope. A notification ending in `…(truncated)`, or with an array ending in an `…N more entries omitted` string, is incomplete: call workflow::status once for the run. If the observer expires without firing, observe again the same way. Called by the workflow worker only.
+export event on_run_completed as "on-run-completed"(
+  run_id: String,
+  status: RunStatus,
+  /// The verdict on the request's `accept`; omitted without one.
+  acceptance: Acceptance?,
+  /// Why each loop ended; omitted for a run without a loop.
+  loop_ends: LoopEnd[]?,
+  /// The run's result; null unless it completed.
+  result: Json,
+  /// Why the run failed; null otherwise.
+  result_error: String??,
+  /// `node '<uid>': <error>` per node that failed in a completed run (a tolerated `on_error: continue` failure); omitted when none.
+  failed_nodes: String[]?,
+  /// Told once more, for who came after the end. Only observers of this one run hear it.
+  again: Bool?,
+) for (
+  /// The one run to report; a run that already ended is replayed at once. Omit it to report every run.
+  run_id: String?,
+) if asked.run_id == Some(run_id) || asked.run_id == None && again != Some(true)
+joins (id, asked) => {
+  asked.run_id ?> {
+    Some(wanted) => {
+      if !may_exist(wanted) { throw UnknownRun { run_id: wanted } }
+      Waiting.set(id, wanted)
+      tell_late(wanted) with { wait: false }
+    }
+    None => {}
+  }
+}
+leaves (id, asked) => { Waiting.delete(id) }
+
+enum NoSuchRun { UnknownRun "UNKNOWN_RUN" { run_id: String } says "no run ${run_id}: unknown, or it ended more than 24 h ago and was collected" }
+/// Which run each observer of one run waits for.
+resource Waiting = memory<String>() aside
+/// When the state could not be read lately: who comes then is let in, and looked after later. Observers come one at a time, and
+/// after a restart all of them would wait their full time here.
+resource Down = memory<Int>() aside
+const LET_IN_MS = 3000
+
+/// False only when the run is known not to be there.
+fn may_exist(run_id: String): Bool {
+  if Down.get("until").or(0) > now() { return true }
+  return call("state::get", { scope: RUNS, key: run_id }) with { timeout: LET_IN_MS } ?> {
+    Ok(v) => v != null
+    Err(e) => {
+      Down.set("until", now() + LET_IN_MS)
+      return true
+    }
+  }
+}
+/// Tells the end of a run to who began to observe it after that. An event can't go to one observer alone, so all who wait for
+/// this run hear it again. A little later: one hears only what is told after it was let in.
+fn tell_late(run_id: String): Unit {
+  sleep(500)
+  const r = ended_run(run_id) ?> {
+    Ok(r) => r ?> { Some(r) => r, None => { return } }
+    Err(e) => {
+      log.warn("run unreadable; no replay", { run_id, error: e.message })
+      return
+    }
+  }
+  tell(r, true)
+  log.info("replayed the run's end", { run_id })
+}
+/// The run when it is over. While it runs, its turn is waited for: a step has it from reading the run until it is told and
+/// stored, so this is before or after that and never between.
+fn ended_run(run_id: String): Run? throws Trouble {
+  const first = read_again(run_id)? ?> { Some(r) => r, None => { return None } }
+  if first.status.is_over() { return Some(first) }
+  using t = turn("run ${run_id}") then t.give()
+  return read_again(run_id)?.filter(r => r.status.is_over())
+}
+/// Six times, and longer apart each time: at a start the state worker may come later.
+fn read_again(run_id: String): Run? throws Trouble {
+  for k in 0..5 {
+    get_run(run_id) ?> {
+      Ok(r) => { return r }
+      Err(e) => log.warn("run read failed; retrying the replay", { run_id, error: e.message })
+    }
+    sleep(1000 << k)
+  }
+  return get_run(run_id)?
+}
+
+type Ended = { run_id: String, status: RunStatus, acceptance: Acceptance?, loop_ends: LoopEnd[]?, result: Json, result_error: String??, failed_nodes: String[]? }
+fn ended(r: Run): Ended = {
+  run_id: r.run_id,
+  status: r.status,
+  acceptance: r.acceptance,
+  loop_ends: r.loop_ends,
+  result: r.result.or(null),
+  result_error: Some(r.result_error),
+  failed_nodes: if r.status == RunStatus.Completed { unless_empty(errors_of(r, [NodeState.Failed])) } else { None },
+}
+fn tell(r: Run, again: Bool): Unit {
+  const e = ended(r)
+  on_run_completed(run_id: e.run_id, status: e.status, acceptance: e.acceptance, loop_ends: e.loop_ends, result: e.result, result_error: e.result_error, failed_nodes: e.failed_nodes, again: only_true(again))
+}
+fn tell_end(r: Run): Unit {
+  if r.caller_session_id != None && r.notify == None && !Waiting.list().contains(r.run_id) {
+    log.warn("run ended with no observer of its outcome and no notify", { run_id: r.run_id, caller_session_id: r.caller_session_id })
+  }
+  tell(r, false)
+  const n = r.notify.filter(n => n.function_id.trim() != "") ?> { Some(n) => n, None => { return } }
+  const queue = n.queue.or("workflow-notify")
+  call(n.function_id, ended(r)) with { queue } ?> { Ok(v) => {}, Err(e) => log.warn("notify enqueue failed", { run_id: r.run_id, queue, error: e.message }) }
+}

@@ -1,0 +1,40 @@
+/// A stretch during which a zone's clock keeps one offset.
+type ClockOffset = {
+  /// Where it starts, epoch ms. It ends where the next one starts.
+  from: Int,
+  /// Seconds to add to UTC to read the clock.
+  seconds: Int,
+}
+/// A timezone's clock: local time = instant + the offset of the last entry
+/// that starts at or before it.
+type Clock = {
+  /// The IANA name. `UTC` when the one asked for is not known here.
+  timezone: String,
+  /// The worker's time when it answered, epoch ms.
+  now: Int,
+  /// In order; the first also covers everything before it.
+  offsets: ClockOffset[],
+}
+const CLOCK_BEHIND = 400
+const CLOCK_AHEAD = 60
+fn is_zone(name: String): Bool = today(name).is_some()
+/// The clock of a zone around now: a problem's own past, and the days that a page may name ahead. UTC when there is no such zone.
+fn clock_around(timezone: String?, at: Int): Clock {
+  const zone = timezone.filter(z => is_zone(z)).or("UTC")
+  const begin = (at - ((at % 1000) + 1000) % 1000) - CLOCK_BEHIND * DAY
+  let offsets = [ClockOffset { from: begin, seconds: begin.ahead(zone).or(0) }]
+  let from = begin
+  while true {
+    const next = from.next_clock_change(zone) ?> { Some(n) if n > from && n <= at + CLOCK_AHEAD * DAY => n, _ => { break } }
+    offsets.push({ from: next, seconds: next.ahead(zone).or(0) })
+    from = next
+  }
+  return { timezone: zone, now: at, offsets }
+}
+test "a clock names its changes, and an unknown zone is UTC" {
+  const at = "2026-07-01T00:00:00Z".time().or(0)
+  const c = clock_around(Some("Europe/Berlin"), at)
+  expect c.timezone == "Europe/Berlin" && c.offsets.map(o => o.seconds) == [7200, 3600, 7200]
+  expect c.offsets.last().map(o => o.from.iso().slice(0, 16)) == Some("2026-03-29T01:00")
+  expect clock_around(Some("Nowhere/Land"), at).offsets == [ClockOffset { from: at - 400 * DAY, seconds: 0 }]
+}

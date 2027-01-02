@@ -1,0 +1,233 @@
+// The devices of the whole tailnet, through the admin API.
+
+/// A device as the control plane knows it. Public node and machine keys are left out.
+type Device = {
+  /// Stable node id; pass it as `device` to the other functions.
+  id: String,
+  /// MagicDNS name (FQDN).
+  name: String,
+  /// Host name the device reports.
+  hostname: String,
+  /// Tailscale IP addresses.
+  addresses: String[],
+  /// Owner's login name (for a tagged device, the user who tagged it).
+  user: String,
+  /// Operating system.
+  os: String,
+  /// Tailscale client version.
+  client_version: String,
+  /// Tags (`tag:…`); a tagged device belongs to its tags, not a user.
+  tags: String[],
+  /// Whether the device is authorized on the tailnet.
+  authorized: Bool,
+  /// Whether the device is shared in from another tailnet.
+  is_external: Bool,
+  /// Whether the device is connected to the control plane now.
+  connected: Bool??,
+  /// When the device was last seen (RFC 3339).
+  last_seen: String??,
+  /// When the device was added (RFC 3339).
+  created: String??,
+  /// When its key expires (RFC 3339); `null` when expiry is disabled.
+  expires: String??,
+  /// Whether key expiry is disabled.
+  key_expiry_disabled: Bool,
+  /// Whether a client update is available.
+  update_available: Bool,
+  /// Whether it refuses incoming connections (shields up).
+  blocks_incoming_connections: Bool,
+  /// Routes it advertises (subnets, and 0.0.0.0/0 + ::/0 when offering an exit node).
+  advertised_routes: String[],
+  /// Advertised routes an admin has enabled.
+  enabled_routes: String[],
+  /// Whether it offers to be an exit node.
+  offers_exit_node: Bool,
+  /// Whether it serves as an exit node now: it advertises the default routes and they are enabled.
+  exit_node_enabled: Bool,
+}
+fn device_of(d: Json): Device {
+  const advertised = texts_at(d, "advertisedRoutes")
+  const enabled = texts_at(d, "enabledRoutes")
+  const forever = flag_at(d, "keyExpiryDisabled")
+  return {
+    id: said_at(d, "nodeId").or(text_at(d, "id").or("")),
+    name: text_at(d, "name").or(""),
+    hostname: text_at(d, "hostname").or(""),
+    addresses: texts_at(d, "addresses"),
+    user: text_at(d, "user").or(""),
+    os: text_at(d, "os").or(""),
+    client_version: text_at(d, "clientVersion").or(""),
+    tags: texts_at(d, "tags"),
+    authorized: flag_at(d, "authorized"),
+    is_external: flag_at(d, "isExternal"),
+    connected: Some(maybe_at(d, "connectedToControl")),
+    last_seen: Some(day_at(d, "lastSeen")),
+    created: Some(day_at(d, "created")),
+    expires: Some(day_at(d, "expires").filter(_ => !forever)),
+    key_expiry_disabled: forever,
+    update_available: flag_at(d, "updateAvailable"),
+    blocks_incoming_connections: flag_at(d, "blocksIncomingConnections"),
+    advertised_routes: advertised,
+    enabled_routes: enabled,
+    offers_exit_node: advertised.any(r => is_exit_route(r)),
+    exit_node_enabled: serves_exit(advertised, enabled),
+  }
+}
+/// A time, and not the first day of the first year, which stands for none.
+fn day_at(d: Json, name: String): String? = said_at(d, name).filter(t => !t.starts_with("0001-01-01"))
+/// It serves only what it advertises: that somebody allowed it is not enough.
+fn serves_exit(advertised: String[], enabled: String[]): Bool = enabled.any(r => is_exit_route(r) && advertised.contains(r))
+fn device_path(device: String, rest: String): String throws Failed = "/device/${segment("device", device)}${rest}"
+
+/// List every device in the tailnet from the admin API: name, addresses, owner, OS, tags, whether it is connected to the control plane, last seen, key expiry, and the routes and exit node it offers and has enabled.
+export fn devices_list as "devices::list"(
+  /// Only devices connected to the control plane now.
+  online_only: Bool = false,
+  /// Only devices carrying this tag (`tag:…`).
+  tag: String?,
+  ..
+): {
+  /// Devices in the tailnet.
+  devices: Device[],
+} throws Failed {
+  const s = api_settings(settings())
+  const a = api(ApiCall { ..reading("/tailnet/${s.tailnet}/devices"), query: [{ name: "fields", value: "all" }] })
+  const all = a.get("devices").map(d => d.items()).or([]).map(d => device_of(d))
+  return { devices: all.filter(d => (!online_only || d.connected == Some(Some(true))) && tag.map(t => d.tags.contains(t)).or(true)) }
+}
+/// One device of the tailnet by id, as devices::list describes it.
+export fn devices_get as "devices::get"(
+  /// Device id from devices::list.
+  device: String,
+  ..
+): Device throws Failed = device_now(device)
+fn device_now(device: String): Device throws Failed = device_of(api(ApiCall { ..reading(device_path(device, "")), query: [{ name: "fields", value: "all" }] }))
+
+// ── routes
+
+type DeviceRoutes = {
+  /// Device id.
+  device: String,
+  /// Routes the device advertises.
+  advertised_routes: String[],
+  /// Routes enabled for it.
+  enabled_routes: String[],
+  /// Whether it serves as an exit node now.
+  exit_node_enabled: Bool,
+}
+fn device_routes(device: String, a: Json): DeviceRoutes {
+  const advertised = texts_at(a, "advertisedRoutes")
+  const enabled = texts_at(a, "enabledRoutes")
+  return { device, advertised_routes: advertised, enabled_routes: enabled, exit_node_enabled: serves_exit(advertised, enabled) }
+}
+/// The subnet routes and exit-node routes (0.0.0.0/0, ::/0) a device advertises, and which of them are enabled.
+export fn devices_routes_list as "devices::routes::list"(
+  /// Device id from devices::list.
+  device: String,
+  ..
+): DeviceRoutes throws Failed = device_routes(device, api(reading(device_path(device, "/routes"))))
+/// Set which of a device's advertised routes are enabled; routes left out are disabled. Leaving out 0.0.0.0/0 and ::/0 stops it serving as an exit node, and devices using it lose their internet until they switch.
+export fn devices_routes_set as "devices::routes::set"(
+  /// Device id from devices::list.
+  device: String,
+  /// Advertised routes to enable; every other advertised route is disabled.
+  routes: String[],
+  ..
+): DeviceRoutes throws Failed = device_routes(device, api(posting(device_path(device, "/routes"), { routes })))
+
+// ── changes
+
+type ChangeOutput = {
+  /// Device id that was changed.
+  device: String,
+  /// Always true when the call succeeds: the change has taken effect.
+  applied: Bool,
+  /// The device as read back after the change; `null` when that read failed.
+  refreshed: Device??,
+  /// Why the read back failed (`<code>: <reason>`); `null` when it worked. The change has applied all the same: retry only devices::get, never the change.
+  refresh_error: String??,
+}
+/// Makes the change, and then reads the device. Once the change is made it stands: a failure to read is told, and is none that
+/// somebody would repeat the change for.
+fn changed(device: String, rest: String, body: Json): ChangeOutput throws Failed {
+  api(ApiCall { ..posting(device_path(device, rest), body), status_is_enough: true })
+  return device_now(device) ?> {
+    Ok(d) => { device, applied: true, refreshed: Some(Some(d)), refresh_error: Some(None) }
+    Err(Failed { why }) => {
+      log.warn("device change applied; reading it back failed", { error: why })
+      { device, applied: true, refreshed: Some(None), refresh_error: Some(Some(why)) }
+    }
+  }
+}
+/// Authorize a device waiting for approval, or with authorized=false take its authorization away (it drops off the tailnet). Answers the device as read back after the change. When that read fails the change has still applied: `refreshed` is null and `refresh_error` says why, so retry only devices::get, never the change.
+export fn devices_authorize as "devices::authorize"(
+  /// Device id from devices::list.
+  device: String,
+  /// `true` authorizes; `false` takes authorization away.
+  authorized: Bool = true,
+  ..
+): ChangeOutput throws Failed = changed(device, "/authorized", { authorized })
+/// Expire a device's node key now: it is disconnected until it signs in again. Answers the device as read back after the change. When that read fails the change has still applied: `refreshed` is null and `refresh_error` says why, so retry only devices::get, never the change.
+export fn devices_expire as "devices::expire"(
+  /// Device id from devices::list.
+  device: String,
+  ..
+): ChangeOutput throws Failed = changed(device, "/expire", {})
+/// Set a device's machine name (its MagicDNS name). Links using the old name stop resolving. Answers the device as read back after the change. When that read fails the change has still applied: `refreshed` is null and `refresh_error` says why, so retry only devices::get, never the change.
+export fn devices_rename as "devices::rename"(
+  /// Device id from devices::list.
+  device: String,
+  /// New machine name (lowercase letters, digits and hyphens).
+  name: String,
+  ..
+): ChangeOutput throws Failed = changed(device, "/name", { name })
+/// Replace a device's tags. Tags change what the access policy lets it reach and what reaches it, and a tagged device no longer belongs to its user: check what the access policy grants the new tags first. Answers the device as read back after the change. When that read fails the change has still applied: `refreshed` is null and `refresh_error` says why, so retry only devices::get, never the change.
+export fn devices_tags_set as "devices::tags::set"(
+  /// Device id from devices::list.
+  device: String,
+  /// The full new tag list (`tag:…`); `[]` removes every tag.
+  tags: String[],
+  ..
+): ChangeOutput throws Failed {
+  for t in tags { if !t.starts_with("tag:") || t == "tag:" { throw Failed { why: "invalid_request: `${t}` is not a tag (tags look like `tag:server`)" } } }
+  return changed(device, "/tags", { tags })
+}
+/// Turn a device's key expiry off (disabled=true) or back on. Answers the device as read back after the change. When that read fails the change has still applied: `refreshed` is null and `refresh_error` says why, so retry only devices::get, never the change.
+export fn devices_key_expiry_set as "devices::key-expiry::set"(
+  /// Device id from devices::list.
+  device: String,
+  /// `true` turns key expiry off; `false` turns it back on.
+  disabled: Bool,
+  ..
+): ChangeOutput throws Failed = changed(device, "/key", { keyExpiryDisabled: disabled })
+/// Set a device's Tailscale IPv4 address. Anything addressing it by the old IP stops reaching it. Answers the device as read back after the change. When that read fails the change has still applied: `refreshed` is null and `refresh_error` says why, so retry only devices::get, never the change.
+export fn devices_ip_set as "devices::ip::set"(
+  /// Device id from devices::list.
+  device: String,
+  /// New IPv4 address inside the tailnet's range (100.64.0.0/10 by default).
+  ipv4: String,
+  ..
+): ChangeOutput throws Failed {
+  if !ipv4.matches(r"^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.|$)){4}$") || ipv4.ends_with(".") { throw Failed { why: "invalid_request: `${ipv4}` is not an IPv4 address" } }
+  return changed(device, "/ip", { ipv4 })
+}
+/// Remove a device from the tailnet. It must sign in again to come back; anything reaching it, or through it, stops.
+export fn devices_delete as "devices::delete"(
+  /// Device id from devices::list.
+  device: String,
+  ..
+): {
+  /// Device id that was removed.
+  device: String,
+  /// Always true when the call succeeds.
+  deleted: Bool,
+} throws Failed {
+  api(ApiCall { ..reading(device_path(device, "")), method: "DELETE" })
+  return { device, deleted: true }
+}
+
+test "a device as the admin API describes it" {
+  const d = device_of({ nodeId: "", id: "n1", lastSeen: "0001-01-01T00:00:00Z", expires: "2026-01-01T00:00:00Z", keyExpiryDisabled: true, advertisedRoutes: ["::/0"], enabledRoutes: ["0.0.0.0/0"] })
+  expect d.id == "n1" && d.last_seen == Some(None) && d.expires == Some(None) && d.connected == Some(None)
+  expect d.offers_exit_node && !d.exit_node_enabled
+}

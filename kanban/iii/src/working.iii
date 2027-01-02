@@ -1,0 +1,246 @@
+// Who works on which ticket, now: the agent sessions whose turn is running, each on the ticket it wrote on last, or on the
+// one that the dispatch started it for.
+//
+// Which sessions run is on no board and in no file: it is kept in memory from `session::on-status-changed` and
+// `harness::on-turn-completed`, and read again at the start and every few minutes, since an event can be missed. Without a
+// session-manager or a harness nobody works, and that is no error.
+
+const READ_EVERY = 300000
+/// The first wait after a read that failed; it doubles up to `READ_EVERY`.
+const RETRY = 5000
+/// Changes closer together than this are told as one.
+const SETTLE = 200
+/// How long an ended session is remembered, so that an older event that comes late doesn't bring it back.
+const REMEMBER = 600000
+
+type Running = {
+  /// When its turn began, epoch ms; None for a turn that was found already running: nothing says it then.
+  since: Int?,
+  /// The newest thing known of it.
+  stamp: Int,
+}
+/// Events come in any order: each has the time at which it happened, and an older one never undoes a newer one.
+type Sessions = { running: Map<String, Running>, ended: Map<String, Int> }
+/// What a session was last said to work on.
+type Spoken = { ticket: String, project: String? }
+resource Working = memory<Sessions>() aside
+resource Said = memory<Map<String, Spoken>>() aside
+
+fn no_sessions(): Sessions = { running: map(), ended: map() }
+/// A turn `began` at `at`, or else was found running then.
+fn began(s: Sessions, id: String, at: Int, is_start: Bool): Sessions {
+  if s.ended.get(id).map(e => e > at).or(false) { return s }
+  let next = s
+  s.running.get(id) ?> {
+    Some(known) => next.running.set(id, Running { since: if is_start && at >= known.stamp { Some(at) } else { known.since }, stamp: max(known.stamp, at) })
+    None => next.running.set(id, Running { since: if is_start { Some(at) } else { None }, stamp: at })
+  }
+  return next
+}
+fn ended(s: Sessions, id: String, at: Int): Sessions {
+  if s.running.get(id).map(r => r.stamp > at).or(false) { return s }
+  let next = Sessions { ..s, ended: s.ended.filter((k, e) => at - e < REMEMBER) }
+  next.ended.set(id, max(at, next.ended.get(id).or(at)))
+  next.running.delete(id)
+  return next
+}
+type Found = { session_id: String, updated_at: Int }
+/// What was asked for at `asked_at` answered `found`: what is not in it has ended, unless something newer is known.
+fn listed(s: Sessions, found: Found[], asked_at: Int): Sessions {
+  let next = s
+  for f in found.filter(f => !s.running.has(f.session_id)) { next = next.began(f.session_id, f.updated_at, false) }
+  const named = found.map(f => f.session_id)
+  return Sessions { ..next, running: next.running.filter((id, r) => named.contains(id) || r.stamp >= asked_at) }
+}
+
+/// A session at work on a ticket.
+type Worker = { session_id: String, ticket_id: String, at_work: AtWork }
+type PlanWrite = { session_id: String, by: String, at: String }
+/// Each session's last write of a plan. One that was written by hand still says whose it is.
+fn plan_writes(p: Plan?): PlanWrite[] = p ?> {
+  None => []
+  Some(p) => if p.writers.or([]).is_empty() { p.session_id.map(id => PlanWrite { session_id: id, by: p.by, at: p.at }).as_list() } else { p.writers.or([]).map(w => PlanWrite { session_id: w.session_id, by: w.by, at: w.at }) }
+}
+fn as_list<T>(x: T?): T[] = x ?> { Some(v) => [v], None => [] }
+type LastWrite = { at: String, ticket: Ticket }
+/// The ticket that each running session wrote on last. Creating a ticket is no work on it; writing its plan is.
+fn last_written(b: Board, running: Map<String, Running>): Map<String, LastWrite> {
+  let last: Map<String, LastWrite> = map()
+  for t in b.tickets.values() {
+    const lines = t.activity.filter(a => a.type != "ticket.created").map(a => a.session_id.map(id => { id, at: a.at })).compact()
+    const writes = lines.concat(plan_writes(b.plans.get(t.id)).map(w => { id: w.session_id, at: w.at }))
+    for w in writes.filter(w => running.has(w.id)) {
+      if last.get(w.id).map(l => l.at <= w.at).or(true) { last.set(w.id, LastWrite { at: w.at, ticket: t }) }
+    }
+  }
+  return last
+}
+/// One worker for each running session that is on a ticket, by when they began, the ones found already running first. Nobody
+/// works on a ticket that is done, canceled or deleted.
+fn who_works(b: Board, s: Settings, sessions: Sessions): Worker[] {
+  if sessions.running.is_empty() { return [] }
+  const last = last_written(b, sessions.running)
+  let all: Worker[] = []
+  for r in sessions.running.entries() {
+    const claimed = claim_of(r.key).then(c => b.find_ticket(c.key).filter(t => t.runs_card(r.key, c.seq)))
+    const on = if claimed != None { claimed } else { last.get(r.key).map(l => l.ticket) }
+    const t = on.filter(t => t.is_live() && s.stages.stage(t.status).is_open()) ?> { Some(t) => t, None => { continue } }
+    all.push(Worker { session_id: r.key, ticket_id: t.id, at_work: AtWork { session_id: r.key, who: who(b, t, r.key), doing: Some(doing_now(b, s, t, r.key)), since: Some(r.value.since) } })
+  }
+  return all.sorted_by(w => w.session_id).sorted_by(w => w.at_work.since.or(None).or(-1))
+}
+/// The profile that it writes as. One that never says so is the ticket's assignee.
+fn who(b: Board, t: Ticket, session: String): String {
+  const wrote = t.activity.reverse().filter(a => a.session_id == Some(session)).map(a => a.actor)
+  const planned = plan_writes(b.plans.get(t.id)).filter(w => w.session_id == session).map(w => w.by)
+  return wrote.concat(planned).concat(as_list(t.assignee)).find(n => !n.is_empty() && n != "user").or("")
+}
+/// What its plan says, else what it last wrote on the ticket. A plan that another session wrote since says what that one
+/// does; a person's edit leaves it the agent's.
+fn doing_now(b: Board, s: Settings, t: Ticket, session: String): String? {
+  const plan = b.plan_of(t.id).filter(p => plan_writes(p).last().map(w => w.session_id) == Some(session)).then(p => p.doing())
+  if plan != None { return plan }
+  return t.activity.reverse().find(a => a.session_id == Some(session)).map(a => in_words(t, a, s))
+}
+/// What a write did, in a few words.
+fn in_words(t: Ticket, a: Activity, s: Settings): String {
+  if a.type == "ticket.created" { return "Created the ticket" }
+  if a.type == "comment.created" {
+    const c = t.comments.find(c => Some(c.id) == a.comment_id)
+    if c.then(c => c.question) != None { return "Asked a question" }
+    return if c.then(c => c.answer) != None { "Answered a question" } else { "Wrote a comment" }
+  }
+  const changes = a.changes.or([])
+  changes.find(c => c.field == "status") ?> {
+    Some(c) => {
+      const id = c.to.string().or("")
+      return "Moved it to ${s.columns.find(x => x.id == id).map(x => x.label).or(id)}"
+    }
+    None => {}
+  }
+  if changes.is_empty() { return "Changed the ticket" }
+  const c = changes[0]
+  return c.field ?> {
+    "criterion" => c.to.string().map(text => "Met: ${text}").or("Took back a criterion")
+    "criterion_dropped" => "Changed the criteria"
+    "milestone" => c.to.string().map(name => "Put it in ${name}").or("Changed the milestone")
+    "subtask" => "Changed its subtasks"
+    "due_at" => "Changed the due date"
+    _ => "Changed the ${c.field.replace("_", " ")}"
+  }
+}
+/// The moment an answer is about: the time, whose days it is told in, and who works then.
+type Moment = { c: Calendar, workers: Worker[] }
+fn moment(b: Board, s: Settings, zone: String?): Moment throws Refusal = { c: calendar(zone)?, workers: workers_of(b, s) }
+fn workers_of(b: Board, s: Settings): Worker[] = who_works(b, s, Working.get("now").or(no_sessions()))
+/// Who works on a ticket; of several, the one that began last.
+fn on_ticket(m: Moment, ticket_id: String): AtWork? = m.workers.filter(w => w.ticket_id == ticket_id).last().map(w => w.at_work)
+
+// Keeping it.
+
+/// Puts the sessions as an event leaves them, and tells it when that changed who runs.
+fn follow(f: (Sessions) => Sessions): Unit {
+  const was = Working.get("now").or(no_sessions())
+  const now = f(was)
+  Working.set("now", now)
+  if now.running.keys() != was.running.keys() { spawn tell_who_works() }
+}
+/// After a write of the board, which may change who is on what.
+fn working_after_write(): Unit {
+  if !Working.get("now").map(s => s.running.is_empty()).or(true) || !Said.get("told").map(t => t.is_empty()).or(true) { tell_who_works() with { wait: false } }
+}
+/// Says who works when that changed, once for the changes of a moment.
+fn tell_who_works(): Unit {
+  if !is_change_observed() { return }
+  using mine = free_turn("telling who works") ?> { Some(t) => t, None => { return } } then mine.give()
+  sleep(SETTLE)
+  const b = board() ?> { Ok(b) => b, Err(e) => { return } }
+  let now: Map<String, Spoken> = map()
+  for w in workers_of(b, settings()) { now.set(w.session_id, Spoken { ticket: w.ticket_id, project: b.tickets.get(w.ticket_id).then(t => t.project_id) }) }
+  const before = Said.get("told").or(map())
+  Said.set("told", now)
+  if before == now { return }
+  const ids = differing(before, now).concat(differing(now, before)).unique().sorted()
+  tell_working(ids, ids.map(id => b.projects.get(id)).compact().map(p => Known { id: p.id, name: p.name }))
+}
+fn differing(from: Map<String, Spoken>, to: Map<String, Spoken>): String[] = from.entries().filter(e => to.get(e.key) != Some(e.value)).map(e => e.value.project).compact()
+
+type StatusChanged = { session_id: String, status: String?, previous_status: String?, timestamp: Int?, .. }
+type TurnEnded = { session_id: String, timestamp: Int?, .. }
+/// The time that an event says, or now when it says none.
+fn stamp_of(timestamp: Int?): Int = timestamp.filter(t => t > 0).or(now())
+/// Internal: an agent session began or ended its work.
+export fn status_changed as "working::on-status-changed"(input: StatusChanged): Ack metadata { internal: true } {
+  const at = stamp_of(input.timestamp)
+  follow(s => if input.status == Some("working") { s.began(input.session_id, at, input.previous_status != Some("working")) } else { s.ended(input.session_id, at) })
+  return Ack { ok: true }
+}
+/// Internal: the last turn of an agent session ended.
+export fn turn_ended as "working::on-turn-completed"(input: TurnEnded): Ack metadata { internal: true } {
+  const at = stamp_of(input.timestamp)
+  follow(s => s.ended(input.session_id, at))
+  return Ack { ok: true }
+}
+// A session at work changes its reason at every step: only the start and the end matter.
+session::on-status-changed ~> (e: StatusChanged) if e.status != Some("working") || e.previous_status != Some("working") => { status_changed(e) }
+type FinalTurn = { session_id: String, timestamp: Int?, terminal: Bool?, .. }
+harness::on-turn-completed ~> (e: FinalTurn) if e.terminal == Some(true) => { turn_ended({ session_id: e.session_id, timestamp: e.timestamp }) }
+
+/// The sessions that run, as `session::list` tells them. A page that is repeated for ever must not hold it: no board has
+/// 10,000 agents at once.
+fn running_sessions(): Found[] {
+  let found: Found[] = []
+  let cursor: String? = None
+  for page in 0..20 {
+    const got: Json = call("session::list", { status: "working", limit: 500, cursor }) with { timeout: 10000 }
+    for s in got.rows_in("sessions") {
+      s.get("session_id").then(id => id.string()) ?> { Some(id) => found.push(Found { session_id: id, updated_at: s.get("updated_at").then(t => t.int()).or(0) }), None => {} }
+    }
+    cursor = got.get("next_cursor").then(c => c.string()).filter(c => !c.is_empty())
+    if cursor == None { break }
+  }
+  return found
+}
+/// Whether the harness says that a turn is running. A session that it doesn't know runs elsewhere: then what the session says
+/// of itself holds.
+fn is_running(status: Json): Bool = status == null || ["running", "awaiting_functions"].contains(status.get("status").then(s => s.string()).or(""))
+/// Reads the running sessions again. The ones that would be shown on a ticket are asked of the harness too: a session whose
+/// worker died is "working" in its record until someone puts it right.
+fn read_sessions(): Unit {
+  const asked_at = now()
+  const found = running_sessions()
+  follow(s => s.listed(found, asked_at))
+  const b = board()?
+  for w in workers_of(b, settings()) {
+    const known = Working.get("now").then(s => s.running.get(w.session_id))
+    const runs = call("harness::status", { session_id: w.session_id }) with { timeout: 10000 } ?> { Ok(v) => is_running(v), Err(e) => false }
+    // A turn that began since that was asked stays.
+    if !runs { follow(s => if s.running.get(w.session_id) == known { Sessions { ..s, running: s.running.filter((id, r) => id != w.session_id) } } else { s }) }
+  }
+}
+fn keep_reading_sessions(): Unit {
+  let wait = RETRY
+  while true {
+    read_sessions() ?> {
+      Ok(u) => { wait = READ_EVERY }
+      Err(e) => {
+        log.debug("the running sessions cannot be read; nobody is shown at work", { error: e.message })
+        // One failure may be a restart; a second one is not.
+        if wait > RETRY { follow(s => no_sessions()) }
+        wait = if wait >= READ_EVERY { RETRY } else { min(wait * 2, READ_EVERY) }
+      }
+    }
+    sleep(wait)
+  }
+}
+
+test "an older event never undoes a newer one" {
+  const s = no_sessions().began("a", 100, true).ended("a", 200)
+  expect s.running.is_empty()
+  expect s.began("a", 150, true).running.is_empty()
+  expect s.began("a", 300, true).running.get("a") == Some(Running { since: 300, stamp: 300 })
+  expect no_sessions().began("a", 300, true).ended("a", 200).running.has("a")
+  const both = no_sessions().began("a", 100, true).began("b", 900, true).listed([Found { session_id: "c", updated_at: 50 }], 500)
+  expect both.running.keys() == ["b", "c"]
+  expect both.running.get("c").then(r => r.since) == None
+}

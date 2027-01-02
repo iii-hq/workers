@@ -1,0 +1,95 @@
+// Only one caller at a time summarises a conversation. It says so in a file, which the next start finds when this worker
+// dies in between. A claim that is older than `lease_ttl_secs` counts for nothing. One worker uses one folder.
+
+resource Leases = folder(setting "lease_dir", "data/context-manager")
+/// What the claims of this run start with.
+resource Run = memory<String>() aside
+type Lease = { nonce: String, ts: Int, .. }
+
+fn run_id(): String {
+  if Run.get("") == None { Run.set("", uuid().replace("-", "")) }
+  return Run.get("").or("")
+}
+/// Takes away what a worker that died left: else each summary of that conversation is `busy` until the time is over.
+fn open_leases() {
+  Leases.make_folder()
+  const kept = Leases.list().flat_map(scope => scope.list() ?> { Ok(all) => all, Err(_) => [] })
+  for f in kept {
+    const lease = read_lease(f) ?> { Ok(Some(l)) => l, _ => continue }
+    if lease.nonce.starts_with("${run_id()}-") { continue }
+    f.remove() ?> {
+      Ok(_) => log.info("released a compaction lease left by another process", { path: f.path })
+      Err(e) => log.warn("could not release a stale compaction lease", { path: f.path, error: e.message })
+    }
+  }
+}
+/// What is there but is no claim counts as free.
+fn read_lease(f: File): Lease? throws FileError = f.read_text() ?> {
+  Ok(t) => whole_json(t).then(j => j.read<Lease>())
+  Err(NoFile { path }) => None
+  Err(e) => throw e
+}
+fn lease_file(key: String): File = Leases.at("context_lease").at("${file_stem(key)}.json")
+/// The key as a file name that every system takes and that leads nowhere else.
+fn file_stem(key: String): String {
+  const plain = key.bytes().list().map(c => { const n = int(c); if n >= 48 && n <= 57 || n >= 65 && n <= 90 || n >= 97 && n <= 122 || n == 45 || n == 46 || n == 95 { n.char() } else { "%${n.text(16).upper().pad_start(2, "0")}" } }).join("")
+  const is_device = key.before(".").matches(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])$")
+  return if is_device || key == "" || key.ends_with(".") || key.matches(r"[A-Z]") || plain.len() > 240 { "~${key.sha256().hex()}" } else { plain }
+}
+/// The same messages have the same key, for all callers who say none.
+fn default_key(messages: Message[]): String = messages.map(m => { const j: Json = m; "${j.text()}\u{0}" }).join("").sha256().hex()
+fn lease_ttl(): Int = min(int(config.lease_ttl_secs), 1000000000000) * 1000
+
+/// The claim, to give back later. None when somebody has one, and also when the folder can not say so.
+fn claim(key: String): String? {
+  using t = turn("lease ${key}") then t.give()
+  const at = now()
+  const f = lease_file(key)
+  const held = read_lease(f) ?> { Ok(l) => l, Err(e) => { log.warn("lease get failed; treating as busy", { key, error: e.message }); return None } }
+  if held.map(l => at - l.ts < lease_ttl()).or(false) { return None }
+  const nonce = "${run_id()}-${uuid().replace("-", "")}"
+  const lease: Json = Lease { nonce, ts: at }
+  write_lease(f, lease.text()) ?> { Ok(_) => {}, Err(e) => { log.warn("lease swap failed; never treating as a win", { key, error: e.message }); return None } }
+  return Some(nonce)
+}
+fn write_lease(f: File, text: String) throws FileError {
+  f.folder().make_folder()
+  f.write_text(text)
+}
+/// Somebody else has it now when this one took too long, and keeps it.
+fn give_back(key: String, nonce: String) {
+  using t = turn("lease ${key}") then t.give()
+  const f = lease_file(key)
+  const held = read_lease(f) ?> { Ok(l) => l, Err(e) => { log.warn("lease release read failed", { key, error: e.message }); return } }
+  if held.map(l => l.nonce) != Some(nonce) { return }
+  f.remove() ?> { Ok(_) => {}, Err(e) => log.warn("lease clear failed", { key, error: e.message }) }
+}
+
+test "one claim at a time" {
+  const first = claim("s/1")
+  expect first != None && claim("s/1") == None && claim("s/2") != None
+  give_back("s/1", "another")
+  expect claim("s/1") == None
+  give_back("s/1", first.or(""))
+  const second = claim("s/1")
+  expect second != None
+  sleep(299000)
+  expect claim("s/1") == None
+  sleep(1001)
+  const third = claim("s/1")
+  expect third != None
+  // The second took too long, so it has nothing to give back.
+  give_back("s/1", second.or(""))
+  expect claim("s/1") == None
+}
+test "a claim of a run that died is gone at the next start" {
+  write_lease(lease_file("a"), "{\"nonce\":\"77-x\",\"ts\":${now()}}")
+  write_lease(lease_file("b"), "no claim")
+  expect claim("a") == None && claim("b") != None
+  open_leases()
+  expect claim("a") != None && claim("b") == None
+}
+test "a key is a name of a file and nothing else" {
+  expect file_stem("s_1.a-b") == "s_1.a-b" && file_stem("../x") == "..%2Fx"
+  for k in ["", "A", "con", "com1.x", "a.", "é".repeat(100)] { expect file_stem(k).matches(r"^~[0-9a-f]{64}$") }
+}

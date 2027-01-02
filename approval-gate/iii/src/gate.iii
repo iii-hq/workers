@@ -1,0 +1,174 @@
+// The hook that the harness asks before each call of an agent, and the question what it would answer.
+//
+// It always answers: what goes wrong is a `deny`. The harness can ask twice about one call, when it takes up a turn again:
+// one that waits already waits on, and nobody is asked or told a second time.
+
+/// The harness denies a call when its hook takes longer.
+const HOOK_BUDGET = 5000
+/// Kept back of it for writing the record.
+const WRITE_RESERVE = 750
+const SESSION_BUDGET = 1000
+
+type HookCall = {
+  id: String,
+  function_id: String,
+  /// Resolved target namespace. Absent from an older harness.
+  namespace: String?,
+  /// Where a call to `function_id` without `namespace` runs.
+  implicit_namespace: String?,
+  arguments: Json?,
+  ..
+}
+type TextBlock = { type: String, text: String, .. }
+/// `result.details.error` on a dispatch failure. New harness versions fill `code`; older/plain remote errors can arrive without one, so consumers may recover it from the `filesystem_access_request` tail (contracts.md, the post-call hook's HOLD).
+type HookResultError = { code: String?, message: String, .. }
+type HookResultDetails = { error: HookResultError?, .. }
+/// `post_call` payload: the function_result the harness is about to deliver to the model.
+type HookResult = { function_call_id: String?, function_id: String?, content: TextBlock[]?, is_error: Bool?, details: HookResultDetails?, .. }
+enum HookOutput by "decision" { GoOn "continue", Deny "deny" { reason: String }, Hold "hold" }
+
+harness::hook::on-pre-call { functions: ["*"], timeout_ms: 5000, on_error: "fail_closed" } ~> approval::gate
+
+/// pre_call hook (observer of harness::hook::on-pre-call): evaluate the permission model and answer continue / deny / hold; writes the pending inbox record on hold. Called by the harness only.
+export fn gate(
+  point: String?,
+  session_id: String,
+  turn_id: String,
+  step: Int?,
+  /// Sub-agent depth (hooks run for child turns too).
+  depth: Int = 0,
+  /// The per-send tracing metadata (`metadata.fs_scope.root` is the user-picked session workspace, absolute + canonical).
+  metadata: Map<String, Json>?,
+  /// pre_call: the session has limits of its own, by which the harness judges the call after its hooks. Absent from an older harness.
+  limited: Bool = false,
+  /// pre_call payload.
+  call: HookCall?,
+  /// post_call payload: the function_result about to be delivered.
+  result: HookResult?,
+  ..
+): HookOutput metadata { call_namespace: true } execution { in_order } {
+  const started = uptime()
+  const k = call ?> { Some(k) => k, None => { return Deny { reason: "approval-gate received a pre_call hook input without a call payload" } } }
+  if is_human_only(k.function_id) { return Deny { reason: told(HumanOnly, k.function_id) } }
+  // What has no key can not wait.
+  if !is_id(session_id) || !is_id(k.id) {
+    return Deny { reason: "approval-gate cannot evaluate ${k.function_id}: session_id / function_call_id must be non-empty and must not contain \"/\"" }
+  }
+  return judged(Held { session_id, turn_id, depth, k }, limited, started)
+}
+fn is_id(id: String): Bool = id != "" && !id.contains("/")
+type Held = { session_id: String, turn_id: String, depth: Int, k: HookCall }
+fn target_in(k: HookCall): Target = Target { id: k.function_id, namespace: k.namespace, implicit: k.implicit_namespace }
+
+fn judged(h: Held, limited: Bool, started: Int): HookOutput execution { in_order } {
+  const c = in_use()
+  const t = target_in(h.k)
+  // Before all else: a call that somebody put in `never` while it waited is denied now.
+  floor_denial(c, t) ?> { Some(why) => { return denied(h, why) }, None => {} }
+  let by = TheGate
+  // Asked twice, a policy can answer twice: a second answer must not release what waits for a person.
+  if c.policy != None {
+    stored_hold(h.session_id, h.k.id) ?> {
+      Ok(v) if v == null => {}
+      Ok(v) => { if record_in(v).map(r => is_approved_for(r, h)).or(false) { by = AfterAPerson } else { return Hold } }
+      Err(e) => {
+        log.warn("pending record read failed; denying the call", { error: e.message, function_call_id: h.k.id })
+        return Deny { reason: "approval-gate could not read whether ${t.id} already waits for a person, so it is denied; try again." }
+      }
+    }
+  }
+  return decide(c, effective(c, h.session_id), Asked { session_id: h.session_id, target: t, arguments: h.k.arguments.or(null), limited }, by) ?> {
+    Runs => GoOn
+    Denied_ { why } => Deny { reason: told(why, t.id) }
+    Waits { cause: _ } => hold(h, started)
+  }
+}
+/// Denied by the floor. If it waited, it does not any more.
+fn denied(h: Held, why: Denial): HookOutput {
+  const reason = told(why, h.k.function_id)
+  const waits = stored_hold(h.session_id, h.k.id) ?> { Ok(v) => v != null, Err(_) => false }
+  if waits {
+    take_hold(h.session_id, h.k.id) ?> {
+      Ok(Some(r)) => tell_resolved(r, WasDenied, Some(reason))
+      Ok(None) => {}
+      Err(e) => log.warn("could not remove the pending record of a call the floor now denies; turn or session cleanup will", { error: e.message, function_call_id: h.k.id })
+    }
+  }
+  return Deny { reason }
+}
+/// Whether a person allowed this very call, in this turn. Its arguments do not count: another hook may have changed them.
+fn is_approved_for(r: PendingApprovalRecord, h: Held): Bool =
+  is_approved(r) && r.turn_id == h.turn_id && r.kind == OfFunction && r.function_id == h.k.function_id && r.namespace == h.k.namespace
+
+/// The record is there before the harness hears `hold`: nothing waits that nobody sees.
+fn hold(h: Held, started: Int): HookOutput execution { in_order } {
+  const id = h.k.function_id
+  hold_of(h.session_id, h.k.id) ?> {
+    Ok(Some(r)) => { return if is_approved_for(r, h) { GoOn } else { Hold } }
+    Ok(None) => {}
+    Err(e) => { return Deny { reason: "pending record read failed: ${e.message}" } }
+  }
+  const left = HOOK_BUDGET - WRITE_RESERVE - (uptime() - started)
+  if left <= 0 { return Deny { reason: "approval-gate ran out of the hook's time before it could hold ${id}, so it is denied; try again." } }
+  const session = spawn session_of(h.session_id, min(left, SESSION_BUDGET))
+  const reach = spawn reach_of(target_in(h.k), h.k.arguments.or(null), left)
+  const r = PendingApprovalRecord { ..new_record(h, session.join(), OfFunction), reach: reach.join() }
+  return put_hold(r) ?> {
+    Ok(old) if old == null => { tell_created(r); Hold }
+    // Another copy of this call was first, and told of it.
+    Ok(_) => Hold
+    Err(e) => Deny { reason: "pending record write failed: ${e.message}" }
+  }
+}
+fn new_record(h: Held, s: SessionText, kind: PendingKind): PendingApprovalRecord = PendingApprovalRecord {
+  session_id: h.session_id, turn_id: h.turn_id, function_call_id: h.k.id, function_id: h.k.function_id, namespace: h.k.namespace, implicit_namespace: h.k.implicit_namespace,
+  arguments_excerpt: redact(h.k.arguments.or(null)), pending_at: now(), session_title: s.title, session_description: s.description, session_metadata: s.metadata, depth: h.depth, kind,
+}
+/// What the card says of the session. Nothing, when nobody says it in time.
+type SessionText = { title: String?, description: String?, metadata: Map<String, Json>? }
+fn session_of(session_id: String, budget: Int): SessionText {
+  const meta = call("session::get", { session_id }) with { timeout: budget } ?> { Ok(v) => v.get("meta").or(null), Err(_) => null }
+  const text = meta.get("title").then(t => t.string()).filter(t => t != "")
+  return { title: text, description: meta.get("description").then(t => t.string()).filter(t => t != ""), metadata: meta.get("metadata").then(m => m.read<Map<String, Json>>()) }
+}
+
+enum EvaluateVerdict {
+  /// Dispatches with no human in the loop.
+  ToAllow "allow"
+  /// Refused outright.
+  ToDeny "deny"
+  /// Would hold for human approval — which an observer's target, running outside any turn, has no way to obtain.
+  ToAsk "needs_approval"
+}
+/// Report what approval::gate WOULD decide for a function id (allow / deny / needs_approval) without deciding it: no pending record, no writes. Called by the harness before an agent observes a function with an ordinary function as the target, since an observer's target runs outside any turn and cannot ask a human.
+export fn evaluate(
+  /// Session whose effective settings apply (mode + always-allow list).
+  session_id: String,
+  /// The function id to evaluate.
+  function_id: String,
+  /// Resolved target namespace of the call. Absent from an older harness: a namespaced grant or allow rule then does not match.
+  namespace: String?,
+  /// Where a call to `function_id` without `namespace` runs.
+  implicit_namespace: String?,
+  /// Call arguments, for deployments whose rules carry argument constraints. Defaults to `{}`.
+  arguments: Json?,
+  /// The session has limits of its own, by which the harness judges the call too.
+  limited: Bool = false,
+  ..
+): {
+  verdict: EvaluateVerdict,
+  /// Why, for the non-allow verdicts.
+  reason: String?,
+} throws GateError execution { in_order } {
+  check_id("session_id", session_id)?
+  if function_id.trim() == "" { throw InvalidPayload { why: "function_id must be a non-empty function id" } }
+  if is_human_only(function_id) { return { verdict: ToDeny, reason: Some(told_probe(HumanOnly, function_id)) } }
+  const c = in_use()
+  const nothing: Json = {}
+  const a = Asked { session_id, target: Target { id: function_id, namespace, implicit: implicit_namespace }, arguments: arguments.or(nothing), limited }
+  return decide(c, effective(c, session_id), a, AProbe) ?> {
+    Runs => { verdict: ToAllow, reason: None }
+    Denied_ { why } => { verdict: ToDeny, reason: Some(told_probe(why, function_id)) }
+    Waits { cause } => { verdict: ToAsk, reason: Some(told_wait(cause, function_id)) }
+  }
+}

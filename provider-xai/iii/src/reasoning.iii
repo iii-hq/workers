@@ -1,0 +1,36 @@
+// How much a Grok thinks. A word that a model does not know fails the whole call, so each of them is as xAI's documentation and
+// its service said (docs.x.ai, and api.x.ai of 2026-06).
+
+const STEPS = ["none", "minimal", "low", "medium", "high", "xhigh"]
+/// The steps that a model takes, and nothing when it takes none.
+fn steps_of(model: String): String[] {
+  const id = model.lower()
+  if starts_like(id, ["grok-4.6", "grok-4.7"]) { return ["low", "medium", "high", "xhigh"] }
+  if id.starts_with("grok-4.5") { return ["low", "medium", "high"] }
+  if id.starts_with("grok-4.3") { return ["none", "low", "medium", "high", "xhigh"] }
+  return if id.starts_with("grok-3-mini") { ["low", "high"] } else { [] }
+}
+fn starts_like(text: String, all: String[]): Bool = all.any(a => text.starts_with(a))
+/// The step that was asked for, or the next one below it that the model has, or else the next one above.
+fn effort_for(level: Level?, model: String): String? {
+  const all = steps_of(model)
+  const at = level? ?> { Off => 0, Minimal => 1, Low => 2, Medium => 3, High => 4, Xhigh => 5 }
+  const below = STEPS.take(at + 1).filter(s => all.contains(s)).last()
+  return if below != None || at == 0 { below } else { all.first() }
+}
+/// What the catalog says counts more than the name.
+fn does_think(model: String, known: Known?): Bool = known.then(k => k.supports_thinking).or(starts_like(model.lower(), ["grok-4", "grok-3-mini"]) || model.lower().contains("code-fast"))
+fn effort_or_warning(x: Asked, known: Known?, mut warnings: String[]): String? {
+  const thinks = does_think(x.model, known)
+  const effort = if thinks { effort_for(x.level, x.model) } else { None }
+  if x.level != None && effort == None { warnings.push("thinking_level ignored: ${x.model} ${if thinks { "does not accept reasoning_effort" } else { "is not a reasoning model" }}") }
+  return effort
+}
+test "a level becomes a step that the model has" {
+  expect effort_for(Some(Minimal), "grok-4.3") == Some("none")
+  expect effort_for(Some(Medium), "grok-3-mini") == Some("low")
+  expect effort_for(Some(Minimal), "grok-4.5") == Some("low")
+  expect effort_for(Some(Xhigh), "grok-4.5") == Some("high")
+  expect effort_for(Some(Off), "grok-4.5") == None && effort_for(Some(Off), "grok-4.3") == Some("none")
+  expect effort_for(Some(High), "grok-build-0.1") == None && effort_for(None, "grok-4.3") == None
+}

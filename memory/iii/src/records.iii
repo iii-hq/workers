@@ -1,0 +1,369 @@
+// What the reading of a session has still to do, in `.extraction/<hash>.json`: `{ source, plan, rules? }`. The name is only
+// where a record lies. What it is about stands in `source`, and that is compared at each read.
+
+/// The captured part of a session: what the model reads of each entry, without secrets. It is held apart from how long the
+/// queue tries.
+type SourceEntry = { id: String, role: String, text: String, at: Int }
+type Pending = {
+  version: Int, source_digest: String, entries: SourceEntry[], bank: String, derived: Bool, agent: String?, turn_id: String?, attempts: Int,
+}
+type Range = { pending: Pending, completed: Bool }
+
+const MAX_RANGES = 128
+/// The key of a run has six parts, that of a session two.
+const PLAN_KEY = 6
+
+fn rows_of(entries: SourceEntry[]): Json[] = entries.map(e => row_of(e))
+fn row_of(e: SourceEntry): Json = [e.id, e.role, e.text, e.at]
+fn pending_json(p: Pending): Json = {
+  version: p.version, source_digest: p.source_digest, entries: rows_of(p.entries), bank: p.bank, derived: p.derived, agent: p.agent, turn_id: p.turn_id,
+  attempts: p.attempts,
+}
+/// Shows that a source changed, over its whole text and with its secrets. It proves nothing by itself.
+fn digest_of(entries: SourceEntry[]): String {
+  const all: Json = rows_of(entries)
+  return fnv128(all.text())
+}
+fn same_source(a: Pending, b: Pending): Bool = Pending { ..a, attempts: 0 } == Pending { ..b, attempts: 0 }
+/// Session, scope, turn and entries in their order: another try of the same run finds what the model decided.
+fn source_key(p: Pending, session: String): String {
+  const key: Json = [session, p.bank, p.derived, p.agent, p.turn_id, p.entries.map(e => e.id)]
+  return key.text()
+}
+fn key_text(kind: String, session: String): String {
+  const key: Json = [kind, session]
+  return key.text()
+}
+
+fn identifier(id: String) throws MemoryError { if !bounded(id) { throw InvalidInput { why: "extraction identifier byte bound" } } }
+fn entries_within(entries: SourceEntry[]) throws MemoryError { entries_cost(entries) }
+fn entries_cost(entries: SourceEntry[]): Int throws MemoryError {
+  let size = 1024
+  for e in entries {
+    identifier(e.id)
+    identifier(e.role)
+    if e.text.len() > TEXT_BYTES { throw InvalidInput { why: "extraction text byte bound" } }
+    size += (e.id.len() + e.role.len() + e.text.len()) * 6 + 3 * 64
+    if size > HISTORY_BYTES { throw InvalidInput { why: "history byte bound" } }
+  }
+  return size
+}
+fn pending_cost(p: Pending): Int throws MemoryError {
+  const ids = [p.bank, p.source_digest].concat([p.agent, p.turn_id].compact())
+  for id in ids { identifier(id) }
+  const size = entries_cost(p.entries) + ids.map(s => s.len() * 6 + 64).sum()
+  if size > HISTORY_BYTES { throw InvalidInput { why: "history byte bound" } }
+  return size
+}
+
+type PendingFile = {
+  version: Int, source_digest: String?, entries: Json[][], bank: String, derived: Bool, agent: String?, turn_id: String?, attempts: Int,
+}
+/// Everything is checked, and an error never quotes what stood there.
+fn pending_of(v: Json): Pending throws MemoryError {
+  if v.get("entries").or(null).items().len() > 65536 { throw InvalidInput { why: "extraction entry bound" } }
+  stored_within(v, HISTORY_BYTES)
+  const f = v.read<PendingFile>() ?> { Some(x) => x, None => throw Storage { why: "invalid pending extraction: it does not fit this function's input" } }
+  const p: Pending = {
+    version: f.version, source_digest: f.source_digest.or(""), entries: f.entries.map(r => entry_of(r)).compact(), bank: f.bank, derived: f.derived, agent: f.agent,
+    turn_id: f.turn_id, attempts: f.attempts,
+  }
+  if p.entries.len() != f.entries.len() { throw Storage { why: "invalid pending extraction: it does not fit this function's input" } }
+  if p.version != 1 || !p.source_digest.matches("^[0-9a-fA-F]{32}$") { throw Storage { why: "unsupported pending extraction schema or digest" } }
+  pending_cost(p)
+  validate_name(p.bank)
+  const ids = p.entries.map(e => e.id)
+  if ids.is_empty() || ids.unique().len() != ids.len() || p.entries.any(e => !["user", "assistant", "notice"].contains(e.role)) {
+    throw Storage { why: "invalid pending extraction range" }
+  }
+  return p
+}
+fn entry_of(r: Json[]): SourceEntry? {
+  if r.len() != 4 { return None }
+  const at = r[3].int()?
+  return if at < 0 { None } else { Some({ id: r[0].string()?, role: r[1].string()?, text: r[2].string()?, at }) }
+}
+
+fn record_file(source: String): File = Data.at(".extraction").at("${fnv64(source)}.json")
+type Record = { source: String, plan: Json, rules: String[]? }
+fn record_of(source: String): Record? throws MemoryError {
+  if source.len() > SOURCE_BYTES / 6 { throw InvalidInput { why: "extraction source byte bound" } }
+  const bytes = record_file(source).read_part(0, RECORD_BYTES + 1) ?> { Ok(b) => b, Err(NoFile { path }) => { return None }, Err(e) => throw Storage { why: e.message } }
+  if bytes.len() > RECORD_BYTES { throw Storage { why: "extraction record byte bound" } }
+  const v = json_in(bytes.text().or("")) ?> { Some(j) => j, None => throw Storage { why: "invalid extraction plan envelope" } }
+  stored_within(v, RECORD_BYTES)
+  if v.misread<Record>().is_some() { throw Storage { why: "invalid extraction plan envelope" } }
+  const r = v.read<Record>() ?> { Some(x) => x, None => throw Storage { why: "invalid extraction plan envelope" } }
+  if r.source != source { throw Storage { why: "extraction source identity mismatch" } }
+  return Some(r)
+}
+fn write_record(r: Record) throws MemoryError {
+  const j: Json = r
+  stored(Data.at(".extraction").make_folder() ?> { Ok(_) => None, Err(e) => Some(e.message) })
+  stored(record_file(r.source).write_text(j.text()) ?> { Ok(_) => None, Err(e) => Some(e.message) })
+}
+fn stored(failed: String?) throws MemoryError { failed ?> { Some(why) => throw Storage { why }, None => {} } }
+fn drop_record(source: String) throws MemoryError { drop_file(record_file(source)) }
+fn drop_file(f: File) throws MemoryError { stored(f.remove() ?> { Ok(_) => None, Err(e) => Some(e.message) }) }
+
+/// What the model decided, with the prompts as they were, before anything of it is done.
+fn plan_of(source: String): Json? throws MemoryError {
+  const r = record_of(source)
+  return r.map(x => x.plan)
+}
+fn save_plan(source: String, plan: Json) throws MemoryError {
+  using t = turn("extraction") then t.give()
+  given_within(plan, RECORD_BYTES / 2)
+  const old = plan_of(source)
+  old ?> {
+    Some(p) => { if p != plan { throw InvalidInput { why: "extraction decision already recorded" } } }
+    None => write_record({ source, plan, rules: None })
+  }
+}
+/// A run that is done never runs again: the cursor or its finished range keep it from that.
+fn delete_plan(source: String) throws MemoryError {
+  using t = turn("extraction") then t.give()
+  drop_record(source)
+}
+/// The banks whose learned rule this run has settled.
+fn rule_receipts(source: String): String[] throws MemoryError {
+  const r = record_of(source)
+  return r.map(x => x.rules.or([])).or([])
+}
+fn save_rule_receipt(source: String, bank: String) throws MemoryError {
+  using t = turn("extraction") then t.give()
+  const found = record_of(source)
+  const r = found ?> { Some(x) => x, None => throw Storage { why: "rule receipt without its plan" } }
+  const rules = r.rules.or([])
+  if !rules.contains(bank) { write_record(Record { ..r, rules: Some(rules.concat([bank])) }) }
+}
+
+/// Only who was proved to be the harness writes these.
+fn history_key(session: String): String = key_text("authenticated-history-v1", session)
+fn dismissed_key(session: String): String = key_text("dismissed-history-v1", session)
+fn history_of(key: String): Row[] throws MemoryError {
+  const plan = plan_of(key)
+  const v = plan ?> { Some(x) => x, None => { return [] } }
+  stored_within(v, HISTORY_BYTES)
+  if !is_list(v) || v.items().len() > 1024 { throw Storage { why: "invalid history rows" } }
+  for row in v.items() { stored_within(row, ROW_BYTES) }
+  const rows = v.read<Row[]>() ?> { Some(x) => x, None => throw Storage { why: "invalid authenticated history: it does not fit this function's input" } }
+  rows_bytes(rows) ?> { Ok(_) => {}, Err(e) => throw Storage { why: e.message } }
+  return rows
+}
+fn authenticated_history(session: String): Row[] throws MemoryError {
+  identifier(session)
+  return history_of(history_key(session))
+}
+fn dismissed_history(session: String): Row[] throws MemoryError {
+  identifier(session)
+  return history_of(dismissed_key(session))
+}
+/// On the disk before the answer. A row never changes.
+fn save_history(session: String, incoming: Row[]) throws MemoryError {
+  using t = turn("extraction") then t.give()
+  identifier(session)
+  within_rows(incoming)
+  const rows = history_of(history_key(session))
+  let more: Row[] = []
+  for row in incoming {
+    const old = rows.find(r => r.attestation.turn_id == row.attestation.turn_id)
+    if old.is_none() { more.push(row) } else if old != Some(row) { throw InvalidInput { why: "history proof changed" } }
+  }
+  if more.is_empty() { return }
+  const all = rows.concat(more)
+  within_rows(all)
+  write_record({ source: history_key(session), plan: all, rules: None })
+}
+fn within_rows(rows: Row[]) throws MemoryError { rows_bytes(rows) ?> { Ok(_) => {}, Err(e) => throw InvalidInput { why: e.message } } }
+/// The rows that the last import left out because the cursor had passed them. It replaces them, so there is one delivery at
+/// most.
+fn save_dismissed(session: String, rows: Row[]) throws MemoryError {
+  using t = turn("extraction") then t.give()
+  identifier(session)
+  within_rows(rows)
+  if rows.is_empty() { drop_record(dismissed_key(session)) } else { write_record({ source: dismissed_key(session), plan: rows, rules: None }) }
+}
+fn prune_history(session: String, confirmed: Set<String>) throws MemoryError {
+  using t = turn("extraction") then t.give()
+  identifier(session)
+  prune_now(session, confirmed)
+}
+fn prune_now(session: String, confirmed: Set<String>) throws MemoryError {
+  const rows = history_of(history_key(session))
+  const left = rows.filter(r => !confirmed.has(r.attestation.entry_id))
+  if left.len() == rows.len() { return }
+  if left.is_empty() { drop_record(history_key(session)) } else { write_record({ source: history_key(session), plan: left, rules: None }) }
+}
+
+/// A job for the queue of this worker. `skip`: the turn ran without memory, so the job only takes the cursor past it.
+type Job = {
+  session_id: String,
+  /// The turn that queued the job. Absent on jobs queued before it existed.
+  turn_id: String?,
+  /// The bank the turn was injected with. Absent: resolved when the job runs (the worker never saw the turn, or the job predates this).
+  bank: String?,
+  /// The turn's directory chose `bank`: `default_bank` is read under it (`scope::Resolved::layer`).
+  derived: Bool?,
+  /// The session's agent profile, its bank read under `bank` (`scope::Resolved::agent`).
+  agent: String?,
+  /// The turn ran without memory (an invalid or deleted bank): the job only steps the cursor past it.
+  skip: Bool?,
+  /// The turn's last user/assistant entry: the pass reads no further.
+  until: String?,
+}
+fn flag(b: Bool): Bool? = if b { Some(true) } else { None }
+/// The whole job, with its fields by name, so that one that differs in any of them is not held.
+fn job_key(job: Job): String throws MemoryError {
+  identifier(job.session_id)
+  const fields: Json = {
+    agent: job.agent, bank: job.bank, derived: flag(job.derived == Some(true)), session_id: job.session_id, skip: flag(job.skip == Some(true)), turn_id: job.turn_id,
+    until: job.until,
+  }
+  const key: Json = ["queued-job", job.session_id, fields]
+  return key.text()
+}
+/// The queue runs whatever somebody puts in it, so only a job that is held here may run. It outlives its session, as the
+/// message does.
+fn hold_job(job: Job) throws MemoryError {
+  using t = turn("extraction") then t.give()
+  const source = job_key(job)
+  write_record({ source, plan: true, rules: None })
+}
+fn holds_job(job: Job): Bool throws MemoryError {
+  const plan = plan_of(job_key(job))
+  return plan.is_some()
+}
+fn release_job(job: Job) throws MemoryError {
+  using t = turn("extraction") then t.give()
+  drop_record(job_key(job))
+}
+
+/// One part of a session at a time, on the disk before its model call and played again before anything newer.
+fn pending_slot(session: String): Json? throws MemoryError {
+  identifier(session)
+  const plan = plan_of(key_text("pending", session))
+  return plan.filter(v => v != null)
+}
+fn set_pending(session: String, p: Pending?) throws MemoryError {
+  using t = turn("extraction") then t.give()
+  identifier(session)
+  const value: Json = p ?> { Some(x) => pending_json(x), None => null }
+  given_within(value, RECORD_BYTES / 2)
+  write_record({ source: key_text("pending", session), plan: value, rules: None })
+}
+
+type RangesFile = { version: Int, ranges: { pending: Json, completed: Bool }[] }
+/// Which parts are done and which wait. It is no cursor: an open part at the front still holds it.
+fn ranges_of(session: String): Range[] throws MemoryError {
+  identifier(session)
+  const plan = plan_of(key_text("ranges", session))
+  const v = plan ?> { Some(x) => x, None => { return [] } }
+  stored_within(v, HISTORY_BYTES)
+  const f = v.read<RangesFile>() ?> { Some(x) => x, None => throw Storage { why: "invalid extraction ranges: it does not fit this function's input" } }
+  if f.version != 1 || f.ranges.len() > MAX_RANGES { throw Storage { why: "unsupported extraction ranges version or bound" } }
+  let out: Range[] = []
+  for r in f.ranges { out.push({ pending: pending_of(r.pending), completed: r.completed }) }
+  const ids = out.flat_map(r => r.pending.entries.map(e => e.id))
+  if ids.unique().len() != ids.len() { throw Storage { why: "overlapping extraction ranges" } }
+  return out
+}
+fn write_ranges(session: String, ranges: Range[]) throws MemoryError {
+  const list: Json[] = ranges.map(r => range_json(r))
+  write_record({ source: key_text("ranges", session), plan: { version: 1, ranges: list }, rules: None })
+}
+fn range_json(r: Range): Json = { pending: pending_json(r.pending), completed: r.completed }
+/// Keeps every entry before the one slot is free. Of a finished part the plan goes: it never runs again. What still waits is
+/// never thrown out.
+fn retain_range(session: String, pending: Pending, completed: Bool) throws MemoryError {
+  using t = turn("extraction") then t.give()
+  const given = pending_of(pending_json(pending))
+  let ranges = ranges_of(session)
+  const at = ranges.find_index(r => same_source(r.pending, given))
+  at ?> {
+    Some(i) => {
+      const old = ranges[i]
+      ranges[i] = { pending: Pending { ..old.pending, attempts: max(old.pending.attempts, given.attempts) }, completed: old.completed || completed }
+    }
+    None => {
+      const ids = given.entries.map(e => e.id)
+      if ranges.any(r => r.pending.entries.any(e => ids.contains(e.id))) { throw Storage { why: "extraction retention overlap" } }
+      ranges.push({ pending: given, completed })
+    }
+  }
+  let budget = 1024
+  for r in ranges { budget += pending_cost(r.pending) }
+  if budget > HISTORY_BYTES { throw Storage { why: "history byte bound" } }
+  if ranges.len() > MAX_RANGES { throw Storage { why: "extraction retention bound" } }
+  write_ranges(session, ranges)
+  if completed { drop_record(source_key(given, session)) }
+}
+/// Only a finished part, once the cursor is past it, with the rows of its entries.
+fn acknowledge_range(session: String, pending: Pending) throws MemoryError {
+  using t = turn("extraction") then t.give()
+  pending_cost(pending)
+  const ranges = ranges_of(session)
+  write_ranges(session, ranges.filter(r => !(r.completed && same_source(r.pending, pending))))
+  prune_now(session, set(pending.entries.map(e => e.id)))
+  drop_record(source_key(pending, session))
+}
+/// A part that can never run as it was recorded: its source left the path or changed.
+fn forget_range(session: String, pending: Pending) throws MemoryError {
+  using t = turn("extraction") then t.give()
+  const ranges = ranges_of(session)
+  const left = ranges.filter(r => !same_source(r.pending, pending))
+  if left.len() != ranges.len() { write_ranges(session, left) }
+  drop_record(source_key(pending, session))
+}
+
+/// Reads every record, and so runs only when a session or a bank goes.
+fn purge_records(session: String?, bank: String?) throws MemoryError {
+  using t = turn("extraction") then t.give()
+  const files = Data.at(".extraction").list() ?> { Ok(l) => l, Err(NoFile { path }) => { return }, Err(e) => throw Storage { why: e.message } }
+  for f in files {
+    if !f.name().ends_with(".json") { continue }
+    const source = f.read_text() ?> { Ok(s) => json_in(s).then(j => j.get("source")).then(s => s.string()), Err(_) => None }
+    const key = source.then(s => json_in(s)).map(k => k.items()).or([])
+    const owner = if key.len() == PLAN_KEY { Some(key[0]) } else if key.len() == 2 { Some(key[1]) } else { None }
+    const of_session = session.is_some() && owner.then(o => o.string()) == session
+    const of_bank = bank.is_some() && key.len() == PLAN_KEY && key[1].string() == bank
+    if of_session || of_bank { drop_file(f) }
+  }
+}
+/// Everything about a session that is gone.
+fn purge_session(session: String) throws MemoryError { purge_records(Some(session), None) }
+/// The plans of runs that write into a bank that is gone. One that only reads it keeps its plan, which ends with it.
+fn purge_bank_plans(bank: String) throws MemoryError { purge_records(None, Some(bank)) }
+
+fn sample_pending(id: String): Pending {
+  const entries: SourceEntry[] = [{ id, role: "user", text: "I use tabs", at: 5 }]
+  return { version: 1, source_digest: digest_of(entries), entries, bank: "main", derived: false, agent: None, turn_id: Some("t1"), attempts: 0 }
+}
+test "keys and digests are those of the other worker" {
+  expect source_key(sample_pending("e1"), "s1") == r"[\x22s1\x22,\x22main\x22,false,null,\x22t1\x22,[\x22e1\x22]]".replace(r"\x22", "\"")
+  const job: Job = { session_id: "s", turn_id: Some("t"), bank: Some("b"), derived: Some(false), agent: None, skip: Some(true), until: None }
+  expect job_key(job) == "[\"queued-job\",\"s\",{\"bank\":\"b\",\"session_id\":\"s\",\"skip\":true,\"turn_id\":\"t\"}]"
+}
+test "a plan is decided once, and a part ends" {
+  const p = sample_pending("e1")
+  const key = source_key(p, "s1")
+  save_plan(key, { a: 1 })
+  save_plan(key, { a: 1 })
+  expect save_plan(key, { a: 2 }) throws InvalidInput
+  save_rule_receipt(key, "main")
+  expect rule_receipts(key) == ["main"]
+  retain_range("s1", p, false)
+  expect ranges_of("s1").len() == 1 && plan_of(key).is_some()
+  retain_range("s1", Pending { ..p, attempts: 2 }, true)
+  expect ranges_of("s1")[0].pending.attempts == 2 && plan_of(key).is_none()
+  const other = Pending { ..p, bank: "x" }
+  expect retain_range("s1", other, false) throws Storage
+  acknowledge_range("s1", p)
+  expect ranges_of("s1") == []
+}
+test "what is deleted with a session" {
+  set_pending("s1", Some(sample_pending("e1")))
+  set_pending("s2", Some(sample_pending("e1")))
+  purge_session("s1")
+  expect pending_slot("s1").is_none() && pending_of(pending_slot("s2")?) == sample_pending("e1")
+}

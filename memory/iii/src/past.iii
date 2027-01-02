@@ -1,0 +1,224 @@
+// `memory::conversations`: what was said in the past conversations of a bank. session-manager searches the turns that the hook noted this bank on, and each
+// hit must prove it. A line is redacted whole before it is cut.
+
+const WHOLE_SEARCH = 10000
+const WINDOW_CHARS = 1000
+const WINDOW_LEAD = 200
+const AROUND_CHARS = 12000
+const AROUND_LINE_CHARS = 500
+const SEARCHED = "session-search"
+const UNAVAILABLE = "session-search-unavailable"
+const HINT = "Each line is one message of its conversation. If it does not hold the answer, call memory::conversations with its session_id and entry_id to read the conversation around it."
+const EMPTY_HINT = "No past conversation holds all of these words. Before you answer that it was not said, search again with one word at a time, the most distinctive first, or with another word for the same thing."
+
+type ConversationsResponse = {
+  bank: String,
+  /// `session-search`: the search or the reading ran, and no lines means no match. `session-search-unavailable`: session-manager did not answer in time, or cannot filter by bank; no lines then says nothing.
+  retrieval: String,
+  lines: ConversationLine[],
+  /// What to do next: after a search with lines, how to read around one; after one that found nothing, to try fewer words.
+  hint: String?,
+}
+/// One message quoted from a past conversation: not a memory.
+type ConversationLine = {
+  /// Absent, like `entry_id`, when one conversation is read around a line.
+  session_id: String?,
+  entry_id: String?,
+  /// `user` or `assistant`.
+  role: String,
+  /// When it was written, `YYYY-MM-DD Weekday HH:MM` in local time.
+  date: String,
+  /// The message's text, redacted; past 1,000 characters, a window of 1,000 around the query's longest word, with `…` where it was cut. Read around a line: its first 500 characters.
+  text: String,
+}
+/// Search a bank's past conversations for what was said (session-manager's word search; no LLM): the user's and the agent's messages of the top-level user sessions whose turns ran in that bank, never the calling session, a sub-agent, an automation or test session, or function results. Every query word must match (as a word's start or a typo away) somewhere in the session's messages of that bank; one line per session, its best message, which may hold only some of the words, redacted, past 1,000 characters cut around the query's longest word, with the date it was written. When that line does not hold the answer, call again with its session_id and entry_id: the conversation around it comes back, the user's messages first, 500 characters each and 12,000 in all. Lines are quotes, not memories: verify them, and memory::save what should be kept. From a turn: only the turn's own bank, and never from an automation or test session. A bank created again under a deleted bank's name finds only messages written after its latest deletion, and reads around none. retrieval session-search-unavailable (no lines, NOT "no match") means session-manager did not answer or cannot filter by bank.
+export fn conversations(
+  /// 2 to 5 distinctive words, each matched (as a word's start or a typo away) somewhere in a session's messages of the bank; its line is the session's best message, which may hold only some of them. Required to search; not used with `session_id` and `entry_id`.
+  query: String = "",
+  /// With `entry_id`, both from one line of a search: read that conversation around the line instead of searching.
+  session_id: String?,
+  entry_id: String?,
+  /// Bank whose conversations are searched; omitted: the calling turn's bank, else the configured default. From a turn, only its own bank.
+  bank: String?,
+  /// Lines a search returns, 1 to 10 (default 5).
+  limit: Int?,
+  ..
+): ConversationsResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Search what was said in past chats" }
+{
+  const words = query.trim()
+  // Some models fill every field.
+  const session = session_id.filter(s => s != "")
+  const entry = entry_id.filter(e => e != "")
+  if session.is_some() != entry.is_some() { throw InvalidInput { why: "session_id and entry_id go together, both from one line" } }
+  if words == "" && session.is_none() { throw InvalidInput { why: "query must not be empty" } }
+  const most = limit.or(5)
+  if most < 1 || most > 10 { throw InvalidInput { why: "limit must be 1 to 10" } }
+  bank ?> { Some(b) => validate_name(b), None => {} }
+  const own = calling().session_id
+  const at = bank_to_search(own, bank)
+  // The bank of a turn is noted on its messages before anything makes it.
+  if own.is_none() && at != settings().default_bank { need_bank(at) }
+  if session.is_some() {
+    const near = around(at, own, session.or(""), entry.or(""))
+    return { bank: at, retrieval: near.retrieval, lines: near.lines, hint: None }
+  }
+  const found = search_past(at, words, most, own)
+  const readable = deleted_at(at) ?> { Ok(d) => d.is_none(), Err(_) => false }
+  const hint = if found.lines.is_empty() { if found.retrieval == SEARCHED { Some(EMPTY_HINT) } else { None } } else if readable { Some(HINT) } else { None }
+  return { bank: at, retrieval: found.retrieval, lines: found.lines, hint }
+}
+type Searched = { retrieval: String, lines: ConversationLine[] }
+fn unavailable(): Searched = { retrieval: UNAVAILABLE, lines: [] }
+/// From a turn only its own bank, and never from a run that a program began.
+fn bank_to_search(session: String?, explicit: String?): String throws MemoryError {
+  const s = session ?> { Some(x) => x, None => { return request_bank(explicit) } }
+  const own = own_bank(s, "search past conversations", "searches only its own")
+  if explicit.map(b => b != own.bank).or(false) { throw not_from_a_turn("searching the conversations of bank `${explicit.or("")}` (this turn's bank is `${own.bank}`)") }
+  return own.bank
+}
+
+type PastHit = { session: String, entry: String }
+/// The hits in their order, four read at a time, until enough lines are there. One that gives no line never hides a later one.
+fn search_past(bank: String, query: String, most: Int, own: String?): Searched throws MemoryError {
+  const until = uptime() + WHOLE_SEARCH
+  // The sessions keep the name of a bank that was deleted. One that was made again must not read them.
+  const cutoff = deleted_at(bank) ?> { Ok(d) => d, Err(e) => { log.warn("unreadable .trash: conversations not searched", { bank, error: e.message }); return unavailable() } }
+  const asks: Json = { query, limit: if cutoff.is_some() { 100 } else { 20 }, kinds: ["user"], roots: true, origin: { memory_bank: bank } }
+  const reply: Json = call("session::search", asks) with { timeout: WHOLE_SEARCH } ?> {
+    Ok(v) => v
+    Err(e) => {
+      if is_session_code(e.code, e.message, "session/invalid_request") { throw InvalidInput { why: "session::search: ${words_of(e.code, e.message)}" } }
+      return unavailable()
+    }
+  }
+  const hits = proven_hits(reply, bank, cutoff) ?> { Some(h) => h.filter(x => Some(x.session) != own), None => { return unavailable() } }
+  let lines: ConversationLine[] = []
+  let failed = false
+  for group in hits.chunks(4) {
+    const left = until - uptime()
+    if left <= 0 { return unavailable() }
+    for r in group.map(h => spawn read_hit(h, bank, query, cutoff, left)).map(r => r.join()) {
+      failed = failed || r.failed
+      if lines.len() < most { lines = lines.concat([r.line].compact()) }
+    }
+    if lines.len() >= most { break }
+  }
+  // No line and a read that failed say nothing.
+  return if failed && lines.is_empty() { unavailable() } else { { retrieval: SEARCHED, lines } }
+}
+/// None: the reply proves nothing. A session-manager that is too old to filter searched every bank.
+fn proven_hits(reply: Json, bank: String, cutoff: Int?): PastHit[]? {
+  const results = reply.get("results").filter(r => is_list(r))?.items()
+  if results.any(h => origin_of_hit(h).is_none()) { return None }
+  const ours = results.filter(h => origin_of_hit(h).then(o => o.get("memory_bank")) == Some(bank))
+  const newer = ours.filter(h => !(h.get("updated_at").then(t => t.int()).map(t => t <= cutoff.or(-1)).or(false)))
+  return Some(newer.map(h => hit_in(h)).compact())
+}
+fn origin_of_hit(h: Json): Json? = h.get("snippet").then(s => s.get("origin")).filter(o => o != null)
+fn hit_in(h: Json): PastHit? {
+  const session = h.get("session_id").then(s => s.string())?
+  const entry = h.get("snippet").then(s => s.get("entry_id")).then(e => e.string())?
+  return Some({ session, entry })
+}
+type HitRead = { line: ConversationLine?, failed: Bool }
+fn read_hit(h: PastHit, bank: String, query: String, cutoff: Int?, left: Int): HitRead =
+  call("session::get-message", { session_id: h.session, entry_id: h.entry, include_image_data: false }) with { timeout: left } ?> {
+    Ok(reply) => { line: line_of_hit(reply, h, bank, query, cutoff), failed: false }
+    Err(e) => { line: None, failed: !is_session_code(e.code, e.message, "session/not_found") && !is_session_code(e.code, e.message, "session/entry_not_found") }
+  }
+/// None for what the harness wrote, for a reply of another bank, and for what was stored before the bank was deleted.
+fn line_of_hit(reply: Json, h: PastHit, bank: String, query: String, cutoff: Int?): ConversationLine? {
+  const entry = reply.get("entry")?
+  const written = entry.get("timestamp").then(t => t.int())
+  if cutoff.is_some() && written.or(0) <= cutoff.or(0) { return None }
+  const e = entry_from(item_from(entry))?
+  const ours = e.role == "user" || (e.role == "assistant" && origin_text(entry, "memory_bank") == Some(bank))
+  if !ours { return None }
+  const text = quoted_line(e.text)?
+  return Some({ session_id: Some(h.session), entry_id: Some(h.entry), role: e.role, date: minute_of(e.at), text: window_of(text, query) })
+}
+fn quoted_line(text: String): String? = if text.trim() == "" || text.trim().starts_with("<memory ") { None } else { Some(redact(text.trim()).text) }
+fn minute_of(ms: Int): String = local(ms) ?> { Some(m) => "${day_and_weekday(ms)} ${m.hour.text().pad_start(2, "0")}:${m.minute.text().pad_start(2, "0")}", None => "" }
+/// Around the first place of the longest word of the question, or the beginning when it is not there: it may be behind a redaction.
+fn window_of(text: String, query: String): String {
+  const chars = text.chars()
+  if chars.len() <= WINDOW_CHARS { return text }
+  const words = query.match_all(r"[\p{Alphabetic}\p{N}]+").map(m => m.text)
+  const longest = words.find(w => words.all(x => x.char_count() <= w.char_count())).or("")
+  const low = text.lower()
+  const anchor = low.index_of(longest.lower()).map(i => low.slice(0, i).char_count()).or(0)
+  const start = min(max(anchor - WINDOW_LEAD, 0), chars.len() - WINDOW_CHARS)
+  const cut = chars.slice(start, start + WINDOW_CHARS).join("")
+  return (if start > 0 { "…" } else { "" }) + cut + if start + WINDOW_CHARS < chars.len() { "…" } else { "" }
+}
+
+/// The search covers it. A copy of a sub-agent's session still says who began it.
+fn is_covered(meta: Json): Bool = extracts(text_field(Some(meta), "kind")) && meta.get("metadata").then(m => m.get("spawned_by")).is_none()
+fn no_such_line(): MemoryError = InvalidInput { why: "session_id and entry_id must be those of a line this function returned" }
+/// One conversation around a line of it: on the path in use, or on the branch that ends with the line.
+fn around(bank: String, own: String?, session: String, entry: String): Searched throws MemoryError {
+  if own == Some(session) { throw no_such_line() }
+  const found = session_meta(session) ?> { Ok(m) => m, Err(_) => { return unavailable() } }
+  if !found.map(s => is_covered(s.meta)).or(false) { throw no_such_line() }
+  // A page does not say when a line was stored, so nothing is read of a bank that was made again.
+  if (deleted_at(bank) ?> { Ok(d) => d.is_some(), Err(_) => true }) { return unavailable() }
+  const until = uptime() + READ_TOTAL
+  const none: String? = None
+  for from in [none, Some(entry)] {
+    const path = read_path(path_asks(session, from, None), 30, until) ?> {
+      Ok(p) => p
+      Err(NoLines { why }) => { if why == "session_not_found" || why == "entry_not_found" { throw no_such_line() }; return unavailable() }
+      Err(_) => { return unavailable() }
+    }
+    path.items.find_index(i => id_of(i) == entry) ?> { Some(at) => { return { retrieval: SEARCHED, lines: nearby(path.items, at, bank) } }, None => {} }
+    if path.cut && from.is_some() { return unavailable() }
+  }
+  throw no_such_line()
+}
+/// In the order that it was said. For the room the line itself comes first, then what the user said, which is short and holds the facts, then the nearest.
+type Near = { at: Int, line: ConversationLine }
+fn nearby(items: Json[], at: Int, bank: String): ConversationLine[] {
+  let ours = false
+  let kept: Near[] = []
+  // From the end: what a person says belongs to the bank of the reply to it.
+  for x in items.indexed().reverse() {
+    const e = entry_from(x.value) ?> { Some(e) => e, None => { continue } }
+    if e.role == "assistant" { ours = origin_text(x.value, "memory_bank") == Some(bank) }
+    if !ours || e.role == "notice" { continue }
+    const text = quoted_line(e.text) ?> { Some(t) => t, None => { continue } }
+    const cut = text.chars().take(AROUND_LINE_CHARS).join("")
+    kept.push({ at: x.index, line: { session_id: None, entry_id: None, role: e.role, date: minute_of(e.at), text: if cut.len() < text.len() { cut + "…" } else { cut } } })
+  }
+  const order = kept.sorted_by(n => apart(n.at, at) * 4 + (if n.line.role == "user" { 0 } else { 100000000 }) + (if n.at < at { 1 } else { 0 }) - (if n.at == at { 1000000000 } else { 0 }))
+  let room = AROUND_CHARS
+  let fits: Near[] = []
+  for n in order {
+    const j: Json = n.line
+    room -= j.text().char_count()
+    if room < 0 { break }
+    fits.push(n)
+  }
+  return fits.sorted_by(n => n.at).map(n => n.line)
+}
+
+test "what a search proves" {
+  const hit: Json = { session_id: "s", updated_at: 9, snippet: { entry_id: "e", origin: { memory_bank: "main" } } }
+  const old: Json = { session_id: "s", snippet: { entry_id: "e" } }
+  const other: Json = { session_id: "s", updated_at: 9, snippet: { entry_id: "e", origin: { memory_bank: "b" } } }
+  expect proven_hits({ results: [hit, other] }, "main", None) == Some([{ session: "s", entry: "e" }])
+  expect proven_hits({ results: [hit, old] }, "main", None) == None && proven_hits({ results: [hit] }, "main", Some(9)) == Some([])
+  expect conversations("", None, None, None, None) throws InvalidInput
+  expect conversations("x", Some("s"), None, None, None) throws InvalidInput
+}
+test "a window opens on the word" {
+  const text = "a ".repeat(900) + "Porto " + "b ".repeat(900)
+  const w = window_of(text, "in porto")
+  expect w.char_count() == 1002 && w.starts_with("…") && w.contains("Porto")
+}
+test "what was said around a line" {
+  const items = [item_of("1", "user", None), stamped_reply("2", "a", "other"), item_of("3", "user", None), stamped_reply("4", "b", "main"), item_of("5", "user", None)]
+  expect nearby(items, 2, "main").map(l => l.text) == ["text 3", "text 4"]
+  expect nearby(items, 2, "main")[0].date == "2026-01-01 Thursday 00:00"
+}

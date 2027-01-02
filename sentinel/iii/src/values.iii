@@ -1,0 +1,134 @@
+// Where a value ends that is assigned to the name of a secret, and whether it is one.
+
+type Span = { from: Int, to: Int }
+type Quoted = { from: Int, to: Int, end: Int }
+/// How far a value with no quote around it is read.
+enum Upto { Quote, Word, Line }
+
+const SIGNED_SCHEMES = ["digest", "aws4-hmac-sha256", "hmac", "signature"]
+const SCHEMES = ["basic", "bearer", "digest", "negotiate", "ntlm", "token", "apikey", "key", "digest", "aws4-hmac-sha256", "hmac", "signature"]
+
+fn is_quote_byte(b: Int): Bool = b == 34 || b == 39 || b == 96
+fn is_quote(c: String): Bool = c == "\"" || c == "'" || c == "`"
+fn quote_at(t: String, i: Int): Bool = i < t.len() && is_quote_byte(t.byte(i))
+/// How many backslashes stand here in a row.
+fn escapes_at(t: String, at: Int): Int {
+  let i = at
+  while byte_is(t, i, 92) { i = i + 1 }
+  return i - at
+}
+fn escapes_before(t: String, end: Int): Int {
+  let i = end
+  while byte_is(t, i - 1, 92) { i = i - 1 }
+  return end - i
+}
+/// A quoted value, escaped any number of times: what is in it, and where its closing quote ends. A quote that never closes was cut, and
+/// holds the rest of its line.
+fn quoted(t: String, at: Int): Quoted? {
+  const escapes = escapes_at(t, at)
+  if !quote_at(t, at + escapes) { return None }
+  const quote = t.byte(at + escapes)
+  const inner = at + escapes + 1
+  let before = 0
+  for i in inner..t.len() {
+    const b = t.byte(i)
+    if b == quote && (if escapes == 0 { before % 2 == 0 } else { before == escapes }) { return Some({ from: inner, to: i - min(before, escapes), end: i + 1 }) }
+    if b == 10 { return Some({ from: inner, to: i, end: i }) }
+    before = if b == 92 { before + 1 } else { 0 }
+  }
+  return Some({ from: inner, to: t.len(), end: t.len() })
+}
+/// Where a value with no quote around it ends: at a space, at a quote that was open before it, or at a `,`, `;` or `&` that another
+/// assignment follows.
+fn unquoted_end(t: String, at: Int, upto: Upto): Int {
+  let end = at
+  while end < t.len() {
+    const c = char_at(t, end)
+    const opens = end > at && (byte_is(t, end - 1, 40) || byte_is(t, end - 1, 61))
+    const escapes = escapes_at(t, end)
+    if escapes > 0 && !quote_at(t, end + escapes) { end = end + escapes; continue }
+    // A backtick in the middle of a word closes nothing.
+    const inside = c == "`" && !opens && is_word(char_at(t, end + 1))
+    if quote_at(t, end + escapes) && !inside {
+      // `Some("…")` and `realm="…"` hold a quote of their own.
+      if !opens { return end }
+      end = quoted(t, end).map(q => q.end).or(t.len())
+      if upto == Quote { return end }
+      continue
+    }
+    if c == "\n" || c == "\r" { return end }
+    if upto != Line && ((c == "," || c == ";" || c == "&") && another_follows(t, end + 1) || is_blank(c)) { return end }
+    end = end + c.len()
+  }
+  return end
+}
+fn another_follows(t: String, at: Int): Bool {
+  let end = at
+  while end < t.len() {
+    const c = char_at(t, end)
+    if c == "=" || c == ":" { return true }
+    if is_blank(c) || c == "," || c == ";" || c == "&" || is_quote(c) { break }
+    end = end + c.len()
+  }
+  return end == at
+}
+
+fn is_a_mark(t: String): Bool = t.matches(r"^\[redacted:[A-Za-z0-9_:]*\]\z")
+/// The value without the mark that another rule left, when nothing but punctuation follows it.
+fn inner_left(value: String): String {
+  const mark = value.index_of("]").map(at => at + 1).or(0)
+  return if is_a_mark(value.slice(0, mark)) && !has_word(rest(value, mark)) { "" } else { value }
+}
+/// Whether there is nothing to hide: no letter and no digit, a word for nothing, or a number too short to be a secret.
+fn says_nothing(value: String): Bool =
+  !has_word(value) || ["true", "false", "null", "none", "nil", "undefined"].contains(value.lower()) || value.len() <= 3 && value.matches(r"^[0-9]*\z")
+
+/// Whether a word looks made up by a machine or chosen as a password, and not written in a sentence: letters among digits, capitals
+/// where no word has them, a sign inside it, or no end to it.
+fn looks_like_a_secret(said: String): Bool {
+  const word = said.replace_match(r"^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+\z", "")
+  // An address or a path says where a secret is, and no key has both signs.
+  if word.contains("://") || word.starts_with("arn:") || word.contains("/") && word.contains(".") { return false }
+  const digits = word.match_all(r"[0-9]").len()
+  const letters = word.match_all(r"\p{L}").len()
+  if digits > 0 { return letters + digits >= 6 }
+  if word.matches(r"[!@#$%^*+=]") { return letters >= 4 }
+  return word.split_match(r"[^\p{L}]").any(run => odd_run(run))
+}
+fn odd_run(run: String): Bool {
+  const humps = words_in(run).len()
+  return run.len() >= 24 && humps == 1 || run.len() >= 8 && run.len() < humps * 3
+}
+
+/// Where the value that starts here ends, None when there is nothing in it to hide. Where it may be a sentence instead, only what is
+/// quoted or looks like a secret is a value.
+fn value_end(t: String, at: Int, name: String[], sentence: Bool): Int? {
+  const q = quoted(t, at)
+  const end = if q.is_some() { q.map(q => q.end).or(at) } else { open_end(t, at, name, sentence)? }
+  const value = q ?> { Some(q) => t.slice(q.from, q.to), None => t.slice(at, end) }
+  const left = inner_left(value)
+  // `pass=14 fail=2` counts, and `pass=yes` answers.
+  const counts = name == ["pass"] && (left.len() < 4 || left.len() < 6 && left.matches(r"^[0-9]*\z"))
+  return if says_nothing(left) || counts { None } else { Some(end) }
+}
+fn open_end(t: String, at: Int, name: String[], sentence: Bool): Int? {
+  const scheme = if name.contains("authorization") { SCHEMES.find(s => begins_with_word(t, at, s)) } else { None }
+  const cookies = (name.contains("cookie") || name.contains("cookies")) && rest(t, at).matches(r"^[^\s,;&]*=")
+  if cookies || scheme.map(s => SIGNED_SCHEMES.contains(s)).or(false) { return Some(unquoted_end(t, at, Line)) }
+  if scheme.is_some() {
+    let after = at + scheme.map(s => s.len()).or(0)
+    while byte_is(t, after, 32) || byte_is(t, after, 9) { after = after + 1 }
+    return Some(unquoted_end(t, after, Word))
+  }
+  // No further than it takes to tell: the next name stands behind a value that is none.
+  const first = t.slice(at, unquoted_end(t, at, Quote))
+  // `api_key: Some("…")` holds a value, `token: Ident("…")` a word.
+  const wrapped = first.split_once("(").filter(w => w.after.matches(r"[\x22'`]") && !looks_like_a_secret(w.before))
+  const unsure = wrapped.map(w => w.before != "Some").or(sentence)
+  if unsure && !looks_like_a_secret(wrapped.map(w => w.after).or(first)) { return None }
+  return Some(unquoted_end(t, at, Word))
+}
+fn begins_with_word(t: String, at: Int, word: String): Bool {
+  const end = at + word.len()
+  return end <= t.len() && same_word(t.slice(at, end), word) && (end == t.len() || is_blank(char_at(t, end)))
+}

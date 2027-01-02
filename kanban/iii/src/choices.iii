@@ -1,0 +1,34 @@
+// What a widget of the iii app can be about, for the form that sets it up. Taken from the overview, so that a choice says
+// what the widget will.
+
+/// What a form of the iii app shows at most.
+const MOST_CHOICES = 64
+
+/// A choice of a widget's form.
+type Choice = {
+  /// An id, or `any`.
+  value: String,
+  label: String,
+  detail: String?,
+}
+type Options = {
+  /// At most 64, `any` first.
+  options: Choice[],
+}
+fn with_any(any: String, choices: Choice[]): Options = { options: [Choice { value: "any", label: any }].concat(choices).take(MOST_CHOICES) }
+fn done_words(c: StageCounts): String = if c.total == 0 { "No tickets yet" } else { "${c.done} of ${c.total} done" }
+fn works(o: Overview): ProjectRow[] = o.projects.filter(p => p.kind == ProjectKind.Work)
+fn project_choices(o: Overview): Options = with_any("Every project", works(o).map(p => Choice { value: p.id, label: p.name, detail: done_words(p.counts) }))
+type OpenStep = { project: String, row: MilestoneRow }
+fn step_detail(x: OpenStep): String = if x.row.counts.total == 0 { "${x.project}, no tickets yet" } else { "${x.project}, ${done_words(x.row.counts)}" }
+/// The open ones, by project and place. When they are too many the ones due last are left out, and before those the ones
+/// with no due date.
+fn milestone_choices(o: Overview): Options {
+  const open = works(o).flat_map(p => p.milestones.filter(m => m.state != MilestoneState.Completed).map(m => OpenStep { project: p.name, row: m }))
+  const soonest = open.indexed().sorted_by(x => { due: x.value.row.due.or(None).or(9000000000000000), place: x.index }).take(MOST_CHOICES - 1).sorted_by(x => x.index).map(x => x.value)
+  return with_any("The next one due", soonest.map(x => Choice { value: x.row.id, label: x.row.name, detail: step_detail(x) }))
+}
+/// Read-only. The projects that are not archived, without the runs of the agent kits, as the choices of a widget's form: { options: [{ value, label, detail? }] }, at most 64, value 'any' first, for every project. kanban::overview::get reads them.
+export fn project_options as "project::options"(): Options metadata { title: "List the projects a widget can show" } = project_choices(overview_get())
+/// Read-only. The open milestones of the projects of kanban::project::options as the choices of a widget's form: { options: [{ value, label, detail? }] }, at most 64, value 'any' first, for the next one due; of more, the ones due last are left out. kanban::milestone::list reads them.
+export fn milestone_options as "milestone::options"(): Options metadata { title: "List the milestones a widget can show" } = milestone_choices(overview_get())

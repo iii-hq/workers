@@ -1,0 +1,198 @@
+// A call that waits for somebody to decide: a card with buttons in the thread, and what became of it written on the card.
+
+/// The gate can answer an approval only when the call that it let run is over.
+const LONGEST_CALL = 3600000
+const LOOK_AGAIN = 400
+/// Room for the arguments in one block. Slack refuses a longer one.
+const MOST_DETAIL = 2500
+
+type Pending = {
+  session_id: String,
+  function_call_id: String,
+  function_id: String,
+  arguments_excerpt: Json?,
+  namespace: String?,
+  /// Where a call that names no namespace runs.
+  implicit_namespace: String?,
+  /// Set when the call waits for access to a folder.
+  access_request: AccessRequest?,
+  ..
+}
+type AccessRequest = { requested_root: String, .. }
+
+/// Asks in the thread. What a sub-agent wants to call is asked in the thread of the session that it works for.
+fn ask_person(p: Pending) throws Failed {
+  const r = root_target(p.session_id) ?> { Some(r) => r, None => { return } }
+  const token = p.function_call_id
+  const head = question(p)
+  const detail = detail_of(p.arguments_excerpt.or(null))
+  // The thread waits for the card now.
+  pause_step(r.session_id, None)
+  const said = as_bot("chat.postMessage", { channel: r.target.channel, thread_ts: r.target.thread_ts, text: head, blocks: card(head, detail, buttons(token)) })
+  keep_card(token, { session_id: p.session_id, function_call_id: token, function_id: p.function_id, channel: r.target.channel, message_ts: text_in(said, "ts").or(""), namespace: p.namespace, head: Some(head), detail: Some(detail) })
+}
+
+// ── a click
+
+/// The calls that a click decides right now.
+resource Deciding = memory<Bool>() aside
+enum Gate {
+  /// `held`: whether the call was there to decide.
+  Took { held: Bool }
+  Refused { why: String, late: Bool }
+}
+/// What the gate said, by an id of the question.
+resource Said_ = memory<Gate>() aside
+/// A decision that did not hold. `is_shown`: the card says already that it was approved.
+type Undone = { why: String?, is_shown: Bool }
+
+/// Somebody clicked on a button of the card `message_ts`.
+fn decide(action: String, token: String, message_ts: String?, user: String?) {
+  if !["slack_approve", "slack_approve_always", "slack_reject"].contains(action) { return }
+  // A second click, or a second person, while the first is on its way.
+  if Deciding.get(token) != None { return }
+  Deciding.set(token, true)
+  // A late click on an old card is not for a later hold of the same call.
+  const c = card_of(token).filter(c => message_ts == Some(c.message_ts))
+  const undone = c.then(c => carried_out(action, token, c, user))
+  // Before the look at what became of the call: from here on its event is heard.
+  Deciding.delete(token)
+  c ?> { Some(c) => undone ?> { Some(u) => still_waits(token, c, user, u), None => {} }, None => {} }
+}
+/// Carries it out, and says so on the card as soon as the gate took it.
+fn carried_out(action: String, token: String, c: Card, user: String?): Undone? {
+  const allow = action != "slack_reject"
+  const question_ = uuid()
+  ask_gate(question_, c, allow) with { wait: false }
+  const first = first_answer(question_, c, allow)
+  const is_shown = first ?> { None => true, Some(Took { held }) => held, _ => false }
+  if is_shown {
+    const always = if action == "slack_approve_always" && approve_always(c) { ", and every later one in this thread" } else { "" }
+    settle_card(token, c, "${if allow { "Approved" } else { "Rejected" }}${user.map(u => " by <@${u}>").or("")}${always}")
+    if allow { root_target(c.session_id) ?> { Some(r) => resume_step(r.session_id, "Running ${c.function_id}"), None => {} } }
+  }
+  let end = first
+  while end == None {
+    sleep(LOOK_AGAIN)
+    end = Said_.get(question_)
+  }
+  Said_.delete(question_)
+  return end.or(Took { held: true }) ?> {
+    Took { held: true } => None
+    Took { held: _ } => Some(Undone { is_shown })
+    // The gate waits no longer, and the call that it let run goes on.
+    Refused { why: _, late: true } if is_shown => None
+    Refused { why, late: _ } => Some(Undone { why: Some(why), is_shown })
+  }
+}
+fn ask_gate(question_: String, c: Card, allow: Bool) {
+  const a: Json = call("approval::resolve", { session_id: c.session_id, function_call_id: c.function_call_id, decision: if allow { "allow" } else { "deny" }, namespace: c.namespace }) with { timeout: LONGEST_CALL } ?> {
+    Ok(v) => v
+    // Also when it was the gate that waited: its error tells only in words.
+    Err(e) => { Said_.set(question_, Refused { why: shown(e.code, e.message), late: e.code == "TIMEOUT" || e.message.contains("timed out") }); return }
+  }
+  Said_.set(question_, Took { held: a.get("resolved") != Some(false) })
+}
+/// What the gate says within the usual time, or None when it marked the call as approved and runs it. Only an approval leaves
+/// such a mark: a rejection that finds one came second.
+fn first_answer(question_: String, c: Card, allow: Bool): Gate? {
+  const within = int(settings().timeout_ms)
+  const until = uptime() + within
+  while true {
+    sleep(LOOK_AGAIN)
+    Said_.get(question_) ?> { Some(g) => { return Some(g) }, None => {} }
+    if allow && (held_call(c) ?> { Ok(Some(h)) => h.is_approved, _ => false }) { return None }
+    if uptime() >= until { return Some(Refused { why: "invocation timed out", late: true }) }
+  }
+}
+type Held = { is_approved: Bool }
+/// The call as the gate keeps it, and None when it is decided or its turn ended.
+fn held_call(c: Card): Held? throws Failed {
+  const a: Json = call("approval::get-pending", { session_id: c.session_id, function_call_id: c.function_call_id }) with { timeout: int(settings().timeout_ms) } ?> { Ok(v) => v, Err(e) => throw Failed { why: shown(e.code, e.message) } }
+  return a.get("pending").filter(p => p != null).map(p => Held { is_approved: p.get("approved") == Some(true) })
+}
+fn approve_always(c: Card): Bool {
+  const done: Json = call("approval::approve-always", { session_id: c.session_id, function_id: c.function_id, namespace: c.namespace }) with { timeout: int(settings().timeout_ms) } ?> {
+    Ok(v) => v
+    Err(e) => { log.warn("approve always failed", { why: shown(e.code, e.message) }); return false }
+  }
+  return true
+}
+/// A call that still waits keeps its buttons, and the person hears of it.
+fn still_waits(token: String, c: Card, user: String?, u: Undone) {
+  log.warn("the decision did not hold", { why: u.why })
+  held_call(c) ?> {
+    // The card of a call that ran keeps what it says.
+    Ok(None) => { if !u.is_shown { settle_card(token, c, "No longer waiting") }; return }
+    // It runs, by this decision or another one, and its event says how it ends.
+    Ok(Some(h)) => { if h.is_approved { return } }
+    Err(_) => {}
+  }
+  if u.is_shown {
+    // What waits is a later hold of the same call, with a card of its own.
+    if card_of(token) != None { return }
+    // Kept again first: the buttons need it.
+    keep_card(token, c) ?> { Ok(_) => {}, Err(e) => log.warn("the approval was not kept", { why: e.message }) }
+    write_card(c, c.head.or(""), buttons(token))
+  }
+  if user != None { try_as_bot("chat.postEphemeral", { channel: c.channel, user, text: "That did not go through, so the call still waits${u.why.map(w => ": ${w}").or("")}" }) }
+}
+
+/// The call left the inbox. A click here writes its own outcome, so this is for one that was decided elsewhere, or whose turn
+/// ended.
+fn decided_elsewhere(token: String, outcome: String?) {
+  if Deciding.get(token) != None { return }
+  const c = card_of(token) ?> { Some(c) => c, None => { return } }
+  settle_card(token, c, outcome ?> { Some("allow") => "Approved outside Slack", Some("deny") => "Rejected outside Slack", _ => "No longer waiting: the turn ended" })
+}
+
+// ── the card
+
+fn settle_card(token: String, c: Card, outcome: String) {
+  write_card(c, "${c.head.or("")} ${outcome}", { type: "context", elements: [{ type: "mrkdwn", text: outcome }] })
+  forget_card(token, c)
+}
+fn write_card(c: Card, text: String, foot: Json) {
+  const asked = c.head.or("")
+  // An older version did not keep the question.
+  const head = if asked == "" { "*Run `${c.function_id}`?*" } else { asked }
+  as_bot("chat.update", { channel: c.channel, ts: c.message_ts, text, blocks: card(head, c.detail.or(""), foot) }) ?> { Ok(_) => {}, Err(e) => log.warn("the approval card was not updated", { why: e.message }) }
+}
+fn button(text: String, action_id: String, value: String): Json = { type: "button", text: { type: "plain_text", text }, action_id, value }
+fn buttons(token: String): Json {
+  const yes: Json = { style: "primary" }
+  const no: Json = { style: "danger" }
+  return { type: "actions", elements: [yes.over(button("Approve", "slack_approve", token)), no.over(button("Reject", "slack_reject", token)), button("Always in this thread", "slack_approve_always", token)] }
+}
+fn question(p: Pending): String {
+  const at = if p.namespace != None && p.implicit_namespace != p.namespace { " in namespace `${p.namespace.or("")}`" } else { "" }
+  return p.access_request ?> { Some(a) => "*Let `${p.function_id}`${at} into `${a.requested_root}`?*", None => "*Run `${p.function_id}`${at}?*" }
+}
+/// The arguments, one in a line, without the empty ones and the folder that the harness gives every call. What goes on in
+/// another line is indented, so that no value passes for another argument.
+fn detail_of(arguments: Json): String {
+  const text = arguments ?> {
+    Null => ""
+    Object(all) => all.entries().filter(e => e.key != "fs_scope" && !is_nothing(e.value)).map(e => "${e.key}: ${e.value ?> { Text(t) => t.replace("\n", "\n    "), other => other.text() }}").join("\n")
+    other => other.text()
+  }
+  const left = text.char_count() - MOST_DETAIL
+  return if left <= 0 { text } else { "${text.slice(0, after_chars(text, 0, MOST_DETAIL))}\n… ${left} more characters, not shown" }
+}
+fn is_nothing(v: Json): Bool = v ?> { Null => true, Text(t) => t == "", List(l) => l.is_empty(), Object(o) => o.is_empty(), _ => false }
+/// The arguments are in a block of plain text, where nothing of them is markup.
+fn card(head: String, detail: String, foot: Json): Json {
+  const top: Json = { type: "section", text: { type: "mrkdwn", text: head } }
+  const middle: Json = { type: "rich_text", elements: [{ type: "rich_text_preformatted", elements: [{ type: "text", text: detail }] }] }
+  return if detail == "" { [top, foot] } else { [top, middle, foot] }
+}
+
+test "what a card says" {
+  const p = Pending { session_id: "s", function_call_id: "c", function_id: "shell::run", namespace: Some("b"), implicit_namespace: Some("a") }
+  expect question(p) == "*Run `shell::run` in namespace `b`?*"
+  expect question(Pending { ..p, implicit_namespace: Some("b"), access_request: Some(AccessRequest { requested_root: "/x" }) }) == "*Let `shell::run` into `/x`?*"
+  expect detail_of({ command: "a\nb: c", empty: "", none: null, list: [], fs_scope: { root: "/" }, n: 2 }) == "command: a\n    b: c\nn: 2"
+  expect detail_of("é".repeat(2600)).ends_with("é\n… 102 more characters, not shown")
+  expect card("h", "", {}).items().len() == 2 && card("h", "d", {}).items().len() == 3
+  expect buttons("t").get("elements").or(null).items()[0].get("style") == Some("primary")
+}

@@ -1,0 +1,52 @@
+// Whom gh runs as. An answer is only for the one it was read with.
+
+/// How long the token of a login stands before gh is asked again: a video comes in a hundred parts, and each asks whose it is.
+const KNOWN_FOR = 3000
+/// Whose a token is does not change; their name on GitHub can.
+const NAMED_FOR = 600000
+/// Logins and hosts remembered at once.
+const MANY = 16
+
+/// `key`: what tells it from another, never the token itself; the same for everybody who is signed out. `named`: gh named the
+/// token for the host. Else it is the configured one, which github.com takes without asking gh.
+type Account = { key: String, token: String?, named: Bool }
+type KnownAccount = { account: Account, at: Int }
+type KnownLogin = { login: String, at: Int }
+resource Accounts = memory<KnownAccount>() aside
+resource Logins = memory<KnownLogin>() aside
+
+/// The account gh answers for on `host` (its own default without one): `GH_HOST`, the enterprise host that is its only login,
+/// or github.com.
+fn account_of(host: String?): Account throws GhError = find_account(host, false)
+/// The same, as gh says it now and not as it was a moment ago.
+fn account_now(host: String?): Account throws GhError = find_account(host, true)
+fn find_account(host: String?, anew: Bool): Account throws GhError {
+  const configured = token_for(settings().token).or("")
+  // On another host gh may pass this token over for the login it has there.
+  if host == Some("github.com") && configured != "" { return { key: account_key(host, configured), token: Some(configured), named: false } }
+  const question = ["asked", account_key(host, configured)].join("\u{0}").sha256().hex()
+  using t = turn("gh auth token") then t.give()
+  Accounts.get(question).filter(k => !anew && uptime() - k.at < KNOWN_FOR) ?> { Some(k) => { return k.account }, None => {} }
+  const o = ask(["auth", "token"].concat(opt("--hostname", host)))
+  const token = Some(o.stdout.trim()).filter(t => exit_of(o) == Some(0) && t != "")
+  const account = Account { key: account_key(host, token.or("")), token, named: true }
+  if Accounts.keys().len() >= MANY { for k in Accounts.keys() { Accounts.delete(k) } }
+  Accounts.set(question, { account, at: uptime() })
+  return account
+}
+fn account_key(host: String?, token: String): String = [gh_bin(), host.or(""), token].join("\u{0}").sha256().hex().take(32)
+/// gh kept to this account, whoever signs in meanwhile. Only for calls to the host that the account was asked for.
+fn signed_as(a: Account): Signed? = a.token.map(token => Signed { token, named: a.named })
+fn another_account(): GhError = AccountChanged { message: "gh signed in as somebody else meanwhile; ask again" }
+
+/// Their login on github.com; empty for somebody who is signed out.
+fn login_of(a: Account): String throws GhError {
+  if a.token == None { return "" }
+  using t = turn("gh login") then t.give()
+  Logins.get(a.key).filter(k => uptime() - k.at < NAMED_FOR) ?> { Some(k) => { return k.login }, None => {} }
+  const login = printed(["api", "user", "--jq", ".login"])
+  if account_now(Some("github.com")).token != a.token { throw another_account() }
+  if Logins.keys().len() >= MANY { for k in Logins.keys() { Logins.delete(k) } }
+  Logins.set(a.key, { login, at: uptime() })
+  return login
+}

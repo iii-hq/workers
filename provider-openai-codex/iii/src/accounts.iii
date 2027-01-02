@@ -1,0 +1,239 @@
+// Whose subscription a call runs on: the account that the turn names, or the default one. An account is a folder in which the
+// Codex CLI signs in. Nothing here writes into one, and nothing here makes, renames or removes one.
+
+/// The CLI's own folder, when the environment says where it is, and the home folder that it is in otherwise.
+resource OwnCodex = folder(env "CODEX_HOME", "data/provider-openai-codex/nowhere") read
+resource HomeFolder = folder(env "HOME", "data/provider-openai-codex/nowhere") read
+/// Where the added accounts are.
+resource AccountsFolder = folder(env "III_CODEX_ACCOUNTS_DIR", "data/provider-openai-codex/nowhere") read
+resource DataFolder = folder(env "XDG_DATA_HOME", "data/provider-openai-codex/nowhere") read
+
+fn named_folder(name: String?): Bool = name.map(n => n.starts_with("/")).or(false)
+fn accounts_folder(): File? {
+  if named_folder(env("III_CODEX_ACCOUNTS_DIR")) { return Some(AccountsFolder.at(".")) }
+  if named_folder(env("XDG_DATA_HOME")) { return Some(DataFolder.at("iii/codex-accounts")) }
+  return if named_folder(env("HOME")) { Some(HomeFolder.at(".local/share/iii/codex-accounts")) } else { None }
+}
+/// The CLI's own folder. An engine that was started from a Codex on an added account has that one's folder in its environment,
+/// and that is not the CLI's own, by whatever path it is reached.
+fn cli_folder(): File? {
+  const own = env("CODEX_HOME").filter(h => h != "").map(_ => OwnCodex.at("."))
+  const added = accounts_folder().map(real_path)
+  const kept = own.filter(o => !added.map(a => is_in(real_path(o), a)).or(false))
+  if kept != None { return kept }
+  return env("HOME").filter(h => h != "").map(_ => HomeFolder.at(".codex"))
+}
+fn real_path(f: File): String = f.real() ?> { Ok(r) => r.path, Err(_) => f.path }
+fn is_in(path: String, folder: String): Bool = path == folder || path.starts_with("${folder}/")
+
+// ── what an account's folder says
+
+/// The sign-in in a folder. `cred`: as the calls take it, without the token that renews it.
+enum InFile {
+  /// None, for sure.
+  NoSignIn
+  /// There may be one: the file cannot be read, or is none that is known here.
+  Unknown
+  /// The settings of Codex put it into the keyring of this computer.
+  InKeyring
+  /// Codex runs on a key of the API there, and no chat does.
+  OnApiKey
+  ChatGpt { cred: Json }
+}
+fn in_file(home: File): InFile {
+  const text = home.at("auth.json").read_text() ?> {
+    Ok(t) => t
+    Err(NoFile) => { return keeps_in_file(home) ?> { Some(true) => NoSignIn, Some(false) => InKeyring, None => Unknown } }
+    Err(_) => { return Unknown }
+  }
+  return json_of(text) ?> { Some(Object(all)) => parsed(all), _ => Unknown }
+}
+fn parsed(all: Map<String, Json>): InFile {
+  const mode = all.get("auth_mode").then(m => m.string())
+  const cred = if mode == None || mode == Some("chatgpt") { all.get("tokens").then(sign_in_of) } else { None }
+  cred ?> { Some(cred) => { return ChatGpt { cred } }, None => {} }
+  if said_by(all.get("OPENAI_API_KEY")) != None { return OnApiKey }
+  const is_empty = all.keys().all(k => k == "auth_mode" || k == "last_refresh" || all.get(k) == Some(null))
+  return if is_empty { NoSignIn } else { Unknown }
+}
+fn sign_in_of(tokens: Json): Json? {
+  const access_token = tokens.get("access_token").then(t => t.string())?
+  const own = tokens.get("account_id").then(a => a.string())
+  const account_id = if own != None { own } else { account_in(access_token) }
+  return Some({ type: "oauth", provider: PROVIDER, access_token, provider_extra: { account_id: account_id? }, id_token: tokens.get("id_token").then(t => t.string()), expires_at: end_of(access_token) })
+}
+/// Whether the settings of Codex keep the sign-in in the file. None when they cannot be read.
+fn keeps_in_file(home: File): Bool? {
+  const settings = home.at("config.toml").read_text() ?> { Ok(t) => t, Err(NoFile) => { return Some(true) }, Err(_) => { return None } }
+  const said = settings.lines().map(l => l.split_once("=")).compact().filter(l => bare(l.before) == "cli_auth_credentials_store")
+  return Some(said.all(l => bare(l.after.before("#")) == "file"))
+}
+/// A key or a text of TOML, without its quotes.
+fn bare(text: String): String = text.trim().replace_match("^[\"']+|[\"']+$", "")
+
+/// The CLI's own sign-in, only when it says itself that it is one of ChatGPT.
+fn cli_sign_in(): Json? {
+  const text = cli_folder()?.at("auth.json").read_text() ?> { Ok(t) => t, Err(_) => { return None } }
+  const j = json_of(text)?
+  return if j.get("auth_mode") == Some("chatgpt") { j.get("tokens").then(sign_in_of) } else { None }
+}
+
+// ── which account
+
+const BUILTIN = "default"
+type Place = { account: String, builtin: Bool, folder: File? }
+/// The default account as the list named it last. While the list cannot be read, a turn that names none runs on that one.
+resource LastDefault = memory<String>() aside
+type Listed = { ids: String[], default: String }
+
+fn accounts_are_away(): Trouble = Stuck { what: "accounts_unavailable", text: "The Codex accounts could not be read. Try again." }
+fn no_account(id: String): Trouble = Stuck { what: "unknown_account", text: "There is no Codex account \"${id}\". Choose another account, then try again." }
+
+/// The list of the accounts. Only ids that can be a folder count, and the built-in one is always there.
+fn listed(): Listed throws Trouble {
+  const only = Listed { ids: [BUILTIN], default: BUILTIN }
+  const root = accounts_folder() ?> { Some(r) => r, None => { return only } }
+  // Who cannot look there at all never had an account there.
+  root.info() ?> { Ok(Some(_)) => {}, Ok(None) | Err(Denied) | Err(NoFile) | Err(InTheWay) => { return only }, Err(_) => throw accounts_are_away() }
+  const text = root.at("accounts.json").read_text() ?> { Ok(t) => t, Err(NoFile) => { return only }, Err(_) => throw accounts_are_away() }
+  return list_in(text)
+}
+fn list_in(text: String): Listed throws Trouble {
+  const j = json_of(text) ?> { Some(Object(all)) => all, _ => throw accounts_are_away() }
+  const rows = j.get("accounts") ?> { None => [], Some(List(l)) => l, _ => throw accounts_are_away() }
+  const default = j.get("default") ?> { None => BUILTIN, Some(Text(d)) => d, _ => throw accounts_are_away() }
+  const ids = [BUILTIN].concat(rows.filter(r => ["id", "name", "color"].all(k => r.get(k).then(v => v.string()) != None)).map(r => dig_text(r, "id")).compact()).filter(is_id).unique()
+  return { ids, default: if ids.contains(default) { default } else { BUILTIN } }
+}
+fn is_id(id: String): Bool = id != "global" && id.matches(r"^[a-z0-9][a-z0-9-]{0,31}$")
+/// `asked`: None, nothing and `global` are the default one.
+fn place_for(asked: String?): Place throws Trouble {
+  const id = asked.map(a => a.trim()).filter(a => a != "" && a != "global")
+  const all = listed() ?> {
+    Ok(all) => all
+    Err(e) => {
+      // Nobody knows who that is without the list, unless it is known from before. An added one may be gone.
+      log.warn("the accounts can't be read", { why: e.message })
+      const known = if id == None { LastDefault.get("") } else { id.filter(i => i == BUILTIN) }
+      return known ?> { Some(k) => place_with(k), None => throw e }
+    }
+  }
+  LastDefault.set("", all.default)
+  const wanted = id.or(all.default)
+  if !all.ids.contains(wanted) { throw no_account(asked.or("")) }
+  return place_with(wanted)
+}
+fn place_with(id: String): Place = { account: id, builtin: id == BUILTIN, folder: if id == BUILTIN { cli_folder() } else { accounts_folder().map(r => r.at(id)) } }
+
+/// Who the built-in account is. Two may have signed in there, one to the CLI and one to this provider, and it is the one who did
+/// so through iii last. While nobody did through the accounts, the provider's comes first.
+enum Who { OfProvider, OfCli { file: InFile } }
+fn who(): Who throws Trouble {
+  const own = stored()
+  const through_cli = accounts_folder().then(r => r.at("default.signed-in.json").read_text() ?> { Ok(t) => json_of(t), Err(_) => None }).then(j => dig_count(j, "at_ms"))
+  const through_provider = own ?> { Own { session } => session.signed_in_ms, _ => None }
+  const cli = cli_folder().map(in_file).or(NoSignIn)
+  const nobody = cli ?> { NoSignIn | OnApiKey => true, _ => false }
+  const cli_last = through_cli.or(-1) > through_provider.or(-1)
+  return if cli_last && !nobody || own == Nobody { OfCli { file: cli } } else { OfProvider }
+}
+
+// ── one call
+
+/// Where a call gets its credential. It stays on its account although another one becomes the default meanwhile. `began_as`:
+/// whose the first one was, because one account of ChatGPT can be a whole workspace's.
+type CallAuth = { place: Place, began_as: Person? }
+/// The tokens that OpenAI refused, by account.
+resource RefusedTokens = memory<String>() aside
+
+fn auth_on(account: String?): CallAuth throws Trouble = { place: place_for(account) }
+/// The credential now, and None when nobody is signed in. `rejected`: the one that OpenAI just refused.
+fn credential_for(mut a: CallAuth, rejected: String?): Held? throws Trouble {
+  const held = at_place(a.place, rejected)
+  const h = held?
+  const now_ = person_of(h.cred)
+  if !goes_on_as(a.began_as.or(now_), now_) { throw another_person() }
+  a.began_as = Some(a.began_as.or(now_))
+  return Some(h)
+}
+/// Whether what came after a refusal is worth another call. An `auth` worker's is never renewed here.
+fn is_renewed(h: Held): Bool = h.source != Vault
+
+fn at_place(p: Place, rejected: String?): Held? throws Trouble {
+  let file = p.folder.map(in_file).or(NoSignIn)
+  if p.builtin {
+    const w = who()
+    w ?> {
+      OfCli { file: NoSignIn } => { return None }
+      OfCli { file: f } => { file = f }
+      OfProvider => {
+        const own = own_sign_in(rejected)
+        // The one of the `auth` worker went away since, and this is the CLI's.
+        if own.map(o => o.source) == Some(Local) { throw has_changed() }
+        return own
+      }
+    }
+  }
+  const cred = chat_sign_in(p, file)
+  const token = token_in(cred)
+  if token != None && rejected == token { RefusedTokens.set(p.account, token.or("")) }
+  const refused = token != None && RefusedTokens.get(p.account) == token
+  if !refused && !ends_within(cred, 0) { return Some({ cred, source: Local }) }
+  throw only_the_cli_renews(p, refused)
+}
+/// Not there yet: the CLI renews its own sign-in, and a program can not be started from here. Nobody else may, because OpenAI
+/// takes what renews it once. So it is over until the CLI has run.
+fn only_the_cli_renews(p: Place, refused: Bool): Trouble {
+  const how = if refused { "was refused by OpenAI" } else { "has expired, and iii can not have Codex renew it yet" }
+  return Stuck { what: "auth_expired", text: "${whose(p)} ${how}. Run Codex on this account, or sign in again, then try again." }
+}
+fn whose(p: Place): String = if p.builtin { "Codex's sign-in on this computer" } else { "The sign-in of the Codex account \"${p.account}\"" }
+fn chat_sign_in(p: Place, file: InFile): Json throws Trouble = file ?> {
+  ChatGpt { cred } => cred
+  NoSignIn => throw Stuck { what: "not_signed_in", text: "The Codex account \"${p.account}\" is not signed in. Sign it in, then try again." }
+  OnApiKey => throw Stuck { what: "not_signed_in", text: "${whose(p)} is an API key, and these models need a ChatGPT one. Sign in with ChatGPT, then try again." }
+  InKeyring => throw Stuck { what: "keyring_unreadable", text: "${whose(p)} is in this computer's keyring, where no chat can read it. Set cli_auth_credentials_store = \"file\" in Codex's config.toml, then sign in again." }
+  Unknown => throw Stuck { what: "accounts_unavailable", text: "${whose(p)} could not be read. Try again." }
+}
+
+// ── the token, for one worker
+
+/// Return the current Codex OAuth access token (null when signed out) to judge-openai only; any other caller gets provider/forbidden. Pass rejected_token after an HTTP 401 to force one refresh of a ChatGPT sign-in session. Never returns the refresh or id token.
+export fn auth_token as "auth::token"(
+  /// The access token an upstream call just rejected with HTTP 401. When it is still the current ChatGPT sign-in token, the session is refreshed once; vault and Codex CLI credentials are not. When the current sign-in is another person's, the answer is `provider/account_changed`.
+  rejected_token: String?,
+  ..
+): {
+  /// The OAuth access token for `Authorization: Bearer`; null when signed out.
+  access_token: String?,
+} metadata { internal: true } throws Refusal {
+  const who_asks = caller_name()
+  return { access_token: token_for(who_asks, rejected_token) ?> { Ok(t) => t, Err(Stuck { what, text }) => throw for_caller(what, text) } }
+}
+fn token_for(who_asks: String?, rejected: String?): String? throws Trouble {
+  if who_asks != Some("judge-openai") { throw Stuck { what: "forbidden", text: "Only judge-openai in this namespace may read the Codex access token." } }
+  let a = auth_on(None)
+  const h = credential_for(mut a, None) ?> {
+    Ok(h) => h
+    // As good as signed out, for who asks for a token.
+    Err(Stuck { what, text }) => if what == "not_signed_in" || what == "keyring_unreadable" { None } else { throw Stuck { what, text } }
+  }
+  const now_ = h?
+  const token = token_in(now_.cred)
+  const old = rejected ?> { Some(r) => r, None => { return token } }
+  // What the refused one was for would go on as somebody else.
+  if token != Some(old) && !goes_on_as(person_of_token(old), person_of_token(token.or(""))) { throw another_person() }
+  // The others cannot be renewed here, and saying so would stop this provider's own answers too.
+  if now_.source != Managed || token != Some(old) { return token }
+  const fresh = credential_for(mut a, Some(old))
+  return fresh.then(h => token_in(h.cred))
+}
+/// The name of the worker that calls, when it is one of this namespace. The engine says who calls, and never the call itself.
+fn caller_name(): String? throws Refusal {
+  const id = caller().then(c => c.worker_id).map(i => i.trim()).filter(i => i != "") ?> { Some(i) => i, None => { return None } }
+  const said = call("engine::workers::list", {}) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => throw CallerLookupFailed { why: "Could not identify the calling worker. Retry the operation." } }
+  const own = env("III_NAMESPACE").filter(n => n.trim() != "").or("default")
+  const w = said.get("workers").or(null).items().find(w => w.get("id") == Some(id)) ?> { Some(w) => w, None => { return None } }
+  const other = w.get("namespace").then(n => n.string()).map(n => n != own).or(false)
+  return if other { None } else { w.get("name").then(n => n.string()).map(n => n.trim()) }
+}

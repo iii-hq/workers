@@ -1,0 +1,84 @@
+// The unit in which a transcript is paged for a screen: one entry, or one activity run, which are assistant messages
+// that call functions, the results, and the notifications that led to them. A page never cuts inside one.
+type Block = { start: Int, end: Int, run: Bool }
+
+const NOTIFICATION_IDS = ["e_fire_", "e_notify_", "e_expire_", "e_stalespawn_", "e_claimfail_", "e_condfail_", "e_trigfired_", "e_trigexpired_", "e_trigstale_"]
+/// `trigger_fired` is in transcripts that the 0.25 harness wrote.
+const NOTIFICATION_TYPES = ["observer_fired", "trigger_fired"]
+/// The harness's wrapper, whose label is in its arguments; `agent_trigger` is its name in transcripts of 0.25.
+const WRAPPERS = ["agent_call", "agent_trigger"]
+
+fn says(origin: Map<String, Json>?, key: String): Bool = origin.then(o => o.get(key)).then(v => v.bool()).or(false)
+fn is_notification(e: SessionEntry): Bool =
+  says(e.origin, "notification") || NOTIFICATION_TYPES.any(t => says(e.origin, t)) || NOTIFICATION_IDS.any(p => e.id.starts_with(p))
+fn calls_functions(m: Message): Bool = m.content.any(b => b ?> { FunctionCall { id } => true, _ => false })
+
+fn is_run_member(e: SessionEntry): Bool = e.message ?> {
+  None => NOTIFICATION_TYPES.contains(e.custom_type.or("")) || is_notification(e)
+  Some(m) => m.role ?> {
+    Assistant => calls_functions(m)
+    FunctionResult => true
+    User => is_notification(e)
+    Custom => NOTIFICATION_TYPES.contains(m.custom_type.or("")) || is_notification(e)
+  }
+}
+
+fn blocks_of(members: Bool[]): Block[] {
+  let out: Block[] = []
+  let start: Int? = None
+  for m in members.indexed() {
+    if m.value {
+      if start == None { start = Some(m.index) }
+      continue
+    }
+    start ?> { Some(s) => out.push({ start: s, end: m.index, run: true }), None => {} }
+    start = None
+    out.push({ start: m.index, end: m.index + 1, run: false })
+  }
+  start ?> { Some(s) => out.push({ start: s, end: members.len(), run: true }), None => {} }
+  return out
+}
+
+/// Which entries of a run stay whole while it is collapsed: the last message that calls functions, the results of its calls, and the notifications.
+fn kept_in_run(run: SessionEntry[]): Bool[] {
+  let last = -1
+  for e in run.indexed() { if e.value.message.map(m => m.role == Role::Assistant && calls_functions(m)).or(false) { last = e.index } }
+  const calls = if last < 0 { [] } else {
+    run[last].message.map(m => m.content.flat_map(b => b ?> { FunctionCall { id } => [id], _ => [] })).or([])
+  }
+  return run.indexed().map(e => e.index == last || stays_in_run(e.value, calls))
+}
+fn stays_in_run(e: SessionEntry, last_calls: String[]): Bool = e.message ?> {
+  Some(m) => m.role ?> {
+    FunctionResult => last_calls.contains(m.function_call_id.or(""))
+    Assistant => false
+    _ => true
+  }
+  None => true
+}
+
+/// Without what a collapsed run does not show: arguments, results, details and thinking.
+fn elided(m: Message): Message = m.role ?> {
+  Assistant => { ..m, content: m.content.flat_map(b => b ?> {
+    Thinking { text } => []
+    FunctionCall { id, function_id, arguments } => [FunctionCall { id, function_id, arguments: Some(Some(label(function_id, arguments.or(None)))) }]
+    other => [other]
+  }) }
+  FunctionResult => { ..m, content: [], details: Some(None) }
+  _ => m
+}
+/// Of a wrapper's arguments the function that it calls and what it says about it, without the payload; of others nothing.
+fn label(function_id: String, arguments: Json?): Json {
+  if !WRAPPERS.contains(function_id) { return {} }
+  const target = arguments.then(a => a.get("function")).then(v => v.string()).filter(t => t.char_count() <= 256)
+  const about = arguments.then(a => a.get("description")).then(v => v.string()).map(d => d.chars().take(120).join(""))
+  return { function: target, description: about }
+}
+
+test "runs" {
+  expect blocks_of([false, true, true, false]) == [{ start: 0, end: 1, run: false }, { start: 1, end: 3, run: true }, { start: 3, end: 4, run: false }]
+  expect blocks_of([]) == []
+  expect blocks_of([true]) == [{ start: 0, end: 1, run: true }]
+  expect label("agent_call", Some({ function: "a::b", payload: 1, description: "x" })) == { function: "a::b", description: "x" }
+  expect label("a::b", Some({ function: "a::b" })) == {}
+}

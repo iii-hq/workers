@@ -1,0 +1,51 @@
+// The workers that provide mentions: each has a function with a `mention` in its metadata, which says what can be mentioned
+// and gives one item by its id.
+
+type MentionDetails = { function_id: String, id_field: String?, .. }
+type Mentioning = {
+  name: String,
+  /// What one is, for many: "Tickets".
+  label: String,
+  description: String?,
+  search: String,
+  /// The function that gives an agent all of an item.
+  details: MentionDetails?,
+  ..
+}
+type MentionProvider = { get: String, says: Mentioning }
+
+fn is_blank(s: String): Bool = s.trim() == ""
+fn is_complete(m: Mentioning): Bool =
+  is_mention_name(m.name) && !is_blank(m.label) && !is_blank(m.search) && m.details.filter(d => is_blank(d.function_id) || is_blank(d.id_field.or("id"))) == None
+
+/// From what `engine::functions::list` says, by name. Two with one name: the function id that comes first has it, as in the
+/// console.
+fn providers_in(said: Json): MentionProvider[] {
+  let by_name: Map<String, MentionProvider> = map()
+  for row in said.get("functions").or(null).items() {
+    const get = row.get("function_id").then(f => f.string()) ?> { Some(f) => f, None => continue }
+    const says = row.get("metadata").then(m => m.get("mention")).then(m => m.read<Mentioning>()).filter(m => is_complete(m)) ?> { Some(m) => m, None => continue }
+    if by_name.get(says.name).filter(p => p.get <= get) == None { by_name.set(says.name, { get, says }) }
+  }
+  return by_name.values()
+}
+
+type Known = { at: Int, all: MentionProvider[] }
+resource KnownProviders = memory<Known>() aside
+/// Every step of every agent asks.
+const COUNTS_FOR = 15000
+fn mention_providers(): MentionProvider[] {
+  using t = turn("mention providers") then t.give()
+  const last = KnownProviders.get("")
+  last.filter(k => uptime() - k.at < COUNTS_FOR) ?> { Some(k) => { return k.all }, None => {} }
+  const said = call("engine::functions::list", { include_internal: true }) with { timeout: 3000 } ?> {
+    Ok(v) => v
+    Err(e) => {
+      log.debug("mention providers could not be listed; keeping the last list", { code: e.code })
+      return last.map(k => k.all).or([])
+    }
+  }
+  const all = providers_in(said)
+  KnownProviders.set("", { at: uptime(), all })
+  return all
+}

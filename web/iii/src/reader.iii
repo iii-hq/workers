@@ -1,0 +1,202 @@
+// A worker that reads pages first, when the settings name one. Its answer counts in place of ours, and is not trusted further
+// than that: each address in it is checked, and only known fields of it go on.
+
+/// The time kept back for our own fetch after a pass: a quarter of the caller's, between these.
+const LEAST_RESERVE = 3000
+const MOST_RESERVE = 5000
+/// A reader with less time than this is not asked.
+const LEAST_READING = 1000
+/// So much earlier than its call ends the reader is told to answer, so that its own `timeout` arrives.
+const READER_SLACK = 300
+/// So much earlier than `timeout_ms` all ends, so that the answer arrives in time.
+const ANSWER_SLACK = 1000
+const LEAST_FETCH = 500
+const READ_ELSE = "If the earlier windows were marked page_reader: true, read again from offset 0 (with the header cache-control: no-cache to read from 0 with the plain fetch alone), since the plain fetch's offsets count another text; if they were not, add cache-control: no-cache and call again with the same offset."
+const TRUNCATED = "\n\n[Content truncated at max_bytes — the page continues beyond this point]"
+
+enum ReaderOutcome {
+  Answered { answer: FetchResponse }
+  /// Our own fetch, by `until`, with why the reader failed, when it did.
+  Own { until: Int?, error: Why? }
+}
+/// The reader last found missing, so that the log says it once.
+resource Missing = memory<String>()
+
+/// The reader's name, None without one, or why it can not be one.
+fn reader_name(): String? throws FetchError {
+  const name = config.page_reader.or("").trim()
+  if name == "" { return None }
+  if name == "web" || name.len() > 128 || !name.matches(r"^[a-zA-Z0-9][a-zA-Z0-9._\-]*$") { throw InvalidPayload { why: "Set page_reader to a plain worker name other than web, or clear it." } }
+  return Some(name)
+}
+/// Only a plain reading of a page goes there. Any header but these may be a secret for the site, and goes to the site alone.
+fn is_for_reader(p: Asked): Bool {
+  const url = web_url(p.url) ?> { Some(u) => u, None => { return false } }
+  const plain = p.method == "GET" && p.body == None && p.json == None && p.follow_redirects && !is_enriched(p)
+  const public = p.headers.keys().all(k => ["accept", "accept-language", "user-agent"].contains(k.lower())) && url.user == "" && url.password == "" && (config.page_reader_allow_query || url.query == None)
+  return (p.format == Some(Markdown) || p.format == Some(Text)) && plain && public
+}
+/// How long the reader has of the caller's time; None when that is too little to ask it.
+fn reading_time(timeout: Int): Int? = Some(timeout - min(max(timeout / 4, LEAST_RESERVE), MOST_RESERVE)).filter(ms => ms >= LEAST_READING + READER_SLACK)
+/// Whether the call comes from the reader's own work: its requests are for us, not for itself.
+fn comes_from(worker: String): Bool {
+  const c = caller() ?> { Some(c) => c, None => { return false } }
+  return is_of(worker, c.worker_name, c.function_id) || (c.parent ?> { Some(up) => is_of(worker, up.worker_name, up.function_id), None => false })
+}
+fn is_of(worker: String, name: String?, id: String?): Bool = name == Some(worker) || id.or("").starts_with("${worker}::")
+
+fn read_by_reader(p: Asked): ReaderOutcome {
+  const own = Own { until: None, error: None }
+  if config.page_reader == None || !is_for_reader(p) { return own }
+  const share = reading_time(time_for(p)) ?> { Some(ms) => ms, None => { return own } }
+  const worker = reader_name() ?> { Ok(Some(n)) => n, Ok(None) => { return own }, Err(e) => { return Own { until: None, error: Some({ error: "invalid_page_reader", message: e.message }) } } }
+  if comes_from(worker) { return own }
+  const began = uptime()
+  const url = web_url(p.url) ?> { Some(u) => u, None => { return own } }
+  // The reader never hears of an address that is refused here.
+  checked_address(url, config.allow_loopback) ?> { Ok(_) => {}, Err(e) => { return Answered { answer: failed("blocked_host", e.message) } } }
+  const within = share - (uptime() - began)
+  if within < LEAST_READING + READER_SLACK { return own }
+  return asked_reader(p, url, worker, within, began)
+}
+fn asked_reader(p: Asked, url: Web, worker: String, within: Int, began: Int): ReaderOutcome {
+  const id = "${worker}::web::fetch"
+  // A fragment stays here: no request carries it, and it can hold a secret.
+  const payload = {
+    url: url_text({ ..url, fragment: None }), format: name_of(p.format.or(Markdown)), method: "GET", timeout_ms: within - READER_SLACK, max_bytes: size_for(p),
+    headers: if p.headers.len() > 0 { Some(p.headers) } else { None }, offset: p.offset, fresh: if p.fresh && p.offset.or(0) == 0 { Some(true) } else { None },
+  }
+  const said: Told = call(id, payload) with { timeout: within } ?> {
+    Ok(j) => Reply { json: j }
+    Err(e) => NoReply { code: e.code.lower(), message: e.message }
+  }
+  said ?> {
+    Reply { json } => { reached(id) }
+    NoReply { code, message } => if code == "function_not_found" && names(message, id) {
+      missing(id, message)
+      return Own { until: None, error: Some({ error: "not_running", message: "Start the configured reader ${worker} or correct the page_reader setting." }) }
+    } else { log.warn("the page reader failed; fetching as usual", { reader: id, code, message }) }
+  }
+  const late = said ?> { NoReply { code } => code == "timeout", _ => false }
+  const reply = said ?> { Reply { json } => json, _ => null }
+  const passed = reply.get("pass") == Some(true)
+  const error = said ?> {
+    NoReply => Some(Why { error: if late { "timeout" } else { "failed" }, message: if late { "the page reader did not answer in time" } else { "the call to the page reader failed" } })
+    Reply => {
+      const answer = taken(reply, size_for(p), began + time_for(p) - ANSWER_SLACK)
+      if answer != None { return Answered { answer: onward(answer.or({}), p.offset) } }
+      if passed { None } else { Some(said_why(reply).or({ error: "failed", message: "the page reader's answer was not usable" })) }
+    }
+  }
+  // Our offsets count in another text than the reader's, so a later window of its text can not come from us.
+  if !passed && p.offset.or(0) > 0 {
+    return Answered { answer: if late { failed("timeout", "the page reader did not answer in time (raise timeout_ms). Call again with the same offset; if it is late again: ${READ_ELSE}") } else { failed("transport_error", "the page reader did not read this window. ${READ_ELSE}") } }
+  }
+  const until = began + time_for(p) - ANSWER_SLACK
+  if until - uptime() < LEAST_FETCH { return Answered { answer: { ..failed("timeout", "request timed out after ${time_for(p)}ms (raise timeout_ms)"), reader_error: error } } }
+  return Own { until: Some(until), error }
+}
+enum Told {
+  Reply { json: Json }
+  NoReply { code: String, message: String }
+}
+/// Whether the engine's message is about this function, and not about one whose id only ends like it.
+fn names(message: String, id: String): Bool = message.split_match(r"[\s'\x22`]+").any(w => w.replace_match(r"[.,:;]+$", "") == id)
+fn missing(id: String, why: String) {
+  if Missing.get("reader") == Some(id) { return }
+  log.warn("no worker serves the page reader; fetching as usual", { reader: id, engine: why })
+  Missing.set("reader", id)
+}
+fn reached(id: String) {
+  if Missing.get("reader") == Some(id) { log.info("the page reader answers again", { reader: id }) }
+  Missing.delete("reader")
+}
+/// A place to read on from only where one was asked for, and only further on.
+fn onward(a: FetchResponse, offset: Int?): FetchResponse {
+  const next = a.next_offset.or(None)
+  return if offset != None && next.or(0) > offset.or(0) { a } else { { ..a, next_offset: None } }
+}
+
+type ReaderSuccess = { status: Int, status_text: String?, body: String, content_type: String?, transformed: String?, bytes_truncated: Bool?, redirect_chain: String[]?, final_url: String?, next_offset: Whole?, reader: Json?, .. }
+type ReaderFailure = { error: String, message: String?, .. }
+/// The reader's reply as our answer, or None for a pass and for what is no answer.
+fn taken(reply: Json, most: Int, until: Int): FetchResponse? {
+  if reply.get("pass") == Some(true) { return None }
+  if reply.get("ok") == Some(false) {
+    const f = reply.read<ReaderFailure>()?
+    return if f.error == "timeout" { Some(failed("timeout", f.message.map(m => short(m, 256)).or("the page reader is still reading: call again"))) } else { None }
+  }
+  const s = reply.read<ReaderSuccess>().filter(s => reply.get("ok") == Some(true) && s.status >= 100 && s.status < 600) ?> {
+    Some(s) => s
+    None => { log.warn("the page reader's reply is no answer of web::fetch; fetching as usual", { why: reply.misread<ReaderSuccess>() }); return None }
+  }
+  for to in s.redirect_chain.or([]).concat([s.final_url].compact()).indexed() {
+    if uptime() > until { return Some(failed("timeout", "Timed out checking page reader destinations.")) }
+    const good = to.index <= 20 && to.value.char_count() <= 2048 && (web_url(to.value) ?> { Some(u) => checked_address(u, config.allow_loopback) ?> { Ok(_) => true, Err(_) => false }, None => false })
+    if !good || s.redirect_chain.or([]).len() > 20 { return Some(failed("blocked_host", "The page reader reported a destination Web could not verify.")) }
+  }
+  return Some(from_reader(s, most))
+}
+fn from_reader(s: ReaderSuccess, most: Int): FetchResponse {
+  const b = held(s.body, most)
+  const none_of_the_site: Map<String, String> = map()
+  const way = s.redirect_chain.or([]).len() > 0
+  return {
+    ok: true, status: s.status, status_text: s.status_text.map(t => short(t, 256)).or(reason(s.status)),
+    // The reader's answer is not the site's, so there are no headers of the site.
+    headers: none_of_the_site,
+    body: b.text, response_format: "text", bytes_truncated: b.cut || s.bytes_truncated.or(false) || s.next_offset != None, page_reader: true,
+    content_type: Some(short(media_type(s.content_type), 256)).filter(t => t != ""),
+    transformed: s.transformed.filter(t => t == "markdown" || t == "text"),
+    next_offset: if b.cut || s.next_offset == None { None } else { Some(s.next_offset) },
+    reader: s.reader.then(r => account(r)).then(r => fitted(r, max(most - b.text.len(), 0))),
+    redirect_chain: if way { s.redirect_chain } else { None }, final_url: if way { s.final_url } else { None },
+  }
+}
+/// A body of `most` bytes at most, with the note in them. One character is always whole.
+fn held(body: String, most: Int): { text: String, cut: Bool } {
+  if body.len() <= most || body.char_count() < 2 { return { text: body, cut: false } }
+  const note = if most > TRUNCATED.len() { TRUNCATED } else { "" }
+  const text = body.take(most - note.len())
+  return if text == "" { { text: short(body, 1), cut: true } } else { { text: "${text}${note}", cut: true } }
+}
+fn short(t: String, most: Int): String = if t.len() <= most { t } else { t.take(most * 4).chars().take(most).join("") }
+
+/// What a reader says of what it read.
+type Account = { kind: String?, site: String?, author: String?, published: String?, duration_seconds: Json?, complete: Bool?, paywalled: Bool?, warnings: String[]? }
+fn account(r: Json): Json? {
+  const a = Account {
+    kind: said_text(r, "kind"), site: said_text(r, "site"), author: said_text(r, "author"), published: said_text(r, "published"),
+    duration_seconds: r.get("duration_seconds").filter(d => d.float().or(-1.0) >= 0.0),
+    complete: r.get("complete").then(b => b.bool()), paywalled: r.get("paywalled").then(b => b.bool()),
+    warnings: r.get("warnings") ?> { Some(List(l)) => Some(l.map(w => w.string()).compact().take(20).map(w => short(w, 1024))), _ => None },
+  }
+  const j: Json = a
+  return if j.text() == "{}" { None } else { Some(j) }
+}
+fn said_text(r: Json, name: String): String? = r.get(name).then(t => t.string()).map(t => short(t, 256))
+/// Whole where it fits, else without its warnings, else not at all.
+fn fitted(r: Json, room: Int): Json? {
+  if r.text().len() <= room { return Some(r) }
+  const quiet: Json = { warnings: [] }
+  const less = if r.get("warnings") != None { quiet.over(r) } else { r }
+  return if less.text().len() <= room { Some(less) } else { None }
+}
+fn said_why(reply: Json): Why? {
+  if reply.get("ok") != Some(false) { return None }
+  const f = reply.read<ReaderFailure>()?
+  return if f.error == "" || f.error == "timeout" { None } else { Some({ error: short(f.error, 64), message: short(f.message.or(""), 256) }) }
+}
+
+test "a reader's reply as an answer" {
+  const wide: Json = { ok: true, status: 200, body: "0123456789", next_offset: 5, reader: { kind: "article", other: 1, warnings: ["w", 2] }, headers: { "set-cookie": "x" } }
+  const a = taken(wide, 200, uptime() + 1000).or({})
+  expect a.body == Some("0123456789") && a.bytes_truncated == Some(true) && a.next_offset == Some(Some(5)) && a.headers.or(map()).len() == 0
+  expect a.reader == Some({ kind: "article", warnings: ["w"] })
+  expect taken(wide, 4, uptime() + 1000).then(x => x.body) == Some("0123")
+  expect taken({ pass: true }, 4, uptime()) == None
+  expect taken({ ok: true, status: 200, body: "x", final_url: "http://10.0.0.1/" }, 99, uptime() + 1000).then(x => x.error) == Some("blocked_host")
+  expect taken({ ok: false, error: "timeout" }, 9, uptime()).then(x => x.message) == Some("the page reader is still reading: call again")
+  expect said_why({ ok: false, error: "nope" }) == Some({ error: "nope", message: "" })
+  expect reading_time(30000) == Some(25000) && reading_time(4300) == Some(1300) && reading_time(4299) == None
+}

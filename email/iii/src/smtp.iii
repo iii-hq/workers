@@ -1,0 +1,154 @@
+// SMTP: says hello, makes the line secret, logs in and hands a letter over.
+
+/// The mail servers of the accounts, which the settings name: where they speak without TLS, or start without it.
+resource PlainServers = tcp(env "EMAIL_SMTP_HOSTS", "*")
+
+enum SmtpError {
+  Network { why: String } says "network error: ${why}"
+  Unreached { why: String } says "Connection error: ${why}"
+  /// The server said no.
+  No { code: Int, why: String } says "${if code < 500 { "transient" } else { "permanent" }} error (${code}): ${why}"
+  /// What the server says is no SMTP.
+  Strange { why: String } says "response error: ${why}"
+  /// This side can not go on.
+  Ours { why: String } says "internal client error: ${why}"
+  /// The server wants to go on about a token that it does not take.
+  TokenChallenge
+}
+type SmtpReply = { code: Int, lines: String[] }
+/// `within`: for each step, in milliseconds.
+type SmtpLine = { c: Connection, within: Int }
+
+/// Hands the letter over. The first line of what the server says to it.
+fn hand_over(s: SmtpConfig, who: Credential, l: Letter, within: Int): Attempt<String> {
+  return handed_over(s, who, l, within) ?> {
+    Ok(said) => Done { value: said }
+    Err(TokenChallenge) => Refused { why: fault_text("E620", "smtp XOAUTH2 login refused: the server answered with an error challenge") }
+    Err(No { code, why }) if who.is_token && (code == 534 || code == 535) => Refused { why: fault_text("E620", "smtp send failed: permanent error (${code}): ${why}") }
+    Err(e) => Hopeless { why: fault_text("E620", "smtp send failed: ${e.message}") }
+  }
+}
+fn handed_over(s: SmtpConfig, who: Credential, l: Letter, within: Int): String throws SmtpError {
+  const host = s.host
+  const c = PlainServers.connect("${host}:${int(s.port)}", within) ?> { Ok(c) => c, Err(Unreachable { address: _, why }) => throw Unreached { why }, Err(Disconnected { why }) => throw Unreached { why }, Err(NoAnswer) => throw Unreached { why: "timed out" } }
+  using open = c then open.close()
+  const line = SmtpLine { c, within }
+  reply_of(line)
+  let can = hello(line)
+  if s.starttls.or(true) {
+    if !can.contains("STARTTLS") { throw Ours { why: "STARTTLS is not supported on this server" } }
+    asked(line, "STARTTLS")
+    c.secure(host, within) ?> { Ok(_) => {}, Err(Unreachable { address: _, why }) => throw Unreached { why }, Err(Disconnected { why }) => throw Unreached { why }, Err(NoAnswer) => throw Unreached { why: "timed out" } }
+    can = hello(line)
+  }
+  log_in(line, can, who)
+  const said = sent_letter(line, can, l)
+  asked(line, "QUIT") ?> { Ok(_) => {}, Err(_) => {} }
+  return said
+}
+/// What the server can do.
+fn hello(line: SmtpLine): String[] throws SmtpError = asked(line, "EHLO [127.0.0.1]").lines.skip(1).map(l => l.trim().upper())
+fn log_in(line: SmtpLine, can: String[], who: Credential) throws SmtpError {
+  const ways = can.find(c => c.starts_with("AUTH ") || c.starts_with("AUTH=")).map(c => c.slice(5, c.len()).split(" ")).or([])
+  if who.is_token {
+    if !ways.contains("XOAUTH2") { throw Ours { why: "No compatible authentication mechanism was found" } }
+    if asked(line, "AUTH XOAUTH2 ${token_words(who).bytes().base64()}").code == 334 { throw TokenChallenge }
+    return
+  }
+  if ways.contains("PLAIN") {
+    if asked(line, "AUTH PLAIN ${"\u{0}${who.username}\u{0}${who.secret}".bytes().base64()}").code == 334 { throw Ours { why: "This mechanism does not expect a challenge" } }
+    return
+  }
+  if !ways.contains("LOGIN") { throw Ours { why: "No compatible authentication mechanism was found" } }
+  let said = asked(line, "AUTH LOGIN")
+  for i in 0..10 {
+    if said.code != 334 { return }
+    const wants = said.lines.first().or("").trim().from_base64().then(b => b.text()).or("").lower()
+    const words = if wants.contains("user") { who.username } else if wants.contains("password") { who.secret } else { throw Ours { why: "Unrecognized challenge" } }
+    said = asked(line, words.bytes().base64())
+  }
+  throw Strange { why: "Unexpected number of challenges" }
+}
+fn sent_letter(line: SmtpLine, can: String[], l: Letter): String throws SmtpError {
+  const readers = l.to.concat(l.cc).concat(l.bcc).map(b => b.address)
+  const all = written(l, now())
+  let extra = ""
+  if [l.from.address].concat(readers).any(a => !is_ascii(a)) {
+    if !can.contains("SMTPUTF8") { throw Ours { why: "Envelope contains non-ascii chars but server does not support SMTPUTF8" } }
+    extra += " SMTPUTF8"
+  }
+  if !is_ascii(all) {
+    if !can.contains("8BITMIME") { throw Ours { why: "Message contains non-ascii chars but server does not support 8BITMIME" } }
+    extra += " BODY=8BITMIME"
+  }
+  asked(line, "MAIL FROM:<${l.from.address}>${extra}")
+  for r in readers { asked(line, "RCPT TO:<${r}>") }
+  if asked(line, "DATA").code != 354 { throw Strange { why: "the server does not wait for the letter" } }
+  // A line that starts with a point gets another one, for a point alone is the end.
+  const body = all.replace("\r\n.", "\r\n..")
+  const said = asked(line, "${if body.ends_with("\r\n") { body } else { "${body}\r\n" }}.")
+  return said.lines.first().or("${said.code}")
+}
+fn is_ascii(s: String): Bool = !s.matches(r"[^\x00-\x7f]")
+
+fn asked(line: SmtpLine, words: String): SmtpReply throws SmtpError {
+  line.c.write_text("${words}\r\n", line.within) ?> { Ok(_) => {}, Err(NoAnswer) => throw Network { why: "timed out" }, Err(Disconnected { why }) => throw Network { why }, Err(Unreachable { address: _, why }) => throw Network { why } }
+  return reply_of(line)
+}
+/// All lines of an answer. One that says no is an error.
+fn reply_of(line: SmtpLine): SmtpReply throws SmtpError {
+  let lines: String[] = []
+  while lines.len() < 1000 {
+    const raw = line.c.read_until("\n".bytes(), most: 65536, within: line.within) ?> { Ok(b) => b, Err(NoAnswer) => throw Network { why: "timed out" }, Err(Disconnected { why }) => throw Network { why }, Err(Unreachable { address: _, why }) => throw Network { why } }
+    const m = raw.text().or("").find_match(r"^(?<code>[2-5][0-5]\d)(?<more>[ -])?(?<said>[^\r\n]*)\r?\n$") ?> { Some(m) => m, None => throw Strange { why: if raw.len() == 0 { "incomplete response" } else { "the server does not speak SMTP" } } }
+    lines.push(m.said)
+    if m.more == Some("-") { continue }
+    const code = m.code.int().or(0)
+    if code >= 400 { throw No { code, why: lines.join(" ") } }
+    return { code, lines }
+  }
+  throw Strange { why: "SMTP response too large" }
+}
+
+/// Send an email via the account's SMTP transport; provide `html`, `text` or both. The SMTP login comes from the account's `smtp.username` / `smtp.password` configuration, else from `auth::get_token` under provider key `email::<account>` (a password, or an OAuth access token sent with XOAUTH2).
+export fn send(
+  account: String,
+  to: String[],
+  cc: String[] = [],
+  bcc: String[] = [],
+  subject: String,
+  html: String?,
+  text: String?,
+  reply_to: String?,
+  in_reply_to: String?,
+  references: String[] = [],
+  attachments: Attachment[] = [],
+  ..
+): { message_id: String } throws Failed {
+  const c = settings()
+  if to.is_empty() { throw fault("E601", "at least one recipient required in `to`") }
+  if html == None && text == None { throw fault("E604", "provide at least one of `html` or `text`") }
+  const count = to.len() + cc.len() + bcc.len()
+  if count > most_recipients(c) { throw fault("E602", "recipient count ${count} exceeds max ${most_recipients(c)}") }
+  const a = account_of(c, account)
+  const s = smtp_of(c, account)
+  for f in attachments {
+    const size = f.source ?> { Base64 { data } => data.len() * 3 / 4 }
+    if size > most_bytes(c) { throw fault("E605", "attachment `${f.filename}` exceeds max ${most_bytes(c)} bytes") }
+  }
+  const l = letter_of(a.from, to, cc, bcc, reply_to, subject, in_reply_to, references, html, text, attachments)
+  const said = logged_in(account, "smtp", "E620", configured(s.username, s.password), s.username, who => send_as(who, s, l, send_within(c)))
+  return { message_id: said }
+}
+fn send_as(who: Credential, s: SmtpConfig, l: Letter, within: Int): Attempt<String> {
+  // Without TLS everybody in between would read the token. A password goes there as before.
+  if who.is_token && !s.starttls.or(true) { return Hopeless { why: fault_text("E615", "an OAuth access token is not sent over plain SMTP; set smtp.starttls: true") } }
+  return hand_over(s, who, l, within)
+}
+fn letter_of(from: String, to: String[], cc: String[], bcc: String[], reply_to: String?, subject: String, in_reply_to: String?, references: String[], html: String?, text: String?, files: Attachment[]): Letter throws Failed {
+  return {
+    from: mailbox("from", from), to: to.map(t => mailbox("to", t)), cc: cc.map(t => mailbox("cc", t)), bcc: bcc.map(t => mailbox("bcc", t)),
+    reply_to: reply_to ?> { Some(r) => Some(mailbox("reply_to", r)), None => None },
+    subject, in_reply_to, references, html, text, files: files.map(f => file_part(f)),
+  }
+}

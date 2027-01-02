@@ -1,0 +1,72 @@
+// Why something was refused: a code that a program can act on, and words that a person can read.
+
+enum Refusal {
+  /// No such canvas, screen, note, round or file.
+  NotFound "not_found" { why: String } says "${why}"
+  /// The request says something that can't be: the message says what.
+  Bad "bad_request" { why: String } says "${why}"
+  /// Past a limit, in bytes, characters or pieces.
+  TooBig "too_big" { why: String } says "${why}"
+  /// Bytes that are no page and no picture this worker keeps.
+  Unsupported "unsupported" { why: String } says "${why}"
+  /// Not for this caller.
+  Forbidden "forbidden" { why: String } says "${why}"
+  /// Somebody changed the screen since the caller read it.
+  ChangedMeanwhile "changed_meanwhile" { why: String } says "${why}"
+  /// The text to replace isn't there once.
+  NotOnce "not_once" { why: String } says "${why}"
+  /// A round is being drawn, and this has to wait for its end.
+  RoundOpen "round_open" { why: String } says "${why}"
+  /// Notes wait to be read before anything else begins.
+  NotesWait "notes_wait" { why: String } says "${why}"
+  /// The round has notes without an answer. Asked again, it closes.
+  Unanswered "unanswered" { why: String } says "${why}"
+  /// The canvas was given to another conversation.
+  NotYours "not_yours" { why: String } says "${why}"
+  /// The bytes of an old round were dropped.
+  Dropped "dropped" { why: String } says "${why}"
+  /// `canvas.json` can't be read.
+  Broken "broken_canvas" { why: String } says "${why}"
+  /// The machine's disk said no.
+  NoDisk "disk" { why: String } says "the engine's machine can't write to its disk (${why}). Nothing was kept: make room there, and try again"
+  /// Another worker this needs isn't here, or failed.
+  Offline "offline" { why: String } says "${why}"
+  /// Try again soon.
+  TryAgain "busy" { why: String } says "${why}"
+  /// A page was drawn and couldn't be measured. It stays in this worker.
+  Unmeasured "measure_failed" { why: String } says "${why}"
+  /// No timezone has this name. As `cron` says it.
+  NoTimezone "INVALID_TIMEZONE" { why: String } says "${why}"
+}
+fn too_old(): Refusal = Dropped { why: "this version is too old: only what it said is kept, not how it looked" }
+/// A text as it is shown in an error.
+fn quote(s: String): String {
+  const j: Json = s
+  return j.text()
+}
+/// Why, without the code.
+fn words_of_refusal(r: Refusal): String {
+  const j: Json = r
+  return fields_of(j).values().first().then(v => v.get("why")).then(w => w.string()).or("")
+}
+/// A refusal by its code.
+fn refusal_with(code: String, why: String): Refusal = code ?> {
+  "not_found" => NotFound { why }
+  "bad_request" => Bad { why }
+  "too_big" => TooBig { why }
+  "unsupported" => Unsupported { why }
+  "changed_meanwhile" => ChangedMeanwhile { why }
+  "not_once" => NotOnce { why }
+  "round_open" => RoundOpen { why }
+  "notes_wait" => NotesWait { why }
+  "unanswered" => Unanswered { why }
+  "not_yours" => NotYours { why }
+  "dropped" => Dropped { why }
+  "broken_canvas" => Broken { why }
+  "disk" => NoDisk { why }
+  "offline" => Offline { why }
+  "busy" => TryAgain { why }
+  "measure_failed" => Unmeasured { why }
+  "INVALID_TIMEZONE" => NoTimezone { why }
+  _ => Forbidden { why }
+}

@@ -1,0 +1,89 @@
+// JSON as Rust writes it, and text that may be none.
+
+/// A value has one text: without spaces, and the names of an object in their order.
+fn written(j: Json): String throws Never = j ?> {
+  Object(all) => "{${all.entries().map(e => "${quoted(e.key)}:${written(e.value)}").join(",")}}"
+  List(all) => "[${all.map(x => written(x)).join(",")}]"
+  Text(s) => quoted(s)
+  Int(_) | Float(_) => number_text(j)
+  _ => j.text()
+}
+fn quoted(s: String): String {
+  const j: Json = s
+  return j.text()
+}
+/// `1.0` stays apart from `1`, as two kinds of numbers.
+fn number_text(j: Json): String = if is_whole(j) { j.text() } else { float_text(j.float().or(0.0)) }
+/// A whole number that fits into 64 bits, with a sign or without.
+fn is_whole(j: Json): Bool {
+  const t = j.text()
+  return t.matches(r"^-?\d+$") && t != "-0" && t.decimal().map(d => fits(d)).or(false)
+}
+fn fits(d: Decimal): Bool = d >= "-9223372036854775808".decimal().or(0) && d <= "18446744073709551615".decimal().or(0)
+/// As Rust writes it: an exponent without a plus or a zero before it, and none down to a hundred-thousandth.
+fn float_text(x: Float): String {
+  const t = "${x}"
+  if !t.contains("e") { return if t.contains(".") { t } else { "${t}.0" } }
+  const digits = t.before("e").replace(".", "")
+  if t.ends_with("e-05") { return if digits.starts_with("-") { "-0.0000${digits.slice(1, digits.len())}" } else { "0.0000${digits}" } }
+  return "${t.before("e")}e${t.after("e").replace("+", "").replace("-0", "-")}"
+}
+/// The same value, whatever the order of its names.
+fn is_same(a: Json, b: Json): Bool = written(a) == written(b)
+
+// What others send as JSON is looked at before it is read: `json()` of the library also takes a text that is none, or that was
+// cut off. The same file is in all judges that read such a text.
+
+const JSON_PIECES = "\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"|-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false|null|[{}\\[\\],:]|[ \\t\\r\\n]+"
+enum Next { Value, FirstValue, Name, FirstName, Colon, End }
+/// `twins`: an object has a name twice.
+type Looked = { whole: Bool, twins: Bool }
+fn look_at(text: String): Looked {
+  const none = Looked { whole: false, twins: false }
+  const all = text.match_all(JSON_PIECES).map(m => m.text)
+  if all.map(p => p.len()).sum() != text.len() { return none }
+  let open: { end: String, names: Map<String, Bool> }[] = []
+  let next = Value
+  let twins = false
+  for piece in all.map(p => p.trim()).filter(p => p != "") {
+    const inside = open.last()
+    if piece == "}" || piece == "]" {
+      if inside.map(i => i.end != piece).or(true) || !(next == End || next == FirstName || next == FirstValue) { return none }
+      open.pop()
+      next = End
+    } else if piece == "," {
+      if next != End { return none }
+      next = inside ?> { Some(i) => if i.end == "}" { Name } else { Value }, None => { return none } }
+    } else if piece == ":" {
+      if next != Colon { return none }
+      next = Value
+    } else if next == Name || next == FirstName {
+      if !piece.starts_with("\"") { return none }
+      if inside.map(i => i.names.has(piece)).or(false) { twins = true }
+      open[open.len() - 1].names.set(piece, true)
+      next = Colon
+    } else if next == Value || next == FirstValue {
+      if piece == "{" { open.push({ end: "}", names: map() }) } else if piece == "[" { open.push({ end: "]", names: map() }) }
+      next = if piece == "{" { FirstName } else if piece == "[" { FirstValue } else { End }
+    } else {
+      return none
+    }
+  }
+  return { whole: next == End && open.is_empty(), twins }
+}
+/// None when it is no JSON.
+fn json_of(text: String): Json? = if look_at(text).whole { text.json() } else { None }
+/// An answer, in which a name that is there twice would leave open what was meant.
+fn reply_of(body: Bytes): Json? {
+  const text = body.text()?
+  const l = look_at(text)
+  return if l.whole && !l.twins { text.json() } else { None }
+}
+
+test "a text that was cut off is no JSON" {
+  const whole = "{\"a\": [1, -2.5e3, {}], \"b\\\"\": {\"a\": null}, \"d\": []}"
+  expect look_at(whole) == { whole: true, twins: false }
+  for n in 0..whole.len() { expect !look_at(whole.slice(0, n)).whole }
+  for bad in ["{\"a\":1,}", "[1 2]", "<html>", "busy", "{a:1}", "{\"a\":tru}", "01", "\"\\q\"", "[1}", "1,2"] { expect !look_at(bad).whole }
+  expect look_at("{\"a\":1,\"b\":{\"a\":1,\"a\":2}}") == { whole: true, twins: true }
+}

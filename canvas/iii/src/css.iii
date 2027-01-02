@@ -1,0 +1,109 @@
+// The addresses in a style: `url(..)` and `@import`. All else of it is copied as it was written.
+
+const CSS_TOKENS = r"(?i)/\*[\s\S]*?(?:\*/|$)|\x22(?:[^\x22\\\n]|\\[\s\S])*\x22?|'(?:[^'\\\n]|\\[\s\S])*'?|\\[\s\S]?|@(?:import|namespace|charset)(?:\x22(?:[^\x22\\\n]|\\[\s\S])*\x22?|'(?:[^'\\\n]|\\[\s\S])*'?|/\*[\s\S]*?\*/|\((?:[^)\x22'\\]|\x22(?:[^\x22\\\n]|\\[\s\S])*\x22?|'(?:[^'\\\n]|\\[\s\S])*'?|\\[\s\S])*\)|\\[\s\S]|[^;{}\x22'\\(])*;?|url\(\s*(?:\x22(?:[^\x22\\\n]|\\[\s\S])*\x22|'(?:[^'\\\n]|\\[\s\S])*'|(?:[^\s\x22'()\\]|\\[\s\S])*)\s*\)|[\w\-\x{80}-\x{10ffff}]+"
+
+/// What an address is for, which decides what can take its place.
+enum Use {
+  /// A picture, a poster, a `url()` in a style, the file of a font.
+  Picture
+  /// Video, sound, captions.
+  Media
+  Style
+  Script
+  /// A page or a plugin in the page: the seal shows none.
+  Frame
+  Icon
+  /// Where a press goes.
+  Anchor
+  /// Something to do ahead of time, or elsewhere.
+  Hint
+}
+/// What becomes of an address.
+enum Turned {
+  Keep
+  Address { to: String }
+  /// Of a style or a script: what it says, in the page itself.
+  Inside { text: String }
+  Drop
+}
+
+/// What a text in quotes or a bare address says, its escapes read.
+fn css_text(s: String): String {
+  const inner = if s.matches(r"^[\x22']") { s.slice(1, if s.len() > 1 && s.ends_with(s.slice(0, 1)) { s.len() - 1 } else { s.len() }) } else { s }
+  if !inner.contains("\\") { return inner }
+  return inner.replace_match(r"\\(?:(?<hex>[0-9a-fA-F]{1,6})[ \n\t]?|[\s\S]?)", m => {
+    if m.hex != None { return letter_of(m.hex.or("").int_of(16).or(0)) }
+    const plain = m.text.slice(1, m.text.len())
+    return if plain == "\n" { "" } else { plain }
+  })
+}
+fn letter_of(code: Int): String = if code == 0 || code > 0x10ffff || code >= 0xd800 && code < 0xe000 { "\u{fffd}" } else { code.char() }
+fn as_url(address: String): String = "url(\"${address.replace("\\", "\\\\").replace("\"", "\\\"").replace_match(r"[\n\r\x0c]", m => "\\a ")}\")"
+
+/// A style with what `turn` makes of each address in it, in the order in which they stand.
+fn rewrite_css(mut job: Job, style: String, base: String): String {
+  let out: String[] = []
+  let at = 0
+  for m in style.match_all(CSS_TOKENS) {
+    const low = m.text.slice(0, min(8, m.text.len())).lower()
+    const now = if low.starts_with("url(") {
+      const said = m.text.slice(4, m.text.len() - 1).trim()
+      turn_of(mut job, base, Picture, css_text(said)) ?> { Address { to } => as_url(to), _ => m.text }
+    } else if low.starts_with("@import") {
+      imported(mut job, m.text, base)
+    } else {
+      continue
+    }
+    out.push(style.slice(at, m.start))
+    out.push(now)
+    at = m.start + m.text.len()
+  }
+  out.push(style.slice(at, style.len()))
+  return out.join("")
+}
+fn imported(mut job: Job, text: String, base: String): String throws Never {
+  const said = text.slice(7, text.len()).replace_match(r";+$", m => "").trim()
+  const m = said.find_match(r"(?i)^(?:url\(\s*(\x22(?:[^\x22\\\n]|\\[\s\S])*\x22|'(?:[^'\\\n]|\\[\s\S])*'|(?:[^\s\x22'()\\]|\\[\s\S])*)\s*\)|\x22(?:[^\x22\\\n]|\\[\s\S])*\x22?|'(?:[^'\\\n]|\\[\s\S])*'?)") ?> { Some(m) => m, None => { return text } }
+  if text.slice(7, 8).matches(r"[\w\-\x{80}-\x{10ffff}]") { return text }
+  const address = if m.text.lower().starts_with("url(") { css_text(m.text.slice(4, m.text.len() - 1).trim()) } else { css_text(m.text) }
+  const rest = said.slice(m.text.len(), said.len())
+  return turn_of(mut job, base, Style, address) ?> {
+    Keep => text
+    Drop => ""
+    Address { to } => "@import ${as_url(to)}${rest};"
+    Inside { text } => under(rest.trim(), text)
+  }
+}
+/// A style under what its import asked for: a layer, a support, a medium.
+fn under(condition: String, style: String): String {
+  let rest = condition
+  let around: String[] = []
+  const layer = rest.find_match(r"(?i)^layer(?:\(([^)]*)\)?|(?:[^\w\-\x{80}-\x{10ffff}(]|$))")
+  layer ?> {
+    Some(m) => {
+      const name = if m.text.lower().starts_with("layer(") { m.text.slice(6, m.text.len()).replace(")", "") } else { "" }
+      around.push(if name == "" { "@layer" } else { "@layer ${name}" })
+      rest = rest.slice(if m.text.lower().starts_with("layer(") { m.text.len() } else { 5 }, rest.len()).trim_start()
+    }
+    None => {}
+  }
+  if rest.lower().starts_with("supports(") {
+    const end = closing(rest, 8)
+    around.push("@supports ${rest.slice(8, end)}")
+    rest = rest.slice(end, rest.len()).trim_start()
+  }
+  if rest != "" { around.push("@media ${rest}") }
+  return "${around.map(a => "${a}{").join("")}${style}${"}".repeat(around.len())}"
+}
+/// Just after the bracket that closes the one at `from`.
+fn closing(text: String, from: Int): Int {
+  let depth = 0
+  for i in from..text.len() {
+    if text.byte(i) == 40 { depth += 1 }
+    if text.byte(i) == 41 {
+      depth -= 1
+      if depth == 0 { return i + 1 }
+    }
+  }
+  return text.len()
+}

@@ -1,0 +1,14 @@
+iii: v1
+name: provider-xai
+language: iii
+edition: 1
+functions: provider::xai
+license: Apache-2.0
+tags: [llm, xai, grok, chat-completions, provider]
+description: xAI Chat Completions provider worker; implements provider::xai::stream and provider::xai::refresh_models behind llm-router.
+scripts:
+  build: iiic build .
+  start: ./build/provider-xai
+dependencies:
+  state: "latest"
+  llm-router: "latest"

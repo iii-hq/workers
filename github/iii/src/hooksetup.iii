@@ -1,0 +1,234 @@
+// What webhooks need, as one list for the page and for agents: the tunnel worker, the program it runs (or, with OpenTunnel, the
+// provider), and the http worker's listener for webhooks. Nothing here installs anything.
+
+const LISTENER_PORT = 3112
+/// Shown when the tunnel can not say where to get it.
+const CLOUDFLARED_URL = "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
+
+type PortNumber = Int where it >= 0 && it <= 65535
+enum CheckState {
+  /// Satisfied.
+  Fine "ok"
+  /// Definitely missing; `fix` says how to satisfy it.
+  Missing "missing"
+  /// Waits for an earlier check.
+  Blocked "blocked"
+  /// Could not be verified (older worker version, transient error).
+  Unknown "unknown"
+}
+enum SetupFix by "kind" {
+  /// Install a worker with compose::add; the GitHub page asks first.
+  InstallWorker "install_worker" { worker: String, command: String }
+  /// Update a worker to a version that supports this check.
+  UpdateWorker "update_worker" { worker: String, command: String }
+  /// Install software outside iii; nothing is downloaded for you.
+  OpenUrl "open_url" { url: String }
+  /// github::setup::enable-http-listener turns the restricted listener on.
+  EnableHttpListener "enable_http_listener" { port: PortNumber }
+}
+type SetupCheck = {
+  /// tunnel | cloudflared | tunnel_provider | http_listener
+  id: String,
+  title: String,
+  state: CheckState,
+  detail: String,
+  fix: SetupFix?,
+}
+type SetupStatus = {
+  /// `webhooks.enabled` in the live configuration.
+  enabled: Bool,
+  /// Webhook storage is open in this process (it opens at startup only).
+  active: Bool,
+  /// Every prerequisite is satisfied.
+  ready: Bool,
+  /// `enabled` differs from what this process started with: restart the github worker to apply it.
+  restart_required: Bool,
+  checks: SetupCheck[],
+  /// Why webhook storage failed to open at startup while enabled; restarting will not help until this is fixed.
+  storage_error: String?,
+}
+
+/// Checklist of PR webhook prerequisites (tunnel worker, cloudflared binary, http webhook listener), whether webhooks are enabled/active, and how to fix each missing item. Read-only; never installs anything.
+export fn setup_webhooks_status as "setup::webhooks-status"(): SetupStatus metadata { title: "See what webhooks still need" } = setup_status()
+/// Turn on the http worker's restricted webhook listener (127.0.0.1, default port 3112) that tunnel forwards GitHub deliveries to. Returns the updated checklist.
+export fn setup_enable_http_listener as "setup::enable-http-listener"(
+  /// Restricted listener port; defaults to tunnel's target, 3112.
+  port: PortNumber?,
+): SetupStatus metadata { title: "Turn on the listener for webhooks" } throws GhError = enable_listener(port) ?> { Ok(s) => s, Err(e) => throw handler_error(e.message) }
+/// Set webhooks.enabled. Enabling is refused until every prerequisite is verified; the github worker must restart to apply (restart_required).
+export fn setup_enable_webhooks as "setup::enable-webhooks"(
+  /// Enabling requires every prerequisite; disabling never does.
+  enabled: Bool,
+): SetupStatus metadata { title: "Turn webhooks on or off" } throws GhError = enable_hooks(enabled) ?> { Ok(s) => s, Err(e) => throw handler_error(e.message) }
+
+fn setup_status(): SetupStatus {
+  const live = settings_hooks()
+  const t = probe_tunnel(live.tunnel_id)
+  const checks = [tunnel_check(t), provider_check(t), listener_check(probe_http())]
+  return {
+    enabled: live.enabled, active: is_open(), ready: checks.all(c => c.state == Fine), restart_required: live.enabled != is_open(), checks,
+    storage_error: if live.enabled && !is_open() { NotOpen.get("") } else { None },
+  }
+}
+/// Refuses a watch only for what is surely missing; what can not be checked passes.
+fn require_setup() throws HookFailure { blockers(setup_status().checks) ?> { Some(why) => throw Invalid { why }, None => {} } }
+fn blockers(checks: SetupCheck[]): String? {
+  const missing = checks.filter(c => c.state == Missing || c.state == CheckState::Blocked).map(c => "${c.title}: ${c.detail}")
+  return if missing.is_empty() { None } else { Some("PR webhooks are not set up — ${missing.join("; ")}. Open the GitHub page's webhook setup or call github::setup::webhooks-status.") }
+}
+
+// ── asking
+
+/// What a worker is when it does not answer. `Unsure`: compose could not say whether it is there.
+enum Absence { NotInstalled, NoAnswer_ { why: String }, Unsure { why: String } }
+enum TunnelProbe { Tunnel { status: Json }, NoTunnel { why: Absence } }
+fn is_missing(code: String): Bool = code.lower() == "function_not_found"
+fn probe_tunnel(tunnel_id: String): TunnelProbe = ask_worker("tunnel::status", { tunnel_id }) ?> {
+  Said { answer } => Tunnel { status: answer }
+  NotSaid { code, message } => NoTunnel { why: if !is_missing(code) { NoAnswer_ { why: "engine operation failed: ${message}" } } else { is_declared("tunnel") ?> {
+    Some(true) => NoAnswer_ { why: "declared in compose but not answering (restarting or stopped)" }
+    Some(false) => NotInstalled
+    None => Unsure { why: "" }
+  } } }
+}
+/// Whether compose has the worker; None when it can't be asked, which never means that it is not there.
+fn is_declared(worker: String): Bool? {
+  const namespace = env("III_COMPOSE_NAMESPACE").filter(v => v.trim() != "")
+  let input: Map<String, Json> = map()
+  env("III_COMPOSE_FILE").filter(v => v.trim() != "") ?> { Some(f) => { input.set("file", f) }, None => {} }
+  namespace ?> { Some(n) => { input.set("namespace", n) }, None => {} }
+  const all = ask_worker("compose::status", input, namespace) ?> { Said { answer } => inside(answer, "containers")?, NotSaid { code: _, message: _ } => { return None } }
+  return all ?> { List(l) => Some(l.any(c => text_at(c, "container") == Some(worker))), _ => None }
+}
+/// The listener as it is saved, and as http says it is (`applied`, `last_reload_error`): None when this version can't say.
+type Listener = { configured: Json?, status: Json? }
+enum HttpProbe { Http { listener: Listener }, OldHttp, NoHttp { why: Absence } }
+type HttpConfig = { id: String, value: Json }
+/// None when http is from before its listener for webhooks. `raw` keeps the `\${VAR}` of the settings, to write them back.
+fn http_config(raw: Bool): HttpConfig? throws HookFailure {
+  const a = ask_worker("http::configuration-id", {}) ?> { Said { answer } => answer, NotSaid { code, message } => if is_missing(code) { return None } else { throw EngineFailed { why: message } } }
+  const id = text_at(a, "id") ?> { Some(id) => id, None => throw Invalid { why: "http returned no configuration id" } }
+  return Some({ id, value: stored_settings(id, raw) })
+}
+/// The settings of all workers are in one place, in the namespace `default`.
+fn stored_settings(id: String, raw: Bool): Json throws HookFailure = from_worker("configuration::get", { id, raw }, Some("default")).get("value").or(null)
+fn save_settings(id: String, value: Json) throws HookFailure { const done = from_worker("configuration::set", { id, value }, Some("default")) }
+fn listener_status(): Json? throws HookFailure = ask_worker("http::webhook-listener::status", {}) ?> { Said { answer } => Some(answer), NotSaid { code, message } => if is_missing(code) { None } else { throw EngineFailed { why: message } } }
+fn object_at(j: Json, key: String): Json? = j.get(key).filter(v => v ?> { Object(_) => true, _ => false })
+fn listener_now(): Listener? throws HookFailure {
+  const now = http_config(false)
+  const c = now ?> { Some(c) => c, None => { return None } }
+  const configured = object_at(c.value, "webhook_listener")
+  return Some({ configured, status: if configured == None { None } else { listener_status() } })
+}
+fn probe_http(): HttpProbe = listener_now() ?> {
+  Ok(Some(listener)) => Http { listener }
+  // Without that function it is an old one only when compose says that there is one.
+  Ok(None) => is_declared("http") ?> { Some(true) => OldHttp, Some(false) => NoHttp { why: NotInstalled }, None => NoHttp { why: Unsure { why: "compose::status was unavailable" } } }
+  Err(e) => NoHttp { why: NoAnswer_ { why: e.message } }
+}
+
+// ── judging
+
+fn add_worker(worker: String): SetupFix? = Some(InstallWorker { worker, command: "compose::add { worker: \"${worker}\" }" })
+fn update_worker(worker: String): SetupFix? = Some(UpdateWorker { worker, command: "compose::update { worker: \"${worker}\" }" })
+fn tunnel_check(t: TunnelProbe): SetupCheck {
+  const c = SetupCheck { id: "tunnel", title: "tunnel worker", state: Unknown, detail: "" }
+  return t ?> {
+    Tunnel { status: _ } => { ..c, state: Fine, detail: "Installed." }
+    NoTunnel { why: NotInstalled } => { ..c, state: Missing, detail: "PR webhooks need the tunnel worker to publish a public URL (OpenTunnel by default: stable, no binary to install).", fix: add_worker("tunnel") }
+    NoTunnel { why: NoAnswer_ { why } } => { ..c, detail: "tunnel did not answer: ${why}" }
+    NoTunnel { why: Unsure { why: _ } } => { ..c, detail: "tunnel is not registered, and compose could not confirm whether it is installed.", fix: add_worker("tunnel") }
+  }
+}
+fn provider_check(t: TunnelProbe): SetupCheck {
+  const provider = SetupCheck { id: "tunnel_provider", title: "tunnel provider", state: Unknown, detail: "tunnel did not answer, so its tunnel provider could not be checked." }
+  const status = t ?> {
+    Tunnel { status } => status
+    NoTunnel { why: NotInstalled } => { return { ..provider, state: CheckState::Blocked, detail: "Install tunnel first: it runs the tunnel provider (OpenTunnel by default, no binary needed)." } }
+    _ => { return provider }
+  }
+  // OpenTunnel runs inside tunnel: there is no program to find.
+  if text_at(status, "provider") == Some("opentunnel") { return { ..provider, state: Fine, detail: "tunnel uses OpenTunnel; no cloudflared binary is needed." } }
+  const c = SetupCheck { id: "cloudflared", title: "cloudflared binary", state: Unknown, detail: "This tunnel version does not report cloudflared; update it.", fix: update_worker("tunnel") }
+  const found = status.get("prerequisites").then(p => p.get("cloudflared")) ?> { Some(f) => f, None => { return c } }
+  if !flag_at(found, "found") { return { ..c, state: Missing, detail: text_at(found, "error").or("cloudflared was not found."), fix: Some(OpenUrl { url: text_at(found, "install_url").or(CLOUDFLARED_URL) }) } }
+  const path = text_at(found, "path")
+  return { ..c, state: Fine, fix: None, detail: path ?> { Some(p) => text_at(found, "version") ?> { Some(v) => "${v} (${p})", None => "Found at ${p}." }, None => "Found." } }
+}
+type Bound = { host: String, port: Int }
+fn bound_at(j: Json): Bound = { host: text_at(j, "host").or("127.0.0.1"), port: int_at(j, "port").or(LISTENER_PORT) }
+fn listener_check(h: HttpProbe): SetupCheck {
+  const c = SetupCheck { id: "http_listener", title: "http webhook listener", state: Unknown, detail: "" }
+  return h ?> {
+    Http { listener } => bound_check(c, listener)
+    OldHttp => { ..c, detail: "This http version has no webhook listener; update it to 0.22 or later.", fix: update_worker("http") }
+    NoHttp { why: NotInstalled } => { ..c, state: Missing, detail: "The http worker is not installed in this project.", fix: add_worker("http") }
+    NoHttp { why: NoAnswer_ { why } } => { ..c, detail: "http is installed but its configuration could not be checked: ${why}" }
+    NoHttp { why: Unsure { why } } => { ..c, detail: "http is not registered, and compose could not confirm whether it is installed: ${why}" }
+  }
+}
+fn bound_check(c: SetupCheck, l: Listener): SetupCheck {
+  const turn_on = Some(EnableHttpListener { port: 3112 })
+  const wanted = l.configured ?> { Some(w) => w, None => { return { ..c, state: Missing, detail: "The http worker's restricted webhook listener is off; tunnel forwards GitHub deliveries to it.", fix: turn_on } } }
+  if int_at(wanted, "port") == Some(0) { return { ..c, state: Missing, detail: "The listener uses port 0 (ephemeral); tunnel forwards to a fixed port, so set one.", fix: turn_on } }
+  const at = bound_at(wanted)
+  const saved = "Saved as ${at.host}:${at.port}"
+  const s = l.status ?> { Some(s) => s, None => { return { ..c, detail: "${saved}, but this http version cannot confirm the listener is bound; update it.", fix: update_worker("http") } } }
+  if object_at(s, "applied").map(a => bound_at(a)) == Some(at) { return { ..c, state: Fine, detail: "Listening on ${at.host}:${at.port}." } }
+  return text_at(s, "last_reload_error") ?> {
+    Some(why) => { ..c, state: Missing, detail: "${saved}, but http could not bind it: ${why}. Choose a free port." }
+    None => { ..c, detail: "${saved}; waiting for http to apply it." }
+  }
+}
+
+// ── turning on
+
+fn object_or_empty(j: Json): Json { const empty: Json = {}; return j ?> { Object(_) => j, _ => empty } }
+fn with_field(j: Json, key: String, value: Json): Json { let m: Map<String, Json> = map(); m.set(key, value); const over: Json = m; return over.over(object_or_empty(j)) }
+fn enable_listener(port: Int?): SetupStatus throws HookFailure {
+  const now = http_config(true)
+  const c = now ?> { Some(c) => c, None => throw Invalid { why: "this http version has no webhook listener; update http to 0.22 or later" } }
+  const there = object_at(object_or_empty(c.value), "webhook_listener")
+  // One that somebody set up stays, unless a port is asked for.
+  if there != None && port == None { return setup_status() }
+  // The tunnel sends to a fixed port.
+  if port == Some(0) { throw Invalid { why: "webhook listener port must be fixed (1..=65535)" } }
+  const wanted = Bound { host: there.then(l => text_at(l, "host")).or("127.0.0.1"), port: port.or(LISTENER_PORT) }
+  save_settings(c.id, with_field(c.value, "webhook_listener", wanted))
+  // http takes it up a moment later, or says why not.
+  for _ in 0..10 {
+    const said = listener_status()
+    const s = said ?> { Some(s) => s, None => break }
+    if object_at(s, "applied").map(a => bound_at(a)) == Some(wanted) || text_at(s, "last_reload_error") != None { break }
+    sleep(300)
+  }
+  return setup_status()
+}
+fn enable_hooks(enabled: Bool): SetupStatus throws HookFailure {
+  if enabled {
+    const s = setup_status()
+    if !s.ready { throw Invalid { why: blockers(s.checks).or("PR webhooks cannot be enabled until every prerequisite is verified") } }
+  }
+  const id = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("github")
+  const value = object_or_empty(stored_settings(id, true))
+  save_settings(id, with_field(value, "webhooks", with_field(value.get("webhooks").or(null), "enabled", enabled)))
+  // The settings of this process follow a moment later; what was just written is what counts.
+  const s = setup_status()
+  return { ..s, enabled, restart_required: enabled != s.active }
+}
+
+test "what webhooks still need" {
+  const wanted: Json = { host: "127.0.0.1", port: 3112 }
+  const bound = Http { listener: { configured: Some(wanted), status: Some({ applied: wanted }) } }
+  expect listener_check(bound).state == Fine
+  expect listener_check(Http { listener: {} }).fix == Some(EnableHttpListener { port: 3112 })
+  expect listener_check(Http { listener: { configured: Some({ port: 0 }) } }).state == Missing
+  expect listener_check(Http { listener: { configured: Some(wanted), status: Some({ last_reload_error: "in use" }) } }).detail == "Saved as 127.0.0.1:3112, but http could not bind it: in use. Choose a free port."
+  expect provider_check(Tunnel { status: { provider: "opentunnel" } }).state == Fine
+  expect provider_check(Tunnel { status: { prerequisites: { cloudflared: { found: true, version: "1", path: "/x" } } } }).detail == "1 (/x)"
+  const none = [tunnel_check(NoTunnel { why: NotInstalled }), provider_check(NoTunnel { why: NotInstalled })]
+  expect blockers(none).or("").contains("tunnel provider: Install tunnel first")
+  // What can't be checked stops nobody.
+  expect blockers([tunnel_check(NoTunnel { why: Unsure { why: "" } }), listener_check(OldHttp)]) == None
+}

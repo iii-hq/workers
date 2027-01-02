@@ -1,0 +1,244 @@
+// The addresses in a page, wherever HTML can write one. What is not touched comes out as it was written.
+
+// A comment, an element whose content is text, or any other tag. An attribute is a name, and a value in quotes or bare.
+const TOKENS = r"(?i)<!--[\s\S]*?(?:-->|$)|<(script)((?:[\s/](?:[^>\x22']|\x22[^\x22]*\x22|'[^']*')*)?)>([\s\S]*?)(</script(?:[\s/][^>]*)?>|$)|<(style)((?:[\s/](?:[^>\x22']|\x22[^\x22]*\x22|'[^']*')*)?)>([\s\S]*?)(</style(?:[\s/][^>]*)?>|$)|<(title)((?:[\s/](?:[^>\x22']|\x22[^\x22]*\x22|'[^']*')*)?)>([\s\S]*?)(</title(?:[\s/][^>]*)?>|$)|<(textarea)((?:[\s/](?:[^>\x22']|\x22[^\x22]*\x22|'[^']*')*)?)>([\s\S]*?)(</textarea(?:[\s/][^>]*)?>|$)|</?[a-z][^\s/>]*(?:[^>\x22']|\x22[^\x22]*\x22|'[^']*')*>|<[!?][^>]*>"
+const ATTRIBUTE = r"([^\s/>=][^\s/>=]*)(?:\s*=\s*(\x22[^\x22]*\x22|'[^']*'|[^\s>\x22'][^\s>]*))?"
+
+type Attribute = { name: String, value: String, start: Int, end: Int }
+type Tag = { name: String, closes: Bool, attributes: Attribute[], text: String }
+fn read_tag(text: String): Tag {
+  const closes = text.starts_with("</")
+  const from = if closes { 2 } else { 1 }
+  const name = text.slice(from, text.len()).find_match(r"^[^\s/>]+").map(m => m.text).or("")
+  const at = from + name.len()
+  const inside = text.slice(at, text.len() - 1)
+  let all: Attribute[] = []
+  for m in inside.match_all(ATTRIBUTE) {
+    const key = m.text.find_match(r"^[^\s/>=]+").map(x => x.text).or("")
+    const said = m.text.slice(key.len(), m.text.len()).trim()
+    const raw = if said.starts_with("=") { said.slice(1, said.len()).trim() } else { "" }
+    const bare = if raw.matches(r"^[\x22']") && raw.len() > 1 { raw.slice(1, raw.len() - 1) } else { raw }
+    if all.any(a => a.name == key.lower()) { continue }
+    all.push(Attribute { name: key.lower(), value: decoded(bare), start: at + m.start, end: at + m.start + m.text.len() })
+  }
+  return Tag { name: name.lower(), closes, attributes: all, text }
+}
+fn value(t: Tag, name: String): String? = t.attributes.find(a => a.name == name).map(a => a.value)
+fn has(t: Tag, name: String): Bool = t.attributes.any(a => a.name == name)
+
+const ENTITIES = entities()
+fn entities(): Map<String, String> {
+  let all: Map<String, String> = map()
+  const text = "amp & lt < gt > quot \" apos ' nbsp \u{a0} copy © reg ® trade ™ hellip … mdash — ndash – lsquo ‘ rsquo ’ ldquo “ rdquo ” laquo « raquo » bull • middot · times × divide ÷ euro € pound £ yen ¥ cent ¢ sect § para ¶ deg ° plusmn ± micro µ frac12 ½ frac14 ¼ frac34 ¾ ordf ª ordm º iexcl ¡ iquest ¿ larr ← uarr ↑ rarr → darr ↓ harr ↔ check ✓ star ☆ starf ★ hearts ♥ infin ∞ ne ≠ le ≤ ge ≥ minus − aacute á agrave à acirc â atilde ã auml ä aring å aelig æ ccedil ç eacute é egrave è ecirc ê euml ë iacute í igrave ì icirc î iuml ï ntilde ñ oacute ó ograve ò ocirc ô otilde õ ouml ö oslash ø uacute ú ugrave ù ucirc û uuml ü yacute ý szlig ß Aacute Á Agrave À Acirc Â Atilde Ã Auml Ä Aring Å AElig Æ Ccedil Ç Eacute É Egrave È Ecirc Ê Euml Ë Iacute Í Igrave Ì Icirc Î Iuml Ï Ntilde Ñ Oacute Ó Ograve Ò Ocirc Ô Otilde Õ Ouml Ö Oslash Ø Uacute Ú Ugrave Ù Ucirc Û Uuml Ü"
+  const words = text.split(" ")
+  for i in 0..words.len() / 2 { all.set(words[2 * i], words[2 * i + 1]) }
+  return all
+}
+/// A text of HTML as a browser reads it.
+fn decoded(text: String): String = if !text.contains("&") { text } else { text.replace_match(r"&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([A-Za-z][A-Za-z0-9]*));?", m => {
+  const body = m.text.slice(1, m.text.len()).replace(";", "")
+  if body.lower().starts_with("#x") { return letter_of(body.slice(2, body.len()).int_of(16).or(0)) }
+  if body.starts_with("#") { return letter_of(body.slice(1, body.len()).int().or(0)) }
+  return ENTITIES.get(body).filter(x => m.text.ends_with(";")).or(m.text)
+}) }
+fn in_quotes(value: String): String = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+/// A style can't close its own element, nor can a script.
+fn inside_style(css: String): String = css.replace_match(r"(?i)</style", m => "<\\/style")
+fn inside_script(js: String): String = js.replace_match(r"(?i)</script", m => "<\\/script").replace("<!--", "\\x3C!--")
+
+/// What a page says besides its addresses.
+type Said = {
+  /// Of `<meta name="viewport" content="width=1440, height=900">`.
+  width: Int?,
+  height: Int?,
+  /// The words that a person can see, as far as the HTML alone tells.
+  words: String,
+}
+/// Elements that do not part one word from the next.
+const INLINE = ["a", "abbr", "b", "bdi", "code", "em", "font", "i", "mark", "q", "s", "small", "strong", "sub", "sup", "u", "wbr", "tspan"]
+const EMPTY_TAGS = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]
+type Page = { html: String, said: Said }
+type Walk = {
+  out: String[],
+  words: String[],
+  width: Int?,
+  height: Int?,
+  /// Scripts that ran once the page was read: they go to its end.
+  later: String[],
+  /// The elements nobody sees that are open, and how many of the same name are open in them.
+  hidden_by: String,
+  hidden_depth: Int,
+}
+/// Goes through a page and asks about each address. Gives the page as it is then, and what it says.
+fn walk_page(mut job: Job, html: String): Page {
+  let w = Walk { out: [], words: [], later: [], hidden_by: "", hidden_depth: 0 }
+  let at = 0
+  for m in html.match_all(TOKENS) {
+    const between = html.slice(at, m.start)
+    w.out.push(between)
+    if w.hidden_by == "" { w.words.push(between) }
+    at = m.start + m.text.len()
+    w.out.push(token(mut job, mut w, m.text))
+  }
+  const rest = html.slice(at, html.len())
+  w.out.push(rest)
+  if w.hidden_by == "" { w.words.push(rest) }
+  return Page { html: w.out.join("").concat_all(w.later), said: Said { width: w.width, height: w.height, words: decoded(w.words.join("")).words().join(" ") } }
+}
+fn concat_all(text: String, more: String[]): String = "${text}${more.join("")}"
+fn token(mut job: Job, mut w: Walk, text: String): String {
+  if text.starts_with("<!") || text.starts_with("<?") { return text }
+  const raw = text.find_match(r"(?i)^<(?:script|style|title|textarea)(?:[\s/](?:[^>\x22']|\x22[^\x22]*\x22|'[^']*')*)?>") ?> { Some(m) => m.text, None => { return plain_tag(mut job, mut w, read_tag(text)) } }
+  const t = read_tag(raw)
+  const close = text.find_match(r"(?i)</(?:script|style|title|textarea)(?:[\s/][^>]*)?>$").map(m => m.text).or("")
+  const inside = text.slice(raw.len(), text.len() - close.len())
+  w.words.push(" ")
+  return t.name ?> {
+    "script" => script(mut job, mut w, t, inside, close)
+    "style" => "${with_style(mut job, t)}${inside_style(rewrite_css(mut job, inside, ""))}${close}"
+    "textarea" => {
+      if w.hidden_by == "" { w.words.push("${t.value("placeholder").or("")} ${inside} ") }
+      return text
+    }
+    _ => text
+  }
+}
+fn script(mut job: Job, mut w: Walk, t: Tag, inside: String, close: String): String {
+  const address = t.value("src") ?> { Some(a) => a, None => { return "${t.text}${inside}${close}" } }
+  return turn_of(mut job, "", Script, address.trim()) ?> {
+    Keep => "${t.text}${inside}${close}"
+    Address { to } => "${changed(t, [Changed { name: "src", value: to }])}${inside}${close}"
+    Drop => ""
+    Inside { text } => {
+      const js = inside_script(text)
+      const is_module = t.value("type").map(k => k.trim().lower() == "module").or(false)
+      // A script in the page runs where it stands, and one that waited for the page may count on that.
+      if !is_module && (t.has("defer") || t.has("async")) {
+        w.later.push("<script>${js}</script>")
+        return ""
+      }
+      return "${changed(t, [Changed { name: "src" }])}${js}</script>"
+    }
+  }
+}
+
+/// An attribute with another value, or none: then it goes.
+type Changed = { name: String, value: String? }
+fn changed(t: Tag, all: Changed[]): String {
+  let out = t.text
+  for a in t.attributes.reverse() {
+    const c = all.find(c => c.name == a.name) ?> { Some(c) => c, None => { continue } }
+    const now = c.value.map(v => "${a.name}=\"${in_quotes(v)}\"").or("")
+    out = "${out.slice(0, a.start)}${now}${out.slice(a.end, out.len())}"
+  }
+  return out
+}
+fn with_style(mut job: Job, t: Tag): String {
+  const style = t.value("style") ?> { Some(s) => s, None => { return t.text } }
+  const now = rewrite_css(mut job, style, "")
+  return if now == style { t.text } else { changed(t, [Changed { name: "style", value: now }]) }
+}
+fn plain_tag(mut job: Job, mut w: Walk, t_: Tag): String {
+  if !INLINE.contains(t_.name) { w.words.push(" ") }
+  if hides(mut w, t_) || t_.closes { return t_.text }
+  const t = read_tag(with_style(mut job, t_))
+  if w.hidden_by == "" { seen_attributes(mut w, t) }
+  return t.name ?> {
+    "a" | "area" => turned(mut job, t, [Asked { name: "href", use: Anchor }])
+    "img" => turned(mut job, t, [Asked { name: "src", use: Picture }, Asked { name: "srcset", use: Picture }])
+    "source" => turned(mut job, t, [Asked { name: "src", use: Media }, Asked { name: "srcset", use: Picture }])
+    "video" => turned(mut job, t, [Asked { name: "src", use: Media }, Asked { name: "poster", use: Picture }])
+    "audio" | "track" => turned(mut job, t, [Asked { name: "src", use: Media }])
+    "input" => turned(mut job, t, [Asked { name: "src", use: Picture }])
+    "image" | "feimage" | "use" => turned(mut job, t, [Asked { name: "href", use: Picture }, Asked { name: "xlink:href", use: Picture }])
+    "iframe" | "frame" | "embed" => turned(mut job, t, [Asked { name: "src", use: Frame }])
+    "object" => turned(mut job, t, [Asked { name: "data", use: Frame }])
+    "base" if t.has("href") => turn_of(mut job, "", Hint, t.value("href").or("")) ?> { Drop => "", _ => t.text }
+    "meta" => {
+      viewport(mut w, t)
+      return t.text
+    }
+    "link" => link(mut job, t)
+    _ => t.text
+  }
+}
+/// Whether this tag is in something that nobody sees, or opens or closes it.
+fn hides(mut w: Walk, t: Tag): Bool {
+  if w.hidden_by != "" {
+    if t.name == w.hidden_by && !t.text.ends_with("/>") { w.hidden_depth += if t.closes { -1 } else { 1 } }
+    if w.hidden_depth == 0 { w.hidden_by = "" }
+    return false
+  }
+  const unseen = ["template", "noscript", "desc"].contains(t.name) || t.has("hidden")
+  if unseen && !t.closes && !EMPTY_TAGS.contains(t.name) && !t.text.ends_with("/>") {
+    w.hidden_by = t.name
+    w.hidden_depth = 1
+  }
+  return false
+}
+fn seen_attributes(mut w: Walk, t: Tag): Unit {
+  const names = t.name ?> {
+    "img" => ["alt"]
+    "input" => if ["hidden", "password", "checkbox", "radio"].contains(t.value("type").or("")) { [] } else { ["value", "placeholder"] }
+    _ => []
+  }
+  for n in names { t.value(n) ?> { Some(text) => { w.words.push("${in_quotes(text)} ") }, None => {} } }
+}
+type Asked = { name: String, use: Use }
+fn turned(mut job: Job, t: Tag, asked: Asked[]): String {
+  let all: Changed[] = []
+  for a in asked {
+    const said = t.value(a.name) ?> { Some(v) => v, None => { continue } }
+    if a.name == "srcset" {
+      const now = turned_set(mut job, said)
+      if now != None { all.push(Changed { name: a.name, value: now }) }
+      continue
+    }
+    turn_of(mut job, "", a.use, said.trim()) ?> {
+      Address { to } => { all.push(Changed { name: a.name, value: to }) }
+      Drop => { all.push(Changed { name: a.name }) }
+      _ => {}
+    }
+  }
+  return if all.is_empty() { t.text } else { changed(t, all) }
+}
+/// The pictures of a `srcset`, each with its size. Only white space ends an address, so it may have commas in it. None when
+/// nothing changes.
+fn turned_set(mut job: Job, said: String): String? {
+  let differs = false
+  let kept: String[] = []
+  for m in said.match_all(r"([^\s,][^\s]*)((?:\s+[^,\s][^,]*)?)") {
+    const address = m.text.find_match(r"^\S+").map(x => x.text).or("")
+    const size = m.text.slice(address.len(), m.text.len()).trim()
+    const bare = address.replace_match(r",+$", x => "")
+    turn_of(mut job, "", Picture, bare) ?> {
+      Address { to } => {
+        differs = true
+        kept.push("${to} ${size}".trim_end())
+      }
+      Drop => { differs = true }
+      _ => { kept.push("${bare} ${size}".trim_end()) }
+    }
+  }
+  return if differs { Some(kept.join(", ")) } else { None }
+}
+fn viewport(mut w: Walk, t: Tag): Unit {
+  if t.value("name").map(n => n.lower()) != Some("viewport") { return }
+  for part in t.value("content").or("").split_match(r"[,;]") {
+    const pair = part.split_once("=") ?> { Some(p) => p, None => { continue } }
+    const number = pair.after.trim().int()
+    if pair.before.trim().lower() == "width" { w.width = number }
+    if pair.before.trim().lower() == "height" { w.height = number }
+  }
+}
+fn link(mut job: Job, t: Tag): String {
+  const address = t.value("href") ?> { Some(a) => a, None => { return t.text } }
+  const rel = t.value("rel").or("").lower().words()
+  const use = if rel.contains("stylesheet") && !rel.contains("alternate") { Style } else if rel.contains("icon") || rel.contains("apple-touch-icon") { Icon } else { Hint }
+  return turn_of(mut job, "", use, address.trim()) ?> {
+    Keep => t.text
+    Address { to } => changed(t, [Changed { name: "href", value: to }])
+    Drop => ""
+    Inside { text } => "<style${t.value("media").map(m => " media=\"${in_quotes(m)}\"").or("")}>${inside_style(text)}</style>"
+  }
+}

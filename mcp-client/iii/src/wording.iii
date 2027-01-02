@@ -1,0 +1,271 @@
+// From what a server says to what a caller reads: blocks of text and images, within the size that the harness hands on.
+
+const CAP = 122880
+const HARNESS_MOST = 262144
+const VIEW_MOST = 5242880
+const BLOCK_COSTS = 32
+const MESSAGE_COSTS = 128
+const TOOL_CUT = "narrow the query, lower `limit`, or page with the cursor"
+const READ_CUT = "resource cut at 120 KiB"
+const PROMPT_CUT = "prompt cut at 120 KiB"
+const VIEW_MIME = "text/html;profile=mcp-app"
+
+/// Without the secrets, and without an address as it reads once it is taken apart.
+fn scrub(text: String, secrets: String[]): String {
+  const all = secrets.filter(s => s != "").flat_map(s => web_of(s) ?> { Some(u) => [web_text(u), s], None => [s] }).sorted_by(s => -s.len())
+  let out = text
+  for s in all { out = out.replace(s, "[redacted]") }
+  return out
+}
+
+/// The arguments without what the harness adds: a name with `_` in front that the function does not declare.
+fn own_args(v: Json, declared: String[]): Map<String, Json> = fields(v).or(map()).filter((k, _) => !k.starts_with("_") || declared.contains(k))
+
+/// How long a text is once it stands in JSON, which stands in JSON again at level 2.
+fn cost(text: String, levels: Int): Int throws Never {
+  if levels == 0 { return text.len() }
+  const quoted = json_of_text(text).text()
+  return cost(quoted.slice(1, quoted.len() - 1), levels - 1)
+}
+/// The longest front of it that costs no more.
+fn cut_to(text: String, most: Int, levels: Int): String {
+  if cost(text, levels) <= most { return text }
+  let good = 0
+  let bad = min(text.len(), max(most, 0) + 1)
+  while bad - good > 1 {
+    const half = (good + bad) / 2
+    if cost(text.take(half), levels) <= most { good = half } else { bad = half }
+  }
+  return text.take(good)
+}
+
+/// `read`: there is a function that reads a resource. `asked`: the address that was asked for.
+type About = { server: String, read: Bool, asked: String?, many: Bool }
+fn words(t: String): Json = { type: "text", text: t }
+fn contents_block(item: Json, a: About): Json? {
+  const uri = text_at(item, "uri")?
+  text_at(item, "text") ?> {
+    Some(t) => { return Some(words(if a.many || a.asked != Some(uri) { "[${uri}]\n${t}" } else { t })) }
+    None => {}
+  }
+  const blob = text_at(item, "blob")?
+  const mime = text_at(item, "mimeType").or("application/octet-stream")
+  return Some(if mime.starts_with("image/") { { type: "image", mime, data: blob } } else { words("[binary resource ${uri}, ${mime}, ${blob.len()} bytes, not shown]") })
+}
+fn known_block(item: Json, a: About): Json? = text_at(item, "type") ?> {
+  Some("text") => Some(words(text_at(item, "text")?))
+  Some("image") => Some({ type: "image", mime: text_at(item, "mimeType")?, data: text_at(item, "data")? })
+  Some("audio") => Some(words("[audio ${text_at(item, "mimeType")?}, ${text_at(item, "data")?.len()} bytes, not shown]"))
+  Some("resource") => contents_block(item.get("resource")?, a)
+  Some("resource_link") => {
+    const first = "${text_at(item, "name")?}: ${text_at(item, "uri")?}"
+    const more = text_at(item, "description").map(d => "\n${d}").or("")
+    Some(words(first + more + (if a.read { "\nread it with `mcp::${a.server}::resources::read`" } else { "" })))
+  }
+  None => contents_block(item, a)
+  _ => None
+}
+fn block(item: Json, a: About): Json = known_block(item, a).or(words(item.text()))
+
+type Capped = { blocks: Json[], cut: Bool }
+/// What fits, up to the first block that does not, which is cut.
+fn cap_to(blocks: Json[], most: Int, note: String, levels: Int): Capped {
+  let left = most
+  let out: Json[] = []
+  for whole in blocks {
+    const more = if out.is_empty() { 0 } else { BLOCK_COSTS }
+    let b = whole
+    if text_at(b, "type") == Some("image") {
+      const data = text_at(b, "data").or("")
+      const n = cost(data, levels) + more
+      if n <= left { left -= n; out.push(b); continue }
+      b = words("[image ${text_at(b, "mime").or("")}, ${data.len()} bytes, not shown]")
+    }
+    const text = text_at(b, "text").or("")
+    const n = cost(text, levels) + more
+    if n > left {
+      out.push(words("${cut_to(text, left - more, levels)}\n${note}"))
+      return { blocks: out, cut: true }
+    }
+    left -= n
+    out.push(b)
+  }
+  return { blocks: out, cut: false }
+}
+fn capped(blocks: Json[], note: String): Json[] = cap_to(blocks, CAP, note, 1).blocks
+fn rows_at(v: Json, key: String): Json[] = v.get(key).map(x => if x ?> { List(_) => true, _ => false } { x.items() } else { [] }).or([])
+
+fn read_result(result: Json, asked: String, a: About): Json {
+  const items = rows_at(result, "contents")
+  const own = About { ..a, asked: Some(asked), many: items.len() > 1 }
+  return { content: capped(items.map(i => block(i, own)), READ_CUT) }
+}
+fn prompt_result(result: Json, a: About): Json {
+  const own = About { ..a, asked: None, many: false }
+  const messages = rows_at(result, "messages")
+  let left = CAP
+  const about = text_at(result, "description").map(d => if cost(d, 2) <= CAP { d } else { "${cut_to(d, CAP, 2)}\n${PROMPT_CUT}" })
+  left = max(left - about.map(d => cost(d, 2)).or(0), 0)
+  let out: PromptMessage[] = []
+  for m in messages {
+    const role = text_at(m, "role").or("user")
+    const frame = MESSAGE_COSTS + cost(role, 2)
+    if left <= frame { break }
+    const c = cap_to([block(m.get("content").or(null), own)], left - frame, PROMPT_CUT, 2)
+    left = max(left - frame - c.blocks.map(b => cost(text_at(b, if text_at(b, "type") == Some("image") { "data" } else { "text" }).or(""), 2)).sum(), 0)
+    out.push({ role, content: c.blocks })
+    if c.cut { break }
+  }
+  const dropped = messages.len() - out.len()
+  if dropped > 0 {
+    const note = words("[${dropped} later messages dropped]")
+    const last = out.pop().or({ role: "user", content: [] })
+    out.push({ role: last.role, content: last.content.concat([note]) })
+  }
+  const all: Json = { messages: out }
+  return about ?> { Some(d) => all.over({ description: d }), None => all }
+}
+type PromptMessage = { role: String, content: Json[] }
+
+/// A page within the size: without descriptions first, then without its last rows.
+fn cap_page(rows: Json[], key: String, cursor: String?): Json {
+  const whole = page_of(rows, key, cursor)
+  if cost(whole.text(), 1) <= CAP { return whole }
+  const short = rows.map(r => fields(r) ?> { Some(f) => { const bare: Json = f.filter((k, _) => k != "description"); bare }, None => r })
+  const room = CAP - ",\"truncated\":true".len()
+  const next = cursor.filter(_ => cost(page_of([], key, cursor).text(), 1) <= room)
+  let total = cost(page_of(short, key, next).text(), 1)
+  let n = short.len()
+  while total > room && n > 0 {
+    n -= 1
+    total = max(total - cost(short[n].text(), 1) - 1, 0)
+  }
+  return page_of(short.take(n), key, next).over({ truncated: true })
+}
+fn page_of(rows: Json[], key: String, cursor: String?): Json {
+  let out: Map<String, Json> = map()
+  out.set(key, rows)
+  cursor ?> { Some(c) => out.set("next_cursor", c), None => {} }
+  return out
+}
+
+enum ToolFailed { ToolFailed { why: String } says "${why}" }
+/// The content, and next to it the data of a typed tool and what the server tells only its view.
+fn tool_result(result: Json, a: About, data: Bool, meta: Bool): Json throws ToolFailed {
+  const items = rows_at(result, "content")
+  if result.get("isError") == Some(true) {
+    const texts = items.filter(i => text_at(i, "type") == Some("text")).map(i => text_at(i, "text")).compact()
+    throw ToolFailed { why: if texts.is_empty() { "the tool reported an error without a message" } else { cut_to(texts.join("\n"), CAP, 1) } }
+  }
+  const as_text = items.is_empty()
+  const blocks = if as_text { result.get("structuredContent").map(s => [words(s.text())]).or([]) } else { items.map(i => block(i, a)) }
+  let out: Json = { content: capped(blocks, TOOL_CUT) }
+  if data && !as_text { out = with_kept(out, result, "structuredContent") }
+  if meta { out = with_kept(out, result, "_meta") }
+  const bare: Json = { content: [words("{\"content\":[]}")] }
+  // An empty content would show the model all the rest.
+  if blocks.is_empty() && fields(out).map(f => f.len() > 1).or(false) { return bare.over(out) }
+  return out
+}
+fn with_kept(out: Json, result: Json, key: String): Json {
+  const v = result.get(key).filter(v => is_object(v) && cost(v.text(), 1) <= CAP) ?> { Some(v) => v, None => { return out } }
+  let more: Map<String, Json> = map()
+  more.set(key, v)
+  const both = out.over(more)
+  return if harness_bytes(both) > HARNESS_MOST { out } else { both }
+}
+/// As the harness hands it on: the content, and the whole again.
+fn harness_bytes(r: Json): Int {
+  const content = rows_at(r, "content")
+  const seen: Json = if content.is_empty() { [words(r.text())] } else { content }
+  return seen.text().len() + r.text().len() + 3
+}
+
+enum NoView { NoView { why: String } says "no_view: ${why}" }
+/// A view whole, as what is cut can not be shown.
+fn view_result(result: Json, uri: String): Json throws NoView {
+  const item = rows_at(result, "contents").find(i => text_at(i, "uri") == Some(uri)) ?> { Some(i) => i, None => throw NoView { why: "the server returned nothing at ${uri}" } }
+  if text_at(item, "mimeType").or("").replace_match(r"\s", m => "").lower() != VIEW_MIME { throw NoView { why: "${uri} is not an MCP Apps view" } }
+  const text = text_at(item, "text") ?> { Some(t) => t, None => throw NoView { why: "${uri} came without its HTML as text" } }
+  if text.len() > VIEW_MOST { throw NoView { why: "${uri} is ${text.len()} bytes, more than the ${VIEW_MOST} handed out" } }
+  const out: Json = { uri, mimeType: VIEW_MIME, text }
+  return item.get("_meta").filter(m => is_object(m)) ?> { Some(m) => out.over({ _meta: m }), None => out }
+}
+
+/// Why a server did not do what was asked.
+enum CallFault {
+  RpcError { code: Int, message: String }
+  TooLate { secs: Int }
+  Limited { after: String? }
+  NoScope { scope: String? }
+  BadCredential { ref: String }
+  NoSignIn
+  MustSignIn
+  NotThere { state: State, secs: Int }
+  /// The connection is of no use any more.
+  LinkBroken { why: String }
+  /// This request was refused, and the next one may not be.
+  Turned { why: String }
+}
+fn failure_text(server: String, f: CallFault): String = f ?> {
+  RpcError { code: -32602, message } => "invalid_argument: ${message}"
+  RpcError { code, message } => "MCP error ${code}: ${message}"
+  TooLate { secs } => "no answer from ${server} after ${secs} s. outcome unknown: check before retrying a write"
+  Limited { after } => "rate limited by ${server}; retry after ${after.or("an unknown time")}"
+  NoScope { scope: Some(s) } => "insufficient scope: ${server} requires scope `${s}`"
+  NoScope { scope: None } => "insufficient scope: ${server} refused the call"
+  BadCredential { ref } => "credential rejected, an operator must fix `${ref}`"
+  NoSignIn => "${server} answered 401 and offers no sign-in"
+  MustSignIn => "sign-in required, an operator must sign in on the MCP client page"
+  NotThere { state, secs } => "`${server}` MCP unavailable (`${state_word(state)}`), for ${secs} s"
+  LinkBroken { why } | Turned { why } => "${server} MCP request failed: ${why}"
+}
+
+fn plain_about(): About = { server: "s", read: false, asked: None, many: false }
+test "each kind of block" {
+  const a = plain_about()
+  expect block({ type: "text", text: "hi", annotations: { priority: 1 } }, a) == words("hi")
+  expect block({ type: "image", data: "QUJD", mimeType: "image/png" }, a) == { type: "image", mime: "image/png", data: "QUJD" }
+  expect block({ type: "audio", data: "QUJDRA==", mimeType: "audio/wav" }, a) == words("[audio audio/wav, 8 bytes, not shown]")
+  expect block({ type: "resource", resource: { uri: "file:///b.dat", blob: "QUJD" } }, a) == words("[binary resource file:///b.dat, application/octet-stream, 4 bytes, not shown]")
+  expect block({ type: "image", data: "QUJD" }, a) == words("{\"type\":\"image\",\"data\":\"QUJD\"}")
+  const link: Json = { type: "resource_link", uri: "file:///a.txt", name: "a.txt", description: "First file" }
+  expect block(link, About { ..a, read: true }) == words("a.txt: file:///a.txt\nFirst file\nread it with `mcp::s::resources::read`")
+  const item: Json = { uri: "file:///a.txt", text: "alpha" }
+  expect block(item, About { ..a, asked: Some("file:///a.txt") }) == words("alpha") && block(item, a) == words("[file:///a.txt]\nalpha")
+}
+test "what is too long is cut between two characters" {
+  const out = capped([words("a" + "😀".repeat(CAP / 4)), words("dropped")], TOOL_CUT)
+  expect out.len() == 1 && text_at(out[0], "text")?.len() == CAP - 3 + 1 + TOOL_CUT.len()
+  const image: Json = { type: "image", mime: "image/png", data: "A".repeat(CAP) }
+  expect capped([words("ok"), image, words("after")], "n") == [words("ok"), words("[image image/png, 122880 bytes, not shown]"), words("after")]
+  const raw = "\"\\\n".repeat(60000)
+  expect harness_bytes(tool_result({ content: [words(raw)] }, plain_about(), false, false)?) <= HARNESS_MOST
+  const both = prompt_result({ messages: [{ role: "user", content: words(raw) }, { role: "assistant", content: words(raw) }] }, plain_about())
+  expect harness_bytes(both) <= HARNESS_MOST && both.text().contains("[1 later messages dropped]")
+}
+test "a tool keeps its data beside the text, and the model never sees the meta" {
+  const a = plain_about()
+  const full: Json = { content: [words("hi")], structuredContent: { a: 1 }, _meta: { m: 2 } }
+  expect tool_result(full, a, false, false)? == { content: [words("hi")] } && tool_result(full, a, true, true)? == full
+  expect tool_result({ content: [], structuredContent: { a: 1 } }, a, true, false)? == { content: [words("{\"a\":1}")] }
+  expect tool_result({ content: [], _meta: { m: 1 } }, a, true, true)? == { content: [words("{\"content\":[]}")], _meta: { m: 1 } }
+  expect tool_result({ content: [words("boom"), words("line 2")], isError: true }, a, false, false) throws ToolFailed
+  const big: Json = { rows: "x".repeat(90000) }
+  expect harness_bytes(tool_result({ content: [words(big.text())], structuredContent: big, _meta: { m: "y".repeat(90000) } }, a, true, true)?) <= HARNESS_MOST
+}
+test "a page loses its descriptions first and then its last rows" {
+  const out = cap_page(range_to(700).map(i => long_row(i)), "resources", Some("c"))
+  expect rows_at(out, "resources").len() == 700 && rows_at(out, "resources").all(r => r.get("description") == None) && out.get("truncated") == Some(true) && out.get("next_cursor") == Some("c")
+  const cut = cap_page(range_to(3000).map(i => { uri: "file:///${i}", name: "n".repeat(100) }), "resources", Some("c".repeat(200000)))
+  expect cut.text().len() <= CAP && rows_at(cut, "resources").len() > 100 && cut.get("next_cursor") == None
+}
+fn long_row(i: Int): Json = { uri: "file:///${i}", name: "n".repeat(10), description: "d".repeat(200) }
+fn range_to(n: Int): Int[] { let out: Int[] = []; for i in 0..n { out.push(i) }; return out }
+test "a secret is hidden, also in an address" {
+  expect scrub("Bearer tok-123, again tok-123", ["tok-123", ""]) == "Bearer [redacted], again [redacted]"
+  expect scrub("for url (http://example.com/mcp?k=abc)", ["HTTP://Example.COM/mcp?k=abc"]) == "for url ([redacted])"
+  const view = view_result({ contents: [{ uri: "ui://x", mimeType: "text/html; profile=MCP-APP", text: "<p>", _meta: { a: 1 } }] }, "ui://x")?
+  expect view == { uri: "ui://x", mimeType: VIEW_MIME, text: "<p>", _meta: { a: 1 } }
+  expect view_result({ contents: [{ uri: "ui://x", mimeType: "text/html", text: "" }] }, "ui://x") throws NoView
+}

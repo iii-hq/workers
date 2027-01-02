@@ -1,0 +1,213 @@
+// Topics and who listens. Each subscriber of a topic, or each group of them, has a queue of its own, `<topic>::<key>`, and a
+// message goes into every one of them. Without any, it waits under the topic's own name.
+
+/// The keys that a topic goes to. One whose subscriber left keeps its place for a while, so that it misses nothing when it
+/// comes back.
+resource Routes = groups<Route>() aside
+resource RoutesFile = memory<Bool>() aside
+/// Who subscribed, by the observer's id.
+resource Subscribers = memory<Subscriber>() aside
+/// Which of them takes the messages of a queue, by the queue's name.
+resource Serving = memory<Subscriber>() aside
+
+/// `until` is None while somebody listens.
+type Route = { until: Int? }
+type Subscriber = { id: String, topic: String, key: String, rules: SubscriberRules }
+/// How a subscriber wants its messages.
+type SubscriberRules = {
+  /// `fifo` takes one at a time. Everything else is the same as leaving it out.
+  type: String?,
+  /// How often a message is tried before it is given up: 3 when it is left out.
+  max_retries: Count? also "maxRetries",
+  /// How many at a time: 10 when it is left out, none for 0.
+  concurrency: Count?,
+  /// Accepted, and without effect here.
+  visibility_timeout: Whole? also "visibilityTimeout",
+  /// Accepted, and without effect here.
+  delay_seconds: Whole? also "delaySeconds",
+  /// Accepted, and without effect here.
+  backoff_type: String? also "backoffType",
+  /// How long until the second try, doubled for each more: 1000 when it is left out.
+  backoff_delay_ms: Whole? also "backoffDelayMs",
+  /// RabbitMQ only.
+  max_priority: Level? also "maxPriority",
+  ..
+}
+
+fn queue_of(topic: String, key: String): String = "${topic}::${key}"
+/// The topic in a queue's name, or the whole name when it is none of a subscriber's.
+fn topic_of(queue: String): String {
+  const ends = ["::observer:", "::@"].map(mark => queue.index_of(mark)).compact().filter(at => at > 0)
+  return ends.min() ?> { Some(end) => queue.slice(0, end), None => queue }
+}
+fn listeners(topic: String): String[] = Routes.keys(topic).sorted()
+fn is_listened(topic: String): Bool = Routes.len(topic) > 0
+/// A topic with somebody, whatever else has its name.
+fn topics(): String[] = Routes.groups().filter(t => is_listened(t)).sorted()
+/// All queues of a topic, and its own name last.
+fn store_queues(topic: String): String[] = listeners(topic).map(key => queue_of(topic, key)).concat([topic])
+fn is_only_a_queue(name: String): Bool = rules_of(name) != None && !is_listened(name)
+
+/// Puts a message into every queue of a topic. The first that fails ends it, since who published sends it again: so fewer
+/// have it twice.
+fn fan_out(topic: String, data: Json): Unit throws QueueError {
+  const keys = listeners(topic)
+  if keys.is_empty() {
+    store(topic, data, Publisher) ?> { Ok(_) => {}, Err(e) => throw handler_error("the message was not stored on topic '${topic}': ${e.message}") }
+    return
+  }
+  let stored = 0
+  for key in keys {
+    store(queue_of(topic, key), data, Publisher) ?> {
+      Ok(_) => { stored += 1 }
+      Err(e) => throw handler_error("the message was stored for ${stored} of the ${keys.len()} subscribers of topic '${topic}': ${e.message}")
+    }
+    serve(queue_of(topic, key)) with { wait: false }
+  }
+}
+
+/// What the store holds for a topic that no one listens to under that name any more.
+type LeftBehind = { topic: String, queue: String }
+fn left_behind(): LeftBehind[] {
+  if over_redis() { return [] }
+  const taken = named_queues().concat(topics()).concat(topics().flat_map(t => store_queues(t))).set()
+  return holding().filter(q => !taken.has(q)).map(queue => LeftBehind { topic: topic_of(queue), queue })
+}
+
+// Subscribers.
+
+/// The key that outlives one observer: its group, or its id.
+fn key_of(id: String, group: String?): String {
+  const g = group.or("")
+  return if g == "" { "observer:${id}" } else { "@${g.replace("\\", "\\\\").replace("@", "\\@")}" }
+}
+fn rules_for(rules: SubscriberRules?, max_retries: Count?, backoff_ms: Whole?): SubscriberRules {
+  const r = rules.or(SubscriberRules {})
+  return SubscriberRules { ..r, max_retries: if max_retries == None { r.max_retries } else { max_retries }, backoff_delay_ms: if backoff_ms == None { r.backoff_delay_ms } else { backoff_ms } }
+}
+fn subscribe(s: Subscriber) {
+  const queue = queue_of(s.topic, s.key)
+  Subscribers.set(s.id, s)
+  // The others of a group only stand by.
+  if Serving.get(queue) != None { return }
+  Serving.set(queue, s)
+  if over_redis() { listen_over_redis(s) with { wait: false }; return }
+  const is_new = Routes.get(s.topic, s.key) == None
+  Routes.set(s.topic, s.key, Route { until: None })
+  save_routes(is_new)
+  serve(queue) with { wait: false }
+}
+fn unsubscribe(id: String) {
+  const s = Subscribers.get(id) ?> { Some(s) => s, None => { return } }
+  Subscribers.delete(id)
+  const queue = queue_of(s.topic, s.key)
+  if Serving.get(queue).map(x => x.id) != Some(id) { return }
+  Serving.delete(queue)
+  Subscribers.list().find(x => x.topic == s.topic && x.key == s.key) ?> {
+    Some(next) => subscribe(next)
+    None => { if over_redis() { stop_listening_over_redis(queue) } else { retain(s.topic, s.key, int(config.subscriber_retention_ms)) } }
+  }
+}
+/// The topic goes on filling the queue for so long. An earlier end stays.
+fn retain(topic: String, key: String, ms: Int) {
+  if ms <= 0 {
+    Routes.delete(topic, key)
+    save_routes(true)
+    return
+  }
+  const until = now() + ms
+  Routes.set(topic, key, Route { until: Some(until) })
+  end_route(topic, key, until) with { wait: false }
+  save_routes(false)
+}
+fn end_route(topic: String, key: String, until: Int) {
+  sleep(max(until - now(), 0))
+  if Routes.get(topic, key) != Some(Route { until: Some(until) }) { return }
+  Routes.delete(topic, key)
+  save_routes(true)
+}
+
+/// Writes the routes when they changed, or when the last change was not written.
+fn save_routes(changed: Bool) {
+  if !open_as().on_disk { return }
+  using t = turn("the routes") then t.give()
+  if !changed && RoutesFile.get("unsaved") != Some(true) { return }
+  write_routes() ?> {
+    Ok(_) => RoutesFile.set("unsaved", false)
+    Err(e) => {
+      RoutesFile.set("unsaved", true)
+      log.error("the topics' subscribers were not saved: until they are, a restart of the queue worker does not know the latest of them", { error: e.message })
+    }
+  }
+}
+fn write_routes(): Unit throws FileError {
+  let routes: Map<String, String[]> = map()
+  for topic in topics() { routes.set(topic, listeners(topic)) }
+  const json: Json = routes
+  Files.make_folder()
+  Files.at(ROUTES).write_text(json.text())
+}
+/// Goes on filling the queues of the last run until their subscribers are back.
+fn restore_routes(): Unit throws FileError {
+  const f = Files.at(ROUTES)
+  if !open_as().on_disk || !f.exists() { return }
+  const saved = f.read_text().json().then(j => j.read<Map<String, String[]>>()) ?> {
+    Some(r) => r
+    None => {
+      const aside = "queue_routes.damaged-${now()}"
+      f.move(Files.at(aside))
+      log.error("the file of the topics' subscribers is damaged and was put aside: until they are back, what is published waits under its topic", { file: aside })
+      return
+    }
+  }
+  const ms = max(int(config.subscriber_retention_ms), DEFAULT_RETENTION)
+  for e in saved.entries() {
+    for key in e.value {
+      const until = now() + ms
+      Routes.set(e.key, key, Route { until: Some(until) })
+      end_route(e.key, key, until) with { wait: false }
+    }
+  }
+}
+
+enum SubscribeError {
+  InvalidArgs "INVALID_ARGS" { why: String } says "${why}"
+  IdConflict "OBSERVER_ID_CONFLICT" { id: String } says "queue::on-message observer '${id}' is already registered"
+}
+
+/// One call per message published to a durable queue topic, for each subscriber of the topic. Observe it with args { topic, max_retries?, backoff_ms?, queue_config?, group? }: each observer is a subscriber with its own durable queue, retries and dead-letter queue, except that observers naming the same group share one queue and handle each message once. The target receives the published data; returning acks the message, and an error retries it with backoff and then moves it to the topic's DLQ. The target is called through its observer, so the engine's observers.activation_timeout_ms (30 s by default) bounds each delivery: a target that has not answered by then fails it with TIMEOUT and the message is retried; raise that engine setting for targets that run longer. Filters read the message as input; a message they reject is acked without a delivery. Only the queue worker calls it.
+export event on_message as "on-message"(
+  /// The data published to the topic, as published.
+  message: Json,
+) for (
+  topic: String also "queue",
+  max_retries: Count? also "maxRetries",
+  backoff_ms: Whole? also "backoffDelayMs",
+  queue_config: SubscriberRules?,
+  group: String?,
+) joins (id, asked) => {
+  if asked.topic.trim() == "" { throw InvalidArgs { why: "topic is required for a queue::on-message observer" } }
+  if Subscribers.get(id) != None { throw IdConflict { id } }
+  can_deliver()
+  subscribe(Subscriber { id, topic: asked.topic, key: key_of(id, asked.group), rules: rules_for(asked.queue_config, asked.max_retries, asked.backoff_ms) })
+} leaves (id, asked) => {
+  unsubscribe(id)
+} metadata { title: "A message arrived on a topic" }
+
+/// Stands for what iii can not say yet: that one observer is called, with the message as the whole input, and what its target
+/// answers comes back. Without it nobody may subscribe, or he would wait for messages that never come. See the gaps file.
+fn can_deliver(): Unit throws QueueError {
+  throw handler_error("queue::on-message takes no observers yet: this worker can not call one observer and hear its answer. Messages are stored and wait")
+}
+fn deliver_through(observer: String, message: Json): Json throws QueueError {
+  can_deliver()
+  return message
+}
+
+test "the topic of a queue" {
+  expect topic_of("a::b::observer:x::@y") == "a::b"
+  expect topic_of("a::@g") == "a"
+  expect topic_of("::@g") == "::@g"
+  expect key_of("o", Some("a@b\\")) == "@a\\@b\\\\"
+  expect key_of("o", Some("")) == "observer:o"
+}

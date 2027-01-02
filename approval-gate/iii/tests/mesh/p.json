@@ -1,0 +1,1 @@
+{"worker": "p", "functions": [{"id": "p::check", "request": {"type": "object", "properties": {"function_id": {}, "args": {}}, "required": ["function_id", "args"], "x-iii-args": ["function_id", "args"]}, "response": {}}]}

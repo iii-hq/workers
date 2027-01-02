@@ -1,0 +1,326 @@
+// The shape of a schema, laid out: which tables hang together, which one is in the middle, and where each box and line goes.
+// A cut-down Sugiyama: groups over the foreign keys, ranks by the longest path, an order with few crossings, then places.
+// Every step goes by name first, so the same schema always gives the same picture.
+
+const NODE_WIDTH = 264.0
+const HEADER_HEIGHT = 34.0
+const ROW_HEIGHT = 24.0
+const NODE_PAD_Y = 8.0
+/// Columns beyond this are counted and not drawn.
+const MOST_COLUMNS = 12
+/// From the middle of one rank to the middle of the next. What is between the boxes has to hold the bend of a line.
+const RANK_SEP = 380.0
+const V_GAP = 56.0
+const COMPONENT_GAP = 140.0
+const ISOLATED_GAP = 40.0
+const SHELF_GAP = 80.0
+const SHELF_WIDTH = 1600.0
+/// Further right than any place.
+const AT_THE_END = 1000000000.0
+
+type DiagramColumn = { name: String, type: String, primary_key: Bool, foreign_key: Bool, nullable: Bool }
+type DiagramNode = {
+  table: String,
+  schema: String?,
+  x: Float,
+  y: Float,
+  w: Float,
+  h: Float,
+  rank: Int,
+  /// Number of foreign keys touching this table, in or out. Renderers use it to emphasise hubs.
+  degree: Int,
+  columns: DiagramColumn[],
+  /// Columns not drawn because of `MAX_ROWS`.
+  hidden_columns: Int,
+}
+type Point = { x: Float, y: Float }
+type DiagramEdge = {
+  from: String,
+  from_column: String,
+  to: String,
+  to_column: String,
+  /// Polyline, already routed. Anchored on the column row where the column is visible, on the node edge otherwise.
+  points: Point[],
+  self_loop: Bool,
+}
+/// One connected group of tables and its bounding box.
+type DiagramComponent = {
+  /// Stable index, in layout order.
+  index: Int,
+  /// Member tables, by node id.
+  tables: String[],
+  /// The most-referenced table in the group, if it has more than one member.
+  hub: String??,
+  x: Float,
+  y: Float,
+  w: Float,
+  h: Float,
+}
+type Diagram = {
+  nodes: DiagramNode[],
+  edges: DiagramEdge[],
+  width: Float,
+  height: Float,
+  /// Tables with no foreign keys at all, placed on a trailing shelf.
+  isolated: String[],
+  /// Connected groups, with the box that encloses each. A schema is usually several independent clusters rather than one graph, and saying so is most of what makes a large diagram readable — a reader can take in "four unrelated groups" at a glance instead of scanning for edges that are not there.
+  components: DiagramComponent[],
+  /// Edge crossings remaining after ordering. Lower is a tidier diagram.
+  crossings: Int,
+  truncated: Bool,
+  /// Echoed when the caller asked for a neighbourhood rather than the whole schema.
+  focus: String?,
+  /// Tables one hop beyond what was drawn. Non-empty means there is more to expand into, which is the difference between a diagram that looks complete and one that says where it stops.
+  frontier: String[],
+}
+
+/// Diagram the database schema: tables as positioned nodes, foreign keys as routed edges. Also reports hub degree per table, isolated tables and remaining edge crossings. Reads the whole catalog in a handful of queries rather than one per table.
+export fn schema_diagram as "schemaDiagram"(
+  db: String?,
+  include_views: Bool = false,
+  max_tables: Natural = 200,
+  timeout_ms: Natural = 30000,
+  /// Lay out only the neighbourhood of this table, `depth` hops out.
+  focus: String?,
+  /// How many foreign-key hops out from `focus` to include. Ignored without one. 1 is the table and its direct relations.
+  depth: Natural = 1,
+  ..
+): Diagram throws DbError execution { idempotent } {
+  const schema = whole_schema(ask_of(db, timeout_ms), None, false, max_tables)
+  const tables = schema.tables.filter(t => include_views || t.kind == Table)
+  const part = focus ?> { Some(f) => near(tables, f, depth), None => { tables, frontier: [] } }
+  return { ..layout(part.tables, schema.truncated), focus, frontier: part.frontier }
+}
+
+type Relation = { from: String, from_column: String, to: String, to_column: String }
+fn full_name(schema: String?, table: String): String = schema ?> { Some(s) => "${s}.${table}", None => table }
+fn id_of(t: TableDescription): String = full_name(t.schema, t.table)
+/// The foreign keys between tables that are there.
+fn relations_of(tables: TableDescription[]): Relation[] {
+  let present: Map<String, Bool> = map()
+  for t in tables { present.set(id_of(t), true) }
+  const all = tables.flat_map(t => t.columns.map(c => c.foreign_key.map(k => Relation { from: id_of(t), from_column: c.name, to: full_name(k.schema.else_try(() => t.schema), k.table), to_column: k.column })).compact())
+  return all.filter(r => present.get(r.to) != None)
+}
+fn peers_of(relations: Relation[]): Map<String, String[]> {
+  let out: Map<String, String[]> = map()
+  for r in relations {
+    if r.from == r.to { continue }
+    out.set(r.from, out.get(r.from).or([]).concat([r.to]))
+    out.set(r.to, out.get(r.to).or([]).concat([r.from]))
+  }
+  return out.map_values(peers => peers.unique().sorted())
+}
+
+type Part = { tables: TableDescription[], frontier: String[] }
+/// The tables within `depth` foreign keys of one, both ways, and the names of those one further.
+fn near(tables: TableDescription[], focus: String, depth: Int): Part throws DbError {
+  const start = tables.find(t => id_of(t) == focus).else_try(() => tables.find(t => t.table == focus)) ?> { Some(t) => id_of(t), None => throw invalid_param(0, "no table named `${focus}` in this database") }
+  const peers = peers_of(relations_of(tables))
+  let in_it = [start]
+  let ring = [start]
+  for _ in 0..min(depth, tables.len()) {
+    const further = ring.flat_map(n => peers.get(n).or([])).unique().filter(p => !in_it.contains(p))
+    in_it = in_it.concat(further)
+    ring = further
+  }
+  return { tables: tables.filter(t => in_it.contains(id_of(t))), frontier: ring.flat_map(n => peers.get(n).or([])).unique().filter(p => !in_it.contains(p)).sorted() }
+}
+
+type Layer = { rank: Int, row: String[] }
+type Spot = { x: Float, y: Float }
+fn node_height(columns: Int): Float = HEADER_HEIGHT + float(min(columns, MOST_COLUMNS)) * ROW_HEIGHT + 2.0 * NODE_PAD_Y
+
+fn layout(tables: TableDescription[], truncated: Bool): Diagram {
+  const ids = tables.map(t => id_of(t)).sorted()
+  const relations = relations_of(tables)
+  let by_id: Map<String, TableDescription> = map()
+  let degree: Map<String, Int> = map()
+  for t in tables { by_id.set(id_of(t), t); degree.set(id_of(t), 0) }
+  for r in relations { for end in [r.from, r.to].unique() { degree.set(end, degree.get(end).or(0) + 1) } }
+  const isolated = ids.filter(i => degree.get(i) == Some(0))
+  const groups = groups_of(ids.filter(i => degree.get(i) != Some(0)), peers_of(relations))
+  const ranks = ranks_of(groups, relations, degree)
+  const spots = places_of(groups, isolated, ranks, relations, by_id)
+  const nodes = ids.map(id => node_of(id, by_id, spots, ranks, degree)).compact()
+  let drawn: Map<String, DiagramNode> = map()
+  for n in nodes { drawn.set(n.table, n) }
+  const edges = relations.map(r => routed(r, drawn)).compact()
+  return {
+    nodes, edges, isolated, truncated, crossings: crossings_of(edges), frontier: [],
+    width: nodes.fold(NODE_WIDTH, (w, n) => max(w, n.x + n.w)), height: nodes.fold(HEADER_HEIGHT, (h, n) => max(h, n.y + n.h)),
+    components: groups.indexed().map(g => component_of(g.index, g.value, drawn, degree)),
+  }
+}
+/// Tables that hang together, each group in the order of its first name.
+fn groups_of(ids: String[], peers: Map<String, String[]>): String[][] {
+  let seen: Map<String, Bool> = map()
+  let out: String[][] = []
+  for id in ids {
+    if seen.get(id) != None { continue }
+    seen.set(id, true)
+    let group = [id]
+    let at = 0
+    while at < group.len() {
+      for p in peers.get(group[at]).or([]) { if seen.get(p) == None { seen.set(p, true); group.push(p) } }
+      at += 1
+    }
+    out.push(group.sorted())
+  }
+  return out
+}
+/// A table stands one rank above the highest it points at. In a circle that would never end, so it stops.
+fn ranks_of(groups: String[][], relations: Relation[], degree: Map<String, Int>): Map<String, Int> {
+  let ranks: Map<String, Int> = map()
+  for group in groups {
+    for id in group { ranks.set(id, 0) }
+    const edges = relations.filter(r => r.from != r.to && group.contains(r.from)).sorted_by(r => r.to).sorted_by(r => r.from).sorted_by(r => degree.get(r.from).or(0) + degree.get(r.to).or(0))
+    for _ in 0..min(group.len(), 64) {
+      let changed = false
+      for e in edges {
+        const want = ranks.get(e.to).or(0) + 1
+        if ranks.get(e.from).or(0) < want { ranks.set(e.from, want); changed = true }
+      }
+      if !changed { break }
+    }
+  }
+  return ranks
+}
+/// Four times each table goes to the middle of the ones it is tied to, and the order with the fewest crossings stays.
+fn ordered(group: String[], ranks: Map<String, Int>, relations: Relation[]): Layer[] {
+  const ties = relations.filter(r => group.contains(r.from))
+  let layers = group.map(id => ranks.get(id).or(0)).unique().sorted().map(rank => Layer { rank, row: group.filter(id => ranks.get(id).or(0) == rank).sorted() })
+  let best = layers
+  let fewest = crossings_in(layers, ties)
+  for _ in 0..4 {
+    let places: Map<String, Int> = map()
+    for l in layers { for p in l.row.indexed() { places.set(p.value, p.index) } }
+    layers = layers.map(l => Layer { rank: l.rank, row: l.row.sorted().sorted_by(id => middle(id, ties, places)) })
+    const now = crossings_in(layers, ties)
+    if now < fewest { fewest = now; best = layers }
+  }
+  return best
+}
+fn middle(id: String, ties: Relation[], places: Map<String, Int>): Float {
+  const near_it = ties.map(r => if r.from == id { Some(r.to) } else if r.to == id { Some(r.from) } else { None }).compact()
+  if near_it.len() == 0 { return AT_THE_END }
+  return float(near_it.map(n => places.get(n).or(0)).sum()) / float(near_it.len())
+}
+type Tie = { rank: Int, above: Int, below: Int }
+fn crossings_in(layers: Layer[], ties: Relation[]): Int {
+  let at: Map<String, Tie> = map()
+  for l in layers { for p in l.row.indexed() { at.set(p.value, { rank: l.rank, above: p.index, below: 0 }) } }
+  const lines = ties.map(r => at.get(r.from).then(a => at.get(r.to).filter(b => a.rank == b.rank + 1).map(b => Tie { rank: b.rank, above: a.above, below: b.above }))).compact()
+  return pairs_where(lines.len(), (i, j) => lines[i].rank == lines[j].rank && (lines[i].above < lines[j].above) != (lines[i].below < lines[j].below))
+}
+fn pairs_where(n: Int, hit: (Int, Int) => Bool): Int {
+  let count = 0
+  for i in 0..n { for j in i + 1..n { if hit(i, j) { count += 1 } } }
+  return count
+}
+
+fn tall(by_id: Map<String, TableDescription>, id: String): Float = node_height(by_id.get(id).map(t => t.columns.len()).or(0))
+/// The groups in rows, and below them the tables that hang on nothing.
+fn places_of(groups: String[][], isolated: String[], ranks: Map<String, Int>, relations: Relation[], by_id: Map<String, TableDescription>): Map<String, Spot> {
+  let spots: Map<String, Spot> = map()
+  let x = 0.0
+  let y = 0.0
+  let row_height = 0.0
+  let bottom = 0.0
+  for group in groups {
+    if x > 0.0 && x + NODE_WIDTH > SHELF_WIDTH { x = 0.0; y += row_height + COMPONENT_GAP; row_height = 0.0 }
+    let wide = 0.0
+    for l in ordered(group, ranks, relations) {
+      const left_edge = x + float(l.rank) * RANK_SEP
+      let top = y
+      for id in l.row { spots.set(id, { x: left_edge, y: top }); top += tall(by_id, id) + V_GAP }
+      wide = max(wide, left_edge - x + NODE_WIDTH)
+      row_height = max(row_height, top - y)
+    }
+    x += wide + COMPONENT_GAP
+    bottom = max(bottom, y + row_height)
+  }
+  const shelf = spots.values().fold(0.0, (w, s) => max(w, s.x + NODE_WIDTH)).clamp(NODE_WIDTH * 4.0 + ISOLATED_GAP * 3.0, SHELF_WIDTH)
+  x = 0.0
+  y = bottom + SHELF_GAP
+  row_height = 0.0
+  for id in isolated {
+    if x > 0.0 && x + NODE_WIDTH > shelf { x = 0.0; y += row_height + V_GAP; row_height = 0.0 }
+    spots.set(id, { x, y })
+    row_height = max(row_height, tall(by_id, id))
+    x += NODE_WIDTH + ISOLATED_GAP
+  }
+  return spots
+}
+
+fn node_of(id: String, by_id: Map<String, TableDescription>, spots: Map<String, Spot>, ranks: Map<String, Int>, degree: Map<String, Int>): DiagramNode? {
+  const t = by_id.get(id)?
+  const at = spots.get(id)?
+  return Some({
+    table: id, schema: t.schema, x: at.x, y: at.y, w: NODE_WIDTH, h: node_height(t.columns.len()), rank: ranks.get(id).or(0), degree: degree.get(id).or(0),
+    columns: t.columns.take(MOST_COLUMNS).map(c => DiagramColumn { name: c.name, type: c.type, primary_key: c.primary_key, foreign_key: c.foreign_key != None, nullable: c.nullable }),
+    hidden_columns: max(t.columns.len() - MOST_COLUMNS, 0),
+  })
+}
+fn component_of(index: Int, tables: String[], drawn: Map<String, DiagramNode>, degree: Map<String, Int>): DiagramComponent {
+  const boxes = tables.map(t => drawn.get(t)).compact()
+  const x = boxes.map(b => b.x).min().or(0.0)
+  const y = boxes.map(b => b.y).min().or(0.0)
+  const by_degree = tables.sorted().sorted_by(t => 0 - degree.get(t).or(0))
+  const leads = by_degree.len() > 1 && degree.get(by_degree[0]).or(0) > degree.get(by_degree[1]).or(0)
+  return {
+    index, tables, hub: Some(if leads { by_degree.first() } else { None }), x, y,
+    w: boxes.fold(0.0, (r, b) => max(r, b.x + b.w)) - x, h: boxes.fold(0.0, (r, b) => max(r, b.y + b.h)) - y,
+  }
+}
+
+/// The middle of the row of a column, so a line points at `user_id` and not at the box.
+fn anchor(n: DiagramNode, column: String): Float = n.columns.find_index(c => c.name == column) ?> {
+  Some(i) => n.y + HEADER_HEIGHT + NODE_PAD_Y + (float(i) + 0.5) * ROW_HEIGHT
+  None => n.y + n.h / 2.0
+}
+fn routed(r: Relation, drawn: Map<String, DiagramNode>): DiagramEdge? {
+  const from = drawn.get(r.from)?
+  const to = drawn.get(r.to)?
+  const y1 = anchor(from, r.from_column)
+  const y2 = anchor(to, r.to_column)
+  const right = from.x + from.w
+  const edge = DiagramEdge { from: r.from, from_column: r.from_column, to: r.to, to_column: r.to_column, points: [], self_loop: r.from == r.to }
+  if r.from == r.to {
+    return Some({ ..edge, points: [Point { x: right, y: y1 }, Point { x: right + 24.0, y: y1 }, Point { x: right + 24.0, y: y1 - ROW_HEIGHT }, Point { x: right, y: y1 - ROW_HEIGHT }] })
+  }
+  const x1 = if to.x < right && from.x >= to.x + to.w { from.x } else { right }
+  const x2 = if to.x >= right { to.x } else { to.x + to.w }
+  const mid = (x1 + x2) / 2.0
+  return Some({ ..edge, points: [Point { x: x1, y: y1 }, Point { x: mid, y: y1 }, Point { x: mid, y: y2 }, Point { x: x2, y: y2 }] })
+}
+/// Two lines in one corridor cross when their ends are in another order on each side. Lines that meet in one table do not.
+fn crossings_of(edges: DiagramEdge[]): Int {
+  const lines = edges.filter(e => !e.self_loop)
+  return pairs_where(lines.len(), (i, j) => {
+    const a = lines[i].points
+    const b = lines[j].points
+    return a[1].x == b[1].x && a[0].y != b[0].y && a[3].y != b[3].y && (a[0].y < b[0].y) != (a[3].y < b[3].y)
+  })
+}
+
+fn sample_table(name: String, keys: ForeignKeyRef[]): TableDescription = {
+  table: name, kind: Table, indexes: [],
+  columns: [sample_column("id", "integer")].concat(keys.map(k => ColumnDesc { ..sample_column("${k.table}_id", "integer"), foreign_key: Some(k) })),
+}
+fn to_table(name: String): ForeignKeyRef = { table: name, column: "id" }
+test "a schema is laid out the same way each time" {
+  const tables = [sample_table("users", []), sample_table("orders", [to_table("users")]), sample_table("items", [to_table("orders")]), sample_table("notes", [to_table("users")]), sample_table("flags", [])]
+  const d = layout(tables, false)
+  expect d.isolated == ["flags"]
+  expect d.components.map(c => c.tables) == [["items", "notes", "orders", "users"]]
+  expect d.nodes.map(n => n.rank) == [0, 2, 1, 1, 0]
+  expect d.crossings == 0
+  expect layout(tables.reverse(), false).nodes == d.nodes
+  const part = near(tables, "users", 1)
+  expect part.tables.map(t => t.table) == ["users", "orders", "notes"]
+  expect part.frontier == ["items"]
+}
+test "a circle of foreign keys ends" {
+  expect layout([sample_table("a", [to_table("b")]), sample_table("b", [to_table("a")]), sample_table("c", [to_table("c")])], false).edges.len() == 3
+}

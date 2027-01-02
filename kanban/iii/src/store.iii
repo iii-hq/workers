@@ -1,0 +1,204 @@
+// The board file, `<data_path>/board.json`: one JSON document that holds every ticket (soft-deleted rows included) with its
+// comments and activity. The plans of the tickets have a file of their own beside it, `plans.json`: an agent may write its
+// plan every minute, and writing a board of 3,000 tickets costs four times what a person may wait for.
+//
+// A file of an older version is brought up to date as it is read, and written back as the newest one after a copy of it was
+// put in `board.v<N>.json`. One of a newer worker is refused, so nothing ever writes over it. Plans that can't be read hide
+// the plans and nothing else, and are never written over.
+
+resource Data = folder(setting "data_path", "data/kanban")
+/// The board as it was last read or written, under `board`.
+resource InMind = memory<Kept>()
+
+const BOARD_VERSION = 4
+const PLANS_VERSION = 1
+
+/// What tells one state of a file from another without reading it. None for a file that is not there.
+type Seen = { size: Int, changed: Int }
+type KeptPlans = { seen: Seen?, plans: Map<String, Plan>, unknown: Unknown, problem: String? }
+type Kept = {
+  seen: Seen?,
+  /// The version that the file has. While it is an older one, the board in memory also follows from what the columns meant.
+  stored: Int,
+  stages: Stages,
+  board: Board,
+  unknown: Unknown,
+  plans: KeptPlans,
+}
+
+fn board_file(): File = Data.at("board.json")
+fn plans_file(): File = Data.at("plans.json")
+fn seen(f: File): Seen? = f.info() ?> { Ok(i) => i.map(i => Seen { size: i.size, changed: i.changed }), Err(e) => None }
+fn refuse(why: String): Refusal = Refused { why }
+
+// What an older file, or the harness, leaves out.
+
+fn each_in(j: Json, field: String, f: (Json) => Json): Json = j.get(field) ?> { Some(List(rows)) => j.and(field, rows.map(r => f(r))), _ => j }
+fn inside(j: Json, field: String, f: (Json) => Json): Json = j.get(field) ?> { Some(Object(o)) => j.and(field, f(o)), _ => j }
+fn filled_ask(q: Json): Json = q.over({ multi_select: false, options: [] }).each_in("options", o => o.over({ recommended: false }))
+/// A question as the harness tells it, with what it leaves out.
+fn filled_question(q: Json): Json = q.each_in("questions", x => filled_ask(x)).inside("about", a => a.over({ blocks: [], class: "scope" }))
+fn filled_comment(c: Json): Json = c.inside("question", q => filled_question(q))
+fn ticket_base(): Json = { description: "", labels: [], pills: [], order: 0, created_by: "user", comments: [], activity: [], milestone_ids: [], criteria: [], after_ids: [] }
+fn filled_change(c: Json): Json = c.over({ from: null, to: null })
+fn filled_activity(a: Json): Json = a.each_in("changes", c => filled_change(c))
+fn filled_ticket(t: Json): Json = t.over(ticket_base()).each_in("criteria", c => c.over({ met: false })).each_in("comments", c => filled_comment(c)).each_in("activity", a => filled_activity(a))
+fn rows(raw: Json, name: String, f: (Json) => Json): Json = raw.get(name) ?> { Some(Object(all)) => all.map_values(r => f(r)), _ => no_rows() }
+fn no_rows(): Json { const none: Map<String, Json> = map(); return none }
+fn filled_board(raw: Json): Json {
+  const version = raw.get("version").or(1)
+  const next_number = raw.get("next_number").or(1)
+  return {
+    version,
+    next_number,
+    tickets: rows(raw, "tickets", t => filled_ticket(t)),
+    projects: rows(raw, "projects", p => p.over({ description: "" })),
+    releases: rows(raw, "releases", r => r.over({ description: "" })),
+    milestones: rows(raw, "milestones", m => m.over({ description: "", order: 0 })),
+    plans: no_rows(),
+  }
+}
+fn filled_plan(p: Json): Json = p.over({ steps: [], by: "user" }).each_in("steps", s => s.over({ state: "todo" })).each_in("writers", w => w.over({ session_id: "", by: "", at: "" }))
+
+fn empty_board(): Board = { version: BOARD_VERSION, next_number: 1, tickets: map(), projects: map(), releases: map(), milestones: map(), plans: map() }
+type ReadBoard = { board: Board, unknown: Unknown, stored: Int }
+/// A missing file is an empty board. Anything else that fails is an error: a new board never starts over a broken one.
+fn read_board(stages: Stages): ReadBoard throws Refusal {
+  const path = board_file().path
+  const text = board_file().read_text() ?> {
+    Ok(t) => t
+    Err(NoFile { path: gone }) => { return ReadBoard { board: empty_board(), unknown: nothing(), stored: BOARD_VERSION } }
+    Err(e) => throw refuse("cannot read board file ${path}: ${e.message}")
+  }
+  if !is_json(text) { throw refuse("board file ${path} is not valid JSON: it breaks off or has something else in it") }
+  const raw = text.json().or(null)
+  const stored = raw.get("version").then(v => v.int()).or(1)
+  if stored > BOARD_VERSION { throw refuse("board file ${path} is version ${stored}, newer than the version ${BOARD_VERSION} this worker understands; update the kanban worker (the file was left untouched)") }
+  const filled = filled_board(raw)
+  const found = filled.read<Board>() ?> { Some(b) => b, None => throw refuse("board file ${path} is not valid JSON: ${filled.misread<Board>().or("it is no board")}") }
+  const board = Board { ..found, next_number: max(1, found.next_number) }
+  return ReadBoard { board: if stored < BOARD_VERSION { board.upgraded(stages) } else { board }, unknown: unknown_in(raw, as_stored(found)), stored }
+}
+/// The board without the plans, which are in a file of their own, and without the empty lists that only some rows have.
+fn as_stored(b: Board): Json = {
+  version: b.version,
+  next_number: b.next_number,
+  tickets: b.tickets.map_values(t => stored_ticket(t)),
+  projects: b.projects,
+  releases: b.releases,
+  milestones: b.milestones,
+}
+fn stored_ticket(t: Ticket): Json = if t.after_ids.is_empty() { without(t, "after_ids") } else { t }
+fn without(j: Json, field: String): Json throws Never = j ?> { Object(all) => all.filter((k, v) => k != field), _ => j }
+
+type Worked = { started: String?, done: String? }
+/// When a ticket was started and when it was done, by its moves and by what its columns mean now. A column that the board no
+/// longer has says only that the ticket was not done there.
+fn worked(t: Ticket, stages: Stages): Worked {
+  let w = Worked {}
+  for a in t.activity.sorted_by(a => a.seq) {
+    for c in a.changes.or([]).filter(c => c.field == "status" && c.to.string() != None) {
+      const s = stages.known(c.to.string().or(""))
+      if w.started == None && s.map(s => s.is_started()).or(false) { w.started = a.at }
+      if s != Some(Stage.Done) { w.done = None } else if w.done == None { w.done = a.at }
+    }
+  }
+  return w
+}
+/// Version 4 brought milestones, criteria and the dates of a ticket's work. When each ticket was started and done is read
+/// back from its own activity. What that does not say stays empty, but for a done ticket: it takes its last write.
+fn upgraded(b: Board, stages: Stages): Board = Board { ..b, version: BOARD_VERSION, tickets: b.tickets.map_values(t => dated_ticket(t, stages)) }
+fn dated_ticket(t: Ticket, stages: Stages): Ticket {
+  const w = worked(t, stages)
+  const started_at = if t.started_at == None { w.started } else { t.started_at }
+  if stages.stage(t.status) != Stage.Done { return Ticket { ..t, started_at, done_at: None } }
+  return Ticket { ..t, started_at, done_at: t.done_at.or(w.done.or(t.updated_at)) }
+}
+
+fn read_plans(): KeptPlans {
+  const at = seen(plans_file())
+  const text = plans_file().read_text() ?> {
+    Ok(t) => t
+    Err(NoFile { path }) => { return KeptPlans { seen: at, plans: map(), unknown: nothing() } }
+    Err(e) => { return no_plans(at, e.message) }
+  }
+  if !is_json(text) { return no_plans(at, "it is not valid JSON") }
+  const raw = text.json().or(null)
+  const version = raw.get("version").then(v => v.int()).or(0)
+  if raw.get("version") == None { return no_plans(at, "it is no file of plans") }
+  if version > PLANS_VERSION { return no_plans(at, "it is version ${version}, of a newer kanban worker") }
+  const filled = rows(raw, "plans", p => filled_plan(p))
+  return filled.read<Map<String, Plan>>() ?> {
+    Some(plans) => KeptPlans { seen: at, plans, unknown: unknown_in(raw, { version, plans }) }
+    None => no_plans(at, filled.misread<Map<String, Plan>>().or("it is no file of plans"))
+  }
+}
+fn no_plans(at: Seen?, problem: String): KeptPlans {
+  log.warn("the tickets' plans cannot be read", { file: plans_file().path, error: problem })
+  return KeptPlans { seen: at, plans: map(), unknown: nothing(), problem }
+}
+
+/// The board as its files have it: from memory while they are as they were, else the one that changed is read again.
+fn kept_board(): Kept throws Refusal {
+  const stages = settings().stages
+  // Looked at before they are read: a file that is replaced in between is read again next time.
+  const at = seen(board_file())
+  const plans_at = seen(plans_file())
+  const mind = InMind.get("board")
+  const rows = mind.filter(k => k.seen == at && (k.stored == BOARD_VERSION || k.stages == stages))
+  const plans = mind.map(k => k.plans).filter(p => p.seen == plans_at)
+  if plans != None { rows ?> { Some(k) => { return k }, None => {} } }
+  const read = rows ?> { Some(k) => ReadBoard { board: k.board, unknown: k.unknown, stored: k.stored }, None => read_board(stages)? }
+  const now_plans = plans.or_else(() => read_plans())
+  const k = Kept { seen: at, stored: read.stored, stages, board: Board { ..read.board, plans: now_plans.plans }, unknown: read.unknown, plans: now_plans }
+  InMind.set("board", k)
+  return k
+}
+/// The board as it is now.
+fn board(): Board throws Refusal = kept_board()?.board
+
+/// Puts a changed board in the files. Only a file in which something changed is written, and the board first: when it can't be
+/// brought to this version, a refused plan is in no file. Whoever calls it has the turn `board` since it read `before`.
+fn keep(before: Kept, next: Board) throws Refusal {
+  let k = before
+  const plans = if next.plans == before.board.plans { before.board.plans } else { next_plans(before.plans, next)? }
+  if before.stored < BOARD_VERSION || !is_same_rows(next, before.board) || !board_file().exists() {
+    if before.stored < BOARD_VERSION { keep_old_version(before.stored)? }
+    write_json(board_file(), as_stored(next).with_unknown(before.unknown))?
+    k = Kept { ..k, seen: seen(board_file()), stored: BOARD_VERSION, board: next }
+  }
+  if plans != before.board.plans {
+    const file: Json = { version: PLANS_VERSION, plans }
+    write_json(plans_file(), file.with_unknown(before.plans.unknown))?
+    k.plans = KeptPlans { ..before.plans, seen: seen(plans_file()), plans }
+  }
+  k.board.plans = k.plans.plans
+  InMind.set("board", k)
+}
+fn is_same_rows(a: Board, b: Board): Bool = a.version == b.version && a.next_number == b.next_number && a.tickets == b.tickets && a.projects == b.projects && a.releases == b.releases && a.milestones == b.milestones
+fn write_json(f: File, j: Json): Unit throws Refusal {
+  Data.make_folder() ?> { Ok(u) => {}, Err(e) => throw refuse("cannot create ${Data.path}: ${e.message}") }
+  f.write_text(pretty(j) + "\n") ?> { Ok(u) => {}, Err(e) => throw refuse("cannot write ${f.path}: ${e.message}") }
+}
+/// The file as an older worker wrote it, beside it. A copy that is there is never replaced.
+fn keep_old_version(stored: Int): Unit throws Refusal {
+  const copy = Data.at("board.v${stored}.json")
+  if copy.exists() { return }
+  const told = "cannot keep a copy of ${board_file().path} as ${copy.path}"
+  const was = board_file().read() ?> { Ok(b) => b, Err(e) => throw refuse("${told}: ${e.message}") }
+  copy.write(was) ?> { Ok(u) => {}, Err(e) => throw refuse("${told}: ${e.message}") }
+}
+/// The plan of a ticket that the board no longer has goes: nothing would show it again. One that is only marked as deleted
+/// keeps its own.
+fn next_plans(before: KeptPlans, next: Board): Map<String, Plan> throws Refusal {
+  if before.problem != None { throw refuse("the plans file ${plans_file().path} cannot be read (${before.problem.or("")}), so nothing was written over it; ask a person to put it right or move it away, and go on with the ticket without a plan") }
+  return next.plans.filter((id, p) => next.tickets.has(id))
+}
+
+/// The time of the next write: the clock, or 1 ms past the newest write on the board when the clock has not moved past it.
+/// So every write has a later time than the one before, which the console takes for the ticket's version.
+fn next_time(b: Board): String {
+  const newest = max(latest(b.tickets.values().map(t => t.updated_at)), max(latest(b.plans.values().map(p => p.at)), latest(b.milestones.values().map(m => m.updated_at))))
+  return max(now(), newest + 1).iso()
+}
+fn latest(times: String[]): Int = times.map(t => t.time()).compact().max().or(0)

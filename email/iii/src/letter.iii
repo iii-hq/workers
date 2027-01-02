@@ -1,0 +1,156 @@
+// A letter as it goes over the wire: headers, texts and attachments, in lines of ASCII.
+
+/// Who writes, or who reads. `name`: what people see.
+type Mailbox = { name: String?, address: String }
+fn mailbox_of(text: String): { box: Mailbox?, why: String } {
+  const t = text.trim()
+  const m = t.find_match(r"^(?:(?<name>[^<>]*)<(?<inside>[^<>\s]+)>|(?<bare>[^<>\s]+))$") ?> { Some(m) => m, None => { return { box: None, why: "Invalid input" } } }
+  const address = m.inside ?> { Some(a) => a, None => m.bare.or("") }
+  const said = m.name.or("").trim()
+  const name = said.find_match(r"^\x22(?<inner>(?:[^\x22\\]|\\.)*)\x22$") ?> { Some(q) => q.inner.replace_match(r"\\(?<c>.)", x => x.c), None => said }
+  const at = address.last_index_of("@") ?> { Some(i) => i, None => { return { box: None, why: "Invalid input" } } }
+  if !is_user(address.slice(0, at)) { return { box: None, why: "Invalid email user" } }
+  if !is_domain(address.slice(at + 1, address.len())) { return { box: None, why: "Invalid email domain" } }
+  if said.matches(r"[\x00-\x1f\x7f]") { return { box: None, why: "Invalid input" } }
+  return { box: Some({ name: if name == "" { None } else { Some(name) }, address }), why: "" }
+}
+fn is_user(u: String): Bool = u.len() <= 64 && u.matches(r"^(?:[A-Za-z0-9!#$%&'*+/=?^_`{|}~\x{80}-\x{10ffff}-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~\x{80}-\x{10ffff}-]+)*|\x22[^\x22\\\x00-\x1f\x7f]+\x22)$")
+fn is_domain(d: String): Bool = d.len() <= 254 && (d.matches(r"^[A-Za-z0-9\x{80}-\x{10ffff}](?:[A-Za-z0-9\x{80}-\x{10ffff}-]{0,61}[A-Za-z0-9\x{80}-\x{10ffff}])?(?:\.[A-Za-z0-9\x{80}-\x{10ffff}](?:[A-Za-z0-9\x{80}-\x{10ffff}-]{0,61}[A-Za-z0-9\x{80}-\x{10ffff}])?)*$") || d.matches(r"^\[[0-9A-Fa-f:.]+\]$"))
+fn mailbox(field: String, text: String): Mailbox throws Failed {
+  const m = mailbox_of(text)
+  return m.box ?> { Some(b) => b, None => throw fault("E609", "invalid ${field} address `${text}`: ${m.why}") }
+}
+
+/// Where the bytes of an attachment are.
+enum AttachmentSource by "kind" {
+  /// Inline base64 bytes.
+  Base64 "base64" { data: String }
+}
+type Attachment = { filename: String, content_type: String, source: AttachmentSource }
+type Letter = { from: Mailbox, to: Mailbox[], cc: Mailbox[], bcc: Mailbox[], reply_to: Mailbox?, subject: String, in_reply_to: String?, references: String[], html: String?, text: String?, files: FilePart[] }
+type FilePart = { name: String, kind: String, data: Bytes }
+
+fn file_part(a: Attachment): FilePart throws Failed {
+  const kind = a.content_type.trim()
+  if !kind.matches(r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+*-]+(?:\s*;\s*[A-Za-z0-9!#$&^_.+-]+=(?:[A-Za-z0-9!#$&^_.+:/-]+|\x22[^\x22\\\x00-\x1f\x7f]*\x22))*$") { throw fault("E609", "invalid attachment content_type `${a.content_type}`") }
+  const bytes = a.source ?> { Base64 { data } => data.from_base64() }
+  return bytes ?> { Some(data) => { name: a.filename, kind, data }, None => throw fault("E626", "attachment `${a.filename}` base64 decode failed") }
+}
+
+/// All of it. Who is in `bcc` is not in there.
+fn written(l: Letter, at: Int): String {
+  let out = [header_line("From", boxes([l.from])), header_line("Subject", worded(l.subject)), header_line("To", boxes(l.to))]
+  if l.cc.len() > 0 { out.push(header_line("Cc", boxes(l.cc))) }
+  l.reply_to ?> { Some(r) => out.push(header_line("Reply-To", boxes([r]))), None => {} }
+  l.in_reply_to ?> { Some(r) => out.push(header_line("In-Reply-To", worded(r))), None => {} }
+  if l.references.len() > 0 { out.push(header_line("References", worded(l.references.join(" ")))) }
+  out.push("MIME-Version: 1.0\r\nDate: ${mail_date(at)}\r\n")
+  const texts = [l.text.map(t => text_part("plain", t)), l.html.map(h => text_part("html", h))].compact()
+  const body = in_parts("alternative", texts)
+  const all = if l.files.is_empty() { body } else { in_parts("mixed", [body].concat(l.files.map(f => attached_part(f)))) }
+  return "${out.join("")}${all}"
+}
+fn in_parts(kind: String, parts: String[]): String {
+  const between = "${uuid()}${uuid()}".replace("-", "").slice(0, 40)
+  return "Content-Type: multipart/${kind};\r\n boundary=\"${between}\"\r\n\r\n${parts.map(p => "--${between}\r\n${p}\r\n").join("")}--${between}--\r\n"
+}
+fn text_part(kind: String, text: String): String {
+  const lines = text.replace("\r\n", "\n").replace("\n", "\r\n")
+  const head = "Content-Type: text/${kind}; charset=utf-8\r\nContent-Transfer-Encoding: "
+  if !lines.matches(r"[^\x01-\x7f]") && !lines.matches(r"[^\n]{999}") { return "${head}7bit\r\n\r\n${lines}" }
+  const plain = lines.match_all(r"[\x20-\x7e\r\n]+").map(m => m.text.len()).sum()
+  return if plain * 3 > lines.len() * 2 { "${head}quoted-printable\r\n\r\n${quoted_printable(lines)}" } else { "${head}base64\r\n\r\n${in_lines(lines.bytes().base64())}" }
+}
+fn attached_part(f: FilePart): String = "Content-Disposition: attachment;${file_name(f.name)}\r\nContent-Type: ${f.kind}\r\nContent-Transfer-Encoding: base64\r\n\r\n${in_lines(f.data.base64())}"
+fn file_name(name: String): String {
+  if name.len() <= 60 && name.matches(r"^[\x20-\x7e]*$") { return " filename=\"${name.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+  // Names that are long or not ASCII, in numbered pieces.
+  const pieces = name.url_encode().replace_match(r"[*'()+]", m => "%${m.text.byte(0).text(16).upper()}").match_all(r"(?:%[0-9A-Fa-f]{2}|[^%]){1,50}")
+  return pieces.indexed().map(p => "\r\n filename*${p.index}*=${if p.index == 0 { "utf-8''" } else { "" }}${p.value.text}").join(";")
+}
+fn in_lines(base64: String): String {
+  let out: String[] = []
+  let at = 0
+  while at < base64.len() {
+    out.push(base64.slice(at, min(at + 76, base64.len())))
+    at += 76
+  }
+  return out.join("\r\n")
+}
+fn quoted_printable(text: String): String = text.split("\r\n").map(l => quoted_line(l)).join("\r\n")
+fn quoted_line(line: String): String {
+  let out: String[] = []
+  let here = ""
+  const words = line.replace_match(r"[^\x20-\x3c\x3e-\x7e\t]|[ \t]$", m => m.text.bytes().list().map(b => "=${hex_of(int(b))}").join("")).match_all(r"=[0-9A-F]{2}|[^=]")
+  for w in words {
+    if here.len() + w.text.len() > 75 { out.push("${here}="); here = "" }
+    here += w.text
+  }
+  out.push(here)
+  return out.join("\r\n")
+}
+fn hex_of(b: Int): String = b.text(16).upper().pad_start(2, "0")
+
+// ── headers
+
+/// Each word keeps to a line of 76, as far as it can.
+fn header_line(name: String, words: String[]): String {
+  let out = "${name}:"
+  let here = out.len()
+  for w in words {
+    if here + 1 + w.len() > 76 && here > name.len() + 1 { out += "\r\n"; here = 0 }
+    out += " ${w}"
+    here += 1 + w.len()
+  }
+  return "${out}\r\n"
+}
+/// The words of a text. What is not plain ASCII, or only looks as if it were encoded, goes in encoded words.
+fn worded(text: String): String[] {
+  const is_plain = text.matches(r"^[\x20-\x7e]*$") && !text.contains("=?") && !text.matches(r"[^ ]{900}") && text.trim() == text && !text.contains("  ")
+  return if is_plain { text.split(" ") } else { encoded_words(text) }
+}
+fn encoded_words(text: String): String[] {
+  let out: String[] = []
+  let here = ""
+  for c in text.chars() {
+    if here.len() + c.len() > 42 { out.push(here); here = "" }
+    here += c
+  }
+  if here != "" { out.push(here) }
+  return out.map(p => "=?utf-8?b?${p.bytes().base64()}?=")
+}
+fn boxes(all: Mailbox[]): String[] = all.indexed().flat_map(b => box_words(b.value, b.index + 1 == all.len()))
+fn box_words(b: Mailbox, is_last: Bool): String[] {
+  const end = if is_last { "" } else { "," }
+  const name = b.name ?> { Some(n) => n, None => { return ["${b.address}${end}"] } }
+  const words = if name.matches(r"^[A-Za-z0-9!#$%&'*+/=?^_`{|}~ -]+$") && !name.contains("=?") { name.split(" ") } else if name.matches(r"^[\x20-\x7e]+$") { ["\"${name.replace("\\", "\\\\").replace("\"", "\\\"")}\""] } else { encoded_words(name) }
+  return words.concat(["<${b.address}>${end}"])
+}
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+fn mail_date(at: Int): String {
+  const t = at.iso()
+  const day = (at / 86400000).date()
+  return "${DAYS[day.weekday() - 1]}, ${t.slice(8, 10)} ${MONTHS[t.slice(5, 7).int().or(1) - 1]} ${t.slice(0, 4)} ${t.slice(11, 19)} +0000"
+}
+
+test "who writes" {
+  expect mailbox_of("Support <support@example.com>").box == Some(Mailbox { name: Some("Support"), address: "support@example.com" })
+  expect mailbox_of("\"A \\\"B\\\"\" <a@b.c>").box?.name == Some("A \"B\"")
+  expect mailbox_of("a@b").box?.address == "a@b"
+  for bad in ["", "a", "a@", "@b", "a b@c", "a..b@c", "a@-b.c", "a@b.c>\r\nRCPT TO:<x@y.z", "x\r\nBcc: <a@b.c>", "a@b.c, d@e.f"] { expect mailbox_of(bad).box == None }
+}
+test "headers can not be broken out of" {
+  expect worded("hi\r\nBcc: x@y.z").all(w => w.matches(r"^=\?utf-8\?b\?[A-Za-z0-9+/=]+\?=$"))
+  expect header_line("Subject", worded("Your ticket")) == "Subject: Your ticket\r\n"
+  expect header_line("Subject", worded("é")) == "Subject: =?utf-8?b?w6k=?=\r\n"
+  expect header_line("Subject", worded("word ".repeat(40).trim())).split("\r\n").all(l => l.len() <= 76)
+  expect file_name("a\"b.txt") == " filename=\"a\\\"b.txt\""
+  expect file_name("é.txt") == "\r\n filename*0*=utf-8''%C3%A9.txt"
+}
+test "lines of a text" {
+  expect quoted_line("é=a ") == "=C3=A9=3Da=20"
+  expect quoted_line("a".repeat(80)) == "${"a".repeat(75)}=\r\naaaaa"
+  expect mail_date(0) == "Thu, 01 Jan 1970 00:00:00 +0000"
+  expect text_part("plain", "a\nb") == "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\na\r\nb"
+}

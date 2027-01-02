@@ -1,0 +1,209 @@
+// What people say about the screens, and what the agent answers.
+
+/// Notes not sent yet, and notes in a round.
+const MOST_NOTES = 500
+/// Letters in a note, and in an answer.
+const MOST_WORDS = 4000
+/// How far back a note is looked for.
+const BACK = 20
+/// An agent just told of notes reads all there are when it comes to them.
+const JUST_TOLD = 20000
+/// Sent again with nothing new this soon, it is the same press of the button.
+const JUST_SENT = 60000
+
+/// What somebody wrote, as it is kept.
+fn words_of(text: String, what: String): String throws Refusal {
+  const t = text.trim().replace_match(r"[\x00-\x08\x0b-\x1f\x7f-\x{9f}]", m => "")
+  if t == "" { throw Bad { why: "${what} needs words" } }
+  if t.char_count() > MOST_WORDS { throw TooBig { why: "${what} has more than ${MOST_WORDS} letters" } }
+  return t
+}
+fn checked_point(n: Note): Note throws Refusal {
+  if n.x == None && n.y == None { return n }
+  const fits = n.x.map(x => x >= 0.0 && x <= 1.0).or(false) && n.y.map(y => y >= 0.0 && y <= 1.0).or(false)
+  if !fits { throw Bad { why: "`x` and `y` go together, each from 0 to 1 of the screen" } }
+  if n.board == None { throw Bad { why: "a place needs the screen it is on" } }
+  return n
+}
+/// Keeps a note until it is sent. Its id and its moment are given here.
+fn add_note(mut c: Canvas, n: Note): Note throws Refusal {
+  if c.file.notes.len() >= MOST_NOTES { throw TooBig { why: "too many notes wait to be sent" } }
+  let is = Note { ..n, id: uuid().replace("-", "").slice(0, 8), words: words_of(n.words, "a note")?, at: c.now, answer: None, question: None }
+  if n.reply_to != None {
+    const to = n.reply_to.or("")
+    const at = find_note(mut c, to)?
+    const asked = round_of(mut c, at.round)?.notes[at.index]
+    if asked.question == None { throw Bad { why: "the note ${to} asked nothing: write this one without `reply_to`" } }
+    if is.board == None { is = Note { ..is, board: asked.board, x: asked.x, y: asked.y } }
+  } else if n.board != None {
+    const known = board_at(c, n.board.or(""))?
+  }
+  const ok = checked_point(is)?
+  c.file.notes.push(ok)
+  changed_in(mut c, OfNotes)
+  return ok
+}
+fn draft_at(mut c: Canvas, id: String): Int throws Refusal {
+  const at = c.file.notes.find_index(n => n.id == id)
+  if at != None { return at.or(0) }
+  const sent = find_note(mut c, id)?
+  throw Bad { why: "this note was sent already" }
+}
+/// Changes a note that wasn't sent.
+fn edit_note(mut c: Canvas, id: String, change: (Note) => Note): Note {
+  const i = draft_at(mut c, id)?
+  const n = change(c.file.notes[i])
+  const ok = checked_point(Note { ..n, words: words_of(n.words, "a note")? })?
+  c.file.notes[i] = ok
+  changed_in(mut c, OfNotes)
+  return ok
+}
+fn remove_note(mut c: Canvas, id: String): Note throws Refusal {
+  const i = draft_at(mut c, id)?
+  const n = c.file.notes.remove(i)
+  changed_in(mut c, OfNotes)
+  return n
+}
+
+type Batch = { round: Int, count: Int }
+/// The round whose notes this request sent. The answer to it may be nowhere else: a stop can come between the round and
+/// `canvas.json`.
+fn sent_by(mut c: Canvas, request: String): Batch? throws Refusal = last_rounds(mut c)?.find(r => r.requests.contains(request)).map(r => Batch { round: r.n, count: r.notes.len() })
+/// The batch that was sent a moment ago.
+fn just_sent(mut c: Canvas): Batch? throws Refusal = last_rounds(mut c)?.find(r => r.kind == FromNotes && c.now - r.created_at >= 0 && c.now - r.created_at < JUST_SENT).map(r => Batch { round: r.n, count: r.notes.len() })
+fn last_rounds(mut c: Canvas): Round[] throws Refusal {
+  let all: Round[] = []
+  for n in round_numbers(c)?.reverse().take(3) { round_of(mut c, n) ?> { Ok(r) => { all.push(r) }, Err(e) => {} } }
+  return all
+}
+/// Sends every note that waits, as one round. With `again`, tells of that round once more.
+fn send_notes(mut c: Canvas, again: Int?, request: String?): Batch throws Refusal {
+  const sent = waiting(c)
+  if again != None && again != sent.map(r => r.n) { throw Bad { why: "only a round that no agent has read is sent again: write what is new with canvas::notes::add, and send it" } }
+  if c.file.notes.is_empty() && again == None { throw Bad { why: "there are no notes to send: write one with canvas::notes::add" } }
+  const new = c.file.notes
+  if sent.map(r => r.notes.len()).or(0) + new.len() > MOST_NOTES { throw TooBig { why: "too many notes in one round" } }
+  c.file.notes = []
+  replies_went(mut c, new, 9007199254740991)?
+  // The wait for an answer begins again, and so does looking after it.
+  const r = sent.map(r => Round { ..r, notes: r.notes.concat(new), created_at: c.now, reminded_at: None }) ?> {
+    Some(r) => r
+    None => round_of(mut c, add_round(mut c, Round { ..new_round(FromNotes, Sent, c.now), notes: new }))?
+  }
+  set_round(mut c, Round { ..r, requests: r.requests.concat([request].compact()) })
+  changed_in(mut c, OfNotes)
+  settle_canvas(mut c)?
+  const is = round_of(mut c, r.n)?
+  // One batch never costs two turns: an agent on its way to the first notes reads these with them.
+  const on_its_way = is.told_at.map(t => c.now - t < JUST_TOLD || c.heard.agent == Busy).or(false)
+  // Who draws a round isn't interrupted: it hears when that one ends.
+  if again != None || drawing(c) == None && !on_its_way { tell_of_notes(mut c, r.n)? }
+  return Batch { round: r.n, count: is.notes.len() }
+}
+/// Says that notes wait.
+fn tell_of_notes(mut c: Canvas, n: Int): Unit throws Refusal {
+  const r = round_of(mut c, n)?
+  set_round(mut c, Round { ..r, told_at: c.now, reminded_at: None, tells: r.tells + 1 })
+  c.events.push(NotesWaiting { canvas_id: c.home, title: c.file.title, round: n, count: r.notes.len() })
+}
+/// Tells of notes that waited for a turn to end, if no agent read them in it. Whether it did.
+fn tell_held(mut c: Canvas, n: Int): Bool throws Refusal {
+  const held = unread(c).map(r => r.n == n && r.told_at == None).or(false)
+  if held { tell_of_notes(mut c, n)? }
+  return held
+}
+/// What a conversation is told when it missed that notes came. Said twice with the same key, it is heard once.
+type Reminder = { session_id: String, text: String, key: String }
+fn reminder(c: Canvas, n: Int): Reminder? {
+  const r = unread(c).filter(r => r.n == n && r.told_at != None && r.reminded_at == None) ?> { Some(r) => r, None => { return None } }
+  const again = if r.tells <= 1 { "" } else { "-${r.tells}" }
+  return c.file.agent.map(a => Reminder { session_id: a.session_id, text: notes_wait(c.home, n, r.notes.len()), key: "canvas-${c.home}-${n}${again}" })
+}
+fn reminded(mut c: Canvas, n: Int): Unit { unread(c).filter(r => r.n == n) ?> { Some(r) => set_round(mut c, Round { ..r, reminded_at: c.now }), None => {} } }
+/// The agent was told of what waits in another way.
+fn told_already(mut c: Canvas): Unit { unread(c) ?> { Some(r) => set_round(mut c, Round { ..r, told_at: c.now, reminded_at: None, tells: r.tells + 1 }), None => {} } }
+/// How an agent is told, in a line. Nothing in it is of anybody's writing: it is what makes the agent do something.
+fn notes_wait(canvas_id: String, round: Int, count: Int): String = "${if count == 1 { "1 note waits" } else { "${count} notes wait" }} for you on the canvas ${canvas_id}. Read them with canvas::notes::read {\"canvas_id\":\"${canvas_id}\",\"round\":${round}}."
+
+/// The notes of a round. Reading the ones that wait begins their round.
+fn read_notes(mut c: Canvas, asked: Int?, by: By?): Round throws Refusal {
+  const waits = waiting(c).map(r => r.n)
+  const new = unread(c).map(r => r.n)
+  const n = (if asked == None { new } else { asked }) ?> {
+    Some(n) => n
+    None => { return drawing(c).filter(r => !r.notes.is_empty()) ?> { Some(r) => r, None => throw NotFound { why: "no notes wait to be read, and there is nothing to do about it: the person sends them when they like" } } }
+  }
+  if waits == Some(n) {
+    end_quiet_round(mut c)?
+    const begun = begin(mut c, scene(c), by)
+  }
+  if new == Some(n) { set_round(mut c, Round { ..round_of(mut c, n)?, read_at: c.now }) }
+  return round_of(mut c, n)?
+}
+type NoteAt = { round: Int, index: Int }
+/// Where a note that was sent is, in the last `back` rounds.
+fn sent_note(mut c: Canvas, id: String, back: Int): NoteAt? throws Refusal {
+  for n in round_numbers(c)?.reverse().take(back) {
+    const at = round_of(mut c, n) ?> { Ok(r) => r.notes.find_index(x => x.id == id), Err(e) => None }
+    if at != None { return Some(NoteAt { round: n, index: at.or(0) }) }
+  }
+  return None
+}
+fn find_note(mut c: Canvas, id: String): NoteAt throws Refusal {
+  const found = sent_note(mut c, id, BACK)?
+  if found != None { return found.or(NoteAt { round: 0, index: 0 }) }
+  if c.file.notes.any(n => n.id == id) { throw NotFound { why: "the person hasn't sent the note ${id} yet: it comes when they do" } }
+  throw NotFound { why: "there is no note ${quote(id.chars().take(40).join(""))} in the last ${BACK} rounds. canvas::notes::read has the ones to answer, with their ids" }
+}
+/// Says what was done about a note, asks what has to be known, or both: with a question it is the person's turn. What was said
+/// before is replaced.
+fn answer_note(mut c: Canvas, id: String, text: String?, question: String?): Note throws Refusal {
+  if text == None && question == None { throw Bad { why: "give `text`, `question` or both for ${id}" } }
+  const said = text ?> { Some(t) => Some(SaidAt { text: words_of(t, "an answer")?, at: c.now }), None => None }
+  const asks = question ?> { Some(t) => Some(SaidAt { text: words_of(t, "a question")?, at: c.now }), None => None }
+  const at = find_note(mut c, id)?
+  if waiting(c).map(r => r.n) == Some(at.round) { throw NotesWait { why: "read the notes first: canvas::notes::read" } }
+  let r = round_of(mut c, at.round)?
+  const is = Note { ..r.notes[at.index], answer: said, question: asks }
+  r.notes[at.index] = is
+  set_round(mut c, r)
+  if asks != None { asks_again(mut c, id) }
+  changed_in(mut c, OfNotes)
+  return is
+}
+
+// Which of the agent's questions the person answered. The answer is a note of a later round, so `canvas.json` keeps that it was sent.
+
+/// Whether what the agent asked about this note still waits for the person. A reply that isn't sent yet is one all the same.
+fn is_asking(c: Canvas, n: Note): Bool = n.question != None && !was_replied(c, n) && !c.file.notes.any(r => r.reply_to == Some(n.id))
+/// Whether the person's reply to it was sent. Asked something else since, it wasn't.
+fn was_replied(c: Canvas, n: Note): Bool {
+  const at = c.file.replied.filter(m => m.has(n.id)).then(m => m.get(n.id))
+  return at != None && at == n.question.map(q => q.at)
+}
+/// Notes were sent: what they reply to is answered, unless it was asked after `sent_at`.
+fn replies_went(mut c: Canvas, all: Note[], sent_at: Int): Unit throws Refusal {
+  for id in all.map(n => n.reply_to).compact() {
+    const at = sent_note(mut c, id, 9007199254740991)? ?> { Some(a) => a, None => { continue } }
+    round_of(mut c, at.round)?.notes[at.index].question.map(q => q.at).filter(t => t <= sent_at) ?> { Some(t) => replied_at(mut c, id, Some(t)), None => {} }
+  }
+}
+fn replied_at(mut c: Canvas, id: String, at: Int?): Unit {
+  let all: Map<String, Int> = map()
+  c.file.replied ?> { Some(m) => { all = m }, None => {} }
+  at ?> { Some(t) => { all.set(id, t) }, None => { const gone = all.delete(id) } }
+  c.file.replied = Some(all)
+}
+/// The agent asks something about a note, now. It can't have read a reply that waits for it, and that one stays the answer.
+fn asks_again(mut c: Canvas, id: String): Unit {
+  const waits = unread(c).map(r => r.notes.any(n => n.reply_to == Some(id))).or(false)
+  replied_at(mut c, id, if waits { Some(c.now) } else { None })
+}
+/// Once for a canvas of the version that didn't keep it: every round says what its notes reply to.
+fn find_replies(mut c: Canvas): Unit throws Refusal {
+  if c.file.replied != None { return }
+  const none: Map<String, Int> = map()
+  c.file.replied = Some(none)
+  for n in round_numbers(c)? { round_of(mut c, n) ?> { Ok(r) => replies_went(mut c, r.notes.filter(x => x.reply_to != None), r.created_at)?, Err(e) => {} } }
+  c.changed = true
+}

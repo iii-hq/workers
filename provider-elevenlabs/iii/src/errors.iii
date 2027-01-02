@@ -1,0 +1,124 @@
+// What goes wrong, in words that start with a code: `provider/quota_exceeded: HTTP 402: ..`. Callers look at the code.
+
+enum Refusal {
+  /// `why` starts with one of the codes of the README.
+  Failed "invocation_failed" { why: String } says "handler error: ${why}"
+}
+fn bad(code: String, why: String): Refusal = Failed { why: "provider/${code}: ${why}" }
+fn invalid(why: String): Refusal = bad("invalid_input", why)
+fn why_in(e: Refusal): String = e ?> { Failed { why } => why }
+fn has_code(e: Refusal, code: String): Bool = why_in(e).starts_with("provider/${code}")
+
+/// The part of somebody else's words that goes into an error.
+const MOST_SAID = 300
+/// Somebody else's words, for an error: without the key, and not many.
+fn said(text: String, key: String): String {
+  const clean = if key == "" { text } else { text.replace(key, "[key]") }
+  return clean.take(MOST_SAID * 4).chars().take(MOST_SAID).join("")
+}
+
+/// What ElevenLabs answered, as its public error page and changelog name it.
+enum Reason {
+  /// The key itself: unknown, expired or not sent.
+  Key
+  /// The key is fine and lacks this permission.
+  Permission
+  Credits
+  /// The key is fine and the account's plan does not include this.
+  Plan
+  /// The key is fine and the account has no access to this voice or model.
+  Access
+  NoVoice
+  Other
+}
+/// By `detail.code` (`detail.status` in older answers), then by status: the code tells apart what one status covers.
+fn reason(status: Int, body: String): Reason {
+  const detail = json_of(body).then(j => j.get("detail"))
+  const names = ["code", "status"].map(k => detail.then(d => d.get(k)).then(n => n.string())).compact()
+  const all = names.map(reason_named).compact()
+  // One answer can have both, and then the order of these counts.
+  for r in [Credits, Plan, Access, NoVoice, Permission, Key] { if all.contains(r) { return r } }
+  return status ?> { 401 => Key, 402 => Credits, _ => Other }
+}
+fn reason_named(name: String): Reason? = name ?> {
+  "insufficient_credits" | "quota_exceeded" => Some(Credits)
+  "subscription_required" | "feature_not_available" => Some(Plan)
+  "voice_access_denied" | "model_access_denied" => Some(Access)
+  "voice_not_found" => Some(NoVoice)
+  "missing_permissions" | "insufficient_permissions" => Some(Permission)
+  "invalid_api_key" | "missing_api_key" => Some(Key)
+  _ => None
+}
+fn code_of(r: Reason, status: Int): String = r ?> {
+  Credits => "quota_exceeded"
+  Plan | Access => "plan_denied"
+  NoVoice => "voice_not_found"
+  Permission => "permission_denied"
+  Key => "auth_expired"
+  Other => status ?> { 403 => "auth_expired", 422 => "invalid_input", 429 => "rate_limited", s if s >= 500 => "upstream_transient", _ => "upstream_status" }
+}
+/// An answer that is a refusal, with what it says and without the key.
+fn upstream(status: Int, body: String, key: String): Refusal {
+  const detail = json_of(body).then(j => j.get("detail"))
+  const words = detail.then(d => d.get("message")).then(m => m.string()) ?> { Some(m) => m, None => detail.then(d => d.string()).or(body) }
+  return bad(code_of(reason(status, body), status), "HTTP ${status}: ${said(words, key)}")
+}
+
+// ── what an answer may be
+
+/// A list of voices or of models.
+const MOST_LIST = 16777216
+/// The words of a recording, each with its times.
+const MOST_TRANSCRIPT = 67108864
+/// The engine carries 64 MiB a message, and sound grows by a third in base64: 25 minutes as WAV, 51 as their default MP3.
+/// More was paid for in vain.
+const MOST_SOUND = 49283072
+/// A refusal says it in a few lines.
+const MOST_REFUSAL = 65536
+
+/// The body of an answer that went well; a refusal is its error.
+fn good(g: Got, most: Int, key: String): Bytes throws Refusal {
+  if !is_good(g.head) { throw upstream(g.head.status, refusal_text(g), key) }
+  g.broke ?> { Some(why) => throw bad("bad_response", said(why, key)), None => {} }
+  if !g.whole { throw bad("bad_response", "the answer is larger than ${most} bytes") }
+  return g.body
+}
+fn refusal_text(g: Got): String = if g.broke == None { lossy(g.body) } else { "" }
+fn good_json(g: Got, most: Int, key: String): Json throws Refusal {
+  const text = good(g, most, key)?.text() ?> { Some(t) => t, None => throw bad("bad_response", "the answer is no text") }
+  return json_of(text) ?> { Some(j) => j, None => throw bad("bad_response", "the answer is no JSON") }
+}
+/// A web page or an error in JSON, where sound was asked for.
+fn is_text(h: Head): Bool {
+  const mime = header(h, "content-type").or("").trim_start().lower()
+  return mime.starts_with("text/") || mime.starts_with("application/json")
+}
+/// MP3: a tag, or the first frame.
+fn is_mp3(b: Bytes): Bool = begins(b, "ID3") || b.len() >= 4 && b.at(0) == 255 && b.at(1) & 230 == 226
+
+type Case = { status: Int, code: String, want: String }
+test "what ElevenLabs refuses has a code of its own" {
+  const cases: Case[] = [
+    { status: 401, code: "invalid_api_key", want: "auth_expired" },
+    { status: 400, code: "invalid_api_key", want: "auth_expired" },
+    { status: 401, code: "quota_exceeded", want: "quota_exceeded" },
+    { status: 402, code: "insufficient_credits", want: "quota_exceeded" },
+    { status: 404, code: "voice_not_found", want: "voice_not_found" },
+    { status: 401, code: "missing_permissions", want: "permission_denied" },
+    { status: 403, code: "subscription_required", want: "plan_denied" },
+    { status: 403, code: "model_access_denied", want: "plan_denied" },
+  ]
+  for c in cases {
+    for field in ["code", "status"] {
+      expect upstream(c.status, "{\"detail\":{\"${field}\":\"${c.code}\",\"message\":\"m\"}}", "k") == bad(c.want, "HTTP ${c.status}: m")
+    }
+  }
+  expect upstream(403, "not from the list", "k") == bad("auth_expired", "HTTP 403: not from the list")
+  expect has_code(upstream(404, "not json", "k"), "upstream_status")
+  expect has_code(upstream(503, "", "k"), "upstream_transient")
+}
+test "a key that the service repeats does not get into the error" {
+  for body in ["{\"detail\":{\"message\":\"test-key is not a key\"}}", "{\"detail\":\"test-key is not a key\"}", "<p>xi-api-key: test-key</p>", "${"x".repeat(296)}test-key"] {
+    expect !why_in(upstream(401, body, "test-key")).contains("test")
+  }
+}

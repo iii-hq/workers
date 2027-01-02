@@ -1,0 +1,12 @@
+iii: v1
+name: judge-clef
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [evaluation, judge, clef, llama.cpp, noul, choice, score, local, gpu]
+description: clef provider for the judge hub (judge-clef::evaluate, judge-clef::models::list, judge-clef::cancel) — Cloudflare's Clef-Flash decision model (a Qwen3.5-9B backbone and its joint schema head in one GGUF) downloaded from the Hugging Face Hub and run in-process through llama.cpp's clef architecture, deciding every question of an evaluation together in one forward pass; picks Metal (macOS), Vulkan (Linux x86_64, when a driver is present) or the CPU automatically; no API key or external service.
+scripts:
+  build: iiic build .
+  start: ./build/judge-clef
+dependencies:
+  configuration: "latest"

@@ -1,0 +1,17 @@
+iii: v1
+name: sentinel
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [errors, monitoring, observability, incidents, diagnostics]
+description: "Error monitor for the iii engine: groups failures from trace and log telemetry by deterministic fingerprint, freezes the evidence before the in-memory store discards it, and opens assisted harness investigations that record a structured diagnosis."
+dependencies:
+  database: "latest"
+  queue: "latest"
+  configuration: "latest"
+  cron: "latest"
+  harness: "latest"
+  session-manager: "latest"
+  ide: "latest"
+  iii-observability: "latest"
+  ui-runtime: "latest"

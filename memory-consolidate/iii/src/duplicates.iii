@@ -1,0 +1,82 @@
+// The pass that needs no model: memories with the same text. Only `memory::supersede` writes, which retires the duplicate with a
+// pointer and lets the one that stays take over its observations. Texts with the same words in another order are only listed,
+// since "Alice manages Bob" and "Bob manages Alice" are such a pair.
+const SAME_TEXT = "normalized-text duplicate"
+const SAME_MEANING = "LLM judge confirmed reorder equivalence"
+const OLD_MEMORY = "memory worker did not report reinforcement — upgrade memory; survivors were not reinforced"
+
+fn plan(rows: Row[]): PlannedGroup[] {
+  const same = grouped(rows.map(r => Keyed { key: normal(r.text), row: r }), false)
+  const by_text = rows.group_by(r => normal(r.text))
+  const alone = by_text.values().filter(l => l.len() < 2).flat()
+  return same.concat(grouped(alone.map(r => Keyed { key: token_key(r.text), row: r }), true))
+}
+type Keyed = { key: String, row: Row }
+/// Who stays: a pinned one, then one that is no agent's note, then the one that was seen most often, then the oldest.
+fn grouped(rows: Keyed[], report_only: Bool): PlannedGroup[] {
+  let groups: Map<String, Row[]> = map()
+  for k in rows { if k.key != "" { groups.set(k.key, groups.get(k.key).or([]).concat([k.row])) } }
+  let out: PlannedGroup[] = []
+  for members in groups.values() {
+    if members.len() < 2 { continue }
+    const sorted = members.sorted_by(r => r.id).sorted_by(r => r.created_at).sorted_by(r => -r.corroboration).sorted_by(r => if is_agent_note(r) { 1 } else { 0 }).sorted_by(r => if r.pinned { 0 } else { 1 })
+    const losers = sorted.skip(1).filter(r => !r.pinned)
+    const pinned = sorted.skip(1).filter(r => r.pinned).map(r => r.id)
+    out.push({
+      winner_id: sorted[0].id, winner_text: sorted[0].text, loser_ids: losers.map(r => r.id), loser_texts: losers.map(r => r.text),
+      skipped_pinned: if pinned.is_empty() { None } else { Some(pinned) }, report_only: if report_only { Some(true) } else { None },
+    })
+  }
+  return out
+}
+
+fn drop_duplicates(mut w: Work): Row[] {
+  const rows = live_rows(mut w) ?> { Some(r) => r, None => { return [] } }
+  w.scanned = rows.len()
+  w.live_chars = rows.map(r => r.text.char_count()).sum()
+  w.ticket_lines = rows.count(r => !keys_named(r.text).is_empty())
+  w.agent_notes = rows.count(r => is_agent_note(r))
+  w.transient = rows.count(r => r.tags.contains("transient"))
+  w.groups = plan(rows)
+  if !w.dry_run { for g in w.groups { if !is_read_only_group(g) { merge_group(mut w, g, rows, SAME_TEXT) } } }
+  return rows
+}
+/// Retires the losers, and gives how many. Each call says what this pass read, so memory refuses a record that was edited since.
+fn merge_group(mut w: Work, g: PlannedGroup, rows: Row[], reason: String): Int {
+  const winner = rows.find(r => r.id == g.winner_id) ?> { Some(r) => r, None => { w.errors.push("missing winner snapshot"); return 0 } }
+  let expected = Some(winner.seen)
+  let applied = 0
+  for id in g.loser_ids {
+    if w.budget == 0 { w.capped += 1; continue }
+    const loser = rows.find(r => r.id == id) ?> { Some(r) => r, None => { w.errors.push("missing loser snapshot"); break } }
+    const base: Json = { bank: w.bank, id, superseded_by: g.winner_id, expected_memory: loser.seen, reinforce: reinforces(loser), reason }
+    const what = expected ?> { Some(e) => base.over({ expected_superseded_by: e }), None => base }
+    const reply = ask("memory::supersede", what) ?> { Ok(v) => v, Err(e) => { w.errors.push(e.message); break } }
+    w.budget -= 1
+    w.superseded += 1
+    applied += 1
+    count_reinforced(mut w, reply)
+    // The one that stays has changed, so the next call expects what memory gave back. An old memory gives nothing, and then
+    // the rest of the group goes without.
+    const survivor = reply.get("survivor").filter(s => s != null)
+    if survivor.is_some() { expected = survivor } else if reply.get("reinforced") == Some(true) { expected = None }
+  }
+  return applied
+}
+/// `false` is a pinned one, which nothing touches.
+fn count_reinforced(mut w: Work, reply: Json) {
+  reply.get("reinforced").then(r => r.bool()) ?> { Some(true) => { w.reinforced += 1 }, Some(false) => {}, None => { if !w.notes.contains(OLD_MEMORY) { w.notes.push(OLD_MEMORY) } } }
+}
+
+fn a_row(id: String, text: String): Row = row_in({ id, text, created_at: 1, updated_at: 1 }).or(no_row())
+fn no_row(): Row = { id: "", text: "", pinned: false, corroboration: 0, created_at: 0, updated_at: 0, stated_at: None, entities: [], tags: [], confidence: "", source: null, seen: null }
+test "who stays and who goes" {
+  const g = plan([a_row("a", "limit < 5"), a_row("b", "limit < 5."), a_row("c", "limit > 5"), a_row("d", "?!"), a_row("e", "  ")])
+  expect g.map(x => x.winner_id) == ["a"] && g[0].loser_ids == ["b"]
+  const order = plan([a_row("a", "Alice manages Bob"), a_row("b", "Bob manages Alice")])
+  expect order.map(x => x.report_only) == [Some(true)]
+  const agent = { ..a_row("a", "Tea."), confidence: "stated", source: { turn_id: "t" }, corroboration: 9 }
+  expect plan([agent, a_row("b", "tea")])[0].winner_id == "b"
+  const pinned = plan([a_row("a", "Tea."), { ..a_row("b", "tea"), pinned: true }, { ..a_row("c", "tea!"), pinned: true }])[0]
+  expect pinned.winner_id == "b" && pinned.loser_ids == ["a"] && pinned.skipped_pinned == Some(["c"])
+}

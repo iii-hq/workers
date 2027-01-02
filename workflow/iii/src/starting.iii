@@ -1,0 +1,277 @@
+// `workflow::start`.
+
+/// How deep runs may start runs. A node may be allowed to start one, and its nodes again.
+const MOST_DEPTH = 8
+const MOST_KEY_BYTES = 1024
+/// An hour less than an ended run is kept, so who still waits finds it.
+const WAITS_FOR_MS = 82800000
+
+type Started = {
+  run_id: String,
+  /// For an agent caller: the `harness::observe` call that delivers the run's outcome to this session. Make it exactly as given, then end the turn.
+  next: Json?,
+  /// With an objective that earlier runs already have: its limits and what is left, as `workflow::status` `budget` reads them.
+  budget: BudgetStatus?,
+}
+/// What a person reads is the title, and never the id.
+fn finished_text(title: String?): String = title.map(t => t.trim()).filter(t => t != "").map(t => "Workflow finished: ${t}").or("Workflow finished")
+/// Only an agent is told what to do next.
+fn answer(run_id: String, caller: String?, title: String?, budget: BudgetStatus? = None): Started {
+  if caller == None { return Started { run_id, budget } }
+  const observe: Json = { function_id: "workflow::on-run-completed", args: { run_id }, label: "workflow ${run_id}", action: finished_text(title), lifecycle: { expires_in_ms: WAITS_FOR_MS } }
+  const then_ = "END YOUR TURN after this call; do not poll workflow::status. The outcome arrives as `[notification] workflow ${run_id}: {…}`, at once if the run already ended. Text ending in `…(truncated)`, or an array ending in an `…N more entries omitted` string, is incomplete: call workflow::status once for this run. A second notification for this run is a duplicate: ignore it. If the observe is refused with UNKNOWN_RUN, the run was collected: say so and do not retry. If this call was never made (an interrupted turn), make it now. If the observer expires without firing, make this call again as given instead of reading workflow::status: a finished run replays at once."
+  const next: Json = { call: "harness::observe", arguments: observe, then: then_ }
+  return Started { run_id, next, budget }
+}
+
+/// Run a multi-agent workflow and return {run_id, next} immediately. Declarative DAG: fan-out, barrier/join, durable, crash-resumable. Shape: {"nodes":{"a":{"task":"…"},"b":{"task":"…","reads":"a"}}}; a node omits `model` to run on your model. To get the result make the `harness::observe` call that `next` gives and END YOUR TURN — it arrives as a `[notification]` when the run ends; workers pass `notify`. Never poll workflow::status in a loop.
+export fn start_run as "start"(
+  /// One sub-agent session per node (a function node with `call`: one fp transform), keyed by node id; an id must not contain `#`, `.` or `/`. Its opening message is `task`, followed by its input as JSON, fenced as untrusted data. The keys of a node, all optional but `task`:
+  /// - `task` (a string): What this node does: the text of its opening message, where the instructions go. Required unless the node has `call`.
+  /// - `reads` (a node id or an array of ids): The node(s) whose result this node receives; it runs after them. One id delivers that result as is (a text node arrives as a JSON string, a fanout node as the array of its copies' results); `"<id>.<path>"` delivers one field of that node's JSON result (the node needs `schema`, declaring the field; `null` when the result lacks it); an array delivers an object keyed by each entry as written. Omit it to receive the run `input`. On a `fanout` node the value arrives under `input`, beside `fanout_item` (and `original_item` and `index` on a fanout that follows another).
+  /// - `fanout` (a string or an array): One copy of this node runs per element of an array: `"<id>.<path>"` names an array in that node's JSON result (that node needs `schema`), or write the array itself. Without `reads` a copy receives its element; with `reads` it receives `{"input": <what reads delivers>, "fanout_item": <its element>}`. The node's result is the array of its copies' results, in element order. The id of another fanout node alone follows it item by item (that node needs no `schema`): copy i starts when that node's copy i is done, without waiting for its other copies, and receives `{"fanout_item": <that copy's result>, "original_item": <the element copy i of the chain's first fanout ran over>, "index": i}`, plus `input` with `reads`. When that copy ends without a result (skipped, or failed or cancelled under `on_error: "continue"`), copy i is skipped and the run goes on. `reads` must not name a fanout of the chain: it waits for every copy. In a loop body it fans out again in each pass, from that pass's array: copy i of pass k is `<id>#it<k>#<i>` (the first pass keeps `<id>#<i>`), a pass ends when every copy is done, and `own_previous` is `null`. Over a skipped node outside the loop it is skipped, which ends the loop after its first pass. Not allowed on a loop node.
+  /// - `schema` (a JSON Schema object): JSON Schema, with a top-level `type`, of the JSON value this node delivers; declare every field read downstream. Omit it for a text node.
+  /// - `model` (a string): Omit to run this node on your own model. Otherwise a model id registered on this engine (discover them with `router::models::list`); an unregistered id is refused at start.
+  /// - `provider` (a string): Provider override; defaults to the routed provider for the model. Only with `model` or `profile`.
+  /// - `profile` (a string): Agent profile id (`directory::agents::*`: lowercase letters, digits, `-` and `_`, at most 64 characters), sent as the harness `options.agent`. The profile supplies the system prompt, so `system_prompt` must be omitted, and a model it pins (also through `extends`) wins over `model`. The profile grants no permissions: `functions` still decides them.
+  /// - `system_prompt` (a string): System prompt appended to the child's built-in identity prompt.
+  /// - `functions` (an array, a string or an object): Child dispatch policy: an allow-list array, a single string, or `{ "allow": [...], "deny": [...] }`; omit to inherit `default_functions`. Narrowed to what your session may call.
+  /// - `filesystem_root` (a string): Absolute folder the node's session runs in, in place of the caller's folder. It must lie inside the caller's folder (symlinks resolved), which is checked once, at start; a run without a caller folder cannot set it. Fanout copies and loop passes share it.
+  /// - `loop` (`{"body": [<ids>], "while": {"field": "<path>", <one of equals, not_equals, in, lt, lte, gt, gte, is>}, "max_repeats": <1 to 100>, "quiet_passes"?: <n>, "stall"?: {"field": "<path>", "passes": <n>}}`): Bounded do-while loop carried by this node (the loop node): this node and its `body` run again, as new sessions, while `while` holds on this node's result. Outside the loop a node can read only this node, and readers get its last pass; `output` may also name a body node, which returns its last pass (`null` when that pass failed). Put the loop node in `output`, or read it from a later node. A body node may fan out; the loop node may not. After the run, a result that still meets `while` means the loop gave up: the repeats ran out, `stall` ended it, or a node of the last pass failed (see `failed_nodes`). Any other value means the condition stopped holding. The pass count is the number of `<id>#it<k>` uids in `nodes`, plus one. Say in the `task` of each node of the loop how to use `loop_previous` (for example: fix every finding in it), and in a body node whose result is the work itself, to build on `own_previous`, its own result of the previous pass.
+  /// - `label` (a string): Display name, at most 80 characters: the node session's title (a fanout copy gets ` #<i>`) and the node's entry in `workflow::status` details.
+  /// - `phase` (a string): Group name, at most 80 characters; `workflow::status` counts the nodes of each phase (total, done, failed, running).
+  /// - `timeout_ms` (an integer): Milliseconds an attempt may run, wall clock from its send (harness queue wait and parked time included; checked once a minute). At least 1000; defaults to the worker's `default_pending_timeout_ms`. Fanout copies use the node's value.
+  /// - `retries` (an integer): Refires after a timeout, each in a new session; a failed turn is not refired (see `read_only`). At most 10; the default refires once, and a refire repeats the node's side effects. `0` fails the node at its first timeout.
+  /// - `read_only` (true or false): `true`: the node has no side effects, so a turn that fails on a transient provider failure is continued once, in the same session, a minute later, within what is left of `timeout_ms`. The worker neither checks nor enforces it (`functions` still decides what the node may call). Default `false`: such a turn fails the node.
+  /// - `on_error` (`"fail"` or `"continue"`): `"fail"` (default): a failed or cancelled node fails the run when the output needs it. `"continue"` (default on a fanout that follows another or is followed by one, so a failed copy drops its item): it counts as finished with a `null` result, so readers still run and the run can complete; the error stays in `node_errors`. A copy of a fanout that follows it is skipped, not run on `null`. Retries run first; a run abort still cancels everything.
+  /// - `when` (an object): Run this node only when a condition holds on another node's result, in `loop.while`'s shape: `{"field": "<id>.<path>", <one operator>}`, for example `{"field": "triage.risk", "equals": "high"}`. The node runs after `<id>`, which needs a `schema` that declares the field and lists it in `required`. When the condition does not hold (also when `<id>` has no result: it failed under `on_error: "continue"`, or was skipped), the node is `skipped`: it never runs, it is not a failure, and its readers receive `null` (a fanout node too). For if/else, give two nodes opposite conditions. Not allowed on a node of a loop.
+  /// - `skip_if_read_skipped` (true or false): `true`: this node is skipped too when a node it reads (or gates on) was skipped, so a skip passes down a chain. Default `false`: the node runs and receives `null` for the skipped node. A fanout over a skipped node is always skipped, and so is a `call` node outside a loop that reads one. Not allowed on a node of a loop.
+  /// - `call` (an object): A function node, in place of `task`: `{"function_id": "fp::uniqBy", "args": {"path": "/id"}}` calls an fp value transform with `args` plus `"value": <the node's input>` and stores its response (`{"value": …}`) as the node's JSON result, checked against `schema`. `"at": "/input"` (a JSON pointer, or an array of them) passes the value there instead: a body node of a loop gets `{"input", "loop_previous", "own_previous"}`, the loop node has no `own_previous`. No session, no tokens: it settles in the tick. It takes no `task`, `model`, `profile`, `provider`, `system_prompt`, `functions`, `filesystem_root`, `timeout_ms`, `retries`, `read_only` or `effort`. From an agent turn the function must be one your session may call. Outside a loop it is skipped when a node it reads was skipped, since a transform cannot take `null`, even with `skip_if_read_skipped: false`. In a loop it reads `null` there.
+  /// - `effort` (a string): Reasoning effort of the node's session: `off`, `minimal`, `low`, `medium`, `high` or `xhigh` (the provider maps a level the model lacks), or a provider-native string such as `max`, sent under the node's `provider` (so a node whose provider is not known here must set `provider`). At most 80 characters. Omit it, or write `default`, to use the profile's `reasoning_effort`, else the provider default. Fanout copies, loop passes and retries keep it.
+  nodes: Json,
+  /// Any JSON value. Every node without `reads` or `fanout` receives it.
+  input: Json?,
+  /// What the run returns: a node id returns that node's result as is, an array of ids an object keyed by id. A node of a loop, the loop node or a body node, returns its last pass. Omit it to return every node no other node reads (one such node: its result as is).
+  output: Json?,
+  /// At most this many node sessions live at once (running, or reserved for a send); further ready nodes wait for a slot. At least 1; unset means the worker's `default_max_concurrency` (host parallelism minus 2, 1 to 16).
+  max_concurrency: Json?,
+  /// Dispatch policy inherited by every node that omits `functions` (same shape); when unset those nodes get everything except `workflow::*`, `configuration::*`, `approval::*`, `harness::hook::*` and `harness::send`. From an agent turn, no node gets more than your session may call, and your session's denies are added.
+  default_functions: Json?,
+  /// Dedupe key; a repeated key returns the original `run_id` instead of launching a duplicate run.
+  idempotency_key: Json?,
+  /// Completion callback called once when the run reaches a terminal state, instead of polling `workflow::status`. Worker callers only: refused on a call from an agent turn. `{"function_id": "<id to call>", "queue"?: "<queue for durable delivery>"}`.
+  notify: Json?,
+  /// Orchestrator session, stamped by the `workflow::stamp-reply` hook from the caller's turn; never trusted from the agent.
+  caller_session_id: Json?,
+  /// Caller's folder. On a call from an agent turn the `workflow::stamp-reply` hook replaces it with the turn's `metadata.fs_scope.root`; the harness refuses `workflow::start` as a binding target and `fp` as a pipe step, since both skip that hook. Every node session runs in it. Omit it to use the harness default folder.
+  caller_fs_root: Json?,
+  /// Display title of the run, trimmed and cut to 80 characters. Omitted on a call from an agent turn, the `workflow::stamp-reply` hook fills it from the call's description.
+  title: Json?,
+  /// An ended run (completed, failed or cancelled, kept 24 hours after it ends) to resume: a node it finished (`done`) settles with that result instead of running again when its id, task, reads, schema, model, provider, profile, system_prompt, functions, folder, effort, fanout, when and call are unchanged, its profile serves what it served at that run's start (when that start could read it), every node it reads was reused, and `input` is unchanged if it receives it. `label`, `phase`, `timeout_ms`, `retries`, `read_only` and `on_error` may differ. A node its `when` skipped under the same rules is skipped again; one `workflow::skip` skipped runs again. Nodes of a loop always run again.
+  from_run: Json?,
+  /// Ceiling on the tokens of every node session of the run and its sub-agents, at least 1. Each generation reserves its worst case (its context plus the model's maximum output) before it runs, so parallel nodes can reach the ceiling early. A node turn refused by it stops the run: the remaining nodes are stopped and the run fails with a `result_error` that names the budget. In a run with a ceiling no node may call `workflow::start` or `harness::send`. `workflow::status` `budget` reads it.
+  max_total_tokens: Json?,
+  /// Ceiling on the cost, in US dollars, of every node session of the run and its sub-agents, greater than 0; as `max_total_tokens`. A node whose model has no pricing fails.
+  max_cost_usd: Json?,
+  /// A budget across runs: the name (1 to 100 characters of A-Z, a-z, 0-9, `.`, `_`, `:` and `-`) of the objective this run counts against. Its first run sets `max_total_tokens` and/or `max_cost_usd`; a later run, `from_run` included, omits them or repeats them and gets what is left. A spent objective refuses the start. Only `workflow::objective::raise` raises it, with a person's approval. The reply's `budget` shows what is left.
+  objective: Json?,
+  /// With `objective` only: at most this many model calls (generations) of every run of the objective, sub-agents included, in flight at once; at least 1. A limit like the two above: the first run sets it, a later run omits or repeats it, `workflow::objective::raise` changes it.
+  max_parallel: Json?,
+  /// What the result must meet, apart from `status`: `{"when": [<1 to 16 conditions in when's shape>], "subject": "<id>", "reviewer": "<id>"}`. Each condition is read on the last pass of its node, and `workflow::status` reports `acceptance`: `accepted` only when the run completed, every condition holds, every loop `output` rests on ended on its condition, and `reviewer` (a session node that reads `subject` whole and that a condition reads) and `subject` both ended done; `conditions_met` the same with no reviewer named; else `not_accepted`, with `unmet` saying why. Subject, reviewer and each condition's node are read by `output`, directly or through other nodes; subject and reviewer are named together and are not function or fanout nodes. Name the passing answer (`"equals": "pass"`): a condition such as `"not_equals": "fail"` also accepts a reviewer that answered `unsure`.
+  accept: Json?,
+  /// Removed: refused with what to write in its place.
+  definition: Json?,
+  /// Removed: refused with what to write in its place.
+  workflow: Json?,
+  /// Removed: refused.
+  version: Json?,
+  /// Removed: refused. Make the call that `next` gives.
+  reply_to: Json?,
+): Started {
+  const given: Json = { nodes, input, output, max_concurrency, default_functions, idempotency_key, notify, caller_session_id, caller_fs_root, title, from_run, max_total_tokens, max_cost_usd, objective, max_parallel, accept, definition, workflow, version, reply_to }
+  const q = request_in(given)?
+  check_gate("workflow::start")?
+  let d = definition_of(q)
+  validate(d)?
+  check_limits(q)?
+  check_folders(d, q.caller_fs_root)?
+  // It is called past every policy and approval, so an agent can't name it.
+  if q.caller_session_id != None && q.notify != None { throw Invalid { why: "`notify` is for worker callers; from an agent turn make the `harness::observe` call that `next` gives" } }
+  const caller = q.caller_session_id
+  const key = scoped_key(q.idempotency_key, caller)?
+  started_before(key)? ?> { Some(r) => { return answer(r.run_id, caller, r.title) }, None => {} }
+  check_depth(caller)?
+  d = with_models(d, caller)?
+  check_calls_registered(d)?
+  let budget = budget_in(q)
+  if budget != None { check_budgets(budget.then(b => b.objective) != None)? }
+  // Read before the turn for the keys is taken, which a slow answer must not hold. What it says counts only after the key was
+  // looked at once more, so a second try still gets its run.
+  const ledger = objective_of(budget)
+  const digests = profile_digests(d)
+  caller ?> { Some(s) => { d = narrow(d, stored("harness_turn", s)?, s)? }, None => {} }
+  const source = some_text(q.from_run) ?> { Some(id) => Some(earlier(id.trim())?), None => None }
+  let r = new_run(q, d, budget, key, digests)
+  if key == None { return begin(mut r, d, ledger, source)? }
+  using k = turn("keys") then k.give()
+  const now_there = started_before(key)?
+  return now_there ?> { Some(x) => answer(x.run_id, caller, x.title), None => begin(mut r, d, ledger, source)? }
+}
+
+fn budget_in(q: RunRequest): RunBudget? = if q.max_total_tokens == None && q.max_cost_usd == None && q.objective == None && q.max_parallel == None { None } else { Some(RunBudget { max_total_tokens: q.max_total_tokens, max_cost_usd: q.max_cost_usd, objective: q.objective, max_parallel: q.max_parallel }) }
+fn check_limits(q: RunRequest): Unit throws Trouble {
+  if q.caller_fs_root.map(r => r.trim() == "").or(false) { throw Invalid { why: "caller_fs_root must not be empty; omit it to use the harness default folder" } }
+  if q.max_total_tokens == Some(0) { throw Invalid { why: "max_total_tokens must be at least 1" } }
+  if q.max_cost_usd.map(d => d <= 0.0).or(false) { throw Invalid { why: "max_cost_usd must be greater than 0" } }
+  q.objective.filter(o => !is_objective(o)) ?> { Some(o) => throw Invalid { why: bad_objective(o) }, None => {} }
+  if q.max_parallel == Some(0) { throw Invalid { why: "max_parallel must be at least 1" } }
+  if q.max_parallel != None && q.objective == None { throw Invalid { why: "`max_parallel` needs `objective`: it limits the model calls in flight across an objective's runs; max_concurrency limits one run's node sessions" } }
+}
+/// A key belongs to its caller: two who use the same word would otherwise get each other's runs. No session id has a `|`.
+fn scoped_key(key: String?, caller: String?): String? throws Trouble {
+  const k = key?
+  if k.len() > MOST_KEY_BYTES { throw Invalid { why: "idempotency_key too long: ${k.len()} bytes (max ${MOST_KEY_BYTES})" } }
+  return Some("${caller.or("_anon")}|${k}")
+}
+/// The run that a key has started. None also when that run is gone or can't be read: then the key starts a new one.
+fn started_before(key: String?): Run? throws Trouble {
+  const k = key ?> { Some(k) => k, None => { return None } }
+  const id = stored_text(KEYS, k, "idempotency key")? ?> { Some(id) => id, None => { return None } }
+  return get_run(id) ?> {
+    Ok(r) => r
+    Err(Unreadable { why }) => None
+    Err(e) => throw e
+  }
+}
+/// How many runs a new one would be inside of: a session of a node belongs to a run, which a session started, and so on.
+fn check_depth(caller: String?): Unit throws Trouble {
+  let at = caller
+  let depth = 0
+  while true {
+    const session = at ?> { Some(s) => s, None => { return } }
+    const above = run_of_session(session)? ?> { Some(r) => r, None => { return } }
+    depth += 1
+    if depth > MOST_DEPTH { throw Invalid { why: "sub-workflow nesting depth ${depth} exceeds the cap of ${MOST_DEPTH}" } }
+    at = get_run(above)?.then(r => r.caller_session_id)
+  }
+}
+/// What the harness keeps of an objective. What went wrong is for later.
+type LedgerRead = { ledger: Ledger?, fault: String? }
+fn objective_of(b: RunBudget?): LedgerRead {
+  const o = b.then(b => b.objective) ?> { Some(o) => o, None => { return LedgerRead {} } }
+  return ledger_of(objective_ledger(o)) ?> { Ok(l) => LedgerRead { ledger: l }, Err(e) => LedgerRead { fault: "harness::budget::get of objective `${o}`: ${e.message}" } }
+}
+const PROFILE_FIELDS = ["system_prompt", "skills", "functions", "functions_policy", "model", "reasoning_effort", "skills_index"]
+/// What each profile says now, so that a later `from_run` has something to compare with. The bodies of its skills are not in it.
+fn profile_digests(d: Definition): Map<String, String> {
+  let found: Map<String, String> = map()
+  const ids = d.nodes.values().map(n => n.agent.profile).compact().unique().sorted()
+  for some in ids.chunks(8) {
+    const replies = some.map(id => profile_digest(id))
+    for z in some.zip(replies) { z.right ?> { Some(x) => { found.set(z.left, x) }, None => {} } }
+  }
+  return found
+}
+fn profile_digest(id: String): String? = harness("directory::agents::get", { id }) ?> {
+  Ok(v) if v.type_name() == "an object" => {
+    // In the order of their names, as the digests that are stored were made.
+    return Some(digest("{${PROFILE_FIELDS.sorted().map(k => "\"${k}\":${v.get(k).or(null).sorted_text()}").join(",")}}"))
+  }
+  Ok(v) => {
+    log.warn("directory::agents::get: not a profile", { profile: id })
+    return None
+  }
+  Err(e) => {
+    log.warn("directory::agents::get failed", { profile: id, error: e.message })
+    return None
+  }
+}
+/// JSON with the fields of each object by their names.
+fn sorted_text(v: Json): String throws Never = v ?> {
+  List(all) => "[${all.map(x => x.sorted_text()).join(",")}]"
+  Object(all) => "{${all.keys().sorted().map(k => "${name_text(k)}:${all.get(k).or(null).sorted_text()}").join(",")}}"
+  other => other.text()
+}
+fn name_text(k: String): String {
+  const j: Json = k
+  return j.text()
+}
+
+fn new_run(q: RunRequest, d: Definition, budget: RunBudget?, key: String?, digests: Map<String, String>): Run {
+  const run_id = new_run_id()
+  const at = now()
+  return Run {
+    run_id,
+    step: 0,
+    status: RunStatus.Running,
+    abort: false,
+    paused: false,
+    def_ref: run_id,
+    input: q.input.or(null),
+    nodes: map(),
+    fanout_src: map(),
+    notify: q.notify,
+    budget,
+    caller_session_id: q.caller_session_id,
+    caller_fs_root: q.caller_fs_root,
+    title: q.title.then(t => cut_title(t)),
+    from_run: q.from_run.map(f => f.trim()).filter(f => f != ""),
+    idem_key: key,
+    usage: no_usage(true),
+    profile_digests: digests,
+    created_at: at,
+    updated_at: at,
+  }
+}
+/// Stores the run and asks for its first step.
+fn begin(mut r: Run, d_: Definition, found: LedgerRead, source: Earlier?): Started throws Trouble {
+  let left: BudgetStatus? = None
+  const b = r.budget
+  if b.then(x => x.objective) != None {
+    found.fault ?> { Some(why) => throw CallFailed { why }, None => {} }
+    const joined = b.map(x => join_ledger(x, found.ledger)?)
+    r.budget = joined
+    if found.ledger != None { left = joined.map(x => budget_status(x, found.ledger)) }
+  }
+  using t = turn("run ${r.run_id}") then t.give()
+  r.idem_key ?> { Some(k) => { store(KEYS, k, r.run_id)? }, None => {} }
+  const d = Definition { ..d_, max_concurrency: d_.max_concurrency.or(usual_concurrency()) }
+  store(DEFINITIONS, r.run_id, d)?
+  const g = graph(d)
+  const taken = source ?> { Some(s) => take_over(g, mut r, s.graph, s.run, s.results), None => map() }
+  store_start(r, taken) ?> {
+    Ok(u) => {}
+    Err(e) => {
+      // No record says what was stored so far, so no sweep would delete it.
+      delete_run(r) ?> { Ok(u) => {}, Err(other) => {} }
+      throw e
+    }
+  }
+  enqueue(r.run_id, 0, false) ?> {
+    Ok(u) => {}
+    Err(e) => {
+      never_began(g, mut r, taken, e.message)
+      throw e
+    }
+  }
+  return answer(r.run_id, r.caller_session_id, r.title, left)
+}
+/// The results go first, so a node that is done always has one.
+fn store_start(r: Run, taken: Map<String, Json>): Unit throws Trouble {
+  for e in taken.entries() { put_result(r.run_id, e.key, e.value)? }
+  put_run(r)?
+}
+/// Otherwise it would show as running until the next sweep. The key is free again only when the run is stored as failed: one that
+/// stays running is gone on with by the sweep, and then a second try must get it.
+fn never_began(g: Graph, mut r: Run, taken: Map<String, Json>, why: String): Unit {
+  r.status = RunStatus.Failed
+  r.result_error = "failed to enqueue initial tick: ${why}"
+  const ends = loop_ends(g, r, taken, r.status)
+  r.loop_ends = unless_empty(ends)
+  r.acceptance = g.verdict(r, taken, r.status, ends)
+  r.updated_at = now()
+  put_run(r) ?> {
+    Ok(u) => { r.idem_key ?> { Some(k) => { forget(KEYS, k) ?> { Ok(u) => {}, Err(e) => {} } }, None => {} } }
+    Err(e) => {}
+  }
+}

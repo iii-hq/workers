@@ -1,0 +1,82 @@
+// How the functions that are one gh command run it, and what they answer.
+
+/// Parsed `--json` output of a gh command.
+type ValueResponse = {
+  /// The JSON gh printed for the requested `--json` fields.
+  value: Json,
+}
+
+/// Trimmed stdout of a mutating gh command (gh prints the created/updated URL or a confirmation line; some commands print nothing).
+type TextResponse = {
+  /// gh's stdout, trimmed.
+  output: String,
+  /// What gh warned about although it ended well, e.g. "Pull request acme/shop#482 was already merged".
+  note: String?,
+  /// True when this call changed nothing, since it was so already: `note` says what. A comment sent with it is not on GitHub.
+  unchanged: Bool?,
+}
+
+/// `github::pr::diff` response.
+type DiffResponse = {
+  /// The unified diff as printed by `gh pr diff`.
+  diff: String,
+  /// True when the diff exceeded the capture cap and was cut off.
+  truncated: Bool,
+}
+
+/// A command that only reads, and prints JSON.
+fn value_from(id: String, args: String[], codes: Int[] = [0]): ValueResponse throws GhError {
+  const r = running(id, args, false)
+  return read_value(r.id, args, codes) ?> {
+    Ok(v) => { went_well(r, v); v }
+    Err(e) => { went_wrong(r, e.code, e.message); throw e }
+  }
+}
+fn read_value(id: String, args: String[], codes: Int[]): ValueResponse throws GhError = { value: json_from(id, ended_well(id, gh(args), codes)) }
+/// A command that writes, and prints what became of it.
+fn text_from(id: String, args: String[]): TextResponse throws GhError {
+  const r = running(id, args, true)
+  return write_text(r.id, args) ?> {
+    Ok(v) => { went_well(r, v); v }
+    Err(e) => { went_wrong(r, e.code, e.message); throw e }
+  }
+}
+fn write_text(id: String, args: String[]): TextResponse throws GhError {
+  const o = gh(args)
+  // Even a failed one may have written something.
+  forget()
+  return said_in(ended_well(id, o))
+}
+/// The answer of a command that ended well. gh also does when there was nothing left for it to do, and says so with a warning
+/// alone.
+fn said_in(o: GhOutcome): TextResponse {
+  const output = o.stdout.trim()
+  const warned = o.stderr.lines().map(l => l.trim()).filter(l => l.starts_with("! ")).map(l => l.slice(2, l.len()))
+  const unchanged = output == "" && warned.any(l => l.contains(" is already ") || l.contains(" was already "))
+  return { output, note: if warned.is_empty() { None } else { Some(warned.join("\n")) }, unchanged: if unchanged { Some(true) } else { None } }
+}
+
+/// The run, when its exit code says that the operation succeeded. gh says on stderr why one did not, and `gh api` leaves
+/// GitHub's reason on stdout.
+fn ended_well(id: String, o: GhOutcome, codes: Int[] = [0]): GhOutcome throws GhError {
+  if o.timed_out { throw timeout_of(o) }
+  const err = o.stderr.trim()
+  const code = exit_of(o) ?> { Some(c) => c, None => throw handler_error("${id}: gh was killed before exiting: ${err}") }
+  if codes.contains(code) { return o }
+  if err.contains("Head branch was modified") { throw HeadMoved { message: err } }
+  throw handler_error("${id}: gh exited ${code}: ${err}${reason(o).map(r => ": ${r}").or("")}")
+}
+/// What it printed, as JSON: some commands print nothing when all went well, and what was cut off is no document.
+fn json_from(id: String, o: GhOutcome): Json throws GhError {
+  if o.stdout_truncated { throw handler_error("${id}: gh output exceeded max_output_bytes and was truncated; lower --limit, raise the cap, or use github::exec") }
+  const text = o.stdout.trim()
+  if text == "" { return null }
+  return json_of(text) ?> { Some(j) => j, None => throw handler_error("${id}: unexpected non-JSON gh output: ${chars_of(text, 200)}") }
+}
+
+test "what a command that writes says" {
+  expect said_in(ended_with(0, "https://github.com/a/b/pull/1\n", "")) == TextResponse { output: "https://github.com/a/b/pull/1" }
+  expect said_in(ended_with(0, "", "! Pull request a/b#1 was already merged\n")) == TextResponse { output: "", note: "Pull request a/b#1 was already merged", unchanged: true }
+  expect ended_well("github::pr::merge", ended_with(1, "", "GraphQL: Head branch was modified. Review and try the merge again.")) throws GhError.HeadMoved
+  expect json_from("x", ended_with(0, "", "")) == null
+}

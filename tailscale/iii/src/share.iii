@@ -1,0 +1,260 @@
+// What this node publishes: to the tailnet with Serve, and to everybody with Funnel.
+
+enum ShareMode { Serve "serve", Funnel "funnel" }
+type Route = {
+  /// `serve` for a tailnet-only route, `funnel` when the same listener is also published to the internet.
+  mode: ShareMode,
+  /// MagicDNS host name the route answers on.
+  host: String,
+  /// HTTPS port of the listener.
+  port: Port,
+  /// URL path prefix the route serves.
+  path: String,
+  /// Local target the route proxies to, or the file path it serves.
+  target: String,
+  /// Full HTTPS URL a device opens to reach the route.
+  url: String,
+}
+fn serve_status(c: Config): Json throws Failed = run_json(c, ["serve", "status", "--json"])
+fn routes_or_none(c: Config): Route[] = serve_status(c) ?> { Ok(s) => routes_of(s), Err(_) => [] }
+fn routes_of(s: Json): Route[] = fields_at(s, "Web").entries().flat_map(e => routes_on(e.key, e.value, fields_at(s, "AllowFunnel").get(e.key) == Some(true))).sorted_by(r => "${r.host}\u{0}${"${r.port}".pad_start(5, "0")}${r.path}")
+fn routes_on(listener: String, entry: Json, public: Bool): Route[] {
+  const m = listener.find_match(r"^(?<host>.*):(?<port>\d{1,5})$") ?> { Some(m) => m, None => { return [] } }
+  const port = Port.of(m.port.int().or(-1)) ?> { Some(p) => p, None => { return [] } }
+  const host = m.host.replace_match(r"^[\[\]]+|[\[\]]+$", "")
+  let out: Route[] = []
+  for h in fields_at(entry, "Handlers").entries() {
+    const target = ["Proxy", "Path", "Text"].map(k => text_at(h.value, k)).compact().first() ?> { Some(t) => t, None => continue }
+    const path = if h.key == "" { "/" } else { h.key }
+    out.push({ mode: if public { Funnel } else { Serve }, host, port, path, target, url: route_url(host, port, path) })
+  }
+  return out
+}
+fn route_url(host: String, port: Port, path: String): String = "https://${host}${if port == 443 { "" } else { ":${port}" }}${if path == "/" { "" } else { path }}/"
+
+type RoutesOutput = {
+  /// Active Serve and Funnel routes on this node.
+  routes: Route[],
+}
+/// List every Serve and Funnel route on this node with its URL, target, and visibility.
+export fn serve_list as "serve::list"(): RoutesOutput throws Failed = { routes: routes_of(serve_status(settings())) }
+/// Remove every Serve and Funnel route on this node (`serve reset` and `funnel reset`). Requires confirm=true.
+export fn serve_reset as "serve::reset"(
+  /// Must be `true`: every Serve and Funnel route on this node is removed.
+  confirm: Bool = false,
+  ..
+): RoutesOutput throws Failed {
+  if !confirm { throw Failed { why: "serve reset removes every route on this node; pass confirm=true" } }
+  const c = settings()
+  run(c, ["funnel", "reset"])
+  run(c, ["serve", "reset"])
+  return { routes: routes_of(serve_status(c)) }
+}
+
+// ── publishing
+
+type ShareOutput = {
+  /// `ready` when the route is live; `authorization_required` when Funnel must first be enabled for this node.
+  stage: ShareStage,
+  /// Mode that was requested.
+  mode: ShareMode,
+  /// True when the route is reachable from the public internet.
+  public: Bool,
+  /// URL to open: the published route, or the Tailscale authorization page when `stage` is `authorization_required`.
+  url: String,
+  /// QR code for `url` as inline SVG markup.
+  qr_svg: String,
+  /// Tailscale page that enables Funnel for this node, present only when authorization is required.
+  authorization_url: String??,
+  /// Local target the route proxies to.
+  target: String,
+  /// HTTPS port of the listener.
+  https_port: Port,
+  /// URL path prefix the route serves.
+  path: String,
+}
+enum ShareStage { AuthorizationRequired "authorization_required", Ready "ready" }
+
+/// Share the local iii Console. Serve is tailnet-only and the default; Funnel is public and requires allow_funnel in the configuration plus confirm_public in the request.
+export fn share(
+  /// `serve` (tailnet only, default) or `funnel` (public internet).
+  mode: ShareMode = Serve,
+  /// HTTPS port for the listener; defaults to the configured port. Funnel accepts 443, 8443, and 10000.
+  https_port: Port?,
+  /// URL path prefix to serve the Console under; defaults to `/`.
+  path: String = "/",
+  /// Required `true` for Funnel: acknowledges that the Console becomes reachable by anyone with the link.
+  confirm_public: Bool = false,
+  ..
+): ShareOutput throws Failed {
+  const c = settings()
+  return publish(c, { mode, port: https_port.or(c.default_https_port), path, target: console(c), confirmed: confirm_public })
+}
+/// Publish any local service, port, or directory on this node over Tailscale Serve (tailnet only) or Funnel (public; needs allow_funnel and confirm_public).
+export fn serve_add as "serve::add"(
+  /// `serve` (tailnet only, default) or `funnel` (public internet).
+  mode: ShareMode = Serve,
+  /// HTTPS port for the listener; defaults to the configured port. Funnel accepts 443, 8443, and 10000.
+  https_port: Port?,
+  /// URL path prefix to publish under; defaults to `/`.
+  path: String = "/",
+  /// Local port (`3000`), loopback URL (`http://127.0.0.1:3000`, `https+insecure://localhost:8443`), or absolute file/directory path to publish.
+  target: String,
+  /// Required `true` for Funnel: acknowledges that the target becomes reachable by anyone with the link.
+  confirm_public: Bool = false,
+  ..
+): ShareOutput throws Failed {
+  const c = settings()
+  return publish(c, { mode, port: https_port.or(c.default_https_port), path, target: local_target(target), confirmed: confirm_public })
+}
+type Wish = { mode: ShareMode, port: Port, path: String, target: String, confirmed: Bool }
+fn publish(c: Config, w: Wish): ShareOutput throws Failed {
+  const path = route_path(w.path)
+  check_port(w.mode, w.port)
+  const public = w.mode == Funnel
+  if public && (!c.allow_funnel || !w.confirmed) { throw Failed { why: "public Funnel requires allow_funnel=true in the configuration and confirm_public=true in this request" } }
+  const s = node_status(c)
+  if text_at(s, "BackendState") != Some("Running") { throw Failed { why: "Tailscale is not running; connect Tailscale before publishing" } }
+  if public && !is_funnel_allowed(s) {
+    const id = said_at(s, "Self/ID") ?> { Some(id) => id, None => throw Failed { why: "Tailscale did not report a node ID for Funnel authorization" } }
+    const page = "https://login.tailscale.com/f/funnel?node=${id}"
+    return { stage: AuthorizationRequired, mode: w.mode, public: false, url: page, qr_svg: qr_svg(page), authorization_url: Some(Some(page)), target: w.target, https_port: w.port, path }
+  }
+  const host = dns_name(s) ?> { Some(n) => n, None => throw Failed { why: "Tailscale did not report a MagicDNS name for this device" } }
+  run(c, publishing(command(w.mode), w.port, path, w.target))
+  const url = route_url(host, w.port, path)
+  return { stage: Ready, mode: w.mode, public, url, qr_svg: qr_svg(url), authorization_url: Some(None), target: w.target, https_port: w.port, path }
+}
+fn command(m: ShareMode): String = m ?> { Serve => "serve", Funnel => "funnel" }
+fn publishing(command: String, port: Port, path: String, target: String): String[] = [command, "--bg", "--yes", "--https", "${port}", "--set-path", path, target]
+
+// ── taking back
+
+type StopOutput = {
+  /// True when the route was changed.
+  stopped: Bool,
+  /// Mode that was stopped.
+  mode: ShareMode,
+  /// HTTPS port of the route.
+  https_port: Port,
+  /// URL path prefix of the route.
+  path: String,
+  /// Route that remains on that listener and path after the call, if any.
+  remaining: Route??,
+  /// mode=funnel only: why the tailnet-only route was not restored after public access was removed. Call `tailscale::share` with mode=serve once it is fixed.
+  restore_error: String??,
+}
+/// Stop one Console share by mode, HTTPS port, and path. mode=funnel removes public access and keeps the tailnet-only route (restore_error says why when it could not); mode=serve removes the route entirely. Other routes are never reset.
+export fn share_stop as "share::stop"(
+  /// Mode of the route to stop.
+  mode: ShareMode,
+  /// HTTPS port of the route to stop.
+  https_port: Port,
+  /// URL path prefix of the route to stop; defaults to `/`.
+  path: String = "/",
+  ..
+): StopOutput throws Failed = stopped(mode, https_port, path, true)
+/// Remove one route by mode, HTTPS port, and path. mode=funnel removes public access and keeps the tailnet-only route with its original target; mode=serve removes the route entirely.
+export fn serve_remove as "serve::remove"(
+  /// Mode of the route to stop.
+  mode: ShareMode,
+  /// HTTPS port of the route to stop.
+  https_port: Port,
+  /// URL path prefix of the route to stop; defaults to `/`.
+  path: String = "/",
+  ..
+): StopOutput throws Failed = stopped(mode, https_port, path, false)
+/// `of_console`: what was public without being listed is the Console, and goes on for the tailnet.
+fn stopped(mode: ShareMode, port: Port, raw: String, of_console: Bool): StopOutput throws Failed {
+  const path = route_path(raw)
+  check_port(mode, port)
+  const c = settings()
+  const before = routes_or_none(c).find(r => r.port == port && r.path == path)
+  run(c, [command(mode), "--yes", "--https", "${port}", "--set-path", path, "off"])
+  let lost: String? = None
+  if mode == Funnel {
+    // Nobody from outside gets in any more, so what goes wrong from here on is told and is no failure.
+    const back: String? = before ?> {
+      Some(r) => Some(r.target)
+      None if of_console => console(c) ?> {
+        Ok(u) => Some(u)
+        Err(Failed { why }) => { lost = Some("the tailnet-only route was not restored: ${why}; call tailscale::share with mode=serve once this project's ADE is running"); None }
+      }
+      None => None
+    }
+    if back != None { run(c, publishing("serve", port, path, back.or(""))) }
+  }
+  return { stopped: true, mode, https_port: port, path, remaining: Some(routes_or_none(c).find(r => r.port == port && r.path == path)), restore_error: Some(lost) }
+}
+
+// ── what may be published, and where
+
+/// The Console to publish: the one of the settings, else this project's ADE. No port is guessed, so it is never that of another
+/// project.
+fn console(c: Config): String throws Failed {
+  if c.console_url != "" { return console_root(c.console_url) }
+  const s: Json = call("ade::status", {}) with { timeout: 5000 } ?> {
+    Ok(s) => s
+    Err(e) => throw Failed { why: "this project's ADE is not reachable (ade::status: ${shown(e.code, e.message)}); start this project's ADE, or set console_url to this project's own ADE URL — never another project's" }
+  }
+  return console_in(s)
+}
+fn console_in(s: Json): String throws Failed {
+  const url = text_at(s, "url") ?> { Some(u) => u, None => count_at(s, "http_port") ?> { Some(p) => "http://127.0.0.1:${p}", None => throw Failed { why: "ade::status reported neither url nor http_port; set console_url to this project's own ADE URL" } } }
+  return console_root(url) ?> { Ok(u) => u, Err(Failed { why }) => throw Failed { why: "ade::status reported ${url}: ${why}" } }
+}
+/// An error of a call as the Rust SDK writes it.
+fn shown(code: String, message: String): String = code ?> {
+  "TIMEOUT" => "invocation timed out"
+  "engine_lost" => "iii is not connected"
+  _ => "remote error (${code}): ${message}"
+}
+fn check_port(mode: ShareMode, port: Port) throws Failed {
+  if port == 0 { throw Failed { why: "https_port must be between 1 and 65535" } }
+  if mode == Funnel && ![443, 8443, 10000].contains(port) { throw Failed { why: "Tailscale Funnel supports HTTPS ports 443, 8443, and 10000" } }
+}
+fn route_path(raw: String): String throws Failed {
+  const p = raw.trim()
+  if p == "" || p == "/" { return "/" }
+  if !p.starts_with("/") { throw Failed { why: "path must start with /" } }
+  if p.matches(r"[?#\s]|\.\.") { throw Failed { why: "path must not contain whitespace, query, fragment, or .. segments" } }
+  return p.replace_match(r"/+$", "")
+}
+const BAD_TARGET = "target must be a port, a loopback URL, or an absolute path"
+/// Only what is on this machine.
+fn local_target(raw: String): String throws Failed {
+  const t = raw.trim()
+  if t == "" || t.starts_with("-") || t.matches(r"\s") { throw Failed { why: BAD_TARGET } }
+  if t.matches(r"^[0-9]+$") {
+    const port = t.int() ?> { Some(n) => n, None => throw Failed { why: "target port is not a number" } }
+    if port < 1 || port > 65535 { throw Failed { why: "target port must be between 1 and 65535" } }
+    return t
+  }
+  if t.starts_with("/") { return t }
+  const place = t.lower().find_match(r"^https?(\+insecure)?://(?<place>[^/?#]*)") ?> { Some(m) => m.place, None => throw Failed { why: BAD_TARGET } }
+  // What stands before an `@` is a name to sign in with, and the machine comes after it.
+  if !place.matches(r"^(127\.0\.0\.1|localhost|\[::1\])(:\d*)?$") { throw Failed { why: "target URL must point at 127.0.0.1, localhost, or ::1" } }
+  return t
+}
+
+test "only what is on this machine is published" {
+  for t in ["3000", "http://127.0.0.1:3000", "https+insecure://localhost:8443", "/srv/site", "http://[::1]:3000", "HTTP://LOCALHOST/x"] { expect local_target(t)? == t }
+  for t in ["http://example.com", "http://[2001:db8::1]:3000", "70000", "0", "--bg", "relative/path", "http://127.0.0.1:80@example.com/", "http://localhost.example.com", "http://127.0.0.1\\@example.com", "ftp://localhost"] { expect local_target(t) throws Failed }
+}
+test "routes come from the handlers of Serve" {
+  const s: Json = {
+    Web: { "node.ts.net:8443": { Handlers: { "/remote": { Proxy: "http://127.0.0.1:3113" }, "/files": { Path: "/srv" } } }, "node.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:3113" } } }, "bad": {} },
+    AllowFunnel: { "node.ts.net:8443": true },
+  }
+  expect routes_of(s).map(r => "${command(r.mode)} ${r.url} ${r.target}") == ["serve https://node.ts.net/ http://127.0.0.1:3113", "funnel https://node.ts.net:8443/files/ /srv", "funnel https://node.ts.net:8443/remote/ http://127.0.0.1:3113"]
+  expect routes_of({ Web: null }) == []
+}
+test "where it is published" {
+  expect route_path("/a/b//")? == "/a/b" && route_path(" ")? == "/"
+  for p in ["a", "/a?b", "/a b", "/../x"] { expect route_path(p) throws Failed }
+  expect check_port(Funnel, 444) throws Failed
+  expect console_in({ url: "http://[::1]:3114", http_port: 3114 })? == "http://[::1]:3114/"
+  expect console_in({ http_port: 3114 })? == "http://127.0.0.1:3114/"
+  expect console_in({ url: "http://192.168.1.5:3113", http_port: 3113 }) throws Failed
+  expect console_in({ other: 1 }) throws Failed
+}

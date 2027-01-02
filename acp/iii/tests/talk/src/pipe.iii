@@ -1,0 +1,14 @@
+// The editor of the tests.
+
+enum NoPipe { NoPipe { why: String } says "${why}" }
+resource Written = memory<String[]>() aside
+resource Typed = memory<String[]>() aside
+fn next_line(): String? throws NoPipe {
+  let all = Typed.get("").or([])
+  if all.is_empty() { return None }
+  const l = all.remove(0)
+  Typed.set("", all)
+  return Some(l)
+}
+fn put_line(text: String): Bool { Written.set("", Written.get("").or([]).concat([text])); return true }
+fn end_program() { Typed.set("over", []) }

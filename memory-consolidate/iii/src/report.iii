@@ -1,0 +1,147 @@
+// What a pass says of a bank.
+
+enum AliasTier {
+  /// The same characters, case, whitespace, `-` and `_` aside: merged with no model call.
+  Spelling "spelling",
+  /// A near spelling: merged only after the judge confirms it.
+  Near "near",
+}
+enum ActionKind { Merge "merge", Supersede "supersede" }
+
+/// One planned merge: `losers` retire in favor of `winner`.
+type PlannedGroup = {
+  winner_id: String,
+  winner_text: String,
+  loser_ids: String[],
+  /// Texts of the losers, aligned with `loser_ids` (the judge tier and human review need the words, not just ids).
+  loser_texts: String[],
+  /// Losers left alone because they are pinned (pinned is untouchable).
+  skipped_pinned: String[]?,
+  /// True = surfaced for review only (token-set match: same words, different order — potentially different meaning). Never written automatically.
+  report_only: Bool?,
+}
+/// One alias pair as reported.
+type AliasAction = {
+  /// The handle retagged away.
+  from: String,
+  /// The canonical handle: on more live memories, then the older, then the smaller string.
+  to: String,
+  tier: AliasTier,
+  /// pg_trgm similarity of the two handles.
+  similarity: Float,
+  /// Memories were retagged this pass (never on a dry run).
+  applied: Bool,
+  /// Memories retagged; on a dry run, the ones that would be.
+  ids: String[]?,
+  /// Memories left alone because they are pinned.
+  skipped_pinned: String[]?,
+  /// The rule, the judge's reason, or what the pair waits for.
+  reason: String,
+}
+/// One applied semantic-tier decision as reported (and kept in the pass reports). Actions dropped by the pre-write freshness check are not listed; they count in `semantic_rejected` with a note.
+type SemanticAction = {
+  kind: ActionKind,
+  /// Merge survivor / supersede replacement.
+  keep_id: String,
+  keep_text: String,
+  /// Merge duplicate / supersede outdated record.
+  retire_id: String,
+  retire_text: String,
+  reason: String,
+}
+type BankReport = {
+  bank: String,
+  /// Live memories scanned.
+  scanned: Int,
+  /// Characters (not bytes) in the scanned memories' texts.
+  live_chars: Int,
+  /// Scanned memories that name a ticket key (`KAN-162`).
+  ticket_lines: Int,
+  /// Scanned notes an agent saved from inside a turn.
+  agent_notes: Int,
+  /// Scanned memories tagged `transient`.
+  transient: Int,
+  groups: PlannedGroup[],
+  /// Supersedes actually applied (0 on dry runs).
+  superseded: Int,
+  /// Winner reinforcements applied (one per absorbed duplicate).
+  reinforced: Int,
+  /// Reorder groups merged after the LLM judge confirmed equivalence.
+  llm_merged: Int?,
+  /// Standing-instruction lines the judge promoted into the bank's `learned` rule.
+  promoted: Int?,
+  /// Work left behind by the per-run cap; the next pass picks it up.
+  capped: Int?,
+  /// Real failures (reads, writes). Any error keeps the pass due.
+  errors: String[]?,
+  /// Soft skips (an optional tier unavailable, a sibling too old) — telemetry only: they never block the checkpoint, so an absent router cannot re-run the whole pass on every heartbeat.
+  notes: String[]?,
+  /// Entity-handle alias pairs: merged (memories retagged through `memory::update`, each spending the per-run supersede cap), judged distinct, waiting for the judge, or ambiguous. A dry run lists what it would merge, `applied: false`.
+  aliases: AliasAction[]?,
+  /// Applied semantic-tier decisions, each with the judge's reason (the tier never runs on dry runs).
+  semantic: SemanticAction[]?,
+  /// Judge actions dropped by validation (unknown alias, pinned target, wrong direction, a lost number, ...).
+  semantic_rejected: Int?,
+  /// New memories the judge could not decide even alone while another reply of the pass parsed (a poison input); skipped past the cursor.
+  semantic_failed: String[]?,
+  /// Live memories after the semantic cursor when the tier started, counted before its per-run cap: above the cap, later passes have work left. Zero (left out) also when the tier did not read its cursor.
+  semantic_pending: Int?,
+  /// Notes the verify tier found supported by their source transcript.
+  verified: Int?,
+  /// Notes the verify tier replaced through `memory::correct` (each one also spends the per-run supersede cap; not counted in `superseded`).
+  corrected: Int?,
+  /// Notes the verify tier passed without a verdict or a write (no span, reinforced, session gone, record changed, ...); a note lists why.
+  verify_skipped: Int?,
+  /// Verify-tier judge replies refused: a correction that failed a guard (quote, numbers, length), or a reply cut short or never parsed.
+  verify_rejected: Int?,
+  /// Durable lines the promote tier rewrote without their ticket key through `memory::correct`, the key kept as an entity (each also spends the per-run supersede cap; not counted in `superseded`).
+  decisions_promoted: Int?,
+  /// Promote-tier rewrites the check refused (more dropped than the ticket keys and the connector words next to them); never written.
+  decisions_refused: Int?,
+  /// Model call attempts by the judge, alias, semantic, promote and verify tiers, failed ones included.
+  llm_calls: Int?,
+  /// Prompt tokens the router reported, cached ones included.
+  llm_input_tokens: Int?,
+  /// Output tokens the router reported.
+  llm_output_tokens: Int?,
+  /// The router's cost in USD, summed over the calls the router priced; absent when none.
+  llm_cost_usd: Float?,
+}
+
+/// A pass over one bank while it runs: what it did, and what it may still do.
+type Work = {
+  bank: String, dry_run: Bool, model: String,
+  /// Writes that are left for the whole pass.
+  budget: Int,
+  /// Model calls that this bank may make: the cap of the pass, less what the banks before it used.
+  most_calls: Int,
+  scanned: Int, live_chars: Int, ticket_lines: Int, agent_notes: Int, transient: Int,
+  groups: PlannedGroup[], superseded: Int, reinforced: Int, llm_merged: Int, promoted: Int, capped: Int, errors: String[], notes: String[],
+  aliases: AliasAction[], semantic: SemanticAction[], semantic_rejected: Int, semantic_failed: String[], semantic_pending: Int,
+  verified: Int, corrected: Int, verify_skipped: Int, verify_rejected: Int, decisions_promoted: Int, decisions_refused: Int,
+  llm_calls: Int, input_tokens: Int, output_tokens: Int, cost: Float?,
+}
+fn new_work(bank: String, dry_run: Bool, model: String, budget: Int, most_calls: Int): Work = {
+  bank, dry_run, model, budget, most_calls, scanned: 0, live_chars: 0, ticket_lines: 0, agent_notes: 0, transient: 0, groups: [], superseded: 0, reinforced: 0,
+  llm_merged: 0, promoted: 0, capped: 0, errors: [], notes: [], aliases: [], semantic: [], semantic_rejected: 0, semantic_failed: [], semantic_pending: 0,
+  verified: 0, corrected: 0, verify_skipped: 0, verify_rejected: 0, decisions_promoted: 0, decisions_refused: 0, llm_calls: 0, input_tokens: 0, output_tokens: 0, cost: None,
+}
+fn some_of(n: Int): Int? = if n == 0 { None } else { Some(n) }
+fn some_list<T>(l: T[]): T[]? = if l.is_empty() { None } else { Some(l) }
+fn report_of(w: Work): BankReport = {
+  bank: w.bank, scanned: w.scanned, live_chars: w.live_chars, ticket_lines: w.ticket_lines, agent_notes: w.agent_notes, transient: w.transient, groups: w.groups,
+  superseded: w.superseded, reinforced: w.reinforced, llm_merged: some_of(w.llm_merged), promoted: some_of(w.promoted), capped: some_of(w.capped),
+  errors: some_list(w.errors), notes: some_list(w.notes), aliases: some_list(w.aliases), semantic: some_list(w.semantic), semantic_rejected: some_of(w.semantic_rejected),
+  semantic_failed: some_list(w.semantic_failed), semantic_pending: some_of(w.semantic_pending), verified: some_of(w.verified), corrected: some_of(w.corrected),
+  verify_skipped: some_of(w.verify_skipped), verify_rejected: some_of(w.verify_rejected), decisions_promoted: some_of(w.decisions_promoted),
+  decisions_refused: some_of(w.decisions_refused), llm_calls: some_of(w.llm_calls), llm_input_tokens: some_of(w.input_tokens), llm_output_tokens: some_of(w.output_tokens),
+  llm_cost_usd: w.cost,
+}
+fn out_of_calls(w: Work): Bool = w.llm_calls >= w.most_calls
+fn is_read_only_group(g: PlannedGroup): Bool = g.report_only.or(false)
+/// "what 3 (why 1, other 2)", from how often each reason came.
+fn tally_note(what: String, why: Map<String, Int>): String? {
+  const all = why.values().sum()
+  return if all == 0 { None } else { Some("${what} ${all} (${why.entries().map(e => "${e.key} ${e.value}").join(", ")})") }
+}
+fn count_one(mut why: Map<String, Int>, key: String) { why.set(key, why.get(key).or(0) + 1) }

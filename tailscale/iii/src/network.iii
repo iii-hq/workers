@@ -1,0 +1,288 @@
+// The other devices of the tailnet, exit nodes, and what this node prefers.
+
+type Peer = {
+  /// Stable node id.
+  id: String,
+  /// Machine name.
+  hostname: String,
+  /// MagicDNS name without the trailing dot.
+  dns_name: String,
+  /// Operating system reported by the peer.
+  os: String??,
+  /// Tailscale IPv4 and IPv6 addresses.
+  tailscale_ips: String[],
+  /// Whether the peer is online.
+  online: Bool,
+  /// Whether this node currently exchanges traffic with the peer.
+  active: Bool,
+  /// Whether this node routes internet traffic through the peer.
+  exit_node: Bool,
+  /// Whether the peer offers to be an exit node.
+  exit_node_option: Bool,
+  /// ACL tags on the peer.
+  tags: String[],
+  /// When the peer was last seen, RFC 3339.
+  last_seen: String??,
+  /// DERP relay the connection currently uses, empty when direct.
+  relay: String??,
+  /// Bytes received from the peer.
+  rx_bytes: Int,
+  /// Bytes sent to the peer.
+  tx_bytes: Int,
+  /// Whether the peer accepts Taildrop files from this node.
+  taildrop_target: Bool,
+  /// True for Tailscale's Funnel ingress relay nodes, which are infrastructure rather than devices.
+  ingress: Bool,
+}
+fn peer_of(p: Json): Peer? = Some({
+  id: text_at(p, "ID").or(""),
+  hostname: text_at(p, "HostName")?,
+  dns_name: name_at(p, "DNSName").or(""),
+  os: Some(said_at(p, "OS")),
+  tailscale_ips: texts_at(p, "TailscaleIPs"),
+  online: flag_at(p, "Online"),
+  active: flag_at(p, "Active"),
+  exit_node: flag_at(p, "ExitNode"),
+  exit_node_option: flag_at(p, "ExitNodeOption"),
+  tags: texts_at(p, "Tags"),
+  last_seen: Some(text_at(p, "LastSeen").filter(t => !t.starts_with("0001-"))),
+  relay: Some(said_at(p, "Relay")),
+  rx_bytes: count_at(p, "RxBytes").or(0),
+  tx_bytes: count_at(p, "TxBytes").or(0),
+  taildrop_target: count_at(p, "TaildropTarget") == Some(1),
+  ingress: is_ingress(p),
+})
+fn is_ingress(p: Json): Bool = texts_at(p, "Tags").contains("tag:ingress") || text_at(p, "HostName") == Some("funnel-ingress-node")
+fn peers_of(s: Json): Peer[] = fields_at(s, "Peer").values().map(p => peer_of(p)).compact().sorted_by(p => p.dns_name)
+
+/// List the devices on your Tailscale network (tailnet) and whether each is online. Also names, IPs, OS, tags, exit-node offers, traffic counters; keys omitted.
+export fn peers_list as "peers::list"(
+  /// Only peers that are online right now.
+  online_only: Bool = false,
+  /// Include Tailscale's Funnel ingress relay nodes (`funnel-ingress-node`, tag `tag:ingress`), which are infrastructure rather than devices.
+  include_ingress: Bool = false,
+  ..
+): {
+  /// Peers in name order.
+  peers: Peer[],
+  /// Funnel ingress relay nodes left out because `include_ingress` was false.
+  hidden_ingress_count: Int,
+} throws Failed {
+  const all = peers_of(node_status(settings()))
+  return {
+    peers: all.filter(p => (include_ingress || !p.ingress) && (!online_only || p.online)),
+    hidden_ingress_count: if include_ingress { 0 } else { all.count(p => p.ingress) },
+  }
+}
+
+// ── exit nodes
+
+/// List the available exit nodes for internet traffic, and which one this node uses.
+export fn exit_node_list as "exit-node::list"(): {
+  /// Peers offering to be an exit node.
+  exit_nodes: Peer[],
+  /// MagicDNS name of the exit node in use, if any.
+  current: String??,
+} throws Failed {
+  const all = peers_of(node_status(settings()))
+  return { exit_nodes: all.filter(p => p.exit_node_option), current: Some(all.find(p => p.exit_node).map(p => p.dns_name)) }
+}
+/// Ask Tailscale for the best available exit node for this node.
+export fn exit_node_suggest as "exit-node::suggest"(): {
+  /// Suggested exit node name, or null when Tailscale has none to offer.
+  suggestion: String??,
+  /// The CLI's own wording.
+  message: String,
+} throws Failed {
+  const message = run_text(settings(), ["exit-node", "suggest"]) ?> {
+    Ok(t) => t
+    Err(Failed { why }) if why.lower().contains("no exit node") => why
+    Err(e) => throw e
+  }
+  return { suggestion: Some(suggested(message)), message }
+}
+fn suggested(message: String): String? {
+  if message.lower().contains("no exit node") { return None }
+  return Some(message.after("Suggested exit node:").trim().replace_match(r"\.+$", "")).filter(s => s != "")
+}
+/// Route this node's internet traffic through an exit node (by name or IP, or `auto:any`), or clear it with an empty value.
+export fn exit_node_set as "exit-node::set"(
+  /// Exit node by MagicDNS name, hostname, Tailscale IP, or `auto:any`; empty or omitted clears the exit node.
+  exit_node: String?,
+  /// Allow direct access to the local LAN while the exit node is in use.
+  allow_lan_access: Bool?,
+  ..
+): Prefs throws Failed {
+  const node = exit_node.or("").trim()
+  if node.starts_with("-") || node.matches(r"\s") { throw Failed { why: "exit_node must be a node name, Tailscale IP, or auto:any" } }
+  const c = settings()
+  run(c, ["set", "--exit-node=${node}"].concat([flag("exit-node-allow-lan-access", allow_lan_access)].compact()))
+  return prefs_now(c)
+}
+
+// ── preferences
+
+type Prefs = {
+  /// Control server URL.
+  control_url: String??,
+  /// Accept subnet routes advertised by other nodes.
+  accept_routes: Bool,
+  /// Accept DNS configuration from the tailnet.
+  accept_dns: Bool,
+  /// Exit node in use, by id.
+  exit_node_id: String??,
+  /// Exit node in use, by IP.
+  exit_node_ip: String??,
+  /// LAN access allowed while using an exit node.
+  exit_node_allow_lan_access: Bool,
+  /// Tailscale SSH server enabled on this node.
+  ssh: Bool,
+  /// Web client exposed on port 5252.
+  webclient: Bool,
+  /// Whether the node wants to be connected.
+  want_running: Bool,
+  /// Whether the node is logged out.
+  logged_out: Bool,
+  /// Incoming connections blocked.
+  shields_up: Bool,
+  /// Hostname override, empty when the OS name is used.
+  hostname: String??,
+  /// Subnet routes this node advertises.
+  advertise_routes: String[],
+  /// Whether this node advertises itself as an exit node.
+  advertise_exit_node: Bool,
+  /// ACL tags requested by this node.
+  advertise_tags: String[],
+  /// Automatic update checks enabled.
+  auto_update_check: Bool,
+  /// Automatic updates applied.
+  auto_update_apply: Bool,
+  /// Advertised as an app connector.
+  app_connector: Bool,
+  /// Device posture reporting enabled.
+  posture_checking: Bool,
+}
+/// Read this node's Tailscale preferences: routes, DNS, exit node, SSH, shields-up, hostname, auto-update. Keys and login secrets are omitted.
+export fn prefs_get as "prefs::get"(): Prefs throws Failed = prefs_now(settings())
+fn prefs_now(c: Config): Prefs throws Failed = prefs_of(run_json(c, ["debug", "prefs"]))
+fn prefs_of(p: Json): Prefs {
+  const routes = texts_at(p, "AdvertiseRoutes")
+  return {
+    control_url: Some(text_at(p, "ControlURL")),
+    accept_routes: flag_at(p, "RouteAll"),
+    accept_dns: flag_at(p, "CorpDNS"),
+    exit_node_id: Some(said_at(p, "ExitNodeID")),
+    exit_node_ip: Some(said_at(p, "ExitNodeIP")),
+    exit_node_allow_lan_access: flag_at(p, "ExitNodeAllowLANAccess"),
+    ssh: flag_at(p, "RunSSH"),
+    webclient: flag_at(p, "RunWebClient"),
+    want_running: flag_at(p, "WantRunning"),
+    logged_out: flag_at(p, "LoggedOut"),
+    shields_up: flag_at(p, "ShieldsUp"),
+    hostname: Some(said_at(p, "Hostname")),
+    advertise_routes: routes.filter(r => !is_exit_route(r)),
+    advertise_exit_node: routes.any(r => is_exit_route(r)),
+    advertise_tags: texts_at(p, "AdvertiseTags"),
+    auto_update_check: flag_at(p, "AutoUpdate/Check"),
+    auto_update_apply: flag_at(p, "AutoUpdate/Apply"),
+    app_connector: flag_at(p, "AppConnector/Advertise"),
+    posture_checking: flag_at(p, "PostureChecking"),
+  }
+}
+fn is_exit_route(r: String): Bool = r == "0.0.0.0/0" || r == "::/0"
+fn flag(name: String, value: Bool?): String? = value.map(v => "--${name}=${v}")
+
+type PrefsSetInput = {
+  /// Accept subnet routes advertised by other nodes.
+  accept_routes: Bool?,
+  /// Accept DNS configuration from the tailnet.
+  accept_dns: Bool?,
+  /// Subnet routes to advertise, CIDR notation; an empty list stops advertising.
+  advertise_routes: String[]?,
+  /// Offer this node as an exit node.
+  advertise_exit_node: Bool?,
+  /// Offer this node as an app connector.
+  advertise_connector: Bool?,
+  /// Hostname to use instead of the OS name; empty restores the OS name.
+  hostname: String?,
+  /// Block incoming connections.
+  shields_up: Bool?,
+  /// Run the Tailscale SSH server.
+  ssh: Bool?,
+  /// Apply updates automatically.
+  auto_update: Bool?,
+  /// Notify about available updates.
+  update_check: Bool?,
+  /// Expose the web client on port 5252.
+  webclient: Bool?,
+  /// Allow direct LAN access while using an exit node.
+  exit_node_allow_lan_access: Bool?,
+  /// Report device posture to the management plane.
+  report_posture: Bool?,
+  ..
+}
+/// Change only the given Tailscale preferences (`tailscale set`): accept routes or DNS, advertise routes or exit node, hostname, shields-up, SSH server, auto-update, LAN access with an exit node.
+export fn prefs_set as "prefs::set"(input: PrefsSetInput): Prefs throws Failed {
+  const args = set_args(input)
+  const c = settings()
+  run(c, args)
+  return prefs_now(c)
+}
+fn set_args(p: PrefsSetInput): String[] throws Failed {
+  let args = [
+    flag("accept-routes", p.accept_routes), flag("accept-dns", p.accept_dns), flag("advertise-exit-node", p.advertise_exit_node),
+    flag("advertise-connector", p.advertise_connector), flag("shields-up", p.shields_up), flag("ssh", p.ssh), flag("auto-update", p.auto_update),
+    flag("update-check", p.update_check), flag("webclient", p.webclient), flag("exit-node-allow-lan-access", p.exit_node_allow_lan_access),
+    flag("report-posture", p.report_posture),
+  ].compact()
+  if p.advertise_routes != None {
+    const routes = p.advertise_routes.or([])
+    for r in routes { if !r.contains("/") || r.starts_with("-") || r.matches(r"\s") { throw Failed { why: "advertise_routes entry is not a CIDR: ${r}" } } }
+    args.push("--advertise-routes=${routes.join(",")}")
+  }
+  if p.hostname != None {
+    const name = p.hostname.or("").trim()
+    if name.starts_with("-") || name.matches(r"\s") { throw Failed { why: "hostname must not contain whitespace" } }
+    args.push("--hostname=${name}")
+  }
+  if args.is_empty() { throw Failed { why: "no preference given; set at least one field" } }
+  return ["set"].concat(args)
+}
+/// `tailscale up` refuses to start unless each preference that is not the usual one is named again.
+fn up_args(p: Prefs): String[] {
+  const server = p.control_url.or(None).filter(u => u != "" && u != "https://controlplane.tailscale.com")
+  const node = p.exit_node_ip.or(None) ?> { Some(ip) => Some(ip), None => p.exit_node_id.or(None) }
+  return [
+    Some("up"),
+    server.map(u => "--login-server=${u}"),
+    given("--accept-routes", p.accept_routes),
+    given("--accept-dns=false", !p.accept_dns),
+    node.map(n => "--exit-node=${n}"),
+    given("--exit-node-allow-lan-access", p.exit_node_allow_lan_access),
+    given("--ssh", p.ssh),
+    given("--shields-up", p.shields_up),
+    p.hostname.or(None).map(h => "--hostname=${h}"),
+    given("--advertise-routes=${p.advertise_routes.join(",")}", !p.advertise_routes.is_empty()),
+    given("--advertise-exit-node", p.advertise_exit_node),
+    given("--advertise-tags=${p.advertise_tags.join(",")}", !p.advertise_tags.is_empty()),
+    given("--advertise-connector", p.app_connector),
+  ].compact()
+}
+fn given(arg: String, so: Bool): String? = if so { Some(arg) } else { None }
+
+test "connecting keeps what is set" {
+  const usual = "https://controlplane.tailscale.com"
+  expect up_args(prefs_of({ ControlURL: usual, RouteAll: true, CorpDNS: true, ExitNodeID: "", Hostname: "", AdvertiseRoutes: ["10.0.0.0/8", "0.0.0.0/0", "::/0"], AdvertiseTags: ["tag:ci"] })) == ["up", "--accept-routes", "--advertise-routes=10.0.0.0/8", "--advertise-exit-node", "--advertise-tags=tag:ci"]
+  expect up_args(prefs_of({ ControlURL: usual, CorpDNS: true })) == ["up"]
+  expect up_args(prefs_of({ ControlURL: "https://headscale.example", CorpDNS: false, ExitNodeIP: "100.64.0.9", ExitNodeAllowLANAccess: true, RunSSH: true, ShieldsUp: true, Hostname: "lab" })) == ["up", "--login-server=https://headscale.example", "--accept-dns=false", "--exit-node=100.64.0.9", "--exit-node-allow-lan-access", "--ssh", "--shields-up", "--hostname=lab"]
+}
+test "only what is given is set" {
+  expect set_args({ accept_routes: Some(true), ssh: Some(false), advertise_routes: Some(["10.0.0.0/8"]), hostname: Some("lab") })? == ["set", "--accept-routes=true", "--ssh=false", "--advertise-routes=10.0.0.0/8", "--hostname=lab"]
+  expect set_args(PrefsSetInput {}) throws Failed
+  expect set_args({ advertise_routes: Some(["--reset"]) }) throws Failed
+}
+test "peers and suggestions" {
+  const s: Json = { Peer: { a: { HostName: "z", DNSName: "z.ts.net.", LastSeen: "0001-01-01T00:00:00Z", TaildropTarget: 1 }, b: { HostName: "funnel-ingress-node", DNSName: "a.ts.net." }, c: {} } }
+  expect peers_of(s).map(p => "${p.dns_name} ${p.ingress} ${p.taildrop_target}") == ["a.ts.net true false", "z.ts.net false true"]
+  expect suggested("Suggested exit node: gateway.tail.ts.net.") == Some("gateway.tail.ts.net") && suggested("No exit node suggestion is available.") == None
+}

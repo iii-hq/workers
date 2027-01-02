@@ -1,0 +1,62 @@
+// What an object may be called, and the reference to it that a person is shown.
+
+/// Keys under it are the worker's own: nobody else reads or writes them, and listings and events leave them out.
+const RESERVED = ".iii-storage/"
+/// The most that one call carries in itself. Larger files go over signed URLs.
+const INLINE_CAP = 10485760
+
+fn is_reserved(key: String): Bool = key.starts_with(RESERVED)
+/// Signed URLs and path-style endpoints carry the key in a path. Whoever reads a URL takes `%2e` for a dot, a backslash for a
+/// slash, and leaves out tabs and line ends, so `%2e%2e/other/x` would lead into another bucket.
+fn check_key(key: String): Unit throws StorageError {
+  if key == "" { throw config_error("key must not be empty") }
+  if is_reserved(key) { throw failed({ code: "INVALID_KEY", reason: "keys under `${RESERVED}` are reserved for the worker" }) }
+  const as_url = key.replace("\t", "").replace("\r", "").replace("\n", "").lower().replace("%2e", ".").replace("\\", "/")
+  if as_url.split("/").any(s => is_dots(s)) {
+    throw failed({ code: "INVALID_KEY", reason: "an object key with a '.' or '..' segment is not supported (a dot may also be written %2e, and a backslash counts as a slash)" })
+  }
+}
+fn is_dots(s: String): Bool = s == "." || s == ".."
+fn has_control(s: String): Bool = s.matches("[\\x00-\\x1f\\x7f\\u0080-\\u009f]")
+
+/// `iii://storage/<bucket>/<key>`, or None when no reference can name it: a parser would take `.` and `..` away. A last `.` is
+/// written `%2E`, so that it does not get lost at the end of a sentence.
+fn object_uri(bucket: String, key: String): String? {
+  const path = if key.ends_with("/") { key.slice(0, key.len() - 1) } else { key }
+  if bucket == "" || is_dots(bucket) || bucket.contains("/") || has_control(bucket) || has_control(key) { return None }
+  if key != "" && path.split("/").any(s => s == "" || is_dots(s)) { return None }
+  const uri = "iii://storage/${bucket.url_encode()}${if key == "" { "" } else { "/${path_encoded(key)}" }}"
+  return Some(if uri.ends_with(".") { "${uri.slice(0, uri.len() - 1)}%2E" } else { uri })
+}
+/// Percent-encoded, except for its slashes.
+fn path_encoded(key: String): String = key.split("/").map(s => s.url_encode()).join("/")
+
+/// What base64 decodes to, by its length alone: a body over the cap is refused before anybody takes it apart.
+fn decoded_len(encoded: String): Int {
+  const padding = if encoded.ends_with("==") { 2 } else if encoded.ends_with("=") { 1 } else { 0 }
+  return max(encoded.len() * 3 / 4 - padding, 0)
+}
+/// The standard alphabet with its padding, and nothing else.
+fn strict_base64(s: String): Bytes? = s.from_base64().filter(b => b.base64() == s)
+fn from_base64url(s: String): Bytes? {
+  const b = s.replace("-", "+").replace("_", "/")
+  return strict_base64(b.concat("=".repeat((4 - b.len().mod(4)).mod(4))))
+}
+fn concat(a: String, b: String): String = "${a}${b}"
+
+test "keys that lead elsewhere are refused" {
+  for bad in ["", "a/../b", "%2e%2e/other/x", "a\\..\\b", "a/.\t./b", ".iii-storage/probe"] { expect check_key(bad) ?> { Ok(_) => false, Err(_) => true } }
+  for good in ["a", "a/b.txt", "a..b/...", "über/ä b", "/a//b"] { expect check_key(good) ?> { Ok(_) => true, Err(_) => false } }
+}
+test "the reference of an object" {
+  expect object_uri("docs", "a b/ü.txt") == Some("iii://storage/docs/a%20b/%C3%BC.txt")
+  expect object_uri("docs", "folder/") == Some("iii://storage/docs/folder/")
+  expect object_uri("docs", "end.") == Some("iii://storage/docs/end%2E")
+  expect object_uri("docs", "") == Some("iii://storage/docs")
+  for none in ["a//b", "../a", "a/.", "/a", "a\nb"] { expect object_uri("docs", none) == None }
+}
+test "base64" {
+  expect decoded_len("QUI=") == 2 && decoded_len("QQ==") == 1 && decoded_len("") == 0 && decoded_len("QUJD") == 3
+  expect from_base64url("_-8").map(b => b.hex()) == Some("ffef")
+  expect strict_base64("QUI") == None
+}

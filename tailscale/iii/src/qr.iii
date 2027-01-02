@@ -1,0 +1,205 @@
+// A QR code as an SVG: bytes, with error correction M (a code still reads when up to 15 % of it is hidden).
+
+/// For each version, from 1 on: how many bytes of correction a block has, and how many blocks there are.
+const CORRECTION = [10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28]
+const BLOCKS = [1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49]
+
+/// `dark` and `fixed`, row after row: what a field shows, and whether it belongs to a pattern and not to the data.
+type Code = { size: Int, dark: Bool[], fixed: Bool[] }
+
+fn qr_svg(text: String): String throws Failed {
+  const version = version_for(text.len()) ?> { Some(v) => v, None => throw Failed { why: "could not generate QR code: data too long" } }
+  const plain = drawn(version, codewords(text.bytes(), version))
+  const best = (0..8).map(m => masked(plain, m)).min_by(c => unrest(c))
+  return svg_of(best ?> { Some(c) => c, None => plain })
+}
+/// How many bytes fit, those of the correction included.
+fn room(version: Int): Int {
+  const n = if version == 1 { 0 } else { version / 7 + 2 }
+  const patterns = if n == 0 { 0 } else { (25 * n - 10) * n - 55 }
+  return ((16 * version + 128) * version + 64 - patterns - (if version >= 7 { 36 } else { 0 })) / 8
+}
+fn data_room(version: Int): Int = room(version) - CORRECTION[version - 1] * BLOCKS[version - 1]
+fn length_bits(version: Int): Int = if version < 10 { 8 } else { 16 }
+fn version_for(bytes: Int): Int? = (1..41).find(v => 4 + length_bits(v) + 8 * bytes <= 8 * data_room(v))
+
+/// The data and its correction, in the order in which they are drawn.
+fn codewords(data: Bytes, version: Int): Int[] {
+  let bits: Int[] = []
+  put_bits(mut bits, 4, 4)
+  put_bits(mut bits, data.len(), length_bits(version))
+  for b in data.list() { put_bits(mut bits, int(b), 8) }
+  const all = 8 * data_room(version)
+  put_bits(mut bits, 0, min(4, all - bits.len()))
+  put_bits(mut bits, 0, (8 - bits.len().mod(8)).mod(8))
+  let words = bits.chunks(8).map(c => c.fold(0, (n, b) => n << 1 | b))
+  while words.len() < all / 8 { words.push(if (all / 8 - words.len()).mod(2) == (all / 8 - bits.len() / 8).mod(2) { 236 } else { 17 }) }
+  const blocks = blocks_of(words, version)
+  const divisor = divisor_of(CORRECTION[version - 1])
+  return in_turns(blocks).concat(in_turns(blocks.map(b => remainder(b, divisor))))
+}
+fn put_bits(mut bits: Int[], value: Int, n: Int) { for i in 0..n { bits.push(value >> (n - 1 - i) & 1) } }
+/// The first ones are one byte shorter when it does not come out even.
+fn blocks_of(words: Int[], version: Int): Int[][] {
+  const n = BLOCKS[version - 1]
+  const short = words.len() / n
+  const longer = words.len().mod(n)
+  let out: Int[][] = []
+  let at = 0
+  for i in 0..n {
+    const len = if i < n - longer { short } else { short + 1 }
+    out.push(words.slice(at, at + len))
+    at += len
+  }
+  return out
+}
+fn in_turns(blocks: Int[][]): Int[] = (0..blocks.map(b => b.len()).max().or(0)).flat_map(i => blocks.map(b => b.get(i)).compact())
+/// In the field of 256 elements that the standard names.
+fn times(a: Int, b: Int): Int {
+  let z = 0
+  for i in 0..8 { z = z << 1 ^ (z >> 7) * 285 ^ (b >> (7 - i) & 1) * a }
+  return z
+}
+fn divisor_of(degree: Int): Int[] {
+  let d = (0..degree).map(i => if i == degree - 1 { 1 } else { 0 })
+  let root = 1
+  for _ in 0..degree {
+    const was = d
+    d = (0..degree).map(j => times(was[j], root) ^ was.get(j + 1).or(0))
+    root = times(root, 2)
+  }
+  return d
+}
+fn remainder(data: Int[], divisor: Int[]): Int[] {
+  let r = divisor.map(_ => 0)
+  for b in data {
+    const factor = b ^ r[0]
+    const was = r
+    r = (0..divisor.len()).map(j => was.get(j + 1).or(0) ^ times(divisor[j], factor))
+  }
+  return r
+}
+
+// ── the picture
+
+fn put(mut c: Code, x: Int, y: Int, dark: Bool) {
+  c.dark[y * c.size + x] = dark
+  c.fixed[y * c.size + x] = true
+}
+fn drawn(version: Int, words: Int[]): Code {
+  const size = version * 4 + 17
+  const none = (0..size * size).map(_ => false)
+  let c = Code { size, dark: none, fixed: none }
+  for i in 0..size { put(mut c, 6, i, i.mod(2) == 0); put(mut c, i, 6, i.mod(2) == 0) }
+  for corner in [{ x: 3, y: 3 }, { x: size - 4, y: 3 }, { x: 3, y: size - 4 }] { eye(mut c, corner.x, corner.y, 4) }
+  const places = small_eyes(version)
+  for x in places { for y in places { if !(x == 6 && y == 6 || x == 6 && y == size - 7 || x == size - 7 && y == 6) { eye(mut c, x, y, 2) } } }
+  format_bits(mut c, 0)
+  if version >= 7 { version_bits(mut c, version) }
+  // Up and down in columns of two, from the right, around the line that counts.
+  let n = 0
+  for column in 0..size / 2 {
+    const right = size - 1 - 2 * column - (if size - 1 - 2 * column <= 6 { 1 } else { 0 })
+    for step in 0..size {
+      const y = if (right + 1 & 2) == 0 { size - 1 - step } else { step }
+      for x in [right, right - 1] {
+        if !c.fixed[y * size + x] {
+          if n < words.len() * 8 { c.dark[y * size + x] = words[n >> 3] >> (7 - (n & 7)) & 1 == 1 }
+          n += 1
+        }
+      }
+    }
+  }
+  return c
+}
+fn eye(mut c: Code, x: Int, y: Int, reach: Int) {
+  for dx in -reach..reach + 1 {
+    for dy in -reach..reach + 1 {
+      const far = max(dx.abs(), dy.abs())
+      if x + dx >= 0 && x + dx < c.size && y + dy >= 0 && y + dy < c.size { put(mut c, x + dx, y + dy, if reach == 4 { far != 2 && far != 4 } else { far != 1 }) }
+    }
+  }
+}
+fn small_eyes(version: Int): Int[] {
+  if version == 1 { return [] }
+  const n = version / 7 + 2
+  const step = (version * 8 + n * 3 + 5) / (n * 4 - 4) * 2
+  return [6].concat((0..n - 1).map(i => version * 4 + 10 - i * step))
+}
+/// Level M, which is 0, and the mask.
+fn format_bits(mut c: Code, mask: Int) {
+  let r = mask
+  for _ in 0..10 { r = r << 1 ^ (r >> 9) * 1335 }
+  const bits = (mask << 10 | r) ^ 21522
+  for i in 0..15 {
+    const on = bits >> i & 1 == 1
+    if i < 6 { put(mut c, 8, i, on) } else if i < 8 { put(mut c, 8, i + 1, on) } else if i == 8 { put(mut c, 7, 8, on) } else { put(mut c, 14 - i, 8, on) }
+    if i < 8 { put(mut c, c.size - 1 - i, 8, on) } else { put(mut c, 8, c.size - 15 + i, on) }
+  }
+  put(mut c, 8, c.size - 8, true)
+}
+fn version_bits(mut c: Code, version: Int) {
+  let r = version
+  for _ in 0..12 { r = r << 1 ^ (r >> 11) * 7973 }
+  const bits = version << 12 | r
+  for i in 0..18 {
+    const a = c.size - 11 + i.mod(3)
+    put(mut c, a, i / 3, bits >> i & 1 == 1)
+    put(mut c, i / 3, a, bits >> i & 1 == 1)
+  }
+}
+fn flips(mask: Int, x: Int, y: Int): Bool = mask ?> {
+  0 => (x + y).mod(2) == 0
+  1 => y.mod(2) == 0
+  2 => x.mod(3) == 0
+  3 => (x + y).mod(3) == 0
+  4 => (x / 3 + y / 2).mod(2) == 0
+  5 => x * y.mod(2) + (x * y).mod(3) == 0 || (x * y).mod(2) + (x * y).mod(3) == 0
+  6 => ((x * y).mod(2) + (x * y).mod(3)).mod(2) == 0
+  _ => ((x + y).mod(2) + (x * y).mod(3)).mod(2) == 0
+}
+fn masked(plain: Code, mask: Int): Code {
+  let c = plain
+  for y in 0..c.size { for x in 0..c.size { if !c.fixed[y * c.size + x] && flips(mask, x, y) { c.dark[y * c.size + x] = !c.dark[y * c.size + x] } } }
+  format_bits(mut c, mask)
+  return c
+}
+/// How hard it is to read: long lines and squares of one colour, and more of one colour than of the other.
+fn unrest(c: Code): Int {
+  const n = c.size
+  const rows = (0..n).map(y => (0..n).map(x => if c.dark[y * n + x] { "1" } else { "0" }).join(""))
+  const columns = (0..n).map(x => (0..n).map(y => if c.dark[y * n + x] { "1" } else { "0" }).join(""))
+  const lines = rows.concat(columns).map(l => l.match_all(r"0{5,}|1{5,}").map(m => m.text.len() - 2).sum() + 40 * l.match_all(r"00001011101|10111010000").len()).sum()
+  let squares = 0
+  for y in 0..n - 1 { for x in 0..n - 1 { if ["00", "11"].contains(rows[y].slice(x, x + 2)) && rows[y].slice(x, x + 2) == rows[y + 1].slice(x, x + 2) { squares += 3 } } }
+  const share = 100 * c.dark.count(d => d) / (n * n)
+  return lines + squares + 10 * ((share - 50).abs() / 5)
+}
+/// With four fields of white around it, and at least 240 points wide.
+fn svg_of(c: Code): String {
+  const all = c.size + 8
+  const unit = (240 + all - 1) / all
+  const side = all * unit
+  const fields = c.dark.indexed().filter(f => f.value).map(f => {
+    const left = (f.index.mod(c.size) + 4) * unit
+    const top = (f.index / c.size + 4) * unit
+    return "M${left} ${top}h${unit}v${unit}H${left}V${top}"
+  })
+  return "<?xml version=\"1.0\" standalone=\"yes\"?><svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"${side}\" height=\"${side}\" viewBox=\"0 0 ${side} ${side}\" shape-rendering=\"crispEdges\"><path d=\"M0 0h${side}v${side}H0z\" fill=\"#ffffff\"/><path fill=\"#11170f\" d=\"${fields.join("")}\"/></svg>"
+}
+
+test "the correction of the example in the standard" {
+  // ISO 18004, annex I: `01234567` in version 1-M.
+  const data = [16, 32, 12, 86, 97, 128, 236, 17, 236, 17, 236, 17, 236, 17, 236, 17]
+  expect remainder(data, divisor_of(10)) == [165, 36, 212, 193, 237, 54, 199, 135, 44, 85]
+}
+test "how large a code is" {
+  expect [1, 2, 7, 40].map(v => room(v)) == [26, 44, 196, 3706]
+  expect [14, 15, 2331, 2332].map(n => version_for(n)) == [Some(1), Some(2), Some(40), None]
+  expect small_eyes(7) == [6, 38, 22] && small_eyes(32) == [6, 138, 112, 86, 60, 34]
+}
+test "a code that another encoder draws the same way" {
+  // Each row as a number, its first field the highest bit. Compared with the npm package `qrcode`, version 1-M.
+  const c = masked(drawn(1, codewords("iii".bytes(), 1)), 2)
+  expect (0..21).map(y => (0..21).fold(0, (n, x) => n << 1 | (if c.dark[y * 21 + x] { 1 } else { 0 }))) == [2081663, 1067073, 1531741, 1530461, 1529181, 1071681, 2086271, 5120, 1557116, 1417153, 542062, 1380302, 541985, 4385, 2081438, 1071159, 1530516, 1530824, 1530208, 1066952, 2088230]
+}

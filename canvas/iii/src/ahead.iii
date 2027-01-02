@@ -1,0 +1,77 @@
+// Pictures before anybody asks for them. When a round ends, the ones that its screens don't have yet are made, one at a time and only
+// while nobody waits for another: the person then opens the canvas and they are there, also when the browser isn't any more.
+
+/// How long a browser that is busy with other pages is left alone, and how many times.
+const PAUSE = 20000
+const TIMES = 3
+/// The canvases whose pictures wait for a browser.
+resource WithoutPictures = memory<Bool>() aside
+/// The canvases that were heard of since their pictures were last gone through.
+resource ToPicture = memory<Bool>() aside
+
+/// A picture that isn't there.
+type Missing = { board: String, screen: Screen, width: Int, order: Int }
+/// Makes what is missing on a canvas, one canvas at a time.
+fn pictures_ahead(id: String): Unit {
+  if ToPicture.get(id) != None { return }
+  ToPicture.set(id, true)
+  const t = turn("pictures ahead")
+  ToPicture.delete(id)
+  make_missing(id) ?> {
+    Ok(u) => {}
+    Err(e) => {
+      log.debug("its pictures wait to be asked for", { canvas: id, why: e.message })
+      if e.code == "offline" { WithoutPictures.set(id, true) }
+    }
+  }
+  t.give()
+}
+fn make_missing(id: String): Unit throws Refusal {
+  fonts_now(id)?
+  let tried: String[] = []
+  // Again until nothing is missing: screens change meanwhile.
+  while true {
+    const all = missing_on(id)?.filter(m => !tried.contains(shot_name(m)))
+    if all.is_empty() { return }
+    for m in all {
+      tried.push(shot_name(m))
+      make_one(m)?
+    }
+  }
+}
+fn shot_name(m: Missing): String = "${m.screen.version_id}-${m.width}.png"
+/// Refused only when no other can be made either. What is wrong with this page is said to whoever looks at it.
+fn make_one(m: Missing): Unit throws Refusal {
+  for attempt in 0..TIMES {
+    nobody_waits()
+    if !is_now(m)? { return }
+    shot(m.screen, m.width) ?> {
+      Ok(b) => { return }
+      Err(TryAgain { why }) => { sleep(PAUSE) }
+      Err(Offline { why }) => throw Offline { why }
+      Err(NoDisk { why }) => throw NoDisk { why }
+      Err(e) => { return }
+    }
+  }
+}
+fn is_now(m: Missing): Bool throws Refusal {
+  using t = gate(m.screen.canvas_id)? then t.give()
+  return look_canvas(m.screen.canvas_id)?.file.boards.any(b => b.id == m.board && b.version == Some(m.screen.version_id))
+}
+/// The small ones first, which the table of the canvas shows, and of those the last ones drawn. What the open round drew waits for
+/// its end.
+fn missing_on(id: String): Missing[] throws Refusal {
+  using t = gate(id)? then t.give()
+  const c = look_canvas(id)?
+  const there = files_in(id, "shots")?.map(f => f.name)
+  const being = drawing(c).map(r => r.drawn).or([])
+  let all: Missing[] = []
+  for b in c.file.boards.filter(b => b.version != None && !is_picture(b) && !being.contains(b.id)) {
+    const version_id = b.version.or("")
+    const left = widths(b.w, b.h).indexed().filter(w => !there.contains("${version_id}-${w.value}.png"))
+    if left.is_empty() { continue }
+    const screen = Screen { canvas_id: id, version_id, version: version_at(c, version_id)? }
+    for w in left { all.push(Missing { board: b.id, screen, width: w.value, order: w.index * 10000000000000 - b.drawn_at }) }
+  }
+  return all.sorted_by(m => m.order)
+}

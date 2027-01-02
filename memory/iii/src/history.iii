@@ -1,0 +1,156 @@
+// What the harness attests of requests whose turn failed or was cancelled before a reply. It comes with each step of a turn. Only the harness itself may
+// write it here, and a job of the queue never does. It is taken over beside the hook, so that it holds no step up.
+
+type HistoryIn = { version: Int, retention: { delivery_entries: Int, turns_per_entry: Int }, missing: String, rows: Row[] }
+/// A field that says no and one that is missing are the same row.
+fn tidy(r: Row): Row = Row { ..r, attestation: { ..r.attestation, derived: flag(r.attestation.derived == Some(true)) } }
+
+/// The rows that can add something. Any other delivery costs the step nothing.
+fn recoverable(context: Json?): Row[] {
+  const rows = context.then(c => c.get("extraction_history")).then(h => h.get("rows")).or(null).items()
+  return rows.map(r => r.read<Row>()).compact().map(r => tidy(r)).filter(r => has_ended_badly(r))
+}
+
+/// One at a time for each session: each step brings the same again.
+resource Importing = memory<Bool>() aside
+/// `worker`: who made the call, by the engine. Empty: no observer of this worker.
+fn import_soon(session: String, turn_id: String?, context: Json, rows: Row[], worker: String) {
+  if Importing.get(session).is_some() { return }
+  Importing.set(session, true)
+  spawn import_one(session, turn_id, context, rows, worker)
+}
+/// A pass waits for it. It never takes the turn of the pass.
+fn import_settled(session: String) { while Importing.get(session).is_some() { sleep(20) } }
+fn import_one(session: String, turn_id: String?, context: Json, rows: Row[], worker: String) {
+  using one = session then Importing.delete(one)
+  if is_held_already(session, rows) || worker == "" || !hosts(worker, "harness::hook::on-pre-generate") { return }
+  import_history(session, turn_id, context, uptime() + 1500) ?> { Ok(_) => {}, Err(e) => log.warn("extraction history import failed", { session_id: session, error: e.message }) }
+}
+/// Those that the last import passed over too, as the cursor had passed them.
+fn is_held_already(session: String, rows: Row[]): Bool {
+  const held = authenticated_history(session) ?> { Ok(l) => l, Err(_) => [] }
+  const passed = dismissed_history(session) ?> { Ok(l) => l, Err(_) => [] }
+  const all = held.concat(passed).map(r => tidy(r))
+  return rows.all(r => all.contains(r))
+}
+
+/// All of a delivery is checked before anything is written. What is missing in it never takes back an earlier row.
+fn import_history(session: String, turn_id: String?, context: Json, until: Int) throws PassStop | Bound | MemoryError | Unheard {
+  const given = context.get("extraction_history") ?> { Some(h) => h, None => { return } }
+  const rows = rows_in(session, turn_id, context, given)
+  if rows.is_empty() { return }
+  const path = whole_path(session, until)
+  const source = context.get("source").then(s => s.get("entry_id")).then(e => e.string()) ?> { Some(s) => s, None => throw Stop { why: "history source" } }
+  if !path.items.has(source) { throw Stop { why: "history active path unavailable" } }
+  check_rows(rows, path, session, turn_id)
+  // What the cursor passed is never read again. Its rows go, and are noted so that the next step brings nothing. A cursor that cannot be read takes nothing away.
+  const cursor = cursor_of(session) ?> { Ok(c) => c, Err(_) => None }
+  const confirmed = cursor.then(c => path.order.index_of(c)).map(i => path.order.take(i + 1).set()).or(no_subjects())
+  keep_rows(session, rows, confirmed) ?> { Ok(_) => {}, Err(e) => throw Stop { why: "history persistence failed: ${e.message}" } }
+  // The session went while we wrote: what was kept goes after it.
+  const there = session_meta(session)
+  if there.is_none() { purge_session(session); return }
+  const c = capture_settings()
+  if c.extraction_enabled { recover(session, path, c) }
+}
+fn keep_rows(session: String, rows: Row[], confirmed: Set<String>) throws MemoryError {
+  prune_history(session, confirmed)
+  save_history(session, rows.filter(r => !confirmed.has(r.attestation.entry_id)))
+  save_dismissed(session, rows.filter(r => confirmed.has(r.attestation.entry_id)))
+}
+fn rows_in(session: String, turn_id: String?, context: Json, given: Json): Row[] throws PassStop | Bound {
+  value_bytes(context, HISTORY_BYTES)
+  const fits = bounded(session) && turn_id.map(t => bounded(t)).or(false) && context.get("version") == Some(1)
+  if !fits || context.get("session_id").then(s => s.string()) != Some(session) || context.get("turn_id").then(s => s.string()) != turn_id { throw Stop { why: "history context mismatch" } }
+  const raw = given.get("rows").or(null).items()
+  if raw.len() > 1024 { throw Stop { why: "history row bound" } }
+  for r in raw { value_bytes(r, ROW_BYTES) }
+  const h = given.read<HistoryIn>() ?> { Some(x) => x, None => throw Stop { why: "history schema" } }
+  if h.version != 1 || h.missing != "unknown" || h.retention.delivery_entries != 128 || h.retention.turns_per_entry != 8 { throw Stop { why: "history bounds" } }
+  rows_bytes(h.rows)
+  return h.rows.map(r => tidy(r))
+}
+
+/// Of a reply only its id and role are kept.
+type Path = { order: String[], items: Map<String, Json> }
+type PathPage = { session_id: String, limit: Int, roles: String[], include_image_data: Bool, cursor: String? }
+fn whole_path(session: String, until: Int): Path throws PassStop | Bound {
+  let path: Path = { order: [], items: map() }
+  let cursors: Set<String> = set()
+  let cursor: String? = None
+  let bytes = 0
+  for page in 0..32 {
+    if uptime() >= until { throw Stop { why: "timed out" } }
+    const asks: PathPage = { session_id: session, limit: 100, roles: ["user", "assistant"], include_image_data: false, cursor }
+    const reply: Json = call("session::messages", asks) with { timeout: 400 } ?> { Ok(v) => v, Err(_) => throw Stop { why: "history path unavailable" } }
+    check_page(reply)
+    for item in reply.get("messages").or(null).items() {
+      // The whole entry is checked, also where its text is not kept.
+      const size = source_bytes(item)
+      const is_reply = role_of(item) == "assistant"
+      const kept: Json = if is_reply { { entry_id: id_of(item), message: { role: "assistant" } } } else { item }
+      charge(mut bytes, if is_reply { source_bytes(kept) } else { size }, PATH_BYTES)
+      if path.items.has(id_of(item)) { throw Stop { why: "history path duplicate" } }
+      path.order.push(id_of(item))
+      path.items.set(id_of(item), kept)
+    }
+    const next = reply.get("next_cursor").filter(n => n != null) ?> { Some(n) => n.string().or(""), None => { return path } }
+    if !bounded(next) || cursors.has(next) { throw Stop { why: "history path cursor" } }
+    cursors.add(next)
+    cursor = Some(next)
+  }
+  throw Stop { why: "history active path unavailable" }
+}
+
+fn check_rows(rows: Row[], path: Path, session: String, turn_id: String?) throws PassStop | Bound {
+  for r in rows {
+    const item = path.items.get(r.attestation.entry_id) ?> { Some(i) => i, None => throw Stop { why: "history source missing" } }
+    const text = join_text(item.get("message").then(m => m.get("content")).or(null))
+    if !row_holds(r, session, turn_id) || role_of(item) != "user" || text.trim() == "" || r.attestation.text_sha256 != text.sha256().hex() { throw Stop { why: "history contradictory proof" } }
+  }
+  const by_entry = rows.group_by(r => r.attestation.entry_id)
+  if rows.map(r => r.attestation.turn_id).unique().len() != rows.len() || by_entry.values().any(l => l.len() > 8) { throw Stop { why: "history contradictory proof" } }
+  if by_entry.len() > 128 { throw Stop { why: "history entry bounds" } }
+}
+fn row_holds(r: Row, session: String, turn_id: String?): Bool {
+  const a = r.attestation
+  const ids = [a.turn_id, a.entry_id].concat([a.bank, a.layer, a.agent].compact())
+  return a.version == 1 && a.session_id == session && turn_id != Some(a.turn_id) && ids.all(i => bounded(i)) && ["direct", "invoked-agent", "notification"].contains(r.source_kind) && ["on", "off", "unknown"].contains(a.policy) && (a.policy != "on" || a.bank.is_some()) && ["completed", "failed", "cancelled"].contains(a.terminal.status)
+}
+
+/// A request without a reply gets a job of its own. The message says only which, never what was attested.
+fn recover(session: String, path: Path, c: Config) throws PassStop | MemoryError {
+  for r in authenticated_history(session) {
+    const a = r.attestation
+    const item = path.items.get(a.entry_id) ?> { Some(i) => i, None => { continue } }
+    const next = path.order.index_of(a.entry_id).then(i => path.order.get(i + 1)).then(id => path.items.get(id))
+    if next.map(n => role_of(n) == "assistant").or(false) || !row_fits(r, item) || !has_ended_badly(r) { continue }
+    const scope = row_scope(r) ?> { RowOn { scope } => scope, _ => { continue } }
+    if is_gone(scope, c) { continue }
+    const job: Job = { session_id: session, turn_id: Some(a.turn_id), bank: Some(scope.bank), derived: flag(scope.derived), agent: scope.agent, skip: None, until: Some(a.entry_id) }
+    queued(job, "memx-history-${a.turn_id}", 400) ?> { Ok(_) => {}, Err(_) => throw Stop { why: "history recovery scheduling failed" } }
+  }
+}
+
+fn a_row(text: String): Row = {
+  source_kind: "direct", attestation: {
+    version: 1, session_id: "s", turn_id: "t1", entry_id: "e1", text_sha256: text.sha256().hex(), policy: "on", bank: Some("main"), layer: None, agent: None, derived: None,
+    terminal: { status: "failed", exchange_finished: true },
+  },
+}
+test "what an attested row must say" {
+  const item: Json = { entry_id: "e1", message: { role: "user", content: [{ type: "text", text: "hi" }] } }
+  let path: Path = { order: ["e1"], items: map() }
+  path.items.set("e1", item)
+  check_rows([a_row("hi")], path, "s", Some("t2"))
+  expect check_rows([a_row("other")], path, "s", Some("t2")) throws Stop
+  expect check_rows([a_row("hi")], path, "s", Some("t1")) throws Stop
+  expect check_rows([a_row("hi"), a_row("hi")], path, "s", Some("t2")) throws Stop
+  const rows: Json = [a_row("hi")]
+  const history: Json = { version: 1, retention: { delivery_entries: 128, turns_per_entry: 8 }, missing: "unknown", rows }
+  const context: Json = { version: 1, session_id: "s", turn_id: "t2", extraction_history: history }
+  expect recoverable(Some(context)) == [a_row("hi")] && rows_in("s", Some("t2"), context, history) == [a_row("hi")]
+  expect rows_in("other", Some("t2"), context, history) throws Stop
+  save_history("s", [a_row("hi")])
+  expect is_held_already("s", [a_row("hi")]) && !is_held_already("s", [a_row("x")])
+}

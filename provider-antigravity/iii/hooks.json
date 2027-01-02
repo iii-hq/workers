@@ -1,0 +1,1 @@
+{"provider-antigravity-deny-all":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"cat >/dev/null; printf '%s' '{\"decision\":\"deny\",\"reason\":\"Blocked: the host runs iii functions itself; your own tools are disabled.\"}'","timeout":5}]}]}}

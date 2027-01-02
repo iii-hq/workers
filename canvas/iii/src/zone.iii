@@ -1,0 +1,45 @@
+// The clock of whoever looks. An answer carries the offsets of a time zone over its times, so that its reader writes local ones by
+// adding a number: the script of the iii app has no time zones of its own. As `cron` does it.
+
+/// A stretch during which a zone's clock keeps one offset.
+type ClockOffset = {
+  /// Where it starts, epoch ms. It ends where the next one starts.
+  from: Int,
+  /// Seconds to add to UTC to read the clock.
+  seconds: Int,
+}
+/// A timezone's clock over the times of an answer: local time = the time + the offset of the last entry that starts at or before it.
+type Clock = {
+  /// The IANA name.
+  timezone: String,
+  /// The worker's time when it answered, epoch ms.
+  now: Int,
+  /// In order; the first covers the earliest time of the answer.
+  offsets: ClockOffset[],
+}
+/// The zone somebody reads times in: asked for before anything else.
+fn viewer(name: String?): String? throws Refusal {
+  const zone = name ?> { Some(n) => n, None => { return None } }
+  if now().at(zone) == None { throw NoTimezone { why: "'${zone.chars().take(60).join("")}' is not an IANA timezone name, such as America/Sao_Paulo" } }
+  return Some(zone)
+}
+/// From the oldest of the times of an answer until now. A file that says 1970, or worse, isn't searched change by change.
+fn clock_over(zone: String?, times: Int[]): Clock? {
+  const name = zone ?> { Some(z) => z, None => { return None } }
+  const at = now()
+  let from = max(times.concat([at]).min().or(at), at - 50 * 366 * DAY)
+  let offsets = [ClockOffset { from, seconds: from.ahead(name).or(0) }]
+  while true {
+    const next = from.next_clock_change(name).or(at + 1)
+    if next > at || next <= from { break }
+    offsets.push(ClockOffset { from: next, seconds: next.ahead(name).or(0) })
+    from = next
+  }
+  return Some(Clock { timezone: name, now: at, offsets })
+}
+
+test "the offsets of a zone over the times of an answer" {
+  expect viewer(Some("Mars/Base")) throws NoTimezone
+  const c = clock_over(Some("America/Sao_Paulo"), [now() - 1000])
+  expect c.map(c => c.offsets.map(o => o.seconds)) == Some([-10800])
+}

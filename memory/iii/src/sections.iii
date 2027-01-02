@@ -1,0 +1,123 @@
+// The memory section of the system prompt: how this turn is captured, and the rules of the bank.
+
+/// What recall brings are the closest ones, so a model that needs more is sent to `memory::recall`.
+const RECALL_HINT = "The recalled memories are only the closest matches to the latest message, not the whole bank: if the task needs something they miss and `memory::recall` is available to you, call it with a sharper query."
+/// Not for a run without a person, whose `own_bank` refuses it.
+const PAST_HINT = "If the user points at something said before and recall does not have it, search this bank's past conversations with `memory::conversations`, if it is available to you, before you answer that you do not know: 2 or 3 distinctive words, as every word must match."
+/// Extraction reads no results of functions, so what is only seen there is lost unless the agent notes it.
+const NOTE_HINT = "One exception: extraction reads your messages, not function results. If `memory::save` is available to you and you verified a finding that a later session would need and that you do not state in your messages (the cause of a failing command, for example), save it as one self-contained sentence with no secret in it. Most turns need no note."
+const RULES_INTRO = "\nThe rules below are the user's standing instructions. Follow every one of them in every reply, without being reminded.\n"
+const LEARNED_HEADER = "# Learned\nStanding instructions captured automatically from conversations. Edit or delete lines freely — extraction appends new ones and rewrites a line the user corrects.\n"
+/// The header of older files.
+const OLD_LEARNED_HEADER = "# Learned\nStanding instructions captured automatically from conversations. Edit or delete lines freely — extraction only ever appends new ones.\n"
+
+/// It always opens the section, true to this turn, so that "remember this" gets a yes and no excuse, and a sub-agent saves what a
+/// later session needs.
+fn ambient_header(bank: String, capture: Capture): String = "\n\n# Memory — bank: ${bank}\n${capture_text(capture)}\n"
+fn capture_text(capture: Capture): String = capture ?> {
+  Captured => captured_text()
+  Noted => "${captured_text()} ${NOTE_HINT}"
+  Save => "Relevant memories are provided to you when they exist, but nothing from this conversation is captured automatically. ${RECALL_HINT} ${PAST_HINT} Later sessions in this bank start with only what is recalled from it: if `memory::save` is available to you, save what one would need with it."
+  Scripted => "Relevant memories are provided to you when they exist, but nothing from this conversation is captured automatically. ${RECALL_HINT}"
+  Automation => "Only pinned memories are provided to you, nothing is recalled for this run, and nothing from this conversation is captured automatically: if `memory::recall` is available to you, call it when the task needs a memory."
+}
+fn captured_text(): String = "Memory is automatic here: durable memories and preferences from this conversation are extracted and saved after each turn, and relevant memories are provided to you when they exist. ${RECALL_HINT} ${PAST_HINT} Later sessions in this bank start with only what is recalled from it. When the user asks you to remember something, acknowledge it — no save call is needed."
+
+/// As the model reads it. Without secrets, as one can be typed in by hand, and without the header of the learned rule, which speaks
+/// to who edits the file.
+fn rule_body(r: Rule): String {
+  const text = redact(r.content.trim()).text
+  const header = [LEARNED_HEADER, OLD_LEARNED_HEADER].map(h => h.trim_end()).find(h => text.starts_with(h))
+  return text.slice(header.map(h => h.len()).or(0), text.len()).trim()
+}
+
+/// A rule and the bank that it was read from.
+type RuleOf = { rule: Rule, bank: String }
+type Layer = { bank: String, rules: Rule[] }
+/// The rules of each layer, with the name of its bank so that two `learned` ones stay apart, and then the bank's own; these come
+/// first when it is the default bank.
+fn turn_rules(layers: Layer[], own: Rule[], own_bank: String, own_first: Bool): RuleOf[] {
+  const layered = layers.flat_map(l => l.rules.map(r => RuleOf { rule: Rule { ..r, name: "${r.name} (${l.bank})" }, bank: l.bank }))
+  const mine = own.map(r => RuleOf { rule: r, bank: own_bank })
+  return if own_first { mine.concat(layered) } else { layered.concat(mine) }
+}
+
+type Section = { text: String, truncated: Bool }
+/// `most` bytes at most. What is over is cut with a mark when more than 200 are left, else only named. Both say how many lines are
+/// hidden and how to read them.
+fn rules_part(rules: RuleOf[], most: Int): Section {
+  if rules.is_empty() { return { text: "", truncated: false } }
+  let out = RULES_INTRO
+  let budget = most
+  let truncated = false
+  for r in rules {
+    const body = rule_body(r.rule)
+    if body.len() <= budget {
+      budget -= body.len()
+      out += "\n## ${r.rule.name}\n${body}\n"
+      continue
+    }
+    truncated = true
+    if budget <= 200 { out += "\n## ${r.rule.name} [omitted: over the injection budget — ${hidden_lines(lines_with_text(body), r.bank)}]\n"; continue }
+    // Extraction adds at the end: of the learned rule the oldest lines go, never what the user said last.
+    const kept = if r.rule.name.before(" (") == LEARNED { newest_lines(body, budget) } else { body }
+    const shown = clamp(kept, budget)
+    const hidden = lines_with_text(body) - lines_with_text(shown) + if is_split(kept, shown) { 1 } else { 0 }
+    out += "\n## ${r.rule.name}\n${shown}\n[rule truncated: over the ${most} char injection budget — ${hidden_lines(hidden, r.bank)}]\n"
+    budget = 0
+  }
+  return { text: out, truncated }
+}
+fn hidden_lines(n: Int, bank: String): String = "hidden lines: ${n}; read them with memory::rule::list {\"bank\":\"${bank}\"}"
+fn lines_with_text(s: String): Int = s.lines().filter(l => l.trim() != "").len()
+/// A line that the cut goes through is hidden, not shown.
+fn is_split(kept: String, shown: String): Bool =
+  shown.len() < kept.len() && !shown.ends_with("\n") && !kept.slice(shown.len(), kept.len()).starts_with("\n") && shown.lines().last().map(l => l.trim() != "").or(false)
+fn newest_lines(body: String, budget: Int): String {
+  let lines = body.lines()
+  while lines.join("\n").len() > budget {
+    const oldest = lines.find_index(l => is_bullet(l)) ?> { Some(i) => i, None => { break } }
+    lines.remove(oldest)
+  }
+  return lines.join("\n")
+}
+
+type MemorySection = { text: String, rules: Int, truncated: Bool }
+fn memory_section(c: Config, bank: String, capture: Capture, rules: RuleOf[]): MemorySection {
+  if !c.inject_rules && !c.inject_memories { return { text: "", rules: 0, truncated: false } }
+  const header = ambient_header(bank, capture)
+  if !c.inject_rules || rules.is_empty() { return { text: header, rules: 0, truncated: false } }
+  const part = rules_part(rules, c.max_rule_chars)
+  return { text: header + part.text, rules: rules.len(), truncated: part.truncated }
+}
+
+const REMINDER_OPEN = "Standing instructions — apply every one to this reply:"
+/// The rules once more, next to the reply. In the system prompt alone they lose against the user's message. A short set is there in
+/// full, a longer one by name.
+fn rules_reminder(rules: Rule[]): String? {
+  if rules.is_empty() { return None }
+  const bodies = rules.map(r => rule_body(r))
+  if bodies.map(b => b.len()).sum() <= 800 { return Some("${REMINDER_OPEN}\n${bodies.join("\n")}") }
+  return Some("${REMINDER_OPEN} the rules in the memory section of your system prompt (${rules.map(r => r.name).join(", ")}).")
+}
+/// As the last lines of the message of memories, or alone.
+fn with_reminder(message: String?, bank: String, reminder: String?): String? {
+  const r = reminder ?> { Some(x) => x, None => { return message } }
+  const end = "\n</memory>"
+  return message ?> {
+    Some(m) => Some(if m.ends_with(end) { "${m.slice(0, m.len() - end.len())}\n${r}${end}" } else { "${m}\n${r}" })
+    None => Some("<memory bank=\"${bank}\">\n${r}${end}")
+  }
+}
+
+fn a_rule(name: String, content: String): Rule = { name, content, updated_at: 0 }
+test "rules within their room" {
+  expect rule_body(a_rule("learned", "${LEARNED_HEADER}- a\n")) == "- a" && rule_body(a_rule("learned", OLD_LEARNED_HEADER)) == ""
+  const long = "- first line that is old\n".repeat(20) + "- the newest"
+  const two = [RuleOf { rule: a_rule("learned (main)", long), bank: "main" }, RuleOf { rule: a_rule("style", "Be brief.\nAlways."), bank: "repo" }]
+  const s = rules_part(two, 300)
+  expect s.truncated && s.text.contains("- the newest\n[rule truncated: over the 300 char injection budget — hidden lines: ")
+  expect s.text.contains("## style [omitted: over the injection budget — hidden lines: 2; read them with memory::rule::list {\"bank\":\"repo\"}]")
+  expect !rules_part(two, 3000).truncated
+  expect with_reminder(None, "main", rules_reminder([a_rule("x", "Be brief.")])) == Some("<memory bank=\"main\">\nStanding instructions — apply every one to this reply:\nBe brief.\n</memory>")
+}

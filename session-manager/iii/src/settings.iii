@@ -1,0 +1,44 @@
+/// Where chats are stored.
+config "Session Manager" metadata { ui_form: "session-manager" } {
+  /// Storage adapter selection (`fs` or `bridge`) plus its settings. Default: `fs` with the standard data directory. A change takes effect at the next start of the worker, which does not start with `bridge`.
+  adapter: Adapter = Fs { config: None },
+  /// Default page size for `session::list` / `session::messages` when the request omits `limit`.
+  default_list_limit: Whole = 50,
+  /// Hard cap applied to any requested `limit`.
+  max_list_limit: Whole = 500,
+  /// Largest attachment `session::put-attachment` accepts, in decoded bytes. Larger uploads are refused with `session/attachment_too_large`.
+  max_attachment_bytes: Whole = 52428800,
+  /// Largest file `session::upload-start` accepts for an upload in parts, in bytes: 209715200 (200 MiB) by default. Larger ones are refused with `session/attachment_too_large`.
+  max_upload_bytes: Whole = 209715200,
+  /// Heap for `session::search`'s cached per-session text, in MiB. Past it the least recently searched sessions are dropped and rebuilt from their transcripts when next searched. Applied live.
+  search_cache_mb: Whole = 64,
+}
+
+enum Adapter by "name" {
+  Fs "fs" { config: FsConfig? }
+  Bridge "bridge" { config: BridgeConfig }
+}
+type FsConfig = {
+  /// Folder of the session files, `data/session-manager` in the folder of the project by default.
+  data_dir: String?,
+  /// Memory for the index of the sessions in use, in MiB: 64 by default. Applied live.
+  index_cache_mb: Whole?,
+}
+type BridgeConfig = {
+  /// The engine of the main session-manager.
+  url: String,
+  /// How long a call of it may take, in milliseconds: 5000 by default.
+  timeout_ms: Whole?,
+}
+
+const MIB = 1048576
+
+fn index_cache_bytes(): Int = MIB * (config.adapter ?> {
+  Fs { config: Some(fs) } => fs.index_cache_mb.map(n => int(n)).or(64)
+  _ => 64
+})
+
+fn page_limit(asked: Whole?): Int {
+  const most = max(1, int(config.max_list_limit))
+  return min(most, max(1, asked.map(n => int(n)).or(int(config.default_list_limit))))
+}

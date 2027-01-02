@@ -1,0 +1,141 @@
+// The investigations as they are stored, and what they recorded. The index on running ones refuses a second for the same group.
+
+const WITH_CODE = "sentinel_investigations LEFT JOIN sentinel_investigation_code ON investigation_id = id"
+const OF_GROUP = "(group_id = ? OR id IN (SELECT investigation_id FROM sentinel_investigation_members WHERE group_id = ?))"
+fn is_running(i: InvestigationSummary): Bool = i.status == InvestigationStatus.Running
+fn case_status(s: String?): InvestigationStatus = s ?> { Some("completed") => Completed, Some("failed") => Failed, Some("cancelled") => Cancelled, Some("open") => Open, _ => Running }
+fn investigation_in(r: Json): InvestigationSummary = {
+  id: text_in(r, "id").or(""), group_id: text_in(r, "group_id").or(""), occurrence_id: text_in(r, "occurrence_id").or(""), session_id: text_in(r, "session_id").or(""),
+  mode: if text_in(r, "mode") == Some("chat") { Chat } else { Assisted }, first_pass_turn_id: text_in(r, "first_pass_turn_id"), model: text_in(r, "model").or(""), provider: text_in(r, "provider"),
+  repository_id: text_in(r, "repository_id"), checkout_ref: text_in(r, "checkout_ref"), reads_code: int_in(r, "reads_code").map(n => n == 1), investigated_version: text_in(r, "investigated_version"),
+  status: case_status(text_in(r, "status")), error: text_in(r, "error"), turns: int_in(r, "turns").map(n => max(n, 0)), duration_ms: int_in(r, "duration_ms"), cost_usd: r.get("cost_usd").then(c => c.float()),
+  created_ms: int_in(r, "created_ms").or(0), finished_ms: int_in(r, "finished_ms"),
+}
+fn investigations_where(which: String, params: Json[]): InvestigationSummary[] throws Refusal = query("SELECT * FROM ${WITH_CODE} WHERE ${which}", params).map(r => investigation_in(r))
+fn investigation_by_id(id: String): InvestigationSummary? throws Refusal = investigations_where("id = ?", [id]).first()
+fn need_investigation(id: String): InvestigationSummary throws Refusal = investigation_by_id(id)? ?> { Some(i) => i, None => throw NotFound { what: "investigation ${id}" } }
+fn investigation_of_chat(session_id: String): InvestigationSummary? throws Refusal = investigations_where("session_id = ? ORDER BY created_ms DESC LIMIT 1", [session_id]).first()
+fn running_investigation(group_id: String): InvestigationSummary? throws Refusal = investigations_where("${OF_GROUP} AND status = 'running' ORDER BY created_ms DESC LIMIT 1", [group_id, group_id]).first()
+fn latest_investigation(group_id: String): InvestigationSummary? throws Refusal = investigations_where("${OF_GROUP} ORDER BY created_ms DESC LIMIT 1", [group_id, group_id]).first()
+fn running_investigations(most: Int): InvestigationSummary[] throws Refusal = investigations_where("status = 'running' ORDER BY created_ms ASC LIMIT ?", [most])
+fn list_investigations(group_id: String?, statuses: InvestigationStatus[], offset: Int, limit: Int): InvestigationsListResponse throws Refusal {
+  let which = "1 = 1"
+  let params: Json[] = []
+  group_id ?> { Some(g) => { which = "${which} AND ${OF_GROUP}"; params = [g, g] }, None => {} }
+  if !statuses.is_empty() {
+    which = "${which} AND status IN (${holes(statuses.len())})"
+    for s in statuses { params.push(s) }
+  }
+  const total = total_of("SELECT COUNT(*) AS total FROM sentinel_investigations WHERE ${which}", params)?
+  const page: Json[] = [limit, offset]
+  return { investigations: investigations_where("${which} ORDER BY created_ms DESC LIMIT ? OFFSET ?", params.concat(page))?, total }
+}
+fn total_of(sql: String, params: Json[]): Int throws Refusal = count_in(query(sql, params).first(), "total")
+fn members_of(id: String): String[] throws Refusal =
+  query("SELECT group_id FROM sentinel_investigation_members WHERE investigation_id = ? ORDER BY group_id", [id]).map(r => text_in(r, "group_id")).compact()
+fn investigation_counts(): InvestigationCounts throws Refusal {
+  const by = query("SELECT status, COUNT(*) AS total FROM sentinel_investigations GROUP BY status", []).map(r => StatusCount { name: text_in(r, "status").or(""), total: count_in(Some(r), "total") })
+  const running = by.filter(c => c.name == "running").map(c => c.total).sum()
+  // A chat that somebody can still talk to: also a first pass that ended.
+  return { running, open_sessions: running + by.filter(c => c.name == "open" || c.name == "completed").map(c => c.total).sum() }
+}
+/// Groups that say an investigation runs when none does.
+fn groups_left(most: Int): String[] throws Refusal =
+  query("SELECT g.id FROM sentinel_groups g WHERE g.status = 'investigating' AND NOT EXISTS (SELECT 1 FROM sentinel_investigations i WHERE i.group_id = g.id AND i.status = 'running') AND NOT EXISTS (SELECT 1 FROM sentinel_investigation_members m WHERE m.group_id = g.id AND m.active = 1) LIMIT ?", [most])
+    .map(r => text_in(r, "id")).compact()
+/// A record that never began, or can't be closed as it should, and why.
+fn fail_investigation(id: String, why: String) throws Refusal {
+  execute("UPDATE sentinel_investigation_members SET active = 0 WHERE investigation_id = ?", [id])
+  execute("UPDATE sentinel_investigations SET status = ?, error = ?, finished_ms = ? WHERE id = ?", ["failed", why, now(), id])
+}
+
+/// Lets an agent begin one more, or says why not, and writes it. A person has no limit: they watch what they start, and an agent may be
+/// talked into one for each error there is. One after the other, or two at once would each count without the other.
+fn write_admitted(statements: Statement[], agent: String?) throws Refusal {
+  using t = turn("investigations begin") then t.give()
+  if agent.is_some() { admit_agent()? }
+  transact(statements)
+}
+fn admit_agent() throws Refusal {
+  const since = now() - HOUR
+  const r = query("SELECT COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0) AS running, COALESCE(SUM(CASE WHEN created_ms >= ? THEN 1 ELSE 0 END), 0) AS lately FROM sentinel_investigations WHERE requested_by LIKE ? AND (status = 'running' OR created_ms >= ?)", [since, AGENT_MARK + "%", since]).first()
+  const running = count_in(r, "running")
+  const lately = count_in(r, "lately")
+  if running >= AGENTS_AT_ONCE { throw TooMany { why: "${running} investigations opened by agents are running, and ${AGENTS_AT_ONCE} is the most at once. Wait for one to end, or ask the person to open this one in Sentinel" } }
+  if lately >= AGENTS_PER_HOUR { throw TooMany { why: "agents opened ${lately} investigations in the last hour, and ${AGENTS_PER_HOUR} is the most. Try later, or ask the person to open this one in Sentinel" } }
+}
+
+// Diagnoses: each recording is a version, and none is written over.
+
+const DIAGNOSES = "SELECT d.*, i.session_id AS session_id, i.model AS model FROM sentinel_diagnoses d JOIN sentinel_investigations i ON i.id = d.investigation_id"
+fn diagnosis_in(r: Json): DiagnosisRecord {
+  const raw = text_in(r, "diagnosis")
+  const diagnosis = raw.then(t => t.json()).then(j => j.read<Diagnosis>())
+  return {
+    id: text_in(r, "id").or(""), investigation_id: text_in(r, "investigation_id").or(""), group_id: text_in(r, "group_id").or(""), session_id: text_in(r, "session_id").or(""), turn_id: text_in(r, "turn_id"),
+    source: if text_in(r, "source") == Some("conversation") { Conversation } else { FirstPass }, model: text_in(r, "model").or(""), created_ms: int_in(r, "created_ms").or(0),
+    // One that can't be read any more keeps its words.
+    valid: diagnosis.is_some(), diagnosis, raw_result: if diagnosis.is_some() { None } else { raw },
+  }
+}
+/// The newest first. The id breaks a tie, since ids are in the order in which they were made.
+fn diagnoses_page(group_id: String, offset: Int, limit: Int): DiagnosesListResponse throws Refusal = {
+  total: total_of("SELECT COUNT(*) AS total FROM sentinel_diagnoses WHERE group_id = ?", [group_id])?,
+  diagnoses: query("${DIAGNOSES} WHERE d.group_id = ? ORDER BY d.created_ms DESC, d.id DESC LIMIT ? OFFSET ?", [group_id, limit, offset]).map(r => diagnosis_in(r)),
+}
+fn diagnoses_of(investigation_id: String): DiagnosisRecord[] throws Refusal = query("${DIAGNOSES} WHERE d.investigation_id = ? ORDER BY d.created_ms DESC, d.id DESC", [investigation_id]).map(r => diagnosis_in(r))
+fn count_diagnoses(investigation_id: String): Int throws Refusal = total_of("SELECT COUNT(*) AS total FROM sentinel_diagnoses WHERE investigation_id = ?", [investigation_id])
+
+type Written = { diagnosis_id: String, version: Int, group_status: GroupStatus, group_moved: Bool }
+/// Writes a diagnosis and moves its group, all or nothing. Who solved the group a moment before wins: the diagnosis is there, and the
+/// group stays as it is.
+fn write_diagnosis(i: InvestigationSummary, turn_id: String?, source: DiagnosisSource, diagnosis: Diagnosis): Written throws Refusal {
+  const version = count_diagnoses(i.id)? + 1
+  const d: Json = diagnosis
+  for _ in 0..ATTEMPTS {
+    const g = need_group(i.group_id)?
+    const move = on_record(g.state)
+    const id = new_id("dgn")
+    const at = now()
+    const moved = move.status != g.state.status
+    let steps = [take_group(g), Statement {
+      sql: "INSERT INTO sentinel_diagnoses (id, investigation_id, group_id, turn_id, source, recorded_by, diagnosis, valid, created_ms) SELECT ?, ?, ?, ?, ?, 'agent', ?, 1, ? WHERE ${STILL}",
+      params: [id, i.id, g.id, text_or_null(turn_id), source, d.text(), at, g.id, g.updated_ms],
+    }]
+    if moved { steps.push(transition(g, move, Agent, at)) }
+    steps.push({ sql: "UPDATE sentinel_groups SET status = ?, diagnosis_id = ?, updated_ms = ? WHERE id = ? AND updated_ms = ?", params: [move.status, id, next_ms(g, at), g.id, g.updated_ms] })
+    if did_write(transact(steps).first()) { return { diagnosis_id: id, version, group_status: move.status, group_moved: moved } }
+  }
+  throw Down { why: "the group changed under every attempt to record the diagnosis" }
+}
+/// One of several groups of an investigation: its group stays where it is.
+fn write_joint_diagnosis(i: InvestigationSummary, group_id: String, turn_id: String?, source: DiagnosisSource, diagnosis: Diagnosis): Written throws Refusal {
+  const g = group_by_id(group_id)? ?> { Some(g) => g, None => throw NotFound { what: group_id } }
+  const id = new_id("dgn")
+  const version = count_diagnoses(i.id)? + 1
+  const d: Json = diagnosis
+  const done = transact([{
+    sql: "INSERT INTO sentinel_diagnoses (id, investigation_id, group_id, turn_id, source, recorded_by, diagnosis, valid, created_ms) SELECT ?, ?, ?, ?, ?, 'agent', ?, 1, ? WHERE EXISTS (SELECT 1 FROM sentinel_investigation_members WHERE investigation_id = ? AND group_id = ?)",
+    params: [id, i.id, group_id, text_or_null(turn_id), source, d.text(), now(), i.id, group_id],
+  }])
+  if done.first().map(s => s.affected_rows == 0).or(true) { throw NotThisGroup { why: group_id } }
+  return { diagnosis_id: id, version, group_status: g.state.status, group_moved: false }
+}
+
+/// How many notes it has then; None when it has the most already.
+fn add_note(investigation_id: String, text: String, most: Int): Int? throws Refusal {
+  const steps = transact([
+    { sql: "INSERT INTO sentinel_notes (id, investigation_id, text, at_ms) SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM sentinel_notes WHERE investigation_id = ?) < ? RETURNING id", params: [new_id("note"), investigation_id, text, now(), investigation_id, most] },
+    { sql: "SELECT COUNT(*) FROM sentinel_notes WHERE investigation_id = ?", params: [investigation_id] },
+  ])
+  if !did_write(steps.first()) { return None }
+  return Some(max(steps.get(1).then(s => s.rows.first()).then(r => first_number(r)).or(0), 0))
+}
+/// A row of a transaction is a list of its columns.
+fn first_number(row: Json): Int? {
+  const v = if is_object(row) { fields_of(row).first().map(f => f.value) } else { row.at(0) }
+  return v.then(v => first_some(v.int(), v.string().then(t => t.int())))
+}
+fn first_some(a: Int?, b: Int?): Int? = a ?> { Some(_) => a, None => b }
+fn notes_of(investigation_id: String): InvestigationNote[] throws Refusal =
+  query("SELECT text, at_ms FROM sentinel_notes WHERE investigation_id = ? ORDER BY id", [investigation_id]).map(r => InvestigationNote { at_ms: int_in(r, "at_ms").or(0), text: text_in(r, "text").or("") })

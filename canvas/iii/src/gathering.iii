@@ -1,0 +1,53 @@
+// Google's fonts, brought into `assets/fonts/` once: the page that asks for one draws the same from then on, without the network.
+
+/// How long until one that failed is asked for again.
+const AGAIN = 60000
+resource FontsThatFailed = memory<Int>() aside
+
+/// Brings every font that the screens of a canvas wait for. Ends once they are here, or can't be had. A style names its files: the
+/// first pass brings one, the next the others.
+fn bring_fonts(id: String): Unit throws Refusal {
+  using one_at_a_time = turn("fonts ${id}") then one_at_a_time.give()
+  for pass in 0..3 {
+    const wanted = waiting_fonts(id)?.filter(a => FontsThatFailed.get(a).map(t => uptime() - t >= AGAIN).or(true)).take(60)
+    if wanted.is_empty() { return }
+    let here: AssetBytes[] = []
+    for some in wanted.chunks(6) { here = here.concat(some.at_once(a => font_at(a)).compact()) }
+    if here.is_empty() { return }
+    put_fonts(id, here)?
+  }
+}
+fn waiting_fonts(id: String): String[] throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  let all: String[] = []
+  for b in c.file.boards {
+    if b.version != None && b.uses.any(p => p.starts_with("${FONTS}/") && !c.file.files.has(p)) { all = all.concat(version_at(c, b.version.or(""))?.waiting.or([])) }
+  }
+  return all.unique().sorted()
+}
+fn put_fonts(id: String, all: AssetBytes[]): Unit throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  for f in all { put_file(id, f.place, f.bytes)? }
+  keep(mut c)?
+}
+/// A font and where it goes. None when it can't be had: that is remembered for a while.
+fn font_at(address: String): AssetBytes? = font_bytes(address) ?> {
+  Ok(f) => Some(f)
+  Err(e) => {
+    log.info("a font can't be fetched", { address, why: e.message })
+    FontsThatFailed.set(address, uptime())
+    return None
+  }
+}
+fn font_bytes(address: String): AssetBytes throws Refusal {
+  const style = font_style(address)
+  if style != None {
+    const b = fetch_font(style.or(""), MOST_STYLE)?
+    if faces(lossy(b)).is_empty() { throw Unsupported { why: "this isn't a font of Google's" } }
+    return AssetBytes { place: style_place(style.or("")), bytes: b }
+  }
+  const file = font_file(address) ?> { Some(f) => f, None => throw Unsupported { why: "this isn't a font of Google's" } }
+  return AssetBytes { place: file_place(file), bytes: fetch_font(file, MOST_FONT)? }
+}

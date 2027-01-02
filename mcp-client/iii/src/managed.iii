@@ -1,0 +1,356 @@
+// Entries that another worker manages: it may save, sign in and remove a server of its own, at an address that whoever runs
+// this worker fixed. Nobody else may, and a name in the settings always wins.
+
+const MANAGED_NAME = "MCP_CLIENT_MANAGED"
+const MANAGED_REF = "secret://MCP_CLIENT_MANAGED"
+
+/// What a managed function answers when it refuses.
+enum Denied {
+  BindingMismatch "BINDING_MISMATCH"
+  ToolRefused "TOOL_REFUSED"
+  ManualConflict "MANUAL_CONFLICT"
+  FingerprintMismatch "FINGERPRINT_MISMATCH"
+  NotOwner "NOT_OWNER"
+  InvalidEntry "INVALID_ENTRY"
+  NotNow "UNAVAILABLE"
+}
+
+// ── who may manage what
+
+/// `rules`: of each worker its name prefixes, and the one entry that is allowed under each. `readers`: who may use a managed
+/// sign-in for tools that only read.
+type Rules = { rules: Map<String, Map<String, Json>>, readers: String[] }
+resource Managers = memory<Rules>() aside
+fn no_rules(): Rules = { rules: map(), readers: [] }
+fn managers(): Rules = Managers.get("").or(no_rules())
+fn is_managing(): Bool = managers().rules.len() > 0
+
+fn rules_in(raw: String, readers: String?): Rules throws CanNotStart {
+  const all = json_in(raw).then(v => fields(v)) ?> { Some(a) => a, None => throw CanNotStart { why: "invalid MCP manager map" } }
+  if all.values().any(v => fields(v) == None) { throw CanNotStart { why: "invalid MCP manager map" } }
+  let rules: Map<String, Map<String, Json>> = map()
+  let prefixes: String[] = []
+  for owner in all.keys() {
+    const services = all.get(owner).then(v => fields(v)).or(map())
+    if owner == "" || owner.trim() != owner || owner.contains("*") || services.len() == 0 { throw CanNotStart { why: "each MCP manager needs a name and service" } }
+    let own: Map<String, Json> = map()
+    for prefix in services.keys() {
+      const target = template_in(services.get(prefix).or(null)) ?> { Some(t) => t, None => throw CanNotStart { why: "invalid MCP OAuth template" } }
+      const url = text_at(target, "url").then(u => web_of(u)) ?> { Some(u) => u, None => throw CanNotStart { why: "invalid MCP manager URL" } }
+      const apart = prefix.ends_with("-") && valid_name("${prefix}a") && !prefixes.any(p => p.starts_with(prefix) || prefix.starts_with(p))
+      const fixed = !url.user && url.query == None && url.fragment == None && (url.scheme == "https" || url.scheme == "http" && url.host == "127.0.0.1")
+      if !apart || !fixed || !check_entry("${prefix}a", target, false).errors.is_empty() { throw CanNotStart { why: "expected a distinct name prefix and fixed HTTP OAuth service" } }
+      prefixes.push(prefix)
+      own.set(prefix, target)
+    }
+    rules.set(owner, own)
+  }
+  return { rules, readers: readers.map(r => readers_in(r)?).or([]) }
+}
+fn readers_in(raw: String): String[] throws CanNotStart {
+  const all = json_in(raw).then(v => strings(v)) ?> { Some(a) => a, None => throw CanNotStart { why: "invalid MCP binding readers" } }
+  if all.any(s => s.trim() == "" || s.trim() != s || s.contains("*")) { throw CanNotStart { why: "expected exact MCP reader names" } }
+  return all
+}
+/// The whole entry for what the environment says short: an address, or one with the scopes that a sign-in may ask for.
+fn template_in(target: Json): Json? {
+  target.string() ?> { Some(url) => { return Some({ type: "http", url, auth: { type: "oauth" } }) }, None => {} }
+  const url = text_at(target, "url")?
+  const auth = target.get("auth")?
+  const scopes = auth.get("scopes").then(s => strings(s))?
+  if scopes.is_empty() || scopes.unique().len() != scopes.len() || scopes.any(s => !s.matches(r"^[!#-\[\]-~]+$")) { return None }
+  let options: Map<String, Json> = map()
+  options.set("scopes", scopes)
+  auth.get("client_metadata_url") ?> {
+    Some(d) => {
+      const text = d.string()?
+      const u = web_of(text)?
+      if u.scheme != "https" || u.path == "/" || u.user || u.query != None || u.fragment != None || web_text(u) != text { return None }
+      options.set("client_metadata_url", text)
+    }
+    None => {}
+  }
+  const plain: Json = { url, auth: options }
+  if target != plain { return None }
+  options.set("type", "oauth")
+  return Some({ type: "http", url, auth: options })
+}
+fn covers(name: String): Bool = managers().rules.values().any(s => s.keys().any(p => name.starts_with(p)))
+fn is_manager(worker: String?): Bool = worker.map(w => managers().rules.has(w)).or(false)
+fn is_reader(worker: String): Bool = managers().readers.contains(worker)
+/// The entry that this worker may save under this name.
+fn template_for(owner: String, name: String): Json throws Denied {
+  if !valid_name(name) { throw InvalidEntry }
+  const services = managers().rules.get(owner) ?> { Some(s) => s, None => throw NotOwner }
+  const prefix = services.keys().find(p => name.starts_with(p) && valid_name(name.slice(p.len(), name.len()))) ?> { Some(p) => p, None => throw NotOwner }
+  return services.get(prefix).or(null)
+}
+/// The entry of a record, when it is still the one that is allowed.
+fn entry_now(name: String, r: Record): Json throws Denied {
+  const t = template_for(r.owner, name)?
+  if text_at(t, "url") != Some(r.url) || fingerprint(t) != r.fingerprint { throw FingerprintMismatch }
+  return t
+}
+fn is_current(name: String, r: Record): Bool = entry_now(name, r) ?> { Ok(_) => true, Err(_) => false }
+fn is_allowed(name: String, r: Record): Bool = template_for(r.owner, name) ?> { Ok(_) => true, Err(_) => false }
+fn record_for(owner: String, name: String, entry: Json, expected: String): Record throws Denied {
+  const t = template_for(owner, name)?
+  if entry != t { throw InvalidEntry }
+  const c = check_entry(name, entry, false)
+  if c.entry == None || !c.warnings.is_empty() { throw InvalidEntry }
+  if expected != c.fingerprint { throw FingerprintMismatch }
+  return { owner, url: text_at(t, "url").or(""), fingerprint: c.fingerprint }
+}
+
+// ── what is saved
+
+type Record = { owner: String, url: String, fingerprint: String }
+/// `expected`: the secret as it was read, as it is saved only over that.
+type Snapshot = { manual: Map<String, Json>, servers: Map<String, Record>, expected: String? }
+fn records_in(text: String): Map<String, Record>? {
+  const v = json_in(text)?
+  const all = fields(v)?
+  if all.keys().any(k => !["version", "servers"].contains(k)) || v.get("version") != Some(1) { return None }
+  let out: Map<String, Record> = map()
+  for e in v.get("servers").then(s => fields(s))?.entries() {
+    if e.value.misread<Record>() != None { return None }
+    out.set(e.key, e.value.read<Record>()?)
+  }
+  return Some(out)
+}
+fn records_text(all: Map<String, Record>): String {
+  const v: Json = { version: 1, servers: all }
+  return v.text()
+}
+fn snapshot(): Snapshot throws Denied {
+  const expected = resolve_if_set(MANAGED_REF) ?> { Ok(t) => t, Err(_) => throw NotNow }
+  const servers = expected ?> { Some(t) => records_in(t) ?> { Some(r) => r, None => throw NotNow }, None => map() }
+  const manual = manual_entries() ?> { Ok(m) => m, Err(_) => throw NotNow }
+  return { manual, servers, expected }
+}
+fn snapshot_for(caller_: String?): Snapshot throws Denied {
+  if !is_manager(caller_) { throw NotOwner }
+  return snapshot()?
+}
+fn save_snapshot(s: Snapshot) throws Denied {
+  const done = swap(MANAGED_NAME, s.expected, records_text(s.servers)) ?> { Ok(d) => d, Err(_) => throw NotNow }
+  if !done { throw NotNow }
+}
+/// Whether it is there, and is this worker's own.
+fn is_owned(s: Snapshot, owner: String, name: String, print_: String): Bool throws Denied {
+  if s.manual.has(name) { throw ManualConflict }
+  const r = s.servers.get(name) ?> { Some(r) => r, None => { return false } }
+  if r.owner != owner { throw NotOwner }
+  if r.fingerprint != print_ { throw FingerprintMismatch }
+  return true
+}
+/// Runs what the settings and the records say together.
+fn run_snapshot(s: Snapshot) {
+  let raw = s.manual
+  let managed: String[] = []
+  for e in s.servers.entries() {
+    if !is_allowed(e.key, e.value) { continue }
+    // Two with one name: neither runs, until one of them is gone.
+    if raw.has(e.key) { raw.delete(e.key); continue }
+    entry_now(e.key, e.value) ?> { Ok(t) => { raw.set(e.key, t); managed.push(e.key) }, Err(_) => {} }
+  }
+  apply_entries(raw, managed)
+}
+
+// ── the functions
+
+type Row = { server: String, fingerprint: String, conflict: Bool, stale: Bool }
+type Template = { prefix: String, entry: Json }
+type ManagedList = { templates: Template[], servers: Row[] }
+fn managed_list(caller_: String?): ManagedList throws Denied {
+  const s = snapshot_for(caller_)?
+  const servers = s.servers.entries().filter(e => Some(e.value.owner) == caller_).map(e => Row { server: e.key, fingerprint: e.value.fingerprint, conflict: s.manual.has(e.key), stale: !is_current(e.key, e.value) })
+  return { templates: managers().rules.get(caller_.or("")).or(map()).entries().map(e => Template { prefix: e.key, entry: e.value }), servers }
+}
+type Saved = { server: String, fingerprint: String, created: Bool }
+type Put = { server: String, entry: Json, fingerprint: String, .. }
+fn managed_put(caller_: String?, p: Put): Saved throws Denied {
+  using t = turn("writer") then t.give()
+  const owner = caller_ ?> { Some(c) => c, None => throw NotOwner }
+  const record = record_for(owner, p.server, p.entry, p.fingerprint)?
+  const first = snapshot_for(caller_)?
+  const s = put_record(owner, p, record, first)?
+  run_snapshot(s)
+  if !is_owned(s, owner, p.server, p.fingerprint)? || !is_loaded_managed(p.server, p.fingerprint) { throw NotNow }
+  return { server: p.server, fingerprint: p.fingerprint, created: !first.servers.has(p.server) }
+}
+fn put_record(owner: String, p: Put, record: Record, s: Snapshot): Snapshot throws Denied {
+  using t = turn("session ${p.server}") then t.give()
+  if s.manual.has(p.server) { throw ManualConflict }
+  const old = s.servers.get(p.server)
+  old ?> {
+    Some(o) => {
+      if o.owner != owner { throw NotOwner }
+      if o.url != record.url { throw InvalidEntry }
+      if o.fingerprint == record.fingerprint { return s }
+      if p.entry.get("auth").then(a => a.get("scopes")) == None { throw FingerprintMismatch }
+      retire(p.server, o.url)?
+    }
+    None => {}
+  }
+  let servers = s.servers
+  servers.set(p.server, record)
+  save_snapshot(Snapshot { ..s, servers })?
+  return snapshot_for(Some(owner))?
+}
+type Named_ = { server: String, fingerprint: String, .. }
+fn managed_remove(caller_: String?, r: Named_): { removed: Bool } throws Denied {
+  using t = turn("writer") then t.give()
+  const owner = caller_ ?> { Some(c) => c, None => throw NotOwner }
+  const s = snapshot_for(caller_)?
+  if !is_owned(s, owner, r.server, r.fingerprint)? {
+    template_for(owner, r.server)?
+    run_snapshot(s)
+    return { removed: false }
+  }
+  run_snapshot(s)
+  run_snapshot(remove_record(r.server, s)?)
+  return { removed: true }
+}
+fn remove_record(name: String, s: Snapshot): Snapshot throws Denied {
+  using t = turn("session ${name}") then t.give()
+  retire(name, s.servers.get(name).map(r => r.url).or(""))?
+  let servers = s.servers
+  servers.delete(name)
+  const less = Snapshot { ..s, servers }
+  save_snapshot(less)?
+  return less
+}
+/// Signs it out and forgets that it was approved.
+fn retire(name: String, url: String) throws Denied {
+  if Servers.get(name).map(s => is_managed(s)).or(false) {
+    sign_out(name) ?> { Ok(_) => {}, Err(_) => throw NotNow }
+  } else {
+    sign_out_of(keeper("-${name}", url)) ?> { Ok(_) => {}, Err(_) => throw NotNow }
+  }
+  forget_approval("-${name}") ?> { Ok(_) => {}, Err(_) => throw NotNow }
+}
+fn is_loaded_managed(name: String, print_: String): Bool = Servers.get(name).map(s => is_managed(s) && s.checked.fingerprint == print_).or(false)
+
+/// The fingerprint of a managed entry that this caller may ask about.
+fn reviewed(caller_: String?, name: String, to_call: Bool): String throws Denied {
+  const who = caller_ ?> { Some(c) => c, None => throw NotOwner }
+  const reader = is_reader(who)
+  const own = template_for(who, name) ?> { Ok(_) => true, Err(_) => false }
+  if !is_managing() || !reader && (to_call || !own) { throw NotOwner }
+  const s = snapshot()?
+  const r = s.servers.get(name) ?> { Some(r) => r, None => throw InvalidEntry }
+  if !reader && who != r.owner { throw NotOwner }
+  if s.manual.has(name) || !is_current(name, r) { throw InvalidEntry }
+  return r.fingerprint
+}
+type Binding = { server: String, fingerprint: String, signed_in: Bool, generation: String??, identity: Json }
+fn managed_binding(caller_: String?, name: String): Binding throws Denied {
+  using t = turn("session ${name}") then t.give()
+  const print_ = reviewed(caller_, name, false)?
+  const generation = bound_conn(managed_server(name, print_)?)?.map(b => b.generation)
+  return { server: name, fingerprint: print_, signed_in: generation != None, generation: Some(generation), identity: null }
+}
+type Expect = { fingerprint: String, generation: String, identity: Json }
+type Invoke = { server: String, tool: String, arguments: Map<String, Json>, expect: Expect, .. }
+fn managed_invoke(caller_: String?, r: Invoke): { result: Json } throws Denied {
+  const b = bound_for(caller_, r)?
+  return { result: bound_read(b, r)? }
+}
+type Bound = { conn: String, generation: String }
+fn bound_for(caller_: String?, r: Invoke): Bound throws Denied {
+  using t = turn("session ${r.server}") then t.give()
+  const print_ = reviewed(caller_, r.server, true)?
+  if r.expect.fingerprint != print_ { throw BindingMismatch }
+  const b = bound_conn(managed_server(r.server, print_)?)? ?> { Some(b) => b, None => throw BindingMismatch }
+  if b.generation != r.expect.generation { throw BindingMismatch }
+  return b
+}
+fn managed_server(name: String, print_: String): Server throws Denied {
+  const s = Servers.get(name) ?> { Some(s) => s, None => throw NotNow }
+  if !is_managed(s) || s.checked.fingerprint != print_ { throw BindingMismatch }
+  return s
+}
+/// The connection, when it is the one of the sign-in that the vault holds now.
+fn bound_conn(s: Server): Bound? throws Denied {
+  if s.conn == "" { return None }
+  const g = Conns.get(s.conn).then(c => c.generation) ?> { Some(g) => g, None => { return None } }
+  const k = session_keeper(s) ?> { Some(k) => k, None => throw NotNow }
+  const current = current_generation(k) ?> { Ok(c) => c, Err(_) => throw NotNow }
+  return if current == Some(g) && is_ready_on(s.name, s.conn) { Some({ conn: s.conn, generation: g }) } else { None }
+}
+fn is_ready_on(name: String, conn: String): Bool = Servers.get(name).map(s => s.status.state == Ready && is_approved(s.key, s.checked.fingerprint) && s.conn == conn).or(false)
+/// Calls a tool that its server marks read-only, on this connection and no other.
+fn bound_read(b: Bound, r: Invoke): Json throws Denied {
+  const w = Registered.get("mcp::${r.server}::${r.tool}").filter(w => is_read_only(w.def)) ?> { Some(w) => w, None => throw ToolRefused }
+  const t = w.target ?> { ToolOf { name, app, typed } => Called { name, rich: app || typed }, _ => throw ToolRefused }
+  const marked = Servers.get(r.server).map(s => s.info.tools.any(x => x.name == t.name && x.annotations.then(a => a.get("readOnlyHint")) == Some(true))).or(false)
+  if t.name != r.tool || !marked || w.def.metadata.get("internal") == Some(true) || !is_ready_on(r.server, b.conn) { throw ToolRefused }
+  const args = own_args(r.arguments, declared_in(w.def))
+  const result = rpc(b.conn, "tools/call", Some({ name: t.name, arguments: args }), CALL_WITHIN) ?> { Ok(v) => v, Err(_) => throw NotNow }
+  return tool_result(result, { server: r.server, read: false, asked: None, many: false }, t.rich, false) ?> { Ok(v) => v, Err(_) => throw ToolRefused }
+}
+type Called = { name: String, rich: Bool }
+
+// ── who may sign in, approve and reconnect
+
+const NOT_YOURS = "managed MCP entry unavailable to this caller"
+const NOT_THAT_MANUAL = "the manual MCP entry is unavailable or changed"
+/// `approves`: with which fingerprint, when it is about that.
+fn check_access(caller_: String?, name: String, approves: String??) throws Unable {
+  if !is_managing() || !covers(name) { return }
+  const s = snapshot() ?> { Ok(s) => s, Err(_) => throw Unable { why: NOT_YOURS } }
+  s.servers.get(name).filter(r => is_allowed(name, r)) ?> {
+    Some(r) => {
+      const other = approves ?> { Some(fp) => fp != Some(r.fingerprint), None => false }
+      if Some(r.owner) != caller_ || s.manual.has(name) || other || !is_current(name, r) || !is_loaded_managed(name, r.fingerprint) { throw Unable { why: NOT_YOURS } }
+    }
+    None => { if is_manager(caller_) || Servers.get(name).map(x => is_managed(x)).or(false) { throw Unable { why: NOT_YOURS } } }
+  }
+}
+/// An entry of the settings that somebody looked at: it is as it was then, approved, and runs.
+fn check_manual(name: String, print_: String) throws Unable {
+  const no = Unable { why: NOT_THAT_MANUAL }
+  const manual = if is_managing() {
+    const s = snapshot() ?> { Ok(s) => s, Err(_) => throw no }
+    if s.servers.get(name).map(r => is_allowed(name, r)).or(false) { throw no }
+    s.manual
+  } else { manual_entries() ?> { Ok(m) => m, Err(_) => throw no } }
+  const raw = manual.get(name) ?> { Some(r) => r, None => throw no }
+  const s = Servers.get(name) ?> { Some(s) => s, None => throw no }
+  const runs = s.checked.entry.map(e => !e.disabled && !is_program(e)).or(false)
+  if is_managed(s) || s.raw != raw || s.checked.fingerprint != print_ || !runs || !is_approved(name, print_) { throw no }
+}
+
+test "who may manage what" {
+  const raw = "{\"ide\":{\"ide-\":\"https://mcp.linear.app/mcp\",\"wiki-\":{\"url\":\"https://w.example/mcp\",\"auth\":{\"scopes\":[\"read\",\"write\"]}}}}"
+  const r = rules_in(raw, Some("[\"reader\"]")) ?> { Ok(r) => r, Err(_) => no_rules() }
+  Managers.set("", r)
+  const full: Json = { type: "http", url: "https://mcp.linear.app/mcp", auth: { type: "oauth" } }
+  expect r.rules.get("ide").then(s => s.get("ide-")) == Some(full)
+  expect is_managing() && covers("ide-x") && !covers("linear") && is_manager(Some("ide")) && !is_manager(None) && is_reader("reader")
+  expect template_for("ide", "ide-x") == full
+  expect template_for("ide", "other") throws NotOwner
+  expect template_for("x", "ide-x") throws NotOwner
+  expect template_for("ide", "ide-") throws NotOwner
+  expect template_for("ide", "A") throws InvalidEntry
+  const fp = fingerprint(full)
+  expect record_for("ide", "ide-x", full, fp) == { owner: "ide", url: "https://mcp.linear.app/mcp", fingerprint: fp }
+  expect record_for("ide", "ide-x", full, "0") throws FingerprintMismatch
+  expect record_for("ide", "ide-x", {}, fp) throws InvalidEntry
+}
+test "what does not fit ends the start" {
+  for bad in [
+    "[]", "{\"a\":1}", "{\"\":{\"a-\":\"https://x/mcp\"}}", "{\"a*\":{\"a-\":\"https://x/mcp\"}}", "{\"a\":{}}", "{\"a\":{\"a\":\"https://x/mcp\"}}", "{\"a\":{\"a-\":\"http://x.example/mcp\"}}",
+    "{\"a\":{\"a-\":\"https://u:p@x/mcp\"}}", "{\"a\":{\"a-\":\"https://x/mcp?q=1\"}}", "{\"a\":{\"a-\":\"https://x/mcp\"},\"b\":{\"a-b-\":\"https://y/mcp\"}}", "{\"a\":{\"a-\":{\"url\":\"https://x/mcp\"}}}",
+    "{\"a\":{\"a-\":{\"url\":\"https://x/mcp\",\"auth\":{\"scopes\":[]}}}}", "{\"a\":{\"a-\":{\"url\":\"https://x/mcp\",\"auth\":{\"scopes\":[\"r\",\"r\"]}}}}", "{\"a\":{\"a-\":{\"url\":\"https://x/mcp\",\"more\":1,\"auth\":{\"scopes\":[\"r\"]}}}}"
+  ] { expect rules_in(bad, None) throws CanNotStart }
+  expect rules_in("{}", Some("[\"a*\"]")) throws CanNotStart
+  expect rules_in("{}", Some("{}")) throws CanNotStart
+}
+test "the records are read only as they are written" {
+  let one: Map<String, Record> = map()
+  one.set("ide-x", { owner: "ide", url: "https://x/mcp", fingerprint: "f" })
+  expect records_in(records_text(one)) == Some(one)
+  expect records_in("{\"version\":2,\"servers\":{}}") == None && records_in("{\"version\":1,\"servers\":{},\"more\":1}") == None && records_in("{\"version\":1,\"servers\":{\"a\":{\"owner\":\"o\",\"url\":\"u\",\"fingerprint\":\"f\",\"x\":1}}}") == None
+}

@@ -1,0 +1,3126 @@
+[
+ {
+  "name": "add: without a size or a place, at the size it comes in and at the end",
+  "strict": true,
+  "now": 5000,
+  "by": {
+   "kind": "agent",
+   "session_id": "s-1"
+  },
+  "kinds": {
+   "queue/depth": {
+    "params": [
+     {
+      "fn": "queue::options",
+      "key": "queue",
+      "kind": "from",
+      "label": "Queue"
+     }
+    ],
+    "size": "S",
+    "sizes": [
+     "S",
+     "M"
+    ]
+   },
+   "system/machine": {
+    "params": [
+     {
+      "key": "show",
+      "kind": "many",
+      "label": "Show",
+      "max": 3,
+      "min": 1,
+      "options": [
+       {
+        "label": "CPU",
+        "value": "cpu"
+       },
+       {
+        "label": "Memory",
+        "value": "memory"
+       },
+       {
+        "label": "Disk",
+        "value": "disk"
+       }
+      ]
+     },
+     {
+      "key": "graph",
+      "kind": "toggle",
+      "label": "Graph"
+     }
+    ],
+    "size": "M",
+    "sizes": [
+     "S",
+     "M",
+     "L"
+    ]
+   }
+  },
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "M"
+      },
+      {
+       "id": "m4chine1",
+       "kind": "system/machine",
+       "params": {
+        "show": [
+         "cpu",
+         "memory"
+        ]
+       },
+       "size": "M"
+      },
+      {
+       "id": "engine",
+       "kind": "engine",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Today",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "work0001",
+     "items": [
+      {
+       "id": "folders",
+       "kind": "folders",
+       "size": "M"
+      },
+      {
+       "id": "q7queue1",
+       "kind": "queue/depth",
+       "params": {
+        "queue": "orders"
+       },
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Work",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "kind": "database",
+    "op": "add",
+    "view": "today001"
+   }
+  ],
+  "result": {
+   "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+     {
+      "created_at": 1000,
+      "id": "today001",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "L"
+       },
+       {
+        "id": "tmux",
+        "kind": "tmux",
+        "size": "M"
+       },
+       {
+        "id": "m4chine1",
+        "kind": "system/machine",
+        "params": {
+         "show": [
+          "cpu",
+          "memory"
+         ]
+        },
+        "size": "M"
+       },
+       {
+        "id": "engine",
+        "kind": "engine",
+        "size": "S"
+       },
+       {
+        "id": "database",
+        "kind": "database",
+        "size": "M"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Today",
+      "updated_at": 5000
+     },
+     {
+      "created_at": 1000,
+      "id": "work0001",
+      "items": [
+       {
+        "id": "folders",
+        "kind": "folders",
+        "size": "M"
+       },
+       {
+        "id": "q7queue1",
+        "kind": "queue/depth",
+        "params": {
+         "queue": "orders"
+        },
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Work",
+      "updated_at": 1000
+     }
+    ]
+   },
+   "ops": [
+    {
+     "at": 4,
+     "id": "database",
+     "kind": "database",
+     "op": "add",
+     "size": "M",
+     "view": "today001"
+    }
+   ],
+   "skipped": [],
+   "undo": [
+    {
+     "id": "database",
+     "op": "remove",
+     "view": "today001"
+    }
+   ]
+  }
+ },
+ {
+  "name": "add: an id that is taken: refused strictly",
+  "strict": true,
+  "now": 5000,
+  "by": {
+   "kind": "agent",
+   "session_id": "s-1"
+  },
+  "kinds": {
+   "queue/depth": {
+    "params": [
+     {
+      "fn": "queue::options",
+      "key": "queue",
+      "kind": "from",
+      "label": "Queue"
+     }
+    ],
+    "size": "S",
+    "sizes": [
+     "S",
+     "M"
+    ]
+   },
+   "system/machine": {
+    "params": [
+     {
+      "key": "show",
+      "kind": "many",
+      "label": "Show",
+      "max": 3,
+      "min": 1,
+      "options": [
+       {
+        "label": "CPU",
+        "value": "cpu"
+       },
+       {
+        "label": "Memory",
+        "value": "memory"
+       },
+       {
+        "label": "Disk",
+        "value": "disk"
+       }
+      ]
+     },
+     {
+      "key": "graph",
+      "kind": "toggle",
+      "label": "Graph"
+     }
+    ],
+    "size": "M",
+    "sizes": [
+     "S",
+     "M",
+     "L"
+    ]
+   }
+  },
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "M"
+      },
+      {
+       "id": "m4chine1",
+       "kind": "system/machine",
+       "params": {
+        "show": [
+         "cpu",
+         "memory"
+        ]
+       },
+       "size": "M"
+      },
+      {
+       "id": "engine",
+       "kind": "engine",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Today",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "work0001",
+     "items": [
+      {
+       "id": "folders",
+       "kind": "folders",
+       "size": "M"
+      },
+      {
+       "id": "q7queue1",
+       "kind": "queue/depth",
+       "params": {
+        "queue": "orders"
+       },
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Work",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "id": "m4chine1",
+    "kind": "queue/depth",
+    "op": "add",
+    "size": "S",
+    "view": "today001"
+   }
+  ],
+  "result": {
+   "error": {
+    "code": "HOME_BAD_OP",
+    "index": 0
+   }
+  }
+ },
+ {
+  "name": "add: a setting the kind has not is refused strictly",
+  "strict": true,
+  "now": 5000,
+  "by": {
+   "kind": "agent",
+   "session_id": "s-1"
+  },
+  "kinds": {
+   "queue/depth": {
+    "params": [
+     {
+      "fn": "queue::options",
+      "key": "queue",
+      "kind": "from",
+      "label": "Queue"
+     }
+    ],
+    "size": "S",
+    "sizes": [
+     "S",
+     "M"
+    ]
+   },
+   "system/machine": {
+    "params": [
+     {
+      "key": "show",
+      "kind": "many",
+      "label": "Show",
+      "max": 3,
+      "min": 1,
+      "options": [
+       {
+        "label": "CPU",
+        "value": "cpu"
+       },
+       {
+        "label": "Memory",
+        "value": "memory"
+       },
+       {
+        "label": "Disk",
+        "value": "disk"
+       }
+      ]
+     },
+     {
+      "key": "graph",
+      "kind": "toggle",
+      "label": "Graph"
+     }
+    ],
+    "size": "M",
+    "sizes": [
+     "S",
+     "M",
+     "L"
+    ]
+   }
+  },
+  "ids": [
+   "aaaaaaa1"
+  ],
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "M"
+      },
+      {
+       "id": "m4chine1",
+       "kind": "system/machine",
+       "params": {
+        "show": [
+         "cpu",
+         "memory"
+        ]
+       },
+       "size": "M"
+      },
+      {
+       "id": "engine",
+       "kind": "engine",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Today",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "work0001",
+     "items": [
+      {
+       "id": "folders",
+       "kind": "folders",
+       "size": "M"
+      },
+      {
+       "id": "q7queue1",
+       "kind": "queue/depth",
+       "params": {
+        "queue": "orders"
+       },
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Work",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "kind": "system/machine",
+    "op": "add",
+    "params": {
+     "colour": "red"
+    },
+    "view": "work0001"
+   }
+  ],
+  "result": {
+   "error": {
+    "code": "HOME_BAD_PARAMS",
+    "index": 0
+   }
+  }
+ },
+ {
+  "name": "add: with two places: refused strictly",
+  "strict": true,
+  "now": 5000,
+  "by": {
+   "kind": "agent",
+   "session_id": "s-1"
+  },
+  "kinds": {
+   "queue/depth": {
+    "params": [
+     {
+      "fn": "queue::options",
+      "key": "queue",
+      "kind": "from",
+      "label": "Queue"
+     }
+    ],
+    "size": "S",
+    "sizes": [
+     "S",
+     "M"
+    ]
+   },
+   "system/machine": {
+    "params": [
+     {
+      "key": "show",
+      "kind": "many",
+      "label": "Show",
+      "max": 3,
+      "min": 1,
+      "options": [
+       {
+        "label": "CPU",
+        "value": "cpu"
+       },
+       {
+        "label": "Memory",
+        "value": "memory"
+       },
+       {
+        "label": "Disk",
+        "value": "disk"
+       }
+      ]
+     },
+     {
+      "key": "graph",
+      "kind": "toggle",
+      "label": "Graph"
+     }
+    ],
+    "size": "M",
+    "sizes": [
+     "S",
+     "M",
+     "L"
+    ]
+   }
+  },
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "M"
+      },
+      {
+       "id": "m4chine1",
+       "kind": "system/machine",
+       "params": {
+        "show": [
+         "cpu",
+         "memory"
+        ]
+       },
+       "size": "M"
+      },
+      {
+       "id": "engine",
+       "kind": "engine",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Today",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "work0001",
+     "items": [
+      {
+       "id": "folders",
+       "kind": "folders",
+       "size": "M"
+      },
+      {
+       "id": "q7queue1",
+       "kind": "queue/depth",
+       "params": {
+        "queue": "orders"
+       },
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Work",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "after": "chat",
+    "at": 0,
+    "kind": "database",
+    "op": "add",
+    "size": "S",
+    "view": "today001"
+   }
+  ],
+  "result": {
+   "error": {
+    "code": "HOME_BAD_OP",
+    "index": 0
+   }
+  }
+ },
+ {
+  "name": "remove: what nobody knows stays, and comes back whole",
+  "strict": false,
+  "now": 5000,
+  "by": {
+   "device": {
+    "id": "d-desk",
+    "name": "Ana's computer"
+   },
+   "kind": "person"
+  },
+  "board": {
+   "v": 1,
+   "rev": 3,
+   "views": [
+    {
+     "colour": "green",
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "new00001",
+       "kind": "later/thing",
+       "params": {
+        "a": [
+         1,
+         {
+          "b": null
+         }
+        ]
+       },
+       "size": "XXL",
+       "tint": "blue"
+      },
+      {
+       "id": "horizon",
+       "kind": "horizon",
+       "size": "M"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "XL"
+      }
+     ],
+     "name": "Today",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "id": "chat",
+    "op": "remove",
+    "view": "today001"
+   },
+   {
+    "id": "new00001",
+    "op": "remove",
+    "view": "today001"
+   }
+  ],
+  "result": {
+   "board": {
+    "v": 1,
+    "rev": 3,
+    "views": [
+     {
+      "colour": "green",
+      "created_at": 1000,
+      "id": "today001",
+      "items": [
+       {
+        "id": "horizon",
+        "kind": "horizon",
+        "size": "M"
+       },
+       {
+        "id": "tmux",
+        "kind": "tmux",
+        "size": "XL"
+       }
+      ],
+      "name": "Today",
+      "updated_at": 5000
+     }
+    ]
+   },
+   "ops": [
+    {
+     "id": "chat",
+     "op": "remove",
+     "view": "today001"
+    },
+    {
+     "id": "new00001",
+     "op": "remove",
+     "view": "today001"
+    }
+   ],
+   "skipped": [],
+   "undo": [
+    {
+     "at": 0,
+     "id": "new00001",
+     "kind": "later/thing",
+     "op": "add",
+     "params": {
+      "a": [
+       1,
+       {
+        "b": null
+       }
+      ]
+     },
+     "size": "XXL",
+     "tint": "blue",
+     "view": "today001"
+    },
+    {
+     "at": 0,
+     "id": "chat",
+     "kind": "chat",
+     "op": "add",
+     "size": "L",
+     "view": "today001"
+    }
+   ]
+  }
+ },
+ {
+  "name": "move: a built-in to a view that has it: refused strictly",
+  "strict": true,
+  "now": 5000,
+  "by": {
+   "kind": "agent",
+   "session_id": "s-1"
+  },
+  "kinds": {
+   "queue/depth": {
+    "params": [
+     {
+      "fn": "queue::options",
+      "key": "queue",
+      "kind": "from",
+      "label": "Queue"
+     }
+    ],
+    "size": "S",
+    "sizes": [
+     "S",
+     "M"
+    ]
+   },
+   "system/machine": {
+    "params": [
+     {
+      "key": "show",
+      "kind": "many",
+      "label": "Show",
+      "max": 3,
+      "min": 1,
+      "options": [
+       {
+        "label": "CPU",
+        "value": "cpu"
+       },
+       {
+        "label": "Memory",
+        "value": "memory"
+       },
+       {
+        "label": "Disk",
+        "value": "disk"
+       }
+      ]
+     },
+     {
+      "key": "graph",
+      "kind": "toggle",
+      "label": "Graph"
+     }
+    ],
+    "size": "M",
+    "sizes": [
+     "S",
+     "M",
+     "L"
+    ]
+   }
+  },
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "M"
+      },
+      {
+       "id": "m4chine1",
+       "kind": "system/machine",
+       "params": {
+        "show": [
+         "cpu",
+         "memory"
+        ]
+       },
+       "size": "M"
+      },
+      {
+       "id": "engine",
+       "kind": "engine",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Today",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "work0001",
+     "items": [
+      {
+       "id": "folders",
+       "kind": "folders",
+       "size": "M"
+      },
+      {
+       "id": "q7queue1",
+       "kind": "queue/depth",
+       "params": {
+        "queue": "orders"
+       },
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Work",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "kind": "chat",
+    "op": "add",
+    "size": "S",
+    "view": "work0001"
+   },
+   {
+    "id": "chat",
+    "op": "move",
+    "to_view": "work0001",
+    "view": "today001"
+   }
+  ],
+  "result": {
+   "error": {
+    "code": "HOME_BAD_OP",
+    "index": 1
+   }
+  }
+ },
+ {
+  "name": "resize: to the size it is does nothing",
+  "strict": true,
+  "now": 5000,
+  "by": {
+   "kind": "agent",
+   "session_id": "s-1"
+  },
+  "kinds": {
+   "queue/depth": {
+    "params": [
+     {
+      "fn": "queue::options",
+      "key": "queue",
+      "kind": "from",
+      "label": "Queue"
+     }
+    ],
+    "size": "S",
+    "sizes": [
+     "S",
+     "M"
+    ]
+   },
+   "system/machine": {
+    "params": [
+     {
+      "key": "show",
+      "kind": "many",
+      "label": "Show",
+      "max": 3,
+      "min": 1,
+      "options": [
+       {
+        "label": "CPU",
+        "value": "cpu"
+       },
+       {
+        "label": "Memory",
+        "value": "memory"
+       },
+       {
+        "label": "Disk",
+        "value": "disk"
+       }
+      ]
+     },
+     {
+      "key": "graph",
+      "kind": "toggle",
+      "label": "Graph"
+     }
+    ],
+    "size": "M",
+    "sizes": [
+     "S",
+     "M",
+     "L"
+    ]
+   }
+  },
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "M"
+      },
+      {
+       "id": "m4chine1",
+       "kind": "system/machine",
+       "params": {
+        "show": [
+         "cpu",
+         "memory"
+        ]
+       },
+       "size": "M"
+      },
+      {
+       "id": "engine",
+       "kind": "engine",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Today",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "work0001",
+     "items": [
+      {
+       "id": "folders",
+       "kind": "folders",
+       "size": "M"
+      },
+      {
+       "id": "q7queue1",
+       "kind": "queue/depth",
+       "params": {
+        "queue": "orders"
+       },
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Work",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "id": "chat",
+    "op": "resize",
+    "size": "L",
+    "view": "today001"
+   }
+  ],
+  "result": {
+   "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+     {
+      "created_at": 1000,
+      "id": "today001",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "L"
+       },
+       {
+        "id": "tmux",
+        "kind": "tmux",
+        "size": "M"
+       },
+       {
+        "id": "m4chine1",
+        "kind": "system/machine",
+        "params": {
+         "show": [
+          "cpu",
+          "memory"
+         ]
+        },
+        "size": "M"
+       },
+       {
+        "id": "engine",
+        "kind": "engine",
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Today",
+      "updated_at": 1000
+     },
+     {
+      "created_at": 1000,
+      "id": "work0001",
+      "items": [
+       {
+        "id": "folders",
+        "kind": "folders",
+        "size": "M"
+       },
+       {
+        "id": "q7queue1",
+        "kind": "queue/depth",
+        "params": {
+         "queue": "orders"
+        },
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Work",
+      "updated_at": 1000
+     }
+    ]
+   },
+   "ops": [],
+   "skipped": [],
+   "undo": []
+  }
+ },
+ {
+  "name": "params: null with merge takes them all away",
+  "strict": false,
+  "now": 5000,
+  "by": {
+   "kind": "agent",
+   "session_id": "s-1"
+  },
+  "kinds": {
+   "queue/depth": {
+    "params": [
+     {
+      "fn": "queue::options",
+      "key": "queue",
+      "kind": "from",
+      "label": "Queue"
+     }
+    ],
+    "size": "S",
+    "sizes": [
+     "S",
+     "M"
+    ]
+   },
+   "system/machine": {
+    "params": [
+     {
+      "key": "show",
+      "kind": "many",
+      "label": "Show",
+      "max": 3,
+      "min": 1,
+      "options": [
+       {
+        "label": "CPU",
+        "value": "cpu"
+       },
+       {
+        "label": "Memory",
+        "value": "memory"
+       },
+       {
+        "label": "Disk",
+        "value": "disk"
+       }
+      ]
+     },
+     {
+      "key": "graph",
+      "kind": "toggle",
+      "label": "Graph"
+     }
+    ],
+    "size": "M",
+    "sizes": [
+     "S",
+     "M",
+     "L"
+    ]
+   }
+  },
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "M"
+      },
+      {
+       "id": "m4chine1",
+       "kind": "system/machine",
+       "params": {
+        "show": [
+         "cpu",
+         "memory"
+        ]
+       },
+       "size": "M"
+      },
+      {
+       "id": "engine",
+       "kind": "engine",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Today",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "work0001",
+     "items": [
+      {
+       "id": "folders",
+       "kind": "folders",
+       "size": "M"
+      },
+      {
+       "id": "q7queue1",
+       "kind": "queue/depth",
+       "params": {
+        "queue": "orders"
+       },
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Work",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "id": "m4chine1",
+    "merge": true,
+    "op": "params",
+    "params": null,
+    "view": "today001"
+   }
+  ],
+  "result": {
+   "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+     {
+      "created_at": 1000,
+      "id": "today001",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "L"
+       },
+       {
+        "id": "tmux",
+        "kind": "tmux",
+        "size": "M"
+       },
+       {
+        "id": "m4chine1",
+        "kind": "system/machine",
+        "size": "M"
+       },
+       {
+        "id": "engine",
+        "kind": "engine",
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Today",
+      "updated_at": 5000
+     },
+     {
+      "created_at": 1000,
+      "id": "work0001",
+      "items": [
+       {
+        "id": "folders",
+        "kind": "folders",
+        "size": "M"
+       },
+       {
+        "id": "q7queue1",
+        "kind": "queue/depth",
+        "params": {
+         "queue": "orders"
+        },
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Work",
+      "updated_at": 1000
+     }
+    ]
+   },
+   "ops": [
+    {
+     "id": "m4chine1",
+     "op": "params",
+     "params": null,
+     "view": "today001"
+    }
+   ],
+   "skipped": [],
+   "undo": [
+    {
+     "id": "m4chine1",
+     "op": "params",
+     "params": {
+      "show": [
+       "cpu",
+       "memory"
+      ]
+     },
+     "view": "today001"
+    }
+   ]
+  }
+ },
+ {
+  "name": "add_view: a copy keeps what nobody knows",
+  "strict": false,
+  "now": 5000,
+  "by": {
+   "device": {
+    "id": "d-desk",
+    "name": "Ana's computer"
+   },
+   "kind": "person"
+  },
+  "ids": [
+   "aaaaaaa1"
+  ],
+  "board": {
+   "v": 1,
+   "rev": 3,
+   "views": [
+    {
+     "colour": "green",
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "new00001",
+       "kind": "later/thing",
+       "params": {
+        "a": [
+         1,
+         {
+          "b": null
+         }
+        ]
+       },
+       "size": "XXL",
+       "tint": "blue"
+      },
+      {
+       "id": "horizon",
+       "kind": "horizon",
+       "size": "M"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "XL"
+      }
+     ],
+     "name": "Today",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "copy": "today001",
+    "id": "home0001",
+    "name": "Copy",
+    "op": "add_view"
+   }
+  ],
+  "result": {
+   "board": {
+    "v": 1,
+    "rev": 3,
+    "views": [
+     {
+      "colour": "green",
+      "created_at": 1000,
+      "id": "today001",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "L"
+       },
+       {
+        "id": "new00001",
+        "kind": "later/thing",
+        "params": {
+         "a": [
+          1,
+          {
+           "b": null
+          }
+         ]
+        },
+        "size": "XXL",
+        "tint": "blue"
+       },
+       {
+        "id": "horizon",
+        "kind": "horizon",
+        "size": "M"
+       },
+       {
+        "id": "tmux",
+        "kind": "tmux",
+        "size": "XL"
+       }
+      ],
+      "name": "Today",
+      "updated_at": 1000
+     },
+     {
+      "created_at": 5000,
+      "id": "home0001",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "L"
+       },
+       {
+        "id": "aaaaaaa1",
+        "kind": "later/thing",
+        "params": {
+         "a": [
+          1,
+          {
+           "b": null
+          }
+         ]
+        },
+        "size": "XXL",
+        "tint": "blue"
+       },
+       {
+        "id": "horizon",
+        "kind": "horizon",
+        "size": "M"
+       },
+       {
+        "id": "tmux",
+        "kind": "tmux",
+        "size": "XL"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Copy",
+      "updated_at": 5000
+     }
+    ]
+   },
+   "ops": [
+    {
+     "at": 1,
+     "id": "home0001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "aaaaaaa1",
+       "kind": "later/thing",
+       "params": {
+        "a": [
+         1,
+         {
+          "b": null
+         }
+        ]
+       },
+       "size": "XXL",
+       "tint": "blue"
+      },
+      {
+       "id": "horizon",
+       "kind": "horizon",
+       "size": "M"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "XL"
+      }
+     ],
+     "name": "Copy",
+     "op": "add_view"
+    }
+   ],
+   "skipped": [],
+   "undo": [
+    {
+     "op": "remove_view",
+     "view": "home0001"
+    }
+   ]
+  }
+ },
+ {
+  "name": "add_view: hours that are none: refused strictly",
+  "strict": true,
+  "now": 5000,
+  "by": {
+   "kind": "agent",
+   "session_id": "s-1"
+  },
+  "kinds": {
+   "queue/depth": {
+    "params": [
+     {
+      "fn": "queue::options",
+      "key": "queue",
+      "kind": "from",
+      "label": "Queue"
+     }
+    ],
+    "size": "S",
+    "sizes": [
+     "S",
+     "M"
+    ]
+   },
+   "system/machine": {
+    "params": [
+     {
+      "key": "show",
+      "kind": "many",
+      "label": "Show",
+      "max": 3,
+      "min": 1,
+      "options": [
+       {
+        "label": "CPU",
+        "value": "cpu"
+       },
+       {
+        "label": "Memory",
+        "value": "memory"
+       },
+       {
+        "label": "Disk",
+        "value": "disk"
+       }
+      ]
+     },
+     {
+      "key": "graph",
+      "kind": "toggle",
+      "label": "Graph"
+     }
+    ],
+    "size": "M",
+    "sizes": [
+     "S",
+     "M",
+     "L"
+    ]
+   }
+  },
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "M"
+      },
+      {
+       "id": "m4chine1",
+       "kind": "system/machine",
+       "params": {
+        "show": [
+         "cpu",
+         "memory"
+        ]
+       },
+       "size": "M"
+      },
+      {
+       "id": "engine",
+       "kind": "engine",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Today",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "work0001",
+     "items": [
+      {
+       "id": "folders",
+       "kind": "folders",
+       "size": "M"
+      },
+      {
+       "id": "q7queue1",
+       "kind": "queue/depth",
+       "params": {
+        "queue": "orders"
+       },
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Work",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "id": "b0000001",
+    "name": "Shop",
+    "op": "add_view",
+    "opens": {
+     "from": "8:00",
+     "to": "24:00"
+    }
+   }
+  ],
+  "result": {
+   "error": {
+    "code": "HOME_BAD_OP",
+    "index": 0
+   }
+  }
+ },
+ {
+  "name": "add_view: temporary, and nobody is looking: skipped leniently",
+  "strict": false,
+  "now": 5000,
+  "by": {
+   "device": {
+    "id": "d-desk",
+    "name": "Ana's computer"
+   },
+   "kind": "person"
+  },
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "M"
+      },
+      {
+       "id": "m4chine1",
+       "kind": "system/machine",
+       "params": {
+        "show": [
+         "cpu",
+         "memory"
+        ]
+       },
+       "size": "M"
+      },
+      {
+       "id": "engine",
+       "kind": "engine",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Today",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "work0001",
+     "items": [
+      {
+       "id": "folders",
+       "kind": "folders",
+       "size": "M"
+      },
+      {
+       "id": "q7queue1",
+       "kind": "queue/depth",
+       "params": {
+        "queue": "orders"
+       },
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Work",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "id": "b0000001",
+    "name": "Shop",
+    "op": "add_view",
+    "temp": true
+   }
+  ],
+  "result": {
+   "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+     {
+      "created_at": 1000,
+      "id": "today001",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "L"
+       },
+       {
+        "id": "tmux",
+        "kind": "tmux",
+        "size": "M"
+       },
+       {
+        "id": "m4chine1",
+        "kind": "system/machine",
+        "params": {
+         "show": [
+          "cpu",
+          "memory"
+         ]
+        },
+        "size": "M"
+       },
+       {
+        "id": "engine",
+        "kind": "engine",
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Today",
+      "updated_at": 1000
+     },
+     {
+      "created_at": 1000,
+      "id": "work0001",
+      "items": [
+       {
+        "id": "folders",
+        "kind": "folders",
+        "size": "M"
+       },
+       {
+        "id": "q7queue1",
+        "kind": "queue/depth",
+        "params": {
+         "queue": "orders"
+        },
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Work",
+      "updated_at": 1000
+     }
+    ]
+   },
+   "ops": [],
+   "skipped": [
+    {
+     "code": "HOME_BAD_OP",
+     "index": 0
+    }
+   ],
+   "undo": []
+  }
+ },
+ {
+  "name": "set_view: null takes where it shows and its hours away",
+  "strict": true,
+  "now": 5000,
+  "by": {
+   "kind": "agent",
+   "session_id": "s-1"
+  },
+  "kinds": {
+   "queue/depth": {
+    "params": [
+     {
+      "fn": "queue::options",
+      "key": "queue",
+      "kind": "from",
+      "label": "Queue"
+     }
+    ],
+    "size": "S",
+    "sizes": [
+     "S",
+     "M"
+    ]
+   },
+   "system/machine": {
+    "params": [
+     {
+      "key": "show",
+      "kind": "many",
+      "label": "Show",
+      "max": 3,
+      "min": 1,
+      "options": [
+       {
+        "label": "CPU",
+        "value": "cpu"
+       },
+       {
+        "label": "Memory",
+        "value": "memory"
+       },
+       {
+        "label": "Disk",
+        "value": "disk"
+       }
+      ]
+     },
+     {
+      "key": "graph",
+      "kind": "toggle",
+      "label": "Graph"
+     }
+    ],
+    "size": "M",
+    "sizes": [
+     "S",
+     "M",
+     "L"
+    ]
+   }
+  },
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "M"
+      },
+      {
+       "id": "m4chine1",
+       "kind": "system/machine",
+       "params": {
+        "show": [
+         "cpu",
+         "memory"
+        ]
+       },
+       "size": "M"
+      },
+      {
+       "id": "engine",
+       "kind": "engine",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Today",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "work0001",
+     "items": [
+      {
+       "id": "folders",
+       "kind": "folders",
+       "size": "M"
+      },
+      {
+       "id": "q7queue1",
+       "kind": "queue/depth",
+       "params": {
+        "queue": "orders"
+       },
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Work",
+     "on": [
+      "computer"
+     ],
+     "opens": {
+      "from": "08:00",
+      "to": "18:00"
+     },
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "on": null,
+    "op": "set_view",
+    "opens": null,
+    "view": "Work"
+   }
+  ],
+  "result": {
+   "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+     {
+      "created_at": 1000,
+      "id": "today001",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "L"
+       },
+       {
+        "id": "tmux",
+        "kind": "tmux",
+        "size": "M"
+       },
+       {
+        "id": "m4chine1",
+        "kind": "system/machine",
+        "params": {
+         "show": [
+          "cpu",
+          "memory"
+         ]
+        },
+        "size": "M"
+       },
+       {
+        "id": "engine",
+        "kind": "engine",
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Today",
+      "updated_at": 1000
+     },
+     {
+      "created_at": 1000,
+      "id": "work0001",
+      "items": [
+       {
+        "id": "folders",
+        "kind": "folders",
+        "size": "M"
+       },
+       {
+        "id": "q7queue1",
+        "kind": "queue/depth",
+        "params": {
+         "queue": "orders"
+        },
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Work",
+      "updated_at": 5000
+     }
+    ]
+   },
+   "ops": [
+    {
+     "on": null,
+     "op": "set_view",
+     "opens": null,
+     "view": "work0001"
+    }
+   ],
+   "skipped": [],
+   "undo": [
+    {
+     "on": [
+      "computer"
+     ],
+     "op": "set_view",
+     "opens": {
+      "from": "08:00",
+      "to": "18:00"
+     },
+     "view": "work0001"
+    }
+   ]
+  }
+ },
+ {
+  "name": "set_view: shown nowhere: skipped leniently",
+  "strict": false,
+  "now": 5000,
+  "by": {
+   "device": {
+    "id": "d-desk",
+    "name": "Ana's computer"
+   },
+   "kind": "person"
+  },
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "M"
+      },
+      {
+       "id": "m4chine1",
+       "kind": "system/machine",
+       "params": {
+        "show": [
+         "cpu",
+         "memory"
+        ]
+       },
+       "size": "M"
+      },
+      {
+       "id": "engine",
+       "kind": "engine",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Today",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "work0001",
+     "items": [
+      {
+       "id": "folders",
+       "kind": "folders",
+       "size": "M"
+      },
+      {
+       "id": "q7queue1",
+       "kind": "queue/depth",
+       "params": {
+        "queue": "orders"
+       },
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Work",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "on": [],
+    "op": "set_view",
+    "view": "Work"
+   }
+  ],
+  "result": {
+   "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+     {
+      "created_at": 1000,
+      "id": "today001",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "L"
+       },
+       {
+        "id": "tmux",
+        "kind": "tmux",
+        "size": "M"
+       },
+       {
+        "id": "m4chine1",
+        "kind": "system/machine",
+        "params": {
+         "show": [
+          "cpu",
+          "memory"
+         ]
+        },
+        "size": "M"
+       },
+       {
+        "id": "engine",
+        "kind": "engine",
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Today",
+      "updated_at": 1000
+     },
+     {
+      "created_at": 1000,
+      "id": "work0001",
+      "items": [
+       {
+        "id": "folders",
+        "kind": "folders",
+        "size": "M"
+       },
+       {
+        "id": "q7queue1",
+        "kind": "queue/depth",
+        "params": {
+         "queue": "orders"
+        },
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Work",
+      "updated_at": 1000
+     }
+    ]
+   },
+   "ops": [],
+   "skipped": [
+    {
+     "code": "HOME_BAD_OP",
+     "index": 0
+    }
+   ],
+   "undo": []
+  }
+ },
+ {
+  "name": "remove_view: the last that is not temporary: skipped leniently",
+  "strict": false,
+  "now": 5000,
+  "by": {
+   "device": {
+    "id": "d-desk",
+    "name": "Ana's computer"
+   },
+   "kind": "person"
+  },
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 3000,
+     "id": "temp0001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "kind": "agent",
+      "session_id": "s-1"
+     },
+     "name": "One",
+     "temp": {
+      "device": "d-phone",
+      "until": 86403000
+     },
+     "updated_at": 3000
+    },
+    {
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "M"
+      },
+      {
+       "id": "m4chine1",
+       "kind": "system/machine",
+       "params": {
+        "show": [
+         "cpu",
+         "memory"
+        ]
+       },
+       "size": "M"
+      },
+      {
+       "id": "engine",
+       "kind": "engine",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Today",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 2000,
+     "id": "temp0002",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "kind": "agent",
+      "session_id": "s-1"
+     },
+     "name": "Two",
+     "temp": {
+      "device": "d-phone",
+      "until": 86402000
+     },
+     "updated_at": 2000
+    },
+    {
+     "created_at": 4000,
+     "id": "temp0003",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "kind": "agent",
+      "session_id": "s-1"
+     },
+     "name": "Three",
+     "temp": {
+      "device": "d-phone",
+      "until": 86404000
+     },
+     "updated_at": 4000
+    },
+    {
+     "created_at": 1500,
+     "id": "temp0004",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "kind": "agent",
+      "session_id": "s-1"
+     },
+     "name": "Desk",
+     "temp": {
+      "device": "d-desk",
+      "until": 86401500
+     },
+     "updated_at": 1500
+    }
+   ]
+  },
+  "ops": [
+   {
+    "op": "remove_view",
+    "view": "Today"
+   }
+  ],
+  "result": {
+   "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+     {
+      "created_at": 3000,
+      "id": "temp0001",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "kind": "agent",
+       "session_id": "s-1"
+      },
+      "name": "One",
+      "temp": {
+       "device": "d-phone",
+       "until": 86403000
+      },
+      "updated_at": 3000
+     },
+     {
+      "created_at": 1000,
+      "id": "today001",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "L"
+       },
+       {
+        "id": "tmux",
+        "kind": "tmux",
+        "size": "M"
+       },
+       {
+        "id": "m4chine1",
+        "kind": "system/machine",
+        "params": {
+         "show": [
+          "cpu",
+          "memory"
+         ]
+        },
+        "size": "M"
+       },
+       {
+        "id": "engine",
+        "kind": "engine",
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Today",
+      "updated_at": 1000
+     },
+     {
+      "created_at": 2000,
+      "id": "temp0002",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "kind": "agent",
+       "session_id": "s-1"
+      },
+      "name": "Two",
+      "temp": {
+       "device": "d-phone",
+       "until": 86402000
+      },
+      "updated_at": 2000
+     },
+     {
+      "created_at": 4000,
+      "id": "temp0003",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "kind": "agent",
+       "session_id": "s-1"
+      },
+      "name": "Three",
+      "temp": {
+       "device": "d-phone",
+       "until": 86404000
+      },
+      "updated_at": 4000
+     },
+     {
+      "created_at": 1500,
+      "id": "temp0004",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "kind": "agent",
+       "session_id": "s-1"
+      },
+      "name": "Desk",
+      "temp": {
+       "device": "d-desk",
+       "until": 86401500
+      },
+      "updated_at": 1500
+     }
+    ]
+   },
+   "ops": [],
+   "skipped": [
+    {
+     "code": "HOME_LAST_VIEW",
+     "index": 0
+    }
+   ],
+   "undo": []
+  }
+ },
+ {
+  "name": "a view is named by its id, its name, then its name in any letters",
+  "strict": true,
+  "now": 5000,
+  "by": {
+   "kind": "agent",
+   "session_id": "s-1"
+  },
+  "kinds": {
+   "queue/depth": {
+    "params": [
+     {
+      "fn": "queue::options",
+      "key": "queue",
+      "kind": "from",
+      "label": "Queue"
+     }
+    ],
+    "size": "S",
+    "sizes": [
+     "S",
+     "M"
+    ]
+   },
+   "system/machine": {
+    "params": [
+     {
+      "key": "show",
+      "kind": "many",
+      "label": "Show",
+      "max": 3,
+      "min": 1,
+      "options": [
+       {
+        "label": "CPU",
+        "value": "cpu"
+       },
+       {
+        "label": "Memory",
+        "value": "memory"
+       },
+       {
+        "label": "Disk",
+        "value": "disk"
+       }
+      ]
+     },
+     {
+      "key": "graph",
+      "kind": "toggle",
+      "label": "Graph"
+     }
+    ],
+    "size": "M",
+    "sizes": [
+     "S",
+     "M",
+     "L"
+    ]
+   }
+  },
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 1000,
+     "id": "work0001",
+     "items": [],
+     "name": "Shop",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "Shop",
+     "items": [],
+     "name": "shop 2",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "shop0003",
+     "items": [],
+     "name": "Orders",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "kind": "chat",
+    "op": "add",
+    "size": "S",
+    "view": "Shop"
+   },
+   {
+    "kind": "chat",
+    "op": "add",
+    "size": "M",
+    "view": " ORDERS "
+   },
+   {
+    "kind": "chat",
+    "op": "add",
+    "size": "L",
+    "view": "SHOP"
+   }
+  ],
+  "result": {
+   "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+     {
+      "created_at": 1000,
+      "id": "work0001",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "L"
+       }
+      ],
+      "name": "Shop",
+      "updated_at": 5000
+     },
+     {
+      "created_at": 1000,
+      "id": "Shop",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "S"
+       }
+      ],
+      "name": "shop 2",
+      "updated_at": 5000
+     },
+     {
+      "created_at": 1000,
+      "id": "shop0003",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "M"
+       }
+      ],
+      "name": "Orders",
+      "updated_at": 5000
+     }
+    ]
+   },
+   "ops": [
+    {
+     "at": 0,
+     "id": "chat",
+     "kind": "chat",
+     "op": "add",
+     "size": "S",
+     "view": "Shop"
+    },
+    {
+     "at": 0,
+     "id": "chat",
+     "kind": "chat",
+     "op": "add",
+     "size": "M",
+     "view": "shop0003"
+    },
+    {
+     "at": 0,
+     "id": "chat",
+     "kind": "chat",
+     "op": "add",
+     "size": "L",
+     "view": "work0001"
+    }
+   ],
+   "skipped": [],
+   "undo": [
+    {
+     "id": "chat",
+     "op": "remove",
+     "view": "work0001"
+    },
+    {
+     "id": "chat",
+     "op": "remove",
+     "view": "shop0003"
+    },
+    {
+     "id": "chat",
+     "op": "remove",
+     "view": "Shop"
+    }
+   ]
+  }
+ },
+ {
+  "name": "who made a view is not the op's to say",
+  "strict": false,
+  "now": 5000,
+  "by": {
+   "device": {
+    "id": "d-desk",
+    "name": "Ana's computer"
+   },
+   "kind": "person"
+  },
+  "board": {
+   "v": 1,
+   "rev": 7,
+   "views": [
+    {
+     "created_at": 1000,
+     "id": "today001",
+     "items": [
+      {
+       "id": "chat",
+       "kind": "chat",
+       "size": "L"
+      },
+      {
+       "id": "tmux",
+       "kind": "tmux",
+       "size": "M"
+      },
+      {
+       "id": "m4chine1",
+       "kind": "system/machine",
+       "params": {
+        "show": [
+         "cpu",
+         "memory"
+        ]
+       },
+       "size": "M"
+      },
+      {
+       "id": "engine",
+       "kind": "engine",
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Today",
+     "updated_at": 1000
+    },
+    {
+     "created_at": 1000,
+     "id": "work0001",
+     "items": [
+      {
+       "id": "folders",
+       "kind": "folders",
+       "size": "M"
+      },
+      {
+       "id": "q7queue1",
+       "kind": "queue/depth",
+       "params": {
+        "queue": "orders"
+       },
+       "size": "S"
+      }
+     ],
+     "made_by": {
+      "device": {
+       "id": "d-desk",
+       "name": "Ana's computer"
+      },
+      "kind": "person"
+     },
+     "name": "Work",
+     "updated_at": 1000
+    }
+   ]
+  },
+  "ops": [
+   {
+    "created_at": 1,
+    "id": "b0000001",
+    "made_by": {
+     "kind": "agent",
+     "session_id": "s-1"
+    },
+    "name": "Shop",
+    "op": "add_view"
+   }
+  ],
+  "result": {
+   "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+     {
+      "created_at": 1000,
+      "id": "today001",
+      "items": [
+       {
+        "id": "chat",
+        "kind": "chat",
+        "size": "L"
+       },
+       {
+        "id": "tmux",
+        "kind": "tmux",
+        "size": "M"
+       },
+       {
+        "id": "m4chine1",
+        "kind": "system/machine",
+        "params": {
+         "show": [
+          "cpu",
+          "memory"
+         ]
+        },
+        "size": "M"
+       },
+       {
+        "id": "engine",
+        "kind": "engine",
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Today",
+      "updated_at": 1000
+     },
+     {
+      "created_at": 1000,
+      "id": "work0001",
+      "items": [
+       {
+        "id": "folders",
+        "kind": "folders",
+        "size": "M"
+       },
+       {
+        "id": "q7queue1",
+        "kind": "queue/depth",
+        "params": {
+         "queue": "orders"
+        },
+        "size": "S"
+       }
+      ],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Work",
+      "updated_at": 1000
+     },
+     {
+      "created_at": 5000,
+      "id": "b0000001",
+      "items": [],
+      "made_by": {
+       "device": {
+        "id": "d-desk",
+        "name": "Ana's computer"
+       },
+       "kind": "person"
+      },
+      "name": "Shop",
+      "updated_at": 5000
+     }
+    ]
+   },
+   "ops": [
+    {
+     "at": 2,
+     "id": "b0000001",
+     "items": [],
+     "name": "Shop",
+     "op": "add_view"
+    }
+   ],
+   "skipped": [],
+   "undo": [
+    {
+     "op": "remove_view",
+     "view": "b0000001"
+    }
+   ]
+  }
+ }
+]

@@ -1,0 +1,148 @@
+// What Slack sends: messages for the bot, and clicks. It comes over HTTP, signed, or over the WebSocket.
+
+/// How old a signed request may be, in seconds.
+const MOST_SKEW = 300
+/// Why a request is not from Slack. None when it is.
+fn not_from_slack(secret: String, signature: String?, timestamp: String?, body: Bytes, at: Int): String? {
+  const signed_ = signature ?> { Some(s) => s, None => { return Some("missing X-Slack-Signature") } }
+  const stamp = timestamp.map(t => t.trim()) ?> { Some(t) => t, None => { return Some("missing X-Slack-Request-Timestamp") } }
+  const seconds = stamp.int() ?> { Some(n) => n, None => { return Some("invalid X-Slack-Request-Timestamp") } }
+  if seconds < at - MOST_SKEW || seconds > at + MOST_SKEW { return Some("stale request timestamp (replay window exceeded)") }
+  const ours = "v0=${"v0:${stamp}:".bytes().concat(body).hmac(secret.bytes()).hex()}"
+  return if ours.bytes().same(signed_.bytes()) { None } else { Some("signature mismatch") }
+}
+
+type WebAnswer = { status_code: Int, headers: Map<String, String>, body: String }
+fn web_answer(status_code: Int, body: String, kind: String = "text/plain"): WebAnswer {
+  let headers: Map<String, String> = map()
+  headers.set("content-type", kind)
+  return { status_code, headers, body }
+}
+/// The body of a request that Slack signed, or the answer that refuses it.
+enum Incoming { Signed { body: Bytes }, Turned { answer: WebAnswer } }
+fn verified(headers: Map<String, String>, request_body: Stream<String>): Incoming {
+  // While nothing asks for this way in, it is not there.
+  if !by_http(settings()) { return Turned { answer: web_answer(404, "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not Found\"}}", "application/json") } }
+  const key = secret("signing_secret", settings().signing_secret) ?> {
+    Ok(s) => given(s)
+    Err(e) => { log.warn("slack: signing secret unavailable; refusing request", { why: e.message }); None }
+  }
+  const s = key ?> { Some(s) => s, None => { return Turned { answer: web_answer(503, "bridge not configured") } } }
+  let parts: String[] = []
+  for p in request_body { parts.push(p) }
+  const body = parts.join("").bytes()
+  const why = not_from_slack(s, header_in(headers, "x-slack-signature"), header_in(headers, "x-slack-request-timestamp"), body, now() / 1000) ?> { Some(w) => w, None => { return Signed { body } } }
+  log.warn("slack: signature verification failed", { why })
+  return Turned { answer: web_answer(401, "invalid signature") }
+}
+fn header_in(headers: Map<String, String>, name: String): String? = headers.entries().find(e => e.key.lower() == name).map(e => e.value)
+
+/// Slack Events API ingress (signature-verified).
+export fn events(headers: Map<String, String>, request_body: Stream<String>, ..): WebAnswer {
+  const body = verified(headers, request_body) ?> { Signed { body } => body, Turned { answer: a } => { return a } }
+  const e = object_of(body.text().or("")) ?> { Some(e) => e, None => { log.warn("slack::events: invalid JSON body"); return web_answer(400, "bad request") } }
+  if text_in(e, "type") == Some("url_verification") {
+    return text_in(e, "challenge") ?> { Some(c) => web_answer(200, c), None => web_answer(400, "bad request") }
+  }
+  // Slack waits three seconds for its answer, so the work goes on after it.
+  if text_in(e, "type") == Some("event_callback") { hear(e) with { wait: false } }
+  return web_answer(200, "{\"ok\":true}", "application/json")
+}
+/// Slack interactivity ingress (block actions / view submissions).
+export fn interactions(headers: Map<String, String>, request_body: Stream<String>, ..): WebAnswer {
+  const body = verified(headers, request_body) ?> { Signed { body } => body, Turned { answer: a } => { return a } }
+  const payload = body.text().or("").split("&").find(p => p.starts_with("payload=")).then(p => p.after("payload=").url_decode()) ?> { Some(p) => p, None => { return web_answer(400, "missing payload") } }
+  const p = object_of(payload) ?> { Some(p) => p, None => { log.warn("slack::interactions: invalid payload json"); return web_answer(400, "bad payload") } }
+  clicked(p) with { wait: false }
+  return web_answer(200, "")
+}
+fn object_of(text: String): Json? = json_of(text).filter(j => is_object(Some(j)))
+http::on-request { method: "POST", path: "/slack/events" } ~> slack::events
+http::on-request { method: "POST", path: "/slack/interactions" } ~> slack::interactions
+
+// ── events
+
+/// Slack sends an event again for some minutes when it heard nothing. By its id, when it came first.
+resource Heard = memory<Int>() aside
+const HEARD_FOR = 600000
+const HEARD_MOST = 2048
+fn is_first_time(id: String?): Bool {
+  const key = id ?> { Some(i) => i, None => { return true } }
+  const is_new = Heard.get(key) == None
+  Heard.set(key, uptime())
+  if Heard.len() > HEARD_MOST { for k in Heard.keys() { if uptime() - Heard.get(k).or(0) >= HEARD_FOR { Heard.delete(k) } } }
+  return is_new
+}
+
+/// `im`, `channel`, `group` or `mpim` is the `channel_type`. `subtype`: an edit, somebody who joined and the like.
+type SlackMessage = { user: String?, text: String?, channel: String?, ts: String?, thread_ts: String?, channel_type: String?, subtype: String?, bot_id: String?, files: SlackFile[]?, .. }
+/// The thread that an event is of.
+fn thread_of(callback: Json): String {
+  const e = callback.get("event").or(null)
+  return "${text_in(e, "channel").or("")} ${text_in(e, "thread_ts").or(text_in(e, "ts").or(""))}"
+}
+fn hear(callback: Json) {
+  if !is_first_time(text_in(callback, "event_id")) { return }
+  const e = callback.get("event").or(null)
+  const kind = text_in(e, "type").or("")
+  if kind == "assistant_thread_started" { log.info("assistant thread started", { channel: e.get("assistant_thread").then(t => text_in(t, "channel_id")) }) }
+  if kind != "app_mention" && kind != "message" { return }
+  const m = e.read<SlackMessage>() ?> { Some(m) => m, None => { log.warn("an event that can not be read", { why: e.misread<SlackMessage>() }); return } }
+  if m.bot_id != None || m.user != None && m.user == bot_user_id() { return }
+  const channel = m.channel ?> { Some(c) => c, None => { return } }
+  const ts = m.ts.or("")
+  const s = Said { team: text_in(callback, "team_id"), channel, thread_ts: m.thread_ts.or(ts), user: m.user, text: m.text.or(""), files: m.files.or([]), ts }
+  if kind == "app_mention" {
+    if m.ts != None { answer(s) }
+  } else if m.subtype == None || m.subtype == Some("file_share") {
+    heard_message(s, m.channel_type == Some("im"))
+  }
+}
+fn heard_message(s: Said, direct: Bool) {
+  if direct { answer(s); return }
+  // A message that mentions the bot comes as an event of its own, too, and that one starts the turn.
+  if bot_user_id() ?> { Some(id) => s.text.contains("<@${id}>"), None => false } { return }
+  const c = settings()
+  if !c.require_mention || stops(s.channel, s.thread_ts, s.text) { answer(s); return }
+  keep_aside(s.team, s.channel, s.thread_ts, { user: s.user, text: "${s.text}${names_of(s.files)}" }, int(c.backfill_max_messages))
+}
+
+// ── clicks
+
+type Click = { action_id: String, value: String?, .. }
+fn clicked(p: Json) {
+  if text_in(p, "type") != Some("block_actions") { return }
+  const user = p.get("user").then(u => text_in(u, "id"))
+  const message_ts = p.get("message").then(m => text_in(m, "ts"))
+  if settings().internal_only {
+    const channel = p.get("channel").then(c => text_in(c, "id")) ?> { Some(c) => c, None => { return } }
+    not_allowed(user, channel) ?> {
+      Some(n) => { log.info("approval refused (internal_only)", { channel, why: told(n) }); tell_refused(n, user, channel, message_ts.or("")); return }
+      None => {}
+    }
+  }
+  for a in p.get("actions").or([]).read<Click[]>().or([]) {
+    a.value ?> { Some(token) => decide(a.action_id, token, message_ts, user), None => {} }
+  }
+}
+
+test "only Slack can sign" {
+  const body = "token=xyzz0WbapA4vBCDEFasx0q6G&team_id=T1DC2JH3J&team_domain=testteamnow&channel_id=G8PSS9T3V&channel_name=foobar&user_id=U2CERLKJA&user_name=roadrunner&command=%2Fwebhook-collect&text=&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT1DC2JH3J%2F397700885554%2F96rGlfmibIGlgcZRskXaIFfN&trigger_id=398738663015.47445629121.803a0bc887a14d10d2c447fce8b6703c".bytes()
+  const key = "8f742231b10e8888abcd99yyyzzz85a5"
+  const good = "v0=a2114d57b48eac39b9ad189dd8316235a7b4a8d21a10bd27519666489c69b503"
+  expect not_from_slack(key, Some(good), Some("1531420618"), body, 1531420618) == None
+  expect not_from_slack(key, Some(good), Some("1531420618"), body, 1531420919) == Some("stale request timestamp (replay window exceeded)")
+  expect not_from_slack(key, Some(good), Some("1531420619"), body, 1531420618) == Some("signature mismatch")
+  expect not_from_slack(key, Some(good.slice(0, 20)), Some("1531420618"), body, 1531420618) == Some("signature mismatch")
+  expect not_from_slack("other", Some(good), Some("1531420618"), body, 1531420618) == Some("signature mismatch")
+  expect not_from_slack(key, None, Some("1"), body, 1) == Some("missing X-Slack-Signature")
+  expect not_from_slack(key, Some(good), None, body, 1) == Some("missing X-Slack-Request-Timestamp")
+  expect not_from_slack(key, Some(good), Some("x"), body, 1) == Some("invalid X-Slack-Request-Timestamp")
+}
+test "an event is heard once" {
+  expect is_first_time(Some("Ev1")) && !is_first_time(Some("Ev1")) && is_first_time(None) && is_first_time(None)
+}
+test "what is no object" {
+  expect object_of("{\"a\": 1}") != None
+  expect object_of("<html>") == None && object_of("[1]") == None && object_of("") == None && object_of("{a:1}") == None
+}

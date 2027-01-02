@@ -1,0 +1,79 @@
+// What a script draws and says, on its way to the app.
+
+/// What the events that the engine hasn't taken yet may hold.
+const MOST_ON_THE_WAY = 67108864
+const FENCE_WITHIN = 30000
+const FENCE_AGAIN = 1000
+
+/// A UI VM's events for the iii app: its bin-v1 batches (base64), console lines, memory samples and its failure, each {vm_id, seq, kind, …} with one seq per VM from 0. Observe it with args {vm_id} before ui-runtime::open, delivering the output.
+export event on_vm_event as "on-vm-event"(
+  vm_id: String,
+  /// The VM's events counted from 0.
+  seq: Int,
+  /// `batch`, `log`, `memory` or `failure`.
+  kind: String,
+  /// `batch`: one `__host_send` message, bin-v1, base64.
+  data: String?,
+  /// `log`: 0 debug, 1 info, 2 warn, 3 error.
+  level: Int?,
+  /// `log`: the line; `failure`: one sentence for the app's failure screen.
+  message: String?,
+  /// `memory`: the engine's heap, allocator overhead included.
+  malloc_size: Int?,
+  memory_used_size: Int?,
+  object_count: Int?,
+  /// `failure`: `exception`, `out_of_memory`, `watchdog`, `bytecode`, `protocol`, `internal` or `lease`.
+  failure: String?,
+  /// `failure`: the engine's error and stack, or what else helps.
+  details: String?,
+) for (
+  /// The VM whose events to receive: the `vm_id` the app gave `ui-runtime::open`.
+  vm_id: String,
+) if asked.vm_id == vm_id metadata { trace_hidden: true }
+
+/// Why a script stopped for good.
+enum Failing { Threw "exception", OutOfMemory "out_of_memory", Watchdog "watchdog", Bytecode "bytecode", Protocol "protocol", Internal "internal", Lease "lease" }
+type Failed = { kind: Failing, message: String, details: String? }
+enum News {
+  Batch { data: Bytes }
+  Line { level: Int, message: String }
+  Sample { malloc_size: Int, memory_used_size: Int, object_count: Int }
+  End { failed: Failed }
+}
+fn bytes_in(n: News): Int = 128 + (n ?> { Batch { data } => (data.len() + 2) / 3 * 4, Line { message } => message.bytes().len(), Sample {} => 0, End { failed } => failed.message.bytes().len() + failed.details.or("").bytes().len() })
+
+/// Counted from the start: what was told, and what the engine has surely read.
+type Way = { told: Int, taken: Int, fencing: Bool }
+resource Out = memory<Way>() aside
+fn way(): Way = Out.get("way").or(Way { told: 0, taken: 0, fencing: false })
+/// Why there is no room for so much more, or None.
+fn no_room(bytes: Int): String? {
+  const on_the_way = way().told - way().taken
+  return if on_the_way + bytes > MOST_ON_THE_WAY { Some("${on_the_way} bytes of events not yet taken by the engine, at most ${MOST_ON_THE_WAY}: no room for ${bytes} more") } else { None }
+}
+fn tell(vm_id: String, seq: Int, n: News) {
+  Out.set("way", { ..way(), told: way().told + bytes_in(n) })
+  n ?> {
+    Batch { data } => on_vm_event(vm_id, seq, "batch", data: data.base64())
+    Line { level, message } => on_vm_event(vm_id, seq, "log", level: level, message: message)
+    Sample { malloc_size, memory_used_size, object_count } => on_vm_event(vm_id, seq, "memory", malloc_size: malloc_size, memory_used_size: memory_used_size, object_count: object_count)
+    End { failed } => on_vm_event(vm_id, seq, "failure", message: failed.message, failure: kind_name(failed.kind), details: failed.details)
+  }
+  if !way().fencing { fences() with { wait: false } }
+}
+fn kind_name(k: Failing): String = k ?> { Threw => "exception", OutOfMemory => "out_of_memory", Watchdog => "watchdog", Bytecode => "bytecode", Protocol => "protocol", Internal => "internal", Lease => "lease" }
+
+/// ui-runtime's own: answers null, once the engine has read the events ui-runtime sent before it.
+export fn fence() metadata { internal: true } {}
+/// The engine reads what this worker sends in its order. So when a call behind some events is answered, it has those events.
+fn fences() {
+  Out.set("way", { ..way(), fencing: true })
+  while way().taken < way().told {
+    const mark = way().told
+    call("ui-runtime::fence", {}) with { timeout: FENCE_WITHIN } ?> {
+      Ok(_) => Out.set("way", { ..way(), taken: mark })
+      Err(e) => { log.warn("the fence behind the events failed; they stay counted until one comes back", { why: e.code }); sleep(FENCE_AGAIN) }
+    }
+  }
+  Out.set("way", { ..way(), fencing: false })
+}

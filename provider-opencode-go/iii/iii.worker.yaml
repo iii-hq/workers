@@ -1,0 +1,14 @@
+iii: v1
+name: provider-opencode-go
+language: iii
+edition: 1
+functions: provider::opencode_go
+license: Apache-2.0
+tags: [llm, opencode, go, chat-completions, subscription, provider]
+description: OpenCode Go Chat Completions provider worker; implements provider::opencode_go::stream and provider::opencode_go::refresh_models behind llm-router.
+scripts:
+  build: iiic build .
+  start: ./build/provider-opencode-go
+dependencies:
+  state: "latest"
+  llm-router: "latest"

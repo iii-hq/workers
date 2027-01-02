@@ -1,0 +1,392 @@
+// Finding a chat by what was said in it: the titles, and the text of the messages of people and assistants. Function
+// calls, results and thinking are left out, as they are mostly files. Each word of a query has to be somewhere in the
+// session, whole, as the start of a word, or with a typo.
+const DOC_MOST_CHARS = 256
+const MOST_TERMS = 16
+
+enum SnippetRole { Person "user", Model "assistant" }
+type DocMessage = { entry_id: String, role: SnippetRole, created_at: Int, text: String, stamp: Map<String, Json>? }
+/// What can be searched of a session, with what it was made from. `words`: every word of the messages, in small letters.
+type SearchDoc = { updated_at: Int, count: Int, version: Int, messages: DocMessage[], words: String[], bytes: Int, used: Int }
+resource Docs = memory<SearchDoc>() aside
+/// How many times a transcript was written: a write in the same millisecond does not show in the metadata.
+resource Written = memory<Int>() aside
+fn stale(session: String) { Written.set(session, Written.get(session).or(0) + 1) }
+
+type Word = { text: String, start: Int, end: Int }
+fn words_in(t: String): Word[] = t.match_all(r"[\p{Alphabetic}\p{N}]+").map(m => { text: m.text, start: m.start, end: m.end })
+
+/// How one word of a query matches a word: 3 whole, 2 its start, 1 with a typo, 0 not at all.
+fn strength(term: String, word: String): Int {
+  if term == word { return 3 }
+  if word.starts_with(term) { return 2 }
+  // A number with another digit is another number.
+  if term.matches(r"^[0-9]*$") { return 0 }
+  const a = term.chars()
+  if a.len() < 4 || !word.starts_with(a[0]) { return 0 }
+  const most = if a.len() < 8 { 1 } else { 2 }
+  const b = word.chars()
+  if b.len() + most < a.len() { return 0 }
+  if b.len() - a.len() <= most && near(a, b, most) { return 1 }
+  // The start of a word that is still being typed.
+  if b.len() > a.len() { for n in a.len() - most..a.len() + most + 1 { if n <= b.len() && near(a, b.take(n), most) { return 1 } } }
+  return 0
+}
+/// Whether so many edits make one from the other; two letters that change places are one.
+fn near(a: String[], b: String[], most: Int): Bool {
+  if a.len() - b.len() > most || b.len() - a.len() > most { return false }
+  let before: Int[] = []
+  let last: Int[] = []
+  for j in 0..b.len() + 1 { last.push(j) }
+  for i in 1..a.len() + 1 {
+    let row = [i]
+    let low = i
+    for j in 1..b.len() + 1 {
+      let d = min(min(last[j], row[j - 1]) + 1, last[j - 1] + if a[i - 1] == b[j - 1] { 0 } else { 1 })
+      if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] { d = min(d, before[j - 2] + 1) }
+      row.push(d)
+      low = min(low, d)
+    }
+    if low > most { return false }
+    before = last
+    last = row
+  }
+  return last[b.len()] <= most
+}
+
+// ── what can be searched of a session
+
+type Node = { parent: String?, at: Int, id: String, assistant: Bool, plain_user: Bool, origin: Map<String, Json>? }
+fn doc_of(m: SessionMeta): SearchDoc throws SessionError {
+  const version = Written.get(m.session_id).or(0)
+  const clock = Use.get("search clock").or(0) + 1
+  Use.set("search clock", clock)
+  Docs.get(m.session_id) ?> {
+    Some(d) if d.updated_at == m.updated_at && d.count == m.message_count && d.version == version => {
+      const again = { ..d, used: clock }
+      Docs.set(m.session_id, again)
+      return again
+    }
+    _ => {}
+  }
+  let nodes: Node[] = []
+  let said: DocMessage[] = []
+  each_entry(m.session_id, summaries(m.session_id).map(s => { id: s.id, size: s.size }), e => {
+    const role = e.message.map(x => x.role)
+    nodes.push({ parent: parent_of_entry(e), at: e.timestamp, id: e.id, assistant: role == Some(Role::Assistant), plain_user: role == Some(Role::User) && e.origin == None, origin: e.origin })
+    const text = e.message.map(x => text_of(x)).or("")
+    if (role == Some(Role::Assistant) || role == Some(Role::User)) && text.trim() != "" {
+      said.push({ entry_id: e.id, role: if role == Some(Role::User) { Person } else { Model }, created_at: e.timestamp, text, stamp: None })
+    }
+    return true
+  })
+  const stamps = stamps_of(nodes)
+  const messages = said.sorted_by(x => x.entry_id).sorted_by(x => x.created_at).map(x => DocMessage { ..x, stamp: stamps.get(x.entry_id).or(None) })
+  const words = vocabulary(messages)
+  const bytes = messages.map(x => x.text.len() + x.entry_id.len() + 128).sum() + words.map(w => w.len() + 56).sum()
+  const doc = SearchDoc { updated_at: m.updated_at, count: m.message_count, version, messages, words, bytes, used: clock }
+  Docs.set(m.session_id, doc)
+  trim_docs()
+  return doc
+}
+fn text_of(m: Message): String = m.content.flat_map(b => b ?> { Text { text } => if text.trim() == "" { [] } else { [text] }, _ => [] }).join("\n")
+fn vocabulary(messages: DocMessage[]): String[] = messages.flat_map(x => words_in(x.text).map(w => w.text.lower())).unique()
+
+/// An assistant's message has its own origin for a stamp. What a person said has that of the first assistant's message
+/// that answers it, which is found by going up from each one to the assistant's message before it.
+fn stamps_of(nodes: Node[]): Map<String, Map<String, Json>?> {
+  const by_id = nodes.key_by(n => n.id)
+  let stamps: Map<String, Map<String, Json>?> = map()
+  for a in nodes.filter(n => n.assistant).sorted_by(n => n.id).sorted_by(n => n.at) {
+    stamps.set(a.id, a.origin)
+    let next = a.parent
+    for i in 0..nodes.len() {
+      const up = next.then(p => by_id.get(p)) ?> { Some(n) if !n.assistant => n, _ => { break } }
+      if up.plain_user && !stamps.has(up.id) { stamps.set(up.id, a.origin) }
+      next = up.parent
+    }
+  }
+  return stamps
+}
+/// Forgets the text that was not searched for the longest time, when it is more than the settings allow. The last one stays.
+fn trim_docs() {
+  const most = MIB * int(config.search_cache_mb)
+  let bytes = 0
+  let left: { id: String, used: Int, bytes: Int }[] = []
+  for id in Docs.keys() { Docs.get(id) ?> { Some(d) => { bytes += d.bytes; left.push({ id, used: d.used, bytes: d.bytes }) }, None => {} } }
+  for d in left.sorted_by(x => x.used).take(max(0, left.len() - 1)) {
+    if bytes <= most { return }
+    Docs.delete(d.id)
+    bytes -= d.bytes
+  }
+}
+
+// ── how a session matches
+
+/// A slice of the best-matching message.
+type Snippet = {
+  /// The message's entry id.
+  entry_id: String,
+  role: SnippetRole,
+  /// About 160 characters around the first match, whitespace collapsed, with `…` where it was cut.
+  text: String,
+  /// The matched words in `text`, UTF-16 code units, sorted.
+  ranges: Int[][],
+  /// When the message was written, milliseconds since epoch.
+  created_at: Int?,
+  /// Under an `origin` filter only: the filter's keys with the values of the stamp that put this message in scope, the proof the filter was applied.
+  origin: Map<String, Json>?,
+}
+/// `tier`, best first: 0 the title has the query as typed, 1 each word starts one of the title, 2 with typos; 3 a message has the words in order, 4 a message has all of them, 5 anything looser.
+type Found = { tier: Int, title_ranges: Int[][], snippet: Snippet?, match_count: Int? }
+type Query = { terms: String[], phrase: String }
+
+fn query_of(text: String): Query? throws SessionError {
+  if text.char_count() > DOC_MOST_CHARS { throw InvalidRequest { why: "query is longer than ${DOC_MOST_CHARS} characters" } }
+  const terms = words_in(text).map(w => w.text.lower())
+  if terms.len() > MOST_TERMS { throw InvalidRequest { why: "query has more than ${MOST_TERMS} words" } }
+  return if terms.is_empty() { None } else { Some({ terms, phrase: text.trim().lower() }) }
+}
+
+fn match_doc(q: Query, title: String, messages: DocMessage[], words: String[]): Found? {
+  const title_words = words_in(title).map(w => w.text.lower())
+  const in_title = q.terms.map(t => title_words.map(w => strength(t, w)).max().or(0))
+  // Each word of the messages that matches, with how it matches each word of the query.
+  let hits: Map<String, Int[]> = map()
+  for w in words {
+    const row = q.terms.map(t => strength(t, w))
+    if row.any(s => s > 0) { hits.set(w, row) }
+  }
+  const rows = hits.values()
+  if !in_title.indexed().all(t => t.value > 0 || rows.any(r => r[t.index] > 0)) { return None }
+  const title_ranges = marked_ranges(title, w => q.terms.any(t => strength(t, w) > 0))
+  if in_title.all(s => s > 0) {
+    const tier = if title.lower().contains(q.phrase) { 0 } else if in_title.all(s => s >= 2) { 1 } else { 2 }
+    return Some({ tier, title_ranges, snippet: None, match_count: None })
+  }
+  let best = { rank: -1, covered: 0, at: -1 }
+  let strong_ones = 0
+  for m in messages.indexed() {
+    const spans = words_in(m.value.text).map(w => hits.get(w.text.lower()).or([]))
+    const covered = q.terms.indexed().map(t => spans.map(r => if r.is_empty() { 0 } else { r[t.index] }).max().or(0))
+    const count = covered.count(s => s > 0)
+    if count == 0 { continue }
+    const strong = covered.all(s => s >= 2)
+    if strong { strong_ones += 1 }
+    const rank = if has_phrase(spans, q.terms.len()) { 3 } else if strong { 2 } else if count == q.terms.len() { 1 } else { 0 }
+    if rank > best.rank || rank == best.rank && count > best.covered { best = { rank, covered: count, at: m.index } }
+  }
+  const snippet = if best.at < 0 { None } else { Some(snippet_in(messages[best.at], hits, q.terms.len())) }
+  return Some({ tier: if best.rank == 3 { 3 } else if best.rank == 2 { 4 } else { 5 }, title_ranges, snippet, match_count: Some(strong_ones) })
+}
+/// Whether words next to each other match those of the query in order, whole or by their start.
+fn has_phrase(spans: Int[][], terms: Int): Bool {
+  for i in 0..spans.len() - terms + 1 {
+    let all = true
+    for t in 0..terms { if spans[i + t].is_empty() || spans[i + t][t] < 2 { all = false } }
+    if all { return true }
+  }
+  return false
+}
+fn snippet_in(m: DocMessage, hits: Map<String, Int[]>, terms: Int): Snippet {
+  const spans = words_in(m.text)
+  const rows = spans.map(w => hits.get(w.text.lower()).or([]))
+  const at = densest(rows, terms)
+  const cut = snippet_of(m.text, spans, if spans.is_empty() { 0 } else { spans[at].start }, hits)
+  return { entry_id: m.entry_id, role: m.role, text: cut.text, ranges: cut.ranges, created_at: Some(m.created_at), origin: None }
+}
+/// The word from which the next few have the most of the query.
+fn densest(rows: Int[][], terms: Int): Int {
+  const reach = max(8, terms * 3)
+  let best = { covered: 0, at: 0 }
+  for r in rows.indexed() {
+    if r.value.is_empty() { continue }
+    const near_by = rows.slice(r.index, min(rows.len(), r.index + reach)).filter(x => !x.is_empty())
+    let covered = 0
+    for t in 0..terms { if near_by.any(x => x[t] > 0) { covered += 1 } }
+    if covered > best.covered { best = { covered, at: r.index } }
+    if covered == terms { break }
+  }
+  return best.at
+}
+/// Only the messages whose stamp has all that is wanted. The title does not count.
+fn match_scoped(q: Query, doc: SearchDoc, want: Map<String, Json>): Found? {
+  const scope = doc.messages.filter(m => covers(m.stamp, want))
+  if scope.is_empty() || !q.terms.all(t => doc.words.any(w => strength(t, w) > 0)) { return None }
+  const found = match_doc(q, "", scope, vocabulary(scope))?
+  const snippet = found.snippet?
+  const stamp = scope.find(m => m.entry_id == snippet.entry_id)?.stamp?
+  return Some({ ..found, snippet: Some({ ..snippet, origin: Some(stamp.filter((k, v) => want.has(k))) }) })
+}
+
+/// How many UTF-16 units a text has, which is how a browser counts.
+fn units(t: String): Int = t.chars().map(c => if c.len() == 4 { 2 } else { 1 }).sum()
+fn marked_ranges(t: String, hit: (String) => Bool): Int[][] {
+  let out: Int[][] = []
+  let at = 0
+  let from = 0
+  for w in words_in(t) {
+    at += units(t.slice(from, w.start))
+    const len = units(w.text)
+    if hit(w.text.lower()) { out.push([at, at + len]) }
+    at += len
+    from = w.end
+  }
+  return out
+}
+
+/// About 160 characters that open a little before the match, as prose: blanks collapsed, and without the marks of markdown.
+fn snippet_of(t: String, spans: Word[], first: Int, hits: Map<String, Int[]>): { text: String, ranges: Int[][] } {
+  const ahead = t.slice(0, first).chars()
+  let start = ahead.take(max(0, ahead.len() - 40)).map(c => c.len()).sum()
+  if start > 0 { start = spans.find(w => w.start >= start && w.start <= first).map(w => w.start).or(first) }
+  let end = start + t.slice(start, t.len()).chars().take(160).map(c => c.len()).sum()
+  // No word is cut, and the one that matched is always whole.
+  if end < t.len() { end = spans.filter(w => w.end > start && w.end <= end).last().map(w => w.end).or(end) }
+  end = max(end, spans.find(w => w.start == first).map(w => w.end).or(end))
+  const marks = spans.filter(w => w.start >= start && w.end <= end && hits.has(w.text.lower()))
+  const opens = marks.key_by(w => w.start)
+  const closes = marks.key_by(w => w.end)
+  const dropped = markdown_marks(t)
+  let out: String[] = if start > 0 { ["…"] } else { [] }
+  let count = out.len()
+  let ranges: Int[][] = []
+  let open = -1
+  let blank = true
+  let at = start
+  for c in t.slice(start, end).chars() {
+    const here = at
+    at += c.len()
+    if dropped.has(here) { continue }
+    if opens.has(here) { open = count }
+    if c.matches(r"^\s$") {
+      if !blank {
+        out.push(" ")
+        count += 1
+      }
+      blank = true
+    } else {
+      out.push(c)
+      count += if c.len() == 4 { 2 } else { 1 }
+      blank = false
+    }
+    if closes.has(at) && open >= 0 {
+      ranges.push([open, count])
+      open = -1
+    }
+  }
+  return { text: out.join("").trim_end() + if end < t.len() { "…" } else { "" }, ranges }
+}
+/// Where the marks of markdown are: backticks, runs of `*`, and headings, quotes and bullets at the start of a line.
+fn markdown_marks(t: String): Set<Int> {
+  let drop: Set<Int> = set()
+  const runs = t.match_all(r"`|\*{2,}")
+  const starts = t.match_all(r"(?m)^[ \t]*(?:#+|>+|[-*+] )")
+  for m in runs { for i in m.start..m.end { drop.add(i) } }
+  for m in starts {
+    const from = m.start + m.text.len() - m.text.trim_start().len()
+    for i in from..from + m.text.trim().len() { drop.add(i) }
+  }
+  return drop
+}
+
+// ── session::search
+
+/// How a hit's session belongs to its parent conversation.
+enum Relation {
+  /// Spawned by an agent (metadata `spawned_by`, what `roots: true` leaves out).
+  Subagent "subagent",
+  /// A side chat of a conversation (metadata `side_chat_of`).
+  SideChat "side_chat",
+}
+/// Where a hit's words were found.
+enum MatchedIn {
+  /// Every word is in the title.
+  InTitle "title",
+  /// Some or all words are in the messages.
+  InContent "content",
+}
+type SearchHit = {
+  session_id: String,
+  title: String,
+  status: SessionStatus,
+  kind: SessionKind,
+  /// Milliseconds since epoch.
+  updated_at: Int,
+  matched_in: MatchedIn,
+  /// The matched words in `title`, UTF-16 code units `[start, end)`.
+  title_ranges: Int[][],
+  /// The best-matching message, when the messages answered.
+  snippet: Snippet?,
+  /// The conversation this session belongs to: metadata `parent_session_id`, else `side_chat_of`; null when it has neither.
+  parent_session_id: String??,
+  /// The conversation at the top of this session's tree, to group hits under: metadata `root_session_id`, else the parents walked up to eight levels, else the session itself.
+  root_session_id: String,
+  /// `subagent` when the metadata has `spawned_by`, else `side_chat` when it has `side_chat_of`; absent otherwise (a root, or a child with neither mark, whose `parent_session_id` may still be set).
+  relation: Relation?,
+  /// How many of the session's messages hold every query word as a whole word or a word's start (typo matches are not counted); absent for a title-only hit.
+  match_count: Int?,
+}
+type Ranked = { tier: Int, hit: SearchHit }
+
+/// Find chats by what was said in them: fuzzy search (word starts and typos match) over every session's title and user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds, roots and archived (exclude/only/any, a sub-agent of an archived conversation counting as archived) filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.
+export fn search(
+  /// Words to look for, in any order; each may be a word's start or carry a typo. An empty query returns no hits. At most 256 characters and 16 words; longer is `session/invalid_request`.
+  query: String,
+  /// Default 20, at most 100.
+  limit: Whole?,
+  /// Session kinds to search. Default `["user"]`.
+  kinds: SessionKind[]?,
+  /// When true, leave out sub-agent sessions (metadata `spawned_by`).
+  roots: Bool?,
+  /// Keep hits by their session's archive state. Default `any`. A session counts as archived when it or an ancestor (`parent_session_id`, else `side_chat_of`) has `metadata.archived_at`, so a hit in a sub-agent of an archived conversation is archived.
+  archived: ArchivedFilter?,
+  /// Search only the messages this entry `origin` subset covers: an assistant message whose own `origin` holds every key with an equal value, and the person's messages it answers. The title is not searched, and each hit's `snippet.origin` echoes these keys. Absent or `{}` means no filter.
+  origin: Map<String, Json>?,
+  ..
+): {
+  /// Best first: title hits, then a message holding the phrase, then a message holding every word, then looser hits; newest first within each.
+  results: SearchHit[],
+} metadata { trace_hidden: true } throws SessionError {
+  const asked = query_of(query)
+  const q = asked ?> { Some(q) => q, None => { return { results: [] } } }
+  const all = all_metas()
+  const by_id = all.key_by(m => m.session_id)
+  const wanted = kinds.or([User])
+  let hits: Ranked[] = []
+  for m in by_archive(all.filter(m => wanted.contains(metas_kind(m)) && !(roots.or(false) && has_key(m, "spawned_by"))), all, archived.or(Any)) {
+    const doc = doc_of(m)
+    const found = origin.filter(o => !o.is_empty()) ?> { Some(want) => match_scoped(q, doc, want), None => match_doc(q, m.title, doc.messages, doc.words) }
+    found ?> { Some(f) => hits.push({ tier: f.tier, hit: hit_of(m, f, by_id) }), None => {} }
+  }
+  for id in Docs.keys() { if !by_id.has(id) { Docs.delete(id) } }
+  trim_docs()
+  const best = hits.sorted_by(h => h.hit.session_id).sorted_by(h => 0 - h.hit.updated_at).sorted_by(h => h.tier)
+  return { results: best.take(min(100, max(1, limit.map(n => int(n)).or(20)))).map(h => h.hit) }
+}
+fn hit_of(m: SessionMeta, f: Found, by_id: Map<String, SessionMeta>): SearchHit = {
+  session_id: m.session_id, title: m.title, status: m.status, kind: metas_kind(m), updated_at: m.updated_at,
+  matched_in: if f.snippet.is_some() { InContent } else { InTitle }, title_ranges: f.title_ranges, snippet: f.snippet,
+  parent_session_id: Some(parent_id(m)), root_session_id: root_of(m, by_id),
+  relation: if has_key(m, "spawned_by") { Some(Subagent) } else if is_side_chat(m) { Some(SideChat) } else { None }, match_count: f.match_count,
+}
+
+test "typos" {
+  expect strength("login", "login") == 3
+  expect strength("stream", "streamlines") == 2
+  expect strength("stremline", "streamline") == 1
+  expect strength("stremlin", "streamlines") == 1
+  expect strength("2616", "2617") == 0
+  expect strength("cat", "car") == 0
+  expect strength("lgoin", "login") == 1
+}
+test "what a snippet shows" {
+  const text = "# Plan\n- **fix** the `login` page 😀 login"
+  const m = DocMessage { entry_id: "e", role: Person, created_at: 1, text, stamp: None }
+  const found = match_doc({ terms: ["login"], phrase: "login" }, "x", [m], vocabulary([m]))?
+  expect found.tier == 3
+  expect found.match_count == Some(1)
+  const s = found.snippet?
+  expect s.text == "Plan fix the login page 😀 login"
+  expect s.ranges == [[13, 18], [27, 32]]
+}

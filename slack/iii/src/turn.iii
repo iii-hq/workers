@@ -1,0 +1,209 @@
+// What somebody says to the bot becomes a turn of the harness, in the session of its thread.
+
+/// Something that was said to the bot, or that runs a turn without a mention.
+type Said = { team: String?, channel: String, thread_ts: String, user: String?, text: String, files: SlackFile[], ts: String }
+
+/// A message that started a turn. `new`: the first one of its conversation.
+type Asked = { user: String, new: Bool }
+/// By the id of the turn.
+resource AskedBy = memory<Asked>() aside
+/// The sessions that were asked for the reply without which their last turn ended.
+resource AskedForReply = memory<Bool>() aside
+
+fn answer(s: Said) {
+  const c = settings()
+  if !is_allowed(c, s.channel, s.team) { log.info("message ignored (not in allowlist)", { channel: s.channel }); return }
+  if c.internal_only {
+    const no = not_allowed(s.user, s.channel)
+    no ?> {
+      Some(n) => { log.info("message refused (internal_only)", { channel: s.channel, why: told(n) }); tell_refused(n, s.user, s.channel, s.thread_ts); return }
+      None => {}
+    }
+  }
+  const session = thread_session(s.team, s.channel, s.thread_ts)
+  const text = without_mention(s.text, bot_user_id())
+  if is_stop(text) {
+    // One that is written on its own, and not in a thread, is for all that this person started in the channel.
+    const sessions = session ?> {
+      Some(id) => [id]
+      None => if s.thread_ts == s.ts { running(t => t.channel == s.channel && t.recipient_user_id == s.user) } else { [] }
+    }
+    stop_turns(sessions, s)
+    return
+  }
+  const id = session.or(new_session_id(s.team, s.channel, s.thread_ts))
+  const context = context_for(c, s, text, session == None)
+  const files = attached(s.files)
+  const words = "${with_context(context, signed(s.user, text))}${files.text}"
+  const m = model_for(c) ?> { Some(m) => m, None => { post(s.channel, s.thread_ts, "No model is available. Connect a provider (llm-router) or set default_model."); return } }
+  const turn_ = send(c, s.channel, s.thread_ts, id, m, with_pictures(words, files.pictures), "slack-${s.channel}-${s.ts}") ?> {
+    Ok(t) => t
+    Err(e) => { log.warn("harness::send failed", { why: e.message }); post(s.channel, s.thread_ts, "Could not start a turn: ${e.message}"); return }
+  }
+  // A message to a turn that runs already is not another one.
+  s.user ?> { Some(user) => { if AskedBy.get(turn_.turn_id) == None { AskedBy.set(turn_.turn_id, { user, new: session == None }) } }, None => {} }
+  keep_session({ team: s.team, channel: s.channel, thread_ts: s.thread_ts, recipient_user_id: s.user }, turn_.session_id) ?> {
+    Ok(_) => {}
+    Err(e) => { log.warn("the session of the thread was not kept", { why: e.message }); return }
+  }
+  // It shows only in threads with an assistant.
+  try_as_bot("assistant.threads.setStatus", { channel_id: s.channel, thread_ts: s.thread_ts, status: "is thinking…" })
+}
+fn post(channel: String, thread_ts: String, text: String) { try_as_bot("chat.postMessage", { channel, thread_ts, text }) }
+fn is_allowed(c: Config, channel: String, team: String?): Bool =
+  (c.allowed_channels.is_empty() || c.allowed_channels.contains(channel)) && (c.allowed_teams.is_empty() || (team ?> { Some(t) => c.allowed_teams.contains(t), None => false }))
+
+// ── stopping
+
+/// How long the harness may take to say whether there was a turn to stop.
+const STOP_WITHIN = 3000
+/// The whole message is a word for stop, in one of the team's languages.
+fn is_stop(text: String): Bool = ["stop", "/stop", "cancel", "para", "pare", "parar", "cancela", "cancele", "cancelar"].contains(text.trim().replace_match("[.!]+$", "").lower())
+/// The sessions with a turn that runs, their own or a sub-agent's, in the threads that are meant.
+fn running(wanted: (Target) => Bool): String[] {
+  let out: String[] = []
+  for id in Turns.keys() {
+    root_target(id) ?> { Some(r) => { if wanted(r.target) && !out.contains(r.session_id) { out.push(r.session_id) } }, None => {} }
+  }
+  return out
+}
+/// Whether this tells a turn of the thread to stop, which needs no mention.
+fn stops(channel: String, thread_ts: String, text: String): Bool = is_stop(text) && !running(t => t.channel == channel && t.thread_ts == thread_ts).is_empty()
+/// Each thread says by itself that its turn ended. The message that asked for it gets a mark.
+fn stop_turns(sessions: String[], s: Said) {
+  let stopped = false
+  let failed = false
+  for id in sessions {
+    const a: Json = call("harness::stop", { session_id: id }) with { timeout: STOP_WITHIN } ?> {
+      Ok(v) => v
+      // The harness stops the turn first, and then waits for the call that it is in.
+      Err(e) if e.code == "TIMEOUT" => { stopping: true }
+      Err(e) => { log.warn("harness::stop failed", { session: id, why: shown(e.code, e.message) }); failed = true; null }
+    }
+    if a.get("stopping") == Some(true) { stopped = true }
+  }
+  if stopped && !failed { try_as_bot("reactions.add", { channel: s.channel, timestamp: s.ts, name: "octagonal_sign" }); return }
+  post(s.channel, s.thread_ts, if failed { "The stop did not go through. Please try again." } else { "Nothing is running here." })
+}
+
+// ── sending
+
+type Sending = { session_id: String, turn_id: String, .. }
+fn send(c: Config, channel: String, thread_ts: String, session_id: String, m: ModelRef, message: Json, key: String): Sending throws Failed {
+  const allow: Json = if c.functions_allow.is_empty() { {} } else { { allow: c.functions_allow } }
+  const a: Json = call("harness::send", {
+    session_id, message, model: m.id, provider: m.provider, idempotency_key: key,
+    options: {
+      system_prompt: prompt(c, channel, thread_ts, session_id),
+      functions: allow,
+      metadata: { surface: "slack", slack_channel: channel, slack_thread_ts: thread_ts, model: m.id, provider: m.provider },
+    },
+  }) with { timeout: int(c.timeout_ms) } ?> { Ok(v) => v, Err(e) => throw Failed { why: shown(e.code, e.message) } }
+  return a.read<Sending>() ?> { Some(s) => s, None => throw Failed { why: "harness::send: ${a.misread<Sending>().or("")}" } }
+}
+/// The same for the whole thread: who speaks is in the messages.
+fn prompt(c: Config, channel: String, thread_ts: String, session_id: String): String {
+  const base = embed("channel-context.txt").replace("{channel}", channel).replace("{thread_ts}", thread_ts).replace("{session_id}", session_id)
+  return given(c.system_prompt) ?> { Some(more) => "${base}\n\n${more}", None => base }
+}
+const NO_REPLY = "[automatic] Your last turn ended without reply text, so the person in Slack saw no answer. Write the answer now, from what you already found."
+/// A turn ended well and without a reply: the model stopped after its last function call. It is asked for the reply once. When
+/// that turn has none either, the thread says so.
+fn ask_for_reply(session_id: String, turn_id: String, t: Target) {
+  const c = settings()
+  if AskedForReply.get(session_id) == None {
+    AskedForReply.set(session_id, true)
+    const gone = model_for(c) ?> {
+      Some(m) => send(c, t.channel, t.thread_ts, session_id, m, NO_REPLY, "slack-reply-${turn_id}") ?> { Ok(_) => true, Err(e) => { log.warn("asking for the reply failed", { session_id, why: e.message }); false } }
+      None => false
+    }
+    if gone { return }
+  }
+  AskedForReply.delete(session_id)
+  post(t.channel, t.thread_ts, "The turn ended without an answer. Please ask again.")
+}
+
+type Model = { id: String, provider: String, .. }
+fn models_within(within: Int): Model[]? {
+  const a: Json = call("router::models::list", { capability: "tools" }) with { timeout: within } ?> { Ok(v) => v, Err(_) => { return None } }
+  return a.get("models").or([]).read<Model[]>()
+}
+/// The model of the settings, when the router has it or does not say, and else its first one.
+fn model_for(c: Config): ModelRef? {
+  const all = models_within(int(c.timeout_ms))
+  c.default_model ?> {
+    Some(m) => {
+      const known = all ?> { Some(l) => l.any(x => x.id == m.id && x.provider == m.provider), None => true }
+      if known { return Some(m) }
+      log.warn("default_model not offered by router; using first available", { model: m.id })
+    }
+    None => {}
+  }
+  return all.then(l => l.first()).map(m => ModelRef { provider: m.provider, id: m.id })
+}
+
+// ── the text
+
+/// What was said in the thread besides this: all of it before its first message to the bot, and then what came since. A
+/// `/compact` goes alone, and what waits stays for the next message.
+fn context_for(c: Config, s: Said, text: String, is_new: Bool): Aside[] {
+  if is_compact(text) { return [] }
+  const before = if is_new && c.backfill_thread { thread_before(s, int(c.backfill_max_messages)) } else { [] }
+  const all = before.concat(take_asides(s.team, s.channel, s.thread_ts))
+  return all.skip(max(all.len() - int(c.backfill_max_messages), 0))
+}
+fn thread_before(s: Said, most: Int): Aside[] {
+  const a = as_bot("conversations.replies", { channel: s.channel, ts: s.thread_ts, limit: max(most, 1) }) ?> { Ok(v) => v, Err(e) => { log.warn("conversations.replies backfill failed", { why: e.message }); return [] } }
+  return a.get("messages").or([]).items().filter(m => text_in(m, "ts") != Some(s.ts)).flat_map(m => [aside_of(m)].compact())
+}
+/// A message of the thread. What bots write is left out, as it is when it comes.
+fn aside_of(m: Json): Aside? {
+  if text_in(m, "bot_id") != None { return None }
+  const files = m.get("files").then(f => f.read<SlackFile[]>()).or([])
+  const text = "${text_in(m, "text").or("").trim()}${names_of(files)}"
+  return if text == "" { None } else { Some(Aside { user: text_in(m, "user"), text }) }
+}
+/// The harness's own command, alone or with what to look after.
+fn is_compact(text: String): Bool = text.trim().matches(r"^/compact(\s|$)")
+/// With who wrote it, for a thread has many voices.
+fn signed(user: String?, text: String): String = user ?> { Some(id) if !is_compact(text) => "<@${id}>: ${text}", _ => text }
+fn with_pictures(text: String, pictures: Block[]): Json {
+  if pictures.is_empty() { return text }
+  const content: Block[] = [TextBlock { text }].concat(pictures)
+  return { role: "user", content, timestamp: now() }
+}
+/// What was typed comes first, and the thread after it in an envelope that the memory leaves out of a person's own words.
+fn with_context(context: Aside[], text: String): String {
+  if context.is_empty() { return text }
+  const said = context.map(a => "- ${a.user.or("user")}: ${a.text}\n").join("")
+  return "${text}\n<attached-file path=\"slack-thread\">\nConversation so far in this Slack thread:\n${said}</attached-file>"
+}
+/// Without the mentions of the bot, and the gaps that they leave.
+fn without_mention(text: String, bot: String?): String = bot ?> {
+  Some(id) => text.replace("<@${id}>", "").replace_match(" {2,}", " ").replace(" \n", "\n").replace("\n ", "\n").trim()
+  None => text.trim()
+}
+
+test "the words for stop" {
+  expect is_stop(" Stop. ") && is_stop("PARAR!") && is_stop("/stop") && !is_stop("stop it") && !is_stop("")
+}
+test "what goes to the model" {
+  expect without_mention("hey <@U1> do x", Some("U1")) == "hey do x"
+  expect without_mention("<@U1>\n do  x", Some("U1")) == "do x"
+  expect signed(Some("U2"), "hi") == "<@U2>: hi"
+  expect signed(Some("U2"), "/compact keep the plan") == "/compact keep the plan"
+  expect !is_compact("/compacted")
+  expect with_context([Aside { user: Some("U3"), text: "before" }, Aside { text: "x" }], "now") == "now\n<attached-file path=\"slack-thread\">\nConversation so far in this Slack thread:\n- U3: before\n- user: x\n</attached-file>"
+  expect with_pictures("a", []) == "a"
+}
+test "what the thread said before" {
+  expect aside_of({ bot_id: "B1", text: "x" }) == None
+  expect aside_of({ user: "U1", text: " " }) == None
+  expect aside_of({ user: "U1", text: "", files: [{ id: "F1" }] })?.text == " [file path=\"file\" id=\"F1\"]"
+}
+test "who may ask" {
+  const c = blank_settings()
+  expect is_allowed(c, "C1", None)
+  expect !is_allowed(Config { ..c, allowed_channels: ["C2"] }, "C1", None)
+  expect !is_allowed(Config { ..c, allowed_teams: ["T1"] }, "C1", None) && is_allowed(Config { ..c, allowed_teams: ["T1"] }, "C1", Some("T1"))
+}

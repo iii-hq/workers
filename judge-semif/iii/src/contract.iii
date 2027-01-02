@@ -1,0 +1,97 @@
+// What the judge hub and every `judge-<provider>` worker say to each other. The same file is in each of them: change it in
+// all of them together.
+
+/// A yes or no, one of some options, or a level of a scale. `instructions` and what stands for an option is a text, an
+/// object, a list or null. A level of a scale is no null.
+enum Question by "type" {
+  Noul "noul" {
+    instructions: Json?,
+    /// What `true` and what `false` means.
+    criteria: Map<String, Json>?,
+  }
+  Choice "choice" {
+    instructions: Json?,
+    /// 1 to 255 options, by name.
+    criteria: Map<String, Json>,
+  }
+  Score "score" {
+    instructions: Json?,
+    /// 2 to 10 levels, the lowest first.
+    criteria: Json[],
+  }
+}
+type Evaluation = {
+  id: String,
+  /// A text, an object or a list.
+  state: Json,
+  /// One or more, by id.
+  questions: Map<String, Question>,
+}
+/// Per-call transport controls. Retry policy is the provider's, not the caller's.
+type RequestOptions = {
+  /// Bounds each network attempt separately from the whole-call deadline.
+  attempt_timeout_ms: Positive?,
+}
+type Positive = U64 where it >= 1
+
+enum Answer by "type" {
+  SaidNoul "noul" { noul: Float }
+  SaidChoice "choice" { choice: String, probabilities: Map<String, Float>, confidence: Float }
+  SaidScore "score" { score: Float, probabilities: Map<String, Float>, confidence: Float, legend: Map<String, Json> }
+}
+/// Each absent counter is unknown, independently of the other one.
+type Usage = { input_tokens: U64?, output_tokens: U64? }
+type EvaluationResult = { answers: Map<String, Answer>, usage: Usage? }
+/// Bounded provider diagnostics, with credentials and supplied header values redacted.
+type ProviderError = { detail: Json?, message: String?, truncated: Bool? }
+/// Known accepted usage, never a billing estimate. Unreported counters or failure/cancellation make usage_complete false.
+type Stats = {
+  attempts: U64,
+  requests: U64,
+  questions: U64,
+  input_tokens: U64,
+  output_tokens: U64,
+  elapsed_ms: U64,
+  usage_complete: Bool,
+}
+enum ErrorCode {
+  InvalidRequest "invalid_request"
+  MissingKey "missing_key"
+  PayloadTooLarge "payload_too_large"
+  Deadline "deadline"
+  AttemptTimeout "attempt_timeout"
+  Cancelled "cancelled"
+  Http "http"
+  Transport "transport"
+  InvalidResponse "invalid_response"
+  /// The selected judge-<provider> worker is not registered on the engine, or (a local provider) its model failed to load.
+  ProviderUnavailable "provider_unavailable"
+}
+enum EvaluateReply by "status" {
+  Judged "ok" { model: String, results: Map<String, EvaluationResult>, stats: Stats }
+  NotJudged "error" { code: ErrorCode, http_status: U64?, provider_error: ProviderError?, retry_after_ms: U64?, stats: Stats }
+}
+type ModelCard = {
+  name: String,
+  description: String,
+  release_date: String,
+  /// Tokens one evaluation row can hold (question, options and state), when the provider has a fixed window. Callers size their states from it.
+  context_window: U32?,
+  /// Most options one Choice question (or levels one Score) can offer, when the provider has a fixed limit below the contract's 255. Callers size their option groups from it.
+  max_options: U32?,
+  ..
+}
+enum ModelsReply by "status" {
+  Listed "ok" { models: ModelCard[], stats: Stats }
+  NotListed "error" { code: ErrorCode, http_status: U64?, provider_error: ProviderError?, retry_after_ms: U64?, stats: Stats }
+}
+enum CancelReply by "status" {
+  Signalled "ok" { cancelled: Bool }
+  NotSignalled "error" { code: ErrorCode }
+}
+/// A request that is none. What was sent is not repeated here: it is the caller's content, and an error goes to the traces.
+enum BadRequest { Unreadable "invalid_request" says "the request isn't what its schema asks for" }
+
+fn no_stats(): Stats = { attempts: 0, requests: 0, questions: 0, input_tokens: 0, output_tokens: 0, elapsed_ms: 0, usage_complete: false }
+fn not_judged(code: ErrorCode): EvaluateReply = NotJudged { code, stats: no_stats() }
+fn not_listed(code: ErrorCode): ModelsReply = NotListed { code, stats: no_stats() }

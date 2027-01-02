@@ -1,0 +1,84 @@
+// What goes wrong, calls to other workers, locks, and looking into JSON.
+
+enum EvalError {
+  InvalidRequest "invocation_failed" { why: String } says "handler error: invalid request: ${why}"
+  NotFound "invocation_failed" { id: String } says "handler error: evaluation not found: ${id}"
+  SessionNotFound "invocation_failed" { id: String } says "handler error: session not found: ${id}"
+  Conflict "invocation_failed" { why: String } says "handler error: evaluation conflict: ${why}"
+  Dependency "invocation_failed" { why: String } says "handler error: dependency error: ${why}"
+  /// It never answered, so the call may have done its work all the same.
+  Unanswered "invocation_failed" { why: String } says "handler error: dependency error: ${why}"
+  State "invocation_failed" { why: String } says "handler error: state error: ${why}"
+  Unreadable "invocation_failed" { why: String } says "serialization error: ${why}"
+}
+/// A failure in words, as it is stored: without what the mesh puts in front.
+fn told(e: Failure): String = if e.message.starts_with("handler error: ") { e.message.after("handler error: ") } else { e.message }
+fn in_words(code: String, message: String): String = code ?> {
+  "TIMEOUT" => "invocation timed out"
+  "engine_lost" | "not_connected" => "iii is not connected"
+  _ => "remote error (${code}): ${message}"
+}
+
+const BUS_TIMEOUT = 10000
+
+/// Calls a function of another worker.
+fn ask(id: String, input: Json, within: Int = BUS_TIMEOUT): Json throws EvalError =
+  call(id, input) with { timeout: max(within, 1) } ?> { Ok(v) => v, Err(e) => throw lost(id, e.code, e.message) }
+/// The engine's own functions are in `default`, wherever this worker is.
+fn ask_engine(id: String, input: Json): Json throws EvalError =
+  call(id, input) with { timeout: BUS_TIMEOUT, namespace: "default" } ?> { Ok(v) => v, Err(e) => throw lost(id, e.code, e.message) }
+fn lost(id: String, code: String, message: String): EvalError {
+  const why = "${id} failed: ${in_words(code, message)}"
+  return if code == "TIMEOUT" { Unanswered { why } } else { Dependency { why } }
+}
+/// What another worker answered, as the type it should have.
+fn as_told<T>(id: String, value: T?, misread: String?): T throws EvalError =
+  value ?> { Some(v) => v, None => throw Unreadable { why: "${id} response: ${misread.or("it does not fit")}" } }
+
+// ── this process
+
+/// The calls that run now. One that is stored as started and is not here was started before a restart.
+resource Running = memory<Bool>()
+fn is_running(id: String): Bool = Running.get(id).or(false)
+
+fn analysis_lock(id: String): String = "analysis:${id}"
+fn observation_lock(key: String): String = "observation:${key}"
+const SPEND_LOCK = "daily-spend"
+
+fn mark(id: String): String {
+  Running.set(id, true)
+  return id
+}
+fn unmark(id: String) { Running.delete(id) }
+/// Marks a call as running, unless it runs already.
+fn claim(id: String): Bool {
+  if is_running(id) { return false }
+  Running.set(id, true)
+  return true
+}
+
+// ── JSON
+
+/// What is at a path like `meta/metadata/0`, and null when there is nothing.
+fn seek(j: Json, path: String): Json {
+  let here = j
+  for name in path.split("/") {
+    here = here ?> {
+      Object(all) => all.get(name).or(null)
+      List(all) => name.int().then(i => all.get(i)).or(null)
+      _ => null
+    }
+  }
+  return here
+}
+fn text_at(j: Json, path: String): String? = seek(j, path).string()
+fn items_at(j: Json, path: String): Json[] = seek(j, path) ?> { List(all) => all, _ => [] }
+fn float_at(j: Json, path: String): Float? = seek(j, path) ?> { Int(_) | Float(_) => seek(j, path).float(), _ => None }
+fn whole_at(j: Json, path: String): Int? = seek(j, path).int().filter(n => n >= 0)
+/// Null where there is none: a field that is none is left out of an object.
+fn nullable(text: String?): Json = text ?> { Some(t) => t, None => null }
+fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }
+fn size_of(j: Json): Int = written(j).len()
+/// Without this at its end.
+fn less(text: String, end: String): String = if end != "" && text.ends_with(end) { less(text.slice(0, text.len() - end.len()), end) } else { text }
+fn cut(text: String, most: Int): String = if text.char_count() > most { "${text.chars().take(most).join("")}…" } else { text }

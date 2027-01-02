@@ -1,0 +1,58 @@
+// The answer that the router asks for.
+
+/// Stream a Z.AI chat completion: resolve credentials, call the upstream Chat Completions API, and relay AssistantMessageEvent frames to writer_ref.
+export fn stream(
+  writer_ref: Sink<Frame>,
+  /// Stable conversation identity for provider cache affinity.
+  session_id: String?,
+  system_prompt: String?,
+  /// Ordered sections behind `system_prompt` (always forwarded alongside the flat string, which equals the sections joined with "\n\n").
+  system_sections: Section[]?,
+  cache_intent: Json?,
+  model: String,
+  messages: Message[],
+  tools: Callable[]?,
+  response_format: ReplyAs?,
+  thinking_level: Level?,
+  max_output_tokens: Int?,
+  provider_options: Json?,
+  model_meta: Known?,
+  resolution_key: String?,
+  /// Send this call only to an endpoint on this machine, and fail it otherwise (`provider_scaffold::http::require_local`).
+  local_only: Bool?,
+  ..
+): { ok: Bool } metadata { internal: true } throws Refusal misread (why) => InvalidRequest { why: "bad ProviderStreamInput: ${why}" } {
+  // Before the first wait: it can be stopped while it is still being prepared.
+  using run = begin(resolution_key) then finish(run)
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad ProviderStreamInput: ${why}" }, None => {} }
+  conclude(writer_ref, answer(run, { out: writer_ref, system_prompt: system_prompt.or(""), model, messages, tools: tools.or([]), response_format, level: thinking_level, most: max_output_tokens, known: model_meta, here_only: local_only.or(false) }))
+  return { ok: true }
+}
+type Asked = { out: Sink<Frame>, system_prompt: String, model: String, messages: Message[], tools: Callable[], response_format: ReplyAs?, level: Level?, most: Int?, known: Known?, here_only: Bool }
+
+/// Prepares the call, and lets it run. What it gives is the last frame, and None when nobody wants one any more.
+fn answer(run: Run, x: Asked): Frame? {
+  const a = access_for(x.model, x.most, x.here_only) ?> { Ok(a) => a, Err(CannotAsk { last }) => { return Some(last) } }
+  const known = if x.known != None { x.known } else { known_to_router(x.model) }
+  let warnings: String[] = []
+  if x.response_format.then(r => r.schema) != None { warnings.push("response_format schema unsupported: Z.AI runs json_object mode without schema validation") }
+  const can = reasons(x.model, known)
+  if x.level != None && !can { warnings.push("thinking_level ignored: ${x.model} is not a reasoning model") }
+  const t = thinks(x.level, x.model, can)
+  if t.level != x.level { warnings.push("thinking_level off degraded to low: ${x.model} always reasons") }
+  const tools = tools_of(x.tools)
+  const body = Body {
+    model: x.model,
+    max_tokens: a.max_tokens.or(MOST_TOKENS),
+    messages: rows_of(x.messages, x.system_prompt, as_it_is()),
+    stream: true,
+    stream_options: { include_usage: true },
+    tool_stream: if tools != None && streams_calls(x.model) { Some(true) } else { None },
+    tools,
+    thinking: t.type.map(type => ({ type })),
+    reasoning_effort: t.effort,
+    response_format: x.response_format.map(_ => ({ type: "json_object" })),
+  }
+  if is_stopped(run) { return None }
+  return relay(run, asking(x.out, x.model, a, body, warnings))
+}

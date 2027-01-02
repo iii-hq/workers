@@ -1,0 +1,131 @@
+// What a pipe and a batch share: the scope of the files, the approval gate, other namespaces, refusals, and keys that stay here.
+
+/// The same as the harness's own rule, or a function that it stamps and this does not would be a gap.
+fn is_scoped(id: String): Bool = id.starts_with("shell::") && !id.starts_with("shell::filesystem::") || id.starts_with("coder::")
+/// On another machine, by the name of the machine in front: a mesh older than namespaces has these.
+fn is_scoped_far(id: String): Bool = !is_scoped(id) && tails(id).skip(1).any(t => is_scoped(t.value))
+
+/// The payload as it may leave. The scope replaces whatever stood there, and goes to nobody else. A far machine has its own.
+fn scoped_args(id: String, args: Json, fs_scope: Json?): Json throws Failed {
+  if is_scoped_far(id) { return args ?> { Object(all) => { let rest = all; rest.delete("fs_scope"); rest }, _ => args } }
+  if !is_scoped(id) { return args }
+  const scope = fs_scope ?> { Some(s) => s, None => throw failed("filesystem-scoped step without a harness fs_scope stamp") }
+  let all = args ?> { Object(a) => a, _ => throw failed("a filesystem-scoped step's payload must be an object") }
+  all.set("fs_scope", scope)
+  return all
+}
+
+// ── namespaces and the gate
+
+fn own_namespace(): String = named(env("III_NAMESPACE")).or("default")
+/// A blank name is none.
+fn named(namespace: String?): String? = namespace.filter(n => n.trim() != "")
+fn elsewhere(namespace: String?): String? = named(namespace).filter(n => n != own_namespace())
+fn is_elsewhere(namespace: String?): Bool = elsewhere(namespace) != None
+fn needs_gate(id: String, namespace: String?): Bool = id.starts_with("database::") && id != "database::query" || is_elsewhere(namespace)
+
+/// What only a running gate refuses. Who approves the pipe sees it in this namespace, so a call in another would run there
+/// without anybody's yes.
+fn gate_refusals(id: String, namespace: String?, via: String): String[] {
+  let all: String[] = []
+  if forbidden_step(id, false) == None { forbidden_step(id, true) ?> { Some(why) => { all.push(why) }, None => {} } }
+  elsewhere(namespace) ?> { Some(ns) => { all.push("a call in namespace ${ns} must be approved in that namespace — call ${id} directly with \"namespace\": \"${ns}\" instead of through ${via}") }, None => {} }
+  return all
+}
+fn reasons(always: String?, id: String, namespace: String?, via: String, gated: Bool): String[] = [always].compact().concat(if gated { gate_refusals(id, namespace, via) } else { [] })
+
+/// Whether an approval gate runs. Only the engine's answer that no namespace has it says no. `engine::functions::list` can not
+/// be asked: it leaves out what this worker may not see.
+fn is_gate_running(): Bool throws Failed execution { in_order } =
+  call("engine::functions::info", { function_id: "approval::gate" }) with { timeout: 10000 } ?> { Ok(_) => true, Err(e) => gate_seen(e.code, e.message) }
+fn gate_seen(code: String, message: String): Bool throws Failed = code ?> {
+  "NOT_FOUND" => message != "Function 'approval::gate' is not registered."
+  "FORBIDDEN" => true
+  _ => throw failed("could not inspect approval-gate availability: ${in_words(code, message)}")
+}
+
+// ── calls
+
+/// A call that came back, or why it did not.
+enum Reached {
+  Came { value: Json }
+  Lost { code: String, why: String }
+}
+fn ask(id: String, args: Json, namespace: String?, timeout: Int): Reached = named(namespace) ?> {
+  Some(ns) => call(id, args) with { namespace: ns, timeout } ?> { Ok(value) => Came { value }, Err(e) => Lost { code: e.code, why: e.message } }
+  None => call(id, args) with { timeout } ?> { Ok(value) => Came { value }, Err(e) => Lost { code: e.code, why: e.message } }
+}
+/// A failed call in words, as the other workers write one.
+fn in_words(code: String, message: String): String = code ?> {
+  "TIMEOUT" => "invocation timed out"
+  "engine_lost" | "not_connected" => "iii is not connected"
+  _ => "remote error (${code}): ${message}"
+}
+/// What went wrong here, without the words that every failure of this worker has in front.
+fn words_of(e: Failure): String = if e.message.starts_with("handler error: ") { e.message.after("handler error: ") } else { e.message }
+
+// ── a refusal
+
+const MOST_LISTED = 32
+/// Room for the longest reason. A problem has names in it that the caller chose, so each is cut.
+const LONGEST_PROBLEM = 320
+fn refuse(kind: String, problems: String[]) throws Failed {
+  if problems.is_empty() { return }
+  let listed = problems.take(MOST_LISTED).map(p => if p.char_count() > LONGEST_PROBLEM { "${p.chars().take(LONGEST_PROBLEM).join("")}..." } else { p })
+  if problems.len() > MOST_LISTED { listed.push("and ${problems.len() - MOST_LISTED} more") }
+  throw failed("${kind} refused, ${problems.len()} problem(s): ${listed.join("; ")}")
+}
+
+// ── the keys of streams
+
+const WITHHELD = "<withheld: a turn cannot read a stream channel. For a file's text call coder::read-file, or in a sandbox cat it with sandbox::exec>"
+/// The `access_key` of every handle of a stream in a value. The harness takes away the handles, but it does not look into texts.
+fn stream_keys(j: Json): String[] throws Never {
+  const inner = j ?> { Object(all) => all.values().flat_map(v => stream_keys(v)), List(all) => all.flat_map(v => stream_keys(v)), _ => [] }
+  const own = if j.get("channel_id").then(c => c.string()) == None { None } else { j.get("access_key").then(k => k.string()).filter(k => k != "") }
+  return [own].compact().concat(inner)
+}
+/// The longest key first, in one pass: a key inside another is not cut into pieces, and what is put in is not searched again.
+fn without_keys(text: String, keys: String[]): String {
+  if keys.is_empty() { return text }
+  const all = keys.unique().sorted_by(k => -k.len())
+  let out: String[] = []
+  let rest = text
+  while true {
+    let next: { at: Int, key: String }? = None
+    for key in all {
+      rest.index_of(key) ?> {
+        Some(at) => { if next.map(n => at < n.at).or(true) { next = Some({ at, key }) } }
+        None => {}
+      }
+    }
+    const found = next ?> { Some(n) => n, None => { return "${out.join("")}${rest}" } }
+    out.push(rest.slice(0, found.at))
+    out.push(WITHHELD)
+    rest = rest.slice(found.at + found.key.len(), rest.len())
+  }
+}
+
+test "the scope is the harness's alone" {
+  expect scoped_args("shell::exec", { fs_scope: { root: "/" }, c: 1 }, Some({ root: "/ws" })) == { fs_scope: { root: "/ws" }, c: 1 }
+  expect scoped_args("shell::exec", {}, None) throws Failed
+  expect scoped_args("mac::shell::exec", { fs_scope: {}, c: 1 }, Some({})) == { c: 1 }
+  expect scoped_args("state::set", { a: 1 }, Some({})) == { a: 1 }
+  expect !is_scoped("shell::filesystem::grant") && is_scoped("coder::search")
+}
+test "what says that there is no gate" {
+  expect !gate_seen("NOT_FOUND", "Function 'approval::gate' is not registered.")
+  expect gate_seen("NOT_FOUND", "Function 'approval::gate' is ambiguous")
+  expect gate_seen("FORBIDDEN", "no")
+  expect gate_seen("TIMEOUT", "info timed out") throws Failed
+}
+test "no key of a stream gets out" {
+  const v: Json = { body: { channel_id: "c", access_key: "abc" }, more: [{ channel_id: "d", access_key: "abcd" }, { access_key: "zz" }] }
+  const keys = stream_keys(v)
+  expect keys.set() == ["abc", "abcd"].set()
+  expect without_keys("1abcd2abc3", keys) == "1${WITHHELD}2${WITHHELD}3"
+}
+test "a refusal has an end" {
+  const why = refuse("pipe", (0..40).map(i => "x")) ?> { Ok(_) => "", Err(e) => e.message }
+  expect why.ends_with("x; and 8 more") && why.contains("pipe refused, 40 problem(s): x; ")
+}

@@ -1,0 +1,14 @@
+iii: v1
+name: provider-llamacpp
+language: iii
+edition: 1
+functions: provider::llamacpp
+license: Apache-2.0
+tags: [llm, llama.cpp, local, open-source, provider]
+description: llama.cpp server (llama-server) Chat Completions provider worker; implements provider::llamacpp::stream and provider::llamacpp::refresh_models behind llm-router.
+scripts:
+  build: iiic build .
+  start: ./build/provider-llamacpp
+dependencies:
+  state: "latest"
+  llm-router: "latest"

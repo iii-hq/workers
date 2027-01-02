@@ -1,0 +1,165 @@
+// What looks wrong with a screen. What the page itself tells is found here; what only shows once it is drawn is measured in the
+// browser by `measure.js`, in the same drawing as its picture.
+
+const MEASURE = embed("dist/measure.js")
+const TOOLS = embed("dist/tools.js")
+/// Raised with every change of what it finds: what an older one kept is measured again.
+const EDITION = 7
+/// From here a screen is a computer's, which has a pointer: a tablet lying down is 1180 wide, and under a finger.
+const COMPUTER = 1200
+/// Findings of one screen in an answer, and letters of what is said of one thing.
+const MOST_FINDINGS = 40
+const DETAIL = 400
+const WONT = " won't load: "
+
+enum FindingKind {
+  /// Its file can't be shown at all.
+  CantShow "trouble"
+  /// A script failed while the page was drawn.
+  ScriptError "script_error"
+  /// An address that gives nothing: only `assets/` and Google Fonts do.
+  NotLoaded "wont_load"
+  /// Too many letters, with its files in it, to be shown.
+  TooHeavy "too_heavy"
+  /// Goes past the frame of the screen.
+  Overflow "overflow"
+  /// Words cut off, and not by an ellipsis meant to be there.
+  CutText "cut_text"
+  /// Words drawn over other words.
+  TextOverText "text_over_text"
+  /// Something to press that something else is over.
+  Covered "covered"
+  /// Letters under 11 points.
+  SmallText "small_text"
+  /// Words too close in colour to what is behind them: under 4.5 to 1, or 3 to 1 for large ones.
+  LowContrast "low_contrast"
+  /// Something to press that is hard to hit: under 44 points on a phone, 32 on a computer.
+  SmallTarget "small_target"
+  /// A link to a screen that isn't here.
+  DeadLink "dead_link"
+}
+/// The worst first.
+const IN_ORDER = [CantShow, ScriptError, NotLoaded, TooHeavy, Overflow, CutText, TextOverText, Covered, SmallText, LowContrast, SmallTarget, DeadLink]
+/// One thing that looks wrong.
+type Finding = {
+  what: FindingKind,
+  /// In plain words: what, where and how much.
+  detail: String,
+  /// A CSS selector that finds it.
+  selector: String?,
+  /// Where it is on the screen, in points.
+  place: PlaceOn?,
+}
+type PlaceOn = { x: Float, y: Float, w: Float, h: Float }
+/// The report on one screen.
+type Checked = {
+  board: String,
+  title: String,
+  /// The worst first, 40 at most. Empty: nothing was found.
+  findings: Finding[],
+  /// Findings left out.
+  more: Int?,
+  /// What nobody can tell without looking: colours over a picture, or what the engine's browser has no way to check.
+  cant_tell: String[]?,
+  /// What is as it should be if you meant it: a page that goes on below the screen, a lower half with nothing in it.
+  remarks: String[]?,
+  /// Why it wasn't drawn and measured, when it wasn't.
+  why_not: String?,
+}
+/// What the script found, as it is kept beside the pictures too.
+type Measured = {
+  findings: Finding[],
+  /// The checks that this browser has no way to do.
+  missed: String[],
+  /// What the script couldn't tell.
+  unsure: String[],
+  /// What is wrong only if nobody meant it.
+  remarks: String[],
+  /// Findings it left out.
+  more: Int,
+  ..
+}
+/// What is under a point.
+type Under = {
+  /// A CSS selector that finds it.
+  selector: String,
+  /// The words in it.
+  text: String,
+  /// Its HTML, the beginning of it.
+  html: String,
+}
+
+/// An address, or what a script threw, is of the page's writing.
+fn finding(what: FindingKind, detail: String): Finding = Finding { what, detail: one_line(detail, DETAIL) }
+fn not_loaded(address: String, why: String): Finding = finding(NotLoaded, "${address}${WONT}${why}")
+fn weighs_too_much(w: Whole): String? {
+  if w.chars <= MOST_CHARS { return None }
+  const heaviest = w.weights.take(3).map(x => "${x.place} (${millions(x.chars, 1)} million${if x.times > 1 { ", ${x.times} times" } else { "" }})").join(", ")
+  return Some("with its files in it the page has ${millions(w.chars, 1)} million letters, and ${millions(MOST_CHARS, 0)} million is the most that can be shown. The heaviest: ${heaviest}")
+}
+fn millions(n: Int, places: Int): String = (float(n) / 1000000.0).text(places)
+
+/// What can be told without drawing the page.
+fn findings_of(c: Canvas, b: Board): Finding[] throws Refusal {
+  let found = [b.trouble.map(t => finding(CantShow, t))].compact()
+  if b.version == None || is_picture(b) { return found }
+  const w = whole_page(c.home, version_at(c, b.version.or(""))?)?
+  found = found.concat(w.wont_load.map(x => not_loaded(x.address, x.why))).concat([weighs_too_much(w).map(t => finding(TooHeavy, t))].compact())
+  const all = facts_of(c, b)?.map(f => links(f).unique()).or([])
+  // `#top` is in the page, and an address of the web is somewhere else.
+  const dead = all.filter(h => h != "" && !h.starts_with("#") && !has_scheme(h) && !h.starts_with("//") && leads_to(c, h) == None)
+  return found.concat(dead.map(h => finding(DeadLink, "a link goes to ${h}, and no screen here has that name")))
+}
+/// What the page told, with what was measured once it was drawn.
+fn checked_with(b: Board, told: Finding[], m: Measured?, why_not: String?): Checked {
+  // The page told of the same address already, and why.
+  const known = told.filter(f => f.what == NotLoaded).map(f => f.detail.before(WONT))
+  const new = m.map(x => x.findings).or([]).filter(f => !(f.what == NotLoaded && known.contains(f.detail.before(WONT))))
+  const all = told.concat(new).sorted_by(f => IN_ORDER.index_of(f.what).or(99))
+  const more = m.map(x => x.more).or(0) + max(all.len() - MOST_FINDINGS, 0)
+  return Checked {
+    board: b.id, title: b.title, findings: all.take(MOST_FINDINGS), more: if more == 0 { None } else { Some(more) },
+    cant_tell: some_of(m.map(x => x.missed.concat(x.unsure)).or([])), remarks: some_of(m.map(x => x.remarks).or([])), why_not,
+  }
+}
+
+type Point = { x: Float, y: Float }
+/// What is asked of the page: an expression, whose value comes back.
+fn measuring(w: Int, h: Int, grow: Bool, points: Point[]): String {
+  const ask: Json = { w, h, press: if w >= COMPUTER { 32 } else { 44 }, grow, points: points.map(p => [p.x * float(w), p.y * float(h)]) }
+  return "(${MEASURE})(${ask.text()}, ${TOOLS})"
+}
+type Answer = { found: Finding[], missed: String[], unsure: String[], remarks: String[], more: Int, under: Under?[], .. }
+/// Something that went wrong in the page while it was drawn.
+type PageError = { kind: String, text: String, line: Int?, .. }
+type Understood = { measured: Measured, under: Under?[] }
+/// What the page answered, with what went wrong while it was drawn. None when it answered something else. `lines`: the page drawn
+/// has the same lines as its file, so that a line of it can be told.
+fn understood(said: Json?, errors: PageError[], lines: Bool): Understood? {
+  const a = said.then(s => s.over({ missed: [], remarks: [] }).read<Answer>()) ?> { Some(a) => a, None => { return None } }
+  const failed = errors.map(e => if e.kind == "refused" { not_loaded(e.text, "the page asked for it, and it reaches nothing outside") } else { finding(ScriptError, "a script failed: ${e.text}${e.line.filter(n => lines).map(n => " (line ${n})").or("")}") })
+  // It ran in the page, which can have its own idea of what to answer.
+  const measured = Measured {
+    findings: failed.concat(a.found.map(f => Finding { ..f, detail: one_line(f.detail, DETAIL), selector: f.selector.map(s => one_line(s, DETAIL)) })),
+    missed: a.missed.map(s => one_line(s, DETAIL)), unsure: a.unsure.map(s => one_line(s, DETAIL)), remarks: a.remarks.map(s => one_line(s, DETAIL)), more: a.more,
+  }
+  return Some(Understood { measured, under: a.under.map(u => u.map(x => Under { ..x, selector: one_line(x.selector, DETAIL) })) })
+}
+type KeptReport = { edition: Int, measured: Measured, .. }
+fn report_text(m: Measured): String {
+  const j: Json = KeptReport { edition: EDITION, measured: m }
+  return j.text()
+}
+/// What was missed is looked for again: the browser may be another by now.
+fn report_from(b: Bytes): Measured? = json_of(b.text().or("")).then(j => j.read<KeptReport>()).filter(k => k.edition == EDITION && k.measured.missed.is_empty()).map(k => k.measured)
+
+test "what the page answers goes together with what it told" {
+  const said: Json = { found: [{ what: "small_text", detail: "a\nb", selector: ".x" }, { what: "wont_load", detail: "http://a won't load: no" }], unsure: ["u"], more: 2, under: [null, { selector: "p", text: "t", html: "<p>" }] }
+  const u = understood(Some(said), [PageError { kind: "error", text: "boom", line: 3 }], true)?
+  expect u.measured.findings.map(f => f.detail) == ["a script failed: boom (line 3)", "a b", "http://a won't load: no"]
+  expect u.under[1].map(x => x.selector) == Some("p")
+  const r = checked_with(new_board("cart", "Cart"), [not_loaded("http://a", "why")], Some(u.measured), None)
+  expect r.findings.map(f => f.what) == [ScriptError, NotLoaded, SmallText] && r.more == Some(2) && r.cant_tell == Some(["u"])
+  expect report_from(report_text(u.measured).bytes()) == Some(u.measured)
+  expect understood(Some("no"), [], false) == None
+}

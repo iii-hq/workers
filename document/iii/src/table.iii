@@ -1,0 +1,72 @@
+// A markdown table, in which only what would be markdown there is escaped.
+
+/// Nothing when no cell has content. Empty rows in the middle stay, because they say where the others were.
+fn table(rows: String[][], header: Bool): String {
+  const width = rows.map(r => content_width(r)).max().or(0)
+  if width == 0 { return "" }
+  const lines = rows.map(r => range(0, width).map(c => cell(r.get(c).or(""))))
+  // A table in markdown always has a first line for names. Without names it is empty.
+  const head = if header { lines[0] } else { range(0, width).map(_ => "") }
+  const body = if header { lines.slice(1, lines.len()) } else { lines }
+  return "${[head, range(0, width).map(_ => "---")].concat(body).map(l => line(l)).join("\n")}\n"
+}
+fn range(from: Int, to: Int): Int[] {
+  let out: Int[] = []
+  for i in from..to { out.push(i) }
+  return out
+}
+fn line(cells: String[]): String = "|${cells.map(c => " ${c} |").join("")}"
+fn cell(text: String): String = if text.matches(r"[\\`*_~\[<|&]") { escaped(text).trim() } else { text.trim() }
+
+fn escaped(text: String): String {
+  const all = text.chars()
+  // A mark that has no second one after it does nothing.
+  let last: Map<String, Int> = map()
+  for i in 0..all.len() { last.set(all[i], i) }
+  let out: String[] = []
+  for i in 0..all.len() {
+    const c = all[i]
+    const next = all.get(i + 1).or(" ")
+    const paired = last.get(if c == "[" { "]" } else { c }).or(-1) > i
+    const tight = next.trim() != ""
+    const must = c ?> {
+      "\\" | "|" => true
+      "`" | "[" => paired
+      "*" | "~" => tight && paired
+      "_" => tight && paired && !(i > 0 && in_word(all[i - 1]) && in_word(next))
+      "<" => next.matches("[A-Za-z/!?]")
+      _ => false
+    }
+    out.push(if must { "\\${c}" } else if c == "&" && is_entity(all, i + 1) { "&amp;" } else { c })
+  }
+  return out.join("")
+}
+fn in_word(c: String): Bool = c.matches(r"[\p{Alphabetic}\p{N}]")
+fn is_entity(all: String[], from: Int): Bool {
+  if all.get(from) == Some("#") { return true }
+  let i = from
+  while i < all.len() && all[i].matches("[A-Za-z0-9]") { i += 1 }
+  return i > from && all.get(i) == Some(";")
+}
+
+test "only what would be markdown is escaped" {
+  expect ["a|b", "2 * 3 * 4", "*x*", "snake_case_name", "_x_", "a `b` c", "[x] y", "[x", "a < b", "<br>", "R&D", "&amp;", "a\\b"].map(c => cell(c)) ==
+    ["a\\|b", "2 * 3 * 4", "\\*x*", "snake_case_name", "\\_x_", "a \\`b` c", "\\[x] y", "[x", "a < b", "\\<br>", "R&D", "&amp;amp;", "a\\\\b"]
+}
+test "a file of rows" {
+  expect csv_markdown("scenario,jobs_per_second\necho,21480\nfanout,2184\n".bytes()) == "| scenario | jobs_per_second |\n| --- | --- |\n| echo | 21480 |\n| fanout | 2184 |\n"
+  expect csv_markdown("1;\"2,5\"\r\n3;4\r\n;\r\n".bytes()) == "|  |  |\n| --- | --- |\n| 1 | 2,5 |\n| 3 | 4 |\n"
+  expect csv_markdown("\n\n".bytes()) == ""
+  // In UTF-16, and in Windows-1252.
+  expect csv_markdown("fffe78002c0079000a00e9002c003dd800de0a00".from_hex()?) == "| x | y |\n| --- | --- |\n| é | 😀 |\n"
+  expect csv_text("80e92c31".from_hex()?) == "€é,1"
+}
+test "quotes" {
+  expect records("a,\"b \"\"c\"\"\nd\"e,f\n,\n", 44, None) == [["a", "b \"c\"\nde", "f"], ["", ""]]
+  expect records("x\"y\",\"\"", 44, None) == [["x\"y\"", ""]]
+  expect records("a,", 44, None) == [["a", ""]]
+  expect delimiter_of("a;b;c\n\"1,5\";\"2,5\";x\n\"3,0\";y;z\n") == 59
+  expect delimiter_of("a;b;c\n\"${"line\n".repeat(30)}\";2;3\nx;y;z\n") == 59
+  expect delimiter_of("a\tb\n1\t2\n") == 9
+  expect clean("a\u{ad}b\u{200b}c\u{feff}d\u{a0}e\r\nf") == "abcd e f"
+}

@@ -1,0 +1,247 @@
+// What the iii app gets of Home's chat: what goes with each message, and what stands in the way of the next one.
+
+/// For what other workers say of the chat.
+const ASK_WITHIN = 3000
+/// For what a check asks, all of it at once: the screen waits for it. The harness gives each of its own 3 seconds.
+const CHECK_WITHIN = 3500
+/// For the models, when nobody asked for a check.
+const SOON = 1000
+const HARNESSES_WITHIN = 8000
+/// The approval worker's function that keeps "by itself" true where it runs, and one that it had before.
+const LET_THROUGH = "approval::let-through"
+const GATE = "approval::get-settings"
+
+/// What a `harness::send` of this chat has besides the message, its key and `options.metadata`. All of it goes with every message, and nothing of the app's own policy.
+type Send = {
+  session_id: String,
+  harness: String,
+  model: String?,
+  provider: String?,
+  /// Counts when the message creates the session.
+  session: Json,
+  /// What it is told, what it may do, and the effort.
+  options: Json,
+}
+/// The call that the app makes before the first message of a `session_id`, on an engine with approval-gate: by it the four lines do the asking, on a card with "Always allow this here", and not the approval-gate's mode before them.
+enum Gate by fields {
+  GateCall { function_id: String, payload: Json },
+  /// Its approval-gate is older and asks before every call.
+  GateOld { old: Bool },
+}
+/// Why the next message would fail, as far as it is known.
+type Problem = {
+  /// `harness_gone`, `sign_in`, `install`, `not_held`, `model_gone` or `no_model`.
+  code: String,
+  message: String,
+  /// `who`: choose another. `sign_in` and `install`: what the app has for the harness.
+  way_out: String,
+}
+/// Home's chat.
+type Chat = {
+  rev: Int,
+  /// The conversation. Its session is there from the first message on.
+  session_id: String,
+  /// Who runs it, with the model that the next message goes to.
+  who: Runner,
+  may: Lines,
+  talk: Talk,
+  send: Send,
+  /// How many functions the person always allows in this chat.
+  always: Int,
+  gate: Gate?,
+  problem: Problem?,
+  began_at: Int,
+  /// For the empty chat, of the view in front of the person: three, the last of which changes Home.
+  ideas: Idea[],
+}
+
+/// The model that a chat of iii goes on with. The first message writes it in its session, under `home`.
+type DefaultModel = { model: String, provider: String, options: Map<String, Json>?, .. }
+/// `default_model` of the Chat settings, `{ model: "<provider>::<id>", thinking_level }`, as a message says it.
+fn default_from(v: Json): DefaultModel? {
+  const m = field(v, "model").split_once("::")?
+  return Some({ model: m.after, provider: m.before, options: string_at(v, "thinking_level").map(e => effort_options(m.before, e)) })
+}
+/// An effort by its name, as the iii app's composer says it on a message.
+fn effort_options(provider: String, effort: String): Map<String, Json> {
+  let o: Map<String, Json> = map()
+  if ["off", "minimal", "low", "medium", "high", "xhigh"].contains(effort) { o.set("thinking_level", effort) }
+  effort ?> {
+    "off" => {}
+    "lowest" => o.set("reasoning", "lowest")
+    "default" => o.set("provider_options", {})
+    _ => {
+      let own: Map<String, Json> = map()
+      own.set(provider, { reasoning_effort: effort })
+      o.set("provider_options", json_map(own))
+    }
+  }
+  return o
+}
+
+/// What goes with every message of the chat, to the model of `who`.
+fn send_of(c: Choice, who: Runner): Send {
+  let options = who.options.or(map())
+  // A message that says no effort keeps the one of the message before.
+  if options.is_empty() { options.set("provider_options", {}) }
+  // The effort first: nothing of it takes the place of these two.
+  let functions = policy(c.may, c.rev)
+  if c.unheld { functions.set("unheld", true) }
+  options.set("system_prompt", told_to(who.harness, c.session_id))
+  options.set("functions", json_map(functions))
+  // It is "Home" whoever runs it: neither the harness nor an agent (Codex by the first message, Claude Code by the task) gives it
+  // another name.
+  let metadata_: Map<String, Json> = map()
+  metadata_.set("title_manual", true)
+  metadata_.set("surface", "home")
+  metadata_.set("home", { v: 1 })
+  who.model ?> {
+    Some(model) if who.provider != None => {
+      const provider = who.provider.or("")
+      // What the composer of Chats opens the conversation with.
+      metadata_.set("model", "${provider}::${model}")
+      metadata_.set("home", { v: 1, began: { provider, model, options: params_json(who.options) } })
+    }
+    _ => {}
+  }
+  options.get("thinking_level") ?> { Some(level) => metadata_.set("thinking_level", level), None => {} }
+  return { session_id: c.session_id, harness: who.harness, model: who.model, provider: who.provider, session: { title: "Home", kind: "user", metadata: metadata_ }, options: json_map(options) }
+}
+
+// ---- asking the others
+
+fn ask_other(id: String, ask: Json, within: Int): Answered {
+  const a: Json = call(id, ask) with { timeout: within } ?> { Ok(a) => a, Err(e) => { return Refused { code: e.code, message: e.message } } }
+  return Said(a)
+}
+enum Answered { Said(Json), Refused { code: String, message: String } }
+fn said_or_null(a: Answered): Json = a ?> { Said(j) => j, Refused { code, message } => null }
+
+/// The models of the harness that runs a chat, asked once: by the first to need them. `key`: of this look at the chat.
+type Models = { key: String, harness: String, within: Int }
+resource ModelRows = memory<Json[]>() aside
+fn model_rows(m: Models): Json[] {
+  using t = turn(m.key) then t.give()
+  ModelRows.get(m.key) ?> { Some(rows) => { return rows }, None => {} }
+  const rows = said_or_null(ask_other("harness::harnesses::models", { harness: m.harness }, m.within)).get("models").or([]).items()
+  ModelRows.set(m.key, rows)
+  return rows
+}
+/// Whether the harness has the model that a message would name. None: nobody could be asked. That is also what it says when the
+/// model's own provider lists nothing, whatever the others list.
+fn has_model(m: Models, model: String, provider: String?): Bool? {
+  const own = model_rows(m).filter(r => provider == None || string_at(r, "provider") == provider)
+  return if own.is_empty() { None } else { Some(own.any(r => field(r, "id") == model)) }
+}
+enum Listed { All(Seen_[]), NotListed { code: String, message: String } }
+fn list_harnesses(within: Int): Listed = ask_other("harness::harnesses::list", {}, within) ?> {
+  Said(a) => All(harnesses_of(a))
+  Refused { code, message } => NotListed { code, message }
+}
+/// The harnesses there are, as the "Who" screen says them.
+fn harnesses_now(): Harness[] throws No = list_harnesses(HARNESSES_WITHIN) ?> {
+  All(all) => all.map(h => h.shown)
+  NotListed { code, message } => throw no(HARNESS_UNAVAILABLE, "the harness worker does not answer: ${shown(code, message)}")
+}
+/// Whether the screen says of `harness` that nothing holds it to the lines. None: nobody can say, for its worker is away or
+/// starting.
+fn unheld_now(harness: String): Bool? = list_harnesses(HARNESSES_WITHIN) ?> {
+  All(all) => all.find(h => h.shown.id == harness).then(h => is_unheld(h.shown))
+  NotListed { code, message } => None
+}
+fn is_function(id: String): Bool = ask_other("engine::functions::info", { function_id: id }, ASK_WITHIN) ?> { Said(_) => true, _ => false }
+/// Only iii's own calls pass approval-gate.
+fn gate_of(c: Choice): Gate? {
+  if c.who.harness != III { return None }
+  const any = spawn is_function(GATE)
+  const new = is_function(LET_THROUGH)
+  const old = any.join()
+  if new { return Some(GateCall { function_id: LET_THROUGH, payload: { session_id: c.session_id, limits: true } }) }
+  return if old { Some(GateOld { old: true }) } else { None }
+}
+fn always_allowed(session_id: String): Int = said_or_null(ask_other("harness::limits::get", { session_id }, ASK_WITHIN)).get("always").or([]).items().len()
+
+/// The choice with all that others know of it. What does not answer is left out, and stops nobody from writing.
+fn chat_of(c: Choice, check: Bool): Chat {
+  const m = Models { key: uuid(), harness: c.who.harness, within: if check { CHECK_WITHIN } else { SOON } }
+  using key = m.key then ModelRows.delete(key)
+  const list = spawn listed_if(check)
+  const rows = spawn rows_if(m, check && (c.who.harness == III || c.who.model != None))
+  const always = spawn always_allowed(c.session_id)
+  const gate = spawn gate_of(c)
+  const running = runs_it(c, m)
+  const all = list.join()
+  const asked_ = rows.join()
+  let own = c
+  let problem = running.none
+  all ?> {
+    Some(l) => {
+      const holds = l ?> { All(hs) => hs.find(h => h.shown.id == running.who.harness).then(h => is_unheld(h.shown)) == Some(false), _ => false }
+      if c.unheld && holds { own = held_again(c) }
+      wrong_with(l, running.who, own.unheld, m) ?> { Some(p) => { problem = Some(p) }, None => {} }
+    }
+    None => {}
+  }
+  return { rev: own.rev, session_id: own.session_id, who: running.who, may: own.may, talk: own.talk, send: send_of(own, running.who), always: always.join(), gate: gate.join(), problem, began_at: own.began_at, ideas: [] }
+}
+fn listed_if(check: Bool): Listed? = if check { Some(list_harnesses(CHECK_WITHIN)) } else { None }
+fn rows_if(m: Models, wanted: Bool): Int = if wanted { model_rows(m).len() } else { 0 }
+/// The harness holds the lines again: the person's word was for before.
+fn held_again(c: Choice): Choice = change_chat(Held { harness: c.who.harness }) ?> {
+  Ok(own) if own.session_id == c.session_id && own.who == c.who => own
+  // Whoever changed more of it has told everybody to ask again.
+  _ => c
+}
+
+/// Who runs it, with the model that the next message goes to, or why there is none.
+fn runs_it(c: Choice, m: Models): { who: Runner, none: Problem? } {
+  if c.who.harness != III || c.who.model != None { return { who: c.who, none: None } }
+  return model_of(c.session_id, m) ?> {
+    Goes(d) => { who: { ..c.who, model: Some(d.model), provider: Some(d.provider), options: c.who.options ?> { Some(o) => Some(o), None => d.options } }, none: None }
+    NoneChosen => { who: c.who, none: Some({ code: "no_model", message: "Choose a model for Home's chat: this engine has none for new chats.", way_out: "who" }) }
+    NoAnswerOf(p) => { who: c.who, none: p }
+  }
+}
+enum ModelSaid { Goes(DefaultModel), NoneChosen, NoAnswerOf(Problem?) }
+/// The model of a chat of iii for which the person chose none: the one it began with, and for one that has not begun the one new
+/// chats start with. Where nobody can say whether it has, no message goes through either.
+///
+/// While that model is gone, it goes on with today's when that one is there: the person chose it too, and nothing would go through
+/// until another chat.
+fn model_of(session_id: String, m: Models): ModelSaid {
+  const settings = spawn ask_other("harness::chat-settings::get", {}, ASK_WITHIN)
+  const chat = said_or_null(ask_other("session::get", { session_id }, ASK_WITHIN))
+  const today = settings.join() ?> {
+    Said(s) => default_from(s.get("default_model").or(null)) ?> { Some(d) => Goes(d), None => NoneChosen }
+    Refused { code, message } => NoAnswerOf(if code == "function_not_found" { Some(no_harness()) } else { None })
+  }
+  const began = chat.get("meta").then(x => x.get("metadata")).then(x => x.get("home")).then(x => x.get("began")).then(b => b.read<DefaultModel>()) ?> { Some(b) => b, None => { return today } }
+  const other = today ?> { Goes(d) if d != began => d, _ => { return Goes(began) } }
+  const gone = has_model(m, began.model, Some(began.provider)) == Some(false) && has_model(m, other.model, Some(other.provider)) == Some(true)
+  return Goes(if gone { other } else { began })
+}
+fn no_harness(): Problem = { code: "harness_gone", message: "The harness worker is not running on this engine, and Home's chat needs it.", way_out: "who" }
+
+/// What stands in the way of the next message to `who`, whose model may be one that nobody chose: it fails just the same.
+fn wrong_with(list: Listed, who: Runner, unheld: Bool, m: Models): Problem? {
+  const all = list ?> { All(all) => all, NotListed { code, message } => { return if code == "function_not_found" { Some(no_harness()) } else { None } } }
+  const own = all.find(h => h.shown.id == who.harness) ?> {
+    Some(h) => h
+    None => { return Some({ code: "harness_gone", message: "${harness_name(who.harness)} is not on this engine now. Its worker may be stopped; or choose who runs Home's chat.", way_out: "who" }) }
+  }
+  const h = own.shown
+  const end = h.detail.map(d => ": ${d}").or(".")
+  h.state ?> {
+    "ready" => {}
+    "sign_in" => { return Some({ code: "sign_in", message: "${h.name} needs you to sign in${end}", way_out: "sign_in" }) }
+    "install" => { return Some({ code: "install", message: "${h.name} is not installed${end}", way_out: "install" }) }
+    _ => { return Some({ code: "harness_gone", message: "${h.name} cannot start yet${end}", way_out: "who" }) }
+  }
+  if is_unheld(h) == Some(true) && !unheld {
+    const what = own.lifted.map(why => "${why} Change that").or("Update its worker")
+    return Some({ code: "not_held", message: "Nothing holds ${h.name} to what this chat may do: what has to wait for your yes would not wait. ${what}, or choose it again if that is fine with you.", way_out: "who" })
+  }
+  const model = who.model?
+  if has_model(m, model, who.provider)? { return None }
+  return Some({ code: "model_gone", message: "${h.name} does not have the model ${model} now. Choose another.", way_out: "who" })
+}

@@ -1,0 +1,234 @@
+// The provider's own sign-in: who it is, renewing it in time, and signing in and out. The page in the console sees how that
+// goes, and never a token.
+
+/// Where a sign-in comes from: this provider, an `auth` worker, or the file of the Codex CLI.
+enum Source { Managed "managed", Vault "vault", Local "local" }
+type Held = { cred: Json, source: Source }
+
+/// What OpenAI gave in place of a token that it takes only once. It is kept here until it is stored, because asking again would
+/// lose the sign-in.
+type Unwritten = { expected: Session, next: Session }
+resource Renewed = memory<Unwritten>() aside
+/// A token of the vault or of the CLI that Codex refused. Nobody renews those here, so it counts as over until another one is there.
+resource RefusedToken = memory<String>() aside
+
+/// The sign-in as it can be used now. `rejected`: the token that Codex just refused, which is renewed once when it is still this
+/// one. Those who ask at the same time share what came of it.
+fn own_sign_in(rejected: String?): Held? throws Trouble {
+  using t = turn("renew") then t.give()
+  for i in 0..3 {
+    const stored = load_session()
+    const u = Renewed.get("")
+    if u != None && stored != None && stored.map(s => s.revision) == u.map(u => u.expected.revision) {
+      // A `state` that was away is no reason to ask OpenAI again.
+      const w = u ?> { Some(w) => w, None => continue }
+      const written = swap_session(Some(w.expected), w.next)
+      Renewed.delete("")
+      if !written { continue }
+      const c = w.next.credential ?> { Some(c) => c, None => continue }
+      if c.expires_at <= now_seconds() { throw is_over() }
+      return Some({ cred: credential_json(c), source: Managed })
+    }
+    Renewed.delete("")
+    const s = stored ?> { Some(s) => s, None => { return others_sign_in(rejected) } }
+    const c = s.credential ?> { Some(c) => c, None => { return None } }
+    if s.needs_login { throw is_over() }
+    if rejected != Some(c.access_token) && c.expires_at > now_seconds() + 60 { return Some({ cred: credential_json(c), source: Managed }) }
+    if c.refresh_token.or("") == "" { throw is_over() }
+    renewed_by_openai(c) ?> {
+      // The next round stores it, and then gives it.
+      Ok(fresh) => { Renewed.set("", { expected: s, next: connected_as(fresh, s.signed_in_ms) }) }
+      Err(Failed { f }) => {
+        if !ends_session(f) { throw as_trouble(f) }
+        const marked = swap_session(Some(s), Session { ..s, revision: uuid(), needs_login: true })
+        if marked { throw is_over() }
+      }
+    }
+  }
+  throw has_changed()
+}
+/// Nobody ever signed in here: the one of an `auth` worker, and then that of the CLI.
+fn others_sign_in(rejected: String?): Held? throws Trouble {
+  const others = of_others()
+  const h = others?
+  if ends_within(h.cred, 0) { throw is_over() }
+  const token = token_in(h.cred)
+  if token != None && rejected == token { RefusedToken.set("", token.or("")) }
+  if token != None && RefusedToken.get("") == token { throw was_rejected() }
+  return Some(h)
+}
+fn of_others(): Held? throws Trouble {
+  let v = vault_sign_in()
+  if v != None {
+    // Its worker renews it, when there is one.
+    const is_old = v.map(c => ends_within(c, 60)).or(false)
+    const renews = if is_old { is_there("oauth::openai-codex::refresh") } else { false }
+    if renews {
+      call("oauth::openai-codex::refresh", { provider: PROVIDER }) ?> { Ok(_) => {}, Err(_) => throw no_storage() }
+      v = from_vault()
+      if v == None { throw no_storage() }
+    }
+    return v.map(cred => ({ cred, source: Vault }))
+  }
+  return cli_sign_in().map(cred => ({ cred, source: Local }))
+}
+fn vault_sign_in(): Json? throws Trouble {
+  const there = is_there("auth::get_token")
+  return if there { from_vault() } else { None }
+}
+fn from_vault(): Json? throws Trouble = call("auth::get_token", { provider: PROVIDER }) ?> { Ok(v) => Some(v).filter(v => v != null), Err(_) => throw no_storage() }
+/// Whether some worker of this namespace has it. A call of one that is not there would stand as a failure in every trace.
+fn is_there(id: String): Bool throws Trouble {
+  const said = call("engine::functions::list", { prefix: "${id.before("::")}::" }) ?> { Ok(v) => v, Err(_) => throw no_storage() }
+  const own = env("III_NAMESPACE").filter(n => n.trim() != "").or("default")
+  const rows = said ?> { List(l) => l, _ => said.get("functions").or(said.get("items").or(null)).items() }
+  return rows.any(r => [r.get("function_id"), r.get("id"), r.get("name")].compact().first() == Some(id) && r.get("namespace").then(n => n.string()).map(n => n == own).or(true))
+}
+
+/// What the provider has of its own, as it is stored. Nothing is renewed.
+enum Stored {
+  Own { session: Session }
+  /// Nobody ever signed in here, and an `auth` worker has one.
+  InVault { cred: Json }
+  Nobody
+}
+fn stored(): Stored throws Trouble {
+  const own = load_session()
+  own ?> { Some(session) => { return Own { session } }, None => {} }
+  const other = vault_sign_in()
+  return other ?> { Some(cred) => InVault { cred }, None => Nobody }
+}
+
+// ── signing in
+
+enum LoginStatus { Pending "pending", LoggedIn "ok", CodeExpired "expired", Canceled "canceled", LoginFailed "error" }
+type Login = {
+  login_id: String,
+  verification_uri: String,
+  user_code: String,
+  /// Unix timestamp in seconds.
+  expires_at: Int,
+  /// Seconds between status requests from the UI.
+  interval: Int,
+}
+type LoginError = { code: String, message: String }
+/// One at a time: another one takes its place.
+type Attempt = { login: Login, status: LoginStatus, error: LoginError? }
+resource Attempts = memory<Attempt>() aside
+fn attempt(login_id: String): Attempt? = Attempts.get("").filter(a => a.login.login_id == login_id)
+fn ends(login_id: String, status: LoginStatus, error: LoginError? = None) {
+  attempt(login_id).filter(a => a.status == Pending) ?> { Some(a) => { Attempts.set("", Attempt { ..a, status, error }) }, None => {} }
+}
+fn stop_attempt() { Attempts.get("") ?> { Some(a) => ends(a.login.login_id, Canceled), None => {} } }
+fn is_pending(login_id: String): Bool = attempt(login_id).map(a => a.status == Pending).or(false)
+
+/// Start a ChatGPT device-code login. Returns the verification URL and one-time user code; the provider completes and saves the session in the background.
+export fn login_start as "login::start"(): Login metadata { internal: true } throws Refusal = begin_login() ?> { Ok(l) => l, Err(Stuck { what, text }) => throw for_caller(what, text) }
+fn begin_login(): Login throws Trouble {
+  using t = turn("login") then t.give()
+  // It ends here when what comes of it could not be kept.
+  load_session()
+  stop_attempt()
+  const d = start_device() ?> { Ok(d) => d, Err(Failed { f }) => throw as_trouble(f) }
+  const login = Login { login_id: uuid(), verification_uri: d.verification_uri, user_code: d.user_code, expires_at: d.expires_at, interval: max(d.interval, 1) }
+  Attempts.set("", { login, status: Pending })
+  finish_login(login.login_id, d) with { wait: false }
+  return login
+}
+/// Asks until the person has typed the code, and stores who that is.
+fn finish_login(login_id: String, d: Device) {
+  let wait = max(d.interval, 1)
+  while true {
+    const left = d.expires_at - now_seconds()
+    sleep(max(min(wait, left), 0) * 1000)
+    if !is_pending(login_id) { return }
+    if d.expires_at <= now_seconds() { ends(login_id, CodeExpired); return }
+    poll_device(d) ?> {
+      Ok(NotYet { after }) => { wait = max(max(after, d.interval), 1) }
+      Ok(SignedIn { credential }) => { keep_login(login_id, credential); return }
+      Err(Failed { f }) => {
+        // The code ran out while it was asked.
+        if d.expires_at <= now_seconds() { ends(login_id, CodeExpired); return }
+        if f.final { ends(login_id, LoginFailed, Some({ code: f.what, message: f.text })); return }
+        wait = max(max(f.after.or(min(wait * 2, 30)), d.interval), 1)
+      }
+    }
+  }
+}
+fn keep_login(login_id: String, c: Credential) {
+  using t = turn("login") then t.give()
+  // It was cancelled, or another one or a logout came first.
+  if !is_pending(login_id) { return }
+  const next = connected_as(c, Some(now()))
+  put_in_place(Some(next)) ?> {
+    Ok(_) => {
+      ends(login_id, LoggedIn)
+      list_again() with { wait: false }
+    }
+    Err(Stuck { what, text }) => ends(login_id, LoginFailed, Some({ code: what, message: text }))
+  }
+}
+/// Whatever is there. The one of before can be renewed meanwhile, which is no reason to lose the new one. None: nobody is
+/// signed in any more.
+fn put_in_place(next: Session?) throws Trouble {
+  for i in 0..3 {
+    const old = load_session()
+    const done = swap_session(old, next.or(logged_out(old.then(s => s.signed_in_ms))))
+    if done { return }
+  }
+  throw has_changed()
+}
+
+/// Read a device login attempt's status without exposing OAuth tokens.
+export fn login_poll as "login::poll"(login_id: String, ..): { status: LoginStatus, error: LoginError? } metadata { internal: true } =
+  attempt(login_id) ?> { Some(a) => { status: a.status, error: a.error }, None => { status: Canceled } }
+
+/// Cancel a pending device login. Does not disconnect the current account.
+export fn login_cancel as "login::cancel"(login_id: String, ..): { ok: Bool } metadata { internal: true } {
+  using t = turn("login") then t.give()
+  ends(login_id, Canceled)
+  return { ok: true }
+}
+
+/// Disconnect this provider, cancel pending login, and persistently disable automatic use of legacy credentials. Does not sign out the Codex CLI.
+export fn auth_logout as "auth::logout"(): { ok: Bool } metadata { internal: true } throws Refusal {
+  using t = turn("login") then t.give()
+  stop_attempt()
+  put_in_place(None) ?> { Ok(_) => {}, Err(Stuck { what, text }) => throw for_caller(what, text) }
+  return { ok: true }
+}
+
+enum AuthStatus { SignedOut "signed_out", Authenticated "authenticated", Over "expired" }
+type AuthState = {
+  status: AuthStatus,
+  source: Source?,
+  account_id: String?,
+  /// The ChatGPT account's email, read from its tokens.
+  email: String?,
+  /// The ChatGPT plan (`plus`, `pro`, `team`, …).
+  plan: String?,
+  login: Login?,
+}
+fn state_of(status: AuthStatus, h: Held?): AuthState {
+  const p = h.map(h => person_of(h.cred)).or({})
+  return { status, source: h.map(h => h.source), account_id: p.account, email: p.email, plan: p.plan }
+}
+
+/// Read this provider's own Codex sign-in: status, credential source, account id, email, plan, and any pending login. Chats run on the default account, which may be another person's. Never returns tokens.
+export fn auth_status as "auth::status"(): AuthState metadata { internal: true } throws Refusal {
+  const s = own_state() ?> { Ok(s) => s, Err(Stuck { what, text }) => throw for_caller(what, text) }
+  return AuthState { ..s, login: Attempts.get("").filter(a => a.status == Pending).map(a => a.login) }
+}
+fn own_state(): AuthState throws Trouble = own_sign_in(None) ?> {
+  Ok(Some(h)) => state_of(Authenticated, Some(h))
+  Ok(None) => state_of(SignedOut, None)
+  Err(Stuck { what, text }) => if what == "auth_expired" { state_when_over() } else { throw Stuck { what, text } }
+}
+fn state_when_over(): AuthState throws Trouble {
+  const own = load_session()
+  const s = own ?> { Some(s) => s, None => { return state_of(Over, of_others()) } }
+  const c = s.credential ?> { Some(c) => c, None => { return state_of(SignedOut, None) } }
+  // Somebody else renewed it in the meantime.
+  const good = !s.needs_login && c.expires_at > now_seconds() + 60
+  return state_of(if good { Authenticated } else { Over }, Some({ cred: credential_json(c), source: Managed }))
+}

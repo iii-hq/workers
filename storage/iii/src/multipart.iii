@@ -1,0 +1,82 @@
+// Uploads in parts that a client sends to the provider itself, over URLs signed here.
+
+/// What the answers of a provider prove, and not which version of this worker that is.
+const S3_CONTRACT = "sha256-composite-v2-list-optional"
+/// R2 has no SHA-256 of parts: the signed hash binds each part, and the object's ETag is the MD5 of the MD5s of its parts.
+const R2_CONTRACT = "sha256-payload-etag-v1"
+const NO_PARTS = "multipart unsupported"
+
+type Part = { part_number: Natural, size: Natural, etag: String, checksum_sha256: String }
+
+fn is_text(s: String): Bool = s.trim() != "" && !has_control(s)
+fn is_part_number(n: Int): Bool = n >= 1 && n <= 10000
+fn check_upload(key: String, upload_id: String): Unit throws StorageError { check_key(key); if !is_text(upload_id) { throw config_error("invalid upload_id") } }
+/// The bucket at S3 or R2. The others can not do this.
+fn in_parts(b: Backend, bucket: String, key: String): S3Bucket throws StorageError = b ?> { InS3 { b: s } => s, other => throw for_caller(Unsupported { reason: NO_PARTS }, provider_of(other), bucket, key) }
+
+/// Open a multipart upload whose parts the client sends to the provider itself. S3 and R2 only.
+export fn create_multipart_upload as "createMultipartUpload"(bucket: String, key: String, content_type: String, metadata: Map<String, String>): { upload_id: String } throws StorageError {
+  check_key(key)
+  if !is_text(content_type) || metadata.entries().any(m => !is_text(m.key) || has_control(m.value)) { throw config_error("invalid content type or metadata") }
+  const b = in_parts(writable_of(bucket), bucket, key)
+  return create_upload(b, key, content_type, metadata) ?> { Ok(id) => { upload_id: id }, Err(Trouble { fault }) => throw for_caller(fault, b.provider, bucket, key) }
+}
+/// Issue a short-lived URL for one part of a multipart upload, good only for bytes with this size and SHA-256 (base64). Send the `headers` of the answer with it.
+export fn presign_upload_part as "presignUploadPart"(bucket: String, key: String, upload_id: String, part_number: Natural, size: Natural, checksum_sha256: String, expires_in_seconds: Natural): Signed throws StorageError {
+  check_upload(key, upload_id)
+  if !is_part_number(part_number) || size == 0 || !is_sha256(checksum_sha256) || expires_in_seconds < 1 || expires_in_seconds > 600 { throw config_error("invalid part or expiry") }
+  const b = in_parts(writable_of(bucket), bucket, key)
+  return sign_part(b, key, upload_id, part_number, size, checksum_sha256, expires_in_seconds) ?> { Ok(s) => s, Err(Trouble { fault }) => throw for_caller(fault, b.provider, bucket, key) }
+}
+/// List the parts that the provider holds of a multipart upload.
+export fn list_multipart_parts as "listMultipartParts"(bucket: String, key: String, upload_id: String): { parts: ShownPart[] } throws StorageError {
+  check_upload(key, upload_id)
+  const b = in_parts(backend_of(bucket), bucket, key)
+  const parts = list_parts(b, key, upload_id) ?> { Ok(p) => p, Err(Trouble { fault }) => throw for_caller(fault, b.provider, bucket, key) }
+  const fits = parts.all(p => is_part_number(p.part_number) && p.size > 0 && is_text(p.etag) && p.checksum_sha256.map(c => is_sha256(c)).or(true))
+  const in_order = parts.zip(parts.skip(1)).all(p => p.left.part_number < p.right.part_number)
+  if !fits || !in_order { throw config_error("provider returned invalid parts") }
+  return { parts }
+}
+/// Make the parts of a multipart upload the object. It never replaces one that is there.
+export fn complete_multipart_upload as "completeMultipartUpload"(
+  bucket: String,
+  key: String,
+  upload_id: String,
+  parts: Part[],
+  /// `"*"`: completion onto a taken key fails with `OBJECT_EXISTS`. Completion is always create-only (the provider refuses a taken key either way); without this field that refusal keeps its historical `PROVIDER_ERROR` / `PreconditionFailed` form.
+  if_none_match: IfNoneMatch?,
+): {
+  etag: String,
+  /// Absent on R2, which keeps no SHA-256: there the ETag is the object's evidence.
+  checksum_sha256: String?,
+  checksum_type: String?,
+} throws StorageError {
+  check_upload(key, upload_id)
+  const fits = parts.len() > 0 && parts.indexed().all(p => p.value.part_number == p.index + 1 && is_part_number(p.value.part_number) && p.value.size > 0 && is_text(p.value.etag) && is_sha256(p.value.checksum_sha256))
+  if !fits { throw config_error("invalid multipart manifest") }
+  const b = in_parts(writable_of(bucket), bucket, key)
+  const sends = parts.map(p => Sent { number: p.part_number, etag: p.etag, checksum: Some(p.checksum_sha256) })
+  const c = complete_upload(b, key, upload_id, sends, if_none_match != None) ?> { Ok(c) => c, Err(Trouble { fault }) => throw for_caller(fault, b.provider, bucket, key) }
+  if !is_text(c.etag) || !is_proven(c, parts.len(), is_r2(b)) { throw config_error("invalid composite integrity") }
+  return { etag: c.etag, checksum_sha256: c.checksum_sha256, checksum_type: c.checksum_type }
+}
+fn is_proven(c: Completed, parts: Int, r2: Bool): Bool = c.checksum_sha256 ?> {
+  Some(sum) => c.checksum_type == Some("COMPOSITE") && is_composite(sum, None, Some(parts))
+  None => r2 && c.etag.replace("\"", "").matches(r"^[0-9a-fA-F]{32}-\d+$") && c.etag.replace("\"", "").ends_with("-${parts}")
+}
+/// Give a multipart upload up. Its parts are removed.
+export fn abort_multipart_upload as "abortMultipartUpload"(bucket: String, key: String, upload_id: String): { aborted: Bool } throws StorageError {
+  check_upload(key, upload_id)
+  const b = in_parts(backend_of(bucket), bucket, key)
+  const a = heard(b, s3_call("DELETE", key, upload_query(upload_id), [])) ?> { Ok(a) => a, Err(Trouble { fault }) => throw for_caller(fault, b.provider, bucket, key) }
+  if is_refused(a) && s3_code(a) != "NoSuchUpload" { throw for_caller(s3_fault(a), b.provider, bucket, key) }
+  return { aborted: true }
+}
+/// Read the configured bucket's multipart wire contract after a successful bucket HEAD; no object bodies or writes.
+export fn multipart_capabilities as "multipartCapabilities"(bucket: String): { provider: String, contract: Json } throws StorageError {
+  const b = backend_of(bucket)
+  const s = b ?> { InS3 { b: s } => s, other => { return { provider: provider_of(other), contract: null } } }
+  head_bucket(s) ?> { Ok(_) => {}, Err(Trouble { fault }) => throw for_caller(fault, s.provider, bucket, "") }
+  return { provider: s.provider, contract: if is_r2(s) { R2_CONTRACT } else { S3_CONTRACT } }
+}

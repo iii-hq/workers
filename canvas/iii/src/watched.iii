@@ -1,0 +1,166 @@
+// What is open on each canvas, known without going to its folder: who looks after the rounds asks every two seconds.
+
+/// What was heard of a conversation is taken as true for this long.
+const FRESH = 90000
+/// When a person should be told that no answer came, when they should know that their agent is at something else, and when a round
+/// stands still.
+const UNREAD_FOR = 120000
+const ELSEWHERE = 600000
+const STILL = 900000
+
+/// What a conversation is doing.
+enum Talk {
+  /// Nobody can tell.
+  Unknown "unknown"
+  /// It is in the middle of a turn.
+  Busy "busy"
+  /// Its turn ended, and it waits for the person.
+  Idle "idle"
+  /// There is no such conversation any more.
+  Ended "gone"
+}
+/// It writes nothing by itself any more.
+fn has_ended(t: Talk): Bool = t == Idle || t == Ended
+/// How the conversations of a canvas are: the one that hears the notes, since when that one is busy, and the one that draws the open
+/// round.
+type Heard = { agent: Talk, busy_since: Int?, drawer: Talk }
+fn unheard(): Heard = Heard { agent: Unknown, drawer: Unknown }
+
+/// A canvas on which something is going on.
+type OpenOne = {
+  canvas_id: String,
+  agent: String?,
+  agent_title: String?,
+  /// A conversation that draws here and isn't the one that hears the notes.
+  stranger: String?,
+  drawing: OpenDrawing?,
+  unread: OpenNotes?,
+}
+type OpenDrawing = {
+  round: Int,
+  /// Somebody said that it began, and will say that it ends.
+  announced: Bool,
+  session: String?,
+  last_sign: Int,
+}
+type OpenNotes = {
+  round: Int,
+  sent_at: Int,
+  /// Since when nothing else is in their way.
+  since: Int,
+  told_at: Int?,
+  reminded: Bool,
+}
+fn is_quiet(o: OpenOne): Bool = o.drawing == None && o.unread == None && o.stranger == None
+type Row = { open: OpenOne, heard: Heard, at: Int }
+resource Opened = memory<Row>()
+
+fn open_now(c: Canvas): OpenOne {
+  const agent = c.file.agent.map(a => a.session_id)
+  return OpenOne {
+    canvas_id: c.home,
+    agent,
+    agent_title: c.file.agent.then(a => a.title),
+    stranger: c.hand.filter(h => Some(h) != agent),
+    drawing: drawing(c).map(r => OpenDrawing { round: r.n, announced: r.kind != Unannounced, session: if r.session == None { agent } else { r.session }, last_sign: last_sign(r) }),
+    unread: unread(c).map(r => OpenNotes { round: r.n, sent_at: r.created_at, since: r.free_at.or(r.created_at), told_at: r.told_at, reminded: r.reminded_at != None }),
+  }
+}
+/// What is known of the conversations of a canvas now.
+fn heard_of(id: String): Heard = Opened.get(id).filter(r => now() - r.at < FRESH).map(r => r.heard).or(unheard())
+/// Remembers what is open on a canvas, each time somebody leaves it.
+fn leave(c: Canvas): Unit {
+  const row = Opened.get(c.home)
+  let open = open_now(c)
+  if open.stranger == None { open.stranger = row.then(r => r.open.stranger).filter(s => Some(s) != open.agent) }
+  if is_quiet(open) { return forget(c.home) }
+  // What was heard of other conversations counts no more.
+  const same = row.filter(r => r.open.agent == open.agent)
+  Opened.set(c.home, Row { open, heard: same.map(r => r.heard).or(unheard()), at: same.map(r => r.at).or(0) })
+}
+fn forget(id: String): Unit { const gone = Opened.delete(id) }
+fn open_ones(): OpenOne[] = Opened.keys().sorted().map(id => Opened.get(id)).compact().map(r => r.open)
+/// Says how the conversations of a canvas are.
+fn hear(id: String, heard: Heard): Unit { Opened.get(id) ?> { Some(r) => { Opened.set(id, Row { ..r, heard, at: now() }) }, None => {} } }
+/// The one who draws on a canvas was looked at: there is no more to do about it.
+fn judged(id: String): Unit {
+  const r = Opened.get(id) ?> { Some(r) => r, None => { return } }
+  const open = OpenOne { ..r.open, stranger: None }
+  if is_quiet(open) { forget(id) } else { Opened.set(id, Row { ..r, open }) }
+}
+
+/// Why nothing comes of a round for now.
+enum Trouble {
+  /// Nobody has the canvas.
+  NoAgent
+  /// Who had it is no more.
+  AgentGone
+  /// It was told, and didn't read.
+  NotRead
+  /// It is busy with something else, at least since then.
+  Elsewhere { since: Int }
+  /// Who was drawing is no more.
+  DrawerGone
+  /// Who was drawing stopped, and didn't say so.
+  StoppedQuietly
+}
+/// In a sentence for the person.
+fn trouble_words(t: Trouble, at: Int): String = t ?> {
+  NoAgent => "No agent has this canvas. Give it to one."
+  AgentGone => "The conversation that had this canvas is gone. Give it to another agent."
+  NotRead => "Its agent was told, and didn't read the notes."
+  Elsewhere(since) => "Its agent has been busy with something else for ${how_long(at - since)}. It reads the notes when that ends."
+  DrawerGone => "The conversation that was drawing is gone. Give the canvas to another agent."
+  StoppedQuietly => "Its agent stopped and didn't say that it ended."
+}
+fn busy_since(t: Trouble?): Int? = t ?> { Some(Elsewhere(since)) => Some(since), _ => None }
+fn how_long(ms: Int): String {
+  const minutes = ms / MINUTE
+  return if minutes < 60 { several(max(minutes, 1), "minute") } else if minutes < 2880 { several(minutes / 60, "hour") } else { several(minutes / 1440, "day") }
+}
+fn several(n: Int, what: String): String = if n == 1 { "1 ${what}" } else { "${n} ${what}s" }
+/// What tells whether a round got stuck.
+type Watch = { now: Int, heard: Heard, has_agent: Bool, drawing: Bool }
+fn watch_of(c: Canvas): Watch = Watch { now: c.now, heard: c.heard, has_agent: c.file.agent != None, drawing: drawing(c) != None }
+/// Notes sent, and not read since then.
+fn trouble_of_sent(w: Watch, since: Int): Trouble? {
+  const late = w.now - since
+  return w.heard.agent ?> {
+    Ended => Some(AgentGone)
+    // It draws the round before, and that is no other thing.
+    _ if w.drawing => None
+    // It reads them when it ends what it does: nothing is lost, and the person may still want to know what they wait for.
+    Busy => if late > ELSEWHERE { Some(Elsewhere { since: w.heard.busy_since.or(since) }) } else { None }
+    _ if late <= UNREAD_FOR => None
+    _ => Some(if w.has_agent { NotRead } else { NoAgent })
+  }
+}
+fn trouble_of_drawing(w: Watch, sign: Int): Trouble? = w.heard.drawer ?> {
+  Ended => Some(DrawerGone)
+  Busy => None
+  _ => if w.now - sign > STILL { Some(StoppedQuietly) } else { None }
+}
+/// Why the person has no answer yet, once it is time to say so.
+fn trouble_of(r: Round, w: Watch): Trouble? = r.status ?> {
+  Sent => trouble_of_sent(w, r.told_at.or(r.created_at))
+  Drawing => trouble_of_drawing(w, last_sign(r))
+  _ => None
+}
+type RoundTrouble = { round: Int, trouble: Trouble? }
+/// The same for each round that is open, without going to its folder.
+fn troubles(o: OpenOne, heard: Heard, at: Int): RoundTrouble[] {
+  const w = Watch { now: at, heard, has_agent: o.agent != None, drawing: o.drawing != None }
+  const first = o.drawing.map(d => RoundTrouble { round: d.round, trouble: trouble_of_drawing(w, d.last_sign) })
+  const second = o.unread.filter(u => o.drawing.map(d => d.round) != Some(u.round)).map(u => RoundTrouble { round: u.round, trouble: trouble_of_sent(w, u.told_at.or(u.sent_at)) })
+  return [first, second].compact()
+}
+
+test "a person hears why no answer comes" {
+  const w = Watch { now: 1000000, heard: unheard(), has_agent: true, drawing: false }
+  expect trouble_of_sent(w, 900000) == None
+  expect trouble_of_sent(w, 1000000 - UNREAD_FOR - 1) == Some(NotRead)
+  expect trouble_of_sent(Watch { ..w, has_agent: false }, 0) == Some(NoAgent)
+  expect trouble_of_sent(Watch { ..w, drawing: true }, 0) == None
+  expect trouble_of_sent(Watch { ..w, heard: Heard { agent: Busy, busy_since: 5, drawer: Unknown } }, 0) == Some(Elsewhere { since: 5 })
+  expect how_long(61 * MINUTE) == "1 hour" && how_long(3 * DAY) == "3 days"
+}

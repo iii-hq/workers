@@ -1,0 +1,17 @@
+// The native app of this worker. It is built from `native-ui/`.
+
+const NATIVE = embed("dist/native.js")
+const WIDGETS = embed("dist/native.widgets.json")
+
+enum ScreenError {
+  UnknownNative "UNKNOWN_NATIVE_UI_ASSET" { path: String } says "'${path}' is not this worker's native ui bundle (expected 'queue/native.js')"
+}
+fn native_ui(path: String): { content: String, hash: String, size: Int } {
+  if path != "queue/native.js" { throw UnknownNative { path } }
+  return { content: NATIVE, hash: NATIVE.sha256().hex(), size: NATIVE.len() }
+}
+fn show_screens() {
+  const app: Json = { title: "Queue", icon: "layers", blurb: "What gave up and why, put back in a tap, and how fast the rest moves." }
+  const bundle: Json = { path: "queue/native.js", hash: NATIVE.sha256().hex(), size: NATIVE.len() }
+  offer(native_ui, "queue::native-ui", about: "Serve the queue worker's native app bundle for the iii app.", metadata: { internal: true, native_ui: { v: 1, app, bundle, catalog: 6, dev: false, widgets: WIDGETS.json().or([]) } })
+}

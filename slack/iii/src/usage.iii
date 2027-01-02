@@ -1,0 +1,117 @@
+// Who used the bot, how much, and at what cost: a record for each day, in the `state` worker.
+
+/// The harness reads the whole conversation to answer.
+const METRICS_WITHIN = 30000
+const MOST_DAYS = 366
+
+type Counters = {
+  /// Times the bot worked on something the person asked.
+  turns: Int,
+  /// Read, written and cached, all together.
+  tokens: Int,
+  /// Of the models iii has a price for.
+  cost_usd: Float,
+  /// Tokens of the other models, not in `cost_usd`.
+  unpriced_tokens: Int?,
+}
+type Person = {
+  /// Slack user id.
+  user: String,
+  /// Times the bot worked on something the person asked.
+  turns: Int,
+  /// Read, written and cached, all together.
+  tokens: Int,
+  /// Of the models iii has a price for.
+  cost_usd: Float,
+  /// Tokens of the other models, not in `cost_usd`.
+  unpriced_tokens: Int?,
+}
+const NOTHING = Counters { turns: 0, tokens: 0, cost_usd: 0.0 }
+fn sum_of(a: Counters, b: Counters): Counters = { turns: a.turns + b.turns, tokens: a.tokens + b.tokens, cost_usd: a.cost_usd + b.cost_usd, unpriced_tokens: unless_zero(a.unpriced_tokens.or(0) + b.unpriced_tokens.or(0)) }
+fn unless_zero(n: Int): Int? = if n == 0 { None } else { Some(n) }
+/// As it is stored: a record of an older version can lack a field.
+type Stored = { turns: Int?, tokens: Int?, cost_usd: Float?, unpriced_tokens: Int?, .. }
+fn counters(s: Stored): Counters = { turns: s.turns.or(0), tokens: s.tokens.or(0), cost_usd: s.cost_usd.or(0.0), unpriced_tokens: unless_zero(s.unpriced_tokens.or(0)) }
+
+fn day_number(): Int = now() / 86400000
+/// What people used on a day, by their Slack id. A record that can not be read is an error, for what is written back would lose
+/// it.
+fn usage_of(day: Int): Map<String, Counters> throws Failed {
+  const key = "usage:${day}"
+  const v = state_get(key)
+  if v == null { return map() }
+  return v.read<Map<String, Stored>>() ?> { Some(all) => all.map_values(s => counters(s)), None => throw Failed { why: "${key}: it is no record of a day" } }
+}
+
+/// A turn of this session is over. `asked`: the message that started it, which a sub-agent's turn and one of a timer do not
+/// have.
+fn count_usage(session_id: String, asked: Asked?) throws Failed {
+  const r = root_target(session_id) ?> { Some(r) => r, None => { return } }
+  // For a sub-agent: who asked what its conversation works on.
+  const working = Turns.get(r.session_id).then(t => AskedBy.get(t.turn_id)).map(a => a.user)
+  const user = asked.map(a => a.user) ?> { Some(u) => u, None => working ?> { Some(u) => u, None => r.target.recipient_user_id ?> { Some(u) => u, None => { return } } } }
+  using t = turn("usage") then t.give()
+  const spent = spent_by(r.session_id)
+  const key = "usage-seen:${r.session_id}"
+  const before = state_get(key)
+  const seen = if before != null { counters(before.read<Stored>() ?> { Some(s) => s, None => throw Failed { why: "${key}: it is no record of a use" } }) } else {
+    asked ?> {
+      // A conversation that began before anything was counted counts from here on.
+      Some(a) => if a.new { NOTHING } else { spent }
+      // The message that says which of the two it is has no answer yet.
+      None => { return }
+    }
+  }
+  const day = day_number()
+  let all = usage_of(day)
+  const more = Counters {
+    turns: if asked != None { 1 } else { 0 },
+    tokens: max(spent.tokens - seen.tokens, 0),
+    cost_usd: max(spent.cost_usd - seen.cost_usd, 0.0),
+    unpriced_tokens: unless_zero(max(spent.unpriced_tokens.or(0) - seen.unpriced_tokens.or(0), 0)),
+  }
+  all.update(user, NOTHING, c => sum_of(c, more))
+  state_set("usage:${day}", all)
+  state_set(key, spent)
+}
+/// What a conversation used since it began.
+fn spent_by(session_id: String): Counters throws Failed {
+  const a: Json = call("harness::metrics", { root_session_id: session_id, omit_context: true, omit_traces: true }) with { timeout: METRICS_WITHIN } ?> { Ok(v) => v, Err(e) => throw Failed { why: shown(e.code, e.message) } }
+  // By model: the total has no cost at all once one model has no price.
+  return a.get("totals").then(t => t.get("by_model")).or([]).items().map(m => used(m)).fold(NOTHING, (x, y) => sum_of(x, y))
+}
+fn used(model: Json): Counters {
+  const tokens = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"].map(k => model.get(k).then(n => n.int()).or(0)).sum()
+  const cost = model.get("cost_usd").then(c => c.float())
+  return { turns: 0, tokens, cost_usd: cost.or(0.0), unpriced_tokens: if cost == None { unless_zero(tokens) } else { None } }
+}
+
+/// Who used the bot in Slack, how much and at what cost, the most expensive first. Counts from the first turn after this was installed.
+export fn usage(
+  /// How many days, in UTC, up to today: 1 is today. Default 30, at most 366.
+  days: Natural = 30,
+  ..
+): { people: Person[], total: Counters } throws Failed {
+  const today_ = day_number()
+  let sums: Map<String, Counters> = map()
+  let total = NOTHING
+  for day in range_back(today_, max(1, min(int(days), MOST_DAYS))).at_once(d => usage_of(d)) {
+    for e in day.entries() {
+      total = sum_of(total, e.value)
+      sums.update(e.key, NOTHING, c => sum_of(c, e.value))
+    }
+  }
+  const people = sums.entries().map(e => Person { user: e.key, turns: e.value.turns, tokens: e.value.tokens, cost_usd: e.value.cost_usd, unpriced_tokens: e.value.unpriced_tokens })
+  // The same cost: by the id.
+  return { people: people.sorted_by(p => p.user).sorted_by(p => 0.0 - p.cost_usd), total }
+}
+fn range_back(from: Int, count: Int): Int[] {
+  let out: Int[] = []
+  for i in 0..count { out.push(from - i) }
+  return out
+}
+
+test "what a model used" {
+  expect used({ input_tokens: 1, output_tokens: 2, cache_read_tokens: 3, cost_usd: 0.5 }) == Counters { turns: 0, tokens: 6, cost_usd: 0.5 }
+  expect used({ input_tokens: 4 }) == Counters { turns: 0, tokens: 4, cost_usd: 0.0, unpriced_tokens: Some(4) }
+}

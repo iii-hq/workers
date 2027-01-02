@@ -1,0 +1,233 @@
+// The request that the model got at one step, once more. How the Harness makes its window from the entries of a session is known
+// only to the Harness: `harness_window` stands for that.
+
+/// A message of the window, with the id of its entry.
+type Seen = { id: String, message: Json }
+type Window = { messages: Seen[], aid: String?, tools: Json }
+/// The window that the Harness makes of these entries, the runtime context that it froze, and the schema of `agent_call`.
+fn harness_window(session_id: String, entries: Json[], language: Json): Window throws EvalError { throw Dependency { why: "reproduce_unavailable: the Harness has no function that gives the window of an earlier step" } }
+
+type Rebuilt = {
+  model: String,
+  provider: String?,
+  /// The system prompt and the skills of the turn, which a provider can keep in its cache.
+  stable: String,
+  aid: String?,
+  skills: String?,
+  messages: Seen[],
+  tools: Json,
+  options: Json,
+  surface_digest: String?,
+  /// What the model answered then.
+  original: Json,
+  /// The first step of the turn with the tokens that it took. It tells what the provider always adds.
+  first_step: { messages: Seen[], recorded: Int }?,
+  approximations: String[],
+}
+
+/// The record of the turn as the Harness still has it. It keeps only the latest one of a session.
+fn capture_of(session_id: String, turn_id: String): TurnCapture? = captured_turn(session_id, turn_id) ?> { Ok(c) => c, Err(_) => None }
+fn captured_turn(session_id: String, turn_id: String): TurnCapture? throws EvalError {
+  const stored = kept("harness_turn", session_id)
+  if text_at(stored, "turn_id") != Some(turn_id) || !is_object(seek(stored, "options")) { return None }
+  const options = with_bodies(seek(stored, "options"))
+  const snapshot = seek(stored, "context_snapshot")
+  return Some({
+    turn_id, options, record: Some(with_field(stored, "options", options)), prompt_surface_digest: text_at(snapshot, "prompt_surface_digest"),
+    hook_guidance_tokens: Some(whole_at(snapshot, "categories/hook_guidance").or(0)),
+  })
+}
+/// The Harness stores a long prompt by its digest, in a scope of its own.
+fn with_bodies(options: Json): Json throws EvalError {
+  const prompt = seek(options, "system_prompt")
+  const skills = seek(options, "skill_context")
+  const baseline = seek(skills, "baseline")
+  const first = if is_object(prompt) { with_field(options, "system_prompt", body_of(prompt)) } else { options }
+  return if is_object(baseline) { with_field(first, "skill_context", with_field(skills, "baseline", body_of(baseline))) } else { first }
+}
+fn body_of(ref: Json): Json throws EvalError {
+  const digest = text_at(ref, "$ref").or("")
+  const body = kept("harness_prompt", digest)
+  return text_at(body, "body") ?> { Some(t) => t, None => throw State { why: "read harness turn: missing prompt body ${digest}" } }
+}
+
+fn rebuild(assets: AnalysisAssets, decision_point: String): Rebuilt throws EvalError execution { in_order } {
+  const s = assets.snapshot ?> { Some(s) => s, None => throw Conflict { why: "the analysis captured no evidence" } }
+  const session = s.source_session_id
+  const c = (if assets.capture != None { assets.capture } else { capture_of(session, s.source_turn_id) }) ?> {
+    Some(c) => c
+    None => throw Conflict { why: "the Harness no longer keeps the options of this turn (the session moved on to another turn); analyses made from now on capture them" }
+  }
+  const o = c.options
+  refuse_kind(o)
+  const entries = session_entries(session)
+  const place = entries.find_index(e => id_of(e) == decision_point) ?> { Some(i) => i, None => throw invalid("${decision_point} is not in ${session}") }
+  if role_of(entries[place]) != "assistant" { throw invalid("${decision_point} is not a reply of the model") }
+  const before = entries.take(place)
+  if before.any(e => text_at(e, "custom/custom_type") == Some("compaction")) { throw Conflict { why: "the conversation was compacted before this step; reproducing it is not supported yet" } }
+  const w = harness_window(session, before, seek(o, "response_language"))
+  if w.messages.is_empty() { throw Conflict { why: "the model saw no message before ${decision_point}" } }
+  const model = text_at(o, "model") ?> { Some(m) => m, None => throw Conflict { why: "the captured turn names no model" } }
+  const skills = text_at(o, "skill_context/baseline").filter(t => t != "")
+  const hooks = c.hook_guidance_tokens.or(0)
+  return {
+    model, provider: text_at(o, "provider"), stable: joined([text_at(o, "system_prompt"), skills]), aid: w.aid, skills, messages: w.messages, tools: w.tools, options: o,
+    surface_digest: c.prompt_surface_digest, original: seek(entries[place], "message"), first_step: first_step(session, entries, decision_point, o),
+    approximations: if hooks > 0 { ["pre_generate hooks added ${hooks} tokens to the system prompt, and that text is not stored"] } else { [] },
+  }
+}
+fn refuse_kind(o: Json) throws EvalError {
+  const output = text_at(o, "output/type").or("text")
+  if output != "text" { throw Conflict { why: "turns with a `${output}` output contract cannot be reproduced yet" } }
+  const expose = text_at(o, "functions/expose").or("agent_call")
+  if expose != "agent_call" && expose != "agent_trigger" { throw Conflict { why: "turns with `${expose}` function exposure cannot be reproduced yet" } }
+}
+/// With the pictures, as the model saw them.
+fn session_entries(session_id: String): Json[] throws EvalError {
+  let entries: Json[] = []
+  let cursor: String? = None
+  let seen: String[] = []
+  while true {
+    const page = ask("session::messages", { session_id, include_custom: true, limit: MESSAGES_PAGE, cursor }, REBUILD_TIMEOUT)
+    entries = entries.concat(seek(page, "messages") ?> { List(all) => all, _ => throw Dependency { why: "session::messages returned no page for ${session_id}" } })
+    const next = text_at(page, "next_cursor").or("")
+    if next == "" { return entries }
+    if seen.contains(next) { throw Dependency { why: "session::messages repeated a cursor for ${session_id}" } }
+    seen.push(next)
+    cursor = Some(next)
+  }
+}
+/// `e_<turn>_0_assistant` for a later step of the turn.
+fn first_step_id(decision_point: String): String? {
+  const t = turn_of(decision_point)?
+  const step = decision_point.after("e_${t}_").before("_assistant").int()?
+  return if step > 0 { Some("e_${t}_0_assistant") } else { None }
+}
+fn first_step(session: String, entries: Json[], decision_point: String, o: Json): { messages: Seen[], recorded: Int }? {
+  const id = first_step_id(decision_point)?
+  const place = entries.find_index(e => id_of(e) == id)?
+  const recorded = recorded_tokens(seek(entries[place], "message/usage"))?
+  return harness_window(session, entries.take(place), seek(o, "response_language")) ?> { Ok(w) => Some({ messages: w.messages, recorded }), Err(_) => None }
+}
+fn recorded_tokens(usage: Json): Int? {
+  const parts = ["input", "cache_read", "cache_write"].map(k => whole_at(usage, k)).compact()
+  return if parts.is_empty() { None } else { Some(parts.sum()) }
+}
+/// The sections of a system prompt, put together as the Harness does it.
+fn joined(sections: String?[]): String = sections.compact().filter(s => s != "").map(s => less(s, "\n")).join("\n\n")
+
+// ── the request with its edits
+
+type Edited = { messages: Seen[], stable: String, aid: String? }
+/// In their order. A text that is not there is refused, as the change would test nothing and nobody would know.
+fn edited(start: Edited, edits: ChangeEdit[]): Edited throws EvalError {
+  let all = start
+  for e in edits {
+    edit_trouble(e) ?> { Some(why) => throw invalid(why), None => {} }
+    all = if e.target == "system_prompt" { edited_prompt(all, e.find.or(""), e.replace.or("")) } else { { ..all, messages: edited_messages(all.messages, e) } }
+  }
+  return all
+}
+fn edited_prompt(a: Edited, find: String, replace: String): Edited throws EvalError {
+  if a.stable.contains(find) { return { ..a, stable: a.stable.replace(find, replace) } }
+  if a.aid.map(t => t.contains(find)).or(false) { return { ..a, aid: a.aid.map(t => t.replace(find, replace)) } }
+  throw invalid("the text to replace is not in the system prompt")
+}
+fn edited_messages(all: Seen[], e: ChangeEdit): Seen[] throws EvalError {
+  const place = all.find_index(m => m.id == e.target) ?> { Some(i) => i, None => throw invalid("${e.target} is not in the conversation before the decision point") }
+  if e.remove.or(false) { return all.take(place).concat(all.skip(place + 1)) }
+  const m = all[place]
+  const next = replaced(m.message, e.find.or(""), e.replace.or(""))
+  if !has_text(m.message, e.find.or("")) { throw invalid("the text to replace is not in ${e.target}") }
+  return all.take(place).concat([{ id: m.id, message: next }]).concat(all.skip(place + 1))
+}
+/// In every text block, those of a result inside it too.
+fn replaced(j: Json, find: String, replace: String): Json throws Never = j ?> {
+  List(all) => all.map(x => replaced(x, find, replace))
+  Object(all) => if text_at(j, "type") == Some("text") { text_at(j, "text").map(t => with_field(j, "text", t.replace(find, replace))).or(j) } else if all.has("content") { with_field(j, "content", replaced(seek(j, "content"), find, replace)) } else { j }
+  _ => j
+}
+fn has_text(j: Json, find: String): Bool throws Never = j ?> {
+  List(all) => all.any(x => has_text(x, find))
+  Object(_) => if text_at(j, "type") == Some("text") { text_at(j, "text").map(t => t.contains(find)).or(false) } else { has_text(seek(j, "content"), find) }
+  _ => false
+}
+
+/// These models keep each thought with exactly what came before it, so nothing earlier may be cut.
+const BINDING_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"]
+fn model_id(b: Rebuilt): Json = { id: b.model, provider: b.provider }
+fn given(options: Json, name: String): Json? = options.get(name).filter(j => j != null)
+fn request_of(b: Rebuilt, edits: ChangeEdit[], evaluation_id: String): Json throws EvalError {
+  const e = edited({ messages: b.messages, stable: b.stable, aid: b.aid }, edits)
+  const made = ask("context::assemble", {
+    messages: e.messages.map(m => m.message), model: model_id(b), tools: b.tools, system_prompt: joined([Some(e.stable), e.aid]), parts: b.skills.map(s => { skills: s }),
+    options: {
+      lease_key: "eval-reproduce-${evaluation_id}", request_overhead_tokens: 0, thinking_level: given(b.options, "thinking_level"),
+      allow_prune: if BINDING_MODELS.any(m => b.model.contains(m)) { Some(false) } else { None },
+    },
+  }, REBUILD_TIMEOUT)
+  if seek(made, "applied/compacted") == true || seek(made, "applied/pruned") == true { throw Conflict { why: "the context manager would prune or compact this request; reproducing it is not supported yet" } }
+  const prompt = text_at(made, "system_prompt").or("")
+  const stable = less(e.stable, "\n")
+  // Where the Harness lets the cache end, when the prompt is nothing but these two parts.
+  const split = e.aid != None && prompt == "${stable}\n\n${e.aid.or("")}"
+  return {
+    model: b.model, system_prompt: prompt, messages: seek(made, "messages"), tools: b.tools, provider: b.provider,
+    system_sections: if split { Some([{ text: stable, cache_boundary: true }, { text: e.aid.or(""), cache_boundary: false }]) } else { None },
+    cache_intent: if split && edits.is_empty() { b.surface_digest.map(d => { surface_digest: d }) } else { None },
+    thinking_level: given(b.options, "thinking_level"), provider_options: given(b.options, "provider_options"), max_output_tokens: whole_at(b.options, "max_output_tokens"),
+  }
+}
+
+// ── how true it is
+
+/// Below so many tokens, or a five-hundredth of the request, the two count as the same.
+const EXACT_SLACK_TOKENS = 8
+type Counted = { tokens: Int, by_provider: Bool }
+/// By the provider, and where it can not, by the context manager, which is what the Harness budgets with too.
+fn counted_tokens(b: Rebuilt, messages: Seen[]): Counted throws EvalError {
+  const prompt = joined([Some(b.stable), b.aid])
+  const all = messages.map(m => m.message)
+  const reply: Json = ask("router::count_tokens", { model: b.model, system_prompt: prompt, messages: all, tools: b.tools, provider: b.provider, thinking_level: given(b.options, "thinking_level") }, REBUILD_TIMEOUT) ?> { Ok(j) => j, Err(_) => null }
+  const tokens = whole_at(reply, "tokens")
+  if tokens != None && text_at(reply, "estimator") == Some("provider") { return { tokens: tokens.or(0), by_provider: true } }
+  const estimated = ask("context::count-tokens", { messages: all, model: model_id(b), tools: b.tools, system_prompt: prompt }, REBUILD_TIMEOUT)
+  return { tokens: whole_at(estimated, "tokens").or(0), by_provider: false }
+}
+/// What the provider always adds shows at the first step of the turn. Without that, the difference here is what was not rebuilt.
+fn fidelity_of(b: Rebuilt): Fidelity {
+  const recorded = recorded_tokens(seek(b.original, "usage"))
+  const got: { c: Counted?, why: String } = counted_tokens(b, b.messages) ?> { Ok(c) => { c: Some(c), why: "" }, Err(e) => { c: None, why: "the request could not be counted: ${told(e)}" } }
+  const gap = compared_tokens(b, recorded, got.c)
+  const reasons = b.approximations.concat(if got.why == "" { [] } else { [got.why] }).concat(gap.reasons)
+  return {
+    level: if reasons.is_empty() { Exact } else { Approximate }, recorded_tokens: recorded, counted_tokens: got.c.map(c => c.tokens),
+    estimator: got.c.map(c => if c.by_provider { "provider" } else { "context-manager" }), off_ratio: gap.ratio, reasons: Some(reasons),
+  }
+}
+type Gap = { ratio: Float?, reasons: String[] }
+fn share(part: Int, all: Int): Float? = Some(float(part.abs()) / float(max(all, 1)))
+fn compared_tokens(b: Rebuilt, recorded: Int?, c: Counted?): Gap {
+  const was = recorded ?> { Some(n) => n, None => { return { reasons: ["the original step recorded no token usage"] } } }
+  const is = c ?> { Some(c) => c, None => { return { reasons: [] } } }
+  const gap = was - is.tokens
+  if !is.by_provider { return { ratio: share(gap, was), reasons: ["estimated by the context manager: the provider does not count tokens"] } }
+  const first = b.first_step ?> { Some(f) => f, None => { return { ratio: share(gap, was), reasons: ["the decision point is the turn's first step, so the provider's fixed overhead cannot be told apart"] } } }
+  const there = counted_tokens(b, first.messages) ?> { Ok(c) => c.tokens, Err(e) => { return { reasons: ["the turn's first step could not be counted: ${told(e)}"] } } }
+  const drift = (gap - (first.recorded - there)).abs()
+  return { ratio: share(drift, was), reasons: if drift > max(EXACT_SLACK_TOKENS, was / 500) { ["the rebuilt request differs from the original by ${drift} tokens"] } else { [] } }
+}
+
+test "edits of what the model saw" {
+  const m = Seen { id: "e1", message: { role: "function_result", content: [{ type: "text", text: "old words" }] } }
+  const a = Edited { messages: [m], stable: "be kind", aid: Some("now") }
+  expect edited(a, [{ target: "system_prompt", find: Some("kind"), replace: Some("brief") }]).stable == "be brief"
+  expect edited(a, [{ target: "system_prompt", find: Some("now"), replace: Some("then") }]).aid == Some("then")
+  expect seek(edited(a, [{ target: "e1", find: Some("old"), replace: Some("new") }]).messages[0].message, "content/0/text") == "new words"
+  expect edited(a, [{ target: "e1", remove: Some(true) }]).messages == []
+  expect edited(a, [{ target: "e1", find: Some("nowhere"), replace: Some("x") }]) throws InvalidRequest
+}
+test "the first step of a turn" {
+  expect first_step_id("e_t_a_3_assistant") == Some("e_t_a_0_assistant") && first_step_id("e_t_a_0_assistant") == None
+  expect joined([Some("a\n"), None, Some(""), Some("b")]) == "a\n\nb"
+}

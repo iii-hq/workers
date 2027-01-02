@@ -1,0 +1,137 @@
+// The agent that answers the prompts: any function that takes what `claude::run` takes, or an echo when there is none.
+
+const BRAIN_WITHIN = 600000
+const CANCEL_GRACE = 60000
+const FALLBACK_GRACE = 300
+
+type Brain = { function: String?, stop: String?, model: String?, provider: String?, system: String?, feeds: String[] }
+resource Brains = memory<Brain>() aside
+fn brain(): Brain = Brains.get("").or({ function: None, stop: None, model: None, provider: None, system: None, feeds: [] })
+
+/// The prompt of a session that runs here. `id` tells it from the one after it.
+type Running = { id: String, cancelled: Bool }
+resource Prompts = memory<Running>() aside
+fn is_cancelled(session: String, id: String): Bool = Prompts.get(session).filter(r => r.id == id).map(r => r.cancelled).or(false)
+fn cancel_here(session: String) { Prompts.get(session) ?> { Some(r) => Prompts.set(session, Running { ..r, cancelled: true }), None => {} } }
+fn no_more(session: String, id: String) { if Prompts.get(session).map(r => r.id == id).or(false) { Prompts.delete(session) } }
+
+/// What agents answered, until somebody has read it.
+resource Answers_ = memory<Heard>() aside
+fn run_detached(key: String, function: String, payload: Json) { Answers_.set(key, asked(function, payload, BRAIN_WITHIN + 5000)) }
+const LOOK_EVERY = 20
+
+/// `over`: the agent is surely done. `pending`: the call that may still answer.
+type Outcome = { reason: String, over: Bool, pending: String? }
+fn run_prompt(session: String, id: String, cwd: String, prompt: Json[]): Outcome = brain().function ?> { Some(f) => run_agent(f, session, id, cwd, prompt), None => echo(session, id, prompt) }
+fn echo(session: String, id: String, prompt: Json[]): Outcome {
+  for part in pieces(prompt_text(prompt)) {
+    if is_cancelled(session, id) { return { reason: "cancelled", over: true, pending: None } }
+    emit_update(session, chunk("agent_message_chunk", part))
+  }
+  return { reason: "end_turn", over: true, pending: None }
+}
+/// Each word with the space after it.
+fn pieces(text: String): String[] = text.match_all("[^ ]* |[^ ]+$").map(m => m.text)
+
+fn run_agent(function: String, session: String, id: String, cwd: String, prompt: Json[]): Outcome {
+  const before = visible(session)
+  const key = uuid()
+  run_detached(key, function, payload_for(session, cwd, prompt)) with { wait: false }
+  while Answers_.get(key) == None && !is_cancelled(session, id) { pause(LOOK_EVERY) }
+  let accepted: Bool? = None
+  const asked_to_stop = Answers_.get(key) == None
+  if asked_to_stop {
+    accepted = brain().stop.map(s => stop_agent(s, session))
+    const until = uptime() + CANCEL_GRACE
+    while Answers_.get(key) == None && uptime() < until { pause(LOOK_EVERY) }
+  }
+  const a = Answers_.get(key) ?> { Some(a) => a, None => {
+    log.error("external brain did not settle after cancellation", { session_id: session })
+    return { reason: "refusal", over: false, pending: Some(key) }
+  } }
+  Answers_.delete(key)
+  return a ?> {
+    Said { value } => {
+      if accepted == None { recover_text(session, before, value) }
+      { reason: stop_reason(value, accepted), over: true, pending: None }
+    }
+    Refused { why } => {
+      log.error("external brain failed", { error: said_by(why), fn_id: function })
+      { reason: "refusal", over: is_answer(why), pending: None }
+    }
+  }
+}
+/// Whether iii or the agent said no. A lost connection or a late answer says nothing of how the agent does.
+fn is_answer(why: Trouble): Bool = why.code != LOST
+fn stop_agent(stop: String, session: String): Bool = asked(stop, { session_id: session }, 5000) ?> {
+  Said { value } => { const yes = was_accepted(value); if !yes { log.warn("external brain rejected stop request", { stop_fn: stop, session_id: session }) }; yes }
+  Refused { why } => { log.error("external brain stop failed", { error: said_by(why), stop_fn: stop, session_id: session }); false }
+}
+/// None of its events reached the editor: it gets the whole answer at once.
+fn recover_text(session: String, before: Int, result: Json) {
+  const text = final_text(result) ?> { Some(t) => t, None => { return } }
+  flush(session, true)
+  if visible(session) != before { return }
+  pause(FALLBACK_GRACE)
+  flush(session, true)
+  if visible(session) != before { return }
+  log.info("no live agent event reached the editor; rendering the brain response", { session_id: session })
+  emit_update(session, chunk("agent_message_chunk", text))
+}
+
+// ── what it gets, and what its answer means
+
+fn prompt_text(prompt: Json[]): String = prompt.map(p => text_at(p, "type").or("") ?> { "text" => text_at(p, "text"), "resource" => p.get("resource").then(r => text_at(r, "text")), _ => None }).compact().join("\n")
+fn blocks_of(prompt: Json[]): Json[] = prompt.map(p => block_of(p)).compact()
+fn block_of(p: Json): Json? = text_at(p, "type")? ?> {
+  "text" => { const text = text_at(p, "text")?; Some({ type: "text", text }) }
+  "resource" => { const r = p.get("resource")?; Some({ type: "text", text: "<resource uri=\"${text_at(r, "uri").or("")}\">\n${text_at(r, "text").or("")}\n</resource>" }) }
+  _ => None
+}
+fn payload_for(session: String, cwd: String, prompt: Json[]): Json {
+  const b = brain()
+  return Payload { session_id: session, cwd, messages: [{ role: "user", content: blocks_of(prompt), timestamp: now() }], timeout_ms: BRAIN_WITHIN, model: b.model, provider: b.provider, system_prompt: b.system }
+}
+type Payload = { session_id: String, cwd: String, messages: { role: String, content: Json[], timestamp: Int }[], timeout_ms: Int, model: String?, provider: String?, system_prompt: String? }
+
+fn was_accepted(v: Json): Bool = (v.get("stopped") ?> { Some(s) => Some(s), None => v.get("value").then(x => x.get("stopped")) }) == Some(true)
+fn status_in(v: Json): String = text_at(v, "status").or("").replace_match("^RUN_LIFECYCLE_STATUS_", m => "")
+/// Whether the agent says that nothing runs any more.
+fn says_over(given: Json): Bool {
+  const v = given.get("value").or(given)
+  return flag_at(v, "terminal") || ["FINISHED", "CANCELLED", "ERROR", "EXPIRED"].contains(status_in(v)) || !flag_at(v, "stopped") && text_at(v, "reason") == Some("no cancellable run id")
+}
+fn stop_reason(v: Json, accepted: Bool?): String {
+  const r = reason_in(v)
+  return if accepted == Some(false) && r == "cancelled" { "refusal" } else { r }
+}
+fn reason_in(v: Json): String {
+  const s = status_in(v)
+  if ["MAX_TURN_REQUESTS", "MAX_TOKENS", "CANCELLED"].contains(s) { return s.lower() }
+  const own = text_at(v, "stop_reason") ?> { Some(r) => Some(r), None => list_at(v, "messages").then(all => all.filter(m => text_at(m, "role") == Some("assistant")).last()).then(m => text_at(m, "stop_reason")) }
+  return own.or("") ?> { "length" => "max_tokens", "aborted" => "cancelled", "error" => "refusal", _ => "end_turn" }
+}
+
+test "what an agent gets" {
+  Brains.set("", { function: Some("c::run"), stop: None, model: Some("m"), provider: None, system: None, feeds: [] })
+  const prompt: Json[] = [{ type: "text", text: "look:" }, { type: "image" }, { type: "resource", resource: { uri: "file:///x", text: "contents" } }]
+  expect prompt_text(prompt) == "look:\ncontents" && blocks_of(prompt) == [{ type: "text", text: "look:" }, { type: "text", text: "<resource uri=\"file:///x\">\ncontents\n</resource>" }]
+  const p = payload_for("s", "/w", prompt)
+  expect p.get("model") == Some("m") && p.get("provider") == None && p.get("timeout_ms") == Some(600000) && p.get("cwd") == Some("/w")
+  expect pieces("a bc  d") == ["a ", "bc ", " ", "d"] && pieces("") == [] && pieces("a ") == ["a "]
+}
+test "what an answer means" {
+  expect stop_reason({ messages: [{ role: "assistant", stop_reason: "length" }] }, None) == "max_tokens" && stop_reason({ stop_reason: "error" }, None) == "refusal" && stop_reason({}, None) == "end_turn"
+  expect stop_reason({ status: "RUN_LIFECYCLE_STATUS_MAX_TURN_REQUESTS", stop_reason: "length" }, None) == "max_turn_requests"
+  expect stop_reason({ stop_reason: "aborted" }, Some(false)) == "refusal" && stop_reason({ stop_reason: "aborted" }, Some(true)) == "cancelled"
+  expect was_accepted({ value: { stopped: true } }) && !was_accepted({ stopped: false }) && !was_accepted({ reason: "x" })
+  expect says_over({ terminal: true }) && says_over({ status: "RUN_LIFECYCLE_STATUS_CANCELLED" }) && says_over({ stopped: false, reason: "no cancellable run id" }) && !says_over({ stopped: true }) && !says_over({ stopped: false, reason: "active run changed" })
+}
+test "only the prompt that was meant ends" {
+  Prompts.set("s", { id: "2", cancelled: false })
+  no_more("s", "1")
+  expect Prompts.get("s") != None && !is_cancelled("s", "2")
+  cancel_here("s")
+  cancel_here("none")
+  expect is_cancelled("s", "2") && !is_cancelled("s", "1")
+}

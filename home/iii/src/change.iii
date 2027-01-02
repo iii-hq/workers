@@ -1,0 +1,105 @@
+// A change of Home: what its observers hear, what its caller is answered, and what is kept of it.
+
+/// One call for each change of Home, with what changed: observe it. A board at `prev_rev` takes `views` and keeps the ones in `order`, in that order; one at an older revision asks home::get. The same change may be told twice: its `rev` says so. Only the home worker calls it.
+export event on_changed as "on-changed"(
+  /// The board's revision after the change.
+  rev: Int,
+  /// The one before it: a board at this revision becomes the new one by putting `views` on and keeping `order`. Any other asks `home::get`.
+  prev_rev: Int,
+  change_id: String,
+  by: By,
+  /// What the change was for, in the words of who made it.
+  note: String?,
+  /// What it did, as a sentence for the person, without a full stop: "Made the view Release 2.4, 8 widgets".
+  did: String?,
+  /// Whether it takes another change back.
+  undo: Bool?,
+  /// The `change_id` of the one it takes back.
+  undo_of: String?,
+  /// What was done, normalised: `view` an id, ids filled in, the place `at`.
+  ops: Json[],
+  /// The views that changed, whole.
+  views: Json[],
+  /// The ids of the views that are gone.
+  removed: String[],
+  /// The ids of all the views, in the order of the tabs.
+  order: String[],
+  /// Milliseconds since 1970.
+  at: Int,
+) for () metadata { title: "Home changed" }
+
+type Changed = {
+  rev: Int, prev_rev: Int, change_id: String, by: By, note: String?, did: String?, undo: Bool?, undo_of: String?,
+  ops: Json[], views: View[], removed: String[], order: String[], at: Int,
+}
+/// `board` whole, for a change that nobody can say any more, or for a board that was made again. A device that is further back
+/// asks for it.
+fn whole_board(b: Board, change_id: String, at: Int): Changed = { rev: b.rev, prev_rev: max(b.rev - 1, 0), change_id, by: A_WORKER, ops: [], views: b.views, removed: [], order: order_of(b), at }
+
+/// What a call that changes the board answers.
+type Answer = {
+  /// The board's revision now.
+  rev: Int,
+  /// The one before the change. The same as `rev`: nothing changed.
+  prev_rev: Int,
+  change: Done,
+  /// The views that changed, whole.
+  views: Json[],
+  /// The ids of all the views, in the order of the tabs.
+  order: String[],
+  /// The ops that were not done, with `strict: false`; of an undo, those that were not taken back, or not whole.
+  skipped: Skipped[],
+}
+type Done = {
+  /// What `home::undo` takes.
+  id: String,
+  /// What it did, as a sentence for the person, without a full stop: "Made Queue bigger".
+  did: String?,
+  rev: Int,
+  /// What was done, normalised: `view` an id, ids filled in, the place `at`.
+  ops: Json[],
+}
+/// An op that was not done.
+type Skipped = {
+  /// Its place in the call's `ops`, or in those of the change that is undone.
+  index: Int,
+  code: String,
+  message: String,
+  /// Of an undo, when a later change set the same: who made that one.
+  by: By?,
+  ..
+}
+fn skipped_of(s: Skip): Skipped = { index: s.index, code: s.code, message: said(s.why) }
+/// Of a call that changed nothing.
+fn nothing(b: Board, id: String, did: String?, skipped: Skip[]): Answer = { rev: b.rev, prev_rev: b.rev, change: { id, did, rev: b.rev, ops: [] }, views: [], order: order_of(b), skipped: skipped.map(s => skipped_of(s)) }
+
+/// A change as it is kept.
+type Record = {
+  /// Changes are numbered from 0. It tells this one from the older one that was in its place.
+  n: Int,
+  changed: Changed,
+  skipped: Skipped[],
+  /// The ops that take it back.
+  back: Json[],
+}
+fn answer_of(r: Record): Answer = { rev: r.changed.rev, prev_rev: r.changed.prev_rev, change: { id: r.changed.change_id, did: r.changed.did, rev: r.changed.rev, ops: r.changed.ops }, views: r.changed.views.map(v => view_json(v)), order: r.changed.order, skipped: r.skipped }
+
+type ChangedFields = {
+  rev: Int, prev_rev: Int, change_id: String, by: By, note: String?, did: String?, undo: Bool?, undo_of: String?,
+  ops: Json[], views: Json[], removed: String[], order: String[], at: Int, ..
+}
+/// `beside`: those of the same number, of workers that wrote at the same time. The board names one of them all.
+type RecordFields = { n: Int, changed: ChangedFields, skipped: Skipped[], back: Json[], beside: Json[]?, .. }
+fn record_json(r: Record, beside: Record[]): Json {
+  const c = r.changed
+  const changed = ChangedFields { rev: c.rev, prev_rev: c.prev_rev, change_id: c.change_id, by: c.by, note: c.note, did: c.did, undo: c.undo, undo_of: c.undo_of, ops: c.ops, views: c.views.map(v => view_json(v)), removed: c.removed, order: c.order, at: c.at }
+  return RecordFields { n: r.n, changed, skipped: r.skipped, back: r.back, beside: if beside.is_empty() { None } else { Some(beside.map(b => record_json(b, []))) } }
+}
+/// A record and those beside it. None when it can not be read.
+fn records_from(j: Json): Record[] throws Never {
+  const f = j.read<RecordFields>() ?> { Some(f) => f, None => { return [] } }
+  const c = f.changed
+  const views = views_from(c.views) ?> { Some(v) => v, None => { return [] } }
+  const own = Record { n: f.n, changed: { rev: c.rev, prev_rev: c.prev_rev, change_id: c.change_id, by: c.by, note: c.note, did: c.did, undo: c.undo, undo_of: c.undo_of, ops: c.ops, views, removed: c.removed, order: c.order, at: c.at }, skipped: f.skipped, back: f.back }
+  return [own].concat(f.beside.or([]).flat_map(b => records_from(b)))
+}

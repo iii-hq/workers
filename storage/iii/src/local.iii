@@ -1,0 +1,284 @@
+// Buckets on this machine's disk, in the files that the Rust worker reads and writes too.
+//
+// `buckets/<bucket>/objects/<two digits>/<sha256 of the key>.json` says what an object is and names the file with its bytes,
+// `<sha256 of the key>-<24 digits>.data`, which lies beside it. So a new object is there at once, with the one write of its JSON.
+
+resource LocalObjects = folder(setting "providers.local.data_dir", "data/storage")
+/// Whether writes to a folder are refused, whatever name they came under.
+resource Locked = memory<Bool>() aside
+/// How many calls read a file of bytes now, and the files that go as soon as nobody does.
+resource Readers = memory<Int>() aside
+resource Retired = memory<Bool>() aside
+
+/// `alias`: the name that callers know. `folder`: two aliases can share one.
+type LocalBucket = { alias: String, folder: String }
+type Stored = { key: String, data_file: String, content_type: String, cache_control: String?, metadata: Map<String, String>, etag: String, size: Int, last_modified: String, .. }
+/// Bytes on their way into a bucket, in a file that nobody takes for an object.
+type Pending = { folder: String, key: String, data_file: String, hash: Hash }
+const STAGED = "-.upload"
+/// Every write touches it, and an upload session ends after an hour without one. So an older file belongs to nobody.
+const STAGED_KEPT = 7200000
+
+fn disk_fault(message: String): BackendError = provider_fault("LOCAL_IO", message)
+fn objects_of(folder: String): File = LocalObjects.at("buckets").at(folder).at("objects")
+fn meta_file(folder: String, key: String): File {
+  const digest = key.sha256().hex()
+  return objects_of(folder).at(digest.take(2)).at("${digest}.json")
+}
+fn data_at(folder: String, data_file: String): File = objects_of(folder).at(data_file.take(2)).at(data_file)
+fn new_data_file(key: String): String = "${key.sha256().hex()}-${uuid().replace("-", "").take(24)}.data"
+fn refuse_version(version_id: String?) throws BackendError { if version_id != None { throw provider_fault("LOCAL_VERSIONS_UNSUPPORTED", "the native local backend does not support object versions") } }
+fn commit_turn(folder: String): Turn = turn("commit ${folder}")
+fn check_open(folder: String) throws BackendError { if Locked.get(folder).or(false) { throw Trouble { fault: ReadOnly } } }
+
+fn open_folder(folder: String) throws BackendError {
+  objects_of(folder).make_folder() ?> { Ok(_) => {}, Err(e) => throw disk_fault("create local bucket directory ${folder}: ${e.message}") }
+  sweep_staged(folder) with { wait: false }
+}
+fn sweep_staged(folder: String) {
+  const old = files_in(folder).filter(f => f.name().ends_with(STAGED) && (f.info() ?> { Ok(Some(i)) => now() - i.changed > STAGED_KEPT, _ => false }))
+  const gone = old.filter(f => f.remove() ?> { Ok(was) => was, Err(_) => false }).len()
+  if gone > 0 { log.info("removed stale local upload files", { removed: gone, bucket: folder }) }
+}
+fn files_in(folder: String): File[] = listed(objects_of(folder)).at_once(shard => listed(shard)).flat()
+fn listed(f: File): File[] = f.list() ?> { Ok(all) => all, Err(_) => [] }
+
+fn stored_at(folder: String, key: String): Stored throws BackendError {
+  const f = meta_file(folder, key)
+  const text = f.read_text() ?> { Ok(t) => t, Err(NoFile { path: _ }) => throw Trouble { fault: NotFound }, Err(e) => throw disk_fault("read metadata ${f.path}: ${e.message}") }
+  const s = text.json().then(j => j.read<Stored>()) ?> { Some(s) => s, None => throw disk_fault("parse local object metadata ${f.path}") }
+  if s.key != key { throw disk_fault("local object metadata key mismatch") }
+  return s
+}
+
+// Writing
+
+fn begin(folder: String, key: String): Pending throws BackendError {
+  const data_file = new_data_file(key)
+  data_at(folder, data_file).folder().make_folder() ?> { Ok(_) => {}, Err(e) => throw disk_fault("create object shard: ${e.message}") }
+  const p = Pending { folder, key, data_file, hash: new_hash() }
+  staged(p).write("".bytes()) ?> { Ok(_) => {}, Err(e) => throw disk_fault("create upload temp file: ${e.message}") }
+  return p
+}
+fn staged(p: Pending): File = data_at(p.folder, "${p.data_file}${STAGED}")
+/// With `most`, a body that is longer is refused as soon as it is.
+fn more(p: Pending, b: Bytes, most: Int? = None): Pending throws BackendError {
+  const size = p.hash.size + b.len()
+  check_cap(size, most)
+  staged(p).append(b) ?> { Ok(_) => {}, Err(e) => throw disk_fault("write local upload: ${e.message}") }
+  return { ..p, hash: with_bytes(p.hash, b) }
+}
+fn give_up(p: Pending): Bool throws BackendError = staged(p).remove() ?> { Ok(was) => was, Err(e) => throw disk_fault("remove staging file: ${e.message}") }
+type Look = { content_type: String, cache_control: String?, metadata: Map<String, String> }
+/// Makes it the object. What stood there before is gone after that, and its file with it.
+fn commit(b: LocalBucket, p: Pending, look: Look, if_none_match: Bool): Stored throws BackendError = commit_staged(b, p, look, if_none_match) ?> {
+  Ok(s) => s
+  Err(e) => { const left = give_up(p) ?> { Ok(_) => "", Err(f) => f.message }; if left != "" { log.warn("a staging file stays", { error: left }) }; throw e }
+}
+fn commit_staged(b: LocalBucket, p: Pending, look: Look, if_none_match: Bool): Stored throws BackendError {
+  const s = Stored { key: p.key, data_file: p.data_file, content_type: look.content_type, cache_control: look.cache_control, metadata: look.metadata, etag: "\"${digest(p.hash).hex()}\"", size: p.hash.size, last_modified: stamp(now()) }
+  put_in_place(b, s, if_none_match, staged(p))
+  tell_created(b, s) with { wait: false }
+  return s
+}
+fn put_in_place(b: LocalBucket, s: Stored, if_none_match: Bool, from: File): Unit throws BackendError {
+  using t = commit_turn(b.folder) then t.give()
+  check_open(b.folder)
+  const before = taken_by(b.folder, s.key, if_none_match)
+  const data = data_at(b.folder, s.data_file)
+  from.move(data) ?> { Ok(_) => {}, Err(e) => throw disk_fault("commit object ${data.path}: ${e.message}") }
+  write_meta(b.folder, s)
+  before ?> { Some(was) => retire(b.folder, was), None => {} }
+}
+/// The file of the object that is there, which the new one replaces.
+fn taken_by(folder: String, key: String, if_none_match: Bool): String? throws BackendError {
+  const f = meta_file(folder, key)
+  if if_none_match && f.exists() { throw Trouble { fault: Taken } }
+  return f.read_text() ?> { Ok(t) => t.json().then(j => j.get("data_file")).then(d => d.string()), Err(_) => None }
+}
+fn write_meta(folder: String, s: Stored) throws BackendError {
+  const json: Json = s
+  const f = meta_file(folder, s.key)
+  f.write_text(json.text()) ?> { Ok(_) => {}, Err(e) => throw disk_fault("commit metadata ${f.path}: ${e.message}") }
+}
+/// A file that is being read goes when its last reader is done.
+fn retire(folder: String, data_file: String) {
+  if Readers.get(data_file).or(0) > 0 { Retired.set(data_file, true); return }
+  data_at(folder, data_file).remove() ?> { Ok(_) => {}, Err(e) => log.warn("an old object file stays", { error: e.message }) }
+}
+fn reading(data_file: String) { Readers.set(data_file, Readers.get(data_file).or(0) + 1) }
+fn done_reading(folder: String, data_file: String) {
+  const left = Readers.get(data_file).or(1) - 1
+  if left > 0 { Readers.set(data_file, left); return }
+  Readers.delete(data_file)
+  if Retired.get(data_file).or(false) { Retired.delete(data_file); retire(folder, data_file) }
+}
+
+fn put_local(b: LocalBucket, r: PutRequest): Written throws BackendError {
+  const p = filled_with(begin(b.folder, r.key), r.body)
+  const s = commit(b, p, { content_type: r.content_type, cache_control: r.cache_control, metadata: r.metadata }, r.if_none_match)
+  return { etag: s.etag, size: s.size }
+}
+fn filled_with(p: Pending, body: Bytes): Pending throws BackendError = more(p, body) ?> { Ok(p) => p, Err(e) => { give_up(p) ?> { Ok(_) => {}, Err(_) => {} }; throw e } }
+
+// Reading
+
+/// What the object is, with its file held until `done_reading`.
+fn hold(folder: String, key: String): Stored throws BackendError {
+  using t = commit_turn(folder) then t.give()
+  const s = stored_at(folder, key)
+  if !data_at(folder, s.data_file).exists() { throw Trouble { fault: NotFound } }
+  reading(s.data_file)
+  return s
+}
+fn read_local(b: LocalBucket, r: ReadRequest): ObjectRead throws BackendError {
+  refuse_version(r.version_id)
+  const s = hold(b.folder, r.key)
+  using held = s then done_reading(b.folder, held.data_file)
+  const at = span(r.range, s.size)
+  check_cap(at.to - at.from, r.cap)
+  const body = bytes_between(b.folder, s, at.from, at.to)
+  return { body, content_type: s.content_type, etag: s.etag, last_modified: s.last_modified, size: s.size, offset: at.from, headers: ObjectHeaders { cache_control: s.cache_control, metadata: s.metadata } }
+}
+fn bytes_between(folder: String, s: Stored, from: Int, to: Int): Bytes throws BackendError = if to <= from { "".bytes() } else {
+  data_at(folder, s.data_file).read_part(from, to - from) ?> { Ok(b) => b, Err(e) => throw disk_fault("read local object: ${e.message}") }
+}
+fn head_local(b: LocalBucket, r: HeadRequest): ObjectHead throws BackendError {
+  refuse_version(r.version_id)
+  if r.checksum_mode { throw unsupported("checksum-enabled HEAD is unsupported") }
+  const s = stored_at(b.folder, r.key)
+  return { metadata: if s.metadata.len() == 0 { None } else { Some(s.metadata) }, content_type: s.content_type, cache_control: s.cache_control, etag: s.etag, last_modified: s.last_modified, size: s.size }
+}
+fn remove_local(b: LocalBucket, key: String, version_id: String?): Bool throws BackendError {
+  refuse_version(version_id)
+  using t = commit_turn(b.folder) then t.give()
+  check_open(b.folder)
+  const f = meta_file(b.folder, key)
+  if !f.exists() { return false }
+  const s = stored_at(b.folder, key)
+  f.remove() ?> { Ok(_) => {}, Err(e) => throw disk_fault("delete object metadata: ${e.message}") }
+  retire(b.folder, s.data_file)
+  tell_deleted(b, key) with { wait: false }
+  return true
+}
+
+/// An entry of a listing. `rank`: a prefix comes before an object with the same name.
+type Row = { name: String, rank: Int, object: Stored? }
+fn mark(r: Row): String = "${r.name}\u{0}${r.rank}"
+fn list_local(b: LocalBucket, r: ListRequest): Listing throws BackendError {
+  const after = r.cursor ?> { Some(c) => read_cursor(c), None => "" }
+  const all = files_in(b.folder).filter(f => f.name().ends_with(".json")).chunks(64).flat_map(some => some.at_once(f => read_row(f)).compact()).filter(s => s.key.starts_with(r.prefix))
+  const rows = all.map(s => row_of(s, r.prefix, r.delimiter)).group_by(x => mark(x)).values().map(same => same.first()).compact().filter(x => mark(x) > after).sorted_by(x => mark(x))
+  const page = rows.take(max(r.limit, 1))
+  return {
+    objects: page.map(x => x.object).compact().map(s => Listed { key: s.key, etag: s.etag, size: s.size, last_modified: s.last_modified, content_type: Some(s.content_type) }),
+    common_prefixes: page.filter(x => x.rank == 0).map(x => x.name),
+    next_cursor: if rows.len() > page.len() { page.last().map(x => cursor_of(x)) } else { None },
+  }
+}
+fn read_row(f: File): Stored? {
+  const s = f.read_text() ?> { Ok(t) => t.json().then(j => j.read<Stored>()), Err(_) => None }
+  if s == None && f.exists() { log.warn("skipping corrupt local object metadata", { path: f.path }) }
+  return s
+}
+fn row_of(s: Stored, prefix: String, delimiter: String?): Row {
+  const d = delimiter ?> { Some(d) => d, None => { return { name: s.key, rank: 1, object: Some(s) } } }
+  const rest = s.key.slice(prefix.len(), s.key.len())
+  return rest.index_of(d) ?> { Some(i) => { name: "${prefix}${rest.slice(0, i)}${d}", rank: 0 }, None => { name: s.key, rank: 1, object: Some(s) } }
+}
+fn cursor_of(r: Row): String {
+  const json: Json = [r.name, r.rank]
+  return json.text().bytes().base64url().replace("=", "")
+}
+fn read_cursor(cursor: String): String throws BackendError {
+  const j = from_base64url(cursor).then(b => b.text()).then(t => t.json()).or(null)
+  const name = j.at(0).then(n => n.string()) ?> { Some(n) => n, None => throw disk_fault("invalid local list cursor") }
+  const rank = j.at(1).then(n => n.int()) ?> { Some(n) => n, None => throw disk_fault("invalid local list cursor") }
+  return mark({ name, rank })
+}
+
+// Inside one store
+
+fn copy_local(b: LocalBucket, from: LocalBucket, r: CopyRequest): Written throws BackendError {
+  const s = hold(from.folder, r.source_key)
+  using held = s then done_reading(from.folder, held.data_file)
+  const p = copied_bytes(from.folder, s, begin(b.folder, r.key))
+  const look = Look { content_type: r.content_type.or(s.content_type), cache_control: if keeps_headers(r) { s.cache_control } else { r.cache_control }, metadata: r.metadata.or(s.metadata) }
+  const made = commit(b, p, look, r.if_none_match)
+  return { etag: made.etag, size: made.size }
+}
+const PIECE = 1048576
+fn copied_bytes(folder: String, s: Stored, start: Pending): Pending throws BackendError {
+  let p = start
+  while p.hash.size < s.size {
+    const piece = bytes_between(folder, s, p.hash.size, min(p.hash.size + PIECE, s.size)) ?> { Ok(b) => b, Err(e) => { give_up(p); throw e } }
+    if piece.len() == 0 { give_up(p); throw disk_fault("local object ${s.key} has ${p.hash.size} bytes, its metadata says ${s.size}") }
+    p = filled_with(p, piece)
+  }
+  return p
+}
+/// A second name for the same bytes, and then the first one goes. None when the disk can not do that: then they are copied.
+fn move_local(b: LocalBucket, r: MoveRequest): Moved? throws BackendError {
+  if r.source_key == r.key { throw same_key() }
+  const data_file = new_data_file(r.key)
+  const data = data_at(b.folder, data_file)
+  data.folder().make_folder() ?> { Ok(_) => {}, Err(e) => throw disk_fault("create object shard: ${e.message}") }
+  using t = commit_turn(b.folder) then t.give()
+  check_open(b.folder)
+  const source = stored_at(b.folder, r.source_key)
+  const before = taken_by(b.folder, r.key, r.if_none_match)
+  data_at(b.folder, source.data_file).link(data) ?> { Ok(_) => {}, Err(e) => { log.debug("local move falls back to a copy: no hard link", { error: e.message }); return None } }
+  const s = Stored { ..source, key: r.key, data_file, last_modified: stamp(now()) }
+  write_meta(b.folder, s) ?> { Ok(_) => {}, Err(e) => { data.remove() ?> { Ok(_) => {}, Err(_) => {} }; throw e } }
+  before ?> { Some(was) => retire(b.folder, was), None => {} }
+  const kept = meta_file(b.folder, r.source_key).remove() ?> { Ok(_) => None, Err(e) => Some(Provider { inner_code: Some("LOCAL_IO"), message: "remove the moved source's metadata: ${e.message}" }) }
+  tell_created(b, s) with { wait: false }
+  if kept == None { retire(b.folder, source.data_file); tell_deleted(b, r.source_key) with { wait: false } }
+  return Some({ done: { etag: s.etag, size: s.size }, source: { check: Conditional, kept } })
+}
+fn same_key(): BackendError = provider_fault("InvalidRequest", "the source and the destination are the same key")
+
+// Events
+
+fn local_event_id(): String = "local-${uuid().replace("-", "").take(16)}"
+fn tell_created(b: LocalBucket, s: Stored) { tell_local({ bucket: b.alias, key: s.key, size: s.size, etag: s.etag, content_type: Some(s.content_type), at: s.last_modified, created: true, raw_event_id: local_event_id() }) }
+fn tell_deleted(b: LocalBucket, key: String) { tell_local({ bucket: b.alias, key, size: 0, etag: "", at: stamp(now()), created: false, raw_event_id: local_event_id() }) }
+fn tell_local(e: ObjectEvent) { if !dispatch(e) { log.warn("one or more local object event subscribers did not acknowledge") } }
+
+test "an object on the disk, as the Rust worker keeps it" {
+  const b = LocalBucket { alias: "a", folder: "scratch" }
+  open_folder(b.folder)
+  const w = put_local(b, { key: "x/one.txt", body: "hello".bytes(), content_type: "text/plain", metadata: map(), if_none_match: true })
+  expect w.etag == "\"${"hello".sha256().hex()}\"" && w.size == 5
+  const digest_ = "x/one.txt".sha256().hex()
+  const json = LocalObjects.at("buckets/scratch/objects/${digest_.take(2)}/${digest_}.json").read_text().json().or(null)
+  expect text_in(json, "key") == "x/one.txt" && text_in(json, "data_file").starts_with("${digest_}-") && text_in(json, "data_file").ends_with(".data")
+  expect put_local(b, { key: "x/one.txt", body: "no".bytes(), content_type: "text/plain", metadata: map(), if_none_match: true }) ?> { Ok(_) => false, Err(Trouble { fault }) => fault == Taken }
+  const part = read_local(b, { key: "x/one.txt", range: Some({ offset: 1, length: Some(3) }) })
+  expect part.body.text() == Some("ell") && part.size == 5 && part.offset == 1
+}
+test "a listing in pages" {
+  const b = LocalBucket { alias: "a", folder: "pages" }
+  open_folder(b.folder)
+  for key in ["a", "b/1", "b/2", "c", "d/x"] { put_local(b, { key, body: key.bytes(), content_type: "text/plain", metadata: map(), if_none_match: false }) }
+  const one = list_local(b, { prefix: "", delimiter: Some("/"), limit: 2 })
+  expect one.objects.map(o => o.key) == ["a"] && one.common_prefixes == ["b/"]
+  const two = list_local(b, { prefix: "", delimiter: Some("/"), cursor: one.next_cursor, limit: 5 })
+  expect two.objects.map(o => o.key) == ["c"] && two.common_prefixes == ["d/"] && two.next_cursor == None
+  expect read_cursor("WyJhIiwxXQ") == mark({ name: "a", rank: 1 })
+  expect read_cursor("nonsense!") ?> { Ok(_) => false, Err(_) => true }
+}
+test "no move without hard links, a copy and a delete" {
+  const b = LocalBucket { alias: "a", folder: "moves" }
+  open_folder(b.folder)
+  put_local(b, { key: "one", body: "1".bytes(), content_type: "text/plain", cache_control: Some("no-store"), metadata: map(), if_none_match: false })
+  // The files of a test have no hard links: then nothing is moved here, and the caller sends the bytes.
+  const moved = move_local(b, { source_key: "one", key: "two", if_none_match: true })
+  expect moved == None && meta_file(b.folder, "one").exists() && !meta_file(b.folder, "two").exists()
+  copy_local(b, b, { source_key: "one", key: "two", if_none_match: true })
+  copy_local(b, b, { source_key: "two", key: "three", if_none_match: false })
+  expect read_local(b, { key: "three" }).headers.then(h => h.cache_control) == Some("no-store")
+  expect remove_local(b, "two", None) && !remove_local(b, "two", None)
+  Locked.set(b.folder, true)
+  expect remove_local(b, "three", None) ?> { Ok(_) => false, Err(Trouble { fault }) => fault == ReadOnly }
+}

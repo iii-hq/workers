@@ -1,0 +1,39 @@
+// The names of a session's files: no two files of a session share one, so a message can point at a file by its name alone.
+const LONGEST_NAME = 255
+
+/// Stands for Unicode's composed form (NFC), which the library does not have: a name is kept as it was sent.
+fn composed(name: String): String = name
+fn clean_name(name: String): String = composed(name.trim())
+/// What two names are compared by: some disks do not tell `Orders.json` from `orders.json`.
+fn name_key(name: String): String = composed(name.lower())
+
+/// The name when nothing has it, else the first of `name-2`, `name-3`.. that nothing has, with the number before the extension.
+fn unique_name(asked: String, taken: String[]): String {
+  const name = clean_name(asked)
+  const keys = taken.map(t => name_key(t)).set()
+  if !keys.has(name_key(name)) { return name }
+  const cut = extension_at(name)
+  const most = max(LONGEST_NAME, name.len())
+  let n = 2
+  while true {
+    const tail = "-${n}${name.slice(cut, name.len())}"
+    const candidate = name.slice(0, cut).take(max(0, most - tail.len())) + tail
+    if !keys.has(name_key(candidate)) { return candidate }
+    n += 1
+  }
+}
+/// Where the extension starts, with `.tar.gz` whole. A leading dot, a dot in a folder's name, and more than 12 characters are none.
+fn extension_at(name: String): Int {
+  const dot = name.last_index_of(".").or(0)
+  const ext = name.slice(min(dot + 1, name.len()), name.len())
+  if dot == 0 || ext == "" || ext.char_count() > 12 || ext.matches(r"[\s/\\]") { return name.len() }
+  return if dot > 4 && name.slice(0, dot).lower().ends_with(".tar") { dot - 4 } else { dot }
+}
+
+test "names" {
+  expect unique_name("a.txt", []) == "a.txt"
+  expect unique_name("a.txt", ["A.txt", "a-2.txt"]) == "a-3.txt"
+  expect unique_name("x.tar.gz", ["x.tar.gz"]) == "x-2.tar.gz"
+  expect unique_name(".env", [".env"]) == ".env-2"
+  expect unique_name("v1.2 final", ["v1.2 final"]) == "v1.2 final-2"
+}

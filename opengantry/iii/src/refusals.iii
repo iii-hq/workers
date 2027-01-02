@@ -1,0 +1,21 @@
+// How this worker says no. It always fails the call: an answer that says "not ok" would look like a call that went well.
+
+/// The engine shows one code for both, so the text of a denial starts with its own.
+enum Refusal {
+  GantryDenied "invocation_failed" { code: String, hint: String } says "[${code}] ${hint}"
+  Failed "invocation_failed" { why: String } says "${why}"
+}
+/// What goes wrong in the rules themselves. `code` is empty when there is none.
+enum KernelError { Kernel "kernel" { code: String, why: String } says "${why}" }
+
+fn denied(code: String, hint: String): Refusal = GantryDenied { code, hint }
+/// A text with something in it.
+fn given(s: String?): String? = s.map(x => x.trim()).filter(x => x != "")
+fn first_of(a: String?, b: String?): String? = if a == None { b } else { a }
+fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }
+fn fields_of(j: Json): { key: String, value: Json }[] = j ?> { Object(all) => all.entries(), _ => [] }
+fn and(j: Json, field: String, value: Json): Json {
+  let all: Map<String, Json> = j ?> { Object(all) => all, _ => map() }
+  all.set(field, value)
+  return all
+}

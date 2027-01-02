@@ -1,0 +1,190 @@
+// Pull requests: what gh reads and writes of them with one command each.
+
+const PR_ROW = "number,title,state,url,author,headRefName,baseRefName,isDraft,labels,createdAt,updatedAt"
+const PR_WHOLE = "number,title,state,url,author,headRefName,baseRefName,isDraft,labels,createdAt,updatedAt,body,mergeable,mergeStateStatus,reviewDecision,additions,deletions,changedFiles,assignees,milestone,mergedAt,closedAt"
+const CHECK_ROW = "bucket,name,state,link,workflow,description,startedAt,completedAt"
+
+/// A gh command on one pull request or issue: `pr view 7 -R acme/shop`.
+fn on_one(group: String, verb: String, number: U64, repo: String): String[] throws GhError = [group, verb, "${number}", "-R", full(repo_of(repo))]
+
+/// PR state filter.
+enum PrState { Open "open", Closed "closed", Merged "merged", All "all" }
+
+/// List pull requests in a repository. Filter by state, author, labels, base branch, or a search query.
+export fn pr_list as "pr::list"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Filter by author login.
+  author: String?,
+  /// Filter by base branch.
+  base: String?,
+  /// Filter by labels (all must match).
+  labels: String[]?,
+  /// Maximum number of results (gh default: 30).
+  limit: U32?,
+  /// Search query narrowing the list further (GitHub search syntax).
+  search: String?,
+  /// Filter by state (gh default: open).
+  state: PrState?,
+  ..
+): ValueResponse metadata { title: "List pull requests" } throws GhError {
+  const args = ["pr", "list", "-R", full(repo_of(repo)), "--json", PR_ROW]
+    .concat(opt("--state", state.map(s => "${s}"))).concat(opt_count("--limit", limit)).concat(opt("--author", author))
+    .concat(each("--label", labels)).concat(opt("--base", base)).concat(opt("--search", search))
+  return value_from("pr::list", args)
+}
+
+/// View one pull request with its body, mergeability, review decision, and diff stats.
+export fn pr_view as "pr::view"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Pull request number.
+  number: U64,
+  ..
+): ValueResponse metadata { title: "See one pull request" } throws GhError = value_from("pr::view", on_one("pr", "view", number, repo).concat(["--json", PR_WHOLE]))
+
+/// Check whether CI passed on a pull request. Failing or pending checks are data, not errors.
+export fn pr_checks as "pr::checks"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Pull request number.
+  number: U64,
+  ..
+): ValueResponse metadata { title: "See if the checks passed" } throws GhError = value_from("pr::checks", checks_args(repo, number), CHECKS_RAN)
+
+/// The exit codes of `gh pr checks` are data: 0 when all passed, 1 when some failed, 8 when some still run.
+const CHECKS_RAN = [0, 1, 8]
+fn checks_args(repo: String, number: U64): String[] throws GhError = on_one("pr", "checks", number, repo).concat(["--json", CHECK_ROW])
+
+/// Read the code changes of a pull request as a unified diff. truncated is true when the diff exceeded the capture cap.
+export fn pr_diff as "pr::diff"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Pull request number.
+  number: U64,
+  ..
+): DiffResponse metadata { title: "Read what a pull request changes" } throws GhError {
+  const r = running("pr::diff", on_one("pr", "diff", number, repo), false)
+  return read_diff(r.id, on_one("pr", "diff", number, repo)) ?> {
+    Ok(v) => { went_well(r, v); v }
+    Err(e) => { went_wrong(r, e.code, e.message); throw e }
+  }
+}
+
+/// A diff that was cut off is still useful, unlike JSON.
+fn read_diff(id: String, args: String[]): DiffResponse throws GhError {
+  const o = ended_well(id, gh(args))
+  return { diff: o.stdout, truncated: o.stdout_truncated }
+}
+
+/// Open a pull request from a head branch. head is required: the worker runs outside any checkout, so gh cannot infer a current branch.
+export fn pr_create as "pr::create"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Base branch to merge into (gh default: the repo default branch).
+  base: String?,
+  /// Pull request body (markdown).
+  body: String,
+  /// Open as draft.
+  draft: Bool?,
+  /// Head branch the PR ships. Required: the worker runs outside any checkout, so gh cannot infer a current branch.
+  head: String,
+  /// Pull request title.
+  title: String,
+  ..
+): TextResponse metadata { title: "Open a pull request" } throws GhError {
+  const args = ["pr", "create", "-R", full(repo_of(repo)), "--title", title, "--body", body, "--head", head_of(head)]
+  return text_from("pr::create", args.concat(opt("--base", base)).concat(on("--draft", draft)))
+}
+
+/// Edit a pull request's title, body, base branch, or labels.
+export fn pr_edit as "pr::edit"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Pull request number.
+  number: U64,
+  /// Labels to add.
+  add_labels: String[]?,
+  /// New base branch.
+  base: String?,
+  /// New body (markdown).
+  body: String?,
+  /// Labels to remove.
+  remove_labels: String[]?,
+  /// New title.
+  title: String?,
+  ..
+): TextResponse metadata { title: "Change a pull request" } throws GhError {
+  const args = on_one("pr", "edit", number, repo).concat(opt("--title", title)).concat(opt("--body", body)).concat(opt("--base", base))
+  return text_from("pr::edit", args.concat(each("--add-label", add_labels)).concat(each("--remove-label", remove_labels)))
+}
+
+/// Comment on a pull request. Returns the URL of the new comment.
+export fn pr_comment as "pr::comment"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Pull request number.
+  number: U64,
+  /// Comment body (markdown).
+  body: String,
+  ..
+): TextResponse metadata { title: "Comment on a pull request" } throws GhError = text_from("pr::comment", on_one("pr", "comment", number, repo).concat(["--body", body]))
+
+/// Reply inside the thread of a pull request review comment. comment_id is the thread's first comment (github::pr::attention returns it); GitHub does not accept a reply to a reply. Returns the URL of the new comment.
+export fn pr_reply as "pr::reply"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Pull request number.
+  number: U64,
+  /// Reply body (markdown).
+  body: String,
+  /// Id of the review comment to reply to: the first comment of its thread.
+  comment_id: U64,
+  ..
+): TextResponse metadata { title: "Answer a comment on the code" } throws GhError {
+  const r = repo_of(repo)
+  // `-f`, never `-F`: that one would read a body starting with `@` as a file.
+  return text_from("pr::reply", ["api", "-X", "POST", path_in(r, "pulls/${number}/comments/${comment_id}/replies"), "-f", "body=${body}", "--jq", ".html_url"].concat(on_host(r)))
+}
+
+/// Dismiss a review of a pull request: its approval, or its request for changes, no longer counts, and GitHub writes it in the conversation with `message`. Needs write access. Returns the review's URL.
+export fn pr_dismiss_review as "pr::dismiss-review"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Pull request number.
+  number: U64,
+  /// Why, for everybody to read.
+  message: String,
+  /// The review's id, as github::item gives it.
+  review_id: U64,
+  ..
+): TextResponse metadata { title: "Take back a review" } throws GhError {
+  const r = repo_of(repo)
+  return text_from("pr::dismiss-review", ["api", "-X", "PUT", path_in(r, "pulls/${number}/reviews/${review_id}/dismissals"), "-f", "message=${message}", "--jq", ".html_url"].concat(on_host(r)))
+}
+
+/// Take back auto-merge: GitHub no longer merges the pull request by itself when its requirements pass.
+export fn pr_disable_auto_merge as "pr::disable-auto-merge"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Pull request number.
+  number: U64,
+  ..
+): TextResponse metadata { title: "Stop a pull request from merging itself" } throws GhError = text_from("pr::disable-auto-merge", on_one("pr", "merge", number, repo).concat(["--disable-auto"]))
+
+/// Open a pull request that undoes a merged one. Nothing changes in the base branch until that one is merged. Returns its URL.
+export fn pr_revert as "pr::revert"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Number of the merged pull request.
+  number: U64,
+  /// Its body (markdown).
+  body: String?,
+  /// Open it as a draft.
+  draft: Bool?,
+  /// Title of the new pull request (GitHub's default: Revert "…").
+  title: String?,
+  ..
+): TextResponse metadata { title: "Open a pull request that undoes another" } throws GhError {
+  return text_from("pr::revert", on_one("pr", "revert", number, repo).concat(opt("--title", title)).concat(opt("--body", body)).concat(on("--draft", draft)))
+}

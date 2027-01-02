@@ -1,0 +1,698 @@
+// What the functions take, answer and tell. The names are those of the wire.
+/// Where an error event came from. Part of the fingerprint: the same text
+/// seen as a span and as a log is two groups, because one has a trace to
+/// investigate and the other does not.
+enum ErrorSource {
+  /// A span with status `error`.
+  Trace "trace"
+  /// An OTel log record at ERROR.
+  Log "log"
+  /// Reserved for the adapters the spec designs but v1 does not implement.
+  HarnessTurn "harness-turn"
+  Report "report"
+}
+/// The lifecycle of a group. `resolved` and `ignored` are human decisions;
+/// `regressed` is the one the ingest makes on its own, and the reason the
+/// worker exists.
+enum GroupStatus {
+  New "new"
+  /// The first pass of an investigation is running.
+  Investigating "investigating"
+  Diagnosed "diagnosed"
+  Resolved "resolved"
+  /// A new occurrence after a resolve.
+  Regressed "regressed"
+  Ignored "ignored"
+}
+/// How long an ignore lasts. Every rule keeps counting occurrences; what
+/// changes is when the group comes back to the open list.
+enum IgnoreRule by "kind" {
+  Forever "forever"
+  /// Reopens after this many further occurrences.
+  Occurrences "occurrences" { count: Int }
+  /// Reopens when the worker version changes.
+  VersionChange "version_change"
+}
+/// What the ignore rule is measured against, captured when it was set.
+type IgnoreBaseline = {
+  occurrence_count: Int,
+  worker_version: String?,
+}
+/// Why a group changed, as `sentinel::on-group-changed` tells its observers.
+enum GroupChangeReason {
+  Regression "regression"
+  IgnoreExpired "ignore_expired"
+  Resolved "resolved"
+  Ignored "ignored"
+  Diagnosed "diagnosed"
+  Reopened "reopened"
+  Investigating "investigating"
+  /// A person took their last decision back.
+  Undone "undone"
+}
+/// What kind of failure a group is, as triage reads it.
+enum TriageKind {
+  /// A bug the reporting worker's maintainer has to fix in code.
+  Defect "defect"
+  /// The worker rejected bad input and said so: working as designed.
+  CallerError "caller_error"
+  /// A dependency starting, restarting or timing out; it went away.
+  Transient "transient"
+  /// Local setup: credentials, tokens, files, versions, a missing worker.
+  Environment "environment"
+  /// Tests, probes and deliberately fake identifiers.
+  TestTraffic "test_traffic"
+}
+/// Which side of triage the list shows.
+enum Relevance {
+  /// What needs a person: defects, persistent caller errors and
+  /// environment problems, regressions, and anything not triaged yet.
+  Relevant "relevant"
+  /// Everything else.
+  Noise "noise"
+}
+/// Who decided a triage.
+enum TriageSource {
+  /// A deterministic check: a missing function that is registered by the
+  /// time the group is looked at.
+  Rule "rule"
+  /// `judge::evaluate`.
+  Judge "judge"
+}
+/// A hint for ordering and filtering the list. It never moves a group:
+/// resolving and ignoring stay human decisions.
+type GroupTriage = {
+  kind: TriageKind,
+  /// Between 0 and 1, as the judge reports it; 1 for a rule.
+  confidence: Float,
+  source: TriageSource,
+  /// The judge model that answered.
+  model: String?,
+  at_ms: Int,
+}
+/// A group as the list shows it.
+type GroupSummary = {
+  id: String,
+  fingerprint: String,
+  source: ErrorSource,
+  namespace: String,
+  /// The worker that owns the failing function.
+  service_name: String,
+  function_id: String?,
+  exception_type: String?,
+  title: String,
+  status: GroupStatus,
+  occurrence_count: Int,
+  /// Distinct sessions this failure touched. Counted from its own table, so
+  /// it stays true after occurrence rows are pruned.
+  sessions_affected: Int,
+  first_seen_ms: Int,
+  last_seen_ms: Int,
+  first_version: String?,
+  last_version: String?,
+  /// Occurrences per hour for the last day, oldest first.
+  sparkline: Int[],
+  has_diagnosis: Bool,
+  ignore_rule: IgnoreRule?,
+  /// What the rule counts from: how many occurrences there were, and which
+  /// version ran, when it was set. `occurrence_count` less the one here is
+  /// how many came since.
+  ignore_baseline: IgnoreBaseline?,
+  regressed_at_ms: Int?,
+  /// When the group was last resolved and on which version — what a
+  /// regression is measured against, so the page can say what came back.
+  resolved_at_ms: Int?,
+  resolved_version: String?,
+  resolve_until_version_change: Bool?,
+  /// Absent until the group has been triaged.
+  triage: GroupTriage?,
+  /// Whether the default list shows it; see [`RelevanceV1::Relevant`].
+  relevant: Bool,
+  /// Where its fix is, once somebody linked one.
+  link: GroupLink?,
+  /// The diagnosis in force, in short: only when the request asked for it
+  /// with `with_diagnosis`. The whole of it is in `sentinel::groups::get`.
+  diagnosis: DiagnosisBrief?,
+}
+/// The fix of a group: a pull request, an issue, a page.
+type GroupLink = {
+  url: String,
+  title: String,
+  /// When it was linked.
+  at_ms: Int,
+}
+/// What a list needs of a diagnosis: whether there is a cause, how sure the
+/// agent was, and whether something can be done about it.
+type DiagnosisBrief = {
+  id: String,
+  investigation_id: String,
+  created_ms: Int,
+  /// Cut at 400 characters.
+  summary: String,
+  category: DiagnosisCategory,
+  confidence: Confidence,
+  /// Whether the agent proposed a fix.
+  has_fix: Bool,
+  /// Groups the agent believes share this cause.
+  related_groups: String[]?,
+}
+type GroupsListResponse = {
+  groups: GroupSummary[],
+  total: Int,
+  /// Both sides under the same filters, whatever `relevance` asked for.
+  relevant_total: Int,
+  noise_total: Int,
+}
+type GroupOptionsResponse = {
+  /// `any` first, then the open and silenced groups, the latest first.
+  options: GroupOption[],
+}
+type GroupOption = {
+  /// A group's id, or `any`: whichever needs a person first.
+  value: String,
+  label: String,
+  /// The worker it is in.
+  detail: String?,
+}
+type ActivityResponse = {
+  /// The viewer's clock, for a reader with no timezone data of its own.
+  clock: Clock,
+  /// Where the answer begins, on an hour: every group is whole from here.
+  from_ms: Int,
+  to_ms: Int,
+  /// `from_ms` is later than asked: older counts are gone, or the range
+  /// held more than one answer carries. Ask for fewer groups to go back
+  /// further.
+  cut: Bool,
+  /// Only the groups with errors in the range, the latest first.
+  groups: GroupActivity[],
+}
+type GroupActivity = {
+  group_id: String,
+  /// Oldest first, without the hours that had none.
+  hours: HourCount[],
+  /// With `times`: the moment of each error on record, oldest first, epoch
+  /// ms.
+  times: Int[]?,
+  /// `times` has fewer than `hours` counted: older errors keep their count
+  /// and not their moment.
+  times_cut: Bool?,
+}
+type HourCount = {
+  /// The start of the hour, in UTC.
+  at_ms: Int,
+  count: Int,
+}
+/// One recorded instance of a group.
+type OccurrenceSummary = {
+  id: String,
+  at_ms: Int,
+  source: ErrorSource,
+  trace_id: String?,
+  span_id: String?,
+  session_id: String?,
+  turn_id: String?,
+  worker_version: String?,
+  message: String,
+  /// The message is longer: it was cut at `message_max_chars`.
+  message_cut: Bool?,
+  /// Whether the frozen bundle is still kept for this one.
+  has_evidence: Bool,
+  /// Whether the trace was re-read after the ancestors closed.
+  settled: Bool,
+  /// The owner could not be pinned to one namespace.
+  namespace_ambiguous: Bool,
+}
+type GroupGetResponse = {
+  group: GroupSummary,
+  /// The message exactly as it was captured, after redaction.
+  message_sample: String,
+  /// The group that counts the failures of this one from now on. The two read
+  /// the same since a secret went from what was stored of this one.
+  same_as: String?,
+  latest_occurrence: OccurrenceSummary?,
+  /// The diagnosis in force, when an investigation recorded one.
+  diagnosis: DiagnosisRecord?,
+  /// The first pass running right now, if one is.
+  active_investigation: InvestigationSummary?,
+  /// The most recent investigation of any state — what "Continue in chat"
+  /// reopens.
+  latest_investigation: InvestigationSummary?,
+  /// Whether the trace behind the latest occurrence is still in the
+  /// engine's ring. False means the frozen snapshot is all there is.
+  trace_available: Bool,
+}
+type OccurrencesListResponse = {
+  occurrences: OccurrenceSummary[],
+  total: Int,
+}
+type EvidenceGetResponse = {
+  /// Absent when retention has pruned it: the row stays, the bundle goes.
+  evidence: EvidenceBundle?,
+  pruned: Bool,
+  /// What the error said, whole; only when `with_message` asked for it.
+  message: String?,
+}
+type GroupLinkResponse = {
+  group_id: String,
+  /// The link the group has now.
+  link: GroupLink?,
+}
+/// The state a group was left in, and why.
+type GroupStateResponse = {
+  group_id: String,
+  status: GroupStatus,
+  reason: GroupChangeReason?,
+}
+/// `sentinel::on-group-changed`: the event siblings and the console observe.
+/// Unknown fields are ignored on input, so a call routed through the engine
+/// (which stamps `_caller_worker_id`) still parses.
+type GroupChangedEvent = {
+  op: GroupChangedOp,
+  group_id: String,
+  status: GroupStatus,
+  previous_status: GroupStatus?,
+  occurrence_count: Int,
+  reason: GroupChangeReason?,
+}
+enum GroupChangedOp {
+  Created "created"
+  /// A new occurrence on a group that is otherwise unchanged. Coalesced.
+  Occurrence "occurrence"
+  Status "status"
+}
+/// State of the engine's in-memory telemetry stores, as the worker last
+/// observed them.
+enum TraceStoreState {
+  /// Spans are being served.
+  Memory "memory"
+  /// `engine::traces::*` reports its memory exporter is off: the worker
+  /// runs on logs alone and the console shows the same empty state the
+  /// traces page does.
+  Disabled "disabled"
+  /// Not observed yet.
+  Unknown "unknown"
+}
+type EngineStatus = {
+  trace_store: TraceStoreState,
+  logs: Bool,
+}
+type SourcesStatus = {
+  trace: Bool,
+  log: Bool,
+}
+type IngestStatus = {
+  /// Jobs handed to the durable queue and not yet completed: errors that
+  /// were seen and are not on record yet. The queue's own count, once a
+  /// minute, and what was handed over and done since.
+  queued: Int,
+  /// What waits in this worker before the queue: traces still to be read,
+  /// and jobs the queue did not take, which are handed over again.
+  tick_backlog: Int,
+  processed_total: Int,
+  deduped: Int,
+  /// Traces whose root is this worker — the cut that stops the monitor from
+  /// monitoring itself.
+  dropped_own_trace: Int,
+  /// Traces tagged with an investigation session.
+  dropped_investigation: Int,
+  dropped_ignored_service: Int,
+  /// Ticks for the ingest's own traces, filtered before the queue.
+  phantom_ticks_dropped: Int,
+  /// ERROR logs currently waiting for the error span of their trace.
+  logs_pending_join: Int,
+  /// Logs promoted without resolving their trace: a bounded, visible gap.
+  logs_unattributed: Int,
+  /// Values rewritten as `[redacted:<kind>]` on capture, all sources.
+  redactions: Int,
+  /// Traces that had already left the engine's ring when the tick read them
+  /// or the job ran, whether or not they held an error.
+  lost_before_capture: Int,
+  /// Tick trace ids dropped, oldest first, because the engine stayed too
+  /// slow to read them and the backlog reached its cap. A number that climbs
+  /// means the engine's trace store, not its ring, is the bottleneck.
+  tick_backlog_dropped: Int,
+  /// Deliveries refused because the durable dependencies were not claimed
+  /// yet. They are redelivered, not lost.
+  dropped_not_ready: Int,
+  /// Jobs that exhausted their retries since this run began.
+  dropped_failed: Int,
+  /// Jobs given up, oldest first, because the queue stayed away for longer
+  /// than this worker can hold them. A job is a trace, whatever its errors,
+  /// or an error log: at least this many errors, then.
+  dropped_unqueued: Int,
+  /// Errors of a trace too big to read whole that were left out: of one
+  /// trace at most 200 are read.
+  cut_from_traces: Int,
+  /// Everything this run knows it lost: `lost_before_capture`,
+  /// `tick_backlog_dropped`, `dropped_failed`, `dropped_unqueued` and
+  /// `cut_from_traces`. At zero, every error since `reading_since_ms` is on
+  /// record or still waiting (`queued`, `tick_backlog`).
+  lost_total: Int,
+  /// When this run lost the first of them, epoch ms, and the last.
+  lost_since_ms: Int?,
+  lost_last_ms: Int?,
+  /// Set while the queue does not answer, epoch ms: nothing seen since then
+  /// is on record.
+  queue_down_since_ms: Int?,
+  /// Errors recorded without their trace, because the day's evidence had
+  /// taken the room it may (`retention.evidence_mb_per_day`).
+  evidence_left_out: Int,
+  /// Since when this run watches every source that is on, epoch ms. Absent
+  /// while it watches none. What failed before it was not read: only from
+  /// here on does no error mean that there was none.
+  reading_since_ms: Int?,
+  /// Since when, epoch ms, the workers are heard that this run took off
+  /// `ignore_services`. What one of them did before it was not recorded.
+  heard_since_ms: Map<String, Int>?,
+  /// Set while the ingest breaker is open.
+  paused_until: Int?,
+}
+/// The pass over what is already stored, after each start and once a day: what
+/// an older version let in goes through the redactor again.
+type StoredPass = {
+  /// Rows gone through by the pass that is running, or by the last one.
+  rows_read: Int,
+  /// Rows that lost something since this worker started.
+  rows_rewritten: Int,
+  /// Groups that read the same as another since then, which counts their
+  /// failures now. `sentinel::groups::get` says which one, as `same_as`.
+  groups_same_as_another: Int,
+  /// New failures wait in the queue until the groups are through, for ten
+  /// minutes at most after a start.
+  failures_wait: Bool?,
+  /// When a pass last ended well. Absent: none has since this worker started.
+  finished_ms: Int?,
+  /// Why the last try ended before the end. It is tried again by itself,
+  /// within minutes, and this goes once one ends well.
+  error: String?,
+}
+type GroupCounts = {
+  open: Int,
+  regressed: Int,
+  ignored: Int,
+  resolved: Int,
+  /// The newest occurrence across every group: when ingest last recorded
+  /// something.
+  last_seen_ms: Int?,
+}
+type InvestigationCounts = {
+  /// First passes running right now.
+  running: Int,
+  /// Investigation sessions that are still open for conversation.
+  open_sessions: Int,
+}
+type RepositoryStatus = {
+  id: String,
+  path: String,
+  /// Whether the checkout is on this machine right now. False disables code
+  /// access for its workers; grouping and evidence are unaffected.
+  exists: Bool,
+  workers: String[],
+}
+type StatusResponse = {
+  /// True once the configuration says so *and* the durable dependencies are
+  /// claimed. False means nothing is being ingested.
+  enabled: Bool,
+  engine: EngineStatus,
+  sources: SourcesStatus,
+  ingest: IngestStatus,
+  stored: StoredPass,
+  groups: GroupCounts,
+  investigations: InvestigationCounts,
+  repositories: RepositoryStatus[],
+  /// Workers whose failures are never read, as configured.
+  ignore_services: String[],
+  /// Why the stored configuration was refused, when it was. The worker runs
+  /// on shipped defaults and stays disabled until a valid value arrives, so
+  /// a typo reads as a named field here instead of a silent idle worker.
+  config_error: String?,
+}
+/// How an investigation was opened.
+enum InvestigationMode {
+  /// A first pass runs automatically, then the conversation continues.
+  Assisted "assisted"
+  /// The session is created with the evidence and nothing runs until a
+  /// person speaks.
+  Chat "chat"
+}
+enum InvestigationStatus {
+  /// The first pass is in flight.
+  Running "running"
+  /// The first pass ended.
+  Completed "completed"
+  Failed "failed"
+  Cancelled "cancelled"
+  /// A chat-mode session: no first pass ever ran, the conversation is the
+  /// investigation.
+  Open "open"
+}
+type InvestigationSummary = {
+  id: String,
+  group_id: String,
+  occurrence_id: String,
+  /// The harness session. The console opens this beside the page.
+  session_id: String,
+  mode: InvestigationMode,
+  first_pass_turn_id: String?,
+  model: String,
+  provider: String?,
+  repository_id: String?,
+  /// The commit the mapped checkout was on when the pass started.
+  checkout_ref: String?,
+  /// Whether the agent had a checkout to read. False with `repository_id`
+  /// set: the harness is too old to hold a session to one folder, and is to
+  /// be updated. Absent on those from before this was asked.
+  reads_code: Bool?,
+  /// The worker version the investigated occurrence ran on.
+  investigated_version: String?,
+  status: InvestigationStatus,
+  error: String?,
+  /// Observed after the fact, and informative only: this worker imposes no
+  /// ceiling on an investigation.
+  turns: Int?,
+  duration_ms: Int?,
+  cost_usd: Float?,
+  created_ms: Int,
+  finished_ms: Int?,
+  /// It is running and stands still: approval-gate holds a call of its agent
+  /// until somebody answers, in the conversation `session_id` names.
+  awaits_person: Bool?,
+}
+enum DiagnosisCategory {
+  Bug "bug"
+  Configuration "configuration"
+  Dependency "dependency"
+  /// Real, but it went away on its own: a timeout, a restart, a race.
+  Transient "transient"
+  /// The failure is the designed behaviour of the code.
+  Expected "expected"
+  Unknown "unknown"
+}
+enum Confidence {
+  High "high"
+  Medium "medium"
+  Low "low"
+}
+enum EvidenceKind {
+  /// A place in the repository, as a path relative to its root.
+  Code "code"
+  Trace "trace"
+  Log "log"
+}
+enum Risk {
+  Low "low"
+  Medium "medium"
+  High "high"
+}
+/// One thing the agent is pointing at, and why it matters.
+type DiagnosisEvidence = {
+  kind: EvidenceKind,
+  /// Relative to the repository root, for `code`.
+  path: String?,
+  line: Int?,
+  /// The span this points at, for `trace`.
+  span_id: String?,
+  /// At most 400 characters of the thing itself.
+  excerpt: String,
+  why: String,
+}
+type RootCause = {
+  description: String,
+  evidence: DiagnosisEvidence[],
+}
+type ProposedFix = {
+  description: String,
+  files: String[],
+  risk: Risk,
+  steps: String[],
+}
+/// What an investigation concluded. Written by the agent, never by this
+/// worker, and kept verbatim: a later version supersedes it without erasing
+/// it, so the same failure diagnosed twice can be compared.
+type Diagnosis = {
+  /// One to three sentences, written for a person.
+  summary: String,
+  category: DiagnosisCategory,
+  confidence: Confidence,
+  root_cause: RootCause,
+  proposed_fix: ProposedFix?,
+  reproduction: String?,
+  /// What would have raised the confidence. An honest `low` with this
+  /// filled in is a better answer than a guess.
+  missing_evidence: String[]?,
+  /// Drift between the checkout that was read and the version that failed.
+  version_note: String?,
+  /// Groups the agent believes share this cause. A suggestion the console
+  /// shows; nothing is merged on the strength of it.
+  related_groups: String[]?,
+}
+enum DiagnosisSource {
+  /// Recorded while the automatic first pass was running.
+  FirstPass "first_pass"
+  /// Recorded later, in the conversation.
+  Conversation "conversation"
+}
+/// A recorded diagnosis with its provenance.
+type DiagnosisRecord = {
+  id: String,
+  investigation_id: String,
+  group_id: String,
+  session_id: String,
+  turn_id: String?,
+  source: DiagnosisSource,
+  model: String,
+  created_ms: Int,
+  /// False when the stored payload no longer parses as a `DiagnosisV1` —
+  /// the raw text is kept so nothing is lost silently.
+  valid: Bool,
+  diagnosis: Diagnosis?,
+  raw_result: String?,
+}
+type InvestigateManyResponse = {
+  investigation_id: String,
+  session_id: String,
+  group_ids: String[],
+  profile_id: String,
+  first_pass_turn_id: String?,
+  existing: Bool,
+}
+type InvestigateResponse = {
+  investigation_id: String,
+  /// What the console opens beside the page.
+  session_id: String,
+  first_pass_turn_id: String?,
+  /// A first pass was already running: this is that one, not a second.
+  existing: Bool,
+}
+type DiagnosisRecordResponse = {
+  diagnosis_id: String,
+  /// 1 on this investigation's first recording, and up from there.
+  version: Int,
+  /// Where the group was left. A resolved, ignored or regressed group keeps
+  /// its state and takes the diagnosis anyway.
+  group_status: GroupStatus,
+}
+/// One recorded move of a group, for the History tab.
+type GroupTransition = {
+  id: String,
+  /// Absent on the row that records the group's own beginning.
+  from_status: GroupStatus?,
+  to_status: GroupStatus,
+  reason: GroupChangeReason?,
+  /// A role rather than a person: `ingest`, `agent`, `investigation` or
+  /// `console`. The console hands this worker no user identity, and a
+  /// worker uuid here would read as one. `agent` is who recorded a
+  /// diagnosis, and who asked for a decision.
+  actor: String,
+  /// The chat of the agent that asked for this decision.
+  asked_in: String?,
+  /// A person approved that very call of the agent's. Without it they had
+  /// said they need not be asked, or it was not theirs to approve.
+  approved_by_person: Bool?,
+  at_ms: Int,
+}
+type GroupHistoryResponse = {
+  /// Newest first.
+  transitions: GroupTransition[],
+  total: Int,
+}
+type DiagnosesListResponse = {
+  /// Newest first: the head is the one in force.
+  diagnoses: DiagnosisRecord[],
+  total: Int,
+}
+type InvestigationGetResponse = {
+  investigation: InvestigationSummary,
+  /// Newest first.
+  diagnoses: DiagnosisRecord[],
+  /// What the agent noted while it worked, oldest first. Its own words, and
+  /// nothing anybody checked.
+  notes: InvestigationNote[],
+}
+/// One line an investigating agent left for whoever is waiting.
+type InvestigationNote = {
+  at_ms: Int,
+  text: String,
+}
+type DiagnosisNoteResponse = {
+  /// How many more notes this investigation takes.
+  left: Int,
+}
+type InvestigationModelsResponse = {
+  /// The one the latest investigation ran on first, then by name.
+  models: InvestigationModel[],
+}
+/// `model` and `provider` are what `sentinel::investigate` takes.
+type InvestigationModel = {
+  model: String,
+  provider: String,
+  name: String,
+}
+type InvestigationsListResponse = {
+  investigations: InvestigationSummary[],
+  total: Int,
+}
+/// `sentinel::on-investigation-changed`: what an investigation changed to,
+/// for the console and for siblings. Unknown fields are ignored on input, as
+/// for `sentinel::on-group-changed`.
+type InvestigationChangedEvent = {
+  op: InvestigationChangedOp,
+  investigation_id: String,
+  group_id: String,
+  session_id: String,
+  status: InvestigationStatus,
+  error: String?,
+}
+enum InvestigationChangedOp {
+  Created "created"
+  /// A diagnosis was recorded in it.
+  Recorded "recorded"
+  Finished "finished"
+  /// The agent left a note.
+  Noted "noted"
+}
+/// The harness doorbell. Only a wake-up: the truth is re-read from
+/// `harness::status`, never taken from this payload.
+type TurnCompletedEvent = {
+  session_id: String?,
+  turn_id: String?,
+  status: String?,
+  terminal: Bool?,
+  reason: String?,
+}
+type DoorbellResponse = {
+  /// Whether this doorbell named an investigation of this worker's.
+  handled: Bool,
+}
+type TraceGetResponse = {
+  /// Null when the trace has already left the engine's ring: the frozen
+  /// evidence is then all there is.
+  trace: Json,
+  /// Values rewritten before the response left this worker.
+  redactions: Int,
+}
+type LogsListResponse = {
+  logs: Json[],
+  redactions: Int,
+}

@@ -1,0 +1,388 @@
+// One file of JSON lines for each session. Every change adds a line, and the last one for an entry, for the metadata
+// and for the leaf is the one that counts. The memory holds where the line of each entry is, never its text.
+
+/// One line of a log.
+enum Record by "type" {
+  MetaLine "meta" { meta: SessionMeta, .. }
+  EntryLine "entry" { entry: SessionEntry, .. }
+  LeafLine "leaf" { entry_id: String??, .. }
+  AppendLine "append" { entry: SessionEntry, meta: SessionMeta, .. }
+  CommitLine "commit" { entry_id: String, .. }
+}
+/// What the readers of a transcript need of an entry without its text. `role` is there for a message, `custom_type` for the others.
+type Summary = {
+  id: String,
+  parent_id: String?,
+  role: Role?,
+  custom_type: String?,
+  /// Part of an activity run: function calls, their results, and what led to them.
+  run_member: Bool,
+  /// How many bytes its line has.
+  size: Int,
+}
+type Indexed = { at: Int, len: Int, summary: Summary }
+/// What a log says apart from its entries. `legacy`: an append of an older version, in several lines, is not complete yet.
+type Head = { meta: SessionMeta?, leaf: String?, legacy: Bool, cost: Int, used: Int }
+type Committed = { entry: SessionEntry, meta: SessionMeta, committed: Bool }
+
+resource Heads = memory<Head>() aside
+resource Places = groups<Indexed>() aside
+resource Done = groups<Bool>() aside
+/// The metadata of sessions that are not loaded, as long as their file has this size and time.
+resource Listed = memory<{ size: Int, changed: Int, meta: SessionMeta? }>() aside
+resource Use = memory<Int>() aside
+
+const PART = 4194304
+/// What one entry costs in memory, about.
+const ENTRY_COST = 500
+
+fn line_of(r: Record): String {
+  const j: Json = r
+  return j.text()
+}
+fn summary_of(e: SessionEntry, size: Int): Summary = {
+  id: e.id, parent_id: parent_of_entry(e), role: e.message.map(m => m.role),
+  custom_type: if is_message(e) { None } else { e.custom_type }, run_member: is_run_member(e), size,
+}
+/// A line as a record; None for one that is none, such as the last one of a write that was cut off.
+fn record_in(line: String): Record? {
+  const r = json_in(line)?.read<Record>()?
+  return r ?> {
+    EntryLine { entry } => if whole(entry) { Some(EntryLine { entry: normal_entry(entry) }) } else { None }
+    AppendLine { entry, meta } => if whole(entry) { Some(AppendLine { entry: normal_entry(entry), meta: normal_meta(meta) }) } else { None }
+    MetaLine { meta } => Some(MetaLine { meta: normal_meta(meta) })
+    other => Some(other)
+  }
+}
+fn whole(e: SessionEntry): Bool = if is_message(e) { e.message.is_some() } else { e.custom_type.is_some() }
+fn normal_meta(m: SessionMeta): SessionMeta = { ..m, kind: Some(m.kind.or(User)) }
+fn normal_entry(e: SessionEntry): SessionEntry = {
+  ..e, parent_id: Some(parent_of_entry(e)), revision: Some(e.revision.or(0)), message: e.message.map(m => normal(m)),
+  data: if is_message(e) { None } else { Some(e.data.or(None)) },
+}
+
+// ── reading a log
+
+/// Every line of a file with its place, a part at a time. A line that is no text is left out like one that is no record.
+fn each_line(f: File, take: (Int, String) => Unit) {
+  const size = size_of_file(f).or(0)
+  let from = 0
+  let most = PART
+  while from < size {
+    const part = read_some(f, from, most)
+    if part.len() == 0 { return }
+    const last = from + part.len() >= size
+    const end = if last { part.len() } else { after_last_newline(part) }
+    if end == 0 {
+      most = most * 2
+      continue
+    }
+    most = PART
+    lines_in(part.slice(0, end), from, take)
+    from += end
+  }
+}
+fn after_last_newline(b: Bytes): Int {
+  let i = b.len()
+  while i > 0 && b.at(i - 1) != 10 { i -= 1 }
+  return i
+}
+fn lines_in(b: Bytes, from: Int, take: (Int, String) => Unit) {
+  b.text() ?> {
+    Some(text) => {
+      let at = from
+      for line in text.split("\n") {
+        take(at, line)
+        at += line.len() + 1
+      }
+    }
+    None => {
+      let start = 0
+      for i in 0..b.len() + 1 {
+        if i == b.len() || b.at(i) == 10 {
+          b.slice(start, i).text() ?> { Some(line) => take(from + start, line), None => log.warn("a line of a log is no text, so it is left out", { at: from + start }) }
+          start = i + 1
+        }
+      }
+    }
+  }
+}
+
+fn forget(session: String) {
+  Heads.delete(session)
+  for id in Places.keys(session) { Places.delete(session, id) }
+  for id in Done.keys(session) { Done.delete(session, id) }
+}
+
+/// Puts the log of a session in the memory, when it is not there. Only who has the turn of the log calls it.
+fn load(session: String) throws SessionError {
+  const clock = Use.get("clock").or(0) + 1
+  Use.set("clock", clock)
+  Heads.get(session) ?> {
+    Some(h) => {
+      Heads.set(session, { ..h, used: clock })
+      return
+    }
+    None => {}
+  }
+  let head = Head { meta: None, leaf: None, legacy: false, cost: 0, used: clock }
+  forget(session)
+  const f = log_file(session)
+  each_line(f, (at, line) => {
+    if line.trim() == "" { return }
+    record_in(line) ?> {
+      Some(r) => { head = applied(session, head, r, at, line.len()) }
+      None => log.warn("skipping malformed session record (possibly a truncated tail)", { session_id: session, at })
+    }
+  })
+  keep(session, { ..head, used: clock })
+}
+
+/// Puts one record into the memory, and gives the head after it.
+fn applied(session: String, head: Head, r: Record, at: Int, len: Int): Head = r ?> {
+  MetaLine { meta } => {
+    if head.legacy { commit_path(session, head.leaf) }
+    return { ..head, meta: Some(meta), legacy: false }
+  }
+  EntryLine { entry } => {
+    Places.set(session, entry.id, { at, len, summary: summary_of(entry, len) })
+    return head
+  }
+  LeafLine { entry_id } => { ..head, leaf: entry_id.or(None), legacy: true }
+  AppendLine { entry, meta } => {
+    Places.set(session, entry.id, { at, len, summary: summary_of(entry, len) })
+    Done.set(session, entry.id, true)
+    return { ..head, meta: Some(meta), leaf: Some(entry.id), legacy: false }
+  }
+  CommitLine { entry_id } => {
+    Done.set(session, entry_id, true)
+    return head
+  }
+}
+fn commit_path(session: String, leaf: String?) {
+  let next = leaf
+  while true {
+    const id = next ?> { Some(id) => id, None => { return } }
+    if Done.get(session, id).is_some() { return }
+    Done.set(session, id, true)
+    next = Places.get(session, id).then(p => p.summary.parent_id)
+  }
+}
+
+/// Keeps the head, and drops the sessions that were not used for the longest time when all take too much.
+fn keep(session: String, head: Head) {
+  const cost = Places.len(session) * ENTRY_COST + head.meta.and_draft()
+  Heads.set(session, { ..head, cost })
+  Use.set("bytes", Use.get("bytes").or(0) + cost - Use.get("cost ${session}").or(0))
+  Use.set("cost ${session}", cost)
+  const most = index_cache_bytes()
+  if Use.get("bytes").or(0) <= most { return }
+  for h in Heads.keys().map(id => { id, used: Heads.get(id).map(x => x.used).or(0) }).sorted_by(x => x.used) {
+    if Use.get("bytes").or(0) <= most { return }
+    if h.id == session || Use.get("pins ${h.id}").or(0) > 0 { continue }
+    drop_head(h.id)
+  }
+}
+fn and_draft(m: SessionMeta?): Int = m.map(x => 1000 + x.draft.map(d => d.len()).or(0)).or(0)
+fn drop_head(session: String) {
+  Use.set("bytes", Use.get("bytes").or(0) - Use.get("cost ${session}").or(0))
+  Use.delete("cost ${session}")
+  forget(session)
+}
+
+// ── writing a log
+
+/// Adds one line. Behind a line that a write left unfinished comes a line break first, and a replay skips that line.
+fn add_record(session: String, r: Record) throws SessionError {
+  const f = log_file(session)
+  const size = size_of_file(f).or(0)
+  const torn = size > 0 && read_some(f, size - 1, 1).at(0) != 10
+  const line = line_of(r)
+  add_to_file(f, "${if torn { "\n" } else { "" }}${line}\n".bytes())
+  const at = if torn { size + 1 } else { size }
+  keep(session, applied(session, Heads.get(session).or(Head { meta: None, leaf: None, legacy: false, cost: 0, used: 0 }), r, at, line.len()))
+}
+fn add(session: String, r: Record) throws SessionError {
+  using t = turn("log ${session}") then t.give()
+  load(session)
+  add_record(session, r)
+}
+
+/// Writes the log anew with what counts, or removes it when nothing is left.
+fn rewrite(session: String, head: Head, keep_entries: Bool) throws SessionError {
+  const f = log_file(session)
+  const ids = if keep_entries { Places.keys(session).sorted() } else { [] }
+  if head.meta == None && ids.is_empty() && head.leaf == None {
+    remove_file(f)
+  } else {
+    let lines: String[] = []
+    head.meta ?> { Some(meta) => lines.push(line_of(MetaLine { meta })), None => {} }
+    for e in entries_at(session, ids) { lines.push(line_of(EntryLine { entry: e })) }
+    if keep_entries { for id in Done.keys(session).sorted() { lines.push(line_of(CommitLine { entry_id: id })) } }
+    if head.leaf.is_some() { lines.push(line_of(LeafLine { entry_id: Some(head.leaf) })) }
+    put_file(f, lines.map(l => "${l}\n").join("").bytes())
+  }
+  drop_head(session)
+  load(session)
+}
+
+// ── what the rest asks of it
+
+fn entries_at(session: String, ids: String[]): SessionEntry[] throws SessionError {
+  const f = log_file(session)
+  return ids.map(id => Places.get(session, id).map(p => { id, at: p.at, len: p.len })).compact().map(p => {
+    const line = read_some(f, p.at, p.len).text()
+    const e = line.then(l => record_in(l)) ?> {
+      Some(EntryLine { entry }) => entry
+      Some(AppendLine { entry, meta }) => entry
+      _ => throw Storage { why: "read ${f.path}: offset ${p.at} holds no entry record" }
+    }
+    if e.id != p.id { throw Storage { why: "read ${f.path}: expected entry ${p.id} at offset ${p.at}, found ${e.id}" } }
+    return e
+  })
+}
+/// The entries with these ids, in this order; without those that are not there.
+fn get_entries(session: String, ids: String[]): SessionEntry[] throws SessionError {
+  using t = turn("log ${session}") then t.give()
+  load(session)
+  return entries_at(session, ids)
+}
+fn get_entry(session: String, id: String): SessionEntry? throws SessionError = get_entries(session, [id]).first()
+fn has_entry(session: String, id: String): Bool throws SessionError {
+  using t = turn("log ${session}") then t.give()
+  load(session)
+  return Places.get(session, id).is_some()
+}
+fn summaries(session: String): Summary[] throws SessionError {
+  using t = turn("log ${session}") then t.give()
+  load(session)
+  return Places.keys(session).sorted().map(id => Places.get(session, id).map(p => p.summary)).compact()
+}
+/// Hands over each entry with one of these ids, some at a time, until `take` says no: no pass holds a whole session.
+fn each_entry(session: String, ids: { id: String, size: Int }[], take: (SessionEntry) => Bool) {
+  for some in size_chunks(ids) {
+    for e in get_entries(session, some) { if !take(e) { return } }
+  }
+}
+fn size_chunks(ids: { id: String, size: Int }[]): String[][] {
+  let out: String[][] = []
+  let now: String[] = []
+  let bytes = 0
+  for i in ids {
+    if !now.is_empty() && bytes + i.size > PART {
+      out.push(now)
+      now = []
+      bytes = 0
+    }
+    now.push(i.id)
+    bytes += i.size
+  }
+  if !now.is_empty() { out.push(now) }
+  return out
+}
+
+fn get_meta(session: String): SessionMeta? throws SessionError {
+  Heads.get(session) ?> { Some(h) => { return h.meta }, None => {} }
+  const found = meta_on_disk(session)
+  return Heads.get(session) ?> { Some(h) => h.meta, None => found }
+}
+/// The metadata that the log ends with, without loading it: the last line that has some, read from the end.
+fn meta_on_disk(session: String): SessionMeta? throws SessionError {
+  const f = log_file(session)
+  const there = info_of(f)
+  const info = there ?> { Some(i) => i, None => { return None } }
+  Listed.get(session) ?> {
+    Some(l) if l.size == info.size && l.changed == info.changed => { return l.meta }
+    _ => {}
+  }
+  const meta = last_meta(f, info.size)
+  // In the same millisecond as another write a file can change again without it showing.
+  if now() - info.changed > 2 { Listed.set(session, { size: info.size, changed: info.changed, meta }) }
+  return meta
+}
+fn last_meta(f: File, size: Int): SessionMeta? throws SessionError {
+  let end = size
+  let rest = "".bytes()
+  while end > 0 {
+    const from = max(0, end - 65536)
+    let b = read_some(f, from, end - from).concat(rest)
+    while true {
+      const cut = after_last_newline(b)
+      if cut == 0 { break }
+      meta_in(b.slice(cut, b.len())) ?> { Some(m) => { return Some(m) }, None => {} }
+      b = b.slice(0, cut - 1)
+    }
+    rest = b
+    end = from
+  }
+  return meta_in(rest)
+}
+fn meta_in(line: Bytes): SessionMeta? {
+  const text = line.text()?
+  if !text.contains("\"meta\"") { return None }
+  return record_in(text)? ?> { MetaLine { meta } => Some(meta), AppendLine { entry, meta } => Some(meta), _ => None }
+}
+fn all_metas(): SessionMeta[] throws SessionError {
+  const files = with_extension(files_in(Data), "jsonl")
+  const ids = files.map(f => decoded(stem(f))).compact()
+  return ids.map(id => get_meta(id)).compact()
+}
+fn put_meta(meta: SessionMeta) throws SessionError = add(meta.session_id, MetaLine { meta })
+fn delete_meta(session: String) throws SessionError {
+  using t = turn("log ${session}") then t.give()
+  load(session)
+  rewrite(session, { ..head_of(session), meta: None }, true)
+  Listed.delete(session)
+}
+fn head_of(session: String): Head = Heads.get(session).or(Head { meta: None, leaf: None, legacy: false, cost: 0, used: 0 })
+
+fn put_entry(session: String, entry: SessionEntry) throws SessionError = add(session, EntryLine { entry })
+fn delete_entries(session: String) throws SessionError {
+  using t = turn("log ${session}") then t.give()
+  load(session)
+  rewrite(session, { ..head_of(session), legacy: false }, false)
+}
+fn active_leaf(session: String): String? throws SessionError {
+  using t = turn("log ${session}") then t.give()
+  load(session)
+  return head_of(session).leaf
+}
+fn set_leaf(session: String, entry: String) throws SessionError = add(session, LeafLine { entry_id: Some(Some(entry)) })
+/// A line that takes the leaf away: writing the log anew would first copy a transcript that is deleted next.
+fn clear_leaf(session: String) throws SessionError {
+  using t = turn("log ${session}") then t.give()
+  load(session)
+  if head_of(session).leaf == None { return }
+  add_record(session, LeafLine { entry_id: Some(None) })
+}
+
+/// Adds an entry, moves the leaf to it and counts it, all in one line. An id that is there already changes nothing.
+fn commit_append(session: String, entry: SessionEntry, parent_explicit: Bool): Committed throws SessionError {
+  using t = turn("log ${session}") then t.give()
+  load(session)
+  const head = head_of(session)
+  const meta = head.meta ?> { Some(m) => m, None => throw Storage { why: "session ${session} does not exist" } }
+  const old = entries_at(session, [entry.id]).first()
+  if old.is_some() && Done.get(session, entry.id).is_some() { return { entry: old.or(entry), meta, committed: false } }
+  // An entry that an append of an older version left without its leaf stays as it is.
+  const added = old ?> {
+    Some(e) => e
+    None => if parent_explicit { entry } else { { ..entry, parent_id: Some(head.leaf) } }
+  }
+  if old == None && parent_explicit {
+    const parent = parent_of_entry(entry)
+    if parent.is_some() && Places.get(session, parent.or("")) == None {
+      throw Storage { why: "parent entry ${parent.or("")} does not exist in session ${session}" }
+    }
+  }
+  const counted = { ..meta, message_count: meta.message_count + if is_message(added) { 1 } else { 0 }, updated_at: added.timestamp }
+  add_record(session, AppendLine { entry: added, meta: counted })
+  return { entry: added, meta: counted, committed: true }
+}
+
+/// Keeps the index of a session while another one is written from it.
+fn pin(session: String) { Use.set("pins ${session}", Use.get("pins ${session}").or(0) + 1) }
+fn unpin(session: String) {
+  const left = Use.get("pins ${session}").or(1) - 1
+  if left == 0 { Use.delete("pins ${session}") } else { Use.set("pins ${session}", left) }
+}

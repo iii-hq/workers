@@ -1,0 +1,78 @@
+// How texts are compared: words, operators, numbers and ticket keys.
+
+/// Case, punctuation and blanks aside. Operators and signs stay, and so do `- . , : /` between two letters or digits, so
+/// `x > 5` and `x < 5`, `-5` and `5`, `C++` and `C#`, `0.05` and `005` are never the same. A lone `!` is punctuation.
+fn normal(text: String): String = text.lower().match_all(r"(?:[\p{Alphabetic}\p{N}]+(?:[-.,:/][\p{Alphabetic}\p{N}]+)*|[<>=+*%#^~&|]|!=|-[0-9][\p{Alphabetic}\p{N}]*(?:[-.,:/][\p{Alphabetic}\p{N}]+)*)+").map(m => m.text).join(" ")
+/// The same whatever the order of the words.
+fn token_key(text: String): String = normal(text).split(" ").unique().sorted().join(" ")
+
+/// The operators and signs of a text, in order: two texts that differ in them say different things.
+fn operators_of(text: String): String[] = text.match_all(r"[\p{Alphabetic}\p{N}]+-?|[<>=+*%#^~&|]|!=|-[0-9][\p{Alphabetic}\p{N}]*-?").flat_map(m => signs_in(m.text)).sorted()
+fn signs_in(part: String): String[] = if part == "!=" { ["!", "="] } else if part.matches(r"^-[0-9]") { ["-"] } else if part.matches(r"^[<>=+*%#^~&|]$") { [part] } else { [] }
+
+/// Each word with a digit ("2026-10-15" is 2026, 10 and 15). "09:30" and "9:30" are the same number, and a fraction keeps its
+/// zeros.
+fn numbers_in(text: String): Set<String> {
+  let out: Set<String> = set()
+  for m in text.match_all(r"([.,]?)([\p{Alphabetic}\p{N}]+)") {
+    const word = m.text.replace_match("^[.,]", "")
+    if !word.matches("[0-9]") { continue }
+    if m.text == word && word.matches("^[0-9]+$") { out.add(word.replace_match("^0+([0-9])", d => d.text.replace_match("^0+", "").pad_start(1, "0"))) } else { out.add(word.lower()) }
+  }
+  return out
+}
+
+/// Standards and zones (UTF-8, UTC-3) read like keys.
+const STANDARDS = [
+  "ADR", "AES", "BR", "COVID", "CRC", "CVE", "CWE", "ECMA", "EIP", "ERC", "ES", "FIPS", "GHSA", "GLM", "GMT", "GPT", "HTTP", "IE", "IEEE", "IPV", "ISO", "MD",
+  "PEP", "PG", "RFC", "RSA", "RUSTSEC", "SHA", "SQL", "SSL", "TLS", "UTC", "UTF", "WCAG",
+]
+/// The ticket keys that a text names (`KAN-162`), in order. `memory` has the same rule, and both run
+/// `memory/tests/fixtures/ticket-key-cases.json`.
+fn keys_named(text: String): String[] = text.match_all(r"\b([A-Z]{2,10})-\d+\b").map(m => m.text).filter(k => !STANDARDS.contains(k.before("-")))
+/// In small letters, as memory keeps entities, in order and each once.
+fn ticket_keys(text: String): String[] = keys_named(text).map(k => k.lower()).unique().sorted()
+
+/// pg_trgm's words: runs of letters and digits, in small letters.
+fn plain_words(handle: String): String[] = handle.lower().match_all(r"[\p{Alphabetic}\p{N}]+").map(m => m.text)
+/// pg_trgm's trigrams: each word with two blanks before it and one after.
+fn trigrams(words: String[]): Set<String> {
+  let out: Set<String> = set()
+  for w in words {
+    const c = "  ${w} ".chars()
+    for i in 0..c.len() - 2 { out.add(c[i] + c[i + 1] + c[i + 2]) }
+  }
+  return out
+}
+fn alike(a: Set<String>, b: Set<String>): Float {
+  const both = a.intersect(b).len()
+  const all = a.len() + b.len() - both
+  return if all == 0 { 0.0 } else { float(both) / float(all) }
+}
+fn similarity(a: String, b: String): Float = alike(trigrams(plain_words(a)), trigrams(plain_words(b)))
+
+test "what is the same text" {
+  const same = [["User prefers concise answers.", "user prefers concise answers!"], ["The API port is 3000", "the api port is 3000."], ["We can't publish", "We can t publish"]]
+  for p in same { expect normal(p[0]) == normal(p[1]) }
+  const other = [
+    ["limit < 5", "limit > 5"], ["limit < 5", "limit <= 5"], ["a != b", "a = b"], ["temperature -5 C", "temperature 5 C"], ["dose 0.05 mg", "dose 0 05 mg"], ["dose 0.05 mg", "dose 0.5 mg"],
+    ["Use C++", "Use C#"], ["Use C++", "Use C"], ["Use re-sign", "Use re sign"], ["Alice manages Bob", "Bob manages Alice"],
+  ]
+  for p in other { expect normal(p[0]) != normal(p[1]) }
+  expect token_key("Alice manages Bob") == token_key("Bob manages Alice")
+  expect normal("   ") == "" && normal("?!") == ""
+  expect normal("10-15, a--5 x") == "10-15 a -5 x"
+}
+test "numbers and operators" {
+  expect numbers_in("2026-10-05 at 09:30, 0.05 v2A 000").list() == ["0", "05", "10", "2026", "30", "5", "9", "v2a"]
+  expect operators_of("C++ and -5 but 10-15 != a--3") == ["!", "+", "+", "-", "-", "="]
+}
+test "ticket keys" {
+  expect keys_named("O KAN-162 bloqueia o MOT-5958; o KAN-162 voltou.") == ["KAN-162", "MOT-5958", "KAN-162"]
+  expect keys_named("(KAN-12) e [MOT-5]. ABCDEFGHIJ-2, ABCDEFGHIJK-1") == ["KAN-12", "MOT-5", "ABCDEFGHIJ-2"]
+  expect keys_named("UTF-8, SHA-256, xKAN-1, KAN-1x, KAN_1, K-1, kan-1, éKAN-4 e KAN-5é, UTC-3") == []
+}
+test "similar handles" {
+  expect similarity("dentist", "dentista") == 0.7
+  expect similarity("payments", "ledger") == 0.0
+}

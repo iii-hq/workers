@@ -1,0 +1,237 @@
+// Writing tickets and comments.
+
+/// What a ticket write gives: the whole ticket, or with `compact` only its compact row (id, key, title, status, priority,
+/// assignee, comment_count, open_questions).
+type TicketWritten = {
+  id: String,
+  key: String,
+  title: String,
+  status: String,
+  priority: String,
+  assignee: String??,
+  open_questions: Int,
+  /// Only in the compact row.
+  comment_count: Int?,
+  description: String?,
+  labels: String[]?,
+  pills: Pill[]?,
+  parent_id: String??,
+  project_id: String??,
+  release_id: String??,
+  order: Int?,
+  created_at: String?,
+  updated_at: String?,
+  deleted_at: String??,
+  created_by: String?,
+  comments: CommentView[]?,
+  activity: Activity[]?,
+  milestone_ids: String[]?,
+  /// The day it should be done, `YYYY-MM-DD`.
+  due_at: String??,
+  /// When it first entered a column of work, review or done.
+  started_at: String??,
+  /// When it last entered done; empty while it is anywhere else.
+  done_at: String??,
+  /// What done means, a line each.
+  criteria: Criterion[]?,
+  after_ids: String[]?,
+  /// The parent, deleted or not; `null` for a ticket that is not a subtask.
+  parent: Relation??,
+  /// Live subtasks by ticket number.
+  children: Relation[]?,
+  progress: Progress?,
+  /// The milestones of `milestone_ids`, by name.
+  milestones: MilestoneRef[]?,
+  /// The steps an agent says it will take, and what it is doing now; null without a plan.
+  plan: PlanView??,
+  /// The tickets of `after_ids`, without the deleted ones: it waits while one is not `done`. It only informs.
+  after: Tied[]?,
+  /// The milestones the ticket left because it changed project; absent when none. Only from kanban::ticket::update.
+  left_milestones: MilestoneRef[]?,
+}
+fn written(v: TicketView, compact: Bool): TicketWritten {
+  const row = TicketWritten { id: v.id, key: v.key, title: v.title, status: v.status, priority: v.priority, assignee: v.assignee, open_questions: v.open_questions }
+  if compact { return TicketWritten { ..row, comment_count: v.comments.len() } }
+  return TicketWritten {
+    ..row,
+    description: v.description, labels: v.labels, pills: v.pills, parent_id: v.parent_id, project_id: v.project_id, release_id: v.release_id,
+    order: v.order, created_at: v.created_at, updated_at: v.updated_at, deleted_at: v.deleted_at, created_by: v.created_by, comments: v.comments,
+    activity: v.activity, milestone_ids: v.milestone_ids, due_at: v.due_at, started_at: v.started_at, done_at: v.done_at, criteria: v.criteria,
+    after_ids: v.after_ids, parent: v.parent, children: v.children, progress: v.progress, milestones: v.milestones, plan: v.plan, after: v.after,
+  }
+}
+
+/// Create a ticket on the board and return it; pass compact to get back only its compact row (id, key, title, status, priority, assignee, comment_count, open_questions). Say what done means in criteria, one line each. Optionally make it a subtask (parent), file it under a project or release (id or name), put it in milestones of its project, give it a due date (due_at, YYYY-MM-DD), or say which tickets it comes after (after): that only informs, nothing is held back.
+export fn ticket_create as "ticket::create"(
+  /// Required.
+  title: String,
+  description: String?,
+  /// Column id; defaults to the configured default_status.
+  status: String?,
+  priority: String?,
+  /// Agent profile id.
+  assignee: String?,
+  labels: String[]?,
+  /// Badges to show on the card: `[{ "icon": "calendar", "text": "Fri 17:00" }]`; `icon` is a lucide icon name.
+  pills: Pill[]?,
+  /// Make the new ticket a subtask of this ticket (uuid or key). The parent must be live and not a subtask itself.
+  parent: String?,
+  /// Project id or name. An archived project refuses new tickets.
+  project: String?,
+  /// Release id or name.
+  release: String?,
+  /// Milestones of the ticket's project (id or name) it is a part of. Without a project, the ticket gets the milestone's.
+  milestones: String[]?,
+  /// The day it should be done, `YYYY-MM-DD`.
+  due_at: String?,
+  /// What done means: one line each, something that can be checked ("Refuses a wrong signature").
+  criteria: Json[]?,
+  /// Tickets it comes after (uuid or key), at most 10, of any project. It only informs: nothing is held back.
+  after: String[]?,
+  /// Who is making the change. Defaults to `user`.
+  actor: String?,
+  /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
+  compact: Bool = false,
+  /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
+  session_id: String?,
+): TicketWritten {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin(session_id)?
+  const id = create_ticket(mut e.board, NewTicket { title, description, status, priority, assignee, labels, pills, parent, project, release, milestones, due_at, criteria, after, actor }, e.s, e.at)?
+  // The new ticket first, then the parent that it was filed under.
+  const parents = as_list(e.board.ticket_named(id)?.parent_id)
+  return written(finish_ticket(e, "ticket.created", id, parents)?, compact)
+}
+/// Update a ticket field (title, description, status, priority, assignee, labels, parent, project, release, milestones, after, due_at, criteria) and return the ticket (compact returns only its compact row). To change labels pass add_labels / remove_labels (they edit the current labels, so concurrent edits do not overwrite each other); labels replaces the whole set. parent makes the ticket a subtask (one level: the parent must be live and not a subtask, a ticket with subtasks cannot become one) and null detaches it; the activity is recorded on both tickets. project and release take an id or a name; null clears. add_milestones / remove_milestones put the ticket in milestones of its project; a ticket that changes project leaves the old one's, and left_milestones in the answer lists them. after sets the whole list of tickets this one comes after, and [] empties it; one that already comes after this ticket is refused, and nothing is held back by it; add_after / remove_after edit the ones it has, so concurrent edits do not overwrite each other. criteria sets the whole list of what done means, and kanban::ticket::criterion marks one as met. A patch that changes nothing records and fires nothing.
+export fn ticket_update as "ticket::update"(
+  /// Ticket uuid or human-readable key (KAN-1, case-insensitive).
+  id: String,
+  title: String?,
+  description: String?,
+  status: String?,
+  priority: String?,
+  /// Agent profile id, or null to unassign.
+  assignee: String??,
+  /// Replaces the whole label set. Prefer add_labels / remove_labels: they edit the labels the ticket has when the write runs, so concurrent label edits do not overwrite each other.
+  labels: String[]?,
+  /// Labels to add to the current ones; one already present (ASCII case ignored) is skipped. Applied after `labels` and `remove_labels`.
+  add_labels: String[]?,
+  /// Labels to drop from the current ones (ASCII case ignored). Applied after `labels`, before `add_labels`.
+  remove_labels: String[]?,
+  /// Replaces every badge on the card: `[{ "icon": "alarm-clock", "text": "09:00" }]`; `icon` is a lucide icon name. `[]` clears them.
+  pills: Pill[]?,
+  /// Ticket uuid or key to make this ticket a subtask of, or null to detach it. One level only: the parent must be live and not a subtask, and a ticket with subtasks cannot become one.
+  parent: String??,
+  /// Project id or name, or null to clear. An archived project refuses new tickets.
+  project: String??,
+  /// Release id or name, or null to clear.
+  release: String??,
+  /// Replaces the milestones the ticket is in (id or name); `[]` takes it out of all. Prefer add_milestones / remove_milestones: they edit the ones it has when the write runs.
+  milestones: String[]?,
+  /// Milestones to put the ticket in (id or name), all of its project: one of another project is refused, and a ticket without a project gets the milestone's.
+  add_milestones: String[]?,
+  /// Milestones to take the ticket out of (id or name).
+  remove_milestones: String[]?,
+  /// Put the ticket's live subtasks in the same milestones: the ones this call names, or all of the ticket's. A subtask counts only in the milestones it is in itself.
+  add_subtasks: Bool = false,
+  /// The day it should be done, `YYYY-MM-DD`, or null to clear it.
+  due_at: String??,
+  /// Replaces the whole list of what done means. An entry with the same words as one there keeps whether it is met and its proof; with other words, whatever its id, it is a new one, not met.
+  criteria: Json[]?,
+  /// Replaces the tickets it comes after (uuid or key), at most 10, of any project; `[]` empties the list. Prefer add_after / remove_after: they edit the ones it has when the write runs. Refused when one of them already comes after this ticket. It only informs: nothing is held back.
+  after: String[]?,
+  /// Tickets (uuid or key) to put at the end of the ones it comes after, refused as `after` refuses them; one already there is skipped. Applied after `after` and `remove_after`.
+  add_after: String[]?,
+  /// Tickets (uuid or key) it comes after no more, deleted ones too; one that isn't in the list is skipped, one that names no ticket is refused. Applied after `after`, before `add_after`.
+  remove_after: String[]?,
+  actor: String?,
+  /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
+  compact: Bool = false,
+  /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
+  session_id: String?,
+): TicketWritten {
+  const patch = Patch { title, description, priority, assignee, status, labels, add_labels, remove_labels, pills, parent, project, release, milestones, add_milestones, remove_milestones, add_subtasks, due_at, criteria, after, add_after, remove_after }
+  using turn_ = turn("board") then turn_.give()
+  let e = begin(session_id)?
+  const u = update_ticket(mut e.board, id, patch, actor_or_user(actor), e.s, e.at)?
+  return TicketWritten { ..written(finish_ticket(e, "ticket.updated", u.id, u.related)?, compact), left_milestones: unless_empty(u.left) }
+}
+/// Move a ticket to a column (and position inside it); used by the board drag and drop. Moving a ticket to where it already is changes nothing; a deleted ticket cannot be moved. Returns the ticket, or only its compact row with compact.
+export fn ticket_move as "ticket::move"(
+  /// Ticket uuid or human-readable key (KAN-1, case-insensitive).
+  id: String,
+  /// Target column id.
+  status: String,
+  /// Zero-based position in the target column.
+  index: Int?,
+  actor: String?,
+  /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
+  compact: Bool = false,
+  /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
+  session_id: String?,
+): TicketWritten {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin(session_id)?
+  const moved = move_ticket(mut e.board, id, status, index, actor_or_user(actor), e.s, e.at)?
+  return written(finish_ticket(e, "ticket.moved", moved)?, compact)
+}
+/// Soft-delete a ticket: it leaves the board but stays in the board file. Deleting a deleted ticket changes nothing.
+export fn ticket_delete as "ticket::delete"(
+  /// Ticket uuid or human-readable key (KAN-1, case-insensitive).
+  id: String,
+  actor: String?,
+): TicketView {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const gone = delete_ticket(mut e.board, id, actor_or_user(actor), e.at)?
+  return finish_ticket(e, "ticket.deleted", gone)?
+}
+/// Put a soft-deleted ticket back on the board. A subtask whose parent is deleted, gone or a subtask itself comes back detached (activity on both tickets, an event for each), and a ticket it came after that was put after it meanwhile leaves its list. Restoring a ticket that is not deleted changes nothing.
+export fn ticket_restore as "ticket::restore"(
+  /// Ticket uuid or human-readable key (KAN-1, case-insensitive).
+  id: String,
+  actor: String?,
+): TicketView {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const u = restore_ticket(mut e.board, id, actor_or_user(actor), e.at)?
+  return finish_ticket(e, "ticket.restored", u.id, u.related)?
+}
+type CommentCreated = { comment: CommentView, ticket: TicketWritten }
+/// Comment on a ticket, or reply to a comment by passing parent_id. Returns the new comment and the ticket (only its compact row with compact).
+export fn comment_create as "comment::create"(
+  /// Ticket uuid or human-readable key (KAN-1, case-insensitive).
+  ticket_id: String,
+  /// Comment body. Markdown is rendered in the console.
+  body: String,
+  /// Comment id to reply to; replies stay one level deep.
+  parent_id: String?,
+  /// Agent profile id, or `user`. Defaults to `user`.
+  author: String?,
+  /// Return the ticket as its compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full ticket.
+  compact: Bool = false,
+  /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
+  session_id: String?,
+): CommentCreated {
+  using turn_ = turn("board") then turn_.give()
+  const c = write_comment(ticket_id, body, parent_id, author, session_id)?
+  return CommentCreated { comment: c.comment.shown(), ticket: written(c.ticket, compact) }
+}
+
+test "a write is saved, and one that changes nothing writes nothing" {
+  const made = ticket_create(title: " First ", labels: ["a"], actor: "deepwork")
+  expect made.key == "KAN-1"
+  expect made.title == "First"
+  const before = board_file().read_text()
+  const same = ticket_update(id: "kan-1", title: "First", add_labels: ["A"])
+  expect same.updated_at == made.updated_at
+  expect board_file().read_text() == before
+  const moved = ticket_move(id: "KAN-1", status: "done", compact: true)
+  expect moved.comment_count == Some(0)
+  expect moved.description == None
+  const said = comment_create(ticket_id: "KAN-1", body: "Well done", session_id: "abc")
+  expect said.ticket.activity.or([]).last().then(a => a.session_id) == Some("abc")
+  expect ticket_delete("KAN-1").activity.last().map(a => a.type) == Some("ticket.deleted")
+  expect ticket_list().total == 0
+  expect ticket_create(title: "x", session_id: "$III_SESSION_ID") throws InvalidRequest
+}

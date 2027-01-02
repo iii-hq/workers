@@ -1,0 +1,272 @@
+// One thing under two entity handles (`build cache` and `build-cache`, `dentista` and `dentist`): the memories that carry the
+// alias get the other handle through `memory::update`. Two handles may only be one thing when neither is `user`, no live memory
+// carries both, and neither has another partner. The same characters without blanks, `-` and `_` merge with no question. A near
+// spelling needs a judge, since `gabriel` and `gabriela` are as near as `dentist` and `dentista`. Every decided pair is kept in
+// the state worker, `aliases:<bank>`.
+const USER = "user"
+const NEAR = 0.6
+const PAIRS_A_CALL = 20
+const TEXTS_A_HANDLE = 2
+const TEXT_MOST = 300
+const REASON_MOST = 300
+const ONLY_SEPARATORS = "same letters, separators aside"
+const TOGETHER = "tagged together on one memory"
+const UNDONE = "alias merge undone"
+const WAITS = "waits for the judge"
+const AMBIGUOUS = "ambiguous: a handle of this pair has another candidate"
+const NOT_ANSWERED = "kept apart: no judge reply about this pair parsed"
+const ALIAS_SYSTEM = "You decide whether two entity handles of a user's memory bank name the same thing. Each numbered pair gives handles a and b and up to two memories tagged with each. Reply ONLY with a JSON object (no prose, no code fences):\n{\"pairs\": [{\"n\": <pair number>, \"same\": <true or false>, \"reason\": \"<one sentence>\"}]}\nOne item per pair; every field is required.\nRules:\n- same is true only when both handles name the very same person, project, place or tool: another spelling of it, its singular or plural, or another language's word for it.\n- Two people, two services, two versions, two places, or a product and one of its parts are different: same is false. Names a letter or two apart are often two people.\n- Similar spelling is not evidence: decide from what the memories say about each handle.\n- When unsure, same is false."
+
+enum AliasVerdict { Same "same", Distinct "distinct" }
+/// A decided pair, and the memories that a merge gave the other handle.
+type AliasEntry = { from: String, to: String, tier: AliasTier, verdict: AliasVerdict, reason: String?, ms: Int, ids: String[]?, .. }
+/// Two handles that may be one thing, `to` being the one that stays.
+type Pair = { from: String, to: String, tier: AliasTier, similarity: Float }
+type AliasPlan = { pairs: Pair[], together: Pair[], ambiguous: Pair[] }
+type Shape = { handle: String, words: String[], joined: String, digits: String[], grams: Set<String>, rows: Int, oldest: Int }
+
+fn names_both(e: AliasEntry, p: Pair): Bool = e.from == p.from && e.to == p.to || e.from == p.to && e.to == p.from
+
+fn shape_of(handle: String, rows: Int, oldest: Int): Shape {
+  const words = plain_words(handle)
+  return { handle, words, joined: handle.lower().replace_match(r"[\s_-]", ""), digits: handle.match_all(r"\p{N}+").map(m => m.text), grams: trigrams(words), rows, oldest }
+}
+fn tier_of(a: Shape, b: Shape): AliasTier? {
+  if a.handle == USER || b.handle == USER || a.joined == "" || b.joined == "" { return None }
+  if a.joined == b.joined { return Some(Spelling) }
+  const near = a.words.len() == b.words.len() && a.digits == b.digits && alike(a.grams, b.grams) >= NEAR && a.words.zip(b.words).all(w => w.left == w.right || similarity(w.left, w.right) >= NEAR)
+  return if near { Some(Near) } else { None }
+}
+fn alias_plan(rows: Row[]): AliasPlan {
+  let carried: Map<String, Int[]> = map()
+  for r in rows { for h in r.entities.unique() { carried.set(h, carried.get(h).or([]).concat([r.created_at])) } }
+  const shapes = carried.entries().map(e => shape_of(e.key, e.value.len(), e.value.min().or(0)))
+  let out = AliasPlan { pairs: [], together: [], ambiguous: [] }
+  let found: Pair[] = []
+  let partners: Map<String, Int> = map()
+  for i in 0..shapes.len() {
+    for k in i + 1..shapes.len() {
+      const tier = tier_of(shapes[i], shapes[k]) ?> { Some(t) => t, None => continue }
+      const pair = pair_of(shapes[i], shapes[k], tier)
+      if rows.any(r => r.entities.contains(pair.from) && r.entities.contains(pair.to)) { out.together.push(pair); continue }
+      count_one(mut partners, pair.from)
+      count_one(mut partners, pair.to)
+      found.push(pair)
+    }
+  }
+  for p in found { if partners.get(p.from).or(0) > 1 || partners.get(p.to).or(0) > 1 { out.ambiguous.push(p) } else { out.pairs.push(p) } }
+  return out
+}
+/// The handle on more memories stays, then the older one, then the smaller text.
+fn pair_of(a: Shape, b: Shape, tier: AliasTier): Pair {
+  const first = if a.rows != b.rows { a.rows > b.rows } else if a.oldest != b.oldest { a.oldest < b.oldest } else { a.handle < b.handle }
+  const similarity = (alike(a.grams, b.grams) * 100.0).round() / 100.0
+  return if first { { from: b.handle, to: a.handle, tier, similarity } } else { { from: a.handle, to: b.handle, tier, similarity } }
+}
+/// The handles with `from` changed to `to`, in their order and each once.
+fn retagged(handles: String[], from: String, to: String): String[] = handles.map(h => if h == from { to } else { h }).unique()
+fn action_for(p: Pair, reason: String): AliasAction = { from: p.from, to: p.to, tier: p.tier, similarity: p.similarity, applied: false, ids: None, skipped_pinned: None, reason }
+fn entry_for(p: Pair, verdict: AliasVerdict, reason: String): AliasEntry = { from: p.from, to: p.to, tier: p.tier, verdict, reason: Some(reason), ms: now(), ids: None }
+
+fn aliases_in(bank: String): AliasEntry[] throws Refused {
+  const got_1 = state_get("aliases:${bank}")
+  const j = got_1 ?> { Some(j) => j, None => { return [] } }
+  return j.read<AliasEntry[]>() ?> { Some(l) => l, None => throw Refused { why: "alias ledger undecodable" } }
+}
+
+/// On the memories that the first pass read, without those that it retired. A record that gets a handle takes its place in
+/// `rows` as memory gave it back, for the tiers that come after.
+fn merge_aliases(mut w: Work, mut rows: Row[]) {
+  const written = w.groups.filter(g => !is_read_only_group(g))
+  const retired = written.flat_map(g => g.loser_ids)
+  // A winner was strengthened after the read, so the next pass takes it.
+  const stale = if w.dry_run { [] } else { written.map(g => g.winner_id) }
+  const live = rows.filter(r => !retired.contains(r.id))
+  const plan = alias_plan(live)
+  if plan.pairs.is_empty() && plan.together.is_empty() && plan.ambiguous.is_empty() { return }
+  // A part of the bank can lack the memory that has both handles.
+  if !w.errors.is_empty() { w.notes.push("alias tier skipped: the bank had errors earlier in the pass"); return }
+  const before = aliases_in(w.bank) ?> { Ok(l) => l, Err(e) => { w.notes.push("alias tier skipped: ${e.message}"); return } }
+  let ledger = before
+  let merges: AliasAction[] = []
+  let asks: Pair[] = []
+  for p in plan.pairs {
+    ledger.find(e => names_both(e, p)) ?> {
+      // One that came later goes the way that is noted.
+      Some(e) => { if e.verdict == Same { merges.push({ ..action_for(p, e.reason.or("")), from: e.from, to: e.to }) } }
+      None => { if p.tier == Spelling { ledger.push(entry_for(p, Same, ONLY_SEPARATORS)); merges.push(action_for(p, ONLY_SEPARATORS)) } else { asks.push(p) } }
+    }
+  }
+  for p in plan.together { if !ledger.any(e => names_both(e, p)) { ledger.push(entry_for(p, Distinct, TOGETHER)) } }
+  const verdicts = judge_pairs(mut w, if w.dry_run { [] } else { asks }, live)
+  let waiting: AliasAction[] = []
+  for a in asks.indexed() {
+    verdicts.get("${a.index}") ?> {
+      Some(v) => {
+        ledger.push(entry_for(a.value, if v.same { Same } else { Distinct }, v.reason))
+        if v.same { merges.push(action_for(a.value, v.reason)) } else { waiting.push(action_for(a.value, v.reason)) }
+      }
+      None => waiting.push(action_for(a.value, WAITS))
+    }
+  }
+  waiting = waiting.concat(plan.ambiguous.map(p => action_for(p, AMBIGUOUS)))
+  let planned: AliasAction[] = []
+  let left = if w.dry_run { 1000000000 } else { w.budget }
+  for m in merges {
+    const one = choose_rows(mut w, m, live, stale, left)
+    left -= one.ids.or([]).len()
+    ledger = ledger.map(e => if e.from == m.from && e.to == m.to || e.from == m.to && e.to == m.from { with_ids(e, one.ids.or([])) } else { e })
+    planned.push(one)
+  }
+  if w.dry_run { w.aliases = planned.concat(waiting); return }
+  // Before the handles change, so that an undo always finds what was touched.
+  if ledger != before {
+    const why = state_set("aliases:${w.bank}", ledger) ?> { Ok(_) => "", Err(e) => e.message }
+    if why != "" {
+      w.notes.push("alias tier stopped: ledger not saved: ${why}")
+      w.aliases = planned.map(m => AliasAction { ..m, ids: None }).concat(waiting)
+      return
+    }
+  }
+  w.aliases = retag_all(mut w, mut rows, planned).concat(waiting)
+}
+fn with_ids(e: AliasEntry, ids: String[]): AliasEntry {
+  const all = e.ids.or([]).concat(ids).unique()
+  return { ..e, ids: if all.is_empty() { None } else { Some(all) } }
+}
+/// The memories that a merge changes: live, not pinned, and within what may still be written.
+fn choose_rows(mut w: Work, m: AliasAction, live: Row[], stale: String[], left: Int): AliasAction {
+  let ids: String[] = []
+  let pinned: String[] = []
+  let full: String[] = []
+  for r in live.filter(r => r.entities.contains(m.from)) {
+    if r.pinned { pinned.push(r.id) } else if stale.contains(r.id) { continue } else if retagged(r.entities, m.from, m.to).len() > MAX_HANDLES { full.push(r.id) } else if ids.len() >= left { w.capped += 1 } else { ids.push(r.id) }
+  }
+  // An old memory keeps only the first eight, and `user` comes last.
+  if !full.is_empty() { w.notes.push("alias ${m.from} -> ${m.to}: ${full.join(", ")} left alone: more than ${MAX_HANDLES} handles") }
+  return { ..m, ids: some_list(ids), skipped_pinned: some_list(pinned) }
+}
+fn retag_all(mut w: Work, mut rows: Row[], planned: AliasAction[]): AliasAction[] {
+  let out: AliasAction[] = []
+  let failed = false
+  for m in planned {
+    let done: String[] = []
+    for id in m.ids.or([]) {
+      const at = rows.find_index(r => r.id == id).filter(a => !failed) ?> { Some(a) => a, None => continue }
+      const r = rows[at]
+      ask("memory::update", { bank: w.bank, id, entities: retagged(r.entities, m.from, m.to), expected_memory: r.seen, reason: "alias: ${m.from} -> ${m.to} (${m.reason})" }) ?> {
+        Ok(v) => {
+          w.budget -= 1
+          v.get("memory").then(j => row_in(j)) ?> { Some(n) => { rows[at] = n }, None => {} }
+          done.push(id)
+        }
+        Err(e) => { w.errors.push(e.message); failed = true }
+      }
+    }
+    out.push({ ..m, ids: some_list(done), applied: !done.is_empty() })
+  }
+  return out
+}
+
+// ── the judge
+
+type PairVerdict = { same: Bool, reason: String }
+type Span = { from: Int, to: Int }
+/// The verdicts, by the place of the pair in `asks`. A cut or unreadable reply halves its batch. A pair that fails alone is kept
+/// apart once another reply was read, since then it is this pair that the judge cannot answer.
+fn judge_pairs(mut w: Work, asks: Pair[], live: Row[]): Map<String, PairVerdict> {
+  let out: Map<String, PairVerdict> = map()
+  const asked = min(asks.len(), PAIRS_A_CALL)
+  const before = w.llm_calls
+  let lost: Int[] = []
+  let read = false
+  let queue: Span[] = if asked > 0 { [{ from: 0, to: asked }] } else { [] }
+  while !queue.is_empty() {
+    const g = queue.remove(0)
+    if out_of_calls(w) { w.notes.push("alias judge deferred: per-run LLM call cap reached"); break }
+    const n = g.to - g.from
+    const heard = hear(mut w, ALIAS_SYSTEM, pair_question(asks.slice(g.from, g.to), live), 120 * PAIRS_A_CALL)
+    const found = heard ?> { Reply { text } => verdicts_in(text, n), Odd => None, Down { why } => { w.notes.push("alias judge skipped: ${why}"); break } }
+    found ?> {
+      Some(all) => {
+        read = true
+        for v in all { out.set("${g.from + v.n - 1}", { same: v.same, reason: v.reason }) }
+      }
+      None => { if n > 1 { queue.insert(0, { from: g.from + n / 2, to: g.to }); queue.insert(0, { from: g.from, to: g.from + n / 2 }) } else { lost.push(g.from) } }
+    }
+  }
+  if read { for i in lost { out.set("${i}", { same: false, reason: NOT_ANSWERED }) } } else if !lost.is_empty() { w.notes.push("alias judge reply did not parse; its pairs are asked again") }
+  if w.llm_calls > before && asks.len() > asked { w.notes.push("alias judge: ${asks.len() - asked} pairs wait for the next pass") }
+  return out
+}
+type PairAnswer = { n: Int, same: Bool, reason: String, .. }
+/// None when the reply does not read, answers a pair twice, or has a number that no pair has: one that counts from zero would
+/// put a verdict on the wrong pair.
+fn verdicts_in(text: String, pairs: Int): PairAnswer[]? {
+  const j = object_in(text) ?> { Ok(j) => j, Err(_) => { return None } }
+  const all = j.get("pairs").then(p => p.read<PairAnswer[]>())?
+  if all.any(a => a.n < 1 || a.n > pairs) || all.map(a => a.n).unique().len() != all.len() { return None }
+  return Some(all.map(a => PairAnswer { ..a, reason: a.reason.trim().chars().take(REASON_MOST).join("") }))
+}
+fn pair_question(pairs: Pair[], live: Row[]): String {
+  const j: Json = { pairs: pairs.indexed().map(p => { n: p.index + 1, a: p.value.from, a_memories: texts_with(live, p.value.from), b: p.value.to, b_memories: texts_with(live, p.value.to) }) }
+  return j.text()
+}
+fn texts_with(live: Row[], handle: String): String[] = live.filter(r => r.entities.contains(handle)).sorted_by(r => r.id).sorted_by(r => r.created_at).take(TEXTS_A_HANDLE).map(r => r.text.chars().take(TEXT_MOST).join(""))
+
+// ── undo
+
+type Undone = {
+  bank: String,
+  from: String,
+  /// The handle the merge had retagged to.
+  to: String,
+  /// Memories given `from` back.
+  restored: String[],
+  /// Recorded memories left alone: gone, retired, pinned, no longer carrying `to`, already carrying `from`, or carrying more than eight handles.
+  skipped: String[],
+}
+/// The pair counts as two things first, so no pass merges it again. A write that fails leaves the rest for a second call.
+fn undo_alias(bank: String, from: String): Undone throws Refused {
+  const ledger = aliases_in(bank)
+  // No pass merges `user`, so an entry with it was written by hand.
+  const at = ledger.indexed().filter(e => e.value.from == from && from != USER && e.value.to != USER && (e.value.verdict == Same || !e.value.ids.or([]).is_empty())).last()
+  const entry = at ?> { Some(e) => e, None => throw Refused { why: "no alias merge from `${from}` in bank `${bank}`" } }
+  const to = entry.value.to
+  state_set("aliases:${bank}", ledger.indexed().map(e => if e.index == entry.index { AliasEntry { ..e.value, verdict: Distinct, reason: Some(UNDONE), ms: now() } } else { e.value }))
+  let restored: String[] = []
+  let skipped: String[] = []
+  for id in entry.value.ids.or([]) {
+    const memory = ask("memory::get", { bank, id }) ?> { Ok(v) => v.get("memory").or(null), Err(e) => { if !e.message.contains("memory_not_found") { throw e }; null } }
+    const row = row_in(memory).filter(r => memory.get("invalid_at").or(null) == null && can_go_back(r, from, to))
+    row ?> {
+      Some(r) => {
+        ask("memory::update", { bank, id, entities: retagged(r.entities, to, from), expected_memory: memory, reason: "${UNDONE}: ${to} -> ${from}" })
+        restored.push(id)
+      }
+      None => skipped.push(id)
+    }
+  }
+  return { bank, from, to, restored, skipped }
+}
+/// With both handles, the merge or a person may have put `to` there, so neither goes.
+fn can_go_back(r: Row, from: String, to: String): Bool = !r.pinned && r.entities.contains(to) && !r.entities.contains(from) && retagged(r.entities, to, from).len() <= MAX_HANDLES
+
+fn tier_between(a: String, b: String): AliasTier? = tier_of(shape_of(a, 1, 1), shape_of(b, 1, 1))
+fn tagged_row(id: String, at: Int, entities: String[]): Row = { ..a_row(id, "text ${id}"), entities, created_at: at }
+test "which handles may be one thing" {
+  for p in [["build cache", "build-cache"], ["vs code", "vscode"]] { expect tier_between(p[0], p[1]) == Some(Spelling) }
+  for p in [["dentist", "dentista"], ["postgres", "postgresql"], ["gabriel", "gabriela"], ["c++", "c#"]] { expect tier_between(p[0], p[1]) == Some(Near) }
+  for p in [["us-east-1", "us-east-2"], ["pg15", "pg16"], ["python", "python3"], ["payments-api", "ledger-api"], ["user", "users"], ["java 1.8", "java 18"], ["júlia", "julia"]] { expect tier_between(p[0], p[1]) == None }
+}
+test "the plan of a bank" {
+  const a = alias_plan([tagged_row("1", 1, ["build cache"]), tagged_row("2", 2, ["build-cache"]), tagged_row("3", 3, ["build-cache"])])
+  expect a.pairs.map(p => "${p.from}>${p.to}") == ["build cache>build-cache"]
+  expect alias_plan([tagged_row("1", 1, ["dentist", "dentista"])]).together.len() == 1
+  expect alias_plan([tagged_row("1", 1, ["postgres"]), tagged_row("2", 2, ["postgresql"]), tagged_row("3", 3, ["postgresq"])]).ambiguous.len() == 3
+  expect retagged(["a", "b", "c"], "a", "c") == ["c", "b"]
+}
+test "verdicts about pairs" {
+  expect verdicts_in("{\"pairs\":[{\"n\":1,\"same\":true,\"reason\":\" x \"}]}", 1).map(v => v[0].reason) == Some("x")
+  for bad in ["{\"pairs\":[{\"n\":0,\"same\":true,\"reason\":\"x\"}]}", "{\"pairs\":[{\"n\":1,\"same\":true,\"reason\":\"x\"},{\"n\":1,\"same\":false,\"reason\":\"x\"}]}", "{\"pairs\":[{\"n\":1,\"same\":1,\"reason\":\"x\"}]}", "{}"] { expect verdicts_in(bad, 1) == None }
+}

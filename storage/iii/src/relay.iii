@@ -1,0 +1,146 @@
+// Bytes that come in order through this worker and become an object at the end. Until then nobody sees them at the key.
+
+/// `piece`: what is sent at once. `buffer`, `held`: what waits here. `sent`: what the provider has. `upload_id`: the upload at S3, or
+/// the address of the session at Google.
+type Relay = { b: Backend, key: String, content_type: String, size: Int, if_none_match: Bool, piece: Int, buffer: Bytes[], held: Int, sent: Int, upload_id: String?, parts: Sent[], pending: Pending? }
+const MIB = 1048576
+/// 10,000 parts of 64 MiB.
+const RELAY_MOST = 671088640000
+/// Google takes whole multiples of it.
+const ALIGNED = 262144
+const ABORT_WITHIN = 20000
+
+/// At least 8 MiB, and more when there would be over 10,000 parts. None when that does not help.
+fn relay_part(size: Int): Int? {
+  const parts = (size + 9999) / 10000
+  const needed = (parts + MIB - 1) / MIB * MIB
+  return if needed <= 64 * MIB { Some(max(needed, 8 * MIB)) } else { None }
+}
+fn begin_relay(b: Backend, key: String, content_type: String, size: Int, if_none_match: Bool): Relay throws BackendError {
+  const r = Relay { b, key, content_type, size, if_none_match, piece: 8 * MIB, buffer: [], held: 0, sent: 0, parts: [] }
+  return b ?> {
+    InS3 { b: _ } => relay_part(size) ?> { Some(piece) => { ..r, piece }, None => throw Trouble { fault: TooLarge { size, cap: RELAY_MOST } } }
+    InGcs { b: _ } => r
+    OnDisk { b: l } => { ..r, pending: Some(begin(l.folder, key)) }
+    AtWorker { b: _ } => throw unsupported("relay uploads are not supported by this provider")
+  }
+}
+/// The most memory that it takes.
+fn relay_memory(r: Relay): Int = r.b ?> { InS3 { b: _ } => min(r.size, r.piece), InGcs { b: _ } => if r.size > r.piece { r.piece + ALIGNED } else { r.size }, _ => 0 }
+
+/// After a failure it is good for nothing but `relay_abort`.
+fn relay_write(mut r: Relay, b: Bytes): Unit throws BackendError {
+  r.pending ?> { Some(p) => { r.pending = Some(more(p, b)); return }, None => {} }
+  let at = 0
+  while at < b.len() {
+    // Google says with the last piece that it is the last, so a full one waits here for what comes.
+    if r.held == r.piece { send_first(mut r, r.piece, false) }
+    const taken = min(r.piece - r.held, b.len() - at)
+    r.buffer = r.buffer.concat([b.slice(at, at + taken)])
+    r.held += taken
+    at += taken
+    if r.held == r.piece && is_s3(r.b) { send_first(mut r, r.piece, false) }
+  }
+}
+fn is_s3(b: Backend): Bool = b ?> { InS3 { b: _ } => true, _ => false }
+/// Sends this much of what waits here. R2 wants every part but the last to have the same size.
+fn send_first(mut r: Relay, count: Int, last: Bool): Written? throws BackendError {
+  const all = joined(r.buffer)
+  const now_ = all.slice(0, count)
+  const done = r.b ?> {
+    InS3 { b } => {
+      if r.upload_id == None { r.upload_id = Some(start_parts(b, r.key, [{ name: "content-type", value: r.content_type }])) }
+      r.parts = r.parts.concat([send_part(b, r.key, r.upload_id.or(""), r.parts.len() + 1, now_)])
+      None
+    }
+    InGcs { b } => {
+      if r.upload_id == None { r.upload_id = Some(start_session(b, r)) }
+      send_to_session(b, r, now_, last)
+    }
+    _ => None
+  }
+  r.buffer = if count == all.len() { [] } else { [all.slice(count, all.len())] }
+  r.held = all.len() - count
+  r.sent += count
+  return done
+}
+/// Everything but what makes it the object, so that the bucket can be looked at right before that.
+fn relay_prepare(mut r: Relay): Unit throws BackendError {
+  if r.upload_id == None || r.held == 0 { return }
+  if is_s3(r.b) { send_first(mut r, r.held, true); return }
+  const count = (r.held - 1) / ALIGNED * ALIGNED
+  if count > 0 { send_first(mut r, count, false) }
+}
+fn relay_finish(mut r: Relay): Written throws BackendError = r.b ?> {
+  InS3 { b } => {
+    const id = r.upload_id ?> { Some(id) => id, None => { return put_s3(b, { key: r.key, body: joined(r.buffer), content_type: r.content_type, metadata: map(), if_none_match: r.if_none_match }) } }
+    if r.held > 0 { send_first(mut r, r.held, true) }
+    done_in(finish_parts(b, r.key, id, r.parts, only_new(r.if_none_match), r.if_none_match), r.size)
+  }
+  InGcs { b } => {
+    if r.upload_id == None {
+      const o = upload_gcs(b, object_json(Some(r.key), Some(r.content_type), None, None), r.content_type, joined(r.buffer), r.if_none_match)
+      return wrote(o, o.size)
+    }
+    const done = send_first(mut r, r.held, true)
+    done ?> { Some(w) => w, None => throw provider_fault(None, "gcs resumable upload finished without the object") }
+  }
+  OnDisk { b } => {
+    const p = r.pending ?> { Some(p) => p, None => throw disk_fault("the local upload is closed") }
+    const s = commit(b, p, { content_type: r.content_type, metadata: map() }, r.if_none_match)
+    { etag: s.etag, size: s.size }
+  }
+  AtWorker { b: _ } => throw unsupported("relay uploads are not supported by this provider")
+}
+/// It can be asked again until it works.
+fn relay_abort(r: Relay): Unit throws BackendError {
+  r.pending ?> { Some(p) => { give_up(p); return }, None => {} }
+  const id = r.upload_id ?> { Some(id) => id, None => { return } }
+  r.b ?> { InS3 { b } => drop_parts(b, r.key, id), InGcs { b } => drop_session(b, id), _ => {} }
+}
+
+// Google's sessions
+
+fn start_session(b: GcsBucket, r: Relay): String throws BackendError {
+  const c = gcs_call("POST", "/upload/storage/v1/b/${b.name.url_encode()}/o", [Pair { key: "uploadType", value: "resumable" }].concat(absent(r.if_none_match)))
+  const a = do_gcs(b, { ..c, headers: [{ name: "content-type", value: "application/json" }], body: object_json(Some(r.key), Some(r.content_type), None, None).text().bytes() }, r.if_none_match)
+  return header(a.head, "location") ?> { Some(l) => l, None => throw provider_fault(None, "gcs gave no address for a resumable upload") }
+}
+/// The address is the credential, so nothing else goes with it.
+fn ask_session(method: String, session: String, headers: Header[], body: Bytes, within: Int): S3Answer throws BackendError {
+  const url = url_of(session) ?> { Some(u) => u, None => throw provider_fault(None, "gcs gave no address for a resumable upload") }
+  const a = ask({ method, url, headers, body }, within) ?> { Ok(a) => a, Err(e) => throw provider_fault(None, net_words(e.code, e.message, authority(url))) }
+  return { head: a.head, body: a.body }
+}
+/// Google can keep less than what was sent. Then the rest goes again. The object, after the last one.
+fn send_to_session(b: GcsBucket, r: Relay, piece: Bytes, last: Bool): Written? throws BackendError {
+  const end = r.sent + piece.len()
+  let first = r.sent
+  while true {
+    const left = piece.slice(first - r.sent, piece.len())
+    const whole = if last { "${r.size}" } else { "*" }
+    const range = if left.len() == 0 { "bytes */${r.size}" } else { "bytes ${first}-${end - 1}/${whole}" }
+    const a = ask_session("PUT", r.upload_id.or(""), [{ name: "content-range", value: range }], left, patience(left))
+    if r.if_none_match && a.head.status == 412 { throw Trouble { fault: Taken } }
+    if is_good(a.head) {
+      if !last { throw provider_fault(None, "gcs ended a resumable upload before its last byte") }
+      const o = gcs_object(a)
+      return Some(wrote(o, o.size))
+    }
+    if a.head.status != 308 { throw Trouble { fault: gcs_fault(a) } }
+    const held = header(a.head, "range").then(x => x.after("-").int()).map(n => n + 1).or(0)
+    if held == end && !last { return None }
+    if held <= first || held >= end { throw provider_fault(None, "gcs resumable upload holds ${held} bytes after bytes ${first} to ${end} were sent") }
+    first = held
+  }
+}
+fn drop_session(b: GcsBucket, session: String): Unit throws BackendError {
+  const a = ask_session("DELETE", session, [], "".bytes(), ABORT_WITHIN)
+  // 499 is how Google says that it is cancelled.
+  if !is_good(a.head) && ![404, 410, 499].contains(a.head.status) { throw Trouble { fault: gcs_fault(a) } }
+}
+
+test "the parts of a relay upload" {
+  expect relay_part(1) == Some(8 * MIB) && relay_part(83886080000) == Some(8 * MIB) && relay_part(83886080001) == Some(9 * MIB)
+  expect relay_part(RELAY_MOST) == Some(64 * MIB) && relay_part(RELAY_MOST + 1) == None
+}

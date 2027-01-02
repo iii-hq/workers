@@ -1,0 +1,25 @@
+// As much XML as S3 speaks: elements without attributes, and texts.
+
+/// The text of the first element with this name.
+fn tag(xml: String, name: String): String? = blocks(xml, name).first().map(t => unescaped(t))
+/// What is inside of each element with this name.
+fn blocks(xml: String, name: String): String[] = xml.split("<${name}>").skip(1).map(part => part.before("</${name}>"))
+fn unescaped(text: String): String = text.replace_match("&(?<name>#x[0-9a-fA-F]+|#[0-9]+|[a-z]+);", m => {
+  const name = m.name
+  return name ?> {
+    "lt" => "<"
+    "gt" => ">"
+    "quot" => "\""
+    "apos" => "'"
+    "amp" => "&"
+    _ => code_point(if name.starts_with("#x") { name.slice(2, name.len()).int_of(16) } else { name.slice(1, name.len()).int() }).or("&${name};")
+  }
+})
+fn code_point(n: Int?): String? = n.then(x => x.char())
+fn escaped(text: String): String = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace_match("(?<c>[\\x00-\\x1f\\x7f])", m => "&#x${m.c.bytes().hex()};")
+
+test "texts in XML" {
+  const xml = "<R><K>a&amp;b&#x41;&#10;</K><K>two</K><E/></R>"
+  expect tag(xml, "K") == Some("a&bA\n") && blocks(xml, "K").len() == 2 && tag(xml, "E") == None
+  expect unescaped(escaped("<a & \"b\"\r>")) == "<a & \"b\"\r>"
+}

@@ -1,0 +1,55 @@
+// Every public function over HTTP: `POST /memory/..`, its id with `/` for `::`.
+
+const PUBLIC = ["memory::bank::create", "memory::bank::list", "memory::bank::delete", "memory::save", "memory::get", "memory::list", "memory::update", "memory::delete", "memory::pin", "memory::supersede", "memory::tags", "memory::preview", "memory::recall", "memory::conversations", "memory::rule::list", "memory::rule::set", "memory::doctor", "memory::providers", "memory::reload"]
+
+/// Internal: target of the memory REST routes, the http::on-request observers with args { method: POST, path: /memory/... }. Receives the HttpRequest, runs the memory::* function the route's path names with the request's JSON body, and returns the HttpResponse { status_code, body }: 200 with the function's result, or 400/403/404/500/503 with { error: { code, message } }.
+export fn rest(
+  /// The matched route's path: `/memory/...`, the function id with `::` as `/`.
+  path: String,
+  /// The request body parsed as JSON; `null` when it is empty or not JSON.
+  body: Json?,
+  ..
+): { status_code: Int, body: Json } throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true }
+{
+  const id = (if path.starts_with("/") { path.slice(1, path.len()) } else { path }).replace("/", "::")
+  if !PUBLIC.contains(id) { return { status_code: 404, body: error_body("not_found", "no memory function at ${path}") } }
+  const empty: Json = {}
+  // Over the mesh, so that the function checks what it is given by itself, as it does for anybody.
+  return call(id, body.filter(b => b != null).or(empty)) with { timeout: 60000, namespace: own_space() } ?> {
+    Ok(v) => { status_code: 200, body: v }
+    Err(e) => failed_response(e.message)
+  }
+}
+fn error_body(code: String, message: String): Json = { error: { code, message } }
+/// An error of this worker says its code before its text.
+fn failed_response(message: String): { status_code: Int, body: Json } {
+  const code = message.before(": ")
+  const status = code ?> { "invalid_input" => 400, "forbidden" => 403, "bank_not_found" => 404, "memory_not_found" => 404, "storage" => 500, "sibling_unavailable" => 503, _ => 0 }
+  return if status == 0 { { status_code: 500, body: error_body("storage", message) } } else { { status_code: status, body: error_body(code, message.after(": ")) } }
+}
+http::on-request { method: "POST", path: "/memory/bank/create" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/bank/list" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/bank/delete" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/save" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/get" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/list" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/update" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/delete" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/pin" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/supersede" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/tags" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/preview" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/recall" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/conversations" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/rule/list" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/rule/set" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/doctor" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/providers" } ~> memory::rest
+http::on-request { method: "POST", path: "/memory/reload" } ~> memory::rest
+
+test "errors over HTTP" {
+  expect failed_response("forbidden: no: never") == { status_code: 403, body: { error: { code: "forbidden", message: "no: never" } } }
+  expect rest("/memory/journal", None).status_code == 404
+}

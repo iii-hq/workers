@@ -1,0 +1,328 @@
+// The steps of one project, in order, each with a due date. A ticket is in none, one or several milestones of its own
+// project, whatever its parent is in. Counts and state are worked out from the live tickets.
+
+const MAX_NAME_CHARS = 120
+const MAX_DESCRIPTION_CHARS = 20000
+
+/// A milestone in short: what a ticket says it is in.
+type MilestoneRef = { id: String, name: String }
+fn ref(m: Milestone): MilestoneRef = { id: m.id, name: m.name }
+fn live_milestone(b: Board, id: String): Milestone? = b.milestones.get(id).filter(m => m.deleted_at == None)
+/// The milestones of these ids that the board has, in the order given.
+fn milestone_refs(b: Board, ids: String[]): MilestoneRef[] = ids.map(id => b.live_milestone(id)).compact().map(m => m.ref())
+/// The milestones of a project, in order.
+fn milestones_of(b: Board, project_id: String): Milestone[] = b.milestones.values().filter(m => m.deleted_at == None && m.project_id == project_id).sorted_by(m => { order: m.order, at: m.created_at })
+fn project_name(b: Board, id: String): String = b.projects.get(id).map(p => p.name).or(id)
+
+/// The milestone that `reference` names: its id, or its name in `project`. Without a project, a name that only one milestone
+/// of the board has will do. A name of another project's milestone is that milestone, for the caller to refuse.
+fn find_milestone(b: Board, reference: String, project: String?): Milestone throws Refusal {
+  const wanted = reference.trim()
+  const by_id = if wanted.is_empty() { None } else { b.milestones.values().find(m => m.id.is_like(wanted)) }
+  by_id ?> {
+    Some(m) => {
+      if m.deleted_at != None { throw refuse("milestone ${m.name} was deleted; kanban::milestone::list shows the ones there are") }
+      return m
+    }
+    None => {}
+  }
+  const named = if wanted.is_empty() { [] } else { b.milestones.values().filter(m => m.deleted_at == None && m.name.is_same_name(wanted)) }
+  named.find(m => Some(m.project_id) == project) ?> { Some(own) => { return own }, None => {} }
+  if named.len() == 1 { return named[0] }
+  if named.len() > 1 { throw refuse("${named.len()} projects have a milestone named ${named[0].name} (${named.map(m => b.project_name(m.project_id)).join(", ")}); pass its id, or the project with its name") }
+  throw project ?> {
+    None => refuse("milestone not found: ${reference}; kanban::milestone::list shows them, with their ids")
+    Some(p) => refuse("milestone not found: ${reference}; ${b.project_name(p)} has ${names_or(b.milestones_of(p).map(m => m.name), "none yet: kanban::milestone::create makes one")}")
+  }
+}
+fn names_or(names: String[], none: String): String = if names.is_empty() { none } else { names.join(", ") }
+
+// A ticket's milestones.
+
+/// What a write asks of a ticket's milestones, each by id or name: the whole set, then the ones out, then the ones in.
+type Filing = { set: String[]?, add: String[], remove: String[] }
+/// Where a ticket ends up: its project and its milestones.
+type Filed = {
+  project_id: String?,
+  milestone_ids: String[],
+  /// The ones it left because it changed project.
+  left: MilestoneRef[],
+  out: String[],
+  into: String[],
+}
+fn changed(field: String, from: Json, to: Json): Change = { field, from, to }
+/// A line each: out of one, into another.
+fn filed_changes(f: Filed): Change[] = f.out.map(name => changed("milestone", name, null)).concat(f.into.map(name => changed("milestone", null, name)))
+
+type Place = { project_id: String?, ids: String[] }
+/// A ticket of `at.project_id` in the milestones that `wanted` names: the project is theirs when it had none.
+fn entering(b: Board, who: String, at: Place, wanted: String[]): Place throws Refusal {
+  let next = at
+  for reference in wanted {
+    const m = find_milestone(b, reference, next.project_id)?
+    const own = b.project_name(m.project_id)
+    next.project_id ?> {
+      Some(p) => { if p != m.project_id { throw OtherProject { why: "${m.name} is a milestone of ${own}, and ${who} is in ${b.project_name(p)}; a ticket is only in milestones of its own project. Move it to ${own} first, or pick a milestone of its project" } } }
+      None => { if b.projects.get(m.project_id).then(p => p.archived_at) != None { throw refuse("project ${own} is archived; restore it before filing tickets under it") } }
+    }
+    next.project_id = m.project_id
+    if !next.ids.contains(m.id) { next.ids.push(m.id) }
+  }
+  return next
+}
+/// A ticket's milestones after a write. `who` is the ticket as an error names it, `project` the one it is in after the
+/// write, `current` the milestones it is in before it. Changing project leaves the other's milestones, a ticket without a
+/// project gets the milestone's, and one of another project is refused.
+fn filed(b: Board, who: String, project: String?, current: String[], filing: Filing): Filed throws Refusal {
+  const moved = current.map(id => b.live_milestone(id)).compact().filter(m => project != Some(m.project_id))
+  const own = current.filter(id => !moved.any(m => m.id == id))
+  let at = Place { project_id: project, ids: own }
+  filing.set ?> { Some(set) => { at = entering(b, who, Place { project_id: project, ids: [] }, set)? }, None => {} }
+  for reference in filing.remove {
+    const gone = find_milestone(b, reference, at.project_id)?
+    at.ids = at.ids.filter(id => id != gone.id)
+  }
+  at = entering(b, who, at, filing.add)?
+  const ids = at.ids
+  return Filed {
+    project_id: at.project_id,
+    milestone_ids: ids.sorted_by(id => b.milestones.get(id).map(m => m.order).or(0x7fffffffffffffff)),
+    left: moved.filter(m => !ids.contains(m.id)).map(m => m.ref()),
+    out: current.filter(id => !ids.contains(id)).map(id => b.milestone_name(id)),
+    into: ids.filter(id => !current.contains(id)).map(id => b.milestone_name(id)),
+  }
+}
+fn milestone_name(b: Board, id: String): String = b.milestones.get(id).map(m => m.name).or(id)
+type FiledChild = { id: String, filed: Filed }
+/// The same for the live subtasks of `parent`, which go into the milestones that the write names, or into all of the
+/// parent's when it names none.
+fn filed_subtasks(b: Board, parent: String, f: Filed, filing: Filing): FiledChild[] throws Refusal {
+  let named: String[] = []
+  for reference in filing.set.or([]).concat(filing.add) { named.push(find_milestone(b, reference, f.project_id)?.id) }
+  const add = if named.is_empty() { f.milestone_ids } else { named }
+  let children: FiledChild[] = []
+  for c in b.live_children(parent) { children.push(FiledChild { id: c.id, filed: filed(b, c.key, c.project_id, c.milestone_ids, Filing { add, remove: [] })? }) }
+  return children
+}
+fn project_json(b: Board, id: String?): Json = id ?> { Some(id) => b.project_name(id), None => null }
+fn release_json(b: Board, id: String?): Json = id ?> { Some(id) => b.releases.get(id).map(r => r.name).or(id), None => null }
+/// Puts a ticket where `filed` said, and gives the lines of its activity: its project when that changed, then each milestone.
+fn file_ticket(mut b: Board, t: Ticket, f: Filed): Change[] {
+  const project = if t.project_id == f.project_id { [] } else { [changed("project", b.project_json(t.project_id), b.project_json(f.project_id))] }
+  const changes = project.concat(f.filed_changes())
+  if !changes.is_empty() { b.tickets.set(t.id, Ticket { ..t, project_id: f.project_id, milestone_ids: f.milestone_ids }) }
+  return changes
+}
+
+// What an answer says of a milestone.
+
+enum MilestoneState {
+  /// Nothing in it has started.
+  Planned "planned"
+  Active "active"
+  /// Every ticket is done; a person has yet to complete it.
+  Ready "ready"
+  Completed "completed"
+}
+/// Live tickets by stage. A canceled ticket is in none of them, nor in `total`.
+type StageCounts = { done: Int, review: Int, doing: Int, todo: Int, total: Int }
+fn stage_counts(tickets: Ticket[], stages: Stages): StageCounts {
+  let c = StageCounts { done: 0, review: 0, doing: 0, todo: 0, total: 0 }
+  for t in tickets {
+    stages.stage(t.status) ?> {
+      Done => { c.done += 1 }
+      Review => { c.review += 1 }
+      Doing => { c.doing += 1 }
+      Todo => { c.todo += 1 }
+      Canceled => { continue }
+    }
+    c.total += 1
+  }
+  return c
+}
+fn still_open(c: StageCounts): Int = c.total - c.done
+fn milestone_state(m: Milestone, c: StageCounts): MilestoneState = if m.completed_at != None { MilestoneState.Completed } else if c.todo == c.total { MilestoneState.Planned } else if c.done == c.total { MilestoneState.Ready } else { MilestoneState.Active }
+
+type MilestoneView = {
+  id: String,
+  project_id: String,
+  /// Unique in its project (trimmed, ASCII case ignored).
+  name: String,
+  description: String,
+  /// The day it is due, `YYYY-MM-DD`.
+  target_at: String??,
+  /// The day work on it is meant to start, `YYYY-MM-DD`.
+  start_at: String??,
+  /// Its place in the project, from 1.
+  order: Int,
+  completed_at: String??,
+  completed_by: String??,
+  /// The label this milestone was converted from, if any.
+  source_label: String??,
+  created_at: String,
+  updated_at: String,
+  /// Set when deleted; the row stays on disk, in no answer.
+  deleted_at: String??,
+  /// planned: nothing in it has started. active. ready: every ticket is done and a person has yet to complete it. completed.
+  state: MilestoneState,
+  /// Live tickets by stage; canceled ones are in no count.
+  counts: StageCounts,
+  open_questions: Int,
+  /// Tickets of a completed milestone that are not done (0 while it is not completed).
+  reopened: Int,
+}
+fn milestone_view(m: Milestone, tickets: Ticket[], stages: Stages): MilestoneView {
+  const counts = stage_counts(tickets, stages)
+  return MilestoneView { ..m, target_at: Some(m.target_at), start_at: Some(m.start_at), completed_at: Some(m.completed_at), completed_by: Some(m.completed_by), source_label: Some(m.source_label), deleted_at: Some(m.deleted_at), state: milestone_state(m, counts), counts, open_questions: tickets.map(t => t.open_questions()).sum(), reopened: if m.completed_at != None { counts.still_open() } else { 0 } }
+}
+/// The live tickets of a milestone.
+fn members(b: Board, id: String): Ticket[] = b.tickets.values().filter(t => t.is_live() && t.milestone_ids.contains(id))
+fn milestone_now(b: Board, id: String, s: Settings): MilestoneView throws Refusal = b.milestones.get(id) ?> {
+  Some(m) => milestone_view(m, b.members(id), s.stages)
+  None => throw refuse("milestone not found: ${id}")
+}
+
+// Changes.
+
+/// What `kanban::milestone::create` and `update` set. None leaves it alone, `Some(None)` clears the date.
+type MilestoneFields = { name: String?, description: String?, target_at: String??, start_at: String?? }
+fn clean_milestone_name(b: Board, project_id: String, raw: String, except: String?): String throws Refusal {
+  const name = name_line(raw)
+  if name.is_empty() { throw refuse("milestone name is required") }
+  const length = name.char_count()
+  if length > MAX_NAME_CHARS { throw refuse("a milestone's name has at most ${MAX_NAME_CHARS} characters, got ${length}: say in a few words what will be true when it is over, and put the rest in its description") }
+  for other in b.milestones.values().filter(m => Some(m.id) != except) {
+    if other.id.is_like(name) { throw refuse("${name} is the id of another milestone; choose a different name") }
+    if other.deleted_at == None && other.project_id == project_id && other.name.is_same_name(name) { throw refuse("${b.project_name(project_id)} already has a milestone named ${other.name}; put tickets in that one, or choose another name") }
+  }
+  return name
+}
+fn clean_milestone_description(raw: String?): String throws Refusal {
+  const description = raw.or("").trim()
+  const length = description.char_count()
+  if length > MAX_DESCRIPTION_CHARS { throw refuse("a milestone's description has at most ${MAX_DESCRIPTION_CHARS} characters, got ${length}: keep what the milestone is about, and put the work in its tickets") }
+  return description
+}
+fn check_days(start: String?, target: String?): Unit throws Refusal {
+  const from = start.or("")
+  const to = target.or("")
+  if !from.is_empty() && !to.is_empty() && from > to { throw refuse("start_at ${from} is after target_at ${to}; a milestone starts on or before the day it is due") }
+}
+/// Writes `ids` as the order of their project's milestones, from 1.
+fn number_milestones(mut b: Board, ids: String[]): Unit {
+  for id in ids.indexed() {
+    b.milestones.get(id.value).filter(m => m.order != id.index + 1) ?> { Some(m) => b.milestones.set(m.id, Milestone { ..m, order: id.index + 1 }), None => {} }
+  }
+}
+fn milestone_ids(b: Board, project_id: String): String[] = b.milestones_of(project_id).map(m => m.id)
+/// Adds a milestone and gives its id. `after` is the one that it comes after: None makes it the last, `Some(None)` the first.
+fn add_milestone(mut b: Board, project: String, f: MilestoneFields, after: String??, at: String): String throws Refusal {
+  const p = b.find_project(project) ?> { Some(p) => p, None => throw refuse("project not found: ${project}; kanban::project::list shows the ones there are") }
+  if p.archived_at != None { throw refuse("project ${p.name} is archived; restore it before planning it") }
+  const name = clean_milestone_name(b, p.id, f.name.or(""), None)?
+  const description = clean_milestone_description(f.description)?
+  const target_at = wanted_day("target_at", f.target_at)?.or(None)
+  const start_at = wanted_day("start_at", f.start_at)?.or(None)
+  check_days(start_at, target_at)?
+  let order = b.milestone_ids(p.id)
+  const place = after ?> {
+    None => order.len()
+    Some(None) => 0
+    Some(Some(reference)) => place_after(order, milestone_in(b, reference, p.id)?.id)
+  }
+  const id = uuid()
+  order.insert(place, id)
+  b.milestones.set(id, Milestone { id, project_id: p.id, name, description, target_at, start_at, order: 0, created_at: at, updated_at: at })
+  number_milestones(mut b, order)
+  return id
+}
+fn place_after(order: String[], before: String): Int = order.index_of(before).map(i => i + 1).or(0)
+/// A milestone of this project; one of another is refused.
+fn milestone_in(b: Board, reference: String, project_id: String): Milestone throws Refusal {
+  const m = find_milestone(b, reference, Some(project_id))?
+  if m.project_id != project_id { throw OtherProject { why: "${m.name} is a milestone of ${b.project_name(m.project_id)}, not of ${b.project_name(project_id)}" } }
+  return m
+}
+/// The milestone that a function's `milestone` and `project` name.
+fn named_milestone(b: Board, reference: String, project: String?): Milestone throws Refusal = trimmed(project) ?> {
+  None => find_milestone(b, reference, None)
+  Some(p) => b.find_project(p) ?> { Some(found) => milestone_in(b, reference, found.id), None => throw refuse("project not found: ${p}") }
+}
+/// Changes a milestone and gives its id. `order` is its new place in the project, from 1.
+fn change_milestone(mut b: Board, reference: String, project: String?, f: MilestoneFields, order: Int?, at: String): String throws Refusal {
+  const now = named_milestone(b, reference, project)?
+  let next = now
+  f.name ?> { Some(n) => { next.name = clean_milestone_name(b, now.project_id, n, Some(now.id))? }, None => {} }
+  f.description ?> { Some(d) => { next.description = clean_milestone_description(Some(d))? }, None => {} }
+  wanted_day("target_at", f.target_at)? ?> { Some(d) => { next.target_at = d }, None => {} }
+  wanted_day("start_at", f.start_at)? ?> { Some(d) => { next.start_at = d }, None => {} }
+  check_days(next.start_at, next.target_at)?
+  const was = b.milestone_ids(now.project_id)
+  let ids = was
+  order ?> {
+    Some(place) => {
+      ids = ids.filter(id => id != now.id)
+      ids.insert(min(max(place, 1) - 1, ids.len()), now.id)
+    }
+    None => {}
+  }
+  if next != now || ids != was {
+    next.updated_at = at
+    b.milestones.set(now.id, next)
+    number_milestones(mut b, ids)
+  }
+  return now.id
+}
+type MilestoneWrite = { id: String, tickets: String[] }
+/// Where the open tickets of a milestone go that is completed: another one, or None for none.
+fn new_home(b: Board, m: Milestone, open: Int, move_open_to: String??): String? throws Refusal {
+  // Where they go matters only when there are some.
+  if open == 0 { return None }
+  const wanted = move_open_to ?> {
+    None => throw refuse("${if open == 1 { "1 ticket is" } else { "${open} tickets are" }} not done; choose where they go (move_open_to: another milestone, or null to leave them in none)")
+    Some(None) => { return None }
+    Some(Some(w)) => w
+  }
+  const target = milestone_in(b, wanted, m.project_id)?
+  if target.id == m.id { throw refuse("cannot move the open tickets into ${m.name} itself") }
+  if target.completed_at != None { throw refuse("milestone ${target.name} is already completed; pick one that is open") }
+  return Some(target.id)
+}
+/// Marks a milestone as completed, and gives the tickets that were moved out of it.
+fn complete_milestone(mut b: Board, reference: String, project: String?, move_open_to: String??, by: String, s: Settings, at: String): MilestoneWrite throws Refusal {
+  const m = named_milestone(b, reference, project)?
+  if m.completed_at != None { throw refuse("milestone ${m.name} is already completed") }
+  const open = b.members(m.id).filter(t => s.stages.stage(t.status).is_open()).sorted_by(t => key_number(t.key)).map(t => t.id)
+  const into = new_home(b, m, open.len(), move_open_to)? ?> { Some(id) => [id], None => [] }
+  for id in open { take_out(mut b, id, m.id, into, by, at)? }
+  b.milestones.set(m.id, Milestone { ..m, completed_at: at, completed_by: by, updated_at: at })
+  return MilestoneWrite { id: m.id, tickets: open }
+}
+/// Takes a ticket out of a milestone, into others when `into` names any, with a line each in its activity.
+fn take_out(mut b: Board, ticket_id: String, milestone_id: String, into: String[], actor: String, at: String): Unit throws Refusal {
+  b.tickets.get(ticket_id) ?> {
+    None => {}
+    Some(t) => {
+      const f = filed(b, t.key, t.project_id, t.milestone_ids, Filing { remove: [milestone_id], add: into })?
+      const changes = file_ticket(mut b, t, f)
+      record_on(mut b, t.id, "ticket.updated", actor, at, changes)
+    }
+  }
+}
+/// Opens a completed milestone again. Tickets that were moved out stay where they went. Reopening an open one changes nothing.
+fn reopen_milestone(mut b: Board, reference: String, project: String?, at: String): String throws Refusal {
+  const m = named_milestone(b, reference, project)?
+  if m.completed_at != None { b.milestones.set(m.id, Milestone { ..m, completed_at: None, completed_by: None, updated_at: at }) }
+  return m.id
+}
+/// Deletes a milestone: the row stays on disk, and its tickets leave it, deleted ones too: restored, they would be in one that
+/// is gone. Gives the live ones.
+fn delete_milestone(mut b: Board, reference: String, project: String?, actor: String, at: String): MilestoneWrite throws Refusal {
+  const m = named_milestone(b, reference, project)?
+  if m.completed_at != None { throw refuse("milestone ${m.name} is completed; reopen it before deleting it") }
+  const inside = b.tickets.values().filter(t => t.milestone_ids.contains(m.id)).sorted_by(t => key_number(t.key))
+  for t in inside { take_out(mut b, t.id, m.id, [], actor, at)? }
+  b.milestones.set(m.id, Milestone { ..m, deleted_at: at, updated_at: at })
+  number_milestones(mut b, b.milestone_ids(m.project_id))
+  return MilestoneWrite { id: m.id, tickets: inside.filter(t => t.is_live()).map(t => t.id) }
+}

@@ -1,0 +1,46 @@
+// The tables of the store, one version after the other. Each version is one batch that ends with its own number, so one that breaks off
+// leaves the version before it. SQLite and Postgres both read this. An occurrence has no group only while it waits for its span.
+
+const SCHEMA_VERSION = 4
+const META_TABLE = "CREATE TABLE IF NOT EXISTS sentinel_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+const SCHEMA_VERSION_KEY = "schema_version"
+/// When a version that takes secrets out whole first started on this store. An older row can hold the rest of a value.
+const WHOLE_VALUES_SINCE_KEY = "whole_values_since_ms"
+
+fn statements_of(version: Int): String[] = version ?> { 1 => TABLES_1, 2 => TABLES_2, 3 => TABLES_3, _ => TABLES_4 }
+const TABLES_1 = [
+  "CREATE TABLE IF NOT EXISTS sentinel_groups (\n  id                TEXT PRIMARY KEY,\n  fingerprint       TEXT NOT NULL UNIQUE,\n  source            TEXT NOT NULL,\n  namespace         TEXT NOT NULL DEFAULT 'default',\n  service_name      TEXT NOT NULL,\n  function_id       TEXT,\n  exception_type    TEXT,\n  title             TEXT NOT NULL,\n  summary           TEXT,\n  triage            TEXT,\n  message_sample    TEXT NOT NULL,\n  status            TEXT NOT NULL,\n  previous_status   TEXT,\n  ignore_rule       TEXT,\n  ignore_baseline   TEXT,\n  first_seen_ms     BIGINT NOT NULL,\n  last_seen_ms      BIGINT NOT NULL,\n  occurrence_count  BIGINT NOT NULL DEFAULT 0,\n  first_version     TEXT,\n  last_version      TEXT,\n  resolved_at_ms    BIGINT,\n  resolved_version  TEXT,\n  resolve_until_version_change INTEGER NOT NULL DEFAULT 0,\n  regressed_at_ms   BIGINT,\n  diagnosis_id      TEXT,\n  archived          INTEGER NOT NULL DEFAULT 0,\n  updated_ms        BIGINT NOT NULL\n)",
+  "CREATE INDEX IF NOT EXISTS sentinel_groups_list ON sentinel_groups (archived, status, last_seen_ms DESC)",
+  "CREATE INDEX IF NOT EXISTS sentinel_groups_service ON sentinel_groups (service_name, last_seen_ms DESC)",
+  "CREATE TABLE IF NOT EXISTS sentinel_occurrences (\n  id              TEXT PRIMARY KEY,\n  group_id        TEXT REFERENCES sentinel_groups(id),\n  dedupe_key      TEXT NOT NULL UNIQUE,\n  source          TEXT NOT NULL,\n  at_ms           BIGINT NOT NULL,\n  trace_id        TEXT,\n  span_id         TEXT,\n  session_id      TEXT,\n  turn_id         TEXT,\n  worker_version  TEXT,\n  message         TEXT NOT NULL,\n  evidence        TEXT,\n  evidence_bytes  BIGINT NOT NULL DEFAULT 0,\n  settled         INTEGER NOT NULL DEFAULT 0,\n  pending_join    INTEGER NOT NULL DEFAULT 0,\n  join_deadline_ms BIGINT,\n  session_unknown INTEGER NOT NULL DEFAULT 0,\n  namespace_ambiguous INTEGER NOT NULL DEFAULT 0,\n  novelty         DOUBLE PRECISION,\n  membership_doubt DOUBLE PRECISION,\n  CHECK ((pending_join = 1 AND group_id IS NULL) OR (pending_join = 0 AND group_id IS NOT NULL))\n)",
+  "CREATE INDEX IF NOT EXISTS sentinel_occurrences_group ON sentinel_occurrences (group_id, at_ms DESC)",
+  "CREATE INDEX IF NOT EXISTS sentinel_occurrences_trace ON sentinel_occurrences (trace_id)",
+  "CREATE INDEX IF NOT EXISTS sentinel_occurrences_pending ON sentinel_occurrences (pending_join, join_deadline_ms)",
+  "CREATE TABLE IF NOT EXISTS sentinel_group_sessions (\n  group_id     TEXT NOT NULL REFERENCES sentinel_groups(id),\n  session_id   TEXT NOT NULL,\n  first_ms     BIGINT NOT NULL,\n  last_ms      BIGINT NOT NULL,\n  PRIMARY KEY (group_id, session_id)\n)",
+  "CREATE TABLE IF NOT EXISTS sentinel_buckets (\n  group_id  TEXT NOT NULL,\n  hour_ms   BIGINT NOT NULL,\n  count     BIGINT NOT NULL,\n  PRIMARY KEY (group_id, hour_ms)\n)",
+  "CREATE TABLE IF NOT EXISTS sentinel_investigations (\n  id               TEXT PRIMARY KEY,\n  group_id         TEXT NOT NULL REFERENCES sentinel_groups(id),\n  occurrence_id    TEXT NOT NULL,\n  session_id       TEXT NOT NULL,\n  mode             TEXT NOT NULL,\n  first_pass_turn_id TEXT,\n  nudged           INTEGER NOT NULL DEFAULT 0,\n  model            TEXT NOT NULL,\n  provider         TEXT,\n  repository_id    TEXT,\n  checkout_ref     TEXT,\n  investigated_version TEXT,\n  status           TEXT NOT NULL,\n  error            TEXT,\n  turns            BIGINT,\n  duration_ms      BIGINT,\n  cost_usd         DOUBLE PRECISION,\n  requested_by     TEXT,\n  created_ms       BIGINT NOT NULL,\n  finished_ms      BIGINT\n)",
+  "CREATE UNIQUE INDEX IF NOT EXISTS sentinel_investigations_active ON sentinel_investigations (group_id) WHERE status = 'running'",
+  "CREATE INDEX IF NOT EXISTS sentinel_investigations_session ON sentinel_investigations (session_id)",
+  "CREATE TABLE IF NOT EXISTS sentinel_diagnoses (\n  id               TEXT PRIMARY KEY,\n  investigation_id TEXT NOT NULL REFERENCES sentinel_investigations(id),\n  group_id         TEXT NOT NULL REFERENCES sentinel_groups(id),\n  turn_id          TEXT,\n  source           TEXT NOT NULL,\n  recorded_by      TEXT NOT NULL DEFAULT 'agent',\n  diagnosis        TEXT,\n  raw_result       TEXT,\n  valid            INTEGER NOT NULL DEFAULT 1,\n  verification     TEXT,\n  created_ms       BIGINT NOT NULL\n)",
+  "CREATE INDEX IF NOT EXISTS sentinel_diagnoses_group ON sentinel_diagnoses (group_id, created_ms DESC)",
+  "CREATE TABLE IF NOT EXISTS sentinel_decisions (\n  id            TEXT PRIMARY KEY,\n  point         TEXT NOT NULL,\n  subject_kind  TEXT NOT NULL,\n  subject_id    TEXT NOT NULL,\n  value         TEXT,\n  confidence    DOUBLE PRECISION NOT NULL,\n  fell_back     INTEGER NOT NULL DEFAULT 0,\n  model         TEXT,\n  latency_ms    BIGINT,\n  created_ms    BIGINT NOT NULL\n)",
+  "CREATE INDEX IF NOT EXISTS sentinel_decisions_subject ON sentinel_decisions (point, subject_kind, subject_id)",
+  "CREATE TABLE IF NOT EXISTS sentinel_group_edges (\n  group_id       TEXT NOT NULL REFERENCES sentinel_groups(id),\n  other_group_id TEXT NOT NULL REFERENCES sentinel_groups(id),\n  kind           TEXT NOT NULL,\n  confidence     DOUBLE PRECISION NOT NULL,\n  status         TEXT NOT NULL,\n  decided_by     TEXT,\n  created_ms     BIGINT NOT NULL,\n  PRIMARY KEY (group_id, other_group_id, kind)\n)",
+]
+const TABLES_2 = [
+  "CREATE TABLE IF NOT EXISTS sentinel_transitions (\n  id          TEXT PRIMARY KEY,\n  group_id    TEXT NOT NULL REFERENCES sentinel_groups(id),\n  -- NULL on the row that records the group's own beginning.\n  from_status TEXT,\n  to_status   TEXT NOT NULL,\n  reason      TEXT,\n  -- A role, not a person: the console does not carry an identity, and a\n  -- worker uuid in this column would read as one without being one.\n  actor       TEXT NOT NULL,\n  at_ms       BIGINT NOT NULL\n)",
+  "CREATE INDEX IF NOT EXISTS sentinel_transitions_group ON sentinel_transitions (group_id, at_ms DESC)",
+]
+const TABLES_3 = [
+  "CREATE TABLE IF NOT EXISTS sentinel_investigation_members (investigation_id TEXT NOT NULL REFERENCES sentinel_investigations(id), group_id TEXT NOT NULL REFERENCES sentinel_groups(id), evidence TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (investigation_id, group_id))",
+  "CREATE UNIQUE INDEX IF NOT EXISTS sentinel_members_active ON sentinel_investigation_members (group_id) WHERE active = 1",
+  "INSERT INTO sentinel_investigation_members (investigation_id, group_id, evidence, active) SELECT id, group_id, '', CASE WHEN status = 'running' THEN 1 ELSE 0 END FROM sentinel_investigations WHERE NOT EXISTS (SELECT 1 FROM sentinel_investigation_members m WHERE m.investigation_id = sentinel_investigations.id) ON CONFLICT (investigation_id, group_id) DO NOTHING",
+  "CREATE TABLE IF NOT EXISTS sentinel_joint_requests (request_id TEXT PRIMARY KEY, investigation_id TEXT NOT NULL UNIQUE REFERENCES sentinel_investigations(id), signature TEXT NOT NULL, profile_id TEXT NOT NULL, payload TEXT NOT NULL)",
+]
+const TABLES_4 = [
+  "CREATE TABLE IF NOT EXISTS sentinel_undo (\n  group_id      TEXT PRIMARY KEY REFERENCES sentinel_groups(id),\n  transition_id TEXT NOT NULL,\n  diagnosis_id  TEXT,\n  -- JSON of `sentinel_groups` columns, as they were.\n  restores      TEXT NOT NULL\n)",
+  "CREATE TABLE IF NOT EXISTS sentinel_links (\n  group_id    TEXT PRIMARY KEY REFERENCES sentinel_groups(id),\n  url         TEXT NOT NULL,\n  title       TEXT NOT NULL,\n  created_ms  BIGINT NOT NULL\n)",
+  "CREATE TABLE IF NOT EXISTS sentinel_notes (\n  id                TEXT PRIMARY KEY,\n  investigation_id  TEXT NOT NULL REFERENCES sentinel_investigations(id),\n  text              TEXT NOT NULL,\n  at_ms             BIGINT NOT NULL\n)",
+  "CREATE INDEX IF NOT EXISTS sentinel_notes_investigation ON sentinel_notes (investigation_id, id)",
+  "CREATE TABLE IF NOT EXISTS sentinel_investigation_code (\n  investigation_id  TEXT PRIMARY KEY REFERENCES sentinel_investigations(id),\n  reads_code        INTEGER NOT NULL\n)",
+]

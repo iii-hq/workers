@@ -1,0 +1,116 @@
+// Copies and moves of objects.
+
+/// What goes through this worker is in its memory as a whole.
+const THROUGH_MOST = 67108864
+/// A failure, and whether it came while the source was read.
+enum CopyFault { At { fault: Fault, provider: String, source: Bool } says "${said(fault)}" }
+
+/// Copy an object to another key or configured bucket. The provider copies it itself when both buckets share an endpoint and credentials (S3, R2, GCS, local); buckets of one serving worker (the same bucket or two) copy inside it when it supports that copy; otherwise it goes through the worker, up to 64 MiB (10 MiB when a worker bucket is involved). `if_none_match: "*"` refuses a taken key with OBJECT_EXISTS.
+export fn copy_object as "copyObject"(
+  source_bucket: String,
+  source_key: String,
+  bucket: String,
+  key: String,
+  content_type: String?,
+  cache_control: String?,
+  metadata: Map<String, String>?,
+  /// `"*"`: copy only when `bucket`/`key` holds no object (`OBJECT_EXISTS` otherwise, and nothing is written).
+  if_none_match: IfNoneMatch?,
+  ..
+): {
+  etag: String,
+  size: Int,
+  version_id: String?,
+  /// True when the provider copied the object itself; false when the bytes went through the worker.
+  server_side: Bool,
+} throws StorageError {
+  check_key(source_key)
+  check_key(key)
+  if source_bucket == bucket && source_key == key { throw config_error("the source and the destination are the same object") }
+  const source = backend_of(source_bucket)
+  const to = writable_of(bucket)
+  if if_none_match != None { ensure_absent(to, bucket, key) }
+  const r = CopyRequest { source_key, key, content_type, cache_control, metadata, if_none_match: if_none_match != None }
+  const inside_ = copy_inside(to, source, r) ?> { Ok(w) => w, Err(Trouble { fault }) => throw copy_error(fault, provider_of(to), false, source_bucket, r, bucket) }
+  inside_ ?> { Some(w) => return { etag: w.etag, size: w.size, version_id: w.version_id, server_side: true }, None => {} }
+  const w = copy_through(source, to, r) ?> { Ok(c) => c.done, Err(At { fault, provider, source: reading_ }) => throw copy_error(fault, provider, reading_, source_bucket, r, bucket) }
+  return { etag: w.etag, size: w.size, version_id: w.version_id, server_side: false }
+}
+/// What is missing or has changed is the source.
+fn copy_error(f: Fault, provider: String, reading_: Bool, source_bucket: String, r: CopyRequest, bucket: String): StorageError {
+  const of_source = f ?> { NotFound | SourceChanged => true, Gone { message: _ } => reading_, _ => false }
+  return if of_source { for_caller(f, provider, source_bucket, r.source_key) } else { for_caller(f, provider, bucket, r.key) }
+}
+/// Gives the ETag of what it read too.
+fn copy_through(source: Backend, to: Backend, r: CopyRequest): { done: Written, source_etag: String } throws CopyFault {
+  const from = provider_of(source)
+  const cap = min(put_cap(to).or(THROUGH_MOST), THROUGH_MOST)
+  const read = read_object(source, { key: r.source_key, cap: Some(cap) }) ?> { Ok(x) => x, Err(Trouble { fault }) => throw At { fault, provider: from, source: true } }
+  const look = read.headers ?> { Some(h) => h, None => if r.metadata != None { ObjectHeaders { metadata: map() } } else { headers_of(source, r.source_key, read.etag) ?> { Ok(h) => h, Err(Trouble { fault }) => throw At { fault, provider: from, source: true } } } }
+  const cache_control = if keeps_headers(r) { look.cache_control } else { r.cache_control }
+  const w = put(to, { key: r.key, body: read.body, content_type: r.content_type.or(read.content_type), cache_control, metadata: r.metadata.or(look.metadata), if_none_match: r.if_none_match }) ?> { Ok(w) => w, Err(Trouble { fault }) => throw At { fault, provider: provider_of(to), source: false } }
+  return { done: w, source_etag: read.etag }
+}
+fn headers_of(source: Backend, key: String, etag: String): ObjectHeaders throws BackendError {
+  const h = head(source, { key, checksum_mode: false })
+  if h.etag != etag { throw Trouble { fault: SourceChanged } }
+  return { cache_control: h.cache_control, metadata: h.metadata.or(map()) }
+}
+
+type Code = { code: String, message: String }
+
+/// Rename an object inside one bucket (`source_key` → `key`). The provider moves it itself, at any size (local, GCS, S3, R2; a worker bucket copies through the worker, up to 10 MiB): a copy pinned to the source as it was read, then the source removed if it is still that object. `source_check` says how that was checked: `conditional` (by the delete itself) or `head` (right before it); a source replaced meanwhile stays, with `source_deleted: false` and `source_error`. `if_none_match: "*"` refuses a taken `key` with OBJECT_EXISTS.
+export fn move_object as "moveObject"(
+  bucket: String,
+  source_key: String,
+  key: String,
+  /// `"*"`: move only when `key` holds no object (`OBJECT_EXISTS` otherwise; nothing is written and the source stays).
+  if_none_match: IfNoneMatch?,
+): {
+  etag: String,
+  size: Int,
+  version_id: String?,
+  /// True when the provider moved the object itself; false when the bytes went through the worker.
+  server_side: Bool,
+  /// True when the source is gone. False when it was left in place (`source_error` says why): `key` holds the version that was moved.
+  source_deleted: Bool,
+  /// How the move kept from deleting a source replaced after the copy: `conditional` (atomic: the local store's lock, or a delete the provider refuses for another version) or `head` (a HEAD just before the delete; a write landing in between is deleted with it).
+  source_check: SourceCheck,
+  /// Why the source is still there: `SOURCE_CHANGED`, or the code of the failed delete.
+  source_error: Code?,
+} throws StorageError {
+  check_key(source_key)
+  check_key(key)
+  if source_key == key { throw config_error("the source and the destination are the same object") }
+  const b = writable_of(bucket)
+  const provider = provider_of(b)
+  const asks_new = if_none_match != None
+  if asks_new { ensure_absent(b, bucket, key) }
+  const r = CopyRequest { source_key, key, if_none_match: asks_new }
+  const inside_ = move_inside(b, { source_key, key, if_none_match: asks_new }) ?> { Ok(m) => m, Err(Trouble { fault }) => throw copy_error(fault, provider, false, bucket, r, bucket) }
+  const moved = inside_ ?> {
+    Some(m) => m
+    None => {
+      const c = copy_through(b, b, r) ?> { Ok(c) => c, Err(At { fault, provider: _, source: _ }) => throw copy_error(fault, provider, false, bucket, r, bucket) }
+      Moved { done: c.done, source: remove_source(b, source_key, c.source_etag) }
+    }
+  }
+  const source_error = moved.source.kept.map(f => why_kept(f, provider, bucket, source_key))
+  return { etag: moved.done.etag, size: moved.done.size, version_id: moved.done.version_id, server_side: inside_ != None, source_deleted: source_error == None, source_check: moved.source.check, source_error }
+}
+fn why_kept(f: Fault, provider: String, bucket: String, key: String): Code {
+  if f == SourceChanged { return { code: "SOURCE_CHANGED", message: "the source was replaced after it was copied; it was left in place" } }
+  const t = told(body_for(f, provider, bucket, key))
+  log.warn("moved an object but could not remove its source", { bucket, code: t.code })
+  return { code: t.code, message: t.message }
+}
+/// Looks right before the delete whether it still is what was copied.
+fn remove_source(b: Backend, key: String, etag: String): Removed {
+  head(b, { key, checksum_mode: false }) ?> {
+    Ok(h) if h.etag != etag => return { check: Head, kept: Some(SourceChanged) }
+    Ok(_) => {}
+    Err(Trouble { fault: NotFound }) => return { check: Head, kept: None }
+    Err(Trouble { fault }) => return { check: Head, kept: Some(fault) }
+  }
+  return remove(b, key, None) ?> { Ok(_) => { check: Head, kept: None }, Err(Trouble { fault }) => { check: Head, kept: if fault == Fault::NotFound { None } else { Some(fault) } } }
+}

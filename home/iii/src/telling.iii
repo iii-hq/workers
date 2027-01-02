@@ -1,0 +1,24 @@
+// Events on their way out, one after the other, so they arrive in the order of the changes.
+
+/// An event that is not delivered by then is left, so that those after it are not held.
+const DELIVERY = 2000
+/// One of the moment that is not out by then is of a moment gone by.
+const MOMENT = 3000
+
+/// A change of Home waits for the engine when it is away. No observer is waited for, as the answer is this worker's own.
+fn tell_change(c: Changed) { deliver_change(c) with { wait: false } }
+fn deliver_change(c: Changed) {
+  using t = turn("tell") then t.give()
+  while true {
+    until_connected()
+    on_changed(c.rev, c.prev_rev, c.change_id, c.by, c.note, c.did, c.undo, c.undo_of, c.ops, c.views.map(v => view_json(v)), c.removed, c.order, c.at) with { timeout: DELIVERY } ?> {
+      Ok(_) => { return }
+      Err(e) if e.code == "engine_lost" => sleep(250)
+      Err(e) => {
+        log.warn("event not sent", { function_id: "home::on-changed", why: shown(e.code, e.message) })
+        return
+      }
+    }
+  }
+}
+fn until_connected() { while !connected() { sleep(250) } }

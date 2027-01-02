@@ -1,0 +1,22 @@
+/// Which decision model answers by default.
+config "Judge" metadata { ui_form: "judge" } {
+  /// `judge-<provider>` worker used when a request omits `provider`.
+  provider: Provider = first_provider(),
+  /// Keep every local provider's model loaded (judge-decider, judge-semif, judge-laya, judge-clef), not only the default provider's, so no request naming one waits for its load. Off, any other local provider loads its model on first use and releases it after 10 idle minutes. Hosted providers are unaffected.
+  preload_all: Bool = false,
+}
+/// What comes after `judge-` in the name of a worker.
+type Provider = String where it.matches(r"^[a-z0-9-]{1,64}$")
+
+/// The one of the first start. What is stored comes before it ever after.
+fn first_provider(): Provider = Provider.of(env("JUDGE_PROVIDER").or("typesafe")).or(Provider("typesafe"))
+
+enum StartError { BadProvider says "provider must be a worker-name suffix: lowercase letters, digits and hyphens, at most 64 bytes" }
+fn start() throws StartError {
+  const named = env("JUDGE_PROVIDER")
+  if named != None && named.then(p => Provider.of(p)) == None { throw BadProvider }
+  log.info("judge hub ready")
+}
+
+/// Returns this worker instance's effective configuration entry ID, without its value.
+export fn configuration_id as "configuration-id"(): { id: String } metadata { internal: true } = { id: env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("judge") }

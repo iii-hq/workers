@@ -1,0 +1,57 @@
+// Screens that agents draw, for the iii app: what the worker does by itself from its start on.
+
+/// How often the canvases on which something is going on are looked at, and how often all of them are: then what changed on the disk
+/// is found, and rounds that end by themselves end.
+const LOOK_EVERY = 2000
+const TOUR_EVERY = 30000
+
+fn start() {
+  show_screens()
+  sweep_folders()
+  spawn look_after_rounds()
+  spawn tour()
+  spawn sweep_old()
+  spawn sweep_half_written()
+}
+fn look_after_rounds(): Unit {
+  let looks = 0
+  while true {
+    sleep(LOOK_EVERY)
+    watch_once(looks % SELDOM == 0)
+    looks += 1
+  }
+}
+fn tour(): Unit {
+  while true {
+    settle_all()
+    // Somebody may have added the browser worker, or installed Chrome.
+    if wants_browser() { const r = readiness() }
+    sleep(TOUR_EVERY)
+  }
+}
+/// Ends the rounds that nobody writes in any more, whoever looks.
+fn settle_all(): Unit {
+  const ids = canvas_ids() ?> { Ok(all) => all, Err(e) => { log.warn("open rounds weren't looked at", { why: e.message }); return } }
+  for id in ids { settle_one(id) ?> { Ok(u) => {}, Err(e) => { log.debug("this canvas wasn't looked at", { canvas: id, why: e.message }) } } }
+}
+fn settle_one(id: String): Unit throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  keep(mut c)?
+}
+fn sweep_old(): Unit {
+  while true {
+    const count = sweep_all(config.keep_days)
+    if count > 0 { log.info("bytes of old rounds were deleted", { count }) }
+    sleep(DAY)
+  }
+}
+/// What the last run left half written when it was killed, once it is surely nobody's.
+fn sweep_half_written(): Unit {
+  sleep(HALF_WRITTEN + 1000)
+  for id in canvas_ids() ?> { Ok(all) => all, Err(e) => [] } { sweep_halves_of(id) ?> { Ok(u) => {}, Err(e) => { log.warn("half written files stay", { canvas: id, why: e.message }) } } }
+}
+fn sweep_halves_of(id: String): Unit throws Refusal {
+  using t = gate(id)? then t.give()
+  sweep_halves(look_canvas(id)?)?
+}

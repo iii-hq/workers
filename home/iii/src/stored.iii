@@ -1,0 +1,148 @@
+// What is stored under the board's key: the board, which changes are kept, and which devices brought their layout.
+
+/// Devices whose layout of before is known to be here.
+const MAX_DEVICES = 200
+/// Above any revision and number that makes sense.
+const TOO_HIGH = 9000000000000000
+
+/// `changes`: the last 200, the newest last. `next`: the number of the next one. `devices`: by id. `extra`: keys of a newer
+/// version, kept as they came.
+type Stored = { board: Board, changes: Kept[], next: Int, devices: Map<String, Brought>, extra: Map<String, Json> }
+/// What the board says of a change.
+type Kept = {
+  n: Int,
+  id: String,
+  rev: Int,
+  /// The change it took back.
+  undo_of: String?,
+  undone: Bool?,
+  /// Nobody asked for it on Home, so "undo" does not mean it: a device's layout that came, a temporary view that went.
+  quiet: Bool?,
+  /// Who means it by "undo that". None: nobody can be told to be who made it.
+  whose: Whose?,
+  /// The `print` of what was asked. None: nobody gave it its id.
+  asked: String?,
+  ..
+}
+/// `view`: the one its layout is in.
+type Brought = { name: String, view: String, at: Int, .. }
+
+fn stored_json(s: Stored): Json {
+  const own: Json = { v: VERSION, board: board_json(s.board), changes: s.changes, next: s.next, devices: s.devices }
+  return own.over(json_map(s.extra))
+}
+type StoredFields = { v: Int, board: Json, changes: Kept[], next: Int, devices: Map<String, Brought>, .. }
+/// None: it can not be read.
+fn stored_from(raw: Json): Stored? throws Away {
+  if raw.get("v").then(v => v.int()).map(v => v > VERSION).or(false) { throw nothing_done("a newer home worker wrote the board: update this one") }
+  const s = stored_fields(raw)
+  if s == None { log.error("the stored board cannot be read", { why: raw.misread<StoredFields>() }) }
+  return s
+}
+fn stored_fields(raw: Json): Stored? {
+  const f = raw.read<StoredFields>()?
+  const board = board_from(f.board)?
+  if board.rev > TOO_HIGH || f.next > TOO_HIGH { return None }
+  return Some(Stored { board, changes: f.changes, next: f.next, devices: f.devices, extra: others(raw, ["v", "board", "changes", "next", "devices"]) })
+}
+/// Of a store with nothing in it. Devices may have a board of the one there was, and drop what comes with a revision under its
+/// own: the time, in milliseconds, is above what any count from an earlier one came to.
+fn stored_of_nothing(): Stored = { board: no_board(now()), changes: [], next: 0, devices: map(), extra: map() }
+
+/// What can be read of a stored board, and the records of its last changes. Each view is as the last change of it left it; one
+/// that was not changed since the oldest is as the board has it.
+fn stored_of_changes(broken: Json, raws: Json[]): Stored {
+  const changes = broken.get("changes").then(c => c.read<Kept[]>()).or([])
+  const board = broken.get("board").or({})
+  const rev = board.get("rev").then(r => r.int()).filter(r => r >= 0 && r < TOO_HIGH)
+  const all = raws.flat_map(r => records_from(r)).filter(r => r.n < TOO_HIGH && r.changed.rev < TOO_HIGH)
+  // Of every one there is: the board may name the last of them no more.
+  const highest = all.map(r => r.changed.rev).max().or(0)
+  const newest = all.map(r => r.n).max()
+  const records = all.filter(r => is_named(r, changes, rev)).sorted_by(r => 0 - r.n)
+  const views = board.get("views").or([]).items().map(v => view_from(v)).compact()
+  const order = records.first() ?> { Some(last) => last.changed.order, None => views.map(v => v.id) }
+  const known = records.flat_map(r => r.changed.views).concat(views)
+  return {
+    // Devices have the revision there was, and ask for the board at one they did not hear of. Making it again leaves no record,
+    // but revisions begin at the time and go up by one, so the time is above that too.
+    board: { v: VERSION, rev: max(max(rev.or(0), highest), now()) + 1, views: order.map(id => known.find(v => v.id == id)).compact() },
+    changes,
+    next: max(newest.map(n => n + 1).or(0), broken.get("next").then(n => n.int()).filter(n => n < TOO_HIGH).or(0)),
+    devices: broken.get("devices").then(d => d.read<Map<String, Brought>>()).or(map()),
+    extra: map(),
+  }
+}
+/// A record that the board did not name yet is of no change. Without the names its revision tells, and without that nobody can.
+fn is_named(r: Record, changes: Kept[], rev: Int?): Bool = changes.last() ?> {
+  Some(last) => r.n <= last.n && !changes.any(k => k.n == r.n && k.id != r.changed.change_id)
+  None => rev.map(n => r.changed.rev <= n).or(true)
+}
+
+fn change_called(s: Stored, id: String): Kept? = s.changes.reverse().find(k => k.id == id)
+/// Whether "undo that" can mean it: somebody asked for it, and nobody took it back.
+fn holds(k: Kept): Bool = !k.undone.or(false) && !k.quiet.or(false) && k.undo_of == None
+/// The last change that "undo that" can mean, whoever says it.
+fn last_asked(s: Stored): Kept? = s.changes.reverse().find(k => holds(k))
+/// The last one that is `own`.
+fn last_own(s: Stored, own: Whose?): Kept? = if own == None { None } else { s.changes.reverse().find(k => holds(k) && k.whose == own) }
+/// Whether `by` asked for it with the ops of which `sent` is the print. Who nobody can be told to be is not another.
+fn is_same(k: Kept, by: By, sent: String): Bool {
+  const other = whose(by) != None && k.whose != None && whose(by) != k.whose
+  return !other && k.asked == Some(sent)
+}
+/// The change `target` holds no more. If it had taken another back, that one holds again, and what that one had taken back does
+/// not.
+fn mark_undone(mut s: Stored, target: String) {
+  let next = Some(target)
+  let undone = true
+  while next != None {
+    const id = next.or("")
+    next = None
+    const last = s.changes.reverse().find_index(k => k.id == id)
+    last ?> {
+      Some(at) => {
+        const place = s.changes.len() - 1 - at
+        s.changes[place].undone = if undone { Some(true) } else { None }
+        next = s.changes[place].undo_of
+        undone = !undone
+      }
+      None => {}
+    }
+  }
+}
+fn mark_brought(mut s: Stored, device: DeviceName, view: String, at: Int) {
+  s.devices.set(device.id, { name: device.name, view, at })
+  while s.devices.len() > MAX_DEVICES {
+    const oldest = s.devices.entries().min_by(e => e.value.at).map(e => e.key).or("")
+    s.devices.delete(oldest)
+  }
+}
+
+/// The same for the same ops, and for no others: the UUID, version 5, of their text with sorted keys.
+fn print_of(ops: Json[]): String {
+  const space = "6ba7b8129dad11d180b400c04fd430c8".from_hex().or("".bytes())
+  const list: Json = ops
+  const hash = space.concat(sorted_json(list).text().bytes()).sha1().hex()
+  const variant = (hash.slice(16, 17).int_of(16).or(0).mod(4) + 8).text(16)
+  return "${hash.slice(0, 12)}5${hash.slice(13, 16)}${variant}${hash.slice(17, 32)}"
+}
+fn sorted_json(j: Json): Json throws Never = j ?> {
+  Object(o) => json_map(o.map_values(v => sorted_json(v)))
+  List(l) => l.map(v => sorted_json(v))
+  _ => j
+}
+
+test "taking back goes there and back again" {
+  let s = Stored { ..stored_of_nothing(), changes: [{ n: 0, id: "a", rev: 1 }, { n: 1, id: "b", rev: 2, undo_of: Some("a") }, { n: 2, id: "c", rev: 3, undo_of: Some("b") }] }
+  mark_undone(mut s, "a")
+  expect s.changes.map(k => k.undone.or(false)) == [true, false, false]
+  mark_undone(mut s, "b")
+  expect s.changes.map(k => k.undone.or(false)) == [false, true, false]
+  mark_undone(mut s, "c")
+  expect s.changes.map(k => k.undone.or(false)) == [true, false, true]
+}
+test "a print is the one that older versions wrote" {
+  expect print_of([{ op: "remove", id: "a" }]) == "7a984cbf1cf25ee4a1c6329051615f52"
+  expect print_of([]) == "0b09b32a0778568a8323935d72f552c3"
+}

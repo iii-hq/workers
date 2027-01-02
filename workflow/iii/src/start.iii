@@ -1,0 +1,42 @@
+// What runs when this worker starts.
+
+const SUBMIT_ABOUT = "Deliver this workflow node's result: call it once with {\"result\": <the JSON value your node's output schema requires>}. An error names what to fix: call it again. Once it is accepted, end your turn with one short line, not the JSON. The node is finished once the turn ends: submit last. Only a workflow node's own session can call it."
+
+/// The queue worker takes nothing for a queue that nobody defined. Without these two no run goes on, so then this worker ends.
+fn define_queue(queue: String, config_: Json): Unit throws Trouble {
+  let why = ""
+  for k in 1..21 {
+    call("queue::define", { queue, config: config_ }) with { timeout: 5000 } ?> {
+      Ok(v) => {
+        log.info("workflow queue ready", { queue })
+        return
+      }
+      Err(e) => { why = e.message }
+    }
+    if k < 20 {
+      log.warn("queue definition failed; retrying readiness", { queue, attempt: k, error: why })
+      sleep(250)
+    }
+  }
+  throw CallFailed { why: "queue::define ${queue} failed after 20 attempts: ${why}" }
+}
+/// Goes on with each run that is not over: what was asked for before a restart may be lost.
+fn go_on_with_all(): Unit {
+  all_runs() ?> {
+    Ok(all) => { for r in all.filter(r => !r.status.is_over()) { go_on(r) } }
+    Err(e) => log.error("resume-scan: list_runs failed", { error: e.message })
+  }
+}
+fn start() {
+  offer(submit, "workflow-result::submit", about: SUBMIT_ABOUT)
+  // The steps of one run go one after the other. A step that was cut off by a restart of the engine is asked for again at once,
+  // which does no harm, where its run would wait for the whole time of the queue.
+  define_queue("workflow", { type: "fifo", message_group_field: "run_id", concurrency: 10, max_retries: 3, backoff_ms: 1000, redeliver_on_engine_restart: true })
+  // Who is told of an end looks at the run id, and needs no order.
+  define_queue("workflow-notify", { type: "standard", concurrency: 10, max_retries: 3, backoff_ms: 1000 })
+  go_on_with_all()
+  if config.sweep_expression != EACH_MINUTE { log.warn("sweep_expression is not followed: the sweep runs each minute", { sweep_expression: config.sweep_expression }) }
+  log.info("workflow ready")
+}
+const EACH_MINUTE = "0 * * * * *"
+cron::on-tick { expression: "0 * * * * *" } ~> workflow::sweep

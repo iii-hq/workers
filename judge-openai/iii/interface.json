@@ -1,0 +1,1525 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "judge-openai",
+  "source": {
+    "iii.worker.yaml": "sha256:dd748a783cf50dc007ad0d763cf36d057c6793576f500c0af06f09bff360a939",
+    "src/api.iii": "sha256:98c04f52297276dd3151d5b952508452c366e1bf00884f0d29fc1ed244b13ee1",
+    "src/calls.iii": "sha256:f07052c809fd1747b4cb58d68238d43e09a5e39a0ed2ef6229ab85ceecc8de9e",
+    "src/checks.iii": "sha256:95539cbfbb56ff536a40fde763f741cae645ae89e45e7e8f8ae47a6ba3c981a2",
+    "src/client.iii": "sha256:00a39697284732990359726b323dbd52aa0898e4d5f842e1a6a52b3edddfe74a",
+    "src/codex.iii": "sha256:0a82a23b4f1388fd50b99e1455a5a7c9e6f1407dfd564badc4d61fc7bbda163b",
+    "src/contract.iii": "sha256:fc14826405edabca14d95e6dd3e4a5ec575b8aa75e911b6cec45b40ae85008c9",
+    "src/functions.iii": "sha256:d97be164f27d1aa24a49537a106c1cd34605f52266f26237519463708dd37060",
+    "src/json.iii": "sha256:6c980e4fd11d0bafbf870b0d86979e2bf6f86cd234fe628976fda43abde721a5",
+    "src/keys.iii": "sha256:4b65ff5db78c93a9796f00dc5b021f562d561c35bec75a89481fb805946795dd",
+    "src/screens.iii": "sha256:77053162dc52a1e785a80d6e1c8b64138446a5359acce3652574402dbf954c11",
+    "src/settings.iii": "sha256:40aaa427a04b064e55bb75246d4e1f880d9932f2d790bd4fc9a7d7714f3588ec",
+    "src/transport.iii": "sha256:df7a6e0836118767b62447515d574fa6c55eeeb2edab623d3723003520275f3c",
+    "dist/page.js": "sha256:4b557c732d0f64d1177db853a99ef4aeef597e6fec132add3daff3a0c994b4a5",
+    "dist/styles.css": "sha256:3a172071b89001e9723a411a1141382ff5f9131a17ba0748d7a5c3f0a5a6e25a"
+  },
+  "functions": [
+    {
+      "id": "judge-openai::cancel",
+      "description": "Signal cancellation of an active evaluation or model listing owned by the calling worker. Returns whether a signal was accepted; does not roll back provider work. Requires the same worker replica as the original call.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "title": "cancel input",
+        "x-iii-args": [
+          "request_id"
+        ]
+      },
+      "response": {
+        "title": "CancelReply",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "cancelled": {
+                "type": "boolean"
+              },
+              "status": {
+                "type": "string",
+                "const": "ok"
+              }
+            },
+            "required": [
+              "status",
+              "cancelled"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "code": {
+                "title": "ErrorCode",
+                "type": "string",
+                "enum": [
+                  "invalid_request",
+                  "missing_key",
+                  "payload_too_large",
+                  "deadline",
+                  "attempt_timeout",
+                  "cancelled",
+                  "http",
+                  "transport",
+                  "invalid_response",
+                  "provider_unavailable"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "const": "error"
+              }
+            },
+            "required": [
+              "status",
+              "code"
+            ]
+          }
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "judge-openai:Named",
+          "place": {
+            "memory": "Named"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Calls",
+          "place": {
+            "memory": "Calls"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Calls",
+          "place": {
+            "memory": "Calls"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invalid_request",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "judge-openai::configuration-id",
+      "description": "Returns this worker instance's effective configuration entry ID, without its value.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "configuration_id input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "judge-openai:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "judge-openai::evaluate",
+      "description": "Evaluate Noul, Choice and Score questions against arbitrary JSON state using the OpenAI Decisions API. Results are atomic; stats retain known accepted usage and mark unknown counters incomplete. No credentials are accepted in the request.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "options": {
+            "type": "object",
+            "properties": {
+              "attempt_timeout_ms": {
+                "type": "integer",
+                "minimum": 1,
+                "title": "Positive",
+                "x-iii-rule": "it >= 1",
+                "description": "Bounds each network attempt separately from the whole-call deadline."
+              }
+            },
+            "required": [],
+            "title": "RequestOptions"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "title": "Positive",
+            "x-iii-rule": "it >= 1"
+          },
+          "expires_at_unix_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "evaluations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "state": {
+                  "description": "A text, an object or a list."
+                },
+                "questions": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "title": "Question",
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "instructions": {},
+                          "criteria": {
+                            "type": "object",
+                            "additionalProperties": {},
+                            "description": "What `true` and what `false` means."
+                          },
+                          "type": {
+                            "type": "string",
+                            "const": "noul"
+                          }
+                        },
+                        "required": [
+                          "type"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "instructions": {},
+                          "criteria": {
+                            "type": "object",
+                            "additionalProperties": {},
+                            "description": "1 to 255 options, by name."
+                          },
+                          "type": {
+                            "type": "string",
+                            "const": "choice"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "criteria"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "instructions": {},
+                          "criteria": {
+                            "type": "array",
+                            "items": {},
+                            "description": "2 to 10 levels, the lowest first."
+                          },
+                          "type": {
+                            "type": "string",
+                            "const": "score"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "criteria"
+                        ]
+                      }
+                    ]
+                  },
+                  "description": "One or more, by id."
+                }
+              },
+              "required": [
+                "id",
+                "state",
+                "questions"
+              ],
+              "title": "Evaluation"
+            },
+            "description": "1 to 512 of them, each with an id of its own."
+          }
+        },
+        "required": [
+          "timeout_ms",
+          "evaluations"
+        ],
+        "title": "evaluate input",
+        "x-iii-args": [
+          "options",
+          "request_id",
+          "model",
+          "timeout_ms",
+          "expires_at_unix_ms",
+          "evaluations"
+        ]
+      },
+      "response": {
+        "title": "EvaluateReply",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "results": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "answers": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "title": "Answer",
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "noul": {
+                                "type": "number"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "noul"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "noul"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "choice": {
+                                "type": "string"
+                              },
+                              "probabilities": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "number"
+                                }
+                              },
+                              "confidence": {
+                                "type": "number"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "choice"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "choice",
+                              "probabilities",
+                              "confidence"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "score": {
+                                "type": "number"
+                              },
+                              "probabilities": {
+                                "type": "object",
+                                "additionalProperties": {
+                                  "type": "number"
+                                }
+                              },
+                              "confidence": {
+                                "type": "number"
+                              },
+                              "legend": {
+                                "type": "object",
+                                "additionalProperties": {}
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "score"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "score",
+                              "probabilities",
+                              "confidence",
+                              "legend"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "usage": {
+                      "type": "object",
+                      "properties": {
+                        "input_tokens": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "output_tokens": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [],
+                      "title": "Usage"
+                    }
+                  },
+                  "required": [
+                    "answers"
+                  ],
+                  "title": "EvaluationResult"
+                }
+              },
+              "stats": {
+                "type": "object",
+                "properties": {
+                  "attempts": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "requests": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "questions": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "input_tokens": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "output_tokens": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "elapsed_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "usage_complete": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "attempts",
+                  "requests",
+                  "questions",
+                  "input_tokens",
+                  "output_tokens",
+                  "elapsed_ms",
+                  "usage_complete"
+                ],
+                "title": "Stats"
+              },
+              "status": {
+                "type": "string",
+                "const": "ok"
+              }
+            },
+            "required": [
+              "status",
+              "model",
+              "results",
+              "stats"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "code": {
+                "title": "ErrorCode",
+                "type": "string",
+                "enum": [
+                  "invalid_request",
+                  "missing_key",
+                  "payload_too_large",
+                  "deadline",
+                  "attempt_timeout",
+                  "cancelled",
+                  "http",
+                  "transport",
+                  "invalid_response",
+                  "provider_unavailable"
+                ]
+              },
+              "http_status": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "provider_error": {
+                "type": "object",
+                "properties": {
+                  "detail": {},
+                  "message": {
+                    "type": "string"
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [],
+                "title": "ProviderError"
+              },
+              "retry_after_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "stats": {
+                "type": "object",
+                "properties": {
+                  "attempts": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "requests": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "questions": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "input_tokens": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "output_tokens": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "elapsed_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "usage_complete": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "attempts",
+                  "requests",
+                  "questions",
+                  "input_tokens",
+                  "output_tokens",
+                  "elapsed_ms",
+                  "usage_complete"
+                ],
+                "title": "Stats"
+              },
+              "status": {
+                "type": "string",
+                "const": "error"
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "stats"
+            ]
+          }
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `provider::openai-codex::auth::token` does",
+          "nobody says what `secrets::resolve` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "judge-openai:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Named",
+          "place": {
+            "memory": "Named"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Named",
+          "place": {
+            "memory": "Named"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Calls",
+          "place": {
+            "memory": "Calls"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "judge-openai:Calls",
+          "place": {
+            "memory": "Calls"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "judge-openai:Named",
+          "place": {
+            "memory": "Named"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Calls",
+          "place": {
+            "memory": "Calls"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Signed",
+          "place": {
+            "memory": "Signed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "provider::openai-codex::auth::token",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Signed",
+          "place": {
+            "memory": "Signed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Flying",
+          "place": {
+            "memory": "Flying"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Flying",
+          "place": {
+            "memory": "Flying"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:OpenAI",
+          "place": {
+            "protocol": "tls",
+            "host": "api.openai.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "provider::openai-codex::auth::token",
+          "from": {
+            "function": "provider::openai-codex::auth::token",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "stopped",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "failure": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "title": "ErrorCode",
+                    "type": "string",
+                    "enum": [
+                      "invalid_request",
+                      "missing_key",
+                      "payload_too_large",
+                      "deadline",
+                      "attempt_timeout",
+                      "cancelled",
+                      "http",
+                      "transport",
+                      "invalid_response",
+                      "provider_unavailable"
+                    ]
+                  },
+                  "http_status": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "provider_error": {
+                    "type": "object",
+                    "properties": {
+                      "detail": {},
+                      "message": {
+                        "type": "string"
+                      },
+                      "truncated": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [],
+                    "title": "ProviderError"
+                  },
+                  "retry_after_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "code"
+                ],
+                "title": "Failing"
+              }
+            },
+            "required": [
+              "failure"
+            ]
+          }
+        },
+        {
+          "code": "invalid_request",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "judge-openai::models::list",
+      "description": "List the Decisions models this key can use (only supported ones), with descriptions and release dates; empty when none is visible. Shares evaluation credentials, transport limits and permits; performs no inference. With auth: codex it returns the built-in catalog without HTTP: success means a Codex session reaches the worker, not that OpenAI accepts it.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "options": {
+            "type": "object",
+            "properties": {
+              "attempt_timeout_ms": {
+                "type": "integer",
+                "minimum": 1,
+                "title": "Positive",
+                "x-iii-rule": "it >= 1",
+                "description": "Bounds each network attempt separately from the whole-call deadline."
+              }
+            },
+            "required": [],
+            "title": "RequestOptions"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "title": "Positive",
+            "x-iii-rule": "it >= 1",
+            "description": "30000 when it is left out"
+          },
+          "expires_at_unix_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [],
+        "title": "list_models input",
+        "x-iii-args": [
+          "options",
+          "request_id",
+          "timeout_ms",
+          "expires_at_unix_ms"
+        ]
+      },
+      "response": {
+        "title": "ModelsReply",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "models": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "release_date": {
+                      "type": "string"
+                    },
+                    "context_window": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295,
+                      "description": "Tokens one evaluation row can hold (question, options and state), when the provider has a fixed window. Callers size their states from it."
+                    },
+                    "max_options": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295,
+                      "description": "Most options one Choice question (or levels one Score) can offer, when the provider has a fixed limit below the contract's 255. Callers size their option groups from it."
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "description",
+                    "release_date"
+                  ],
+                  "title": "ModelCard"
+                }
+              },
+              "stats": {
+                "type": "object",
+                "properties": {
+                  "attempts": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "requests": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "questions": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "input_tokens": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "output_tokens": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "elapsed_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "usage_complete": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "attempts",
+                  "requests",
+                  "questions",
+                  "input_tokens",
+                  "output_tokens",
+                  "elapsed_ms",
+                  "usage_complete"
+                ],
+                "title": "Stats"
+              },
+              "status": {
+                "type": "string",
+                "const": "ok"
+              }
+            },
+            "required": [
+              "status",
+              "models",
+              "stats"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "code": {
+                "title": "ErrorCode",
+                "type": "string",
+                "enum": [
+                  "invalid_request",
+                  "missing_key",
+                  "payload_too_large",
+                  "deadline",
+                  "attempt_timeout",
+                  "cancelled",
+                  "http",
+                  "transport",
+                  "invalid_response",
+                  "provider_unavailable"
+                ]
+              },
+              "http_status": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "provider_error": {
+                "type": "object",
+                "properties": {
+                  "detail": {},
+                  "message": {
+                    "type": "string"
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [],
+                "title": "ProviderError"
+              },
+              "retry_after_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "stats": {
+                "type": "object",
+                "properties": {
+                  "attempts": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "requests": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "questions": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "input_tokens": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "output_tokens": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "elapsed_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "usage_complete": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "attempts",
+                  "requests",
+                  "questions",
+                  "input_tokens",
+                  "output_tokens",
+                  "elapsed_ms",
+                  "usage_complete"
+                ],
+                "title": "Stats"
+              },
+              "status": {
+                "type": "string",
+                "const": "error"
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "stats"
+            ]
+          }
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `provider::openai-codex::auth::token` does",
+          "nobody says what `secrets::resolve` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "judge-openai:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Named",
+          "place": {
+            "memory": "Named"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Named",
+          "place": {
+            "memory": "Named"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Calls",
+          "place": {
+            "memory": "Calls"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "judge-openai:Calls",
+          "place": {
+            "memory": "Calls"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "judge-openai:Named",
+          "place": {
+            "memory": "Named"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Calls",
+          "place": {
+            "memory": "Calls"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Signed",
+          "place": {
+            "memory": "Signed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "provider::openai-codex::auth::token",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Signed",
+          "place": {
+            "memory": "Signed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Flying",
+          "place": {
+            "memory": "Flying"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Flying",
+          "place": {
+            "memory": "Flying"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:OpenAI",
+          "place": {
+            "protocol": "tls",
+            "host": "api.openai.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "provider::openai-codex::auth::token",
+          "from": {
+            "function": "provider::openai-codex::auth::token",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invalid_request",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "judge-openai::on-config-change",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "judge-openai::on-secret-change",
+      "description": "Internal: drop a cached secret:// API key after the secrets worker changed it.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "output": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "ref": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "title": "SecretChanged"
+          }
+        },
+        "required": [],
+        "title": "on_secret_change input",
+        "x-iii-args": [
+          "output"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "delete",
+          "name": "judge-openai:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "judge-openai::status",
+      "description": "Whether evaluations hold a usable key (api_key, a secret:// reference or OPENAI_API_KEY at boot; with auth: codex, a Codex session from provider-openai-codex), with the fix when they do not. No call to OpenAI; never returns the key.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "status input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "An evaluation would get past credentials. Says nothing about whether the upstream accepts it."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why not, naming the fix and never a value."
+          }
+        },
+        "required": [
+          "configured"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `provider::openai-codex::auth::token` does",
+          "nobody says what `secrets::resolve` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "judge-openai:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Signed",
+          "place": {
+            "memory": "Signed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "provider::openai-codex::auth::token",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Signed",
+          "place": {
+            "memory": "Signed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge-openai:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "judge-openai:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "provider::openai-codex::auth::token",
+          "from": {
+            "function": "provider::openai-codex::auth::token",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "judge-openai::ui-content",
+      "description": "Serve the judge-openai worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path}).",
+      "request": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ui_content input",
+        "x-iii-args": [
+          "path"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "content_type"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "error_codes": [
+        {
+          "code": "UNKNOWN_UI_ASSET",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "places": [
+    {
+      "name": "judge-openai:OpenAI",
+      "place": {
+        "protocol": "tls",
+        "host": "api.openai.com",
+        "port": 443
+      },
+      "access": "all"
+    }
+  ],
+  "life": {
+    "start": {
+      "effects": [],
+      "grade": "confirmed",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      }
+    }
+  },
+  "observes": [
+    "ade::ui::asset",
+    "configuration::on-updated",
+    "secrets::on-changed"
+  ]
+}

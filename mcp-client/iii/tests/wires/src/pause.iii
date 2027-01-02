@@ -1,0 +1,10 @@
+// Time in a test jumps as soon as nobody runs, also while the system still carries bytes. In small steps it looks at the
+// sockets between them.
+
+fn pause(ms: Int) {
+  let left = ms
+  while left > 0 {
+    sleep(min(left, 5))
+    left -= 5
+  }
+}

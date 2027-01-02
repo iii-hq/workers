@@ -1,0 +1,18 @@
+// What a caller hears when something can't be done. The console and the agents read the part before the colon.
+
+enum Refusal {
+  InvalidRequest "invocation_failed" { why: String } says "sentinel/invalid_request: ${why}"
+  NotFound "invocation_failed" { what: String } says "sentinel/not_found: ${what}"
+  InvalidTransition "invocation_failed" { from: GroupStatus, to: GroupStatus } says "sentinel/invalid_transition: a group cannot move from ${wire_name(from)} to ${wire_name(to)}"
+  NoInvestigation "invocation_failed" { why: String } says "sentinel/no_investigation: ${why}"
+  NotThisGroup "invocation_failed" { why: String } says "sentinel/not_this_group: ${why}"
+  NoModel "invocation_failed" { why: String } says "sentinel/no_model: ${why}"
+  NoEvidence "invocation_failed" { why: String } says "sentinel/no_evidence: ${why}"
+  HarnessUnavailable "invocation_failed" { why: String } says "sentinel/harness_unavailable: ${why}"
+  /// The store and the queue are not claimed yet. Callers try again, and the queue delivers again.
+  NotReady "invocation_failed" { why: String } says "sentinel/not_ready: ${why}"
+  /// A person's decision that an agent asked for without the person.
+  Forbidden "invocation_failed" { why: String } says "sentinel/forbidden: ${why}"
+  TooMany "invocation_failed" { why: String } says "sentinel/too_many: ${why}"
+  Down "invocation_failed" { why: String } says "sentinel/dependency: ${why}"
+}

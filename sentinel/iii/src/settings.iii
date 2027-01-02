@@ -1,0 +1,237 @@
+// The settings. They are read whole: one that does not fit changes nothing, and the last good ones stay. A value that was refused at the
+// start leaves the worker up and disabled, with the reason in `sentinel::status`.
+
+type Count = Int where it >= 0
+type TraceSourceConfig = { enabled: Bool }
+type LogSourceConfig = {
+  enabled: Bool,
+  /// How long an ERROR log waits for the error span of its own trace before it is promoted to a group of its own. Logs are emitted inside the handler and the span closes after, so the log almost always arrives first: this window is the wait, not a race.
+  join_window_ms: Count,
+}
+/// Sources of error events: the engine's `observability::on-span` and `observability::on-log`. Turning one off disposes its observer rather than filtering downstream.
+type SourcesConfig = { trace: TraceSourceConfig, log: LogSourceConfig }
+/// The ingest circuit breaker. Retries cover a hiccup; these cover the database being down, and stop the queue from amplifying it.
+type IngestConfig = { breaker_failures: Count, breaker_cooldown_ms: Count }
+type FingerprintConfig = {
+  /// Markers after which a number is part of the error's identity and is never masked: `HTTP 429` and `HTTP 500` are different failures and must not collapse into one group.
+  identity_numbers: String[],
+}
+/// Extra value patterns to redact on capture. The built-in set (bearer tokens, JWTs, prefixed API keys, PEM blocks, URL credentials, sensitive `key=value` pairs, e-mail addresses) always runs; these are the shapes a particular deployment also considers secret.
+type RedactionConfig = { patterns: String[] }
+type EvidenceConfig = {
+  /// Upper bound on one frozen bundle. Spans furthest from the origin are dropped first when a trace exceeds it.
+  max_bytes: Count,
+  /// How long after an error span the trace is re-read once, to catch the ancestors that were still open at capture time. One pass, not polling.
+  settle_delay_ms: Count,
+  /// Upper bound on the evidence digest inlined into the investigation message. The rest stays in `sentinel::evidence::get`.
+  message_max_bytes: Count,
+}
+type RetentionConfig = {
+  /// Bundles kept per group, on top of the first occurrence and one per distinct worker version — the older ones keep their row and lose their evidence.
+  evidence_per_group: Count,
+  occurrences_per_group: Count,
+  /// Evidence one UTC day may add to the store, in MB, all groups together. Past it an error is still counted and recorded, without its trace; the first one of a new group keeps it. 0 takes the limit off; without the setting it is 256.
+  evidence_mb_per_day: Count?,
+  buckets_days: Count,
+  /// Groups with no occurrence for this long that are resolved, ignored or that nobody ever looked at are archived: the row stays, the evidence goes. One that fails again comes back.
+  resolved_ttl_days: Count,
+  /// Six- or seven-field UTC cron expression for the daily prune.
+  cron: String,
+}
+/// The model an investigation opens with. There are no turn, token or cost ceilings: the session runs beside the group's page, the user watches it, and Stop is one click away.
+type InvestigationConfig = {
+  /// Catalog id such as `anthropic::claude-sonnet-5`. Empty means every investigation must name its own.
+  model: String,
+  /// Explicit provider, when `model` is not a catalog id that carries one.
+  provider: String?,
+}
+/// Sorting the noise from the defects. A group waits `delay_ms` after it is first seen — long enough for a restart to finish registering what it was missing — and is then classified once: by a deterministic check when one applies, otherwise by `judge::evaluate`. Without a judge deployed the groups simply stay untriaged.
+type TriageConfig = {
+  enabled: Bool,
+  delay_ms: Count,
+  /// The model the judge answers with, as its provider names it. Empty keeps the provider's own default.
+  model: String,
+  /// The `judge-<provider>` worker asked, such as `openai`. Unset keeps the judge's default provider.
+  provider: String?,
+}
+/// Where a worker's source lives on this machine. A worker with no repository is still grouped, still investigated — the agent just works from the evidence alone and says so.
+type RepositoryConfig = {
+  id: String,
+  /// Absolute path to a local checkout.
+  path: String,
+  /// Workers whose code lives in this checkout. A worker belongs to at most one repository.
+  workers: String[],
+}
+/// Optional durable JSON copies in `storage`. The database stays the source of truth; an empty bucket disables the copy entirely.
+type ArchiveConfig = { bucket: String, prefix: String? }
+
+/// Catches worker errors and investigates them.
+config "Sentinel" metadata { ui_form: "sentinel" } {
+  enabled: Bool = true,
+  sources: SourcesConfig = { trace: { enabled: true }, log: { enabled: true, join_window_ms: 2000 } },
+  ingest: IngestConfig = { breaker_failures: 5, breaker_cooldown_ms: 30000 },
+  fingerprint: FingerprintConfig = { identity_numbers: ["HTTP", "status", "code", "errno", "exit", "signal", "port"] },
+  /// Service names never ingested, on top of this worker's own.
+  ignore_services: String[] = [],
+  /// Attribute keys kept in evidence beyond the built-in allowlist.
+  attribute_allowlist: String[] = [],
+  redaction: RedactionConfig = { patterns: [] },
+  evidence: EvidenceConfig = { max_bytes: 1048576, settle_delay_ms: 5000, message_max_bytes: 65536 },
+  retention: RetentionConfig = { evidence_per_group: 5, occurrences_per_group: 1000, buckets_days: 30, resolved_ttl_days: 90, cron: "0 0 3 * * *" },
+  investigation: InvestigationConfig = { model: "" },
+  triage: TriageConfig = { enabled: true, delay_ms: 300000, model: "" },
+  /// Where each worker's source lives, so an investigation can read it.
+  projects: RepositoryConfig[] = [],
+  /// Deprecated: the former name of `projects`. Read, never written.
+  repositories: RepositoryConfig[]?,
+  /// Span `service.name` to registered worker name, for SDKs that report a binary name instead of the name the worker registered with.
+  service_aliases: Map<String, String> = map(),
+  /// `database` worker connection name.
+  database: String = "primary",
+  /// How long the worker/function registry snapshot is trusted.
+  workers_ttl_ms: Count = 60000,
+  archive: ArchiveConfig = { bucket: "" },
+}
+
+fn defaults(): Json {
+  const aliases: Map<String, Json> = map()
+  return {
+    enabled: true, sources: { trace: { enabled: true }, log: { enabled: true, join_window_ms: 2000 } }, ingest: { breaker_failures: 5, breaker_cooldown_ms: 30000 },
+    fingerprint: { identity_numbers: ["HTTP", "status", "code", "errno", "exit", "signal", "port"] }, ignore_services: [], attribute_allowlist: [],
+    redaction: { patterns: [] }, evidence: { max_bytes: 1048576, settle_delay_ms: 5000, message_max_bytes: 65536 },
+    retention: { evidence_per_group: 5, occurrences_per_group: 1000, buckets_days: 30, resolved_ttl_days: 90, cron: "0 0 3 * * *" },
+    investigation: { model: "" }, triage: { enabled: true, delay_ms: 300000, model: "" }, projects: [], service_aliases: aliases, database: "primary",
+    workers_ttl_ms: 60000, archive: { bucket: "" },
+  }
+}
+/// The stored fields over the usual ones, also within the sections: a part of a section is enough.
+fn filled_in(value: Json, usual: Json): Json {
+  if !is_object(value) || !is_object(usual) { return value }
+  let out: Map<String, Json> = map()
+  for f in fields_of(usual) { out.set(f.key, f.value) }
+  for f in fields_of(value) { out.set(f.key, usual.get(f.key) ?> { Some(u) => filled_in(f.value, u), None => f.value }) }
+  return out
+}
+fn filled_project(p: Json): Json = filled_in(p, { id: "", path: "", workers: [] })
+/// A stored value as the settings. Nothing stored reads as the usual ones.
+fn settings_of(stored: Json): Config throws Refusal {
+  const whole = if stored == null { defaults() } else { filled_in(stored, defaults()) }
+  let all: Map<String, Json> = map()
+  for f in fields_of(whole) { all.set(f.key, if (f.key == "projects" || f.key == "repositories") && f.value != null { f.value.items().map(p => filled_project(p)) } else { f.value }) }
+  const value: Json = if is_object(whole) { all } else { whole }
+  const c = value.read<Config>() ?> { Some(c) if value.misread<Config>() == None => c, _ => throw InvalidRequest { why: "stored sentinel configuration is invalid: ${value.misread<Config>().or("it has another form")}" } }
+  const folded = with_projects(c)?
+  fault_of(folded) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  return folded
+}
+/// Both names set is refused: which of the two is meant can't be guessed.
+fn with_projects(c: Config): Config throws Refusal {
+  const former = c.repositories.or([])
+  if !former.is_empty() && !c.projects.is_empty() { throw InvalidRequest { why: "both projects and its former name repositories are set; keep projects" } }
+  return { ..c, projects: if former.is_empty() { c.projects } else { former }, repositories: None }
+}
+/// Why this worker can't go by these settings. A project that is not on this machine is no fault: `sentinel::status` shows it.
+fn fault_of(c: Config): String? {
+  const checks = [
+    project_fault(c.projects),
+    when_so(c.sources.log.join_window_ms < 100 || c.sources.log.join_window_ms > 60000, "sources.log.join_window_ms must be between 100 and 60000"),
+    when_so(c.ingest.breaker_failures == 0, "ingest.breaker_failures must be positive"),
+    when_so(c.ingest.breaker_cooldown_ms < 1000, "ingest.breaker_cooldown_ms must be at least 1000"),
+    when_so(c.evidence.max_bytes < 65536, "evidence.max_bytes must be at least 65536"),
+    when_so(c.evidence.message_max_bytes < 4096, "evidence.message_max_bytes must be at least 4096"),
+    when_so(c.evidence.message_max_bytes > c.evidence.max_bytes, "evidence.message_max_bytes cannot exceed evidence.max_bytes"),
+    when_so(c.evidence.settle_delay_ms > 60000, "evidence.settle_delay_ms cannot exceed 60000"),
+    when_so(c.retention.evidence_per_group == 0, "retention.evidence_per_group must be positive"),
+    when_so(c.retention.occurrences_per_group == 0, "retention.occurrences_per_group must be positive"),
+    when_so(c.retention.buckets_days == 0, "retention.buckets_days must be positive"),
+    when_so(c.retention.resolved_ttl_days == 0, "retention.resolved_ttl_days must be positive"),
+    when_so(!c.retention.cron.matches(r"^\S+(\s+\S+){5,6}\z"), "retention.cron must be a trimmed six- or seven-field UTC cron expression"),
+    c.redaction.patterns.find_index(p => p.pattern() == None).map(i => "redaction.patterns[${i}] is not a valid regular expression"),
+    when_so(c.fingerprint.identity_numbers.any(m => m.trim() == "" || m.trim().matches(r"\s")), "fingerprint.identity_numbers entries must be single non-empty tokens"),
+    when_so(c.investigation.provider.map(p => p.trim() == "").or(false), "investigation.provider cannot be empty when set"),
+    when_so(c.triage.provider.map(p => !p.matches(r"^[a-z0-9-]{1,64}\z")).or(false), "triage.provider must be a judge-<provider> suffix: lowercase letters, digits and hyphens, at most 64"),
+    when_so(c.service_aliases.entries().any(a => a.key.trim() == "" || a.value.trim() == ""), "service_aliases keys and values cannot be empty"),
+    when_so(c.database.trim() == "", "database cannot be empty"),
+    when_so(c.workers_ttl_ms < 1000, "workers_ttl_ms must be at least 1000"),
+    when_so(c.archive.bucket.trim() == "" && c.archive.prefix.is_some(), "archive.prefix needs an archive.bucket"),
+    when_so(c.archive.prefix.map(p => p.contains("..") || p.contains("\\")).or(false), "archive.prefix cannot contain '..' or backslashes"),
+  ]
+  return checks.compact().first()
+}
+fn when_so(yes: Bool, why: String): String? = if yes { Some(why) } else { None }
+fn project_fault(projects: RepositoryConfig[]): String? {
+  let ids: String[] = []
+  let workers: String[] = []
+  for p in projects {
+    if p.id.trim() == "" { return Some("project id cannot be empty") }
+    if ids.contains(p.id) { return Some("project id ${p.id} is configured more than once") }
+    ids.push(p.id)
+    if !p.path.starts_with("/") { return Some("project ${p.id} path must be absolute") }
+    for w in p.workers {
+      if w.trim() == "" { return Some("repository ${p.id} lists an empty worker name") }
+      if workers.contains(w) { return Some("worker ${w} is mapped to more than one project") }
+      workers.push(w)
+    }
+  }
+  return None
+}
+fn project_named(c: Config, id: String?): RepositoryConfig? = id.then(i => c.projects.find(p => p.id == i))
+fn project_of(c: Config, worker: String): RepositoryConfig? = c.projects.find(p => p.workers.contains(worker))
+/// The registered worker that a span's `service.name` stands for.
+fn alias_of(c: Config, service: String): String = c.service_aliases.entries().find(a => a.key == service).map(a => a.value).or(service)
+fn redactor_of(c: Config): Redactor = { patterns: c.redaction.patterns, stored: false }
+
+resource InUse = memory<Config>() aside
+resource Refused = memory<String>() aside
+fn settings(): Config = InUse.get("").or(config)
+fn config_error(): String? = Refused.get("")
+/// The entry this worker owns: the one a supervisor names, so that two of them don't share one.
+fn config_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("sentinel")
+fn stored_settings(): Json throws Refusal =
+  call("configuration::get", { id: config_id() }) with { namespace: "default", timeout: 5000 } ?> { Ok(v) => v.get("value").or(null), Err(e) => throw Down { why: "${e.code}: ${e.message}" } }
+
+/// Waits for the configuration worker. It decides which projects an investigation may read, so nothing starts on a guess.
+fn first_settings() {
+  while true {
+    stored_settings() ?> {
+      Ok(stored) => {
+        settings_of(stored) ?> {
+          Ok(c) => { InUse.set("", c); Refused.delete("") }
+          Err(e) => { Refused.set("", e.message); log.warn("the stored sentinel configuration was refused; starting disabled on the shipped defaults until it is fixed", { error: e.message }) }
+        }
+        return
+      }
+      Err(e) => { log.warn("sentinel configuration unavailable; retrying", { error: e.message }); sleep(250) }
+    }
+  }
+}
+type Updated = { id: String, event_type: String?, .. }
+configuration::on-updated ~> (e: Updated) => { if e.id == config_id() { reload() } }
+/// What the event says counts for nothing: what is stored does.
+fn reload() {
+  using t = turn("settings") then t.give()
+  const stored = stored_settings() ?> { Ok(v) => v, Err(e) => { log.warn("could not re-read the sentinel configuration; keeping the live one", { error: e.message }); return } }
+  settings_of(stored) ?> {
+    Ok(c) => {
+      const before = settings()
+      if before.database != c.database { log.warn("the database connection changed; restart the worker to move the store", { from: before.database, to: c.database }) }
+      hear_again(before.ignore_services, c.ignore_services, now())
+      InUse.set("", c)
+      Refused.delete("")
+      log.info("sentinel configuration reloaded")
+    }
+    Err(e) => { Refused.set("", e.message); log.warn("refused an invalid sentinel configuration; the last good one stays live", { error: e.message }) }
+  }
+}
+
+fn refused_for(stored: Json): String = settings_of(stored) ?> { Ok(_) => "", Err(e) => e.message }
+test "a part of a section is enough, and a typo is told" {
+  const c = settings_of({ evidence: { max_bytes: 70000 }, projects: [{ id: "a", path: "/a" }] }) ?> { Ok(c) => c, Err(e) => { print(e.message); config } }
+  expect c.evidence.max_bytes == 70000 && c.evidence.message_max_bytes == 65536 && c.projects.len() == 1
+  expect refused_for({ evidense: 1 }).starts_with("sentinel/invalid_request: stored sentinel configuration is invalid")
+  expect refused_for({ retention: { cron: "0 3 * * *" } }).contains("six- or seven-field")
+  expect refused_for({ projects: [{ id: "a", path: "a" }] }).contains("project a path must be absolute")
+  expect refused_for({ redaction: { patterns: ["("] } }).contains("redaction.patterns[0]")
+  expect refused_for({ repositories: [{ id: "a", path: "/a" }], projects: [{ id: "b", path: "/b" }] }).contains("former name")
+  expect refused_for(null) == ""
+}

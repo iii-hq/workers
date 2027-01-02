@@ -1,0 +1,107 @@
+// The arguments of a gh command, told apart as gh does it.
+
+/// Whether a flag takes a value. `Perhaps`: nobody knows it here, and what follows may be its value.
+enum Takes { Value, Nothing, Perhaps }
+/// `joint`: what is between a flag and its value: nothing, `=` or a space.
+enum Part { Word { text: String }, Flag { name: String, value: String?, joint: String } }
+
+/// What takes a value depends on the command, so `takes` is asked for each flag.
+fn parts(args: String[], takes: (String) => Takes): Part[] {
+  let out: Part[] = []
+  let i = 0
+  while i < args.len() {
+    const arg = args[i]
+    i += 1
+    if arg == "--" {
+      for rest in args.skip(i) { out.push(Word { text: rest }) }
+      return out
+    }
+    if arg.len() < 2 || !arg.starts_with("-") { out.push(Word { text: arg }); continue }
+    if arg.starts_with("--") {
+      arg.split_once("=") ?> {
+        Some(p) => { out.push(Flag { name: p.before, value: Some(p.after), joint: "=" }) }
+        None => {
+          const value = value_after(args, i, takes(arg))
+          if value != None { i += 1 }
+          out.push(Flag { name: arg, value, joint: " " })
+        }
+      }
+      continue
+    }
+    let left = arg.chars().skip(1)
+    while !left.is_empty() {
+      const name = "-${left[0]}"
+      left = left.skip(1)
+      const t = takes(name)
+      if left.first() == Some("=") { out.push(Flag { name, value: Some(left.skip(1).join("")), joint: "=" }); break }
+      if t == Nothing { out.push(Flag { name, value: None, joint: " " }); continue }
+      // One nobody knows may stand for several letters, and the last one take a value.
+      const next = if left.is_empty() || t == Perhaps { value_after(args, i, t) } else { None }
+      if next != None { i += 1 }
+      out.push(if left.is_empty() { Flag { name, value: next, joint: " " } } else { Flag { name, value: Some(left.join("")), joint: "" } })
+      break
+    }
+  }
+  return out
+}
+/// A text in words is no flag, whatever it begins with.
+fn value_after(args: String[], i: Int, t: Takes): String? = t ?> {
+  Value => args.get(i)
+  Perhaps => args.get(i).filter(v => !v.starts_with("-") || v.matches(r"\s"))
+  Nothing => None
+}
+
+/// The flags of `gh api`, all of them.
+fn of_api(name: String): Takes = if ["-f", "--raw-field", "-F", "--field", "-H", "--header", "-X", "--method", "--input", "-q", "--jq", "-t", "--template", "-p", "--preview", "--cache", "--hostname"].contains(name) { Value } else { Nothing }
+
+// ── whether a command writes
+
+/// gh's own groups, where the same verbs change nothing on GitHub. Another first word is somebody's own command.
+const GROUPS = ["pr", "issue", "repo", "run", "workflow", "release", "label", "cache", "project", "gist", "org", "ruleset", "secret", "variable", "extension", "alias", "config"]
+const READS = ["list", "view", "status", "diff", "checks", "watch", "download", "checkout"]
+/// Whether a gh command can change something on GitHub: every one that is not known to only read. An agent that looks around
+/// costs the screens nothing.
+fn writes(args: String[]): Bool {
+  if args.first() == Some("api") { return api_writes(args) }
+  let words: String[] = []
+  // Before the verb, gh takes the word after a flag for its value.
+  for p in parts(args, _ => Value) {
+    p ?> { Word { text } => { words.push(text) }, _ => { if words.len() >= 2 { break } } }
+  }
+  const group = words.first() ?> { Some(w) => w, None => { return false } }
+  if ["search", "status", "browse", "auth", "help", "version", "completion"].contains(group) { return false }
+  const verb = words.get(1) ?> { Some(w) => w, None => { return true } }
+  return !(group == "repo" && verb == "clone") && !(GROUPS.contains(group) && READS.contains(verb))
+}
+/// `gh api` posts as soon as it has a field or a body, unless it is told the method: anything but a GET may write. GraphQL is
+/// always a POST: there it is a read only when its words are here and none of them is `mutation`.
+fn api_writes(args: String[]): Bool {
+  let method: String? = None
+  let sends = false
+  let graph = false
+  let queries: String[] = []
+  for p in parts(args, of_api) {
+    p ?> {
+      Word { text } => { if text.replace_match(r"\A/+", "") == "graphql" { graph = true } }
+      Flag { name, value } => {
+        const v = value.or("")
+        if name == "-X" || name == "--method" { method = Some(v) }
+        if name == "--input" { sends = true; queries.push("mutation") }
+        if ["-f", "--raw-field", "-F", "--field"].contains(name) {
+          sends = true
+          // `@` names a file.
+          if v.starts_with("query=") { queries.push(if v.starts_with("query=@") { "mutation" } else { v.after("query=") }) }
+        }
+      }
+    }
+  }
+  if graph { return queries.is_empty() || queries.any(q => q.contains("mutation")) }
+  return method.map(m => m.upper() != "GET").or(sends)
+}
+
+test "what writes" {
+  for t in ["pr list -R a/b", "pr view 1", "-R a/b pr view 1", "search prs x", "repo clone a/b", "api repos/a/b", "api -X get x -f a=b", "api graphql -f query=query{viewer{login}}", "pr", ""] {
+    expect writes(t.words()) == (t == "pr")
+  }
+  for t in ["pr merge 1", "mine do", "api x -f a=b", "api -XDELETE x", "api graphql", "api graphql -f query=mutation{x}", "api graphql -F query=@file", "api /graphql --input -", "repo delete a/b"] { expect writes(t.words()) }
+}

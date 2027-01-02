@@ -1,0 +1,136 @@
+/// How queued work is stored and run.
+config "Queue" metadata { ui_form: "queue" } {
+  /// The transport: `builtin` (the default, in this process, on the disk or only in memory), `redis` (pub/sub only) or `rabbitmq`, with which this worker does not start. A change takes effect at the next start of the worker.
+  adapter: AdapterEntry?,
+  /// Durable function queues keyed by the name used by `CallAction::Enqueue`. Definitions are persisted through the configuration worker and restored when this worker restarts.
+  queue_configs: Map<String, QueueRules> = map(),
+  /// The namespace a function-queue job runs in. Read at boot.
+  run_jobs_in: RunJobsIn = Enqueuer,
+  /// How long, in milliseconds, the queue of a `queue::on-message` subscriber whose observer is removed (disposed, or its worker disconnected) keeps receiving its topic. Its consumer stops at once; an observer with the same id (or group) within this time consumes everything the queue received. After it, the queue keeps only what it holds. `0` stops the queue receiving when the observer is removed. The default is the engine's default `observers.observer_grace_ms`; keep it at least the engine's setting, so a worker that re-observes within the grace period finds everything published while it was away.
+  subscriber_retention_ms: Whole = DEFAULT_RETENTION,
+}
+
+const DEFAULT_RETENTION = 30000
+type Whole = Int where it >= 0
+type Count = Int where it >= 0 && it <= 4294967295
+type Level = Int where it >= 0 && it <= 255
+
+enum RunJobsIn {
+  /// The namespace the job was enqueued in.
+  Enqueuer "enqueuer"
+  /// The namespace of the queue worker that takes the job, whichever namespace enqueued it. Needs the `rabbitmq` adapter.
+  Worker "worker"
+}
+type AdapterEntry = { name: String, config: AdapterConfig? }
+type AdapterConfig = {
+  /// Of `builtin`: `file_based` (the default) or `in_memory`.
+  store_method: String?,
+  /// Of `builtin`: the folder of the files, `data/queue` by default.
+  file_path: String?,
+  /// Of `builtin`: how often the journal is folded into the snapshot, in milliseconds: 5000 by default.
+  save_interval_ms: Whole?,
+  /// Of `redis`: `redis://localhost:6379` by default.
+  redis_url: String?,
+  ..
+}
+
+/// Per-function-queue transport settings, passed to `queue::define`.
+type QueueRules = {
+  /// Maximum retries after the initial delivery before a message is sent to the dead-letter queue. 3 when it is left out.
+  max_retries: Count?,
+  /// Number of messages processed concurrently. 10 when it is left out.
+  concurrency: Count?,
+  /// Maximum time in milliseconds allowed for one target-function invocation. 1800000 when it is left out.
+  timeout_ms: Whole?,
+  /// Queue scheduling mode. Supported values are `standard` (the default) and `fifo`.
+  type: String?,
+  /// Payload field used to partition FIFO messages into independently ordered groups.
+  message_group_field: String?,
+  /// Base delay in milliseconds for the exponential retry backoff. 1000 when it is left out.
+  backoff_ms: Whole?,
+  /// Deprecated and ignored. Consumers are event-driven. Still accepted (any value) so existing definitions keep working.
+  poll_interval_ms: Whole?,
+  /// Re-deliver an invocation inside the same queue attempt when the engine restarts while it is in flight. This is only safe for consumers whose own durable checkpoints make duplicate delivery idempotent.
+  redeliver_on_engine_restart: Bool?,
+  /// Declares the queue as a RabbitMQ priority queue with this many priority levels (`x-max-priority`). RabbitMQ-only; other adapters ignore it.
+  max_priority: Level?,
+  /// Payload field whose non-negative integer value supplies message priority when the adapter supports priority queues.
+  priority_field: String?,
+}
+/// With a value in each field that has a default, as it is stored and told.
+fn whole(r: QueueRules): QueueRules = QueueRules {
+  max_retries: Some(r.max_retries.or(3)), concurrency: Some(r.concurrency.or(10)), timeout_ms: Some(r.timeout_ms.or(1800000)),
+  type: Some(r.type.or("standard")), message_group_field: r.message_group_field, backoff_ms: Some(r.backoff_ms.or(1000)),
+  poll_interval_ms: Some(r.poll_interval_ms.or(100)), redeliver_on_engine_restart: Some(r.redeliver_on_engine_restart.or(false)),
+  max_priority: r.max_priority, priority_field: r.priority_field,
+}
+fn is_fifo(r: QueueRules): Bool = r.type == Some("fifo")
+
+fn handler_error(why: String): QueueError = Failed { why }
+enum QueueError {
+  Failed "invocation_failed" { why: String } says "handler error: ${why}"
+}
+
+fn is_blank(s: String?): Bool = s ?> { Some(s) => s.trim() == "", None => false }
+/// What is wrong with the rules of a queue of this name.
+fn fault_of(rules: QueueRules, queue: String): String? {
+  const r = whole(rules)
+  if queue.trim() == "" { return Some("queue name is required") }
+  if queue.trim() != queue { return Some("queue name must not have leading or trailing whitespace") }
+  if r.concurrency == Some(0) { return Some("queue '${queue}' concurrency must be greater than zero") }
+  if r.timeout_ms == Some(0) { return Some("queue '${queue}' timeout_ms must be greater than zero") }
+  if !["standard", "fifo"].contains(r.type.or("")) { return Some("queue '${queue}' type must be either 'standard' or 'fifo'") }
+  if r.is_fifo() && (r.message_group_field == None || is_blank(r.message_group_field)) { return Some("queue '${queue}' with type 'fifo' requires message_group_field") }
+  if is_blank(r.message_group_field) { return Some("queue '${queue}' message_group_field must not be empty") }
+  if is_blank(r.priority_field) { return Some("queue '${queue}' priority_field must not be empty") }
+  if r.max_priority == Some(0) { return Some("queue '${queue}' max_priority must be greater than zero") }
+  return None
+}
+
+/// What this worker was started with: a later change of `adapter` waits for the next start.
+type Opened = { transport: Transport, on_disk: Bool, every: Int }
+enum Transport { Builtin "builtin", OverRedis "redis" }
+resource Open = memory<Opened>() aside
+
+fn adapter_name(): String = config.adapter.map(a => a.name).or("builtin")
+/// What the settings ask for, or why this worker can not do it.
+fn opened(): Opened throws QueueError {
+  const name = adapter_name()
+  const own = config.adapter.then(a => a.config)
+  if config.run_jobs_in == Worker && name != "rabbitmq" { throw handler_error("run_jobs_in worker needs the rabbitmq adapter, not '${name}'") }
+  for e in config.queue_configs.entries() { fault_of(e.value, e.key) ?> { Some(why) => throw handler_error(why), None => {} } }
+  const every = own.then(c => c.save_interval_ms).map(n => int(n)).or(5000)
+  return name ?> {
+    "builtin" | "in_memory" | "file_based" => {
+      const packaged = if config.adapter == None { "file_based" } else { name }
+      const on_disk = own.then(c => c.store_method).or(packaged) ?> {
+        "file_based" => true
+        "builtin" | "in_memory" => false
+        other => throw handler_error("unknown builtin queue store_method '${other}'")
+      }
+      Opened { transport: Builtin, on_disk, every }
+    }
+    "redis" => {
+      if config.queue_configs.len() > 0 { throw handler_error(NO_QUEUES_OVER_REDIS) }
+      Opened { transport: OverRedis, on_disk: false, every }
+    }
+    "rabbitmq" => throw handler_error("queue adapter 'rabbitmq' is not in this queue worker: it speaks no AMQP. Set `adapter.name` to `builtin`, or run the queue worker of the registry, which does")
+    other => throw handler_error("queue adapter '${other}' is not implemented by the standalone queue worker yet")
+  }
+}
+const NO_QUEUES_OVER_REDIS = "Redis does not support durable function queues"
+fn open_as(): Opened = Open.get("").or(Opened { transport: Builtin, on_disk: false, every: 5000 })
+fn over_redis(): Bool = open_as().transport == OverRedis
+
+/// The rules of the named queues, as they count now.
+fn rules_of(queue: String): QueueRules? = config.queue_configs.get(queue).map(r => whole(r))
+fn named_queues(): String[] = config.queue_configs.keys().sorted()
+
+test "rules that are none" {
+  const plain = QueueRules {}
+  expect fault_of(plain, "q") == None
+  expect fault_of(plain, " q") == Some("queue name must not have leading or trailing whitespace")
+  expect fault_of(QueueRules { type: Some("fifo") }, "q") == Some("queue 'q' with type 'fifo' requires message_group_field")
+  expect fault_of(QueueRules { concurrency: Some(0) }, "q") == Some("queue 'q' concurrency must be greater than zero")
+  expect whole(plain).timeout_ms == Some(1800000)
+}

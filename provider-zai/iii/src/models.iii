@@ -1,0 +1,75 @@
+// The models. Z.AI lists them nowhere, so this is the list: https://docs.z.ai/guides/overview/pricing, read in August and on
+// 5 October 2026. Check it before a release.
+
+type Pricing = { input: Float, output: Float, cache_read: Float }
+type Model = {
+  id: String,
+  provider: String,
+  display_name: String,
+  context_window: Int,
+  max_output_tokens: Int,
+  supports_thinking: Bool,
+  supports_xhigh: Bool,
+  supports_thinking_off: Bool,
+  supports_tools: Bool,
+  supports_vision: Bool,
+  supports_cache: Bool,
+  /// It writes some JSON, and keeps to no schema.
+  supports_structured_output: Bool,
+  pricing: Pricing,
+}
+/// A price of zero is one that costs nothing.
+type Glm = { id: String, name: String, window: Int, most: Int, sees: Bool, input: Float, cached: Float, output: Float }
+fn all_glm(): Glm[] = [
+  { id: "glm-5.3", name: "GLM 5.3", window: 1000000, most: 128000, sees: false, input: 1.4, cached: 0.26, output: 4.4 },
+  { id: "glm-5.2", name: "GLM 5.2", window: 1000000, most: 128000, sees: false, input: 1.4, cached: 0.26, output: 4.4 },
+  { id: "glm-5.1", name: "GLM 5.1", window: 200000, most: 128000, sees: false, input: 1.4, cached: 0.26, output: 4.4 },
+  { id: "glm-5", name: "GLM 5", window: 200000, most: 128000, sees: false, input: 1.0, cached: 0.2, output: 3.2 },
+  { id: "glm-5-turbo", name: "GLM 5 Turbo", window: 200000, most: 128000, sees: false, input: 1.2, cached: 0.24, output: 4.0 },
+  { id: "glm-4.7", name: "GLM 4.7", window: 200000, most: 128000, sees: false, input: 0.6, cached: 0.11, output: 2.2 },
+  { id: "glm-4.7-flashx", name: "GLM 4.7 FlashX", window: 200000, most: 128000, sees: false, input: 0.07, cached: 0.01, output: 0.4 },
+  { id: "glm-4.7-flash", name: "GLM 4.7 Flash", window: 200000, most: 128000, sees: false, input: 0.0, cached: 0.0, output: 0.0 },
+  { id: "glm-4.6", name: "GLM 4.6", window: 200000, most: 128000, sees: false, input: 0.6, cached: 0.11, output: 2.2 },
+  { id: "glm-4.5", name: "GLM 4.5", window: 128000, most: 96000, sees: false, input: 0.6, cached: 0.11, output: 2.2 },
+  { id: "glm-4.5-air", name: "GLM 4.5 Air", window: 128000, most: 96000, sees: false, input: 0.2, cached: 0.03, output: 1.1 },
+  { id: "glm-4.5-x", name: "GLM 4.5 X", window: 128000, most: 96000, sees: false, input: 2.2, cached: 0.45, output: 8.9 },
+  { id: "glm-4.5-airx", name: "GLM 4.5 AirX", window: 128000, most: 96000, sees: false, input: 1.1, cached: 0.22, output: 4.5 },
+  { id: "glm-4.5-flash", name: "GLM 4.5 Flash", window: 128000, most: 96000, sees: false, input: 0.0, cached: 0.0, output: 0.0 },
+  { id: "glm-5v-turbo", name: "GLM 5V Turbo", window: 200000, most: 128000, sees: true, input: 1.2, cached: 0.24, output: 4.0 },
+  { id: "glm-4.6v", name: "GLM 4.6V", window: 64000, most: 32000, sees: true, input: 0.3, cached: 0.05, output: 0.9 },
+  { id: "glm-4.5v", name: "GLM 4.5V", window: 64000, most: 16000, sees: true, input: 0.6, cached: 0.11, output: 1.8 },
+]
+/// What the Coding Plan has of them.
+const IN_THE_PLAN = ["glm-5.3", "glm-5.2", "glm-5.1", "glm-5", "glm-5-turbo", "glm-4.7", "glm-4.5-air"]
+fn model_of(g: Glm): Model = {
+  id: g.id,
+  provider: PROVIDER,
+  display_name: g.name,
+  context_window: g.window,
+  max_output_tokens: g.most,
+  supports_thinking: true,
+  supports_xhigh: g.id.starts_with("glm-5.2") || g.id.starts_with("glm-5.3"),
+  supports_thinking_off: !always_reasons(g.id),
+  supports_tools: true,
+  supports_vision: g.sees,
+  supports_cache: true,
+  supports_structured_output: false,
+  pricing: { input: g.input, output: g.output, cache_read: g.cached },
+}
+fn models_at_url(url: String): Model[] = all_glm().filter(g => !url.contains("/api/coding/") || IN_THE_PLAN.contains(g.id)).map(model_of)
+
+/// Reconcile the curated Z.AI catalog slice through the router (Z.AI has no models-listing endpoint); returns the model count written.
+export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
+  const r = resolve()
+  // Somebody took the key away, and its models go with it.
+  const models = if r.credential == None { [] } else { models_at_url(r.api_url.map(u => u.trim()).filter(u => u != "").or(API)) }
+  reconcile(models)
+  return { ok: true, count: models.len() }
+}
+
+test "the plan has fewer models than who pays as they go" {
+  expect models_at_url(API).map(m => m.id) == IN_THE_PLAN
+  const all = models_at_url("https://api.z.ai/api/paas/v4/chat/completions")
+  expect all.len() == 17 && all.filter(m => m.supports_vision).len() == 3
+  expect !all[0].supports_thinking_off && all[0].supports_xhigh && all[2].supports_thinking_off
+}

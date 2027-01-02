@@ -1,0 +1,192 @@
+// What one turn on a bank is given. The hook of the harness and `memory::preview` both build it here, so they can not differ.
+
+/// A word of the question a memory was matched by.
+type Matched = {
+  /// As the memory's text writes it, or as the question does with `near`.
+  word: String,
+  /// The text does not hold the word: one of its labels, or an earlier wording of it, does.
+  near: Bool?,
+}
+/// Why a memory close to the question is not told.
+enum LeftOut {
+  /// It holds one of the question's words, and needs two.
+  OneWord "one_word"
+  /// Too far from the question.
+  Weak "weak"
+  /// Its work item ended, or was last stated over 7 days ago.
+  Ended "ended"
+  /// A told memory states the newer value.
+  Newer "newer"
+  /// A told memory says the same.
+  Same "same"
+  /// It counts, but `recall_limit` better ones are told.
+  Limit "limit"
+  /// It counts, but `recall_budget_tokens` ran out.
+  Budget "budget"
+}
+type Left = { memory: Memory, bank: String, why: LeftOut, by: Matched[] }
+/// Whether it also says why, for the preview, and whether the question may go to a model that embeds.
+enum Why { NoReasons, Reasons, ReasonsByWords }
+
+type ToldLine = { memory: Memory, score: Float, bank: String }
+type Injection = {
+  section: String, rules: Int, rules_truncated: Bool,
+  /// What the message holds, in order. A pinned line has the score 0.
+  memories: ToldLine[], pinned: Int,
+  /// The ids of the pinned ones that had no room.
+  pinned_skipped: String[],
+  message: String?,
+  /// `none`, `bm25-entity` or `bm25-entity-semantic`.
+  retrieval: String,
+  by: Map<String, Matched[]>, left_out: Left[],
+}
+fn no_injection(): Injection =
+  { section: "", rules: 0, rules_truncated: false, memories: [], pinned: 0, pinned_skipped: [], message: None, retrieval: "none", by: map(), left_out: [] }
+
+/// `opening`: the first step of a turn, which carries the pinned lines and the rules once more. `query`: None when nothing is
+/// recalled. `shown`: the lines that the window holds already.
+type ForTurn = { bank: String, layers: String[], opening: Bool, capture: Capture, query: String?, shown: Set<String>, why: Why }
+
+/// A bank that is read, and whether it is read under the turn's own.
+type Source = { bank: String, layered: Bool }
+fn reads(s: Source, default_bank: String, m: Memory): Bool = !s.layered || layer_keeps(s.bank, default_bank, m)
+/// Nobody is told it: it ran out, or the board closed every ticket that it names. It is hidden and not retired.
+fn untold(m: Memory, at: Int): Bool = m.expired(at) || (m.is_live() && !m.pinned && tickets_closed(m.text))
+fn rules_read(c: Config, bank: String): Rule[] {
+  if !c.inject_rules { return [] }
+  const all = list_rules(bank) ?> { Ok(l) => l, Err(_) => [] }
+  return all.filter(r => rule_body(r) != "")
+}
+
+fn injection(c: Config, t: ForTurn): Injection {
+  const own = Banks.get(t.bank).is_some()
+  const layers = t.layers.filter(l => Banks.get(l).is_some())
+  const rules = turn_rules(layers.map(l => Layer { bank: l, rules: rules_read(c, l) }), if own { rules_read(c, t.bank) } else { [] }, t.bank, t.bank == c.default_bank)
+  const section = memory_section(c, t.bank, t.capture, rules)
+  let out = Injection { ..no_injection(), section: section.text, rules: section.rules, rules_truncated: section.truncated }
+  const reminder = if t.opening { rules_reminder(rules.map(r => r.rule)) } else { None }
+  const own_source: Source[] = if own { [{ bank: t.bank, layered: false }] } else { [] }
+  const sources = if c.inject_memories { own_source.concat(layers.map(l => Source { bank: l, layered: true })) } else { [] }
+  const p = if t.opening { pinned_lines(sources, c) } else { PinnedLines { lines: [], skipped: [] } }
+  out.pinned_skipped = p.skipped
+  const pinned = p.lines.filter(l => !t.shown.has(line_text(l.memory)))
+  const asked = t.query.filter(q => q.trim() != "" && !sources.is_empty()).map(q => cap_query(q))
+  const query = asked ?> { Some(q) => q, None => { return tell(out, t.bank, pinned, [], c, reminder) } }
+  // What a recalled line must not repeat.
+  const shown = t.shown.union(p.lines.map(l => line_text(l.memory)).set())
+  const r = recall_for_turn(c, sources, query, t.why, shown, p.lines.map(l => l.memory.id).set())
+  out.retrieval = r.retrieval
+  out = tell(out, t.bank, pinned, r.told, c, reminder)
+  return if t.why == NoReasons { out } else { explained(out, r) }
+}
+
+type PinnedLines = { lines: ToldLine[], skipped: String[] }
+/// The pinned ones of each bank, each once and the last changed first, as far as their number and their room go.
+fn pinned_lines(sources: Source[], c: Config): PinnedLines {
+  let all: ToldLine[] = []
+  for s in sources { all = all.concat(pinned_memories(s.bank).filter(m => reads(s, c.default_bank, m)).map(m => ToldLine { memory: m, score: 0.0, bank: s.bank })) }
+  let lines: ToldLine[] = []
+  let skipped: String[] = []
+  let seen: Set<String> = set()
+  let budget = c.pinned_max_chars
+  for l in all.sorted_by(l => 0 - l.memory.updated_at) {
+    if seen.has(l.memory.id) { continue }
+    seen.add(l.memory.id)
+    const chars = told_line(l.memory).char_count()
+    if lines.len() < c.pinned_limit && chars <= budget { budget -= chars; lines.push(l) } else { skipped.push(l.memory.id) }
+  }
+  return { lines, skipped }
+}
+
+/// A memory that several banks hold counts once, by its best copy, with the evidence and the bank of that copy.
+type Found = { memory: Memory, score: Float, bank: String, e: Evidence }
+type Recalled = { told: ToldLine[], ranked: Found[], retrieval: String, at: Int }
+fn recall_for_turn(c: Config, sources: Source[], query: String, why: Why, shown: Set<String>, pinned: Set<String>): Recalled {
+  const embedded: Embedded? = if why == ReasonsByWords { None } else { vector_for(query, why) }
+  const at = now()
+  // One measure for all banks: with its own best each, a weak hit of a small bank would rise to the strong ones. What nobody is
+  // told sets none either.
+  const best = sources.map(s => bm25_best(s.bank, query, m => reads(s, c.default_bank, m) && !untold(m, at))).fold(0.0, (a, b) => max(a, b))
+  const ask = Asked {
+    query, vec: embedded.map(v => v.vectors[0]), model: embedded.map(v => v.model).or(""), limit: 1000000000, half_life: c.decay_half_life_days, superseded: false, best,
+  }
+  let copies: Map<String, Found> = map()
+  for s in sources {
+    const r = recall_ranked(s.bank, ask, m => reads(s, c.default_bank, m))
+    for h in r.hits {
+      // Of two that are equal the earlier bank's stays.
+      if copies.get(h.memory.id).map(f => f.score >= h.score).or(false) { continue }
+      copies.set(h.memory.id, { memory: h.memory, score: h.score, bank: s.bank, e: r.evidence.get(h.memory.id).or(no_evidence()) })
+    }
+  }
+  const ranked = copies.values().sorted_by(f => f.memory.id).sorted_by(f => 0.0 - f.score)
+  const aside = ranked.filter(f => untold(f.memory, at)).map(f => f.memory.id).set().union(pinned)
+  const hits = select(ranked.map(f => Scored { memory: f.memory, score: f.score }), ranked.key_by(f => f.memory.id).map_values(x => x.e), shown, aside, c.recall_limit)
+  const linked = hits.map(h => subjects(h.memory)).fold(no_subjects(), (a, b) => a.union(b))
+  let held = copies.map_values(x => x.bank)
+  let tagged: Memory[] = []
+  for s in sources {
+    for m in live_memories(s.bank).filter(m => !disjoint(m.entities.set(), linked) && reads(s, c.default_bank, m) && !untold(m, at)) {
+      if !held.has(m.id) { held.set(m.id, s.bank) }
+      tagged.push(m)
+    }
+  }
+  const told = with_updates(hits, tagged, query).filter(h => !aside.has(h.memory.id) && !shown.has(line_text(h.memory)))
+  return {
+    told: told.map(h => ToldLine { memory: h.memory, score: h.score, bank: held.get(h.memory.id).or("") }), ranked,
+    retrieval: if embedded.is_some() { "bm25-entity-semantic" } else { "bm25-entity" }, at,
+  }
+}
+fn no_subjects(): Set<String> = set()
+/// Without it the words alone are read.
+fn vector_for(query: String, why: Why): Embedded? {
+  if why == NoReasons { return query_vector(query) ?> { Ok(v) => Some(v), Err(_) => None } }
+  return question_vector(query) ?> { Ok(v) => Some(v), Err(_) => None }
+}
+/// The pinned lines, the recalled ones that fit and the rules once more, as one message.
+fn tell(given: Injection, bank: String, pinned: ToldLine[], recalled: ToldLine[], c: Config, reminder: String?): Injection {
+  let out = given
+  const message = memories_message(bank, pinned.map(l => l.memory), recalled.map(l => l.memory), c.recall_budget_tokens, now())
+  message ?> {
+    Some(m) => {
+      out.pinned = pinned.len()
+      out.memories = pinned.concat(recalled.filter(l => m.ids.contains(l.memory.id)))
+      out.message = Some(m.text)
+    }
+    None => {}
+  }
+  return Injection { ..out, message: with_reminder(out.message, bank, reminder) }
+}
+
+/// The words of the question that a memory was matched by, as its own text writes them, and then those that a label or an older
+/// wording of it has.
+fn matched_words(m: Memory, e: Evidence): Matched[] {
+  let words: Matched[] = []
+  let left = e.matched
+  for w in m.text.split_match(r"[^\p{Alphabetic}\p{N}]") {
+    const tokens = tokenize(w)
+    if !tokens.any(t => left.contains(t)) { continue }
+    left = left.filter(t => !tokens.contains(t))
+    words.push({ word: w, near: None })
+  }
+  return words.concat(left.map(w => Matched { word: w, near: Some(true) }))
+}
+/// Why each line is told, and the twenty closest ones that are not. A pinned one is told to every chat, and so it is none of them.
+fn explained(given: Injection, r: Recalled): Injection {
+  const told = given.memories
+  const evidence = r.ranked.key_by(f => f.memory.id)
+  let out = given
+  for l in told.filter(l => !l.memory.pinned) { out.by.set(l.memory.id, matched_words(l.memory, evidence.get(l.memory.id).map(f => f.e).or(no_evidence()))) }
+  const close = r.ranked.filter(f => !f.memory.pinned && !(f.e.matched.is_empty() && f.e.cosine.is_none()) && !told.any(t => t.memory.id == f.memory.id))
+  out.left_out = close.take(20).map(f => Left { memory: f.memory, bank: f.bank, why: why_left(f, told, r), by: matched_words(f.memory, f.e) })
+  return out
+}
+fn why_left(f: Found, told: ToldLine[], r: Recalled): LeftOut {
+  const m = f.memory
+  if untold(m, r.at) { return Ended }
+  if r.told.any(t => t.memory.id == m.id) { return Budget }
+  if told.any(t => t.memory.last_stated() > m.last_stated() && supersedes(m.text, t.memory.text)) { return Newer }
+  if told.any(t => same_fact(t.memory.text, m.text)) { return Same }
+  if on(f.e.matched, f.e.terms) { return Limit }
+  return if f.e.matched.is_empty() { Weak } else { OneWord }
+}

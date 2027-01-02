@@ -1,0 +1,72 @@
+// What the investigations cost: the day against the cap, and what one analysis usually costs.
+
+const DAY = 86400000
+/// The monitor has no time zone, so its day is a UTC day.
+fn day_start(t: Int): Int = t - t % DAY
+
+/// A cost that nobody told is unknown and not zero: it is counted on its own. The day's cost is at least what the stored
+/// analyses add up to. Each investigation that still runs counts as a usual one, so that many at once do not get past the cap.
+fn cost_of(all: AnalysisRecord[], c: MonitorConfig?, spent: DailySpend?, t: Int): MonitorCost {
+  const since = day_start(t)
+  const today = all.filter(r => r.created_at >= since)
+  const stored = today.map(r => r.usage.llm_cost_usd).compact().sum()
+  const day = spent.filter(s => s.since == since)
+  const capture = day.map(s => max(s.usd, stored)).or(stored)
+  const replay = day.then(s => s.replay_usd).or(0.0)
+  const cap = c.then(c => c.daily_cost_cap_usd)
+  const same = all.filter(r => r.status == EvalStatus::Completed && r.analyst != None && c.map(c => is_same_setup(r, c)).or(false))
+  const known = same.map(r => r.usage.llm_cost_usd).compact().sorted()
+  const median = median_of(known)
+  const open = all.count(r => !is_over(r.status) && r.analyst != None)
+  return {
+    since, today_usd: capture + replay, today_capture_usd: capture, today_replay_usd: replay, today_replay_unknown: day.then(s => s.replay_unknown).or(0),
+    today_unknown: today.count(r => r.usage.llm_cost_usd == None && r.analyst != None), cap_usd: cap,
+    capped: cap.map(most => capture + median.or(0.0) * float(open) >= most).or(false),
+    per_analysis: { count: known.len(), min: known.first(), median, max: known.last(), unknown: same.len() - known.len() },
+  }
+}
+fn is_same_setup(r: AnalysisRecord, c: MonitorConfig): Bool =
+  r.model.model == c.model.model && r.model.provider == c.model.provider && (r.code_root != None) == (c.code_repository != None)
+fn median_of(known: Float[]): Float? {
+  const half = known.len() / 2
+  if known.is_empty() { return None }
+  return Some(if known.len() % 2 == 1 { known[half] } else { (known[half - 1] + known[half]) / 2.0 })
+}
+fn cost_now(all: AnalysisRecord[], c: MonitorConfig?): MonitorCost throws EvalError = cost_of(all, c, stored_spend(), now())
+/// The cap, when the day has reached it.
+fn cap_reached(): Float? throws EvalError {
+  const cost = cost_now(records(), stored_config())
+  return cost.cap_usd.filter(_ => cost.capped)
+}
+
+/// Adds to what the day has spent. An analysis never fails for it: what is stored still adds up to the least.
+fn add_spend(capture: Float, replay: Float = 0.0, unknown: Int = 0) {
+  using t = turn(SPEND_LOCK) then t.give()
+  spend_more(capture, replay, unknown) ?> { Ok(_) => {}, Err(e) => { log.warn("could not add to the day's spend", { error: told(e) }) } }
+}
+fn spend_more(capture: Float, replay: Float, unknown: Int) throws EvalError {
+  const since = day_start(now())
+  const day = stored_spend().filter(s => s.since == since).or(DailySpend { since, usd: 0.0 })
+  keep(MONITOR, "daily_spend", DailySpend { since, usd: day.usd + capture, replay_usd: Some(day.replay_usd.or(0.0) + replay), replay_unknown: Some(day.replay_unknown.or(0) + unknown) })
+}
+
+const NOON = 475200000
+fn for_test(created_at: Int, status: EvalStatus, cost: Float?, investigated: Bool = true): AnalysisRecord = {
+  schema_version: 1, evaluation_id: "e", observation_key: "k", origin: Automatic, session_id: "s", turn_id: "t", model: { model: "m", provider: "p" },
+  config_revision: "r", rules_version: "v", criteria_version: "c", status, step: 0, created_at, updated_at: created_at, deadline: created_at, observe_since: created_at,
+  counters: no_counters(), stages: [], usage: { ..no_usage(), llm_cost_usd: cost }, analyst: if investigated { Some({ session_id: "a", sent_at: created_at }) } else { None },
+}
+fn config_for_test(cap: Float?): MonitorConfig = { enabled: true, model: { model: "m", provider: "p" }, daily_cost_cap_usd: cap, revision: "r", updated_at: 0 }
+test "the day's cost, and what nobody told" {
+  const all = [for_test(NOON - 1, EvalStatus::Completed, Some(0.25)), for_test(NOON - 2, EvalStatus::Completed, Some(0.5)), for_test(NOON - 3, EvalStatus::Failed, None), for_test(NOON - 4, EvalStatus::Completed, None, investigated: false), for_test(432000000 - 1, EvalStatus::Completed, Some(9.0))]
+  const c = cost_of(all, Some(config_for_test(Some(0.75))), None, NOON)
+  expect c.since == 432000000 && c.today_usd == 0.75 && c.today_unknown == 1 && c.capped
+  expect !cost_of(all, Some(config_for_test(Some(0.76))), None, NOON).capped
+  expect cost_of(all, None, Some({ since: 432000000, usd: 1.1, replay_usd: Some(4.0) }), NOON).today_usd == 5.1
+  expect cost_of([], Some(config_for_test(Some(1.0))), Some({ since: 432000000, usd: 0.5, replay_usd: Some(4.0) }), NOON).capped == false
+}
+test "an investigation that runs counts as a usual one" {
+  const all = [for_test(NOON, EvalStatus::Completed, Some(0.3)), for_test(NOON, EvalStatus::Completed, Some(0.5)), for_test(NOON, Investigating, None), for_test(NOON, Investigating, None)]
+  expect cost_of(all, Some(config_for_test(Some(1.5))), None, NOON).capped
+  expect !cost_of(all, Some(config_for_test(Some(1.7))), None, NOON).capped
+}

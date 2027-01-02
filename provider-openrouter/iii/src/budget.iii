@@ -1,0 +1,81 @@
+// How long an answer may be. OpenRouter looks at it before it writes anything: it puts that much aside at the price of the model,
+// and refuses what does not fit into the window together with the prompt. Some models say that they can write nearly their whole
+// window, so as it is that would cost dollars and refuse every long conversation.
+
+/// Less than this helps nobody, and then the refusal is the better answer.
+const LEAST_ANSWER = 1024
+/// Too many for English and code, so that a wrong guess is on the safe side.
+const CHARS_A_TOKEN = 3
+/// For a picture inside of the request, whose text says nothing about its tokens.
+const PICTURE_TOKENS = 2000
+/// What stays free, as others count differently.
+fn spare(window: Int): Int = max(window / 50, 256)
+
+type Size = { chars: Int, pictures: Int }
+fn with_more(a: Size, b: Size): Size = { chars: a.chars + b.chars, pictures: a.pictures + b.pictures }
+fn size_of(j: Json): Size {
+  let all = Size { chars: 0, pictures: 0 }
+  j ?> {
+    Text(s) => { all = if s.starts_with("data:") { { chars: 0, pictures: 1 } } else { { chars: s.len(), pictures: 0 } } }
+    List(items) => { for x in items { all = with_more(all, size_of(x)) } }
+    Object(fields) => { for k in fields.keys() { all = with_more(with_more(all, { chars: k.len(), pictures: 0 }), size_of(j.get(k).or(null))) } }
+    _ => { all = { chars: j.text().len(), pictures: 0 } }
+  }
+  return all
+}
+/// About how many tokens the request has without its answer, and rather more.
+fn prompt_size(body: Json): Int {
+  const s = with_more(size_of(body.get("messages").or([])), size_of(body.get("tools").or([])))
+  return (s.chars + CHARS_A_TOKEN - 1) / CHARS_A_TOKEN + s.pictures * PICTURE_TOKENS
+}
+fn room_for(window: Int, prompt: Int): Int = max(max(window - prompt, 0) - spare(window), 0)
+fn fitted(most: Int, window: Int, prompt: Int): Int = min(most, max(room_for(window, prompt), LEAST_ANSWER))
+
+/// A smaller answer that should go, and why.
+type Smaller = { most: Int, why: String }
+/// From what a refusal says. None when it is about something else, says no number, or leaves no room for an answer.
+fn smaller_from(status: Int, body: String, now_: Int): Smaller? {
+  const said = json_of(body).then(j => dig(j, "error.message")).then(m => m.string()).or(body).lower()
+  const s = (if status == 402 || said.contains("can only afford") { by_credits(said) } else if said.contains("maximum context length") { by_window(said, now_) } else { None })?
+  return if s.most >= LEAST_ANSWER && s.most < now_ { Some(s) } else { None }
+}
+fn by_credits(said: String): Smaller? {
+  const n = number_in(said.find_match(r"can only afford\s*(?<n>[\d,]+)").map(m => m.n))?
+  // They guess how long the prompt is too.
+  return Some({ most: n - n / 20, why: "OpenRouter credits cover only ${n} output tokens" })
+}
+fn by_window(said: String, now_: Int): Smaller? {
+  const window = number_in(said.find_match(r"maximum context length is\s*(?<n>[\d,]+)").map(m => m.n))?
+  const whole = number_in(said.find_match(r"requested about\s*(?<n>[\d,]+)").map(m => m.n))?
+  const answer = number_in(said.find_match(r"(?<n>[\d,]+)\s*in the output").map(m => m.n)).or(now_)
+  const prompt = max(whole - answer, 0)
+  return Some({ most: room_for(window, prompt), why: "~${prompt} input tokens leave no room for more in the ${window}-token window" })
+}
+fn number_in(text: String?): Int? = text.then(t => t.replace(",", "").int())
+fn with_most(body: Json, most: Int): Json {
+  const j: Json = { max_tokens: most }
+  return j.over(body)
+}
+/// Asks again for less, twice at most: once for the credits, and once for the window.
+fn with_smaller_budget(mut q: Ask, status: Int, body: String): Bool {
+  const most = dig_count(q.body, "max_tokens").or(0)
+  const s = (if q.lowered < 2 { smaller_from(status, body, most) } else { None }) ?> { Some(s) => s, None => { return false } }
+  q.lowered += 1
+  q.body = with_most(q.body, s.most)
+  q.warnings.push("max_tokens lowered from ${most} to ${s.most}: ${s.why}")
+  return true
+}
+
+test "an answer fits beside its prompt" {
+  expect fitted(943718, 1048576, 200000) == 1048576 - 200000 - 20971
+  expect fitted(8192, 200000, 1000) == 8192
+  expect fitted(8192, 10000, 20000) == LEAST_ANSWER
+  expect prompt_size({ messages: [{ role: "user", content: "data:image/png;base64,AAAAAAAAAAAAAAA" }] }) == 2000 + (4 + 4 + 7 + 2) / 3
+}
+test "a refusal says what would go" {
+  const poor = "{\"error\":{\"message\":\"This request requires more credits, or fewer max_tokens. You requested up to 65536 tokens, but can only afford 20,000.\",\"code\":402}}"
+  expect smaller_from(402, poor, 65536) == Some({ most: 19000, why: "OpenRouter credits cover only 20000 output tokens" })
+  const long = "{\"error\":{\"message\":\"This endpoint's maximum context length is 100000 tokens. However, you requested about 130000 tokens (50000 of text input, 80000 in the output).\"}}"
+  expect smaller_from(400, long, 80000) == Some({ most: 48000, why: "~50000 input tokens leave no room for more in the 100000-token window" })
+  expect smaller_from(402, "can only afford 900", 8192) == None && smaller_from(400, "bad", 8192) == None
+}

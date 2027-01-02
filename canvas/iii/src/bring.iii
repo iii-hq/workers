@@ -1,0 +1,170 @@
+// An earlier round, brought back as a new one: nothing that came after it is lost, and bringing back can itself be undone.
+
+/// The screens as they were after round `n`; before the first one for 0.
+fn scene_after(mut c: Canvas, n: Int): Scene throws Refusal {
+  const at = if n == 0 { round_numbers(c)?.first().or(1) } else { n }
+  const r = round_of(mut c, at)?
+  return (if n == 0 { r.before } else { r.after }) ?> { Some(s) => s, None => throw RoundOpen { why: "round ${at} isn't over yet: it is what the canvas shows now. canvas::rounds::finish ends it" } }
+}
+type ShownIn = { scene: Scene, changed: Change[] }
+/// The screens of round `n`, and what is different in them: so far, while it isn't over.
+fn shown_in(mut c: Canvas, n: Int): ShownIn throws Refusal {
+  if n == 0 { return ShownIn { scene: scene_after(mut c, 0)?, changed: [] } }
+  const r = round_of(mut c, n)?
+  return r.after ?> { Some(s) => ShownIn { scene: s, changed: r.changed }, None => ShownIn { scene: scene(c), changed: r.before.map(b => compare(b, scene(c))).or([]) } }
+}
+/// The version that a short name means.
+fn full_version(c: Canvas, id: String): String throws Refusal = find_object(c.home, id)? ?> { Some(s) => s, None => throw too_old() }
+fn kept_bytes(c: Canvas, sha: String): Bytes throws Refusal = object(c.home, sha)? ?> { Some(b) => b, None => throw too_old() }
+fn version_at(c: Canvas, id: String): Version throws Refusal = kept_bytes(c, id)?.text().then(t => json_of(t)).then(j => j.read<Version>()) ?> { Some(v) => v, None => throw too_old() }
+
+/// Files that are to take their places, by these.
+type Coming = Map<String, Bytes>
+type Restored = { shown: Shown, version: Version }
+/// Makes the canvas equal to an old round, or takes only some screens from it.
+fn bring_back(mut c: Canvas, n: Int, only: String[]?, by: By?): Round throws Refusal {
+  const old = scene_after(mut c, n)?
+  end_quiet_round(mut c)?
+  let was = scene(c)
+  const before = c.file
+  const chosen = chosen_from(old, n, only)?
+  // Everything that it needs, before anything changes.
+  let all: Restored[] = []
+  for s in chosen {
+    const v = version_at(c, s.version.or(""))?
+    for sha in shas(v) { if !has_object(c.home, sha)? { throw too_old() } }
+    all.push(Restored { shown: s, version: v })
+  }
+  const ids = chosen.map(s => s.id)
+  let leaving: String[] = []
+  if only == None {
+    const split = c.file.boards.partition(b => b.version == None || ids.contains(b.id))
+    c.file.boards = split.yes
+    leaving = split.no.map(b => b.file.then(f => place_in("boards/${f}"))).compact()
+    c.file.sections = old.sections
+  }
+  // Files that the screens that stay as they are use: they aren't touched.
+  const kept = c.file.boards.filter(b => !ids.contains(b.id)).flat_map(b => b.uses)
+  let coming: Coming = map()
+  for r in all { restore(mut c, r, kept, only == None, old, mut coming)? ?> { Some(p) => { leaving.push(p) }, None => {} } }
+  for f in coming.entries() { const sha = keep_object(c.home, f.value)? }
+  for f in coming.entries() { put_over(c, f.key, f.value, seen_sha(before, f.key))? ?> { Some(b) => was_saved(mut c, mut was, before, f.key, b)?, None => {} } }
+  c.files_in = true
+  for p in leaving.filter(p => !coming.has(p)) {
+    clear_file(c, p, seen_sha(before, p)) ?> {
+      Ok(Some(b)) => was_saved(mut c, mut was, before, p, b)?
+      Ok(None) => {}
+      Err(NoDisk { why }) => { files_are_in(mut c, why) }
+      Err(e) => throw e
+    }
+  }
+  if only == None { in_old_places(mut c, old) }
+  for i in 0..c.file.boards.len() { look_again(mut c, i) ?> { Ok(u) => {}, Err(NoDisk { why }) => { files_are_in(mut c, why) }, Err(e) => throw e } }
+  arrange(mut c)
+  prune_files(mut c)
+  changed_in(mut c, OfBoards)
+  const after = scene(c)
+  const at = add_round(mut c, Round { ..new_round(BroughtBack, Done, c.now), started_at: c.now, done_at: c.now, brought: Brought { round: n, boards: only }, by, changed: compare(was, after), before: was, after })
+  save_rest(mut c)?
+  return round_of(mut c, at)?
+}
+fn chosen_from(old: Scene, n: Int, only: String[]?): Shown[] throws Refusal {
+  const all = old.boards.filter(b => b.version != None)
+  const ids = only ?> { Some(ids) => ids, None => { return all } }
+  for id in ids {
+    if !all.any(b => b.id == id) { throw NotFound { why: "round ${n} has no screen ${quote(id)}. ${if all.is_empty() { "It had none yet" } else { "It has ${all.map(b => b.id).join(", ")}" }}" } }
+  }
+  return all.filter(b => ids.contains(b.id))
+}
+/// The order of then. Places that somebody chose then are theirs now too.
+fn in_old_places(mut c: Canvas, old: Scene): Unit {
+  const order = old.boards.map(b => b.id)
+  c.file.boards.sort_by(b => order.index_of(b.id).or(order.len()))
+  const then = c.file.boards
+  tidy(mut c)
+  if c.file.boards != then {
+    c.file.placed = true
+    c.file.boards = then
+  }
+}
+/// Another name for a file, in the same folder: the one that it had is taken.
+fn beside(place: String, sha: String): String {
+  const n = named_as(place)
+  return "${folder_of(place)}/${n.stem.chars().take(80).join("")}-${sha.slice(0, 8)}.${n.ext}".replace_match(r"\.+$", m => "")
+}
+type PointedAt = { text: String, changed: Bool }
+fn point_at(style: String, folder: String, moved: Map<String, String>): PointedAt {
+  let job = Job { ..new_job(Rename), moved }
+  const text = rewrite_css(mut job, style, folder)
+  return PointedAt { text, changed: job.renamed }
+}
+/// Puts a screen back as it was. Its files wait in `coming`; the one that it has now, if it is another, is given back, and is to go.
+fn restore(mut c: Canvas, r: Restored, kept: String[], whole: Bool, old: Scene, mut coming: Coming): String? throws Refusal {
+  const moved = restore_assets(c, r.version, kept, mut coming)?
+  let source = kept_bytes(c, r.version.source.sha())?
+  if !moved.is_empty() && r.version.source.page != None {
+    let job = Job { ..new_job(Rename), moved }
+    source = walk_page(mut job, lossy(source)).html.bytes()
+  }
+  const s = r.shown
+  const known = c.file.boards.find_index(b => b.id == s.id)
+  let b = known.map(i => c.file.boards[i]) ?> { Some(b) => b, None => new_board(s.id, s.title) }
+  if whole || known == None { b = Board { ..b, title: s.title, section: s.section, x: s.x, y: s.y } }
+  // A page that says another size by now would take it.
+  b = Board { ..b, w: if s.w > 0 { s.w } else { PHONE_W }, h: if s.w > 0 { s.h } else { PHONE_H }, sized: true }
+  if b.section != None && !c.file.sections.any(x => Some(x.id) == b.section) {
+    old.sections.find(x => Some(x.id) == b.section) ?> { Some(x) => { c.file.sections.push(x) }, None => { b.section = None } }
+  }
+  const ext = picture_of(source).map(p => p.ext).or("html")
+  const had = b.file
+  const file = had.filter(f => f.ends_with(".${ext}")).or("${s.id}.${ext}")
+  place_in("boards/${file}") ?> { Some(p) => { coming.set(p, source) }, None => {} }
+  b.file = Some(file)
+  c.file.away = c.file.away.filter(a => a.id != s.id)
+  known ?> { Some(i) => { c.file.boards[i] = b }, None => { c.file.boards.push(b) } }
+  return had.filter(f => f != file).then(f => place_in("boards/${f}"))
+}
+/// The files that a version uses, where they are other ones by now. Those that other screens use as they are stay, and the old ones
+/// get names of their own: gives these.
+fn restore_assets(c: Canvas, v: Version, kept: String[], mut coming: Coming): Map<String, String> throws Refusal {
+  let moved: Map<String, String> = map()
+  let here: Map<String, String> = map()
+  const all = v.assets.or(map()).entries().filter(a => place_in(a.key) != None)
+  for a in all {
+    const is = bytes_of(c.home, a.key) ?> { Ok(b) => b.map(x => sha_of(x)), Err(e) => None }
+    if is == Some(a.value) { continue }
+    here.set(a.key, a.value)
+    if is != None && kept.contains(a.key) { moved.set(a.key, beside(a.key, a.value)) }
+  }
+  // A style that names a file with another name now is another file too.
+  let more = !moved.is_empty()
+  while more {
+    more = false
+    for a in all {
+      if named_as(a.key).ext != "css" || moved.has(a.key) { continue }
+      if point_at(lossy(kept_bytes(c, a.value)?), folder_of(a.key), moved).changed {
+        here.set(a.key, a.value)
+        moved.set(a.key, beside(a.key, a.value))
+        more = true
+      }
+    }
+  }
+  for a in here.entries() {
+    const place = if moved.has(a.key) { moved.get(a.key).or(a.key) } else { a.key }
+    const b = kept_bytes(c, a.value)?
+    const is = if named_as(place).ext == "css" && !moved.is_empty() { point_at(lossy(b), folder_of(place), moved).text.bytes() } else { b }
+    if !coming.has(place) { coming.set(place, is) }
+  }
+  return moved
+}
+/// What somebody saved as a screen of `was` is how that screen was: a round that goes over it can be undone. It is read with the
+/// files that it was saved beside.
+fn was_saved(mut c: Canvas, mut was: Scene, before: CanvasFile, place: String, b: Bytes): Unit throws Refusal {
+  let board = before.boards.find(x => x.file.map(f => "boards/${f}" == place).or(false)) ?> { Some(x) => x, None => { return } }
+  let fresh = before.files.map_values(s => s.sha)
+  // When no screen can be made of it, its bytes are kept all the same.
+  const v = version_for(mut c, mut board, keep_object(c.home, b)?, mut fresh) ?> { Ok(v) => v, Err(e) => { return } }
+  board.ink = Some(ink(v))
+  board.version = Some(keep_object(c.home, kept_text(v).bytes())?)
+  was.boards = was.boards.map(s => if s.id == board.id { shown(board) } else { s })
+}

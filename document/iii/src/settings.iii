@@ -1,0 +1,29 @@
+/// Document reading limits.
+config "Document" metadata { ui_form: "document" } {
+  /// Largest document accepted, in bytes. Guards against a path or a base64 blob large enough to exhaust memory during parsing.
+  max_input_bytes: U64 = 67108864,
+  /// Default cap on the characters of markdown returned in one response. A capped response still reports the true total, so the caller knows what it did not receive. Per-call `max_chars` overrides this; `0` means no cap.
+  max_chars: U64 = 40000,
+  /// Characters of leading content included as a preview alongside a capped body.
+  preview_chars: U64 = 600,
+  /// Largest number of embedded assets `document::extract-assets` returns in one response. A slide deck carries one image per slide, and a long one would otherwise return hundreds.
+  max_assets: Ceiling = 24,
+  /// Largest single asset returned with its bytes, in bytes. A larger asset is still listed with its type and size — the caller learns it exists and can decide — but its payload is left out rather than base64'd into a response nobody can use.
+  max_asset_bytes: Ceiling = 8388608,
+  /// Total bytes of asset payload one `document::extract-assets` response may carry. The per-asset ceiling alone is not a bound on the response: 24 assets of 8 MiB each is roughly a quarter of a gigabyte once base64 inflates it, which is not a response any caller wanted. Encoding stops when this budget is spent and the response says it was truncated.
+  max_assets_total_bytes: Ceiling = 33554432,
+  /// Vision model `document::ocr` reads pages with when a call names none. Unset means every call has to choose, which is the safer default for a function that spends money per page.
+  ocr_model: String?,
+  /// Pages `document::ocr` transcribes in one call. The ceiling is a spend limit, not a technical one: a caller that passes `pages` decides for itself, and a caller that does not should not accidentally read a four-hundred-page scan.
+  max_ocr_pages: Ceiling = 20,
+  /// Budget for one bus call `document::ocr` makes — rendering a page or reading it. Rendering starts a browser and a vision model on a long page is slow, so this is generous next to the other limits here.
+  ocr_timeout_ms: U64 = 120000,
+  /// Milliseconds to let a rendered page paint before it is captured, passed to `browser::render-pdf-page` as its `settle_ms`. The load event for a PDF fires when the viewer has loaded — not when it has drawn the page. Capturing on that signal alone photographs an empty viewer, and the model dutifully reports a blank image.
+  ocr_render_settle_ms: U64 = 2000,
+  /// Cache page transcriptions in the `state` worker, keyed by document content and page. Re-reading the same scan then costs nothing. Turn it off for a rig with no `state` worker, or when transcriptions should never be persisted.
+  ocr_cache: Bool = true,
+}
+/// With 0 each answer would look like an empty document, and still say that all went well.
+type Ceiling = Int where it >= 1
+
+fn start() { log.info("document worker ready", { max_input_bytes: config.max_input_bytes, max_chars: config.max_chars, max_assets: config.max_assets }) }

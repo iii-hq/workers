@@ -1,0 +1,26 @@
+// SQLite itself. These few functions stand for what the library does not have yet; the rest of the worker knows nothing else
+// of it. See /home/user/gaps/database.md for what each of them has to do.
+
+type LiteLink = { id: String, path: String }
+/// `changed`: the rows that a write was about. `reads_only`: the statement writes nothing. `more`: there are more rows than `most`.
+type LiteAnswer = { columns: Column[], rows: Json[][], changed: Int, reads_only: Bool, more: Bool }
+/// What the connection lets a statement do, asked for each thing that it is about to do.
+enum LiteRules {
+  /// Everything but ATTACH, DETACH and the pragmas that open a hole in the file.
+  Writing
+  /// The same, and the journal stays as it is.
+  WritingWithJournal
+  /// Only reads: no pragma that changes or does something.
+  Reading
+}
+fn no_sqlite(): DbError = driver_error("sqlite", None, "this worker can not open SQLite files yet: use the database worker of the registry for them, or a postgres or mysql connection")
+
+/// Opens the file and makes it when it is not there, without ATTACH and without texts in double quotes.
+fn lite_open(path: String, rules: LiteRules): LiteLink throws DbError { throw no_sqlite() }
+fn lite_close(l: LiteLink) {}
+fn lite_rules(l: LiteLink, rules: LiteRules) throws DbError { throw no_sqlite() }
+/// One statement. `columns` is there without running it when `most` is -1. Cells come as JSON: a blob as base64.
+fn lite_run(l: LiteLink, sql: String, params: Json[], most: Int): LiteAnswer throws DbError { throw no_sqlite() }
+fn lite_last_id(l: LiteLink): Int throws DbError { throw no_sqlite() }
+/// No transaction is open on it.
+fn lite_is_free(l: LiteLink): Bool = true

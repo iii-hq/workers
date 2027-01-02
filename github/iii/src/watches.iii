@@ -1,0 +1,550 @@
+// The life of a watch: a lease on the tunnel, one webhook for its repository, and both gone again when nobody needs them.
+// One operation runs at a time (`operation`): what it finds at GitHub is what it changes there.
+
+fn operation(): Turn = turn("webhook operations")
+const DAY = 86400000
+type WatchAsk = { watch_id: String, pr_url: String?, repo: String?, number: U64?, events: Category[]?, stop_on: StopOn?, expires_at: String }
+fn spec_of(a: WatchAsk): WatchSpec throws HookFailure {
+  if !a.watch_id.matches(r"\A[A-Za-z0-9_.:-]{1,128}\z") { throw Invalid { why: "invalid watch_id" } }
+  const at = a.expires_at.time() ?> { Some(t) => t, None => throw Invalid { why: "expires_at is not RFC 3339" } }
+  const p = pull_named(a)
+  return { watch_id: a.watch_id, repo: p.repo, number: p.number, events: unique_events(a.events.or([OfCi, OfComments, OfReviews, OfPr]).sorted_by(c => event_rank(c))), stop_on: a.stop_on.or(OnMerged), expires_at: utc_text(at) }
+}
+fn event_rank(c: Category): Int = c ?> { OfCi => 0, OfComments => 1, OfReviews => 2, OfPr => 3 }
+fn unique_events(all: Category[]): Category[] = all.indexed().filter(c => all.find_index(o => o == c.value) == Some(c.index)).map(c => c.value)
+/// RFC 3339, with the milliseconds only when there are some.
+fn utc_text(at: Int): String = if at.mod(1000) == 0 { seconds_iso(at) } else { at.iso() }
+type PullNamed = { repo: String, number: Int }
+fn pull_named(a: WatchAsk): PullNamed throws HookFailure {
+  if a.pr_url != None && a.repo == None && a.number == None {
+    const m = a.pr_url.or("").find_match(r"\Ahttps://github\.com/(?<repo>[^/]*/[^/]*)/pull/(?<number>[^/]*)/*\z") ?> { Some(m) => m, None => throw Invalid { why: "invalid pr_url" } }
+    if !m.number.matches(r"\A\+?[0-9]{1,18}\z") { throw Invalid { why: "invalid PR number" } }
+    return pull_at(m.repo, m.number.replace("+", "").int().or(0))
+  }
+  if a.pr_url != None || a.repo == None || a.number == None { throw Invalid { why: "use pr_url OR repo + number" } }
+  return pull_at(a.repo.or(""), a.number.map(n => int(n)).or(0))
+}
+fn pull_at(repo: String, number: Int): PullNamed throws HookFailure {
+  check_repo(repo)
+  if number == 0 { throw Invalid { why: "number must be positive" } }
+  return { repo: repo.lower(), number }
+}
+/// A webhook lives on the host gh itself uses: no other is taken here.
+fn check_repo(repo: String) throws HookFailure {
+  if !repo.split_once("/").map(p => is_name(p.before) && is_name(p.after)).or(false) { throw Invalid { why: "repo must be owner/name" } }
+}
+
+/// Starts a watch, or goes on with one that was stopped.
+fn watch_pull(a: WatchAsk): WatchResponse throws HookFailure {
+  using o = operation() then o.give()
+  const spec = spec_of(a)
+  const most_days = settings_hooks().max_watch_days
+  change(d => with_watch(d, spec, most_days))
+  if data().watches.get(spec.watch_id).map(w => is_live(w)).or(false) { prepare_or_say(spec.watch_id) }
+  return status_of(spec.watch_id)
+}
+fn with_watch(d: Data, spec: WatchSpec, most_days: Int): Data throws HookFailure {
+  let e = d
+  const at = now()
+  const ends = spec.expires_at.time().or(0)
+  d.watches.get(spec.watch_id) ?> {
+    Some(w) => {
+      if w.spec != spec { throw OtherRequest }
+      // One that ended by a merge, a close or its time stays so.
+      if w.status != WatchState::Stopped || ends <= at { return d }
+      e.watches.set(spec.watch_id, { ..w, status: WatchState::Preparing, error: None, orphaned_at: None })
+    }
+    None => {
+      if ends <= at || ends > at + most_days * DAY {
+        throw Invalid { why: "expires_at must be in the future and at most ${most_days} days away (webhooks.max_watch_days; never above 30, the tunnel lease limit)" }
+      }
+      e.watches.set(spec.watch_id, { spec, status: WatchState::Preparing, snapshot: no_snapshot(), seen: [] })
+    }
+  }
+  const hook = e.repos.get(spec.repo).or({ endpoint_id: random_id(), secret: random_id(), create_started: false, cleanup_attempts: 0 })
+  // A new live watch starts a new life for the webhook that they share.
+  e.repos.set(spec.repo, { ..hook, cleanup_attempts: 0, cleanup_blocked_http_status: None })
+  return e
+}
+fn prepare_or_say(id: String) throws HookFailure {
+  const failed = prepare_watch(id) ?> { Ok(_) => { return }, Err(e) => e.message }
+  // Even without a tunnel, a pull request that is merged already says so. All of it runs, and the first failure stays the one
+  // that is told.
+  const reconciled = reconcile_watch(id, "initial-fallback") ?> { Ok(_) => None, Err(e) => Some(e.message) }
+  const again = first_failure([reconciled, publish_failure(), cleanup_failure()])
+  watch_error(id, failed)
+  record_failure(failed)
+  throw Earlier { message: again.or(failed) }
+}
+fn first_failure(all: String?[]): String? = all.compact().first()
+fn publish_failure(): String? = publish_pending() ?> { Ok(_) => None, Err(e) => Some(e.message) }
+fn cleanup_failure(): String? = clean_up() ?> { Ok(_) => None, Err(e) => Some(e.message) }
+/// What was not done, once everything was tried.
+fn fail_with(failed: String?) throws HookFailure { failed ?> { Some(message) => throw Earlier { message }, None => {} } }
+fn record_failure(message: String) throws HookFailure { change(d => Data { ..d, last_error: Some(message) }) }
+fn watch_error(id: String, message: String) throws HookFailure { if data().watches.has(id) { change_watch(id, w => Watch { ..w, error: Some(message) }) } }
+fn hook_error(repo: String, message: String) throws HookFailure { if data().repos.has(repo) { change_hook(repo, h => RepoHook { ..h, error: Some(message) }) } }
+fn watch_at(id: String): Watch throws HookFailure = data().watches.get(id) ?> { Some(w) => w, None => throw NoWatch }
+fn hook_at(repo: String): RepoHook throws HookFailure = data().repos.get(repo) ?> { Some(h) => h, None => throw NoWatch }
+
+fn status_of(id: String): WatchResponse throws HookFailure {
+  const d = data()
+  const w = watch_at(id)
+  const hook = d.repos.get(w.spec.repo)
+  const ready = d.tunnel_status == "ready" && hook.map(h => is_settled(h)).or(false) && w.error == None
+  const paused = hook.filter(h => h.cleanup_blocked_http_status != None)
+  const error = [w.error, hook.then(h => h.error), d.last_error].compact().first()
+  return {
+    watch_id: id, repo: w.spec.repo, number: w.spec.number, status: if w.status == WatchState::Active && !ready { WatchState::Preparing } else { w.status }, snapshot: w.snapshot,
+    health: {
+      enabled: started().enabled, pending_jobs: d.jobs.len(), last_error: Some(error), hook_ready: ready, tunnel_status: d.tunnel_status, cleanup_attempts: hook.map(h => h.cleanup_attempts).or(0),
+      cleanup_blocked_http_status: paused.then(h => h.cleanup_blocked_http_status), cleanup_hook_id: paused.then(h => h.hook_id),
+      delivery_guarantee: "at-least-once after local durable acceptance; Quick Tunnel ingress is not zero-loss",
+    },
+  }
+}
+fn is_settled(h: RepoHook): Bool = h.hook_id != None && h.error == None && h.pending_url == None
+fn done_so_far(): OperationResponse throws HookFailure = { status: "ok", pending_jobs: data().jobs.len() }
+
+// ── the tunnel
+
+/// Both parts are hashed, so that the longest watch fits the 128 characters of a consumer.
+fn consumer_id(installation: String, watch_id: String): String = "github:${"${installation}\u{0}${watch_id}".sha256().hex()}"
+fn take_lease(id: String) throws HookFailure {
+  const w = watch_at(id)
+  const lease = from_worker("tunnel::acquire", { consumer_id: consumer_id(data().installation, id), tunnel_id: started().tunnel_id, expires_at: w.spec.expires_at.replace("Z", "+00:00") })
+  const lease_id = said_at(lease, "lease_id") ?> { Some(l) => l, None => throw Invalid { why: "tunnel response missing lease_id" } }
+  // The lease before stays known until this one is there, so that it can be given back.
+  change_watch(id, w => Watch { ..w, lease_id: Some(lease_id) })
+}
+fn tunnel_now(): TunnelSnapshot throws HookFailure = from_worker("tunnel::status", { tunnel_id: started().tunnel_id }).read<TunnelSnapshot>() ?> { Some(t) => t, None => throw BadJson { why: "the tunnel's status can not be read" } }
+fn prepare_watch(id: String) throws HookFailure {
+  if watch_at(id).lease_id == None { take_lease(id) }
+  // It may have become ready before anybody listened.
+  apply_tunnel(tunnel_now())
+  reconcile_watch(id, "initial")
+  const published = publish_failure()
+  fail_with(first_failure([published, cleanup_failure()]))
+}
+const TUNNEL_JOB = "lifecycle:tunnel:"
+/// The tunnel waits five seconds at most for who observes it: what changed is only written down here.
+fn tunnel_changed(t: TunnelSnapshot): OperationResponse throws HookFailure {
+  if t.tunnel_id != started().tunnel_id { return done_so_far() }
+  const most = started().max_pending
+  change(d => {
+    if d.jobs.len() >= most { throw NoRoom }
+    let e = d
+    // A change that waits doesn't prove that the address before is good.
+    e.tunnel_status = "pending"
+    e.jobs.set("${TUNNEL_JOB}${random_id()}", Inbox { repo: "", event: "tunnel-lifecycle", delivery: t.generation, body: t })
+    return e
+  })
+  return done_so_far()
+}
+/// Generations are names and have no order, so what counts is always how the tunnel is now, also for an event that came late.
+fn process_tunnel(event: TunnelSnapshot) throws HookFailure {
+  const current = tunnel_now() ?> {
+    Ok(t) => t
+    Err(e) => { change(d => Data { ..d, tunnel_status: "unknown" }); record_failure(e.message); throw e }
+  }
+  if current.generation != event.generation { log.debug("discarding stale tunnel event; applying current snapshot") }
+  apply_tunnel(current)
+}
+fn apply_tunnel(t: TunnelSnapshot) throws HookFailure {
+  if t.tunnel_id != started().tunnel_id { return }
+  const ready = t.status == "ready" && t.error == None
+  change(d => Data {
+    ..d, tunnel_status: if t.status == "ready" && t.error != None { "failed" } else { t.status },
+    watches: if ready { d.watches } else { d.watches.map_values(w => if is_live(w) { { ..w, status: WatchState::Preparing, error: t.error } } else { w }) },
+  })
+  if !ready { return }
+  const url = t.public_url.filter(u => u.starts_with("https://") && !u.matches(r"[?#@]")) ?> { Some(u) => u, None => throw Invalid { why: "ready tunnel lacks safe HTTPS public_url" } }
+  let failed: String? = None
+  for repo in data().repos.keys().sorted() {
+    if !is_watched(data(), repo) { continue }
+    const why = point_hook(repo, url, t.generation) ?> { Ok(_) => continue, Err(e) => e.message }
+    // Written down too, so that the next try doesn't take a webhook that was changed for work that is done.
+    hook_error(repo, why)
+    if failed == None { failed = Some(why) }
+  }
+  const published = publish_failure()
+  fail_with(first_failure([failed, published, cleanup_failure()]))
+}
+fn is_watched(d: Data, repo: String): Bool = d.watches.values().any(w => is_live(w) && w.spec.repo == repo)
+fn live_in(d: Data, repo: String): Watch[] = d.watches.entries().sorted_by(e => e.key).map(e => e.value).filter(w => is_live(w) && w.spec.repo == repo)
+/// Points the webhook of a repository at the address, and asks for what was missed meanwhile.
+fn point_hook(repo: String, url: String, generation: String) throws HookFailure {
+  const changed = ensure_hook(repo, url, generation)
+  if changed {
+    // One that is left over only fails its deliveries, so a watch doesn't fail for it.
+    prune_hooks(repo, url) ?> {
+      Ok(0) => {}
+      Ok(n) => { log.info("deleted untracked webhooks on this worker's public URL", { repo, pruned: n }) }
+      Err(e) => { log.warn("could not prune untracked webhooks", { repo, error: e.message }) }
+    }
+  }
+  if !changed && !live_in(data(), repo).any(w => w.status == WatchState::Preparing) { return }
+  for w in live_in(data(), repo) { reconcile_watch(w.spec.watch_id, "url-ready") }
+  redeliver(repo)
+}
+
+// ── the webhook of a repository
+
+const HOOK_EVENTS = ["pull_request", "issue_comment", "pull_request_review_comment", "pull_request_review", "check_run", "status", "workflow_run"]
+/// The webhook of the repository sends to this address; true when it had to be made or changed.
+fn ensure_hook(repo: String, public_url: String, generation: String): Bool throws HookFailure {
+  reconcile_create(repo)
+  const h = hook_at(repo)
+  const url = "${public_url.replace_match(r"/+\z", "")}/webhooks/github/${h.endpoint_id}"
+  if h.url == Some(url) && h.generation == Some(generation) && is_settled(h) { return false }
+  const id = h.hook_id ?> {
+    Some(id) => { patch_hook(repo, h, url); id }
+    None => make_hook(repo, h, url)
+  }
+  change_hook(repo, h => RepoHook { ..h, hook_id: Some(id), url: Some(url), pending_url: None, generation: Some(generation), error: None })
+  return true
+}
+fn hook_settings(h: RepoHook, url: String): Json = { url, content_type: "json", insecure_ssl: "0", secret: h.secret }
+fn make_hook(repo: String, h: RepoHook, url: String): Int throws HookFailure {
+  // The exact address is on the disk before GitHub hears of it: after a crash, or an answer that got lost, it is found by that.
+  change_hook(repo, h => { if h.create_started { throw HookUnclear }; return RepoHook { ..h, url: Some(url), generation: None, create_started: true } })
+  const made = hub("POST", "repos/${repo}/hooks", Some({ name: "web", active: true, events: HOOK_EVENTS, config: hook_settings(h, url) })) ?> { Ok(a) => int_at(a, "id"), Err(e) => { return found_hook(repo, url, e.message) } }
+  return made ?> { Some(id) => id, None => found_hook(repo, url, "hook creation outcome ambiguous; manual inspection required, no hook adopted") }
+}
+/// GitHub never shows the secret, so one that was found gets our settings again, once it is surely ours.
+fn found_hook(repo: String, url: String, why: String): Int throws HookFailure {
+  reconcile_create(repo)
+  const h = hook_at(repo)
+  const id = h.hook_id ?> { Some(id) => id, None => throw Earlier { message: why } }
+  patch_hook(repo, h, url)
+  return id
+}
+/// The webhooks of a repository, page by page, five at most: only a list that is complete says what is not there.
+fn all_hooks(repo: String): Json[] throws HookFailure {
+  const base = "repos/${repo}/hooks"
+  let next = "${base}?per_page=100"
+  let asked: String[] = []
+  let all: Json[] = []
+  while asked.len() < 5 && !asked.contains(next) {
+    asked.push(next)
+    const page = api_page(next, base, OfHooks)
+    all = all.concat(page.rows)
+    next = page.next ?> { Some(n) => n, None => { return all } }
+  }
+  throw HookUnclear
+}
+fn id_of_hook(h: Json): Int throws HookFailure = int_at(h, "id") ?> { Some(id) => id, None => throw HookUnclear }
+/// Deletes the webhooks that send to this worker's route at its address and that it doesn't know: what a lost state or a cleanup
+/// that stopped left behind. Only one installation serves that route, so nobody else's is among them.
+fn prune_hooks(repo: String, public_url: String): Int throws HookFailure {
+  const known = data().repos.values()
+  // One that is being made has no id yet, and must not look like a stray.
+  if known.any(h => h.hook_id == None && h.create_started) { return 0 }
+  const route_ = "${public_url.replace_match(r"/+\z", "")}/webhooks/github/"
+  const urls = known.flat_map(h => [h.url, h.pending_url].compact())
+  let stale: Int[] = []
+  for h in all_hooks(repo) {
+    const id = id_of_hook(h)
+    const url = text_at(h, "config/url").or("")
+    if url.starts_with(route_) && !known.any(k => k.hook_id == Some(id)) && !urls.contains(url) { stale.push(id) }
+  }
+  for id in stale { const gone = hub("DELETE", "repos/${repo}/hooks/${id}") }
+  return stale.len()
+}
+/// Finds out what became of a webhook that was asked for and never answered.
+fn reconcile_create(repo: String) throws HookFailure {
+  const h = hook_at(repo)
+  if h.hook_id != None || !h.create_started { return }
+  const url = h.url.filter(u => h.endpoint_id != "" && u.starts_with("https://") && !u.matches(r"[?#@]") && u.ends_with("/webhooks/github/${h.endpoint_id}")) ?> { Some(u) => u, None => throw HookUnclear }
+  let ours: Int[] = []
+  for x in all_hooks(repo) { if text_at(x, "config/url") == Some(url) { ours.push(id_of_hook(x)) } }
+  const only = ours.unique()
+  if only.len() > 1 { throw HookUnclear }
+  change_hook(repo, h => only.first() ?> {
+    Some(id) => RepoHook { ..h, hook_id: Some(id), generation: None, error: Some("recovered hook requires secret/configuration PATCH") }
+    None => RepoHook { ..h, create_started: false, error: None }
+  })
+}
+fn patch_hook(repo: String, h: RepoHook, url: String) throws HookFailure {
+  const observed = owned_url(repo, h)
+  change_hook(repo, h => RepoHook { ..h, url: Some(observed), pending_url: Some(url), generation: None, error: Some("hook update requires configuration confirmation") })
+  const done = hub("PATCH", "repos/${repo}/hooks/${h.hook_id.or(0)}", Some({ active: true, config: hook_settings(h, url), events: HOOK_EVENTS }))
+}
+/// Where our webhook sends to. One whose address is neither the one we set nor the one we were about to set is not ours.
+fn owned_url(repo: String, h: RepoHook): String throws HookFailure {
+  const id = h.hook_id ?> { Some(id) => id, None => throw NotOurs }
+  const actual = hub("GET", "repos/${repo}/hooks/${id}")
+  const url = text_at(actual, "config/url") ?> { Some(u) => u, None => throw NotOurs }
+  if int_at(actual, "id") != Some(id) || Some(url) != h.url && Some(url) != h.pending_url { throw NotOurs }
+  return url
+}
+
+// ── the pull request
+
+fn reconcile_watch(id: String, source: String) throws HookFailure {
+  const w = watch_at(id)
+  if !is_live(w) { return }
+  const read = snapshot_of(hub("GET", "repos/${w.spec.repo}/pulls/${w.spec.number}"), w.snapshot)
+  // The checks that ended before the webhook was there. They must not keep a watch that is over from ending.
+  const s = if !is_ended(read, w.spec.stop_on) && w.spec.events.contains(OfCi) { with_checks(w.spec.repo, read) } else { read }
+  const usual = settings_hooks().notifications
+  change(d => {
+    let e = d
+    const was = d.watches.get(id) ?> { Some(w) => w, None => throw NoWatch }
+    const over = is_ended(s, was.spec.stop_on)
+    const ready = d.tunnel_status == "ready" && d.repos.get(was.spec.repo).map(h => is_settled(h)).or(false)
+    const next = Watch { ..was, snapshot: s, error: None, status: if over { WatchState::Completed } else if ready { WatchState::Active } else { WatchState::Preparing } }
+    e.watches.set(id, next)
+    if was.snapshot != s || was.status == WatchState::Preparing || over {
+      keep_event(mut e, event_of(next, OfPr, if s.merged { "merged" } else if over { "closed" } else { "snapshot" }, "snapshot", 0, over), source, usual)
+    }
+    return e
+  })
+}
+
+// ── the end
+
+fn unwatch_pull(id: String, confirmed: Int?): WatchResponse throws HookFailure {
+  using o = operation() then o.give()
+  confirmed ?> { Some(hook_id) => { forget_hook(id, hook_id); return status_of(id) }, None => {} }
+  change_watch(id, w => if is_live(w) { Watch { ..w, status: WatchState::Stopped } } else { w })
+  cleanup_failure() ?> { Some(why) => { watch_error(id, why) }, None => {} }
+  return status_of(id)
+}
+/// Somebody who may look says that the webhook is gone. That is never concluded from an answer of 404.
+fn forget_hook(id: String, hook_id: Int) throws HookFailure {
+  const repo = watch_at(id).spec.repo
+  change(d => {
+    const w = d.watches.get(id) ?> { Some(w) => w, None => throw NoWatch }
+    const here = d.watches.values().filter(o => o.spec.repo == repo)
+    const h = d.repos.get(repo)
+    if h == None && here.any(o => o.status == WatchState::CleanupPending && o.lease_id != None) {
+      throw Invalid { why: "no hook binding remains. Retry pending tunnel release with github::pr::unwatch using only watch_id" }
+    }
+    if w.status != WatchState::CleanupPending || !h.map(h => h.cleanup_blocked_http_status != None && h.hook_id == Some(hook_id)).or(false) || here.any(o => is_live(o)) {
+      throw Invalid { why: "expected a blocked cleanup with a matching hook ID and no live watches" }
+    }
+    let e = d
+    // The start may have noted this failure for all too. Another one stays.
+    if d.last_error == h.then(h => h.error) { e.last_error = None }
+    e.repos.delete(repo)
+    return e
+  })
+  release_leases(Some(repo))
+}
+/// Deletes the webhooks that no live watch needs, and gives the leases back.
+fn clean_up() throws HookFailure {
+  const d = data()
+  let failed: String? = None
+  for e in d.repos.entries().sorted_by(e => e.key) {
+    if is_watched(d, e.key) || e.value.cleanup_attempts >= 5 || e.value.cleanup_blocked_http_status != None { continue }
+    const end = hook_end(e.key)
+    if end == Gone { change(d => { let n = d; n.repos.delete(e.key); return n }); continue }
+    const why = not_deleted(e.key, end)
+    if failed == None { failed = Some(why) }
+  }
+  const released = release_leases(None) ?> { Ok(_) => None, Err(e) => Some(e.message) }
+  fail_with(first_failure([failed, released]))
+}
+enum HookEnd { Gone, Locked { status: Int }, Stuck { why: String } }
+fn hook_end(repo: String): HookEnd = delete_hook(repo) ?> { Ok(_) => Gone, Err(NoAccess { status }) => Locked { status }, Err(e) => Stuck { why: e.message } }
+fn delete_hook(repo: String) throws HookFailure {
+  reconcile_create(repo)
+  const h = hook_at(repo)
+  h.hook_id ?> {
+    Some(id) => { const url = owned_url(repo, h); const gone = hub("DELETE", "repos/${repo}/hooks/${id}") }
+    None => { if h.create_started { throw HookUnclear } }
+  }
+}
+/// Writes down why, and says it.
+fn not_deleted(repo: String, end: HookEnd): String throws HookFailure {
+  const status = end ?> { Locked { status } => Some(status), _ => None }
+  const why = end ?> { Stuck { why } => why, _ => "Webhook cleanup paused for ${repo} (GitHub HTTP ${status.or(0)}). The hook may be missing or inaccessible. Check Webhooks write access and retry with github::pr::recover" }
+  change(d => {
+    let e = d
+    d.repos.get(repo) ?> { Some(h) => { e.repos.set(repo, { ..h, cleanup_attempts: h.cleanup_attempts + 1, cleanup_blocked_http_status: status ?> { Some(s) => Some(s), None => h.cleanup_blocked_http_status }, error: Some(why) }) }, None => {} }
+    e.watches = d.watches.map_values(w => if w.spec.repo == repo { { ..w, status: WatchState::CleanupPending, error: Some(why) } } else { w })
+    return e
+  })
+  return why
+}
+fn release_leases(only: String?) throws HookFailure {
+  const d = data()
+  let failed: String? = None
+  for e in d.watches.entries().sorted_by(e => e.key) {
+    const w = e.value
+    // Only a webhook of this very repository that is still there keeps its leases.
+    if is_live(w) || only.map(r => r != w.spec.repo).or(false) || d.repos.has(w.spec.repo) && !is_watched(d, w.spec.repo) { continue }
+    const why = w.lease_id ?> { Some(lease_id) => from_worker("tunnel::release", { lease_id }) ?> { Ok(_) => None, Err(e) => Some(e.message) }, None => None }
+    if why != None {
+      change_watch(e.key, w => Watch { ..w, status: WatchState::CleanupPending, error: why })
+      if failed == None { failed = why }
+    } else if w.lease_id != None || w.status == WatchState::CleanupPending {
+      change_watch(e.key, w => if w.status == WatchState::CleanupPending { Watch { ..w, lease_id: None, status: ended_as(w), error: None } } else { Watch { ..w, lease_id: None } })
+    }
+  }
+  fail_with(failed)
+}
+fn ended_as(w: Watch): WatchState = if is_ended(w.snapshot, w.spec.stop_on) { WatchState::Completed } else if w.spec.expires_at.time().or(0) <= now() { WatchState::Expired } else { WatchState::Stopped }
+
+// ── what was missed
+
+/// Asks GitHub to send again what did not get through, from five pages of deliveries at most.
+fn redeliver(repo: String) throws HookFailure {
+  const h = data().repos.get(repo) ?> { Some(h) => h, None => { return } }
+  const id = h.hook_id ?> { Some(id) => id, None => { return } }
+  const ours = owned_url(repo, h)
+  const base = "repos/${repo}/hooks/${id}/deliveries"
+  let next: String? = Some("${base}?per_page=100")
+  let asked: String[] = []
+  let rows: Json[] = []
+  while asked.len() < 5 {
+    const at = next ?> { Some(n) => n, None => break }
+    if asked.contains(at) { throw Invalid { why: "repeated delivery cursor" } }
+    asked.push(at)
+    const page = api_page(at, base, OfDeliveries)
+    rows = rows.concat(page.rows)
+    next = page.next
+  }
+  // A try that went well can stand after an older one that failed, even on a later page: so all are read before one is asked for.
+  const good = rows.filter(r => { const s = int_at(r, "status_code").or(0); return s >= 200 && s < 300 })
+  let ids = set(good.map(r => int_at(r, "id")).compact())
+  let guids = set(good.map(r => said_at(r, "guid")).compact())
+  for r in rows {
+    const delivery = int_at(r, "id") ?> { Some(d) => d, None => continue }
+    const guid = said_at(r, "guid").or("")
+    if ids.has(delivery) || guid != "" && guids.has(guid) { continue }
+    if guid != "" {
+      guids.add(guid)
+      // It may have come in since the list was read.
+      if data().deliveries.has("${id}:${guid}") { continue }
+    }
+    const done = hub("POST", "${base}/${delivery}/attempts")
+    ids.add(delivery)
+  }
+  if next != None {
+    // That says nothing of the webhook itself, which is set up.
+    change(d => if d.last_error != None { d } else { Data { ..d, last_error: Some("recovery warning for ${repo}: delivery recovery exceeds five pages; inspect older deliveries manually") } })
+  }
+}
+
+/// Ends what is over its time, and sends what waits. It never reads a pull request or asks GitHub for deliveries.
+fn maintain_all(): OperationResponse throws HookFailure {
+  const h = settings_hooks()
+  change(d => without_expired(d, now(), h.notifications))
+  const left = data()
+  change(d => without_orphans(d, now(), h.orphan_grace_minutes * 60000))
+  const stopped = left.watches.entries().filter(e => is_live(e.value) && !data().watches.get(e.key).map(w => is_live(w)).or(false)).map(e => e.key)
+  if !stopped.is_empty() { log.info("stopped watches that stayed without listeners past the grace period", { watches: stopped }) }
+  const published = publish_failure()
+  fail_with(first_failure([published, cleanup_failure()]))
+  return done_so_far()
+}
+fn without_expired(d: Data, at: Int, usual: Policy): Data {
+  let e = d
+  for w in d.watches.values().filter(w => is_live(w) && w.spec.expires_at.time().or(0) <= at) {
+    const over = Watch { ..w, status: WatchState::Expired }
+    e.watches.set(w.spec.watch_id, over)
+    keep_event(mut e, event_of(over, OfPr, "expired", "lifecycle", 0, true), "expiry", usual)
+  }
+  return e
+}
+/// Goes through everything once more: the leases, the addresses, and what was missed. `again`: also the cleanups that wait for
+/// somebody.
+fn recover_all(only: String?, again: Bool): OperationResponse throws HookFailure {
+  using o = operation() then o.give()
+  only ?> { Some(r) => { check_repo(r) }, None => {} }
+  change(d => Data { ..d, publications: map(), last_error: None })
+  for e in data().repos.entries() { if is_asked(only, e.key) && (again || e.value.cleanup_blocked_http_status == None) { change_hook(e.key, h => RepoHook { ..h, cleanup_blocked_http_status: None, cleanup_attempts: 0 }) } }
+  let failed = maintain_all() ?> { Ok(_) => None, Err(e) => Some(e.message) }
+  for w in data().watches.entries().sorted_by(e => e.key).map(e => e.value).filter(w => is_live(w) && is_asked(only, w.spec.repo)) {
+    // A new lease mends a tunnel that started again. The one before stays known if that fails.
+    const why = renew(w.spec.watch_id) ?> { Ok(_) => continue, Err(e) => e.message }
+    watch_error(w.spec.watch_id, why)
+    if failed == None { failed = Some(why) }
+  }
+  for e in data().repos.entries().sorted_by(e => e.key) {
+    if e.value.cleanup_blocked_http_status != None || !is_asked(only, e.key) { continue }
+    const why = missed(e.key) ?> { Ok(_) => continue, Err(x) => x.message }
+    hook_error(e.key, why)
+    if failed == None { failed = Some(why) }
+  }
+  const published = publish_failure()
+  const first = first_failure([failed, published, cleanup_failure()])
+  first ?> { Some(why) => { record_failure(why) }, None => {} }
+  fail_with(first)
+  return done_so_far()
+}
+fn is_asked(only: String?, repo: String): Bool = only.map(r => r.lower() == repo.lower()).or(true)
+fn renew(id: String) throws HookFailure { take_lease(id); prepare_watch(id) }
+fn missed(repo: String) throws HookFailure { reconcile_create(repo); redeliver(repo) }
+
+// ── who listens
+
+/// Whether an observer hears of this watch. What kind of events it wants does not matter: it listens all the same.
+fn listens(f: EventFilter, w: Watch): Bool = f.watch_id.map(id => id == w.spec.watch_id).or(true) && f.repo.map(r => r.lower() == w.spec.repo.lower()).or(true) && f.number.map(n => int(n) == w.spec.number).or(true)
+fn is_heard(d: Data, w: Watch): Bool = d.subscribers.values().any(s => listens(s.filter, w))
+/// Takes observers out, with what was still to be told to them. Marks the watches that nobody listens to now: they are not
+/// stopped yet, for an observer that runs once leaves right after it ran, and its agent observes again at the end of its turn.
+/// A watch that nobody ever listened to is not marked.
+fn without_subscribers(d: Data, ids: String[], at: Int, grace: Int): Data {
+  const gone = ids.map(id => d.subscribers.get(id)).compact().map(s => s.filter)
+  let e = Data { ..d, subscribers: d.subscribers.filter((k, _) => !ids.contains(k)), jobs: d.jobs.filter((_, j) => !ids.contains(target_of(j).or(""))) }
+  for w in newly_alone(d, e, gone) {
+    e.watches.set(w.spec.watch_id, if grace == 0 { { ..w, status: WatchState::Stopped, orphaned_at: None } } else { { ..w, orphaned_at: Some(w.orphaned_at.or(at.iso())) } })
+  }
+  return e
+}
+fn newly_alone(before: Data, after: Data, gone: EventFilter[]): Watch[] = before.watches.values().filter(w => is_live(w) && gone.any(f => listens(f, w)) && !is_heard(after, w))
+fn target_of(j: Job): String? = j ?> { Notify { event: _, target } => Some(target.id), ReviewNotify { event: _, target, payload: _, due_at: _, first_at: _ } => Some(target.id), Inbox { repo: _, event: _, delivery: _, body: _ } => None }
+/// Stops what nobody listened to for so long, and forgets the mark where somebody listens again.
+fn without_orphans(d: Data, at: Int, grace: Int): Data {
+  let e = d
+  for w in d.watches.values() {
+    const since = w.orphaned_at.then(t => t.time()) ?> { Some(t) => t, None => continue }
+    if !is_live(w) { continue }
+    if is_heard(d, w) { e.watches.set(w.spec.watch_id, { ..w, orphaned_at: None }) } else if at - since >= grace { e.watches.set(w.spec.watch_id, { ..w, status: WatchState::Stopped, orphaned_at: None }) }
+  }
+  return e
+}
+fn drop_subscribers(ids: String[]) throws HookFailure {
+  using o = operation() then o.give()
+  const grace = settings_hooks().orphan_grace_minutes
+  const before = data()
+  change(d => without_subscribers(d, ids, now(), grace))
+  const alone = newly_alone(before, data(), ids.map(id => before.subscribers.get(id)).compact().map(s => s.filter)).map(w => w.spec.watch_id)
+  if alone.is_empty() { return }
+  if grace > 0 { log.info("watches lost their last listener; stopping after the grace period unless one returns", { watches: alone, grace_minutes: grace }); return }
+  log.info("stopped watches without listeners", { watches: alone })
+  cleanup_failure() ?> { Some(why) => { record_failure(why) }, None => {} }
+}
+/// The live settings; what was open at the start stays as it was then (`started`).
+fn settings_hooks(): Hooks = hooks()
+
+fn heard_data(filter: EventFilter): Data {
+  let d = no_data("i")
+  d.watches.set("w", some_watch([]))
+  d.subscribers.set("s", { id: "s", filter })
+  d.jobs.set("j", Notify { event: some_event(OfPr, "merged", "1", map()), target: { id: "s", filter } })
+  return d
+}
+test "a watch that nobody listens to" {
+  const marked = without_subscribers(heard_data({ repo: Some("A/B") }), ["s"], 1000, 60)
+  expect marked.jobs.is_empty() && marked.watches.get("w")?.orphaned_at == Some("1970-01-01T00:00:01.000Z")
+  expect without_orphans(marked, 2000, 60000).watches.get("w")?.status == WatchState::Active
+  expect without_orphans(marked, 62000, 60000).watches.get("w")?.status == WatchState::Stopped
+  let back = marked
+  back.subscribers.set("t", { id: "t", filter: {} })
+  expect without_orphans(back, 62000, 60000).watches.get("w")?.orphaned_at == None
+  // It never heard of this watch, so nothing was lost.
+  expect without_subscribers(heard_data({ number: Some(9) }), ["s"], 1000, 60).watches.get("w")?.orphaned_at == None
+}
+test "what can be watched" {
+  const ask_for = WatchAsk { watch_id: "w", expires_at: "2027-01-01T00:00:00+01:00" }
+  const spec = spec_of({ ..ask_for, pr_url: Some("https://github.com/Acme/Shop/pull/7/") })
+  expect spec.repo == "acme/shop" && spec.number == 7 && spec.expires_at == "2026-12-31T23:00:00Z" && spec.events.len() == 4
+  expect spec_of({ ..ask_for, pr_url: Some("https://evil.test/a/b/pull/7") }) throws Invalid
+  expect spec_of({ ..ask_for, repo: Some("ghe.test/a/b"), number: Some(7) }) throws Invalid
+  expect spec_of({ ..ask_for, repo: Some("a/b"), number: Some(0) }) throws Invalid
+  expect spec_of({ ..ask_for, watch_id: "a b", repo: Some("a/b"), number: Some(1) }) throws Invalid
+}

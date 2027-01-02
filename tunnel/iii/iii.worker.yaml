@@ -1,0 +1,12 @@
+iii: v1
+name: tunnel
+language: iii
+edition: 1
+license: Apache-2.0
+description: Manage expiring durable leases on authorized public tunnels (in-process OpenTunnel by default, or cloudflared Quick Tunnel child processes). Replaces quick-tunnel.
+tags: [tunnel, opentunnel, cloudflare, webhooks, leases]
+scripts:
+  build: iiic build .
+  start: ./build/tunnel
+dependencies:
+  configuration: latest

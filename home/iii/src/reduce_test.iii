@@ -1,0 +1,17 @@
+// Cases that the iii app's devices run too: some of `tests/fixtures/ops.json` of the original.
+
+type Case = { name: String, board: Json, ops: Json[], strict: Bool, undo: Bool?, now: Int, by: By, device: String?, kinds: Map<String, Shape>?, ids: String[]?, result: Json }
+fn result_of(c: Case): Json {
+  const how = Putting { strict: c.strict, undo: c.undo.or(false), now: c.now, by: c.by, device: c.device, kinds: BUILT_INS.merge(c.kinds.or(map())), ids: c.ids.or([]) }
+  return reduce(board_from(c.board).or(no_board(0)), c.ops, how) ?> {
+    Ok(r) => { board: board_json(r.board), ops: r.ops, undo: r.undo, skipped: r.skipped.map(s => { index: s.index, code: s.code }) }
+    Err(No { code, why }) => { error: { index: why.after("ops[").before("]").int().or(-1), code } }
+  }
+}
+test "every case of the reducer" {
+  const cases = embed("ops.json").json()?.read<Case[]>()?
+  expect cases.len() > 5
+  const wrong = cases.filter(c => result_of(c) != c.result).map(c => "${c.name}\n want ${c.result.text()}\n got ${result_of(c).text()}")
+
+  expect wrong.take(3).join("\n") == ""
+}

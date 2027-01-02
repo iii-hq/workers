@@ -1,0 +1,136 @@
+// How this worker is set up. Settings that are wrong do not take the place of the last good ones.
+
+/// Share the ADE over Tailscale.
+config "Tailscale" metadata { ui_form: "tailscale" } {
+  /// Tailscale CLI executable name or absolute path.
+  tailscale_binary: String = "tailscale",
+  /// Local iii Console URL. Empty asks this project's ADE (`ade::status`) at share time.
+  /// Only loopback HTTP(S) targets are accepted.
+  console_url: String = "",
+  /// HTTPS port used when a share request does not provide one.
+  default_https_port: Port = 443,
+  /// Permit public Tailscale Funnel shares. False keeps this worker tailnet-only.
+  allow_funnel: Bool = false,
+  /// Maximum time for one Tailscale CLI invocation.
+  command_timeout_ms: U64 = 20000,
+  /// The tailnet admin API (`tailscale::devices::*`).
+  api: ApiConfig = {},
+}
+type Port = Int where it >= 0 && it <= 65535
+/// How the worker reaches the tailnet admin API. Credentials are never stored here as values: the worker asks `auth::get_token` first, and falls back to an OAuth client or API access token given as `secret://NAME` / `env://NAME`.
+type ApiConfig = {
+  /// Admin API origin: `https://api.tailscale.com` (default). Nothing else, since the worker's token and OAuth client secret go there; a loopback stand-in also needs `III_TAILSCALE_API_LOOPBACK=1` in the worker's environment.
+  base_url: String?,
+  /// Tailnet to manage; `-` (default) is the tailnet of the credential.
+  tailnet: String?,
+  /// Provider key asked of `auth::get_token` for an access token (default `tailscale`). Empty skips the hook.
+  auth_provider: String?,
+  /// OAuth client id, used with `oauth_client_secret` when `auth::get_token` has no token.
+  oauth_client_id: String?,
+  /// OAuth client secret as `secret://NAME` or `env://NAME`; never the value.
+  oauth_client_secret: String?,
+  /// Space-separated scopes to request for the OAuth client; empty takes all it was granted.
+  oauth_scopes: String?,
+  /// API access token as `secret://NAME` or `env://NAME`, when no OAuth client is set.
+  api_key: String?,
+  /// Maximum time for one admin API request (default 20000).
+  timeout_ms: U64?,
+}
+/// What a function of this worker says when it could not do its work.
+enum Failed { Failed "invocation_failed" { why: String } says "handler error: ${why}" }
+
+/// Returns this worker instance's effective configuration entry ID, without its value.
+export fn configuration_id as "configuration-id"(): { id: String } metadata { internal: true } = { id: env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("tailscale") }
+
+/// The default of an older version. It stands in settings that nobody has changed since, and is read as empty: with one
+/// project on a machine the ADE answers the same address, and with more of them it is not another project's.
+const OLD_CONSOLE = "http://127.0.0.1:3113"
+/// The last settings that were good.
+resource Good = memory<Config>() aside
+fn settings(): Config {
+  const now_ = Config { ..config, console_url: if config.console_url.replace_match(r"/$", "") == OLD_CONSOLE { "" } else { config.console_url } }
+  const why = refused(now_) ?> { Some(w) => w, None => { Good.set("", now_); return now_ } }
+  return Good.get("") ?> {
+    Some(before) => before
+    None => { log.error("these settings can not be used", { error: why }); Config { ..now_, allow_funnel: false, api: {} } }
+  }
+}
+fn start() throws Failed {
+  refused(config) ?> { Some(why) => throw Failed { why }, None => {} }
+}
+
+/// The admin API as it is set up, with what nobody set filled in.
+type ApiSettings = { root: String, tailnet: String, auth_provider: String, client_id: String, client_secret: String, scopes: String, api_key: String, timeout: Int }
+fn api_settings(c: Config): ApiSettings = {
+  root: c.api.base_url.or(API_ROOT), tailnet: c.api.tailnet.or("-"), auth_provider: c.api.auth_provider.or("tailscale").trim(),
+  client_id: c.api.oauth_client_id.or("").trim(), client_secret: c.api.oauth_client_secret.or(""), scopes: c.api.oauth_scopes.or("").trim(),
+  api_key: c.api.api_key.or(""), timeout: int(c.api.timeout_ms.or(20000)),
+}
+
+/// Why these settings can not be used.
+fn refused(c: Config): String? {
+  if c.tailscale_binary.trim() == "" { return Some("tailscale_binary must not be empty") }
+  if c.default_https_port == 0 { return Some("default_https_port must be between 1 and 65535") }
+  if c.command_timeout_ms == 0 { return Some("command_timeout_ms must be greater than zero") }
+  if c.console_url != "" { console_root(c.console_url) ?> { Ok(_) => {}, Err(Failed { why }) => { return Some(why) } } }
+  const a = api_settings(c)
+  refused_root(a.root, loopback_is_fine()) ?> { Some(why) => { return Some(why) }, None => {} }
+  if a.tailnet != "-" && !is_segment(a.tailnet) { return Some("api.tailnet must be `-` or a tailnet name: letters, digits and `-_.@:`, not `.` or `..`") }
+  if a.timeout == 0 { return Some("api.timeout_ms must be greater than zero") }
+  for s in [{ name: "api.oauth_client_secret", value: a.client_secret }, { name: "api.api_key", value: a.api_key }] {
+    if s.value != "" && reference_of(s.value) == None { return Some("${s.name} must be a reference (secret://NAME or env://NAME), never the value") }
+  }
+  if a.client_secret != "" && a.client_id == "" { return Some("api.oauth_client_secret needs api.oauth_client_id") }
+  return None
+}
+
+const API_ROOT = "https://api.tailscale.com"
+/// The process says it, and never the settings: whoever can write those must not be able to send the credentials to a program
+/// of their own on this machine.
+fn loopback_is_fine(): Bool = env("III_TAILSCALE_API_LOOPBACK") == Some("1")
+fn refused_root(raw: String, loopback: Bool): String? {
+  if raw != raw.trim() { return Some("api.base_url must not have spaces around it") }
+  const elsewhere = "api.base_url must be ${API_ROOT} (a loopback stand-in needs III_TAILSCALE_API_LOOPBACK=1 in the worker's environment)"
+  if raw.matches(r"^[^/]*//[^/?#]*@") { return Some("api.base_url must not contain credentials") }
+  const u = url_of(raw) ?> { Some(u) => u, None => { return Some(elsewhere) } }
+  const good = u.tls && u.host == "api.tailscale.com" && u.port == 443 || loopback && ["127.0.0.1", "[::1]"].contains(u.host)
+  if !good { return Some(elsewhere) }
+  if raw.matches(r"[?#]") || u.path != "/" { return Some("api.base_url must be an origin, without a path, query or fragment") }
+  return None
+}
+
+/// The root of a Console on this machine, as `http://127.0.0.1:3114/`.
+fn console_root(raw: String): String throws Failed {
+  if raw.matches(r"^[^/]*//[^/?#]*@") { throw Failed { why: "console_url must not contain credentials" } }
+  const u = url_of(raw) ?> {
+    Some(u) => u
+    None if raw.trim().matches(r"^[a-zA-Z][a-zA-Z0-9+.-]*:") && !raw.trim().matches(r"^(?i)https?:") => throw Failed { why: "console_url must use http or https" }
+    None => throw Failed { why: "console_url is not a valid URL" }
+  }
+  if !["127.0.0.1", "localhost", "[::1]"].contains(u.host) { throw Failed { why: "console_url must target localhost or a loopback address" } }
+  if raw.matches(r"[?#]") { throw Failed { why: "console_url must not contain a query or fragment" } }
+  if u.path != "/" { throw Failed { why: "console_url must point at the Console root path" } }
+  // The port always stands there: `tailscale serve` refuses a target on this machine without one.
+  return "${if u.tls { "https" } else { "http" }}://${u.host}:${u.port}/"
+}
+
+fn plain_settings(): Config = Config { ..config, console_url: "", api: {} }
+fn with_api(a: ApiConfig): Config = Config { ..plain_settings(), api: a }
+test "a credential goes only to Tailscale" {
+  expect refused(plain_settings()) == None
+  for u in ["https://api.tailscale.com", "https://api.tailscale.com/"] { expect refused_root(u, false) == None }
+  for u in ["http://api.tailscale.com", "https://api.tailscale.com:8443", "https://api.tailscale.com.evil.example", "https://x@api.tailscale.com", "https://api.tailscale.com/x", "https://api.tailscale.com?x", "http://127.0.0.1:9", " https://api.tailscale.com"] { expect refused_root(u, false) != None }
+  expect refused_root("http://127.0.0.1:9", true) == None
+  expect refused_root("http://localhost:9", true) != None
+}
+test "secrets are named and never written down" {
+  expect refused(with_api({ api_key: Some("tskey-api-x") })) != None
+  expect refused(with_api({ api_key: Some("secret://TS_API_KEY") })) == None
+  expect refused(with_api({ oauth_client_secret: Some("secret://X") })) == Some("api.oauth_client_secret needs api.oauth_client_id")
+  expect refused(with_api({ tailnet: Some("a/b") })) != None && refused(with_api({ tailnet: Some("example.com") })) == None
+}
+test "a Console is on this machine" {
+  expect console_root("http://[::1]:3114")? == "http://[::1]:3114/"
+  expect console_root("https://localhost")? == "https://localhost:443/"
+  for u in ["http://192.168.1.5:3113", "http://a@localhost:1", "http://localhost:1/x", "http://localhost:1/?a", "ftp://localhost", "nonsense"] { expect console_root(u) throws Failed }
+}

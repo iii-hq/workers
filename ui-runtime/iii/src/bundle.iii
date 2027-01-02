@@ -1,0 +1,52 @@
+// The script of a worker: found and checked as the app does it on a device.
+
+const LIST_WITHIN = 15000
+const FETCH_WITHIN = 15000
+const MOST_BUNDLE = 1048576
+
+type Place = { path: String, namespace: String }
+fn space(row: Json): String = row.get("namespace").then(n => n.string()).or("default")
+/// Where the script is: in the row of this namespace, or else in the first one.
+fn bundle_place(list: Json, ns: String, namespace: String?): Place throws Refusal {
+  const id = "${ns}::native-ui"
+  const rows = list.get("functions") ?> { Some(List(all)) => all, _ => throw BundleUnavailable { why: "engine::functions::list answered without a functions list" } }
+  const own = rows.filter(r => r.get("function_id").then(x => x.string()).or(r.get("id").then(x => x.string()).or("")) == id)
+  const wanted = own.find(r => space(r) == namespace.or("default"))
+  const row = (if wanted == None { own.first() } else { wanted }) ?> { Some(r) => r, None => throw NoNativeUi { why: "the engine has no ${id}" } }
+  const path = row.get("metadata").then(m => m.get("native_ui")).then(d => d.get("bundle")).then(b => b.get("path")).then(p => p.string()) ?> { Some(p) => p, None => throw NoNativeUi { why: "${id} has no native_ui.bundle.path" } }
+  if !is_bundle_path(ns, path) { throw NoNativeUi { why: "${id}: bundle.path must be [a-z0-9._/-], end in .js and start with ${ns}/" } }
+  return Place { path, namespace: space(row) }
+}
+fn is_bundle_path(ns: String, path: String): Bool = path.matches(r"^[a-z0-9._/-]+$") && path.ends_with(".js") && path.starts_with("${ns}/") && !path.split("/").contains("..")
+
+fn fetch_bundle(ns: String, hash: String, namespace: String?): String throws Refusal {
+  const list: Json = call("engine::functions::list", { include_internal: true }) with { timeout: LIST_WITHIN } ?> { Ok(l) => l, Err(e) => throw BundleUnavailable { why: "engine::functions::list: ${e.code}: ${e.message}" } }
+  const place = bundle_place(list, ns, namespace)?
+  const first = content_of(ns, place)?
+  if first.sha256().hex() == hash { return first }
+  // Its worker may have replaced it between the two calls.
+  log.warn("the bundle doesn't match its hash", { ns, hash })
+  const second = content_of(ns, place)?
+  if second.sha256().hex() != hash { throw BundleChanged }
+  return second
+}
+fn content_of(ns: String, place: Place): String throws Refusal {
+  const id = "${ns}::native-ui"
+  // In the namespace of its row: without one the call would go to this worker's own.
+  const answer: Json = call(id, { path: place.path }) with { timeout: FETCH_WITHIN, namespace: place.namespace } ?> { Ok(a) => a, Err(e) => throw BundleUnavailable { why: "${id}: ${e.code}: ${e.message}" } }
+  const content = answer.get("content").then(c => c.string()) ?> { Some(c) => c, None => throw BundleUnavailable { why: "${id} answered without the bundle's content" } }
+  const size = content.bytes().len()
+  if size > MOST_BUNDLE { throw BundleTooLarge { size } }
+  return content
+}
+
+fn a_row(id: String, namespace: String?, path: String): Json = { function_id: id, namespace, metadata: { native_ui: { v: 1, bundle: { path } } } }
+test "a bundle in its namespace, by the rule of paths" {
+  const list: Json = { functions: [a_row("other::native-ui", None, "other/native.js"), a_row("kanban::native-ui", "staging", "kanban/staging.js"), a_row("kanban::native-ui", "default", "kanban/native.js")] }
+  expect bundle_place(list, "kanban", None)? == Place { path: "kanban/native.js", namespace: "default" }
+  expect bundle_place(list, "kanban", "staging")?.path == "kanban/staging.js"
+  expect bundle_place(list, "kanban", "nowhere")?.path == "kanban/staging.js"
+  expect bundle_place(list, "state", None) throws NoNativeUi
+  expect bundle_place({ functions: null }, "state", None) throws BundleUnavailable
+  for bad in ["kanban/../x.js", "other/a.js", "kanban/A.js", "kanban/a.css", ""] { expect !is_bundle_path("kanban", bad) }
+}

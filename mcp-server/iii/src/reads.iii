@@ -1,0 +1,227 @@
+// The mode for a client that may only read, `--restricted`: its four tools. Each read is asked of the guard and of the
+// approval worker first, and what they can not say is a no.
+
+type Policy = {
+  port: Int, public_host: String?, clients_function: String, guard_function: String,
+  /// Each function that may be read, with the worker that has to have it.
+  reads: Map<String, String>, hints: Map<String, String[]>, skills: Map<String, String>,
+}
+/// What one client may read of them: all, or only these.
+type Grant = { only: String[]? }
+const FUNCTION_ID = "^[a-z0-9][a-z0-9_-]*(::[a-z0-9][a-z0-9_-]*)+$"
+
+/// What is wrong in the record of a client refuses it.
+fn grant_of(client: Json): Grant? {
+  if client.get("scope") != None { return None }
+  const functions = client.get("functions")
+  client.get("doors") ?> {
+    Some(List(doors)) => { if !doors.contains("mcp") || !doors.all(d => d == "mcp" || d == "engine" && functions != None) { return None } }
+    Some(_) => { return None }
+    None => {}
+  }
+  return functions ?> {
+    None => Some(Grant { only: None })
+    Some(List(all)) => {
+      const ids = all.map(f => f.string().or(""))
+      if ids.len() > 256 || !ids.all(i => i.len() <= 128 && i.matches(FUNCTION_ID)) { None } else { Some(Grant { only: Some(ids.unique()) }) }
+    }
+    Some(_) => None
+  }
+}
+fn owner_of(p: Policy, g: Grant, id: String): String? = if g.only.map(o => !o.contains(id)).or(false) { None } else { p.reads.get(id) }
+
+const DENIED = "Not an available read. This client cannot perform writes or approve calls."
+const CLOSED = "Required agent policy unavailable. No read was made."
+const HELD = "This call needs a person's approval. This client cannot resume approvals. Nothing ran."
+const SEARCH_FAILED = "The search failed or timed out, and no name matched. That does not mean that no function fits. Search again, or list a worker's functions with `namespace`."
+const INFO = "engine::functions::info"
+const PRE = "harness::hook::on-pre-call"
+enum NoRead { NoRead { why: String } says "${why}" }
+
+fn reads_list(g: Grant): Json {
+  const text: Json = { type: "string", minLength: 1 }
+  const all = [
+    read_tool("search", "Find reads by capability or worker name. Returns exact function ids and input fields. A `note` says why a list may be short.", { query: text, namespace: text, offset: { type: "integer", minimum: 0 } }, []),
+    read_tool("describe", "Read the input and output schemas of an available function.", { function_id: text }, ["function_id"]),
+    read_tool("call", "Call one read by exact function id. No writes, observers, background calls or credentials.", { function_id: text, input: { type: "object" } }, ["function_id"]),
+    read_tool("skills", "List worker instructions, or read one listed skill by exact id.", { id: text }, []),
+  ]
+  return { tools: if g.only == None { all } else { all.take(3) } }
+}
+fn read_tool(name: String, description: String, properties: Json, required: String[]): Json = { name, description, annotations: { readOnlyHint: true }, inputSchema: { type: "object", additionalProperties: false, properties, required } }
+
+const PRIVATE_KEYS = ["PRIVATE KEY-----", "PRIVATE KEY BLOCK-----", "PRIVATE KEY ----", "PuTTY-User-Key-File-"]
+const SECRET_FIELDS = ["authorization", "cookie", "setcookie", "token", "accesstoken", "refreshtoken", "password", "apikey", "privatekey", "secret", "clientsecret", "idtoken"]
+/// Whether something in it looks like a credential.
+fn is_sensitive(v: Json): Bool throws Never = v ?> {
+  Object(all) => all.entries().any(e => SECRET_FIELDS.contains(e.key.lower().replace("_", "").replace("-", "")) || is_sensitive(e.value))
+  List(all) => all.any(x => is_sensitive(x))
+  Text(s) => s.lower().contains("bearer ") || s.contains("secret://") || PRIVATE_KEYS.any(k => s.contains(k))
+  _ => false
+}
+/// What a guard says for the client, on one line. Nothing when it looks like a credential.
+fn guard_reason(guard: Json): String {
+  const reason = if guard.get("decision") == Some("deny") { guard.get("reason").then(r => r.string()).or("") } else { "" }
+  const why = reason.replace_match(r"\s+", m => " ").replace_match(r"[\x00-\x1f\x7f\u{80}-\u{9f}]", m => "").split(" ").filter(w => w != "").join(" ")
+  const j: Json = why
+  return if why == "" || is_sensitive(j) { DENIED } else { "Refused by this server's policy. ${why}" }
+}
+
+/// Why no call would be checked, or None when the guard and the gate stand in front of each, and nobody else.
+fn no_hooks(p: Policy): String? {
+  const all = ask("engine::observers::list", { function_id: PRE }, within: 3000) ?> { Said { value } => value.get("observers"), Refused { why: _ } => None }
+  const hooks = all ?> { Some(List(h)) => h, _ => { return Some("hook lookup failed") } }
+  if !hooks.any(h => is_hook(h, "approval::gate")) { return Some("gate absent or inactive") }
+  if !hooks.any(h => is_hook(h, p.guard_function)) { return Some("guard absent or inactive") }
+  return if hooks.len() != 2 { Some("unexpected hook") } else { None }
+}
+fn is_hook(h: Json, target: String): Bool {
+  const args = h.get("args").or(null)
+  const to = h.get("target").or(null)
+  const priority = args.get("priority")
+  const every: Json = ["*"]
+  return [
+    h.get("function_id") == Some(PRE) && h.get("namespace") == Some("default") && h.get("filters") == Some(nothing()) && h.get("state") == Some("active"),
+    if target == "approval::gate" { priority == None || priority == Some(0) } else { priority.then(n => n.int()).map(n => n < 0).or(false) },
+    to.get("function_id") == Some(target) && (some_json(to.get("namespace")) == None || to.get("namespace") == Some("default")),
+    args.get("functions") == Some(every) && args.get("on_error") == Some("fail_closed") && some_json(args.get("sessions")) == None,
+  ].all(ok => ok)
+}
+fn reads_status(p: Policy): Json = no_hooks(p) ?> { None => { ready: true, message: "door up, guard and gate active" }, Some(why) => { ready: false, message: "door up, refusing: ${why}" } }
+
+type Reader = { policy: Policy, grant: Grant, session: String }
+/// Asks the guard and the approval worker whether this may be called.
+fn check(r: Reader, id: String, input: Json) throws NoRead execution { in_order } {
+  if no_hooks(r.policy) != None { throw NoRead { why: CLOSED } }
+  const guard = value_or(ask(r.policy.guard_function, { session_id: r.session, call: { function_id: id, namespace: "default" } }, within: 3000), CLOSED)?
+  if guard.get("decision") != Some("continue") || guard.get("mutations") != None { throw NoRead { why: guard_reason(guard) } }
+  const gate = value_or(ask("approval::evaluate", { session_id: r.session, function_id: id, namespace: "default", implicit_namespace: "default", arguments: Some(input) }, within: 5000), CLOSED)?
+  word_of(gate, "verdict") ?> {
+    "allow" => {}
+    "needs_approval" => throw NoRead { why: HELD }
+    "deny" => throw NoRead { why: DENIED }
+    _ => throw NoRead { why: CLOSED }
+  }
+}
+fn value_or(h: Heard, why: String): Json throws NoRead = h ?> { Said { value } => value, Refused { why: _ } => throw NoRead { why } }
+fn checked_read(r: Reader, id: String, input: Json): Json throws NoRead {
+  check(r, id, input)?
+  return value_or(ask(id, input, within: 15000), "Read failed or timed out.")?
+}
+/// Whether the function that runs now is the one that the policy means, and one that only reads.
+fn is_visible(r: Reader, row: Json): Bool {
+  const owner = owner_of(r.policy, r.grant, word_of(row, "function_id")) ?> { Some(o) => o, None => { return false } }
+  const m = row.get("metadata").or(null)
+  const shown_to = some_json(m.get("ui").or(null).get("visibility"))
+  return [
+    row.get("namespace") == Some("default") && row.get("worker_name") == Some(owner) && row.get("private") != Some(true),
+    m.get("read_only") == Some(true) && m.get("returns_credential") == None && m.get("on_behalf") == None && m.get("internal") != Some(true),
+    shown_to.map(v => v.items().contains("model")).or(true),
+  ].all(ok => ok)
+}
+fn describe(r: Reader, id: String): Json throws NoRead {
+  if owner_of(r.policy, r.grant, id) == None { throw NoRead { why: DENIED } }
+  const row = checked_read(r, INFO, { function_id: id })?
+  if row.get("function_id") != Some(id) || !is_visible(r, row) { throw NoRead { why: DENIED } }
+  return { function_id: id, description: Some(row.get("description").or(null)), input: Some(row.get("request_schema").or(null)), output: Some(row.get("response_schema").or(null)) }
+}
+
+enum Ranking { NotAsked, Found, Nothing, Failed }
+fn note_of(ranking: Ranking, undescribed: Int): String {
+  const first = ranking ?> {
+    Failed => ["Searching by capability failed, so only names were matched. Search again for the rest."]
+    Nothing => ["Nothing you can call was found by capability; only names were matched. That does not mean that no function fits: try other words, or list a worker's functions with `namespace`."]
+    _ => []
+  }
+  const more = if undescribed > 0 { ["${undescribed} more matched but cannot be described now: not running, or changed since this server was set up."] } else { [] }
+  return first.concat(more).join(" ")
+}
+fn search(r: Reader, args: Json): Json throws NoRead {
+  if r.grant.only.map(o => !o.any(id => r.policy.reads.has(id))).or(false) { return { items: no_rows(), next_offset: null } }
+  const q = args.get("query").then(x => x.string()).or("").trim().lower()
+  const ns = args.get("namespace").then(x => x.string())
+  const offset = args.get("offset").then(x => x.int()).or(0)
+  let ids: String[] = []
+  let ranking = NotAsked
+  if q != "" {
+    add_read(r, ns, q, mut ids)
+    for h in r.policy.hints.entries() { if h.key != "" && q.contains(h.key.lower()) { for id in h.value { add_read(r, ns, id, mut ids) } } }
+    const payload: Json = { capabilities: [q] }
+    check(r, "directory::search_functions", payload)?
+    const found = ask("directory::search_functions", payload, within: 15000) ?> { Said { value } => value.get("workers"), Refused { why: _ } => None }
+    ranking = found ?> { Some(List(_)) => Nothing, _ => Failed }
+    for row in found.or(null).items().flat_map(w => w.get("functions").or(null).items()) { if add_read(r, ns, word_of(row, "function_id"), mut ids) { ranking = Found } }
+  }
+  for e in r.policy.reads.entries() { if q == "" || ns != None || e.key.contains(q) || q.contains(e.value) { add_read(r, ns, e.key, mut ids) } }
+  if ns != None { ranking = NotAsked }
+  if ids.is_empty() && ranking == Failed { throw NoRead { why: SEARCH_FAILED } }
+  const page = ids.skip(offset).take(10)
+  const items = if page.is_empty() { [] } else { described_page(r, page)? }
+  const note = note_of(ranking, page.len() - items.len())
+  const next: Json? = if ids.len() - 10 > offset { Some(offset + 10) } else { None }
+  return { items, next_offset: Some(next.or(null)), note: if note == "" { None } else { Some(note) } }
+}
+/// Once each, and only what this client may read of that worker. True when it is such a one.
+fn add_read(r: Reader, ns: String?, id: String, mut ids: String[]): Bool {
+  const owner = owner_of(r.policy, r.grant, id)
+  if owner == None || ns != None && ns != owner { return false }
+  if !ids.contains(id) { ids.push(id) }
+  return true
+}
+fn described_page(r: Reader, page: String[]): Json[] throws NoRead {
+  const rows = checked_read(r, INFO, { function_ids: page })?.get("functions") ?> { Some(List(all)) => all, _ => throw NoRead { why: CLOSED } }
+  return page.flat_map(id => rows.find(x => x.get("function_id") == Some(id) && is_visible(r, x)) ?> { Some(row) => [described_row(id, row)], None => [] })
+}
+fn described_row(id: String, row: Json): Json {
+  const schema = row.get("request_schema").or(null)
+  const fields: Json = schema.get("properties").or(null) ?> { Object(all) => all.map_values(f => f.get("type").or(null)), _ => nothing() }
+  return { function_id: id, description: Some(row.get("description").or(null)), input: fields, required: Some(schema.get("required").or(null)) }
+}
+fn skills(r: Reader, args: Json): Json throws NoRead {
+  check(r, "directory::skills::list", nothing())?
+  const id = args.get("id") ?> { Some(i) => i.string().or(""), None => { return { skills: r.policy.skills.keys() } } }
+  const body = r.policy.skills.get(id) ?> { Some(b) => b, None => throw NoRead { why: DENIED } }
+  check(r, "directory::skills::get", { id })?
+  return { id, body }
+}
+
+/// One call of a tool. What is not in its schema refuses it, and so does what looks like a credential.
+fn run_read(r: Reader, params: Json): Json throws NoRead {
+  const args = params.get("arguments").or(nothing())
+  const tool = reads_list(r.grant).get("tools").or(null).items().find(t => t.get("name") == params.get("name")) ?> { Some(t) => t, None => throw NoRead { why: DENIED } }
+  const properties = tool.get("inputSchema").then(s => s.get("properties")).or(null)
+  const given = args ?> { Object(all) => all, _ => throw NoRead { why: DENIED } }
+  if !given.entries().all(e => fits_field(properties.get(e.key), e.value)) || is_sensitive(args) { throw NoRead { why: DENIED } }
+  return word_of(params, "name") ?> {
+    "search" => search(r, args)?
+    "skills" => if r.grant.only == None { skills(r, args)? } else { throw NoRead { why: DENIED } }
+    "describe" => describe(r, function_arg(args)?)?
+    "call" => {
+      const id = function_arg(args)?
+      describe(r, id)?
+      checked_read(r, id, args.get("input").or(nothing()))?
+    }
+    _ => throw NoRead { why: DENIED }
+  }
+}
+fn function_arg(args: Json): String throws NoRead = args.get("function_id").then(f => f.string()) ?> { Some(id) => id, None => throw NoRead { why: DENIED } }
+fn fits_field(field: Json?, v: Json): Bool = word_of(field.or(null), "type") ?> {
+  "string" => v.string().map(s => s.trim() != "" && s.len() <= 512).or(false)
+  "integer" => v.int().map(n => n >= 0).or(false)
+  "object" => is_object(v)
+  _ => false
+}
+
+test "what a client may read" {
+  expect grant_of({ id: "a" }) == Some(Grant { only: None })
+  expect grant_of({ functions: ["books::list", "books::list"] }) == Some(Grant { only: Some(["books::list"]) })
+  expect grant_of({ functions: ["books::list"], doors: ["mcp", "engine"] }) != None
+  for bad in ["{\"scope\":1}", "{\"doors\":[]}", "{\"doors\":[\"engine\"],\"functions\":[]}", "{\"doors\":[\"mcp\",\"engine\"]}", "{\"doors\":[\"mcp\",\"web\"]}", "{\"doors\":\"mcp\"}", "{\"functions\":null}", "{\"functions\":[\"Books::list\"]}", "{\"functions\":[\"books\"]}", "{\"functions\":[1]}", "{\"functions\":[\"a::*\"]}"] { expect grant_of(bad.json()?) == None }
+}
+test "what a guard may tell a client" {
+  const why = "books::list reached its limit of 50 calls a day; it resets at 00:00 UTC."
+  expect guard_reason({ decision: "deny", reason: why }) == "Refused by this server's policy. ${why}"
+  expect guard_reason({ decision: "deny", reason: "Limit\u{1b}[31m reached.\r\n\tTry later.\n" }) == "Refused by this server's policy. Limit[31m reached. Try later."
+  for r in ["", " \n\u{1}", "use secret://books/key", "use secret:\u{1}//books/key", "send Bea\u{1}rer abc", "Authorization: Bearer\nabc", "-----BEGIN PRIVATE\u{1} KEY-----", "-----BEGIN PGP PRIVATE KEY BLOCK-----", "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----", "PuTTY-User-Key-File-3: ssh-ed25519"] { expect guard_reason({ decision: "deny", reason: r }) == DENIED }
+  expect guard_reason({ decision: "hold", reason: why }) == DENIED && guard_reason({ reason: why }) == DENIED
+}

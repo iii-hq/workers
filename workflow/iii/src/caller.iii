@@ -1,0 +1,144 @@
+// What the caller of a run may do. No node of it may do more.
+
+/// A glob as the harness reads it: `*` and `?`, sets in brackets, and `{a,b}`. None when it can't be read, and then whoever asks says
+/// no.
+fn glob_fits(glob: String, id: String): Bool? {
+  let out = "^(?:"
+  let depth = 0
+  let in_set = false
+  let plain = false
+  let first = false
+  for c in glob.chars() {
+    if plain {
+      out = out + escaped(c)
+      plain = false
+    } else if in_set {
+      out = out + (if c == "!" && first { "^" } else if c == "\\" || c == "[" || c == "&" || c == "~" { "\\${c}" } else { c })
+      in_set = c != "]" || first
+      first = first && c == "!"
+    } else {
+      c ?> {
+        "\\" => { plain = true }
+        "*" => { out = out + ".*" }
+        "?" => { out = out + "." }
+        "[" => {
+          out = out + "["
+          in_set = true
+          first = true
+        }
+        "{" => {
+          out = out + "(?:"
+          depth += 1
+        }
+        "}" => {
+          if depth == 0 { return None }
+          out = out + ")"
+          depth -= 1
+        }
+        "," if depth > 0 => { out = out + "|" }
+        _ => { out = out + escaped(c) }
+      }
+    }
+  }
+  if in_set || plain || depth > 0 { return None }
+  return "${out})$".pattern().map(p => p.fits(id))
+}
+fn escaped(c: String): String = if c.matches(r"[A-Za-z0-9_:/-]") { c } else if c.matches(r"[\x00-\x7f]") { "\\${c}" } else { c }
+
+type Policy = { allow: String[], deny: String[] }
+fn entries_of(policy: Json, list: String): String[] = policy.get(list).or(null).items().map(x => x.string()).compact()
+/// What a turn of the harness may call.
+fn policy_of(turn_: Json?): Policy? = turn_.or(null).get("options").then(o => o.get("functions")).filter(f => f.type_name() == "an object").map(f => Policy { allow: f.entries_of("allow"), deny: f.entries_of("deny") })
+
+/// `laptop/shell::*` is for one namespace. An id with a `/` in it, as `api::get/x`, is none.
+type Spaced = { space: String?, id: String }
+fn spaced(pattern: String): Spaced {
+  const space = pattern.before("/")
+  return if !pattern.contains("/") || space == "" || space.contains(":") { Spaced { id: pattern } } else { Spaced { space, id: pattern.after("/") } }
+}
+fn covers(wide: String, narrow: String): Bool = wide == narrow || wide == "*" || wide.ends_with("::*") && narrow.starts_with(wide.slice(0, wide.len() - 1))
+/// The glob for what both of these fit. Two that only overlap, as `shell::ex*` and `shell::exec`, count as having nothing in common.
+fn common(a: String, b: String): String? {
+  const x = spaced(a)
+  const y = spaced(b)
+  if x.space != None && y.space != None && x.space != y.space { return None }
+  if !covers(x.id, y.id) && !covers(y.id, x.id) { return None }
+  const id = if covers(x.id, y.id) { y.id } else { x.id }
+  const space = if x.space != None { x.space } else { y.space }
+  return Some(space.map(s => "${s}/${id}").or(id))
+}
+/// A policy of a node, cut down to what the caller may call. All else in it stays.
+fn narrowed(functions: Json, c: Policy): Json {
+  const own = as_policy(functions)
+  const allow = entries_of(own, "allow").flat_map(a => c.allow.map(b => common(a, b)).compact()).unique()
+  const deny = entries_of(own, "deny").concat(c.deny).unique()
+  return own.and("allow", allow).and("deny", deny)
+}
+/// The namespace of the run is not known here, so an allow for one namespace never counts and a deny for one always does.
+fn may_call(c: Policy, id: String): Bool {
+  const allows = c.allow.map(g => glob_fits(spaced(g).id, id).map(fits => fits && spaced(g).space == None))
+  if allows.contains(None) || !allows.contains(Some(true)) { return false }
+  return c.deny.all(g => glob_fits(spaced(g).id, id) == Some(false))
+}
+/// Writes what the caller may do into the definition, so each retry, pass and copy keeps to it.
+fn narrow(d: Definition, turn_: Json?, session_id: String): Definition throws Trouble {
+  const c = policy_of(turn_) ?> { Some(c) => c, None => throw Invalid { why: "the dispatch policy of session `${session_id}` could not be read, so the run was not started" } }
+  const nodes = d.nodes.map_values(n => Node { ..n, agent: Agent { ..n.agent, functions: n.agent.functions.map(f => narrowed(f, c)) } })
+  const after = Definition { ..d, default_functions: narrowed(d.default_functions.or(usual_functions()), c), nodes }
+  // The call of a function node does not pass the harness, so nobody else looks at it.
+  const forbidden = each_node(after, (id, n) => n.call.filter(x => !may_call(c, x.function_id)).map(x => "node '${id}': call.function_id \"${x.function_id}\" is not permitted"))
+  forbidden ?> { Some(w) => throw Invalid { why: "${w} by the dispatch policy of session `${session_id}`: a function node can only call what its caller can" }, None => {} }
+  submit_blocked(after) ?> { Some(w) => throw Invalid { why: "${w}; the entry comes from the dispatch policy of session `${session_id}`" }, None => {} }
+  return after
+}
+
+resource Host = folder("/") read
+/// The folder of a node is in the folder of the caller, links followed, so no link leads a node out of it.
+fn check_folders(d: Definition, caller_root: String?): Unit throws Trouble = hold(each_node(d, (id, n) => n.agent.filesystem_root.then(f => folder_fault(f, caller_root)).map(w => "node '${id}': ${w}")))?
+fn folder_fault(folder_: String, caller_root: String?): String? {
+  if !folder_.starts_with("/") || folder_.split("/").contains("..") { return Some("filesystem_root must be an absolute path without '..', got ${quote(folder_)}") }
+  const root = caller_root ?> { Some(r) => r, None => { return Some("filesystem_root needs the caller's folder to confine it, and this run has none; start the run from an agent session that has a folder, or drop filesystem_root") } }
+  const real = real_path(root) ?> { Some(r) => r, None => { return Some("filesystem_root cannot be checked: the caller's folder ${quote(root)} does not exist on the workflow worker's host") } }
+  if leads_to(folder_).map(p => p.is_inside(real)).or(false) { return None }
+  return Some("filesystem_root ${quote(folder_)} is outside the caller's folder ${quote(root)}; a node folder must lie inside it")
+}
+fn is_inside(path: String, folder_: String): Bool = path == folder_ || folder_ == "/" || path.starts_with("${folder_}/")
+/// None for what is not there. A path that is not whole is none here.
+fn real_path(path: String): String? = if path.starts_with("/") { File { path }.real() ?> { Ok(f) => Some(f.path), Err(e) => None } } else { None }
+/// Where a path leads, with what of it is not there yet as it is written: a run may make the folder later. None when that could
+/// lead elsewhere, as a link that leads nowhere.
+fn leads_to(path: String): String? {
+  const parts = path.split("/").filter(p => p != "" && p != ".")
+  for missing in 0..parts.len() + 1 {
+    const there = "/${parts.take(parts.len() - missing).join("/")}"
+    const real = real_path(there)
+    if real != None { return Some([real.or("")].concat(parts.skip(parts.len() - missing)).join("/").replace("//", "/")) }
+    File { path: there }.info() ?> {
+      Ok(None) => {}
+      _ => { return None }
+    }
+  }
+  return None
+}
+
+test "globs are those of the harness" {
+  expect glob_fits("workflow-result::*", "workflow-result::submit") == Some(true)
+  expect glob_fits("*", "a::b/c") == Some(true)
+  expect glob_fits("{fp,web}::[!a]et", "fp::get") == Some(true)
+  expect glob_fits("fp::ge", "fp::get") == Some(false)
+  expect glob_fits("fp::{get", "fp::get") == None
+}
+test "a node may do no more than its caller" {
+  const c = Policy { allow: ["shell::*", "laptop/web::fetch"], deny: ["shell::rm"] }
+  expect narrowed(["*"], c).entries_of("allow") == ["shell::*", "laptop/web::fetch"]
+  expect narrowed("shell::exec", c) == { allow: ["shell::exec"], deny: ["router::chat", "router::complete", "shell::rm"] }
+  expect common("laptop/web::*", "phone/web::*") == None
+  expect may_call(Policy { allow: ["fp::*"], deny: [] }, "fp::get")
+  expect !may_call(Policy { allow: ["laptop/fp::*"], deny: [] }, "fp::get")
+  expect !may_call(Policy { allow: ["fp::*"], deny: ["laptop/fp::get"] }, "fp::get")
+  expect !may_call(Policy { allow: ["fp::*", "{x"], deny: [] }, "fp::get")
+}
+test "a folder beside the caller's is not in it" {
+  expect "/repo2".is_inside("/repo") == false
+  expect "/repo/a".is_inside("/repo")
+}

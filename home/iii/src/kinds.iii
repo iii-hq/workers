@@ -1,0 +1,138 @@
+// The widgets that this worker knows more of than their workers say, in `widgets.json`, and the kinds there are: their sizes and
+// settings.
+
+/// One of the iii app's own widgets: a `WidgetKind` of its `HomeLayout.kt`.
+type BuiltIn = {
+  kind: String,
+  /// The worker it shows, without which it is not there.
+  worker: String?,
+  title: String,
+  blurb: String,
+  icon: String,
+  sizes: String[],
+  asks: String[],
+  words: String[],
+  /// What a person asks with it in sight, for the empty chat: the first whose `{setting}` it has.
+  ideas: String[]?,
+  /// The view it makes one want: of what answers the first of its `asks`.
+  make: String?,
+  /// Its title says by itself what it is: "Next release", and not "Live". Any other has its worker's name with it in a sentence.
+  alone: Bool?,
+}
+/// What is known of a worker's widget besides its declaration.
+type Known = { asks: String[], words: String[], say: String?, ideas: String[]?, make: String?, alone: Bool? }
+type Table = { built_in: BuiltIn[], declared: Map<String, Known> }
+const TABLE = table_of(embed("widgets.json"))
+fn table_of(text: String): Table = text.json().then(j => j.read<Table>()).or(Table { built_in: [], declared: map() })
+fn built_in(kind: String): BuiltIn? = TABLE.built_in.find(w => w.kind == kind)
+
+/// A kind without a slash is one of the app's own, known here or not: a view has it once, under its own name.
+fn is_built_in(kind: String): Bool = !kind.contains("/")
+/// The size a widget that names none is added at: the middle one, if it comes in it.
+fn middle(sizes: String[]): String = if sizes.contains("M") { "M" } else { sizes.first().or("M") }
+
+/// What the reducer asks of a kind. `size`: the one it is added at. `params`: the declarations of its settings, as the catalogue
+/// of `packages/native-ui` has them.
+type Shape = { sizes: String[], size: String, params: Json[] }
+/// The kinds there are, by name.
+type Kinds = Map<String, Shape>
+const BUILT_INS = built_ins()
+fn built_ins(): Kinds {
+  let all: Kinds = map()
+  for w in TABLE.built_in { all.set(w.kind, { sizes: w.sizes, size: middle(w.sizes), params: [] }) }
+  return all
+}
+fn known_kind(kinds: Kinds, kind: String): Shape throws No {
+  return kinds.get(kind) ?> {
+    Some(shape) => shape
+    None => throw no(UNKNOWN_KIND, "there is no widget \"${kind}\" on this engine. The nearest are ${quoted(nearest_kinds(kinds, kind, 3))}; home::widgets lists them all")
+  }
+}
+fn default_size(kinds: Kinds, kind: String): String = kinds.get(kind).map(s => s.size).filter(s => s != "").or("M")
+/// The `count` kinds spelt most like `kind`.
+fn nearest_kinds(kinds: Kinds, kind: String, count: Int): String[] = kinds.keys().sorted().sorted_by(k => 0.0 - likeness(kind, k)).take(count)
+/// How alike two kinds are, 0 to 1. The widget's own name counts as much as the whole.
+fn likeness(a: String, b: String): Float = max(dice(a, b), dice(a.split("/").last().or(a), b.split("/").last().or(b)))
+/// How alike two words are, by the pairs of letters they share, 0 to 1.
+fn dice(a: String, b: String): Float {
+  const of_a = pairs(a)
+  let of_b = pairs(b)
+  const total = of_a.len() + of_b.len()
+  let shared = 0
+  for p in of_a {
+    of_b.index_of(p) ?> { Some(at) => { of_b.remove(at); shared += 1 }, None => {} }
+  }
+  return 2.0 * float(shared) / float(total)
+}
+fn pairs(word: String): String[] {
+  const letters = " ${word.lower()} ".chars()
+  return letters.skip(1).zip(letters).map(p => p.right + p.left)
+}
+
+fn takes_size(shape: Shape, kind: String, size: String) throws No {
+  if !shape.sizes.contains(size) { throw no(BAD_SIZE, "${kind} has no size \"${size}\"; it comes in ${joined(shape.sizes)}") }
+}
+/// Refuses what is no setting of this kind, at `size`.
+fn takes_params(shape: Shape, kind: String, size: String, params: Map<String, Json>) throws No {
+  for e in params.entries() {
+    const key = e.key
+    const param = shape.params.find(p => field(p, "key") == key) ?> {
+      Some(p) => p
+      None => {
+        const keys = shape.params.map(p => p.get("key").then(k => k.string())).compact()
+        throw no(BAD_PARAMS, if keys.is_empty() { "${kind} has no settings; leave params out" } else { "${kind} has no setting \"${key}\"; it has ${quoted(keys)}" })
+      }
+    }
+    wanted_by(param, size, e.value) ?> { Some(wants) => throw no(BAD_PARAMS, "\"${key}\" of ${kind} takes ${wants}, not ${e.value.text()}"), None => {} }
+  }
+}
+/// What the declaration `param` takes, when `value` is not that.
+fn wanted_by(param: Json, size: String, value: Json): String? {
+  const options = param.get("options").or([]).items().map(o => o.get("value").then(v => v.string())).compact()
+  const least = bound(param, "min", size)
+  const most = bound(param, "max", size)
+  return field(param, "kind") ?> {
+    "one" => unless(value.string() ?> { Some(v) => options.contains(v), None => false }, "one of ${quoted(options)}")
+    "many" => unless(is_choice(value, options, least, most), "a list of ${how_many(least, most)} of ${quoted(options)}")
+    "toggle" => unless(value.bool() != None, "true or false")
+    "text" => {
+      const longest = bound(param, "maxChars", size).or(200.0)
+      unless(value.string() ?> { Some(t) => float(t.char_count()) <= longest, None => false }, "a text of up to ${longest} characters")
+    }
+    "number" => unless(value.float() ?> { Some(n) => n >= least.or(n) && n <= most.or(n), None => false }, range_words(least, most))
+    // What it offers only its worker knows: the shape is all there is to check here.
+    "from" => if param.get("multi") == Some(true) {
+      unless(is_list(value) && value.items().all(v => v.string() != None), "a list of the values of its options")
+    } else { unless(value.string() != None, "the value of one of its options, a text") }
+    // A kind of setting of a newer worker.
+    _ => None
+  }
+}
+fn unless(good: Bool, wants: String): String? = if good { None } else { Some(wants) }
+fn bound(param: Json, name: String, size: String): Float? = param.get(name).then(b => b.float() ?> { Some(n) => Some(n), None => b.get(size).then(n => n.float()) })
+fn is_list(value: Json): Bool = value ?> { List(_) => true, _ => false }
+fn is_choice(value: Json, options: String[], least: Float?, most: Float?): Bool {
+  const picked = value.items().map(v => v.string()).compact()
+  const count = float(picked.len())
+  return is_list(value) && picked.len() == value.items().len() && picked.all(p => options.contains(p)) && picked.unique().len() == picked.len() && count >= least.or(0.0) && count <= most.or(count)
+}
+fn how_many(least: Float?, most: Float?): String = least.filter(n => n > 0.0) ?> {
+  Some(a) => most ?> { Some(b) => "${a} to ${b}", None => "${a} or more" }
+  None => most ?> { Some(b) => "up to ${b}", None => "any" }
+}
+fn range_words(least: Float?, most: Float?): String = least ?> {
+  Some(a) => most ?> { Some(b) => "a number from ${a} to ${b}", None => "a number of ${a} or more" }
+  None => most ?> { Some(b) => "a number up to ${b}", None => "a number" }
+}
+
+test "the table is there" {
+  expect TABLE.built_in.len() == 14 && TABLE.declared.len() > 50
+  expect nearest_kinds(BUILT_INS, "tmx", 1) == ["tmux"]
+}
+test "what a setting takes" {
+  const many: Json = { key: "show", kind: "many", min: 1, max: { M: 2 }, options: [{ value: "cpu" }, { value: "disk" }] }
+  expect wanted_by(many, "M", ["cpu"]) == None
+  expect wanted_by(many, "M", ["cpu", "cpu"]) == Some("a list of 1 to 2 of \"cpu\" and \"disk\"")
+  expect wanted_by({ kind: "number", min: 1 }, "M", 0) == Some("a number of 1 or more")
+  expect wanted_by({ kind: "text" }, "M", 3) == Some("a text of up to 200 characters")
+}

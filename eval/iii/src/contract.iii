@@ -1,0 +1,1096 @@
+// What is stored and answered.
+
+/// The Harness model the user chose for investigations. Credentials stay in
+/// the provider worker; this request never carries a key.
+type MonitorModel = {
+  model: String,
+  provider: String,
+  thinking_level: ThinkingLevel?,
+  /// Provider-native options, namespaced by the selected provider id.
+  provider_options: Map<String, Json>?,
+}
+type MonitorConfig = {
+  enabled: Bool,
+  model: MonitorModel,
+  /// The codebase directory the investigation reads (see
+  /// `ConfigureRequestV1`).
+  code_repository: String?,
+  /// The daily cap on known investigation cost (see `ConfigureRequestV1`).
+  daily_cost_cap_usd: Float?,
+  /// SHA-256 of the effective configuration; analyses keep the revision
+  /// they were admitted with.
+  revision: String,
+  updated_at: Int,
+  /// When automatic observation last went from paused to on; analyses use
+  /// it to bound which earlier turns they may report. Unchanged by edits
+  /// that keep observation on.
+  enabled_since: Int?,
+}
+type MonitorStateResponse = {
+  /// `null` until the user configures the monitor.
+  config: MonitorConfig??,
+  /// True while the `harness::on-turn-completed` observer is active. False
+  /// while it is pending (no harness has registered the function) or after
+  /// the engine refused it (`observer_error` says why): automatic
+  /// observation is unavailable even if `config.enabled` is true.
+  observer_bound: Bool,
+  observer_error: String?,
+  /// The latest turn not admitted: the monitor was at capacity or the daily
+  /// cost cap was reached (`reason`).
+  last_rejection: CapacityRejection?,
+  /// Present when the request asked to check the triage provider.
+  triage: TriageAvailability?,
+  /// What the investigations cost so far, to decide before enabling.
+  cost: MonitorCost,
+  /// The limits this version enforces, so the console never restates them.
+  limits: MonitorLimits,
+}
+/// The monitor's own spend. Only the investigation's LLM cost is in dollars;
+/// Jev's usage is reported in tokens on each record.
+type MonitorCost = {
+  /// Start (ms since the Unix epoch) of the UTC day the `today_*` values
+  /// cover. The monitor has no timezone setting, so a day is a UTC day.
+  since: Int,
+  /// Everything the monitor is known to have spent since `since`:
+  /// `today_capture_usd` + `today_replay_usd`. The cap does not compare this.
+  today_usd: Float,
+  /// The capture bucket, the only one the cap compares: the larger of the
+  /// day's persisted capture spend (deleting an analysis does not give it
+  /// back) and the sum of the stored analyses' `usage.llm_cost_usd`. A day
+  /// persisted before the buckets counts entirely as capture.
+  today_capture_usd: Float,
+  /// The replay bucket: the known cost of the day's `eval::reproduce`
+  /// samples. Never capped.
+  today_replay_usd: Float,
+  /// Replay samples of the day without a cost, failed ones included. They
+  /// add nothing to `today_replay_usd`, but their cost is unknown, not zero.
+  today_replay_unknown: Int,
+  /// Analyses of the day whose investigation started but reported no cost.
+  /// They add nothing to `today_capture_usd`, but their cost is unknown, not zero.
+  today_unknown: Int,
+  cap_usd: Float?,
+  /// A cap is set and `today_capture_usd`, plus the median cost of each
+  /// investigation still running, reached it: automatic observation admits
+  /// and investigates nothing until the next UTC day.
+  capped: Bool,
+  /// What one investigation has cost, from the history.
+  per_analysis: AnalysisCostStats,
+}
+/// Cost of the completed analyses that investigated with the configured
+/// model, provider and code access (or lack of it).
+type AnalysisCostStats = {
+  /// Analyses with a known cost; `min`, `median` and `max` come from them.
+  count: Int,
+  min: Float?,
+  median: Float?,
+  max: Float?,
+  /// Analyses that investigated but reported no cost.
+  unknown: Int,
+}
+type MonitorLimits = {
+  /// Whole-analysis budget from admission, queue wait included.
+  analysis_budget_ms: Int,
+  judge_timeout_ms: Int,
+  /// Serialized JSON shown to a model (bytes, not tokens).
+  model_context_bytes: Int,
+  assets_bytes: Int,
+  investigation_max_turns: Int,
+  investigation_max_output_tokens: Int,
+  investigation_max_total_tokens: Int,
+  /// Generate-step cap of an investigation that has code access.
+  investigation_code_max_turns: Int,
+  /// Total-token cap of an investigation that has code access.
+  investigation_code_max_total_tokens: Int,
+  queue_concurrency: Int,
+  max_active_analyses: Int,
+  retention_days: Int,
+  retention_max_terminal: Int,
+}
+enum RejectionReason {
+  /// The unfinished-analyses cap was reached.
+  AtCapacity "at_capacity"
+  /// The day's known cost reached `daily_cost_cap_usd`.
+  CostCap "cost_cap"
+}
+type CapacityRejection = {
+  session_id: String,
+  turn_id: String,
+  at: Int,
+  /// Why the turn was not admitted; rows saved before the cost cap existed
+  /// read as `at_capacity`.
+  reason: RejectionReason?,
+}
+/// What `judge::models::list` answered for the triage provider. The key
+/// stays in the provider; this only reports whether it answers.
+type TriageAvailability = {
+  provider: String,
+  available: Bool,
+  /// The provider's error code (`missing_key`, `provider_unavailable`…),
+  /// or `unreachable` when the hub did not answer.
+  code: String?,
+  models: String[],
+  checked_at: Int,
+}
+enum EvalStatus {
+  Queued "queued"
+  Collecting "collecting"
+  Judging "judging"
+  Investigating "investigating"
+  Completed "completed"
+  Failed "failed"
+  Cancelled "cancelled"
+}
+enum AnalysisOrigin {
+  Automatic "automatic"
+  Manual "manual"
+}
+/// The stage that failed and why. `stage` is the status the analysis was in.
+type StageFailure = {
+  stage: EvalStatus,
+  code: String,
+  message: String,
+}
+enum CoverageLevel {
+  /// Every in-scope transcript was read and the model context holds every
+  /// diagnostic's evidence.
+  Complete "complete"
+  /// Previews omit or shorten entries; the full transcripts were read.
+  Partial "partial"
+  /// Required evidence did not fit; no conclusion of healthy behavior.
+  Insufficient "insufficient"
+}
+enum RoutingReason {
+  NeedsInvestigation "needs_investigation"
+  /// Legacy: no longer produced; kept so stored records still deserialize.
+  Diagnostics "diagnostics"
+  /// Legacy: no longer produced.
+  InsufficientEvidence "insufficient_evidence"
+  /// Legacy: no longer produced.
+  LowConfidence "low_confidence"
+  /// Legacy: no longer produced.
+  CoverageInsufficient "coverage_insufficient"
+  /// Legacy: no longer produced.
+  AuditSample "audit_sample"
+  /// Legacy: no longer produced.
+  ManualRequest "manual_request"
+}
+type Routing = {
+  investigate: Bool,
+  reasons: RoutingReason[],
+}
+/// A Jev call started by this analysis. Persisted before the call so a
+/// restart can tell a lost answer from one never requested.
+type JudgeCall = {
+  request_id: String,
+  started_at: Int,
+  deadline: Int,
+}
+type AnalystRef = {
+  session_id: String,
+  turn_id: String?,
+  sent_at: Int,
+}
+type AnalysisCounters = {
+  sessions: Int,
+  entries: Int,
+  diagnostics: Int,
+  suggestions: Int,
+  rejected_suggestions: Int,
+  validations: Int,
+}
+/// The compact analysis record listed by `eval::list`; evidence and model
+/// outputs live separately in the analysis assets.
+type AnalysisRecord = {
+  schema_version: Int,
+  evaluation_id: String,
+  observation_key: String,
+  origin: AnalysisOrigin,
+  session_id: String,
+  turn_id: String,
+  /// The session's title, once collection has read it.
+  source_title: String?,
+  /// Frozen at admission: later configuration changes never alter it.
+  model: MonitorModel,
+  /// Frozen at admission with the model: the directory the investigation
+  /// reads and runs in, absent when code access was off.
+  code_root: String?,
+  config_revision: String,
+  rules_version: String,
+  criteria_version: String,
+  status: EvalStatus,
+  step: Int,
+  created_at: Int,
+  updated_at: Int,
+  deadline: Int,
+  /// Earlier root turns join the window only if they started after this
+  /// instant: the monitor was observing then. Turns from before the
+  /// monitor was enabled are never reported as new.
+  observe_since: Int,
+  completed_at: Int?,
+  counters: AnalysisCounters,
+  /// When each status began, oldest first.
+  stages: StageTime[],
+  /// The monitor's own consumption, apart from the observed task.
+  usage: MonitorUsage,
+  coverage: CoverageLevel?,
+  routing: Routing?,
+  /// Why collection is still waiting (descendants running, metrics
+  /// incomplete).
+  pending_reason: String?,
+  judge_call: JudgeCall?,
+  analyst: AnalystRef?,
+  failure: StageFailure?,
+  /// The earlier analysis of the same turn this reanalysis was requested
+  /// over (same `observation_key`); absent on a first analysis.
+  supersedes: String?,
+  /// The Harness version the engine reported when a live event admitted the
+  /// analysis (the turn just ended on it); absent on a manual analysis, which
+  /// may be of an older session, and when the engine did not say.
+  harness_version: String?,
+  /// Occurrences of each deterministic pattern the collection found, keyed
+  /// `<rule_id>:<target>` (a target may itself contain colons). Empty both
+  /// when nothing was found and before collection (`coverage` is set once
+  /// collection read the evidence).
+  signals: Map<String, Int>?,
+}
+type StageTime = {
+  status: EvalStatus,
+  at: Int,
+}
+/// Known usage only: absent counters are unknown, never zero.
+type MonitorUsage = {
+  judge_calls: Int,
+  judge_input_tokens: Int,
+  judge_output_tokens: Int,
+  /// False when Jev reported incomplete usage or failed.
+  judge_usage_complete: Bool,
+  llm_input_tokens: Int?,
+  llm_output_tokens: Int?,
+  llm_cost_usd: Float?,
+}
+/// A transcript entry, addressed the way `session::messages` returns it.
+type EntryRef = {
+  session_id: String,
+  entry_id: String,
+}
+enum Correlation {
+  /// A `registry-changed` notice reached the model between the sources and
+  /// the repeated call. Temporal correlation, not a proven cause.
+  HarnessNoticeCorrelated "harness_notice_correlated"
+  Unknown "unknown"
+}
+/// One deterministic observation. Model judgments never remove it.
+type Diagnostic = {
+  rule_id: String,
+  rule_version: String,
+  /// Rule, session, turn and the call ids of this occurrence.
+  fingerprint: String,
+  session_id: String,
+  turn_id: String?,
+  target: String,
+  observation: String,
+  correlation: Correlation,
+  /// Calls, results and notices, in transcript order.
+  evidence: EntryRef[],
+}
+type SessionEvidence = {
+  session_id: String,
+  parent_session_id: String?,
+  parent_turn_id: String?,
+  depth: Int,
+  /// Out-of-scope descendants belong to earlier turns and are not read.
+  in_scope: Bool,
+  entries: Int,
+  /// SHA-256 of the collected JSON entries (not of the stored bytes).
+  json_sha256: String?,
+  /// Masked, shortened entries shown to the models.
+  preview: Json[],
+  omitted_entries: Int,
+  /// Preview entries whose strings were truncated or whose secrets were
+  /// masked.
+  reduced_entries: Int,
+}
+type Coverage = {
+  level: CoverageLevel,
+  sessions_in_scope: Int,
+  sessions_out_of_scope: Int,
+  entries_read: Int,
+  /// Diagnostics shown to the models; all of them stay in the snapshot.
+  diagnostics_in_context: Int,
+  context_bytes: Int,
+  limitations: String[],
+}
+enum MetricsScope {
+  /// Cumulative over the root and every descendant, all turns.
+  SessionTree "session_tree"
+}
+type Snapshot = {
+  captured_at: Int,
+  rules_version: String,
+  source_session_id: String,
+  source_turn_id: String,
+  source_title: String?,
+  source_status: TurnStatus,
+  source_stop_reason: String?,
+  source_result_error: String?,
+  observed_model: String?,
+  observed_provider: String?,
+  /// The harness-e2e scenario the observed session ran, when it came from
+  /// the E2E (`metadata.e2e_scenario`).
+  e2e_scenario: String?,
+  /// The observed turn plus earlier root turns no analysis covered yet.
+  window_turn_ids: String[],
+  sessions: SessionEvidence[],
+  metrics_scope: MetricsScope,
+  metrics: Json,
+  diagnostics: Diagnostic[],
+  /// Protocol probes that failed as expected and were not reported.
+  excluded_probes: ExcludedProbe[],
+  coverage: Coverage,
+}
+type ExcludedProbe = {
+  session_id: String,
+  turn_id: String?,
+  target: String,
+  code: String,
+  calls: String[],
+}
+type Triage = {
+  provider: String,
+  request_id: String,
+  /// The model the provider reports, not the configured default.
+  model: String,
+  criteria_version: String,
+  answers: Map<String, Json>,
+  stats: Stats,
+  completed_at: Int,
+}
+type TriageFailure = {
+  request_id: String,
+  code: String,
+  http_status: Int?,
+  /// Known usage of the failed call, when the provider returned it.
+  stats: Stats?,
+  message: String,
+}
+/// Lines of one file of the code directory.
+type CodeRef = {
+  /// Relative to the code directory, e.g. `harness/src/registry.rs` or
+  /// `context-manager/src/prune.rs`; never absolute and never with `..`.
+  path: String,
+  /// First line, 1-based and inclusive.
+  line_from: Int,
+  /// Last line, inclusive; at most the file's line count.
+  line_to: Int,
+}
+/// The E2E plan a suggestion must carry. A reviewer can run it without the
+/// LLM that wrote it.
+type ValidationPlan = {
+  /// An existing harness-e2e scenario, or null when a new case is needed.
+  scenario_id: String??,
+  reproduction: String,
+  /// Task-correctness invariants checked by an independent evaluator.
+  invariants: String[],
+  /// The effort metric compared between baseline and candidate.
+  primary_metric: String,
+  expectation: String,
+  non_regression_controls: String[],
+}
+type Suggestion = {
+  title: String,
+  observation: String,
+  hypothesis: String,
+  harness_component: String,
+  proposed_change: String,
+  expected_effect: String,
+  evidence: EntryRef[],
+  /// Code the suggestion rests on, as read in the code directory; only with
+  /// code access. At most 8; each is checked against the directory.
+  code_refs: CodeRef[]?,
+  limitations: String,
+  validation: ValidationPlan,
+  /// How to reproduce the behavior at the step where it happened, and the
+  /// proposed change as edits of what the model saw there.
+  check: SuggestionCheck?,
+}
+/// The only shape the investigating LLM may return; an empty list is a
+/// valid answer.
+type InvestigationOutput = {
+  suggestions: Suggestion[],
+  /// The analyst's reading of each deterministic signal. It explains a
+  /// signal; it never removes one.
+  signal_assessments: SignalAssessment[]?,
+}
+enum SignalVerdict {
+  LikelyExpected "likely_expected"
+  WorthChanging "worth_changing"
+  Unclear "unclear"
+}
+type SignalAssessment = {
+  /// The `fingerprint` of a diagnostic in the evidence.
+  fingerprint: String,
+  verdict: SignalVerdict,
+  explanation: String,
+}
+type RejectedSuggestion = {
+  index: Int,
+  title: String,
+  reasons: String[],
+}
+/// The investigation and its own consumption, kept apart from the observed
+/// task's metrics.
+type Investigation = {
+  session_id: String,
+  turn_id: String,
+  requested_model: String,
+  requested_provider: String,
+  effective_model: String?,
+  effective_provider: String?,
+  suggestions: Suggestion[],
+  rejected: RejectedSuggestion[],
+  signal_assessments: SignalAssessment[],
+  /// The directory the analyst read and ran in; absent when access was off.
+  code_root: String?,
+  metrics: Json?,
+  completed_at: Int,
+}
+type E2eReportRef = {
+  scenario_id: String,
+  subject_id: String?,
+  available: Bool,
+}
+type E2eMeasure = {
+  average: Float?,
+  /// Runs that reported this measure; fewer than `run_count` means some
+  /// runs reported nothing (never counted as zero).
+  samples: Int,
+}
+/// One scenario's identity and the execution's own averages, as the E2E
+/// computed them.
+type E2eScenario = {
+  scenario_id: String,
+  behavior_sha256: String?,
+  contract_fingerprint: String?,
+  run_count: Int,
+  /// `function_calls`, `function_call_errors`, `tokens`,
+  /// `duration_seconds` and `cost_usd`, when reported.
+  measures: Map<String, E2eMeasure>,
+  /// The scenario's cohort in `plan_execution.measurements.cohorts[]`, when
+  /// the execution has exactly one for it. Each value below is absent when
+  /// the E2E did not report it, never zero.
+  ///
+  /// Share of the planned runs that passed (0 to 1).
+  pass_rate: Float?,
+  /// Mean score of the scored runs (0 to 100).
+  mean_score: Float?,
+  completed_runs: Int?,
+  planned_runs: Int?,
+  /// The cohort's total cost divided by its completed runs; the total also
+  /// covers failed attempts.
+  cost_usd_per_run: Float?,
+  /// The cohort's total tokens divided by its completed runs.
+  total_tokens_per_run: Float?,
+  median_wall_time_ms: Float?,
+  p50_function_calls: Float?,
+}
+type E2eAssessments = {
+  passed: Int,
+  total: Int,
+}
+/// What `e2e::dashboard::execution-get` reported at lookup time.
+type E2eExecutionRef = {
+  execution_id: String,
+  label: String?,
+  status: String?,
+  conclusion: String?,
+  /// When the E2E started the execution (ms since the Unix epoch): its
+  /// results cannot have existed before.
+  started_at: Int?,
+  availability: String?,
+  /// True only when the execution reported retained reports.
+  reports_available: Bool,
+  reports: E2eReportRef[],
+  evidence_error: String?,
+  model: String?,
+  provider: String?,
+  harness_version: String?,
+  engine_version: String?,
+  e2e_revision: String?,
+  scenarios: E2eScenario[],
+  assessments: E2eAssessments?,
+}
+type ComparabilityCheck = {
+  field: String,
+  baseline: String?,
+  candidate: String?,
+  matches: Bool,
+}
+/// The conditions that must match for a fair comparison; only the Harness
+/// version is meant to differ.
+type Comparability = {
+  comparable: Bool,
+  checks: ComparabilityCheck[],
+}
+/// Baseline and candidate executions linked to one suggestion. A link is a
+/// reference, not a verdict: the improvement claim belongs to the E2E
+/// comparison and its criteria.
+type ValidationLink = {
+  suggestion_index: Int,
+  baseline: E2eExecutionRef,
+  candidate: E2eExecutionRef,
+  comparability: Comparability,
+  attached_at: Int,
+}
+type AnalysisAssets = {
+  evaluation_id: String,
+  snapshot: Snapshot?,
+  triage: Triage?,
+  triage_failure: TriageFailure?,
+  investigation: Investigation?,
+  validations: ValidationLink[]?,
+  /// The observed turn's record, copied when the evidence was captured:
+  /// what a reproduction rebuilds the request from.
+  capture: TurnCapture?,
+}
+type AnalyzeSessionResponse = {
+  evaluation_id: String,
+  status: EvalStatus,
+  /// True when an existing analysis of the same session turn was returned.
+  reused: Bool,
+}
+type EvalListResponse = {
+  evaluations: AnalysisRecord[],
+}
+type EvalResultResponse = {
+  record: AnalysisRecord,
+  assets: AnalysisAssets,
+  /// One row per suggestion, in suggestion order: what people decided about
+  /// it. A suggestion nobody acted on reads as `new`.
+  reviews: SuggestionReview[]?,
+}
+type EvalCancelResponse = {
+  cancelled: Bool,
+  status: EvalStatus,
+}
+type EvalDeleteResponse = {
+  deleted: Bool,
+}
+type AttachValidationResponse = {
+  link: ValidationLink,
+  saved: Bool,
+}
+type StepResponse = {
+  skipped: Bool,
+  status: EvalStatus,
+}
+enum TurnCompletedOutcome {
+  Ignored "ignored"
+  Progress "progress"
+  Descendant "descendant"
+  MonitorSession "monitor_session"
+  Disabled "disabled"
+  Stale "stale"
+  Admitted "admitted"
+  Reused "reused"
+  AtCapacity "at_capacity"
+  CostCap "cost_cap"
+  NotUserChat "not_user_chat"
+}
+type TurnCompletedResponse = {
+  outcome: TurnCompletedOutcome,
+  evaluation_id: String?,
+}
+type SweepResponse = {
+  requeued: Int,
+  expired: Int,
+  reconciled: Int,
+  retained_deleted: Int,
+}
+/// Where a suggestion stands. Only people move it: the monitor never does.
+enum LifecycleStatus {
+  New "new"
+  Accepted "accepted"
+  InProgress "in_progress"
+  Shipped "shipped"
+  Rejected "rejected"
+  Duplicate "duplicate"
+}
+/// One change of status, with who made it.
+type LifecycleEvent = {
+  status: LifecycleStatus,
+  at: Int,
+  by: String,
+  note: String?,
+}
+type Lifecycle = {
+  status: LifecycleStatus,
+  /// The pull request that implements it (`in_progress`, `shipped`).
+  pr: String?,
+  /// The Harness version that shipped it, a semantic version like `1.8.43`;
+  /// the recurrence query splits the analyses at it.
+  version: String?,
+  /// Why it was rejected (`rejected`).
+  reason: String?,
+  /// What it duplicates: a pull request, or another `<evaluation_id>:<index>`
+  /// (`duplicate`).
+  duplicate_of: String?,
+  /// Every change of status, oldest first; empty while `new`.
+  history: LifecycleEvent[],
+}
+/// What a validation measures. Every metric but `signal_per_run` is the mean
+/// over the runs of the scenario the infrastructure did not break
+/// (`pass_rate` is the share that passed, an unfinished run counting as not
+/// passed; `duration` is the wall time in milliseconds).
+enum CriterionMetric {
+  /// Occurrences of one of the suggestion's patterns per run, counted by
+  /// the deterministic detectors over each run's transcript.
+  SignalPerRun "signal_per_run"
+  PassRate "pass_rate"
+  CostUsd "cost_usd"
+  Duration "duration"
+  Tokens "tokens"
+  FunctionCalls "function_calls"
+}
+enum Direction {
+  Decrease "decrease"
+  Increase "increase"
+}
+/// What a person commits to before the results exist.
+type CriterionInput = {
+  metric: CriterionMetric,
+  /// `signal_per_run` only: one of the row's `patterns`.
+  pattern: String?,
+  /// The change that counts as an effect, wanted when the candidate moves
+  /// the baseline mean in this direction.
+  direction: Direction,
+  /// The smallest change of the baseline mean that counts, as an absolute
+  /// difference in the metric's own unit: signals per run, USD, seconds,
+  /// calls or tokens; percentage points (0-100) for `pass_rate`. Above 0.
+  min_effect: Float,
+  /// Completed runs each side needs for a verdict of improvement (1-20).
+  min_runs: Int,
+}
+type Criterion = {
+  metric: CriterionMetric,
+  pattern: String?,
+  direction: Direction,
+  min_effect: Float,
+  min_runs: Int,
+  /// The scenario whose runs are measured.
+  scenario_id: String,
+  registered_at: Int,
+  registered_by: String,
+}
+enum ValidationOutcome {
+  /// The candidate moved the metric by at least `min_effect` in the wanted
+  /// direction, with `min_runs` completed runs each side.
+  ValidatedImprovement "validated_improvement"
+  /// The metric moved less than `min_effect`.
+  NoImprovement "no_improvement"
+  /// The metric moved by at least `min_effect` the wrong way.
+  Regression "regression"
+  /// Too few completed runs, missing data or no criterion.
+  Inconclusive "inconclusive"
+}
+enum ValidationRunState {
+  /// Recorded before the executions are requested.
+  Starting "starting"
+  /// Both executions were requested; the sweep waits for them.
+  Running "running"
+  /// Both ended; the pair is about to be attached.
+  Finished "finished"
+  /// The pair is attached to the analysis and its evidence computed.
+  Attached "attached"
+  Failed "failed"
+}
+/// The baseline and candidate E2E executions this worker started for a
+/// suggestion (`eval::start-validation`).
+type ValidationRun = {
+  /// Absent until the E2E accepted the execution.
+  baseline_execution_id: String?,
+  candidate_execution_id: String?,
+  /// The full commits the Harness was built from.
+  baseline_commit: String,
+  candidate_commit: String,
+  scenario_id: String,
+  /// Runs requested for each side.
+  runs: Int,
+  model: String,
+  provider: String,
+  /// The E2E stack both sides started from; absent for the default one.
+  stack: String?,
+  /// The agent profile the scenario ran under; absent for the E2E's default.
+  agent: String?,
+  /// What the pair would not measure, said when it started (a changed kit
+  /// the stack does not install from the commits, kits with no agent…).
+  warnings: String[]?,
+  started_at: Int,
+  /// When both executions were seen ended; the sweep stops trying to attach
+  /// the pair some time after.
+  finished_at: Int?,
+  state: ValidationRunState,
+  /// Why it failed, or why attaching is being retried; starts with a stable
+  /// code (`e2e_unavailable:`, `e2e_busy:`…).
+  error: String?,
+}
+/// One run of the scenario as the E2E reported it. Runs the infrastructure
+/// broke are listed with the E2E's own words, never counted.
+type EvidenceRun = {
+  run_id: String,
+  /// The E2E reported the run complete with a valid technical outcome.
+  completed: Bool,
+  /// `completion` as the E2E reported it.
+  completion: String?,
+  /// `technical` as the E2E reported it; anything but `valid` is an
+  /// infrastructure failure.
+  technical: String?,
+  /// `passed` or `failed`, the run's task outcome.
+  status: String?,
+  cost_usd: Float?,
+  wall_time_ms: Float?,
+  total_tokens: Float?,
+  function_calls: Float?,
+  /// Occurrences of each of the row's patterns the detectors found in this
+  /// run's transcript (0 is a measurement); absent when the report held no
+  /// transcript.
+  signals: Map<String, Int>?,
+}
+type EvidenceSide = {
+  execution_id: String,
+  /// Every run of the scenario the execution holds.
+  runs: EvidenceRun[],
+  /// Measurable runs (see `EvidenceRunV1::measurable`) with a value of the
+  /// criterion's metric (every measurable run while there is no criterion).
+  n: Int,
+  /// Mean of the criterion's metric over those runs; absent without a
+  /// criterion or without such runs.
+  mean: Float?,
+}
+/// Computed in code from the attached pair's runs, never by a model. It is
+/// what the person's verdict is shown next to.
+type Evidence = {
+  scenario_id: String,
+  computed_at: Int,
+  baseline: EvidenceSide,
+  candidate: EvidenceSide,
+  computed_outcome: ValidationOutcome,
+  reason: String,
+}
+/// The person's judgment, kept with the criterion it was made against.
+type Verdict = {
+  outcome: ValidationOutcome,
+  rationale: String,
+  /// The non-regression controls of the plan that were checked.
+  controls_checked: String[],
+  by: String,
+  at: Int,
+  criterion_snapshot: Criterion?,
+}
+/// Everything people decided about one suggestion, in the `eval_suggestion`
+/// state scope. The title, component and patterns are copied from the
+/// suggestion so the row outlives the analysis's retention.
+type SuggestionReview = {
+  evaluation_id: String,
+  suggestion_index: Int,
+  title: String,
+  harness_component: String,
+  /// The scenario the suggestion's validation plan names.
+  scenario_id: String?,
+  /// `<rule_id>:<target>` of the diagnostics the suggestion's evidence
+  /// cites: what a validation counts and a release is judged by.
+  patterns: String[],
+  lifecycle: Lifecycle,
+  criterion: Criterion?,
+  run: ValidationRun?,
+  /// When the first execution this worker started for the suggestion began,
+  /// kept when a new start replaces `run`: results of it may have been seen.
+  first_run_at: Int?,
+  evidence: Evidence?,
+  verdict: Verdict?,
+  /// Replays of the decision point, oldest first: the base and the tested
+  /// changes.
+  reproductions: Reproduction[]?,
+}
+enum ReviewAction {
+  /// Move the suggestion to `status`.
+  SetLifecycle "set_lifecycle"
+  /// Register the criterion a validation is judged by, before its results.
+  SetCriterion "set_criterion"
+  /// Record the person's verdict.
+  SetVerdict "set_verdict"
+}
+/// Suggestions of one analysis by lifecycle status; a suggestion nobody acted
+/// on counts as `new`.
+type ReviewSummary = {
+  evaluation_id: String,
+  suggestions: Int,
+  new: Int,
+  accepted: Int,
+  in_progress: Int,
+  shipped: Int,
+  rejected: Int,
+  duplicate: Int,
+}
+type ReviewsResponse = {
+  /// The stored rows: suggestions somebody acted on or validated.
+  reviews: SuggestionReview[],
+  /// One per analysis that has suggestions, newest first.
+  summaries: ReviewSummary[],
+}
+/// One side of a validation, resolved to the commit the E2E would build.
+type ResolvedCommit = {
+  /// The full commit.
+  commit: String,
+  /// The first 12 characters of `commit`.
+  short: String,
+  /// A remote branch that holds the commit, as `git branch -r` names it
+  /// (`origin/feat`); the one named like the ref when several do.
+  branch: String,
+}
+/// What `eval::start-validation` answers to a `dry_run`: the commits both
+/// refs resolve to, every start check passed.
+type ValidationResolution = {
+  baseline: ResolvedCommit,
+  candidate: ResolvedCommit,
+  /// What a start would go ahead with but a person should know.
+  warnings: String[],
+}
+/// One pattern over a set of analyses.
+type RecurrencePattern = {
+  pattern: String,
+  /// Occurrences summed over the analyses.
+  occurrences: Int,
+  /// Analyses with at least one occurrence.
+  analyses_with: Int,
+  /// Occurrences per analysis; absent when there is no analysis.
+  per_analysis: Float?,
+}
+type RecurrenceWindow = {
+  /// Analyses whose collection finished and whose Harness version is known.
+  analyses: Int,
+  patterns: RecurrencePattern[],
+}
+/// Whether the suggestion's patterns came back: the analyses on Harness
+/// versions before the one that shipped it against the ones from it on.
+/// Analyses are kept 30 days, so the earlier window is bounded by retention.
+type RecurrenceResponse = {
+  evaluation_id: String,
+  suggestion_index: Int,
+  /// The version the suggestion shipped in, where the windows split.
+  version: String,
+  before: RecurrenceWindow,
+  from_version: RecurrenceWindow,
+  /// Analyses left out because they carry no (or no semantic) Harness
+  /// version.
+  without_version: Int,
+}
+/// How a suggestion is checked at the step where its behavior happened.
+type SuggestionCheck = {
+  /// The assistant entry where the behavior happened (`…_<step>_assistant`),
+  /// one of the suggestion's `evidence` entries.
+  decision_point: String,
+  signal: Signal,
+  /// The proposed change as edits of what the model saw before that step;
+  /// empty when it cannot be expressed as text.
+  change: ChangeEdit[]?,
+}
+/// How to recognize the behavior in one reply: exactly one of a rule computed
+/// in code or a yes/no question Jev answers about the reply.
+type Signal = {
+  rule: SignalRule?,
+  question: String?,
+}
+enum SignalRule {
+  /// The reply asks `engine::functions::info` only for contracts an earlier
+  /// result in the context already supplied.
+  ContractRediscovery "contract_rediscovery"
+  /// The reply repeats the last call that failed: same target, equal payload.
+  RepeatedErrorCall "repeated_error_call"
+}
+/// One edit of what the model saw. `target` is an entry id of the
+/// conversation before the decision point, or `system_prompt`. An edit either
+/// replaces `find` with `replace` in the target's text or removes the entry.
+type ChangeEdit = {
+  target: String,
+  find: String?,
+  replace: String?,
+  remove: Bool?,
+}
+/// The observed turn's record as the Harness stored it, which keeps only a
+/// session's latest turn.
+type TurnCapture = {
+  turn_id: String,
+  /// The Harness's `TurnOptions`, unmodified.
+  options: Json,
+  /// The whole `TurnRecord` as read when the evidence was captured (it
+  /// repeats `options`): what a later fork of the session needs, since the
+  /// Harness overwrites it with the next turn. Absent when it would have
+  /// taken the assets over their size limit (`record_omitted` says so) and
+  /// on analyses made before it was kept.
+  record: Json?,
+  /// Why `record` was not kept.
+  record_omitted: String?,
+  prompt_surface_digest: String?,
+  /// Tokens `pre_generate` hooks added at the turn's last step: above zero,
+  /// the system prompt the model saw is not stored anywhere.
+  hook_guidance_tokens: Int?,
+}
+enum ReproductionState {
+  Running "running"
+  Completed "completed"
+  Failed "failed"
+}
+enum ReproductionChangeKind {
+  /// The context as the model saw it.
+  None "none"
+  /// The suggestion's own `check.change`.
+  Proposed "proposed"
+  /// Edits a person wrote.
+  Custom "custom"
+}
+enum FidelityLevel {
+  /// The provider counts the rebuilt request like the original, up to a
+  /// fixed per-request overhead measured at the turn's first step.
+  Exact "exact"
+  Approximate "approximate"
+}
+/// How faithfully the request at the decision point was rebuilt.
+type Fidelity = {
+  level: FidelityLevel,
+  /// Input tokens of the original step: input + cache read + cache write.
+  recorded_tokens: Int?,
+  counted_tokens: Int?,
+  /// `provider` when the provider counted, else the estimator's name.
+  estimator: String?,
+  /// The unexplained difference over the recorded tokens.
+  off_ratio: Float?,
+  /// Why the rebuild is approximate; empty when exact.
+  reasons: String[]?,
+}
+/// One function call of a reply.
+type ReplyCall = {
+  /// The function called (through `agent_call` or directly).
+  target: String,
+  description: String?,
+  /// The payload as JSON text, cut at 600 characters.
+  payload: String,
+}
+type ReplyUsage = {
+  input_tokens: Int?,
+  output_tokens: Int?,
+  cache_read_tokens: Int?,
+  cache_write_tokens: Int?,
+  cost_usd: Float?,
+}
+/// One reply at the decision point: a sample, or the original step read the
+/// same way.
+type Reply = {
+  index: Int,
+  /// Whether the signal shows in this reply; null when Jev answered
+  /// unclear, the reply failed or it was not classified yet.
+  signal: Bool?,
+  calls: ReplyCall[],
+  /// The opening of the reply's reasoning and of its text, 400 characters each.
+  thinking: String,
+  text: String,
+  usage: ReplyUsage?,
+  duration_ms: Int?,
+  error: String?,
+}
+/// A replay of the decision point: N replies sampled from the rebuilt
+/// request, with or without a change. No function ever runs.
+type Reproduction = {
+  id: String,
+  change_kind: ReproductionChangeKind,
+  change: ChangeEdit[]?,
+  /// The decision point and signal this replay used.
+  check: SuggestionCheck,
+  model: String,
+  provider: String?,
+  /// Replies asked for, extensions included.
+  requested: Int,
+  state: ReproductionState,
+  /// `sampling` or `classifying` while running.
+  phase: String?,
+  samples: Reply[]?,
+  /// The original reply at the decision point, read the same way.
+  original: Reply?,
+  fidelity: Fidelity?,
+  /// Known cost of the samples; null while no reply reported one. Only a
+  /// lower bound while `cost_unknown_samples` is above zero. Jev's calls are
+  /// in tokens below, never priced.
+  cost_usd: Float?,
+  /// Samples without a reported cost, failed ones included (the provider
+  /// may have billed a request that never answered): unknown, not in
+  /// `cost_usd`, and never estimated.
+  cost_unknown_samples: Int?,
+  judge_input_tokens: Int?,
+  judge_output_tokens: Int?,
+  by: String,
+  started_at: Int,
+  updated_at: Int,
+  finished_at: Int?,
+  error: String?,
+}
+/// What a dry run reports before anything is spent.
+type ReproducePreview = {
+  fidelity: Fidelity,
+  original: Reply,
+  model: String,
+  provider: String?,
+  /// What the original step cost; null when the provider reported nothing.
+  step_cost_usd: Float?,
+  samples: Int,
+}
+type ReproduceResponse = {
+  preview: ReproducePreview?,
+  reproduction_id: String?,
+  review: SuggestionReview?,
+}
+
+/// How a turn of the Harness stands.
+enum TurnStatus {
+  Running "running"
+  AwaitingFunctions "awaiting_functions"
+  Completed "completed"
+  Cancelled "cancelled"
+  Failed "failed"
+}
+enum ThinkingLevel {
+  /// No reasoning at all; honoured only where the model advertises `supports_thinking_off` (elsewhere the provider falls back to its own lowest setting, or omits the parameter, and warns).
+  Off "off"
+  Minimal "minimal"
+  Low "low"
+  Medium "medium"
+  High "high"
+  Xhigh "xhigh"
+}
+/// Known accepted usage, never a billing estimate. Unreported counters or failure/cancellation make usage_complete false.
+type Stats = {
+  attempts: U64,
+  requests: U64,
+  questions: U64,
+  input_tokens: U64,
+  output_tokens: U64,
+  elapsed_ms: U64,
+  usage_complete: Bool,
+}
+
+const RECORD_SCHEMA_VERSION = 1
+const RULES_VERSION = "session-monitor-rules/1"
+const MAX_SUGGESTIONS = 3
+const MAX_CODE_REFS = 8
+
+fn is_over(s: EvalStatus): Bool = s == EvalStatus::Completed || s == EvalStatus::Failed || s == EvalStatus::Cancelled
+fn has_ended(s: TurnStatus): Bool = s == TurnStatus::Completed || s == TurnStatus::Cancelled || s == TurnStatus::Failed
+/// The pattern that an occurrence belongs to, and by which a release is judged. A target may itself contain colons.
+fn pattern_of(d: Diagnostic): String = "${d.rule_id}:${d.target}"
+fn no_counters(): AnalysisCounters = { sessions: 0, entries: 0, diagnostics: 0, suggestions: 0, rejected_suggestions: 0, validations: 0 }
+fn no_usage(): MonitorUsage = { judge_calls: 0, judge_input_tokens: 0, judge_output_tokens: 0, judge_usage_complete: false }
+/// The name that a value has on the wire.
+fn name_of(j: Json): String = j.string().or("")
+/// As it stands in the errors.
+fn in_title(j: Json): String {
+  const n = name_of(j).replace("_", "")
+  return "${n.slice(0, 1).upper()}${n.slice(1, n.len())}"
+}

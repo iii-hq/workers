@@ -1,0 +1,145 @@
+// What the catalog holds of each model, as its provider says it.
+
+/// "off" asks the provider not to reason at all, and holds only where the model says `supports_thinking_off`. "minimal" asks for
+/// the least it has, and needs only `thinking`. A model's `thinking_budgets` says what each level is in its own numbers.
+enum ThinkingLevel { Off "off", Minimal "minimal", Low "low", Medium "medium", High "high", Xhigh "xhigh" }
+
+/// A whole number that is not below zero.
+type Count = Int where it >= 0
+
+/// One provider-native reasoning effort advertised for a specific model.
+type ReasoningEffort = { effort: String, description: String?, .. }
+
+/// A faster inference route a model offers beyond its standard one.
+type SpeedTier = {
+  /// The value a caller sends as `speed` (`fast`).
+  speed: String,
+  /// What the tier trades, in the provider's words, shown beside the choice.
+  description: String?,
+  /// Per-MTok card billed when a request runs at this speed; absent when the provider does not know (cost then falls back to the model card).
+  pricing: Pricing?,
+  ..
+}
+
+/// A model's price card, USD per million tokens.
+type Pricing = {
+  input: Float?,
+  output: Float?,
+  cache_read: Float?,
+  cache_write: Float?,
+  /// The prices past a prompt size, lowest threshold first, for a model whose provider bills a long prompt on another card. The rates above are the card below the first tier's threshold. Absent when the model has one card. Published for readers; the router fills `cost_usd` from the rates above, and a provider that bills tiers reports its own `cost_usd`.
+  tiers: PriceTier[]?,
+  ..
+}
+
+/// The card a request is billed on once its prompt passes `above_prompt_tokens`, USD per million tokens like the base card. A rate left out is the base card's.
+type PriceTier = {
+  /// The prompt size (input, cache read and cache write tokens) past which this card applies.
+  above_prompt_tokens: Count,
+  input: Float?,
+  output: Float?,
+  cache_read: Float?,
+  cache_write: Float?,
+  ..
+}
+
+/// Speech to text (`stt`), through `router::transcribe`, or text to speech (`tts`), through `router::speak`.
+enum SpeechModality { Stt "stt", Tts "tts" }
+/// What a provider says a speech model is best at, among its own.
+enum SpeechTrait { Better "better", Faster "faster" }
+
+/// Facts about a speech model. Present only on models served through `router::transcribe` / `router::speak`; such models report `context_window` and `max_output_tokens` as 0.
+type SpeechModel = {
+  modality: SpeechModality,
+  /// BCP-47 tags of the languages the model handles; empty when the provider does not say.
+  languages: String[]?,
+  /// Realtime input (stt) or streamed audio output (tts) is available.
+  streaming: Bool?,
+  /// `better` or `faster`, on at most one model of a provider and modality each, so that a person picks between two words and not two ids. Absent when the provider does not say.
+  trait: SpeechTrait?,
+  ..
+}
+
+/// Model family: `chat` (default), `stt`, `tts`, or `any`.
+enum Modality { Chat "chat", Stt "stt", Tts "tts", Any "any" }
+
+type Budgets = { off: Count?, minimal: Count?, low: Count?, medium: Count?, high: Count?, xhigh: Count? }
+
+/// The capability record of a model.
+type Model = {
+  id: String,
+  provider: String,
+  display_name: String?,
+  context_window: Count,
+  max_output_tokens: Count,
+  input_limit: Count?,
+  supports_thinking: Bool?,
+  supports_xhigh: Bool?,
+  /// Whether `thinking_level: off` can switch the model's reasoning off. `true`: a native off switch exists. `false`: the model always reasons, or the provider has no switch. Absent: the provider does not know; consoles show the choice disabled.
+  supports_thinking_off: Bool?,
+  reasoning_efforts: ReasoningEffort[]?,
+  supports_tools: Bool?,
+  supports_vision: Bool?,
+  supports_cache: Bool?,
+  supports_structured_output: Bool?,
+  thinking_budgets: Budgets?,
+  pricing: Pricing?,
+  /// Faster inference routes beyond standard; absent/empty = standard only.
+  speeds: SpeedTier[]?,
+  /// Set on speech models only.
+  speech: SpeechModel?,
+  /// What the vendor documents this model takes, per route. Absent, unreadable, or a route, kind or transport not listed, is unknown: never read as support. What iii passes also depends on the provider build's declared mappings.
+  inputs: Json?,
+  ..
+}
+
+// ── what a vendor says a model takes
+
+enum Support { Yes "yes", No "no", Unknown "unknown" }
+enum EvidenceKind { VendorDoc "vendor_doc", VendorApi "vendor_api", Source "source" }
+type InputLimits = { max_bytes: Count?, max_seconds: Count?, max_pages: Count?, max_count: Count?, formats: String[]?, conditions: String[]?, .. }
+type ByTransport = { supported: Support, limits: InputLimits?, evidence: { kind: EvidenceKind, reference: String, read_at: String, .. }[]?, .. }
+type RouteInputs = { request_limits: InputLimits?, kinds: Map<String, Map<String, ByTransport>>?, .. }
+const INPUT_KINDS = ["text", "image", "audio", "video", "file"]
+const INPUT_TRANSPORTS = ["inline", "provider_file", "url", "tool_only"]
+
+/// The model as it is kept: without what this router cannot read of its inputs. A kind that came after it costs that part, and
+/// not the model.
+fn readable(given: Model): Model {
+  const m = Model { ..given, speech: given.speech.map(s => SpeechModel { ..s, streaming: Some(s.streaming.or(false)) }) }
+  const routes = m.inputs.then(i => i.read<Map<String, RouteInputs>>()) ?> { Some(r) => r, None => { return Model { ..m, inputs: None } } }
+  const known = routes.values().all(r => r.kinds.or(map()).entries().all(k => INPUT_KINDS.contains(k.key) && k.value.keys().all(t => INPUT_TRANSPORTS.contains(t))))
+  const kept: Json = routes
+  return Model { ..m, inputs: if known { Some(kept) } else { None } }
+}
+
+fn modality(m: Model): SpeechModality? = m.speech.map(s => s.modality)
+fn is_of(m: Model, want: Modality): Bool = want ?> {
+  Any => true
+  Chat => m.speech == None
+  Stt => modality(m) == Some(SpeechModality.Stt)
+  Tts => modality(m) == Some(SpeechModality.Tts)
+}
+/// A capability by its name. One that nobody knows is in no model.
+fn can(m: Model, capability: String): Bool = capability ?> {
+  "tools" => m.supports_tools == Some(true)
+  "vision" => m.supports_vision == Some(true)
+  "cache" => m.supports_cache == Some(true)
+  "structured_output" => m.supports_structured_output == Some(true)
+  "thinking" | "thinking:low" | "thinking:medium" | "thinking:high" => m.supports_thinking == Some(true)
+  "thinking:xhigh" => m.supports_xhigh == Some(true)
+  "stt" => is_of(m, Stt)
+  "tts" => is_of(m, Tts)
+  "streaming" => m.speech.then(s => s.streaming).or(false)
+  _ => false
+}
+
+fn plain_model(provider: String, id: String): Model = { id, provider, context_window: 1000, max_output_tokens: 100 }
+test "what a model takes is kept only as far as it can be read" {
+  const good: Json = { messages: { kinds: { image: { inline: { supported: "yes" } } } } }
+  expect readable(Model { ..plain_model("p", "m"), inputs: Some(good) }).inputs == Some(good)
+  const odd: Json = { messages: { kinds: { smell: { inline: { supported: "yes" } } } } }
+  expect readable(Model { ..plain_model("p", "m"), inputs: Some(odd) }).inputs == None
+  const worse: Json = { messages: { kinds: { image: { inline: { supported: "maybe" } } } } }
+  expect readable(Model { ..plain_model("p", "m"), inputs: Some(worse) }).inputs == None
+}

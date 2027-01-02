@@ -1,0 +1,48 @@
+// What a text names: tickets, pull requests and commits; and its tokens.
+
+/// Standards and zones (UTF-8, UTC-3) read like keys.
+const STANDARDS = [
+  "ADR", "AES", "BR", "COVID", "CRC", "CVE", "CWE", "ECMA", "EIP", "ERC", "ES", "FIPS", "GHSA", "GLM", "GMT", "GPT", "HTTP", "IE", "IEEE", "IPV", "ISO", "MD",
+  "PEP", "PG", "RFC", "RSA", "RUSTSEC", "SHA", "SQL", "SSL", "TLS", "UTC", "UTF", "WCAG",
+]
+/// The ticket keys that a text names (`KAN-158`), in order. `memory-consolidate` has the same rule, and both run
+/// `memory/tests/fixtures/ticket-key-cases.json`.
+fn ticket_keys(text: String): String[] = text.match_all(r"\b([A-Z]{2,10})-\d+\b").map(m => m.text).filter(k => !STANDARDS.contains(k.before("-")))
+const PULL = r"(?i)\b(?:pr|pull request)\s*#?\d+\b|#\d{2,5}\b"
+/// The pull requests that a text names (`PR 12`, `#1895`), by number.
+fn pull_requests(text: String): String[] = text.match_all(PULL).map(m => m.text.replace_match("[^0-9]", d => ""))
+/// Whether a text names something whose state ends with the work: a ticket, a pull request or a commit.
+fn names_work_item(text: String): Bool = !ticket_keys(text).is_empty() || text.matches(PULL) || text.match_all(r"\b[0-9a-f]{7,40}\b").any(m => is_commit(text, m.start, m.end))
+/// A colour (`#1e1e1e`) and a group of a UUID are none.
+fn is_commit(text: String, from: Int, to: Int): Bool {
+  const before = if from > 0 { text.slice(0, from).ends_with("#") || text.slice(0, from).ends_with("-") } else { false }
+  const hash = text.slice(from, to)
+  return !before && !text.slice(to, text.len()).starts_with("-") && hash.matches("[0-9]") && hash.matches("[a-f]")
+}
+
+/// Runs of letters and digits in small letters. Chinese, Japanese and Korean signs stand alone, and each two also as a pair.
+fn tokenize(text: String): String[] = text.match_all(r"[\p{Alphabetic}\p{N}]+").flat_map(m => in_run(m.text))
+fn in_run(run: String): String[] {
+  let out: String[] = []
+  for m in run.match_all(r"[\x{3040}-\x{30FF}\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{AC00}-\x{D7AF}\x{F900}-\x{FAFF}]+|[^\x{3040}-\x{30FF}\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{AC00}-\x{D7AF}\x{F900}-\x{FAFF}]+") {
+    if m.text.matches(r"^[^\x{3040}-\x{30FF}\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{AC00}-\x{D7AF}\x{F900}-\x{FAFF}]") { out.push(m.text.lower()); continue }
+    let last = ""
+    for c in m.text.chars() {
+      out.push(c)
+      if last != "" { out.push(last + c) }
+      last = c
+    }
+  }
+  return out
+}
+
+test "what names work" {
+  expect ticket_keys("O KAN-162 bloqueia; UTF-8, éKAN-4, UTC-3") == ["KAN-162"]
+  expect pull_requests("PR 12 and pull request #7, #1895") == ["12", "7", "1895"]
+  expect names_work_item("fixed in 0a1b2c3") && !names_work_item("colour #1e1e1e") && !names_work_item("id 1234567a-1b2c-4d5e-8f90-0123456789ab")
+  expect !names_work_item("call 1234567")
+}
+test "tokens" {
+  expect tokenize("Use Rust-2024, café!") == ["use", "rust", "2024", "café"]
+  expect tokenize("東京へ go") == ["東", "京", "東京", "へ", "京へ", "go"]
+}

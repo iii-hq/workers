@@ -1,0 +1,204 @@
+// Notes, as they are asked for: what people say about the screens, and the agent's answers.
+
+/// How long `canvas::notes::wait` waits at most.
+const LONGEST = 3600000
+
+type OneNote = { note: NoteView }
+/// A note that isn't sent, as it is shown.
+fn draft(c: Canvas, id: String): OneNote throws Refusal = note_views(c, c.file.notes, None).find(n => n.id == id) ?> { Some(n) => OneNote { note: n }, None => throw NotFound { why: "this note isn't there any more" } }
+
+/// Writes a note on a screen, at a place of it, or about the whole canvas. It waits with the others until canvas::notes::send. Notes are the person's: an agent writes one only when asked to.
+export fn write_note as "notes::add"(
+  canvas_id: String,
+  words: String,
+  /// The screen it is about. Missing: the whole canvas.
+  board: String?,
+  /// The place it points at, in fractions of the screen: 0.5 is the middle. Missing both: the whole screen.
+  x: Float?,
+  y: Float?,
+  /// The note whose question it answers. It takes that note's place.
+  reply_to: String?,
+  /// Up to 64 letters of the caller's own, new for each note. The same one within a day gets the first answer again, and writes nothing; with another note it is refused.
+  request_id: String?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): OneNote metadata { title: "Write a note on a screen" } throws Refusal {
+  const who = asking(session_id)?
+  const n = Note { id: "", board, x, y, words, by: by_of(who), at: 0, reply_to }
+  const asks: Json = n
+  const request = request_of(request_id, asks)?
+  using t = gate(canvas_id)? then t.give()
+  let c = open_canvas(canvas_id)?
+  // Many are remembered. Its words come with the request again.
+  const known = answered_before(c, "canvas::notes::add", request)?.then(a => a.read<OneNote>())
+  known ?> { Some(k) => { return OneNote { note: NoteView { ..k.note, words: words_of(words, "a note")? } } }, None => {} }
+  const made = add_note(mut c, n)?
+  const answer = draft(c, made.id)?
+  remember(mut c, "canvas::notes::add", request, OneNote { note: NoteView { ..answer.note, words: "" } })
+  keep(mut c)?
+  return answer
+}
+/// Changes the words of a note that wasn't sent, or where it points.
+export fn change_note as "notes::edit"(
+  canvas_id: String,
+  note: String,
+  words: String?,
+  /// Another place on its screen: both, in fractions of it.
+  x: Float?,
+  y: Float?,
+): OneNote metadata { title: "Change a note not sent yet" } throws Refusal {
+  const who = for_a_person("canvas::notes::edit")?
+  const moves = x != None || y != None
+  if !moves && words == None { throw Bad { why: "say what to change: `words`, or `x` and `y`" } }
+  using t = gate(canvas_id)? then t.give()
+  let c = open_canvas(canvas_id)?
+  const n = edit_note(mut c, note, n => Note { ..n, words: words.or(n.words), x: if moves { x } else { n.x }, y: if moves { y } else { n.y } })?
+  const answer = draft(c, n.id)?
+  keep(mut c)?
+  return answer
+}
+/// Removes a note that wasn't sent.
+export fn drop_note as "notes::remove"(canvas_id: String, note: String): {
+  /// The one that is gone.
+  note: String,
+  /// How many are left to send.
+  left: Int,
+} metadata { title: "Remove a note not sent yet" } throws Refusal {
+  const who = for_a_person("canvas::notes::remove")?
+  using t = gate(canvas_id)? then t.give()
+  let c = open_canvas(canvas_id)?
+  const n = remove_note(mut c, note)?
+  keep(mut c)?
+  return { note: n.id, left: c.file.notes.len() }
+}
+/// The notes not sent yet, or those of a round with their answers. It changes nothing: to begin work on them there is canvas::notes::read.
+export fn list_notes as "notes::list"(
+  canvas_id: String,
+  /// The notes of this round. Missing: the ones not sent yet.
+  round: U32?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): { notes: NoteView[] } metadata { title: "See the notes of a canvas" } throws Refusal {
+  const who = asking(session_id)?
+  using t = gate(canvas_id)? then t.give()
+  let c = look_canvas(canvas_id)?
+  if round == None { return { notes: note_views(c, c.file.notes, None) } }
+  const r = round_of(mut c, round.map(n => int(n)).or(0))?
+  return { notes: note_views(c, r.notes, Some(r)) }
+}
+
+type Sent_ = {
+  round: Int,
+  /// Notes in it.
+  count: Int,
+  /// There was nothing to send, and this is the batch that went a moment ago: the button was pressed twice.
+  nothing_new: Bool?,
+  /// The agent is still drawing the round before: this one is next.
+  next: Bool,
+  /// A conversation hears of them.
+  reaches: Bool,
+  why_not: String?,
+}
+/// How a batch stands with who is to hear of it.
+fn sent_as(c: Canvas, b: Batch, nothing_new: Bool): Sent_ {
+  const why_not = c.file.agent ?> {
+    Some(a) => if a.observer_id == None { Some("nothing tells its agent of notes: give it to another one") } else { None }
+    None => Some("no agent has this canvas: give it to one")
+  }
+  return Sent_ { round: b.round, count: b.count, nothing_new: only_true(nothing_new), next: drawing(c).map(r => r.n != b.round).or(false), reaches: why_not == None, why_not }
+}
+/// Sends all the notes of a canvas as one round, and tells its agent. With `round`, tells it once more of a round nobody read.
+export fn send_all as "notes::send"(
+  canvas_id: String,
+  /// Tells the agent once more of this round, which nobody read.
+  round: U32?,
+  /// Up to 64 letters of the caller's own, new for each batch. The same one within a day gets the first answer again, and sends nothing; for another `round` it is refused.
+  request_id: String?,
+): Sent_ metadata { title: "Send every note to the agent" } throws Refusal {
+  const who = for_a_person("canvas::notes::send")?
+  const asks: Json = round
+  const request = request_of(request_id, asks)?
+  using t = gate(canvas_id)? then t.give()
+  let c = open_canvas(canvas_id)?
+  const known = answered_before(c, "canvas::notes::send", request)?.then(a => a.read<Sent_>())
+  known ?> { Some(k) => { return k }, None => {} }
+  const answer = send_once(mut c, round.map(n => int(n)), request.map(r => r.id))?
+  remember(mut c, "canvas::notes::send", request, answer)
+  keep(mut c)?
+  return answer
+}
+fn send_once(mut c: Canvas, round: Int?, request: String?): Sent_ throws Refusal {
+  const went = if request == None { None } else { sent_by(mut c, request.or(""))? }
+  went ?> { Some(b) => { return sent_as(c, b, false) }, None => {} }
+  const before = if c.file.notes.is_empty() && round == None { just_sent(mut c)? } else { None }
+  before ?> { Some(b) => { return sent_as(c, b, true) }, None => {} }
+  const now = send_notes(mut c, round, request)?
+  return sent_as(c, now, false)
+}
+
+type AnswerOne = {
+  note: String,
+  /// What you did about it, in one plain line: "The total stays in view now".
+  text: String?,
+  /// What you need to know, alone or beside `text`: the note then waits for the person.
+  question: String?,
+}
+/// Tells the person what you did about each note, in one plain line, asks what you need to know, or both.
+export fn answer_all as "notes::answer"(
+  canvas_id: String,
+  answers: AnswerOne[],
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): {
+  /// Notes of the round that still have no answer.
+  left: String[],
+  /// What to do now that none is left.
+  next: String?,
+} metadata { title: "Answer the notes" } throws Refusal {
+  const who = asking(session_id)?
+  if answers.is_empty() { throw Bad { why: "give in `answers` at least one" } }
+  using t = gate(canvas_id)? then t.give()
+  let c = open_canvas(canvas_id)?
+  may_draw(mut c, who.session)?
+  for a in answers { const n = answer_note(mut c, a.note, a.text, a.question)? }
+  const on = drawing(c)
+  const left = on.map(r => unanswered(r).map(n => n.id)).or([])
+  keep(mut c)?
+  return { left, next: if on != None && left.is_empty() { Some("Every note has an answer. End the round: canvas::rounds::finish, with a `title` and a `summary`.") } else { None } }
+}
+
+type Waited = {
+  /// Notes are there: canvas::notes::read. false: the time ran out, and calling again goes on waiting.
+  came: Bool,
+  round: Int?,
+  count: Int?,
+  title: String,
+}
+fn whether_notes_came(id: String): Waited throws Refusal {
+  using t = gate(id)? then t.give()
+  const c = look_canvas(id)?
+  // What waits behind a round being drawn is told when that ends.
+  const r = waiting(c).filter(r => drawing(c) == None)
+  return Waited { came: r != None, round: r.map(r => r.n), count: r.map(r => r.notes.len()), title: c.file.title }
+}
+/// Returns when the person sends notes. Only for an agent outside iii whose conversation nothing can reach (`notes.reach_you` false): run it in the background.
+export fn wait_for_notes as "notes::wait"(
+  canvas_id: String,
+  /// 5 minutes; an hour at most.
+  timeout_ms: U64?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): Waited metadata { title: "Wait for the next notes" } throws Refusal {
+  const who = asking(session_id)?
+  const ends = uptime() + min(timeout_ms.map(n => int(n)).or(300000), LONGEST)
+  while true {
+    // Counted from before the look: nothing falls between the two.
+    const before = Stirred.get(canvas_id).or(0)
+    const now_ = whether_notes_came(canvas_id)?
+    if now_.came { return now_ }
+    // Also every minute: a round ends by itself.
+    const until = min(ends, uptime() + MINUTE)
+    while uptime() < until && Stirred.get(canvas_id).or(0) == before { sleep(200) }
+    if uptime() >= ends && Stirred.get(canvas_id).or(0) == before { return now_ }
+  }
+}

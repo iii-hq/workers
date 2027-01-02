@@ -1,0 +1,166 @@
+// The limit of tokens and dollars of a run. Every session of it joins one ledger of the harness, `wf:<run id>`, which the harness
+// asks before each answer of a model, those of sub-agents too. A run with an objective joins `wfo:<objective>` instead: all runs
+// of the objective share it, and it stays when a run is deleted.
+
+const EXCEEDED_CODE = "harness.budget_exceeded"
+/// Starts the error of a node that the limit stopped.
+const EXCEEDED = "run budget exceeded: "
+/// What a node of a run with a limit never calls: a run or a session of its own would spend beside the ledger, and only a person
+/// lifts a limit.
+const NEVER_WITH_BUDGET = ["workflow::start", "harness::send", "workflow::objective::raise"]
+
+type RunBudget = { max_total_tokens: Int?, max_cost_usd: Float?, objective: String?, max_parallel: Int? }
+/// Tokens of the run's ledger, as `harness::budget::get` reports them.
+type TokenAmounts = {
+  /// The limit; `null` without `max_total_tokens`.
+  total: Int??,
+  used: Int,
+  /// Held by generations in flight: each reserves its worst case.
+  reserved: Int,
+  /// `total - used - reserved`, at least 0; `null` without a limit.
+  remaining: Int??,
+}
+/// US dollars of the run's ledger, as `harness::budget::get` reports them.
+type CostAmounts = {
+  /// The limit; `null` without `max_cost_usd`.
+  total: Float??,
+  used: Float,
+  /// Held by generations in flight: each reserves its worst case.
+  reserved: Float,
+  /// `total - used - reserved`, at least 0; `null` without a limit.
+  remaining: Float??,
+}
+/// The worst case charged for generations a harness restart cut off or whose settle failed, already inside `used`. Objective ledgers only.
+type StrandedAmounts = { tokens: Int, cost_usd: Float }
+/// What `harness::budget::get` answers.
+type Ledger = { tokens: TokenAmounts, cost_usd: CostAmounts, stranded: StrandedAmounts?, max_parallel: Int?, open: Int?, .. }
+/// `workflow::status` `budget`: the run's limits and its ledger.
+type BudgetStatus = {
+  /// The objective the run joined; omitted for a run's own budget.
+  objective: String?,
+  /// With an objective, its ledger's limits once read: a raise shows here.
+  max_total_tokens: Int?,
+  max_cost_usd: Float?,
+  /// Omitted before the first node send, or when the ledger read failed.
+  tokens: TokenAmounts?,
+  /// Omitted with `tokens`.
+  cost_usd: CostAmounts?,
+  /// With an objective: what harness restarts charged, inside `used`.
+  stranded: StrandedAmounts?,
+  /// With an objective: generations in flight at once across its runs.
+  max_parallel: Int?,
+  /// With an objective, once its ledger is read: generations in flight now.
+  open: Int?,
+}
+
+fn objective_ledger(objective: String): String = "wfo:${objective}"
+fn ledger_id(r: Run): String = r.budget.then(b => b.objective).map(o => objective_ledger(o)).or("wf:${r.run_id}")
+fn is_objective(s: String): Bool = s.matches(r"^[A-Za-z0-9._:-]{1,100}$")
+fn bad_objective(s: String): String {
+  const quoted: Json = s
+  return "`objective` must be 1 to 100 characters of A-Z, a-z, 0-9, `.`, `_`, `:` and `-`, not ${quoted.text()}"
+}
+/// The harness keeps dollars in millionths.
+fn micros(usd: Float): Int = int((usd * 1000000.0).round())
+
+/// Checks a start that names an objective against its ledger, and gives the run the limits of it.
+fn join_ledger(b: RunBudget, ledger: Ledger?): RunBudget throws Trouble {
+  const objective = b.objective.or("")
+  const l = ledger ?> {
+    Some(l) => l
+    None => {
+      if b.max_total_tokens == None && b.max_cost_usd == None && b.max_parallel == None { throw Invalid { why: "objective `${objective}` has no budget yet: its first run needs max_total_tokens, max_cost_usd or max_parallel" } }
+      return b
+    }
+  }
+  const tokens = l.tokens.total.or(None)
+  const dollars = l.cost_usd.total.or(None)
+  const other_tokens = b.max_total_tokens != None && b.max_total_tokens != tokens
+  const other_cost = b.max_cost_usd.map(d => Some(int((d * 1000000.0).floor())) != dollars.map(t => micros(t))).or(false)
+  const other_parallel = b.max_parallel != None && b.max_parallel != l.max_parallel
+  if other_tokens || other_cost || other_parallel {
+    const limits = [tokens.map(t => "max_total_tokens ${t}"), dollars.map(d => "max_cost_usd ${d}"), l.max_parallel.map(p => "max_parallel ${p}")].compact()
+    const used = [tokens.map(t => "${l.tokens.used} tokens"), dollars.map(d => "$${l.cost_usd.used}")].compact()
+    const spent = if used.is_empty() { "" } else { ", ${used.join(" and ")} used" }
+    throw Invalid { why: "objective `${objective}` has a budget of ${limits.join(" and ")}${spent}; a start cannot change it: omit the limits, or raise it with workflow::objective::raise" }
+  }
+  if tokens != None && l.tokens.remaining.or(None) == Some(0) {
+    const held = if l.tokens.reserved > 0 { ", ${l.tokens.reserved} reserved" } else { "" }
+    throw Invalid { why: "objective `${objective}` is spent: ${l.tokens.used} of ${tokens.or(0)} tokens used${held}" }
+  }
+  if dollars != None && l.cost_usd.remaining.or(None).map(d => d <= 0.0).or(false) {
+    const held = if l.cost_usd.reserved > 0.0 { ", $${l.cost_usd.reserved} reserved" } else { "" }
+    throw Invalid { why: "objective `${objective}` is spent: $${l.cost_usd.used} of $${dollars.or(0.0)} used${held}" }
+  }
+  // Half a millionth more: what the harness reports can come out one below what it keeps, and it refuses other limits.
+  const same_dollars = if b.max_cost_usd != None { b.max_cost_usd } else { dollars.map(d => (float(micros(d)) + 0.5) / 1000000.0) }
+  return RunBudget { ..b, max_total_tokens: tokens, max_parallel: l.max_parallel, max_cost_usd: same_dollars }
+}
+/// The first node that the limit stopped.
+type Stopped = { uid: String, error: String }
+fn stopped_by_budget(r: Run): Stopped? {
+  if r.budget == None { return None }
+  return r.nodes.entries().filter(e => e.value.state == NodeState.Failed && e.value.result_error.map(x => x.starts_with(EXCEEDED)).or(false)).first().map(e => Stopped { uid: e.key, error: e.value.result_error.or("") })
+}
+
+fn ledger_of(id: String): Ledger? throws Trouble = call("harness::budget::get", { id }) with { timeout: 5000 } ?> {
+  Ok(v) => if v == null { None } else { v.read<Ledger>() ?> { Some(l) => Some(l), None => throw CallFailed { why: v.misread<Ledger>().or("no ledger") } } }
+  Err(e) => throw CallFailed { why: e.message }
+}
+/// None also when it can't be read.
+fn read_ledger(r: Run): Ledger? = ledger_of(r.ledger_id()) ?> {
+  Ok(l) => l
+  Err(e) => {
+    log.warn("harness::budget::get failed", { id: r.ledger_id(), error: e.message })
+    return None
+  }
+}
+/// Why the run ended, when the limit ended it: the limits, what was used, and what the node said.
+fn budget_error(r: Run): String? {
+  const s = r.stopped_by_budget()?
+  return Some(budget_text(r.budget?, r.read_ledger(), s))
+}
+fn budget_text(b: RunBudget, ledger: Ledger?, s: Stopped): String {
+  const raised = if b.objective != None { ledger } else { None }
+  const tokens = raised ?> { Some(l) => l.tokens.total.or(None), None => b.max_total_tokens }
+  const dollars = raised ?> { Some(l) => l.cost_usd.total.or(None), None => b.max_cost_usd }
+  const limits = [
+    tokens.map(t => "max_total_tokens ${t}${ledger.map(l => " (used ${l.tokens.used})").or("")}"),
+    dollars.map(d => "max_cost_usd ${d}${ledger.map(l => " (used ${l.cost_usd.used})").or("")}"),
+  ].compact()
+  return "${EXCEEDED}${limits.join(", ")}; node '${s.uid}': ${s.error.after(EXCEEDED)}"
+}
+/// Refuses a run with a limit on a harness that would not hold it: an older one drops what it does not know.
+fn check_budgets(objective: Bool): Unit throws Trouble {
+  call("harness::budget::delete", { id: "wf:probe" }) with { timeout: patience() } ?> {
+    Ok(v) => {}
+    Err(e) => throw Invalid { why: "this run has a budget, but the harness refused or lacks budget ledgers (${e.message}): update the harness worker, or drop max_total_tokens and max_cost_usd" }
+  }
+  if !objective { return }
+  // That ledger was deleted a moment ago, so this raises nothing.
+  call("harness::budget::raise", { id: "wf:probe", max_total_tokens: 1 }) with { timeout: patience() } ?> {
+    Ok(v) => {}
+    Err(e) => throw Invalid { why: "this run names an objective, but the harness refused or lacks harness::budget::raise (${e.message}): update the harness worker, or drop `objective`" }
+  }
+}
+fn delete_ledger(r: Run): Unit throws Trouble {
+  if r.budget.then(b => b.objective) != None { return }
+  call("harness::budget::delete", { id: r.ledger_id() }) with { timeout: patience() } ?> { Ok(v) => {}, Err(e) => throw CallFailed { why: "harness::budget::delete: ${e.message}" } }
+}
+/// The limits of an objective are those of its ledger, raised since the run started or not.
+fn budget_status(b: RunBudget, ledger: Ledger?): BudgetStatus {
+  const own = BudgetStatus { objective: b.objective, max_total_tokens: b.max_total_tokens, max_cost_usd: b.max_cost_usd }
+  const l = ledger ?> { Some(l) => l, None => { return BudgetStatus { ..own, max_parallel: b.max_parallel } } }
+  const read = BudgetStatus { ..own, tokens: l.tokens, cost_usd: l.cost_usd }
+  if b.objective == None { return read }
+  return BudgetStatus { ..read, max_total_tokens: l.tokens.total.or(None), max_cost_usd: l.cost_usd.total.or(None), stranded: l.stranded, max_parallel: l.max_parallel, open: l.open }
+}
+
+test "a start takes the limits of its objective, and can't change them" {
+  const l = Ledger { tokens: { total: Some(Some(100)), used: 40, reserved: 0, remaining: Some(Some(60)) }, cost_usd: { total: Some(None), used: 0.5, reserved: 0.0, remaining: Some(None) } }
+  const b = RunBudget { objective: "o" }
+  expect join_ledger(b, l).max_total_tokens == Some(100)
+  expect join_ledger(b, None) throws Invalid
+  expect join_ledger(RunBudget { ..b, max_total_tokens: 7 }, l) throws Invalid
+  expect join_ledger(b, Ledger { ..l, tokens: { ..l.tokens, remaining: Some(Some(0)) } }) throws Invalid
+}

@@ -1,0 +1,126 @@
+// agy's models. It lists one id for each model and effort, `gemini-4-neon-high`; here they are one model with its efforts, as
+// in agy's own switcher.
+
+const DEFAULT = "default"
+const MOST_TOKENS = 64000
+/// What agy adds to each prompt, its own instructions and tools: 11 to 19 thousand tokens, as measured with a prompt of one
+/// word.
+const ADDED_BY_AGY = 20000
+const EFFORTS = ["low", "medium", "high", "xhigh"]
+const WITH_EFFORT = r"^(?<family>.+)-(?<effort>low|medium|high|xhigh)$"
+
+type Family = { id: String, label: String, efforts: String[] }
+type Listed = { id: String, label: String }
+/// The lines of `agy models` that are an id, a tab and a name.
+fn rows_of(out: String): Listed[] {
+  let rows: Listed[] = []
+  for line in out.split("\n") {
+    const p = line.split("\t").map(x => x.trim())
+    if p.len() < 2 || p[0] == "" || p[1] == "" || rows.any(r => r.id == p[0]) { continue }
+    rows.push({ id: p[0], label: p[1] })
+  }
+  return rows
+}
+fn families_of(rows: Listed[]): Family[] {
+  let all: Family[] = []
+  for r in rows {
+    const m = r.id.find_match(WITH_EFFORT)
+    const id = m.then(x => x.family).or(r.id)
+    const at = all.find_index(f => f.id == id) ?> {
+      Some(i) => i
+      None => {
+        all.push({ id, label: r.label.replace_match(r"(?i)\s*\((low|medium|high|xhigh)\)\s*$", ""), efforts: [] })
+        all.len() - 1
+      }
+    }
+    m.then(x => x.effort) ?> { Some(e) => { all[at].efforts.push(e) }, None => {} }
+  }
+  return all.map(f => Family { ..f, efforts: EFFORTS.filter(e => f.efforts.contains(e)) })
+}
+/// What agy tells of it while it runs (1.5.18). `agy models` does not say, so the name decides, and one that nobody knows gets
+/// the smallest.
+fn window_of(id: String): Int = if id.starts_with("gemini") { 1048576 } else if id.starts_with("claude") { 1000000 } else { 131072 }
+
+/// agy's own id for a family and how much it should think. An id with an effort in it is agy's already.
+fn agy_model(model: String, level: Level?, all: Family[]): String {
+  const has = all.find(f => f.id == model).map(f => f.efforts).or([])
+  if has.is_empty() { return model }
+  const wanted = level.map(l => l ?> { Off | Minimal | Low => "low", Medium => "medium", High => "high", Xhigh => "xhigh" })
+  // Without one, or with one that it lacks: agy's own switcher starts at high.
+  const effort = wanted.filter(w => has.contains(w)).or(["high", "medium", "low", "xhigh"].find(e => has.contains(e)).or("high"))
+  return "${model}-${effort}"
+}
+/// The router's id without `antigravity/` in front.
+fn own_id(model: String): String {
+  const id = if model.starts_with("${PROVIDER}/") { model.slice(PROVIDER.len() + 1, model.len()) } else { model }
+  return if id == "" { DEFAULT } else { id }
+}
+
+/// The models of the last listing that went well, and the agy that listed them.
+resource Families = memory<{ bin: String, all: Family[] }>() aside
+fn list_models(at: String): Family[] throws AgyError {
+  const all = families_of(rows_of(agy_says(at, ["models"], 30000)))
+  // Somebody can have chosen another agy meanwhile.
+  if bin() == at { Families.set("", { bin: at, all }) }
+  return all
+}
+
+// ── as the router has them
+
+type Model = {
+  id: String,
+  provider: String,
+  display_name: String,
+  context_window: Int,
+  max_output_tokens: Int,
+  input_limit: Int,
+  supports_thinking: Bool,
+  supports_xhigh: Bool?,
+  supports_thinking_off: Bool?,
+  reasoning_efforts: { effort: String }[]?,
+  supports_tools: Bool,
+  supports_vision: Bool,
+  supports_cache: Bool,
+  supports_structured_output: Bool,
+}
+fn model_of(f: Family, window: Int): Model {
+  const thinks = !f.efforts.is_empty()
+  return {
+    id: "${PROVIDER}/${f.id}",
+    provider: PROVIDER,
+    display_name: f.label,
+    context_window: window,
+    max_output_tokens: MOST_TOKENS,
+    input_limit: max(window - MOST_TOKENS - ADDED_BY_AGY, 0),
+    supports_thinking: thinks,
+    supports_xhigh: if thinks { Some(f.efforts.contains("xhigh")) } else { None },
+    supports_thinking_off: if thinks { Some(false) } else { None },
+    reasoning_efforts: if thinks { Some(f.efforts.map(effort => ({ effort }))) } else { None },
+    supports_tools: true,
+    // gpt-oss reads only text, and agy drops a picture for it without a word.
+    supports_vision: !f.id.starts_with("gpt-oss"),
+    supports_cache: false,
+    supports_structured_output: false,
+  }
+}
+/// The model that agy itself is set to comes first. A new session of agy starts on a Gemini.
+fn catalog(all: Family[]): Model[] =
+  [model_of({ id: DEFAULT, label: "${NAME}: default model", efforts: [] }, window_of("gemini"))].concat(all.filter(f => f.id != DEFAULT).map(f => model_of(f, window_of(f.id))))
+
+const ROWS = "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-pro-orchestrator-neon\tOrchestrator (Neon)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n\n"
+test "the efforts of a model are one family, as in agy's own switcher" {
+  const all = families_of(rows_of(ROWS))
+  expect all == [
+    Family { id: "gemini-4-neon", label: "Gemini 4 Neon", efforts: ["low", "high", "xhigh"] },
+    Family { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)", efforts: [] },
+    Family { id: "gpt-oss-120b", label: "GPT-OSS 120B", efforts: ["medium"] },
+  ]
+  const c = catalog(all)
+  expect c.map(m => m.supports_vision) == [true, true, true, false] && c[0].id == "antigravity/default" && c[3].input_limit == 131072 - 84000
+}
+test "a level picks agy's own id" {
+  const all = families_of(rows_of(ROWS))
+  expect agy_model("gemini-4-neon", Some(Xhigh), all) == "gemini-4-neon-xhigh" && agy_model("gemini-4-neon", Some(Minimal), all) == "gemini-4-neon-low"
+  expect agy_model("gemini-4-neon", None, all) == "gemini-4-neon-high" && agy_model("gpt-oss-120b", Some(High), all) == "gpt-oss-120b-medium"
+  expect agy_model("gemini-4-neon-low", Some(High), all) == "gemini-4-neon-low" && agy_model(own_id("antigravity/"), Some(High), all) == "default"
+}

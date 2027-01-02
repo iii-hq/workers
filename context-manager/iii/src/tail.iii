@@ -1,0 +1,126 @@
+// Where a summary ends, and what is kept word by word begins. A call and its result are always on the same side, so the
+// kept part only starts at a message of a person or of the model.
+
+/// The first message that is kept. None: nothing is, so the summary is of everything. 0: everything is.
+type Cut = Int?
+type Turn = { start: Int, end: Int }
+
+fn head_len(cut: Cut, messages: Message[]): Int = cut.or(messages.len())
+fn is_safe(m: Message): Bool = m.role == Assistant || is_asked(m)
+fn latest_safe(messages: Message[]): Int? {
+  for i in 1..messages.len() {
+    const at = messages.len() - i
+    if is_safe(messages[at]) { return Some(at) }
+  }
+  return None
+}
+/// `notices` are the messages of the role `user` that nobody sent. They go on with the turn that they are in.
+fn turns_of(messages: Message[], notices: Int[]): Turn[] {
+  const starts = messages.indexed().filter(m => m.value.role == User && !notices.contains(m.index)).map(m => m.index)
+  return starts.indexed().map(s => { start: s.value, end: starts.get(s.index + 1).or(messages.len()) })
+}
+/// `sums[i]`: the tokens of all before `i`.
+fn sums_of(sizes: Int[]): Int[] {
+  let sums = [0]
+  let sum = 0
+  for s in sizes {
+    sum += s
+    sums.push(sum)
+  }
+  return sums
+}
+
+/// Keeps the newest `turns` turns as far as they fit in `budget`. A kept part above `ceiling`, the most that the caller has
+/// room for, is chosen again as if the notices began turns.
+fn kept_from(messages: Message[], sizes: Int[], budget: Int, turns: Int, notices: Int[], ceiling: Int): Cut {
+  const sent = turns_of(messages, notices)
+  if !notices.is_empty() && !sent.is_empty() {
+    const cut = cut_among(messages, sizes, budget, turns, sent)
+    const tail = sizes.skip(head_len(cut, messages)).sum()
+    if tail <= ceiling && (tail <= budget || sent.any(t => cut == Some(t.start))) { return cut }
+  }
+  return cut_among(messages, sizes, budget, turns, turns_of(messages, []))
+}
+fn cut_among(messages: Message[], sizes: Int[], budget: Int, turns: Int, all: Turn[]): Cut {
+  if turns == 0 { return None }
+  const sums = sums_of(sizes)
+  // Without any question this is the middle of a turn that an earlier summary cut.
+  if all.is_empty() { return Some(part_of(messages, sums, { start: 0, end: messages.len() }, budget).or(latest_safe(messages).or(0))) }
+  let total = 0
+  let keep: Int? = None
+  for t in all.skip(less(all.len(), turns)).reverse() {
+    const size = sums[t.end] - sums[t.start]
+    if total + size > budget {
+      const part = part_of(messages, sums, t, budget - total)
+      if part != None { keep = part }
+      break
+    }
+    total += size
+    // One that carries results only counts: an older turn has to hold it.
+    if is_safe(messages[t.start]) { keep = Some(t.start) }
+  }
+  if keep != None { return keep }
+  // Nothing fits. Providers refuse a conversation without messages, so a part that is a little too large is better.
+  const whole = all.reverse().find(t => t.start > 0 && is_safe(messages[t.start]))
+  return Some(whole.map(t => t.start).or(latest_safe(messages).or(0)))
+}
+/// The largest end of a turn that fits.
+fn part_of(messages: Message[], sums: Int[], t: Turn, budget: Int): Int? {
+  if budget <= 0 { return None }
+  for at in t.start + 1..t.end {
+    if is_safe(messages[at]) && sums[t.end] - sums[at] <= budget { return Some(at) }
+  }
+  return None
+}
+/// Cuts deeper until what is kept fits, for a person who asked for room: a whole turn alone can be too large.
+fn fitted(messages: Message[], sizes: Int[], cut: Cut, ceiling: Int): Cut {
+  const start = cut ?> { Some(at) => at, None => { return None } }
+  const sums = sums_of(sizes)
+  const total = sums[messages.len()]
+  if total - sums[start] <= ceiling { return cut }
+  for at in start + 1..messages.len() {
+    if is_safe(messages[at]) && total - sums[at] <= ceiling { return Some(at) }
+  }
+  return Some(latest_safe(messages).filter(at => at > start).or(start))
+}
+
+fn talk(roles: String): Message[] = roles.chars().map(c => c ?> {
+  "u" => says(User, "q")
+  "a" => says(Assistant, "a")
+  // A message of a person that carries results.
+  "i" => Message { ..says(User, ""), content: [Result { function_call_id: "c", content: [], is_error: None }] }
+  _ => says(FunctionResult, "r")
+})
+fn cut_of(roles: String, budget: Int, turns: Int = 2, notices: Int[] = [], ceiling: Int = 1000): Cut = kept_from(talk(roles), talk(roles).map(_ => 10), budget, turns, notices, ceiling)
+test "whole turns are kept as far as they fit" {
+  expect cut_of("uauaua", 40) == Some(2)
+  expect cut_of("uauaua", 100, 0) == None
+  expect cut_of("uaua", 100) == Some(0)
+  // Only a part of the last turn fits, and it does not begin with a result.
+  expect cut_of("uauarar", 30) == Some(5)
+  // Nothing fits, and something is kept all the same.
+  expect cut_of("uauararr", 25) == Some(2)
+  expect cut_of("uaua", 5) == Some(2)
+  expect cut_of("uarar", 5) == Some(3)
+  expect cut_of("u", 5) == Some(0)
+  // No question at all.
+  expect cut_of("arar", 25) == Some(2)
+  expect cut_of("arar", 5) == Some(2)
+  // The second question carries a result, so it stays with the turn before it.
+  expect cut_of("uaia", 20) == Some(3)
+  expect cut_of("uaia", 40) == Some(0)
+}
+test "a notice does not begin a turn" {
+  expect cut_of("uauaua", 40, 1, [4]) == Some(2)
+  expect cut_of("uauaua", 20, 1) == Some(4)
+  // Too large to keep with the question before it.
+  expect cut_of("uauaua", 40, 1, [4], 30) == Some(4)
+}
+test "room that a person asked for is made inside of a turn" {
+  const t = talk("uauarar")
+  const sizes = t.map(_ => 10)
+  expect fitted(t, sizes, Some(2), 30) == Some(5)
+  expect fitted(t, sizes, Some(2), 5) == Some(5)
+  expect fitted(t, sizes, Some(2), 50) == Some(2)
+  expect fitted(t, sizes, None, 5) == None
+}

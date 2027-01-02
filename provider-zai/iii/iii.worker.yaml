@@ -1,0 +1,14 @@
+iii: v1
+name: provider-zai
+language: iii
+edition: 1
+functions: provider::zai
+license: Apache-2.0
+tags: [llm, zai, glm, chat-completions, provider]
+description: Z.AI Chat Completions provider worker; implements provider::zai::stream and provider::zai::refresh_models behind llm-router.
+scripts:
+  build: iiic build .
+  start: ./build/provider-zai
+dependencies:
+  state: "latest"
+  llm-router: "latest"

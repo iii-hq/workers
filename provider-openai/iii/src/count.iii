@@ -1,0 +1,73 @@
+// How many tokens a prompt has, as OpenAI meters it. No model runs for it, and it costs nothing.
+
+/// Who asks gives up after ten seconds, and then the count made here would come too late.
+const METERING = 5000
+
+/// Count prompt tokens for {model, system_prompt?, tools?, messages, response_format?} with OpenAI's Responses input_tokens route, falling back to the local tiktoken tokenizers on Chat Completions endpoints or when that route fails; never runs the model and costs nothing.
+export fn count_tokens(
+  /// Model id the prompt targets. The metering route takes it as is; the tiktoken fallback selects its tokenizer from it (o200k_base for gpt-4o/gpt-5/o-series and anything unknown-modern, cl100k_base for gpt-3.5 and non-o gpt-4 families).
+  model: String,
+  /// System prompt counted as its own wire message when present.
+  system_prompt: String?,
+  /// Function invocation schemas; each serialized schema counts toward the total.
+  tools: Callable[]?,
+  /// Wire agent messages, the same shape `provider::openai::stream` accepts. Must be non-empty.
+  messages: Message[],
+  /// Structured-output format the turn sends; its schema is part of the billed prompt.
+  response_format: ReplyAs?,
+  ..
+): {
+  model: String,
+  /// Prompt tokens for the assembled request.
+  tokens: Int,
+  /// `metered` when OpenAI's input_tokens route counted the request, `tiktoken` when the local tokenizer estimated it.
+  estimator: String,
+} metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad CountTokensRequest: ${why}" }, None => {} }
+  if messages.is_empty() { throw NotDone { why: "invalid_input: messages must not be empty" } }
+  const prompt = system_prompt.or("")
+  const all = tools.or([])
+  metered(model, count_body(model, prompt, all, messages, response_format)) ?> { Some(tokens) => { return { model, tokens, estimator: "metered" } }, None => {} }
+  const c = counted(prompt, all, messages)
+  const format = response_format.map(r => chat_format(r).text()) ?> { Some(f) => [f], None => [] }
+  return { model, tokens: tokens_of(model, c.rows.concat(c.schemas).concat(format)) + framing(c), estimator: "tiktoken" }
+}
+/// What the stream sends, without what this route refuses or what would touch the cache.
+fn count_body(model: String, prompt: String, tools: Callable[], messages: Message[], format: ReplyAs?): Json =
+  ResponsesBody { model, input: input_of(messages, prompt), tools: responses_tools(tools), text: format.map(responses_format) }
+/// Its count, or None when nobody here meters.
+fn metered(model: String, body: Json): Int? {
+  const a = known_access() ?> { Ok(a) => a, Err(_) => { return None } }
+  if !is_responses(a.url) { return None }
+  const reply = posted(metering_of(a.url), headers_for(a), body, METERING) ?> {
+    Ok(r) => r
+    Err(e) => {
+      if e.message.contains("provider/upstream_status: 401") || e.message.contains("provider/upstream_status: 403") { forget_resolved() }
+      log.warn("openai input_tokens failed; counting locally", { error: e.message })
+      return None
+    }
+  }
+  const n = reply.get("input_tokens").then(n => n.int()).filter(n => n >= 0)
+  if n == None { log.warn("openai input_tokens failed; counting locally", { error: "no count in ${start_of(reply.text(), 300)}" }) }
+  return n
+}
+fn known_access(): Access throws Refusal | NoAccess = access(resolved(), None)
+/// What is asked of the address stays at its end.
+fn metering_of(u: Url): Url {
+  const query = if u.path.contains("?") { "?${u.path.after("?")}" } else { "" }
+  return Url { ..u, path: "${bare_path(u)}/input_tokens${query}" }
+}
+/// Not there yet: this needs the vocabularies `o200k_base` and `cl100k_base`.
+fn tokens_of(model: String, texts: String[]): Int throws Refusal {
+  throw NotDone { why: "provider/not_supported: the tokens of ${model} can not be counted on this machine yet, and OpenAI's own count is not there" }
+}
+
+test "the metering route is under the address, before what is asked of it" {
+  expect text(metering_of(url_of("http://127.0.0.1:9/v1/responses/")?)) == "http://127.0.0.1:9/v1/responses/input_tokens"
+  expect text(metering_of(url_of("https://gw.example/openai/v1/responses?api-version=x")?)) == "https://gw.example/openai/v1/responses/input_tokens?api-version=x"
+}
+test "a count sends nothing that the route refuses" {
+  const b = count_body("gpt-5-nano", "be brief", [], user_says([{ type: "text", text: "hi" }, { type: "image", mime: "image/png", data: "AAAA" }]), Some({ type: "json", schema: Some({ type: "object" }) }))
+  for k in ["stream", "store", "max_output_tokens", "prompt_cache_key", "prompt_cache_retention", "reasoning"] { expect b.get(k) == None }
+  expect dig_text(b, "text.format.type") == Some("json_schema")
+}

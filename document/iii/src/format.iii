@@ -1,0 +1,107 @@
+// What a file is, from its bytes and else from its name.
+
+/// A format this worker converts. Names are independent of the file extension that named them (`.docm` is `docx`, `.xlsb` is `excel`).
+enum Format {
+  /// Binary Word 97-2003 (`.doc`).
+  Doc "doc"
+  /// WordprocessingML (`.docx`, `.docm`).
+  Docx "docx"
+  /// OpenDocument Text (`.odt`).
+  Odt "odt"
+  /// Rich Text Format (`.rtf`).
+  Rtf "rtf"
+  /// Binary PowerPoint 97-2003 (`.ppt`, `.pps`, `.pot`).
+  Ppt "ppt"
+  /// PresentationML (`.pptx`, `.pptm`, `.ppsx`, `.ppsm`).
+  Pptx "pptx"
+  /// OpenDocument Presentation (`.odp`).
+  Odp "odp"
+  /// Excel workbooks in every container (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`).
+  Excel "excel"
+  /// OpenDocument Spreadsheet (`.ods`).
+  Ods "ods"
+  /// Delimiter-separated text (`.csv`).
+  Csv "csv"
+  /// EPUB 2 and 3 (`.epub`).
+  Epub "epub"
+  /// Portable Document Format (`.pdf`).
+  Pdf "pdf"
+}
+/// What the document is, rather than which program wrote it.
+///
+/// A caller routing a mixed bag of attachments cares that a file is a spreadsheet, not that it is `.ods` rather than `.xlsx`.
+enum Family {
+  /// Prose: Word, OpenDocument Text, RTF.
+  Prose "prose"
+  /// Rows and columns: Excel, OpenDocument Spreadsheet, CSV.
+  Spreadsheet "spreadsheet"
+  /// Slides: PowerPoint, OpenDocument Presentation.
+  Presentation "presentation"
+  /// A book: EPUB.
+  Book "book"
+  /// PDF, which is its own family because it is the one format with a dedicated worker and a page-level OCR decision.
+  PdfFile "pdf"
+}
+/// How the format was arrived at, weakest claim last.
+enum DetectedFrom {
+  /// The caller named it, and the bytes were not consulted.
+  Requested "requested"
+  /// The signature the format's specification designates (PDF header, RTF open group, OLE stream names, ZIP package mimetype).
+  Content "content"
+  /// The file extension only. CSV carries no signature, so this is the only way it is ever recognised; for any other format it means the content did not match anything known.
+  Extension "extension"
+}
+type Found = { format: Format, from: DetectedFrom }
+
+fn family(f: Format): Family = f ?> {
+  Doc | Docx | Odt | Rtf => Prose
+  Excel | Ods | Csv => Spreadsheet
+  Ppt | Pptx | Odp => Presentation
+  Epub => Book
+  Pdf => PdfFile
+}
+/// A PDF becomes markdown without one, so nothing can be pulled out of it here.
+fn has_document_model(f: Format): Bool = f != Pdf
+fn carries_assets(f: Format): Bool = f.has_document_model() && f != Csv
+
+/// A wrong ending is common, so the content counts before it. Of a CSV there is only the ending.
+fn resolve(asked: Format?, b: Bytes, name: String?): Found? {
+  if asked != None { return asked.map(f => Found { format: f, from: Requested }) }
+  const seen = format_in(b)
+  if seen != None { return seen.map(f => Found { format: f, from: Content }) }
+  return name.then(n => extension(n)).then(e => format_of_extension(e)).map(f => Found { format: f, from: Extension })
+}
+fn resolve_or_explain(asked: Format?, b: Bytes, s: Source): Found throws DocumentError = resolve(asked, b, s.hint()) ?> {
+  Some(f) => f
+  None => throw refused("${s.label()} is not a document this worker reads: nothing in its content matched a known format, and its name did not name one either. Pass `format` if you know what it is.")
+}
+/// What is after the last dot. A name that only starts with one, such as `.csv`, has none.
+fn extension(name: String): String? {
+  const last = last_name(name)
+  return last.last_index_of(".").filter(i => i > 0).map(i => last.slice(i + 1, last.len()).lower())
+}
+fn format_of_extension(e: String): Format? = e ?> {
+  "doc" => Some(Doc)
+  "docx" | "docm" => Some(Docx)
+  "odt" => Some(Odt)
+  "pdf" => Some(Pdf)
+  "pptx" | "pptm" | "ppsx" | "ppsm" => Some(Pptx)
+  "ppt" | "pps" | "pot" => Some(Ppt)
+  "rtf" => Some(Rtf)
+  "epub" => Some(Epub)
+  "xlsx" | "xlsm" | "xlsb" | "xls" => Some(Excel)
+  "ods" => Some(Ods)
+  "odp" => Some(Odp)
+  "csv" => Some(Csv)
+  _ => None
+}
+
+test "the content counts before the name" {
+  const rows = "a,b,c\n1,2,3\n".bytes()
+  const odd = "000102".from_hex()?
+  expect resolve(Some(Csv), rows, None) == Some(Found { format: Csv, from: Requested })
+  expect resolve(None, "%PDF-1.7\n".bytes(), Some("report.docx")) == Some(Found { format: Pdf, from: Content })
+  expect resolve(None, rows, Some("rows.CSV")) == Some(Found { format: Csv, from: Extension })
+  expect resolve(None, odd, Some("mystery.bin")) == None
+  expect resolve(None, rows, Some(".csv")) == None
+}

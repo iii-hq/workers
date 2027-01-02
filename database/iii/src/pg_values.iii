@@ -1,0 +1,383 @@
+// The values of PostgreSQL, in their binary form as they come and as texts as they go.
+
+type PgType = { oid: Int, name: String, shape: PgShape }
+/// `of` holds one.
+enum PgShape { Simple, ArrayOf { of: PgType[] }, EnumOf, DomainOver { of: PgType[] }, CompositeOf { fields: PgField[] }, RangeOf { of: PgType[] } }
+type PgField = { name: String, type: PgType }
+
+/// The types that the server has built in and that this worker reads in a way of their own.
+fn built_in(oid: Int): String? = oid ?> {
+  16 => Some("bool"), 17 => Some("bytea"), 18 => Some("char"), 19 => Some("name"), 20 => Some("int8"), 21 => Some("int2"), 23 => Some("int4"), 24 => Some("regproc")
+  25 => Some("text"), 26 => Some("oid"), 27 => Some("tid"), 28 => Some("xid"), 29 => Some("cid"), 114 => Some("json"), 142 => Some("xml"), 600 => Some("point")
+  601 => Some("lseg"), 602 => Some("path"), 603 => Some("box"), 604 => Some("polygon"), 628 => Some("line"), 718 => Some("circle"), 650 => Some("cidr")
+  700 => Some("float4"), 701 => Some("float8"), 705 => Some("unknown"), 774 => Some("macaddr8"), 790 => Some("money"), 829 => Some("macaddr"), 869 => Some("inet")
+  1042 => Some("bpchar"), 1043 => Some("varchar"), 1082 => Some("date"), 1083 => Some("time"), 1114 => Some("timestamp"), 1184 => Some("timestamptz")
+  1186 => Some("interval"), 1266 => Some("timetz"), 1560 => Some("bit"), 1562 => Some("varbit"), 1700 => Some("numeric"), 2205 => Some("regclass")
+  2206 => Some("regtype"), 2249 => Some("record"), 2275 => Some("cstring"), 2278 => Some("void"), 2950 => Some("uuid"), 3614 => Some("tsvector"), 3615 => Some("tsquery"), 3802 => Some("jsonb")
+  _ => None
+}
+/// What the catalog of a server said about a type, by the server and its number. A type can change, so it is asked again after a while.
+type KnownType = { type: PgType, since: Int }
+resource Types = memory<KnownType>() aside
+
+fn pg_type(l: PgLink, oid: Int, until: Int, deep: Int = 0): PgType throws DbError {
+  const name = built_in(oid)
+  if name != None { return { oid, name: name.or(""), shape: Simple } }
+  const key = "${l.types} ${oid}"
+  const known = Types.get(key).filter(k => uptime() - k.since < 300000)
+  if known != None { return known.map(k => k.type).or({ oid, name: "", shape: Simple }) }
+  const found = look_up_type(l, oid, until, deep)
+  Types.set(key, { type: found, since: uptime() })
+  return found
+}
+const TYPE_SQL = "SELECT t.typname::text, t.typtype::text, t.typcategory::text, t.typelem::text, coalesce(r.rngsubtype, 0)::text, t.typbasetype::text, t.typrelid::text FROM pg_catalog.pg_type t LEFT JOIN pg_catalog.pg_range r ON r.rngtypid = t.oid WHERE t.oid = $1"
+const FIELD_SQL = "SELECT attname::text, atttypid::text FROM pg_catalog.pg_attribute WHERE attrelid = $1 AND NOT attisdropped AND attnum > 0 ORDER BY attnum"
+
+fn look_up_type(l: PgLink, oid: Int, until: Int, deep: Int): PgType throws DbError {
+  const rows = pg_ask(l, TYPE_SQL, [oid], until)
+  const row = rows.first().or([]).map(c => c.string().or(""))
+  if row.len() < 7 || deep > 8 { return { oid, name: row.first().or("unknown"), shape: Simple } }
+  const name = row[0]
+  const shape: PgShape = if row[1] == "e" { EnumOf } else if row[5] != "0" { DomainOver { of: [inner_type(l, row[5], until, deep)] } } else if row[1] == "p" { Simple } else if row[2] == "A" && row[3] != "0" { ArrayOf { of: [inner_type(l, row[3], until, deep)] } } else if row[6] != "0" { CompositeOf { fields: fields_of_type(l, row[6], until, deep) } } else if row[4] != "0" { RangeOf { of: [inner_type(l, row[4], until, deep)] } } else { Simple }
+  return { oid, name, shape }
+}
+fn inner_type(l: PgLink, oid: String, until: Int, deep: Int): PgType throws DbError = pg_type(l, oid.int().or(0), until, deep + 1)
+fn fields_of_type(l: PgLink, relation: String, until: Int, deep: Int): PgField[] throws DbError {
+  let out: PgField[] = []
+  for r in pg_ask(l, FIELD_SQL, [relation], until) { out.push({ name: r[0].string().or(""), type: inner_type(l, r[1].string().or("0"), until, deep) }) }
+  return out
+}
+/// A question about the catalog, under a name of its own: the statement of the caller stays prepared.
+fn pg_ask(l: PgLink, sql: String, params: Json[], until: Int): Json[][] throws DbError {
+  const p = pg_prepare(l, sql, until, "iii_types")
+  return pg_run(l, p, params, 0, until, "iii_types").rows
+}
+
+/// A cell as JSON. What this worker can not read is there as its text, or as `\x…`.
+fn pg_value(t: PgType, b: Bytes): Json = known_value(t, b).or(text_or_hex(b))
+fn known_value(t: PgType, b: Bytes): Json? = t.shape ?> {
+  ArrayOf { of } => array_value(of[0], b)
+  EnumOf => Some(lossy(b))
+  DomainOver { of } => Some(pg_value(of[0], b))
+  CompositeOf { fields } => composite_value(fields, b)
+  RangeOf { of } => range_value(of[0], b)
+  Simple => simple_value(t.name, b)
+}
+fn text_or_hex(b: Bytes): Json = b.text() ?> {
+  Some(s) if !s.matches("[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]") => s
+  _ => "\\x${b.hex()}"
+}
+/// How many bytes a type has, for the ones that always have the same.
+fn size_of(name: String): Int = name ?> {
+  "bool" | "char" => 1
+  "int2" => 2
+  "int4" | "oid" | "xid" | "cid" | "regclass" | "regproc" | "regtype" | "float4" | "date" => 4
+  "int8" | "float8" | "money" | "time" | "timestamp" | "timestamptz" => 8
+  "timetz" => 12
+  "interval" | "uuid" | "point" => 16
+  _ => 0
+}
+fn simple_value(name: String, b: Bytes): Json? {
+  if b.len() < size_of(name) { return None }
+  let r = reader(b)
+  return name ?> {
+    "bool" => Some(b.at(0) != 0)
+    "int2" => Some(signed(take_int(mut r, 2), 16))
+    "int4" => Some(signed(take_int(mut r, 4), 32))
+    "int8" => Some("${take_int(mut r, 8)}")
+    "oid" | "xid" | "cid" | "regclass" | "regproc" | "regtype" => Some(take_int(mut r, 4))
+    "float4" => Some(real(take_int(mut r, 4), false))
+    "float8" => Some(real(take_int(mut r, 8), true))
+    "numeric" => numeric_text(b).map(s => as_json(s))
+    "money" => { const n = take_int(mut r, 8); Some("${if n < 0 { "-" } else { "" }}${n.abs() / 100}.${"${n.abs() % 100}".pad_start(2, "0")}") }
+    "text" | "varchar" | "bpchar" | "name" | "unknown" | "xml" | "cstring" => Some(lossy(b))
+    "char" => Some(b.at(0).char())
+    "json" => Some(json_or_text(b))
+    "jsonb" => if b.len() < 1 { None } else { Some(json_or_text(b.slice(1, b.len()))) }
+    "uuid" => { const h = b.hex(); Some("${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}") }
+    "bytea" => Some(b.base64())
+    "date" => { const n = signed(take_int(mut r, 4), 32); Some(if n == 2147483647 { "infinity" } else if n == 0 - 2147483648 { "-infinity" } else { day_text(n + 10957) }) }
+    "time" => Some(clock_text(take_int(mut r, 8)))
+    "timetz" => { const at = take_int(mut r, 8); Some("${clock_text(at)}${zone_text(0 - signed(take_int(mut r, 4), 32))}") }
+    "timestamp" | "timestamptz" => Some(moment_text(take_int(mut r, 8)))
+    "interval" => { const micros = take_int(mut r, 8); const days = signed(take_int(mut r, 4), 32); Some(interval_text(micros, days, signed(take_int(mut r, 4), 32))) }
+    "inet" => inet_text(b, false)
+    "cidr" => inet_text(b, true)
+    "macaddr" | "macaddr8" => Some(as_json(b.list().map(x => "${hex2(int(x))}").join(":")))
+    "point" => { const x = real(take_int(mut r, 8), true); Some("(${x.text()},${real(take_int(mut r, 8), true).text()})") }
+    "bit" | "varbit" => bits_text(b)
+    "tsvector" => tsvector_text(b)
+    _ => None
+  }
+}
+fn as_json(s: String): Json = s
+fn hex2(n: Int): String = n.text(16).pad_start(2, "0")
+fn json_or_text(b: Bytes): Json {
+  const s = lossy(b)
+  return s.json().or(s)
+}
+/// `HH:MM:SS[.ffffff]` from microseconds; 24:00 and more are as they are.
+fn clock_text(micros: Int): String {
+  const n = micros.abs()
+  const s = n / 1000000
+  const two = [s / 3600, s / 60 % 60, s % 60].map(x => "${x}".pad_start(2, "0")).join(":")
+  return "${if micros < 0 { "-" } else { "" }}${two}${fraction_text(n % 1000000)}"
+}
+fn fraction_text(micros: Int): String = if micros == 0 { "" } else { ".${"${micros}".pad_start(6, "0").replace_match("0+$", m => "")}" }
+fn zone_text(east: Int): String {
+  const e = east.abs()
+  const minutes = if e % 3600 != 0 { ":${"${e / 60 % 60}".pad_start(2, "0")}" } else { "" }
+  const seconds = if e % 60 != 0 { ":${"${e % 60}".pad_start(2, "0")}" } else { "" }
+  return "${if east < 0 { "-" } else { "+" }}${"${e / 3600}".pad_start(2, "0")}${minutes}${seconds}"
+}
+fn floor_div(a: Int, b: Int): Int = (a - a.mod(b)) / b
+/// `YYYY-MM-DD` of a day counted from 1970, for any year.
+fn day_text(day: Int): String {
+  const z = day + 719468
+  const era = floor_div(z, 146097)
+  const of_era = z.mod(146097)
+  const year_of_era = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+  const of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+  const m = (5 * of_year + 2) / 153
+  const d = of_year - (153 * m + 2) / 5 + 1
+  const month = if m < 10 { m + 3 } else { m - 9 }
+  const year = year_of_era + era * 400 + (if month <= 2 { 1 } else { 0 })
+  const shown = if year > 9999 { "+${year}" } else if year < 0 { "-${"${0 - year}".pad_start(4, "0")}" } else { "${year}".pad_start(4, "0") }
+  return "${shown}-${"${month}".pad_start(2, "0")}-${"${d}".pad_start(2, "0")}"
+}
+/// RFC 3339 of microseconds since 2000, in UTC, with three or six digits after the point, or none.
+fn moment_text(micros: Int): String {
+  if micros == 9223372036854775807 { return "infinity" }
+  if micros < 0 - 9223372036854775807 { return "-infinity" }
+  return utc_text(floor_div(micros, 86400000000) + 10957, micros.mod(86400000000))
+}
+fn utc_text(day: Int, micros: Int): String {
+  const rest = micros % 1000000
+  const fraction = if rest == 0 { "" } else if rest % 1000 == 0 { ".${"${rest / 1000}".pad_start(3, "0")}" } else { ".${"${rest}".pad_start(6, "0")}" }
+  return "${day_text(day)}T${clock_text(micros - rest)}${fraction}Z"
+}
+fn counted(n: Int, one: String, many: String): String = "${n} ${if n.abs() == 1 { one } else { many }}"
+/// As `IntervalStyle = postgres` writes it.
+fn interval_text(micros: Int, days: Int, months: Int): String {
+  let parts: String[] = []
+  if months / 12 != 0 { parts.push(counted(months / 12, "year", "years")) }
+  if months % 12 != 0 { parts.push(counted(months % 12, "mon", "mons")) }
+  if days != 0 { parts.push(counted(days, "day", "days")) }
+  if micros != 0 || parts.len() == 0 { parts.push(clock_text(micros)) }
+  return parts.join(" ")
+}
+fn inet_text(b: Bytes, always: Bool): Json? {
+  if b.len() < 4 || b.len() < 4 + b.at(3) { return None }
+  const a = b.slice(4, 4 + b.at(3))
+  const bits = b.at(1)
+  const text = if b.at(0) == 2 && a.len() == 4 { a.list().map(x => "${x}").join(".") } else if b.at(0) == 3 && a.len() == 16 { ipv6_text(a) } else { return None }
+  return Some(if always || bits != a.len() * 8 { "${text}/${bits}" } else { text })
+}
+/// The longest row of zeros is `::`, the first one of two that are as long.
+fn ipv6_text(a: Bytes): String {
+  let groups: Int[] = []
+  for i in 0..8 { groups.push(a.at(2 * i) << 8 | a.at(2 * i + 1)) }
+  if groups.take(5).all(g => g == 0) && groups[5] == 65535 { return "::ffff:${a.list().skip(12).map(x => "${x}").join(".")}" }
+  let best = 0
+  let size = 1
+  for i in 0..8 {
+    let n = 0
+    while i + n < 8 && groups[i + n] == 0 { n += 1 }
+    if n > size { best = i; size = n }
+  }
+  const hex = groups.map(g => g.text(16))
+  return if size < 2 { hex.join(":") } else { "${hex.take(best).join(":")}::${hex.skip(best + size).join(":")}" }
+}
+fn bits_text(b: Bytes): Json? {
+  let r = reader(b)
+  const n = take_int(mut r, 4)
+  if r.over || b.len() < 4 + (n + 7) / 8 { return None }
+  let out: String[] = []
+  for i in 0..n { out.push(if b.at(4 + i / 8) >> 7 - i % 8 & 1 == 1 { "1" } else { "0" }) }
+  return Some(out.join(""))
+}
+fn tsvector_text(b: Bytes): Json? {
+  let r = reader(b)
+  let words: String[] = []
+  for _ in 0..take_int(mut r, 4) {
+    const word = "'${take_text(mut r).replace("'", "''")}'"
+    let places: String[] = []
+    for _ in 0..take_int(mut r, 2) {
+      const p = take_int(mut r, 2)
+      places.push("${p & 16383}${p >> 14 ?> { 3 => "A", 2 => "B", 1 => "C", _ => "" }}")
+    }
+    if r.over { return None }
+    words.push(if places.len() == 0 { word } else { "${word}:${places.join(",")}" })
+  }
+  return Some(words.join(" "))
+}
+fn range_value(of: PgType, b: Bytes): Json? {
+  if b.len() < 1 { return None }
+  const flags = b.at(0)
+  if flags & 1 != 0 { return Some("empty") }
+  let r = Reader { b, at: 1, over: false }
+  const low = if flags & 8 == 0 { bound_text(of, mut r) } else { "" }
+  const high = if flags & 16 == 0 { bound_text(of, mut r) } else { "" }
+  if r.over { return None }
+  return Some("${if flags & 2 != 0 { "[" } else { "(" }}${low},${high}${if flags & 4 != 0 { "]" } else { ")" }}")
+}
+fn bound_text(of: PgType, mut r: Reader): String {
+  const size = take_int(mut r, 4)
+  const v = pg_value(of, take_bytes(mut r, size))
+  return v.string().or(v.text())
+}
+fn array_value(of: PgType, b: Bytes): Json? {
+  let r = reader(b)
+  const depth = take_int(mut r, 4)
+  if depth == 0 { return Some([]) }
+  if depth > 6 { return None }
+  take_bytes(mut r, 8)
+  let sizes: Int[] = []
+  for _ in 0..depth { sizes.push(take_int(mut r, 4)); take_bytes(mut r, 4) }
+  let all: Json[] = []
+  for _ in 0..sizes.fold(1, (n, s) => n * s) {
+    if r.over { return None }
+    const size = signed(take_int(mut r, 4), 32)
+    if size < 0 { all.push(null) } else { all.push(pg_value(of, take_bytes(mut r, size))) }
+  }
+  if r.over { return None }
+  for s in sizes.skip(1).reverse() { all = all.chunks(max(s, 1)).map(c => list_json(c)) }
+  return Some(all)
+}
+fn list_json(all: Json[]): Json = all
+fn composite_value(fields: PgField[], b: Bytes): Json? {
+  let r = reader(b)
+  let out: Map<String, Json> = map()
+  for i in 0..take_int(mut r, 4) {
+    take_int(mut r, 4)
+    const size = signed(take_int(mut r, 4), 32)
+    const f = fields.get(i)
+    const cell: Json = if size < 0 { null } else { const raw = take_bytes(mut r, size); f ?> { Some(f) => pg_value(f.type, raw), None => text_or_hex(raw) } }
+    if r.over { return None }
+    out.set(f.map(x => x.name).or("f${i + 1}"), cell)
+  }
+  return Some(out)
+}
+/// All digits, as the server keeps them in groups of four.
+fn numeric_text(b: Bytes): String? {
+  if b.len() < 8 { return None }
+  let r = reader(b)
+  const n = take_int(mut r, 2)
+  const weight = signed(take_int(mut r, 2), 16)
+  const sign = take_int(mut r, 2)
+  const scale = take_int(mut r, 2)
+  const special = sign ?> { 49152 => "NaN", 53248 => "Infinity", 61440 => "-Infinity", 0 | 16384 => "", _ => { return None } }
+  if special != "" { return Some(special) }
+  if b.len() < 8 + 2 * n { return None }
+  let groups: String[] = []
+  for _ in 0..n { groups.push("${take_int(mut r, 2)}".pad_start(4, "0")) }
+  // The point stands after `weight + 1` groups.
+  const before = groups.take(max(weight + 1, 0)).join("").pad_end(4 * max(weight + 1, 0), "0").replace_match("^0+", m => "")
+  const after = "${"0000".repeat(max(0 - weight - 1, 0))}${groups.skip(max(weight + 1, 0)).join("")}".pad_end(scale, "0").slice(0, scale)
+  return Some("${if sign == 16384 { "-" } else { "" }}${if before == "" { "0" } else { before }}${if scale > 0 { ".${after}" } else { "" }}")
+}
+
+enum BadParam { BadValue { why: String } }
+/// A parameter as it goes: None is NULL.
+type PgParam = { data: Bytes?, binary: Bool }
+/// The type below the domains.
+fn base_of(t: PgType): PgType = t.shape ?> { DomainOver { of } => base_of(of[0]), _ => t }
+/// The server reads a value from its text, with the input function of its type: the digits of a number arrive as they are. Only
+/// whole numbers for `money` are cents, and go as such.
+fn pg_param(t: PgType, v: Json): PgParam throws BadParam {
+  const base = base_of(t)
+  if v != null && v.string() == None && base.name == "bytea" { throw BadValue { why: "bytea parameters require a base64 string" } }
+  return v ?> {
+    Null => { binary: false }
+    Int(n) if base.name == "money" => { data: big8(n), binary: true }
+    Text(s) => { data: text_param(base, s).bytes(), binary: false }
+    List(items) => list_param(base, v, items)
+    _ => { data: v.text().bytes(), binary: false }
+  }
+}
+fn text_param(base: PgType, s: String): String throws BadParam {
+  if base.name != "bytea" { return s }
+  const tidy = s.replace_match("\\s+", m => "").replace("-", "+").replace("_", "/").replace_match("=+$", m => "")
+  return "${tidy}${"=".repeat((4 - tidy.len() % 4) % 4)}".from_base64() ?> { Some(b) => "\\x${b.hex()}", None => throw BadValue { why: "Invalid base64" } }
+}
+fn list_param(base: PgType, v: Json, items: Json[]): PgParam throws BadParam {
+  if base.name == "int2vector" || base.name == "oidvector" {
+    let all: String[] = []
+    for i in items { all.push(i.int().or(i.string().then(s => s.int()).or(0 - 1)) ?> { -1 => throw BadValue { why: "expected an integer in a catalog vector" }, n => "${n}" }) }
+    return { data: all.join(" ").bytes(), binary: false }
+  }
+  const of = base.shape ?> { ArrayOf { of } => of[0], _ => { return { data: v.text().bytes(), binary: false } } }
+  const sizes = sizes_of(v)
+  if !has_shape(v, sizes) { throw BadValue { why: "array parameter is not rectangular" } }
+  if sizes.contains(0) { return { data: "{}".bytes(), binary: false } }
+  const leaves = leaves_of(v)
+  if base_of(of).name == "money" && (leaves.any(x => x.int() != None) || leaves.all(x => x == null)) { return money_param(of, leaves, sizes) }
+  return { data: array_text(of, v).bytes(), binary: false }
+}
+fn sizes_of(v: Json): Int[] {
+  let out: Int[] = []
+  let at = v
+  while true {
+    const items = at ?> { List(items) => items, _ => break }
+    out.push(items.len())
+    at = items.first() ?> { Some(x) => x, None => break }
+  }
+  return out
+}
+fn has_shape(v: Json, sizes: Int[]): Bool throws Never = v ?> {
+  List(items) => sizes.len() > 0 && items.len() == sizes[0] && items.all(i => has_shape(i, sizes.skip(1)))
+  _ => sizes.len() == 0
+}
+fn leaves_of(v: Json): Json[] throws Never = v ?> { List(items) => items.flat_map(i => leaves_of(i)), _ => [v] }
+fn money_param(of: PgType, leaves: Json[], sizes: Int[]): PgParam throws BadParam {
+  if leaves.any(x => x != null && x.int() == None) { throw BadValue { why: "money arrays cannot mix integer minor units with other amounts" } }
+  const head = joined([big4(sizes.len()), big4(if leaves.contains(null) { 1 } else { 0 }), big4(of.oid)])
+  const dims = joined(sizes.map(s => big4(s).concat(big4(1))))
+  return { data: joined([head, dims, joined(leaves.map(x => x.int() ?> { Some(n) => big4(8).concat(big8(n)), None => big4(0 - 1) }))]), binary: true }
+}
+fn array_text(of: PgType, v: Json): String throws BadParam {
+  const items = v ?> { List(items) => items, Null => { return "NULL" }, _ => {
+    const base = base_of(of)
+    const text = v ?> { Text(s) => text_param(base, s), _ => if base.name == "bytea" { throw BadValue { why: "bytea elements require a base64 string" } } else { v.text() } }
+    return "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+  } }
+  let out: String[] = []
+  for i in items { out.push(array_text(of, i)) }
+  return "{${out.join(if base_of(of).name == "box" { ";" } else { "," })}}"
+}
+/// Whether the server has to read `NULL` in the text of an array as no value.
+fn needs_array_nulls(t: PgType, v: Json): Bool = base_of(t).shape ?> {
+  ArrayOf { of } => base_of(t).name != "int2vector" && base_of(t).name != "oidvector" && sizes_of(v).len() > 0 && leaves_of(v).contains(null) && !(base_of(of[0]).name == "money" && (leaves_of(v).any(x => x.int() != None) || leaves_of(v).all(x => x == null)))
+  _ => false
+}
+
+fn simple_type(name: String): PgType = { oid: 0, name, shape: Simple }
+fn hex_value(name: String, hex: String): Json = pg_value(simple_type(name), hex.from_hex().or("".bytes()))
+test "values of PostgreSQL from their binary form" {
+  expect hex_value("int8", "fffffffffffffffe") == "-2"
+  expect hex_value("float8", "3ff8000000000000") == 1.5
+  expect hex_value("float8", "7ff0000000000000") == "Infinity"
+  expect hex_value("numeric", "000300010000000200010929157c") == "12345.55"
+  expect hex_value("numeric", "0001ffff4000000304ce") == "-0.123"
+  expect hex_value("numeric", "0001000100000000000a") == "100000"
+  expect hex_value("numeric", "0000000000000000") == "0"
+  expect hex_value("date", "00000000") == "2000-01-01"
+  expect hex_value("date", "ffffd534") == "1970-01-02"
+  expect hex_value("timestamptz", "00000000000f4240") == "2000-01-01T00:00:01Z"
+  expect hex_value("timestamp", "ffffffffffffffff") == "1999-12-31T23:59:59.999999Z"
+  expect hex_value("interval", "00000000000f4240000000020000000d") == "1 year 1 mon 2 days 00:00:01"
+  expect hex_value("inet", "0220000401020304") == "1.2.3.4"
+  expect hex_value("inet", "0340001020010db8000000000000000000000001") == "2001:db8::1/64"
+  expect hex_value("varbit", "00000003a0") == "101"
+  expect hex_value("circle", "00ff") == "\\x00ff"
+  const two = PgType { oid: 1007, name: "_int4", shape: ArrayOf { of: [simple_type("int4")] } }
+  expect pg_value(two, "000000020000000100000017000000010000000100000002000000010000000400000001ffffffff".from_hex().or("".bytes())) == [[1, null]]
+}
+test "parameters for PostgreSQL" {
+  const texts = PgType { oid: 1009, name: "_text", shape: ArrayOf { of: [simple_type("text")] } }
+  expect lossy(pg_param(texts, ["a\"b", null, "c\\d"]).data.or("".bytes())) == "{\"a\\\"b\",NULL,\"c\\\\d\"}"
+  expect lossy(pg_param(simple_type("bytea"), "/wA").data.or("".bytes())) == "\\xff00"
+  expect lossy(pg_param(simple_type("jsonb"), { a: 1 }).data.or("".bytes())) == "{\"a\":1}"
+  expect pg_param(simple_type("money"), 5).binary
+  expect needs_array_nulls(texts, ["a", null])
+}

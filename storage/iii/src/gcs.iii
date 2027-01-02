@@ -1,0 +1,219 @@
+// Google Cloud Storage over its JSON API.
+
+const GOOGLE = "https://storage.googleapis.com"
+/// `overridden`: the endpoint is not Google's. `host_key`: the key is in a file of the engine's machine, and then no failure tells
+/// more than that it can not be used. `scope`: buckets with the same one are reached with the same login.
+type GcsBucket = { name: String, endpoint: String, overridden: Bool, login: Login, host_key: Bool, scope: String }
+type GcsObject = { name: String, etag: String, size: Int, generation: String, content_type: String?, cache_control: String?, metadata: Map<String, String>?, updated: Int? }
+
+fn gcs_bucket(name: String, json: String?, file: String?, endpoint: String?): GcsBucket throws BackendError {
+  const login = json ?> {
+    Some(j) => login_in(j.json().or(null)) ?> { Some(l) => l, None => throw auth_fault("gcs `credentials_json` is not a valid service-account or ADC credentials JSON") }
+    None => file ?> { Some(f) => login_in_file(f), None => ambient_login() }
+  }
+  // Nothing works without a signature, so the bucket says it at once.
+  login ?> { Service { email: _, key, token_uri: _ } => { rs256(key, "") }, _ => {} }
+  const credentials = json ?> { Some(j) => "json:${j.sha256().hex()}", None => file ?> { Some(f) => "file:${f}", None => "adc" } }
+  endpoint ?> { Some(e) => log.info("GCS backend using custom storage_endpoint override", { endpoint: without_userinfo(e) }), None => {} }
+  return { name, endpoint: endpoint.or(GOOGLE).replace_match("/+$", m => ""), overridden: endpoint != None, login, host_key: json == None && file != None, scope: "${endpoint.or("")}|${credentials}" }
+}
+fn can_sign(b: GcsBucket): Bool = b.login ?> { Person { client_id: _, client_secret: _, refresh_token: _, token_uri: _ } => false, _ => true }
+fn gcs_token(b: GcsBucket): String throws BackendError = access_token(b.scope, b.login) ?> { Ok(t) => t, Err(e) => { if b.host_key { throw auth_fault(BAD_KEY_FILE) }; throw e } }
+
+// Calls
+
+type GcsCall = { method: String, path: String, query: Pair[], headers: Header[], body: Bytes, most: Int? }
+fn gcs_call(method: String, path: String, query: Pair[]): GcsCall = { method, path, query, headers: [], body: "".bytes() }
+fn object_path(b: GcsBucket, key: String): String = "/storage/v1/b/${b.name.url_encode()}/o/${key.url_encode()}"
+/// Where nobody answered is told apart from what the server said.
+enum NoGcs { Unheard { why: String } says "${why}", Unsigned { fault: Fault } says "${said(fault)}" }
+fn ask_gcs(b: GcsBucket, c: GcsCall): S3Answer throws NoGcs {
+  const token = gcs_token(b) ?> { Ok(t) => t, Err(Trouble { fault }) => throw Unsigned { fault } }
+  const query = if c.query.len() == 0 { "" } else { "?${query_text(c.query)}" }
+  const url = url_of("${b.endpoint}${c.path}${query}") ?> { Some(u) => u, None => throw Unheard { why: "`endpoint_url` is not a valid url" } }
+  const headers = c.headers.concat([{ name: "authorization", value: "Bearer ${token}" }])
+  const a = ask({ method: c.method, url, headers, body: c.body }, patience(c.body), c.most) ?> { Ok(a) => a, Err(e) => throw Unheard { why: net_words(e.code, e.message, authority(url)) } }
+  return { head: a.head, body: a.body }
+}
+fn heard_gcs(b: GcsBucket, c: GcsCall): S3Answer throws BackendError = ask_gcs(b, c) ?> {
+  Ok(a) => a
+  Err(Unheard { why }) => throw provider_fault(None, why)
+  Err(Unsigned { fault }) => throw Trouble { fault }
+}
+fn gcs_words(a: S3Answer): String {
+  const text = a.body.text().or("")
+  return text.json().then(j => filled(j, "error.message")) ?> { Some(m) => m, None => if text.trim() == "" { "HTTP ${a.head.status}" } else { text.trim().take(300) } }
+}
+fn gcs_fault(a: S3Answer): Fault = a.head.status ?> {
+  404 => NotFound
+  401 | 403 => AuthFailed { message: gcs_words(a) }
+  status => Provider { inner_code: Some("${status}"), message: gcs_words(a) }
+}
+fn do_gcs(b: GcsBucket, c: GcsCall, if_none_match: Bool = false): S3Answer throws BackendError {
+  const a = heard_gcs(b, c)
+  if if_none_match && a.head.status == 412 { throw Trouble { fault: Taken } }
+  if !is_good(a.head) { throw Trouble { fault: gcs_fault(a) } }
+  return a
+}
+fn gcs_object(a: S3Answer): GcsObject throws BackendError = a.body.text().then(t => t.json()).then(j => object_in(j)) ?> { Some(o) => o, None => throw provider_fault(None, "gcs answered something that is no object") }
+/// Google writes its 64-bit numbers as texts.
+fn number_in(j: Json, field: String): Int? = j.get(field).then(v => whole_in(v))
+fn whole_in(v: Json): Int? = v ?> { Text(t) => t.int(), Int(n) => Some(n), _ => None }
+fn object_in(j: Json): GcsObject? = Some({
+  name: filled(j, "name")?, etag: text_in(j, "etag"), size: max(number_in(j, "size").or(0), 0), generation: "${number_in(j, "generation").or(0)}", content_type: filled(j, "contentType"),
+  cache_control: filled(j, "cacheControl"), metadata: j.get("metadata").then(m => m.read<Map<String, String>>()), updated: filled(j, "updated").then(t => t.time()),
+})
+fn object_json(name: String?, content_type: String?, cache_control: String?, metadata: Map<String, String>?): Json {
+  let j: Json = {}
+  for x in [named("name", name), named("contentType", content_type), named("cacheControl", cache_control)].compact() { j = j.and(x.name, x.value) }
+  metadata ?> { Some(m) => { const all: Json = m; j = j.and("metadata", all) }, None => {} }
+  return j
+}
+/// A generation that is none is passed over, and then it is the newest one.
+fn generation_query(version_id: String?): Pair[] = [version_id.then(v => v.int()).map(v => Pair { key: "generation", value: "${v}" })].compact()
+fn absent(yes: Bool): Pair[] = if yes { [{ key: "ifGenerationMatch", value: "0" }] } else { [] }
+fn when(o: GcsObject): String = stamp(o.updated.or(now()))
+fn whole_second(at: String): String = at.replace_match(r"\.\d+Z$", m => "Z")
+fn wrote(o: GcsObject, size: Int): Written = { etag: o.etag, size, version_id: Some(o.generation) }
+
+// Objects
+
+/// The object's fields and its bytes in one request.
+fn upload_gcs(b: GcsBucket, fields: Json, content_type: String, body: Bytes, if_none_match: Bool): GcsObject throws BackendError {
+  const mark_ = "iii-${uuid()}"
+  const start = "--${mark_}\r\ncontent-type: application/json; charset=utf-8\r\n\r\n${fields.text()}\r\n--${mark_}\r\ncontent-type: ${content_type}\r\n\r\n"
+  const c = gcs_call("POST", "/upload/storage/v1/b/${b.name.url_encode()}/o", [Pair { key: "uploadType", value: "multipart" }].concat(absent(if_none_match)))
+  const whole = joined([start.bytes(), body, "\r\n--${mark_}--\r\n".bytes()])
+  return gcs_object(do_gcs(b, { ..c, headers: [{ name: "content-type", value: "multipart/related; boundary=${mark_}" }], body: whole }, if_none_match))
+}
+fn put_gcs(b: GcsBucket, r: PutRequest): Written throws BackendError {
+  if has_control(r.content_type) { throw provider_fault(None, "the content type holds a character that no header can hold") }
+  const fields = object_json(Some(r.key), Some(r.content_type), r.cache_control, if r.metadata.len() == 0 { None } else { Some(r.metadata) })
+  return wrote(upload_gcs(b, fields, r.content_type, r.body, r.if_none_match), r.body.len())
+}
+fn look_gcs(b: GcsBucket, key: String, version_id: String?): GcsObject throws BackendError = gcs_object(do_gcs(b, gcs_call("GET", object_path(b, key), generation_query(version_id))))
+/// The bytes of exactly the generation that was looked at.
+fn read_gcs(b: GcsBucket, r: ReadRequest): ObjectRead throws BackendError {
+  const o = look_gcs(b, r.key, r.version_id)
+  const at = span(r.range, o.size)
+  check_cap(at.to - at.from, r.cap)
+  const query = generation_query(r.version_id).concat([{ key: "alt", value: "media" }, { key: "ifGenerationMatch", value: o.generation }])
+  const range = if r.range == None { [] } else { [Header { name: "range", value: "bytes=${at.from}-${at.to - 1}" }] }
+  const body = if at.from == at.to { "".bytes() } else { do_gcs(b, { ..gcs_call("GET", object_path(b, r.key), query), headers: range }).body }
+  return { body, content_type: o.content_type.or(OCTETS), etag: o.etag, last_modified: whole_second(when(o)), size: o.size, offset: at.from, headers: Some({ cache_control: o.cache_control, metadata: o.metadata.or(map()) }) }
+}
+fn head_gcs(b: GcsBucket, r: HeadRequest): ObjectHead throws BackendError {
+  if r.checksum_mode { throw unsupported("checksum-enabled HEAD is unsupported") }
+  const o = look_gcs(b, r.key, r.version_id)
+  return { metadata: o.metadata, content_type: o.content_type.or(OCTETS), cache_control: o.cache_control, etag: o.etag, last_modified: whole_second(when(o)), size: o.size }
+}
+fn remove_gcs(b: GcsBucket, key: String, version_id: String?): Bool throws BackendError = do_gcs(b, gcs_call("DELETE", object_path(b, key), generation_query(version_id))) ?> {
+  Ok(_) => true
+  Err(Trouble { fault: NotFound }) => false
+  Err(e) => throw e
+}
+fn gcs_listing(b: GcsBucket, r: ListRequest): GcsCall = gcs_call("GET", "/storage/v1/b/${b.name.url_encode()}/o", [
+  Some(Pair { key: "prefix", value: r.prefix }), Some(Pair { key: "maxResults", value: "${min(r.limit, 1000)}" }),
+  r.delimiter.map(v => Pair { key: "delimiter", value: v }), r.cursor.map(v => Pair { key: "pageToken", value: v }),
+].compact())
+fn list_gcs(b: GcsBucket, r: ListRequest): Listing throws BackendError {
+  const j = do_gcs(b, gcs_listing(b, r)).body.text().then(t => t.json()) ?> { Some(j) => j, None => throw provider_fault(None, "gcs answered something that is no listing") }
+  const items = items_in(j, "items").map(o => object_in(o)).compact()
+  return {
+    objects: items.map(o => Listed { key: o.name, etag: o.etag, size: o.size, last_modified: when(o), content_type: o.content_type }),
+    common_prefixes: items_in(j, "prefixes").map(p => p.string()).compact(), next_cursor: filled(j, "nextPageToken"),
+  }
+}
+fn items_in(j: Json, field: String): Json[] = j.get(field) ?> { Some(List(all)) => all, _ => [] }
+fn probe_gcs(b: GcsBucket): ProbeFailure? {
+  const a = ask_gcs(b, gcs_listing(b, { prefix: "", delimiter: Some("/"), limit: 1 })) ?> {
+    Ok(a) => a
+    Err(Unheard { why }) => { return Some({ stage: AtEndpoint, message: why, missing: false }) }
+    Err(Unsigned { fault }) => { return Some({ stage: AtAuth, message: fault ?> { AuthFailed { message } => message, f => said(f) }, missing: false }) }
+  }
+  if is_good(a.head) { return None }
+  const message = gcs_words(a)
+  return Some(a.head.status ?> {
+    404 => { stage: AtBucket, message, missing: true }
+    401 | 403 => { stage: AtAuth, message, missing: false }
+    status => { stage: AtList, message: "HTTP ${status}: ${message}", missing: false }
+  })
+}
+
+// Copies
+
+/// Rewritten by Google until it is done: once, unless the copy crosses places or storage classes. Each call says that the source
+/// is still the generation that was looked at.
+fn copy_generation(b: GcsBucket, source: GcsBucket, s: GcsObject, key: String, fields: Json?, if_none_match: Bool): GcsObject throws BackendError {
+  let token: String? = None
+  while true {
+    const query = [Pair { key: "ifSourceGenerationMatch", value: s.generation }].concat(absent(if_none_match)).concat([token.map(t => Pair { key: "rewriteToken", value: t })].compact())
+    const c = gcs_call("POST", "${object_path(source, s.name)}/rewriteTo/b/${b.name.url_encode()}/o/${key.url_encode()}", query)
+    const a = heard_gcs(b, fields ?> { Some(f) => { ..c, headers: [{ name: "content-type", value: "application/json" }], body: f.text().bytes() }, None => c })
+    if a.head.status == 412 { throw Trouble { fault: refused_copy(source, s, if_none_match, gcs_fault(a)) } }
+    if !is_good(a.head) { throw Trouble { fault: gcs_fault(a) } }
+    const j = a.body.text().then(t => t.json()).or(null)
+    if j.get("done") == Some(true) { return j.get("resource").then(o => object_in(o)) ?> { Some(o) => o, None => throw provider_fault(None, "gcs rewrite finished without the object") } }
+    token = filled(j, "rewriteToken")
+    if token == None { throw provider_fault(None, "gcs rewrite answered neither done nor a token") }
+  }
+}
+/// Google does not say which condition failed. A generation is never used twice, so a source that still has its own had it all
+/// along, and the key was taken. The key itself proves nothing: whoever took it may have left it since.
+fn refused_copy(source: GcsBucket, s: GcsObject, if_none_match: Bool, refused: Fault): Fault {
+  if !if_none_match { return SourceChanged }
+  return look_gcs(source, s.name, None) ?> {
+    Ok(now_) => if now_.generation == s.generation { Taken } else { SourceChanged }
+    Err(Trouble { fault: NotFound }) => SourceChanged
+    Err(_) => refused
+  }
+}
+fn copy_gcs(b: GcsBucket, source: GcsBucket, r: CopyRequest): Written throws BackendError {
+  const s = look_gcs(source, r.source_key, None)
+  const fields = if keeps_headers(r) { None } else { Some(object_json(None, r.content_type.else_try(() => s.content_type), r.cache_control, r.metadata.else_try(() => s.metadata))) }
+  const o = copy_generation(b, source, s, r.key, fields, r.if_none_match)
+  return wrote(o, o.size)
+}
+fn move_gcs(b: GcsBucket, r: MoveRequest): Moved throws BackendError {
+  if r.source_key == r.key { throw same_key() }
+  const s = look_gcs(b, r.source_key, None)
+  const o = copy_generation(b, b, s, r.key, None, r.if_none_match)
+  const kept = heard_gcs(b, gcs_call("DELETE", object_path(b, r.source_key), [{ key: "ifGenerationMatch", value: s.generation }])) ?> {
+    Ok(a) => if is_good(a.head) || a.head.status == 404 { None } else if a.head.status == 412 { Some(SourceChanged) } else { Some(gcs_fault(a)) }
+    Err(Trouble { fault }) => Some(fault)
+  }
+  return { done: wrote(o, o.size), source: { check: Conditional, kept } }
+}
+
+// Signed URLs
+
+const ONLY_ABSENT = "x-goog-if-generation-match"
+/// Signed by Google for the account of the machine: its key never leaves Google.
+fn sign_gcs(b: GcsBucket, r: SignRequest): Signed throws BackendError {
+  if b.overridden { throw unsupported("gcs presign always signs against storage.googleapis.com; not supported when endpoint_url is overridden (fake-gcs-server, etc.)") }
+  const email = b.login ?> { OfMachine { email } => email, _ => throw unsupported("gcs signed_url: these credentials have no account that can sign") }
+  const signs = if r.put { [r.content_type.map(v => Header { name: "content-type", value: v }), if r.if_none_match { Some(Header { name: ONLY_ABSENT, value: "0" }) } else { None }].compact() } else { [] }
+  const date = amz_date(now())
+  const scope = "${date.take(8)}/auto/storage/goog4_request"
+  const all = signs.concat([Header { name: "host", value: "storage.googleapis.com" }])
+  const query = query_text([
+    Some(Pair { key: "X-Goog-Algorithm", value: "GOOG4-RSA-SHA256" }), Some(Pair { key: "X-Goog-Credential", value: "${email}/${scope}" }), Some(Pair { key: "X-Goog-Date", value: date }),
+    Some(Pair { key: "X-Goog-Expires", value: "${r.expires_in_seconds}" }), Some(Pair { key: "X-Goog-SignedHeaders", value: header_names(all) }),
+    r.disposition.map(v => Pair { key: "response-content-disposition", value: v }), r.response_type.map(v => Pair { key: "response-content-type", value: v }),
+  ].compact())
+  const path = "/${b.name.url_encode()}/${path_encoded(r.key)}"
+  const request = canonical(if r.put { "PUT" } else { "GET" }, path, query, all, UNSIGNED)
+  const proof = sign_blob(b, email, ["GOOG4-RSA-SHA256", date, scope, request.sha256().hex()].join("\n"))
+  let headers: Map<String, String> = map()
+  for h in signs { headers.set(if h.name == "content-type" { "Content-Type" } else { h.name }, h.value) }
+  return { url: "${GOOGLE}${path}?${query}&X-Goog-Signature=${proof.hex()}", expires_at: expiry(r.expires_in_seconds), headers }
+}
+fn sign_blob(b: GcsBucket, email: String, text: String): Bytes throws BackendError {
+  const token = gcs_token(b) ?> { Ok(t) => t, Err(e) => throw unsupported("gcs signed_url: ${e.message}") }
+  const url = url_of("https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${email.url_encode()}:signBlob") ?> { Some(u) => u, None => throw unsupported("gcs signed_url: the account has no usable name") }
+  const json: Json = { payload: text.bytes().base64() }
+  const a = ask({ method: "POST", url, headers: [{ name: "authorization", value: "Bearer ${token}" }, { name: "content-type", value: "application/json" }], body: json.text().bytes() }, 30000) ?> { Ok(a) => a, Err(e) => throw unsupported("gcs signed_url: ${net_words(e.code, e.message, authority(url))}") }
+  const j = a.body.text().then(t => t.json()).or(null)
+  if !is_good(a.head) { throw unsupported("gcs signed_url: ${gcs_words({ head: a.head, body: a.body })}") }
+  return filled(j, "signedBlob").then(s => s.from_base64()) ?> { Some(s) => s, None => throw unsupported("gcs signed_url: Google gave no signature") }
+}

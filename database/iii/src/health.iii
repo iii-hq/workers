@@ -1,0 +1,92 @@
+// How a database is doing. Each part answers for itself, so "this driver has no such thing" and "this role may not read it" are never an empty list.
+
+type ActiveQuery = { id: String, sql: String, state: String?, duration_ms: Int?, user: String? }
+type TableSize = { table: String, schema: String?, total_bytes: Int?, index_bytes: Int?, row_estimate: Int? }
+type LockInfo = { blocked_id: String, blocked_sql: String, blocking_id: String, blocking_sql: String?, relation: String? }
+type CacheStats = {
+  /// Fraction of block reads served from cache. A healthy OLTP database usually sits well above 0.99.
+  hit_ratio: Float,
+  blocks_hit: Int,
+  blocks_read: Int,
+}
+enum ActiveQueries by "status" { Available "available" { data: ActiveQuery[] }, Unsupported "unsupported" { reason: String }, Denied "denied" { reason: String } }
+enum TableSizes by "status" { Available "available" { data: TableSize[] }, Unsupported "unsupported" { reason: String }, Denied "denied" { reason: String } }
+enum Locks by "status" { Available "available" { data: LockInfo[] }, Unsupported "unsupported" { reason: String }, Denied "denied" { reason: String } }
+enum Cache by "status" { Available "available" { data: CacheStats }, Unsupported "unsupported" { reason: String }, Denied "denied" { reason: String } }
+
+const WORKER_VERSION = "0.6.13"
+fn lacks(driver: Driver, what: String): String = "${driver} has no equivalent of ${what}".lower()
+
+/// Check live pool occupancy plus active queries, table sizes, blocking locks and cache hit ratio. Each section reports separately as available, unsupported or denied, so a driver gap or a restricted role never reads as an empty result.
+export fn health(db: String?, timeout_ms: Natural = 15000, ..): {
+  db: String, driver: String, worker_version: String, pool: PoolStats, active_queries: ActiveQueries, table_sizes: TableSizes, locks: Locks, cache: Cache,
+} throws DbError execution { idempotent } {
+  const a = ask_of(db, timeout_ms)
+  return {
+    db: a.db, driver: "${a.driver}", worker_version: WORKER_VERSION, pool: stats_of(pool_of(a.db)),
+    active_queries: active_in(a), table_sizes: sizes_in(a), locks: locks_in(a), cache: cache_in(a),
+  }
+}
+
+fn active_in(a: Ask): ActiveQueries {
+  const sql = a.driver ?> {
+    Postgres => "SELECT pid::text AS id, query AS sql, state, usename AS usr, (EXTRACT(EPOCH FROM (now() - query_start)) * 1000)::bigint AS duration_ms FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle' ORDER BY query_start"
+    Mysql => "SELECT ID AS id, INFO AS `sql`, STATE AS state, USER AS usr, TIME * 1000 AS duration_ms FROM information_schema.PROCESSLIST WHERE DB = DATABASE() AND COMMAND <> 'Sleep' AND ID <> CONNECTION_ID() ORDER BY TIME DESC"
+    Sqlite => return Unsupported { reason: lacks(a.driver, "server-side sessions") }
+  }
+  return rows_for(a, sql) ?> {
+    Ok(rows) => Available { data: rows.filter(r => text_at(r, "id") != None).map(r => ActiveQuery { id: text_at(r, "id").or(""), sql: text_at(r, "sql").or(""), state: text_at(r, "state"), duration_ms: int_at(r, "duration_ms"), user: text_at(r, "usr") }) }
+    Err(Failed { body }) => Denied { reason: body.text() }
+  }
+}
+fn sizes_in(a: Ask): TableSizes {
+  const sql = a.driver ?> {
+    Postgres => "SELECT n.nspname AS schema_name, c.relname AS table_name, pg_total_relation_size(c.oid)::bigint AS total_bytes, pg_indexes_size(c.oid)::bigint AS index_bytes, c.reltuples::bigint AS row_estimate FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') ORDER BY pg_total_relation_size(c.oid) DESC LIMIT 100"
+    Mysql => "SELECT TABLE_NAME AS table_name, (DATA_LENGTH + INDEX_LENGTH) AS total_bytes, INDEX_LENGTH AS index_bytes, TABLE_ROWS AS row_estimate FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' ORDER BY (DATA_LENGTH + INDEX_LENGTH) DESC LIMIT 100"
+    Sqlite => return Unsupported { reason: lacks(a.driver, "per-table size accounting") }
+  }
+  return rows_for(a, sql) ?> {
+    Ok(rows) => Available { data: rows.filter(r => text_at(r, "table_name") != None).map(r => TableSize { table: text_at(r, "table_name").or(""), schema: text_at(r, "schema_name"), total_bytes: int_at(r, "total_bytes"), index_bytes: int_at(r, "index_bytes"), row_estimate: int_at(r, "row_estimate").filter(n => n >= 0) }) }
+    Err(Failed { body }) => Denied { reason: body.text() }
+  }
+}
+/// Who waits for whom, from `pg_locks` beside itself. `pg_blocking_pids()` gives a list, which a row has no place for.
+const PG_LOCKS = "SELECT w.pid::text AS blocked_id, wa.query AS blocked_sql, b.pid::text AS blocking_id, ba.query AS blocking_sql, COALESCE(c.relname, '') AS relation FROM pg_locks w JOIN pg_locks b ON b.granted AND NOT w.granted AND b.pid <> w.pid AND b.locktype = w.locktype AND b.database IS NOT DISTINCT FROM w.database AND b.relation IS NOT DISTINCT FROM w.relation AND b.transactionid IS NOT DISTINCT FROM w.transactionid JOIN pg_stat_activity wa ON wa.pid = w.pid LEFT JOIN pg_stat_activity ba ON ba.pid = b.pid LEFT JOIN pg_class c ON c.oid = w.relation WHERE NOT w.granted"
+fn locks_in(a: Ask): Locks {
+  if a.driver != Postgres { return Unsupported { reason: lacks(a.driver, if a.driver == Mysql { "a queryable lock-wait graph" } else { "a queryable lock table" }) } }
+  return rows_for(a, PG_LOCKS) ?> {
+    Ok(rows) => Available { data: rows.filter(r => text_at(r, "blocked_id") != None && text_at(r, "blocking_id") != None).map(r => LockInfo { blocked_id: text_at(r, "blocked_id").or(""), blocked_sql: text_at(r, "blocked_sql").or(""), blocking_id: text_at(r, "blocking_id").or(""), blocking_sql: text_at(r, "blocking_sql"), relation: text_at(r, "relation").filter(s => s != "") }) }
+    Err(Failed { body }) => Denied { reason: body.text() }
+  }
+}
+fn cache_in(a: Ask): Cache {
+  if a.driver != Postgres { return Unsupported { reason: lacks(a.driver, if a.driver == Mysql { "a per-database buffer-pool hit ratio" } else { "a shared buffer cache" }) } }
+  return rows_for(a, "SELECT COALESCE(SUM(heap_blks_hit), 0)::bigint AS hit, COALESCE(SUM(heap_blks_read), 0)::bigint AS rd FROM pg_statio_user_tables") ?> {
+    Ok(rows) => {
+      const r = rows.first().or(map())
+      const hit = int_at(r, "hit").or(0)
+      const read = int_at(r, "rd").or(0)
+      Available { data: { hit_ratio: if hit + read == 0 { 1.0 } else { float(hit) / float(hit + read) }, blocks_hit: hit, blocks_read: read } }
+    }
+    Err(Failed { body }) => Denied { reason: body.text() }
+  }
+}
+
+/// Terminate a backend session, or cancel just its running statement with `cancel_only`. Takes an id from database::health. Separate from health because it is a write.
+export fn terminate_query as "terminateQuery"(
+  db: String?,
+  /// Backend pid (postgres) or connection id (mysql), as reported by `database::health`.
+  id: String,
+  /// Ask the backend to cancel the running statement but keep the session. The default terminates the session outright.
+  cancel_only: Bool = false,
+  timeout_ms: Natural = 15000,
+  ..
+): { id: String, terminated: Bool } throws DbError {
+  const a = ask_of(db, timeout_ms)
+  const n = id.trim().int() ?> { Some(n) => n, None => throw invalid_param(0, "`${id}` is not a backend id") }
+  return a.driver ?> {
+    Postgres => { id, terminated: rows_for(a, "SELECT ${if cancel_only { "pg_cancel_backend" } else { "pg_terminate_backend" }}(${n}) AS ok").first().map(r => yes_at(r, "ok")).or(false) }
+    Mysql => { run_write(a.db, "KILL ${if cancel_only { "QUERY" } else { "CONNECTION" }} ${n}", []); { id, terminated: true } }
+    Sqlite => throw invalid_param(0, "sqlite runs in-process and has no sessions to terminate")
+  }
+}

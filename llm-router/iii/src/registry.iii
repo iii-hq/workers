@@ -1,0 +1,307 @@
+// The providers that are there, and what each says of itself. Kept with the `state` worker, in the same place and the same words
+// as ever.
+
+/// Where a provider runs the requests it gets, as far as the router can tell.
+enum Locality { Local "local", Remote "remote", Unknown "unknown" }
+
+type Declaration = {
+  id: String,
+  display_name: String?,
+  credential_env_var: String?,
+  defaults: Json?,
+  config_schema: Json?,
+  supports_model_listing: Bool?,
+  supports_voice_listing: Bool?,
+  models: Model[]?,
+  worker_id: String?,
+  icon_svg: String?,
+  default_models: String[]?,
+  default_thinking_level: ThinkingLevel?,
+  context_overflow_hint: String?,
+  credential_optional: Bool?,
+  locality: Locality?,
+  ..
+}
+type Defaults = { api_url: String?, max_tokens: Count?, .. }
+fn default_url(d: Declaration): String? = d.defaults.then(x => x.get("api_url")).then(u => u.string())
+fn default_most(d: Declaration): Int? = d.defaults.then(x => natural(x.get("max_tokens")))
+fn shown_name(d: Declaration): String = d.display_name.or(d.id)
+
+enum Outcome {
+  Success "success"
+  Empty "empty"
+  NotConfigured "not_configured"
+  Billing "billing"
+  Authentication "authentication"
+  Permission "permission"
+  RateLimit "rate_limit"
+  Unavailable "unavailable"
+  InvalidResponse "invalid_response"
+}
+/// The codes that go further. No other words of a provider's service do.
+enum DiscoveryCode {
+  PermissionDenied "permission-denied"
+  InvalidApiKey "invalid-api-key"
+  InsufficientCredits "insufficient-credits"
+  SpendingLimitExceeded "spending-limit-exceeded"
+  RateLimitExceeded "rate-limit-exceeded"
+}
+type DiscoveryStatus = {
+  outcome: Outcome,
+  http_status: Count?,
+  code: DiscoveryCode?,
+  /// A transient failure left a previous catalog in place.
+  stale: Bool,
+  checked_at_ms: Int,
+}
+
+/// What is kept of a provider. `token_hash`: of its registration token, which itself is never kept. `generation`: how many times
+/// it registered. `embeds`: it has given vectors, which somebody may hold.
+type Kept = { declaration: Declaration, token_hash: String, worker_id: String?, available: Bool, registered_at: Int, generation: Count?, discovery: DiscoveryStatus?, embeds: Bool?, .. }
+/// The same, with what only this process knows. `last_live`: when it was there last. `lease`: the listing of its models that is under
+/// way, and with which key and address.
+type Record = { declaration: Declaration, token_hash: String, worker_id: String?, available: Bool, registered_at: Int, generation: Int, discovery: DiscoveryStatus?, embeds: Bool, last_live: Int, lease: Lease? }
+type Lease = { attempt: String, of: String }
+resource Records = memory<Record>() aside
+
+/// A provider that gave vectors is waited for so long after it was there last, before another one takes its place.
+const EMBEDDER_GRACE = 900000
+/// How much of that is left when the router starts: enough for a provider that starts with it.
+const BOOT_GRACE = 180000
+
+fn all_records(): Record[] = Records.keys().sorted().map(id => Records.get(id)).compact()
+fn is_awaited(r: Record): Bool = r.embeds && now() - r.last_live <= EMBEDDER_GRACE
+fn hashed(token: String): String = token.sha256().hex()
+
+const SCOPE = "llm-router"
+/// What is kept under this key. Without a `state` worker nothing is kept, and then nothing can be lost either.
+fn kept(key: String): Json throws RouterError = call("state::get", { scope: SCOPE, key }) ?> {
+  Ok(v) => v
+  Err(e) if is_missing(e.code) => {
+    log.warn("there is no state worker, so nothing is there from before", { key })
+    null
+  }
+  Err(e) => throw e
+}
+/// Gives what went wrong, if it did.
+fn keep(key: String, value: Json): Failed? = call("state::set", { scope: SCOPE, key, value }) ?> { Ok(_) => None, Err(e) => Some({ code: e.code, message: e.message }) }
+
+fn load_records() throws RouterError {
+  const all = kept("registry").read<Map<String, Kept>>().or(map())
+  // Whoever was there may be gone. Each one says so again, and a call that goes well shows it too.
+  for e in all.entries() {
+    const k = e.value
+    Records.set(e.key, {
+      declaration: { ..k.declaration, models: k.declaration.models.map(ms => ms.map(readable)) },
+      token_hash: k.token_hash,
+      worker_id: k.worker_id,
+      available: false,
+      registered_at: k.registered_at,
+      generation: k.generation.or(0),
+      discovery: k.discovery,
+      embeds: k.embeds.or(false),
+      last_live: now() - EMBEDDER_GRACE + BOOT_GRACE,
+      lease: None,
+    })
+  }
+}
+/// Writes all of them, with this one in its place. One writer at a time, each with what the one before it left.
+fn keep_records(id: String, r: Record): Failed? {
+  using t = turn("registry") then t.give()
+  let all: Map<String, Json> = map()
+  for x in Records.keys() { Records.get(x) ?> { Some(x_) => { all.set(x, as_kept(x_)) }, None => {} } }
+  all.set(id, as_kept(r))
+  return keep("registry", all)
+}
+fn as_kept(r: Record): Json {
+  const k: Kept = { declaration: r.declaration, token_hash: r.token_hash, worker_id: r.worker_id, available: r.available, registered_at: r.registered_at, generation: Some(Count(r.generation)), discovery: r.discovery, embeds: Some(r.embeds) }
+  return k
+}
+
+/// The provider, when this is its token. Who calls is no proof: a worker gives itself its name.
+fn proven(id: String, token: String?): Record throws RouterError {
+  const r = Records.get(id) ?> { Some(r) => r, None => throw UnknownProvider { why: "unknown provider ${id}" } }
+  if !is_token_of(r, token) { throw RegistrationRejected { why: "provider ${id}: registration token mismatch" } }
+  return r
+}
+fn is_token_of(r: Record, token: String?): Bool = token.map(t => hashed(t).bytes().same(r.token_hash.bytes())).or(false)
+
+/// Only for the registration that the call went to: an old answer says nothing of a provider that came back since. True when it
+/// changed.
+fn set_available(id: String, generation: Int, available: Bool): Bool {
+  const r = Records.get(id) ?> { Some(r) => r, None => { return false } }
+  if r.generation != generation || r.available == available { return false }
+  Records.set(id, { ..r, available })
+  return true
+}
+/// Its vectors were given to somebody. It is kept the first time only.
+fn gave_vectors(id: String) {
+  const r = Records.get(id) ?> { Some(r) => r, None => { return } }
+  const next = Record { ..r, last_live: now(), embeds: true }
+  Records.set(id, next)
+  if r.embeds { return }
+  keep_records(id, next) ?> { Some(e) => log.warn("persisting the embeds flag failed", { provider: id, error: e.message }), None => {} }
+}
+
+// ── where it runs
+
+/// The host of an `http` or `https` address, in small letters, or None when it is none.
+fn host_of(url: String): String? {
+  const m = url.trim().find_match(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://([^/?#@\s]*@)?(?<host>\[[0-9a-fA-F:.]+\]|[^/?#:@\s\[\]]+)(:\d{1,5})?([/?#]\S*)?$")?
+  return Some(m.host.lower().replace("[", "").replace("]", ""))
+}
+/// This machine, and no other one in its network.
+fn is_loopback(host: String): Bool = host == "localhost" || host.ends_with(".localhost") || ["::1", "::", "0.0.0.0", "::ffff:0.0.0.0"].contains(host) || host.matches(r"^(::ffff:)?127\.\d{1,3}\.\d{1,3}\.\d{1,3}$")
+/// A program on this machine that sends the call on to another one looks local too: nobody can see past it from here.
+fn locality_of(url: String?, declared: Locality?): Locality {
+  if declared == Some(Remote) { return Remote }
+  const u = url.map(u => u.trim()).filter(u => u != "") ?> { Some(u) => u, None => { return declared.or(Unknown) } }
+  return host_of(u) ?> { Some(h) => if is_loopback(h) { Local } else { Remote }, None => Unknown }
+}
+fn effective_url(e: Entry, d: Declaration): String? = url_or_default(stored_url(e, d.id), d)
+fn url_or_default(stored: String?, d: Declaration): String? = if stored != None { stored } else { default_url(d) }
+/// After its address was changed it is local only when it cannot be calling an earlier one any more that was not.
+fn locality(e: Entry, d: Declaration): Locality {
+  const now_ = locality_of(effective_url(e, d), d.locality)
+  if now_ != Local { return now_ }
+  return old_urls(e, d.id).map(u => locality_of(url_or_default(u, d), d.locality)).find(l => l != Local).or(now_)
+}
+/// Why a call that is only for this machine cannot go there.
+fn not_local(provider: String, l: Locality): String? = l ?> {
+  Local => None
+  Remote => Some("${provider} is a remote provider and the call is local_only")
+  Unknown => Some("${provider} does not say where it runs and the call is local_only")
+}
+
+// ── what it may use
+
+enum Credential by "type" {
+  ApiKey "api_key" { key: String, .. }
+  Oauth "oauth" { access_token: String, refresh_token: String?, expires_at: Int?, scopes: String[]?, provider_extra: Json?, .. }
+}
+/// What the settings hold as the key of a provider.
+enum InSlice { Stored(Credential), Named { name: String?, problem: NoSecret? }, Nothing }
+fn in_slice(slice: Json): InSlice {
+  slice.get("credential").then(c => c.read<Credential>()) ?> {
+    Some(ApiKey { key }) => { return reference_in(key) ?> { Some(r) => Named { name: r.name, problem: r.problem }, None => Stored(ApiKey { key }) } }
+    Some(c) => { return Stored(c) }
+    None => {}
+  }
+  return slice.get("api_key").then(k => k.string()).filter(k => k != "") ?> {
+    Some(key) => reference_in(key) ?> { Some(r) => Named { name: r.name, problem: r.problem }, None => Stored(ApiKey { key }) }
+    None => Nothing
+  }
+}
+/// Each name of a secret in the settings, with the providers that use it.
+fn references(e: Entry): Map<String, String[]> {
+  let out: Map<String, String[]> = map()
+  for s in slices(e.value).entries() {
+    in_slice(s.value) ?> { Named { name: Some(n) } => { out.set(n, out.get(n).or([]).concat([s.key])) }, _ => {} }
+  }
+  return out
+}
+fn reference_of(e: Entry, provider: String): String? = slice_of(e, provider).then(s => in_slice(s) ?> { Named { name } => name, _ => None })
+fn have_secret_of(e: Entry, provider: String) { reference_of(e, provider) ?> { Some(n) => have_secrets([n]), None => {} } }
+
+/// Why a provider's key cannot be had, when the settings only name it.
+fn unresolved(e: Entry, provider: String): String? {
+  have_secret_of(e, provider)
+  return slice_of(e, provider).then(s => in_slice(s) ?> {
+    Named { name: Some(n) } => Secrets.get(n).then(x => x.problem).map(p => in_words_of(p, n))
+    Named { problem: Some(p) } => Some(in_words_of(p, ""))
+    _ => None
+  })
+}
+/// A provider says that it has no key, and that stays so until somebody changes the settings. A secret that nobody could look up is
+/// another matter.
+fn unconfigured_for_good(e: Entry, provider: String): Bool {
+  const found = slice_of(e, provider) ?> { Some(s) => in_slice(s), None => { return true } }
+  return found ?> {
+    Named { name: Some(n) } => {
+      have_secret_of(e, provider)
+      Secrets.get(n).then(s => s.problem) ?> { Some(Missing) | Some(Forbidden) | Some(Malformed) => true, _ => false }
+    }
+    _ => true
+  }
+}
+
+enum KeySource { Config "config", Env "env", Nowhere "none" }
+enum KeyOrigin { Config "config", Env "env", Secret "secret", Nowhere "none" }
+/// `source` is for the provider: a secret's name stands in the settings, so that is `config`. `origin` tells it apart. `problem`: why
+/// there is no key, for a person.
+type Access = { credential: Credential?, source: KeySource, origin: KeyOrigin, reference: String?, problem: String? }
+/// The key as the settings have it, else from the environment of this process. A name of a secret that cannot be resolved is the end
+/// of it: somebody chose that one. `have_secret_of` comes first, as this does not wait.
+fn access_of(e: Entry, d: Declaration): Access = in_slice(slice_of(e, d.id).or(null)) ?> {
+  Stored(c) => { credential: Some(c), source: Config, origin: Config }
+  Named { name, problem } => {
+    const s = name.then(n => Secrets.get(n))
+    const why = name ?> {
+      Some(n) => s ?> { Some(x) => x.problem.map(p => in_words_of(p, n)), None => Some("${n} has not been resolved yet") }
+      None => problem.map(p => in_words_of(p, ""))
+    }
+    const value = s.then(x => x.value)
+    { credential: value.map(key => ApiKey { key }), source: if value == None { Nowhere } else { Config }, origin: Secret, reference: name, problem: why }
+  }
+  Nothing => d.credential_env_var.then(key_in_environment).filter(k => k != "") ?> {
+    Some(key) => { credential: Some(ApiKey { key }), source: Env, origin: Env }
+    None => { credential: None, source: Nowhere, origin: Nowhere }
+  }
+}
+fn is_configured(a: Access, d: Declaration): Bool = a.credential != None || d.credential_optional == Some(true)
+/// The environment gives a variable only by a name that is written in the program, so that everybody can see which ones it reads.
+/// These are the names that the providers of this repository declare.
+fn key_in_environment(name: String): String? = name ?> {
+  "ANTHROPIC_API_KEY" => env("ANTHROPIC_API_KEY")
+  "COMMAND_CODE_API_KEY" => env("COMMAND_CODE_API_KEY")
+  "DEEPSEEK_API_KEY" => env("DEEPSEEK_API_KEY")
+  "ELEVENLABS_API_KEY" => env("ELEVENLABS_API_KEY")
+  "GEMINI_API_KEY" => env("GEMINI_API_KEY")
+  "GITHUB_COPILOT_OAUTH_TOKEN" => env("GITHUB_COPILOT_OAUTH_TOKEN")
+  "LLAMACPP_API_KEY" => env("LLAMACPP_API_KEY")
+  "MOONSHOT_API_KEY" => env("MOONSHOT_API_KEY")
+  "OPENAI_API_KEY" => env("OPENAI_API_KEY")
+  "OPENCODE_GO_API_KEY" => env("OPENCODE_GO_API_KEY")
+  "OPENROUTER_API_KEY" => env("OPENROUTER_API_KEY")
+  "SARVAM_API_KEY" => env("SARVAM_API_KEY")
+  "XAI_API_KEY" => env("XAI_API_KEY")
+  "ZAI_API_KEY" => env("ZAI_API_KEY")
+  _ => {
+    log.warn("this router cannot read this environment variable; put the key into the settings", { name })
+    None
+  }
+}
+
+fn plain_declaration(id: String): Declaration = { id }
+test "only this machine is local" {
+  expect locality_of(Some("http://localhost:8080/v1"), None) == Local
+  expect locality_of(Some("http://127.0.0.1"), None) == Local
+  expect locality_of(Some("http://[::1]:1/x"), None) == Local
+  expect locality_of(Some("http://192.168.1.4"), None) == Remote
+  expect locality_of(Some("https://localhost.example.com"), Some(Local)) == Remote
+  expect locality_of(Some("http://localhost"), Some(Remote)) == Remote
+  expect locality_of(Some("nonsense"), Some(Local)) == Unknown
+  expect locality_of(Some(" "), Some(Local)) == Local
+  expect locality_of(None, None) == Unknown
+}
+fn entry_with(slice: Json): Entry = entry_of({ providers: { p: slice } })
+test "the key in the settings comes first, and a name that cannot be resolved is the end of it" {
+  const d = Declaration { ..plain_declaration("p"), credential_env_var: "OPENAI_API_KEY" }
+  expect access_of(entry_with({ api_key: "k" }), d).credential == Some(ApiKey { key: "k" })
+  expect access_of(entry_with({ api_key: "k", credential: { type: "oauth", access_token: "t" } }), d).credential ?> { Some(Oauth { access_token }) => access_token == "t", _ => false }
+  const named = access_of(entry_with({ api_key: "Secret://K" }), d)
+  expect named.credential == None
+  expect named.origin == KeyOrigin.Secret
+  expect named.reference == Some("secret://K")
+  expect named.problem == Some("secret://K has not been resolved yet")
+  expect references(entry_with({ api_key: "env://K" })).get("env://K") == Some(["p"])
+}
+test "an address that was changed counts on for a while" {
+  const d = plain_declaration("p")
+  apply({ providers: { p: { api_url: "https://api.example.com" } } })
+  expect locality(current(), d) == Remote
+  apply({ providers: { p: { api_url: "http://localhost:1" } } })
+  expect locality(current(), d) != Local
+  sleep(46000)
+  expect locality(current(), d) == Local
+}

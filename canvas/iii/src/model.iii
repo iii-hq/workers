@@ -1,0 +1,298 @@
+// What the folder of a canvas holds besides the screens: `canvas.json` and `rounds/004.json`. A person can read both, and put a
+// word right by hand. Moments are milliseconds since 1970.
+
+type CanvasFile = {
+  title: String,
+  project: String?,
+  tags: String[],
+  archived: Bool,
+  created_at: Int,
+  updated_at: Int,
+  /// The number of the last round, and the ones that aren't over.
+  last_round: Int,
+  open_rounds: Int[],
+  /// The last round that the person said they saw.
+  seen_round: Int,
+  /// Whether somebody chose a place for a screen. Until then they stay in rows by themselves.
+  placed: Bool,
+  /// Who hears the notes now.
+  agent: Agent?,
+  /// The conversations that it was taken from: they don't draw in it any more.
+  former: String[],
+  sections: Section[],
+  boards: Board[],
+  /// The notes that aren't sent yet.
+  notes: Note[],
+  /// The notes whose question the person answered, each with the moment it was asked. Missing: an earlier version wrote this file.
+  replied: Map<String, Int>?,
+  /// Screens whose file went away: it may come back, and then they are where they were.
+  away: Board[],
+  /// The files under `assets/` that the screens use, as they were when read.
+  files: Map<String, Seen>,
+  /// What requests that say which one they are were answered.
+  answered: Answered[],
+  /// What a later version of this worker wrote: kept as it is.
+  more: Map<String, Json>,
+}
+/// A conversation. It is who hears the notes, and never whose the canvas is.
+type Agent = { session_id: String, harness: String?, harness_name: String?, title: String?, observer_id: String?, .. }
+type Section = { id: String, title: String, .. }
+/// How a file was when its bytes were read.
+type Seen = {
+  size: Int,
+  /// When it was written and when it was read, in nanoseconds since 1970.
+  time: Int,
+  read: Int,
+  sha: String,
+  ..
+}
+/// A screen.
+type Board = {
+  id: String,
+  title: String,
+  section: String?,
+  x: Int,
+  y: Int,
+  w: Int,
+  h: Int,
+  /// Whether somebody said how large it is. Else the page says it.
+  sized: Bool,
+  /// Its name in `boards/`. None while it is only planned.
+  file: String?,
+  seen: Seen?,
+  /// The places under `assets/` that its page asks for, there or not.
+  uses: String[],
+  /// The version of what it draws now, among the objects.
+  version: String?,
+  /// The same but for fonts that came later: what tells a change that somebody made.
+  ink: String?,
+  drawn_at: Int,
+  /// Why its file can't be shown.
+  trouble: String?,
+  /// What it drew when somebody last looked at its picture: its `ink` then.
+  looked: String?,
+  ..
+}
+fn new_board(id: String, title: String): Board = Board { id, title, x: NOWHERE, y: 0, w: 0, h: 0, sized: false, uses: [], drawn_at: 0 }
+/// What it draws now, whatever fonts came later.
+fn drawn_as(b: Board): String? = if b.ink == None { b.version } else { b.ink }
+fn is_page_name(file: String): Bool = file.matches(r"(?i)\.html?$") && !file.ends_with("\n")
+fn is_picture(b: Board): Bool = b.file.map(f => !is_page_name(f)).or(false)
+/// It is a page, and nobody looked at it since it changed.
+fn is_unseen(b: Board): Bool = b.version != None && !is_picture(b) && b.looked != drawn_as(b)
+
+/// A screen as it was at one moment. Without a version it was planned, and not drawn yet.
+type Shown = { id: String, title: String, section: String?, x: Int, y: Int, w: Int, h: Int, picture: Bool, version: String?, ink: String?, .. }
+fn shown(b: Board): Shown = Shown { id: b.id, title: b.title, section: b.section, x: b.x, y: b.y, w: b.w, h: b.h, picture: is_picture(b), version: b.version, ink: b.ink }
+type Scene = { sections: Section[], boards: Shown[], .. }
+
+/// Who wrote something.
+type By = {
+  who: Who,
+  /// The conversation's title, or a person's name when they aren't the one at this engine.
+  name: String?,
+  ..
+}
+enum Who { ByPerson "person", ByAgent "agent" }
+/// Something said about a screen, or about the whole canvas.
+type Note = {
+  id: String,
+  board: String?,
+  /// The place it points at, in fractions of the screen. None: all of it.
+  x: Float?,
+  y: Float?,
+  words: String,
+  by: By,
+  at: Int,
+  /// The note whose question it answers.
+  reply_to: String?,
+  answer: SaidAt?,
+  /// What the agent needs to know first.
+  question: SaidAt?,
+  ..
+}
+type SaidAt = { text: String, at: Int, .. }
+fn is_answered(n: Note): Bool = n.answer != None || n.question != None
+
+/// Where a round came from.
+enum Kind {
+  /// Notes sent together.
+  FromNotes "notes"
+  /// Asked for in words, and begun with `canvas::rounds::start`.
+  FromWords "asked"
+  /// An agent drew without saying that a round began.
+  Unannounced "conversation"
+  /// An earlier round, brought back.
+  BroughtBack "brought"
+}
+enum Status {
+  /// The notes were sent, and no agent read them yet.
+  Sent "sent"
+  Drawing "drawing"
+  Done "done"
+  /// Another agent has the canvas now.
+  Stopped "stopped"
+}
+fn is_over(s: Status): Bool = s == Done || s == Stopped
+/// What a round brought back.
+type Brought = {
+  /// The round it is as after. 0: before the first one.
+  round: Int,
+  /// The screens it took. Missing: all of them.
+  boards: String[]?,
+  ..
+}
+type Change = { board: String, what: ChangeKind, .. }
+enum ChangeKind {
+  IsNew "new"
+  IsChanged "changed"
+  /// Drawn the same, somewhere else.
+  IsMoved "moved"
+  IsGone "gone"
+}
+/// `rounds/004.json`.
+type Round = {
+  n: Int,
+  kind: Kind,
+  status: Status,
+  title: String?,
+  /// What was asked, when it wasn't asked by notes.
+  about: String?,
+  notes: Note[],
+  /// The screens it is going to draw, in order, and the ones it has drawn, the last one last.
+  plan: String[],
+  drawn: String[],
+  by: By?,
+  /// The conversation that draws it, when it is known.
+  session: String?,
+  created_at: Int,
+  /// The requests that sent its notes, when they said which ones they are.
+  requests: String[],
+  /// When the round that was in its way ended.
+  free_at: Int?,
+  /// When its agent was last told of the notes, and how many times it was: what makes each a message of its own.
+  told_at: Int?,
+  tells: Int,
+  /// When it was told again, because it had read nothing.
+  reminded_at: Int?,
+  read_at: Int?,
+  started_at: Int?,
+  wrote_at: Int?,
+  done_at: Int?,
+  summary: String?,
+  /// `finish` was refused once for the notes without an answer.
+  warned: Bool,
+  brought: Brought?,
+  changed: Change[],
+  /// The screens when it began, and when it ended.
+  before: Scene?,
+  after: Scene?,
+  more: Map<String, Json>,
+}
+fn new_round(kind: Kind, status: Status, now: Int): Round = Round { n: 0, kind, status, notes: [], plan: [], drawn: [], created_at: now, requests: [], tells: 0, warned: false, changed: [], more: map() }
+
+// What an older file leaves out.
+
+fn and(j: Json, field: String, v: Json): Json {
+  let all = fields_of(j)
+  all.set(field, v)
+  return all
+}
+fn each_of(j: Json, field: String, f: (Json) => Json): Json = j.get(field) ?> { Some(List(all)) => j.and(field, all.map(x => f(x))), _ => j }
+fn within_(j: Json, field: String, f: (Json) => Json): Json = j.get(field) ?> { Some(Object(o)) => j.and(field, f(o)), _ => j }
+fn nothing_in(): Json { const none: Map<String, Json> = map(); return none }
+fn filled_board(b: Json): Json = b.over({ x: 0, y: 0, sized: false, uses: [], drawn_at: 0 })
+fn filled_note(n: Json): Json = n.over({ by: { who: "person" } })
+fn filled_scene(s: Json): Json = s.over({ sections: [] }).each_of("boards", b => b.over({ picture: false }))
+const CANVAS_FIELDS = ["title", "project", "tags", "archived", "created_at", "updated_at", "last_round", "open_rounds", "seen_round", "placed", "agent", "former", "sections", "boards", "notes", "replied", "away", "files", "answered"]
+const ROUND_FIELDS = ["n", "kind", "status", "title", "about", "notes", "plan", "drawn", "by", "session", "created_at", "requests", "free_at", "told_at", "tells", "reminded_at", "read_at", "started_at", "wrote_at", "done_at", "summary", "warned", "brought", "changed", "before", "after"]
+/// The fields that this version does not know go together under `more`.
+fn with_more(raw: Json, known: String[]): Json {
+  let mine: Map<String, Json> = map()
+  let more: Map<String, Json> = map()
+  for e in fields_of(raw).entries() { if known.contains(e.key) { mine.set(e.key, e.value) } else { more.set(e.key, e.value) } }
+  const others: Json = more
+  mine.set("more", others)
+  return mine
+}
+fn fields_of(j: Json): Map<String, Json> = j ?> { Object(all) => all, _ => map() }
+fn filled_canvas(raw: Json): Json {
+  const all = raw.over({ tags: [], archived: false, created_at: 0, updated_at: 0, last_round: 0, open_rounds: [], seen_round: 0, placed: false, former: [], sections: [], boards: [], notes: [], away: [], files: nothing_in(), answered: [] })
+  return with_more(all.each_of("boards", b => filled_board(b)).each_of("away", b => filled_board(b)).each_of("notes", n => filled_note(n)), CANVAS_FIELDS)
+}
+fn filled_round(raw: Json): Json {
+  const all = raw.over({ notes: [], plan: [], drawn: [], requests: [], tells: 0, warned: false, changed: [] })
+  return with_more(all.each_of("notes", n => filled_note(n)).within_("before", s => filled_scene(s)).within_("after", s => filled_scene(s)), ROUND_FIELDS)
+}
+
+// How they are written: what is empty stays out, as it always did.
+
+/// Without those of these fields that say nothing.
+fn lean(j: Json, fields: String[]): Json {
+  let kept: Map<String, Json> = map()
+  for e in fields_of(j).entries() {
+    const empty = e.value ?> { Null => true, List(l) => l.is_empty(), Object(o) => o.is_empty(), Bool(b) => !b, Int(n) => n == 0, _ => false }
+    if !(empty && (e.value == null || fields.contains(e.key))) { kept.set(e.key, e.value) }
+  }
+  return kept
+}
+fn lean_board(b: Json): Json = b.lean(["sized", "uses"])
+fn lean_scene(s: Json): Json = s.lean(["sections"]).each_of("boards", b => b.lean(["picture"]))
+fn flat_more(j: Json): Json {
+  let all = fields_of(j)
+  const more = fields_of(all.get("more").or(null))
+  const had = all.delete("more")
+  for e in more.entries() { all.set(e.key, e.value) }
+  return all
+}
+fn canvas_text(f: CanvasFile): String {
+  const j: Json = f
+  return pretty(flat_more(j.lean(["tags", "archived", "last_round", "open_rounds", "seen_round", "placed", "former", "sections", "notes", "away", "files", "answered"])).each_of("boards", b => lean_board(b)).each_of("away", b => lean_board(b)).each_of("notes", n => n.lean([]))) + "\n"
+}
+fn round_text(r: Round): String {
+  const j: Json = r
+  return pretty(flat_more(j.lean(["notes", "plan", "drawn", "requests", "tells", "warned", "changed"])).each_of("notes", n => n.lean([])).within_("before", s => lean_scene(s)).within_("after", s => lean_scene(s))) + "\n"
+}
+/// JSON as a person reads it.
+fn pretty(j: Json, in: String = ""): String throws Never {
+  const further = "${in}  "
+  return j ?> {
+    Object(all) => if all.is_empty() { "{}" } else { "{\n" + all.entries().map(e => "${further}${quote(e.key)}: ${pretty(e.value, further)}").join(",\n") + "\n${in}}" }
+    List(all) => if all.is_empty() { "[]" } else { "[\n" + all.map(x => "${further}${pretty(x, further)}").join(",\n") + "\n${in}]" }
+    _ => j.text()
+  }
+}
+
+/// What `after` has that `before` didn't, in the order of the screens.
+fn compare(before: Scene, after: Scene): Change[] {
+  let all: Change[] = []
+  for now in after.boards.filter(b => b.ink != None) {
+    const was = before.boards.find(b => b.id == now.id)
+    const what = was ?> {
+      None => Some(IsNew)
+      Some(w) if w.ink == None => Some(IsNew)
+      Some(w) if w.ink != now.ink => Some(IsChanged)
+      Some(w) if w.x != now.x || w.y != now.y || w.section != now.section => Some(IsMoved)
+      _ => None
+    }
+    what ?> { Some(w) => { all.push(Change { board: now.id, what: w }) }, None => {} }
+  }
+  for was in before.boards.filter(b => b.ink != None) {
+    if !after.boards.any(b => b.id == was.id && b.ink != None) { all.push(Change { board: was.id, what: IsGone }) }
+  }
+  return all
+}
+/// The screens drawn since `was`.
+fn differ(was: Scene, is: Scene): String[] = compare(was, is).filter(c => c.what != IsMoved).map(c => c.board)
+
+test "a canvas file is written as it was read" {
+  const text = pretty({ title: "Shop", created_at: 5, updated_at: 6, boards: [{ id: "cart", title: "Cart", x: 0, y: 0, w: 390, h: 844, drawn_at: 0 }], replied: nothing_in(), later: { a: 1 } }) + "\n"
+  expect text.json().map(j => filled_canvas(j)).then(j => j.read<CanvasFile>()).map(f => canvas_text(f)) == Some(text)
+}
+test "what a round changed" {
+  const one = shown(Board { ..new_board("a", "A"), ink: "1" })
+  const was = Scene { sections: [], boards: [one, Shown { ..one, id: "b" }, Shown { ..one, id: "c" }] }
+  const is = Scene { sections: [], boards: [Shown { ..one, ink: "2" }, Shown { ..one, id: "b", x: 7 }, Shown { ..one, id: "d" }] }
+  expect compare(was, is) == [Change { board: "a", what: IsChanged }, Change { board: "b", what: IsMoved }, Change { board: "d", what: IsNew }, Change { board: "c", what: IsGone }]
+  expect differ(was, is) == ["a", "d", "c"]
+}

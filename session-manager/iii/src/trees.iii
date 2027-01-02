@@ -1,0 +1,121 @@
+// Conversations and the sessions below them. A session's parent is its `metadata.parent_session_id`, else its
+// `metadata.side_chat_of`. It counts as archived when it or one above it has `metadata.archived_at`, which only
+// `session::archive` and `session::unarchive` write. The size of a tree is what deleting it frees.
+const ARCHIVED_AT = "archived_at"
+
+fn archived_at(m: SessionMeta): Int? = m.metadata.then(all => all.get(ARCHIVED_AT)).then(v => v.int() ?> { Some(n) => Some(n), None => v.float().map(f => int(f)) })
+fn parent_id(m: SessionMeta): String? = word_in(m, "parent_session_id") ?> { Some(p) => Some(p), None => word_in(m, "side_chat_of") }
+fn is_side_chat(m: SessionMeta): Bool = word_in(m, "side_chat_of").is_some()
+fn is_child(m: SessionMeta): Bool = has_key(m, "spawned_by") || parent_id(m).is_some()
+
+fn refuse_archived_at(keys: String[]) throws SessionError {
+  if keys.contains(ARCHIVED_AT) { throw InvalidRequest { why: "archived_at is written by session::archive and session::unarchive" } }
+}
+
+/// The ids of the sessions that count as archived. Each one is walked once: a walk ends at one that is decided already.
+fn archived_ids(metas: SessionMeta[]): Set<String> {
+  const by_id = metas.key_by(m => m.session_id)
+  let decided: Map<String, Bool> = map()
+  for m in metas {
+    let path: Set<String> = set()
+    let next: SessionMeta? = Some(m)
+    let archived = false
+    while true {
+      const s = next ?> { Some(s) => s, None => { break } }
+      const known = decided.get(s.session_id)
+      if known.is_some() {
+        archived = known.or(false)
+        break
+      }
+      if path.has(s.session_id) { break }
+      path.add(s.session_id)
+      if archived_at(s).is_some() {
+        archived = true
+        break
+      }
+      next = parent_id(s).then(p => by_id.get(p))
+    }
+    for id in path.list() { decided.set(id, archived) }
+  }
+  return decided.keys().filter(id => decided.get(id).or(false)).set()
+}
+fn by_archive(metas: SessionMeta[], all: SessionMeta[], filter: ArchivedFilter): SessionMeta[] {
+  if filter == Any { return metas }
+  const archived = archived_ids(all)
+  return metas.filter(m => archived.has(m.session_id) == (filter == Only))
+}
+
+type TreeSizes = { each: Map<String, SessionSize>, union: SessionSize }
+const NO_SIZE = SessionSize { bytes: 0, transcript_bytes: 0, attachment_bytes: 0, sessions: 0 }
+
+/// The size of the tree of each target, and of all of them together with each session counted once.
+fn tree_sizes(all: SessionMeta[], targets: String[]): TreeSizes throws SessionError {
+  let children: Map<String, String[]> = map()
+  let known: Set<String> = set()
+  for m in all {
+    known.add(m.session_id)
+    parent_id(m) ?> { Some(p) => children.update(p, [], c => c.concat([m.session_id])), None => {} }
+  }
+  let trees: Map<String, String[]> = map()
+  for root in targets.unique() {
+    if !known.has(root) { continue }
+    let seen: Set<String> = set([root])
+    let left = [root]
+    while true {
+      const id = left.pop() ?> { Some(id) => id, None => { break } }
+      trees.update(id, [], t => t.concat([root]))
+      for c in children.get(id).or([]) {
+        if !seen.has(c) {
+          seen.add(c)
+          left.push(c)
+        }
+      }
+    }
+  }
+  let each: Map<String, SessionSize> = map()
+  let union = NO_SIZE
+  for t in trees.entries() {
+    const own = stored_size(t.key)
+    union = plus(union, own)
+    for root in t.value { each.update(root, NO_SIZE, s => plus(s, own)) }
+  }
+  return { each, union }
+}
+fn plus(s: SessionSize, own: StoredSize): SessionSize = {
+  bytes: s.bytes + own.transcript_bytes + own.attachment_bytes, transcript_bytes: s.transcript_bytes + own.transcript_bytes,
+  attachment_bytes: s.attachment_bytes + own.attachment_bytes, sessions: s.sessions + 1,
+}
+
+/// The conversation at the top of a session's tree: its `root_session_id`, else the last one reached in up to eight steps.
+fn root_of(m: SessionMeta, by_id: Map<String, SessionMeta>): String {
+  let now = m
+  let seen: Set<String> = set([m.session_id])
+  for i in 0..9 {
+    const root = word_in(now, "root_session_id")
+    if root.is_some() { return root.or("") }
+    if i == 8 { break }
+    now = parent_id(now).then(p => by_id.get(p)) ?> { Some(p) if !seen.has(p.session_id) => p, _ => { break } }
+    seen.add(now.session_id)
+  }
+  return now.session_id
+}
+
+fn meta_for_test(id: String, metadata: Map<String, Json>?): SessionMeta = {
+  session_id: id, title: id, description: "", status: Idle, status_reason: None, kind: Some(User), harness: None, metadata,
+  forked_from: None, draft: None, draft_attachments: None, created_at: 1, updated_at: 1, message_count: 0,
+}
+fn with_field(key: String, value: Json): Map<String, Json>? {
+  let m: Map<String, Json> = map()
+  m.set(key, value)
+  return Some(m)
+}
+test "who counts as archived" {
+  const all = [
+    meta_for_test("root", with_field("archived_at", 5)), meta_for_test("child", with_field("parent_session_id", "root")),
+    meta_for_test("side", with_field("side_chat_of", "child")), meta_for_test("free", None),
+    meta_for_test("x", with_field("parent_session_id", "y")), meta_for_test("y", with_field("parent_session_id", "x")),
+  ]
+  expect archived_ids(all).list().sorted() == ["child", "root", "side"]
+  expect root_of(all[2], all.key_by(m => m.session_id)) == "root"
+  expect tree_sizes(all, ["root", "x", "nobody"]).each.get("root").map(s => s.sessions) == Some(3)
+}

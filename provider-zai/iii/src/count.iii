@@ -1,0 +1,30 @@
+// How many tokens a prompt has. Z.AI meters none without an answer, so they are counted here.
+
+/// Count prompt tokens for {model, system_prompt?, tools?, messages} locally with GLM's own published vocabulary; never runs the model and costs nothing.
+export fn count_tokens(
+  /// Model id the prompt targets, reported back unchanged. It picks the chat template (glm-4.5/4.6, glm-4.7/5, glm-5.1 and glm-5.2+ differ); the GLM chat models share the one vocabulary.
+  model: String,
+  /// System prompt counted as its own wire message when present.
+  system_prompt: String?,
+  /// Function invocation schemas; each serialized schema counts toward the total.
+  tools: Callable[]?,
+  /// Wire agent messages, the same shape `provider::zai::stream` accepts. Must be non-empty.
+  messages: Message[],
+  /// The turn's thinking level, as `provider::zai::stream` takes it. On glm-5.2 and newer it decides the `Reasoning Effort` line the template adds; absent counts the request a turn without a level sends.
+  thinking_level: Level?,
+  ..
+): {
+  model: String,
+  /// Prompt tokens for the assembled request, by GLM's vocabulary.
+  tokens: Int,
+  /// Always `tokenizer`: the model's own vocabulary produced the count.
+  estimator: String,
+} metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad CountTokensRequest: ${why}" }, None => {} }
+  if messages.is_empty() { throw NotDone { why: "invalid_input: messages must not be empty" } }
+  return { model, tokens: tokens_of(model, rows_of(messages, system_prompt.or(""), as_it_is()), tools_of(tools.or([])).or([]), thinks(thinking_level, model, reasons(model, None))), estimator: "tokenizer" }
+}
+/// Not there yet: this needs GLM's vocabulary, and the prompt that its template makes of these rows.
+fn tokens_of(model: String, rows: Row[], tools: Tool[], how: Thinks): Int throws Refusal {
+  throw NotDone { why: "router/no_token_counter: GLM's vocabulary can not be read by this worker yet" }
+}

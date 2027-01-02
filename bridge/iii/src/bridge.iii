@@ -1,0 +1,151 @@
+// What goes over the bridge, and the settings that say it.
+
+/// Connects this engine to a remote iii instance.
+config "Bridge" metadata { ui_form: "bridge" } {
+  /// Remote target WebSocket URL. A missing value uses the legacy `III_URL` fallback, then ws://0.0.0.0:49134.
+  url: String?,
+  /// Local functions registered ON the remote engine (remote -> local calls).
+  expose: ExposeEntry[] = [],
+  /// Local function names that proxy to remote functions (local -> remote calls).
+  forward: ForwardEntry[] = [],
+}
+type ExposeEntry = {
+  local_function: String,
+  /// The name registered on the remote engine — defaults to the local name.
+  remote_function: String?,
+}
+type Millis = Int where it >= 0
+type ForwardEntry = { local_function: String, remote_function: String, timeout_ms: Millis? }
+
+const VERSION = "0.2.5"
+const DEFAULT_TIMEOUT = 30000
+/// Where the settings say that the other engine is, and where it is when they say nothing.
+resource There = tcp(setting "url", "ws://0.0.0.0:49134")
+resource Legacy = tcp(env "III_URL", "ws://0.0.0.0:49134")
+/// The engine of this worker, for the functions that forward what they get as it came.
+resource Here = tcp(env "III_URL", "ws://127.0.0.1:49134")
+/// The last settings that fit.
+resource InForce = memory<Config>() aside
+
+enum BridgeError {
+  BridgeError "bridge_error" { why: String } says "${why}"
+  BadInput "deserialization_error" { why: String } says "Failed to parse invoke input: ${why}"
+  CanNotStart { why: String } says "${why}"
+}
+
+fn start() {
+  if args().any(a => a == "--config" || a.starts_with("--config=")) { throw CanNotStart { why: "this worker reads no --config file: set the entry `${entry_id()}`" } }
+  const all = call("engine::workers::list", {}) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => throw CanNotStart { why: "failed to query engine::workers::list: ${e.message}" } }
+  if has_builtin(all) { throw CanNotStart { why: "cannot start the bridge worker: the built-in iii-bridge worker is active and already registers bridge.invoke / bridge.invoke_async (plus its forward and expose functions) on this engine — duplicate function registrations silently collide (last-write-wins). Remove iii-bridge from the engine config (a config.yaml that doesn't list it won't run it), then start this worker." } }
+  const c = stored()?
+  InForce.set("", c)
+  const url = c.url ?> { Some(u) if There.at != u => throw CanNotStart { why: "the settings name another url than the one that this worker may reach: add it again" }, _ => url_of(c) }
+  offer(invoke, "bridge.invoke", about: INVOKE)
+  offer(invoke_async, "bridge.invoke_async", about: INVOKE_ASYNC)
+  offer_all(c)
+  keep("here", Here, Here.at) with { wait: false }
+  keep("there", if c.url == None { Legacy } else { There }, url) with { wait: false }
+  log.info("iii-bridge ready")
+}
+fn stop() { cut("there"); cut("here") }
+fn has_builtin(all: Json): Bool = all.get("workers").or([]).items().any(w => w.get("id") == Some("iii-bridge") || w.get("name") == Some("iii-bridge"))
+fn url_of(c: Config): String = c.url.or(Legacy.at)
+fn offer_all(c: Config) {
+  for f in c.forward { offer_there("here", f.local_function, "Forward to remote function ${f.remote_function}") }
+  for e in c.expose { offer_there("there", remote_name(e), "") }
+}
+fn remote_name(e: ExposeEntry): String = e.remote_function.or(e.local_function)
+
+fn entry_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("bridge")
+/// What is stored, if all of it fits. `config` alone passes over a field that it does not know.
+fn stored(): Config throws BridgeError {
+  const v = call("configuration::get", { id: entry_id() }) with { namespace: "default", timeout: 10000 } ?> { Ok(v) => v.get("value").or(null), Err(e) => if e.code == "NOT_FOUND" { null } else { throw CanNotStart { why: e.message } } }
+  return config_in(v)?
+}
+fn config_in(v: Json): Config throws BridgeError {
+  const given: Json = if v == null { {} } else { v }
+  const whole = given.over({ expose: [], forward: [] })
+  whole.misread<Config>() ?> { Some(why) => throw CanNotStart { why: "invalid bridge configuration: ${why}" }, None => {} }
+  return whole.read<Config>() ?> { Some(c) => c, None => throw CanNotStart { why: "invalid bridge configuration" } }
+}
+type Change = { id: String, event_type: String, .. }
+configuration::on-updated ~> (e: Change) if e.event_type == "configuration:updated" => { if e.id == entry_id() { reload() } }
+/// What is new is offered, and what is gone answers with an error until the next start. Another `url` takes a restart.
+fn reload() {
+  using t = turn("reload") then t.give()
+  const c = stored() ?> { Ok(c) => c, Err(e) => { log.error("config-change: fetch failed; keeping previous config", { error: e.message }); return } }
+  const was = InForce.get("").or(c)
+  if url_of(c) != url_of(was) { log.error("config-change: another url takes a restart; keeping previous config"); return }
+  InForce.set("", c)
+  offer_all(c)
+}
+
+/// What a call gives back, as it goes into the answer.
+fn exposed(name: String, input: Json): Json {
+  // The last one counts when two have one name.
+  const e = in_force().expose.reverse().find(e => remote_name(e) == name) ?> { Some(e) => e, None => { return bridge_failure("exposed function '${name}' was removed from the bridge config") } }
+  return call(e.local_function, input) ?> { Ok(v) => given(v), Err(e) => if e.code == "TIMEOUT" || e.code == "engine_lost" { bridge_failure(e.message) } else { failure(e.code, e.message) } }
+}
+fn forwarded(name: String, input: Json): Json {
+  const f = in_force().forward.reverse().find(f => f.local_function == name) ?> { Some(f) => f, None => { return bridge_failure("forward '${name}' was removed from the bridge config") } }
+  return ask_there(f.remote_function, input, f.timeout_ms.map(t => int(t)).or(DEFAULT_TIMEOUT)) ?> { Ok(v) => given(v), Err(e) => failure(e.code, e.message) }
+}
+fn in_force(): Config = InForce.get("").or(config)
+fn given(v: Json): Json = { result: v }
+fn failure(code: String, message: String): Json = { error: { code, message } }
+fn bridge_failure(why: String): Json = failure("bridge_error", why)
+/// What goes wrong there has one code here, and its own one in the log.
+fn ask_there(id: String, data: Json, within: Int): Json throws BridgeError {
+  const a = call_there(id, data, within) ?> { Ok(a) => a, Err(e) => { log.error("bridge remote call failed", { error: e.message }); throw BridgeError { why: e.message } } }
+  a.get("error").filter(e => e != null) ?> {
+    Some(e) => {
+      const code = e.get("code").then(c => c.string()).or("")
+      const message = e.get("message").then(m => m.string()).or("")
+      log.error("bridge remote call failed", { code, message })
+      throw BridgeError { why: "remote error (${code}): ${message}" }
+    }
+    None => {}
+  }
+  return a.get("result").or(null)
+}
+
+// Their ids have a dot, and an export has the worker's name and `::` in front. So `start` offers them.
+const INVOKE = "Invoke a function on the remote III instance"
+const INVOKE_ASYNC = "Invoke a remote III function without waiting for the result (fire-and-forget)"
+fn invoke(
+  /// Id of the function to invoke on the remote iii instance.
+  function_id: String?,
+  /// Payload passed to the remote function, forwarded verbatim.
+  data: Json?,
+  /// Milliseconds to wait for the result; `bridge.invoke` defaults to 30s, `bridge.invoke_async` ignores it.
+  timeout_ms: Millis?,
+  ..
+): Json throws BridgeError = ask_there(named(function_id)?, data.or(null), timeout_ms.map(t => int(t)).or(DEFAULT_TIMEOUT))?
+fn invoke_async(
+  /// Id of the function to invoke on the remote iii instance.
+  function_id: String?,
+  /// Payload passed to the remote function, forwarded verbatim.
+  data: Json?,
+  /// Milliseconds to wait for the result; `bridge.invoke` defaults to 30s, `bridge.invoke_async` ignores it.
+  timeout_ms: Millis?,
+  ..
+) throws BridgeError {
+  tell_there(named(function_id)?, data.or(null)) ?> { Ok(_) => {}, Err(e) => { log.error("bridge remote call failed", { error: e.message }); throw BridgeError { why: e.message } } }
+}
+fn named(function_id: String?): String throws BridgeError = function_id ?> { Some(id) => id, None => throw BadInput { why: "missing field `function_id`" } }
+
+test "a configuration fits as a whole" {
+  expect config_in(null)?.forward.is_empty()
+  expect config_in({ forward: [{ local_function: "a", remote_function: "b" }] })?.forward.len() == 1
+  const wrong: Json[] = [{ ur: "x" }, { forward: [{ local_function: "a" }] }, { expose: [{ local_function: "a", remote: "b" }] }, { expose: null }, []]
+  for w in wrong { expect config_in(w) throws CanNotStart }
+}
+test "the built-in bridge is found" {
+  expect has_builtin({ workers: [{ id: "x", name: "iii-bridge" }] }) && has_builtin({ workers: [{ id: "iii-bridge" }] })
+  expect !has_builtin({ workers: [{ id: "x", name: "bridge" }] }) && !has_builtin(null)
+}
+test "what is gone from the settings says so" {
+  InForce.set("", config_in(null)?)
+  expect exposed("a", 1) == { error: { code: "bridge_error", message: "exposed function 'a' was removed from the bridge config" } }
+  expect forwarded("a", 1) == { error: { code: "bridge_error", message: "forward 'a' was removed from the bridge config" } }
+}

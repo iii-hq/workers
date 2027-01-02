@@ -1,0 +1,171 @@
+// The graph of a definition, and how far a run is in it. Nothing here waits for anybody.
+
+/// At most so many copies of one fanout, and so many nodes in a whole run: the array of a fanout comes from a model, and each
+/// copy is a session.
+const MOST_COPIES = 10000
+const MOST_NODES = 50000
+
+/// A definition with what is asked of it all the time.
+type Graph = {
+  def: Definition,
+  /// The loop node of each node that is in a loop, itself too.
+  loops: Map<String, String>,
+}
+fn graph(def: Definition): Graph {
+  let loops: Map<String, String> = map()
+  for e in def.nodes.entries() {
+    const l = e.value.loop ?> { Some(l) => l, None => { continue } }
+    loops.set(e.key, e.key)
+    for b in l.body { loops.set(b, e.key) }
+  }
+  return Graph { def, loops }
+}
+fn node(g: Graph, id: String): Node? = if id.is_empty() { None } else { g.def.nodes.get(id) }
+fn is_fanout(g: Graph, id: String): Bool = g.node(id).then(n => n.fanout) != None
+/// A failure of this node counts as finished.
+fn is_tolerant(g: Graph, id: String): Bool = g.node(id).map(n => n.goes_on()).or(false)
+
+fn checkpoint(r: Run, uid: String): Checkpoint? = if uid.is_empty() { None } else { r.nodes.get(uid) }
+fn state_of(r: Run, uid: String): NodeState? = r.checkpoint(uid).map(c => c.state)
+fn is_done(r: Run, uid: String): Bool = r.state_of(uid) == Some(NodeState.Done)
+fn has_gone_wrong(r: Run, uid: String): Bool = r.state_of(uid) == Some(NodeState.Failed) || r.state_of(uid) == Some(NodeState.Cancelled)
+fn copies(r: Run, group: String): Int? = r.fanout_src.get(group).map(x => x.len())
+/// The copies of a fanout by their number; none while it has not started.
+fn copy_uids(r: Run, group: String): String[] = (0..r.copies(group).or(0)).map(i => copy_uid(group, i))
+
+/// The last pass of a node that there is, 0 for one that never ran again.
+fn last_pass(r: Run, id: String): Int {
+  let k = 0
+  while r.nodes.has(pass_uid(id, k + 1)) { k += 1 }
+  return k
+}
+/// What a reader outside the loop waits for and reads.
+fn last_uid(r: Run, id: String): String = pass_uid(id, r.last_pass(id))
+/// A fanout has no checkpoint of its own for a pass, so its passes are those of its loop node.
+fn loop_pass(g: Graph, r: Run, id: String): Int = r.last_pass(g.loops.get(id).or(id))
+fn groups_of(g: Graph, r: Run, id: String): String[] = (0..g.loop_pass(r, id) + 1).map(k => pass_uid(id, k))
+/// What a node in this pass reads of another: of the same loop the same pass, and of any other the last one. For a fanout it is
+/// the group.
+fn read_uid(g: Graph, r: Run, reader: String, pass: Int, dep: String): String {
+  const own = g.loops.get(reader)
+  return if own != None && g.loops.get(dep) == own { pass_uid(dep, pass) } else { pass_uid(dep, g.loop_pass(r, dep)) }
+}
+/// The fanout that this one follows copy by copy: its `over` names a whole fanout.
+fn follows(g: Graph, id: String): String? {
+  const f = g.node(id)?.fanout?
+  if f.items != None { return None }
+  return f.over.filter(o => o.starts_with("node:")).map(o => o.after("node:")).filter(source => g.is_fanout(source))
+}
+/// The copy that a copy waits for and reads.
+fn followed_copy(g: Graph, r: Run, uid: String): String? {
+  const u = uid_of(uid)
+  return g.follows(u.id).then(source => u.copy.map(i => copy_uid(g.read_uid(r, u.id, u.pass, source), i)))
+}
+
+/// Whether its readers may go on.
+fn is_settled(s: NodeState, tolerant: Bool): Bool = s ?> {
+  Done => true
+  Skipped => true
+  Failed => tolerant
+  Cancelled => tolerant
+  Pending => false
+  Running => false
+}
+/// Whether what this node, copy or pass depends on is settled. Of a fanout all copies are; one that could not start holds its
+/// readers up, unless it is tolerant. For a follower it is enough that the other one has started.
+fn deps_settled(g: Graph, r: Run, uid: String): Bool {
+  const u = uid_of(uid)
+  const n = g.node(u.id) ?> { Some(n) => n, None => { return false } }
+  return n.depends_on.all(dep => {
+    const tolerant = g.is_tolerant(dep)
+    const source = g.read_uid(r, u.id, u.pass, dep)
+    if !g.is_fanout(dep) { return r.is_settled_uid(source, tolerant) }
+    if !tolerant && r.has_gone_wrong(source) || r.copies(source) == None { return false }
+    return g.follows(u.id) == Some(dep) || r.copy_uids(source).all(c => r.is_settled_uid(c, tolerant))
+  })
+}
+fn is_settled_uid(r: Run, uid: String, tolerant: Bool): Bool = r.state_of(uid).map(s => s.is_settled(tolerant)).or(false)
+
+/// What can start now: nodes that have not, and all that they depend on is settled. The copies that are furthest along a chain
+/// of fanouts come first, and the rest in the order of their ids.
+fn ready(g: Graph, r: Run): String[] {
+  const found = g.def.nodes.keys().flat_map(id => if g.is_fanout(id) { g.ready_copies(r, id) } else { g.ready_passes(r, id) })
+  const depths = g.def.nodes.keys().key_by(id => id).map_values(id => g.chain_depth(id))
+  return found.sorted_by(uid => 0 - depths.get(uid.base_id()).or(0))
+}
+fn ready_passes(g: Graph, r: Run, id: String): String[] = (0..r.last_pass(id) + 1).map(k => pass_uid(id, k)).filter(uid => r.state_of(uid).or(NodeState.Pending) == NodeState.Pending && g.deps_settled(r, uid))
+fn ready_copies(g: Graph, r: Run, id: String): String[] = g.groups_of(r, id).filter(group => r.copies(group) != None && g.deps_settled(r, group)).flat_map(group => {
+  const source = g.follows(id).map(s => g.read_uid(r, id, uid_of(group).pass, s))
+  return (0..r.copies(group).or(0)).filter(i => r.state_of(copy_uid(group, i)) == Some(NodeState.Pending) && source.map(s => r.is_done(copy_uid(s, i))).or(true)).map(i => copy_uid(group, i))
+})
+/// How many fanouts it is behind the first one of its chain.
+fn chain_depth(g: Graph, id: String): Int {
+  let at = id
+  for n in 0..g.def.nodes.len() {
+    at = g.follows(at) ?> { Some(s) => s, None => { return n } }
+  }
+  return g.def.nodes.len()
+}
+
+/// The nodes that the output needs: those that it names, what they depend on, and the loop of each.
+fn required(g: Graph): Set<String> {
+  let found: Set<String> = set()
+  let open = g.def.output.ids()
+  while true {
+    const id = open.pop() ?> { Some(id) => id, None => { return found } }
+    if found.has(id) { continue }
+    found.add(id)
+    g.loops.get(id) ?> { Some(l) => { open.push(l) }, None => {} }
+    for dep in g.node(id).map(n => n.depends_on).or([]) { open.push(dep) }
+  }
+}
+/// Where the run is. What the output does not need neither holds it up nor fails it.
+fn standing(g: Graph, r: Run): RunStatus {
+  if r.abort { return RunStatus.Cancelled }
+  const chained = g.def.nodes.keys().flat_map(id => g.follows(id).map(s => [id, s]).or([])).set()
+  let all_done = true
+  for id in g.required().list() {
+    const tolerant = g.is_tolerant(id)
+    let uids: String[] = []
+    if g.is_fanout(id) {
+      for group in g.groups_of(r, id) {
+        if r.copies(group) == None {
+          all_done = false
+          continue
+        }
+        // In a chain `on_error` is about the copies, so an array that is none fails the run whatever it says.
+        if (!tolerant || chained.has(id)) && r.has_gone_wrong(group) { return RunStatus.Failed }
+        uids = uids.concat(r.copy_uids(group))
+      }
+    } else {
+      uids = (0..r.last_pass(id) + 1).map(k => pass_uid(id, k))
+    }
+    for uid in uids {
+      if r.is_settled_uid(uid, tolerant) { continue }
+      if r.has_gone_wrong(uid) { return RunStatus.Failed }
+      all_done = false
+    }
+  }
+  return if all_done { RunStatus.Completed } else { RunStatus.AwaitingNodes }
+}
+
+/// Why its edges do not do: a circle, or a node that is not there.
+fn circle(def: Definition): String? {
+  let done: Set<String> = set()
+  for id in def.nodes.keys() {
+    const why = circle_from(def, id, [], mut done)
+    if why != None { return why }
+  }
+  return None
+}
+fn circle_from(def: Definition, id: String, path: String[], mut done: Set<String>): String? {
+  if done.has(id) { return None }
+  if path.contains(id) { return Some("cycle through node ${id}") }
+  for dep in def.nodes.get(id).map(n => n.depends_on).or([]) {
+    if dep.is_empty() || !def.nodes.has(dep) { return Some("node ${id} depends on unknown node ${dep}") }
+    const why = circle_from(def, dep, path.concat([id]), mut done)
+    if why != None { return why }
+  }
+  done.add(id)
+  return None
+}

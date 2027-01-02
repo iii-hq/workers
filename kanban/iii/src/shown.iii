@@ -1,0 +1,245 @@
+// What an answer says of a ticket. The pages tell `null` from a field that is not there, so what may be empty is `null` here
+// and not left out, as the fields with `??` say.
+
+type CommentView = {
+  id: String,
+  ticket_id: String,
+  /// Set for a reply; replies stay one level deep.
+  parent_id: String??,
+  body: String,
+  /// Agent profile id, or `user`.
+  author: String,
+  created_at: String,
+  question: Question?,
+  answer: Answer?,
+  /// Agent profile that recorded a material choice without asking a person.
+  recorded_by: String?,
+}
+fn shown(c: Comment): CommentView = CommentView { ..c, parent_id: Some(c.parent_id) }
+
+/// How far a plan is, and what is being done now.
+type PlanCount = {
+  done: Int,
+  total: Int,
+  /// What is being done now, in a few words.
+  doing: String??,
+}
+/// What an agent does now by its plan: its own words, or the first step that is being done.
+fn doing(p: Plan): String? = if p.doing != None { p.doing } else { p.steps.find(s => s.state == StepState.Doing).map(s => s.title) }
+fn plan_count(p: Plan): PlanCount = { done: p.steps.count(s => s.state == StepState.Done), total: p.steps.len(), doing: Some(p.doing()) }
+/// A plan that was cleared stays in the file for when that was and who did it, and is shown nowhere.
+fn is_cleared(p: Plan): Bool = p.steps.is_empty() && p.doing == None
+fn plan_of(b: Board, id: String): Plan? = b.plans.get(id).filter(p => !p.is_cleared())
+type PlanView = {
+  steps: PlanStep[],
+  /// What is being done now, in a few words.
+  doing: String??,
+  /// The session of the agent's turn that wrote it.
+  session_id: String?,
+  /// Agent profile id, or `user`.
+  by: String,
+  at: String,
+}
+fn shown_plan(p: Plan): PlanView = { steps: p.steps, doing: Some(p.doing), session_id: p.session_id, by: p.by, at: p.at }
+
+/// The agent session at work on a ticket.
+type AtWork = {
+  session_id: String,
+  /// Agent profile id; empty when nothing says who it is.
+  who: String,
+  /// What it does now, in a few words.
+  doing: String??,
+  /// When its turn began, epoch ms; null for a turn already running when the worker started.
+  since: Int??,
+}
+/// A ticket as a card of the board has it.
+type TicketSummary = {
+  id: String,
+  key: String,
+  title: String,
+  status: String,
+  priority: String,
+  assignee: String??,
+  labels: String[],
+  pills: Pill[],
+  order: Int,
+  created_at: String,
+  updated_at: String,
+  deleted_at: String??,
+  comment_count: Int,
+  parent_id: String??,
+  project_id: String??,
+  release_id: String??,
+  open_questions: Int,
+  /// The milestones the ticket is in, all of its project.
+  milestone_ids: String[],
+  /// The day it should be done, `YYYY-MM-DD`.
+  due_at: String??,
+  /// When it entered done; null while it is not done.
+  done_at: String??,
+  /// How many of its criteria are met.
+  criteria: CriteriaCount,
+  /// How far its plan is, and what is being done now; null without a plan.
+  plan: PlanCount??,
+  /// Ids of the tickets it comes after, in the order they were set, deleted ones too; absent when there is none.
+  after_ids: String[]?,
+  /// Those tickets, without the deleted ones: it waits while one is not `done`. It only informs; absent when there is none.
+  after: Tied[]?,
+  /// The agent session at work on it now; null when none is. Only on the rows of kanban::board::get and kanban::ticket::list: absent elsewhere, and in an event, which says nothing about it.
+  working: AtWork??,
+}
+fn unless_empty<T>(list: T[]): T[]? = if list.is_empty() { None } else { Some(list) }
+fn summary(b: Board, t: Ticket, stages: Stages): TicketSummary = TicketSummary {
+  id: t.id,
+  key: t.key,
+  title: t.title,
+  status: t.status,
+  priority: t.priority,
+  assignee: Some(t.assignee),
+  labels: t.labels,
+  pills: t.pills,
+  order: t.order,
+  created_at: t.created_at,
+  updated_at: b.changed_at(t),
+  deleted_at: Some(t.deleted_at),
+  comment_count: t.comments.len(),
+  parent_id: Some(t.parent_id),
+  project_id: Some(t.project_id),
+  release_id: Some(t.release_id),
+  open_questions: t.open_questions(),
+  milestone_ids: t.milestone_ids,
+  due_at: Some(t.due_at),
+  done_at: Some(t.done_at),
+  criteria: count_met(t.criteria),
+  plan: Some(b.plan_of(t.id).map(p => p.plan_count())),
+  after_ids: unless_empty(t.after_ids),
+  after: unless_empty(b.comes_after(t, stages).map(x => x.short())),
+}
+
+/// A ticket in short: what a parent shows for each child and a child for its parent, and what a project or release page lists.
+type Relation = {
+  id: String,
+  key: String,
+  title: String,
+  status: String,
+  priority: String,
+  assignee: String??,
+  deleted_at: String??,
+  project_id: String??,
+  release_id: String??,
+  open_questions: Int,
+}
+fn relation(t: Ticket): Relation = { id: t.id, key: t.key, title: t.title, status: t.status, priority: t.priority, assignee: Some(t.assignee), deleted_at: Some(t.deleted_at), project_id: Some(t.project_id), release_id: Some(t.release_id), open_questions: t.open_questions() }
+/// Live children in the done column over live children that are not canceled.
+type Progress = { done: Int, total: Int }
+
+/// Every ticket a function returns or an event carries: the stored ticket plus its relations.
+type TicketView = {
+  /// Internal uuid.
+  id: String,
+  /// Human-readable id, e.g. KAN-1.
+  key: String,
+  title: String,
+  description: String,
+  /// Column id.
+  status: String,
+  priority: String,
+  /// Agent profile id.
+  assignee: String??,
+  labels: String[],
+  /// Small icon-and-text badges another worker pins on the ticket (a due date, a priority, an alarm). Shown on the card and the ticket page.
+  pills: Pill[],
+  /// Uuid of the parent ticket. One level deep: a parent has no parent.
+  parent_id: String??,
+  /// Uuid of the project (several tickets, independent of the release).
+  project_id: String??,
+  /// Uuid of the release.
+  release_id: String??,
+  /// Position inside its column.
+  order: Int,
+  created_at: String,
+  updated_at: String,
+  /// Set when soft-deleted; the row stays on disk.
+  deleted_at: String??,
+  created_by: String,
+  comments: CommentView[],
+  activity: Activity[],
+  /// Uuids of the milestones the ticket is in, all of its project, in their order when they were set.
+  milestone_ids: String[],
+  /// The day it should be done, `YYYY-MM-DD`.
+  due_at: String??,
+  /// When it first entered a column of work, review or done.
+  started_at: String??,
+  /// When it last entered done; empty while it is anywhere else.
+  done_at: String??,
+  /// What done means, a line each.
+  criteria: Criterion[],
+  /// Uuids of the tickets it comes after, in the order they were set, deleted ones too; absent when there is none.
+  after_ids: String[]?,
+  /// The parent, deleted or not; `null` for a ticket that is not a subtask.
+  parent: Relation??,
+  /// Live subtasks by ticket number.
+  children: Relation[],
+  progress: Progress,
+  open_questions: Int,
+  /// The milestones of `milestone_ids`, by name.
+  milestones: MilestoneRef[],
+  /// The steps an agent says it will take, and what it is doing now; null without a plan.
+  plan: PlanView??,
+  /// The tickets of `after_ids`, without the deleted ones: it waits while one is not `done`. It only informs.
+  after: Tied[],
+}
+fn ticket_view(b: Board, t: Ticket, s: Settings): TicketView {
+  const children = b.live_children(t.id)
+  return TicketView {
+    ..t,
+    assignee: Some(t.assignee),
+    parent_id: Some(t.parent_id),
+    project_id: Some(t.project_id),
+    release_id: Some(t.release_id),
+    updated_at: b.changed_at(t),
+    deleted_at: Some(t.deleted_at),
+    comments: t.comments.map(c => c.shown()),
+    due_at: Some(t.due_at),
+    started_at: Some(t.started_at),
+    done_at: Some(t.done_at),
+    after_ids: unless_empty(t.after_ids),
+    parent: Some(t.parent_id.then(id => b.tickets.get(id)).map(p => p.relation())),
+    children: children.map(c => c.relation()),
+    progress: { done: children.count(c => c.status == s.done_status), total: children.count(c => !s.is_canceled(c.status)) },
+    open_questions: t.open_questions(),
+    milestones: b.milestone_refs(t.milestone_ids),
+    plan: Some(b.plan_of(t.id).map(p => p.shown_plan())),
+    after: b.comes_after(t, s.stages),
+  }
+}
+fn view_of(b: Board, id: String, s: Settings): TicketView throws Refusal = b.ticket_view(b.ticket_named(id)?, s)
+
+/// What an agent needs to recognise a ticket in a list. It has the uuid as well as the key, so a row can go straight to a
+/// write.
+type TicketBrief = {
+  id: String,
+  key: String,
+  title: String,
+  status: String,
+  priority: String,
+  assignee: String??,
+  comment_count: Int,
+  open_questions: Int,
+}
+fn brief(t: Ticket): TicketBrief = { id: t.id, key: t.key, title: t.title, status: t.status, priority: t.priority, assignee: Some(t.assignee), comment_count: t.comments.len(), open_questions: t.open_questions() }
+fn briefs(b: Board, ids: String[]): TicketBrief[] = ids.map(id => b.tickets.get(id)).compact().map(t => t.brief())
+/// A ticket as an answer about many of them names it.
+type TicketRef = {
+  id: String,
+  key: String,
+  title: String,
+  /// Column id.
+  status: String,
+  /// What its column means.
+  stage: Stage,
+  priority: String,
+  assignee: String??,
+  criteria: CriteriaCount,
+}
+fn ticket_ref(t: Ticket, stages: Stages): TicketRef = { id: t.id, key: t.key, title: t.title, status: t.status, stage: stages.stage(t.status), priority: t.priority, assignee: Some(t.assignee), criteria: count_met(t.criteria) }

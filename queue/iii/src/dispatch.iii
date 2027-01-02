@@ -1,0 +1,236 @@
+// Hands out what waits: to the function that a call names, or to the subscriber of a topic. Nothing polls. A queue is looked
+// at when something is put into it, when one that runs ends, and when the next retry is due.
+
+/// When a queue is looked at again by itself.
+resource Alarms = memory<Int>() aside
+/// How often the engine said that something changed, for those who wait for a function.
+resource Changes = memory<Int>() aside
+resource Signals = memory<Turn>() aside
+resource Ending = memory<Bool>() aside
+
+const AFTER_A_FAULT = 1000
+const DELIVERY_TIMEOUT = 1800000
+const MOST_RESTARTS = 3
+
+/// How many of a queue may be out at once. 0 when nobody takes them.
+fn room_in(queue: String): Int {
+  rules_of(queue) ?> { Some(r) => { return int(r.concurrency.or(10)) }, None => {} }
+  const s = Serving.get(queue) ?> { Some(s) => s, None => { return 0 } }
+  return if s.rules.type == Some("fifo") { 1 } else { int(s.rules.concurrency.or(10)) }
+}
+fn serve(queue: String) {
+  using t = turn("serve ${queue}") then t.give()
+  while Ending.get("") == None && Running.len(queue) < room_in(queue) {
+    hand_out(queue) ?> {
+      Ok(Some(j)) => work_on(queue, j) with { wait: false }
+      Ok(None) => {
+        next_due(queue) ?> { Some(ms) => { ring(queue, ms) }, None => {} }
+        return
+      }
+      Err(e) => {
+        log.error("queue dequeue failed; retrying", { queue, error: e.message })
+        ring(queue, AFTER_A_FAULT)
+        return
+      }
+    }
+  }
+}
+fn ring(queue: String, ms: Int) {
+  const at = now() + ms
+  if Alarms.get(queue).or(at + 1) <= at && Alarms.get(queue).or(0) > now() { return }
+  Alarms.set(queue, at)
+  wake(queue, at) with { wait: false }
+}
+fn wake(queue: String, at: Int) {
+  sleep(max(at - now(), 0))
+  if Alarms.get(queue) != Some(at) { return }
+  Alarms.delete(queue)
+  serve(queue)
+}
+/// Takes up the work of every queue: at the start, and when rules changed.
+fn serve_all() {
+  if over_redis() { return }
+  for queue in named_queues().concat(Serving.keys()).unique() { serve(queue) with { wait: false } }
+}
+
+fn work_on(queue: String, j: Job) {
+  run_and_settle(queue, j) ?> {
+    Ok(_) => {}
+    Err(e) => log.error("failed to settle queue job; it stays in flight until restart", { queue, error: e.message })
+  }
+  Running.delete(queue, j.id)
+  serve(queue)
+}
+fn run_and_settle(queue: String, j: Job): Unit throws FileError {
+  rules_of(queue) ?> {
+    Some(r) => if r.is_fifo() { run_in_order(queue, j, r) } else { run_call(queue, j, r) }
+    None => run_message(queue, j)
+  }
+}
+fn failure(since: Int, error: String): Try = Try { at: since, took_ms: max(now() - since, 0), error: cut_error(error) }
+fn error_text(code: String, message: String): String = code ?> {
+  "TIMEOUT" => "invocation timed out"
+  "engine_lost" => "iii is not connected"
+  _ => "remote error (${code}): ${message}"
+}
+
+// To a subscriber.
+
+fn run_message(queue: String, j: Job): Unit throws FileError {
+  const since = now()
+  const s = Serving.get(queue) ?> { Some(s) => s, None => { give_back(queue, j); return } }
+  deliver_through(s.id, j.payload) ?> {
+    Ok(_) => done(queue, j.id)
+    Err(e) => failed(queue, with_tries(j, [failure(since, error_text(e.code, e.message))]), int(s.rules.max_retries.or(3)), int(s.rules.backoff_delay_ms.or(1000)))
+  }
+}
+
+// A call through a named queue.
+
+/// The call in a job. None when it holds none: then it is a dead letter already.
+fn call_in(queue: String, j: Job): Envelope? throws FileError {
+  if !j.is_call() {
+    log.warn("a published message was in a named queue; it goes to its dead letters", { queue })
+    failed(queue, with_tries(j, [failure(now(), published_to_a_queue(queue))]), 1, 0)
+    return None
+  }
+  const e = j.payload.read<Envelope>()
+  if e == None {
+    log.error("invalid builtin function queue envelope", { queue })
+    failed(queue, j, 1, 0)
+  }
+  return e
+}
+fn published_to_a_queue(queue: String): String = "It was published to '${queue}', which is a named queue: it names no function to run"
+
+fn run_call(queue: String, j: Job, r: QueueRules): Unit throws FileError {
+  const found: Envelope? = call_in(queue, j)
+  const e = found ?> { Some(e) => e, None => { return } }
+  note_asked(queue, e.function_id)
+  const since = when_there(queue, j, e)
+  run_once(queue, j, e, r) ?> {
+    None => done(queue, j.id)
+    Some(error) => failed(queue, with_tries(j, [failure(since, error)]), int(r.max_retries.or(3)) + 1, e.backoff_ms)
+  }
+}
+/// One of a group runs at a time, and a try that failed is done again before the next one of its group.
+fn run_in_order(queue: String, j: Job, r: QueueRules): Unit throws FileError {
+  const found: Envelope? = call_in(queue, j)
+  const e = found ?> { Some(e) => e, None => { return } }
+  note_asked(queue, e.function_id)
+  const most = int(r.max_retries.or(3))
+  const group = group_of(e.data, r.message_group_field.or("")) ?> {
+    Ok(g) => g
+    Err(why) => {
+      log.warn("function queue message has no FIFO group", { queue, error: why.message })
+      failed(queue, with_tries(j, [failure(now(), why.message)]), most + 1, e.backoff_ms)
+      return
+    }
+  }
+  mark_running(queue, j.id, false)
+  using t = turn("group ${queue}\t${group}") then t.give()
+  let attempt = j.attempts
+  let tries: Try[] = []
+  while true {
+    const since = when_there(queue, j, e)
+    const error = run_once(queue, j, e, r) ?> { Some(error) => error, None => { done(queue, j.id); return } }
+    tries.push(failure(since, error))
+    if attempt >= most {
+      failed(queue, with_tries(Job { ..j, attempts: max(j.attempts, most) }, tries), most + 1, e.backoff_ms)
+      return
+    }
+    attempt += 1
+    const delay_ms = backoff_after(int(r.backoff_ms.or(1000)), attempt)
+    log.warn("FIFO function queue invocation failed; retrying in place", { queue, function_id: e.function_id, attempt, delay_ms })
+    sleep(delay_ms)
+  }
+}
+enum GroupError {
+  NoGroup { field: String } says "payload is missing message group field '${field}'"
+  BadGroup { field: String } says "message group field '${field}' must be a non-empty string or number"
+}
+fn group_of(data: Json, field: String): String throws GroupError = data.get(field) ?> {
+  None => throw NoGroup { field }
+  Some(Text(s)) if s != "" => s
+  Some(Int(n)) => "${n}"
+  Some(Float(n)) => "${n}"
+  _ => throw BadGroup { field }
+}
+
+/// What the call's function answered as an error, if it did.
+fn run_once(queue: String, j: Job, e: Envelope, r: QueueRules): String? {
+  let restarts = 0
+  while true {
+    const fault = call(e.function_id, e.data) with { timeout: int(r.timeout_ms.or(DELIVERY_TIMEOUT)), namespace: namespace_of(e) } ?> { Ok(_) => { return None }, Err(f) => f }
+    if fault.code != "engine_lost" || r.redeliver_on_engine_restart != Some(true) { return Some(error_text(fault.code, fault.message)) }
+    if restarts >= MOST_RESTARTS { return Some("${e.function_id} crossed more than ${MOST_RESTARTS} engine restarts in one queue attempt") }
+    restarts += 1
+    log.warn("engine connection lost with the invocation in flight; holding until the target re-registers, then re-invoking", { queue, function_id: e.function_id, redeliveries: restarts })
+    when_there(queue, j, e)
+  }
+}
+fn namespace_of(e: Envelope): String = e.namespace.string().or("default")
+
+/// Waits until the function of a call is there, and says since when it runs.
+fn when_there(queue: String, j: Job, e: Envelope): Int {
+  let held = false
+  while true {
+    const change = Changes.get("").or(0)
+    const seen = find_function(e.function_id, namespace_of(e))
+    if seen == There {
+      if held { log.info("function queue target became available", { queue, function_id: e.function_id }) }
+      note_there(queue, e.function_id, j.id)
+      mark_running(queue, j.id, true)
+      return now()
+    }
+    if seen == Missing { note_missing(queue, e.function_id, j.id) }
+    if !held {
+      held = true
+      mark_running(queue, j.id, false)
+      log.info(if seen == Missing { "function queue target is not registered yet; holding delivery" } else { "cannot check function queue target availability; holding delivery" }, { queue, function_id: e.function_id })
+    }
+    if seen == Missing { next_change(change) } else { change_within(change, 5000) }
+  }
+}
+enum Presence { There, Missing, Unknown }
+fn find_function(function_id: String, namespace: String): Presence = call("engine::functions::info", { function_id, namespace }) with { timeout: 5000 } ?> {
+  Ok(found) => if found == null || found.get("error") != None { Missing } else { There }
+  Err(e) => if "${e.code} ${e.message}".upper().contains("NOT_FOUND") { Missing } else { Unknown }
+}
+
+// Changes of the engine, as a signal: the turn of a change is taken until it came.
+
+fn signal_of(change: Int): String = "engine change ${change}"
+fn expect_changes() {
+  const t = turn(signal_of(0))
+  Signals.set("", t)
+}
+fn engine_changed() {
+  const change = Changes.get("").or(0)
+  const ended = Signals.get("")
+  const next = turn(signal_of(change + 1))
+  Signals.set("", next)
+  Changes.set("", change + 1)
+  ended ?> { Some(t) => { t.give() }, None => {} }
+}
+fn next_change(change: Int) {
+  if Changes.get("").or(0) != change { return }
+  const t = turn(signal_of(change))
+  t.give()
+}
+fn change_within(change: Int, ms: Int) {
+  const until = now() + ms
+  while Changes.get("").or(0) == change && now() < until { sleep(100) }
+}
+
+/// Lets what runs end, and puts the rest back to the front, in its order.
+fn stop_dispatch() {
+  Ending.set("", true)
+  const until = now() + 8000
+  while now() < until && Running.groups().any(q => Running.len(q) > 0) { sleep(50) }
+  for q in Running.groups() {
+    for id in Running.keys(q).reverse() {
+      Flying.get(q, id) ?> { Some(j) => { give_back(q, j) ?> { Ok(_) => {}, Err(e) => log.error("failed to requeue unacknowledged function queue delivery", { queue: q, error: e.message }) } }, None => {} }
+    }
+  }
+}

@@ -1,0 +1,214 @@
+// A canvas while somebody works on it: one at a time, from its folder and back. Its files are the truth: each time it is opened,
+// what is on the disk is compared with what `canvas.json` says of it. What is changed is written once the work ends, and what
+// happened is told once it is on the disk.
+
+const MINUTE = 60000
+const DAY = 86400000
+/// Of `agreed.md`: an agent reads all of it each time.
+const MOST_AGREED = 20000
+
+/// What changed in a canvas.
+enum What {
+  /// It was made, renamed, tagged, put away or deleted.
+  OfCanvas "canvas"
+  /// A screen was drawn, changed or taken off.
+  OfBoards "boards"
+  /// Places, sizes, sections, titles, or screens to come.
+  OfPlaces "places"
+  /// A round began or ended.
+  OfRound "round"
+  OfNotes "notes"
+  OfAgreed "agreed"
+  /// Another conversation draws it.
+  OfAgent "agent"
+  /// Pictures can be made since now, or an install of what makes them ended.
+  OfPictures "pictures"
+}
+/// Something that happened to a canvas.
+enum Happened {
+  Altered { canvas_id: String, round: Int?, what: What }
+  NotesWaiting { canvas_id: String, title: String, round: Int, count: Int }
+}
+type Canvas = {
+  /// Its id, which is the name of its folder.
+  home: String,
+  file: CanvasFile,
+  now: Int,
+  /// The conversation that works on it now, when it is known.
+  hand: String?,
+  /// How the conversations around it are.
+  heard: Heard,
+  rounds: Map<Int, Round>,
+  /// Rounds and `canvas.json` that are still to be written.
+  changed_rounds: Int[],
+  changed: Bool,
+  events: Happened[],
+  /// Files were changed beside `canvas.json`.
+  files_in: Bool,
+  /// What the disk refused, said to a person.
+  trouble: String?,
+}
+
+/// What pages say, by their sha256: reading one again costs more than keeping this.
+resource FactsInMind = memory<Facts>() aside
+fn facts_by(home: String, sha: String): Facts throws Refusal {
+  const known = FactsInMind.get(sha)
+  if known != None { return known.or(facts_of_page("")) }
+  const f = facts_of_page(lossy(object(home, sha)?.or("".bytes())))
+  if FactsInMind.len() >= 2000 { for k in FactsInMind.keys() { FactsInMind.delete(k) } }
+  FactsInMind.set(sha, f)
+  return f
+}
+
+fn no_canvas(id: String): Refusal = NotFound { why: "there is no canvas ${quote(id.chars().take(80).join(""))}. canvas::list has them all" }
+/// Held by who works on a canvas.
+fn gate(id: String): Turn throws Refusal {
+  if !is_slug(id) || !is_folder(Data.at(id))? { throw no_canvas(id) }
+  return turn("canvas ${id}")
+}
+fn read_canvas(id: String): Canvas throws Refusal {
+  const b = bytes_of(id, "canvas.json", MOST_JSON)? ?> { Some(b) => b, None => throw no_canvas(id) }
+  const raw = json_of(lossy(b))
+  const filled = raw.map(j => filled_canvas(j)).or(null)
+  const file = filled.read<CanvasFile>() ?> {
+    Some(f) => f
+    None => throw Broken { why: "${id}/canvas.json can't be read, and nothing was written over it: ${filled.misread<CanvasFile>().filter(w => raw != None).or("it is no JSON")}. Correct it in ${Data.path}" }
+  }
+  let c = canvas_with(id, file)
+  find_replies(mut c)?
+  find_rounds(mut c)?
+  return c
+}
+fn canvas_with(id: String, file: CanvasFile): Canvas = Canvas { home: id, file, now: now(), heard: unheard(), rounds: map(), changed_rounds: [], changed: false, events: [], files_in: false }
+/// JSON, and None for a text that is cut off or none at all.
+fn json_of(text: String): Json? = text.json().filter(j => text.trim().matches(r"^\{[\s\S]*\}$"))
+
+/// Opens a canvas to change it, with what happened on the disk since. `keep` ends it. Who calls this holds its `gate`.
+fn open_canvas(id: String): Canvas throws Refusal {
+  let c = read_canvas(id)?
+  catch_up(mut c)?
+  return c
+}
+/// Opens it to look only. When nothing can be written it is the canvas as it was the last time something could, and `trouble`
+/// says so.
+fn look_canvas(id: String): Canvas throws Refusal {
+  let c = read_canvas(id)?
+  const why = catch_up(mut c) ?> { Ok(u) => "", Err(NoDisk { why }) => why, Err(e) => throw e }
+  if why == "" { return c }
+  let old = read_canvas(id)?
+  old.heard = heard_of(id)
+  no_future(mut old)
+  old.trouble = Some("The engine's machine can't write to its disk (${why}). This is how the canvas was the last time it could.")
+  return old
+}
+/// Takes in what happened since the canvas was last open, writes it and tells of it: that stays true if what comes next is refused.
+fn catch_up(mut c: Canvas): Unit throws Refusal {
+  c.heard = heard_of(c.home)
+  no_future(mut c)
+  settle_canvas(mut c)?
+  sync(mut c)?
+  save(mut c)?
+  leave(c)
+  tell(c.events)
+  c.events = []
+}
+/// The end of the work on a canvas: writes what it changed, and then tells of it.
+fn keep(mut c: Canvas): Unit throws Refusal {
+  save_rest(mut c)?
+  leave(c)
+  tell(c.events)
+  c.events = []
+}
+/// The rounds first: a stop between the two leaves a round that the next one who opens the canvas finds by its name.
+fn save(mut c: Canvas): Unit throws Refusal {
+  save_rounds(mut c)?
+  if c.changed { put_file(c.home, "canvas.json", canvas_text(c.file).bytes())? }
+  c.changed = false
+}
+fn save_rounds(mut c: Canvas): Unit throws Refusal {
+  for n in c.changed_rounds { c.rounds.get(n) ?> { Some(r) => put_file(c.home, round_place(n), round_text(r).bytes())?, None => {} } }
+  c.changed_rounds = []
+}
+/// Writes what is left to write, for who has to tell how it went. Once files are in their places, what the disk refuses is told,
+/// and is no error.
+fn save_rest(mut c: Canvas): Unit throws Refusal {
+  if c.trouble != None { return }
+  save(mut c) ?> { Ok(u) => {}, Err(NoDisk { why }) if c.files_in => { files_are_in(mut c, why) }, Err(e) => throw e }
+}
+fn files_are_in(mut c: Canvas, why: String): Unit {
+  if c.trouble == None { c.trouble = Some("The files are in their places, and the engine's machine can't write the rest to its disk: what round they are of, and where each screen stands (${why}). The next call that can write takes them in.") }
+}
+
+/// Says that something changed: it is written, and told once it is.
+fn changed_in(mut c: Canvas, what: What): Unit {
+  c.changed = true
+  c.file.updated_at = c.now
+  c.events.push(Altered { canvas_id: c.home, round: drawing(c).map(r => r.n), what })
+}
+fn scene(c: Canvas): Scene = Scene { sections: c.file.sections, boards: c.file.boards.map(b => shown(b)) }
+
+fn title_from(title: String): String throws Refusal {
+  const t = line(title, 120, "the title")?
+  if t == "" { throw Bad { why: "a canvas needs a title" } }
+  return t
+}
+/// A canvas that is not on the disk yet: nothing is there while it can still be refused. `make` puts it there.
+fn fresh_canvas(title: String): Canvas throws Refusal {
+  const t = title_from(title)?
+  let id = ""
+  while id == "" || look_at(Data.at(id))? != None { id = "${slug(t, "canvas", 48)}-${uuid().replace("-", "").slice(0, 4)}" }
+  const time = now()
+  const none: Map<String, Int> = map()
+  let c = canvas_with(id, CanvasFile { title: t, tags: [], archived: false, created_at: time, updated_at: time, last_round: 0, open_rounds: [], seen_round: 0, placed: false, former: [], sections: [], boards: [], notes: [], replied: none, away: [], files: map(), answered: [], more: map() })
+  changed_in(mut c, OfCanvas)
+  return c
+}
+/// Writes a new canvas. With no room for it nothing of it stays.
+fn make(mut c: Canvas): Unit throws Refusal {
+  save(mut c) ?> {
+    Ok(u) => {}
+    Err(e) => {
+      remove_tree(Data.at(c.home)) ?> { Ok(u) => {}, Err(x) => {} }
+      throw e
+    }
+  }
+  leave(c)
+  tell(c.events)
+  c.events = []
+}
+/// Deletes a canvas for good, with every version of it. It goes away at once, by its name, and then file by file. Gives its
+/// title and agent, when it could be read.
+fn delete_canvas(id: String): CanvasFile? throws Refusal {
+  const was = drop_folder(id)?
+  tell([Altered { canvas_id: id, what: OfCanvas }])
+  return was
+}
+fn drop_folder(id: String): CanvasFile? throws Refusal {
+  using t = gate(id)? then t.give()
+  const was = read_canvas(id) ?> { Ok(c) => Some(c.file), Err(e) => None }
+  const gone = Data.at("${HALF}${uuid().replace("-", "")}")
+  Data.at(id).move(gone) ?> { Ok(u) => {}, Err(e) => throw no_disk(id, e.message) }
+  remove_tree(gone) ?> { Ok(u) => {}, Err(e) => { log.warn("a deleted canvas is not all gone yet: the next start tries again", { why: e.message }) } }
+  forget(id)
+  return was
+}
+/// Folders that were being deleted when something went wrong.
+fn sweep_folders(): Unit {
+  const all = Data.list() ?> { Ok(l) => l, Err(e) => [] }
+  for f in all.filter(f => f.name().starts_with(HALF)) { remove_tree(f) ?> { Ok(u) => {}, Err(e) => {} } }
+}
+
+/// `agreed.md`: what the person and the agents settled.
+fn agreed_of(c: Canvas): String throws Refusal = lossy(bytes_of(c.home, "agreed.md", MOST_AGREED * 4)?.or("".bytes()))
+/// `was` is what `text` was made of.
+fn agree(mut c: Canvas, was: String, text: String): Unit throws Refusal {
+  if text.len() > MOST_AGREED { throw TooBig { why: "what was agreed is over ${MOST_AGREED} bytes" } }
+  if agreed_of(c)? != was { throw ChangedMeanwhile { why: "somebody saved agreed.md right now, and nothing was written: read it again, then change it" } }
+  if text.trim_end() == "" {
+    const gone = remove_file(c.home, "agreed.md")?
+  } else {
+    put_file(c.home, "agreed.md", "${text.trim_end()}\n".bytes())?
+  }
+  c.files_in = true
+  changed_in(mut c, OfAgreed)
+}

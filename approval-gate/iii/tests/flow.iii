@@ -1,0 +1,75 @@
+// The gate, the inbox and the decision together, with a State and a harness that are only played.
+
+resource Fake = memory<Json>()
+fn at_key(scope: Json, key: Json): String = "${scope.text()} ${key.text()}"
+fn fake_set(k: String, value: Json): Json {
+  const old = Fake.get(k).or(null)
+  Fake.set(k, value)
+  return { old_value: old }
+}
+fn fake_swap(k: String, expected: Json, value: Json): Json {
+  const swapped = Fake.get(k).or(null) == expected
+  if swapped { Fake.set(k, value) }
+  return { swapped }
+}
+fn fake_delete(k: String): Json {
+  const old = Fake.get(k).or(null)
+  Fake.delete(k)
+  return old
+}
+fn a_call(id: String, function_id: String): HookCall? = Some(HookCall { id, function_id, arguments: Some({ cmd: "ls", token: "t" }) })
+fn ask_gate(id: String, function_id: String): HookOutput = gate(session_id: "s", turn_id: "t", call: a_call(id, function_id))
+fn is_well_kept(r: PendingApprovalRecord): Bool = r.arguments_excerpt.get("token") == Some(REDACTED) && r.session_title == Some("T")
+fn waiting(): Int = list_pending().pending.len()
+
+test "held, allowed, and gone" {
+  with state::get = (scope, key) => Fake.get(at_key(scope, key)).or(null)
+  with state::set = (scope, key, value) => fake_set(at_key(scope, key), value)
+  with state::delete = (scope, key) => fake_delete(at_key(scope, key))
+  with state::compare-and-set = (scope, key, expected, value) => fake_swap(at_key(scope, key), expected, value)
+  with state::list = (scope) => Fake.list()
+  with session::get = () => { meta: { title: "T", metadata: { owner: "u" } } }
+  with harness::function::resolve = (session_id, turn_id, function_call_id, action) => {
+    // The released call meets the gate once more.
+    if action == "execute" { expect ask_gate("c", "shell::exec") == GoOn }
+    return { turn_resumed: true }
+  }
+  expect ask_gate("c", "approval::resolve") == Deny { reason: "Permission denied: approval::resolve matched rule human_only_function. This function is blocked by policy; try a different function." }
+  expect ask_gate("a/b", "shell::exec") ?> { Deny { reason: _ } => true, _ => false }
+  expect ask_gate("c", "shell::exec") == Hold
+  expect ask_gate("c", "shell::exec") == Hold
+  expect get_pending("s", "c") ?> { Ok(one) => one.map(x => is_well_kept(x.pending)) == Some(true), Err(_) => false }
+  expect resolve("s", "c", ToRun) == ResolveResponse { resolved: true, turn_resumed: Some(true) }
+  expect waiting() == 0
+  expect resolve("s", "c", ToRun) == not_ours()
+}
+test "a failed release waits again" {
+  with state::get = (scope, key) => Fake.get(at_key(scope, key)).or(null)
+  with state::set = (scope, key, value) => fake_set(at_key(scope, key), value)
+  with state::delete = (scope, key) => fake_delete(at_key(scope, key))
+  with state::compare-and-set = (scope, key, expected, value) => fake_swap(at_key(scope, key), expected, value)
+  with state::list = (scope) => Fake.list()
+  with session::get = () => null
+  with harness::function::resolve = () => { throw Down { why: "no" } }
+  expect ask_gate("c", "shell::exec") == Hold
+  const before = get_pending("s", "c")
+  expect resolve("s", "c", ToRun) throws HarnessUnavailable
+  expect get_pending("s", "c") == before
+  expect on_turn_completed(Some({ turn_id: "t" })) == { ok: true }
+  expect waiting() == 0
+}
+test "without State nothing runs unseen" {
+  with state::get = () => { throw Down { why: "no" } }
+  expect ask_gate("c", "shell::exec") ?> { Deny { reason } => reason.starts_with("pending record read failed"), _ => false }
+  with config = { ..config, policy: Some({ function_id: "p::check" }) }
+  expect ask_gate("c", "shell::exec") ?> { Deny { reason } => reason.contains("could not read whether"), _ => false }
+}
+test "the policy answers, or the call is denied" {
+  with state::get = () => null
+  with config = { ..config, policy: Some({ function_id: "p::check" }) }
+  with p::check = (function_id, args) => if args.get("cmd") == Some(REDACTED) { { decision: "allow" } } else { { decision: "deny" } }
+  // The contract of shell::exec can not be read here, so the policy saw no argument and can not allow the call.
+  expect ask_gate("c", "shell::exec") == Hold
+  with p::check = () => { throw Down { why: "secret" } }
+  expect ask_gate("c", "shell::exec") == Deny { reason: "The policy p::check did not answer, so shell::exec is denied. Try again later." }
+}

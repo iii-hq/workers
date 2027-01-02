@@ -1,0 +1,191 @@
+// The conditions of a definition: `loop.while`, `loop.stall`, `when` and `accept`. Each must read a field that the schema of its node
+// declares, requires and has in the right type: otherwise it would never hold, and nobody would know why.
+
+/// The operator of a condition, what it can be held against, and its texts.
+type Operator = { name: String, types: String[], values: String[] }
+fn operators(c: Condition): Operator[] {
+  const numbers = ["number", "integer"]
+  return [
+    c.equals.map(v => Operator { name: "equals", types: ["string"], values: [v] }),
+    c.not_equals.map(v => Operator { name: "not_equals", types: ["string"], values: [v] }),
+    c.in.map(v => Operator { name: "in", types: ["string"], values: v }),
+    c.lt.map(v => Operator { name: "lt", types: numbers, values: [] }),
+    c.lte.map(v => Operator { name: "lte", types: numbers, values: [] }),
+    c.gt.map(v => Operator { name: "gt", types: numbers, values: [] }),
+    c.gte.map(v => Operator { name: "gte", types: numbers, values: [] }),
+    c.is.map(v => Operator { name: "is", types: ["boolean"], values: [] }),
+  ].compact()
+}
+/// `key` names the condition, as `loop.while`.
+fn operator_fault(id: String, key: String, c: Condition): String? {
+  const all = operators(c)
+  if all.len() != 1 {
+    const got = if all.is_empty() { "none" } else { all.map(o => o.name).join(", ") }
+    return Some("node '${id}': ${key} takes exactly one operator of equals, not_equals, in, lt, lte, gt, gte and is; got ${got}")
+  }
+  const o = all[0]
+  return if o.types == ["string"] && (o.values.is_empty() || o.values.contains("")) { Some("node '${id}': ${key}.${o.name} must not be empty") } else { None }
+}
+/// Where a condition looks: `field` is how it is written, `path` leads into the result, and `owner` is whose schema it is.
+type Look = { id: String, key: String, field: String, path: String, owner: String }
+fn look_fault(k: Look, o: Operator, schema: Json?): String? {
+  const path = k.path.split(".")
+  const at = "node '${k.id}': ${k.key}"
+  if path.contains("") { return Some("${at}.field must be a dotted path without empty segments; got \"${k.field}\"") }
+  const s = schema.filter(s => s.type_name() == "an object")?
+  walk(s, path) ?> {
+    Missing(m) => { return Some("${at}.field = \"${k.field}\" is not declared in ${k.owner} schema (missing segment '${m}')") }
+    At(a) => {
+      const why = leaf_fault(k, o, a)
+      if why != None { return Some("${at}${why.or("")}") }
+    }
+    Unsure => {}
+  }
+  const segment = not_required(s, path)?
+  const which = if path.len() > 1 { " (segment '${segment}')" } else { "" }
+  const without = k.key ?> {
+    "loop.stall" => "counts as a stalled pass"
+    "when" => "skips the node"
+    _ if k.key.starts_with("accept") => "is not accepted"
+    _ => "ends the loop after one pass"
+  }
+  return Some("${at}.field = \"${k.field}\" must be listed in the schema's `required`${which}; a result without it ${without}")
+}
+fn leaf_fault(k: Look, o: Operator, leaf: Json): String? {
+  const types = declared_types(leaf)
+  if !has_many_forms(leaf) && !types.is_empty() && !types.any(t => o.types.contains(t)) { return Some(".field = \"${k.field}\" is declared as ${types.join("|")}; `${o.name}` compares ${o.types[0]}s") }
+  const allowed = leaf.get("enum").filter(e => e.is_several())?.items()
+  const strange = o.values.find(v => !allowed.any(a => a == v))?
+  return Some(".${o.name} = \"${strange}\" is not one of the values the schema declares for '${k.field}' (${allowed.map(a => a.string().or(a.text())).join(", ")})")
+}
+
+fn loop_fault(g: Graph): String? {
+  let group: Map<String, String> = map()
+  const loops = g.def.nodes.keys().sorted().filter(id => g.node(id).then(n => n.loop) != None)
+  for id in loops {
+    const n = g.node(id)?
+    const l = n.loop?
+    const why = own_loop_fault(g, id, n, l)
+    if why != None { return why }
+    for m in l.members(id) {
+      if group.has(m) { return Some("node '${m}' belongs to the loops of '${group.get(m).or("")}' and '${id}'; a node belongs to at most one loop") }
+      group.set(m, id)
+    }
+  }
+  for m in group.keys().sorted() {
+    const n = g.node(m)?
+    const owner = group.get(m).or("")
+    if m == owner && n.fanout != None { return Some("node '${m}': a loop node must not declare fanout; put the fanout in loop.body") }
+    if n.when != None || n.skip_if_read_skipped == Some(true) { return Some("node '${m}': a node of the loop '${owner}' must not declare when or skip_if_read_skipped") }
+  }
+  for id in loops {
+    const l = g.node(id)?.loop?
+    const fed = feeding(g, id, l)
+    const idle = l.body.find(b => !fed.has(b))
+    if idle != None { return Some("node '${id}': loop.body node '${idle.or("")}' does not feed '${id}'; '${id}' must read every body node, directly or through other body nodes") }
+  }
+  return each_node(g.def, (id, n) => {
+    for dep in n.depends_on {
+      const owner = group.get(dep).filter(x => dep != "") ?> { Some(o) => o, None => { continue } }
+      if group.get(id) == Some(owner) {
+        if dep == owner && id != owner { return Some("node '${id}' reads '${owner}', the node that carries its loop; the previous result arrives as `loop_previous`") }
+      } else if dep != owner {
+        return Some("node '${id}' reads '${dep}', a loop.body node of '${owner}'; outside the loop read '${owner}', which returns the last pass")
+      }
+    }
+    return None
+  })
+}
+fn own_loop_fault(g: Graph, id: String, n: Node, l: Loop): String? {
+  if l.max_repeats < 1 || l.max_repeats > MOST_REPEATS { return Some("node '${id}': loop.max_repeats must be between 1 and ${MOST_REPEATS}") }
+  // With more quiet passes than passes the condition could never end it.
+  const quiet = l.quiet_passes.filter(q => q < 1 || q > l.max_repeats + 1)
+  if quiet != None { return Some("node '${id}': loop.quiet_passes must be between 1 and ${l.max_repeats + 1} (loop.max_repeats + 1); got ${quiet.or(0)}") }
+  const why = operator_fault(id, "loop.while", l.while)
+  if why != None { return why }
+  const output = n.agent.json_output() ?> { Some(o) => o, None => { return Some("node '${id}': loop.while reads this node's result, so the node needs a `schema`") } }
+  const schema = schema_of(output)
+  const bad = look_fault(Look { id, key: "loop.while", field: l.while.field, path: l.while.field, owner: "the node's" }, operators(l.while)[0], schema)
+  if bad != None { return bad }
+  l.stall ?> {
+    Some(s) => {
+      if s.passes < 1 || s.passes >= l.max_repeats { return Some("node '${id}': loop.stall.passes must be at least 1 and below loop.max_repeats (${l.max_repeats})") }
+      const still = look_fault(Look { id, key: "loop.stall", field: s.field, path: s.field, owner: "the node's" }, Operator { name: "stall", types: ["number", "integer"], values: [] }, schema)
+      if still != None { return still }
+    }
+    None => {}
+  }
+  let seen: Set<String> = set()
+  for b in l.body {
+    if g.node(b) == None { return Some("node '${id}': loop.body references unknown node '${b}'") }
+    if b == id || seen.has(b) { return Some("node '${id}': loop.body must list other nodes once each; got '${b}'") }
+    seen.add(b)
+  }
+  return None
+}
+/// The nodes of a body whose results get to the loop node.
+fn feeding(g: Graph, id: String, l: Loop): Set<String> {
+  let fed: Set<String> = set()
+  let open = [id]
+  while true {
+    const at = open.pop() ?> { Some(x) => x, None => { return fed } }
+    for dep in g.node(at).map(n => n.depends_on).or([]) {
+      if !l.body.contains(dep) || fed.has(dep) { continue }
+      fed.add(dep)
+      open.push(dep)
+    }
+  }
+}
+
+/// A field as `<node>.<path>`; None when a part of it is empty.
+fn named_field(c: Condition): Field? = Some(field_of(c)).filter(f => f.node != "" && !f.path.split(".").contains(""))
+fn when_fault(d: Definition, id: String, n: Node): String? {
+  const c = n.when?
+  const why = operator_fault(id, "when", c)
+  if why != None { return why }
+  const f = named_field(c) ?> { Some(f) => f, None => { return Some("node '${id}': when.field must be \"<node id>.<field>\", a dotted path without empty segments; got \"${c.field}\"") } }
+  const from = d.nodes.get(f.node) ?> { Some(x) => x, None => { return Some("node '${id}': when.field names '${f.node}', which is not a node") } }
+  if f.node == id { return Some("node '${id}': when.field names the node itself; a condition reads another node's result") }
+  if from.fanout != None { return Some("node '${id}': when.field \"${c.field}\" picks a field, but '${f.node}' is a fanout node: its result is an array") }
+  const output = from.agent.json_output() ?> { Some(o) => o, None => { return Some("node '${id}': when reads '${f.node}'s result, so '${f.node}' needs a `schema`") } }
+  return look_fault(Look { id, key: "when", field: c.field, path: f.path, owner: "node '${f.node}'s" }, operators(c)[0], schema_of(output))
+}
+
+fn accept_fault(g: Graph, a: Accept): String? {
+  if a.when.is_empty() || a.when.len() > MOST_CONDITIONS { return Some("accept.when must hold 1 to ${MOST_CONDITIONS} conditions; got ${a.when.len()}") }
+  const needed = g.required()
+  for e in a.when.indexed() {
+    const why = accepted_when_fault(g, "accept.when[${e.index}]", e.value, needed)
+    if why != None { return why }
+  }
+  if a.subject == None && a.reviewer == None { return None }
+  if a.subject == None || a.reviewer == None { return Some("accept.subject and accept.reviewer go together: name both, or neither") }
+  const subject = a.subject?
+  const reviewer = a.reviewer?
+  const why = role_fault(g, "subject", subject, needed)
+  if why != None { return why }
+  const other = role_fault(g, "reviewer", reviewer, needed)
+  if other != None { return other }
+  if subject == reviewer { return Some("accept.reviewer must not be accept.subject: a node cannot approve its own result") }
+  // The verdict names a digest of the whole result, so a field of it is not enough.
+  if !g.node(reviewer).map(n => n.input.from.texts().contains(node_ref(subject))).or(false) { return Some("accept.reviewer '${reviewer}' must read accept.subject '${subject}' whole: add \"${subject}\" to the reviewer's `reads`") }
+  if a.when.any(c => field_of(c).node == reviewer) { return None }
+  return Some("accept.when has no condition on accept.reviewer '${reviewer}': add one, for example {\"field\":\"${reviewer}.verdict\",\"equals\":\"pass\"}")
+}
+fn accepted_when_fault(g: Graph, key: String, c: Condition, needed: Set<String>): String? {
+  const f = named_field(c) ?> { Some(f) => f, None => { return Some("${key}.field must be \"<node id>.<field>\", a dotted path without empty segments; got \"${c.field}\"") } }
+  const n = g.node(f.node) ?> { Some(x) => x, None => { return Some("${key}.field names '${f.node}', which is not a node") } }
+  if n.fanout != None { return Some("${key}.field \"${c.field}\" picks a field, but '${f.node}' is a fanout node: its result is an array") }
+  const why = operator_fault(f.node, key, c)
+  if why != None { return why }
+  const output = n.agent.json_output() ?> { Some(o) => o, None => { return Some("${key} reads '${f.node}'s result, so '${f.node}' needs a `schema`") } }
+  const bad = look_fault(Look { id: f.node, key, field: c.field, path: f.path, owner: "node '${f.node}'s" }, operators(c)[0], schema_of(output))
+  if bad != None { return bad }
+  return if needed.has(f.node) { None } else { Some("${key} reads '${f.node}', which is not in the closure of `output`, so the run may end before it does: add '${f.node}' to `output`, or make it a dependency of a node there") }
+}
+fn role_fault(g: Graph, role: String, id: String, needed: Set<String>): String? {
+  const n = g.node(id) ?> { Some(x) => x, None => { return Some("accept.${role} names '${id}', which is not a node") } }
+  if n.call != None { return Some("accept.${role} '${id}' is a function node: name a session node") }
+  if n.fanout != None { return Some("accept.${role} '${id}' is a fanout node: name one session node") }
+  return if needed.has(id) { None } else { Some("accept.${role} '${id}' is not in the closure of `output`, so it may never run: put it, or a node that reads it, in `output`") }
+}

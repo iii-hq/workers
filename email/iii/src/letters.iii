@@ -1,0 +1,150 @@
+// The functions that read: each (account, folder) has one connection for them, which serves one call at a time. The one that
+// waits for new letters is another.
+
+/// `renew_at`: when it is opened again for a fresh token, in seconds since 1970. `of`: the settings that it was opened with.
+type Pooled = { s: Imap, renew_at: Int?, of: String }
+resource Pool = memory<Pooled>() aside
+fn place(account: String, folder: String): String = "${account}\n${folder}"
+fn print_of(i: ImapConfig): String {
+  const j: Json = i
+  return j.text().sha256().hex()
+}
+
+/// The settings of a folder that the account lists. Nothing else gets a place in the pool.
+fn listed(account: String, folder: String): ImapConfig throws Failed {
+  const i = imap_of(settings(), account)
+  if !folders_of(i).contains(folder) { throw fault("E613", "folder `${folder}` not in account `${account}`.imap.folders") }
+  return i
+}
+/// The connection of the folder, opened when there is none. Whoever calls it has the folder's `turn`.
+fn session(account: String, folder: String, i: ImapConfig): Imap throws Failed {
+  const key = place(account, folder)
+  Pool.get(key) ?> {
+    Some(p) => {
+      if p.of == print_of(i) && (p.renew_at ?> { Some(at) => at > seconds_now(), None => true }) { return p.s }
+      drop_session(account, folder)
+    }
+    None => {}
+  }
+  const o = open_folder(account, folder, i, connect_within(settings()))
+  Pool.set(key, { s: o.s, renew_at: renewal(o.expires_at, seconds_now()), of: print_of(i) })
+  return o.s
+}
+/// A minute before the token ends. When nothing fresher was there than one in its last minute, it serves until it ends.
+fn renewal(expires_at: Int?, at: Int): Int? = expires_at.map(e => if e - MARGIN > at { e - MARGIN } else { e })
+/// After an error nobody knows what the connection still has to say.
+fn drop_session(account: String, folder: String) {
+  const key = place(account, folder)
+  Pool.get(key) ?> { Some(p) => { p.s.c.close(); Pool.delete(key) }, None => {} }
+}
+fn dropped(account: String, folder: String, code: String, why: String): Failed {
+  drop_session(account, folder)
+  return fault(code, why)
+}
+
+/// List recent emails in a folder, newest first. Payload: { account, folder?='INBOX', limit?=50, since_uid?=<int> }. Returns { items: [{ uid, message_id, from, subject, snippet, ts, seen, flagged }], next_since_uid }. Pass next_since_uid back as since_uid to page forward without gaps or duplicates.
+export fn list(account: String, folder: String = "INBOX", limit: U32 = 50, since_uid: U32?, ..): { items: HeaderSummary[], next_since_uid: U32? } throws Failed {
+  const i = listed(account, folder)
+  using t = turn(place(account, folder)) then t.give()
+  const s = session(account, folder, i)
+  const uids = found(s, account, folder, "UID ${since_uid.map(u => int(u) + 1).or(1)}:*").take(min(int(limit), 1000))
+  let items: HeaderSummary[] = []
+  for uid in uids {
+    summary_of(s, uid) ?> { Ok(h) => items.push(h), Err(e) => log.warn("header_summary skipped", { uid, why: e.message }) }
+  }
+  return { items, next_since_uid: uids.first().map(u => u32(u)) }
+}
+/// The newest first.
+fn found(s: Imap, account: String, folder: String, query: String): Int[] throws Failed =
+  uids_for(s, query) ?> { Ok(all) => all.sorted().reverse(), Err(e) => throw dropped(account, folder, "E612", "uid_search failed: ${e.message}") }
+
+type AttachmentInfo = { part_id: String, filename: String, content_type: String, size: Int }
+/// Read a single email by UID. Payload: { account, folder, uid }. Returns { uid, message_id, from, to[], subject, date, html?, text?, attachments: [{ part_id, filename, content_type, size }] }. Use email::attachment::get with the returned part_id to stream attachment bytes.
+export fn get(account: String, folder: String, uid: U32, ..): { uid: U32, message_id: String, from: String?, to: String[], subject: String, date: String?, html: String?, text: String?, attachments: AttachmentInfo[] } throws Failed {
+  const b = body_under_turn(account, folder, int(uid))
+  const r = read_letter(b)
+  const h = r.parts.first().filter(_ => b.len() > 0) ?> { Some(_) => headers_of(raw_of(b).text), None => throw fault("E619", "mime parse failed") }
+  return {
+    uid, message_id: message_id_in(h).or(""), from: addresses_in(h, "from").first(), to: addresses_in(h, "to"), subject: subject_in(h).or(""), date: date_in(h),
+    html: shown_html(r), text: shown_text(r),
+    attachments: r.files.indexed().map(f => about_file(f.index + 1, r.parts[f.value])),
+  }
+}
+fn body_under_turn(account: String, folder: String, uid: Int): Bytes throws Failed {
+  const i = listed(account, folder)
+  using t = turn(place(account, folder)) then t.give()
+  return body_of(session(account, folder, i), uid, "") ?> { Ok(b) => b, Err(e) => throw dropped(account, folder, "E619", "fetch body failed: ${e.message}") }
+}
+fn about_file(n: Int, p: Part): AttachmentInfo {
+  const kind = kind_in(p.headers, "content-type")
+  const name = kind_in(p.headers, "content-disposition").then(d => d.with_.get("filename")) ?> { Some(f) => Some(f), None => kind.then(k => k.with_.get("name")) }
+  // Only the first half of the type, as it always was.
+  return { part_id: "${n}", filename: name.or(""), content_type: kind.map(k => k.name.before("/")).or(""), size: p.body ?> { Words { text, is_html: _ } => text.len(), Other { size } => size } }
+}
+
+/// Search an account's emails by subject, sender, date, or text. `query` is IMAP SEARCH syntax (RFC 9051), e.g. 'FROM alice@x SINCE 1-Jan-2026'. Frames { uid, message_id, from, subject, snippet, ts, seen, flagged } stream as NDJSON on the response channel, which closes at completion.
+export fn search(account: String, folder: String = "INBOX", query: String, response: Sink<HeaderSummary>, ..): { ok: Bool } throws Failed {
+  const i = listed(account, folder)
+  using t = turn(place(account, folder)) then t.give()
+  const s = session(account, folder, i)
+  for uid in found(s, account, folder, query) {
+    const h: Json = summary_of(s, uid) ?> { Ok(h) => h, Err(e) => { log.warn("header_summary skipped during search", { uid, why: e.message }); continue } }
+    if !response.send_text("${h.text()}\n") { log.warn("channel write failed; aborting search stream", { uid }); break }
+  }
+  response.close()
+  return { ok: true }
+}
+
+/// Mark an email read, flagged, or answered by setting a flag. Payload: { account, folder, uid, flag, add?=true }. `flag` is one of 'seen', 'flagged', 'answered', 'deleted', 'draft' (without the leading backslash). Marking 'deleted' does NOT expunge — use email::move to trash.
+export fn flag(account: String, folder: String, uid: U32, flag: String, add: Bool = true, ..): { ok: Bool } throws Failed {
+  if !["seen", "flagged", "answered", "deleted", "draft"].contains(flag.lower()) { throw fault("E622", "flag `${flag}` not in {seen, flagged, answered, deleted, draft}") }
+  const i = listed(account, folder)
+  using t = turn(place(account, folder)) then t.give()
+  const s = session(account, folder, i)
+  told_by(s, "UID STORE ${uid} ${if add { "+" } else { "-" }}FLAGS.SILENT (\\${flag.lower().capitalize()})") ?> { Ok(_) => {}, Err(e) => throw dropped(account, folder, "E623", "uid_store failed: ${e.message}") }
+  return { ok: true }
+}
+
+/// Move an email to another folder, e.g. archive or trash. Payload: { account, folder, uid, dst_folder }. Uses RFC 6851 UID MOVE when supported; else COPY + STORE \Deleted. Destination folder must exist on the server.
+export fn move(account: String, folder: String, uid: U32, dst_folder: String, ..): { ok: Bool, method: String } throws Failed {
+  const i = listed(account, folder)
+  using t = turn(place(account, folder)) then t.give()
+  const s = session(account, folder, i)
+  into_folder(s, "MOVE", int(uid), dst_folder) ?> {
+    Ok(_) => { return { ok: true, method: "MOVE" } }
+    Err(e) => log.info("UID MOVE failed; falling back to COPY+STORE", { why: e.message })
+  }
+  into_folder(s, "COPY", int(uid), dst_folder) ?> { Ok(_) => {}, Err(e) => throw dropped(account, folder, "E624", "imap move failed: ${e.message}") }
+  told_by(s, "UID STORE ${uid} +FLAGS.SILENT (\\Deleted)") ?> {
+    Ok(_) => {}
+    Err(e) => {
+      drop_session(account, folder)
+      const why: Json = { code: "E627", message: "copy succeeded but STORE \\Deleted failed; message now exists in BOTH `${folder}` and `${dst_folder}` — reconcile manually: ${e.message}", partial: true, source_folder: folder, dst_folder }
+      throw Failed { why: why.text() }
+    }
+  }
+  return { ok: true, method: "COPY+STORE" }
+}
+fn into_folder(s: Imap, how: String, uid: Int, folder: String) throws ImapError { told_by(s, "UID ${how} ${uid} ${quoted(folder)}") }
+
+/// Download an email's attachment by part id. Payload: { account, folder, uid, part_id }. `part_id` comes from email::get's attachments[].part_id. Bytes flow over the response channel in chunks as IMAP delivers them; no in-memory buffering. Channel closes on EOF.
+export fn attachment_get as "attachment::get"(account: String, folder: String, uid: U32, part_id: String, response: Sink<String>, ..): { ok: Bool } throws Failed {
+  const i = listed(account, folder)
+  using t = turn(place(account, folder)) then t.give()
+  using end = response then end.close()
+  // Without a name the whole letter would come.
+  if part_id.trim() == "" { throw dropped(account, folder, "E625", "attachment fetch failed: part_id must not be empty") }
+  const b = body_of(session(account, folder, i), int(uid), part_id) ?> { Ok(b) => b, Err(e) => throw dropped(account, folder, "E625", "attachment fetch failed: ${e.message}") }
+  if b.len() == 0 { throw dropped(account, folder, "E625", "attachment fetch failed: imap returned no bytes for BODY[${part_id}] on uid ${uid} (part not found?)") }
+  if !write_raw(response, b) { throw dropped(account, folder, "E625", "attachment fetch failed: channel write: nobody reads the channel, or these bytes are no text, which this build can not send") }
+  return { ok: true }
+}
+/// Stands for a stream of bytes, which the language does not have yet: it writes what is text. A part of a letter is text as
+/// long as it is still encoded, which is how the server gives it.
+fn write_raw(to: Sink<String>, b: Bytes): Bool = b.text() ?> { Some(t) => to.send_text(t), None => false }
+
+test "when a connection is opened again" {
+  expect renewal(Some(1000), 100) == Some(940)
+  expect renewal(Some(1000), 950) == Some(1000)
+  expect renewal(None, 1) == None
+}

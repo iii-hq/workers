@@ -1,0 +1,125 @@
+// Between the harness and Slack: what the sessions of the bot do, as their threads see it.
+
+fn start() {
+  spawn keep_listening()
+  spawn keep_identity()
+}
+fn stop() { OpenSocket.get("") ?> { Some(s) => end_socket(s, 1005, ""), None => {} } }
+/// The settings can name another bot at any time.
+fn keep_identity() {
+  let last = ""
+  while true {
+    const c = settings()
+    const key = "${bot_key(c)} ${way_in_blocked(c).or("")}"
+    if key != last {
+      last = key
+      refresh_bot()
+      way_in_blocked(c) ?> { Some(why) => log.warn("slack bridge stays off", { why }), None => {} }
+      if by_http(c) { log.info("http bridge enabled — point Slack Event Subscriptions here", { events_url: "${public_root(c).or("")}/slack/events" }) }
+    }
+    sleep(1000)
+  }
+}
+
+type MessageAdded = { session_id: String, entry_id: String, message: Spoken?, .. }
+type MessageUpdated = { session_id: String, entry_id: String, message: Spoken, revision: Int, .. }
+type TurnStarted = {
+  session_id: String,
+  turn_id: String,
+  /// Epoch ms.
+  timestamp: Int,
+  ..
+}
+type TurnCompleted = {
+  session_id: String,
+  turn_id: String,
+  status: String,
+  /// The reply; an empty string when the turn ended without writing one.
+  result: Json?,
+  result_error: String?,
+  reason: String?,
+  /// `false` while the session is observing: the run continues and a later turn carries the real outcome. Missing (legacy harness) → terminal.
+  terminal: Bool?,
+  ..
+}
+type PendingResolved = { session_id: String, function_call_id: String, outcome: String?, .. }
+type BindingAck = { ok: Bool }
+const DONE = BindingAck { ok: true }
+
+/// Without a bot nothing can be written in a thread, and what the session still holds is forgotten.
+fn is_off(session_id: String): Bool {
+  if has_bot(default_of(settings())) { return false }
+  forget_reply(session_id)
+  return true
+}
+
+session::on-message-added ~> (e: MessageAdded) if e.message.map(m => m.role) == Some("assistant") => { on_message_added(e) }
+/// Seed the Slack stream for a new assistant entry.
+export fn on_message_added as "on-message-added"(output: MessageAdded, ..): BindingAck {
+  if is_off(output.session_id) { return DONE }
+  output.message.filter(m => m.role == "assistant") ?> { Some(m) => show_or_warn(output.session_id, output.entry_id, m, 0), None => {} }
+  return DONE
+}
+session::on-message-updated ~> (e: MessageUpdated) if e.message.role == "assistant" => { on_message_updated(e) }
+/// Stream assistant text revisions into Slack.
+export fn on_message_updated as "on-message-updated"(output: MessageUpdated, ..): BindingAck {
+  if is_off(output.session_id) || output.message.role != "assistant" { return DONE }
+  show_or_warn(output.session_id, output.entry_id, output.message, output.revision)
+  show_progress(output.session_id, output.entry_id, output.message)
+  return DONE
+}
+fn show_or_warn(session_id: String, entry_id: String, m: Spoken, revision: Int) {
+  show_reply(session_id, entry_id, m, revision) ?> { Ok(_) => {}, Err(e) => log.warn("the answer did not reach Slack", { session_id, why: e.message }) }
+}
+
+harness::on-turn-started ~> (e: TurnStarted) => { on_turn_started(e) }
+/// Note when a session's turn began.
+export fn on_turn_started as "on-turn-started"(output: TurnStarted, ..): BindingAck {
+  if is_off(output.session_id) { return DONE }
+  // A turn's first step can run twice, and the first start counts.
+  if Turns.get(output.session_id).map(t => t.turn_id) != Some(output.turn_id) { Turns.set(output.session_id, { turn_id: output.turn_id, started_at: output.timestamp }) }
+  return DONE
+}
+
+harness::on-turn-completed ~> (e: TurnCompleted) => { on_turn_completed(e) }
+/// Finalize the Slack stream and report turn errors.
+export fn on_turn_completed as "on-turn-completed"(output: TurnCompleted, ..): BindingAck {
+  const id = output.session_id
+  // Not one that started meanwhile: the two events can swap.
+  const ended = Turns.get(id).map(t => t.turn_id) == Some(output.turn_id)
+  if ended { Turns.delete(id) }
+  const asked = AskedBy.get(output.turn_id)
+  AskedBy.delete(output.turn_id)
+  if is_off(id) { return DONE }
+  count_or_warn(id, asked) with { wait: false }
+  if ended { clear_step(id) }
+  finish_reply(id)
+  const well = output.status == "completed" || output.status == "ok"
+  const silent = well && output.result == Some("")
+  if !silent { AskedForReply.delete(id) }
+  // While the session waits for something, a later turn says how it went.
+  if !output.terminal.or(true) || well && !silent { return DONE }
+  const t = session_target(id) ?> { Some(t) => t, None => { return DONE } }
+  if silent { ask_for_reply(id, output.turn_id, t); return DONE }
+  const why = output.result_error ?> { Some(w) => w, None => output.reason.or(output.status) }
+  post(t.channel, t.thread_ts, if output.status == "cancelled" { "Stopped." } else { "Turn ended: ${why}" })
+  return DONE
+}
+fn count_or_warn(session_id: String, asked: Asked?) {
+  count_usage(session_id, asked) ?> { Ok(_) => {}, Err(e) => log.warn("the turn's usage was not counted", { session_id, why: e.message }) }
+}
+
+approval::on-pending-created ~> (e: Pending) => { on_pending_created(e) }
+/// Post an inline Block Kit approval when a function call is held.
+export fn on_pending_created as "on-pending-created"(output: Pending, ..): BindingAck {
+  if is_off(output.session_id) { return DONE }
+  ask_person(output) ?> { Ok(_) => {}, Err(e) => log.warn("post approval failed", { why: e.message }) }
+  return DONE
+}
+approval::on-pending-resolved ~> (e: PendingResolved) => { on_pending_resolved(e) }
+/// Write the outcome on the approval card of a call decided outside Slack.
+export fn on_pending_resolved as "on-pending-resolved"(output: PendingResolved, ..): BindingAck {
+  log.info("approval resolved", { session: output.session_id, call: output.function_call_id })
+  if !is_off(output.session_id) { decided_elsewhere(output.function_call_id, output.outcome) }
+  return DONE
+}

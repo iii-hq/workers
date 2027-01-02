@@ -1,0 +1,163 @@
+// What the web console keeps for its user: saved queries, the history and the layout of tables. All of it is in the state
+// worker, in the scope `database`.
+
+const SCOPE = "database"
+const HISTORY_SHOWN = 50
+const LONGEST_SQL = 4000
+
+fn ask_state(function: String, input: Json): Json throws DbError = call(function, input) with { timeout: 10000 } ?> {
+  Ok(v) => v
+  Err(e) => throw config_error("${function} failed: ${e.code}: ${e.message}. Saved queries and history need the `state` worker — run `iii call compose::add worker=state`.")
+}
+fn kept_list(key: String): Json[] throws DbError {
+  const got = ask_state("state::get", { scope: SCOPE, key })
+  return got.get("value").or(got).items()
+}
+fn keep_list(key: String, all: Json) throws DbError { ask_state("state::set", { scope: SCOPE, key, value: all }) }
+fn moment_now(): String = now().iso().replace("Z", "+00:00")
+fn cut(sql: String): String = if sql.chars().len() <= LONGEST_SQL { sql } else { "${sql.chars().take(LONGEST_SQL).join("")}…" }
+
+type SavedQuery = { id: String, name: String, sql: String, description: String?, saved_at: String, .. }
+fn saved_for(db: String): SavedQuery[] throws DbError = kept_list("saved:${db}").map(v => v.read<SavedQuery>()).compact()
+
+/// Save a named snippet to the web console's saved-query list (state worker): console-only, not a file. To save a query as a .sql file, write it into the connection's queries folder (listDatabases `folder`) with the file functions — that is what the apps list. Saving under an existing name replaces it.
+export fn save_query as "saveQuery"(db: String?, name: String, sql: String, description: String?, ..): { id: String, replaced: Bool } throws DbError {
+  const at = resolve_db(db)
+  if name.trim() == "" || sql.trim() == "" { throw invalid_param(0, "name and sql are both required") }
+  using t = turn("saved ${at}") then t.give()
+  const before = saved_for(at)
+  const old = before.find(q => q.name == name)
+  const id = old.map(q => q.id).or(uuid())
+  keep_list("saved:${at}", before.filter(q => q.name != name).concat([SavedQuery { id, name, sql: cut(sql), description, saved_at: moment_now() }]).sorted_by(q => q.name))
+  return { id, replaced: old != None }
+}
+
+/// List the saved queries for a database, sorted by name.
+export fn list_saved_queries as "listSavedQueries"(db: String?, ..): { queries: SavedQuery[], count: Int } throws DbError execution { idempotent } {
+  const queries = saved_for(resolve_db(db))
+  return { queries, count: queries.len() }
+}
+
+/// Delete a saved query by id or by name.
+export fn delete_saved_query as "deleteSavedQuery"(
+  db: String?,
+  /// Either the id returned by `saveQuery`, or the name it was saved under.
+  id: String,
+  ..
+): { deleted: Bool } throws DbError {
+  const at = resolve_db(db)
+  using t = turn("saved ${at}") then t.give()
+  const before = saved_for(at)
+  const left = before.filter(q => q.id != id && q.name != id)
+  const deleted = left.len() != before.len()
+  if deleted { keep_list("saved:${at}", left) }
+  return { deleted }
+}
+
+// History
+
+type HistoryEntry = { sql: String, verb: String, duration_ms: Int?, row_count: Int?, at: String, .. }
+
+/// List recent queries run against a database, newest first. Best effort — recording never blocks or fails a query, so it is a convenience, not an audit log. For an audit trail observe database::on-row-changed. Off by default: recorded only while history_max_entries > 0 in the database configuration; earlier entries stay readable.
+export fn history(db: String?, limit: Natural?, ..): { entries: HistoryEntry[], count: Int } throws DbError execution { idempotent } {
+  const all = kept_list("history:${resolve_db(db)}").map(v => v.read<HistoryEntry>()).compact()
+  const entries = all.reverse().take(max(limit.or(HISTORY_SHOWN), 1))
+  return { entries, count: entries.len() }
+}
+
+/// Databases whose list could not be read: the next write starts it again, or it would never recover.
+resource Unreadable = memory<Bool>() aside
+
+fn record_history(db: String, sql: String, duration_ms: Int, row_count: Int) {
+  const now_in = in_use()
+  if now_in.history_max_entries == 0 || now_in.history_max_bytes == 0 { return }
+  using t = turn("history ${db}") then t.give()
+  const entry = HistoryEntry { sql: cut(sql), verb: first_verb(sql), duration_ms, row_count, at: moment_now() }
+  const key = "history:${db}"
+  const before = if Unreadable.get(db).or(false) { [] } else { history_or_none(db, key) }
+  keep_list(key, newest_within(before.concat([entry]), now_in.history_max_entries, now_in.history_max_bytes)) ?> {
+    Ok(_) => { Unreadable.delete(db) }
+    Err(Failed { body }) => log.warn("history not recorded", { error: body })
+  }
+}
+fn history_or_none(db: String, key: String): Json[] {
+  kept_list(key) ?> {
+    Ok(all) => return all
+    Err(Failed { body }) => {
+      Unreadable.set(db, true)
+      log.warn("history unreadable; next write resets it", { error: body })
+      return []
+    }
+  }
+}
+/// As many of the last ones as both limits allow, with the brackets and commas of their JSON.
+fn newest_within(all: Json[], most: Int, most_bytes: Int): Json[] {
+  let kept = 0
+  let bytes = 2
+  for e in all.reverse() {
+    const size = e.text().len() + if kept > 0 { 1 } else { 0 }
+    if kept == most || bytes + size > most_bytes { break }
+    bytes += size
+    kept += 1
+  }
+  return all.slice(all.len() - kept, all.len())
+}
+fn first_verb(sql: String): String = sql.find_match("[A-Za-z]+").map(m => m.text.lower()).or("unknown")
+
+// The layout of a table
+
+const MOST_COLUMNS = 1000
+type TableView = {
+  /// Per-column pixel width. Absent means "size to content".
+  widths: Map<String, Float>?,
+  /// Columns the reader has hidden. Order is not meaningful.
+  hidden: String[]?,
+  /// Column display order. Unlisted columns keep their natural position after the listed ones.
+  order: String[]?,
+  ..
+}
+type FullView = {
+  /// Per-column pixel width. Absent means "size to content".
+  widths: Map<String, Float>,
+  /// Columns the reader has hidden. Order is not meaningful.
+  hidden: String[],
+  /// Column display order. Unlisted columns keep their natural position after the listed ones.
+  order: String[],
+}
+fn full(v: TableView?): FullView = { widths: v.then(x => x.widths).or(map()), hidden: v.then(x => x.hidden).or([]), order: v.then(x => x.order).or([]) }
+
+/// Get a table's column layout for reading: widths, hidden columns and column order. Stored in the state worker rather than a browser, so it survives a restart and any caller can set it up for someone else.
+export fn get_table_view as "getTableView"(db: String?, table: String, ..): FullView throws DbError execution { idempotent } {
+  const got = ask_state("state::get", { scope: SCOPE, key: "view:${resolve_db(db)}:${table}" })
+  return full(got.get("value").or(got).read<TableView>())
+}
+
+/// Replace the stored layout for a table. Widths are clamped to a usable range; columns the table no longer has are kept rather than rejected, so a rename degrades to a missing width instead of an error.
+export fn save_table_view as "saveTableView"(
+  db: String?,
+  table: String,
+  /// Per-column pixel width. Absent means "size to content".
+  widths: Map<String, Float> = map(),
+  /// Columns the reader has hidden. Order is not meaningful.
+  hidden: String[] = [],
+  /// Column display order. Unlisted columns keep their natural position after the listed ones.
+  order: String[] = [],
+  ..
+): { saved: Bool } throws DbError {
+  const at = resolve_db(db)
+  if table.trim() == "" { throw invalid_param(0, "table is required") }
+  if widths.len() > MOST_COLUMNS || hidden.len() > MOST_COLUMNS || order.len() > MOST_COLUMNS { throw invalid_param(0, "a view may describe at most ${MOST_COLUMNS} columns") }
+  let usable: Map<String, Float> = map()
+  for w in widths.entries().sorted_by(w => w.key) { usable.set(w.key, w.value.clamp(48.0, 1200.0)) }
+  const value = FullView { widths: usable, hidden: hidden.unique().sorted(), order }
+  ask_state("state::set", { scope: SCOPE, key: "view:${at}:${table}", value })
+  return { saved: true }
+}
+
+test "the newest entries that fit" {
+  const all: Json[] = ["aaaa", "bb", "c"]
+  expect newest_within(all, 2, 1000) == ["bb", "c"]
+  expect newest_within(all, 9, 10) == ["bb", "c"]
+  expect newest_within(all, 9, 9) == ["c"]
+  expect first_verb("  -- x\n SELECT") == "x"
+}

@@ -1,0 +1,13 @@
+iii: v1
+name: opengantry
+language: iii
+edition: 1
+license: Apache-2.0
+functions: gantry
+tags:
+  - governance
+  - verify
+  - policy
+  - gxt
+  - opengantry
+description: OpenGantry governance for iii. Kernel verify and middleware gate before promote-class calls.

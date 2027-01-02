@@ -1,0 +1,41 @@
+// What this worker tells: a bell, and no record. Who hears it reads the group again, so a page is right also when two cross. One incident of
+// a thousand failures must not become a thousand deliveries, so those are told once a second for each group; a change goes out at once.
+
+/// Called when an error group is created, takes a new occurrence, or changes state. No args; filter on input.group_id or input.op (created, occurrence or status). Occurrence events are coalesced per group over one second; re-read the group rather than trusting the event.
+export event group_changed as "on-group-changed"(op: GroupChangedOp, group_id: String, status: GroupStatus, previous_status: GroupStatus?, occurrence_count: Int, reason: GroupChangeReason?) for ()
+joins (id, asked) => { Watchers.set(id, "group") }
+leaves (id, asked) => { Watchers.delete(id) } metadata { title: "A problem began, repeated or changed" }
+/// Called when an investigation is created, records a diagnosis, or finishes. No args; filter on input.group_id, input.investigation_id or input.op.
+export event investigation_changed as "on-investigation-changed"(op: InvestigationChangedOp, investigation_id: String, group_id: String, session_id: String, status: InvestigationStatus, error: String?) for () metadata { title: "An investigation began, moved or ended" }
+
+resource Watchers = memory<String>() aside
+resource Gathered = memory<GroupChangedEvent>() aside
+/// Nothing is gathered while nobody listens.
+fn tell_group(e: GroupChangedEvent) {
+  if Watchers.len() == 0 { return }
+  if e.op == GroupChangedOp.Occurrence { Gathered.set(e.group_id, e); return }
+  // It has the newer count anyway.
+  Gathered.delete(e.group_id)
+  send_group(e)
+}
+fn send_group(e: GroupChangedEvent) { group_changed(e.op, e.group_id, e.status, e.previous_status, e.occurrence_count, e.reason) }
+fn keep_telling() {
+  while true {
+    sleep(1000)
+    for id in Gathered.keys() { Gathered.get(id) ?> { Some(e) => { Gathered.delete(id); send_group(e) }, None => {} } }
+  }
+}
+fn count_of_group(id: String): Int = group_by_id(id) ?> { Ok(Some(g)) => g.state.occurrence_count, _ => 0 }
+/// Tells that a decision landed, if it changed anything.
+fn announced(r: GroupStateResponse): GroupStateResponse {
+  if r.reason.is_some() { tell_group({ op: Status, group_id: r.group_id, status: r.status, occurrence_count: count_of_group(r.group_id), reason: r.reason }) }
+  return r
+}
+fn broadcast(all: News[]) {
+  for n in all {
+    n ?> {
+      GroupMoved { group } => { announced(group) }
+      Investigated { event } => investigation_changed(event.op, event.investigation_id, event.group_id, event.session_id, event.status, event.error)
+    }
+  }
+}

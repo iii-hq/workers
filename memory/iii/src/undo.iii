@@ -1,0 +1,171 @@
+// Taking a change back, and taking a memory to another bank. Each is written whole per bank; across two banks the one where it is
+// told comes first, so that a stop in between leaves it told twice and never lost, and the same request does the rest.
+
+type RestoreItem = {
+  /// Bank; omitted: the calling session's bank, else the configured default.
+  bank: String?,
+  id: String,
+  /// Its revision now, as the change being taken back wrote it: refused when the memory changed since.
+  revision: Int,
+  /// The earlier revision to put back. Omitted: the change made the memory, and taking it back forgets it.
+  to: Int?,
+}
+type RestoreResponse = {
+  restored: Bool,
+  /// The memories as they are now, in the request's order.
+  memories: Memory[],
+  /// Why nothing was written: `changed` (one of them changed since) or `gone` (the log does not hold the earlier revision).
+  skipped: String?,
+}
+type BankWrites = { bank: String, changes: Change[] }
+enum NoUndo { ChangedSince, GoneFromLog }
+type Earlier = { memory: Memory, done: Bool }
+
+/// Internal: take a change back. Each memory named returns to an earlier revision, its count, pin and dates included, or is forgotten when the change made it; refused (`changed`) when one of them changed since. A person's undo, refused from inside a turn.
+export fn restore(
+  /// The memories one change wrote, all of them or none (1 to 16).
+  memories: RestoreItem[],
+  ..
+): RestoreResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true, trace_hidden: true }
+{
+  human_only("memory::restore")
+  if memories.is_empty() || memories.len() > 16 { throw InvalidInput { why: "restore takes 1 to 16 memories" } }
+  const at = now()
+  let writes: BankWrites[] = []
+  let out: Memory[] = []
+  // Read and checked whole before anything is written.
+  for item in memories {
+    const bank = request_bank(item.bank)
+    need_bank(bank)
+    const current = Memories.get(bank, item.id) ?> { Some(m) => m, None => { return not_restored("changed") } }
+    if current.revision != item.revision && current.revision != item.revision + 1 { return not_restored("changed") }
+    const again = current.revision == item.revision + 1
+    const found = earlier_of(bank, item, current, again, at)
+    const earlier = found ?> { Some(m) => m, None => { return not_restored("gone") } }
+    if again {
+      // This very undo, which wrote this one and failed at the next, asked for again.
+      const same = Memory { ..earlier, revision: current.revision, updated_at: current.updated_at }
+      if same != current { return not_restored("changed") }
+      out.push(same)
+      continue
+    }
+    const m = Memory { ..earlier, revision: current.revision + 1, updated_at: at }
+    out.push(m)
+    const change: Change = { to: m, from: Some(current) }
+    writes.find_index(w => w.bank == bank) ?> { Some(i) => { writes[i].changes.push(change) }, None => { writes.push({ bank, changes: [change] }) } }
+  }
+  const in_order = writes.filter(w => w.changes.any(c => c.to.is_live())).concat(writes.filter(w => !w.changes.any(c => c.to.is_live())))
+  for w in in_order.indexed() {
+    if !commit_all(w.value.bank, w.value.changes) {
+      if w.index == 0 { return not_restored("changed") }
+      throw still_changing(w.value.changes[0].to.id)
+    }
+    for c in w.value.changes { tell_change(w.value.bank, undo_event(c), c.to, by(You, None, Some(Undone))) }
+    backfill_soon(w.value.bank)
+  }
+  return { restored: true, memories: out, skipped: None }
+}
+fn not_restored(why: String): RestoreResponse = { restored: false, memories: [], skipped: Some(why) }
+fn undo_event(c: Change): ItemEvent = if c.to.is_live() { if c.from.map(m => m.is_live()).or(false) { Updated } else { Created } } else if c.to.superseded_by.is_some() { Superseded } else { Deleted }
+/// None: the log does not hold that revision.
+fn earlier_of(bank: String, item: RestoreItem, current: Memory, again: Bool, at: Int): Memory? throws MemoryError {
+  const to = item.to ?> { Some(t) => t, None => { return Some(Memory { ..current, invalid_at: Some(if again { current.invalid_at.or(at) } else { at }), superseded_by: None, stated_at: Some(current.last_stated()) }) } }
+  if to >= item.revision { throw InvalidInput { why: "`to` must be an earlier revision" } }
+  const old = at_revision(bank, item.id, to)
+  // An older record goes by `updated_at`, which moves now.
+  return old.map(m => Memory { ..m, stated_at: Some(m.last_stated()) })
+}
+
+type MoveResponse = {
+  moved: Bool,
+  /// The memory where it is told now, its count, pin, dates and source kept.
+  memory: Memory?,
+  /// The bank it is in now.
+  bank: String?,
+  /// The record it left behind in `from`, retired. Undo is `memory::restore` of both.
+  left: Memory?,
+  /// Why nothing was written: `changed` or `text_exists` (`to` already tells it).
+  skipped: String?,
+}
+fn not_moved(why: String): MoveResponse = { moved: false, memory: None, bank: None, left: None, skipped: Some(why) }
+/// Internal: take a memory to another bank, its count, pin, dates and source kept, and retire it where it was: another set of chats is told it. Into the default bank it is told in every repository. A person's choice, refused from inside a turn.
+export fn move_memory as "move"(
+  id: String,
+  /// The bank it is in.
+  from: String,
+  /// The bank it goes to; created when there never was one, and an error (`bank_not_found`) when it was deleted.
+  to: String,
+  /// Snapshot of the memory as the caller read it (a full record or a revision-bound projection): refused when the memory changed since.
+  expected_memory: Json,
+  ..
+): MoveResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true, trace_hidden: true }
+{
+  human_only("memory::move")
+  if from == to { throw InvalidInput { why: "`from` and `to` are the same bank" } }
+  need_bank(from)
+  const old = Memories.get(from, id).filter(m => m.is_live()) ?> { Some(m) => m, None => { return not_moved("changed") } }
+  if !snapshot_matches(old, expected_memory) { return not_moved("changed") }
+  const default_bank = settings().default_bank
+  if ensure_extraction_bank(to, default_bank) { tell_bank(BankCreated, to) }
+  const before = Memories.get(to, id)
+  // Told there too: other words of the same text, or, learnt at the same moment, this very one, which a stopped move left in both.
+  const twin = before.filter(m => m.is_live())
+  if twin.map(m => m.created_at != old.created_at).or(false) { return not_moved("text_exists") }
+  const one = twin ?> { Some(t) => joined_memory(old, t), None => old }
+  const at = now()
+  const there = Memory {
+    ..one, updated_at: at, stated_at: Some(one.last_stated()), revision: before.map(m => m.revision + 1).or(0),
+    entities: if to == default_bank { into_layer(one.entities) } else { one.entities.filter(e => e != "user") },
+  }
+  const left = Memory { ..old, invalid_at: Some(at), updated_at: at, revision: old.revision + 1 }
+  if !commit_expected(to, there, before) { return not_moved("changed") }
+  const failed: MemoryError? = commit_expected(from, left, Some(old)) ?> { Ok(true) => { return now_there(from, to, there, left) }, Ok(false) => None, Err(Storage { why }) => Some(Storage { why }), Err(e) => Some(Storage { why: e.message }) }
+  // It changed here meanwhile, or could not be written: it stays, and there it is as it was before.
+  put_back(to, there, before, at)
+  failed ?> { Some(e) => throw e, None => {} }
+  return not_moved("changed")
+}
+fn now_there(from: String, to: String, there: Memory, left: Memory): MoveResponse {
+  const cause = by(You, None, Some(Moved))
+  tell_change(to, Created, there, cause)
+  tell_change(from, Deleted, left, cause)
+  backfill_soon(to)
+  return { moved: true, memory: Some(there), bank: Some(to), left: Some(left), skipped: None }
+}
+fn put_back(to: String, there: Memory, before: Memory?, at: Int) {
+  const was_told = before.map(m => m.is_live()).or(false)
+  const back = before ?> {
+    Some(m) => Memory { ..m, updated_at: if was_told { m.updated_at } else { at }, revision: there.revision + 1 }
+    None => Memory { ..there, invalid_at: Some(at), updated_at: at, revision: there.revision + 1 }
+  }
+  const done = commit_expected(to, back, Some(there)) ?> { Ok(x) => x, Err(_) => false }
+  if done { tell_change(to, if was_told { Updated } else { Deleted }, back, by(You, None, Some(Undone))) }
+}
+
+fn restore_one(id: String, revision: Int, to: Int?): RestoreResponse throws MemoryError = restore([{ bank: None, id, revision, to }])
+test "an undo is a new revision" {
+  InUse.set("", { ..config, embeddings_enabled: false })
+  const m = save_text("the user has a dog").memory
+  const b = update_it(UpdateAsked { ..ask_update(m.id), text: Some("the user has a cat") })
+  expect restore_one(m.id, 5, Some(0)).skipped == Some("changed")
+  const r = restore_one(m.id, b.revision, Some(0))
+  expect r.restored && r.memories[0].text == "the user has a dog" && r.memories[0].revision == 2
+  // Asked for again, it is the same undo.
+  expect restore_one(m.id, b.revision, Some(0)).restored
+  expect restore_one(m.id, 2, Some(3)) throws InvalidInput
+  expect !restore_one(m.id, 2, None).memories[0].is_live()
+}
+test "a move" {
+  InUse.set("", { ..config, embeddings_enabled: false })
+  const m = save_text("the user has a dog").memory
+  const r = move_memory(m.id, "main", "other", { revision: 0 })
+  expect r.moved && r.memory.map(x => x.entities) == Some([]) && r.left.map(x => x.is_live()) == Some(false)
+  expect move_memory(m.id, "main", "other", { revision: 1 }).skipped == Some("changed")
+  const back = move_memory(m.id, "other", "main", { revision: 0 })
+  expect back.memory.map(x => x.entities) == Some(["user"]) && back.memory.map(x => x.revision) == Some(2)
+  expect move_memory(m.id, "main", "main", {}) throws InvalidInput
+}

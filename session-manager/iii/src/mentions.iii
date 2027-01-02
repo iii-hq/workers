@@ -1,0 +1,196 @@
+// What a chat shows for `@session(id=..)` and `@attachment(id=..)`. The get function says in its metadata what the menu is.
+
+/// The chat a search was asked from.
+type MentionContext = { session_id: String?, working_dir: String?, .. }
+/// One search row.
+type MentionItem = {
+  /// The id written into the token; stable for the item's lifetime.
+  id: String,
+  /// The item's name ("Fix login redirect").
+  label: String,
+  /// A short human handle shown before the label ("KAN-12").
+  hint: String?,
+  /// One line after the label ("in progress · high").
+  description: String?,
+  /// Overrides the provider's icon for this row.
+  icon: String?,
+  /// Overrides the provider's color for this row.
+  color: String?,
+}
+/// Output of a provider's search function, best match first.
+type MentionItems = { items: MentionItem[] }
+/// One labelled value of a preview card.
+type MentionField = {
+  label: String,
+  value: String,
+  /// `neutral`, `info`, `success`, `warning` or `danger`.
+  tone: String?,
+}
+/// What a chat surface renders for one mention, and what an agent reads. A get function answers `null` for an id it does not know.
+type MentionView = {
+  /// The canonical id (may differ from the one asked for, e.g. a key resolved to a uuid).
+  id: String,
+  label: String,
+  hint: String?,
+  description: String?,
+  icon: String?,
+  color: String?,
+  /// Labelled values for the preview card (status, assignee, …).
+  fields: MentionField[],
+  /// What clicking the mention opens.
+  open: {
+    /// Session id to select.
+    session: String,
+  }?,
+  /// One line for an agent: what the item is and its state. Defaults to the label, hint, description and fields.
+  summary: String?,
+  /// The domain object, for a worker's own preview renderer.
+  data: Json?,
+  /// RFC 3339 time of the item's last change.
+  updated_at: String?,
+}
+fn most_rows(limit: Whole?): Int = min(50, max(1, limit.map(n => int(n)).or(8)))
+/// Whether each word of the query starts a word of the text.
+fn words_start(text: String, query: String): Bool {
+  const words = words_in(text).map(w => w.text)
+  const terms = words_apart(query)
+  return !terms.is_empty() && terms.all(t => words.any(w => w.starts_with(t)))
+}
+fn words_apart(q: String): String[] = q.split_match(r"\s+").filter(w => w != "")
+
+// ── sessions
+
+/// Search sessions for the chat @session mention menu, by title words or session id; best match first. Archived conversations, their sub-agents and side chats are left out.
+export fn mention_search as "mention::search"(
+  /// What the user typed after `@<name>:`. Empty asks for the most relevant recent items.
+  query: String = "",
+  /// Maximum rows (default 8, at most 50).
+  limit: Whole?,
+  /// Where the search was asked from, for providers that rank by it.
+  context: MentionContext?,
+  ..
+): MentionItems metadata { internal: true, trace_hidden: true } throws SessionError {
+  const metas = all_metas()
+  const archived = archived_ids(metas)
+  const here = context.then(c => c.session_id)
+  const q = query.trim().lower()
+  let hits: { tier: Int, meta: SessionMeta }[] = []
+  for m in metas {
+    if metas_kind(m) == E2e || here == Some(m.session_id) || archived.has(m.session_id) { continue }
+    session_tier(m, q) ?> { Some(tier) => hits.push({ tier, meta: m }), None => {} }
+  }
+  const best = hits.sorted_by(h => h.meta.session_id).sorted_by(h => 0 - h.meta.updated_at).sorted_by(h => h.tier * 2 + if parent_word(h.meta).is_some() { 1 } else { 0 })
+  return { items: best.take(most_rows(limit)).map(h => h.meta).map(m => {
+    id: m.session_id, label: session_label(m), hint: parent_word(m).map(p => "sub-agent"), description: Some(session_line(m)), icon: None, color: Some(status_color(m.status)),
+  }) }
+}
+/// How well a session fits; lower is better.
+fn session_tier(m: SessionMeta, q: String): Int? {
+  const id = m.session_id.lower()
+  const title = m.title.lower()
+  if q == "" || id == q || title.starts_with(q) { return Some(0) }
+  if q.len() >= 4 && id.starts_with(q) || words_start(title, q) { return Some(1) }
+  if title.contains(q) { return Some(2) }
+  return if m.description.lower().contains(q) { Some(3) } else { None }
+}
+fn parent_word(m: SessionMeta): String? = word_in(m, "parent_session_id")
+fn session_label(m: SessionMeta): String = if m.title.trim() == "" { "Untitled session" } else { m.title.trim() }
+fn session_line(m: SessionMeta): String = "${status_label(m.status)} · ${if m.message_count == 1 { "1 message" } else { "${m.message_count} messages" }}"
+fn status_label(s: SessionStatus): String = s ?> { Idle => "Idle", Working => "Working", Done => "Done", Error => "Error" }
+fn status_color(s: SessionStatus): String = s ?> { Idle => "neutral", Working => "blue", Done => "green", Error => "rose" }
+fn status_tone(s: SessionStatus): String = s ?> { Idle => "neutral", Working => "info", Done => "success", Error => "danger" }
+
+/// Resolve a @session(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the session mention provider.
+export fn mention_get as "mention::get"(
+  /// The id from the token.
+  id: String,
+  ..
+): MentionView? metadata {
+  internal: true, trace_hidden: true,
+  mention: {
+    v: 1, name: "session", label: "Sessions", description: "A chat session, by session id; its transcript reads through session::messages-tail",
+    icon: "session", color: "neutral", search: "session::mention::search", details: { function_id: "session::get", id_field: "session_id" },
+  },
+} throws SessionError {
+  const found = get_meta(id)
+  return found.map(m => session_view(m))
+}
+fn session_view(m: SessionMeta): MentionView {
+  const at = m.updated_at.iso()
+  let fields: MentionField[] = [
+    { label: "Status", value: status_label(m.status), tone: Some(status_tone(m.status)) },
+    { label: "Messages", value: "${m.message_count}", tone: None }, { label: "Updated", value: at, tone: None },
+  ]
+  const agent = word_in(m, "agent_profile")
+  const kind = metas_kind(m) ?> { User => None, Automation => Some("automation"), E2e => Some("e2e") }
+  for f in [{ label: "Reason", value: m.status_reason.filter(r => r != "") }, { label: "Agent", value: agent }, { label: "Parent", value: parent_word(m) }, { label: "Kind", value: kind }] {
+    f.value ?> { Some(v) => fields.push({ label: f.label, value: v, tone: None }), None => {} }
+  }
+  const summary = "Chat session ${quoted(session_label(m))} (${m.session_id}) · status: ${status_label(m.status).lower()} · ${m.message_count} message(s) · updated ${at}"
+  // The draft is what somebody has not sent yet, which a mention does not share.
+  const shared = { ..m, draft: None, draft_attachments: None }
+  return {
+    id: m.session_id, label: session_label(m), hint: parent_word(m).map(p => "sub-agent"), description: Some(session_line(m)), icon: Some("session"),
+    color: Some(status_color(m.status)), fields, open: Some({ session: m.session_id }),
+    summary: Some("${summary}${agent.map(a => " · agent: ${a}").or("")}${parent_word(m).map(p => " · sub-agent of ${p}").or("")}"),
+    data: Some(shared), updated_at: Some(at),
+  }
+}
+
+// ── attachments
+
+/// Search the asking chat's attachments (context.session_id) for the @attachment mention menu, by name; newest first for an empty query. Nothing for a chat that counts as archived.
+export fn attachment_search as "attachments::mention::search"(
+  /// What the user typed after `@<name>:`. Empty asks for the most relevant recent items.
+  query: String = "",
+  /// Maximum rows (default 8, at most 50).
+  limit: Whole?,
+  /// Where the search was asked from, for providers that rank by it.
+  context: MentionContext?,
+  ..
+): MentionItems metadata { internal: true, trace_hidden: true } throws SessionError {
+  const session = context.then(c => c.session_id).filter(s => s != "") ?> { Some(s) => s, None => { return { items: [] } } }
+  const metas = all_metas()
+  if archived_ids(metas).has(session) { return { items: [] } }
+  const q = query.trim().lower()
+  let hits: { tier: Int, meta: AttachmentMeta }[] = []
+  for a in list_metas_of(session) { attachment_tier(a, q) ?> { Some(tier) => hits.push({ tier, meta: a }), None => {} } }
+  const best = hits.sorted_by(h => h.meta.attachment_id).sorted_by(h => h.meta.created_at).reverse().sorted_by(h => h.tier)
+  return { items: best.take(most_rows(limit)).map(h => h.meta).map(a => {
+    id: a.attachment_id, label: a.name, hint: Some(human_size(a.size)), description: Some(attachment_line(a)), icon: None, color: None,
+  }) }
+}
+fn attachment_tier(a: AttachmentMeta, q: String): Int? {
+  const name = a.name.lower()
+  if q == "" || name == q || a.attachment_id.lower() == q { return Some(0) }
+  if name.starts_with(q) { return Some(1) }
+  if words_start(name, q) { return Some(2) }
+  return if name.contains(q) { Some(3) } else { None }
+}
+fn attachment_line(a: AttachmentMeta): String = "${kind_word(attachment_kind(a.name, a.mime))} · ${human_size(a.size)}"
+
+/// Resolve an @attachment(id=…) chat mention to its pill, preview card and agent summary by attachment id alone; null for an unknown id. Declares the attachment mention provider.
+export fn attachment_get as "attachments::mention::get"(
+  /// The id from the token.
+  id: String,
+  ..
+): MentionView? metadata {
+  internal: true, trace_hidden: true,
+  mention: {
+    v: 1, name: "attachment", label: "Attachments", description: "A file attached to this chat, by attachment id (a_…); read it with session::read-attachment",
+    icon: "file", color: "teal", search: "session::attachments::mention::search", details: { function_id: "session::read-attachment", id_field: "attachment_id" },
+  },
+} throws SessionError {
+  const found = find_attachment(id, None)
+  return found.map(a => attachment_view(a))
+}
+fn attachment_view(a: AttachmentMeta): MentionView {
+  const size = human_size(a.size)
+  const added = a.created_at.iso()
+  return {
+    id: a.attachment_id, label: a.name, hint: Some(size), description: Some(attachment_line(a)), icon: None, color: None,
+    fields: [{ label: "Type", value: a.mime, tone: None }, { label: "Size", value: size, tone: None }, { label: "Added", value: added, tone: None }],
+    open: None, summary: Some("Attachment ${quoted(a.name)} · ${a.mime} · ${size}"),
+    data: Some({ session_id: a.session_id, name: a.name, mime: a.mime, size: a.size, created_at: a.created_at }), updated_at: Some(added),
+  }
+}

@@ -1,0 +1,285 @@
+// A round: something asked, what was drawn for it, and the screens before and after. One is drawn at a time; notes sent meanwhile
+// wait as the next.
+
+/// A round that nobody started ends this long after the last write, when nobody can tell whether who draws it is still at it; and
+/// this long, when notes wait for it to end.
+const QUIET = 600000
+const QUIET_WITH_NOTES = 60000
+/// An agent whose turn ended may have written this long ago at least.
+const BREATH = 5000
+
+/// How far a screen of a round is.
+enum StepState {
+  StepWaits "waiting"
+  /// The one being drawn now.
+  StepDrawing "drawing"
+  StepDone "done"
+}
+type Step = { board: String, state: StepState }
+
+fn round_place(n: Int): String = "rounds/${n.text().pad_start(3, "0")}.json"
+/// Every round there is, the first one first.
+fn round_numbers(c: Canvas): Int[] throws Refusal = files_in(c.home, "rounds")?.map(f => f.name.before(".json").int().filter(n => n >= 0 && round_place(n) == "rounds/${f.name}")).compact().sorted()
+fn round_of(mut c: Canvas, n: Int): Round throws Refusal {
+  const known = c.rounds.get(n)
+  if known != None { return known.or(new_round(Unannounced, Drawing, 0)) }
+  const b = bytes_of(c.home, round_place(n), MOST_JSON)? ?> { Some(b) => b, None => throw NotFound { why: "there is no round ${n}. canvas::rounds::list has them all" } }
+  const raw = json_of(lossy(b))
+  const filled = raw.map(j => filled_round(j)).or(null)
+  const r = filled.read<Round>() ?> { Some(r) => Round { ..r, n }, None => throw Broken { why: "${Data.at(c.home).path}/${round_place(n)} can't be read: ${filled.misread<Round>().filter(w => raw != None).or("it is no JSON")}. Correct it there, or take it away" } }
+  c.rounds.set(n, r)
+  return r
+}
+/// Puts a round that was changed in its place: it is written with the canvas.
+fn set_round(mut c: Canvas, r: Round): Unit {
+  c.rounds.set(r.n, r)
+  if !c.changed_rounds.contains(r.n) { c.changed_rounds.push(r.n) }
+}
+/// The round being drawn.
+fn drawing(c: Canvas): Round? = c.file.open_rounds.map(n => c.rounds.get(n)).compact().find(r => r.status == Drawing)
+/// Notes sent that no agent read yet.
+fn waiting(c: Canvas): Round? = c.file.open_rounds.map(n => c.rounds.get(n)).compact().find(r => r.status == Sent)
+/// The notes that no agent read, even if somebody draws in their round already.
+fn unread(c: Canvas): Round? {
+  const w = waiting(c)
+  return if w != None { w } else { drawing(c).filter(r => r.kind == FromNotes && r.read_at == None) }
+}
+
+/// What to call it.
+fn title_of_round(r: Round): String {
+  if r.title != None { return r.title.or("") }
+  return r.kind ?> {
+    BroughtBack => r.brought.map(b => b.round).or(0) ?> { 0 => "Back to the start", n => "Back to round ${n}" }
+    FromNotes => "Round ${r.n}"
+    _ if r.n == 1 => "First drawing"
+    FromWords => {
+      const about = r.about.or("")
+      const first = about.lines().first().or("").chars().take(60).join("")
+      return if first.len() < about.len() { "${first.trim_end()}…" } else { first }
+    }
+    Unannounced => "In the conversation"
+  }
+}
+/// The screens that it has to draw or has drawn, and how far each is: what was planned, what the notes are on, and what was drawn
+/// besides. Of one that is over, only what it did.
+fn steps(r: Round): Step[] {
+  let all: Step[] = []
+  let one = r.status == Drawing
+  for board in r.plan.concat(r.notes.map(n => n.board).compact()).concat(r.drawn).unique() {
+    const on = r.notes.filter(n => n.board == Some(board))
+    const is_done = if r.plan.contains(board) || on.is_empty() { r.drawn.contains(board) } else { on.all(n => is_answered(n)) }
+    all.push(Step { board, state: if is_done { StepDone } else if one { StepDrawing } else { StepWaits } })
+    if !is_done { one = false }
+  }
+  return if is_over(r.status) { all.filter(s => s.state == StepDone) } else { all }
+}
+/// The last moment something came from who draws it.
+fn last_sign(r: Round): Int = [r.wrote_at, r.read_at, r.started_at].compact().max().or(r.created_at)
+fn unanswered(r: Round): Note[] = r.notes.filter(n => !is_answered(n))
+
+/// The rounds that aren't over, and any that a stop kept from `canvas.json`.
+fn find_rounds(mut c: Canvas): Unit throws Refusal {
+  let open: Int[] = []
+  for n in round_numbers(c)? {
+    if n <= c.file.last_round && !c.file.open_rounds.contains(n) { continue }
+    round_of(mut c, n) ?> {
+      Ok(r) => {
+        if !is_over(r.status) { open.push(n) }
+        // A stop may have left them in both files.
+        const split = c.file.notes.partition(x => r.notes.any(s => s.id == x.id))
+        if !split.yes.is_empty() {
+          c.file.notes = split.no
+          replies_went(mut c, split.yes, r.created_at)?
+          c.changed = true
+        }
+      }
+      Err(e) => { log.warn("a round can't be read", { canvas: c.home, why: e.message }) }
+    }
+    if n > c.file.last_round {
+      c.file.last_round = n
+      c.changed = true
+    }
+  }
+  if open != c.file.open_rounds {
+    c.file.open_rounds = open
+    c.changed = true
+  }
+}
+/// The machine's clock was set back while this worker didn't run: what is written as still to come happened just now. A wait would
+/// else take as much longer as the clock went back.
+fn no_future(mut c: Canvas): Unit {
+  const t = c.now
+  for n in c.file.open_rounds {
+    const r = c.rounds.get(n) ?> { Some(r) => r, None => { continue } }
+    const is = Round { ..r, created_at: min(r.created_at, t), free_at: r.free_at.map(x => min(x, t)), told_at: r.told_at.map(x => min(x, t)), reminded_at: r.reminded_at.map(x => min(x, t)), read_at: r.read_at.map(x => min(x, t)), started_at: r.started_at.map(x => min(x, t)), wrote_at: r.wrote_at.map(x => min(x, t)) }
+    if is != r { set_round(mut c, is) }
+  }
+  if c.file.updated_at > t {
+    c.file.updated_at = t
+    c.changed = true
+  }
+}
+
+fn add_round(mut c: Canvas, r: Round): Int {
+  const n = c.file.last_round + 1
+  c.file.last_round = n
+  if !is_over(r.status) { c.file.open_rounds.push(n) }
+  set_round(mut c, Round { ..r, n })
+  changed_in(mut c, OfRound)
+  return n
+}
+/// What was drawn since `was`, in the round being drawn: the one whose notes wait, if none is, or else one that nobody announced.
+fn drew(mut c: Canvas, was: Scene, ids: String[]): Unit throws Refusal {
+  const n = drawing(c) ?> { Some(r) => r.n, None => begin(mut c, was, None) }
+  const r = round_of(mut c, n)?
+  set_round(mut c, Round { ..r, session: if c.hand == None { r.session } else { c.hand }, drawn: r.drawn.filter(d => !ids.contains(d)).concat(ids), wrote_at: c.now })
+}
+/// A round begins: `was` is how the screens are before it.
+fn begin(mut c: Canvas, was: Scene, by: By?): Int {
+  const who = if by == None { drawer(c) } else { by }
+  const r = waiting(c) ?> {
+    Some(r) => r
+    None => { return add_round(mut c, Round { ..new_round(Unannounced, Drawing, c.now), started_at: c.now, before: was, by: who, session: drawer_session(c) }) }
+  }
+  set_round(mut c, Round { ..r, status: Drawing, started_at: c.now, before: was, by: who, session: drawer_session(c) })
+  changed_in(mut c, OfRound)
+  return r.n
+}
+/// Ends a round that nobody announced, because the turn it was drawn in ended. Whether it did.
+fn end_unannounced(mut c: Canvas, n: Int): Bool throws Refusal {
+  const over = drawing(c).map(r => r.n == n && r.kind == Unannounced && c.now - last_sign(r) >= BREATH).or(false)
+  if over { end_and_tell(mut c)? }
+  return over
+}
+fn end_and_tell(mut c: Canvas): Unit throws Refusal {
+  const r = end_round(mut c, Done, None)?
+  waiting(c) ?> { Some(w) => tell_of_notes(mut c, w.n)?, None => {} }
+}
+/// Ends a round that nobody announced, once nobody writes any more. Only when nobody can tell whether the turn it is drawn in ended.
+fn settle_canvas(mut c: Canvas): Unit throws Refusal {
+  const quiet = if waiting(c) == None { QUIET } else { QUIET_WITH_NOTES }
+  if c.heard.drawer == Unknown && drawing(c).map(r => r.kind == Unannounced && c.now - last_sign(r) >= quiet).or(false) { end_and_tell(mut c)? }
+}
+/// A round asked for in words.
+fn start_round(mut c: Canvas, said: String, title: String?, by: By?): Int throws Refusal {
+  const about = said.trim()
+  if about == "" { throw Bad { why: "say in `about` what was asked" } }
+  if about.char_count() > 4000 { throw TooBig { why: "`about` has more than 4000 letters" } }
+  waiting(c) ?> { Some(r) => throw NotesWait { why: "${r.notes.len()} notes wait to be read first: canvas::notes::read" }, None => {} }
+  const who = if by == None { drawer(c) } else { by }
+  // Nobody announced the one being drawn, and nothing is drawn in it yet: what is announced now is that one.
+  const planned = drawing(c).filter(r => r.kind == Unannounced && r.drawn.is_empty())
+  planned ?> {
+    Some(r) => {
+      set_round(mut c, Round { ..r, kind: FromWords, title, about, by: who })
+      changed_in(mut c, OfRound)
+      return r.n
+    }
+    None => {}
+  }
+  end_quiet_round(mut c)?
+  return add_round(mut c, Round { ..new_round(FromWords, Drawing, c.now), title, about, started_at: c.now, before: scene(c), by: who, session: drawer_session(c) })
+}
+/// Ends the round being drawn if nobody announced it. Refused if somebody did: it is theirs to end.
+fn end_quiet_round(mut c: Canvas): Unit throws Refusal {
+  const r = drawing(c) ?> { Some(r) => r, None => { return } }
+  if r.kind != Unannounced { throw RoundOpen { why: "round ${r.n} (\"${title_of_round(r)}\") is still open: end it with canvas::rounds::finish" } }
+  const ended = end_round(mut c, Done, None)?
+}
+
+/// How a request to end a round went.
+enum Finish {
+  Closed { round: Round }
+  /// It had ended before.
+  Already { round: Round }
+  /// These have no answer. Asked again, the round closes all the same.
+  Open { n: Int, notes: Note[] }
+}
+/// Ends the round. Notes that waited for that are told of once the turn ends: the agent learns of them now, and may read them in
+/// this one.
+fn finish_round(mut c: Canvas, title: String?, summary: String?): Finish throws Refusal {
+  const r = drawing(c) ?> {
+    Some(r) => r
+    None => {
+      const last = just_finished(mut c, title, summary)?
+      if last != None { return Already { round: last.or(new_round(FromWords, Done, 0)) } }
+      if waiting(c) != None { throw NotesWait { why: "nothing is being drawn, and notes wait: canvas::notes::read" } }
+      throw NotFound { why: "no round is open: nothing was drawn since the last one ended. canvas::rounds::start begins one" }
+    }
+  }
+  const open = unanswered(r)
+  if !open.is_empty() && !r.warned {
+    set_round(mut c, Round { ..r, warned: true })
+    return Open { n: r.n, notes: open }
+  }
+  if title != None { set_round(mut c, Round { ..r, title }) }
+  return Closed { round: end_round(mut c, Done, summary)? }
+}
+/// The last round, when it ended as it should and is an agent's. One that ended by itself takes the words that it still wants.
+fn just_finished(mut c: Canvas, title: String?, summary: String?): Round? throws Refusal {
+  const waits = waiting(c).map(r => r.n)
+  const n = round_numbers(c)?.filter(n => Some(n) != waits).last() ?> { Some(n) => n, None => { return None } }
+  const r = round_of(mut c, n)?
+  if r.status != Done || r.kind == BroughtBack { return None }
+  const is = Round { ..r, title: if r.title == None { title } else { r.title }, summary: if r.summary == None { summary } else { r.summary } }
+  if is != r {
+    set_round(mut c, is)
+    changed_in(mut c, OfRound)
+  }
+  return Some(is)
+}
+/// Another agent takes the canvas: what this one was drawing ends here.
+fn stop_round(mut c: Canvas): Round? throws Refusal = if drawing(c) == None { None } else { Some(end_round(mut c, Stopped, None)?) }
+fn end_round(mut c: Canvas, status: Status, summary: String?): Round throws Refusal {
+  const r = drawing(c) ?> { Some(r) => r, None => throw NotFound { why: "no round is open" } }
+  const after = scene(c)
+  // One that ended by itself ended with the last write.
+  const by_itself = status == Done && r.kind == Unannounced && summary == None
+  const is = Round { ..r, changed: compare(r.before.or(Scene { sections: [], boards: [] }), after), after, status, summary, done_at: if by_itself { min(last_sign(r), c.now) } else { c.now } }
+  set_round(mut c, is)
+  c.file.open_rounds = c.file.open_rounds.filter(n => n != r.n)
+  waiting(c) ?> { Some(next) => set_round(mut c, Round { ..next, free_at: c.now }), None => {} }
+  changed_in(mut c, OfRound)
+  return is
+}
+/// Who draws now, as who wrote something: the one that hears the notes, unless it is known to be another.
+fn drawer(c: Canvas): By? {
+  if c.file.agent == None && c.hand == None { return None }
+  const known = c.file.agent.filter(a => c.hand == None || c.hand == Some(a.session_id))
+  return Some(By { who: ByAgent, name: known.then(a => a.title) })
+}
+fn drawer_session(c: Canvas): String? = if c.hand == None { c.file.agent.map(a => a.session_id) } else { c.hand }
+
+// The conversation that draws a canvas. A canvas belongs to nobody: this is only who hears the notes now.
+
+/// Ties a conversation to the notes. The one before it, which is given back, draws no more here.
+fn tie(mut c: Canvas, a: Agent): Agent? {
+  const before = c.file.agent
+  c.file.agent = Some(a)
+  const gone = before.filter(b => b.session_id != a.session_id).map(b => b.session_id)
+  if gone != None {
+    const all = c.file.former.filter(id => Some(id) != gone).concat([gone.or("")])
+    c.file.former = all.skip(max(all.len() - 20, 0))
+  }
+  c.file.former = c.file.former.filter(id => id != a.session_id)
+  if before != Some(a) { changed_in(mut c, OfAgent) }
+  return before
+}
+/// The conversation goes by another title now. Nothing happened to the canvas itself.
+fn retitle_agent(mut c: Canvas, session_id: String, title: String): Unit {
+  const a = c.file.agent.filter(a => a.session_id == session_id && a.title != Some(title)) ?> { Some(a) => a, None => { return } }
+  const when = c.file.updated_at
+  c.file.agent = Some(Agent { ..a, title })
+  changed_in(mut c, OfAgent)
+  c.file.updated_at = when
+}
+/// Whether this conversation may change the screens. One that the canvas was taken from may not: it would draw over the one that has
+/// it now. What is drawn from here on is its work.
+fn may_draw(mut c: Canvas, session_id: String?): Unit throws Refusal {
+  if !session_id.map(id => c.file.former.contains(id)).or(false) {
+    c.hand = session_id
+    return
+  }
+  const who = c.file.agent.filter(a => Some(a.session_id) != session_id).then(a => a.title).map(t => ", \"${t}\"").or("")
+  throw NotYours { why: "this canvas was given to another agent${who}: draw no more on it. Only the person can give it back" }
+}

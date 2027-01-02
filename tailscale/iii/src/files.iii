@@ -1,0 +1,148 @@
+// Files between devices, certificates, and folders that the tailnet shares.
+
+/// To see whether what a caller names is there. Nothing is read.
+resource Disk = folder("/") read
+
+type CommandOutput = {
+  /// True when the CLI exited successfully.
+  ok: Bool,
+  /// The CLI's own output.
+  output: String,
+}
+type FileTarget = {
+  /// Tailscale IP of the device.
+  ip: String,
+  /// Machine name of the device.
+  name: String,
+}
+/// List the tailnet devices that accept Taildrop files from this node.
+export fn file_targets as "file::targets"(): {
+  /// Devices that accept Taildrop files from this node.
+  targets: FileTarget[],
+} throws Failed = { targets: targets_in(run_text(settings(), ["file", "cp", "--targets"])) }
+fn targets_in(t: String): FileTarget[] = t.lines().map(l => l.split_match(r"\s+").filter(w => w != "")).filter(w => w.len() >= 2).map(w => FileTarget { ip: w[0], name: w[1] })
+
+/// Send files to a tailnet device with Taildrop (`tailscale file cp`). Paths must be absolute and exist on this host.
+export fn file_send as "file::send"(
+  /// Absolute paths of the files to send.
+  paths: String[],
+  /// Receiving device by machine name or Tailscale IP.
+  target: String,
+  /// Alternate file name to use when sending a single file.
+  name: String?,
+  ..
+): CommandOutput throws Failed {
+  if paths.is_empty() { throw Failed { why: "paths must contain at least one file" } }
+  const files = paths.map(p => absolute(p, "each path"))
+  for f in files { if !is_there(f, false) { throw Failed { why: "${f} is not a file on this host" } } }
+  const to = plain_name(target, "target")
+  if name != None && files.len() != 1 { throw Failed { why: "name applies to a single file only" } }
+  const named: String[] = name ?> { Some(n) => ["--name", plain_name(n, "name")], None => [] }
+  return { ok: true, output: run_text(settings(), ["file", "cp"].concat(named).concat(files).concat(["${to}:"])) }
+}
+
+enum Conflict { Skip "skip", Overwrite "overwrite", Rename "rename" }
+/// Move files that arrived in this node's Taildrop inbox into a directory (`tailscale file get`).
+export fn file_receive as "file::receive"(
+  /// Absolute directory that receives the inbox files.
+  directory: String,
+  /// What to do when a same-named file exists; defaults to `skip`.
+  conflict: Conflict = Skip,
+  /// Wait for at least one file to arrive before returning.
+  wait: Bool = false,
+  ..
+): CommandOutput throws Failed {
+  const into = absolute(directory, "directory")
+  if !is_there(into, true) { throw Failed { why: "directory must exist on this host" } }
+  const how = conflict ?> { Skip => "skip", Overwrite => "overwrite", Rename => "rename" }
+  return { ok: true, output: run_text(settings(), ["file", "get", "--conflict=${how}"].concat(if wait { ["--wait"] } else { [] }).concat([into])) }
+}
+/// What a link leads to counts.
+fn is_there(path: String, as_folder: Bool): Bool = Disk.at(path).real() ?> { Ok(f) => f.info() ?> { Ok(Some(i)) => i.kind == (if as_folder { Folder } else { Plain }), _ => false }, Err(_) => false }
+fn absolute(raw: String, what: String): String throws Failed {
+  const p = raw.trim()
+  if !p.starts_with("/") { throw Failed { why: "${what} must be an absolute path" } }
+  return p
+}
+fn plain_name(raw: String, what: String): String throws Failed {
+  const n = raw.trim()
+  if n == "" || n.starts_with("-") || n.matches(r"\s") { throw Failed { why: "${what} must not be empty or contain whitespace" } }
+  return n
+}
+
+/// Fetch a Let's Encrypt certificate and key for one of this node's MagicDNS domains (`tailscale cert`). Requires HTTPS enabled for the tailnet.
+export fn cert(
+  /// One of this node's certificate domains, as reported by dns::status `cert_domains`.
+  domain: String,
+  /// Absolute path to write the certificate to.
+  cert_file: String,
+  /// Absolute path to write the private key to.
+  key_file: String,
+  ..
+): {
+  /// Domain the certificate was issued for.
+  domain: String,
+  /// Path of the written certificate.
+  cert_file: String,
+  /// Path of the written private key.
+  key_file: String,
+  /// The CLI's own output.
+  output: String,
+} throws Failed {
+  const of = plain_name(domain, "domain")
+  const certificate = absolute(cert_file, "cert_file")
+  const key = absolute(key_file, "key_file")
+  return { domain: of, cert_file: certificate, key_file: key, output: run_text(settings(), ["cert", "--cert-file", certificate, "--key-file", key, of]) }
+}
+
+// ── Taildrive
+
+type DriveShare = {
+  /// Share name.
+  name: String,
+  /// Directory shared.
+  path: String,
+}
+type DriveListOutput = {
+  /// Taildrive shares as `name  path` lines from the CLI.
+  shares: DriveShare[],
+  /// The CLI's own output.
+  output: String,
+}
+/// List the directories this node shares with the tailnet through Taildrive. The macOS GUI app manages Taildrive in its own settings and rejects the CLI.
+export fn drive_list as "drive::list"(): DriveListOutput throws Failed = shared(settings())
+fn shared(c: Config): DriveListOutput throws Failed {
+  const output = run_text(c, ["drive", "list"])
+  return { shares: shares_in(output), output }
+}
+fn shares_in(t: String): DriveShare[] = t.lines().map(l => l.trim().find_match(r"^(?<name>\S+)\s+(?<path>/.*)$")).compact().map(m => DriveShare { name: m.name, path: m.path })
+/// Share a directory with the tailnet through Taildrive under a name (`tailscale drive share`).
+export fn drive_share as "drive::share"(
+  /// Share name.
+  name: String,
+  /// Absolute directory to share.
+  path: String,
+  ..
+): DriveListOutput throws Failed {
+  const as_ = plain_name(name, "name")
+  const folder_ = absolute(path, "path")
+  const c = settings()
+  run(c, ["drive", "share", as_, folder_])
+  return shared(c)
+}
+/// Stop sharing a Taildrive directory by name (`tailscale drive unshare`).
+export fn drive_unshare as "drive::unshare"(
+  /// Share name.
+  name: String,
+  ..
+): DriveListOutput throws Failed {
+  const of = plain_name(name, "name")
+  const c = settings()
+  run(c, ["drive", "unshare", of])
+  return shared(c)
+}
+
+test "lists of the command line" {
+  expect targets_in("100.64.0.2\tphone\n\n100.64.0.3  mac  offline\nx") == [{ ip: "100.64.0.2", name: "phone" }, { ip: "100.64.0.3", name: "mac" }]
+  expect shares_in("name   path\ndocs   /home/a/My Docs\n") == [{ name: "docs", path: "/home/a/My Docs" }]
+}

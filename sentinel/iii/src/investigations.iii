@@ -1,0 +1,303 @@
+// An investigation is a chat with an agent, next to the problem's page. Its structured part, the diagnosis, is a call that the agent makes
+// and not what the turn answers: so a person can write in between and gets prose back. Its record is there before the harness hears
+// anything, since the news of a turn or a diagnosis can come before the answer to `send`.
+
+const RECONCILED = 25
+const SHOWN = 50
+const SHOWN_MOST = 200
+const HYPOTHESIS_BYTES = 2000
+const CHAT_TITLE_CHARS = 60
+
+/// What the console is to hear. It is told once all of it is written.
+enum News { GroupMoved { group: GroupStateResponse }, Investigated { event: InvestigationChangedEvent } }
+fn news_of(op: InvestigationChangedOp, i: InvestigationSummary, status: InvestigationStatus): News = Investigated { event: { op, investigation_id: i.id, group_id: i.group_id, session_id: i.session_id, status } }
+fn moved_news(r: GroupStateResponse?): News[] = r ?> { Some(group) => [GroupMoved { group }], None => [] }
+
+fn same_again(i: InvestigationSummary): InvestigateResponse = { investigation_id: i.id, session_id: i.session_id, first_pass_turn_id: i.first_pass_turn_id, existing: true }
+/// The one that is opened again: a first pass that runs, or the chat that has this group's evidence.
+fn open_investigation(group_id: String, mode: InvestigationMode): InvestigationSummary? throws Refusal {
+  const running = running_investigation(group_id)?
+  if running.is_some() || mode != InvestigationMode.Chat { return running }
+  return latest_investigation(group_id)?.filter(i => i.mode == InvestigationMode.Chat && i.status == InvestigationStatus.Open)
+}
+
+type Started = { answer: InvestigateResponse, news: News[] }
+type Wish = { group_id: String, mode: InvestigationMode, model: String?, provider: String?, occurrence_id: String?, hypothesis: String? }
+/// Begins one, or hands back the one that is open.
+fn start_investigation(w: Wish, agent: String?): Started throws Refusal {
+  const c = settings()
+  const hypothesis = filled(w.hypothesis.map(h => h.trim()))
+  if hypothesis.map(h => h.len() > HYPOTHESIS_BYTES).or(false) { throw InvalidRequest { why: "hypothesis <= 2000 UTF-8 bytes" } }
+  const group = need_row(w.group_id)?
+  open_investigation(w.group_id, w.mode)? ?> { Some(i) => { return { answer: same_again(i), news: [] } }, None => {} }
+
+  const occurrence = occurrence_to_read(w.group_id, w.occurrence_id)?
+  const model = first_of(not_blank(w.model), not_blank(Some(c.investigation.model))) ?> { Some(m) => m, None => throw NoModel { why: "no model in the request and none configured under investigation.model" } }
+  const provider = not_blank(first_of(w.provider, c.investigation.provider))
+  const service = text_in(group, "service_name").or("")
+  const project = project_of(c, service)
+  // A chat goes by what the person who has it may do.
+  const held = w.mode == InvestigationMode.Assisted && holds_to_a_folder()
+  const reads_code = project.is_some() && (held || w.mode == InvestigationMode.Chat)
+  const checkout_ref = if reads_code { project.then(p => head_commit(p.path)) } else { None }
+  const id = new_id("inv")
+  const i = InvestigationSummary {
+    id, group_id: w.group_id, occurrence_id: text_in(occurrence, "id").or(""), session_id: session_of(id), mode: w.mode, model, provider, repository_id: project.map(p => p.id), checkout_ref,
+    reads_code: Some(reads_code), investigated_version: text_in(occurrence, "worker_version"), status: if w.mode == InvestigationMode.Chat { Open } else { Running }, created_ms: now(),
+  }
+  const requested_by = agent ?> { Some(a) => Some(AGENT_MARK + a), None => caller().then(x => x.worker_id) }
+  write_admitted(rows_of(i, requested_by), agent) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      if !is_conflict(e.message) { throw e }
+      open_investigation(w.group_id, w.mode)? ?> { Some(i) => { return { answer: same_again(i), news: [] } }, None => throw Down { why: "an investigation was refused with none running" } }
+    }
+  }
+  const told = case_of(group, occurrence, project, checkout_ref, hypothesis, reads_code)?
+  const title = "Sentinel: ${shorten(in_line(readable(told.title)), CHAT_TITLE_CHARS)}"
+  const created = [news_of(Created, i, i.status)]
+  if w.mode == InvestigationMode.Chat {
+    seat_chat(i, title, chat_message(told, c.evidence.message_max_bytes)) ?> {
+      Ok(_) => {}
+      // An empty chat is worse than none: it would offer a talk about evidence that it never got.
+      Err(e) => { fail_investigation(id, e.message)?; throw HarnessUnavailable { why: e.message } }
+    }
+    return { answer: { investigation_id: id, session_id: i.session_id, existing: false }, news: created }
+  }
+  const root = if reads_code { project.map(p => p.path) } else { None }
+  root ?> { Some(r) => grant_checkout(i.session_id, r), None => {} }
+  const begun = begin_pass(i, first_pass_message(told, c.evidence.message_max_bytes), title, held, root)?
+  return { answer: { investigation_id: id, session_id: i.session_id, first_pass_turn_id: Some(begun.turn_id), existing: false }, news: created.concat(begun.news) }
+}
+fn not_blank(t: String?): String? = t.filter(x => x.trim() != "")
+fn marks_of(i: InvestigationSummary): Json = { sentinel: true, sentinel_group_id: i.group_id, sentinel_investigation_id: i.id }
+fn seat_chat(i: InvestigationSummary, title: String, text: String) throws Refusal {
+  ensure_chat(i.session_id, title, marks_of(i))?
+  append_to_chat(i.session_id, "${i.id}:evidence", text, { sentinel_evidence: true, sentinel_group_id: i.group_id, sentinel_investigation_id: i.id })?
+}
+type Begun = { turn_id: String, news: News[] }
+fn begin_pass(i: InvestigationSummary, message: String, title: String, held: Bool, root: String?): Begun throws Refusal {
+  const request = opening_of({
+    session_id: i.session_id, message, model: i.model, provider: i.provider, idempotency_key: "${i.id}:analysis", title, metadata: marks_of(i), held, checkout: root, system_prompt: SYSTEM_PROMPT,
+    allow: allowed_for(held, root), deny: DENIED,
+  })
+  const turn_id = send_turn(request) ?> {
+    Ok(t) => t
+    Err(e) => {
+      // An answer that came too late may still start the turn, and nobody would watch it.
+      call("harness::stop", { session_id: i.session_id, quiet_deadlines: true }) with { timeout: 3000, trace: own_trace() } ?> { Ok(_) => {}, Err(_) => {} }
+      fail_investigation(i.id, e.message)?
+      throw HarnessUnavailable { why: e.message }
+    }
+  }
+  execute("UPDATE sentinel_investigations SET first_pass_turn_id = ? WHERE id = ?", [turn_id, i.id])
+  // The group is marked first: a stop that comes from here on finds a turn to stop, and a group to give back.
+  const marked = mark_investigating(i.group_id)?
+  const given_back = if ended_meanwhile(i)? { release_group(i.group_id, false)? } else { None }
+  return { turn_id, news: moved_news(marked).concat(moved_news(given_back)) }
+}
+fn rows_of(i: InvestigationSummary, requested_by: String?): Statement[] {
+  const all = [
+    Statement {
+      sql: "INSERT INTO sentinel_investigations (id, group_id, occurrence_id, session_id, mode, nudged, model, provider, repository_id, checkout_ref, investigated_version, status, requested_by, created_ms) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
+      params: [i.id, i.group_id, i.occurrence_id, i.session_id, i.mode, i.model, text_or_null(i.provider), text_or_null(i.repository_id), text_or_null(i.checkout_ref), text_or_null(i.investigated_version), i.status, text_or_null(requested_by), i.created_ms],
+    },
+    { sql: "INSERT INTO sentinel_investigation_code (investigation_id, reads_code) VALUES (?, ?)", params: [i.id, bit(i.reads_code.or(false))] },
+  ]
+  return if is_running(i) { all.concat([{ sql: "INSERT INTO sentinel_investigation_members (investigation_id, group_id, evidence, active) VALUES (?, ?, '', 1)", params: [i.id, i.group_id] }]) } else { all }
+}
+
+/// Whether the pass was stopped while the harness was asked to begin it. That stop found no turn, so it is done here.
+fn ended_meanwhile(i: InvestigationSummary): Bool throws Refusal {
+  if !investigation_by_id(i.id)?.map(x => !is_running(x)).or(false) { return false }
+  for tried in 1..4 {
+    const why = stop_turn(i.session_id) ?> { Ok(_) => { return true }, Err(e) => e.message }
+    log.warn("could not stop a cancelled investigation", { investigation_id: i.id, tried, error: why })
+    if tried < 3 { sleep(1000) } else { fail_investigation(i.id, "cancelled, and it may still be running: ${why}")? }
+  }
+  return true
+}
+
+fn need_row(group_id: String): Json throws Refusal =
+  query("SELECT * FROM sentinel_groups WHERE id = ?", [group_id]).first() ?> { Some(r) => r, None => throw NotFound { what: "group ${group_id}" } }
+/// The one that is asked for, or the last that still has its evidence. Without evidence there is nothing to go by.
+fn occurrence_to_read(group_id: String, id: String?): Json throws Refusal {
+  const row = id ?> {
+    Some(o) => query("SELECT * FROM sentinel_occurrences WHERE id = ? AND group_id = ?", [o, group_id]).first() ?> { Some(r) => r, None => throw NotFound { what: "occurrence ${o} in group ${group_id}" } }
+    None => query("SELECT * FROM sentinel_occurrences WHERE group_id = ? AND evidence IS NOT NULL ORDER BY at_ms DESC LIMIT 1", [group_id]).first() ?> { Some(r) => r, None => throw NoEvidence { why: "no occurrence of ${group_id} still has its evidence" } }
+  }
+  if text_in(row, "evidence") == None { throw NoEvidence { why: "the evidence of occurrence ${text_in(row, "id").or("")} was pruned" } }
+  return row
+}
+fn case_of(g: Json, o: Json, repository: RepositoryConfig?, checkout_ref: String?, hypothesis: String?, reads_code: Bool): Case throws Refusal {
+  const group_id = text_in(g, "id").or("")
+  const occurrence_id = text_in(o, "id").or("")
+  return {
+    reads_code, group_id, title: text_in(g, "title").or(""), fingerprint: text_in(g, "fingerprint").or(""), service_name: text_in(g, "service_name").or(""), function_id: text_in(g, "function_id"),
+    status: status_named(text_in(g, "status")).or(New), occurrence_count: count_in(Some(g), "occurrence_count"), sessions_affected: total_of("SELECT COUNT(*) AS total FROM sentinel_group_sessions WHERE group_id = ?", [group_id])?,
+    first_seen_ms: int_in(g, "first_seen_ms").or(0), last_seen_ms: int_in(g, "last_seen_ms").or(0), message_sample: text_in(g, "message_sample").or(""), occurrence_id, occurrence_at_ms: int_in(o, "at_ms").or(0),
+    worker_version: text_in(o, "worker_version"), checkout_ref, repository, evidence: text_in(o, "evidence").then(e => read_bundle(e)),
+    earlier: query("SELECT at_ms, worker_version, message FROM sentinel_occurrences WHERE group_id = ? AND id != ? ORDER BY at_ms DESC LIMIT 3", [group_id, occurrence_id])
+      .map(r => Earlier { at_ms: int_in(r, "at_ms").or(0), worker_version: text_in(r, "worker_version"), message: text_in(r, "message").or("") }),
+    hypothesis,
+  }
+}
+
+// How the group goes along.
+
+/// One that somebody just solved stays as it is: the investigation still runs, and only says nothing about the group.
+fn mark_investigating(group_id: String): GroupStateResponse? throws Refusal {
+  for _ in 0..ATTEMPTS {
+    const g = group_by_id(group_id)? ?> { Some(g) => g, None => { return None } }
+    const move = on_investigate(g.state) ?> { Ok(m) => m, Err(_) => { return None } }
+    if move.status == g.state.status { return None }
+    if moved_by_investigation(g, move, "status = ?, previous_status = status, updated_ms = ?")? { return Some({ group_id, status: move.status, reason: move.reason }) }
+  }
+  return None
+}
+/// The pass is over: the group goes back to where it was, unless a diagnosis is there or somebody moved it meanwhile.
+fn release_group(group_id: String, recorded: Bool): GroupStateResponse? throws Refusal {
+  for _ in 0..ATTEMPTS {
+    const g = group_by_id(group_id)? ?> { Some(g) => g, None => { return None } }
+    const move = on_first_pass_end(g.state, recorded)
+    if move.status == g.state.status { return None }
+    if moved_by_investigation(g, move, "status = ?, updated_ms = ?")? { return Some({ group_id, status: move.status, reason: move.reason }) }
+  }
+  return None
+}
+fn moved_by_investigation(g: GroupRow, move: Move, set: String): Bool throws Refusal {
+  const at = now()
+  return did_write(transact([
+    take_group(g),
+    transition(g, move, Investigation, at),
+    { sql: "UPDATE sentinel_groups SET ${set} WHERE id = ? AND updated_ms = ?", params: [move.status, next_ms(g, at), g.id, g.updated_ms] },
+  ]).first())
+}
+
+// How a pass ends.
+
+/// What a pass became, asked of the harness, and done once.
+fn finish_pass(i: InvestigationSummary): News[] throws Refusal {
+  if i.first_pass_turn_id.is_none() && now() - i.created_ms < 30000 { return [] }
+  const t = turn_state(i.session_id)? ?> { Some(t) => t, None => { return close_case(i, Failed, Some("the harness has no record of this session"))? } }
+  if in_flight(t) { return [] }
+  if t.status == "completed" {
+    const members = members_of(i.id)?
+    if members.len() > 1 {
+      const done = diagnoses_of(i.id)?.map(d => d.group_id)
+      const missing = members.filter(m => !done.contains(m))
+      return if missing.is_empty() { close_case(i, Completed, None)? } else { close_case(i, Failed, Some("partial_diagnosis: missing ${missing.join(", ")}"))? }
+    }
+    if count_diagnoses(i.id)? == 0 && !was_nudged(i.id)? { return nudge(i)? }
+    return close_case(i, Completed, None)?
+  }
+  if t.status == "cancelled" { return close_case(i, Cancelled, t.error)? }
+  if t.status == "failed" { return close_case(i, Failed, t.error)? }
+  log.warn("harness::status reported a state this worker does not know", { investigation_id: i.id, status: t.status })
+  return []
+}
+fn was_nudged(id: String): Bool throws Refusal = query("SELECT nudged FROM sentinel_investigations WHERE id = ?", [id]).first().map(r => flag_in(r, "nudged")).or(false)
+/// Asks once for the diagnosis that the pass never wrote. The investigation runs on, and now waits for this turn.
+fn nudge(i: InvestigationSummary): News[] throws Refusal {
+  const held = holds_to_a_folder()
+  const root = project_named(settings(), i.repository_id).map(p => p.path)
+  const request = opening_of({
+    session_id: i.session_id,
+    message: "You finished without recording anything. Record what you have now with `sentinel::diagnosis::record` for group `${i.group_id}` — if the evidence did not settle it, use `confidence: \"low\"` and list what was missing in `missing_evidence`.",
+    model: i.model, provider: i.provider, idempotency_key: "${i.id}:nudge", title: "Sentinel", metadata: { sentinel: true, sentinel_investigation_id: i.id }, held, checkout: root, system_prompt: SYSTEM_PROMPT,
+    allow: allowed_for(held, root), deny: DENIED,
+  })
+  send_turn(request) ?> {
+    Ok(turn_id) => { execute("UPDATE sentinel_investigations SET nudged = 1, first_pass_turn_id = ? WHERE id = ?", [turn_id, i.id]); return [] }
+    // Only a courtesy: when it fails, the investigation must not run for ever.
+    Err(e) => { log.warn("the nudge failed", { investigation_id: i.id, error: e.message }); execute("UPDATE sentinel_investigations SET nudged = 1 WHERE id = ?", [i.id]) }
+  }
+  return close_case(i, Completed, None)?
+}
+/// The news of a turn, the sweep and a stop can all close the same pass: only the one that takes it out of `running` writes and tells.
+fn close_case(i: InvestigationSummary, status: InvestigationStatus, error: String?): News[] throws Refusal {
+  const cost = turn_cost(i.session_id)
+  const members = members_of(i.id)?
+  const cost_usd: Json = cost.cost_usd ?> { Some(x) => x, None => null }
+  const steps = transact([
+    { sql: "UPDATE sentinel_investigations SET status = ?, error = ?, finished_ms = ?, turns = ?, duration_ms = ?, cost_usd = ? WHERE id = ? AND status = ? RETURNING id", params: [status, text_or_null(error), now(), int_or_null(cost.turns), int_or_null(cost.duration_ms), cost_usd, i.id, "running"] },
+    { sql: "UPDATE sentinel_investigation_members SET active = 0 WHERE investigation_id = ?", params: [i.id] },
+  ])
+  if !did_write(steps.first()) { return [] }
+  if members.len() > 1 { return members.map(group_id => News.Investigated { event: { op: Finished, investigation_id: i.id, group_id, session_id: i.session_id, status, error } }) }
+  const moved = release_group(i.group_id, count_diagnoses(i.id)? > 0)?
+  return moved_news(moved).concat([news_of(Finished, i, status)])
+}
+/// The news of a turn says only "look again".
+fn on_turn_end(session_id: String): News[]? throws Refusal {
+  if !is_investigation_session(session_id) { return None }
+  const i = investigation_of_chat(session_id)?.filter(i => is_running(i)) ?> { Some(i) => i, None => { return None } }
+  return Some(finish_pass(i)?)
+}
+/// Those whose news never came, and the groups that say somebody looks at them when nobody does: such a one could neither be closed nor
+/// investigated.
+fn catch_up(): News[] {
+  const running = running_investigations(RECONCILED) ?> { Ok(r) => r, Err(e) => { log.warn("could not read the running investigations", { error: e.message }); return [] } }
+  let news: News[] = []
+  const left = groups_left(RECONCILED) ?> { Ok(l) => l, Err(e) => { log.warn("could not look for groups left investigating", { error: e.message }); [] } }
+  for group_id in left {
+    release_group(group_id, false) ?> { Ok(m) => { news = news.concat(moved_news(m)) }, Err(e) => log.warn("could not give a group back", { group_id, error: e.message }) }
+  }
+  for i in running {
+    finish_pass(i) ?> { Ok(n) => { news = news.concat(n) }, Err(e) => log.warn("could not reconcile an investigation", { investigation_id: i.id, error: e.message }) }
+  }
+  return news
+}
+
+/// Stops the first pass. It leaves no mark on its group unless something was recorded.
+type Stopped = { answer: InvestigationSummary, news: News[] }
+fn cancel_investigation(id: String): Stopped throws Refusal {
+  const i = once_begun(need_investigation(id)?)?
+  if !is_running(i) { return { answer: i, news: [] } }
+  // The turn that the chat is at now, and not the first one: a later one is still the pass.
+  stop_turn(i.session_id) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      // Unless it is over anyway it runs on: the record stays as it is, so that asking again stops it.
+      const is_over = turn_state(i.session_id) ?> { Ok(t) => !t.map(t => in_flight(t)).or(false), Err(_) => false }
+      if !is_over { throw HarnessUnavailable { why: "the agent could not be stopped and may still be running: ${e.message}" } }
+    }
+  }
+  const news = close_case(i, Cancelled, None)?
+  return { answer: investigation_by_id(id)?.or(i), news }
+}
+/// The harness has no turn to stop before it answered `send`, so a stop waits a little for it.
+fn once_begun(i: InvestigationSummary): InvestigationSummary throws Refusal {
+  let at = i
+  const until = uptime() + 5000
+  while at.first_pass_turn_id.is_none() && is_running(at) && uptime() < until {
+    sleep(100)
+    at = investigation_by_id(i.id)? ?> { Some(x) => x, None => { break } }
+  }
+  return at
+}
+
+/// Says which of the running ones stand still until somebody answers.
+fn with_waiting(all: InvestigationSummary[]): InvestigationSummary[] {
+  if !all.any(i => is_running(i)) { return all }
+  const waiting = waiting_for_somebody()
+  return all.map(i => { ..i, awaits_person: if is_running(i) && waiting.contains(i.session_id) { Some(true) } else { None } })
+}
+/// The models that take tools, by name, and first the one that the last investigation ran on.
+fn offered_models(listing: Json, latest: InvestigationSummary?): InvestigationModel[] {
+  const all = items_of(listing, "models").map(r => model_in(r)).compact().sorted_by(m => m.name + "\u{0}" + m.provider)
+  const parts = all.partition(m => latest.map(l => l.model == m.model && l.provider.map(p => p == m.provider).or(true)).or(false))
+  return parts.yes.concat(parts.no)
+}
+fn model_in(r: Json): InvestigationModel? {
+  const model = trimmed_word(r, "id")?
+  return Some({ model, provider: trimmed_word(r, "provider")?, name: trimmed_word(r, "display_name").or(model) })
+}
+fn trimmed_word(r: Json, field: String): String? = filled(word_of(r, field).map(w => w.trim()))
+
+test "the last model comes first, and one without a provider not at all" {
+  const listing: Json = { models: [{ id: "b", provider: "p", display_name: "Bee" }, { id: "a", provider: "p" }, { id: "x" }] }
+  expect offered_models(listing, None).map(m => m.name) == ["Bee", "a"]
+  const last = investigation_in({ model: "a" })
+  expect offered_models(listing, Some(last)).map(m => m.name) == ["a", "Bee"]
+}

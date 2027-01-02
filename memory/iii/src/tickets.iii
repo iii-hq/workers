@@ -1,0 +1,107 @@
+// The tickets that the kanban board closed. A memory whose every ticket is closed leaves the turns at once, and not seven days
+// after it was last said. This is kept in memory only, and nothing is written to a memory: a ticket that is opened again brings its
+// lines back. Without a kanban worker nothing is hidden.
+
+type BoardInfo = { done: String?, canceled: String?, prefix: String? }
+resource BoardKept = memory<BoardInfo>() aside
+/// Every ticket that is closed, by its key.
+resource ClosedTickets = memory<Bool>() aside
+/// The newest change that each ticket had, and where it moved to. Changes do not come in order.
+type TicketMove = { at: String, status: String? }
+resource Applied = memory<TicketMove>() aside
+resource Reads = memory<Int>() aside
+
+fn board(): BoardInfo = BoardKept.get("").or({ done: None, canceled: None, prefix: None })
+fn closes(b: BoardInfo, status: String): Bool = b.done == Some(status) || b.canceled == Some(status)
+fn mark_ticket(key: String, closed: Bool) { if closed { ClosedTickets.set(key, true) } else { ClosedTickets.delete(key) } }
+
+/// The text names a ticket, and every one that it names is closed.
+fn tickets_closed(text: String): Bool {
+  if ClosedTickets.len() == 0 { return false }
+  // The prefix of the board counts, also where it looks like no ticket elsewhere (`K-1`, `ES-3`).
+  const own = text.match_all(r"\b([A-Z][A-Z0-9]*)-\d+\b").filter(m => m.groups[0] == board().prefix).map(m => m.text)
+  const keys = ticket_keys(text).concat(own)
+  return !keys.is_empty() && keys.all(k => ClosedTickets.get(k).is_some())
+}
+
+type TicketChange = { event: String, ticket_key: String?, ticket: Json?, at: String? }
+/// A deleted ticket is not open again: it keeps its place.
+fn apply_change(c: TicketChange) {
+  const key = c.ticket_key ?> { Some(k) => k, None => { return } }
+  const status = text_field_any(c.ticket, "status") ?> { Some(s) => s, None => { return } }
+  // All times are UTC with milliseconds, so they are in order as text.
+  const at = c.at.or("")
+  const last = Applied.get(key)
+  if last.map(l => l.at > at).or(false) { return }
+  const deleted = c.event == "ticket.deleted"
+  Applied.set(key, { at, status: if deleted { last.then(l => l.status) } else { Some(status) } })
+  if !deleted { mark_ticket(key, closes(board(), status)) }
+}
+fn text_field_any(v: Json?, key: String): String? = v.then(m => m.get(key)).then(x => x.string())
+
+enum NoBoard { NoBoard { why: String } says "${why}" }
+fn kanban(id: String, args: Json): Json throws NoBoard = call(id, args) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => throw NoBoard { why: words_of(e.code, e.message) } }
+fn closed_in(status: String): String[] throws NoBoard {
+  let keys: String[] = []
+  let offset = 0
+  while true {
+    const page = kanban("kanban::ticket::list", { status, include_deleted: true, compact: true, limit: 500, offset })
+    const rows = page.get("tickets").filter(t => is_list(t)) ?> { Some(t) => t.items(), None => throw NoBoard { why: "kanban::ticket::list returned no tickets" } }
+    keys = keys.concat(rows.map(r => text_field_any(Some(r), "key")).compact())
+    offset += rows.len()
+    if rows.is_empty() || offset >= page.get("total").then(t => t.int()).or(0) { return keys }
+  }
+}
+/// Reads the whole board and puts it in place at once. A ticket that moved while it was read takes that move. Gives how many are
+/// closed.
+fn read_board(): Int throws NoBoard {
+  const mine = Reads.get("started").or(0) + 1
+  Reads.set("started", mine)
+  let before: Map<String, TicketMove> = map()
+  for k in Applied.keys() { Applied.get(k) ?> { Some(c) => before.set(k, c), None => {} } }
+  const info = kanban("kanban::config::info", {})
+  const done = text_field_any(Some(info), "done_status") ?> { Some(d) => d, None => throw NoBoard { why: "kanban::config::info returned no done_status" } }
+  const b: BoardInfo = { done: Some(done), canceled: text_field_any(Some(info), "canceled_status"), prefix: text_field_any(Some(info), "id_prefix") }
+  let closed: String[] = []
+  for status in [b.done, b.canceled].compact() { closed = closed.concat(closed_in(status)) }
+  if Reads.get("kept").or(0) > mine { return ClosedTickets.len() }
+  Reads.set("kept", mine)
+  BoardKept.set("", b)
+  const now_closed = set(closed)
+  for k in ClosedTickets.keys() { if !now_closed.has(k) { ClosedTickets.delete(k) } }
+  for k in closed { ClosedTickets.set(k, true) }
+  for k in Applied.keys() {
+    const change = Applied.get(k)
+    if before.get(k) != change { change.then(c => c.status) ?> { Some(s) => mark_ticket(k, closes(b, s)), None => {} } }
+  }
+  return ClosedTickets.len()
+}
+/// At the start and every five minutes, as a change is not told twice; every minute while there is no board, which is normal.
+fn follow_board() {
+  let first = true
+  while true {
+    const wait = read_board() ?> { Ok(n) => board_read(n, first), Err(e) => no_board(e.message) }
+    if wait == 300000 { first = false }
+    sleep(wait)
+  }
+}
+fn board_read(closed: Int, first: Bool): Int {
+  if first { log.info("closed kanban tickets read", { closed }) } else { log.debug("closed kanban tickets read again", { closed }) }
+  return 300000
+}
+fn no_board(why: String): Int { log.debug("kanban board not read; trying again", { error: why }); return 60000 }
+
+fn moved_ticket(key: String, status: String, at: String): TicketChange = { event: "ticket.moved", ticket_key: Some(key), ticket: Some({ status }), at: Some(at) }
+test "closed tickets hide their lines" {
+  BoardKept.set("", { done: Some("done"), canceled: Some("canceled"), prefix: Some("K") })
+  apply_change(moved_ticket("KAN-1", "done", "2"))
+  expect tickets_closed("KAN-1 is in review") && !tickets_closed("KAN-1 and KAN-2") && !tickets_closed("nothing")
+  apply_change(moved_ticket("KAN-1", "todo", "1"))
+  expect tickets_closed("KAN-1 is in review")
+  apply_change({ event: "ticket.deleted", ticket_key: Some("KAN-1"), ticket: Some({ status: "todo" }), at: Some("3") })
+  expect tickets_closed("KAN-1 is in review")
+  apply_change(moved_ticket("KAN-1", "todo", "4"))
+  expect !tickets_closed("KAN-1 is in review")
+  apply_change(moved_ticket("K-7", "canceled", "4"))
+  expect tickets_closed("K-7 waits")
+}

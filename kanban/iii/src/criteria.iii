@@ -1,0 +1,87 @@
+// What done means for a ticket: a list of criteria, each met or not, with how it is known.
+
+const MAX_CRITERIA = 50
+const MAX_CRITERION_CHARS = 500
+const MAX_PROOF_CHARS = 300
+
+/// Criteria met, and how many there are.
+type CriteriaCount = { met: Int, total: Int }
+fn count_met(criteria: Criterion[]): CriteriaCount = { met: criteria.count(c => c.met), total: criteria.len() }
+
+/// The words of a criterion as a caller writes it: a text, or `{ id, text }` as the ticket gives it.
+fn words_of(entry: Json): String throws Refusal = entry ?> {
+  Text(s) => s
+  Object(o) => entry.get("text").then(t => t.string()) ?> { Some(s) => s, None => throw refuse("a criterion is a text, or { id, text }") }
+  _ => throw refuse("a criterion is a text, or { id, text }")
+}
+/// The words of a criterion on one line; blank is none.
+fn clean_criterion(raw: String): String? throws Refusal {
+  const text = one_line(raw)
+  const length = text.char_count()
+  if length > MAX_CRITERION_CHARS { throw refuse("a criterion has at most ${MAX_CRITERION_CHARS} characters, got ${length}: say in one line what has to be true, and put the rest in the description") }
+  return trimmed(Some(text))
+}
+/// The list that a ticket has after `wanted` replaces `current`: an entry with the words of one already there keeps what
+/// that one had. Any other is new and not met, whatever its id: a proof is of the words it was given for. Blank entries and
+/// repeated ones are dropped.
+fn set_criteria(current: Criterion[], wanted: Json[]): Criterion[] throws Refusal {
+  let next: Criterion[] = []
+  for entry in wanted {
+    const text = clean_criterion(words_of(entry)?)?.or("")
+    if text.is_empty() || next.any(c => c.text.lower() == text.lower()) { continue }
+    const was = current.find(c => c.text.lower() == text.lower() && !next.any(n => n.id == c.id))
+    next.push(was ?> { Some(c) => Criterion { ..c, text }, None => Criterion { id: uuid(), text, met: false } })
+    if next.len() > MAX_CRITERIA { throw refuse("a ticket has at most ${MAX_CRITERIA} criteria: split the ticket into subtasks") }
+  }
+  return next
+}
+/// The criteria of `before` that `after` no longer has, as the activity tells them: a goal that shrank is there to see, and
+/// so is a proof that went.
+fn dropped(before: Criterion[], after: Criterion[]): String[] = before.filter(old => !after.any(new => new.id == old.id)).map(old => if old.met { "${old.text} (it was met)" } else { "${old.text} (it was not met)" })
+
+/// A proof as a caller writes it: a few words, or `{ text, link }`.
+fn clean_proof(said: Json): Proof? throws Refusal {
+  const words = said ?> { Text(s) => s, _ => said.get("text").then(t => t.string()) ?> { Some(s) => s, None => throw refuse("a proof is a text, or { text, link }") } }
+  const text = one_line(words)
+  const link = trimmed(said.get("link").then(l => l.string()))
+  const length = text.char_count()
+  if length > MAX_PROOF_CHARS { throw refuse("a proof has at most ${MAX_PROOF_CHARS} characters, got ${length}: say it in a few words (\"12 tests pass\") and put the rest in a comment") }
+  if link.map(l => !l.matches("(?i)^(https?|iii)://")).or(false) { throw refuse("a proof's link starts with https:// or iii://, got ${link.or("")}; leave it out and say where to look in text") }
+  if !text.is_empty() { return Some(Proof { text, link }) }
+  if link != None { throw refuse("a proof with a link also says in text what it shows") }
+  return None
+}
+fn criterion_place(criteria: Criterion[], reference: String): Int throws Refusal {
+  if criteria.is_empty() { throw refuse("the ticket has no criteria; set them with criteria on kanban::ticket::update") }
+  const wanted = one_line(reference)
+  const by_id = criteria.find_index(c => c.id == wanted)
+  const place = if by_id != None { by_id } else { criteria.find_index(c => c.text.lower() == wanted.lower()) }
+  return place ?> {
+    Some(i) => i
+    None => throw refuse("no criterion \"${wanted}\"; pass the id or the words of one of these: ${criteria.map(c => "${c.text} (${c.id})").join("; ")}")
+  }
+}
+/// A criterion that somebody says is met, with the proof, or is not after all. `needs_proof`: who says so has to show it,
+/// unless it already has one. The same one comes back when nothing changed.
+fn marked(c: Criterion, met: Bool, said: Json?, needs_proof: Bool, by: String, at: String): Criterion throws Refusal {
+  const given = said ?> { Some(p) => clean_proof(p)?, None => None }
+  const kept = if c.met { c.proof } else { None }
+  const proof = if !met { None } else if given != None { given } else { kept }
+  if met && needs_proof && proof == None { throw refuse("say how you know \"${c.text}\" is met: pass proof, a few words such as \"12 tests pass\", with a link when there is something to open") }
+  if c.met == met && c.proof == proof { return c }
+  return Criterion { ..c, met, proof, by, at }
+}
+
+test "a criterion keeps its proof as long as its words stay" {
+  const first = set_criteria([], ["It builds", " it  builds ", "", { text: "Tests pass" }])?
+  expect first.map(c => c.text) == ["It builds", "Tests pass"]
+  const met = marked(first[0], true, Some("12 tests pass"), true, "me", "now")?
+  expect met.proof == Some(Proof { text: "12 tests pass" })
+  const next = set_criteria([met, first[1]], ["IT BUILDS", "It runs"])?
+  expect next[0].met
+  expect next[0].id == met.id
+  expect !next[1].met
+  expect dropped([met, first[1]], [first[1]]) == ["It builds (it was met)"]
+  expect marked(first[1], true, None, true, "me", "now") throws Refused
+  expect clean_proof({ text: "see", link: "javascript:x" }) throws Refused
+}

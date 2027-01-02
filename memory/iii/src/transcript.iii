@@ -1,0 +1,121 @@
+// The entries of a session, and the excerpt of them that a model reads.
+
+/// The most that one call reads.
+const CALL_CHARS = 24000
+/// The least of a long message that one part of it reads.
+const PIECE_CHARS = 20000
+/// So much of what a person wrote is read whole, in four parts at most. Of more, and of any other line past 2,000, the beginning and the
+/// end stay, as a pasted log mostly ends with what to do about it.
+const USER_CHARS = 80000
+
+/// None: it has no message. What a person sends has no origin. With one, or as the reply of a workflow, the harness or a bot wrote it.
+fn entry_from(item: Json): SourceEntry? {
+  const id = item.get("entry_id").then(i => i.string())
+  if id.map(i => !bounded(i)).or(false) { return None }
+  const message = item.get("message")?
+  const written = item.get("origin").map(o => o != null).or(false) || id.or("").starts_with("e_idem_wfreply_")
+  const role = message.get("role").then(r => r.string()).or("")
+  const at = message.get("timestamp").then(t => t.int()).filter(t => t > 0).or(now())
+  return Some({ id: id.or(""), role: if role == "user" && written { "notice" } else { role }, text: text_of(message.get("content")), at })
+}
+/// Without secrets before it is cut, or half of a key could stay.
+fn model_text(role: String, text: String): String = cut_middle(redact(text.trim()).text, if role == "user" { USER_CHARS } else { 2000 })
+fn cut_middle(text: String, most: Int): String =
+  if text.len() <= most { text } else { text.slice(0, boundary(text, most / 2)) + " … " + text.slice(boundary(text, text.len() - most / 2), text.len()) }
+
+type DatedLine = { date: String, text: String }
+/// None for an empty one, and for the blocks of memories that we put in.
+fn dated_line(e: SourceEntry): DatedLine? {
+  const text = e.text.trim()
+  return if text == "" || text.starts_with("<memory ") { None } else { Some({ date: day_and_weekday(e.at), text: model_text(e.role, text) }) }
+}
+/// With the date of its own message, so that "tomorrow" is right also when the excerpt goes over days.
+fn transcript_line(e: SourceEntry): String? = dated_line(e).map(l => "${e.role} [${l.date}]: ${l.text}")
+
+/// The newest `window` entries with text, the last one in any case, and the newest line of the user before them when none of them
+/// is one: many steps with functions would push out the request that began them.
+fn keep_window(entries: SourceEntry[], window: Int): SourceEntry[] {
+  const texted = entries.indexed().filter(x => x.value.text.trim() != "")
+  const cut = if texted.len() > window { texted[texted.len() - window - 1].index + 1 } else { 0 }
+  const before = texted.filter(x => x.index < cut).reverse()
+  const has_user = texted.any(x => x.index >= cut && x.value.role == "user")
+  const user = before.find(x => x.value.role == "user").map(x => x.index)
+  const pin = if has_user { None } else if user.is_some() { user } else { before.find(x => x.value.role == "notice").map(x => x.index) }
+  return entries.indexed().filter(x => (x.index >= cut && x.value.text.trim() != "") || x.index == entries.len() - 1 || Some(x.index) == pin).map(x => x.value)
+}
+
+/// What an id takes in the key of a run.
+fn key_bytes(id: String): Int = id.len() * 6 + 32
+const RUN_KEY_BYTES = SOURCE_BYTES / 6 - 128 - 4 * (256 * 6 + 32)
+/// The runs of a span, the oldest first and nothing left out: whole entries, as many as one call reads. A line that is longer is a run
+/// of its own. Steps without text cost nothing to read, so their ids end a run too.
+fn runs_of(entries: SourceEntry[]): SourceEntry[][] {
+  let runs: SourceEntry[][] = []
+  let used = 0
+  let keys = 0
+  for e in entries {
+    const len = transcript_line(e).map(l => l.len() + 1).or(0)
+    if runs.is_empty() || used + len > CALL_CHARS || keys + key_bytes(e.id) > RUN_KEY_BYTES {
+      runs.push([])
+      used = 0
+      keys = 0
+    }
+    runs[runs.len() - 1].push(e)
+    used += len
+    keys += key_bytes(e.id)
+  }
+  return runs
+}
+/// One that we could not write a key for is refused before anything of it is kept.
+fn key_within(ids: String[]) throws PassStop {
+  if ids.any(id => !bounded(id)) { throw Stop { why: "extraction source key identifier byte bound" } }
+  if 128 + ids.map(id => key_bytes(id)).sum() > SOURCE_BYTES / 6 { throw Stop { why: "history byte bound" } }
+}
+
+type Excerpt = { text: String, len: Int }
+/// `len`: of the texts alone, as the dates would pass any threshold.
+fn excerpt(entries: SourceEntry[]): Excerpt = {
+  text: entries.map(e => transcript_line(e)).compact().join("\n"), len: entries.filter(e => transcript_line(e).is_some()).map(e => e.text.trim().len()).sum(),
+}
+/// A longer one is one line of the user. Each part repeats who and when, and ends at a line break, or else at a blank.
+fn pieces(transcript: String): String[] {
+  if transcript.len() <= CALL_CHARS { return [transcript] }
+  const head = transcript.slice(0, transcript.index_of("]: ").map(i => i + 3).or(0))
+  let rest = transcript.slice(head.len(), transcript.len())
+  const room = CALL_CHARS - head.len()
+  let out: String[] = []
+  while rest != "" {
+    const end = if rest.len() > room { end_of_piece(rest, boundary(rest, room)) } else { rest.len() }
+    out.push(head + rest.slice(0, end))
+    rest = rest.slice(end, rest.len()).trim_start()
+  }
+  return out
+}
+fn end_of_piece(text: String, most: Int): Int {
+  const part = text.slice(0, most)
+  const late = ["\n", " "].map(mark => part.last_index_of(mark).filter(i => i >= PIECE_CHARS)).compact()
+  return late.first().map(i => i + 1).or(most)
+}
+/// The time of the newest message, and never later than now: a clock ahead of ours must not win over what is said later.
+fn said_at(entries: SourceEntry[], at: Int): Int = min(entries.last().map(e => e.at).or(at), at)
+
+/// Words of the user's own lines. Our blocks and the harness's messages carry the user's role too, and so do files that the chat adds
+/// behind the prompt.
+fn said_words(entries: SourceEntry[]): Set<String> {
+  const own = entries.filter(e => e.role == "user" && !e.text.trim().starts_with("<memory ") && !e.text.trim().starts_with("[notification]"))
+  return own.flat_map(e => content_words(e.text.trim().before("\n<attached-file ")).list()).filter(w => !NEGATIONS.contains(w)).set()
+}
+
+fn said(id: String, role: String, text: String): SourceEntry = { id, role, text, at: 1767225600000 }
+test "what a model reads" {
+  expect transcript_line(said("a", "user", " my key is AKIAABCDEFGHIJKLMNOP ")) == Some("user [2026-01-01 Thursday]: my key is [REDACTED:aws_access_key]")
+  expect transcript_line(said("a", "user", "<memory bank=\"x\">")) == None
+  const long = "word ".repeat(10000)
+  expect pieces("user [2026-01-01 Thursday]: ${long}").all(p => p.len() <= CALL_CHARS && p.starts_with("user [2026-01-01 Thursday]: word "))
+  expect runs_of([said("a", "user", "x"), said("b", "user", long), said("c", "user", "y")]).map(r => r.len()) == [1, 1, 1]
+  expect model_text("assistant", "x".repeat(3000)).len() == 2000 + " … ".len()
+}
+test "the window keeps the request" {
+  const all = [said("1", "user", "do it"), said("2", "assistant", "a"), said("3", "assistant", ""), said("4", "assistant", "b"), said("5", "assistant", "")]
+  expect keep_window(all, 2).map(e => e.id) == ["1", "2", "4", "5"] && keep_window(all, 9).map(e => e.id) == ["1", "2", "4", "5"]
+}

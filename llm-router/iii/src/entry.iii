@@ -1,0 +1,239 @@
+// The router's settings: providers with their keys, and how it routes. They are an entry of the configuration worker whose form is
+// made of what each provider says it needs, so the language's own `config`, which has one form for good, is not for it.
+
+const ENTRY = "llm-router"
+/// The entry that this router reads: a second router of the same engine has its own.
+fn entry_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or(ENTRY)
+
+const STREAM_TIMEOUT = 1500000
+const IDLE_TIMEOUT = 120000
+const RETRIES = 2
+/// Ten are at the longest pause already.
+const MOST_RETRIES = 10
+
+/// Models whose id fits go to this provider. `fits`: None when the pattern is none, and then it fits nothing.
+type Heuristic = { pattern: String, provider: String, fits: Pattern? }
+type Settings = {
+  default_provider: String?,
+  heuristics: Heuristic[],
+  /// How long one try of a provider may take.
+  stream_timeout: Int,
+  /// How long it may say nothing.
+  idle_timeout: Int,
+  retries: Int,
+  /// The most tokens of an answer, for every model. None when nobody set one.
+  most_tokens: Int?,
+}
+/// An address that a provider had before somebody changed it, and can still be calling.
+type OldUrl = { provider: String, url: String?, at: Int }
+/// `revision`: how many times it changed.
+type Entry = { revision: Int, value: Json, settings: Settings, old_urls: OldUrl[] }
+resource Current = memory<Entry>() aside
+
+fn natural(v: Json?): Int? = v.then(v => v.int()).filter(n => n >= 0)
+fn settings_of(value: Json): Settings {
+  const s = value.get("settings").or(null)
+  let heuristics: Heuristic[] = []
+  for h in value.get("routing_heuristics").or(null).items() {
+    const pattern = h.get("pattern").then(p => p.string()) ?> { Some(p) => p, None => continue }
+    const provider = h.get("provider").then(p => p.string()) ?> { Some(p) => p, None => continue }
+    const fits = pattern.pattern()
+    if fits == None { log.warn("routing heuristic pattern is not a valid regex; routing skips it", { pattern, provider }) }
+    heuristics.push({ pattern, provider, fits })
+  }
+  return {
+    default_provider: value.get("default_provider").then(p => p.string()),
+    heuristics,
+    stream_timeout: natural(s.get("stream_timeout_ms")).or(STREAM_TIMEOUT),
+    idle_timeout: natural(s.get("idle_timeout_ms")).or(IDLE_TIMEOUT),
+    retries: natural(s.get("retry_max")).filter(n => n <= MOST_RETRIES).or(RETRIES),
+    most_tokens: natural(s.get("output_token_max")).filter(n => n > 0),
+  }
+}
+fn entry_of(value: Json): Entry = { revision: 0, value, settings: settings_of(value), old_urls: [] }
+fn current(): Entry = Current.get("").or(entry_of(null))
+
+fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
+fn fields(v: Json): Map<String, Json> = v ?> { Object(o) => o, _ => map() }
+/// What the entry has for each provider.
+fn slices(value: Json): Map<String, Json> = fields(value.get("providers").or(null)).filter((_, s) => is_object(s))
+fn slice_of(e: Entry, provider: String): Json? = slices(e.value).get(provider)
+fn stored_url(e: Entry, provider: String): String? = slice_of(e, provider).then(s => s.get("api_url")).then(u => u.string())
+
+/// A provider keeps what it resolved for 30 seconds, and a question for it can have been on its way for 15.
+const OLD_URL = 45000
+fn is_recent(u: OldUrl): Bool = uptime() - u.at < OLD_URL
+fn old_urls(e: Entry, provider: String): String?[] = e.old_urls.filter(u => u.provider == provider && is_recent(u)).map(u => u.url)
+
+/// Takes it as the settings from now on.
+fn apply(value: Json) {
+  const was = current()
+  if was.value == value && Current.get("") != None { return }
+  const next = entry_of(value)
+  const ids = slices(was.value).keys().concat(slices(value).keys()).unique()
+  const changed = ids.filter(id => stored_url(was, id) != stored_url(next, id)).map(id => OldUrl { provider: id, url: stored_url(was, id), at: uptime() })
+  Current.set("", { ..next, revision: was.revision + 1, old_urls: was.old_urls.filter(is_recent).concat(changed) })
+}
+/// The ids of the providers whose part was added, changed, or taken out.
+fn changed_slices(was: Map<String, Json>, next: Map<String, Json>): String[] = was.keys().concat(next.keys()).unique().sorted().filter(id => was.get(id) != next.get(id))
+
+// ── the entry as the configuration worker has it. One who writes it, or takes it over from there, has the turn `entry`, so that an
+// older reading never comes after a newer one.
+
+fn read_entry(): Json {
+  const said = call("configuration::get", { id: entry_id(), raw: false }) with { namespace: "default" }
+  return said.get("value").or(null)
+}
+/// Gives what the worker answers: `old_value` is what was there just before.
+fn write_entry(value: Json): Json = call("configuration::set", { id: entry_id(), value }) with { namespace: "default" }
+
+const KEY_ABOUT = "API key or a secret://NAME reference. Empty uses the provider's environment variable."
+const MOST_ABOUT = "Output tokens per request. Empty uses the model's maximum."
+/// The form for a provider that brings none. Its own `max_tokens` is not in there: a form would fill it in, and what was saved then
+/// holds each answer below what the model can.
+fn plain_form(api_url: String?): Json {
+  let url: Map<String, Json> = map()
+  url.set("type", "string")
+  api_url ?> { Some(u) => { url.set("default", u) }, None => {} }
+  return {
+    type: "object",
+    additionalProperties: true,
+    properties: {
+      api_key: { type: "string", writeOnly: true, format: "password", description: KEY_ABOUT },
+      api_url: url,
+      max_tokens: { type: "number", description: MOST_ABOUT },
+    },
+  }
+}
+fn form_of(d: Declaration): Json = d.config_schema.filter(s => s != null).or(plain_form(default_url(d)))
+/// The whole form. Nothing is a value too: a new entry holds `null` until somebody saves it.
+fn entry_form(forms: Map<String, Json>): Json = {
+  type: ["object", "null"],
+  additionalProperties: false,
+  properties: {
+    default_provider: { type: "string" },
+    routing_heuristics: { type: "array", items: { type: "object", required: ["pattern", "provider"], properties: { pattern: { type: "string" }, provider: { type: "string" } } } },
+    settings: {
+      type: "object",
+      properties: {
+        stream_timeout_ms: { type: "number", default: STREAM_TIMEOUT },
+        idle_timeout_ms: { type: "number", default: IDLE_TIMEOUT },
+        retry_max: { type: "integer", minimum: 0, maximum: MOST_RETRIES, default: RETRIES },
+        output_token_max: { type: ["integer", "null"], minimum: 0, description: "Caps output tokens for every model. Empty means no cap." },
+      },
+    },
+    providers: { type: "object", properties: forms },
+  },
+}
+/// What puts the form there. What somebody saved stays as it is.
+fn registration(forms: Map<String, Json>): Json = { id: entry_id(), name: "LLM Router", description: "Model providers, keys and routing.", schema: entry_form(forms), metadata: { ui_form: ENTRY } }
+
+/// Puts the form there. Gives what went wrong, if it did. `without_old_prompts` comes before the first one.
+fn put_form(forms: Map<String, Json>): Failed? {
+  return call("configuration::register", registration(forms)) with { namespace: "default" } ?> { Ok(_) => None, Err(e) => Some({ code: e.code, message: e.message }) }
+}
+
+/// Without the `system_prompt` that providers had in an older version.
+fn without_prompts(value: Json): Json {
+  const providers = value.get("providers") ?> { Some(Object(p)) => p, _ => { return value } }
+  let all = fields(value)
+  all.set("providers", providers.map_values(p => p ?> { Object(o) => without(o, "system_prompt"), _ => p }))
+  return all
+}
+fn without(o: Map<String, Json>, key: String): Json {
+  let rest = o
+  rest.delete(key)
+  return rest
+}
+/// Takes them out before the form that does not know them is there. It reads the entry as it was written, so that the names of
+/// environment variables in it stay names.
+fn without_old_prompts() throws RouterError {
+  const found = call("configuration::get", { id: entry_id(), raw: true }) with { namespace: "default" } ?> {
+    Ok(v) => v.get("value").or(null)
+    Err(e) if e.code == "NOT_FOUND" => { return }
+    Err(e) => throw e
+  }
+  let next = without_prompts(found)
+  if next == found { return }
+  call("configuration::register", { id: entry_id(), name: "LLM Router", description: "LLM Router configuration migration.", metadata: { ui_form: ENTRY }, schema: { type: ["object", "null"], additionalProperties: true } }) with { namespace: "default" }
+  let expected = found
+  while true {
+    const was = write_entry(next).get("old_value") ?> { Some(v) => v, None => throw Plain { why: "configuration::set response missing old_value during llm-router migration" } }
+    if was == expected { return }
+    // Somebody saved in between, and this write was over theirs. So theirs goes back, without the old prompts.
+    log.warn("llm-router configuration changed during migration; preserving the intervening update")
+    expected = next
+    next = without_prompts(was)
+  }
+}
+
+// ── when it changes
+
+/// What each provider's part was when somebody looked last.
+resource LastSlices = memory<Map<String, Json>>() aside
+type Ack = { ok: Bool }
+const READS = 3
+
+/// Internal: reactively reload the in-memory configuration snapshot and fan out provider model discovery after configuration changes.
+export fn on_config_changed(
+  /// Configuration id that changed (advisory).
+  id: String?,
+  ..
+): Ack metadata { internal: true, trace_hidden: true } {
+  // The entry is read again, and nothing is taken from who calls: everybody can. Nobody tells of a change twice, so it is read more
+  // than once before the router stays with what it has.
+  for n in 1..READS + 1 {
+    reload(n) ?> {
+      Some(changed) => {
+        follow(changed)
+        return { ok: true }
+      }
+      None => {}
+    }
+    if n < READS { sleep(200 * n) }
+  }
+  log.error("config-change: keeping previous snapshot; authoritative read failed after retries")
+  return { ok: false }
+}
+type Updated = { id: String?, event_type: String?, .. }
+configuration::on-updated ~> (e: Updated) if e.event_type == Some("configuration:updated") => { if e.id == Some(entry_id()) { on_config_changed(e.id) } }
+
+/// The ids of the providers whose part changed, or None when the entry could not be read.
+fn reload(attempt: Int): String[]? {
+  using t = turn("entry") then t.give()
+  const said = call("configuration::get", { id: entry_id(), raw: false }) with { namespace: "default" } ?> {
+    Ok(v) => v
+    Err(e) => {
+      log.error("config-change: failed to fetch authoritative configuration", { error: e.message, attempt })
+      return None
+    }
+  }
+  const value = said.get("value").or(null)
+  apply(value)
+  const was = LastSlices.get("").or(map())
+  LastSlices.set("", slices(value))
+  return Some(changed_slices(was, slices(value)))
+}
+/// The secrets first, so that a provider that lists its models because of this finds its key.
+fn follow(changed: String[]) {
+  const used = references(current())
+  forget_secrets(used.keys())
+  read_secrets(used.entries().filter(u => u.value.any(id => changed.contains(id))).map(u => u.key), false)
+  ask_later(changed.filter(id => Records.get(id).then(r => r.declaration.supports_model_listing).or(false)), List_models)
+}
+
+test "the settings are read as far as they make sense" {
+  const s = settings_of({ default_provider: "a", routing_heuristics: [{ pattern: "^gpt", provider: "openai" }, { pattern: "(", provider: "b" }, { pattern: "x" }], settings: { retry_max: 11, idle_timeout_ms: 5, output_token_max: 0, stream_timeout_ms: -1 } })
+  expect s.default_provider == Some("a")
+  expect s.heuristics.map(h => h.fits != None) == [true, false]
+  expect s.retries == 2
+  expect s.idle_timeout == 5
+  expect s.stream_timeout == STREAM_TIMEOUT
+  expect s.most_tokens == None
+  expect settings_of(null).retries == 2
+}
+test "the old prompts go, and the rest stays" {
+  const was: Json = { providers: { a: { system_prompt: "x", api_key: "$K" }, b: 3 }, settings: {} }
+  const wanted: Json = { providers: { a: { api_key: "$K" }, b: 3 }, settings: {} }
+  expect without_prompts(was) == wanted
+}

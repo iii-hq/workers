@@ -1,0 +1,977 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "document",
+  "source": {
+    "iii.worker.yaml": "sha256:89e7d8525cf6ba7627866ea8b2b300c3275f52358c9f961a20c4f3e0e5ce9a92",
+    "src/convert.iii": "sha256:71e1edc3cf0747adcf6c998550fc7856408c4f79b6bf459c20233fc46487ff03",
+    "src/csv.iii": "sha256:22462651ce4591f0763829e47c46cabc3a7b41c0b3de8f989189183680855d96",
+    "src/format.iii": "sha256:ee8f6d729419722f1c87becdab03376edcb8c49f0e8eac72a6189202abed176f",
+    "src/functions.iii": "sha256:ba55122a7f201958f0965c5d0e373dbeb4806bd7f03f963d88b71a93ccb8cbd5",
+    "src/header.iii": "sha256:30828b15897061fc20391c46a38dcd5d644aac728e5ce1418c0bc52e100189db",
+    "src/mesh.iii": "sha256:6275c5ae8c5e8a22bb1493a645707b9002387e17f2a1499c9ba485e4c68c7bf3",
+    "src/ocr.iii": "sha256:9e9992d6aae160c8a0305a983f6ea373847363d3763fe391ab9f0f4b31d8b4b7",
+    "src/render.iii": "sha256:b76df48f51bf8133887d9942b180b1cc3543c5686e1914e1dee1aff63c45c732",
+    "src/settings.iii": "sha256:019884556245a2fc9dc24714f77d4252324eee697907b545f5b6fcd3e6c3e896",
+    "src/signature.iii": "sha256:c6864dd845aea404687552a874f3447b2242edb2b8f3af04553f26a3fd5ad80b",
+    "src/source.iii": "sha256:087e5459a0c9d8cad894a6ee366d974ff76d9bdcf70a829adfc7e18bae456265",
+    "src/table.iii": "sha256:5f4aaa9bdfb297a46f83d9e5c517e0d77e7d2f1bffc09253624fdfc961b1257e"
+  },
+  "functions": [
+    {
+      "id": "document::detect",
+      "description": "Identify a document's file format from its bytes. Reports the family it belongs to and whether this worker can convert it, falling back to the file name for CSV, which carries no signature. Microseconds, and no conversion.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Filesystem path to the document. Mutually exclusive with `bytes_base64`."
+          },
+          "bytes_base64": {
+            "type": "string",
+            "description": "Base64-encoded document bytes, for a document with no path — an attachment held in memory. Mutually exclusive with `path`."
+          },
+          "file_name": {
+            "type": "string",
+            "description": "Original file name for `bytes_base64`, used only to recognise a format the content cannot name (`.csv`). Ignored when `path` is set."
+          },
+          "fs_scope": {
+            "type": "object",
+            "properties": {
+              "root": {
+                "type": "string",
+                "description": "The session's working directory."
+              },
+              "grants": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Additional directories or files explicitly granted to this session."
+              }
+            },
+            "required": [
+              "root"
+            ],
+            "title": "FsScope",
+            "description": "Filesystem jail for this call. Stamped by the harness on an agent's call; absent on an operator or console call."
+          }
+        },
+        "required": [],
+        "title": "detect input",
+        "x-iii-args": [
+          "path",
+          "bytes_base64",
+          "file_name",
+          "fs_scope"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "title": "Format",
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "doc",
+              "docx",
+              "odt",
+              "rtf",
+              "ppt",
+              "pptx",
+              "odp",
+              "excel",
+              "ods",
+              "csv",
+              "epub",
+              "pdf"
+            ],
+            "description": "The format, or `null` when nothing recognised it. A null means the file is not one of the formats this worker reads — an image, an archive, a plain text file — not that it is broken."
+          },
+          "family": {
+            "title": "Family",
+            "type": "string",
+            "enum": [
+              "prose",
+              "spreadsheet",
+              "presentation",
+              "book",
+              "pdf"
+            ],
+            "description": "What the document is: prose, a spreadsheet, a presentation, a book, a PDF. Absent when the format is unknown."
+          },
+          "detected_from": {
+            "title": "DetectedFrom",
+            "type": "string",
+            "enum": [
+              "requested",
+              "content",
+              "extension"
+            ],
+            "description": "How the format was arrived at. `extension` is the weaker claim: the content matched nothing known, and only the file name suggested this."
+          },
+          "convertible": {
+            "type": "boolean",
+            "description": "`true` when `document::to-markdown` can convert this file."
+          },
+          "has_assets": {
+            "type": "boolean",
+            "description": "`true` when the format can carry embedded assets for `document::extract-assets` to pull out. False for a PDF, which converts straight to markdown without a document model, and for a CSV, which is rows of text with nowhere to put a picture. A caller routing on this should not spend a call to be told a spreadsheet has no images."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "description": "Size of the document in bytes."
+          },
+          "source": {
+            "type": "string",
+            "description": "Source label: the file name, or `<inline>` for an in-memory document that arrived without one."
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "description": "Wall-clock time for the detection."
+          }
+        },
+        "required": [
+          "convertible",
+          "has_assets",
+          "size_bytes",
+          "source",
+          "elapsed_ms"
+        ],
+        "title": "Detected"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "`Disk` is every file of the machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "document:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "document:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "document:Disk",
+          "place": {
+            "folder": "/"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "document::extract-assets",
+      "description": "Extract the images and embedded objects from a document as base64, for a deck or report whose content is pictures rather than text. Capped per response and per asset; anything left out is listed with its type and size. Not available for PDFs — use pdf::extract-regions.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Filesystem path to the document. Mutually exclusive with `bytes_base64`."
+          },
+          "bytes_base64": {
+            "type": "string",
+            "description": "Base64-encoded document bytes, for a document with no path — an attachment held in memory. Mutually exclusive with `path`."
+          },
+          "file_name": {
+            "type": "string",
+            "description": "Original file name for `bytes_base64`, used only to recognise a format the content cannot name (`.csv`). Ignored when `path` is set."
+          },
+          "fs_scope": {
+            "type": "object",
+            "properties": {
+              "root": {
+                "type": "string",
+                "description": "The session's working directory."
+              },
+              "grants": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Additional directories or files explicitly granted to this session."
+              }
+            },
+            "required": [
+              "root"
+            ],
+            "title": "FsScope",
+            "description": "Filesystem jail for this call. Stamped by the harness on an agent's call; absent on an operator or console call."
+          },
+          "format": {
+            "title": "Format",
+            "type": "string",
+            "enum": [
+              "doc",
+              "docx",
+              "odt",
+              "rtf",
+              "ppt",
+              "pptx",
+              "odp",
+              "excel",
+              "ods",
+              "csv",
+              "epub",
+              "pdf"
+            ],
+            "description": "Force a format instead of detecting one."
+          },
+          "max_assets": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Assets to return in this response. Narrows the configured ceiling; it cannot raise it."
+          },
+          "media_type_prefix": {
+            "type": "string",
+            "description": "Return only assets whose media type starts with this, e.g. `image/`. Omit for every asset."
+          },
+          "include_bytes": {
+            "type": "boolean",
+            "description": "Include the base64 payload. Set `false` to inventory a document — what it holds and how big — without moving the bytes.. true when it is left out"
+          }
+        },
+        "required": [],
+        "title": "extract_assets input",
+        "x-iii-args": [
+          "path",
+          "bytes_base64",
+          "file_name",
+          "fs_scope",
+          "format",
+          "max_assets",
+          "media_type_prefix",
+          "include_bytes"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "title": "Format",
+            "type": "string",
+            "enum": [
+              "doc",
+              "docx",
+              "odt",
+              "rtf",
+              "ppt",
+              "pptx",
+              "odp",
+              "excel",
+              "ods",
+              "csv",
+              "epub",
+              "pdf"
+            ],
+            "description": "The format that was parsed."
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer",
+                  "description": "Position in the document's asset list, stable for a given document."
+                },
+                "media_type": {
+                  "type": "string",
+                  "description": "MIME type, e.g. `image/png`."
+                },
+                "origin_part": {
+                  "type": "string",
+                  "description": "The package part or stream it came from, for provenance."
+                },
+                "size_bytes": {
+                  "type": "integer",
+                  "description": "Size of the payload in bytes, whether or not the payload is included."
+                },
+                "bytes_base64": {
+                  "type": "string",
+                  "description": "The payload, base64-encoded."
+                },
+                "omitted": {
+                  "type": "string",
+                  "description": "Why the payload is absent, when it is: `not_requested`, `too_large` (this asset alone is over the per-asset ceiling), or `budget_spent` (the response's total byte budget went on earlier assets — ask for this one on its own)."
+                }
+              },
+              "required": [
+                "index",
+                "media_type",
+                "origin_part",
+                "size_bytes"
+              ],
+              "title": "Asset"
+            },
+            "description": "The assets, in document order, up to the effective ceiling."
+          },
+          "total_count": {
+            "type": "integer",
+            "description": "Assets the document holds after `media_type_prefix` is applied. Larger than `assets.len()` when the ceiling cut the response short."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "`true` when the ceiling cut the response short."
+          },
+          "source": {
+            "type": "string",
+            "description": "Source label: the file name, or `<inline>` for an in-memory document."
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "description": "Wall-clock time for the extraction."
+          }
+        },
+        "required": [
+          "format",
+          "assets",
+          "total_count",
+          "truncated",
+          "source",
+          "elapsed_ms"
+        ],
+        "title": "Extracted"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "`Disk` is every file of the machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "document:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "document:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "document:Disk",
+          "place": {
+            "folder": "/"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "document::ocr",
+      "description": "Transcribe a scanned document with no readable text: a scanned PDF, a photographed page, a picture-only deck. Renders the pages and reads them with a vision model. Costs money per page: pass `pages` (pdf::classify) to narrow it.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Filesystem path to the document. Mutually exclusive with `bytes_base64`."
+          },
+          "bytes_base64": {
+            "type": "string",
+            "description": "Base64-encoded document bytes, for a document with no path — an attachment held in memory. Mutually exclusive with `path`."
+          },
+          "file_name": {
+            "type": "string",
+            "description": "Original file name for `bytes_base64`, used only to recognise a format the content cannot name (`.csv`). Ignored when `path` is set."
+          },
+          "fs_scope": {
+            "type": "object",
+            "properties": {
+              "root": {
+                "type": "string",
+                "description": "The session's working directory."
+              },
+              "grants": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Additional directories or files explicitly granted to this session."
+              }
+            },
+            "required": [
+              "root"
+            ],
+            "title": "FsScope",
+            "description": "Filesystem jail for this call. Stamped by the harness on an agent's call; absent on an operator or console call."
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "description": "1-indexed PDF pages to transcribe; omit for every page up to the configured ceiling. Pass the scan pages `pdf::classify` reports."
+          },
+          "model": {
+            "type": "string",
+            "description": "Vision model to read with. Omit for the configured default. The model is checked for vision support before anything is rendered."
+          },
+          "max_chars": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Characters to return before truncating. Omit for the configured default; `0` returns everything transcribed."
+          }
+        },
+        "required": [],
+        "title": "ocr input",
+        "x-iii-args": [
+          "path",
+          "bytes_base64",
+          "file_name",
+          "fs_scope",
+          "pages",
+          "model",
+          "max_chars"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "via": {
+            "type": "string",
+            "description": "How the pixels were obtained: `image`, `pdf-render` or `document-assets`."
+          },
+          "body": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "description": "The markdown, shortened to the effective character cap."
+              },
+              "chars": {
+                "type": "integer",
+                "description": "Characters returned in `text`."
+              },
+              "total_chars": {
+                "type": "integer",
+                "description": "Characters the document actually holds. Equal to `chars` when nothing was dropped."
+              },
+              "truncated": {
+                "type": "boolean",
+                "description": "`true` when `text` stops short of the document. Ask again with `max_chars: 0` to take everything."
+              },
+              "preview": {
+                "type": "string",
+                "description": "Leading characters of the content. Present only when the body was truncated, so a caller can see the shape of what it did not get without re-reading the start of `text`."
+              }
+            },
+            "required": [
+              "text",
+              "chars",
+              "total_chars",
+              "truncated"
+            ],
+            "title": "Body",
+            "description": "The joined transcription, capped per `max_chars`."
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "page": {
+                  "type": "integer",
+                  "description": "1-indexed page number, or the asset's index for an office document."
+                },
+                "text": {
+                  "type": "string",
+                  "description": "The transcription. Empty when the page held no legible text."
+                },
+                "chars": {
+                  "type": "integer"
+                },
+                "cached": {
+                  "type": "boolean",
+                  "description": "`true` when this page came from the cache rather than the model."
+                }
+              },
+              "required": [
+                "page",
+                "text",
+                "chars",
+                "cached"
+              ],
+              "title": "PageText"
+            },
+            "description": "Per-page transcriptions, in order."
+          },
+          "pages_transcribed": {
+            "type": "integer",
+            "description": "Pages actually read by the model this call. Excludes cache hits, so this is what was paid for."
+          },
+          "pages_cached": {
+            "type": "integer",
+            "description": "Pages served from the cache, costing nothing."
+          },
+          "model": {
+            "type": "string",
+            "description": "The model that read them."
+          },
+          "source": {
+            "type": "string",
+            "description": "Source label: the file name, or `<inline>` for an in-memory document."
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "description": "Wall-clock time, rendering included."
+          }
+        },
+        "required": [
+          "via",
+          "body",
+          "pages",
+          "pages_transcribed",
+          "pages_cached",
+          "model",
+          "source",
+          "elapsed_ms"
+        ],
+        "title": "Transcribed"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "`Disk` is every file of the machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "document:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "document:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "document:Disk",
+          "place": {
+            "folder": "/"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "document::on-config-change",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "document:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "document::to-markdown",
+      "description": "Convert a Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV or PDF document to markdown, preserving headings, lists, links and tables. Responses are capped; pass max_chars 0 for the whole document. For a PDF run pdf::classify first to find pages needing OCR.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Filesystem path to the document. Mutually exclusive with `bytes_base64`."
+          },
+          "bytes_base64": {
+            "type": "string",
+            "description": "Base64-encoded document bytes, for a document with no path — an attachment held in memory. Mutually exclusive with `path`."
+          },
+          "file_name": {
+            "type": "string",
+            "description": "Original file name for `bytes_base64`, used only to recognise a format the content cannot name (`.csv`). Ignored when `path` is set."
+          },
+          "fs_scope": {
+            "type": "object",
+            "properties": {
+              "root": {
+                "type": "string",
+                "description": "The session's working directory."
+              },
+              "grants": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Additional directories or files explicitly granted to this session."
+              }
+            },
+            "required": [
+              "root"
+            ],
+            "title": "FsScope",
+            "description": "Filesystem jail for this call. Stamped by the harness on an agent's call; absent on an operator or console call."
+          },
+          "format": {
+            "title": "Format",
+            "type": "string",
+            "enum": [
+              "doc",
+              "docx",
+              "odt",
+              "rtf",
+              "ppt",
+              "pptx",
+              "odp",
+              "excel",
+              "ods",
+              "csv",
+              "epub",
+              "pdf"
+            ],
+            "description": "Force a format instead of detecting one. Only needed when the content carries no signature and the file name is absent or wrong."
+          },
+          "max_chars": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Characters to return before truncating. Omit for the configured default; `0` returns the whole document."
+          }
+        },
+        "required": [],
+        "title": "to_markdown input",
+        "x-iii-args": [
+          "path",
+          "bytes_base64",
+          "file_name",
+          "fs_scope",
+          "format",
+          "max_chars"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "title": "Format",
+            "type": "string",
+            "enum": [
+              "doc",
+              "docx",
+              "odt",
+              "rtf",
+              "ppt",
+              "pptx",
+              "odp",
+              "excel",
+              "ods",
+              "csv",
+              "epub",
+              "pdf"
+            ],
+            "description": "The format that was converted."
+          },
+          "family": {
+            "title": "Family",
+            "type": "string",
+            "enum": [
+              "prose",
+              "spreadsheet",
+              "presentation",
+              "book",
+              "pdf"
+            ],
+            "description": "What the document is: prose, a spreadsheet, a presentation, a book, a PDF."
+          },
+          "detected_from": {
+            "title": "DetectedFrom",
+            "type": "string",
+            "enum": [
+              "requested",
+              "content",
+              "extension"
+            ],
+            "description": "How the format was arrived at."
+          },
+          "body": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "description": "The markdown, shortened to the effective character cap."
+              },
+              "chars": {
+                "type": "integer",
+                "description": "Characters returned in `text`."
+              },
+              "total_chars": {
+                "type": "integer",
+                "description": "Characters the document actually holds. Equal to `chars` when nothing was dropped."
+              },
+              "truncated": {
+                "type": "boolean",
+                "description": "`true` when `text` stops short of the document. Ask again with `max_chars: 0` to take everything."
+              },
+              "preview": {
+                "type": "string",
+                "description": "Leading characters of the content. Present only when the body was truncated, so a caller can see the shape of what it did not get without re-reading the start of `text`."
+              }
+            },
+            "required": [
+              "text",
+              "chars",
+              "total_chars",
+              "truncated"
+            ],
+            "title": "Body",
+            "description": "The markdown, capped per `max_chars`."
+          },
+          "asset_count": {
+            "type": "integer",
+            "description": "Embedded images and objects the document carries. Their bytes are not here — call `document::extract-assets` for those — but the count says whether a deck's content is pictures rather than text, which markdown alone would not reveal."
+          },
+          "source": {
+            "type": "string",
+            "description": "Source label: the file name, or `<inline>` for an in-memory document."
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "description": "Wall-clock time for the conversion."
+          }
+        },
+        "required": [
+          "format",
+          "family",
+          "detected_from",
+          "body",
+          "asset_count",
+          "source",
+          "elapsed_ms"
+        ],
+        "title": "Converted"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "`Disk` is every file of the machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "document:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "document:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "document:Disk",
+          "place": {
+            "folder": "/"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "places": [
+    {
+      "name": "document:Disk",
+      "place": {
+        "folder": "/"
+      },
+      "access": "read"
+    }
+  ],
+  "life": {
+    "start": {
+      "effects": [
+        {
+          "kind": "read",
+          "name": "document:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "grade": "confirmed",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      }
+    }
+  },
+  "observes": [
+    "configuration::on-updated"
+  ]
+}

@@ -1,0 +1,121 @@
+// What the user chose for the monitor, and how it stands.
+
+const ANALYSIS_BUDGET = 1800000
+const JUDGE_PROVIDER = "typesafe"
+const JUDGE_TIMEOUT = 60000
+const MODEL_CONTEXT_BYTES = 196608
+const ASSETS_BYTES = 2097152
+const INVESTIGATION_MAX_TURNS = 1
+const INVESTIGATION_MAX_OUTPUT_TOKENS = 16384
+const INVESTIGATION_MAX_TOTAL_TOKENS = 200000
+/// With code to read, the analyst needs many steps.
+const INVESTIGATION_CODE_MAX_TURNS = 32
+const INVESTIGATION_CODE_MAX_TOTAL_TOKENS = 800000
+const RUN_CONCURRENCY = 8
+const MAX_ACTIVE_ANALYSES = 500
+const RETENTION = 2592000000
+const RETENTION_MAX_TERMINAL = 1000
+
+/// Choose the Harness model/provider the session monitor uses for investigations and enable or pause automatic observation. A new selection is checked against router::models::list; credentials stay in the providers and are never accepted here. An optional code_repository (an absolute directory on this host, normally the iii workers repository) lets the investigation read that code like a chat with the directory selected, with only read-only functions allowed (coder::search, coder::tree, coder::read-file, github::pr::list and engine::functions::info). An optional daily_cost_cap_usd pauses automatic observation for the rest of the UTC day once the known investigation cost reaches it (manual analyses are never refused, and replay spend is reported but not counted). Analyses already admitted keep the configuration they started with.
+export fn configure(
+  enabled: Bool,
+  model: MonitorModel,
+  /// Absolute path of the codebase directory the investigation reads and runs in (normally the iii workers repository, checked out on the monitor's host); absent means no code access.
+  code_repository: String?,
+  /// US dollars of known investigation cost per UTC day after which automatic observation admits nothing until the next day; absent means no cap. A manual `eval::analyze-session` is never refused by it.
+  daily_cost_cap_usd: Float?,
+): MonitorConfig throws EvalError misread (why) => Unreadable { why } {
+  const root = code_repository.map(p => p.trim()).filter(p => p != "")
+  check_choice(model, daily_cost_cap_usd)
+  const before = stored_config()
+  // Who only pauses or goes on needs neither the folder nor the router.
+  if root != None && before.then(c => c.code_repository) != root { check_directory(root.or("")) }
+  if before.map(c => c.model) != Some(model) { check_catalog(model) }
+  const t = now()
+  // Only going from paused to on moves the start, so that a change in between loses no turn that is waited for.
+  const since = if enabled { Some(before.filter(c => c.enabled).then(c => c.enabled_since).or(t)) } else { None }
+  const c = MonitorConfig { enabled, model, code_repository: root, daily_cost_cap_usd, revision: revision_of(enabled, model, root, daily_cost_cap_usd), updated_at: t, enabled_since: since }
+  keep(MONITOR, "config", c)
+  return c
+}
+fn check_choice(m: MonitorModel, cap: Float?) throws EvalError {
+  if m.model.trim() == "" || m.provider.trim() == "" { throw InvalidRequest { why: "model.model and model.provider must name a catalog model" } }
+  if m.provider_options.map(o => o.keys().any(k => k != m.provider)).or(false) { throw InvalidRequest { why: "model.provider_options may only hold the `${m.provider}` namespace" } }
+  if cap.map(x => !x.is_finite() || x <= 0.0).or(false) { throw InvalidRequest { why: "daily_cost_cap_usd must be a positive number of US dollars; omit it for no cap" } }
+}
+/// What is not chosen is left out, so that an older configuration keeps its revision.
+fn revision_of(enabled: Bool, m: MonitorModel, root: String?, cap: Float?): String {
+  const parts = [root.map(r => "\"code_repository\":${quoted(r)}"), cap.map(x => "\"daily_cost_cap_usd\":${float_text(x)}"), Some("\"enabled\":${enabled}"), Some("\"model\":${written(m)}")]
+  return "{${parts.compact().join(",")}}".sha256().hex()
+}
+fn check_catalog(m: MonitorModel) throws EvalError {
+  const catalog = ask("router::models::list", { provider: m.provider }) ?> {
+    Ok(j) => j
+    Err(e) => throw Dependency { why: "the model catalog is unavailable, so the selection was not saved: ${told(e)}" }
+  }
+  const entry = items_at(catalog, "models").find(x => text_at(x, "id") == Some(m.model) && text_at(x, "provider") == Some(m.provider)) ?> {
+    Some(x) => x
+    None => throw InvalidRequest { why: "${m.provider}/${m.model} is not in router::models::list" }
+  }
+  if m.thinking_level != None && seek(entry, "supports_thinking") != true { throw InvalidRequest { why: "${m.model} does not support a thinking level" } }
+  if m.thinking_level == Some(Xhigh) && seek(entry, "supports_xhigh") != true { throw InvalidRequest { why: "${m.model} does not support thinking_level xhigh" } }
+}
+
+/// Read the monitor configuration (null until configured), whether the harness::on-turn-completed observer is active, the latest rejection (capacity or daily cost cap), the day's known investigation cost against the cap with what one analysis has cost, and, with check_providers, whether the Jev triage provider answers.
+export fn monitor_state as "config"(
+  /// Also ask the triage provider whether it answers (`judge::models::list`).
+  check_providers: Bool = false,
+): MonitorStateResponse throws EvalError {
+  const error = observer_error()
+  const c = stored_config()
+  return {
+    config: Some(c), observer_bound: error == None, observer_error: error, last_rejection: last_rejection(),
+    triage: if check_providers { Some(triage_availability()) } else { None }, cost: cost_now(records(), c), limits: limits(),
+  }
+}
+fn limits(): MonitorLimits = {
+  analysis_budget_ms: ANALYSIS_BUDGET, judge_timeout_ms: JUDGE_TIMEOUT, model_context_bytes: MODEL_CONTEXT_BYTES, assets_bytes: ASSETS_BYTES,
+  investigation_max_turns: INVESTIGATION_MAX_TURNS, investigation_max_output_tokens: INVESTIGATION_MAX_OUTPUT_TOKENS, investigation_max_total_tokens: INVESTIGATION_MAX_TOTAL_TOKENS,
+  investigation_code_max_turns: INVESTIGATION_CODE_MAX_TURNS, investigation_code_max_total_tokens: INVESTIGATION_CODE_MAX_TOTAL_TOKENS,
+  queue_concurrency: RUN_CONCURRENCY, max_active_analyses: MAX_ACTIVE_ANALYSES, retention_days: RETENTION / DAY, retention_max_terminal: RETENTION_MAX_TERMINAL,
+}
+/// Why finished turns do not reach the monitor, and None when they do. The engine knows it.
+fn observer_error(): String? {
+  const rows = ask_engine("engine::observers::list", {}) ?> { Ok(j) => items_at(j, "observers"), Err(e) => { return Some("the harness::on-turn-completed observer could not be looked up: ${told(e)}") } }
+  const mine = rows.find(r => text_at(r, "function_id") == Some("harness::on-turn-completed") && text_at(r, "target/function_id") == Some("eval::on-turn-completed"))
+  return mine ?> { Some(r) => trouble_of(r), None => Some("the harness::on-turn-completed observer is not created yet") }
+}
+fn trouble_of(row: Json): String? {
+  const name = "the harness::on-turn-completed observer is"
+  const why = text_at(row, "reason/message").map(m => ": ${m} (${text_at(row, "reason/code").or("")})").or("")
+  return text_at(row, "state").or("") ?> {
+    "active" => None
+    "pending" => Some("${name} pending: the harness has not registered it")
+    s => Some("${name} ${s}${why}")
+  }
+}
+/// Listing the models costs nothing, and tells a missing key from a worker that is not there.
+fn triage_availability(): TriageAvailability {
+  const none = TriageAvailability { provider: JUDGE_PROVIDER, available: false, code: Some("unreachable"), models: [], checked_at: now() }
+  const reply = ask("judge::models::list", { provider: JUDGE_PROVIDER, timeout_ms: 5000 }) ?> { Ok(j) => j, Err(e) => { return none } }
+  return text_at(reply, "status") ?> {
+    Some("ok") => { ..none, available: true, code: None, models: items_at(reply, "models").map(m => text_at(m, "name")).compact() }
+    Some("error") => { ..none, code: text_at(reply, "code") }
+    _ => none
+  }
+}
+
+test "the choice of a model" {
+  const m = MonitorModel { model: "m", provider: "p" }
+  check_choice(m, None)
+  expect check_choice({ ..m, model: " " }, None) throws InvalidRequest
+  expect check_choice(m, Some(0.0)) throws InvalidRequest
+  let options: Map<String, Json> = map()
+  options.set("other", {})
+  expect check_choice({ ..m, provider_options: Some(options) }, None) throws InvalidRequest
+  expect revision_of(true, m, None, Some(5.0)) == "{\"daily_cost_cap_usd\":5.0,\"enabled\":true,\"model\":{\"model\":\"m\",\"provider\":\"p\"}}".sha256().hex()
+}
+test "what the engine says of the observer" {
+  expect trouble_of({ state: "active" }) == None
+  expect trouble_of({ state: "refused", reason: { code: "X", message: "no" } }) == Some("the harness::on-turn-completed observer is refused: no (X)")
+}

@@ -1,0 +1,207 @@
+// What a person decided, on its way to the harness: first the harness has it, then the record goes, and then it is told. A
+// crash between them leaves a record until the turn or the session is over, and never loses a decision.
+//
+// An allowed call runs on into the gate again. So its record is marked `approved` first, in one step against what was read,
+// and only who set the mark resumes the call, takes the mark away when that fails, and takes the record away after it.
+
+/// Releasing a call answers when the call is over. The harness ends one that takes too long, and this only outlasts it: a
+/// wait that ends first would put a running call back in the inbox.
+const RELEASE_WITHIN = 3600000
+/// For the one who settled a call to take its record away and say how it went.
+const SETTLE_GRACE = 1000
+
+enum ResolveDecision { ToRun "allow", ToRefuse "deny" }
+/// How far an `allow` on a `filesystem_access` pending record should apply. Ignored (logged) when the target record's `kind` is not `"filesystem_access"`. Defaults to `once` when omitted. For a call held in another namespace, `session` and `always` act as `once`.
+enum AccessDuration {
+  /// One-shot: trust the directory for just the released call.
+  Once "once"
+  /// Durable for the rest of the session (`harness::filesystem::grant`).
+  ForSession "session"
+  /// Durable for the session AND persisted to the `shell` deployment configuration (`fs.host_roots`), best-effort.
+  Always "always"
+}
+type ResolveResponse = {
+  /// false: unknown/already-resolved pending call.
+  resolved: Bool,
+  /// Passthrough from harness::function::resolve.
+  turn_resumed: Bool?,
+}
+fn not_ours(): ResolveResponse = ResolveResponse { resolved: false }
+type Decided = { session_id: String, call_id: String, decision: ResolveDecision, reason: String?, duration: AccessDuration?, namespace: String? }
+
+/// Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). Human/console-only.
+export fn resolve(
+  session_id: String,
+  function_call_id: String,
+  decision: ResolveDecision,
+  /// Surfaced to the model on deny.
+  reason: String?,
+  /// Only meaningful when the target record is `kind: "filesystem_access"` and `decision: "allow"`. Defaults to `once`.
+  access_duration: AccessDuration?,
+  /// The namespace the surface showed for this call. Required to allow a call held in another namespace.
+  namespace: String?,
+  ..
+): ResolveResponse throws GateError execution { in_order } {
+  check_id("session_id", session_id)?
+  check_id("function_call_id", function_call_id)?
+  const stored = stored_hold(session_id, function_call_id) ?> { Ok(v) => v, Err(e) => throw StateUnavailable { why: "pending record read failed: ${e.message}" } }
+  // Two decisions at once are no fault: the second finds nothing.
+  const r = record_in(stored) ?> { Some(r) => r, None => { return not_ours() } }
+  return settle(Decided { session_id, call_id: function_call_id, decision, reason, duration: access_duration, namespace }, r, stored)
+}
+
+fn settle(d: Decided, r: PendingApprovalRecord, stored: Json): ResolveResponse throws GateError execution { in_order } {
+  const allows = d.decision == ToRun
+  // A surface that does not show the namespace does not know what it allows.
+  if allows && !is_at_home(r.namespace, r.implicit_namespace) && d.namespace != r.namespace {
+    throw InvalidPayload { why: "${r.function_id} is held for namespace ${r.namespace.or("")}: allow it from a surface that shows the namespace" }
+  }
+  if d.duration != None && r.kind != OfFolder { log.warn("access_duration ignored: pending record is not filesystem_access", { session_id: d.session_id, function_call_id: d.call_id, function_id: r.function_id }) }
+  if allows && r.kind == OfFunction && is_approved(r) {
+    log.info("allow ignored: the record is already marked approved by another resolve", { session_id: d.session_id, function_call_id: d.call_id })
+    return not_ours()
+  }
+  // Nobody lifts the floor, and it may have come while the call waited.
+  const floor = if allows { floor_denial(in_use(), Target { id: r.function_id, namespace: r.namespace, implicit: r.implicit_namespace }).map(why => floor_envelope(why, r)) } else { None }
+  const order = floor ?> { Some(envelope) => delivery(d, r, envelope), None => order_for(d, r) }
+  const marks = allows && floor == None && r.kind == OfFunction
+  const mark: Json = { approved: true }
+  const marked = mark.over(stored)
+  if marks {
+    const ours = swap_hold(d.session_id, d.call_id, stored, marked) ?> { Ok(ours) => ours, Err(e) => throw StateUnavailable { why: "pending record approval mark failed: ${e.message}" } }
+    if !ours { return not_ours() }
+  }
+  const reply: Json = call("harness::function::resolve", order) with { timeout: RELEASE_WITHIN } ?> {
+    Ok(v) => v
+    Err(e) => {
+      if marks { unmark(d, marked, stored) }
+      throw HarnessUnavailable { why: "harness::function::resolve failed: ${failed(e.code, e.message)}" }
+    }
+  }
+  const turn_resumed = reply.get("turn_resumed").then(t => t.bool())
+  // Two that both met the floor: the harness took the first.
+  if floor != None && reply.get("resolved") == Some(false) {
+    sleep(SETTLE_GRACE)
+    clear_settled(d, r)
+    return { resolved: false, turn_resumed }
+  }
+  finish(d, r, floor)
+  return { resolved: true, turn_resumed }
+}
+
+/// Takes the record away and tells of it. The call is settled by now, so nothing here is an error for who decided: they
+/// might do it again.
+fn finish(d: Decided, r: PendingApprovalRecord, floor: DenialEnvelope?) execution { in_order } {
+  // While it ran, the call can have come to wait for another thing, such as a folder. That is not this one's to take away.
+  hold_of(d.session_id, d.call_id) ?> {
+    Ok(Some(next)) if !is_same_hold(next, r) => { log.info("approved call transitioned to a follow-up approval", { session_id: d.session_id, function_call_id: d.call_id, next_pending_at: next.pending_at }); return }
+    Ok(_) => {}
+    Err(e) => { log.warn("pending record verification failed after resolve; preserving it for retry or purge", { session_id: d.session_id, function_call_id: d.call_id, error: e.message }); return }
+  }
+  const taken = take_hold(d.session_id, d.call_id) ?> { Ok(taken) => taken, Err(e) => { log.warn("pending record delete failed after resolve; retry or purge will collect it", { session_id: d.session_id, function_call_id: d.call_id, error: e.message }); return } }
+  taken ?> {
+    Some(t) => floor ?> {
+      Some(envelope) => tell_resolved(t, WasDenied, Some(envelope.reason))
+      None => if d.decision == ToRun { tell_resolved(t, WasAllowed, None) } else { tell_resolved(t, WasDenied, d.reason) }
+    }
+    // Somebody else took it, and told of it.
+    None => {}
+  }
+}
+/// Whether it is the same hold, marked or not.
+fn is_same_hold(a: PendingApprovalRecord, b: PendingApprovalRecord): Bool = PendingApprovalRecord { ..a, approved: None } == PendingApprovalRecord { ..b, approved: None }
+/// The harness had settled the call already, and how is not known here. What is left of its record goes, in one step from
+/// what was read: one that came since stays. The `null` stays too, since a delete could hit such a later one.
+fn clear_settled(d: Decided, r: PendingApprovalRecord) execution { in_order } {
+  const stored = stored_hold(d.session_id, d.call_id) ?> { Ok(v) => v, Err(e) => { log.warn("pending record read failed after a settled refusal; a retry or purge will collect it", { session_id: d.session_id, function_call_id: d.call_id, error: e.message }); return } }
+  const left = record_in(stored) ?> { Some(left) => left, None => { return } }
+  if is_approved(left) || !is_same_hold(left, r) { return }
+  swap_hold(d.session_id, d.call_id, stored, null) ?> {
+    Ok(ours) => { if ours { tell_resolved(left, WasAborted, None) } }
+    Err(e) => log.warn("pending record removal failed after a settled refusal; a retry or purge will collect it", { session_id: d.session_id, function_call_id: d.call_id, error: e.message })
+  }
+}
+/// The call did not go on, so it waits again. If the mark stays, a deny or the end of the turn settles the record.
+fn unmark(d: Decided, marked: Json, stored: Json) {
+  swap_hold(d.session_id, d.call_id, marked, stored) ?> {
+    Ok(ours) => { if !ours { log.info("approval mark left as is: the record was settled or replaced meanwhile", { session_id: d.session_id, function_call_id: d.call_id }) } }
+    Err(e) => log.warn("approval mark removal failed after a failed resume", { session_id: d.session_id, function_call_id: d.call_id, error: e.message })
+  }
+}
+
+// ── what the harness is told
+
+type Order = {
+  session_id: String,
+  turn_id: String,
+  function_call_id: String,
+  action: String,
+  fs_scope: { grants: String[] }?,
+  is_error: Bool?,
+  content: TextBlock[]?,
+  details: DenialEnvelope?,
+}
+/// `folder`: for this one call.
+fn execution_(d: Decided, r: PendingApprovalRecord, folder: String?): Order = Order { session_id: d.session_id, turn_id: r.turn_id, function_call_id: d.call_id, action: "execute", fs_scope: folder.map(f => ({ grants: [f] })) }
+fn delivery(d: Decided, r: PendingApprovalRecord, e: DenialEnvelope): Order =
+  Order { session_id: d.session_id, turn_id: r.turn_id, function_call_id: d.call_id, action: "deliver", is_error: Some(true), content: Some([TextBlock { type: "text", text: e.reason }]), details: Some(e) }
+
+fn order_for(d: Decided, r: PendingApprovalRecord): Order execution { in_order } {
+  const root = if r.kind == OfFolder { r.access_request.map(a => a.requested_root) } else { None }
+  if d.decision == ToRun {
+    if r.kind == OfFolder && root == None { log.warn("filesystem_access record missing access_request; releasing without fs_scope.grants", { function_call_id: d.call_id }) }
+    return execution_(d, r, root.then(f => only_for_this_call(d, r, f)))
+  }
+  root ?> {
+    Some(f) => { deny_folder(d.session_id, f) ?> { Ok(_) => {}, Err(e) => log.warn("denied-memory write failed; filesystem-access-watch may re-ask for this root again", { session_id: d.session_id, requested_root: f, error: e.message }) } }
+    None => {}
+  }
+  const given = d.reason.filter(x => x != "")
+  return delivery(d, r, user_envelope(if given == None { root.map(f => "user denied filesystem access to ${f}") } else { given }, r))
+}
+/// Grants the folder for as long as the person said. Answers it when it goes along with this call only, which it does too
+/// when the longer grant failed: the person said yes.
+fn only_for_this_call(d: Decided, r: PendingApprovalRecord, root: String): String? execution { in_order } {
+  const asked = d.duration.or(Once)
+  if asked == Once { return Some(root) }
+  // A grant knows no namespace: it would open the folder here, for a call that runs elsewhere.
+  if !is_at_home(r.namespace, r.implicit_namespace) {
+    log.info("filesystem grant for a call held in another namespace lasts one call", { function_id: r.function_id, namespace: r.namespace, implicit_namespace: r.implicit_namespace })
+    return Some(root)
+  }
+  const granted_ = call("harness::filesystem::grant", { session_id: d.session_id, root }) ?> {
+    Ok(_) => true
+    Err(e) => { log.warn("harness::filesystem::grant failed; falling back to once-style fs_scope.grants for this release", { session_id: d.session_id, requested_root: root, error: "${e}" }); false }
+  }
+  if asked == Always { keep_host_root(root) ?> { Ok(_) => {}, Err(e) => log.warn("best-effort shell fs.host_roots persist failed; the session-scoped grant (if any) still applies", { requested_root: root, error: e.message }) } }
+  return if granted_ { None } else { Some(root) }
+}
+
+/// Adds the folder to the IDE worker's own settings. That worker says which entry is its own, and nobody guesses another.
+/// One at a time: the configuration worker would let the later of two writes win.
+fn keep_host_root(root: String): Unit throws Down execution { in_order } {
+  using t = turn("host_roots") then t.give()
+  const identity = call("ide::configuration-id", {}) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => throw Down { why: failed(e.code, e.message) } }
+  const id = identity.get("id").then(i => i.string()).filter(i => i.trim() != "") ?> { Some(id) => id, None => throw Down { why: "IDE returned an invalid configuration identity" } }
+  const held = call("configuration::get", { id, raw: true }) with { namespace: "default" } ?> { Ok(v) => v.get("value").or(null), Err(e) => throw Down { why: failed(e.code, e.message) } }
+  if !is_object(held) { throw Down { why: "IDE configuration is not an object; refusing to replace it" } }
+  call("configuration::set", { id, value: with_host_root(held, root) }) with { namespace: "default" } ?> { Ok(_) => {}, Err(e) => throw Down { why: failed(e.code, e.message) } }
+}
+fn with_host_root(value: Json, root: String): Json {
+  const nothing: Json = {}
+  const fs = value.get("fs").filter(f => is_object(f)).or(nothing)
+  const roots = fs.get("host_roots").or(null).items()
+  const host_roots = if roots.any(r => r.string() == Some(root)) { roots } else { roots.concat([root]) }
+  const inner: Json = { host_roots }
+  const outer: Json = { fs: inner.over(fs) }
+  return outer.over(value)
+}
+
+test "a folder is added once, and the rest stays" {
+  const held: Json = { a: 1, fs: { jail: true, host_roots: ["/x"] } }
+  const want: Json = { a: 1, fs: { jail: true, host_roots: ["/x", "/y"] } }
+  expect with_host_root(held, "/y") == want && with_host_root(want, "/y") == want
+  const empty: Json = { fs: 5 }
+  const first: Json = { fs: { host_roots: ["/y"] } }
+  expect with_host_root(empty, "/y") == first
+}

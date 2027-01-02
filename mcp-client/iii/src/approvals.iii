@@ -1,0 +1,81 @@
+// Which entries an operator approved. Without that an entry reaches nothing: whoever can change the configuration could
+// have this worker run a program, or send a secret somewhere.
+
+const APPROVALS = "MCP_CLIENT_APPROVALS"
+const APPROVALS_REF = "secret://MCP_CLIENT_APPROVALS"
+const SAVE_TRIES = 8
+
+/// `text`: as it is in the vault, to tell a change of our own from one of somebody else.
+type Approvals = { approved: Map<String, String>, text: String? }
+resource Known = memory<Approvals>() aside
+/// What is approved before its entry is in the configuration.
+resource Pending = memory<String>() aside
+
+fn approvals_in(text: String): Map<String, String> {
+  const none: Map<String, String> = map()
+  const v = json_in(text).filter(v => v.get("version") == Some(1)) ?> { Some(v) => v, None => { return none } }
+  const all = v.get("approved").then(a => fields(a)) ?> { Some(a) => a, None => { return none } }
+  return if all.values().any(f => f.string() == None) { none } else { all.map_values(f => f.string().or("")) }
+}
+fn approvals_text(all: Map<String, String>): String {
+  const whole: Json = { version: 1, approved: all }
+  return in_one_order(whole).text()
+}
+fn is_fingerprint(s: String): Bool = s.matches("^[0-9a-f]{64}$")
+fn is_approved(key: String, print_: String): Bool = Known.get("").then(k => k.approved.get(key)) == Some(print_)
+
+enum ApprovalError { ApprovalError { why: String } says "${why}" }
+fn load_approvals() throws VaultError {
+  using t = turn("approvals") then t.give()
+  load_held()
+}
+fn load_held() throws VaultError {
+  if Known.get("") != None { return }
+  const text = resolve_if_set(APPROVALS_REF)?
+  Known.set("", { approved: text.map(t => approvals_in(t)).or(map()), text })
+}
+fn approve_it(key: String, print_: String) throws ApprovalError {
+  using t = turn("approvals") then t.give()
+  load_held() ?> { Ok(_) => {}, Err(e) => throw ApprovalError { why: vault_trouble(APPROVALS_REF, e.code, e.message).message } }
+  let all = Known.get("").map(k => k.approved).or(map())
+  if all.get(key) == Some(print_) { return }
+  all.set(key, print_)
+  save_approvals(all)
+}
+fn forget_approval(key: String) throws ApprovalError {
+  using t = turn("approvals") then t.give()
+  load_held() ?> { Ok(_) => {}, Err(e) => throw ApprovalError { why: vault_trouble(APPROVALS_REF, e.code, e.message).message } }
+  let all = Known.get("").map(k => k.approved).or(map())
+  if !all.has(key) { return }
+  all.delete(key)
+  save_approvals(all)
+}
+fn save_approvals(all: Map<String, String>) throws ApprovalError {
+  const text = approvals_text(all)
+  for _ in 0..SAVE_TRIES {
+    const expected = resolve_if_set(APPROVALS_REF) ?> { Ok(t) => t, Err(e) => throw ApprovalError { why: vault_trouble(APPROVALS_REF, e.code, e.message).message } }
+    const done = swap(APPROVALS, expected, text) ?> { Ok(d) => d, Err(e) => throw ApprovalError { why: "saving the approval failed: ${vault_trouble(APPROVALS_REF, e.code, e.message).message}" } }
+    if done { Known.set("", { approved: all, text: Some(text) }); return }
+  }
+  throw ApprovalError { why: "approvals changed while saving, try again" }
+}
+/// The secret was changed. True when it was somebody else, and then nothing is approved any more.
+fn approvals_changed(): Bool {
+  using t = turn("approvals") then t.give()
+  const before = Known.get("")
+  const text = resolve_if_set(APPROVALS_REF) ?> {
+    Ok(t) => { if before.map(b => b.text == t).or(false) { return false }; t }
+    Err(_) => before.then(b => b.text)
+  }
+  Known.set("", { approved: map(), text })
+  log.warn("`${APPROVALS}` was changed by someone other than mcp-client: every MCP server is unapproved until an operator approves it again")
+  return true
+}
+
+test "what is approved is read only as this worker wrote it" {
+  let all: Map<String, String> = map()
+  all.set("b", "2")
+  all.set("a", "1")
+  expect approvals_text(all) == "{\"approved\":{\"a\":\"1\",\"b\":\"2\"},\"version\":1}" && approvals_in(approvals_text(all)) == all
+  for bad in ["", "{}", "{\"version\":2,\"approved\":{\"a\":\"1\"}}", "{\"version\":1,\"approved\":{\"a\":1}}"] { expect approvals_in(bad).len() == 0 }
+}

@@ -1,0 +1,159 @@
+// What runs by itself: what the engine tells comes in, is queued, and becomes a group; the store is kept clean; what never rang is caught
+// up with. The observers are always there, and each looks at the settings when it is called.
+
+type TraceActivity = { trace_ids: String[]?, .. }
+type StoredLog = {
+  timestamp_unix_nano: Int?, observed_timestamp_unix_nano: Int?, severity_number: Int?, severity_text: String?, body: String?, attributes: Map<String, Json>?, trace_id: String?, span_id: String?,
+  resource: Map<String, Json>?, service_name: String?, instrumentation_scope_name: String?, instrumentation_scope_version: String?, ..
+}
+type QueuedResponse = {
+  queued: Int,
+  /// Ticks for this worker's own traces, dropped before the queue.
+  phantom_dropped: Int,
+}
+const NOTHING_QUEUED = QueuedResponse { queued: 0, phantom_dropped: 0 }
+observability::on-span ~> on_trace_activity
+observability::on-log ~> (l: StoredLog) if l.severity_number.or(0) >= 17 => { on_log(Some(l)) }
+harness::on-turn-completed ~> on_turn_completed
+cron::on-tick { expression: "0 * * * * *" } ~> () => { prune_when_due() }
+
+/// Internal observer of observability::on-span; reads the tick's traces in one call and queues those that hold an error.
+export fn on_trace_activity as "on-trace-activity"(output: TraceActivity?, ..): QueuedResponse metadata { internal: true, trace_hidden: true } {
+  const c = settings()
+  if !c.enabled || !c.sources.trace.enabled { return NOTHING_QUEUED }
+  if !is_ready() { add_up("dropped_not_ready"); return NOTHING_QUEUED }
+  const wanted = wanted_of(output.then(o => o.trace_ids).or([]))
+  const queued = queue_traces(wanted.trace_ids)
+  plan_drain()
+  return { queued, phantom_dropped: wanted.own }
+}
+fn queue_traces(ids: String[]): Int {
+  let queued = 0
+  for trace_id in ids { if hand(TraceJob { trace_id }) { queued = queued + 1 } }
+  return queued
+}
+/// What a read leaves behind would wait for the next tick, which may never come once all is quiet. One planned read at a time.
+fn plan_drain() {
+  if backlog_due().is_none() || counted("drain_planned") == 1 { return }
+  Counts.set("drain_planned", 1)
+  drain_later() with { wait: false }
+}
+fn drain_later() {
+  while true {
+    const due = backlog_due() ?> { Some(d) => d, None => { break } }
+    sleep(max(due - uptime(), TICK_DELAY))
+    if is_ready() { queue_traces(wanted_of([]).trace_ids) }
+  }
+  Counts.set("drain_planned", 0)
+}
+
+/// Internal observer of observability::on-log, filtered to ERROR records and above.
+export fn on_log as "on-log"(output: StoredLog?, ..): QueuedResponse metadata { internal: true, trace_hidden: true } {
+  const c = settings()
+  if !c.enabled || !c.sources.log.enabled { return NOTHING_QUEUED }
+  if !is_ready() { add_up("dropped_not_ready"); return NOTHING_QUEUED }
+  const said: Json = output ?> { Some(l) => l, None => empty() }
+  return { queued: if hand(LogJob { trace_id: output.then(l => filled(l.trace_id)).or("-"), log: said }) { 1 } else { 0 }, phantom_dropped: 0 }
+}
+
+/// Internal durable queue step: reads one trace or log and records what failed.
+export fn ingest(
+  /// `trace`, `log`, `settle` or `promote`.
+  kind: String,
+  /// The queue goes by it.
+  trace_id: String,
+  log: Json?,
+  occurrence_id: String?,
+): { recorded: Int, deduped: Int } metadata { internal: true, trace_hidden: true } throws Refusal {
+  const job = job_of(kind, trace_id, log, occurrence_id) ?> { Some(j) => j, None => throw InvalidRequest { why: "no such job" } }
+  const r = take_job(job)?
+  one_less_queued()
+  for c in r.changes {
+    const op: GroupChangedOp = if c.created { Created } else if c.reason.is_some() { Status } else { Occurrence }
+    tell_group({ op, group_id: c.group_id, status: c.status, occurrence_count: count_of_group(c.group_id), reason: c.reason })
+  }
+  for j in r.follow_up { hand(j) }
+  return { recorded: r.recorded, deduped: r.deduped }
+}
+fn job_of(kind: String, trace_id: String, log_said: Json?, occurrence_id: String?): Job? = kind ?> {
+  "trace" => Some(TraceJob { trace_id })
+  "log" => Some(LogJob { trace_id, log: log_said.or(null) })
+  "settle" => Some(SettleJob { trace_id })
+  "promote" => occurrence_id.map(o => Job.PromoteJob { trace_id, occurrence_id: o })
+  _ => None
+}
+
+/// Internal doorbell for a finished investigation turn; the status is re-read rather than trusted.
+export fn on_turn_completed as "on-turn-completed"(output: TurnCompletedEvent?, ..): DoorbellResponse metadata { internal: true, trace_hidden: true } throws Refusal {
+  if !settings().enabled { return { handled: false } }
+  const news = on_turn_end(output.then(o => o.session_id).or(""))?
+  broadcast(news.or([]))
+  return { handled: news.is_some() }
+}
+
+/// Internal daily prune of buckets and archived groups.
+export fn on_schedule as "on-schedule"(): Pruned metadata { internal: true, trace_hidden: true } throws Refusal = prune(settings(), now())?
+/// The next time of `retention.cron`. An observer can't take its schedule from the settings, so it is looked at each minute, and `cron`
+/// says when the next time is.
+type NextPrune = { expression: String, at: Int? }
+resource Plan = memory<NextPrune>() aside
+fn prune_when_due() {
+  const c = settings()
+  if !c.enabled || !is_ready() { return }
+  const known = Plan.get("").filter(p => p.expression == c.retention.cron)
+  if known.then(p => p.at).map(at => at > now()).or(false) { return }
+  if known.then(p => p.at).is_some() { on_schedule() ?> { Ok(_) => {}, Err(e) => log.warn("the daily prune failed", { error: e.message }) } }
+  const at = ask_mesh("cron::schedules::preview", { expression: c.retention.cron, count: 1 }) ?> { Ok(a) => items_of(a, "fires").first().then(f => f.int()), Err(e) => { log.warn("could not read when the daily prune is", { error: e.message }); None } }
+  Plan.set("", { expression: c.retention.cron, at })
+}
+
+/// The functions are there first, and then the store and the queue are claimed. One that is not up yet is usual while everything starts, so
+/// this tries for ever.
+fn start() {
+  first_settings()
+  hold_database()
+  show_screens()
+  spawn keep_going()
+  spawn keep_promoting()
+  spawn keep_handing_over()
+  spawn keep_triaging()
+  spawn keep_telling()
+  log.info("sentinel ready; ingest opens when the store and queue answer", { config_id: config_id() })
+}
+fn claim() {
+  let told = false
+  while true {
+    const why = migrate() ?> { Ok(_) => { break }, Err(e) => e.message }
+    if !told { log.warn("the sentinel store is not reachable yet; ingest stays closed", { error: why }) }
+    told = true
+    sleep(1000)
+  }
+  told = false
+  while true {
+    const why = define_queue() ?> { Ok(_) => { break }, Err(e) => e.message }
+    if !told { log.warn("the ingest queue is not defined yet", { error: why }) }
+    told = true
+    sleep(1000)
+  }
+  Counts.set("ready", 1)
+  log.info("sentinel ingest is open", { schema_version: SCHEMA_VERSION })
+}
+fn keep_going() {
+  claim()
+  keep_clean() with { wait: false }
+  while true {
+    const c = settings()
+    watch(c.enabled && c.sources.trace.enabled, c.enabled && c.sources.log.enabled)
+    broadcast(catch_up())
+    sleep(30000)
+  }
+}
+/// Hands over the logs whose wait for a span is over. Each stays due until it is a group, so one that the queue doesn't take now is found
+/// again.
+fn keep_promoting() {
+  while true {
+    if !is_ready() { sleep(500); continue }
+    const due = next_due_logs(100) ?> { Ok(d) => d, Err(e) => { log.warn("could not read the parked logs", { error: e.message }); sleep(500); continue } }
+    for p in due { hand(PromoteJob { trace_id: p.trace_id.or("-"), occurrence_id: p.id }) }
+  }
+}

@@ -1,0 +1,134 @@
+// Somebody talks with a model. The provider is always named: what is said goes to its service and is paid by the minute, and a person
+// agreed to that one. The router passes the two streams on and reads neither.
+
+const TALK_PATIENCE = 3660000
+const TALK_OPTIONS_PATIENCE = 15000
+
+/// One end of a stream, which only goes on to somebody else.
+type Ref = { channel_id: String, access_key: String, direction: Direction, .. }
+enum Direction { Reads "read", Writes "write" }
+
+enum TalkRole {
+  /// Context from the application.
+  Developer "developer"
+  User "user"
+  Assistant "assistant"
+}
+/// One message of what a talk knows when it starts.
+type TalkMessage = { role: TalkRole, text: String, .. }
+
+/// Somebody talks with a model that hears and speaks at once, through provider::<id>::talk: {provider, model?, voice?, instructions, history?, sample_rate?, input, output}. input is a stream of mono pcm16 and messages to read, output one of the voice and events to write; the reply comes when it ends. The service is paid by the minute, silence too.
+export fn talk(
+  /// Who talks: a provider of `router::talk::options`. It has no default.
+  provider: String,
+  /// One of the provider's `models`; its own choice when omitted.
+  model: String?,
+  /// One of the provider's `voices`; its own choice when omitted.
+  voice: String?,
+  /// How the model behaves, for the whole talk.
+  instructions: String,
+  /// What it knows when it starts, oldest first.
+  history: TalkMessage[] = [],
+  /// Samples a second of the sound, both ways: 24000 when omitted.
+  sample_rate: Count?,
+  /// A stream to read. Bytes: what the person says, mono 16-bit little-endian PCM. Messages: `{type: "tell", id, how: "answer" | "progress" | "instruct", for?, text}` (`answer` is spoken, `progress` only known, `for` is the `id` of an `asks`), `{type: "mute"}` and `{type: "unmute"}`. Its end ends the talk.
+  input: Ref,
+  /// A stream to write. Bytes: the voice, as the input's. Messages: `{type: "started", expires_at?}`, `{type: "heard" | "spoken", text, start_ms?, end_ms?}`, `{type: "asks", id}` (it needs something looked up or done), `{type: "told", id}`, `{type: "usage", seconds, context?}` and `{type: "note", code, message}`. A reader that leaves ends the talk.
+  output: Ref,
+  ..
+): {
+  provider: String,
+  model: String,
+  /// Seconds billed, as the service counts them.
+  seconds: Float,
+  /// `close_requested`, `expired`, `content`, `remote_hangup` or `connection_lost`.
+  reason: String,
+  /// The service said that the talk closed: `seconds` is final.
+  confirmed: Bool,
+} metadata { internal: true } throws RouterError {
+  const p = talker(provider)
+  const said = call("provider::${p}::talk", { model, voice, instructions, history, sample_rate, input, output }) with { timeout: TALK_PATIENCE } ?> {
+    Ok(v) => v
+    Err(e) if is_missing(e.code) => throw Plain { why: no_talk(p) }
+    Err(e) => throw e
+  }
+  const t = said.read<TalkEnd>() ?> { Some(t) => t, None => throw unreadable("provider::${p}::talk answered something else", said.misread<TalkEnd>()) }
+  return { provider: p, model: t.model, seconds: t.seconds, reason: t.reason, confirmed: t.confirmed.or(false) }
+}
+type TalkEnd = { model: String, seconds: Float, reason: String, confirmed: Bool?, .. }
+/// The id is a part of the name of a function, and nothing else may come in there.
+fn talker(id: String): String throws RouterError {
+  const p = id.trim()
+  if !p.matches(r"^[A-Za-z0-9_-]+$") { throw InvalidRequest { why: "provider must be the id of one that talks (router::talk::options)" } }
+  return p
+}
+fn no_talk(p: String): String = "router/no_speech_provider: provider \"${p}\" does not talk; router::talk::options names those that do"
+
+enum TalkState {
+  Ready_ "ready"
+  NoKey "no_key"
+  KeyRefused "key_refused"
+  /// The key works and does not have the model.
+  NoModel "no_model"
+  /// Nobody said: the service or the provider did not answer.
+  Unknown "unknown"
+}
+type TalkModel = {
+  id: String,
+  name: String,
+  /// Of a minute that the talk is open, silence included, in US dollars.
+  usd_per_minute: Float?,
+  ..
+}
+type TalkVoice = {
+  id: String,
+  name: String,
+  /// BCP-47.
+  language: String,
+  /// `feminine` or `masculine`.
+  gender: String?,
+  ..
+}
+type TalkProvider = {
+  provider: String,
+  /// Whose service it is, for a person: `OpenAI`.
+  name: String,
+  state: TalkState,
+  /// The service's words, when it refused.
+  detail: String?,
+  /// The name of the secret the key is kept under, never the key.
+  key_name: String?,
+  /// What talks when none is named, and the voice.
+  model: String,
+  models: TalkModel[],
+  voice: String,
+  voices: TalkVoice[],
+}
+type TalkReply = { name: String, state: String, detail: String?, key_name: String?, model: String, models: TalkModel[], voice: String, voices: TalkVoice[], .. }
+
+/// List the providers router::talk can use, whether each can start now (its key is there and has the model), and its models with their price a minute and its voices. Costs nothing.
+export fn talk_options as "talk::options"(
+  /// Only this provider; every one that talks when omitted.
+  provider: String?,
+  /// The model to look for with the provider's key; its own when omitted.
+  model: String?,
+  ..
+): {
+  /// By id. Empty: this engine has none.
+  providers: TalkProvider[],
+} metadata { internal: true } throws RouterError {
+  const only = provider ?> { Some(p) => Some(talker(p)), None => None }
+  const all = with_surface(provider_functions(), "talk").filter(p => only.map(o => o == p).or(true))
+  return { providers: all.at_once(p => options_of(p, model)) }
+}
+/// Who chose one that says nothing still sees that one, and that it is the one that fails.
+fn options_of(p: String, model: String?): TalkProvider {
+  const said = call("provider::${p}::talk_options", { model }) with { timeout: TALK_OPTIONS_PATIENCE } ?> {
+    Ok(v) => v
+    Err(e) => { return silent(p, if is_missing(e.code) { "handler error: ${no_talk(p)}" } else { in_words({ code: e.code, message: e.message }) }) }
+  }
+  const o = said.read<TalkReply>() ?> { Some(o) => o, None => { return silent(p, "handler error: router/bad_provider_response: provider::${p}::talk_options answered something else: ${said.misread<TalkReply>().or("it does not fit")}") } }
+  const state: Json = o.state
+  return { provider: p, name: o.name, state: state.read<TalkState>().or(Unknown), detail: o.detail, key_name: o.key_name, model: o.model, models: o.models, voice: o.voice, voices: o.voices }
+}
+fn silent(p: String, why: String): TalkProvider = { provider: p, name: p, state: Unknown, detail: Some(why), model: "", models: [], voice: "", voices: [] }

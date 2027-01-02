@@ -1,0 +1,600 @@
+// What other workers and people call.
+
+const MOST_IDS = 300
+const MOST_WAITING = 200
+/// How deep a job's data can be nested. The store file, the delivery and the replies each put a few levels around it, and
+/// their readers take 127.
+const MOST_DEPTH = 122
+const NO_DEAD_LETTERS = "RedisAdapter does not support DLQ operations (pub/sub only)"
+
+fn transport_name(): String = if over_redis() { "redis" } else { "builtin" }
+fn must(ok: Bool, why: String): Unit throws QueueError { if !ok { throw handler_error(why) } }
+fn check_depth(depth: Int): Unit throws QueueError { must(depth <= MOST_DEPTH, "data is nested ${depth} levels deep; a job takes at most ${MOST_DEPTH}") }
+
+// Sending.
+
+/// Publishes to a topic. One that is only a named queue is refused: nobody would ever get the message.
+fn publish_to(topic: String, data: Json): Unit throws QueueError {
+  must(topic != "", "Topic is not set")
+  if is_only_a_queue(topic) { throw not_a_topic(topic) }
+  check_depth(data.depth())
+  if over_redis() { publish_over_redis(topic, data) } else { fan_out(topic, data) }
+}
+/// What is published to a named queue runs nothing.
+fn not_a_topic(name: String): QueueError = handler_error("'${name}' is a named queue, not a topic: a message published to it names no function to run. Call the function itself, through the queue: CallAction.Enqueue({ queue: '${name}' })")
+
+/// Send a message to everyone who listens to a topic. Writes: each listener is called. A named queue is no topic: it is refused. Wait for the answer: when the caller leaves before, the message may not be stored. iii::durable::publish stores it. Data is nested at most 122 levels
+export fn publish(
+  /// Topic to publish to. `queue` is accepted for the migration worker API.
+  topic: String also "queue",
+  data: Json,
+) metadata { title: "Send a message to a topic" } {
+  refuse_steps("queue::publish")
+  if rules_of(topic) != None { throw not_a_topic(topic) }
+  publish_to(topic, data)
+}
+fn durable_publish(topic: String also "queue", data: Json) { publish_to(topic, data) }
+
+/// What the engine sends for a call through a queue.
+type Receipt = { messageReceiptId: String }
+fn enqueue(queue: String, function_id: String, data: Json, messageReceiptId: String, namespace: String?, traceparent: String?, baggage: String?): Receipt throws QueueError {
+  const name = queue.trim()
+  must(name != "", "queue is required")
+  must(function_id.trim() != "", "function_id is required")
+  must(messageReceiptId.trim() != "", "messageReceiptId is required")
+  check_depth(data.depth())
+  const r = rules_of(name) ?> { Some(r) => r, None => throw handler_error("queue '${name}' is not defined; call queue::define before enqueueing") }
+  const priority = r.priority_field.then(f => data.get(f)).then(p => p.int()).filter(p => p >= 0 && p <= 255)
+  const envelope: Json = {
+    function_id, data, message_id: messageReceiptId, max_retries: r.max_retries, backoff_ms: r.backoff_ms,
+    traceparent: traceparent.map(t => json_text(t)).or(null), baggage: baggage.map(t => json_text(t)).or(null),
+    namespace: namespace.map(t => json_text(t)).or(null), priority: priority.map(p => json_int(p)).or(null),
+  }
+  store(name, envelope, ThisWorker) ?> { Ok(_) => {}, Err(e) => throw handler_error("enqueue to '${name}' failed: ${e.message}") }
+  note_asked(name, function_id)
+  serve(name) with { wait: false }
+  return Receipt { messageReceiptId }
+}
+fn json_text(s: String): Json = s
+fn json_int(n: Int): Json = n
+
+/// Set the rules of a named queue: how often it tries, how long it waits, how many run at a time. Writes; a field left out goes back to its default
+export fn define(queue: String, config: QueueRules?): { queue: String, changed: Bool } metadata { title: "Set the rules of a queue" } {
+  const name = queue.trim()
+  const rules = whole(config.or(QueueRules {}))
+  fault_of(rules, name) ?> { Some(why) => throw handler_error(why), None => {} }
+  using t = turn("define") then t.give()
+  const held = call("configuration::get", { id: "queue" }) with { timeout: 5000 } ?> { Ok(v) => v.get("value").or(null), Err(e) => throw handler_error("cannot read queue configuration: ${e.message}") }
+  const defined: Json = held.get("queue_configs").or(null) ?> { Null => { const none: Json = {}; none }, all => all }
+  const before = defined.get(name).then(r => r.read<QueueRules>()).map(r => whole(r))
+  if before != rules_of(name) { throw handler_error("queue configuration is still being applied; retry queue::define") }
+  if before == Some(rules) { return { queue: name, changed: false } }
+  if over_redis() { throw handler_error("cannot define queue '${name}': ${NO_QUEUES_OVER_REDIS}") }
+  const one: Map<String, Json> = [{ name, rules: json_rules(rules) }].key_by(x => x.name).map_values(x => x.rules)
+  const all: Json = one
+  const next: Json = { queue_configs: all.over(defined) }
+  call("configuration::set", { id: "queue", value: if held == null { next } else { next.over(held) } }) with { timeout: 5000 } ?> { Ok(_) => {}, Err(e) => throw handler_error("cannot persist queue '${name}' definition: ${e.message}") }
+  // The settings of this worker follow by themselves.
+  const until = now() + 5000
+  while rules_of(name) != Some(rules) && now() < until { sleep(10) }
+  serve(name) with { wait: false }
+  return { queue: name, changed: true }
+}
+fn json_rules(r: QueueRules): Json = r
+
+// Dead letters.
+
+enum Scope {
+  /// The queues of whoever listens to it now: the older ids.
+  Listened
+  /// Those, and what the store still holds for subscribers that are gone.
+  All
+}
+/// The queues of the store that a call by this name reaches, in the order in which they are looked at.
+fn places(scope: Scope, topic: String): String[] {
+  const here = store_queues(topic)
+  return if scope == All { here.concat(left_behind().filter(l => l.topic == topic && l.queue != topic).map(l => l.queue)) } else { here }
+}
+fn needs_dead_letters(): Unit throws QueueError { must(!over_redis(), NO_DEAD_LETTERS) }
+
+type Redriven = { queue: String, redriven: Int }
+fn redrive_in(scope: Scope, queue: String): Redriven throws QueueError {
+  must(queue != "", "Queue name is required")
+  needs_dead_letters()
+  let redriven = 0
+  for q in places(scope, queue) {
+    redriven += redrive_all(q) ?> { Ok(n) => n, Err(e) => throw handler_error(e.message) }
+    serve(q) with { wait: false }
+  }
+  return Redriven { queue, redriven }
+}
+/// Put back every message of a queue that gave up. Writes: each is tried again from the first try
+export fn redrive(queue: String also "topic"): Redriven metadata { title: "Put back all that gave up in a queue" } {
+  refuse_steps("queue::redrive")
+  return redrive_in(All, queue)
+}
+fn old_redrive(queue: String also "topic"): Redriven = redrive_in(Listened, queue)
+
+type OneRedriven = { queue: String, message_id: String, redriven: Int }
+fn check_message(queue: String, message_id: String): Unit throws QueueError {
+  must(queue != "", "Queue name is required")
+  must(message_id != "", "Message ID is required")
+}
+fn redrive_message_in(scope: Scope, queue: String, message_id: String): OneRedriven throws QueueError {
+  check_message(queue, message_id)
+  needs_dead_letters()
+  for q in places(scope, queue) {
+    const found = redrive_one(q, message_id) ?> { Ok(f) => f, Err(e) => throw handler_error(e.message) }
+    if found { serve(q) with { wait: false }; return OneRedriven { queue, message_id, redriven: 1 } }
+  }
+  return OneRedriven { queue, message_id, redriven: 0 }
+}
+fn discard_message_in(scope: Scope, queue: String, message_id: String): OneRedriven throws QueueError {
+  check_message(queue, message_id)
+  needs_dead_letters()
+  for q in places(scope, queue) {
+    const found = discard_one(q, message_id) ?> { Ok(f) => f, Err(e) => throw handler_error(e.message) }
+    if found { return OneRedriven { queue, message_id, redriven: 1 } }
+  }
+  return OneRedriven { queue, message_id, redriven: 0 }
+}
+/// Put back one message that gave up. Writes: it is tried again from the first try
+export fn redrive_message as "redrive-message"(queue: String also "topic", message_id: String): OneRedriven metadata { title: "Put back one message that gave up" } {
+  refuse_steps("queue::redrive-message")
+  return redrive_message_in(All, queue, message_id)
+}
+fn old_redrive_message(queue: String also "topic", message_id: String): OneRedriven = redrive_message_in(Listened, queue, message_id)
+/// Throw away one message that gave up, for good. Writes: it cannot be brought back
+export fn discard(queue: String also "topic", message_id: String): OneRedriven metadata { title: "Throw away one message that gave up" } {
+  refuse_steps("queue::discard")
+  return discard_message_in(All, queue, message_id)
+}
+fn old_discard_message(queue: String also "topic", message_id: String): OneRedriven = discard_message_in(Listened, queue, message_id)
+
+/// The ids asked for, once each.
+fn checked_ids(queue: String, ids: String[]): String[] throws QueueError {
+  must(queue != "", "Queue name is required")
+  must(!ids.is_empty() && ids.len() <= MOST_IDS, "message_ids takes 1 to ${MOST_IDS} ids")
+  must(ids.all(id => id != ""), "Message ID is required")
+  return ids.unique()
+}
+/// The time was over before the end of the dead letters was reached.
+type NotFoundYet = {
+  /// The ones that may still be there.
+  message_ids: String[],
+  /// So many were looked at, from the first.
+  looked_at: Int,
+  /// About how many there are.
+  of: Int,
+}
+type ManyRedriven = {
+  queue: String,
+  /// The ones that went back in line, in that order.
+  redriven: String[],
+  /// The ones that were not among the dead letters any more: nothing was done to them.
+  gone: String[],
+  /// The ones that were not found in time; absent when all were looked for to the end. Nothing was done to them. The same call with a larger `max_ms` looks further.
+  not_found_yet: NotFoundYet?,
+}
+/// Put back up to 300 messages that gave up, in the order given. Writes: each is tried again from the first try. Answers which went and which were gone
+export fn redrive_messages as "redrive-messages"(
+  queue: String also "topic",
+  /// The dead letters' ids, as `queue::dead` gives them: 1 to 300, in the order to do it.
+  message_ids: String[],
+  /// How long it may look for them, in ms: 10,000 when absent, at most 100,000. Only RabbitMQ takes any time, with many dead letters.
+  max_ms: Whole?,
+): ManyRedriven metadata { title: "Put back the messages you pick" } {
+  refuse_steps("queue::redrive-messages")
+  let gone = checked_ids(queue, message_ids)
+  needs_dead_letters()
+  let redriven: String[] = []
+  for q in places(All, queue) {
+    const went = redrive_these(q, gone) ?> { Ok(w) => w, Err(e) => throw handler_error(e.message) }
+    if went.is_empty() { continue }
+    redriven = redriven.concat(went)
+    gone = gone.filter(id => !went.contains(id))
+    serve(q) with { wait: false }
+  }
+  return ManyRedriven { queue, redriven, gone }
+}
+type ManyDiscarded = {
+  queue: String,
+  /// The ones that were deleted.
+  discarded: String[],
+  /// The ones that were not among the dead letters any more: nothing was done to them.
+  gone: String[],
+  /// The ones that were not found in time; absent when all were looked for to the end. Nothing was done to them. The same call with a larger `max_ms` looks further.
+  not_found_yet: NotFoundYet?,
+}
+/// Throw away up to 300 messages that gave up, for good. Writes: they cannot be brought back. Answers which went and which were gone
+export fn discard_messages as "discard-messages"(
+  queue: String also "topic",
+  /// The dead letters' ids, as `queue::dead` gives them: 1 to 300, in the order to do it.
+  message_ids: String[],
+  /// How long it may look for them, in ms: 10,000 when absent, at most 100,000. Only RabbitMQ takes any time, with many dead letters.
+  max_ms: Whole?,
+): ManyDiscarded metadata { title: "Throw away the messages you pick" } {
+  refuse_steps("queue::discard-messages")
+  let gone = checked_ids(queue, message_ids)
+  needs_dead_letters()
+  let discarded: String[] = []
+  for q in places(All, queue) {
+    const went = discard_these(q, gone) ?> { Ok(w) => w, Err(e) => throw handler_error(e.message) }
+    discarded = discarded.concat(went)
+    gone = gone.filter(id => !went.contains(id))
+  }
+  return ManyDiscarded { queue, discarded, gone }
+}
+
+// Looking.
+
+type TopicInfo = { name: String, broker_type: String, subscriber_count: Int }
+fn listed_topics(): String[] = if over_redis() { Serving.list().map(s => s.topic).unique().sorted() } else { topics().concat(named_queues()).unique().sorted() }
+fn list_topics(): TopicInfo[] = listed_topics().map(name => TopicInfo { name, broker_type: transport_name(), subscriber_count: 0 })
+/// The queues and topics there are, with their broker type. Read-only
+export fn topics_ as "topics"(): TopicInfo[] metadata { title: "List the queues and topics" } execution { idempotent } = list_topics()
+
+type Counts = { depth: Int, dlq_depth: Int, delivered: Int, failed: Int }
+fn count_held(queue: String): Int = Running.keys(queue).filter(id => is_held(queue, id)).len()
+/// Of all the queues that a name stands for. A store's queue that is left behind stands for itself.
+fn stats_of(name: String): Counts {
+  const all = store_queues(name)
+  const totals = all.map(q => total(q))
+  return Counts {
+    depth: all.map(q => Lines.len(q) + count_held(q)).sum(), dlq_depth: all.map(q => Dead.len(q)).sum(),
+    delivered: totals.map(t => t.delivered).sum(), failed: totals.map(t => t.failed).sum(),
+  }
+}
+type TopicStats = {
+  depth: Int,
+  consumer_count: Int,
+  dlq_depth: Int,
+  /// When `dlq_depth` was counted, epoch ms, where it can't be counted now: on RabbitMQ, while something goes through the dead letters.
+  dlq_counted_at: Int?,
+  delivered: Int,
+  failed: Int,
+  /// The rules of a named queue (`queue::define`'s `config`, whole). `null` for a topic: its rules are in the code of whoever subscribes to it.
+  config: QueueRules??,
+}
+fn topic_stats(topic: String also "queue"): TopicStats throws QueueError {
+  must(topic != "", "topic is required")
+  const s = if over_redis() { Counts { depth: 0, dlq_depth: 0, delivered: 0, failed: 0 } } else { stats_of(topic) }
+  return TopicStats { depth: s.depth, consumer_count: 0, dlq_depth: s.dlq_depth, delivered: s.delivered, failed: s.failed, config: Some(rules_of(topic)) }
+}
+/// What waits in a queue, what gave up, what it did so far and its rules. Read-only
+export fn stats(topic: String also "queue"): TopicStats metadata { title: "See what waits and gave up in a queue" } execution { idempotent } = topic_stats(topic)
+
+type DlqTopicInfo = { topic: String, broker_type: String, message_count: Int }
+fn dlq_topics(): DlqTopicInfo[] {
+  if over_redis() { return [] }
+  return listed_topics().map(topic => DlqTopicInfo { topic, broker_type: transport_name(), message_count: stats_of(topic).dlq_depth }).filter(t => t.message_count > 0)
+}
+
+type DlqMessage = {
+  id: String,
+  payload: Json,
+  /// Why its last delivery failed, or that it did when that was not kept.
+  error: String,
+  /// When it gave up. For a message that gave up before its tries were kept (no `tries`), when it was sent.
+  failed_at: Int,
+  retries: Int,
+  size_bytes: Int,
+  /// When it was sent, epoch ms. Absent when the transport doesn't say.
+  sent_at: Int?,
+  /// Its failed deliveries, oldest first, the last 20 of them. Absent when they were not kept.
+  tries: Try[]?,
+}
+fn dead_letter(j: Job): DlqMessage {
+  const last = j.tried().last()
+  return DlqMessage {
+    id: j.id, payload: j.payload, error: last.map(t => t.error).or("function call failed"), failed_at: last.map(t => t.at + t.took_ms).or(j.enqueued_at_ms),
+    retries: j.attempts, size_bytes: j.payload.bytes(), sent_at: Some(j.enqueued_at_ms), tries: if j.tried().is_empty() { None } else { j.tries },
+  }
+}
+/// A store file can hold deeper data than a job takes now; a reply with it could not be read, so it goes without it. The data
+/// of a named queue's message is one level further in, in its envelope.
+fn fits_a_reply(payload: Json): Bool = payload.depth() <= MOST_DEPTH + 1
+
+fn dlq_messages(topic: String also "queue", offset: Whole = 0, limit: Whole = 50): DlqMessage[] throws QueueError {
+  must(topic != "", "topic is required")
+  return store_queues(topic).flat_map(q => dead_in(q).take(offset + limit)).skip(offset).take(limit).map(j => dead_letter(j)).map(m => if fits_a_reply(m.payload) { m } else { DlqMessage { ..m, payload: null } })
+}
+
+type DeadMessage = {
+  id: String,
+  /// What it holds; absent when the call asked for none.
+  payload: Json?,
+  /// What of `payload` is here only from its start, as the call asked for; absent when all of it is here.
+  cut: Cut[]?,
+  /// The function a named queue's message calls, when its payload, which says so, was left out.
+  function_id: String?,
+  /// Why its last delivery failed, or that it did when that was not kept.
+  error: String,
+  /// When it gave up, or when it was sent for one without `tries`.
+  failed_at: Int,
+  retries: Int,
+  size_bytes: Int,
+  /// When it was sent, epoch ms. Absent when the transport doesn't say.
+  sent_at: Int?,
+  /// Its failed deliveries, oldest first, the last 20 of them. Absent when they were not kept.
+  tries: Try[]?,
+}
+/// What a reply has of a payload: nothing when nobody wants it, or when it is too deep.
+type Shown = { payload: Json?, cut: Cut[]? }
+fn shown(payload: Json, wanted: Bool, short: Bool): Shown {
+  if !wanted || !fits_a_reply(payload) { return Shown {} }
+  if !short { return Shown { payload: Some(payload) } }
+  const s = shorten(payload)
+  return Shown { payload: Some(s.value), cut: if s.cuts.is_empty() { None } else { Some(s.cuts) } }
+}
+fn dead_message(j: Job, payloads: Bool, short: Bool): DeadMessage {
+  const m = dead_letter(j)
+  const s = shown(j.payload, payloads, short)
+  const function_id = if s.payload == None && is_envelope(j.payload) { j.payload.get("function_id").then(f => f.string()) } else { None }
+  return DeadMessage { id: m.id, payload: s.payload, cut: s.cut, function_id, error: m.error, failed_at: m.failed_at, retries: m.retries, size_bytes: m.size_bytes, sent_at: m.sent_at, tries: m.tries }
+}
+/// As many as fit into `max_bytes`, and always the first.
+fn these(jobs: Job[], max_bytes: Whole?, payloads: Bool, short: Bool): DeadMessage[] {
+  let room = max_bytes.map(n => int(n))
+  let out: DeadMessage[] = []
+  for j in jobs {
+    const m = dead_message(j, payloads, short)
+    room ?> {
+      Some(left) => {
+        const json: Json = m
+        const bytes = json.bytes()
+        if bytes > left && !out.is_empty() { return out }
+        room = Some(max(left - bytes, 0))
+      }
+      None => {}
+    }
+    out.push(m)
+  }
+  return out
+}
+/// The messages of a queue that gave up, whole, with why each try failed. Read-only, and it can hold customers' data
+export fn dead(
+  topic: String also "queue",
+  offset: Whole = 0,
+  limit: Whole = 50,
+  /// Stops before the answer is larger than this many bytes, but never before the first message: fewer than `limit` doesn't mean they ended.
+  max_bytes: Whole?,
+  /// `false` leaves out what each one holds: when they were sent and why they gave up is all there is then.
+  payloads: Bool = true,
+  /// `true`: of a message that holds a lot, only the start, and `cut` says of what. Enough to show it, not to send it on.
+  shorten: Bool = false,
+): DeadMessage[] metadata { title: "See the messages that gave up, and why" } {
+  must(topic != "", "topic is required")
+  return these(places(All, topic).flat_map(q => dead_in(q)).skip(offset).take(limit), max_bytes, payloads, shorten)
+}
+type FindResult = {
+  /// The ones that are there, the oldest first. With `max_bytes` not always all of them.
+  messages: DeadMessage[],
+  /// The ones that are not there any more.
+  gone: String[],
+  /// As in `queue::redrive-messages`.
+  not_found_yet: NotFoundYet?,
+}
+/// The messages with these ids among the ones that gave up, wherever they are in the list. Read-only, and it can hold customers' data
+export fn find(
+  topic: String also "queue",
+  /// The dead letters' ids, as `queue::dead` gives them: 1 to 300.
+  message_ids: String[],
+  /// As in `queue::redrive-messages`.
+  max_ms: Whole?,
+  /// These three as in `queue::dead`.
+  max_bytes: Whole?,
+  payloads: Bool = true,
+  shorten: Bool = false,
+): FindResult metadata { title: "Find messages that gave up by their ids" } {
+  const ids = checked_ids(topic, message_ids)
+  const jobs = places(All, topic).flat_map(q => dead_in(q).filter(j => ids.contains(j.id)))
+  return FindResult { messages: these(jobs, max_bytes, payloads, shorten), gone: ids.filter(id => !jobs.any(j => j.id == id)) }
+}
+
+/// What waits in the queues that a name stands for.
+type Waiting = { running: String[], since: Int?, waiting: Int, retrying: Int, jobs: Job[] }
+/// The ones that wait for their next try first, the soonest first, then the held ones and the line.
+fn waiting_in(name: String, limit: Int, ids: String[]?): Waiting {
+  let all = Waiting { running: [], waiting: 0, retrying: 0, jobs: [] }
+  for q in store_queues(name) {
+    const line = line_of(q)
+    const parts = flying(q).partition(j => is_held(q, j.id))
+    const ready = parts.yes.concat(line.filter(j => j.due() <= now()))
+    const wanted = line.filter(j => j.due() > now()).concat(ready).filter(j => ids.map(some => some.contains(j.id)).or(true))
+    const since = Running.list(q).compact().concat(all.since ?> { Some(s) => [s], None => [] }).min()
+    all = Waiting {
+      running: all.running.concat(parts.no.map(j => j.id)), since, waiting: all.waiting + line.len() + parts.yes.len(),
+      retrying: all.retrying + line.concat(parts.yes).count(j => j.attempts > 0), jobs: all.jobs.concat(wanted),
+    }
+  }
+  const later = all.jobs.partition(j => j.due() > now())
+  const jobs = later.yes.sorted_by(j => j.due()).concat(later.no)
+  return Waiting { ..all, jobs: if ids == None { jobs.take(limit) } else { jobs } }
+}
+type WaitingMessage = {
+  id: String,
+  /// Epoch ms.
+  sent_at: Int,
+  /// The deliveries that failed so far.
+  tries: Int,
+  /// When it is handed out next, epoch ms: a past time means as soon as one of the running ones ends, or somebody runs its function.
+  next_at: Int,
+  payload: Json?,
+  /// What of `payload` is here only from its start, as the call asked for.
+  cut: Cut[]?,
+}
+type WaitingAnswer = {
+  queue: String,
+  /// The ids of the ones that run, at most 200: their function is called and did not answer yet.
+  running: String[],
+  /// How many wait, also past `limit`.
+  waiting: Int,
+  /// How many of `waiting` failed before.
+  retrying: Int,
+  /// The ones that wait for their next try first, the soonest first, then the others in line.
+  messages: WaitingMessage[],
+}
+/// Which messages wait in a queue, when each is tried next, and how many run now. Read-only; with `payloads` it can hold customers' data
+export fn waiting(
+  queue: String also "topic",
+  /// At most 200.
+  limit: Whole = 50,
+  /// Also what each one holds.
+  payloads: Bool = false,
+  /// As in `queue::dead`: of one that holds a lot, only the start.
+  shorten: Bool = false,
+  /// Only the ones with these ids (at most 300), wherever they are in the line: `limit` doesn't count then, and `running` has only these too. One that is in neither doesn't wait and doesn't run.
+  message_ids: String[] = [],
+): WaitingAnswer metadata { title: "See which messages wait in a queue" } execution { idempotent } {
+  refuse_steps("queue::waiting")
+  must(queue != "", "Queue name is required")
+  must(message_ids.len() <= MOST_IDS, "message_ids takes at most ${MOST_IDS} ids")
+  must(!over_redis(), "the redis adapter cannot say which messages wait without taking them")
+  const ids = if message_ids.is_empty() { None } else { Some(message_ids) }
+  const most = min(int(limit), MOST_WAITING)
+  const all = places(All, queue).skip(store_queues(queue).len()).map(q => waiting_in(q, most, ids))
+  const every = [waiting_in(queue, most, ids)].concat(all)
+  const jobs = every.flat_map(w => w.jobs)
+  return WaitingAnswer {
+    queue, running: every.flat_map(w => w.running).filter(id => ids.map(some => some.contains(id)).or(true)).take(MOST_WAITING),
+    waiting: every.map(w => w.waiting).sum(), retrying: every.map(w => w.retrying).sum(),
+    messages: (if ids == None { jobs.take(most) } else { jobs }).map(j => waiting_message(j, payloads, shorten)),
+  }
+}
+fn waiting_message(j: Job, payloads: Bool, short: Bool): WaitingMessage {
+  const s = shown(j.payload, payloads, short)
+  return WaitingMessage { id: j.id, sent_at: j.enqueued_at_ms, tries: j.attempts, next_at: j.due(), payload: s.payload, cut: s.cut }
+}
+
+// Changing one that gave up.
+
+/// One value of a message's data, put in place of what is there.
+type Change = {
+  /// Where, from the data the function gets (a named queue's messages are in an envelope: from its `data`): a field's name, or an item's place in a list from 0. Empty: the whole data. A field that is not there is added; whatever it is in has to be there.
+  path: Json[],
+  value: Json,
+}
+/// `data` with each change made, in order.
+fn changed(data: Json, changes: Change[]): Json throws QueueError {
+  let out = data
+  for c in changes {
+    must(!c.path.any(s => s == "$serde_json::private::RawValue"), "this key is reserved")
+    must(c.path.all(s => s.string() != None || s.int().or(-1) >= 0), "a step of a path is a field's name or a place in a list")
+    // Before the value goes in: the next change can build on this one.
+    check_depth(c.path.len() + c.value.depth())
+    out = put_in(out, c.path, 0, c.value) ?> { Some(j) => j, None => throw handler_error("there is no '${c.path.map(s => s.string().or(s.text())).join(".")}' in this message") }
+  }
+  return out
+}
+fn put_in(j: Json, path: Json[], from: Int, value: Json): Json? throws Never {
+  if from == path.len() { return Some(value) }
+  const step = path[from]
+  return j ?> {
+    Object(all) => {
+      const name = step.string()?
+      if from + 1 < path.len() && all.get(name) == None { return None }
+      let out = all
+      out.set(name, put_in(all.get(name).or(null), path, from + 1, value)?)
+      Some(out)
+    }
+    List(all) => {
+      const at = step.int()?
+      let out = all
+      if at < 0 || at >= all.len() { return None }
+      out[at] = put_in(all[at], path, from + 1, value)?
+      Some(out)
+    }
+    _ => None
+  }
+}
+/// The data with the changes, when a job may hold it.
+fn fixed(data: Json, queue: String, changes: Change[]): Json throws QueueError {
+  const out = changed(data, changes)
+  check_depth(out.depth())
+  // Without its group a FIFO message is dead-lettered without a try.
+  rules_of(queue) ?> {
+    Some(r) if r.is_fifo() => {
+      const field = r.message_group_field.or("")
+      group_of(out, field) ?> { Ok(_) => {}, Err(_) => throw handler_error("queue '${queue}' runs in order by '${field}': it must be a non-empty string or a number") }
+    }
+    _ => {}
+  }
+  return out
+}
+/// What the job holds after the changes. Of a call only the data in it changes, never the function.
+fn fixed_payload(place: String, j: Job, queue: String, changes: Change[]): Json throws QueueError {
+  const named = rules_of(place) != None
+  if j.is_call() {
+    must(named, "'${place}' is a named queue that is not set up now: define it first")
+    const data: Json = { data: fixed(j.payload.get("data").or(null), queue, changes) }
+    return data.over(j.payload)
+  }
+  must(!named, published_to_a_queue(place))
+  return fixed(j.payload, queue, changes)
+}
+fn replace_in(place: String, message_id: String, queue: String, changes: Change[]): Bool throws QueueError | FileError {
+  using t = store_turn() then t.give()
+  const j = Dead.get(place, message_id) ?> { Some(j) => j, None => { return false } }
+  commit(ReplaceDlqMessage { topic: place, job_id: message_id, payload: fixed_payload(place, j, queue, changes), ready_at_ms: now() })
+  return true
+}
+type Replaced = {
+  queue: String,
+  message_id: String,
+  /// `false`: it was not among the dead letters any more, and nothing changed.
+  replaced: Bool,
+}
+/// Put back one message that gave up with some of its data changed, in one step. Writes: the values it had are gone, and it is tried again from the first try. Data is nested at most 122 levels
+export fn replace(
+  queue: String also "topic",
+  /// The dead letter's id, as `queue::dead` gives it.
+  message_id: String,
+  /// What is changed in it. Everything else goes back as it is stored.
+  changes: Change[],
+): Replaced metadata { title: "Fix a message and put it back" } {
+  refuse_steps("queue::replace")
+  check_message(queue, message_id)
+  must(!changes.is_empty(), "changes is required")
+  needs_dead_letters()
+  for q in places(All, queue) {
+    const found = replace_in(q, message_id, queue, changes) ?> { Ok(f) => f, Err(e) => throw handler_error(e.message.after("handler error: ") ?> { "" => e.message, why => why }) }
+    if found { serve(q) with { wait: false }; return Replaced { queue, message_id, replaced: true } }
+  }
+  return Replaced { queue, message_id, replaced: false }
+}
+
+// The same functions under the ids that the engine and older callers know.
+fn offer_older_ids() {
+  offer(enqueue, "engine::queue::enqueue", about: "Internal provider for CallAction::Enqueue. Data is nested at most 122 levels", metadata: { title: "Call a function through a queue" })
+  offer(durable_publish, "iii::durable::publish", about: "Enqueue a message onto a queue topic. Data is nested at most 122 levels", metadata: { title: "Send a message to a topic" })
+  offer(old_redrive, "iii::queue::redrive", about: "Redrive all DLQ messages back to the main queue", metadata: { title: "Put back all that gave up in a queue" })
+  offer(old_redrive_message, "iii::queue::redrive_message", about: "Redrive a single DLQ message by ID back to the main queue", metadata: { title: "Put back one message that gave up" })
+  offer(old_discard_message, "iii::queue::discard_message", about: "Discard (purge) a single DLQ message by ID", metadata: { title: "Throw away one message that gave up" })
+  offer(list_topics, "engine::queue::list_topics", about: "List all queue topics with their broker type", metadata: { title: "List the queues and topics" })
+  offer(topic_stats, "engine::queue::topic_stats", about: "Get queue depth, delivered and failed counts for a topic", metadata: { title: "See what waits and gave up in a queue" })
+  offer(dlq_topics, "engine::queue::dlq_topics", about: "List dead-letter (DLQ) topics with their message counts", metadata: { title: "List the queues where messages gave up" })
+  offer(dlq_messages, "engine::queue::dlq_messages", about: "Browse the dead-lettered (DLQ) messages of a queue", metadata: { title: "See the messages that gave up, and why" })
+}
+
+test "what gave up is found, fixed and put back" {
+  Open.set("", Opened { transport: Builtin, on_disk: false, every: 5000 })
+  publish_to("orders", { id: 7, lines: [{ n: 1 }] })
+  const j = hand_out("orders")??
+  failed("orders", with_tries(j, [failure(now(), "no stock")]), 1, 0)
+  expect dead("orders").map(m => m.error) == ["no stock"]
+  expect dead("orders", payloads: false)[0].payload == None
+  expect find("orders", [j.id, "x"]).gone == ["x"]
+  const path: Json[] = ["lines", 0, "n"]
+  expect replace_in("orders", j.id, "orders", [Change { path, value: 2 }])
+  const w = waiting_in("orders", 50, None)
+  expect w.jobs.map(x => x.payload) == [{ id: 7, lines: [{ n: 2 }] }]
+  expect stats_of("orders") == Counts { depth: 1, dlq_depth: 0, delivered: 0, failed: 1 }
+}
+test "a change that does not fit" {
+  const data: Json = { a: [1] }
+  const nowhere: Json[] = ["b", "c"]
+  const root: Json[] = []
+  expect changed(data, [Change { path: nowhere, value: 1 }]) throws Failed
+  expect changed(data, [Change { path: root, value: 3 }]) == 3
+}

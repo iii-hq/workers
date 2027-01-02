@@ -1,0 +1,125 @@
+// Which To do cards the dispatch rules start, queue or let go, read from the board alone. What is done about it is in
+// `dispatch.iii`.
+
+const DISPATCHER = "kanban-dispatch"
+const SESSION_PREFIX = "dispatch-"
+/// Labels of a card that an earlier deepwork or workflow run left: it is resumed and not started anew.
+const RUN_LABELS = ["dw:run", "wf:run"]
+
+fn pill(icon: String, text: String): Pill = { icon, text }
+fn queued(): Pill = pill("clock", "queued")
+fn starting(): Pill = pill("loader", "starting")
+fn unfinished(): Pill = pill("circle-pause", "unfinished")
+
+fn agent_of(r: DispatchRule): String = r.agent.or(r.assignee)
+fn most(p: DispatchProject): Int = p.max_running.or(1)
+/// Deepwork writes itself as the assignee of its card, so the rule's agent counts as the rule's assignee.
+fn is_of(t: Ticket, r: DispatchRule): Bool = t.assignee.map(a => a.trim() == r.assignee || a.trim() == r.agent_of()).or(false)
+fn sets(a: Activity, field: String, to: String): Bool = a.changes.or([]).any(c => c.field == field && c.to == to)
+/// Who made the card one that may start: its newest create, or its newest change to `todo` or to this assignee.
+fn trigger_actor(t: Ticket, assignee: String): String = t.activity.filter(a => a.type == "ticket.created" || a.sets("status", "todo") || a.sets("assignee", assignee)).last().map(a => a.actor).or(t.created_by)
+/// The number of the activity line with which the dispatcher took this card. Any later move, by anyone, ends the claim.
+fn claim_seq(t: Ticket): Int? {
+  const last = t.activity.filter(a => a.changes.or([]).any(c => c.field == "status")).last()?
+  return if last.actor == DISPATCHER && last.sets("status", "in_progress") { Some(last.seq) } else { None }
+}
+fn is_run(t: Ticket): Bool = t.labels.any(l => RUN_LABELS.contains(l))
+/// The session that a deepwork card names as the one that leads it.
+fn orchestrator(t: Ticket): String? = t.description.lines().map(l => l.trim()).filter(l => l.starts_with("Orchestrator session:")).last().map(l => l.after(":").trim())
+/// Whether `session` still runs this card under the dispatcher's claim. Resuming the run from a chat writes another
+/// `Orchestrator session:` first, which takes it over.
+fn runs_card(t: Ticket, session: String, seq: Int): Bool = t.is_live() && t.status == "in_progress" && t.claim_seq() == Some(seq) && t.orchestrator().map(o => o == session).or(true)
+
+/// The number of the claim makes a message that is sent again after a crash land on the same session, and tells a late event
+/// of an older session from this one's.
+fn session_of(key: String, seq: Int): String = "${SESSION_PREFIX}${key.ascii_lower()}-${seq}"
+type Claim = { key: String, seq: Int }
+/// `dispatch-kan-12-7` is claim 7 of KAN-12.
+fn claim_of(session: String): Claim? {
+  const m = session.find_match(r"^dispatch-(?<key>.+)-(?<seq>\d+)$")?
+  return Some(Claim { key: m.key.upper(), seq: m.seq.int()? })
+}
+
+fn active_project(b: Board, reference: String): String? = b.projects.values().filter(p => p.archived_at == None).find(p => p.id.is_like(reference) || p.name.is_same_name(reference)).map(p => p.id)
+fn is_top(t: Ticket): Bool = t.is_live() && t.parent_id == None
+/// A card that the rule has in progress.
+fn runs(t: Ticket, r: DispatchRule): Bool = t.is_top() && t.status == "in_progress" && t.is_of(r)
+/// A card that the rule would start.
+fn waits(t: Ticket, r: DispatchRule): Bool {
+  if !t.is_top() || t.status != "todo" || !t.is_of(r) { return false }
+  return r.actors.or([]).contains(trigger_actor(t, t.assignee.or("").trim()))
+}
+enum Move {
+  /// Claim the card and start its session, or resume it.
+  Start { id: String, rule: DispatchRule, project_id: String, root: String, resume: Bool }
+  /// The card waits for a free place.
+  Queue { id: String }
+  /// No rule starts this queued card any more.
+  Unqueue { id: String }
+}
+type Mapped = { id: String, entry: DispatchProject }
+fn mapped(b: Board, r: DispatchRule): Mapped[] = r.projects.map(p => b.active_project(p.project).map(id => Mapped { id, entry: p })).compact()
+fn entry_for(all: Mapped[], project_id: String?): DispatchProject? = all.find(m => Some(m.id) == project_id).map(m => m.entry)
+/// What the rules call for on this board. Cards that share a repository share its places.
+fn moves(b: Board, rules: DispatchRule[]): Move[] {
+  let all: Move[] = []
+  let handled: Set<String> = set()
+  for r in rules {
+    const places = mapped(b, r)
+    let running: Map<String, Int> = map()
+    for t in b.tickets.values().filter(t => t.runs(r)) {
+      entry_for(places, t.project_id) ?> { Some(p) => running.set(p.root, running.get(p.root).or(0) + 1), None => {} }
+    }
+    for t in b.tickets.values().filter(t => t.waits(r)).sorted_by(t => t.spot()) {
+      const p = entry_for(places, t.project_id) ?> { Some(p) => p, None => { continue } }
+      if handled.has(t.id) { continue }
+      handled.add(t.id)
+      const now = running.get(p.root).or(0)
+      if now < p.most() {
+        running.set(p.root, now + 1)
+        all.push(Start { id: t.id, rule: r, project_id: t.project_id.or(""), root: p.root, resume: t.is_run() })
+      } else if !t.pills.contains(queued()) {
+        all.push(Queue { id: t.id })
+      }
+    }
+  }
+  for t in b.tickets.values().filter(t => t.is_live() && t.status == "todo" && t.pills.contains(queued()) && !handled.has(t.id)) { all.push(Unqueue { id: t.id }) }
+  return all
+}
+/// Whether a write of these tickets can change what the rules do. Comments and subtasks of a run, and cards of others, can't.
+fn matter(tickets: Ticket[], rules: DispatchRule[]): Bool = tickets.any(t => t.pills.contains(queued()) || (t.parent_id == None && rules.any(r => t.is_of(r))))
+
+/// The key first, then the `args:` line that deepwork reads.
+fn first_message(key: String, project_id: String, resume: Bool, extra: String): String {
+  const args = [if resume { "resume=${key}" } else { "" }, if project_id.is_empty() { "" } else { "project=${project_id}" }, extra]
+  return "${key}\nargs: ${args.filter(a => !a.is_empty()).join(" ")}"
+}
+
+fn card(key: String, project: String, more: Activity[] = []): Ticket = {
+  id: key, key, title: key, description: "", status: "todo", priority: "medium", assignee: "deepwork", labels: [], pills: [], project_id: project, order: key_number(key),
+  created_at: "2026-09-01T00:00:00.000Z", updated_at: "2026-09-01T00:00:00.000Z", created_by: "user", comments: [], activity: more, milestone_ids: [], criteria: [], after_ids: [],
+}
+fn moved_line(seq: Int, actor: String, to: String): Activity = { id: "a${seq}", ticket_id: "t", seq, type: "ticket.updated", actor, at: "2026-09-01T00:00:00.000Z", changes: [changed("status", "todo", to)] }
+fn test_rule(most: Int): DispatchRule = { assignee: "deepwork", model: "m/x", actors: ["user"], projects: [{ project: "App", root: "/r", max_running: most }] }
+fn test_board(tickets: Ticket[]): Board = Board { ..empty_board(), tickets: tickets.key_by(t => t.id), projects: ["p", "q"].map(id => Project { id, name: if id == "p" { "App" } else { "Web" }, description: "", created_at: "", updated_at: "" }).key_by(p => p.id) }
+
+test "a rule starts as many cards as it has places for, and the next one waits" {
+  const b = test_board([card("KAN-1", "p"), card("KAN-2", "p"), card("KAN-3", "q")])
+  expect moves(b, [test_rule(1)]) == [Move.Start { id: "KAN-1", rule: test_rule(1), project_id: "p", root: "/r", resume: false }, Move.Queue { id: "KAN-2" }]
+  const busy = test_board([Ticket { ..card("KAN-1", "p"), status: "in_progress" }, Ticket { ..card("KAN-2", "p"), pills: [queued()] }])
+  expect moves(busy, [test_rule(1)]) == []
+  expect moves(busy, []) == [Move.Unqueue { id: "KAN-2" }]
+}
+test "a card that an agent put in To do starts nothing" {
+  expect card("KAN-1", "p", [moved_line(1, "deepwork", "todo")]).waits(test_rule(1)) == false
+  expect card("KAN-1", "p", [moved_line(1, "deepwork", "todo"), moved_line(2, "user", "todo")]).waits(test_rule(1))
+}
+test "a claim ends with the next move" {
+  const claimed = Ticket { ..card("KAN-12", "p", [moved_line(7, DISPATCHER, "in_progress")]), status: "in_progress" }
+  expect session_of("KAN-12", 7) == "dispatch-kan-12-7"
+  expect claim_of("dispatch-kan-12-7") == Some(Claim { key: "KAN-12", seq: 7 })
+  expect claim_of("dispatch-7") == None
+  expect claimed.runs_card("dispatch-kan-12-7", 7)
+  expect !Ticket { ..claimed, description: "Orchestrator session: other" }.runs_card("dispatch-kan-12-7", 7)
+  expect !Ticket { ..claimed, activity: claimed.activity.concat([moved_line(8, "user", "in_progress")]) }.runs_card("dispatch-kan-12-7", 7)
+}

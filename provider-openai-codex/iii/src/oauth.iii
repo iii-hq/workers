@@ -1,0 +1,142 @@
+// Signing in to ChatGPT with a code that the person types on a page, and renewing that. Nothing of it is kept here.
+
+const ISSUER = "https://auth.openai.com"
+const CLIENT = "app_EMoamEEZ73f0CkXaXp7hrann"
+const OAUTH_PATIENCE = 20000
+const CODE_LIVES = 900
+
+/// `final`: trying this again helps nobody. It says nothing of a session that is kept. `after`: seconds to wait first.
+type Failing = { what: String, text: String, final: Bool, after: Int? }
+enum OauthError { Failed { f: Failing } says "${f.text}" }
+fn failing(what: String, text: String, final: Bool, after: Int? = None): OauthError = Failed { f: { what, text, final, after } }
+fn as_trouble(f: Failing): Trouble = Stuck { what: f.what, text: f.text }
+fn no_answer(): OauthError = failing("invalid_response", "OpenAI returned an invalid OAuth response.", true)
+fn login_is_off(after: Int? = None): OauthError = failing("device_login_disabled", "Enable device code login in ChatGPT security settings or ask your workspace administrator.", true, after)
+/// Whether OpenAI said for sure that the session which was to be renewed is over.
+fn ends_session(f: Failing): Bool = f.final && ["invalid_grant", "revoked", "token_revoked", "refresh_token_revoked", "refresh_token_reused", "refresh_token_expired", "expired_token"].contains(f.what)
+
+type Reply = { status: Int, after: Int?, body: String }
+fn posted_to(path: String, form: Bool, body: String): Reply throws OauthError {
+  const url = url_of("${ISSUER}${path}") ?> { Some(u) => u, None => throw no_answer() }
+  const type = if form { "application/x-www-form-urlencoded" } else { "application/json" }
+  const said = ask({ method: "POST", url, headers: [{ name: "content-type", value: type }], body }, OAUTH_PATIENCE) ?> {
+    Ok(s) => s
+    Err(NoAnswer) => throw failing("request_timeout", "The OpenAI sign-in request timed out.", false)
+    Err(_) => throw failing("network_error", "Could not reach the OpenAI sign-in service.", false)
+  }
+  return { status: said.head.status, after: header(said.head, "retry-after").then(seconds_until), body: said.body }
+}
+/// `Retry-After` is a number of seconds, or a time such as `Wed, 21 Oct 2015 07:28:00 GMT`.
+fn seconds_until(v: String): Int? {
+  const t = v.trim()
+  if t.matches(r"^\d+$") { return t.int().map(s => max(s, 1)) }
+  const m = t.find_match(r"^[A-Z][a-z]{2}, (?<day>\d\d) (?<month>[A-Z][a-z]{2}) (?<year>\d{4}) (?<time>\d\d:\d\d:\d\d) GMT$")?
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].index_of(m.month)? + 1
+  const at = "${m.year}-${"${month}".pad_start(2, "0")}-${m.day}T${m.time}Z".time()?
+  return Some(max((at - now() + 999) / 1000, 1))
+}
+/// The status counts more than a body, which can be that of something in between.
+fn good_json(r: Reply): Json throws OauthError {
+  if r.status == 429 { throw failing("rate_limited", "OpenAI sign-in is rate limited. Try again later.", false, r.after) }
+  if r.status >= 500 && r.status < 600 { throw failing("service_unavailable", "OpenAI sign-in is temporarily unavailable.", false, r.after) }
+  if r.status == 408 { throw failing("request_timeout", "The OpenAI sign-in request timed out.", false, r.after) }
+  if r.status < 200 || r.status >= 300 { throw refused_by(r) }
+  return json_of(r.body) ?> { Some(j) => j, None => throw no_answer() }
+}
+/// Neither its text nor a code that is not known goes on: a secret can stand in them.
+fn refused_by(r: Reply): OauthError {
+  const j = json_of(r.body).or(null)
+  const said = [j.get("error").then(e => e.string()), dig(j, "error.code").then(c => c.string()), j.get("code").then(c => c.string())].compact().first().or("")
+  if ["device_login_disabled", "device_auth_disabled", "device_code_login_disabled"].contains(said) { return login_is_off(r.after) }
+  if ["invalid_grant", "revoked", "token_revoked", "refresh_token_revoked", "refresh_token_reused", "refresh_token_expired", "expired_token", "access_denied", "invalid_client"].contains(said) {
+    return failing(said, "OpenAI rejected the sign-in credentials. Sign in again.", true, r.after)
+  }
+  return failing("http_error", "OpenAI rejected the OAuth request.", true, r.after)
+}
+
+type Device = { device_auth_id: String, user_code: String, verification_uri: String, interval: Int, expires_at: Int }
+fn start_device(): Device throws OauthError {
+  const asked: Json = { client_id: CLIENT }
+  const r = posted_to("/api/accounts/deviceauth/usercode", false, asked.text())
+  // Here it says that this is turned off. While somebody types the code, the same status says that they have not yet.
+  if r.status == 404 { throw login_is_off(r.after) }
+  const j = good_json(r)
+  const code = j.get("user_code").or(j.get("usercode").or(null)).string().or("")
+  const id = j.get("device_auth_id").then(i => i.string()).or("")
+  if id.trim() == "" || code.trim() == "" { throw no_answer() }
+  const every = j.get("interval").then(whole_number).or(5)
+  return { device_auth_id: id, user_code: code, verification_uri: "${ISSUER}/codex/device", interval: max(max(every, 1), r.after.or(0)), expires_at: now_seconds() + CODE_LIVES }
+}
+fn whole_number(v: Json): Int? {
+  const n = v.int()
+  return (if n != None { n } else { v.string().then(s => s.trim().int()) }).filter(n => n >= 0)
+}
+
+enum Polled {
+  /// The person has not typed it yet. `after`: seconds until it is worth another look.
+  NotYet { after: Int }
+  SignedIn { credential: Credential }
+}
+fn poll_device(d: Device): Polled throws OauthError = poll_once(d) ?> {
+  Ok(p) => p
+  Err(Failed { f }) => throw Failed { f: if f.final { f } else { { ..f, after: Some(max(max(f.after.or(0), d.interval), 1)) } } }
+}
+fn poll_once(d: Device): Polled throws OauthError {
+  if d.expires_at <= now_seconds() { throw failing("expired_token", "The device sign-in code expired. Start sign-in again.", true) }
+  const asked: Json = { device_auth_id: d.device_auth_id, user_code: d.user_code }
+  const r = posted_to("/api/accounts/deviceauth/token", false, asked.text())
+  if r.status == 403 || r.status == 404 { return NotYet { after: max(max(d.interval, 1), r.after.or(0)) } }
+  const j = good_json(r)
+  const code = dig_text(j, "authorization_code").or("")
+  const verifier = dig_text(j, "code_verifier").or("")
+  if [code, verifier, dig_text(j, "code_challenge").or("")].any(s => s.trim() == "") { throw no_answer() }
+  const form = [
+    { k: "grant_type", v: "authorization_code" },
+    { k: "code", v: code },
+    { k: "redirect_uri", v: "${ISSUER}/deviceauth/callback" },
+    { k: "client_id", v: CLIENT },
+    { k: "code_verifier", v: verifier },
+  ].map(p => "${p.k}=${p.v.url_encode()}").join("&")
+  return SignedIn { credential: credential_in(good_json(posted_to("/oauth/token", true, form)), None) }
+}
+/// Another token for this session. OpenAI takes its refresh token once.
+fn renewed_by_openai(old: Credential): Credential throws OauthError {
+  const refresh_token = old.refresh_token.filter(t => t.trim() != "") ?> { Some(t) => t, None => throw failing("missing_refresh_token", "Sign in again to obtain a refresh token.", true) }
+  const asked: Json = { grant_type: "refresh_token", client_id: CLIENT, refresh_token }
+  return credential_in(good_json(posted_to("/oauth/token", false, asked.text())), Some(old))
+}
+/// What it does not say again stays as it was.
+fn credential_in(j: Json, old: Credential?): Credential throws OauthError {
+  for k in ["access_token", "refresh_token", "id_token"] { if j.get(k) ?> { Some(null) | None | Some(Text(_)) => false, _ => true } { throw no_answer() } }
+  const access = j.get("access_token").then(t => t.string())
+  const refresh = j.get("refresh_token").then(t => t.string())
+  const id = j.get("id_token").then(t => t.string())
+  if old == None && refresh.or("").trim() == "" { throw failing("missing_refresh_token", "OpenAI did not return a refresh token. Sign in again to enable session renewal.", true) }
+  if [access, refresh, id].compact().any(t => t.trim() == "") { throw no_answer() }
+  const access_token = (if access != None { access } else { old.map(o => o.access_token) }) ?> { Some(t) => t, None => throw failing("missing_access_token", "OpenAI did not return an OAuth access token.", true) }
+  const id_token = if id != None { id } else { old.then(o => o.id_token) }
+  if access_token.starts_with("sk-") || access_token.split(".").len() != 3 { throw failing("invalid_access_token", "Expected a ChatGPT OAuth access token, not an API key.", true) }
+  const ends = end_of(access_token).filter(e => e > 0) ?> { Some(e) => e, None => throw failing("missing_expiry", "The OAuth access token is missing its expiry.", true) }
+  const account_id = [Some(access_token), id_token].map(t => t.then(account_in).filter(a => a.trim() != "")).compact().first() ?> { Some(a) => a, None => throw failing("missing_account_id", "The OAuth tokens are missing the ChatGPT account ID.", true) }
+  if old.map(o => o.account_id != account_id).or(false) { throw failing("account_mismatch", "The refreshed tokens belong to a different ChatGPT account. Sign in again.", true) }
+  return { access_token, refresh_token: if refresh != None { refresh } else { old.then(o => o.refresh_token) }, id_token, account_id, expires_at: ends }
+}
+
+fn signed_tokens(account: String, ends: Int): Json = { access_token: token_with({ chatgpt_account_id: account, exp: ends }), refresh_token: "r1" }
+test "a sign-in needs all that a renewal will need" {
+  const c = credential_in(signed_tokens("acc", 1900000000), None)
+  expect c.account_id == "acc" && c.expires_at == 1900000000 && c.refresh_token == Some("r1")
+  expect credential_in({ access_token: c.access_token }, None) throws Failed
+  expect credential_in({ access_token: "sk-1", refresh_token: "r" }, None) throws Failed
+  // What a renewal does not say again stays, and it never becomes another account's.
+  const next = credential_in({ access_token: token_with({ chatgpt_account_id: "acc", exp: 2 }) }, Some(c))
+  expect next.refresh_token == Some("r1") && next.expires_at == 2
+  expect credential_in(signed_tokens("other", 5), Some(c)) throws Failed
+}
+test "only codes that are known go on, and never what was said" {
+  const said = refused_by({ status: 400, body: "{\"error\":\"secret-in-here\",\"error_description\":\"secret\"}" })
+  expect said == failing("http_error", "OpenAI rejected the OAuth request.", true)
+  expect refused_by({ status: 400, body: "{\"error\":{\"code\":\"refresh_token_reused\"}}" }) ?> { Failed { f } => ends_session(f) }
+  expect !(refused_by({ status: 400, body: "{\"error\":\"access_denied\"}" }) ?> { Failed { f } => ends_session(f) })
+  expect ["0", "7", "soon"].map(seconds_until) == [Some(1), Some(7), None]
+}

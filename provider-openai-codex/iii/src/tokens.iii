@@ -1,0 +1,87 @@
+// What the tokens of a ChatGPT sign-in say. Nobody checks their signature here: it is for showing and for telling people apart,
+// and proves nothing.
+
+const AUTH_CLAIM = "https://api.openai.com/auth"
+const PROFILE_CLAIM = "https://api.openai.com/profile"
+
+fn claims(token: String): Json? = token.split(".").skip(1).first().then(part => part.from_base64()).then(b => b.text()).then(json_of)
+fn account_in(token: String): String? {
+  const c = claims(token)?
+  for v in [c.get(AUTH_CLAIM).then(a => a.get("chatgpt_account_id")), c.get("chatgpt_account_id"), c.get("account_id")] {
+    const id = v.then(v => v.string())
+    if id != None { return id }
+  }
+  return None
+}
+/// In seconds since 1970.
+fn end_of(token: String): Int? = claims(token).then(c => c.get("exp")).then(e => e.int())
+
+/// Whose a sign-in is, as far as its tokens tell. `account`: the one of ChatGPT, which a whole workspace shares.
+type Person = { account: String?, email: String?, plan: String? }
+/// The first token that says something of it counts.
+fn person_in(tokens: String[]): { email: String?, plan: String? } {
+  let email: String? = None
+  let plan: String? = None
+  for c in tokens.map(claims).compact() {
+    if email == None { email = said_by(c.get("email")) }
+    if email == None { email = said_by(c.get(PROFILE_CLAIM).then(p => p.get("email"))) }
+    if plan == None { plan = c.get(AUTH_CLAIM).then(a => a.get("chatgpt_plan_type")).then(p => p.string()).filter(p => p != "") }
+  }
+  return { email, plan }
+}
+fn said_by(v: Json?): String? = v.then(v => v.string()).map(s => s.trim()).filter(s => s != "")
+
+/// A sign-in as a vault gives it, which can be inside of `credential`.
+fn inner(cred: Json): Json = cred.get("credential").or(cred)
+fn token_in(cred: Json): String? {
+  const own = cred.get("access_token").then(t => t.string())
+  return (if own != None { own } else { dig(cred, "credential.access_token").then(t => t.string()) }).map(t => t.trim()).filter(t => t != "")
+}
+fn account_of(cred: Json): String? {
+  const c = inner(cred)
+  for path in ["account_id", "provider_extra.account_id"] {
+    const id = dig(c, path).then(a => a.string())
+    if id != None { return id }
+  }
+  return c.get("access_token").then(t => t.string()).then(account_in)
+}
+fn person_of(cred: Json): Person {
+  const c = inner(cred)
+  const p = person_in(["id_token", "access_token"].map(k => c.get(k).then(t => t.string())).compact())
+  return { account: account_of(cred), email: p.email, plan: p.plan }
+}
+fn person_of_token(token: String): Person = person_of({ access_token: token })
+/// For sure: what is not known is not the same.
+fn is_same(a: Person, b: Person): Bool = is_known_same(a.account, b.account) && is_known_same(a.email, b.email)
+fn is_known_same(a: String?, b: String?): Bool = a.then(a => b.map(b => a.lower() == b.lower())).or(false)
+/// Whether what began as one may go on as who is there now: the same person, and not just somebody of the same workspace. Where
+/// neither has a name, the account is all there is to go by, and nothing without one.
+fn goes_on_as(began: Person, now_: Person): Bool = if began.email == None && now_.email == None { began.account != None && began.account == now_.account } else { is_same(began, now_) }
+
+/// When it ends, in seconds. None when nobody knows.
+fn expires_at(cred: Json): Int? {
+  const c = inner(cred)
+  const own = c.get("expires_at").then(e => e.int())
+  return if own != None { own } else { c.get("access_token").then(t => t.string()).then(end_of) }
+}
+fn now_seconds(): Int = now() / 1000
+fn ends_within(cred: Json, seconds: Int): Bool = expires_at(cred).map(at => at <= now_seconds() + seconds).or(false)
+
+/// A token that says this, for the tests.
+fn token_with(payload: Json): String = "h.${payload.text().bytes().base64().replace("+", "-").replace("/", "_").replace("=", "")}.s"
+test "a person is told by account and email" {
+  const nested: Json = { "https://api.openai.com/auth": { chatgpt_account_id: "acc-1", chatgpt_plan_type: "pro" }, "https://api.openai.com/profile": { email: "ns@b.dev" }, email: "", exp: 1900000000 }
+  const p = person_of_token(token_with(nested))
+  expect p == Person { account: Some("acc-1"), email: Some("ns@b.dev"), plan: Some("pro") }
+  expect end_of(token_with(nested)) == 1900000000
+  expect account_in(token_with({ chatgpt_account_id: "acc-2" })) == "acc-2"
+  expect account_in("not-a-jwt") == None
+}
+test "what began as one goes on as nobody else" {
+  const ana = Person { account: Some("team"), email: Some("ana@studio.example") }
+  const bia = Person { account: Some("team"), email: Some("bia@studio.example") }
+  const nobody = Person { account: Some("team") }
+  expect is_same(ana, { ..ana, email: Some("Ana@studio.example") }) && !is_same(ana, bia) && !is_same(nobody, nobody)
+  expect goes_on_as(ana, ana) && !goes_on_as(ana, bia) && !goes_on_as(ana, nobody) && !goes_on_as(nobody, ana)
+  expect goes_on_as(nobody, nobody) && !goes_on_as(nobody, { account: Some("own") }) && !goes_on_as({}, {})
+}

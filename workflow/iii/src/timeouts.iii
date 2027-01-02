@@ -1,0 +1,52 @@
+// How long an attempt may take, and what happens when it takes longer. A call that waits for a person stops the clock.
+
+enum AtSweep { Wait, Again { attempt: Int }, GiveUp, Settle }
+fn time_allowed(d: Definition, uid: String): Int = d.nodes.get(uid.base_id()).then(n => n.timeout_ms).or(config.default_pending_timeout_ms)
+fn tries_allowed(d: Definition, uid: String): Int = d.nodes.get(uid.base_id()).then(n => n.retries).or(int(config.max_node_retries))
+
+fn is_late(c: Checkpoint, allowed: Int, at: Int): Bool = at - c.pending_at.or(at) >= allowed + c.held_ms
+fn at_sweep(c: Checkpoint, allowed: Int, tries: Int, at: Int): AtSweep {
+  if c.state != NodeState.Running || c.held_since != None || !c.is_late(allowed, at) { return AtSweep.Wait }
+  // What it delivered is its result: nothing starts over, and nothing fails.
+  if c.submitted { return AtSweep.Settle }
+  return if c.retries < tries { AtSweep.Again { attempt: c.retries + 1 } } else { AtSweep.GiveUp }
+}
+/// Notes since when a call of this attempt is held, None when none is or nobody can say. A hold that ends adds its time.
+fn with_hold(c: Checkpoint, from: Int?, at: Int): Checkpoint {
+  if from != None && c.state == NodeState.Running {
+    if c.held_since != None { return c }
+    // Not from before the send, nor from before what is counted already.
+    return Checkpoint { ..c, held_since: min(at, max(from.or(at), max(c.pending_at.or(at), c.held_credited_at.or(0)))) }
+  }
+  const since = c.held_since ?> { Some(s) => s, None => { return c } }
+  return Checkpoint { ..c, held_since: None, held_ms: c.held_ms + max(0, at - since), held_credited_at: at }
+}
+/// The next tick starts it in a new session, and stops the one whose id it still has.
+fn to_start_again(c: Checkpoint, attempt: Int): Checkpoint = { ..c, state: NodeState.Pending, retries: attempt }
+/// Takes that back when a call of the old session turns out to be held.
+fn still_held(c: Checkpoint, from: Int, at: Int): Checkpoint = with_hold(Checkpoint { ..c, state: NodeState.Running, retries: max(0, c.retries - 1) }, from, at)
+/// A send that the harness refused: sending again can't help.
+fn is_refused_send(error: String): Bool = error.contains("harness/invalid_request")
+/// It is sent again with the next tick, until it was refused or the node's time is up.
+fn after_failed_send(c: Checkpoint, error: String, allowed: Int, at: Int): Checkpoint {
+  const first = c.send_failed_at.or(at)
+  const over = error.is_refused_send() || at - first >= allowed
+  return { ..c, send_failed_at: first, result_error: "send failed: ${error}", state: if over { NodeState.Failed } else { c.state } }
+}
+/// Another node's send failed just now, so this one waits too. It fails only by a send of its own.
+fn after_deferred_send(c: Checkpoint, error: String, at: Int): Checkpoint = { ..c, send_failed_at: c.send_failed_at.or(at), result_error: "send failed: ${error}" }
+
+test "a hold stops the clock" {
+  const c = Checkpoint { ..pending(), state: NodeState.Running, pending_at: 1000 }
+  expect c.at_sweep(500, 1, 1400) == AtSweep.Wait
+  expect c.at_sweep(500, 1, 1500) == AtSweep.Again { attempt: 1 }
+  expect c.at_sweep(500, 0, 1500) == AtSweep.GiveUp
+  expect Checkpoint { ..c, submitted: true }.at_sweep(500, 0, 1500) == AtSweep.Settle
+  const held = c.with_hold(Some(900), 1400)
+  expect held.held_since == Some(1000)
+  expect held.at_sweep(500, 1, 9000) == AtSweep.Wait
+  const after = held.with_hold(None, 1600)
+  expect after.held_ms == 600
+  expect after.at_sweep(500, 1, 2000) == AtSweep.Wait
+  expect after.with_hold(Some(1200), 1700).held_since == Some(1600)
+}

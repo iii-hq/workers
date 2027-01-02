@@ -1,0 +1,385 @@
+// The entries of the configuration, each checked on its own: what is wrong with one stops only its server.
+
+enum Auth {
+  NoAuth
+  Bearer { token: String }
+  Credentials { token_url: String, client_id: String, client_secret: String, scope: String? }
+  Oauth { scopes: String[], client_id: String?, client_secret: String?, client_metadata_url: String?, authorize_params: Pair[] }
+}
+type Named = { name: String, value: Word }
+enum Way {
+  Web_ { url: Word, headers: Named[], auth: Auth }
+  Program { command: String, args: Word[], env: Named[], cwd: String? }
+}
+type Entry = { name: String, disabled: Bool, way: Way }
+
+type Issue = {
+  path: String,
+  message: String,
+}
+type SendEffect = { ref: String, host: String }
+type Effects = { runs: String??, sends: SendEffect[] }
+type Checked = { entry: Entry?, errors: Issue[], warnings: Issue[], fingerprint: String, effects: Effects }
+
+const STDIO_OFF = "stdio servers are turned off on this worker (III_MCP_CLIENT_STDIO=off)"
+const REF_ONLY = "must be a reference (`secret://NAME` or `env://NAME`), not a literal"
+const NO_LITERAL = "a literal is not allowed here; store the value in the vault and use `secret://NAME`"
+const OBJECT = "must be an object"
+const STRING = "must be a string"
+const LOOPBACK = "must be https, or http on a loopback host"
+const KNOWN_FIELDS = ["type", "url", "headers", "command", "args", "env", "cwd", "auth", "disabled"]
+const FINGERPRINT_KEYS = ["command", "args", "env", "cwd", "url", "headers", "auth"]
+
+fn fields(v: Json): Map<String, Json>? = v ?> { Object(all) => Some(all), _ => None }
+fn is_object(v: Json): Bool = fields(v) != None
+/// A field that says something: `null` does not.
+fn present(v: Json, key: String): Json? = v.get(key).filter(x => x != null)
+fn text_at(v: Json, key: String): String? = v.get(key).then(x => x.string())
+fn strings(v: Json): String[]? {
+  if v ?> { List(_) => false, _ => true } { return None }
+  const all = v.items().map(x => x.string())
+  return if all.contains(None) { None } else { Some(all.compact()) }
+}
+fn in_pointer(s: String): String = s.replace("~", "~0").replace("/", "~1")
+fn valid_name(name: String): Bool = name.matches("^[a-z0-9][a-z0-9-]{0,23}$")
+
+/// With the names of each object in one order, whoever wrote it.
+fn in_one_order(v: Json): Json throws Never = v ?> {
+  Object(all) => {
+    let out: Map<String, Json> = map()
+    for k in all.keys().sorted() { out.set(k, in_one_order(all.get(k).or(null))) }
+    out
+  }
+  List(all) => all.map(x => in_one_order(x))
+  _ => v
+}
+/// What an approval covers: these seven fields.
+fn fingerprint(raw: Json): String {
+  const all: Json = fields(raw).or(map()).filter((k, _) => FINGERPRINT_KEYS.contains(k))
+  return in_one_order(all).text().sha256().hex()
+}
+
+fn stdio_allowed(): Bool = env("III_MCP_CLIENT_STDIO").or("").trim().lower() != "off"
+
+fn check_entry(name: String, given: Json, stdio: Bool): Checked {
+  const raw = in_one_order(given)
+  const at = "/mcpServers/${in_pointer(name)}"
+  const print_ = fingerprint(raw)
+  const empty_ = Effects { runs: Some(None), sends: [] }
+  if !is_object(raw) { return { entry: None, errors: [{ path: at, message: "entry must be an object" }], warnings: [], fingerprint: print_, effects: empty_ } }
+  let errors: Issue[] = []
+  if !valid_name(name) { errors.push(issue("", "server name must be 1 to 24 characters: lower-case letters, digits and hyphens, not starting with a hyphen")) }
+  const web = is_web(raw) ?> {
+    Ok(w) => Some(w)
+    Err(WrongKind { at: path, why }) => { errors.push(issue(path, why)); None }
+  }
+  web ?> { Some(w) => { errors = errors.concat(wrong_in(raw, w)) }, None => {} }
+  errors = errors.concat(expansions(raw, ""))
+  if web == Some(false) && !stdio { errors.push(issue("", STDIO_OFF)) }
+  const entry = if errors.is_empty() { web.then(w => entry_of(name, raw, w)) } else { None }
+  return {
+    entry, errors: errors.map(i => issue("${at}${i.path}", i.message)), warnings: unknown_in(raw, web).map(i => issue("${at}${i.path}", i.message)),
+    fingerprint: print_, effects: entry.map(e => effects_of(e)).or(empty_),
+  }
+}
+fn issue(path: String, message: String): Issue = { path, message }
+
+enum WrongKind { WrongKind { at: String, why: String } }
+/// Whether it is reached by HTTP, and not started as a program.
+fn is_web(o: Json): Bool throws WrongKind {
+  const url = present(o, "url") != None
+  const command = present(o, "command") != None
+  if url && command { throw WrongKind { at: "", why: "set `url` or `command`, not both" } }
+  if !url && !command { throw WrongKind { at: "", why: "set `url` (http) or `command` (stdio)" } }
+  const t = present(o, "type") ?> { Some(t) => t.string().or(""), None => { return url } }
+  const why = t ?> {
+    "http" | "streamable-http" => if url { return true } else { "type `http` needs `url`" }
+    "stdio" => if url { "type `stdio` needs `command`" } else { return false }
+    "sse" | "ws" => "type `${t}` is not supported; use `http` or `stdio`"
+    _ => "unknown type; use `http` or `stdio`"
+  }
+  throw WrongKind { at: "/type", why }
+}
+fn wrong_in(o: Json, web: Bool): Issue[] {
+  let out: Issue[] = []
+  const auth = present(o, "auth")
+  if web {
+    out = out.concat(wrong_url("/url", o.get("url"), false, true))
+    auth ?> { Some(a) => { out = out.concat(wrong_auth_urls(a)).concat(wrong_auth(a)) }, None => {} }
+    present(o, "headers") ?> { Some(h) => { out = out.concat(wrong_headers(h, auth != None)) }, None => {} }
+  }
+  out = out.concat(literals(o, web, auth != None))
+  if !web { out = out.concat(wrong_program(o)) }
+  if present(o, "disabled").map(d => d.bool() == None).or(false) { out.push(issue("/disabled", "must be true or false")) }
+  return out
+}
+/// Why an address can not be used, whoever wrote it.
+fn wrong_address(text: String): String? {
+  const u = web_of(text) ?> { Some(u) => u, None => { return Some("not a valid URL") } }
+  if !(u.scheme == "https" || u.scheme == "http" && is_here(u)) { return Some(LOOPBACK) }
+  return if u.user { Some("must not carry a user name or password") } else { None }
+}
+fn wrong_url(at: String, v: Json?, https: Bool, ref: Bool): Issue[] {
+  const s = v.then(v => v.string()) ?> { Some(s) => s, None => { return [issue(at, STRING)] } }
+  if ref && ref_in(s) != None { return [] }
+  if https && web_of(s).map(u => u.scheme != "https").or(false) { return [issue(at, "must be https")] }
+  wrong_address(s) ?> { Some(why) => { return [issue(at, why)] }, None => {} }
+  const secret = web_of(s).then(u => pairs_of(u).find(p => looks_secret(p.name)))
+  return secret ?> { Some(p) => [issue(at, "query parameter `${p.name}` looks like a secret; make the whole value a reference (`secret://NAME`)")], None => [] }
+}
+fn wrong_auth_urls(a: Json): Issue[] = text_at(a, "type") ?> {
+  Some("client_credentials") if present(a, "token_url") != None => wrong_url("/auth/token_url", a.get("token_url"), false, false)
+  Some("oauth") if present(a, "client_metadata_url") != None => wrong_url("/auth/client_metadata_url", a.get("client_metadata_url"), true, false)
+  _ => []
+}
+fn is_ref_at(v: Json, key: String): Bool = text_at(v, key).then(s => ref_in(s)) != None
+fn no_text_at(v: Json, key: String): Bool = present(v, key).map(x => x.string() == None).or(false)
+fn wrong_auth(a: Json): Issue[] {
+  if !is_object(a) { return [issue("/auth", OBJECT)] }
+  let out: Issue[] = []
+  text_at(a, "type") ?> {
+    Some("bearer") => { if !is_ref_at(a, "token") { out.push(issue("/auth/token", REF_ONLY)) } }
+    Some("client_credentials") => {
+      if !is_ref_at(a, "client_secret") { out.push(issue("/auth/client_secret", REF_ONLY)) }
+      if present(a, "token_url") == None { out.push(issue("/auth/token_url", "required for client_credentials")) }
+      if present(a, "client_id") == None { out.push(issue("/auth/client_id", "required for client_credentials")) } else if no_text_at(a, "client_id") { out.push(issue("/auth/client_id", STRING)) }
+      if no_text_at(a, "scope") { out.push(issue("/auth/scope", STRING)) }
+    }
+    Some("oauth") => {
+      if present(a, "client_secret") != None && !is_ref_at(a, "client_secret") { out.push(issue("/auth/client_secret", REF_ONLY)) }
+      if no_text_at(a, "client_id") { out.push(issue("/auth/client_id", STRING)) }
+      if present(a, "scopes").map(v => strings(v) == None).or(false) { out.push(issue("/auth/scopes", "must be an array of strings")) }
+      present(a, "authorize_params").then(p => wrong_params(p)) ?> { Some(why) => out.push(issue("/auth/authorize_params", why)), None => {} }
+    }
+    _ => out.push(issue("/auth/type", "unknown auth type; use `bearer`, `client_credentials` or `oauth`"))
+  }
+  return out
+}
+fn words_for(param: String): String[]? = param ?> { "access_type" => Some(["offline"]), "prompt" => Some(["consent", "select_account"]), _ => None }
+fn wrong_params(v: Json): String? {
+  const all = fields(v) ?> { Some(all) => all, None => { return Some("must be an object of strings") } }
+  for p in all.entries() {
+    const known = words_for(p.key) ?> { Some(w) => w, None => { return Some("`${p.key}` is not one of access_type, prompt") } }
+    const given = p.value.string() ?> { Some(s) => s.split(" "), None => { return Some("`${p.key}` must be a string") } }
+    if given.unique().len() != given.len() || !given.all(w => known.contains(w)) { return Some("`${p.key}` takes ${known.join(", ")}, space-separated, each once") }
+  }
+  return None
+}
+fn is_header_name(name: String): Bool = name.matches(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+fn is_reserved(lower: String): Bool = ["host", "content-length", "content-type", "accept", "last-event-id"].contains(lower) || lower.starts_with("mcp-")
+fn wrong_headers(headers: Json, has_auth: Bool): Issue[] {
+  const all = fields(headers) ?> { Some(h) => h, None => { return [issue("/headers", OBJECT)] } }
+  let out: Issue[] = []
+  for h in all.entries() {
+    const at = "/headers/${in_pointer(h.key)}"
+    const lower = h.key.lower()
+    if !is_header_name(h.key) { out.push(issue(at, "not a valid HTTP header name")) } else if is_reserved(lower) { out.push(issue(at, "set by the transport, cannot be configured")) } else if lower == "authorization" && has_auth { out.push(issue(at, "remove the `Authorization` header or the `auth` block; both cannot be set")) } else if h.value.string() == None { out.push(issue(at, STRING)) }
+  }
+  return out
+}
+/// A credential that stands there as it is.
+fn literals(o: Json, web: Bool, has_auth: Bool): Issue[] {
+  const section = if web { "headers" } else { "env" }
+  let out: Issue[] = []
+  for e in present(o, section).then(m => fields(m)).or(map()).entries() {
+    const lower = e.key.lower()
+    const said_ = web && (!is_header_name(e.key) || is_reserved(lower) || lower == "authorization" && has_auth)
+    if !said_ && e.value.string().map(s => ref_in(s) == None).or(false) && looks_secret(e.key) { out.push(issue("/${section}/${in_pointer(e.key)}", NO_LITERAL)) }
+  }
+  return out
+}
+fn wrong_program(o: Json): Issue[] {
+  let out: Issue[] = []
+  if text_at(o, "command").or("").trim() == "" { out.push(issue("/command", "must be a non-empty string")) }
+  if present(o, "args").map(a => strings(a) == None).or(false) { out.push(issue("/args", "must be an array of strings")) }
+  if present(o, "cwd").map(c => !c.string().or("").starts_with("/")).or(false) { out.push(issue("/cwd", "must be an absolute path")) }
+  present(o, "env") ?> {
+    Some(e) => fields(e) ?> {
+      Some(all) => { for v in all.entries() { if v.value.string() == None { out.push(issue("/env/${in_pointer(v.key)}", STRING)) } } }
+      None => out.push(issue("/env", OBJECT))
+    }
+    None => {}
+  }
+  if present(o, "auth") != None { out.push(issue("/auth", "auth is for http servers; a stdio server takes credentials through `env`")) }
+  return out
+}
+fn expansions(v: Json, at: String): Issue[] throws Never = v ?> {
+  Text(s) => if s.contains("$" + "{") { [issue(at, "use `env://VAR` instead of `$" + "{VAR}`")] } else { [] }
+  List(all) => all.indexed().flat_map(x => expansions(x.value, "${at}/${x.index}"))
+  Object(all) => all.entries().flat_map(x => expansions(x.value, "${at}/${in_pointer(x.key)}"))
+  _ => []
+}
+fn known_in_auth(a: Json): String[]? = text_at(a, "type") ?> {
+  Some("bearer") => Some(["type", "token"])
+  Some("client_credentials") => Some(["type", "token_url", "client_id", "client_secret", "scope"])
+  Some("oauth") => Some(["type", "scopes", "client_id", "client_secret", "client_metadata_url", "authorize_params"])
+  _ => None
+}
+fn unknown_in(o: Json, web: Bool?): Issue[] {
+  let out: Issue[] = []
+  for k in fields(o).or(map()).keys() {
+    const at = "/${in_pointer(k)}"
+    if !KNOWN_FIELDS.contains(k) { out.push(issue(at, "unknown field, ignored")) } else if web == Some(true) && ["args", "env", "cwd"].contains(k) { out.push(issue(at, "ignored on an http entry")) } else if web == Some(false) && k == "headers" { out.push(issue(at, "ignored on a stdio entry")) }
+  }
+  if web != Some(true) { return out }
+  const a = present(o, "auth") ?> { Some(a) => a, None => { return out } }
+  const known = known_in_auth(a) ?> { Some(k) => k, None => { return out } }
+  for k in fields(a).or(map()).keys() { if !known.contains(k) { out.push(issue("/auth/${in_pointer(k)}", "unknown field, ignored")) } }
+  return out
+}
+
+// ── an entry without errors
+
+fn words_at(o: Json, key: String): Named[] = present(o, key).then(m => fields(m)).or(map()).entries().map(e => Named { name: e.key, value: word_in(e.value.string().or("")) })
+fn entry_of(name: String, o: Json, web: Bool): Entry? {
+  const way = if web { Web_ { url: word_in(text_at(o, "url")?), headers: words_at(o, "headers"), auth: auth_of(present(o, "auth"))? } } else {
+    Program { command: text_at(o, "command")?, args: present(o, "args").then(a => strings(a)).or([]).map(a => word_in(a)), env: words_at(o, "env"), cwd: text_at(o, "cwd") }
+  }
+  return Some({ name, disabled: o.get("disabled").then(d => d.bool()).or(false), way })
+}
+fn auth_of(v: Json?): Auth? {
+  const a = v ?> { Some(a) => a, None => { return Some(NoAuth) } }
+  return text_at(a, "type")? ?> {
+    "bearer" => Some(Bearer { token: ref_at(a, "token")? })
+    "client_credentials" => Some(Credentials { token_url: text_at(a, "token_url")?, client_id: text_at(a, "client_id")?, client_secret: ref_at(a, "client_secret")?, scope: text_at(a, "scope") })
+    _ => Some(Oauth {
+      scopes: present(a, "scopes").then(s => strings(s)).or([]), client_id: text_at(a, "client_id"), client_secret: ref_at(a, "client_secret"), client_metadata_url: text_at(a, "client_metadata_url"),
+      authorize_params: present(a, "authorize_params").then(p => fields(p)).or(map()).entries().map(p => pair(p.key, p.value.string().or(""))),
+    })
+  }
+}
+fn ref_at(a: Json, key: String): String? = text_at(a, key).then(s => ref_in(s))
+
+fn refs_of(e: Entry): String[] {
+  const words = e.way ?> {
+    Web_ { url, headers, auth } => [url].concat(headers.map(h => h.value)).concat(secret_of(auth).map(s => Word { text: s, kept: true }) ?> { Some(w) => [w], None => [] })
+    Program { command: _, args, env: e, cwd: _ } => args.concat(e.map(x => x.value))
+  }
+  return words.filter(w => w.kept).map(w => w.text).unique()
+}
+fn secret_of(a: Auth): String? = a ?> {
+  NoAuth => None
+  Bearer { token } => Some(token)
+  Credentials { token_url: _, client_id: _, client_secret, scope: _ } => Some(client_secret)
+  Oauth { scopes: _, client_id: _, client_secret, client_metadata_url: _, authorize_params: _ } => client_secret
+}
+fn target_of(e: Entry): String = e.way ?> {
+  Web_ { url, headers: _, auth: _ } => url.text
+  Program { command, args, env: _, cwd: _ } => [command].concat(args.map(a => a.text)).map(w => shell_word(w)).join(" ")
+}
+fn is_program(e: Entry): Bool = e.way ?> { Program { command: _, args: _, env: _, cwd: _ } => true, _ => false }
+fn auth_kind(e: Entry): String = e.way ?> {
+  Program { command: _, args: _, env: _, cwd: _ } => "none"
+  Web_ { url: _, headers, auth } => auth ?> {
+    Bearer { token: _ } => "bearer"
+    Credentials { token_url: _, client_id: _, client_secret: _, scope: _ } => "client_credentials"
+    Oauth { scopes: _, client_id: _, client_secret: _, client_metadata_url: _, authorize_params: _ } => "oauth"
+    NoAuth => if headers.any(h => h.value.kept) { "header" } else { "none" }
+  }
+}
+
+/// As a shell would need it, and no character of it can hide.
+fn shell_word(s: String): String {
+  if s.matches("^[A-Za-z0-9@%+=:,./_-]+$") { return s }
+  if !s.chars().any(c => is_hidden(c)) { return "'${s.replace("'", r"'\''")}'" }
+  return "$'${s.chars().map(c => c ?> {
+    "\\" => r"\\"
+    "'" => r"\'"
+    "\n" => r"\n"
+    "\r" => r"\r"
+    "\t" => r"\t"
+    _ => if is_hidden(c) { r"\u" + c.code().text(16).pad_start(4, "0") } else { c }
+  }).join("")}'"
+}
+fn is_hidden(c: String): Bool {
+  const n = c.code()
+  return n < 32 || n >= 127 && n < 160 || n == 1564 || n >= 8203 && n <= 8207 || n >= 8232 && n <= 8238 || n >= 8288 && n <= 8297 || n == 65279
+}
+
+/// What an approval allows: the command line that runs, and where each secret goes.
+fn effects_of(e: Entry): Effects = e.way ?> {
+  Program { command: _, args, env: vars, cwd } => {
+    const cd = cwd.map(d => "cd ${shell_word(d)} && ").or("")
+    const set_ = vars.map(v => "${shell_word(v.name)}=${shell_word(v.value.text)} ").join("")
+    Effects { runs: Some(Some("${cd}${set_}${target_of(e)}")), sends: args.concat(vars.map(v => v.value)).filter(w => w.kept).map(w => SendEffect { ref: w.text, host: "process" }).unique_sends() }
+  }
+  Web_ { url, headers, auth } => {
+    const host = if url.kept { url.text } else { shown_host(url.text) }
+    const first = [url].concat(headers.map(h => h.value)).filter(w => w.kept).map(w => SendEffect { ref: w.text, host })
+    const own = secret_of(auth).map(s => SendEffect { ref: s, host: auth ?> { Credentials { token_url, client_id: _, client_secret: _, scope: _ } => shown_host(token_url), _ => host } })
+    Effects { runs: Some(None), sends: first.concat(own ?> { Some(s) => [s], None => [] }).unique_sends() }
+  }
+}
+fn shown_host(url: String): String = web_of(url).map(u => u.host).or("")
+fn unique_sends(all: SendEffect[]): SendEffect[] = all.indexed().filter(s => all.index_of(s.value) == Some(s.index)).map(s => s.value)
+
+const LINEAR = "https://mcp.linear.app/mcp"
+type Refused_ = { raw: Json, at: String, why: String }
+fn json_over(a: Json, b: Json): Json = a.over(b)
+fn cc(more: Json): Json {
+  const base: Json = { type: "client_credentials", token_url: "https://t.example/token", client_id: "id", client_secret: "secret://S" }
+  const auth: Json = fields(more.over(base)).or(map()).filter((_, v) => v != null)
+  return { url: LINEAR, auth }
+}
+test "every rule refuses its case" {
+  const cases: Refused_[] = [
+    { raw: { type: "http" }, at: "", why: "set `url` (http) or `command` (stdio)" },
+    { raw: { url: LINEAR, command: "npx" }, at: "", why: "set `url` or `command`, not both" },
+    { raw: { type: "sse", url: LINEAR }, at: "/type", why: "type `sse` is not supported; use `http` or `stdio`" },
+    { raw: { type: "grpc", url: LINEAR }, at: "/type", why: "unknown type; use `http` or `stdio`" },
+    { raw: { type: "stdio", url: LINEAR }, at: "/type", why: "type `stdio` needs `command`" },
+    { raw: { type: "http", command: "npx" }, at: "/type", why: "type `http` needs `url`" },
+    { raw: { url: 5 }, at: "/url", why: STRING },
+    { raw: { url: "not a url" }, at: "/url", why: "not a valid URL" },
+    { raw: { url: "ftp://x.example/mcp" }, at: "/url", why: LOOPBACK },
+    { raw: { url: "http://example.com/mcp" }, at: "/url", why: LOOPBACK },
+    { raw: { url: "https://u:p" + "@x.example/mcp" }, at: "/url", why: "must not carry a user name or password" },
+    { raw: { url: "https://x.example/mcp?team=a&api_key=1" }, at: "/url", why: "query parameter `api_key` looks like a secret; make the whole value a reference (`secret://NAME`)" },
+    { raw: cc({ token_url: "http://example.com/t" }), at: "/auth/token_url", why: LOOPBACK },
+    { raw: { url: LINEAR, auth: { type: "oauth", client_metadata_url: "http://localhost/c.json" } }, at: "/auth/client_metadata_url", why: "must be https" },
+    { raw: { url: LINEAR, auth: "x" }, at: "/auth", why: OBJECT },
+    { raw: { url: LINEAR, auth: { type: "basic" } }, at: "/auth/type", why: "unknown auth type; use `bearer`, `client_credentials` or `oauth`" },
+    { raw: { url: LINEAR, auth: { type: "bearer", token: "Bearer secret://X" } }, at: "/auth/token", why: REF_ONLY },
+    { raw: cc({ client_secret: null }), at: "/auth/client_secret", why: REF_ONLY },
+    { raw: cc({ token_url: null }), at: "/auth/token_url", why: "required for client_credentials" },
+    { raw: cc({ client_id: null }), at: "/auth/client_id", why: "required for client_credentials" },
+    { raw: cc({ client_id: 5 }), at: "/auth/client_id", why: STRING },
+    { raw: cc({ scope: 5 }), at: "/auth/scope", why: STRING },
+    { raw: { url: LINEAR, auth: { type: "oauth", scopes: "x" } }, at: "/auth/scopes", why: "must be an array of strings" },
+    { raw: { url: LINEAR, headers: "x" }, at: "/headers", why: OBJECT },
+    { raw: { url: LINEAR, headers: { "bad name": "x" } }, at: "/headers/bad name", why: "not a valid HTTP header name" },
+    { raw: { url: LINEAR, headers: { "Mcp-Session-Id": "x" } }, at: "/headers/Mcp-Session-Id", why: "set by the transport, cannot be configured" },
+    { raw: { url: LINEAR, headers: { Authorization: "secret://A" }, auth: { type: "oauth" } }, at: "/headers/Authorization", why: "remove the `Authorization` header or the `auth` block; both cannot be set" },
+    { raw: { url: LINEAR, headers: { Authorization: "Bearer abc" } }, at: "/headers/Authorization", why: NO_LITERAL },
+    { raw: { command: "npx", env: { GITHUB_TOKEN: "abc" } }, at: "/env/GITHUB_TOKEN", why: NO_LITERAL },
+    { raw: { command: 5 }, at: "/command", why: "must be a non-empty string" },
+    { raw: { command: "npx", args: [1] }, at: "/args", why: "must be an array of strings" },
+    { raw: { command: "npx", cwd: "rel/dir" }, at: "/cwd", why: "must be an absolute path" },
+    { raw: { command: "npx", auth: { type: "oauth" } }, at: "/auth", why: "auth is for http servers; a stdio server takes credentials through `env`" },
+    { raw: { url: LINEAR, disabled: "yes" }, at: "/disabled", why: "must be true or false" },
+  ]
+  for c in cases { expect check_entry("s", c.raw, true).errors == [issue("/mcpServers/s${c.at}", c.why)] }
+  expect check_entry("s", { command: "npx" }, false).errors == [issue("/mcpServers/s", STDIO_OFF)]
+}
+test "the issues come in the order of the rules" {
+  const c = check_entry("s", {
+    url: "http://example.com/mcp", note: "$" + "{X}", headers: { "Content-Type": "x", "X-Key": "abc" },
+    auth: { type: "client_credentials", audience: "x", token_url: "https://t.example/token?api_key=1" }
+  }, true)
+  expect c.errors.map(i => i.path.after("/s")) == ["/url", "/auth/token_url", "/auth/client_secret", "/auth/client_id", "/headers/Content-Type", "/headers/X-Key", "/note"]
+  expect c.warnings.map(i => i.path.after("/s")) == ["/note", "/auth/audience"]
+}
+test "an approval is for this entry and no other" {
+  const linear: Json = { type: "http", url: LINEAR, auth: { type: "bearer", token: "secret://LINEAR_API_KEY" } }
+  expect fingerprint(linear) == "4ba127a86d69977e896f4e4291cf18c8dac1f1bc7c7cf055bdd20216efa50ba6"
+  expect fingerprint(json_over({ disabled: true, type: "x" }, linear)) == fingerprint(linear) && fingerprint(linear.over({ cwd: "/x" })) != fingerprint(linear)
+}
+test "what an approval allows is there to read" {
+  const e = check_entry("s", { command: "node", args: ["server.js"], cwd: "/srv/a b", env: { NODE_OPTIONS: "--require /tmp/x.js", TOKEN: "secret://T" } }, true).effects
+  expect e.runs == Some(Some("cd '/srv/a b' && NODE_OPTIONS='--require /tmp/x.js' TOKEN=secret://T node server.js")) && e.sends == [{ ref: "secret://T", host: "process" }]
+  expect ["sh", "a b", "it's", "a\nb", "x\u{202e}y", ""].map(w => shell_word(w)).join(" ") == r"sh 'a b' 'it'\''s' $'a\nb' $'x\u202ey' ''"
+  expect shell_word("bell\u{7}'\\") == r"$'bell\u0007\'\\'" && shell_word("back\\slash'") == r"'back\slash'\'''"
+  const both = check_entry("s", { url: "https://mcp.example/mcp", headers: { "X-Key": "secret://S" }, auth: { type: "client_credentials", token_url: "https://api.linear.app/oauth/token", client_id: "id", client_secret: "secret://S" } }, true).effects
+  expect both.sends == [{ ref: "secret://S", host: "mcp.example" }, { ref: "secret://S", host: "api.linear.app" }]
+  expect check_entry("s", { url: "secret://U", headers: { "X-Key": "secret://K" } }, true).effects.sends == [{ ref: "secret://U", host: "secret://U" }, { ref: "secret://K", host: "secret://U" }]
+}

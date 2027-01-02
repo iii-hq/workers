@@ -1,0 +1,61 @@
+// `auth: codex`: the key is the token of somebody's ChatGPT sign-in, which `provider-openai-codex` holds. It is asked for
+// with each call and never written down. One that OpenAI refuses is renewed once, and that at most every five minutes.
+
+const RENEW_EVERY = 300000
+const NOT_SIGNED_IN = "not signed in to Codex; sign in with ChatGPT in the provider-openai-codex settings"
+/// `replaces`: the token that a renewal put this one in the place of. None when it was found, as it may be somebody else's.
+type Session = { token: String?, replaces: String?, renewals: Int, forced_at: Int? }
+resource Signed = memory<Session>() aside
+fn session(): Session = Signed.get("").or(Session { renewals: 0 })
+
+/// What to do, by the code alone: what the other worker says is not repeated.
+fn advice_for(code: String): String = code ?> {
+  "function_not_found" => "provider-openai-codex is not running, or older than the version with auth::token; start or upgrade it, or set auth: api_key"
+  "provider/auth_expired" => "the Codex session expired; sign in with ChatGPT again"
+  "provider/account_changed" => "the Codex account changed; send the request again"
+  "provider/forbidden" => "provider-openai-codex refused judge-openai (different namespace?)"
+  "TIMEOUT" => unreadable("timeout")
+  _ => unreadable(if code.starts_with("provider/") { code.slice(9, code.len()) } else { code })
+}
+fn unreadable(code: String): String = "could not read the Codex session (${code}); retry"
+fn token_after(rejected: String?): String throws NoKey {
+  const said = call("provider::openai-codex::auth::token", { rejected_token: rejected }) with { timeout: 10000 } ?> { Ok(v) => v, Err(e) => throw Unusable { why: advice_for(e.code) } }
+  return said.get("access_token") ?> {
+    Some(Text(t)) => if t.trim() == "" { throw Unusable { why: NOT_SIGNED_IN } } else { t }
+    Some(Null) => throw Unusable { why: NOT_SIGNED_IN }
+    _ => throw Unusable { why: unreadable("malformed_response") }
+  }
+}
+/// The token as it is now. One that was renewed meanwhile stays.
+fn sign_in() throws NoKey {
+  const before = session().renewals
+  const token = token_after(None)
+  const s = session()
+  if s.renewals == before && s.token != Some(token) { Signed.set("", Session { ..s, token: Some(token), replaces: None }) }
+}
+/// Another token than the refused one: what another call renewed, or a new one. None when there is nothing new to try.
+fn renewed(rejected: String): String? throws NoKey {
+  using t = turn("renew the Codex token") then t.give()
+  const s = session()
+  if s.token != Some(rejected) {
+    if s.replaces == Some(rejected) { return s.token }
+  } else {
+    if s.forced_at.map(at => uptime() - at < RENEW_EVERY).or(false) { return None }
+    Signed.set("", Session { ..s, forced_at: Some(uptime()) })
+  }
+  const token = token_after(Some(rejected))
+  const now_ = session()
+  Signed.set("", Session { ..now_, token: Some(token), replaces: Some(rejected), renewals: now_.renewals + 1 })
+  return if token == rejected { None } else { Some(token) }
+}
+
+test "a refused token is renewed once for all who used it" {
+  Signed.set("", { token: Some("b"), replaces: Some("a"), renewals: 1, forced_at: Some(uptime()) })
+  expect renewed("a") == Some("b")
+  // And not again so soon.
+  expect renewed("b") == None
+}
+test "what another worker says of a sign-in is not repeated" {
+  expect advice_for("provider/refresh_failed") == "could not read the Codex session (refresh_failed); retry"
+  expect advice_for("TIMEOUT") == "could not read the Codex session (timeout); retry"
+}

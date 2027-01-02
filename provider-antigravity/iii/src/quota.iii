@@ -1,0 +1,125 @@
+// What is left of the account's quota, from `agy usage --json`. It asks Google and takes some seconds, so it is read beside what
+// wants it.
+
+/// `status` has it read again when it is this old.
+const OLD_AFTER = 300000
+/// And who asks for it, or a turn that ran into the limit, when it is this old. One that failed is read again at once.
+const AGAIN_AFTER = 60000
+
+type Bucket = {
+  /// agy's id (`gemini-5h`, `3p-weekly`): its prefix names the model group.
+  id: String,
+  window: Span,
+  /// What is left of the limit, 0 to 1.
+  remaining_fraction: Float,
+  /// When the window resets; `null` while it is idle.
+  resets_at_ms: Int??,
+}
+/// Models that share their limits, as agy groups them ("Gemini Models").
+type QuotaGroup = { name: String, buckets: Bucket[] }
+/// One `agy usage --json`, read in the background.
+type QuotaReading = {
+  read_at_ms: Int,
+  /// The agy binary it read: another binary's reading is not shown.
+  bin: String,
+  /// Empty when the read failed.
+  groups: QuotaGroup[],
+  error: String??,
+}
+/// `kind`: of its error, for the usage of the account.
+type KeptReading = { told: QuotaReading, kind: ErrorKind? }
+/// `account` counts those that it was read for: what was read for the one before is dropped. `reads`: one is under way.
+type QuotaNow = { reading: KeptReading?, reads: Bool, account: Int }
+resource Quota = memory<QuotaNow>() aside
+fn quota_now(): QuotaNow = Quota.get("").or({ reading: None, reads: false, account: 0 })
+/// The last one of the agy that is used now.
+fn last_quota(at: String): KeptReading? = quota_now().reading.filter(r => r.told.bin == at)
+
+/// Has it read, unless that is going on or the last one is young enough.
+fn read_quota(good_for: Int) {
+  const at = bin()
+  const q = quota_now()
+  const fresh = last_quota(at).map(r => (r.kind == None || good_for == OLD_AFTER) && now() - r.told.read_at_ms < good_for).or(false)
+  if q.reads || fresh { return }
+  Quota.set("", QuotaNow { ..q, reads: true })
+  fetch_quota(at, q.account) with { wait: false }
+}
+fn fetch_quota(at: String, account: Int) {
+  const r = groups_from(at) ?> {
+    Ok(groups) => KeptReading { told: { read_at_ms: now(), bin: at, groups, error: Some(None) }, kind: None }
+    Err(AgyFailed { message, kind }) => KeptReading { told: { read_at_ms: now(), bin: at, groups: [], error: Some(Some(message)) }, kind: Some(kind) }
+  }
+  const q = quota_now()
+  if q.account == account { Quota.set("", { reading: Some(r), reads: false, account }) }
+}
+/// The one that is used now, read again first when it is a minute old.
+fn fresh_quota(): KeptReading? {
+  read_quota(AGAIN_AFTER)
+  while quota_now().reads { sleep(50) }
+  return last_quota(bin())
+}
+/// Somebody else is signed in now, or nobody.
+fn forget_quota() { Quota.set("", { reading: None, reads: false, account: quota_now().account + 1 }) }
+
+fn groups_from(at: String): QuotaGroup[] throws AgyError {
+  const out = agy_says(at, ["usage", "--json"], 15000)
+  const answer = json_of(out.trim())
+  const groups = groups_in(answer.or(null))
+  if !groups.is_empty() { return groups }
+  // It says why in `response`.
+  const words_ = end_of_text(answer.then(a => a.get("response")).then(r => r.string()).or(out))
+  throw failure(at, "agy usage --json gave no quota: ${words_.trim()}", words_)
+}
+/// What is not a limit as we know them is left out, and a group that has none.
+fn groups_in(answer: Json): QuotaGroup[] =
+  answer.get("command").then(c => c.get("data")).then(d => d.get("groups")).or(null).items()
+    .map(g => QuotaGroup { name: g.get("name").then(n => n.string()).or(""), buckets: g.get("buckets").or(null).items().flat_map(b => bucket_of(b).map(x => [x]).or([])) })
+    .filter(g => !g.buckets.is_empty())
+fn bucket_of(b: Json): Bucket? {
+  const window = b.get("window").then(w => w.string()).or("") ?> { "5h" => FiveHour, "weekly" => Week, _ => { return None } }
+  const left = b.get("remaining_fraction") ?> { Some(Float(x)) => x, Some(Int(n)) => float(n), _ => { return None } }
+  return Some({
+    id: b.get("id").then(i => i.string())?,
+    window,
+    remaining_fraction: max(0.0, min(1.0, left)),
+    // One that is idle resets in 1970.
+    resets_at_ms: Some(b.get("reset_time").then(t => t.string()).then(t => t.time()).filter(t => t > 0)),
+  })
+}
+
+/// What a turn says that ran into the limit, and the details that keep the router from trying again. They are those of the
+/// bucket of this model's group that is empty, when the last reading shows one.
+fn limit_told(model: String, words_: String, groups: QuotaGroup[], at: Int): { message: String, details: ErrorDetails } {
+  // `default` is taken for a Gemini, as agy itself starts on one. Who set agy to a Claude gets no window here.
+  const google = model == DEFAULT || model.starts_with("gemini")
+  const group = groups.find(g => g.buckets.any(b => b.id.starts_with(if google { "gemini-" } else { "3p-" })))
+  // One that was reset since is of an older window.
+  const spent = group.map(g => g.buckets).or([]).filter(b => b.remaining_fraction <= 0.0 && resets(b).map(t => t > at).or(true))
+  let last = spent.first()
+  for b in spent { if resets(b).or(0) >= last.then(resets).or(0) { last = Some(b) } }
+  const resets_at_ms = last.then(resets)
+  const name = group.map(g => g.name).filter(n => n != "").or(if google { "Gemini Models" } else { "Claude and GPT models" })
+  const when = resets_at_ms ?> { Some(t) => " Resets at ${seconds_iso(t)}.", None => "" }
+  return { message: "Antigravity usage limit reached (${name}).${when} (agy: ${words_.trim()})", details: { usage_limit: true, window: last.map(b => b.window), resets_at_ms } }
+}
+fn resets(b: Bucket): Int? = b.resets_at_ms.or(None)
+fn seconds_iso(ms: Int): String = (ms / 1000 * 1000).iso().replace(".000Z", "Z")
+
+fn usage_json(): Json = { command: { data: { groups: [
+  { name: "Gemini Models", buckets: [{ id: "gemini-weekly", window: "weekly", remaining_fraction: 0.5, reset_time: "2026-12-09T14:40:53.25+02:00" }, { id: "gemini-5h", window: "5h", remaining_fraction: 0, reset_time: "2026-12-09T12:40:53Z" }, { id: "gemini-day", window: "1d", remaining_fraction: 1 }] },
+  { name: "Claude and GPT models", buckets: [{ id: "3p-5h", window: "5h", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" }] },
+  { name: "None", buckets: [{ window: "5h" }] },
+] } } }
+test "the quota is read by groups, and what is no limit is left out" {
+  const all = groups_in(usage_json())
+  expect all.map(g => g.buckets.len()) == [2, 1] && all[1].buckets[0].resets_at_ms == Some(None)
+  expect resets(all[0].buckets[0]) == Some(1796820053250)
+}
+test "a turn that ran into the limit says when it is over" {
+  const all = groups_in(usage_json())
+  const t = limit_told("default", " spent ", all, 1796820000000)
+  expect t.message == "Antigravity usage limit reached (Gemini Models). Resets at 2026-12-09T12:40:53Z. (agy: spent)"
+  expect t.details == ErrorDetails { usage_limit: true, window: Some(FiveHour), resets_at_ms: Some(1796820053000) }
+  expect limit_told("claude-x", "q", all, 0) == { message: "Antigravity usage limit reached (Claude and GPT models). (agy: q)", details: ErrorDetails { usage_limit: true } }
+  expect limit_told("default", "q", all, 1796820053000).details.window == None
+}

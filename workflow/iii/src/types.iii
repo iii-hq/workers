@@ -1,0 +1,290 @@
+// The definition of a run and its record, in the form in which both are stored.
+
+enum RunStatus { Running "running", AwaitingNodes "awaiting_nodes", Completed "completed", Failed "failed", Cancelled "cancelled" }
+fn is_over(s: RunStatus): Bool = s == RunStatus.Completed || s == RunStatus.Failed || s == RunStatus.Cancelled
+
+/// What a node's failure does to the rest of the run.
+enum OnError {
+  /// A failed or cancelled node fails the run when the output needs it.
+  Fail "fail"
+  /// A failed or cancelled node counts as finished with a `null` result: its consumers still fire, and a fan-in keeps the `null` at its position. A copy of a fanout that follows it is skipped instead. Start writes it on a fanout that follows another or is followed by one when the request names no `on_error`.
+  Continue "continue"
+}
+enum NodeState {
+  Pending "pending"
+  Running "running"
+  Done "done"
+  Failed "failed"
+  Cancelled "cancelled"
+  /// The node's `when` did not hold, or it passed on a skip: it never ran and its readers receive `null`. Ended, and not a failure.
+  Skipped "skipped"
+}
+fn has_ended(s: NodeState): Bool = s != NodeState.Pending && s != NodeState.Running
+
+/// Token and cost totals over node attempts' session trees, as `harness::metrics` counts them. A counter is `null` while no summed read reported it.
+type Usage = {
+  input_tokens: Int??,
+  output_tokens: Int??,
+  cache_read_tokens: Int??,
+  cache_write_tokens: Int??,
+  reasoning_tokens: Int??,
+  cost_usd: Float??,
+  /// No attempt is missing from the totals, and no ended attempt's read was partial or had a generation without usage.
+  complete: Bool,
+}
+fn no_usage(complete: Bool = false): Usage = Usage { input_tokens: Some(None), output_tokens: Some(None), cache_read_tokens: Some(None), cache_write_tokens: Some(None), reasoning_tokens: Some(None), cost_usd: Some(None), complete }
+/// A count of another worker: whole and not below 0.
+fn count_in(v: Json, field: String): Int? = v.get(field).then(n => n.int()).filter(n => n >= 0)
+/// A node's `usage` of `harness::metrics`: complete when the read was, and every generation said what it used.
+fn usage_in(v: Json): Usage = {
+  input_tokens: Some(v.count_in("input_tokens")),
+  output_tokens: Some(v.count_in("output_tokens")),
+  cache_read_tokens: Some(v.count_in("cache_read_tokens")),
+  cache_write_tokens: Some(v.count_in("cache_write_tokens")),
+  reasoning_tokens: Some(v.count_in("reasoning_tokens")),
+  cost_usd: Some(v.get("cost_usd").then(n => n.float())),
+  complete: v.get("complete") == Some(true) && v.count_in("unreported_generations").or(0) == 0,
+}
+fn more(a: Int??, b: Int??): Int?? = b.or(None) ?> { Some(n) => Some(Some(a.or(None).or(0) + n)), None => Some(a.or(None)) }
+fn plus(a: Usage, b: Usage): Usage = {
+  input_tokens: more(a.input_tokens, b.input_tokens),
+  output_tokens: more(a.output_tokens, b.output_tokens),
+  cache_read_tokens: more(a.cache_read_tokens, b.cache_read_tokens),
+  cache_write_tokens: more(a.cache_write_tokens, b.cache_write_tokens),
+  reasoning_tokens: more(a.reasoning_tokens, b.reasoning_tokens),
+  cost_usd: b.cost_usd.or(None) ?> { Some(n) => Some(Some(a.cost_usd.or(None).or(0.0) + n)), None => Some(a.cost_usd.or(None)) },
+  complete: a.complete && b.complete,
+}
+
+/// `field` of a JSON result compared by exactly one operator. A missing field, a value of another type or a null result does not hold.
+type Condition = {
+  /// Dotted path into the JSON result, e.g. `"verdict"`. The node's `schema` must list each segment in `required`.
+  field: String,
+  /// Holds while the field is this string.
+  equals: String?,
+  /// Holds while the field is a string other than this one.
+  not_equals: String?,
+  /// Holds while the field is one of these strings.
+  in: String[]?,
+  /// Holds while the field is a number below this one.
+  lt: Float?,
+  /// Holds while the field is a number at most this one.
+  lte: Float?,
+  /// Holds while the field is a number above this one.
+  gt: Float?,
+  /// Holds while the field is a number at least this one.
+  gte: Float?,
+  /// Holds while the field is this boolean.
+  is: Bool?,
+}
+/// The loop ends when `field` did not go down from the previous pass in each of the last `passes` passes; a missing or non-number value counts as not down.
+type Stall = {
+  /// Dotted path to a number in the loop node's JSON result, e.g. `"open_findings"`. The loop node's `schema` must list each segment in `required`.
+  field: String,
+  /// Passes in a row without a decrease that end the loop: at least 1 and below `max_repeats`.
+  passes: Int,
+}
+/// A bounded do-while loop on the loop node. Pass `k` of a node has the uid `<id>#it<k>`, and the first pass keeps `<id>`.
+type Loop = {
+  body: String[],
+  while: Condition,
+  max_repeats: Int,
+  quiet_passes: Int?,
+  stall: Stall?,
+}
+/// Conditions on final results and, optionally, the node whose result another node reviews.
+type Accept = { when: Condition[], subject: String?, reviewer: String? }
+/// `over` is `"node:<dep>.<path>"` to an array, or `"node:<fanout id>"`, which follows that fanout copy by copy; `items` is the
+/// array itself.
+type Fanout = { over: String?, items: Json[]? }
+/// `at` is one JSON pointer into the input, or an array of them.
+type FnCall = { function_id: String, args: Map<String, Json>?, at: Json? }
+type Agent = {
+  model: String?,
+  profile: String?,
+  provider: String?,
+  system_prompt: String?,
+  functions: Json?,
+  output: Json?,
+  filesystem_root: String?,
+  effort: String?,
+}
+/// `from` is one source, or an array of them gathered into one object.
+type Input = { from: Json, template: String? }
+type Node = {
+  agent: Agent,
+  input: Input,
+  depends_on: String[],
+  fanout: Fanout?,
+  timeout_ms: Int?,
+  retries: Int?,
+  read_only: Bool?,
+  on_error: OnError?,
+  label: String?,
+  phase: String?,
+  loop: Loop?,
+  when: Condition?,
+  skip_if_read_skipped: Bool?,
+  call: FnCall?,
+}
+type Output = { from: Json }
+type Definition = {
+  version: Int,
+  nodes: Map<String, Node>,
+  output: Output,
+  default_functions: Json?,
+  max_concurrency: Int?,
+  accept: Accept?,
+}
+/// What is one text or an array of them.
+fn texts(j: Json): String[] = j ?> { Text(s) => [s], _ => j.items().map(x => x.string()).compact() }
+/// The ids of the nodes whose results the run returns.
+fn ids(o: Output): String[] = o.from.texts().map(s => if s.starts_with("node:") { s.after("node:") } else { s })
+fn is_several(j: Json): Bool = j ?> { List(items) => true, _ => false }
+fn goes_on(n: Node): Bool = n.on_error == Some(OnError.Continue)
+fn is_copy_input(n: Node): Bool = n.input.from == "fanout_item"
+
+const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"]
+/// The effort as a thinking level of the harness; None when the node has none, or one that only its provider knows.
+fn level(a: Agent): String? = a.effort.then(e => LEVELS.find(l => l == e.trim().lower()))
+/// The output contract when it is JSON.
+fn json_output(a: Agent): Json? = a.output.filter(o => o.get("type") == Some("json"))
+
+/// Completion callback: `function_id` is called once on terminal state with `{run_id, status, result, result_error, failed_nodes}`; at-least-once, dedup on `run_id`.
+type NotifySpec = {
+  /// Function id to call on terminal state, e.g. `"myworker::wf-done"`.
+  function_id: String,
+  /// Queue for durable delivery; defaults to the worker's `"workflow-notify"` queue.
+  queue: String?,
+}
+
+/// Why a loop ended, read on its last materialized pass.
+type LoopEnd = {
+  /// The loop node.
+  node: String,
+  /// Materialized passes, the last one included; 0 when the run ended before the loop started (`run_ended`).
+  passes: U32,
+  reason: LoopEndReason,
+  /// Uid of the loop node's newest `done` pass; omitted when none is done.
+  last_done: String?,
+}
+/// The first that holds on the last pass: a node of the pass is not `done` (`pass_failed` in a completed run, else `run_ended`); `while` no longer holds, for `quiet_passes` passes in a row (`condition`, the only end that passed); the repeats ran out (`max_repeats`); `stall` fired; else the run-wide node cap (`node_cap`).
+enum LoopEndReason { Condition "condition", MaxRepeats "max_repeats", Stall "stall", NodeCap "node_cap", PassFailed "pass_failed", RunEnded "run_ended" }
+/// The verdict on the definition's `accept`.
+type Acceptance = {
+  state: AcceptanceState,
+  /// With `not_accepted` only: each rule that failed, one line each.
+  unmet: String[]?,
+  /// With `subject` and `reviewer`, when both last passes are done.
+  reviewed: Reviewed?,
+}
+/// `accepted`: the run completed, every condition holds, every loop ended on its condition, and a declared reviewer and its subject both ended done. `conditions_met`: the same with no reviewer declared. `not_accepted`: otherwise.
+enum AcceptanceState { Accepted "accepted", ConditionsMet "conditions_met", NotAccepted "not_accepted" }
+/// The passes the last verdict is about.
+type Reviewed = {
+  /// Uid of the subject's last pass.
+  subject: String,
+  /// Uid of the reviewer's last pass.
+  reviewer: String,
+  subject_session: String?,
+  reviewer_session: String?,
+  /// 16 hex digits of FNV-1a 64 over the JSON text of the subject's last result.
+  subject_digest: String,
+}
+
+/// Where one node, one copy of a fanout or one pass of a loop is.
+type Checkpoint = {
+  state: NodeState,
+  session_id: String?,
+  /// The turn that was started: only its end settles the node.
+  turn_id: String?,
+  result_ref: String?,
+  result_error: String?,
+  pending_at: Int?,
+  retries: Int,
+  /// Corrections sent into the session of this attempt after an answer that did not fit its schema.
+  corrections: Int,
+  /// The node delivered its result with `workflow-result::submit` in this attempt.
+  submitted: Bool,
+  /// It has the result that the same node had in `from_run`, and never ran here.
+  reused: Bool,
+  /// The first failed `harness::send` of this attempt; it is sent again until the node's timeout has passed since then.
+  send_failed_at: Int?,
+  /// When the latest `harness::send` of this attempt went out.
+  sent_at: Int?,
+  finished_at: Int?,
+  /// How often this node was told to go on after a passing failure, over all its attempts.
+  transient_retries: Int,
+  /// When it is told to go on. It stays `running`, and nobody asks for its turn until then.
+  retry_at: Int?,
+  /// Since when approval-gate holds a call of this attempt; the timeout stands still while it does.
+  held_since: Int?,
+  /// How long this attempt was held, in holds that are over.
+  held_ms: Int,
+  /// Up to when `held_ms` counts.
+  held_credited_at: Int?,
+  /// Skipped by `workflow::skip` and not by its `when`.
+  manual_skip: Bool,
+}
+fn no_checkpoint(): Json = { state: "pending", retries: 0, corrections: 0, submitted: false, reused: false, transient_retries: 0, held_ms: 0, manual_skip: false }
+fn pending(): Checkpoint = { state: NodeState.Pending, retries: 0, corrections: 0, submitted: false, reused: false, transient_retries: 0, held_ms: 0, manual_skip: false }
+/// At work, or about to be: with a session reserved, a send may have reached the harness.
+fn is_live(c: Checkpoint): Bool = c.state == NodeState.Running || (c.state == NodeState.Pending && c.session_id != None)
+/// The send reached the harness, or went out and failed without a refusal, so the session may have used something.
+fn was_sent(c: Checkpoint): Bool = c.pending_at != None || (c.sent_at != None && !c.result_error.map(e => e.is_refused_send()).or(false))
+
+type Run = {
+  run_id: String,
+  /// Goes up with each step: an older message from the queue does nothing.
+  step: Int,
+  status: RunStatus,
+  abort: Bool,
+  /// Nothing new starts until `workflow::resume`.
+  paused: Bool,
+  def_ref: String,
+  input: Json,
+  nodes: Map<String, Checkpoint>,
+  /// What each fanout goes over, as it was when it started, by the uid of the group. A follower's entry has a `null` per copy.
+  fanout_src: Map<String, Json[]>,
+  result: Json?,
+  result_error: String?,
+  notify: NotifySpec?,
+  budget: RunBudget?,
+  /// The session that started this run.
+  caller_session_id: String?,
+  caller_fs_root: String?,
+  title: String?,
+  from_run: String?,
+  idem_key: String?,
+  /// What each attempt that ended has used.
+  usage: Usage,
+  loop_ends: LoopEnd[]?,
+  acceptance: Acceptance?,
+  /// What each agent profile said at the start, as a digest.
+  profile_digests: Map<String, String>?,
+  created_at: Int,
+  updated_at: Int,
+}
+fn no_run(): Json = { abort: false, paused: false, nodes: {}, fanout_src: {} }
+/// Each value of an object, changed.
+fn each_field(v: Json?, change: (Json) => Json): Json {
+  const fields: Map<String, Json> = v.or(null) ?> { Object(all) => all, _ => map() }
+  return fields.map_values(x => change(x))
+}
+/// None when it is no record. Runs of older versions have fewer fields.
+fn run_in(v: Json): Run? {
+  const unused: Json = no_usage()
+  const nodes = each_field(v.get("nodes"), c => c.over(no_checkpoint()))
+  return v.over(no_run()).and("nodes", nodes).and("usage", v.get("usage").or({}).over(unused)).read<Run>()
+}
+fn with_lists(node: Json): Json {
+  const whole = node.over({ depends_on: [] })
+  return node.get("loop") ?> { Some(l) => whole.and("loop", l.over({ body: [] })), None => whole }
+}
+fn definition_in(v: Json): Definition? = v.over({ version: 1 }).and("nodes", each_field(v.get("nodes"), n => n.with_lists())).read<Definition>()
+fn and(j: Json, key: String, value: Json): Json {
+  let one: Map<String, Json> = map()
+  one.set(key, value)
+  const more: Json = one
+  return more.over(j)
+}

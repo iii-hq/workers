@@ -1,0 +1,118 @@
+// Who is at the door, and what the operator's function says that they may do.
+
+/// What an auth function gives. A field that it does not know is no error.
+type AuthAnswer = { namespaces: Map<String, String[]>?, allowed_functions: String[]?, forbidden_functions: String[]?, allow_function_registration: Bool?, context: Json?, function_registration_prefix: String?, worker_names: String[]?, registration_namespace: String?, .. }
+enum Refused { Refused "AUTH_ERROR" { why: String } says "${why}" }
+
+const WORKER_NAME = "rbac-proxy:"
+const FORWARDING = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "via"]
+/// The session that holds a worker name that was granted, by this name.
+resource Holders = memory<String>() aside
+resource Warned = memory<Bool>() aside
+
+fn authenticate(p: Policy, a: Asked, peer: String): Session throws Refused {
+  const ip = ip_of(peer)
+  const auth = p.auth ?> { Some(id) => id, None => {
+    loopback_session(p, a, ip) ?> { Some(s) => { return s }, None => throw Refused { why: "rbac.auth_function_id is not set" } }
+  } }
+  const input: Json = { headers: plain_headers(a), query_params: query_lists(a), ip_address: ip, peer_address: peer, endpoint: a.path, registration_namespace: true }
+  const answer = call(auth, input) ?> { Ok(v) => v, Err(e) => throw Refused { why: "remote error (${e.code}): ${e.message}" } }
+  if answer == null { throw Refused { why: "auth function returned no result" } }
+  if (answer.get("allowed_trigger_types") != None || answer.get("allow_trigger_type_registration") != None) && Warned.get("auth") == None {
+    Warned.set("auth", true)
+    log.warn("the auth function's result sets fields rbac-proxy ignores; function registration (allow_function_registration, on_function_registration_function_id) gates event sources", { fields: ["allowed_trigger_types", "allow_trigger_type_registration"] })
+  }
+  return session_in(answer, own_namespace())?
+}
+fn own_namespace(): String = env("III_NAMESPACE").filter(n => n != "").or(DEFAULT)
+fn session_in(answer: Json, own: String): Session throws Refused {
+  if !is_object(answer) { throw Refused { why: "the auth function's result is no object" } }
+  // Each of these says what it grants or forbids. A null says neither.
+  for k in ["namespaces", "allowed_functions", "forbidden_functions", "allow_function_registration", "worker_names"] { if answer.get(k) == Some(null) { throw Refused { why: "the auth function's result has a null for ${k}" } } }
+  const r = answer.read<AuthAnswer>() ?> { Some(r) => r, None => throw Refused { why: "the auth function's result does not fit: ${answer.misread<AuthAnswer>().or("a field has a wrong value")}" } }
+  r.registration_namespace ?> {
+    Some(pin) => {
+      if pin.trim() == "" { throw Refused { why: "registration_namespace is blank" } }
+      if pin == DEFAULT || pin == own { throw Refused { why: "registration_namespace '${pin}' is `default` or the proxy's own namespace" } }
+      if r.function_registration_prefix != None { throw Refused { why: "registration_namespace cannot be combined with function_registration_prefix" } }
+    }
+    None => {}
+  }
+  return {
+    id: uuid(), namespaces: r.namespaces.or(map()), allowed_functions: r.allowed_functions.or([]), forbidden_functions: r.forbidden_functions.or([]),
+    allow_function_registration: r.allow_function_registration.or(true), context: answer.get("context").or({}), prefix: r.function_registration_prefix,
+    worker_names: r.worker_names.or([]).filter(n => is_grantable(n)), pin: r.registration_namespace,
+  }
+}
+fn is_grantable(name: String): Bool {
+  if !name.starts_with(WORKER_NAME) { return true }
+  log.warn("a worker_names grant names a reserved worker name; ignored", { name })
+  return false
+}
+
+fn loopback_session(p: Policy, a: Asked, ip: String): Session? {
+  const l = p.loopback ?> { Some(l) => l, None => { return None } }
+  if !is_loopback_ip(ip) { return None }
+  if !a.headers.filter(h => h.name == "origin").all(h => l.allowed_origins.or([]).any(o => o.lower() == h.value.lower())) { return None }
+  if !l.allow_forwarded.or(false) && a.headers.any(h => FORWARDING.contains(h.name)) { return None }
+  return Some({
+    id: uuid(), namespaces: l.namespaces.or(map()), allowed_functions: l.allowed_functions.or([]), forbidden_functions: l.forbidden_functions.or([]),
+    allow_function_registration: l.allow_function_registration.or(false), context: l.context.or({}), prefix: l.function_registration_prefix,
+    worker_names: l.worker_names.or([]).filter(n => is_grantable(n)), pin: None,
+  })
+}
+/// Exactly these. Others of `127.0.0.0/8` speak for clients elsewhere, such as the sidecar of a service mesh.
+fn is_loopback_ip(ip: String): Bool = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].contains(ip.lower())
+/// `1.2.3.4:5` and `[::1]:5` without their port.
+fn ip_of(peer: String): String = peer.slice(0, peer.last_index_of(":").or(peer.len())).replace("[", "").replace("]", "")
+/// A value that is no plain text is left out.
+fn plain_headers(a: Asked): Map<String, String> {
+  let all: Map<String, String> = map()
+  for h in a.headers { if h.value.matches(r"^[\x20-\x7e\t]*$") { all.set(h.name, h.value) } }
+  return all
+}
+fn query_lists(a: Asked): Map<String, String[]> {
+  let all: Map<String, String[]> = map()
+  for p in a.query.or("").split("&").filter(p => p != "") { all.update(unquoted(p.before("=")), [], l => l.concat([unquoted(p.after("="))])) }
+  return all
+}
+
+/// The name under which the engine knows a worker of this session.
+fn worker_name(s: Session, declared: String): String {
+  if s.worker_names.contains(declared) && claims(declared, s.id) { return declared }
+  s.pin ?> { Some(pin) => { return "${WORKER_NAME}${pin}::${declared}" }, None => {} }
+  return s.prefix ?> { Some(p) => "${WORKER_NAME}${p}::${declared}", None => "${WORKER_NAME}${s.id}:${declared}" }
+}
+fn claims(name: String, session: String): Bool {
+  const holder = Holders.get(name) ?> { Some(h) => h, None => { Holders.set(name, session); session } }
+  return holder == session
+}
+fn release_names(session: String) { for n in Holders.keys() { if Holders.get(n) == Some(session) { Holders.delete(n) } } }
+
+test "who counts as this machine" {
+  for ip in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] { expect is_loopback_ip(ip) }
+  for ip in ["127.0.0.6", "10.0.0.1", "::", "", "127.0.0.1.example"] { expect !is_loopback_ip(ip) }
+  expect ip_of("[::1]:52314") == "::1" && ip_of("127.0.0.1:5") == "127.0.0.1"
+}
+test "a loopback grant is for clients that look local" {
+  const p = policy_of({ rbac: { loopback_auth: { allowed_origins: ["http://localhost:3000"] } } })
+  expect loopback_session(p, asked_in("GET / HTTP/1.1\r\n\r\n")?, "127.0.0.1")?.allow_function_registration == false
+  expect loopback_session(p, asked_in("GET / HTTP/1.1\r\n\r\n")?, "10.0.0.1") == None
+  expect loopback_session(p, asked_in("GET / HTTP/1.1\r\norigin: HTTP://localhost:3000\r\n\r\n")?, "127.0.0.1") != None
+  expect loopback_session(p, asked_in("GET / HTTP/1.1\r\norigin: http://localhost:3000\r\norigin: http://evil\r\n\r\n")?, "127.0.0.1") == None
+  for h in FORWARDING { expect loopback_session(p, asked_in("GET / HTTP/1.1\r\n${h}: \r\n\r\n")?, "127.0.0.1") == None }
+}
+test "what an auth function may not say" {
+  const wrong: Json[] = ["yes", { allowed_functions: null }, { allow_function_registration: null }, { allowed_functions: "a" }, { registration_namespace: " " }, { registration_namespace: "default" }, { registration_namespace: "mine" }, { registration_namespace: "a", function_registration_prefix: "p" }]
+  for w in wrong { expect session_in(w, "mine") throws Refused }
+  expect session_in({ more: 1 }, "mine")?.allow_function_registration
+}
+test "a granted name has one holder" {
+  const a = session_with({ worker_names: ["mcp-server", "rbac-proxy:x"], function_registration_prefix: "p" })?
+  const b = session_with({ worker_names: ["mcp-server"] })?
+  expect a.worker_names == ["mcp-server"]
+  expect worker_name(a, "mcp-server") == "mcp-server" && worker_name(a, "mcp-server") == "mcp-server"
+  expect worker_name(b, "mcp-server") == "rbac-proxy:${b.id}:mcp-server" && worker_name(a, "other") == "rbac-proxy:p::other"
+  release_names(a.id)
+  expect worker_name(b, "mcp-server") == "mcp-server"
+}

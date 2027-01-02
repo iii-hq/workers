@@ -1,0 +1,276 @@
+// The configuration as it is in use: which buckets there are, ready or with the reason why they are not.
+
+type InvalidEntry = { why: String, raw: Json }
+type Applied = { entries: Map<String, Entry>, invalid: Map<String, InvalidEntry>, local: LocalProvider? }
+
+resource InUse = memory<Applied>() aside
+/// The buckets that work, by the name that callers know, and why the others do not.
+resource Live = memory<Backend>() aside
+resource Broken = memory<Unusable>() aside
+/// What each cloud bucket was built from. The same again keeps what is there.
+resource Marks = memory<String>() aside
+/// Why the events of a bucket do not come. The bucket itself works.
+resource Deaf = memory<String>() aside
+/// The folder and the address that were fixed when the worker was added.
+resource Fixed = memory<LocalProvider>() aside
+
+const CONFIG_WITHIN = 5000
+const CONFIG_TRIES = 3
+
+fn in_use(): Applied = InUse.get("").or({ entries: map(), invalid: map() })
+/// The entry of the configuration worker that this one reads. Under compose each instance has its own.
+fn config_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("storage")
+
+// The stored configuration
+
+enum NoConfig { Unread "CONFIG_ERROR" { why: String } says "${why}" }
+
+/// `raw`: as it is written, with its references and templates.
+fn ask_configuration(raw: Bool): Json throws NoConfig {
+  let why = ""
+  for attempt in 1..CONFIG_TRIES + 1 {
+    call("configuration::get", if raw { { id: config_id(), raw: true } } else { { id: config_id() } }) with { timeout: CONFIG_WITHIN, namespace: "default" } ?> {
+      Ok(v) => return v.get("value").or(null)
+      Err(e) => {
+        why = "${e.code}: ${e.message}"
+        if e.code == "NOT_FOUND" { return null }
+        if e.code == "function_not_found" { throw Unread { why } }
+        if attempt < CONFIG_TRIES { log.warn("configuration RPC failed; retrying", { function_id: "configuration::get", attempt, error: why }); sleep(250 * attempt) }
+      }
+    }
+  }
+  throw Unread { why: "configuration::get failed after ${CONFIG_TRIES} attempts: ${why}" }
+}
+/// One entry that does not fit leaves the others as they are.
+fn applied_of(value: Json): Applied throws NoConfig {
+  if value == null { return { entries: map(), invalid: map() } }
+  const buckets = value ?> { Object(all) => all.get("buckets").or(null), _ => throw Unread { why: "json parse: the configuration value must be an object" } }
+  if buckets != null && (buckets ?> { Object(_) => false, _ => true }) { throw Unread { why: "json parse: `buckets` must be an object" } }
+  const providers = value.get("providers").or({})
+  const read = providers.read<Providers>() ?> { Some(p) => p, None => throw Unread { why: "json parse: providers: ${no_values(providers.misread<Providers>().or("a field has a wrong value"))}" } }
+  let entries: Map<String, Entry> = map()
+  let invalid: Map<String, InvalidEntry> = map()
+  for f in fields_of(buckets) {
+    const unknown = unknown_keys(f.value)
+    if unknown.len() > 0 { log.warn("bucket entry has keys that are not fields; ignored", { bucket: f.key, keys: unknown }) }
+    parse_bucket(f.key, f.value) ?> { Good { entry } => entries.set(f.key, entry), Bad { why } => invalid.set(f.key, { why, raw: f.value }) }
+  }
+  return { entries, invalid, local: read.local }
+}
+
+// Making it the one in use
+
+enum Built { Usable { b: Backend, mark: String, m: Material }, Unbuilt { why: Unusable } }
+/// Buckets that stay the same keep what they have. What is slow comes first, and then everything changes in one go.
+fn apply(next: Applied) throws NoConfig {
+  using t = turn("apply") then t.give()
+  const all = next.entries.entries()
+  const named_ = all.flat_map(e => references(e.value))
+  ensure_secrets(named_)
+  forget_secrets_but(named_)
+  ready_local(next) ?> { Ok(_) => {}, Err(e) => throw Unread { why: "preparing native local storage: ${e.message}" } }
+  const conflicts = lock_conflicts(next.entries)
+  const built = all.at_once(e => build(e.key, e.value, conflicts.get(e.key)))
+  let live: Map<String, Built> = map()
+  let broken: Map<String, Unusable> = map()
+  for e in next.invalid.entries() { broken.set(e.key, { stage: AtConfig, message: e.value.why }) }
+  for z in all.zip(built) { z.right ?> { Unbuilt { why } => broken.set(z.left.key, why), good => live.set(z.left.key, good) } }
+  const heard_ = start_pollers(next, live)
+  publish(next, live, broken, heard_)
+  end_changed_uploads(next)
+}
+fn publish(next: Applied, live: Map<String, Built>, broken: Map<String, Unusable>, deaf: Map<String, String>) {
+  for e in broken.entries() {
+    if Broken.get(e.key) != Some(e.value) { log.warn("bucket unavailable", { bucket: e.key, stage: e.value.stage, error: e.value.message }) }
+    Broken.set(e.key, e.value)
+  }
+  for e in live.entries() {
+    e.value ?> { Usable { b, mark, m: _ } => { Live.set(e.key, b); Marks.set(e.key, mark) }, _ => {} }
+    Broken.delete(e.key)
+  }
+  for name in Live.keys() { if live.get(name) == None { Live.delete(name); Marks.delete(name) } }
+  for name in Broken.keys() { if broken.get(name) == None { Broken.delete(name) } }
+  for name in Deaf.keys() { if deaf.get(name) == None { Deaf.delete(name) } }
+  for e in deaf.entries() { Deaf.set(e.key, e.value) }
+  const sourced = next.entries.entries().filter(e => has_source(e.value)).map(e => e.key)
+  for name in Wired.keys() { if !sourced.contains(name) || live.get(name) == None || deaf.get(name) != None { Wired.delete(name) } }
+  for name in sourced { if live.get(name) != None && deaf.get(name) == None { Wired.set(name, true) } }
+  InUse.set("", next)
+  tell_unsourced(sourced.concat(next.invalid.keys()))
+  log.debug("storage configuration applied", { buckets: next.entries.len() + next.invalid.len(), unavailable: broken.len(), notification_sources: Polling.len() })
+}
+/// A folder that one bucket locks can not be open under another name.
+fn lock_conflicts(entries: Map<String, Entry>): Map<String, String> {
+  let out: Map<String, String> = map()
+  const local = entries.entries().filter(e => e.value.provider == "local").sorted_by(e => e.key)
+  for e in local.filter(e => !is_read_only(e.value)) {
+    const dir = underlying(e.value, e.key)
+    local.find(o => is_read_only(o.value) && underlying(o.value, o.key) == dir) ?> {
+      Some(o) => { out.set(e.key, "bucket `${e.key}`: local bucket `${dir}` is also bucket `${o.key}`, which is read_only; set read_only on both or use another bucket") }
+      None => {}
+    }
+  }
+  return out
+}
+fn build(name: String, e: Entry, conflict: String?): Built {
+  conflict ?> { Some(message) => { return Unbuilt { why: { stage: AtConfig, message } } }, None => {} }
+  const m = material_of(e) ?> { Ok(m) => m, Err(NoBucket { why }) => { return Unbuilt { why } } }
+  const mark = bucket_mark(name, e, m)
+  if e.provider != "local" && Marks.get(name) == Some(mark) { Live.get(name) ?> { Some(b) => { return Usable { b, mark, m } }, None => {} } }
+  return backend_from(name, e, m, false) ?> {
+    Ok(b) => { log.info("backend ready", { bucket: name, provider: e.provider }); Usable { b, mark, m } }
+    Err(Trouble { fault }) => Unbuilt { why: why_unbuilt(fault, m) }
+  }
+}
+fn bucket_mark(name: String, e: Entry, m: Material): String {
+  const entry: Json = e
+  const values: Json = m
+  return "${name}\n${entry.text()}\n${values.text()}".sha256().hex()
+}
+fn why_unbuilt(f: Fault, m: Material): Unusable = f ?> {
+  AuthFailed { message } => { stage: AtAuth, message: scrubbed(m, message) }
+  Provider { inner_code: _, message } => { stage: AtConfig, message: scrubbed(m, message) }
+  other => { stage: AtConfig, message: scrubbed(m, said(other)) }
+}
+/// Credentials come from `m`, where their references are resolved. `fast`: for a test, which tries everything once.
+fn backend_from(name: String, e: Entry, m: Material, fast: Bool): Backend throws BackendError {
+  const at_provider = underlying(e, name)
+  const endpoint = e.endpoint_url.then(u => url_of(u))
+  return e.provider ?> {
+    "s3" => InS3 { b: s3_bucket("s3", at_provider, e.region.or(""), endpoint, e.force_path_style.or(false), own_keys(m), fast) }
+    "r2" => InS3 { b: r2_bucket(at_provider, needed(m, "account_id"), { id: needed(m, "access_key_id"), secret: needed(m, "secret_access_key") }, endpoint, fast) }
+    "gcs" => InGcs { b: gcs_bucket(at_provider, m.get("credentials_json"), e.credentials_file, e.endpoint_url) }
+    "worker" => AtWorker { b: { worker: e.worker.or(""), name: at_provider, timeout: e.timeout_ms.or(WORKER_TIMEOUT) } }
+    _ => OnDisk { b: local_from(name, at_provider, is_read_only(e)) }
+  }
+}
+fn needed(m: Material, field: String): String throws BackendError = m.get(field) ?> { Some(v) => v, None => throw provider_fault("CONFIG", "`${field}` is required for r2 buckets") }
+fn own_keys(m: Material): Keys? = Some({ id: m.get("access_key_id")?, secret: m.get("secret_access_key")?, token: m.get("session_token") })
+fn local_from(alias: String, folder: String, locked: Bool): LocalBucket throws BackendError {
+  const wanted = in_folder(InComing.get("").or({}))
+  const there = in_folder(Fixed.get("").or({}))
+  if wanted != there { throw provider_fault("LOCAL_IO", "`providers.local.data_dir` is now `${wanted}`, but this worker keeps `${there}` until it is restarted") }
+  open_folder(folder)
+  Locked.set(folder, locked)
+  return { alias, folder }
+}
+
+// What is fixed while the worker runs
+
+/// The local provider of the configuration that is being applied.
+resource InComing = memory<LocalProvider>() aside
+fn in_folder(l: LocalProvider): String = l.data_dir.or("data/storage")
+fn bind_of(l: LocalProvider): String = l.http.then(h => h.bind_address).or("127.0.0.1:0")
+fn ready_local(next: Applied): Unit throws BackendError {
+  const wanted = next.local.or({})
+  if Fixed.get("") == None { Fixed.set("", wanted) }
+  InComing.set("", wanted)
+  if next.local == None && !next.entries.values().any(e => e.provider == "local") { close_door(); return }
+  const there = Fixed.get("").or({})
+  if bind_of(wanted) != bind_of(there) { log.warn("the new address of the local storage HTTP server counts after a restart", { bind_address: bind_of(wanted), now: bind_of(there) }) }
+  serve_local(wanted.http)
+}
+
+// Notifications
+
+/// Starts those that are new and ends the ones that nobody wants any more. What it gives: why a bucket's events do not come.
+fn start_pollers(next: Applied, live: Map<String, Built>): Map<String, String> {
+  const wirings = live.entries().map(l => l.value ?> { Usable { b: _, mark: _, m } => next.entries.get(l.key).map(entry => Wiring { name: l.key, entry, material: m }), _ => None }).compact()
+  const wanted = pollers_for(wirings)
+  let deaf: Map<String, String> = map()
+  for p in wanted.filter(p => Polling.get(p.mark) == None) {
+    poller_fault(p) ?> {
+      None => { run_poller(p) with { wait: false } }
+      Some(why) => {
+        for name in p.names.values() {
+          if Deaf.get(name) != Some(why) { log.warn("notifications source unavailable; object events will not be called", { bucket: name, error: why }) }
+          deaf.set(name, why)
+        }
+      }
+    }
+  }
+  for mark in Polling.keys() { if !wanted.any(p => p.mark == mark) { Polling.delete(mark) } }
+  return deaf
+}
+
+// When something changes
+
+resource Ready = memory<Bool>() aside
+fn wait_until_ready() { for _ in 0..600 { if Ready.get("").or(false) { return }; sleep(50) } }
+
+fn start() {
+  const first = ask_configuration(false) ?> { Ok(v) => v, Err(e) => { log.error("loading storage configuration", { error: e.message }); null } }
+  const next = applied_of(first) ?> { Ok(a) => a, Err(e) => { log.error("loading storage configuration", { error: e.message }); { entries: map(), invalid: map() } } }
+  apply(next) ?> { Ok(_) => {}, Err(e) => log.error("applying initial storage configuration", { error: e.message }) }
+  Ready.set("", true)
+  spawn keep_house()
+  spawn keep_uploads()
+  log.info("storage worker ready", { buckets: Live.len() })
+}
+/// Every 15 s: what was unavailable is tried again, and secrets that are too old are read again.
+fn keep_house() {
+  while true {
+    sleep(15000)
+    const failed_ = Broken.list().any(b => b.stage != AtConfig)
+    if failed_ || any_stale() { apply(in_use()) ?> { Ok(_) => {}, Err(e) => log.warn("maintenance re-apply failed", { error: e.message }) } }
+  }
+}
+fn stop() {
+  end_all_uploads()
+  for mark in Polling.keys() { Polling.delete(mark) }
+  close_door()
+}
+
+type Updated = { id: String, event_type: String, .. }
+configuration::on-updated ~> (e: Updated) if e.event_type == "configuration:updated" => { if e.id == config_id() { told_to_reload() } }
+fn told_to_reload() {
+  reload() ?> {
+    Ok(_) => log.debug("storage configuration reloaded without restart")
+    Err(e) => log.error("storage configuration reload failed; keeping previous runtime", { error: e.message })
+  }
+}
+/// What is stored counts, and not what an event says.
+fn reload(): Unit throws NoConfig { apply(applied_of(ask_configuration(false))) }
+
+type SecretChange = { name: String?, ref: String?, .. }
+secrets::on-changed ~> (e: SecretChange) => { secret_changed(e.ref, e.name) }
+fn secret_changed(ref: String?, name: String?) {
+  const key = told_reference(ref, name) ?> { Some(k) => k, None => { return } }
+  const now_ = in_use()
+  if !now_.entries.values().any(e => references(e).contains(key)) { Secrets.delete(key); return }
+  renew_secret(key)
+  apply(now_) ?> { Ok(_) => {}, Err(e) => log.warn("re-applying after a secret change failed", { error: e.message }) }
+}
+
+// Which one a caller means
+
+fn backend_of(bucket: String): Backend throws StorageError {
+  Live.get(bucket) ?> { Some(b) => return b, None => {} }
+  Broken.get(bucket) ?> { Some(why) => throw bucket_unavailable(bucket, why.stage, why.message), None => throw unknown_bucket(bucket) }
+}
+/// For a write. A bucket that is only for reading says so first, also while it is unavailable.
+fn writable_of(bucket: String): Backend throws StorageError {
+  if in_use().entries.get(bucket).map(e => is_read_only(e)).or(false) { throw read_only_bucket(bucket) }
+  return backend_of(bucket)
+}
+
+test "one bad entry leaves the others" {
+  const a = applied_of({ buckets: { good: { provider: "local" }, bad: { provider: "nowhere" }, "Bad Name": { provider: "local" } } })
+  expect a.entries.keys() == ["good"] && a.invalid.keys().sorted() == ["Bad Name", "bad"]
+  expect applied_of({ buckets: [] }) ?> { Ok(_) => false, Err(_) => true }
+}
+test "two names for one folder" {
+  let all: Map<String, Entry> = map()
+  all.set("a", { provider: "local", bucket: Some("x") })
+  all.set("b", { provider: "local", bucket: Some("x"), read_only: Some(true) })
+  all.set("x2", { provider: "local" })
+  expect lock_conflicts(all).keys() == ["a"]
+}
+fn write_code(bucket: String): String = writable_of(bucket) ?> { Ok(_) => "", Err(Failed { body }) => words_of(body, "code") }
+test "a bucket by its name" {
+  let all: Map<String, Entry> = map()
+  all.set("docs", { provider: "local", read_only: Some(true) })
+  all.set("open", { provider: "local" })
+  apply({ entries: all, invalid: map() })
+  expect write_code("docs") == "BUCKET_READ_ONLY" && write_code("open") == "" && write_code("none") == "UNKNOWN_BUCKET"
+}

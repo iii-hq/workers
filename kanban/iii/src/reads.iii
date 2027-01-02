@@ -1,0 +1,498 @@
+// Reading the board: the whole of it, lists of tickets, one ticket, comments, activity, sessions.
+
+/// Non-comment activity entries that `kanban::ticket::get` gives (the newest), and the characters of a changed text in them.
+const GET_ACTIVITY = 50
+const GET_TEXT = 200
+const LOOKUP_KEYS = 100
+const LINK_SESSIONS = 50
+
+/// A ticket in a list: the summary, or with `compact` only what is always here.
+type TicketRow = {
+  id: String,
+  key: String,
+  title: String,
+  status: String,
+  priority: String,
+  assignee: String??,
+  comment_count: Int,
+  open_questions: Int,
+  labels: String[]?,
+  pills: Pill[]?,
+  order: Int?,
+  created_at: String?,
+  updated_at: String?,
+  deleted_at: String??,
+  parent_id: String??,
+  project_id: String??,
+  release_id: String??,
+  /// The milestones the ticket is in, all of its project.
+  milestone_ids: String[]?,
+  /// The day it should be done, `YYYY-MM-DD`.
+  due_at: String??,
+  /// When it entered done; null while it is not done.
+  done_at: String??,
+  /// How many of its criteria are met.
+  criteria: CriteriaCount?,
+  /// How far its plan is, and what is being done now; null without a plan.
+  plan: PlanCount??,
+  /// Ids of the tickets it comes after, in the order they were set, deleted ones too; absent when there is none.
+  after_ids: String[]?,
+  /// Those tickets, without the deleted ones: it waits while one is not `done`. It only informs; absent when there is none.
+  after: Tied[]?,
+  /// The agent session at work on it now; null when none is. Only on the rows of kanban::board::get and kanban::ticket::list: absent elsewhere, and in an event, which says nothing about it.
+  working: AtWork??,
+}
+fn brief_row(t: Ticket): TicketRow = { id: t.id, key: t.key, title: t.title, status: t.status, priority: t.priority, assignee: Some(t.assignee), comment_count: t.comments.len(), open_questions: t.open_questions() }
+fn row(b: Board, t: Ticket, stages: Stages): TicketRow {
+  const s = b.summary(t, stages)
+  return TicketRow {
+    ..brief_row(t),
+    labels: s.labels,
+    pills: s.pills,
+    order: s.order,
+    created_at: s.created_at,
+    updated_at: s.updated_at,
+    deleted_at: s.deleted_at,
+    parent_id: s.parent_id,
+    project_id: s.project_id,
+    release_id: s.release_id,
+    milestone_ids: s.milestone_ids,
+    due_at: s.due_at,
+    done_at: s.done_at,
+    criteria: s.criteria,
+    plan: s.plan,
+    after_ids: s.after_ids,
+    after: s.after,
+  }
+}
+/// With who works on the ticket.
+fn row_at(b: Board, t: Ticket, compact: Bool, stages: Stages, m: Moment): TicketRow = if compact { brief_row(t) } else { TicketRow { ..row(b, t, stages), working: Some(m.on_ticket(t.id)) } }
+fn rows_of(b: Board, ids: String[], stages: Stages): TicketRow[] = ids.map(id => b.tickets.get(id)).compact().map(t => row(b, t, stages))
+
+type ConfigInfo = {
+  /// The worker name, `kanban`: every function id and page id starts with it.
+  worker: String,
+  configuration_id: String,
+  /// Configured path, as written.
+  data_path: String,
+  /// Absolute folder the board file is read from.
+  data_path_resolved: String,
+  /// Absolute path of board.json.
+  board_file: String,
+  project_root: String,
+  id_prefix: String,
+  default_status: String,
+  /// The column that counts as done for progress, releases and subtasks.
+  done_status: String,
+  /// The column that counts as canceled (out of progress and release totals); null when the board has none.
+  canceled_status: String??,
+  /// Board columns left to right, each with its stage.
+  columns: Column[],
+  priorities: String[],
+  agents_path: String,
+  agents_path_resolved: String,
+  /// How many observers `kanban::on-change` and `kanban::on-comment` have.
+  observers: ObserverCounts,
+}
+/// Where a place of this worker is on the disk. A relative one is from the folder that the program was started in, which
+/// Compose also gives in `III_COMPOSE_DIR`.
+fn whole_path(path: String): String = if path.starts_with("/") { path } else { "${project_root()}/${path}" }
+fn project_root(): String = env("III_COMPOSE_DIR").filter(d => d != "").or(env("PWD").or(""))
+/// Resolved kanban settings: the folder the board file lives in, the columns, and the numbering prefix.
+export fn config_info as "config::info"(): ConfigInfo {
+  const s = settings()
+  return ConfigInfo {
+    worker: "kanban",
+    configuration_id: entry_id(),
+    data_path: config.data_path,
+    data_path_resolved: whole_path(Data.path),
+    board_file: whole_path(board_file().path),
+    project_root: project_root(),
+    id_prefix: s.id_prefix,
+    default_status: s.default_status,
+    done_status: s.done_status,
+    canceled_status: Some(s.canceled_status),
+    columns: s.staged_columns(),
+    priorities: s.priorities,
+    agents_path: config.agents_path,
+    agents_path_resolved: whole_path(Profiles.path),
+    observers: observer_counts(),
+  }
+}
+
+type BoardColumn = {
+  id: String,
+  label: String,
+  /// What the column means: todo, doing, review, done or canceled.
+  stage: Stage,
+  tickets: TicketRow[],
+  /// Tickets in the column that pass the filters, before `offset` and `limit`.
+  total: Int,
+}
+type BoardView = {
+  /// The columns asked for (all by default), each with the tickets the filters kept.
+  columns: BoardColumn[],
+  /// Every live ticket on the board, regardless of the filters above.
+  ticket_count: Int,
+  deleted_count: Int,
+  priorities: String[],
+  default_status: String,
+  /// The column that counts as done for progress, releases and subtasks.
+  done_status: String,
+  /// The column that counts as canceled (out of progress and release totals); null when the board has none.
+  canceled_status: String??,
+  id_prefix: String,
+  data_path_resolved: String,
+  board_file: String,
+  /// When this read was answered.
+  updated_at: String,
+  /// The newest `updated_at` among the tickets this read holds (deleted ones included), or the Unix epoch on an empty board. Every write is stamped after the newest one on the board, so a write stamped after `as_of` is not in this read, even when it was stamped before `updated_at` (the read does not wait for writes in flight).
+  as_of: String,
+  /// Every project, archived ones included, by name.
+  projects: ProjectView[],
+  /// Every release, by target date (none last) then name.
+  releases: ReleaseView[],
+  /// The milestones of the projects that are not archived, completed ones too, by project and in their order: their dates, their tickets by stage, and when they land.
+  milestones: MilestoneRow[],
+  /// Only when `zone` was given: its clock, for a reader that knows no timezones. Each is `[from_ms, minutes]`: from that instant on (epoch ms), clocks are that many minutes ahead of UTC, behind it below 0. The first holds at the oldest instant here (and before it); then one for each change, up to a year after now or after the newest instant here.
+  offsets: Offset[]?,
+}
+/// The newest write to a ticket or a plan, or the Unix epoch.
+fn newest_write(b: Board): String = b.tickets.values().map(t => t.updated_at).concat(b.plans.values().map(p => p.at)).max_by(at => at.time().or(-1)).or("1970-01-01T00:00:00.000Z")
+/// Read the board: every configured column with its tickets and their total, the done column, every project and release with its counts, the milestones with their dates, plus the resolved paths and priorities. A row says who works on the ticket now. Narrow it with statuses, updated_since, limit and parent_id / project_id / release_id (empty string = none), page a long column with offset and limit, and ask for compact rows to keep the response small.
+export fn board_get as "board::get"(
+  /// Include soft-deleted tickets. Default false.
+  include_deleted: Bool = false,
+  /// Only these column ids (board order kept). Omit for every column.
+  statuses: String[]?,
+  /// Only tickets updated after this ISO timestamp — what changed since your last read.
+  updated_since: String?,
+  /// At most this many tickets per column, from the top of the column (after `offset`).
+  limit: Int?,
+  /// Skip this many tickets of each column before `limit`: the next page of a long column starts at the rows you have. Each column's `total` says how many there are.
+  offset: Int?,
+  /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full summary.
+  compact: Bool = false,
+  /// Only the subtasks of this ticket (uuid or key); empty string = tickets that are not subtasks.
+  parent_id: String?,
+  /// Only tickets in this project (id or name); empty string = tickets in no project.
+  project_id: String?,
+  /// Only tickets in this release (id or name); empty string = tickets in no release.
+  release_id: String?,
+  /// Whose days the milestones' dates are: the name of a timezone, as America/Sao_Paulo. Default UTC.
+  zone: String?,
+): BoardView {
+  const b = board()?
+  const s = settings()
+  const m = moment(b, s, zone)?
+  const wanted = statuses.or([]).map(x => x.trim()).filter(x => !x.is_empty())
+  const found = b.list_tickets(TicketFilter { include_deleted, updated_since, parent_id, project_id, release_id })
+  const columns = s.columns.filter(c => wanted.is_empty() || wanted.contains(c.id)).map(c => {
+    const inside = found.filter(t => t.status == c.id)
+    return BoardColumn { id: c.id, label: c.label, stage: s.stages.stage(c.id), tickets: page(inside, offset, limit).map(t => row_at(b, t, compact, s.stages, m)), total: inside.len() }
+  })
+  const deleted = b.tickets.values().count(t => !t.is_live())
+  const view = BoardView {
+    columns,
+    ticket_count: if include_deleted { b.tickets.len() } else { b.tickets.len() - deleted },
+    deleted_count: deleted,
+    priorities: s.priorities,
+    default_status: s.default_status,
+    done_status: s.done_status,
+    canceled_status: Some(s.canceled_status),
+    id_prefix: s.id_prefix,
+    data_path_resolved: whole_path(Data.path),
+    board_file: whole_path(board_file().path),
+    updated_at: m.c.now.iso(),
+    as_of: newest_write(b),
+    projects: b.project_views(s, true),
+    releases: b.release_views(s),
+    milestones: b.milestone_rows(s, m),
+  }
+  return BoardView { ..view, offsets: m.c.offsets(zone, view) }
+}
+
+enum TicketSort {
+  /// Their place in the columns.
+  Board "board"
+  /// The last changed first.
+  Updated "updated"
+  /// The highest priority first.
+  Priority "priority"
+  /// What waits for the person first (questions, then what is ready, then theirs), then what is worked on now, then what is nearest to done; done and canceled last.
+  NeedsYou "needs_you"
+}
+type TicketList = {
+  tickets: TicketRow[],
+  /// Rows returned.
+  count: Int,
+  /// Tickets that pass the filters, before `offset` and `limit`.
+  total: Int,
+  /// Only when `zone` was given: its clock, for a reader that knows no timezones. Each is `[from_ms, minutes]`: from that instant on (epoch ms), clocks are that many minutes ahead of UTC, behind it below 0. The first holds at the oldest instant here (and before it); then one for each change, up to a year after now or after the newest instant here.
+  offsets: Offset[]?,
+}
+type Rank = { rank: Int, column: Int }
+fn rank(t: Ticket, s: Settings, busy: Set<String>, today: Date): Rank {
+  const stage = s.stages.stage(t.status)
+  const own = need(t, s.stages, busy.has(t.id), today) ?> { Some(Ask) => Some(0), Some(Ready) => Some(1), Some(Yours) => Some(2), None => if stage.is_open() && busy.has(t.id) { Some(3) } else { None } }
+  return own ?> {
+    Some(n) => Rank { rank: n, column: 0 }
+    None => Rank { rank: stage ?> { Review => 4, Doing => 5, Todo => 6, Done => 7, Canceled => 8 }, column: 0 - s.columns.find_index(c => c.id == t.status).or(-1) }
+  }
+}
+/// What is equal stays in the order of the board.
+fn sorted_tickets(b: Board, tickets: Ticket[], sort: TicketSort, s: Settings, busy: Set<String>, today: Date): Ticket[] = sort ?> {
+  Board => tickets
+  Updated => newest_first(tickets, t => b.changed_at(t))
+  Priority => tickets.sorted_by(t => 0 - s.priorities.index_of(t.priority).or(-1))
+  NeedsYou => newest_first(tickets, t => if s.stages.stage(t.status) == Stage.Done { t.done_time(s.stages) } else { "" }).sorted_by(t => rank(t, s, busy, today))
+}
+/// List tickets, optionally narrowed to columns (statuses) or what the columns mean (stages), to assignees, an updated_since timestamp, a parent (its subtasks), a project, a release or a milestone (empty string = none), or to what waits for the person (needs_you); sort says the order (board by default, updated, priority, needs_you); offset and limit page the result and total counts every match; compact rows carry only id, key, title, status, priority, assignee, comment_count and open_questions.
+export fn ticket_list as "ticket::list"(
+  /// Column id.
+  status: String?,
+  /// Agent profile id; empty string matches unassigned.
+  assignee: String?,
+  include_deleted: Bool = false,
+  /// Only tickets updated after this ISO timestamp.
+  updated_since: String?,
+  /// At most this many tickets (after `offset`), in the order of `sort`.
+  limit: Int?,
+  /// Skip this many tickets before `limit`: the next page starts at the rows you have. `total` says how many there are.
+  offset: Int?,
+  /// Return the compact row (id, key, title, status, priority, assignee, comment_count, open_questions) instead of the full summary.
+  compact: Bool = false,
+  /// Only the subtasks of this ticket (uuid or key); empty string = tickets that are not subtasks.
+  parent_id: String?,
+  /// Only tickets in this project (id or name); empty string = tickets in no project.
+  project_id: String?,
+  /// Only tickets in this release (id or name); empty string = tickets in no release.
+  release_id: String?,
+  /// Only tickets in this milestone (its id, or its name with `project_id`); empty string = tickets in no milestone.
+  milestone_id: String?,
+  /// Only tickets in one of these columns (ids).
+  statuses: String[]?,
+  /// Only tickets in a column that means one of these: todo, doing, review, done, canceled. `["todo", "doing", "review"]` are the open ones.
+  stages: Stage[]?,
+  /// Only tickets of one of these agent profiles (ids, or `user`); an empty string among them matches unassigned.
+  assignees: String[]?,
+  /// Only what waits for the person: a ticket with an open question, one in review with every criterion met and nobody on it, and one of theirs (`user`) due within 7 days or late.
+  needs_you: Bool = false,
+  /// Default `board`.
+  sort: TicketSort = Board,
+  /// Whose days a due date is in: the name of a timezone, as America/Sao_Paulo. Default UTC.
+  zone: String?,
+): TicketList {
+  const b = board()?
+  const s = settings()
+  const m = moment(b, s, zone)?
+  const today = m.c.today_of()
+  const busy = busy_in(m)
+  const milestone = milestone_id ?> { None => None, Some(x) if x.trim().is_empty() => Some(""), Some(x) => Some(named_milestone(b, x, project_id)?.id) }
+  const found = b.list_tickets(TicketFilter { status, assignee, include_deleted, updated_since, parent_id, project_id, release_id, milestone_id: milestone })
+  const kept = found.filter(t => is_one_of(statuses, t.status) && is_one_of(assignees, t.assignee.or("").trim()) && stages.map(x => x.contains(s.stages.stage(t.status))).or(true) && (!needs_you || need(t, s.stages, busy.has(t.id), today) != None))
+  const rows = page(sorted_tickets(b, kept, sort, s, busy, today), offset, limit).map(t => row_at(b, t, compact, s.stages, m))
+  return TicketList { count: rows.len(), total: kept.len(), offsets: m.c.offsets(zone, rows), tickets: rows }
+}
+fn is_one_of(wanted: String[]?, value: String): Bool = wanted.map(w => w.any(x => x.trim() == value)).or(true)
+
+type TicketGetView = TicketView & {
+  /// Activity entries the ticket has in total; `activity` holds fewer when older non-comment entries were left out (`kanban::activity::list` pages them all).
+  activity_total: Int,
+  /// The agent session at work on it now; null when none is.
+  working: AtWork??,
+  /// The tickets that come after this one, by number, at most 50.
+  waited_by: Tied[],
+  /// How many there are, only when `waited_by` has not all of them.
+  waited_by_total: Int?,
+}
+fn short_text(j: Json): Json = j ?> {
+  Text(s) if s.char_count() > GET_TEXT => "${s.chars().take(GET_TEXT).join("")}… [truncated, ${s.char_count()} chars; kanban::activity::list has the full text]"
+  _ => j
+}
+/// Every new comment, and the newest of the other entries, with long texts cut.
+fn short_activity(all: Activity[]): Activity[] {
+  const lines = all.sorted_by(a => a.seq)
+  let skip = lines.count(a => a.type != "comment.created") - GET_ACTIVITY
+  let kept: Activity[] = []
+  for a in lines {
+    if a.type != "comment.created" && skip > 0 {
+      skip -= 1
+      continue
+    }
+    kept.push(Activity { ..a, changes: a.changes.map(cs => cs.map(c => changed(c.field, short_text(c.from), short_text(c.to)))) })
+  }
+  return kept
+}
+/// Read one ticket with its comments and activity, its parent, its live subtasks and their progress, the tickets it comes after (after) and the ones that come after it (waited_by), each with done: true when nobody waits for it any more. The activity is bounded to keep the result small: every comment.created entry plus the newest 50 other entries (activity_total says how many exist), and a changed text longer than 200 chars (a description edit) is cut to a prefix ending in [truncated, N chars; ...]. kanban::activity::list returns the full history and the full text. The id accepts the internal uuid or the human-readable key.
+export fn ticket_get as "ticket::get"(
+  /// Ticket uuid or human-readable key (KAN-1, case-insensitive).
+  id: String,
+): TicketGetView {
+  const b = board()?
+  const s = settings()
+  const t = b.ticket_named(id)?
+  const waiting = b.waiting_for(t)
+  return TicketGetView {
+    ..b.ticket_view(Ticket { ..t, activity: short_activity(t.activity) }, s),
+    activity_total: t.activity.len(),
+    working: Some(moment(b, s, None)?.on_ticket(t.id)),
+    waited_by: waiting.take(MAX_WAITED_BY).map(x => tied(x, s.stages)),
+    waited_by_total: if waiting.len() > MAX_WAITED_BY { Some(waiting.len()) } else { None },
+  }
+}
+
+/// One ticket a key names.
+type LookupTicket = {
+  /// The canonical key (KAN-1), whatever case was asked.
+  key: String,
+  id: String,
+  title: String,
+  /// Column id.
+  status: String,
+  /// The column's name on the board; absent when the status names no configured column.
+  status_label: String?,
+  priority: String?,
+  /// Agent profile id.
+  assignee: String?,
+  created_at: String,
+  /// Set for a soft-deleted ticket (only with `include_deleted`).
+  deleted_at: String?,
+}
+type TicketLookup = {
+  /// The tickets found, in the order their keys were first asked for, each once.
+  tickets: LookupTicket[],
+  /// The keys, exactly as asked (a blank one too), that name no ticket (or a deleted one without `include_deleted`): each once, its first spelling, keys equal but for case and surrounding spaces being one.
+  missing: String[],
+}
+/// Confirm many ticket keys in one call: keys (1 to 100, KAN-1, case-insensitive) answer the tickets that exist, each once, with the canonical key, id, title, status (column id) and status_label (its name on the board), priority, assignee and created_at, and missing: the keys, exactly as asked (a blank one too), that name no ticket, each once. A soft-deleted ticket is missing unless include_deleted, which answers it with deleted_at. No keys or more than 100 is invalid_request. kanban::ticket::get reads one ticket in full.
+export fn ticket_lookup as "ticket::lookup"(
+  /// Ticket keys (KAN-1, case-insensitive), 1 to 100. A ticket uuid works too.
+  keys: String[],
+  /// Answer soft-deleted tickets too, with their `deleted_at`. Default false: they are `missing`.
+  include_deleted: Bool = false,
+): TicketLookup {
+  if keys.is_empty() || keys.len() > LOOKUP_KEYS { throw InvalidRequest { why: "keys: between 1 and ${LOOKUP_KEYS} keys per call, got ${keys.len()}" } }
+  return look_up(board()?, settings(), keys, include_deleted)
+}
+fn look_up(b: Board, s: Settings, keys: String[], include_deleted: Bool): TicketLookup {
+  const by_key = b.tickets.values().reverse().key_by(t => t.key.lower())
+  let found: Ticket[] = []
+  let missing: String[] = []
+  for asked_key in keys {
+    const key = asked_key.trim()
+    const named = by_key.get(key.lower())
+    (if named != None { named } else { b.tickets.get(key) }).filter(t => include_deleted || t.is_live()) ?> {
+      Some(t) => { if !found.any(f => f.id == t.id) { found.push(t) } }
+      None => { if !missing.any(m => m.trim().lower() == key.lower()) { missing.push(asked_key) } }
+    }
+  }
+  return TicketLookup { tickets: found.map(t => LookupTicket {
+    key: t.key,
+    id: t.id,
+    title: t.title,
+    status: t.status,
+    status_label: s.columns.find(c => c.id == t.status).map(c => c.label),
+    priority: Some(t.priority).filter(p => !p.is_empty()),
+    assignee: t.assigned_to(),
+    created_at: t.created_at,
+    deleted_at: t.deleted_at,
+  }), missing }
+}
+
+type TicketLinks = {
+  /// Live tickets whose key appears in this ticket's title, description or comments, by ticket number.
+  mentions: TicketRow[],
+  /// Live tickets whose title, description or comments mention this ticket's key, by ticket number.
+  mentioned_by: TicketRow[],
+}
+/// Cross-references of one ticket: the tickets it mentions and the tickets that mention it, found by key (KAN-12) in titles, descriptions and comments. Rows are the same summaries kanban::ticket::list returns. The id accepts the internal uuid or the human-readable key.
+export fn ticket_references as "ticket::links"(
+  /// Ticket uuid or human-readable key (KAN-1, case-insensitive).
+  id: String,
+): TicketLinks {
+  const b = board()?
+  const s = settings()
+  const l = b.ticket_links(b.ticket_named(id)?, s.id_prefix)
+  return TicketLinks { mentions: l.mentions.map(t => row(b, t, s.stages)), mentioned_by: l.mentioned_by.map(t => row(b, t, s.stages)) }
+}
+
+type CommentList = { comments: CommentView[], count: Int }
+/// Read a ticket's comments with filtering, with the args a kanban::on-comment observer takes: by author, excluding an author, roots only, or after a timestamp.
+export fn comment_list as "comment::list"(
+  /// Ticket uuid or human-readable key (KAN-1, case-insensitive).
+  ticket_id: String,
+  /// Only comments by exactly this author.
+  author: String?,
+  /// Skip comments by this author — e.g. your own.
+  exclude_author: String?,
+  parent_id: String?,
+  root_only: Bool = false,
+  /// ISO timestamp; only comments created after it.
+  since: String?,
+  include_deleted: Bool = false,
+  limit: Int?,
+): CommentList {
+  // A ticket that is not there has no comments.
+  const all = board()?.find_ticket(ticket_id).filter(t => include_deleted || t.is_live()).map(t => t.comments).or([])
+  const from = trimmed(since).or("")
+  const kept = all.filter(c => trimmed(author).map(a => c.author == a).or(true) && trimmed(exclude_author) != Some(c.author) && trimmed(parent_id).map(p => c.parent_id == Some(p)).or(true) && !(root_only && c.parent_id != None) && (from.is_empty() || c.created_at > from))
+  const rows = page(kept.sorted_by(c => c.created_at), None, limit).map(c => c.shown())
+  return CommentList { comments: rows, count: rows.len() }
+}
+type ActivityList = { activity: Activity[], count: Int }
+type Moved = { at: String, seq: Int }
+/// Read activity narrowed by types, since and limit: one ticket oldest first, or omit ticket_id for the whole board newest first.
+export fn activity_list as "activity::list"(
+  /// Ticket uuid or key. Omit for board-wide activity, newest first.
+  ticket_id: String?,
+  types: String[]?,
+  since: String?,
+  limit: Int?,
+): ActivityList {
+  const b = board()?
+  const tickets = ticket_id ?> { Some(id) => as_list(b.find_ticket(id)), None => b.tickets.values() }
+  const from = trimmed(since).or("")
+  const kept = tickets.flat_map(t => t.activity).filter(a => types.map(x => x.is_empty() || x.contains(a.type)).or(true) && (from.is_empty() || a.at > from))
+  const sorted = if ticket_id != None { kept.sorted_by(a => a.seq) } else { kept.sorted_by(a => a.id).reverse().sorted_by(a => Moved { at: a.at, seq: a.seq }).reverse() }
+  const rows = page(sorted, None, limit)
+  return ActivityList { activity: rows, count: rows.len() }
+}
+type SessionLinks = { links: SessionLink[], count: Int }
+/// Which agent sessions changed which tickets: one row per ticket and session (first and latest change, how many, the latest kind and turn), recorded from the session of the agent turn that made each change. Filter by project (id or name; an empty string = no project), by ticket (uuid or key), by session, or by several sessions at once with session_ids (at most 50, e.g. a conversation and its subagents; each row names its session_id; more is invalid_request). An agent outside iii (Claude Code, Codex) is known by the session_id it gave with the change. A change by a person carries no session.
+export fn sessions_links as "sessions::links"(
+  /// One project's tickets (id or name); an empty string: the tickets in no project.
+  project_id: String?,
+  /// One ticket, by uuid or human-readable key (KAN-1, case-insensitive).
+  ticket_id: String?,
+  /// One agent session's tickets.
+  session_id: String?,
+  /// Several sessions' tickets at once (with `session_id`, if given), at most 50: a conversation and its subagents. Each row names its session. An empty list matches nothing.
+  session_ids: String[]?,
+): SessionLinks {
+  const given = session_ids.map(x => x.len()).or(0)
+  if given > LINK_SESSIONS { throw InvalidRequest { why: "session_ids: at most ${LINK_SESSIONS} sessions per call, got ${given}" } }
+  const b = board()?
+  // A ticket or a project that names nothing on the board matches nothing, rather than everything.
+  const ticket = trimmed(ticket_id).map(r => b.ticket_id(r).or(""))
+  const project = facet(project_id, b.find_project(project_id.or("")).map(p => p.id))
+  const one = trimmed(session_id)
+  const several = session_ids.map(all => all.map(x => x.trim()).filter(x => !x.is_empty()))
+  const tickets = b.tickets.values().filter(t => t.is_live() && ticket.map(id => t.id == id).or(true) && fits(project, t.project_id))
+  const links = tickets.flat_map(t => t.session_links()).filter(l => (one == None && several == None) || one == Some(l.session_id) || several.map(all => all.contains(l.session_id)).or(false))
+  return SessionLinks { links, count: links.len() }
+}
+
+test "what waits for the person comes first, and what is done last" {
+  const s = usual()
+  const today = "2026-09-10".date()?
+  const b = test_board([])
+  const busy: Set<String> = set()
+  const all = [Ticket { ..card("KAN-1", "p"), status: "done", done_at: "2026-09-01" }, card("KAN-2", "p"), Ticket { ..card("KAN-3", "p"), status: "in_review" }, Ticket { ..card("KAN-4", "p"), status: "done", done_at: "2026-09-05" }, Ticket { ..card("KAN-5", "p"), assignee: "user", due_at: "2026-09-10" }]
+  expect sorted_tickets(b, all, NeedsYou, s, busy, today).map(t => t.key) == ["KAN-5", "KAN-3", "KAN-2", "KAN-4", "KAN-1"]
+}
+test "a lookup gives each ticket once and each missing key once" {
+  const found = look_up(test_board([card("KAN-1", "p"), Ticket { ..card("KAN-2", "p"), deleted_at: "x" }]), usual(), ["kan-1", " KAN-1", "KAN-2", "kan-2 ", ""], false)
+  expect found.tickets.map(t => t.key) == ["KAN-1"]
+  expect found.missing == ["KAN-2", ""]
+}

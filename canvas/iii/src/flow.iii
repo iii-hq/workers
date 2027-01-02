@@ -1,0 +1,97 @@
+// How a canvas goes from a drawing to notes and back, and how a page is written whole.
+
+fn made_canvas(): String {
+  let c = fresh_canvas("Shop")
+  make(mut c)
+  return c.home
+}
+fn drawn(mut c: Canvas, id: String, html: String, assets: AssetBytes[] = []): Board throws Refusal = draw(mut c, Draw { id, bytes: html.bytes(), assets })?
+
+test "a screen is drawn, edited by another program, and brought back" {
+  const id = made_canvas()
+  let c = open_canvas(id)
+  const one = drawn(mut c, "cart", "<p>one</p><img src=\"assets/a.png\">", [AssetBytes { place: "assets/a.png", bytes: png_of(4, 4) }])
+  expect one.uses == ["assets/a.png"] && one.w == 390
+  finish_round(mut c, Some("First"), None) ?> { Ok(Closed(round)) => { expect round.changed == [Change { board: "cart", what: IsNew }] }, _ => { expect false } }
+  keep(mut c)
+
+  Data.at(id).at("boards/cart.html").write_text("<p>two</p>")
+  Data.at(id).at("boards/pay.html").write_text("<meta name=viewport content='width=800, height=600'><p>pay</p>")
+  c = open_canvas(id)
+  expect page_text(c, "cart") == "<p>two</p>"
+  expect board_at(c, "pay").w == 800
+  expect drawing(c).map(r => r.drawn) == Some(["cart", "pay"])
+
+  const back = bring_back(mut c, 1, None, None)
+  keep(mut c)
+  expect back.kind == BroughtBack
+  c = open_canvas(id)
+  expect c.file.boards.map(b => b.id) == ["cart"]
+  expect page_text(c, "cart").contains("one")
+  expect bytes_of(id, "assets/a.png") == Some(png_of(4, 4))
+}
+test "notes wait, are read, and are answered" {
+  const id = made_canvas()
+  let c = open_canvas(id)
+  const b = drawn(mut c, "cart", "<p>1</p>")
+  const n = add_note(mut c, Note { id: "", board: "cart", x: 0.5, y: 1.0, words: " Larger ", by: By { who: ByPerson }, at: 0 })
+  const sent = send_notes(mut c, None, Some("r1"))
+  expect sent == Batch { round: 2, count: 1 }
+  // The round before is still drawn: they are told of when it ends.
+  expect !c.events.any(e => e ?> { NotesWaiting { canvas_id, title, round, count } => true, _ => false })
+  keep(mut c)
+  c = open_canvas(id)
+  expect sent_by(mut c, "r1") == Some(sent)
+  const r = read_notes(mut c, None, None)
+  expect r.notes[0].words == "Larger" && r.status == Drawing && steps(r) == [Step { board: "cart", state: StepDrawing }]
+  finish_round(mut c, None, None) ?> { Ok(Open { n, notes }) => { expect n == 2 }, _ => { expect false } }
+  const a = answer_note(mut c, n.id, Some("Done"), Some("This large?"))
+  expect is_asking(c, a)
+  const reply = add_note(mut c, Note { id: "", words: "Yes", by: By { who: ByPerson }, at: 0, reply_to: n.id })
+  expect reply.board == Some("cart") && !is_asking(c, a)
+  keep(mut c)
+  expect open_canvas(id).file.notes.len() == 1
+}
+test "a page is written whole" {
+  const id = made_canvas()
+  let c = open_canvas(id)
+  const css = AssetBytes { place: "assets/css/a.css", bytes: "@import 'b.css' print;p{background:url(../i.png?x#y)}".bytes() }
+  const b = drawn(mut c, "cart", "<!doctype html><link rel=stylesheet href=assets/css/a.css media=screen><script src='assets/x.js' defer></script><a href=https://x.test/>x</a><img src='https://x.test/a.png' srcset='assets/i.png 2x'><p style=\"color:red;background:url(assets/no.png)\">A &amp; B</p>", [css, AssetBytes { place: "assets/css/b.css", bytes: "b{}".bytes() }, AssetBytes { place: "assets/i.png", bytes: png_of(4, 4) }, AssetBytes { place: "assets/x.js", bytes: "a('</script>')".bytes() }])
+  const w = whole_page(id, version_at(c, b.version.or("")))
+  const png = "data:image/png;base64,${png_of(4, 4).base64()}"
+  expect w.html == "<!doctype html><style media=\"screen\">@media print{b{}}p{background:url(\"${png}#y\")}</style><a href=https://x.test/>x</a><img src='https://x.test/a.png' srcset=\"${png} 2x\"><p style=\"color:red;background:url(assets/no.png)\">A &amp; B</p><script>a('<\\/script>')</script>"
+  expect w.wont_load == [WontLoad { address: "https://x.test/a.png", why: OUTSIDE }, WontLoad { address: "assets/no.png", why: GONE_ }]
+  expect facts_of_page("<p>A &amp; B<b>c</b></p><p hidden>d</p>e").said.words == "A & Bc e"
+}
+test "a canvas from its start to its export, as it is called" {
+  with config = { ..config, fetch_google_fonts: false }
+  const made = create("Checkout", project: "Shop", boards: [BoardPlan { board: "cart", title: "Cart" }, BoardPlan { board: "pay" }])
+  const id = made.canvas_id
+  expect made.round == Some(1) && !made.notes.reach_you
+  const w = write_board(id, "cart", html: "<h1>Total R$ 84,90</h1><a href=pay.html>Pay</a><a href=gone.html>?</a>")
+  expect w.round == 1 && w.wont_load == None
+  expect write_board(id, "x", html: "<p>", image: "aa") throws Bad
+  const all = get_canvas(id, viewer_timezone: "America/Sao_Paulo")
+  expect all.boards.map(b => b.state) == [ReadyToSee, InDrawing]
+  expect all.boards[0].links == Some([LinkTo { href: "pay.html", board: "pay" }])
+  expect all.rounds.len() == 1 && all.clock != None
+  expect find_words("TOTAL").canvases.map(c => c.boards[0].board) == ["cart"]
+  expect list_canvases(text: "shop").total == 1 && list_canvases(text: "zoo").total == 0
+
+  const n = write_note(id, "Larger", board: "cart", x: 0.5, y: 0.5, request_id: "a")
+  expect write_note(id, "Larger", board: "cart", x: 0.5, y: 0.5, request_id: "a") == n
+  expect write_note(id, "Smaller", request_id: "a") throws Bad
+  expect send_all(id).next
+  const done = end_the_round(id, title: "First", summary: "The cart.")
+  expect done.not_drawn == Some(["pay"]) && done.next == Some(NextRound { round: 2, notes: 1 })
+  const read = read_the_notes(id)
+  expect read.details.notes[0].state == Doing && read.content[0].text.or("").contains("> Larger")
+  expect end_the_round(id) throws Unanswered
+  expect answer_all(id, [AnswerOne { note: n.note.id, text: "It is larger" }]).left == []
+  const zip = export_screens(id, AsZip, boards: ["cart"]).files[0]
+  expect file(id, export: zip.file.then(f => f.payload.export)).mime == "application/zip"
+  const r = get_round(id, 1)
+  expect r.boards.map(b => b.board) == ["cart"] && r.boards[0].before == None
+  expect delete_for_good(id).title == "Checkout"
+  expect get_canvas(id) throws NotFound
+}

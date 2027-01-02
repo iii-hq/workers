@@ -1,0 +1,18 @@
+// The canvas worker's screens in the iii app. They are built from `native-ui/` and go into the program.
+
+const NATIVE = embed("dist/native.js")
+const WIDGETS = embed("dist/native.widgets.json")
+/// The table of a canvas, its strokes and what plays in it are catalogue 7: an older iii app says it needs a newer one.
+const CATALOG = 7
+
+enum ScreenError { UnknownNative "UNKNOWN_NATIVE_UI_ASSET" { path: String } says "'${path}' is not this worker's native ui bundle (expected 'canvas/native.js')" }
+
+fn native_ui(path: String): { content: String, hash: String, size: Int } {
+  if path != "canvas/native.js" { throw UnknownNative { path } }
+  return { content: NATIVE, hash: NATIVE.sha256().hex(), size: NATIVE.len() }
+}
+fn show_screens() {
+  const app: Json = { title: "Canvas", icon: "layout-dashboard", blurb: "Screens an agent draws: play them, write notes on them, see them change." }
+  const bundle: Json = { path: "canvas/native.js", hash: NATIVE.sha256().hex(), size: NATIVE.len() }
+  offer(native_ui, "canvas::native-ui", about: "Serve the canvas worker's native app bundle for the iii app.", metadata: { internal: true, native_ui: { v: 1, app, bundle, catalog: CATALOG, dev: false, widgets: WIDGETS.json().or([]) } })
+}

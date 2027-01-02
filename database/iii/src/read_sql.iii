@@ -1,0 +1,181 @@
+// What a text of SQL is, as far as this worker has to know before a server sees it: whether it only reads, whether it
+// controls a transaction. The server has the last word: it runs every read in a transaction that can only read.
+
+const SEMICOLON = 59
+const SLASH = 47
+const STAR = 42
+const DASH = 45
+const HASH = 35
+const BACKSLASH = 92
+const QUOTE = 39
+const DOUBLE_QUOTE = 34
+const BACKTICK = 96
+const DOLLAR = 36
+const NEWLINE = 10
+const RETURN = 13
+
+fn first_words(driver: Driver): String[] = driver ?> {
+  Mysql => ["SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "TABLE", "VALUES", "CHECKSUM", "HELP"]
+  Postgres => ["SELECT", "WITH", "SHOW", "EXPLAIN", "TABLE", "VALUES"]
+  Sqlite => ["SELECT", "WITH", "VALUES", "EXPLAIN", "PRAGMA"]
+}
+fn refused_read(driver: Driver, why: String): DbError = driver_error("${driver}", "READ_ONLY", "database::query only runs read-only SQL; ${why}")
+
+/// Refuses what is no read.
+fn check_read(driver: Driver, sql: String) throws DbError {
+  if sql.contains(NUL) { throw refused_read(driver, "a NUL byte is not allowed") }
+  if driver == Mysql { check_mysql_read(sql) }
+  const first = word_at(sql, skip_noise(driver, sql, 0)).upper()
+  if !first_words(driver).contains(first) { throw refused_read(driver, "a statement must start with one of ${first_words(driver).join(", ")}; for anything else use database::execute") }
+}
+
+/// The byte there, and -1 after the end.
+fn byte_at(s: String, i: Int): Int = if i >= 0 && i < s.len() { s.byte(i) } else { 0 - 1 }
+fn is_digit(c: Int): Bool = c >= 48 && c <= 57
+fn is_letter(c: Int): Bool = c >= 65 && c <= 90 || c >= 97 && c <= 122
+fn is_word_byte(c: Int): Bool = is_letter(c) || is_digit(c) || c == 95 || c == DOLLAR
+fn is_blank_byte(c: Int): Bool = c == 32 || c >= 9 && c <= 13
+fn has_at(s: String, i: Int, what: String): Bool {
+  for k in 0..what.len() { if byte_at(s, i + k) != what.byte(k) { return false } }
+  return true
+}
+fn word_at(s: String, from: Int): String {
+  let i = from
+  while is_word_byte(byte_at(s, i)) { i += 1 }
+  return s.slice(from, i)
+}
+/// Where a comment that mysql runs as code starts with its code.
+fn code_comment(driver: Driver, s: String, at: Int): Int? {
+  if driver != Mysql || byte_at(s, at) != SLASH || byte_at(s, at + 1) != STAR { return None }
+  let i = if byte_at(s, at + 2) == 33 { at + 3 } else if (byte_at(s, at + 2) == 77 || byte_at(s, at + 2) == 109) && byte_at(s, at + 3) == 33 { at + 4 } else { return None }
+  while is_digit(byte_at(s, i)) { i += 1 }
+  return Some(i)
+}
+/// Where the comment that starts there ends.
+fn comment_end(driver: Driver, s: String, at: Int): Int? {
+  const c = byte_at(s, at)
+  const after = byte_at(s, at + 2)
+  const line = c == HASH && driver == Mysql || c == DASH && byte_at(s, at + 1) == DASH && (driver != Mysql || after <= 32 || after == 127)
+  let i = at
+  if line {
+    while i < s.len() && byte_at(s, i) != NEWLINE && !(byte_at(s, i) == RETURN && driver == Postgres) { i += 1 }
+    return Some(i)
+  }
+  if c != SLASH || byte_at(s, at + 1) != STAR || code_comment(driver, s, at) != None { return None }
+  let depth = 1
+  i = at + 2
+  while i < s.len() {
+    if byte_at(s, i) == STAR && byte_at(s, i + 1) == SLASH {
+      depth -= 1
+      i += 2
+      if depth == 0 { return Some(i) }
+    } else if driver == Postgres && byte_at(s, i) == SLASH && byte_at(s, i + 1) == STAR {
+      depth += 1
+      i += 2
+    } else { i += 1 }
+  }
+  return Some(s.len())
+}
+/// Past blanks, comments, `;` and `(`.
+fn skip_noise(driver: Driver, s: String, from: Int): Int {
+  let i = from
+  while i < s.len() {
+    const c = byte_at(s, i)
+    if is_blank_byte(c) || c == SEMICOLON || c == 40 { i += 1 } else if driver == Sqlite && c == 239 && byte_at(s, i + 1) == 187 && byte_at(s, i + 2) == 191 { i += 3 } else {
+      i = comment_end(driver, s, i) ?> { Some(end) => end, None => { return i } }
+    }
+  }
+  return s.len()
+}
+
+fn unclear(): DbError = refused_read(Mysql, "the settings of the server decide whether this text holds an INTO; send texts as parameters")
+/// `SELECT .. INTO` writes a file on the server, and a read-only transaction lets it. So the text is read in each way in which
+/// the settings of a server can read its quotes.
+fn check_mysql_read(text: String) throws DbError {
+  const sql = text.lower()
+  if !["into", "/*!", "/*m!"].any(s => sql.contains(s)) { return }
+  // In some character sets the sign after such a byte belongs to it.
+  for i in 1..sql.len() { if byte_at(sql, i - 1) >= 128 && (byte_at(sql, i) == BACKSLASH || byte_at(sql, i) == BACKTICK) { throw unclear() } }
+  for escaping in ["'\"", "'", ""] { scan_mysql(sql, escaping) }
+}
+const NO_CACHE = "/*!40001 sql_no_cache */"
+fn scan_mysql(sql: String, escaping: String) throws DbError {
+  let i = 0
+  while i < sql.len() {
+    const c = byte_at(sql, i)
+    if c == SLASH && has_at(sql, i, NO_CACHE) { i += NO_CACHE.len(); continue }
+    if code_comment(Mysql, sql, i) != None { throw refused_read(Mysql, "`/*! … */` runs as code and is not allowed") }
+    const past = comment_end(Mysql, sql, i)
+    if past != None { i = past.or(i); continue }
+    if c == QUOTE || c == DOUBLE_QUOTE || c == BACKTICK { i = quoted_end(sql, i, escaping.contains(c.char())); continue }
+    if c == 91 { throw unclear() }
+    if c == BACKSLASH && byte_at(sql, i + 1) == 110 { i += 2; continue }
+    const word = word_at(sql, i)
+    if word == "into" || is_digit(c) && word.ends_with("into") { throw refused_read(Mysql, "INTO is not allowed: it writes a file on the server or sets a variable (quote a name that is spelled so)") }
+    i += max(word.len(), 1)
+  }
+}
+/// Where the quoted text that starts there ends. Two quotes are two texts here, which ends at the same place.
+fn quoted_end(s: String, at: Int, escapes: Bool): Int {
+  const quote = byte_at(s, at)
+  let i = at + 1
+  while i < s.len() {
+    const c = byte_at(s, i)
+    if escapes && c == BACKSLASH { i += 2 } else if c == quote { return i + 1 } else { i += 1 }
+  }
+  return s.len()
+}
+
+/// Whether the text starts with BEGIN, COMMIT and their like, for any of the three.
+fn controls_transaction(sql: String): Bool = [Mysql, Postgres, Sqlite].any(d => starts_with_control(d, sql))
+fn starts_with_control(driver: Driver, sql: String): Bool {
+  let at = skip_noise(driver, sql, 0)
+  const in_code = code_comment(driver, sql, at) != None
+  while true {
+    while true { at = code_comment(driver, sql, at) ?> { Some(inside) => skip_noise(driver, sql, inside), None => break } }
+    if is_control(driver, sql, at) { return true }
+    if !in_code { return false }
+    const end = sql.slice_from(at).index_of("*/") ?> { Some(n) => at + n + 2, None => { return false } }
+    at = skip_noise(driver, sql, end)
+  }
+}
+fn slice_from(s: String, from: Int): String = s.slice(from, s.len())
+fn is_control(driver: Driver, sql: String, at: Int): Bool {
+  const first = word_at(sql, at)
+  return first.upper() ?> {
+    "BEGIN" | "COMMIT" | "ROLLBACK" | "ABORT" | "END" | "SAVEPOINT" | "RELEASE" => true
+    "SET" | "START" => {
+      const next = skip_noise(driver, sql, at + first.len())
+      word_at(sql, next).upper() == "TRANSACTION" || code_comment(driver, sql, next) != None || byte_at(sql, next) == STAR && byte_at(sql, next + 1) == SLASH
+    }
+    _ => false
+  }
+}
+fn first_keyword(sql: String): String = word_at(sql, skip_noise(Postgres, sql, 0)).upper()
+
+fn refuse_control(sql: String) throws DbError {
+  if controls_transaction(sql) { throw invalid_param(0, "transaction-control SQL (BEGIN/COMMIT/ROLLBACK/SAVEPOINT) is not valid here: each call runs on its own pooled connection, so the statements cannot pair up and a leaked BEGIN poisons the pool for every later caller. Use database::beginTransaction + database::transactionExecute + database::commitTransaction, or database::executeBatch for an atomic batch.") }
+}
+/// What `PREPARE` makes would be there for the next one who gets the connection.
+fn refuse_session_prepared(sql: String, index: Int = 0) throws DbError {
+  if ["PREPARE", "EXECUTE", "DEALLOCATE"].contains(first_keyword(sql)) { throw invalid_param(index, "PREPARE / EXECUTE / DEALLOCATE would outlive this call on a pooled connection; use database::prepareStatement + database::runStatement") }
+}
+fn is_insert(sql: String): Bool = sql.trim_start().upper().starts_with("INSERT")
+
+test "what only reads" {
+  for sql in ["SELECT 1", "  -- hi\n(select 1)", "/* a /* b */ c */ select 1", "WITH a AS (SELECT 1) SELECT * FROM a"] { check_read(Postgres, sql) }
+  expect is_refused(Postgres, "DELETE FROM t")
+  expect is_refused(Sqlite, "ATTACH 'x' AS y")
+  check_read(Sqlite, "PRAGMA table_info(t)")
+  check_read(Mysql, "SELECT 'into' FROM t")
+  check_read(Mysql, "SELECT /*!40001 SQL_NO_CACHE */ * FROM `into`")
+  expect is_refused(Mysql, "SELECT 1 INTO OUTFILE '/tmp/x'")
+  expect is_refused(Mysql, r"SELECT 'a\' INTO OUTFILE ''x'")
+  expect is_refused(Mysql, "SELECT 1 /*! INTO @a */")
+  expect is_refused(Mysql, "SELECT 1into @a")
+}
+fn is_refused(driver: Driver, sql: String): Bool = check_read(driver, sql) ?> { Ok(_) => false, Err(_) => true }
+test "what controls a transaction" {
+  for sql in ["BEGIN", " -- x\n commit", "/*! COMMIT */", "/*!50000 SET */ TRANSACTION", "START TRANSACTION", "set transaction read only", ";;rollback", "# x\nEND"] { expect controls_transaction(sql) }
+  for sql in ["SET LOCAL x = 1", "START REPLICA", "SELECT 'BEGIN'", "beginning"] { expect controls_transaction(sql) == false }
+}

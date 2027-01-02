@@ -1,0 +1,168 @@
+// A connection that is not saved yet, tried once beside every pool. That it does not work is an answer and no error.
+
+/// The SSH server's host key as the tunnel saw it.
+type HostKeyInfo = { algorithm: String, fingerprint: String }
+type Checked = {
+  /// Whether a connection was established and answered a query.
+  ok: Bool,
+  /// "postgres" | "mysql" | "sqlite" | "unknown".
+  driver: String,
+  /// Wall time of the whole attempt.
+  latency_ms: Int,
+  /// Server version string, when the probe got far enough to ask.
+  server_version: String?,
+  /// Why the probe failed (credentials scrubbed). Absent on success.
+  message: String?,
+  /// The step that failed: `config`, `secrets`, `ssh`, `tcp`, `tls`, `auth`, `database`. Absent on success.
+  stage: Stage?,
+  /// The SSH server's host key as the tunnel saw it (also on a mismatch), for a client to pin as `ssh.host_key`.
+  ssh_host_key: HostKeyInfo?,
+}
+fn not_tried(driver: String, why: String): Checked = { ok: false, driver, latency_ms: 0, message: Some(why), stage: Some(AtConfig) }
+
+/// Test a candidate connection entry (url or structured form, TLS, SSH tunnel, secret:// values) with one throwaway connection. Configured pools are untouched; reports ok/driver/latency/server version, the failing stage and the SSH host key; failures are data, not errors.
+export fn test_connection as "testConnection"(
+  /// The candidate entry: `{url, tls?, ssh?}` or the structured form (`driver`, `host`, `port`, `user`, `password`, `database`, `tls`, `ssh`). `"__redacted__"` takes that value from the stored entry `name`.
+  connection: Json?,
+  /// The stored connection `"__redacted__"` values come from.
+  name: String?,
+  /// Sensitive values apart from `connection` (same shape: `password`, `url`, `tls.client_key`, `ssh.password`, `ssh.private_key`, `ssh.passphrase`), merged over it. A key named `credentials` is redacted whole in traces; `passphrase`, `client_key` and a url's password inside `connection` are not.
+  credentials: Json?,
+  /// Legacy: a connection url to probe (`postgres://…`, `mysql://…`, `sqlite:…`) when `connection` is absent.
+  url: String?,
+  /// Legacy: TLS settings for `url`. Defaults like a configured database (mode `require`) when omitted.
+  tls: TlsRules?,
+  /// Overall budget for the attempt. Default 5000, capped at 30000.
+  timeout_ms: Natural?,
+  ..
+): Checked {
+  const started = uptime()
+  const within = timeout_ms.or(5000).clamp(1, 30000)
+  const asked = connection ?> {
+    Some(c) => c
+    None => url ?> {
+      Some(u) => {
+        if driver_in(u) == None { return not_tried("unknown", "unknown url scheme — expected sqlite:, postgres:// / postgresql://, or mysql://") }
+        const bare: Json = { url: u }
+        tls ?> { Some(t) => bare.and("tls", t), None => bare }
+      }
+      None => return not_tried("unknown", "send `connection` (the entry to test) or `url`")
+    }
+  }
+  const given = entry_given(asked, credentials) ?> { Ok(e) => e, Err(Wrong { why }) => return not_tried("unknown", why) }
+  const hint = given.get("driver").then(d => d.string()).else_try(() => driver_in(text_in(given, "url")).map(d => "${d}")).or("unknown")
+  const e = candidate(given, name) ?> { Ok(e) => e, Err(Wrong { why }) => return not_tried(hint, why) }
+  return probe(name.or("candidate"), e, started, within)
+}
+
+/// The entry to try, when its secrets may go where it points.
+fn candidate(given: Json, name: String?): Entry throws Unfit {
+  const stored = if has_redacted(given) { name.then(n => stored_entry(n)) } else { None }
+  const whole = if has_redacted(given) {
+    restored(given, stored) ?> { Ok(r) => r, Err(Wrong { why }) => throw Wrong { why: if name == None { "${why} (pass `name` to use the stored connection's values)" } else { why } } }
+  } else { Restored { entry: given, fields: [] } }
+  const e = parse_entry(name.or("candidate"), whole.entry) ?> { Good { entry } => entry, Bad { why } => throw Wrong { why } }
+  if whole.fields.len() > 0 { check_same_server(e, name.or(""), stored.or(null), whole.fields) }
+  check_references(e, in_use().entries)
+  return e
+}
+fn stored_entry(name: String): Json? = stored_raw() ?> { Ok(whole) => stored_entries(whole).get(name), Err(_) => None }
+
+// Where a secret goes
+
+/// The server that gets a value, as the driver of this worker would reach it, and how well the way there is protected.
+type Destination = { server: String, protection: Int }
+fn destination(e: Entry, field: String): Destination {
+  const tunnel = e.ssh.map(s => "${s.host.lower()} ${s.port.or(22)} ${s.user}").or("")
+  if field.starts_with("ssh.") { return { server: "ssh ${tunnel}", protection: 0 } }
+  const p = plan_of(e, { values: map(), from: map() }) ?> {
+    Ok(ToPostgres { plan }) => Destination { server: "postgres ${plan.host.lower()} ${plan.port}", protection: protection(plan.tls, e) }
+    Ok(ToMysql { plan }) => Destination { server: "mysql ${plan.host.lower()} ${plan.port}", protection: protection(plan.tls, e) }
+    Ok(ToFile { path, journal: _ }) => Destination { server: "sqlite ${path}", protection: 0 }
+    Err(_) => Destination { server: "unreadable ${e.url.or("").sha256().hex()}", protection: 0 }
+  }
+  return { ..p, server: "${p.server} through ${tunnel}" }
+}
+fn protection(tls: TlsUse, e: Entry): Int = tls ?> { Off => 0, IfOffered => 1, Must => if tls_mode(e) == VerifyFull { 3 } else { 2 } }
+fn may_go(to: Destination, stored: Destination): Bool = to.server == stored.server && to.protection >= stored.protection
+
+/// A value that the caller never saw may only go to the server that it is stored for.
+fn check_same_server(e: Entry, name: String, stored: Json, fields: String[]) throws Unfit {
+  const before = parse_entry(name, stored) ?> { Good { entry } => entry, Bad { why: _ } => throw Wrong { why: "the stored connection `${name}` could not be read to compare servers; re-enter the redacted values" } }
+  for f in fields {
+    if !may_go(destination(e, f), destination(before, f)) { throw Wrong { why: "`${f}` is \"${REDACTED}\", but this test targets a different server, tunnel or a weaker TLS mode than connection `${name}`; re-enter the value to test against a different server" } }
+  }
+}
+/// So may a reference that a stored connection uses. One that none uses is free.
+fn check_references(e: Entry, stored: Map<String, Entry>) throws Unfit {
+  for f in sensitive_fields(e) {
+    if !CREDENTIALS.contains(f.name) { continue }
+    const key = key_in(f.value) ?> { Some(k) => k, None => continue }
+    const users = stored.entries().flat_map(s => sensitive_fields(s.value).filter(x => key_in(x.value) == Some(key)).map(x => User { name: s.key, to: destination(s.value, x.name) }))
+    const target = destination(e, f.name)
+    if users.len() > 0 && !users.any(u => may_go(target, u.to)) {
+      throw Wrong { why: "`${f.name}`: ${key} belongs to connection `${users.map(u => u.name).unique().sorted().join("`, `")}` and is only sent to that connection's server; enter the value itself to test against a different server" }
+    }
+  }
+}
+type User = { name: String, to: Destination }
+
+// The try
+
+fn probe(label: String, e: Entry, started: Int, within: Int): Checked {
+  const driver = "${driver_of(e)}"
+  const nobody = Material { values: map(), from: map() }
+  const m = material_of(e, true) ?> { Ok(m) => m, Err(NoWay { stage, message, class: _ }) => return not_reached(driver, started, stage, message, e, nobody) }
+  const until = started + within
+  const version = ask_version(label, e, m, until) ?> {
+    Ok(v) => v
+    Err(NoWay { stage, message, class: _ }) => {
+      if uptime() >= until { return not_reached(driver, started, if e.ssh == None { AtTcp } else { AtSsh }, "timed out after ${within}ms", e, m) }
+      return not_reached(driver, started, stage, message, e, m)
+    }
+  }
+  return { ok: true, driver, latency_ms: uptime() - started, server_version: Some(version) }
+}
+fn not_reached(driver: String, started: Int, stage: Stage, message: String, e: Entry, m: Material): Checked = { ok: false, driver, latency_ms: uptime() - started, message: Some(scrubbed(message, e, m)), stage: Some(stage) }
+fn ask_version(label: String, e: Entry, m: Material, until: Int): String throws ConnectError {
+  const link = open_link(new_pool(label, e, m), until)
+  const sql = driver_of(e) ?> { Postgres => "SELECT version()", Mysql => "SELECT VERSION()", Sqlite => "SELECT sqlite_version()" }
+  const v = version_on(link, sql, until) ?> {
+    Ok(v) => v
+    Err(Failed { body }) => { close_link(link); throw NoWay { stage: AtDatabase, message: words_of(body, "message") } }
+  }
+  close_link(link)
+  return v ?> { Some(t) => if driver_of(e) == Sqlite { "SQLite ${t}" } else { t }, None => throw NoWay { stage: AtDatabase, message: "server returned no version row" } }
+}
+fn version_on(link: Link, sql: String, until: Int): String? throws DbError = link ?> {
+  Pg { l } => pg_simple(l, sql, until)
+  My { l } => my_simple(l, sql, until).rows.first().then(r => r.first()).then(v => v.string())
+  Lite { l } => lite_run(l, sql, [], KEEP_ALL).rows.first().then(r => r.first()).then(v => v.string())
+}
+/// A driver can quote a password in what it says.
+fn scrubbed(message: String, e: Entry, m: Material): String {
+  let out = message
+  e.url.then(u => address_of(u)) ?> {
+    Some(a) => {
+      a.password.filter(p => p != "") ?> { Some(p) => { out = out.replace(p, "***").replace(plain(p), "***") }, None => {} }
+      if a.user != "" { out = out.replace("${a.user}:", "***:") }
+    }
+    None => {}
+  }
+  for c in credentials(m) { if c.len() >= 3 { out = out.replace(c, "***") } }
+  return out
+}
+
+test "a secret only goes to the server it is stored for" {
+  const stored = Entry { url: Some("postgres://u:x@db.example/app") }
+  const same = Entry { url: Some("postgres://u:x@DB.example:5432/other") }
+  const other = Entry { url: Some("postgres://u:x@evil.example/app") }
+  const weaker = Entry { ..stored, tls: Some(TlsRules { mode: Some(Prefer) }) }
+  expect may_go(destination(same, "url"), destination(stored, "url"))
+  expect !may_go(destination(other, "url"), destination(stored, "url"))
+  expect !may_go(destination(weaker, "url"), destination(stored, "url"))
+  let known: Map<String, Entry> = map()
+  known.set("main", { driver: Some(Mysql), host: Some("db"), password: Some("secret://DB") })
+  expect check_references({ driver: Some(Mysql), host: Some("evil"), password: Some("secret://DB") }, known) ?> { Ok(_) => false, Err(_) => true }
+  expect check_references({ driver: Some(Mysql), host: Some("evil"), password: Some("secret://NEW") }, known) ?> { Ok(_) => true, Err(_) => false }
+}

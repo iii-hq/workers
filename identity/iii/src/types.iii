@@ -1,0 +1,142 @@
+// What the functions take and give, and how they fail.
+
+enum IdentityError {
+  /// The token is nobody's, or its person was removed.
+  NotAMember "NOT_A_MEMBER" { why: String } says "${why}",
+  /// This machine is not on that team, or not any more.
+  NotJoined "NOT_JOINED" { why: String } says "${why}",
+  /// The person of this machine has to sign in with the provider.
+  SignInRequired "SIGN_IN_REQUIRED" { why: String } says "${why}",
+  /// Nobody can say now; the same call may work later.
+  Unavailable "IDENTITY_UNAVAILABLE" { why: String } says "${why}",
+  /// The invite was used, taken back or is older than a week.
+  InviteRefused "INVITE_REFUSED" { why: String } says "${why}",
+  /// The secrets worker of this machine cannot keep a token: the person has to repair or add it.
+  CannotKeep "CANNOT_KEEP_TOKEN" { why: String } says "${why}",
+  /// Only an admin of the team, or only a named worker, may.
+  NotAllowed "NOT_ALLOWED" { why: String } says "${why}",
+  /// An agent asked for what only a person does.
+  PersonOnly "PERSON_ONLY" { why: String } says "${why}",
+  Failed "invocation_failed" { why: String } says "${why}",
+}
+/// What a caller hears about a request that does not fit. The language's own text quotes what was sent, which can be a token
+/// or an invite, so only a field that is missing is named.
+fn unfit(why: String): IdentityError {
+  for field in ["name", "url", "who", "token", "code", "function_id", "server"] { if why == "`${field}` is missing" { return Failed { why: "missing field `${field}`" } } }
+  return Failed { why: if why == "an object is needed" { "the request must be an object" } else { "the request does not match the function's request schema" } }
+}
+fn nobody(): IdentityError = NotAMember { why: "this machine is not on the team; ask for a new invite" }
+fn only_admins(): IdentityError = NotAllowed { why: "only an admin of the team can do that" }
+
+/// Somebody on the team, on one of their machines.
+type Person = {
+  /// Unique on this team, never changed, never given to anyone else: what to store.
+  name: String,
+  /// For showing only; the name when there is no other.
+  display_name: String,
+  /// A picture of theirs, when their provider has one.
+  avatar_url: String??,
+  /// May invite and remove others.
+  admin: Bool,
+  /// When the person joined the team.
+  joined_at: String,
+  /// The machine of theirs the token belongs to; the same on every connection it makes.
+  machine: String,
+  /// When that machine joined.
+  since: String,
+  /// `invite`, or the provider that vouches for their account.
+  provider: String,
+  /// When this has to be verified again; null when it holds until the machine is removed.
+  expires_at: String??,
+  ..
+}
+type RosterMachine = {
+  id: String,
+  /// When it joined.
+  since: String,
+  /// The machine is not here any more after this, unless its token was verified again since; null: until it is removed. Every verify moves it, without an event.
+  expires_at: String??,
+  ..
+}
+type RosterMember = {
+  /// Unique on this team, never changed, never given to anyone else.
+  name: String,
+  /// For showing only.
+  display_name: String,
+  /// A picture of theirs, when their provider has one.
+  avatar_url: String??,
+  /// May invite and remove others.
+  admin: Bool,
+  /// False: not on the team any more. The name stays theirs.
+  active: Bool,
+  /// `invite`, or the provider that vouches for their account.
+  provider: String,
+  joined_at: String,
+  machines: RosterMachine[],
+  ..
+}
+type OpenInvite = { id: String, name: String, admin: Bool, invited_by: String, expires_at: String, .. }
+type Roster = {
+  /// False: no team was set up here, and nobody but the person of this machine is known.
+  team: Bool,
+  /// What the others call the person of the machine the team is on.
+  host: String??,
+  /// The address the others reach it at.
+  url: String??,
+  /// Everybody who ever joined, the host left out.
+  members: RosterMember[],
+  invites: OpenInvite[],
+  ..
+}
+type Invited = {
+  id: String,
+  name: String,
+  /// What the person passes to `identity::join`. It works once, for a week.
+  invite: String,
+  expires_at: String,
+  /// The name is of somebody who is on the team, or was: whoever uses the invite is that person, on one more machine. For somebody else, take it back (`identity::member::remove` with `id`) and invite another name.
+  existing: Bool?,
+  ..
+}
+type Removed = {
+  /// Whose place, or whose invite, it was.
+  name: String,
+  ..
+}
+type Accepted = { token: String, person: Person, host: String??, .. }
+type Whoami = { person: Person, host: String??, .. }
+type Token = {
+  /// For the `Authorization: Bearer` of the connection, and for the hello of the worker on the other side.
+  token: String,
+  /// When to ask for another; null: it holds until this machine is removed.
+  expires_at: String??,
+  ..
+}
+fn nullable(s: String?): String?? = Some(s)
+
+// ── what changed
+
+enum What {
+  /// A team was set up here, or its address or its host's name changed.
+  TeamSetUp "team.setup",
+  MemberInvited "member.invited",
+  /// A machine joined: of a new member, or another one of theirs.
+  MemberJoined "member.joined",
+  /// A machine left on its own.
+  MemberLeft "member.left",
+  /// A member was removed, or an open invite taken back.
+  MemberRemoved "member.removed",
+  /// This machine joined a team on another engine.
+  ServerJoined "server.joined",
+  ServerLeft "server.left",
+}
+/// Called when somebody is invited to the team of this engine, joins, leaves or is removed (member.*), when the team is set up (team.setup), and when this machine joins or leaves a team on another engine (server.joined, server.left). It names whom or which server; read identity::team::get or identity::servers::list again for the rest. A machine that came with an account and stops renewing it is in no event: look at expires_at.
+export event on_change as "on-change"(
+  event: What,
+  /// Whom it is about, for `member.*`.
+  name: String??,
+  /// The `host[:port]`, for `server.*`.
+  server: String??,
+  at: String,
+) metadata { title: "The team changed" }
+fn announce(what: What, name: String?, server: String?) { on_change(what, nullable(name), nullable(server), now().iso()) }

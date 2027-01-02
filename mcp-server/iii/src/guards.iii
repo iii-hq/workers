@@ -1,0 +1,92 @@
+// What has to be true before a client is served: who decides what it may do, and from where it can come.
+
+const RBAC_ENV = "III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC"
+const PUBLIC_ENV = "III_MCP_DANGEROUSLY_ALLOW_PUBLIC_HTTP"
+/// A switch of the environment is on, off, or a mistake that ends the worker.
+fn flag_in(name: String, raw: String): Bool throws Unfit = raw ?> {
+  "" => false
+  "true" | "1" => true
+  other => throw Unfit { why: "mcp-server: ${name}=${other} is not a recognised value; use true or 1, or unset it." }
+}
+fn without_rbac(): Bool throws Unfit = flag_in(RBAC_ENV, env("III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC").or(""))
+fn public_http(): Bool throws Unfit = flag_in(PUBLIC_ENV, env("III_MCP_DANGEROUSLY_ALLOW_PUBLIC_HTTP").or(""))
+
+/// Whether this connection goes through rbac-proxy, which answers the question itself. `dangerous`: start also without.
+fn mode_for(probe: Heard, dangerous: Bool, url: String): { mode: Mode, warning: String?, note: String? } throws Unfit {
+  const policy = probe ?> {
+    Said { value } if value.get("proxied") == Some(true) => value.get("policy").or(null)
+    Refused { why } if !said_by(why).contains("function_not_found") && !said_by(why).contains("FUNCTION_NOT_FOUND") =>
+      throw Unfit { why: "mcp-server: refusing to start: could not check for rbac-proxy at ${url} (rbac-proxy::session: ${said_by(why)}). Is the engine (or rbac-proxy) running?" }
+    _ => {
+      if !dangerous { throw Unfit { why: NOT_PROXIED.replace("{url}", url) } }
+      return { mode: Dangerous, warning: Some("mcp-server: WARNING: running WITHOUT RBAC (${RBAC_ENV}=true) against ${url}.\n  Every MCP client can call every function on this engine."), note: None }
+    }
+  }
+  const open = policy.get("expose_functions").or(null).items().any(r => r ?> { Text(s) => ["match(\"*\")", "match('*')"].contains(s.trim()), _ => r.get("match") == Some("*") }) && policy.get("auth_function") != Some(true)
+  const warning = if !open { None } else if policy.get("auth") == Some("loopback") {
+    Some("mcp-server: WARNING: the rbac-proxy at ${url} admits connections with rbac.loopback_auth and exposes every function; every process on this machine can call every function through MCP.")
+  } else { Some("mcp-server: WARNING: the rbac-proxy at ${url} exposes every function and has no auth function; RBAC is not restricting MCP clients.") }
+  return { mode: Proxied { policy }, warning, note: if dangerous { Some("mcp-server: ${RBAC_ENV} is set but ignored: this connection is behind rbac-proxy.") } else { None } }
+}
+const NOT_PROXIED = "mcp-server: refusing to start: not behind rbac-proxy.\n  The MCP server exposes iii_call and iii_observe, which can reach every function\n  on this engine. It must connect through rbac-proxy so RBAC decides what MCP\n  clients may do.\n  Connected to: {url} (rbac-proxy::session: function_not_found)\n  Fix: install rbac-proxy (iii call compose::add worker=rbac-proxy), set its\n  rbac.auth_function_id, and give mcp:\n    III_MCP_ENGINE_URL=ws://127.0.0.1:49200   (rbac-proxy's port)\n    III_TOKEN=<a token your auth function accepts>\n  To run without RBAC anyway (local development only):\n    III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC=true"
+
+fn is_loopback(host: String): Bool {
+  const h = host.trim().replace("[", "").replace("]", "").lower()
+  return h == "localhost" || h == "::1" || h == "0:0:0:0:0:0:0:1" || h.matches(r"^127(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$")
+}
+/// Whether the http worker may serve this one, by what `http::status` says: gives a warning, or why not.
+enum Bind { Serve { warning: String? }, Refuse { why: String } }
+fn bind_for(status: Heard, public: Bool, path: String, middleware: String[]): Bind {
+  const host = host_in(status)
+  const unknown = host ?> { Some(_) => "", None => status ?> { Said { value: _ } => "http::status did not report a host", Refused { why } => "could not read http::status (${said_by(why)})" } }
+  if unknown != "" {
+    return if public { Serve { warning: Some("mcp-server: WARNING: ${unknown}; serving ${path} anyway (${PUBLIC_ENV}=true).") } } else {
+      Refuse { why: "mcp-server: refusing to serve ${path}: ${unknown}, so it may be reachable from other machines.\n  Fix: let mcp-server read http::status (rbac-proxy must expose it), with the http\n  worker bound to 127.0.0.1. To serve without knowing:\n    ${PUBLIC_ENV}=true" }
+    }
+  }
+  const h = host.or("")
+  if is_loopback(h) { return Serve { warning: None } }
+  if public {
+    const checked = if middleware.is_empty() { "middleware_function_ids is empty: unless the http worker's global middleware checks callers, anyone who can reach it can use every MCP tool, within what rbac-proxy allows." } else { "${middleware.join(", ")} check who calls it (after any global middleware of the http worker); anyone let in can use every MCP tool, within what rbac-proxy allows." }
+    return Serve { warning: Some("mcp-server: WARNING: serving ${path} on an http worker bound to ${h} (${PUBLIC_ENV}=true). ${checked}") }
+  }
+  return Refuse { why: "mcp-server: refusing to serve ${path}: the http worker listens on ${h}, which is reachable from other machines.\n  Fix: bind the http worker to loopback. Its configuration entry id is the answer to\n  http::configuration-id; set \"host\": \"127.0.0.1\" there with configuration::set.\n  To serve on ${h} anyway (behind your own firewall or proxy):\n    ${PUBLIC_ENV}=true" }
+}
+fn host_in(status: Heard): String? = status ?> { Said { value } => value.get("host").then(h => h.string()), Refused { why: _ } => None }
+
+/// Whether an observation is one. iii puts the worker that calls into what it calls with, and nothing into what it delivers
+/// itself: so a call with a name in it is only true when that worker has the function that was observed.
+fn admit(delivery: Json): Json? {
+  const stamp = delivery.get("_caller_worker_id") ?> { Some(s) => s, None => { return Some(delivery) } }
+  const id = stamp.string()?
+  const function_id = delivery.get("function_id").then(f => f.string())?
+  const caller = field_of(ask("engine::workers::list", nothing()), "workers", "id", id, "name")?
+  const host = field_of(ask("engine::functions::list", { prefix: function_id }), "functions", "function_id", function_id, "worker_name")?
+  return if caller == host { Some(delivery ?> { Object(all) => all.filter((k, v) => k != "_caller_worker_id"), v => v }) } else { None }
+}
+fn field_of(h: Heard, list: String, key: String, value: String, wanted: String): String? = h ?> {
+  Said { value: all } => all.get(list).or(null).items().find(x => x.get(key) == Some(value)).then(x => x.get(wanted)).then(w => w.string())
+  Refused { why: _ } => None
+}
+
+test "it starts behind rbac-proxy, or when somebody says that it may do without" {
+  const missing = Refused { why: { code: "function_not_found", message: "no" } }
+  const url = "ws://127.0.0.1:49134"
+  expect mode_for(missing, false, url) throws Unfit
+  expect mode_for(missing, true, url).mode == Dangerous
+  expect mode_for(Said { value: {} }, false, url) throws Unfit
+  expect mode_for(late(), true, url) throws Unfit
+  const all: Json = { expose_functions: ["match(\"*\")"] }
+  expect mode_for(Said { value: { proxied: true, policy: all } }, true, url).warning.or("").contains("exposes every function")
+  expect mode_for(Said { value: { proxied: true, policy: all.over({ auth: "loopback" }) } }, true, url).note != None
+  const guarded: Json = { expose_functions: [{ match: "*" }], auth_function: true }
+  expect mode_for(Said { value: { proxied: true, policy: guarded } }, false, url) == { mode: Proxied { policy: guarded }, warning: None, note: None }
+  for bad in ["yes", "TRUE", "0", " "] { expect flag_in("X", bad) throws Unfit }
+}
+test "only an http worker of this machine serves it" {
+  for h in ["127.0.0.1", "127.9.9.9", "localhost", "::1", "[::1]"] { expect bind_for(Said { value: { host: h } }, false, "/mcp", []) == Serve { warning: None } }
+  for h in ["0.0.0.0", "::", "192.168.1.2", "127.0.0.1.evil.example", "", "127.1"] { expect refuses(bind_for(Said { value: { host: h } }, false, "/mcp", [])) }
+  expect refuses(bind_for(late(), false, "/mcp", [])) && refuses(bind_for(Said { value: null }, false, "/mcp", []))
+  expect !refuses(bind_for(late(), true, "/mcp", []))
+}
+fn refuses(b: Bind): Bool = b ?> { Refuse { why: _ } => true, Serve { warning: _ } => false }

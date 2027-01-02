@@ -1,0 +1,151 @@
+// What is said of the work on a ticket while it goes on: its plan (the steps, which of them is being done, a few words about
+// now) and its criteria, one at a time. Both announce `ticket.progress`. A plan is written often: it leaves no line in the
+// activity, and it is in a file of its own.
+
+const MAX_STEPS = 50
+const MAX_STEP_CHARS = 200
+/// `doing` is shown on one line, beside the ticket.
+const MAX_DOING_CHARS = 140
+const MAX_WRITERS = 8
+
+type StepSaid = { id: String?, title: String, state: StepState?, .. }
+/// A step as a caller writes it: its title, or `{ id, title, state }`.
+fn step_of(raw: Json): StepSaid throws Refusal = raw ?> {
+  Text(s) => StepSaid { title: s }
+  _ => raw.read<StepSaid>() ?> { Some(s) => s, None => throw refuse("a step is a text, or { id, title, state }: ${raw.misread<StepSaid>().or("")}") }
+}
+fn clean_doing(raw: String): String? {
+  const words = one_line(raw)
+  return trimmed(Some(if words.char_count() <= MAX_DOING_CHARS { words } else { cut(words, MAX_DOING_CHARS - 1) }))
+}
+/// The steps that a plan has after `wanted` replaces `current`: one with the id or the title of a step already there keeps
+/// its id, and its state unless a new one is given. Blank ones are dropped.
+fn set_steps(current: PlanStep[], wanted: Json[], at: String): PlanStep[] throws Refusal {
+  let left = current
+  let next: PlanStep[] = []
+  for raw in wanted {
+    const said = step_of(raw)?
+    const title = one_line(said.title)
+    if title.is_empty() { continue }
+    const length = title.char_count()
+    if length > MAX_STEP_CHARS { throw refuse("a step has at most ${MAX_STEP_CHARS} characters, got ${length}: name what will be done in a few words") }
+    const id = trimmed(said.id)
+    const by_id = left.find(s => Some(s.id) == id)
+    const was = if by_id != None { by_id } else { left.find(s => s.title == title) }
+    let step = was.or(PlanStep { id: uuid(), title, state: StepState.Todo })
+    left = left.filter(s => s.id != step.id)
+    step.title = title
+    said.state.filter(s => s != step.state) ?> {
+      Some(state) => {
+        step.state = state
+        step.at = at
+      }
+      None => {}
+    }
+    next.push(step)
+  }
+  if next.len() > MAX_STEPS { throw refuse("a plan has at most ${MAX_STEPS} steps, got ${next.len()}: keep the ones a person would follow") }
+  return next
+}
+/// The plan with the mark of who writes it. The last writes of eight sessions are remembered, the newest last.
+fn written_by(p: Plan, session: String?, by: String, at: String): Plan {
+  // A plan that was written by hand may name its session only here.
+  const known = p.writers.or([])
+  const own = if known.is_empty() { as_list(p.session_id.map(id => PlanWriter { session_id: id, by: p.by, at: p.at })) } else { known }
+  const writers = session ?> { Some(id) => own.filter(w => w.session_id != id).concat([PlanWriter { session_id: id, by, at }]), None => own }
+  return Plan { ..p, session_id: session, by, at, writers: unless_empty(writers.skip(max(0, writers.len() - MAX_WRITERS))) }
+}
+/// Writes the plan of a ticket, and says whether that changed anything. A plan that is left with nothing is shown nowhere.
+fn set_plan(mut b: Board, t: Ticket, steps: Json[]?, doing: String??, by: String, session: String?, at: String): Bool throws Refusal {
+  const was = b.plans.get(t.id)
+  let next = was.or(Plan { steps: [], by: "user", at: "" })
+  steps ?> { Some(s) => { next.steps = set_steps(next.steps, s, at)? }, None => {} }
+  doing ?> { Some(words) => { next.doing = words.then(w => clean_doing(w)) }, None => {} }
+  const same = was ?> {
+    None => next.is_cleared()
+    Some(w) => (w.is_cleared() && next.is_cleared()) || (w == next && w.by == by && w.session_id == session)
+  }
+  if !same { b.plans.set(t.id, next.written_by(session, by, at)) }
+  return !same
+}
+/// How a ticket stands, in short: an agent asks for it often.
+type Standing = {
+  id: String,
+  key: String,
+  /// Column id.
+  status: String,
+  criteria: CriteriaCount,
+  /// The plan as it is now, with the ids of its steps; null without one.
+  plan: PlanView??,
+  /// The criterion the call was about.
+  criterion: Criterion?,
+}
+fn standing(b: Board, id: String, criterion: String? = None): Standing throws Refusal {
+  const t = b.ticket_named(id)?
+  return Standing { id, key: t.key, status: t.status, criteria: count_met(t.criteria), plan: Some(b.plan_of(id).map(p => p.shown_plan())), criterion: t.criteria.find(c => Some(c.id) == criterion) }
+}
+/// Write the plan of the ticket you work on: steps is the whole list, in order, each todo, doing or done; doing says in a few words what you are doing now ("Running the tests, 61 of 96") and can be sent alone, as often as it changes. A person follows both live, so write the plan before you start and keep it true. It leaves no line in the ticket's activity. Returns how the ticket stands, with the ids of the steps.
+export fn ticket_plan as "ticket::plan"(
+  /// Ticket uuid or human-readable key (KAN-1, case-insensitive).
+  id: String,
+  /// The whole plan, in order: `["Read the current verifier", { "title": "Sign the payload", "state": "doing" }]`. A step with the title or the id of one there keeps its state unless you give one. Omit it to leave the steps alone; `[]` clears them.
+  steps: Json[]?,
+  /// What you are doing now, in a few words: `Running the tests, 61 of 96`. null clears it.
+  doing: String??,
+  /// Your agent profile id. Defaults to `user`.
+  actor: String?,
+  /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
+  session_id: String?,
+): Standing metadata { title: "Write the plan of a ticket" } {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin(session_id)?
+  if steps == None && doing == None { throw refuse("pass steps (the whole plan), doing (a few words about what you are doing now), or both") }
+  const t = e.board.ticket_named(id)?
+  if !t.is_live() { throw refuse("${t.key} was deleted; ask a person to restore it before going on with it") }
+  const changes = set_plan(mut e.board, t, steps, doing, actor_or_user(actor), e.by.map(a => a.session_id), e.at)?
+  return if changes { finish_progress(e, t.id)?.standing(t.id)? } else { e.board.standing(t.id)? }
+}
+/// A plan is no change of the ticket itself, and is announced all the same.
+fn finish_progress(e: Edit, id: String): Board throws Refusal = finish(e, PROGRESS_EVENT, Touched { related: [id] })?
+/// Say that one of a ticket's criteria (its id, or its words) is met, with the proof: a few words about how you know ("12 tests pass") and a link when there is something to open. Mark each one as soon as it is met; when all are, move the ticket to review. met: false takes it back. Returns how the ticket stands, not the whole ticket. The list itself is set with criteria on kanban::ticket::update.
+export fn ticket_criterion as "ticket::criterion"(
+  /// Ticket uuid or human-readable key (KAN-1, case-insensitive).
+  id: String,
+  /// The criterion's id, or its words as they are on the ticket.
+  criterion: String,
+  /// true when it is met, false to take that back.
+  met: Bool,
+  /// How you know it is met: a few words (`12 tests pass`), or `{ "text": "12 tests pass", "link": "https://…" }`. Needed to say it is met, but for a person who ticks it on the board.
+  proof: Json?,
+  /// Your agent profile id. Defaults to `user`.
+  actor: String?,
+  /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
+  session_id: String?,
+): Standing metadata { title: "Mark what is done on a ticket" } {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin(session_id)?
+  const t = e.board.ticket_named(id)?
+  if !t.is_live() { throw refuse("${t.key} was deleted; restore it first") }
+  const place = criterion_place(t.criteria, criterion)?
+  const was = t.criteria[place]
+  // A call that says nobody may be an agent's: only one that says a person makes it goes without a proof.
+  const a_person = trimmed(actor) == Some("user") && is_a_persons(session_id)?
+  const now_ = marked(was, met, proof.filter(p => p != null), !a_person, actor_or_user(actor), e.at)?
+  if now_ == was { return e.board.standing(t.id, Some(was.id))? }
+  let criteria = t.criteria
+  criteria[place] = now_
+  const line = if met { changed("criterion", null, now_.text) } else { changed("criterion", now_.text, null) }
+  e.board.tickets.set(t.id, Ticket { ..t, criteria, updated_at: e.at }.recorded("ticket.updated", actor_or_user(actor), e.at, [line]))
+  return finish_progress(e, t.id)?.standing(t.id, Some(was.id))?
+}
+
+test "a plan keeps the state of its steps" {
+  const first = set_steps([], ["Read", { title: "Write", state: "doing" }, " "], "1")?
+  expect first.map(s => s.state) == [StepState.Todo, StepState.Doing]
+  const next = set_steps(first, ["Write", { id: first[0].id, title: "Read it all", state: "done" }], "2")?
+  expect next.map(s => s.id) == [first[1].id, first[0].id]
+  expect next.map(s => s.state) == [StepState.Doing, StepState.Done]
+  expect next.map(s => s.at) == [Some("1"), Some("2")]
+  const p = Plan { steps: next, by: "user", at: "1", session_id: "a" }.written_by(Some("b"), "deepwork", "2")
+  expect p.writers.or([]).map(w => w.session_id) == ["a", "b"]
+}

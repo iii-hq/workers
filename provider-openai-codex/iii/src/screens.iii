@@ -1,0 +1,20 @@
+// What the console shows of this worker: the sign-in, and the card of a picture. Built from `ui/`, and it
+// goes into the program.
+
+const PAGE = embed("dist/page.js")
+const STYLES = embed("dist/styles.css")
+
+enum ScreenError {
+  UnknownAsset "UNKNOWN_UI_ASSET" { path: String } says "'${path}' is not one of this worker's assets"
+}
+
+/// Serve the provider-openai-codex worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path}).
+export fn ui_content as "provider-openai-codex::ui-content"(path: String): { content: String, content_type: String } metadata { internal: true } {
+  return path ?> {
+    "provider-openai-codex/page.js" => { content: PAGE.replace("__CODEX_COMPAT_VERSION__", COMPAT_VERSION), content_type: "text/javascript; charset=utf-8" }
+    "provider-openai-codex/styles.css" => { content: STYLES, content_type: "text/css; charset=utf-8" }
+    _ => throw UnknownAsset { path }
+  }
+}
+ade::ui::asset { kind: "style", path: "provider-openai-codex/styles.css" } ~> ui_content
+ade::ui::asset { kind: "script", path: "provider-openai-codex/page.js" } ~> ui_content

@@ -1,0 +1,100 @@
+// Which queues are another worker's own: where it keeps the steps of its work, next to the queues a person made.
+//
+// No list of names. A worker marks what it registers for itself alone with `metadata.internal`, and a queue whose messages go
+// only to such functions is that worker's. A topic's functions are its listeners' targets. A named queue's are in its
+// messages, so nothing tells them for one that got none since this worker started. Then nobody is said to keep it.
+
+/// The functions each named queue was asked to run since the worker started.
+resource AskedFor = memory<String[]>() aside
+/// What messages wait for, by queue and function.
+resource Missed = groups<Missing>() aside
+/// Whose a queue was when its functions last told: it stays so while that worker is away.
+resource Keepers = memory<Keeper>() aside
+/// The engine's functions, by id, and the change after which they were read.
+resource Registered = memory<Owner>() aside
+resource ReadAt = memory<Int>() aside
+
+/// One with so many is nobody's, as the next ones are not known.
+const MAX_FUNCTIONS = 32
+/// A queue whose rules change hands out again what it holds: within this, a function that was missing before still is.
+const HANDED_OUT_AGAIN = 10000
+
+/// A function that nobody runs now: the jobs that wait for it, since when, and when the last of them stopped waiting.
+type Missing = { jobs: String[], since: Int, dropped: Int }
+type Keeper = { worker: String, by: String[] }
+type Owner = { worker: String, internal: Bool }
+
+fn note_asked(queue: String, function_id: String) {
+  const all = AskedFor.get(queue).or([])
+  if !all.contains(function_id) && all.len() < MAX_FUNCTIONS { AskedFor.set(queue, all.concat([function_id])) }
+}
+fn note_missing(queue: String, function_id: String, job: String) {
+  for q in Missed.groups() {
+    for id in Missed.keys(q) {
+      Missed.get(q, id) ?> { Some(m) if m.jobs.is_empty() && now() - m.dropped > HANDED_OUT_AGAIN => { Missed.delete(q, id) }, _ => {} }
+    }
+  }
+  const m = Missed.get(queue, function_id).or(Missing { jobs: [], since: now(), dropped: now() })
+  if !m.jobs.contains(job) { Missed.set(queue, function_id, Missing { ..m, jobs: m.jobs.concat([job]) }) }
+}
+/// Its function is there: what misses it from now on counts anew.
+fn note_there(queue: String, function_id: String, job: String) {
+  const m = Missed.get(queue, function_id) ?> { Some(m) if m.jobs.contains(job) => m, _ => { return } }
+  const jobs = m.jobs.filter(j => j != job)
+  if jobs.is_empty() { Missed.delete(queue, function_id) } else { Missed.set(queue, function_id, Missing { jobs, since: now(), dropped: now() }) }
+}
+type MissedOf = { functions: String[], since: Int? }
+fn missed_of(queue: String): MissedOf {
+  const ids = Missed.keys(queue).filter(id => Missed.get(queue, id).map(m => !m.jobs.is_empty()).or(false)).sorted()
+  return MissedOf { functions: ids, since: ids.map(id => Missed.get(queue, id).map(m => m.since).or(now())).min() }
+}
+
+/// Reads the engine's functions again when they changed. What was known stays when it doesn't answer.
+fn refresh_functions() {
+  const change = Changes.get("").or(0)
+  if ReadAt.get("") == Some(change) { return }
+  const answer = call("engine::functions::list", { include_internal: true }) with { timeout: 2000 } ?> { Ok(a) => a.read<FunctionsAnswer>(), Err(_) => None }
+  const rows = answer ?> { Some(a) => a.functions, None => { return } }
+  for id in Registered.keys() { Registered.delete(id) }
+  for f in rows {
+    const id = f.function_id ?> { Some(id) => id, None => { continue } }
+    const worker = f.worker_name ?> { Some(w) => w, None => { continue } }
+    const internal = f.metadata.then(m => m.get("internal")) == Some(true)
+    // The same id in two namespaces: internal when both are.
+    Registered.set(id, Registered.get(id) ?> { Some(before) => Owner { ..before, internal: before.internal && internal }, None => Owner { worker, internal } })
+  }
+  ReadAt.set("", change)
+}
+/// The worker that keeps the queue which these functions run.
+fn keeper_of(queue: String, functions: String[]): String? {
+  const there = functions.map(id => Registered.get(id)).compact()
+  if there.any(o => !o.internal) || functions.len() >= MAX_FUNCTIONS { Keepers.delete(queue); return None }
+  if !there.is_empty() && there.len() == functions.len() {
+    Keepers.set(queue, Keeper { worker: there[0].worker, by: functions })
+    return Some(there[0].worker)
+  }
+  // The ones that told may be away with their worker. Any other says nothing, and until it does the queue is nobody's.
+  const told = Keepers.get(queue)?
+  if functions.all(id => told.by.contains(id)) { return Some(told.worker) }
+  Keepers.delete(queue)
+  return None
+}
+
+test "whose a queue is" {
+  Registered.set("h::turn", Owner { worker: "harness", internal: true })
+  Registered.set("shop::pay", Owner { worker: "shop", internal: false })
+  expect keeper_of("q", []) == None
+  expect keeper_of("q", ["h::turn"]) == Some("harness")
+  Registered.delete("h::turn")
+  expect keeper_of("q", ["h::turn"]) == Some("harness")
+  expect keeper_of("q", ["h::turn", "x::y"]) == None
+  expect keeper_of("q", ["shop::pay"]) == None
+}
+test "since when a function is missing" {
+  note_missing("q", "f", "1")
+  note_missing("q", "f", "2")
+  expect missed_of("q").functions == ["f"]
+  note_there("q", "f", "1")
+  note_there("q", "f", "2")
+  expect missed_of("q") == MissedOf { functions: [], since: None }
+}

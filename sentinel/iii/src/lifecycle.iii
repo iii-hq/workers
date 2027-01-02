@@ -1,0 +1,96 @@
+// How a group moves, decided here and nowhere else. Only a person resolves or ignores: what an agent writes moves a group forward and
+// never back. A move is worked out from the group as it was read, and only written while the group is still that.
+
+type GroupState = {
+  status: GroupStatus,
+  /// Before the one that is being handled.
+  occurrence_count: Int,
+  previous_status: GroupStatus?,
+  resolved_at_ms: Int?,
+  resolved_version: String?,
+  resolve_until_version_change: Bool,
+  ignore_rule: IgnoreRule?,
+  ignore_baseline: IgnoreBaseline?,
+  has_diagnosis: Bool,
+}
+type Move = { status: GroupStatus, reason: GroupChangeReason?, clear_ignore: Bool }
+/// What an occurrence says about the moment and the code it failed in. A worker that is never versioned says nothing that changes with
+/// its code, so no failure of it will ever carry another version.
+type Seen = { at_ms: Int, worker_version: String?, never_versioned: Bool }
+
+fn to(status: GroupStatus, reason: GroupChangeReason): Move = { status, reason: Some(reason), clear_ignore: false }
+fn stay(status: GroupStatus): Move = { status, reason: None, clear_ignore: false }
+fn clearing(m: Move): Move = { ..m, clear_ignore: true }
+fn can_not(from: GroupStatus, to: GroupStatus): Refusal = InvalidTransition { from, to }
+
+fn on_occurrence(g: GroupState, seen: Seen): Move = g.status ?> {
+  // One that failed before the group was closed and was read after says nothing about the fix.
+  Resolved if g.resolved_at_ms.map(at => seen.at_ms <= at).or(false) => stay(Resolved)
+  // The fix is not deployed here yet: it counts without opening the group.
+  Resolved => if regresses(g, seen) { to(Regressed, Regression) } else { stay(Resolved) }
+  Ignored => if ignore_is_over(g, seen) { clearing(to(New, IgnoreExpired)) } else { stay(Ignored) }
+  other => stay(other)
+}
+/// "Until another version" can't end where no version is ever another: kept to the letter it would hide the problem for good. And
+/// where no version is known nothing says that the fix shipped.
+fn regresses(g: GroupState, seen: Seen): Bool =
+  !g.resolve_until_version_change || seen.never_versioned || differ(seen.worker_version, g.resolved_version)
+fn differ(a: String?, b: String?): Bool = a.is_some() && b.is_some() && a != b
+fn ignore_is_over(g: GroupState, seen: Seen): Bool {
+  const since = g.ignore_baseline.or({ occurrence_count: 0 })
+  return g.ignore_rule ?> {
+    // Ignored with no rule is a broken row, and no lasting ignore.
+    None => true
+    Some(Forever) => false
+    Some(Occurrences { count }) => max(g.occurrence_count + 1 - since.occurrence_count, 0) >= count
+    Some(VersionChange) => seen.never_versioned || differ(seen.worker_version, since.worker_version)
+  }
+}
+fn is_settled_by_a_person(s: GroupStatus): Bool = s == GroupStatus.Resolved || s == GroupStatus.Ignored
+
+fn on_resolve(g: GroupState, until_version_change: Bool): Move throws Refusal = g.status ?> {
+  New | Diagnosed | Regressed => clearing(to(Resolved, Resolved))
+  // A second click is no error, and does nothing. The same decision with another scope is a decision.
+  Resolved => if g.resolve_until_version_change == until_version_change { stay(Resolved) } else { to(Resolved, Resolved) }
+  from => throw can_not(from, Resolved)
+}
+fn on_ignore(g: GroupState, rule: IgnoreRule): Move throws Refusal = g.status ?> {
+  New | Diagnosed | Regressed => to(Ignored, Ignored)
+  // The rule it has: a second click does not start its count again. Another rule counts from now.
+  Ignored => if g.ignore_rule == Some(rule) { stay(Ignored) } else { to(Ignored, Ignored) }
+  from => throw can_not(from, Ignored)
+}
+fn on_unignore(g: GroupState): Move throws Refusal = if g.status == GroupStatus.Ignored { clearing(to(New, Reopened)) } else { throw can_not(g.status, New) }
+fn on_reopen(g: GroupState): Move throws Refusal = if is_settled_by_a_person(g.status) { clearing(to(New, Reopened)) } else { throw can_not(g.status, New) }
+fn on_investigate(g: GroupState): Move throws Refusal = g.status ?> {
+  New | Diagnosed | Regressed => to(Investigating, Investigating)
+  from => throw can_not(from, Investigating)
+}
+/// A diagnosis was recorded. On a group that a person settled, or that came back, it is attached and the status stays.
+fn on_record(g: GroupState): Move = if g.status == GroupStatus.Investigating || g.status == New { to(Diagnosed, Diagnosed) } else { stay(g.status) }
+/// The first pass ended. Without a diagnosis of its own the group goes back where it came from.
+fn on_first_pass_end(g: GroupState, recorded: Bool): Move =
+  if g.status != GroupStatus.Investigating || recorded { stay(g.status) } else { stay(g.previous_status.or(if g.has_diagnosis { Diagnosed } else { New })) }
+
+fn group_in(status: GroupStatus): GroupState = { status, occurrence_count: 3, resolve_until_version_change: false, has_diagnosis: false }
+fn seen_at(at_ms: Int, version: String?): Seen = { at_ms, worker_version: version, never_versioned: false }
+test "a resolved group comes back only for the code that was to be fixed" {
+  const g = GroupState { ..group_in(Resolved), resolved_at_ms: Some(10), resolved_version: Some("1"), resolve_until_version_change: true }
+  expect on_occurrence(g, seen_at(9, Some("2"))).status == Resolved
+  expect on_occurrence(g, seen_at(11, Some("1"))).status == Resolved
+  expect on_occurrence(g, seen_at(11, None)).status == Resolved
+  expect on_occurrence(g, seen_at(11, Some("2"))) == to(Regressed, Regression)
+  expect on_occurrence(g, Seen { ..seen_at(11, None), never_versioned: true }).status == Regressed
+}
+test "an ignore ends by its rule" {
+  const g = GroupState { ..group_in(Ignored), ignore_rule: Some(Occurrences { count: 2 }), ignore_baseline: Some({ occurrence_count: 3 }) }
+  expect on_occurrence(g, seen_at(1, None)).status == Ignored
+  expect on_occurrence(GroupState { ..g, occurrence_count: 4 }, seen_at(1, None)) == clearing(to(New, IgnoreExpired))
+  expect on_occurrence(GroupState { ..g, ignore_rule: Some(IgnoreRule.Forever) }, seen_at(1, Some("9"))).status == Ignored
+}
+test "what an agent writes undoes no decision" {
+  expect on_record(group_in(Resolved)).status == GroupStatus.Resolved && on_record(group_in(Investigating)).status == GroupStatus.Diagnosed
+  expect on_first_pass_end(group_in(Investigating), false).status == New
+  expect on_first_pass_end(GroupState { ..group_in(Investigating), previous_status: Some(Regressed) }, false).status == Regressed
+  expect on_resolve(group_in(Investigating), false) throws InvalidTransition
+}

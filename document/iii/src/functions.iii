@@ -1,0 +1,210 @@
+// The functions that need nobody else.
+
+/// Identify a document's file format from its bytes. Reports the family it belongs to and whether this worker can convert it, falling back to the file name for CSV, which carries no signature. Microseconds, and no conversion.
+export fn detect(
+  /// Filesystem path to the document. Mutually exclusive with `bytes_base64`.
+  path: String?,
+  /// Base64-encoded document bytes, for a document with no path — an attachment held in memory. Mutually exclusive with `path`.
+  bytes_base64: String?,
+  /// Original file name for `bytes_base64`, used only to recognise a format the content cannot name (`.csv`). Ignored when `path` is set.
+  file_name: String?,
+  /// Filesystem jail for this call. Stamped by the harness on an agent's call; absent on an operator or console call.
+  fs_scope: FsScope?,
+  ..
+): Detected throws DocumentError {
+  const source = Source { path, bytes_base64, file_name, fs_scope }
+  const bytes = load(source)
+  const started = uptime()
+  const found = resolve(None, bytes, source.hint())
+  const format = found.map(f => f.format)
+  return {
+    format: Some(format),
+    family: format.map(f => f.family()),
+    detected_from: found.map(f => f.from),
+    convertible: format.filter(f => f.is_read()).is_some(),
+    has_assets: format.filter(f => f.is_read() && f.carries_assets()).is_some(),
+    size_bytes: bytes.len(),
+    source: source.label(),
+    elapsed_ms: uptime() - started,
+  }
+}
+type Detected = {
+  /// The format, or `null` when nothing recognised it. A null means the file is not one of the formats this worker reads — an image, an archive, a plain text file — not that it is broken.
+  format: Format??,
+  /// What the document is: prose, a spreadsheet, a presentation, a book, a PDF. Absent when the format is unknown.
+  family: Family?,
+  /// How the format was arrived at. `extension` is the weaker claim: the content matched nothing known, and only the file name suggested this.
+  detected_from: DetectedFrom?,
+  /// `true` when `document::to-markdown` can convert this file.
+  convertible: Bool,
+  /// `true` when the format can carry embedded assets for `document::extract-assets` to pull out. False for a PDF, which converts straight to markdown without a document model, and for a CSV, which is rows of text with nowhere to put a picture. A caller routing on this should not spend a call to be told a spreadsheet has no images.
+  has_assets: Bool,
+  /// Size of the document in bytes.
+  size_bytes: Int,
+  /// Source label: the file name, or `<inline>` for an in-memory document that arrived without one.
+  source: String,
+  /// Wall-clock time for the detection.
+  elapsed_ms: Int,
+}
+
+/// Convert a Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV or PDF document to markdown, preserving headings, lists, links and tables. Responses are capped; pass max_chars 0 for the whole document. For a PDF run pdf::classify first to find pages needing OCR.
+export fn to_markdown as "to-markdown"(
+  /// Filesystem path to the document. Mutually exclusive with `bytes_base64`.
+  path: String?,
+  /// Base64-encoded document bytes, for a document with no path — an attachment held in memory. Mutually exclusive with `path`.
+  bytes_base64: String?,
+  /// Original file name for `bytes_base64`, used only to recognise a format the content cannot name (`.csv`). Ignored when `path` is set.
+  file_name: String?,
+  /// Filesystem jail for this call. Stamped by the harness on an agent's call; absent on an operator or console call.
+  fs_scope: FsScope?,
+  /// Force a format instead of detecting one. Only needed when the content carries no signature and the file name is absent or wrong.
+  format: Format?,
+  /// Characters to return before truncating. Omit for the configured default; `0` returns the whole document.
+  max_chars: U64?,
+  ..
+): Converted throws DocumentError {
+  const source = Source { path, bytes_base64, file_name, fs_scope }
+  const bytes = load(source)
+  const started = uptime()
+  const found = resolve_or_explain(format, bytes, source)
+  const text = markdown_of(bytes, found.format)
+  return {
+    format: found.format,
+    family: found.format.family(),
+    detected_from: found.from,
+    body: body_of(text, max_chars),
+    asset_count: count_embedded(bytes, found.format),
+    source: source.label(),
+    elapsed_ms: uptime() - started,
+  }
+}
+/// Markdown that is there is not thrown away because of this number.
+fn count_embedded(b: Bytes, f: Format): Int = embedded_in(b, f, "asset extraction") ?> { Ok(all) => all.len(), Err(_) => 0 }
+type Converted = {
+  /// The format that was converted.
+  format: Format,
+  /// What the document is: prose, a spreadsheet, a presentation, a book, a PDF.
+  family: Family,
+  /// How the format was arrived at.
+  detected_from: DetectedFrom,
+  /// The markdown, capped per `max_chars`.
+  body: Body,
+  /// Embedded images and objects the document carries. Their bytes are not here — call `document::extract-assets` for those — but the count says whether a deck's content is pictures rather than text, which markdown alone would not reveal.
+  asset_count: Int,
+  /// Source label: the file name, or `<inline>` for an in-memory document.
+  source: String,
+  /// Wall-clock time for the conversion.
+  elapsed_ms: Int,
+}
+
+/// Extract the images and embedded objects from a document as base64, for a deck or report whose content is pictures rather than text. Capped per response and per asset; anything left out is listed with its type and size. Not available for PDFs — use pdf::extract-regions.
+export fn extract_assets as "extract-assets"(
+  /// Filesystem path to the document. Mutually exclusive with `bytes_base64`.
+  path: String?,
+  /// Base64-encoded document bytes, for a document with no path — an attachment held in memory. Mutually exclusive with `path`.
+  bytes_base64: String?,
+  /// Original file name for `bytes_base64`, used only to recognise a format the content cannot name (`.csv`). Ignored when `path` is set.
+  file_name: String?,
+  /// Filesystem jail for this call. Stamped by the harness on an agent's call; absent on an operator or console call.
+  fs_scope: FsScope?,
+  /// Force a format instead of detecting one.
+  format: Format?,
+  /// Assets to return in this response. Narrows the configured ceiling; it cannot raise it.
+  max_assets: U64?,
+  /// Return only assets whose media type starts with this, e.g. `image/`. Omit for every asset.
+  media_type_prefix: String?,
+  /// Include the base64 payload. Set `false` to inventory a document — what it holds and how big — without moving the bytes.
+  include_bytes: Bool = true,
+  ..
+): Extracted throws DocumentError {
+  const source = Source { path, bytes_base64, file_name, fs_scope }
+  const bytes = load(source)
+  const started = uptime()
+  const found = resolve_or_explain(format, bytes, source)
+  if !found.format.has_document_model() {
+    throw refused("a PDF carries no extractable asset list here; use pdf::extract-regions to read a region of a page, or pdf::classify to find the pages that are images")
+  }
+  const all = embedded_in(bytes, found.format, "asset extraction")
+  const listed = assets_listed(all, media_type_prefix.or(""), min(max_assets.map(n => int(n)).or(config.max_assets), config.max_assets), include_bytes)
+  return {
+    format: found.format,
+    assets: listed.assets,
+    total_count: listed.total,
+    truncated: listed.total > listed.assets.len(),
+    source: source.label(),
+    elapsed_ms: uptime() - started,
+  }
+}
+/// Two limits hold for the bytes: one for each asset, and one for all. Past them an asset is still listed, without its bytes.
+fn assets_listed(all: Embedded[], prefix: String, most: Int, include_bytes: Bool): { assets: Asset[], total: Int } {
+  let assets: Asset[] = []
+  let total = 0
+  let spent = 0
+  for i in 0..all.len() {
+    const a = all[i]
+    if !a.media_type.starts_with(prefix) { continue }
+    total += 1
+    if assets.len() >= most { continue }
+    const size = a.bytes.len()
+    const omitted = if !include_bytes { Some("not_requested") } else if size > config.max_asset_bytes { Some("too_large") } else if spent + size > config.max_assets_total_bytes { Some("budget_spent") } else { None }
+    if omitted == None { spent += size }
+    assets.push(Asset { index: i, media_type: a.media_type, origin_part: a.origin_part, size_bytes: size, bytes_base64: if omitted == None { Some(a.bytes.base64()) } else { None }, omitted })
+  }
+  return { assets, total }
+}
+type Extracted = {
+  /// The format that was parsed.
+  format: Format,
+  /// The assets, in document order, up to the effective ceiling.
+  assets: Asset[],
+  /// Assets the document holds after `media_type_prefix` is applied. Larger than `assets.len()` when the ceiling cut the response short.
+  total_count: Int,
+  /// `true` when the ceiling cut the response short.
+  truncated: Bool,
+  /// Source label: the file name, or `<inline>` for an in-memory document.
+  source: String,
+  /// Wall-clock time for the extraction.
+  elapsed_ms: Int,
+}
+/// One embedded asset. `bytes_base64` is absent when the caller asked for an inventory, or when this asset is over the per-asset ceiling — `omitted` says which.
+type Asset = {
+  /// Position in the document's asset list, stable for a given document.
+  index: Int,
+  /// MIME type, e.g. `image/png`.
+  media_type: String,
+  /// The package part or stream it came from, for provenance.
+  origin_part: String,
+  /// Size of the payload in bytes, whether or not the payload is included.
+  size_bytes: Int,
+  /// The payload, base64-encoded.
+  bytes_base64: String?,
+  /// Why the payload is absent, when it is: `not_requested`, `too_large` (this asset alone is over the per-asset ceiling), or `budget_spent` (the response's total byte budget went on earlier assets — ask for this one on its own).
+  omitted: String?,
+}
+
+fn coded(text: String): String = text.bytes().base64()
+test "detection answers also when it knows nothing" {
+  const csv = detect({ bytes_base64: coded("name,total\nrohit,3\n"), file_name: "rows.csv" })
+  expect csv.format == Some(Some(Csv)) && csv.detected_from == Some(Extension) && csv.convertible && !csv.has_assets
+  const none = detect({ bytes_base64: "iVBORw0KGgo=", file_name: "shot.png" })
+  expect none.format == Some(None) && !none.convertible && none.size_bytes == 8
+  expect detect({}) throws Refused
+}
+test "a CSV as markdown, and what can not be read yet" {
+  const r = to_markdown({ bytes_base64: coded("a,b\n1,2\n"), file_name: "rows.csv", max_chars: 5 })
+  expect r.body.truncated && r.body.text == "| a |" && r.asset_count == 0
+  const doc = to_markdown({ bytes_base64: coded("{\\rtf1 hi}") }) ?> { Ok(_) => "", Err(e) => e.message }
+  expect doc.contains("does not read rtf yet")
+  const pdf = extract_assets({ bytes_base64: coded("%PDF-1.7\n") }) ?> { Ok(_) => "", Err(e) => e.message }
+  expect pdf.contains("pdf::extract-regions")
+  expect extract_assets({ bytes_base64: coded("a,b\n"), file_name: "rows.csv" }).total_count == 0
+  const odd = extract_assets({ bytes_base64: "AAEC", file_name: "mystery.bin" }) ?> { Ok(_) => "", Err(e) => e.message }
+  expect odd.contains("Pass `format`")
+}
+test "the limits leave bytes out, and say why" {
+  with config = { ..config, max_asset_bytes: 4, max_assets_total_bytes: 5 }
+  const all = ["abcd", "abcde", "ab", "a"].map(t => Embedded { media_type: "image/png", origin_part: "p", bytes: t.bytes() })
+  expect assets_listed(all, "image/", 9, true).assets.map(a => a.omitted) == [None, Some("too_large"), Some("budget_spent"), None]
+  expect assets_listed(all, "", 2, false).assets.map(a => a.omitted) == [Some("not_requested"), Some("not_requested")]
+  expect assets_listed(all, "text/", 9, true).total == 0
+}

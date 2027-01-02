@@ -1,0 +1,92 @@
+// Images cost much and are soon looked at. A model without eyes gets a marker for each; the others keep the newest ones.
+
+const NO_VISION = "[image omitted: model does not support vision]"
+const OLD_RESULT_IMAGE = "[older tool image omitted after use]"
+const OLD_IMAGE = "[user image omitted after use; ask the user to resend it if visual details are needed]"
+const OLD_NOTED_IMAGE = "[user image omitted after use; its stored original is the attachment in this message's <attachment> note (session::read-attachment gives its metadata and a save-to-disk recipe, not the picture); ask the user to resend it if visual details are needed]"
+
+const MAX_WINDOW = 8
+fn image_window(usable: Int): Int = min(usable / (8 * IMAGE_TOKENS), MAX_WINDOW)
+
+/// `vision`: None when nobody knows, and then they stay.
+fn with_fit_images(messages: Message[], vision: Bool?, usable: Int): Message[] = vision ?> {
+  Some(false) => messages.map(m => { ..m, content: m.content.map(b => without_images(b)) })
+  Some(true) => without_old_images(messages, image_window(usable))
+  None => messages
+}
+fn without_images(b: ContentBlock): ContentBlock throws Never = b ?> {
+  Image { mime } => Text { text: NO_VISION }
+  Result { content } => in_place(b, content.map(x => without_images(x)))
+  _ => b
+}
+
+/// The marker for an image of a message, None for one that stays: an image of a function counts once the model saw it, one
+/// of a person once a later question followed the reply to it.
+fn marker_for(m: Message, at: Int, answered: Int): String? = m.role ?> {
+  FunctionResult => Some(OLD_RESULT_IMAGE)
+  User if at < answered => Some(if m.content.any(b => b ?> { Text { text } => text.starts_with("<attachment "), _ => false }) { OLD_NOTED_IMAGE } else { OLD_IMAGE })
+  _ => None
+}
+/// The oldest go in whole batches, so that a sent message changes once in `window` images and not with each step: who keeps
+/// a prompt pays less for what did not change.
+fn without_old_images(messages: Message[], window: Int): Message[] {
+  const seen = last_reply(messages)
+  const question = messages.len() - 1 - messages.reverse().find_index(m => is_asked(m)).or(messages.len() - 1)
+  const answered = last_reply(messages.take(question))
+  const markers = messages.indexed().map(m => marker_for(m.value, m.index, answered))
+  let count = 0
+  for i in 0..seen { count += old_images(messages[i].content, markers[i]) }
+  let left = if window == 0 { count } else { less(count / window, 1) * window }
+  let all: Message[] = []
+  for m in messages.indexed() {
+    all.push(if m.index < seen && left > 0 { { ..m.value, content: marked(m.value.content, markers[m.index], mut left) } } else { m.value })
+  }
+  return all
+}
+/// 0 when there is none, as for a reply at the very start.
+fn last_reply(messages: Message[]): Int = messages.reverse().find_index(m => m.role == Assistant).map(i => messages.len() - 1 - i).or(0)
+fn old_images(blocks: ContentBlock[], marker: String?): Int throws Never = blocks.map(b => b ?> {
+  Image { mime } => if marker == None { 0 } else { 1 }
+  Result { content } => old_images(content, Some(OLD_RESULT_IMAGE))
+  _ => 0
+}).sum()
+fn marked(blocks: ContentBlock[], marker: String?, mut left: Int): ContentBlock[] throws Never {
+  let all: ContentBlock[] = []
+  for b in blocks {
+    b ?> {
+      Image { mime } => {
+        if left > 0 && marker != None {
+          all.push(Text { text: marker.or("") })
+          left -= 1
+        } else { all.push(b) }
+      }
+      Result { content } => all.push(in_place(b, marked(content, Some(OLD_RESULT_IMAGE), mut left)))
+      _ => all.push(b)
+    }
+  }
+  return all
+}
+
+fn picture(n: Int): ContentBlock = Image { mime: "image/png", data: "${n}", attachment_id: None }
+fn pictures(messages: Message[]): Int = messages.map(m => images_in(m.content)).sum()
+fn with_pictures(role: Role, n: Int): Message = { ..says(role, "look"), content: [Text { text: "look" }, picture(n)] }
+test "images of functions go in batches, and only seen ones" {
+  let run = [says(User, "q")]
+  for i in 0..17 {
+    run.push(says(Assistant, "a"))
+    run.push(with_pictures(FunctionResult, i))
+  }
+  // The last one was not seen yet, so there are 16 of them.
+  expect pictures(without_old_images(run, 8)) == 9
+  expect pictures(without_old_images(run.take(run.len() - 2), 8)) == 16
+  expect pictures(without_old_images(run, 0)) == 1
+  expect image_window(262144) == 8 && image_window(32767) == 0
+}
+test "an image of a person stays for the turn that it came in" {
+  const turn = [with_pictures(User, 1), says(Assistant, "a"), with_pictures(FunctionResult, 2), says(Assistant, "b")]
+  expect pictures(without_old_images(turn, 0)) == 1
+  const next = turn.concat([says(User, "more"), says(Assistant, "c")])
+  expect pictures(without_old_images(next, 0)) == 0
+  const noted = { ..turn[0], content: [Text { text: "<attachment id=1>" }, picture(1)] }
+  expect text_of(without_old_images([noted, turn[1], says(User, "more"), turn[1]], 0)[0].content).contains("session::read-attachment")
+}

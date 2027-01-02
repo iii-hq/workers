@@ -1,0 +1,270 @@
+// What an answer is told in: one frame after the other, the same for every provider.
+
+/// A part of a message.
+enum Block by "type" {
+  Words "text" { text: String, .. }
+  /// `data`: base64.
+  Picture "image" { mime: String, data: String, attachment_id: String?, .. }
+  /// A reference to an upload, never its bytes.
+  Upload "file" { attachment_id: String, name: String, mime: String, size: Count, .. }
+  Audio "audio" { mime: String, data: String, .. }
+  Video "video" { mime: String, data: String, .. }
+  Document "document" { mime: String, data: String, name: String?, .. }
+  Thought "thinking" { text: String, signature: String?, .. }
+  /// Goes back to its provider as it came.
+  HiddenThought "redacted_thinking" { data: String, .. }
+  Calls "function_call" { id: String, function_id: String, arguments: Json, .. }
+  Gave "function_result" { function_call_id: String, content: Block[], is_error: Bool?, .. }
+}
+enum StopReason { End "end", Length "length", FunctionCall "function_call", Aborted "aborted", Error "error" }
+enum ErrorKind { AuthExpired "auth_expired", RateLimited "rate_limited", ContextOverflow "context_overflow", Transient "transient", Permanent "permanent" }
+enum UsageWindow { FiveHour "five_hour", Week "week" }
+/// What an error's kind alone does not say.
+type ErrorDetails = {
+  /// The account's usage limit is reached: a `rate_limited` that waiting a moment does not fix, so the router never retries it.
+  usage_limit: Bool,
+  /// Which limit was reached, when the provider said so.
+  window: UsageWindow?,
+  /// When that limit resets, in milliseconds since the epoch.
+  resets_at_ms: Count?,
+}
+type Usage = {
+  input: Count?,
+  output: Count?,
+  cache_read: Count?,
+  cache_write: Count?,
+  reasoning: Count?,
+  cost_usd: Float?,
+  ..
+}
+enum AssistantRole { Assistant "assistant" }
+type AssistantMessage = {
+  role: AssistantRole,
+  content: Block[],
+  stop_reason: StopReason,
+  native_stop_reason: String?,
+  error_message: String?,
+  error_kind: ErrorKind?,
+  /// What `error_kind` alone does not say, such as an account's usage limit. Omitted when absent.
+  error_details: Json?,
+  warnings: String[]?,
+  usage: Usage?,
+  model: String,
+  provider: String,
+  timestamp: Int,
+  ..
+}
+/// The name and the description of a call while its arguments are still being written.
+type Preview = { function: String?, description: String? }
+
+/// Where a part starts or ends comes all there is so far, and in between only what is new. An older provider also sends all
+/// there is with each piece, and then that counts.
+enum Frame by "type" {
+  Start "start" { partial: AssistantMessage, .. }
+  TextStart "text_start" { partial: AssistantMessage, .. }
+  TextDelta "text_delta" { partial: AssistantMessage?, delta: String, .. }
+  TextEnd "text_end" { partial: AssistantMessage, .. }
+  ThinkingStart "thinking_start" { partial: AssistantMessage, .. }
+  ThinkingDelta "thinking_delta" { partial: AssistantMessage?, delta: String, .. }
+  ThinkingEnd "thinking_end" { partial: AssistantMessage, .. }
+  CallStart "functioncall_start" { partial: AssistantMessage, .. }
+  CallDelta "functioncall_delta" { partial: AssistantMessage?, delta: String, id: String?, arguments_preview: Preview?, .. }
+  CallEnd "functioncall_end" { partial: AssistantMessage, .. }
+  Uses "usage" { usage: Usage, .. }
+  /// Somebody is still there. It says nothing else.
+  Ping "ping"
+  Stopped "stop" { stop_reason: StopReason, error_message: String?, error_kind: ErrorKind?, .. }
+  Done "done" { message: AssistantMessage, .. }
+  Broke "error" { error: AssistantMessage, .. }
+}
+fn is_content(f: Frame): Bool = f ?> {
+  TextStart | TextDelta | TextEnd | ThinkingStart | ThinkingDelta | ThinkingEnd | CallStart | CallDelta | CallEnd => true
+  _ => false
+}
+
+/// Each field by itself: one that cannot be read is left out, and the limit still counts. Read as a busy moment, the router would
+/// try again against it.
+fn details(j: Json?): ErrorDetails? = j ?> {
+  Some(Object(o)) => Some({
+    usage_limit: o.get("usage_limit") == Some(true),
+    window: o.get("window").then(w => w.read<UsageWindow>()),
+    resets_at_ms: o.get("resets_at_ms").then(t => t.read<Count>()),
+  })
+  _ => None
+}
+fn is_usage_limit(m: AssistantMessage): Bool = details(m.error_details).map(d => d.usage_limit).or(false)
+fn is_retryable(k: ErrorKind): Bool = k == RateLimited || k == Transient
+/// Another try of the same request may go well.
+fn may_go_well(m: AssistantMessage): Bool = m.error_kind.map(is_retryable).or(false) && !is_usage_limit(m)
+fn with_known_details(m: AssistantMessage): AssistantMessage = AssistantMessage { ..m, error_details: details(m.error_details).map(d => as_json(d)) }
+fn as_json(d: ErrorDetails): Json = d
+
+fn nothing_said(model: String, provider: String): AssistantMessage = { role: Assistant, content: [], stop_reason: End, model, provider, timestamp: now() }
+/// The last frame of an answer that the router itself ends with an error. What was spent until then is told.
+fn broken_off(so_far: AssistantMessage?, model: String, provider: String, why: String, kind: ErrorKind, usage: Usage?): AssistantMessage {
+  const m = so_far.or(nothing_said(model, provider))
+  return { ..m, stop_reason: Error, error_kind: Some(kind), error_message: Some(why), error_details: None, usage: if usage != None { usage } else { m.usage }, timestamp: now() }
+}
+/// The same, for one that somebody stopped.
+fn stopped_by_caller(so_far: AssistantMessage?, model: String, provider: String, usage: Usage?): AssistantMessage {
+  const m = so_far.or(nothing_said(model, provider))
+  return { ..m, stop_reason: Aborted, usage: if usage != None { usage } else { m.usage }, timestamp: now() }
+}
+
+// ── what it costs
+
+fn tokens_cost(n: Count?, per_million: Float?): Float? = n.then(n => per_million.map(p => float(n) * p / 1000000.0))
+/// With the price of the catalog, unless the provider says what it cost.
+fn with_cost(u: Usage, p: Pricing?): Usage {
+  if u.cost_usd != None { return u }
+  const card = p ?> { Some(p) => p, None => { return u } }
+  const parts = [tokens_cost(u.input, card.input), tokens_cost(u.output, card.output), tokens_cost(u.cache_read, card.cache_read), tokens_cost(u.cache_write, card.cache_write)].compact()
+  return if parts.is_empty() { u } else { { ..u, cost_usd: Some(parts.sum()) } }
+}
+fn more(a: Count?, b: Count?): Count? = b ?> { Some(b) => Some(Count(a.or(0) + b)), None => a }
+/// Both together. What neither says stays unsaid.
+fn together(a: Usage, b: Usage): Usage = {
+  input: more(a.input, b.input),
+  output: more(a.output, b.output),
+  cache_read: more(a.cache_read, b.cache_read),
+  cache_write: more(a.cache_write, b.cache_write),
+  reasoning: more(a.reasoning, b.reasoning),
+  cost_usd: b.cost_usd ?> { Some(c) => Some(a.cost_usd.or(0.0) + c), None => a.cost_usd },
+}
+/// What an answer says it used. An empty one says nothing: some providers put it on every refusal.
+fn reported(u: Usage?): Usage? = u.filter(u => u.input != None || u.output != None || u.cache_read != None || u.cache_write != None || u.reasoning != None || u.cost_usd != None)
+
+// ── all there is so far
+
+enum OpenPart {
+  /// `pieces`: what came since the last whole message. Its first one is what that message had of this part already.
+  OpenText { pieces: String[] }
+  OpenThought { pieces: String[] }
+  OpenCall { pieces: String[], read: Reading }
+}
+type SoFar = { base: AssistantMessage?, open: OpenPart? }
+
+/// The message without the part that just started, and what that part has already.
+fn opened(m: AssistantMessage, thought: Bool): { base: AssistantMessage, seed: String } {
+  const seed = m.content.last() ?> {
+    Some(Words { text }) if !thought => text
+    Some(Thought { text }) if thought => text
+    _ => { return { base: m, seed: "" } }
+  }
+  return { base: { ..m, content: m.content.take(m.content.len() - 1) }, seed }
+}
+fn take(mut a: SoFar, f: Frame) {
+  f ?> {
+    Start { partial } | TextEnd { partial } | ThinkingEnd { partial } | CallEnd { partial } => { a = { base: Some(partial), open: None } }
+    TextStart { partial } => {
+      const o = opened(partial, false)
+      a = { base: Some(o.base), open: Some(OpenText { pieces: [o.seed] }) }
+    }
+    ThinkingStart { partial } => {
+      const o = opened(partial, true)
+      a = { base: Some(o.base), open: Some(OpenThought { pieces: [o.seed] }) }
+    }
+    CallStart { partial } => { a = { base: Some(partial), open: Some(OpenCall { pieces: [], read: reading() }) } }
+    TextDelta { partial: Some(p) } | ThinkingDelta { partial: Some(p) } | CallDelta { partial: Some(p) } => { a = { base: Some(p), open: None } }
+    TextDelta { partial: None, delta } => {
+      let pieces: String[] = a.open ?> { Some(OpenText { pieces }) => pieces, _ => [] }
+      a.open = None
+      pieces.push(delta)
+      a.open = Some(OpenText { pieces })
+    }
+    ThinkingDelta { partial: None, delta } => {
+      let pieces: String[] = a.open ?> { Some(OpenThought { pieces }) => pieces, _ => [] }
+      a.open = None
+      pieces.push(delta)
+      a.open = Some(OpenThought { pieces })
+    }
+    CallDelta { partial: None, delta } => {
+      let c = a.open ?> { Some(OpenCall { pieces, read }) => { pieces, read }, _ => { pieces: [], read: reading() } }
+      a.open = None
+      c.pieces.push(delta)
+      read_on(mut c.read, delta)
+      a.open = Some(OpenCall { pieces: c.pieces, read: c.read })
+    }
+    _ => {}
+  }
+}
+fn message(a: SoFar): AssistantMessage? {
+  const m = a.base?
+  return a.open ?> {
+    Some(OpenText { pieces }) => Some(with_part(m, pieces.join(""), false))
+    Some(OpenThought { pieces }) => Some(with_part(m, pieces.join(""), true))
+    Some(OpenCall { pieces, read }) => Some(if pieces.join("") == "" { m } else { with_arguments(m, arguments_so_far(read, pieces.join(""))) })
+    None => Some(m)
+  }
+}
+fn with_part(m: AssistantMessage, text: String, thought: Bool): AssistantMessage {
+  if text == "" { return m }
+  const part: Block = if thought { Thought { text, signature: None } } else { Words { text } }
+  return { ..m, content: m.content.concat([part]) }
+}
+fn arguments_so_far(r: Reading, raw: String): Json = so_far(r) ?> {
+  Some(Object(all)) => {
+    let out = all
+    if r.whole == None { out.set("_partial", true) }
+    out
+  }
+  _ => salvaged(raw)
+}
+/// In the call that came last.
+fn with_arguments(m: AssistantMessage, arguments: Json): AssistantMessage {
+  let content = m.content
+  for i in 0..content.len() {
+    const k = content.len() - 1 - i
+    content[k] ?> {
+      Calls { id, function_id } => {
+        content[k] = Calls { id, function_id, arguments }
+        return { ..m, content }
+      }
+      _ => {}
+    }
+  }
+  return m
+}
+/// What a page can show of the call that is being written. The rest of its arguments stays out, so that a frame costs the same
+/// however long they are.
+fn preview(a: SoFar): Preview? {
+  const named = a.open ?> {
+    Some(OpenCall { read }) => { function: field_so_far(read, "function"), description: field_so_far(read, "description") }
+    _ => {
+      const last = a.base?.content.reverse().map(b => b ?> { Calls { arguments } => Some(arguments), _ => None }).compact().first()?
+      { function: last.get("function").then(t => t.string()), description: last.get("description").then(t => t.string()) }
+    }
+  }
+  const function = named.function.filter(t => t != "").map(t => t.take(512))
+  const description = named.description.filter(t => t != "").map(t => t.take(120))
+  return if function == None && description == None { None } else { Some({ function, description }) }
+}
+
+test "what came in pieces is there when it breaks off" {
+  let a: SoFar = { base: None, open: None }
+  const m = nothing_said("m", "p")
+  take(mut a, TextDelta { partial: None, delta: "lost" })
+  expect message(a) == None
+  take(mut a, TextStart { partial: { ..m, content: [Words { text: "H" }] } })
+  take(mut a, TextDelta { partial: None, delta: "el" })
+  take(mut a, TextDelta { partial: None, delta: "lo" })
+  expect message(a)?.content == [Words { text: "Hello" }]
+  take(mut a, CallStart { partial: { ..m, content: [Calls { id: "c", function_id: "agent_call", arguments: {} }] } })
+  expect preview(a) == None
+  take(mut a, CallDelta { partial: None, delta: "{\"function\":\"state::se" })
+  expect preview(a)?.function == Some("state::se")
+  const wanted: Json = { function: "state::se", _partial: true }
+  expect message(a)?.content == [Calls { id: "c", function_id: "agent_call", arguments: wanted }]
+}
+test "a price is filled in once" {
+  const card = Pricing { input: 3.0, output: 15.0 }
+  expect with_cost({ input: 1000000, output: 1000000 }, Some(card)).cost_usd == Some(18.0)
+  expect with_cost({ input: 1, cost_usd: 2.0 }, Some(card)).cost_usd == Some(2.0)
+  expect with_cost({ reasoning: 1 }, Some(card)).cost_usd == None
+  expect together({ input: 1 }, { input: 2, output: 3 }) == Usage { input: 3, output: 3 }
+  expect reported(Some({})) == None
+}
+test "a limit counts also when the rest of it cannot be read" {
+  expect details(Some({ usage_limit: true, window: "moon", resets_at_ms: "soon" })) == Some(ErrorDetails { usage_limit: true })
+  expect details(Some("x")) == None
+}

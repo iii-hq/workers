@@ -1,0 +1,201 @@
+// The models: what `GET /v1/models` lists, which is only names, with what is known of them here. The prices of grok-4.5,
+// grok-4.3 and grok-build are from docs.x.ai, and the others are the best that is known. They are only shown.
+
+type Pricing = { input: Float, output: Float, cache_read: Float }
+type SpeedCard = { speed: String, description: String, pricing: Pricing? }
+type Model = {
+  id: String,
+  provider: String,
+  display_name: String,
+  context_window: Int,
+  max_output_tokens: Int,
+  supports_thinking: Bool?,
+  supports_xhigh: Bool?,
+  supports_thinking_off: Bool?,
+  supports_tools: Bool,
+  supports_vision: Bool?,
+  supports_cache: Bool,
+  supports_structured_output: Bool?,
+  pricing: Pricing?,
+  speeds: SpeedCard[],
+}
+fn price(input: Float, output: Float): Pricing = { input, output, cache_read: input * 0.25 }
+/// With priority, every model costs twice as much.
+fn fast(p: Pricing?): SpeedCard[] = [{ speed: "fast", description: "Priority processing: faster responses at 2x the token price", pricing: p.map(c => Pricing { input: c.input * 2.0, output: c.output * 2.0, cache_read: c.cache_read * 2.0 }) }]
+
+type Family = { window: Int, most: Int, thinks: Bool, sees: Bool, pricing: Pricing }
+/// The first line that fits counts.
+fn family(base: String): Family? {
+  const b = base.lower()
+  if b.starts_with("grok-build") { return Some({ window: 256000, most: 16384, thinks: false, sees: false, pricing: price(1.0, 2.0) }) }
+  if b.contains("code-fast") { return Some({ window: 256000, most: 16384, thinks: true, sees: false, pricing: price(0.20, 1.50) }) }
+  if b.starts_with("grok-4.5") { return Some({ window: 500000, most: 64000, thinks: true, sees: true, pricing: price(2.0, 6.0) }) }
+  if b.starts_with("grok-4.3") { return Some({ window: 1000000, most: 64000, thinks: true, sees: false, pricing: price(1.25, 2.5) }) }
+  if b.contains("grok-4") && b.contains("fast") { return Some({ window: 2000000, most: 32768, thinks: true, sees: true, pricing: price(0.20, 0.50) }) }
+  if b.starts_with("grok-4") { return Some({ window: 256000, most: 32768, thinks: true, sees: true, pricing: price(3.0, 15.0) }) }
+  if b.starts_with("grok-3-mini") { return Some({ window: 131072, most: 16384, thinks: true, sees: false, pricing: price(0.30, 0.50) }) }
+  return if b.starts_with("grok-3") { Some({ window: 131072, most: 16384, thinks: false, sees: false, pricing: price(3.0, 15.0) }) } else { None }
+}
+/// The name without its day: `grok-4-0709` is `grok-4`.
+fn base_of(id: String): String = id.replace_match(r"^.+-\d{4}$", m => m.text.slice(0, m.text.len() - 5))
+/// For a person: `grok-4.20-0309-non-reasoning` is `Grok 4.20 Non Reasoning`.
+fn name_of(id: String): String = id.split("-").filter(p => !p.matches(r"^\d{4}$")).map(p => p.capitalize()).join(" ")
+fn model_of(id: String): Model {
+  const base = base_of(id)
+  const f = family(base) ?> {
+    Some(f) => f
+    None => { return { id, provider: PROVIDER, display_name: name_of(id), context_window: 131072, max_output_tokens: 16384, supports_tools: true, supports_cache: true, speeds: fast(None) } }
+  }
+  return {
+    id,
+    provider: PROVIDER,
+    display_name: name_of(id),
+    context_window: f.window,
+    max_output_tokens: f.most,
+    supports_thinking: Some(f.thinks),
+    supports_xhigh: Some(steps_of(base).contains("xhigh")),
+    supports_thinking_off: if f.thinks { Some(steps_of(base).contains("none")) } else { None },
+    supports_tools: true,
+    supports_vision: Some(f.sees),
+    supports_cache: true,
+    supports_structured_output: Some(true),
+    pricing: Some(f.pricing),
+    speeds: fast(Some(f.pricing)),
+  }
+}
+/// What is in the name of one that makes pictures, sounds or vectors.
+const OTHER_KINDS = ["imagine", "image", "video", "embed", "audio"]
+fn is_current(id: String): Bool = id.lower().starts_with("grok-") && !says_one_of(id, OTHER_KINDS) && !starts_like(base_of(id).lower(), ["grok-1", "grok-2"])
+/// The models that chat, of this generation. Another server that speaks the same has names of its own, and there all count. Where
+/// a model is there without a day too, the ones with a day go.
+fn models_of(list: Json): Model[] {
+  const all = list.get("data").or(null).items().map(r => dig_text(r, "id")).compact()
+  const own = all.filter(is_current)
+  const ids = if own.is_empty() { all.filter(id => !says_one_of(id, OTHER_KINDS)) } else { own }
+  return ids.filter(id => base_of(id) == id || !ids.contains(base_of(id))).map(model_of)
+}
+
+// ── how the look at the list went
+
+/// No words of xAI, no name of a team and no address are in it.
+enum Discovery {
+  Found "success", Empty "empty", NoKey "not_configured", Billing "billing", Authentication "authentication", Permission "permission", RateLimit "rate_limit",
+  Unavailable "unavailable", InvalidResponse "invalid_response",
+}
+enum DiscoveryCode {
+  PermissionDenied "permission-denied", InvalidApiKey "invalid-api-key", InsufficientCredits "insufficient-credits", SpendingLimitExceeded "spending-limit-exceeded",
+  RateLimitExceeded "rate-limit-exceeded",
+}
+type Look = { models: Model[], outcome: Discovery, http_status: Int?, code: DiscoveryCode? }
+type Report = { attempt: String, outcome: Discovery, http_status: Int?, code: DiscoveryCode? }
+fn nothing(outcome: Discovery, http_status: Int? = None): Look = { models: [], outcome, http_status }
+
+/// Refresh the xAI catalog slice from GET /v1/models and reconcile it through the router; returns ok, retained model count and safe discovery outcome.
+export fn refresh_models(): { ok: Bool, count: Int, discovery: Discovery } metadata { internal: true } throws Refusal {
+  const said = call("router::provider::resolve", { id: PROVIDER, token: token(), begin_discovery: true }) with { timeout: ROUTER_PATIENCE }
+  const r = said.read<Resolved>() ?> { Some(r) => r, None => throw NotDone { why: "invalid router discovery response" } }
+  const look = look_as(or_own_key(r))
+  const ok = [Found, Empty].contains(look.outcome)
+  const attempt = dig_text(said, "discovery_attempt") ?> {
+    Some(a) => a
+    None => {
+      // A router from before this. Its last good list stays when this look found none.
+      if !ok && look.outcome != NoKey { throw UpstreamUnavailable { why: "model discovery: ${in_rust(look.outcome)}" } }
+      reconcile(look.models)
+      return { ok, count: look.models.len(), discovery: look.outcome }
+    }
+  }
+  const report = Report { attempt, outcome: look.outcome, http_status: look.http_status, code: look.code }
+  const done = call("router::models::reconcile", { provider: PROVIDER, models: look.models, token: token(), discovery: report }) with { timeout: ROUTER_PATIENCE }
+  return { ok, count: dig_count(done, "count").or(0), discovery: look.outcome }
+}
+fn or_own_key(r: Resolved): Resolved =
+  if r.credential != None || r.credential_source == Some("secret") { r } else { Resolved { ..r, credential: own_key().map(k => k.trim()).filter(k => k != "").map(key => ApiKey { key }) } }
+/// As the error text of the Rust worker writes it.
+fn in_rust(d: Discovery): String = d ?> {
+  Found => "Success", Empty => "Empty", NoKey => "NotConfigured", Billing => "Billing", Authentication => "Authentication", Permission => "Permission", RateLimit => "RateLimit"
+  Unavailable => "Unavailable", InvalidResponse => "InvalidResponse"
+}
+fn look_as(r: Resolved): Look {
+  const key = r.credential ?> { Some(ApiKey { key }) => key, Some(Oauth { access_token }) => access_token, None => { return nothing(NoKey) } }
+  const url = url_of(r.api_url.map(u => u.trim()).filter(u => u != "").or(API)).then(u => sibling(u, ["/chat/completions"], "models")) ?> {
+    Some(u) => u
+    None => {
+      log.warn("no models endpoint for the configured api_url: it must end in /chat/completions")
+      return nothing(Unavailable)
+    }
+  }
+  const s = short_answer({ method: "GET", url, headers: [bearer(key)], body: "" }, 1048576, 10000) ?> { Ok(s) => s, Err(_) => { return nothing(Unavailable) } }
+  if s.broke { return nothing(Unavailable, Some(s.status)) }
+  const body = s.body ?> { Some(b) => b, None => { return nothing(InvalidResponse, Some(s.status)) } }
+  if s.status < 200 || s.status > 299 { return refusal(s.status, json_of(body).or(null)) }
+  const list = json_of(body).or(null)
+  const rows = list.get("data") ?> { Some(List(all)) => all, _ => { return nothing(InvalidResponse, Some(s.status)) } }
+  if rows.any(row => dig_text(row, "id") == None) { return nothing(InvalidResponse, Some(s.status)) }
+  const models = models_of(list)
+  return { models, outcome: if models.is_empty() { Empty } else { Found }, http_status: Some(s.status) }
+}
+/// Why xAI refused, as one of the words above.
+fn refusal(http_status: Int, body: Json): Look {
+  const e = body.get("error").or(body)
+  const code = [e.get("code"), body.get("code")].compact().map(c => c.string()).compact().first().or(e.string().or("")).lower().replace("_", "-") ?> {
+    "permission-denied" => Some(PermissionDenied)
+    "invalid-api-key" => Some(InvalidApiKey)
+    "insufficient-credits" => Some(InsufficientCredits)
+    "spending-limit-exceeded" => Some(SpendingLimitExceeded)
+    "rate-limit-exceeded" => Some(RateLimitExceeded)
+    _ => None
+  }
+  const message = [e.get("message"), body.get("message")].compact().map(m => m.string()).compact().first().or(e.string().or(""))
+  const unpaid = code == Some(InsufficientCredits) || code == Some(SpendingLimitExceeded) || says_one_of(message, NO_MONEY)
+  const outcome = http_status ?> {
+    401 => Authentication
+    402 | 403 if unpaid => Billing
+    403 => Permission
+    429 => RateLimit
+    _ => Unavailable
+  }
+  return { models: [], outcome, http_status: Some(http_status), code }
+}
+const NO_MONEY = ["no credits", "out of credits", "insufficient credits", "credits exhausted", "used all available credits", "spending limit", "spend limit"]
+/// The whole answer when it has no more than `most` bytes. `body`: None when it has more. `broke`: it ended too early.
+fn short_answer(r: Request, most: Int, within: Int): { status: Int, body: String?, broke: Bool } throws NetError | HttpError {
+  const until = uptime() + within
+  const to = connection_to(r.url)
+  return short_on(to.c, to.place, to.proxied, r, most, until) ?> { Ok(s) => { if s.body == None { to.c.close() }; s }, Err(e) => { to.c.close(); throw e } }
+}
+fn short_on(c: Connection, place: String, proxied: Bool, r: Request, most: Int, until: Int): { status: Int, body: String?, broke: Bool } throws NetError | HttpError {
+  send_to(c, r, proxied)
+  let a = begun(c, place, max(until - uptime(), 0))
+  const status = a.head.status
+  let all: Bytes[] = []
+  let size = 0
+  while true {
+    const piece = next_piece(mut a, max(until - uptime(), 0)) ?> { Ok(Some(b)) => b, Ok(None) => break, Err(_) => { return { status, body: None, broke: true } } }
+    size += piece.len()
+    if size > most { return { status, body: None, broke: false } }
+    all.push(piece)
+  }
+  give_back(a)
+  return { status, body: Some(lossy(joined(all))), broke: false }
+}
+
+fn listed(ids: String[]): String[] {
+  const data: Json = { data: ids.map(id => ({ id })) }
+  return models_of(data).map(m => m.id)
+}
+test "the list has what chats, once, and of this generation" {
+  expect listed(["grok-4", "grok-4-0709", "grok-4.20-0309-reasoning", "grok-2-1212", "grok-imagine-1", "grok-3-0101"]) == ["grok-4", "grok-4.20-0309-reasoning", "grok-3-0101"]
+  expect listed(["qwen3-8b", "nomic-embed-text"]) == ["qwen3-8b"]
+  expect name_of("grok-4.20-0309-non-reasoning") == "Grok 4.20 Non Reasoning"
+}
+test "a model is described as far as it is known" {
+  const m = model_of("grok-4.3")
+  expect m.supports_xhigh == Some(true) && m.supports_thinking_off == Some(true) && m.speeds[0].pricing?.input == 2.5
+  expect model_of("grok-5").supports_thinking == None && model_of("grok-4-fast").context_window == 2000000
+}
+test "a refusal tells only what it is" {
+  expect refusal(403, { code: "permission-denied", error: "Your team abc has used all available credits" }) == Look { models: [], outcome: Billing, http_status: Some(403), code: Some(PermissionDenied) }
+  expect refusal(403, { error: { code: "permission_denied", message: "no" } }).outcome == Permission
+  expect refusal(401, null).outcome == Authentication && refusal(402, null).outcome == Unavailable
+}

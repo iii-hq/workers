@@ -1,0 +1,128 @@
+// `memory::doctor` and `memory::reload`. The worst failures of a memory are silent ones, so each check goes the real way.
+
+type DoctorCheck = {
+  name: String,
+  ok: Bool,
+  detail: String,
+}
+type DoctorResponse = {
+  /// True only when every REQUIRED check passed (the store roundtrip; the rest are reported but advisory).
+  ok: Bool,
+  checks: DoctorCheck[],
+  /// Extraction passes since boot: how they went, what the model calls cost and what they wrote.
+  extraction: Health,
+}
+type ReloadResponse = {
+  ok: Bool,
+  banks: Int,
+}
+/// Self-test memory end to end: data-dir writability, a scratch-bank write/read/delete roundtrip, sibling reachability (router, session-manager, state), whether embeddings answer, each bank's vector coverage and the embed error stalling its backfill, whether recent extraction passes failed, which model extraction calls and why, how many extraction jobs wait in the dead-letter queue, and what extraction spent (model calls, tokens, the router's cost) and wrote since boot. Reports degraded states explicitly, not a bare process-up health.
+export fn doctor(): DoctorResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Check that remembering works" }
+{
+  const c = settings()
+  const first = roundtrip("doctor-${now().mod(1000000)}")
+  const probe = if c.embeddings_enabled { Some(probed()) } else { None }
+  const checks = [
+    first,
+    sibling("router-reachable", "router::models::list", {}, "extraction degrades to manual saves without llm-router"),
+    sibling("session-manager-reachable", "session::list", {}, "hook injection and extraction need session-manager"),
+    sibling("state-reachable", "state::get", { scope: CURSOR_SCOPE, key: "doctor-probe" }, "the extraction cursor is lost, so every pass re-reads the newest messages"),
+    embeddings_check(probe),
+    coverage_check(if c.embeddings_enabled { Some(all_banks().banks) } else { None }, embed_target(c)),
+    passes_check(c.extraction_enabled, pass_health()),
+    model_check(c),
+    queue_check(),
+  ]
+  return { ok: first.ok, checks, extraction: pass_health() }
+}
+fn probed(): Probe = query_vector("doctor probe") ?> { Ok(e) => { ok: true, text: e.model }, Err(e) => { ok: false, text: e.message } }
+fn check(name: String, ok: Bool, detail: String): DoctorCheck = { name, ok, detail }
+
+/// Saves, recalls and deletes in a bank of its own.
+fn roundtrip(bank: String): DoctorCheck = tried(bank) ?> { Ok(_) => check("store-roundtrip", true, "save→recall→delete ok"), Err(e) => check("store-roundtrip", false, e.message) }
+fn tried(bank: String) throws MemoryError {
+  // Somebody's own bank is never written to, and less deleted.
+  if !ensure_bank(bank, Some("doctor scratch")) { throw Storage { why: "scratch bank ${bank} already exists" } }
+  const text = "doctor probe memory: memory roundtrip"
+  const at = now()
+  const m = Memory { ..no_memory(), id: fingerprint(text), text, created_at: at, updated_at: at, stated_at: Some(at) }
+  const failed = commit_expected(bank, m, None) ?> { Ok(_) => None, Err(e) => Some(e.message) }
+  const asks: Asked = { query: "memory roundtrip probe", vec: None, model: "", limit: 3, half_life: 30, superseded: false, best: 0.0 }
+  const found = failed.is_none() && !recall_ranked(bank, asks, m => true).hits.is_empty()
+  // Away for good, also when the save failed: in `.trash` nobody would look for it.
+  destroy_bank(bank)
+  failed ?> { Some(why) => throw Storage { why: if why.starts_with("storage: ") { why.after("storage: ") } else { why } }, None => {} }
+  if !found { throw Storage { why: "probe memory was saved but not recallable" } }
+}
+fn sibling(name: String, id: String, args: Json, why: String): DoctorCheck = call(id, args) with { timeout: 3000 } ?> {
+  Ok(_) => check(name, true, "${id} reachable")
+  Err(e) => check(name, false, "${id} unreachable (${words_of(e.code, e.message)}); ${why}")
+}
+type Probe = { ok: Bool, text: String }
+fn embeddings_check(probe: Probe?): DoctorCheck {
+  const p = probe ?> { Some(x) => x, None => { return check("embeddings-available", true, "embeddings disabled by config; recall is lexical-only") } }
+  return check("embeddings-available", p.ok, if p.ok { "router::embed answered (model ${p.text})" } else { "router::embed returned no vector (${p.text}); recall runs lexical-only (BM25 + entities)" })
+}
+/// A gap alone is work that goes on. Only an error that holds it up fails.
+fn coverage_check(banks: BankInfo[]?, t: EmbedTarget): DoctorCheck {
+  const name = "vector-coverage"
+  const all = banks ?> { Some(b) => b, None => { return check(name, true, "embeddings disabled by config") } }
+  if all.is_empty() { return check(name, true, "no banks") }
+  const errors = all.map(b => if b.vectors < b.memories { stalled(b.name, t) } else { None })
+  const rows = all.indexed().map(x => "${x.value.name} ${x.value.vectors}/${x.value.memories}" + errors[x.index].map(e => " (last embed error: ${e})").or(""))
+  return check(name, errors.compact().is_empty(), "live memories with a vector: ${rows.join("; ")}")
+}
+fn stalled(bank: String, t: EmbedTarget): String? = PassErrors.get(bank).filter(e => e.target.or(target_key(t)) == target_key(t)).map(e => e.why)
+fn passes_check(enabled: Bool, h: Health): DoctorCheck {
+  const name = "extraction-passes"
+  if !enabled { return check(name, true, "extraction disabled by config") }
+  if h.last_error.is_some() {
+    return check(name, false, "the last ${h.failed_in_a_row} of ${h.passes} passes since boot failed; nothing is captured until one succeeds. Last error: ${h.last_error.or("")}")
+  }
+  if h.passes == 0 { return check(name, true, "no extraction pass since boot") }
+  return check(name, true, "${h.passes} passes since boot, the latest succeeded" + if h.pending > 0 { "; ${h.pending} left a backlog for the queue to drain" } else { "" })
+}
+fn model_check(c: Config): DoctorCheck {
+  const name = "extraction-model"
+  if !c.extraction_enabled { return check(name, true, "extraction disabled by config") }
+  return model_for(c, 3000) ?> {
+    Ok(p) => check(name, true, if p.reason == Pinned { "pinned: ${p.model}" } else { "automatic: ${p.model} (${reason_words(p.reason)})" })
+    Err(e) => check(name, false, e.message)
+  }
+}
+fn reason_words(r: PickReason): String {
+  const j: Json = r
+  return j.string().or("").replace("_", " ")
+}
+fn queue_check(): DoctorCheck {
+  const stats: Json = call("engine::queue::topic_stats", { topic: QUEUE }) with { timeout: 3000, namespace: own_space() } ?> { Ok(v) => v, Err(_) => null }
+  return dead_jobs(stats.get("dlq_depth").then(n => n.int()))
+}
+fn dead_jobs(depth: Int?): DoctorCheck {
+  const name = "extraction-queue"
+  const n = depth ?> { Some(x) => x, None => { return check(name, true, "queue stats unavailable") } }
+  if n == 0 { return check(name, true, "no dead-lettered jobs reported") }
+  const place = if own_space() == "default" { "" } else { ", namespace ${own_space()}" }
+  return check(name, false, "${n} extraction ${if n == 1 { "job" } else { "jobs" }} failed every retry and ${if n == 1 { "waits" } else { "wait" }} in the dead-letter queue. List the queue with engine::queue::dlq_messages, then retry with iii::queue::redrive or drop one entry with iii::queue::discard_message (topic ${QUEUE}${place}). A dead-lettered entry holds the job only. Each failure is in the `extraction pass failed` WARN, with the model when the pass reached the model call; the extraction-passes check keeps only the latest error.")
+}
+
+/// Drop all in-RAM state and reload every bank from disk — the recovery hatch after editing bank files by hand.
+export fn reload(): ReloadResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Read memories again from their files" }
+{
+  human_only("memory::reload")
+  return { ok: true, banks: reload_banks() }
+}
+
+test "what the doctor says" {
+  expect roundtrip("doctor-1").ok && bank_names() == [] && !is_deleted("doctor-1")
+  ensure_bank("doctor-2")
+  expect !roundtrip("doctor-2").ok && bank_names() == ["doctor-2"]
+  expect reason_words(FirstListedModel) == "first listed model"
+  expect dead_jobs(Some(1)).detail.starts_with("1 extraction job failed every retry and waits in") && dead_jobs(None).ok
+  const h = Health { ..pass_health(), passes: 3, failed_in_a_row: 2, last_error: Some("x") }
+  expect passes_check(true, h).detail == "the last 2 of 3 passes since boot failed; nothing is captured until one succeeds. Last error: x" && passes_check(false, h).ok
+}

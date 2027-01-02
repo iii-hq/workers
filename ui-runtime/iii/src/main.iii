@@ -1,0 +1,143 @@
+// The functions that the iii app calls. What somebody types on a screen comes in here, and what the screen shows goes out as events, so
+// neither is kept in the engine's traces.
+
+/// VMs that may be open at once.
+fn most_vms(): Int = max(env("UI_RUNTIME_MAX_VMS").then(n => n.int()).or(64), 1)
+/// How long a VM lives when nobody renews it, in milliseconds.
+fn lease(): Int = max(env("UI_RUNTIME_LEASE_MS").then(n => n.int()).or(20000), 1000)
+
+fn start() { spawn sweeps() }
+fn sweeps() {
+  while true {
+    sweep()
+    sleep(1000)
+  }
+}
+fn stop() { for id in Vms.keys() { shut(id) } }
+
+/// Open a VM for a worker's native UI (the iii app's): fetch <ns>::native-ui's bundle, check it against hash, compile and start loading it. Observe ui-runtime::on-vm-event {vm_id} first.
+export fn open(
+  /// The app's id for this VM, `^[A-Za-z0-9._:-]{1,128}$`; observe `ui-runtime::on-vm-event {vm_id}` first.
+  vm_id: String
+  /// The worker whose UI runs: `<ns>::native-ui` holds its descriptor and serves its bundle.
+  ns: String
+  /// The sha256 of the bundle the app expects (the descriptor's `bundle.hash`), 64 lowercase hex.
+  hash: String
+  /// The engine namespace of the descriptor when several have it (default `default`).
+  namespace: String?
+): {
+  /// The VM's engine, "quickjs 2026-06-04".
+  engine: String
+  /// The VM's C ABI.
+  abi: Int
+  /// How long the VM lives without `renew` or `post`.
+  lease_ms: Int
+} throws Refusal misread (_) => unfit() metadata { trace_hidden: true } {
+  check_vm_id(vm_id)?
+  check_ns(ns)?
+  check_hash(hash)?
+  using id = reserve(vm_id)? then Opening.delete(id)
+  const source = fetch_bundle(ns, hash, namespace)?
+  const e = script_engine()?
+  begin(id, ns, source)
+  return { engine: e.engine, abi: e.abi, lease_ms: lease() }
+}
+
+/// One host→VM entry.
+type Posted = {
+  /// One host→VM entry in json-v0, a JSON array as text (`[2,4,1,[]]`).
+  text: String
+  /// Replaces a queued entry with the same key.
+  key: String?
+  /// May be dropped when the VM falls behind.
+  drop: Bool?
+}
+/// Queue host→VM entries (json-v0) for a VM's next turn, applied in seq order; renews the lease.
+export fn post(
+  vm_id: String
+  /// The VM's posts counted from 0: applied in this order.
+  seq: Int
+  entries: Posted[]
+): {} throws Refusal misread (_) => unfit() metadata { trace_hidden: true } {
+  if seq < 0 { throw unfit() }
+  const all = entries.indexed().map(e => entry(e.value, e.index)?)
+  take_post(vm_id, seq, all)?
+  return {}
+}
+fn entry(p: Posted, i: Int): Entry throws Refusal {
+  const is_array = p.text.json() ?> { Some(List(_)) => true, _ => false }
+  if !is_array { throw InvalidArgs { why: "entries[${i}].text must be a JSON array" } }
+  return Entry { text: p.text, key: p.key, drop: p.drop.or(false) }
+}
+
+/// Renew a VM's lease: it closes when the app stops renewing it.
+export fn renew(vm_id: String): { lease_ms: Int } throws Refusal misread (_) => unfit() {
+  Vms.set(vm_id, Vm { ..vm_of(vm_id)?, until: uptime() + lease() })
+  return { lease_ms: lease() }
+}
+/// Close a VM (an unknown id too). No event follows.
+export fn close(vm_id: String): {} misread (_) => unfit() execution { idempotent } {
+  shut(vm_id)
+  return {}
+}
+/// Run a VM's cycle collector at its next turn.
+export fn gc(vm_id: String): {} throws Refusal misread (_) => unfit() {
+  const v = vm_of(vm_id)?
+  Vms.set(vm_id, { ..v, collect: true })
+  go(vm_id, v.own) with { wait: false }
+  return {}
+}
+
+fn one(text: String): Posted[] = [Posted { text, key: "k" }]
+fn heard(id: String): String[] = Vms.get(id).map(v => v.waiting.texts()).or([])
+test "posts apply in their order, each once" {
+  const own = new_vm("v", "test")
+  post("v", 2, [Posted { text: "[2]" }])?
+  post("v", 2, [Posted { text: "[2,2]" }])?
+  expect heard("v") == []
+  post("v", 0, [Posted { text: "[0]" }])?
+  expect heard("v") == ["[0]"]
+  post("v", 1, [Posted { text: "[1]" }])?
+  post("v", 0, [Posted { text: "[9]" }])?
+  expect heard("v") == ["[0]", "[1]", "[2]"]
+  expect Vms.get("v").map(v => v.held.len()) == Some(0)
+  for bad in ["", "{}", "1],[2", "[1"] { expect post("v", 3, one(bad)) throws InvalidArgs }
+}
+test "a VM ends without its lease, and when a post never comes" {
+  const a = new_vm("a", "test")
+  const b = new_vm("b", "test")
+  post("b", 1, one("[1]"))?
+  sleep(4000)
+  sweep()
+  expect renew("b")?.lease_ms == 20000
+  sleep(2000)
+  sweep()
+  expect renew("b") throws UnknownVm
+  expect renew("a")? == { lease_ms: 20000 }
+  sleep(21000)
+  sweep()
+  expect post("a", 0, one("[0]")) throws UnknownVm
+  expect close("a") == {}
+}
+test "what is over doesn't reach a later VM with its id" {
+  const old = new_vm("v", "test")
+  shut("v")
+  const own = new_vm("v", "test")
+  fail("v", old, Lease, "late")
+  expect renew("v")?.lease_ms == 20000
+}
+test "too many posts ahead of one that is missing" {
+  const own = new_vm("v", "test")
+  for n in 1..65 { post("v", n, one("[1]"))? }
+  expect post("v", 65, one("[1]")) throws UnknownVm
+}
+test "five exceptions in ten seconds" {
+  let t: Int[] = []
+  for at in [0, 1000, 11000, 12000] { t = within_window(t, at) }
+  expect t == [11000, 12000]
+  expect first_line("Error: x\n  at y") == "Error: x"
+}
+test "without an engine for scripts nothing opens" {
+  expect script_engine() throws NoEngine
+  expect open("v", "Kanban", "a".repeat(64)) throws InvalidArgs
+}

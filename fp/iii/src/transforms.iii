@@ -1,0 +1,350 @@
+// Lodash's transforms of values (<https://lodash.com/docs/4.18.1>), but what lodash lets pass in silence is an error here that
+// says what was found: a wrong guess would go on through the rest of a pipe otherwise.
+
+fn picked_at(value: Json, path: String): Json throws Failed =
+  pointed(value, path) ?> { Some(v) => v, None => throw failed("path ${quoted(path)} matched nothing; available top-level keys: ${keys_of(value)}") }
+fn fields_of(name: String, value: Json): Map<String, Json> throws Failed = value ?> { Object(all) => all, _ => throw needs(name, "an object value", value) }
+fn picked(value: Json, paths: String[]): Json throws Failed {
+  const all = fields_of("pick", value)
+  let out: Map<String, Json> = map()
+  for p in paths { all.get(p) ?> { Some(v) => { out.set(p, v) }, None => {} } }
+  return out
+}
+fn omitted(value: Json, paths: String[]): Json throws Failed {
+  let all = fields_of("omit", value)
+  for p in paths { all.delete(p) }
+  return all
+}
+fn taken(value: Json, n: Int): Json throws Failed = value ?> {
+  Text(s) => s.chars().take(n).join("")
+  List(all) => all.take(n)
+  _ => throw needs("take", "a string or array value", value)
+}
+fn dropped(value: Json, n: Int): Json throws Failed = value ?> {
+  Text(s) => s.chars().skip(n).join("")
+  List(all) => all.skip(n)
+  _ => throw needs("drop", "a string or array value", value)
+}
+/// A few misses become null. When nothing matches, the path is wrong.
+fn mapped(value: Json, path: String): Json throws Failed {
+  const all = list_of("map", value)
+  const found = all.map(x => pointed(x, path))
+  if all.is_empty() || found.any(f => f != None) { return found.map(f => f.or(null)) }
+  const hint = all[0] ?> {
+    Object(_) => "first element keys: ${keys_of(all[0])}"
+    _ => "elements are ${kind_of(all[0])}s — JSON pointers pluck stored fields, not computed properties like /length"
+  }
+  throw failed("path ${quoted(path)} matched nothing in any of the ${all.len()} elements; ${hint}")
+}
+fn filtered(value: Json, matches: Map<String, Json>): Json throws Failed =
+  list_of("filter", value).filter(x => matches.entries().all(m => fits_field(x, m.key, m.value)))
+fn fits_field(x: Json, name: String, want: Json): Bool = x ?> { Object(all) => all.get(name).map(v => is_same(v, want)).or(false), _ => false }
+fn split_at(value: Json, separator: String): Json throws Failed {
+  if separator == "" { throw failed("split needs a non-empty separator") }
+  return value ?> { Text(s) => s.split(separator), _ => throw needs("split", "a string value", value) }
+}
+fn joined(value: Json, separator: String): Json throws Failed = list_of("join", value).map(x => text_of(x)).join(separator)
+
+// ── by a key
+
+fn folded(s: String): String = s.words().join(" ").lower()
+/// The text that stands for a key when keys are compared.
+fn compared(key: Json, fold: Bool): String = key ?> { Text(s) if fold => quoted(folded(s)), _ => written(key) }
+/// The elements whose text was not there before.
+fn firsts(all: Json[], texts: String[]): Json[] {
+  let seen: Set<String> = set()
+  let out: Json[] = []
+  for x in all.zip(texts) {
+    if !seen.has(x.right) {
+      seen.add(x.right)
+      out.push(x.left)
+    }
+  }
+  return out
+}
+fn unique_of(value: Json): Json throws Failed {
+  const all = list_of("uniq", value)
+  return firsts(all, all.map(x => written(x)))
+}
+fn unique_by(value: Json, path: String, fold: Bool): Json throws Failed {
+  const all = list_of("uniqBy", value)
+  let texts: String[] = []
+  for x in all.indexed() {
+    pointed(x.value, path) ?> {
+      Some(k) => texts.push(compared(k, fold))
+      None => throw failed("path ${quoted(path)} matched nothing in element ${x.index}; a missing key cannot be compared (the JSON pointer for the element itself is \"\")")
+    }
+  }
+  return firsts(all, texts)
+}
+fn difference_by(value: Json, path: String, fold: Bool): Json throws Failed {
+  const lists = value ?> { List(all) => all, _ => throw needs("differenceBy", "an array of arrays value", value) }
+  for l in lists.indexed() {
+    if kind_of(l.value) != "array" { throw failed("differenceBy needs an array of arrays value (element ${l.index} is ${kind_of(l.value)})") }
+  }
+  let out: Set<String> = set()
+  for l in lists.indexed().skip(1) { for x in l.value.items().indexed() { out.add(key_in(x.value, path, fold, l.index, x.index)) } }
+  let left: Json[] = []
+  for x in lists.first().or([]).items().indexed() { if !out.has(key_in(x.value, path, fold, 0, x.index)) { left.push(x.value) } }
+  return left
+}
+fn key_in(x: Json, path: String, fold: Bool, list: Int, place: Int): String throws Failed = pointed(x, path) ?> {
+  Some(k) => compared(k, fold)
+  None => throw failed("path ${quoted(path)} matched nothing in element ${place} of array ${list}; a missing key cannot be compared (the JSON pointer for the element itself is \"\")")
+}
+/// A key as text. Null, a list or an object is none: they would put rows together that have nothing in common.
+fn scalar(key: Json): String? = key ?> { Text(s) => Some(s), Int(_) | Float(_) | Bool(_) => Some(written(key)), _ => None }
+fn with_keys(name: String, value: Json, path: String): { key: String, value: Json }[] throws Failed {
+  let out: { key: String, value: Json }[] = []
+  for x in list_of(name, value).indexed() {
+    const raw = pointed(x.value, path) ?> { Some(r) => r, None => throw failed("path ${quoted(path)} matched nothing in element ${x.index}; grouping with holes would drop rows${hint_for(path)}") }
+    const key = scalar(raw) ?> { Some(k) => k, None => throw failed("${name} needs a string, number, or boolean key at ${quoted(path)} but element ${x.index} has ${kind_of(raw)} — group by a scalar field, not a container") }
+    out.push({ key, value: x.value })
+  }
+  return out
+}
+/// `.` is the usual wrong guess for the element itself.
+fn hint_for(path: String): String = if path == "." { " (the JSON pointer for the element itself is \"\")" } else { "" }
+fn grouped(value: Json, path: String): Json throws Failed {
+  let out: Map<String, Json[]> = map()
+  for x in with_keys("groupBy", value, path) { out.set(x.key, out.get(x.key).or([]).concat([x.value])) }
+  return out
+}
+fn counted_by(value: Json, path: String): Json throws Failed {
+  let out: Map<String, Int> = map()
+  for x in with_keys("countBy", value, path) { out.set(x.key, out.get(x.key).or(0) + 1) }
+  return out
+}
+fn ordered_by(value: Json, path: String): Json throws Failed {
+  let keyed: { key: Json, value: Json }[] = []
+  for x in list_of("sortBy", value).indexed() {
+    const key = pointed(x.value, path) ?> { Some(k) => k, None => throw failed("path ${quoted(path)} matched nothing in element ${x.index}; sorting with holes would scramble the order${hint_for(path)}") }
+    keyed.push({ key, value: x.value })
+  }
+  const kind = keyed.first() ?> { Some(k) => kind_of(k.key), None => { return [] } }
+  keyed.find(k => kind_of(k.key) != kind) ?> { Some(k) => throw failed("sortBy keys mix ${kind} and ${kind_of(k.key)} — sort one type at a time"), None => {} }
+  const sorted_ = kind ?> {
+    "number" => keyed.sorted_by(k => k.key.float().or(0.0))
+    "string" => keyed.sorted_by(k => k.key.string().or(""))
+    "boolean" => keyed.sorted_by(k => if k.key == true { 1 } else { 0 })
+    _ => throw failed("sortBy keys must be numbers, strings, or booleans (got ${kind})")
+  }
+  return sorted_.map(k => k.value)
+}
+
+// ── what arrived of what was expected
+
+/// A key as it is compared, and as it was written.
+type CoverKey = { same: String, shown: String }
+fn cover_key(x: Json, path: String, fold: Bool): CoverKey? {
+  const raw = pointed(x, path)?
+  const shown = scalar(raw)?
+  return Some({ same: if fold && raw.string() != None { folded(shown) } else { shown }, shown })
+}
+type Coverage = { expected: Int, got: Int, missing: String[], unknown: String[], duplicate: String[], null_: Int, unkeyed: Int, misplaced: String[] }
+fn covered(value: Json, path: String, ordered: Bool, fold: Bool): Json throws Failed {
+  const two = "a value of two arrays [expected, got]"
+  const lists = value ?> { List(all) => all, _ => throw needs("coverage", two, value) }
+  if lists.len() != 2 || lists.any(l => kind_of(l) != "array") { throw failed("coverage needs ${two} (got [${lists.map(l => kind_of(l)).join(", ")}])") }
+  const expected = lists[0].items()
+  const got = lists[1].items()
+
+  let places: Map<String, Int> = map()
+  let wanted: CoverKey[] = []
+  for x in expected.indexed() {
+    const k = cover_key(x.value, path, fold) ?> { Some(k) => k, None => throw failed("expected element ${x.index} has no string, number, or boolean key at ${quoted(path)}; every expected element needs one (the JSON pointer for the element itself is \"\")") }
+    places.get(k.same) ?> { Some(first) => throw failed("expected element ${x.index} repeats the key ${quoted(k.shown)} of element ${first}; the expected list needs unique keys, compared as text, so 1 and \"1\" are one key (fp::uniqBy keeps those two apart)"), None => {} }
+    places.set(k.same, x.index)
+    wanted.push(k)
+  }
+
+  let c = Coverage { expected: expected.len(), got: got.len(), missing: [], unknown: [], duplicate: [], null_: 0, unkeyed: 0, misplaced: [] }
+  let seen: Map<String, Int> = map()
+  let moved: Set<String> = set()
+  for x in got.indexed() {
+    if x.value == null { c.null_ += 1; continue }
+    const k = cover_key(x.value, path, fold) ?> { Some(k) => k, None => { c.unkeyed += 1; continue } }
+    const times = seen.get(k.same).or(0) + 1
+    seen.set(k.same, times)
+    if times == 2 { c.duplicate.push(k.shown) }
+    places.get(k.same) ?> {
+      None => { if times == 1 { c.unknown.push(k.shown) } }
+      Some(at) => {
+        if ordered && at != x.index && !moved.has(k.same) {
+          moved.add(k.same)
+          c.misplaced.push(k.shown)
+        }
+      }
+    }
+  }
+  c.missing = wanted.filter(w => !seen.has(w.same)).map(w => w.shown)
+  return report(c, ordered)
+}
+fn report(c: Coverage, ordered: Bool): Json {
+  const complete = c.missing.is_empty() && c.unknown.is_empty() && c.null_ == 0 && c.unkeyed == 0
+  const exact = complete && c.duplicate.is_empty() && c.misplaced.is_empty()
+  const all: Json = { expected: c.expected, got: c.got, missing: c.missing, unknown: c.unknown, duplicate: c.duplicate, "null": c.null_, unkeyed: c.unkeyed, complete, exact }
+  const more: Json = { misplaced: c.misplaced }
+  return if ordered { more.over(all) } else { all }
+}
+
+// ── lists
+
+fn counted(value: Json): Json throws Failed = value ?> {
+  List(all) => all.len()
+  Text(s) => s.char_count()
+  Object(all) => all.len()
+  _ => throw needs("size", "an array, string, or object value", value)
+}
+/// Only null goes: a 0, a false or an empty text is data.
+fn compacted(value: Json): Json throws Failed = list_of("compact", value).filter(x => x != null)
+fn nth_of(value: Json, n: Int): Json throws Failed {
+  const all = list_of("nth", value)
+  const at = if n < 0 { all.len() + n } else { n }
+  if at < 0 || at >= all.len() { throw failed("nth index ${n} is out of bounds for an array of ${all.len()} elements") }
+  return all[at]
+}
+fn flattened(value: Json): Json throws Failed = list_of("flatten", value).flat_map(x => x ?> { List(all) => all, _ => [x] })
+fn reversed(value: Json): Json throws Failed = list_of("reverse", value).reverse()
+
+// ── numbers
+
+/// The numbers to put together. One that is none is an error, as a total that left it out would look right.
+fn addends(name: String, value: Json, path: String?): Json[] throws Failed {
+  const all = list_of(name, value)
+  const numbers = path ?> { Some(p) => mapped(all, p).items(), None => all }
+  numbers.find(x => kind_of(x) != "number") ?> {
+    Some(x) => throw failed("${name} needs every element to be a number (got ${kind_of(x)} in the array)${if path == None { " — pass `path` to pluck the number out of each element" } else { "" }}")
+    None => {}
+  }
+  return numbers
+}
+fn exact(x: Json): Decimal = x.text().decimal().or(0)
+/// Whole numbers stay exact: above 2^53 a float would round them first.
+fn whole_out(d: Decimal): Json throws Failed {
+  if !fits(d) { throw failed("integer result is not representable as JSON") }
+  return "${d}".json().or(null)
+}
+fn float_out(x: Float): Json throws Failed {
+  if !x.is_finite() { throw failed("result is not a finite number") }
+  return float_text(x).json().or(null)
+}
+fn exact_float(d: Decimal): Float throws Failed {
+  const x = d.float()
+  if x.decimal() != Some(d) { throw failed("integer ${d} is not exactly representable as a float") }
+  return x
+}
+fn floats(all: Json[]): Float[] throws Failed = all.map(x => if is_whole(x) { exact_float(exact(x)) } else { x.float().or(0.0) })
+fn none_yet(): Decimal = 0
+fn total(all: Json[]): Decimal = all.fold(none_yet(), (t, x) => t + exact(x))
+
+fn sum_of(value: Json, path: String?): Json throws Failed {
+  const all = addends("sum", value, path)
+  return if all.all(x => is_whole(x)) { whole_out(total(all)) } else { float_out(floats(all).sum()) }
+}
+fn mean_of(value: Json, path: String?): Json throws Failed {
+  const all = addends("mean", value, path)
+  if all.is_empty() { throw failed("mean needs a non-empty array (an empty mean has no value)") }
+  const n = float(all.len())
+  if !all.all(x => is_whole(x)) { return float_out(floats(all).sum() / n) }
+  const t = total(all)
+  const each = (t / "${all.len()}".decimal().or(1)).round()
+  if each * "${all.len()}".decimal().or(1) == t { return whole_out(each) }
+  return float_out(exact_float(t) / n)
+}
+fn extreme(name: String, value: Json, path: String?): Json throws Failed {
+  const all = addends(name, value, path)
+  if all.is_empty() { throw failed("${name} needs a non-empty array") }
+  const least = name == "min"
+  if all.all(x => is_whole(x)) { return whole_out(all.map(x => exact(x)).fold(exact(all[0]), (a, b) => if (b < a) == least && a != b { b } else { a })) }
+  const numbers = floats(all)
+  return float_out(numbers.fold(numbers[0], (a, b) => if least { min(a, b) } else { max(a, b) }))
+}
+
+// ── guards
+
+/// The comparison a `fp::when` guard runs.
+enum Op { Eq "==", Ne "!=", Gt ">", Ge ">=", Lt "<", Le "<=", Exists "exists", NotEmpty "not_empty" }
+/// Whether a guard lets a value through. What the path does not find is not there yet, so it does not.
+fn holds(value: Json, path: String?, op: Op, to: Json?): Bool throws Failed {
+  const alone = op == Exists || op == NotEmpty
+  if !alone && to == None { throw failed("this op needs `to` (the right-hand side to compare against)") }
+  if alone && to != None { throw failed("`to` is meaningless for exists/not_empty — drop it") }
+  const found = pointed(value, path.or("")) ?> { Some(f) => f, None => { return false } }
+  const other = to.or(null)
+  return op ?> {
+    Exists => true
+    NotEmpty => found ?> {
+      List(all) => !all.is_empty()
+      Text(s) => s != ""
+      Object(all) => !all.is_empty()
+      Null => false
+      _ => throw failed("not_empty needs an array/string/object value (got ${kind_of(found)})")
+    }
+    Eq => is_same(found, other)
+    Ne => !is_same(found, other)
+    _ => {
+      if kind_of(found) != "number" || kind_of(other) != "number" { throw failed("ordering ops compare numbers; got ${kind_of(found)} vs ${kind_of(other)}") }
+      compares(found.float().or(0.0), op, other.float().or(0.0))
+    }
+  }
+}
+fn compares(a: Float, op: Op, b: Float): Bool = op ?> { Gt => a > b, Ge => a >= b, Lt => a < b, _ => a <= b }
+
+test "picking and cutting" {
+  const v: Json = { b: 1, a: [1, 2, 3], c: "héllo" }
+  expect picked(v, ["c", "zz"]) == { c: "héllo" }
+  expect omitted(v, ["a", "c"]) == { b: 1 }
+  expect taken("héllo", 2) == "hé"
+  expect dropped([1, 2, 3], 2) == [3]
+  expect picked_at(v, "/zz") throws Failed
+  expect taken(v, 1) throws Failed
+  expect nth_of([1, 2, 3], -1) == 3
+  expect nth_of([1, 2, 3], 3) throws Failed
+}
+test "a path that finds nothing anywhere is wrong" {
+  expect mapped([{ id: 1 }, {}], "/id") == [1, null]
+  expect mapped(["a", "b"], "/length") throws Failed
+  expect mapped([], "/id") == []
+}
+test "keys" {
+  const rows: Json = [{ k: "A b", n: 1 }, { k: " a  B", n: 2 }, { k: "c", n: 3 }]
+  expect unique_by(rows, "/k", true) == [{ k: "A b", n: 1 }, { k: "c", n: 3 }]
+  expect unique_by(rows, "/zz", false) throws Failed
+  expect unique_of([1, 1, "1", { a: 1, b: 2 }, { b: 2, a: 1 }]) == [1, "1", { a: 1, b: 2 }]
+  expect difference_by([[1, 2, 3], [2], [3]], "", false) == [1]
+  expect grouped([{ k: 1 }, { k: "1" }, { k: true }], "/k") == { "1": [{ k: 1 }, { k: "1" }], "true": [{ k: true }] }
+  expect grouped([{ k: null }], "/k") throws Failed
+  expect counted_by(["a", "b", "a"], "") == { a: 2, b: 1 }
+  expect ordered_by([{ n: 2 }, { n: 1.5 }, { n: 10 }], "/n") == [{ n: 1.5 }, { n: 2 }, { n: 10 }]
+  expect ordered_by([1, "a"], "") throws Failed
+}
+test "numbers stay exact" {
+  expect sum_of([9007199254740993, 1], None) == 9007199254740994
+  expect sum_of([], None) == 0
+  expect sum_of([1, "2"], None) throws Failed
+  expect written(sum_of([0.5, 1.5], None)) == "2.0"
+  expect mean_of([1, 2], None) == 1.5
+  expect mean_of([1, 3], None) == 2
+  expect mean_of([-1, -2, -3, -4], None) == -2.5
+  expect mean_of([], None) throws Failed
+  expect extreme("min", [3, -1, 2], None) == -1
+  expect extreme("max", [{ n: 3 }, { n: 2.5 }], Some("/n")) == 3.0
+}
+test "what arrived of what was expected" {
+  const r = covered([["a", "b", "c"], ["c", "x", "a", null, {}, "a"]], "", true, false)
+  expect r == { expected: 3, got: 6, missing: ["b"], unknown: ["x"], duplicate: ["a"], "null": 1, unkeyed: 1, complete: false, exact: false, misplaced: ["c", "a"] }
+  expect covered([[1, "1"], []], "", false, false) throws Failed
+  expect covered([[1]], "", false, false) throws Failed
+  expect covered([["A"], ["a "]], "", false, true).get("exact") == Some(true)
+}
+test "guards" {
+  const v: Json = { n: 4, s: "", z: null }
+  expect holds(v, Some("/n"), Ge, Some(3))
+  expect !holds(v, Some("/missing"), Eq, Some(1))
+  expect holds(v, Some("/z"), Exists, None)
+  expect !holds(v, Some("/z"), NotEmpty, None)
+  expect holds(v, Some("/s"), Gt, Some(1)) throws Failed
+  expect holds(v, None, Exists, Some(1)) throws Failed
+  expect holds(v, None, Eq, None) throws Failed
+}

@@ -1,0 +1,70 @@
+// What has no function of its own: any gh command, and any address of GitHub's API. And which version runs here.
+
+/// Run any gh command; `args` is the argv without the leading `gh`. A non-zero exit or a timeout is returned as data, not an error. The escape hatch for everything without a typed github::* function.
+export fn exec as "exec"(
+  /// gh argv, without the leading `gh` (e.g. ["pr", "status", "-R", "o/r"]).
+  args: String[],
+  /// Bytes piped to gh's stdin (for flags like `--body-file -`).
+  stdin: String?,
+  /// Per-call timeout in ms, clamped to the configured max_timeout_ms.
+  timeout_ms: U64?,
+  ..
+): GhOutcome metadata { title: "Run any gh command" } throws GhError {
+  const r = Running { ..running("exec", args, writes(args)) }
+  const o = gh(args, stdin, timeout_ms: timeout_ms) ?> {
+    Ok(o) => o
+    Err(e) => { if r.wrote { forget() }; went_wrong(r, e.code, e.message); throw e }
+  }
+  if r.wrote { forget() }
+  went_well(r, o)
+  return o
+}
+
+/// Call any GitHub REST endpoint via gh api and return the parsed JSON. `fields` become `-f key=value` form fields and flip the default method to POST; `body` is sent verbatim as JSON. Non-2xx responses are errors carrying gh's stderr.
+export fn api as "api"(
+  /// Raw JSON request body, piped to gh via `--input -`. Mutually exclusive with fields (gh rejects the combination).
+  body: Json?,
+  /// Form fields, each passed as `-f key=value` (string-typed on the wire).
+  fields: Map<String, String>?,
+  /// jq expression gh applies to the response (`--jq`); keeps large responses small.
+  jq: String?,
+  /// HTTP method. gh defaults to GET, or POST when fields/body are present.
+  method: String?,
+  /// Follow pagination to the end (`--paginate`); combine with jq.
+  paginate: Bool?,
+  /// Endpoint path with concrete owner/repo values, e.g. "rate_limit" or "repos/cli/cli/issues"; `{owner}` placeholders are not expanded.
+  path: String,
+  /// Per-call timeout in ms, clamped to the configured max_timeout_ms.
+  timeout_ms: U64?,
+  ..
+): ValueResponse metadata { title: "Call any part of GitHub's API" } throws GhError {
+  const args = ["api", path].concat(opt("-X", method)).concat(fields_of(fields)).concat(if body == None { [] } else { ["--input", "-"] })
+    .concat(opt("--jq", jq)).concat(on("--paginate", paginate))
+  const r = running("api", args, writes(args))
+  return call_api(r, args, body.map(b => b.text()), timeout_ms) ?> {
+    Ok(v) => { went_well(r, v); v }
+    Err(e) => { went_wrong(r, e.code, e.message); throw e }
+  }
+}
+
+fn call_api(r: Running, args: String[], body: String?, timeout_ms: U64?): ValueResponse throws GhError {
+  const o = gh(args, body, timeout_ms: timeout_ms)
+  if r.wrote { forget() }
+  const done = ended_well(r.id, o)
+  if done.stdout_truncated { throw handler_error("github::api: response exceeded max_output_bytes and was truncated; narrow it with jq, paginate less, or raise the cap") }
+  const text = done.stdout.trim()
+  // `--jq` also prints a bare text.
+  return { value: if text == "" { null } else { json_of(text).or(text) } }
+}
+
+type InfoResponse = {
+  /// True: no text in a call chooses the server. Every function reaches the host gh itself uses, or one that a person listed in `allowed_hosts` of the configuration. A worker that has no `github::info` passes any host on to gh. It does not cover `github::exec` and `github::api`, which reach any host.
+  repo_boundary: Bool,
+  /// The worker's version.
+  version: String,
+}
+
+/// Say which version of the github worker runs and whether it checks the repository of a call. Runs no gh.
+export fn info as "info"(): InfoResponse metadata { title: "See which version runs here" } throws GhError = { version: VERSION, repo_boundary: true }
+
+const VERSION = "0.6.9"

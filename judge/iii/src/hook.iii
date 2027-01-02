@@ -1,0 +1,134 @@
+// Before each answer of an agent, the harness asks here: which mentions the agent may write, and what the user's mean. What
+// was said once stays in the conversation, so this reads its own earlier blocks and says nothing twice.
+
+const MENTIONS = "<mentions>"
+const PROVIDERS = "<mention_providers>"
+/// What the console or a hook put into a message of the user, who did not write it.
+const ATTACHED = ["<attached-file", "<skill", "<memory", "<discovery_assist", "<preloaded_functions", "<available_skills", MENTIONS, PROVIDERS]
+/// The most bytes of a `<mentions>` block: about 600 tokens.
+const BLOCK_BUDGET = 2400
+
+fn texts_of(message: Json): String[] = message.get("content") ?> {
+  Some(Text(t)) => [t]
+  Some(List(parts)) => parts.filter(p => p.get("type") == Some("text")).map(p => p.get("text").then(t => t.string())).compact()
+  _ => []
+}
+fn user_texts(messages: Json[]): String[] = messages.filter(m => m.get("role") == Some("user")).flat_map(m => texts_of(m))
+/// The items that an earlier block tells of.
+fn told(texts: String[]): Set<String> = texts.filter(t => t.trim_start().starts_with(MENTIONS)).flat_map(t => mentions_in(t)).map(m => key_of(m)).set()
+/// What users wrote and nobody told of yet, the oldest first. The newest stay when there are too many.
+fn pending(texts: String[], most: Int): Mention[] {
+  const all = once_each(texts.filter(t => !ATTACHED.any(a => t.trim_start().starts_with(a))).flat_map(t => prose_mentions(t)), told(texts))
+  return all.skip(max(all.len() - most, 0))
+}
+/// The names in the newest index, if there is one.
+fn advertised(texts: String[]): Set<String>? = texts.filter(t => t.trim_start().starts_with(PROVIDERS)).last()
+  .map(t => t.lines().map(l => l.trim()).filter(l => l.starts_with("- @")).flat_map(l => l.slice(3, l.len()).trim().split_match(r"\s+").take(1)).set())
+
+fn clipped(text: String, most: Int): String {
+  const flat = text.trim().replace_match(r"\s+", " ")
+  return if flat.char_count() <= most { flat } else { "${flat.chars().take(most).join("").trim_end()}…" }
+}
+fn index_block(all: MentionProvider[]): String {
+  const example = all.first().map(p => ", e.g. @${p.says.name}(id=\"…\")").or("")
+  const rows = all.map(p => "- @${p.says.name} — ${p.says.label}${p.says.description.filter(d => d != "").map(d => ": ${clipped(d, 160)}").or("")}\n").join("")
+  return "${PROVIDERS}\nItems you can reference in a reply as @<name>(id=\"<id>\") — both quotes included${example} — with an id a function returned (never a guessed one); the console shows each as a rich link.\n${rows}</mention_providers>"
+}
+fn entry(m: ResolvedMention): String {
+  const token = token_of(m.name, m.id)
+  return m.status ?> {
+    Resolved => "- ${token} — ${clipped(m.summary.or(""), 400)}\n${m.details.map(d => "  details: ${d.function_id} ${d.payload.text()}\n").or("")}"
+    NotFound => "- ${token} — not found: the ${m.name} worker knows no such id\n"
+    UnknownProvider => "- ${token} — no installed worker provides @${m.name} mentions\n"
+    Failing => "- ${token} — could not be resolved right now (${clipped(m.error.or("unknown error"), 160)})\n"
+  }
+}
+/// Whole entries only, and how many were left out.
+fn mentions_block(all: ResolvedMention[], budget: Int): String {
+  let out = "${MENTIONS}\nItems the user's message references, resolved by the workers that own them. A `details` call is pre-verified: call it directly (no discovery, no contract lookup), and only when the summary is not enough. To refer to one of these items in your reply, copy its token exactly as written here.\n"
+  let omitted = 0
+  for m in all {
+    const e = entry(m)
+    if out.len() + e.len() > budget { omitted += 1 } else { out = "${out}${e}" }
+  }
+  const rest = if omitted > 0 { "- ${omitted} more mention(s) not shown; resolve them through their workers' get-by-id functions.\n" } else { "" }
+  return "${out}${rest}</mentions>"
+}
+
+type Annotations = { mention_providers: Int?, mentions_resolved: Int?, mentions: { name: String, id: String, status: MentionStatus }[]? }
+type HookResponse = {
+  /// Always `continue`: mentions enrich a turn, they never gate it.
+  decision: String,
+  mutations: { append_messages: Json[] }?,
+  annotations: Annotations?,
+}
+fn from_user(text: String): Json = { role: "user", content: [{ type: "text", text }], timestamp: now() }
+/// `JUDGE_MENTIONS=false` turns the hook off.
+fn is_on(): Bool = env("JUDGE_MENTIONS").map(v => v.trim().lower()) != Some("false")
+
+/// Internal: harness pre-generate hook — tells agents which @<name>(id=…) mentions they may write and resolves the ones users wrote into summaries plus pre-verified details calls.
+export fn pre_generate as "mentions::pre-generate"(
+  generate: {
+    /// The window this step sends, earlier hook notices replayed in place.
+    messages: Json[]?,
+    /// The concrete functions this session may call (`{ name, … }`).
+    tools: Json[]?,
+    ..
+  }?,
+  ..
+): HookResponse metadata { internal: true, trace_hidden: true } misread (_) => (Unlike) {
+  const pass = HookResponse { decision: "continue" }
+  const g = generate.filter(_ => is_on()) ?> { Some(g) => g, None => { return pass } }
+  const texts = user_texts(g.messages.or([]))
+  const providers = mention_providers()
+  const names = providers.map(p => p.says.name).set()
+  const advertise = !names.is_empty() && advertised(texts) != Some(names)
+  const asked = pending(texts, MOST_MENTIONS)
+  if !advertise && asked.is_empty() { return pass }
+  let more: Json[] = []
+  let notes: Annotations = {}
+  if advertise {
+    more.push(from_user(index_block(providers)))
+    notes.mention_providers = Some(providers.len())
+  }
+  if !asked.is_empty() {
+    const allowed = g.tools.or([]).map(t => t.get("name").then(n => n.string())).compact().set()
+    const all = resolved(asked, providers, Some(allowed))
+    more.push(from_user(mentions_block(all, BLOCK_BUDGET)))
+    notes.mentions_resolved = Some(all.count(m => m.status == Resolved))
+    notes.mentions = Some(all.map(m => { name: m.name, id: m.id, status: m.status }))
+  }
+  log.debug("mention context appended", { appended: more.len() })
+  return { decision: "continue", mutations: Some({ append_messages: more }), annotations: Some(notes) }
+}
+// A mention that could not be resolved never stops a turn: `fail_open`. Only what this reads is asked for, not the whole
+// prompt with every schema.
+harness::hook::on-pre-generate { priority: 100, timeout_ms: 3000, on_error: "fail_open", input: ["generate.messages", "generate.tools[].name"] } ~> pre_generate
+
+fn wrote(text: String): Json = { role: "user", content: [{ type: "text", text }] }
+fn told_of(id: String): ResolvedMention = outcome(ticket(id), Some(tickets()), Found(MentionView { id, label: "x", summary: Some("Kanban ticket ${id} \"Fix login\"") }), None)
+test "only what users wrote is a mention of theirs, and the newest stay" {
+  const all = user_texts([
+    wrote("look at @kanban(id=\"1\") and `@kanban(id=\"code\")`"),
+    { role: "assistant", content: [{ type: "text", text: "Sure, @kanban(id=\"2\") too" }] },
+    { role: "user", content: [{ type: "text", text: "and @session(id=\"s_1\")" }, { type: "text", text: "<attached-file path=\"a.md\">@kanban(id=\"file\")</attached-file>" }] },
+    wrote("again @kanban(id=\"1\")"),
+  ])
+  expect pending(all, 10).map(m => m.id) == ["1", "s_1"]
+  expect pending(["@kanban(id=\"1\") @kanban(id=\"2\") @kanban(id=\"3\")"], 2).map(m => m.id) == ["2", "3"]
+  expect pending(["@kanban(id=\"1\")", mentions_block([told_of("1")], BLOCK_BUDGET), "and @kanban(id=\"2\")"], 10).map(m => m.id) == ["2"]
+}
+test "the index is told once, and again when it changes" {
+  const index = index_block([tickets()])
+  expect index.contains("- @kanban — Tickets: A kanban ticket\n")
+  expect advertised(["hello", index]) == Some(["kanban"].set())
+  expect advertised(["hello"]) == None
+}
+test "a block keeps to its budget" {
+  const block = mentions_block([told_of("6ac4"), outcome(ticket("gone"), Some(tickets()), Nothing, None)], BLOCK_BUDGET)
+  expect block.contains("- @kanban(id=\"6ac4\") — Kanban ticket 6ac4 \"Fix login\"\n  details: kanban::ticket::get {\"id\":\"6ac4\"}\n")
+  expect block.contains("- @kanban(id=\"gone\") — not found")
+  const many = mentions_block([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(i => told_of("id-${i}")), 1000)
+  expect many.len() < 1200
+  expect many.contains("more mention(s) not shown")
+}

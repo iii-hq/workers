@@ -1,0 +1,63 @@
+// The `tailscale` command of this machine.
+
+/// How it ended, and what it wrote.
+type Ended = { code: Int, out: Bytes, err: Bytes }
+/// What it wrote, line by line and as it came, whether it wrote it as output or as an error. `code`: None when it was still at
+/// it after the time it had, and was ended.
+type Watched = { code: Int?, lines: String }
+
+const CAN_NOT_RUN = "could not start Tailscale CLI: the iii language can not run another program yet"
+/// Runs it without input and without a shell, each argument as it is, until it ends or this time is over. Then it is killed.
+/// Stands for what iii does not have yet.
+fn ended(binary: String, args: String[], within: Int): Ended throws Failed { throw Failed { why: CAN_NOT_RUN } }
+/// The same, for what may wait for a person: what it wrote until then counts also when it was killed.
+fn watched(binary: String, args: String[], within: Int): Watched throws Failed { throw Failed { why: CAN_NOT_RUN } }
+
+fn run_bytes(c: Config, args: String[]): Bytes throws Failed {
+  const e = ended(c.tailscale_binary, args, int(c.command_timeout_ms))
+  if e.code == 0 { return e.out }
+  const said = [lossy(e.err).trim(), lossy(e.out).trim(), "Tailscale CLI exited with exit status: ${e.code}"]
+  throw Failed { why: said.find(s => s != "").or("") }
+}
+fn run(c: Config, args: String[]) throws Failed { const _ = run_bytes(c, args) }
+fn run_text(c: Config, args: String[]): String throws Failed = lossy(run_bytes(c, args)).trim()
+fn run_json(c: Config, args: String[]): Json throws Failed {
+  const out = lossy(run_bytes(c, args)).trim()
+  if out == "" { return {} }
+  return json_of(out) ?> { Some(j) => j, None => throw Failed { why: "Tailscale returned invalid JSON: ${out.take(100)}" } }
+}
+/// Runs what may ask a person to sign in, and gives the page where they do.
+fn run_to_sign_in(c: Config, args: String[], seconds: Int): String? throws Failed {
+  const w = watched(c.tailscale_binary, args, seconds * 1000)
+  const page = sign_in_page(w.lines)
+  if page != None { return page }
+  const written = w.lines.trim()
+  return w.code ?> {
+    Some(0) => None
+    Some(n) => throw Failed { why: if written == "" { "tailscale ${args[0]} exited with exit status: ${n}" } else { written } }
+    None => throw Failed { why: "tailscale ${args[0]} did not finish within ${seconds}s" }
+  }
+}
+fn sign_in_page(t: String): String? = t.words().find(w => w.starts_with("https://login.tailscale.com/a/")).map(w => w.replace_match(r"[^a-zA-Z0-9]+$", ""))
+
+// ── what stands somewhere in its JSON
+
+fn inside(j: Json, path: String): Json? {
+  let at = j
+  for name in path.split("/") { at = at.get(name)? }
+  return Some(at)
+}
+fn text_at(j: Json, path: String): String? = inside(j, path).then(v => v.string())
+/// The same, without an empty one.
+fn said_at(j: Json, path: String): String? = text_at(j, path).filter(t => t != "")
+fn texts_at(j: Json, path: String): String[] = inside(j, path).map(v => v.items()).or([]).map(v => v.string()).compact()
+fn flag_at(j: Json, path: String): Bool = inside(j, path).then(v => v.bool()).or(false)
+fn count_at(j: Json, path: String): Int? = inside(j, path).then(v => v.int()).filter(n => n >= 0)
+fn fields_at(j: Json, path: String): Map<String, Json> = inside(j, path) ?> { Some(Object(o)) => o, _ => map() }
+/// A machine's name without the dot at its end.
+fn name_at(j: Json, path: String): String? = text_at(j, path).map(n => n.replace_match(r"\.+$", ""))
+
+test "the page to sign in at" {
+  expect sign_in_page("To authenticate, visit:\n\n\thttps://login.tailscale.com/a/1a2b3c.\n") == Some("https://login.tailscale.com/a/1a2b3c")
+  expect sign_in_page("Success.") == None
+}

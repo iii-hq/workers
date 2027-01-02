@@ -1,0 +1,317 @@
+// The PostgreSQL protocol, version 3: who connects, a statement with its parameters, and what the server says about it.
+
+type PgPlan = { host: String, port: Int, user: String, password: String?, database: String, application: String?, options: String?, tls: TlsUse, connect_within: Int, session: String?, unusable: String? }
+enum TlsUse { Off, IfOffered, Must }
+/// `pid` and `key` are for cancelling what it runs.
+type PgLink = { id: String, c: Connection, pid: Int, key: Int, plan: PgPlan, types: String }
+
+const TEXT_FORMAT = 0
+const BINARY_FORMAT = 1
+
+/// What a url says about the connection beside where it goes, or that it says something this worker does not know.
+fn pg_plan(e: Entry, m: Material): PgPlan throws ConnectError {
+  const mode = tls_mode(e) ?> { Disable => Off, Prefer => IfOffered, _ => Must }
+  if e.url == None {
+    const at = endpoint(e).or({ host: "", port: 5432 })
+    const user = e.user.or("")
+    return { host: at.host, port: at.port, user, password: m.values.get("password"), database: e.database.filter(d => d != "").or(user), application: "iii-database", tls: mode, connect_within: 0 }
+  }
+  const a = address_of(e.url.or("")) ?> { Some(a) => a, None => throw unreadable("postgres") }
+  const known = ["sslmode", "user", "dbname", "application_name", "options", "connect_timeout", "target_session_attrs", "channel_binding", "keepalives", "keepalives_idle", "keepalives_interval", "keepalives_retries", "tcp_user_timeout", "load_balance_hosts", "sslnegotiation"]
+  if a.query.any(p => !known.contains(p.key)) { throw unreadable("postgres") }
+  const tls = param(a, "sslmode") ?> {
+    None => mode
+    Some("disable") => Off
+    Some("prefer") => if mode == Off { Off } else { IfOffered }
+    Some("require") => if mode == Off { throw NoWay { stage: AtTls, message: "error performing TLS handshake: the url asks for TLS and `tls.mode` is `disable`", class: "tls" } } else { Must }
+    Some(_) => throw unreadable("postgres")
+  }
+  if param(a, "channel_binding") == Some("require") { throw NoWay { stage: AtAuth, message: "channel_binding=require is not in this worker", class: "auth" } }
+  const session = param(a, "target_session_attrs")
+  if session != None && !["any", "read-write", "read-only"].contains(session.or("")) { throw unreadable("postgres") }
+  const user = param(a, "user").or(plain(a.user))
+  const database = param(a, "dbname").or(plain(a.path.slice(1, a.path.len())))
+  return {
+    host: a.host, port: a.port.or(5432), user, password: a.password.map(p => plain(p)), database: if database == "" { user } else { database },
+    application: param(a, "application_name"), options: param(a, "options"), tls, connect_within: param(a, "connect_timeout").then(t => t.int()).or(0) * 1000, session,
+  }
+}
+fn unreadable(driver: String): ConnectError = NoWay { stage: AtConfig, message: "${driver} url could not be parsed; check the configured url" }
+
+fn message(kind: String, body: Bytes): Bytes = kind.bytes().concat(big4(body.len() + 4)).concat(body)
+type PgMessage = { kind: String, body: Bytes }
+
+/// `code` is of the network's fault. Only who set the time knows how long it was: see `pg_read`.
+fn pg_gone(l: PgLink, code: String): DbError {
+  link_broke(l.id)
+  return if code == "NO_ANSWER" { query_timeout("(pg)", 0) } else { driver_error("postgres", None, "connection closed") }
+}
+fn pg_send(l: PgLink, b: Bytes) throws DbError { l.c.write(b) ?> { Ok(_) => {}, Err(e) => throw pg_gone(l, e.code) } }
+/// The next message. What the server tells in between, for people, is left out.
+fn pg_next(l: PgLink, until: Int): PgMessage throws DbError {
+  while true {
+    const m = read_message(l.c, until) ?> { Ok(m) => m, Err(e) => throw pg_gone(l, e.code) }
+    if !["N", "S", "A"].contains(m.kind) { return m }
+  }
+}
+fn read_message(c: Connection, until: Int): PgMessage throws NetError {
+  const head = c.read_exact(5, within: left(until))
+  const r = reader(head)
+  const size = (head.at(1) << 24 | head.at(2) << 16 | head.at(3) << 8 | head.at(4)) - 4
+  if size < 0 || size > 1 << 30 { throw Disconnected { why: "the server sent a message of ${size} bytes" } }
+  return { kind: ascii(head.at(0)), body: if size == 0 { "".bytes() } else { c.read_exact(size, within: left(until)) } }
+}
+
+/// What the server finds wrong, by the letters that it gives its parts.
+fn pg_parts(body: Bytes): Map<String, String> {
+  let out: Map<String, String> = map()
+  let r = reader(body)
+  while !r.over {
+    const letter = take_int(mut r, 1)
+    if letter == 0 { break }
+    out.set(ascii(letter), take_text(mut r))
+  }
+  return out
+}
+fn pg_error_text(p: Map<String, String>): String {
+  let out = p.get("M").or("the server refused it")
+  if p.get("D") != None { out = "${out}; detail: ${p.get("D").or("")}" }
+  if p.get("H") != None { out = "${out}; hint: ${p.get("H").or("")}" }
+  const about = [Pair { key: "s", value: "schema" }, { key: "t", value: "table" }, { key: "c", value: "column" }, { key: "n", value: "constraint" }, { key: "d", value: "type" }]
+  const said = about.filter(a => p.get(a.key) != None).map(a => "${a.value} ${p.get(a.key).or("")}")
+  return if said.len() == 0 { out } else { "${out} (${said.join(", ")})" }
+}
+fn pg_refusal(body: Bytes): DbError {
+  const p = pg_parts(body)
+  return driver_error("postgres", p.get("C"), pg_error_text(p))
+}
+/// The same while it connects: at which step it stands, and its class.
+fn pg_connect_refusal(body: Bytes): ConnectError {
+  const p = pg_parts(body)
+  const code = p.get("C").or("")
+  const class = code.slice(0, 2) ?> { "28" => "auth", "08" => "network", "53" | "57" => "server-policy", _ => "unknown" }
+  const stage = class ?> { "auth" => AtAuth, "network" => AtTcp, _ => AtDatabase }
+  return NoWay { stage, message: pg_error_text(p), class }
+}
+fn pg_lost(why: String): ConnectError = NoWay { stage: AtTcp, message: "connection closed: ${why}", class: "network" }
+
+/// A connection of this plan, logged in. Until then or never, when `until` is -1.
+fn pg_connect(plan: PgPlan, types: String, until: Int): PgLink throws ConnectError {
+  const end = if plan.connect_within > 0 && (until < 0 || uptime() + plan.connect_within < until) { uptime() + plan.connect_within } else { until }
+  const c = pg_open(plan, end)
+  return pg_login(c, plan, types, end) ?> { Ok(l) => l, Err(e) => { c.close(); throw e } }
+}
+fn pg_open(plan: PgPlan, until: Int): Connection throws ConnectError {
+  const c = reach(plan.host, plan.port, until)
+  if plan.tls == Off { return c }
+  const offers = asks_for_tls(c, until) ?> { Ok(b) => b, Err(e) => { c.close(); throw pg_lost(e.message) } }
+  if offers { encrypt(c, plan.host, until) ?> { Ok(_) => {}, Err(e) => { c.close(); throw e } } } else if plan.tls == Must {
+    c.close()
+    throw NoWay { stage: AtTls, message: "error performing TLS handshake: server does not support TLS (tls.mode prefer or disable connects without it)", class: "tls" }
+  }
+  return c
+}
+fn asks_for_tls(c: Connection, until: Int): Bool throws NetError {
+  c.write(big4(8).concat(big4(80877103)))
+  return c.read_exact(1, within: left(until)).at(0) == 83
+}
+fn pg_login(c: Connection, plan: PgPlan, types: String, until: Int): PgLink throws ConnectError {
+  let names = ["client_encoding", "UTF8", "user", plan.user, "database", plan.database]
+  if plan.application != None { names = names.concat(["application_name", plan.application.or("")]) }
+  if plan.options != None { names = names.concat(["options", plan.options.or("")]) }
+  const body = big4(196608).concat(joined(names.map(n => zero_ended(n)))).concat(bytes_of([0]))
+  tell(c, big4(body.len() + 4).concat(body))
+  pg_prove(c, plan, until)
+  let l = PgLink { id: uuid(), c, pid: 0, key: 0, plan, types }
+  while true {
+    const m = hear(c, until)
+    m.kind ?> {
+      "K" => { l = PgLink { ..l, pid: int_in(m.body, 0), key: int_in(m.body, 4) } }
+      "Z" => break
+      "E" => throw pg_connect_refusal(m.body)
+      _ => {}
+    }
+  }
+  Links.set(l.id, { good: true, in_transaction: false })
+  check_session(l, until)
+  return l
+}
+fn int_in(b: Bytes, at: Int): Int {
+  let r = Reader { b, at, over: false }
+  return take_int(mut r, 4)
+}
+fn tell(c: Connection, b: Bytes) throws ConnectError { c.write(b) ?> { Ok(_) => {}, Err(e) => throw pg_lost(e.message) } }
+fn hear(c: Connection, until: Int): PgMessage throws ConnectError = read_message(c, until) ?> { Ok(m) => m, Err(e) => throw pg_lost(e.message) }
+fn no_login(why: String): ConnectError = NoWay { stage: AtAuth, message: "authentication error: ${why}", class: "auth" }
+
+/// Shows the server who it is, in the way that the server asks for.
+fn pg_prove(c: Connection, plan: PgPlan, until: Int) throws ConnectError {
+  const password = plan.password.or("")
+  let scram = scram_start(new_nonce())
+  let expected = ""
+  let proved = false
+  while true {
+    const m = hear(c, until)
+    if m.kind == "E" { throw pg_connect_refusal(m.body) }
+    if m.kind == "N" || m.kind == "S" { continue }
+    if m.kind != "R" { throw no_login("unexpected message from server") }
+    const way = int_in(m.body, 0)
+    const rest = m.body.slice(4, m.body.len())
+    if way != 0 && plan.password == None { throw no_login("password missing") }
+    way ?> {
+      0 => {
+        // A server that asked for a proof and did not give its own may be somebody else.
+        if expected != "" && !proved { throw no_login("the server did not prove that it knows the password") }
+        return
+      }
+      3 => tell(c, message("p", zero_ended(password)))
+      5 => {
+        const inner = "${password}${plan.user}".md5().hex()
+        tell(c, message("p", zero_ended("md5${inner.bytes().concat(rest.slice(0, 4)).md5().hex()}")))
+      }
+      10 => {
+        if !lossy(rest).split("\u{0}").contains("SCRAM-SHA-256") { throw no_login("unsupported SASL mechanism") }
+        const first = "n,,${scram.bare}".bytes()
+        tell(c, message("p", zero_ended("SCRAM-SHA-256").concat(big4(first.len())).concat(first)))
+      }
+      11 => {
+        const a = scram_answer(scram, password, lossy(rest)) ?> { Some(a) => a, None => throw no_login("the server's SCRAM message is no such") }
+        expected = a.expects
+        tell(c, message("p", a.says.bytes()))
+      }
+      12 => {
+        proved = expected != "" && lossy(rest).split(",").contains(expected)
+        if !proved { throw no_login("the server did not prove that it knows the password") }
+      }
+      _ => throw no_login("unsupported authentication method ${way}")
+    }
+  }
+}
+fn check_session(l: PgLink, until: Int) throws ConnectError {
+  const wanted = l.plan.session.filter(s => s != "any") ?> { Some(s) => s, None => return }
+  const said = pg_simple(l, "SHOW transaction_read_only", until) ?> { Ok(s) => s, Err(Failed { body }) => throw NoWay { stage: AtDatabase, message: told(body), class: "unknown" } }
+  if said.or("") != (if wanted == "read-only" { "on" } else { "off" }) { throw NoWay { stage: AtTcp, message: "error connecting to server: session is not ${wanted}", class: "network" } }
+}
+
+/// Waits until the server is ready for the next one, and gives what it found wrong before that.
+fn pg_ready(l: PgLink, m: PgMessage) { Links.set(l.id, { good: true, in_transaction: m.body.at(0) != 73 }) }
+/// Statements without parameters, as one text. The first cell of the last answer.
+fn pg_simple(l: PgLink, sql: String, until: Int = 0 - 1): String? throws DbError {
+  pg_send(l, message("Q", zero_ended(sql)))
+  let first: String? = None
+  let wrong: DbError? = None
+  while true {
+    const m = pg_next(l, until)
+    m.kind ?> {
+      "D" => {
+        let r = Reader { b: m.body, at: 2, over: false }
+        const size = signed(take_int(mut r, 4), 32)
+        first = if size < 0 { None } else { Some(lossy(take_bytes(mut r, size))) }
+      }
+      "E" => { if wrong == None { wrong = Some(pg_refusal(m.body)) } }
+      "Z" => { pg_ready(l, m); break }
+      _ => {}
+    }
+  }
+  wrong ?> { Some(e) => throw e, None => return first }
+}
+
+type PgColumn = { name: String, type: PgType }
+/// A statement that the server has read, under the one name that this worker uses on a connection.
+type Prepared = { params: PgType[], columns: PgColumn[] }
+fn pg_prepare(l: PgLink, sql: String, until: Int, name: String = "iii"): Prepared throws DbError {
+  const close = message("C", "S".bytes().concat(zero_ended(name)))
+  const parse = message("P", zero_ended(name).concat(zero_ended(sql)).concat(big2(0)))
+  const describe = message("D", "S".bytes().concat(zero_ended(name)))
+  pg_send(l, joined([close, parse, describe, message("S", "".bytes())]))
+  let params: Int[] = []
+  let names: String[] = []
+  let types: Int[] = []
+  let wrong: DbError? = None
+  while true {
+    const m = pg_next(l, until)
+    m.kind ?> {
+      "t" => {
+        let r = reader(m.body)
+        for _ in 0..take_int(mut r, 2) { params.push(take_int(mut r, 4)) }
+      }
+      "T" => {
+        let r = reader(m.body)
+        for _ in 0..take_int(mut r, 2) {
+          names.push(take_text(mut r))
+          take_bytes(mut r, 6)
+          types.push(take_int(mut r, 4))
+          take_bytes(mut r, 8)
+        }
+      }
+      "E" => { if wrong == None { wrong = Some(pg_refusal(m.body)) } }
+      "Z" => { pg_ready(l, m); break }
+      _ => {}
+    }
+  }
+  wrong ?> { Some(e) => throw e, None => {} }
+  let given: PgType[] = []
+  for p in params { given.push(pg_type(l, p, until)) }
+  let columns: PgColumn[] = []
+  for i in 0..names.len() { columns.push({ name: names[i], type: pg_type(l, types[i], until) }) }
+  return { params: given, columns }
+}
+
+/// `count`: how many rows the server says it was about. `more`: there are more than `most`.
+type PgAnswer = { rows: Json[][], count: Int, more: Bool }
+/// Runs what was prepared last. `most` is 0 for every row.
+fn pg_run(l: PgLink, p: Prepared, params: Json[], most: Int, until: Int, name: String = "iii"): PgAnswer throws DbError {
+  if params.len() != p.params.len() { throw driver_error("postgres", None, "expected ${p.params.len()} parameters but got ${params.len()}") }
+  let formats = big2(params.len())
+  let values = big2(params.len())
+  for i in 0..params.len() {
+    const v = pg_param(p.params[i], params[i]) ?> { Ok(v) => v, Err(BadValue { why }) => throw driver_error("postgres", None, "error serializing parameter ${i}: ${why}") }
+    formats = formats.concat(big2(if v.binary { BINARY_FORMAT } else { TEXT_FORMAT }))
+    values = v.data ?> { Some(d) => values.concat(big4(d.len())).concat(d), None => values.concat(big4(0 - 1)) }
+  }
+  const bind = message("B", joined([zero_ended(""), zero_ended(name), formats, values, big2(1), big2(BINARY_FORMAT)]))
+  const execute = message("E", zero_ended("").concat(big4(min(most, 2147483647))))
+  pg_send(l, joined([bind, execute, message("S", "".bytes())]))
+  let rows: Json[][] = []
+  let count = 0
+  let more = false
+  let wrong: DbError? = None
+  while true {
+    const m = pg_next(l, until)
+    m.kind ?> {
+      "D" => rows.push(pg_row(m.body, p.columns))
+      "s" => { more = true }
+      "C" => { const tag = lossy(m.body).replace("\u{0}", ""); count = tag.words().last().then(n => n.int()).or(0) }
+      "E" => { if wrong == None { wrong = Some(pg_refusal(m.body)) } }
+      "Z" => { pg_ready(l, m); break }
+      _ => {}
+    }
+  }
+  wrong ?> { Some(e) => throw e, None => return { rows, count, more } }
+}
+fn pg_row(body: Bytes, columns: PgColumn[]): Json[] {
+  let r = reader(body)
+  const n = take_int(mut r, 2)
+  let out: Json[] = []
+  for i in 0..n {
+    const size = signed(take_int(mut r, 4), 32)
+    if size < 0 { out.push(null) } else { out.push(pg_value(columns[i].type, take_bytes(mut r, size))) }
+  }
+  return out
+}
+
+/// Ends the connection, and what it still runs. The server hears of that on a connection of its own.
+fn pg_discard(l: PgLink, cancel: Bool) {
+  Links.delete(l.id)
+  l.c.close()
+  if cancel && l.pid != 0 { pg_cancel(l) with { wait: false } }
+}
+fn pg_cancel(l: PgLink) {
+  const c = pg_open(l.plan, uptime() + 5000) ?> { Ok(c) => c, Err(e) => { log.warn("postgres: a statement could not be cancelled", { error: e.message }); return } }
+  c.write(joined([big4(16), big4(80877102), big4(l.pid), big4(l.key)])) ?> { Ok(_) => {}, Err(e) => log.warn("postgres: a statement could not be cancelled", { error: e.message }) }
+  c.close()
+}
+/// What a caller left on the connection goes before the next one has it.
+fn pg_clean(l: PgLink, until: Int) throws DbError {
+  pg_simple(l, "CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD TEMP; DISCARD SEQUENCES;", until)
+}

@@ -1,0 +1,197 @@
+// SQL cut into pieces as the server of each driver cuts it, for what has to know where a text, a name or a comment ends.
+
+enum PieceKind {
+  Space
+  /// A string, a quoted name, a dollar-quoted body, a number or a name with signs or letters in it (`0xFF`, `1e-5`, `a$b`, `é`), a variable of the server.
+  Fixed
+  BlockComment
+  /// Without the end of its line and the spaces before it.
+  LineComment
+  /// A name, a keyword, a number, a parameter.
+  Word
+  /// An operator, or one sign.
+  Sign
+}
+type Cut = { kind: PieceKind, text: String }
+type Length = { kind: PieceKind, len: Int }
+
+/// The quotes in which a backslash escapes, for each setting of the server. Its default is first.
+fn escapes_of(driver: Driver): String[] = driver ?> { Mysql => ["'\"", "'", ""], Postgres => ["", "'"], Sqlite => [""] }
+
+fn cut_sql(sql: String, driver: Driver, escapes: String): Cut[] {
+  let out: Cut[] = []
+  let at = 0
+  let before = Cut { kind: Space, text: "" }
+  while at < sql.len() {
+    const l = first_piece(sql, at, before, driver, escapes)
+    before = Cut { kind: l.kind, text: sql.slice(at, at + l.len) }
+    at += l.len
+    out.push(before)
+  }
+  return out
+}
+fn is_name_byte(c: Int): Bool = is_word_byte(c) || c >= 128
+fn is_space_byte(c: Int): Bool = c == 32 || c >= 9 && c <= 13
+fn run_of(s: String, from: Int, of: (Int) => Bool): Int {
+  let i = from
+  while i < s.len() && of(s.byte(i)) { i += 1 }
+  return i - from
+}
+fn names_from(s: String, from: Int): Int = run_of(s, from, c => is_name_byte(c))
+
+fn first_piece(s: String, at: Int, before: Cut, driver: Driver, escapes: String): Length throws Never {
+  if is_space_byte(s.byte(at)) { return { kind: Space, len: run_of(s, at, c => is_space_byte(c)) } }
+  if starts_line_comment(s, at, driver) { return { kind: LineComment, len: line_comment(s, at, driver) } }
+  if s.byte(at) == SLASH && byte_at(s, at + 1) == STAR { return { kind: BlockComment, len: block_comment(s, at, driver, escapes) } }
+  const text = quoted(s, at, driver, escapes).else_try(() => dollar_quoted(s, at, driver))
+  if text != None { return { kind: Fixed, len: text.or(1) } }
+  return number_at(s, at, before).else_try(() => name_at(s, at, driver)).or({ kind: Sign, len: sign_at(s, at, before, driver) })
+}
+/// mysql wants a space or a control character after `--`: `5--1` is code.
+fn starts_line_comment(s: String, at: Int, driver: Driver): Bool {
+  const two = s.byte(at) == DASH && byte_at(s, at + 1) == DASH
+  const next = byte_at(s, at + 2)
+  return if driver == Mysql { s.byte(at) == HASH || two && (next <= 32 || next == 127) } else { two }
+}
+fn line_comment(s: String, at: Int, driver: Driver): Int {
+  let end = at + run_of(s, at, c => c != NEWLINE && !(c == RETURN && driver == Postgres))
+  while end > at && is_space_byte(s.byte(end - 1)) { end -= 1 }
+  return end - at
+}
+fn block_comment(s: String, at: Int, driver: Driver, escapes: String): Int {
+  const end = s.slice_from(at + 2).index_of("*/").map(n => n + 4).or(s.len() - at)
+  if driver == Postgres { return comment_end(Postgres, s, at).or(s.len()) - at }
+  if code_comment(driver, s, at) == None { return end }
+  // What runs as code ends where its code does not hold another comment.
+  let i = at + 3
+  while i + 2 < at + end && !(s.byte(i) == SLASH && byte_at(s, i + 1) == STAR) { i += first_piece(s, i, Cut { kind: Space, text: "" }, driver, escapes).len }
+  return if i + 2 == at + end { end } else { s.len() - at }
+}
+/// A string or a quoted name, with its prefix (`E'…'`, `U&"…"`, `@'…'`).
+fn quoted(s: String, at: Int, driver: Driver, escapes: String): Int? {
+  const c = s.byte(at)
+  const next = byte_at(s, at + 1)
+  if c == 91 && driver == Sqlite { return Some(s.slice_from(at).index_of("]").map(n => n + 1).or(s.len() - at)) }
+  const prefix = if is_quote(c) { 0 } else if next == QUOTE && "eEnNxXbB".contains(ascii(c)) { 1 } else if (c == 117 || c == 85) && next == 38 && (byte_at(s, at + 2) == QUOTE || byte_at(s, at + 2) == DOUBLE_QUOTE) { 2 } else if driver == Mysql && c == 64 && is_quote(next) { 1 } else if driver == Mysql && c == 64 && next == 64 && byte_at(s, at + 2) == BACKTICK { 2 } else { return None }
+  const quote = s.byte(at + prefix)
+  const backslash = escapes.contains(ascii(quote)) || driver == Postgres && quote == QUOTE && (c == 101 || c == 69)
+  let i = at + prefix + 1
+  while i < s.len() {
+    const x = s.byte(i)
+    if backslash && x == BACKSLASH || x == quote && byte_at(s, i + 1) == quote { i += 2; continue }
+    if x != quote { i += 1; continue }
+    const more = if driver == Postgres && quote == QUOTE { goes_on(s, i + 1) } else { None }
+    if more == None { return Some(i + 1 - at) }
+    i += 1 + more.or(0)
+  }
+  return Some(s.len() - at)
+}
+fn is_quote(c: Int): Bool = c == QUOTE || c == DOUBLE_QUOTE || c == BACKTICK
+fn ascii(c: Int): String = if c >= 0 && c < 128 { c.char() } else { "\u{fffd}" }
+/// Two postgres strings are one when only white space with a line end, and line comments, are between them.
+fn goes_on(s: String, from: Int): Int? {
+  let i = from
+  let ended = false
+  while true {
+    const c = byte_at(s, i)
+    if c == QUOTE && ended { return Some(i + 1 - from) }
+    if c == DASH && byte_at(s, i + 1) == DASH { i += run_of(s, i, x => x != NEWLINE && x != RETURN) } else if is_space_byte(c) {
+      if c == NEWLINE || c == RETURN { ended = true }
+      i += 1
+    } else { return None }
+  }
+}
+/// `$$…$$` and `$tag$…$tag$` of postgres. `$1` is a parameter.
+fn dollar_quoted(s: String, at: Int, driver: Driver): Int? {
+  if driver != Postgres || s.byte(at) != DOLLAR { return None }
+  const tag = 2 + run_of(s, at + 1, c => is_name_byte(c) && c != DOLLAR)
+  if byte_at(s, at + tag - 1) != DOLLAR || is_digit(byte_at(s, at + 1)) { return None }
+  const open = s.slice(at, at + tag)
+  return Some(s.slice_from(at + tag).index_of(open).map(n => n + 2 * tag).or(s.len() - at))
+}
+/// `.5` is a number, and in `t.5` the point is a sign: `before` says which.
+fn number_at(s: String, at: Int, before: Cut): Length? {
+  const last = byte_at(before.text, before.text.len() - 1)
+  const of_a_name = is_name_byte(last) || last >= 0 && "\"`]).".contains(ascii(last))
+  const point = s.byte(at) == 46 && !of_a_name
+  const start = at + if point { 1 } else { 0 }
+  if !is_digit(byte_at(s, start)) { return None }
+  let end = start + run_of(s, start, c => is_digit(c))
+  if !point && byte_at(s, end) == 46 && byte_at(s, end + 1) != 46 { end += 1 + run_of(s, end + 1, c => is_digit(c)) }
+  const simple = end
+  const sign = byte_at(s, end + 1)
+  if (byte_at(s, end) == 101 || byte_at(s, end) == 69) && (sign == 43 || sign == DASH) && is_digit(byte_at(s, end + 2)) { end += 2 }
+  end += names_from(s, end)
+  return Some({ kind: if point || end > simple { Fixed } else { Word }, len: end - at })
+}
+/// A name, or a parameter with its sign (`:name`, `@name`, `@@name`, `?1`).
+fn name_at(s: String, at: Int, driver: Driver): Length? {
+  const c = s.byte(at)
+  const next = byte_at(s, at + 1)
+  let sign = 0
+  let len = 0
+  if driver == Postgres { len = names_from(s, at) } else if driver == Mysql && c == BACKSLASH && next == 78 { return Some({ kind: Fixed, len: 2 }) } else if c == 64 && next == 64 {
+    sign = 2
+    len = 2 + names_from(s, at + 2)
+  } else if driver == Mysql && c == 64 {
+    sign = 1
+    len = 1 + run_of(s, at + 1, x => is_name_byte(x) || x == 46)
+  } else if driver == Sqlite && (c == 64 || c == 58 || c == DOLLAR || c == HASH) {
+    sign = 1
+    len = sqlite_parameter(s, at)
+  } else if c == 64 || c == 58 || c == 63 {
+    sign = 1
+    len = 1 + names_from(s, at + 1)
+  } else { len = names_from(s, at) }
+  if len <= sign { return None }
+  const rest = s.slice(at + 1, at + len)
+  return Some({ kind: if sign == 2 || c >= 128 || !rest.matches("^[A-Za-z0-9_]*$") { Fixed } else { Word }, len })
+}
+/// sqlite takes the names of Tcl variables too: `$a::b(c)`.
+fn sqlite_parameter(s: String, at: Int): Int {
+  let len = 1
+  while true {
+    const c = byte_at(s, at + len)
+    if is_name_byte(c) { len += 1 } else if c == 58 && byte_at(s, at + len + 1) == 58 && is_name_byte(byte_at(s, at + len + 2)) { len += 2 } else {
+      if c != 40 || len == 1 { return len }
+      const index = run_of(s, at + len + 1, x => !is_space_byte(x) && x != 41)
+      return min(len + index + 2, s.len() - at)
+    }
+  }
+}
+fn sign_at(s: String, at: Int, before: Cut, driver: Driver): Int {
+  if driver == Postgres { const n = postgres_operator(s, at, before); if n > 0 { return n } }
+  const c = s.byte(at)
+  if driver == Mysql && (c == 60 || c == 62 || c == 61 || c == 33) {
+    // It takes two signs, or three after a `<`, also when they are no operator (`=!`).
+    const second = "<>=!".contains(ascii(byte_at(s, at + 1)))
+    if c == 60 && second && ">=!".contains(ascii(byte_at(s, at + 2))) { return 3 }
+    return if second { 2 } else { 1 }
+  }
+  for o in ["<=>", "->>", "->", "<<", ">>", "<=", ">=", "<>", "!=", "==", "||", "&&", ":=", "::"] { if has_at(s, at, o) { return o.len() } }
+  return 1
+}
+const OWN_SIGNS = "~!@#%^&|`?"
+/// postgres takes the longest row of signs that has no start of a comment. A `+` or `-` at its end is not a part of it, but
+/// for a row with one of the signs that standard SQL does not use.
+fn postgres_operator(s: String, at: Int, before: Cut): Int {
+  const c = s.byte(at)
+  const left = before.kind == Sign && before.text != ":=" && is_row_sign(byte_at(before.text, before.text.len() - 1))
+  if (c == 43 || c == DASH) && left { return 1 }
+  let end = at
+  while is_row_sign(byte_at(s, end)) && !(end > at && (has_at(s, end, "--") || has_at(s, end, "/*"))) { end += 1 }
+  const row = s.slice(at, end)
+  if row == "" || row.chars().any(x => OWN_SIGNS.contains(x)) { return row.len() }
+  return max(row.replace_match("[+-]+$", m => "").len(), 1)
+}
+fn is_row_sign(c: Int): Bool = c > 0 && "~!@#%^&|`?+-*/<>=".contains(ascii(c))
+
+test "pieces join to what was cut, and end where the server ends them" {
+  const texts = ["select a.b, 'x''y' -- hi \n from t", "SELECT $$a;b$$ || E'\\'' , 1.5e-3, a->>'b'", "select `a``b`, @@version # x\n, 5--1", "select [a b], $a::b(c), ?1 é", "/* a /* b */ c */ x"]
+  for t in texts { for d in [Postgres, Mysql, Sqlite] { expect cut_sql(t, d, "").map(c => c.text).join("") == t } }
+  expect cut_sql("a<-1", Postgres, "").map(c => c.text) == ["a", "<", "-", "1"]
+  expect cut_sql("$$a;b$$;", Postgres, "").map(c => c.text) == ["$$a;b$$", ";"]
+  expect cut_sql(r"'a\'b'", Mysql, "'").len() == 1
+  expect cut_sql("'a'\n'b'", Postgres, "").len() == 1
+  expect cut_sql("5--1", Mysql, "").len() == 4
+}

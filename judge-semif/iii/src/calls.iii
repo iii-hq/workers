@@ -1,0 +1,100 @@
+// The calls that are being answered: until when each one has time, and who may end it. The same file is in each
+// `judge-<provider>`.
+
+/// Why there is no answer.
+type Failing = { code: ErrorCode, http_status: U64?, provider_error: ProviderError?, retry_after_ms: U64? }
+enum Trouble { Stopped { failure: Failing } }
+fn failed(code: ErrorCode): Trouble = Stopped { failure: { code } }
+
+type Running = {
+  /// On the clock of `uptime`.
+  until: Int,
+  attempt_ms: Int?,
+  cancelled: Bool,
+  /// What went wrong first. The rest of it stops too.
+  why: Failing?,
+  attempts: Int,
+  /// Something was sent, and nobody said what it used.
+  unknown_usage: Bool,
+}
+resource Calls = memory<Running>() aside
+/// Which call goes by a caller and an id of theirs.
+resource Named = memory<String>() aside
+/// How often a wait looks whether its call still goes on.
+const LOOK = 100
+
+/// Until when a call has time: as long as it asks for, or up to the time that it names, whichever comes first.
+fn time_left(timeout_ms: Int, expires_at: U64?, most: Int): Int throws Trouble {
+  const left = expires_at.map(at => int(at) - now())
+  if left.map(l => l <= 0).or(false) { throw failed(Deadline) }
+  if timeout_ms < 1 || timeout_ms > most { throw failed(InvalidRequest) }
+  return min(left.or(timeout_ms), timeout_ms)
+}
+/// The name of a call, for who made it: nobody else can end it.
+fn call_name(caller: String?, id: String): String throws Trouble {
+  const who = caller.or("")
+  if who.trim() == "" || id.trim() == "" || id.len() > 512 || !id.matches(r"^[ -~]*$") { throw failed(InvalidRequest) }
+  return "${who.len()}:${who}/${id}"
+}
+/// Begins one. Two at once with one name are refused.
+fn begin(caller: String?, request_id: String?, left: Int, attempt_ms: Int?): { id: String, name: String? } throws Trouble {
+  const id = uuid()
+  const name = request_id ?> { Some(r) => Some(call_name(caller, r)), None => None }
+  name ?> {
+    Some(n) => {
+      if Named.get(n) != None { throw failed(InvalidRequest) }
+      Named.set(n, id)
+    }
+    None => {}
+  }
+  Calls.set(id, { until: uptime() + left, attempt_ms, cancelled: false, attempts: 0, unknown_usage: false })
+  return { id, name }
+}
+fn finish(c: { id: String, name: String? }) {
+  Calls.delete(c.id)
+  c.name ?> { Some(n) => { Named.delete(n) }, None => {} }
+}
+/// Asks a call to end. Its name stays taken until it has.
+fn cancel_named(caller: String?, request_id: String): Bool throws Trouble {
+  const id = Named.get(call_name(caller, request_id)) ?> { Some(id) => id, None => { return false } }
+  Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, cancelled: true }) }, None => { return false } }
+  return true
+}
+fn break_off(id: String, why: Failing) { Calls.get(id) ?> { Some(r) => { if r.why == None { Calls.set(id, Running { ..r, why: Some(why) }) } }, None => {} } }
+fn count_attempt(id: String) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, attempts: r.attempts + 1 }) }, None => {} } }
+fn lose_usage(id: String) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, unknown_usage: true }) }, None => {} } }
+/// The call, while it goes on.
+fn going(id: String): Running throws Trouble {
+  const r = Calls.get(id) ?> { Some(r) => r, None => throw failed(Cancelled) }
+  if r.cancelled || r.why != None { throw failed(Cancelled) }
+  if uptime() >= r.until { throw failed(Deadline) }
+  return r
+}
+/// Waits, and no longer than the call goes on.
+fn pause(id: String, ms: Int) throws Trouble {
+  const until = uptime() + ms
+  while uptime() < until {
+    going(id)
+    sleep(max(min(until - uptime(), LOOK), 1))
+  }
+  going(id)
+}
+
+test "only who made a call can end it, and its name is free when it is over" {
+  const c = begin(Some("a"), Some("run"), 1000, None)
+  expect begin(Some("a"), Some("run"), 1000, None) throws Stopped
+  expect cancel_named(Some("b"), "run") == false
+  expect cancel_named(Some("a"), "run") == true
+  expect going(c.id) throws Stopped
+  expect begin(Some("a"), Some("run"), 1000, None) throws Stopped
+  finish(c)
+  expect cancel_named(Some("a"), "run") == false
+  finish(begin(Some("a"), Some("run"), 1000, None))
+  expect cancel_named(None, "run") throws Stopped
+}
+test "a call has the shorter of its two times" {
+  expect time_left(1000, None, 5000) == 1000
+  const left = time_left(1000, Some(u64(now() + 300)), 5000)
+  expect left > 200 && left <= 300
+  expect time_left(6000, None, 5000) throws Stopped
+}

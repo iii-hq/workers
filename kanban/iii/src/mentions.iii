@@ -1,0 +1,224 @@
+// Chat mentions of tickets, projects and milestones: `@kanban(id="<uuid>")`, `@kanban-project(..)`, `@kanban-milestone(..)`.
+// The search function of each feeds the menu of the composer, and its get function turns one id into the pill, the preview
+// card and one line for the agent. The get function says in its metadata what it provides.
+
+const EXCERPT_CHARS = 280
+const NEXT_STEP = "Next milestone"
+
+type SearchContext = { session_id: String?, working_dir: String? }
+type MentionItem = { id: String, label: String, hint: String?, description: String?, icon: String?, color: String? }
+type MentionList = { items: MentionItem[] }
+type MentionField = { label: String, value: String, tone: String? }
+/// The page of the console that shows it.
+type MentionOpen = { page: String, context: Json? }
+type MentionView = {
+  id: String,
+  label: String,
+  hint: String?,
+  description: String?,
+  icon: String?,
+  color: String?,
+  fields: MentionField[],
+  open: MentionOpen?,
+  summary: String?,
+  data: Json?,
+  updated_at: String?,
+}
+fn field(label: String, value: String, tone: String? = None): MentionField = { label, value, tone }
+fn some_field(label: String, value: String?): MentionField[] = value.filter(v => !v.is_empty()) ?> { Some(v) => [field(label, v)], None => [] }
+fn how_many(limit: Int?): Int = max(1, min(limit.or(8), 50))
+
+/// How well a title or a name answers a query in small letters, the less the better: it starts with it, each word of the
+/// query starts one of its words, or it is somewhere in it. None when it does not.
+fn name_tier(name: String, query: String): Int? {
+  const title = name.lower()
+  if title.starts_with(query) { return Some(2) }
+  const words = title.split_match(r"[^\p{L}\p{N}]+")
+  const terms = query.words()
+  if !terms.is_empty() && terms.all(t => words.any(w => w.starts_with(t))) { return Some(3) }
+  return if title.contains(query) { Some(4) } else { None }
+}
+/// Keys win (`KAN-12`, `kan-1`, `12`, `#12`), then the title, then the description and the labels.
+fn ticket_tier(t: Ticket, query: String): Int? {
+  if query.is_empty() { return Some(0) }
+  const key = t.key.lower()
+  const number = if key.contains("-") { key.split("-").last().or("") } else { "" }
+  const digits = if query.starts_with("#") { query.slice(1, query.len()) } else { query }
+  const is_number = digits.matches("^[0-9]+$")
+  if key == query || (is_number && number == digits) { return Some(0) }
+  if key.starts_with(query) || (is_number && number.starts_with(digits)) { return Some(1) }
+  const by_title = name_tier(t.title, query)
+  if by_title != None { return by_title }
+  return if t.labels.any(l => l.lower().contains(query)) || t.description.lower().contains(query) { Some(5) } else { None }
+}
+/// Its name first, then any of the texts beside it.
+fn tier(name: String, beside: String[], query: String): Int? {
+  if query.is_empty() { return Some(0) }
+  const by_name = name_tier(name, query)
+  return if by_name != None { by_name } else if beside.any(t => t.lower().contains(query)) { Some(99) } else { None }
+}
+
+fn label_of(s: Settings, status: String): String = s.columns.find(c => c.id == status).map(c => c.label).or(status)
+fn ticket_color(t: Ticket): String = if !t.is_live() { "neutral" } else { t.priority ?> { "urgent" => "rose", "high" => "amber", "low" => "neutral", _ => "blue" } }
+fn priority_tone(priority: String): String = priority ?> { "urgent" => "danger", "high" => "warning", _ => "neutral" }
+fn assigned_to(t: Ticket): String? = t.assignee.filter(a => !a.is_empty())
+/// A name as the agent's line has it: in quotes, on one line, so nothing in it reads as another part of the line.
+fn quoted(name: String): String = json_of(name_line(name)).text()
+
+/// Search live tickets for the chat @kanban mention menu, by key (KAN-12, 12) or title words; best match first.
+export fn mention_search as "mention::search"(query: String = "", limit: Int?, context: SearchContext?): MentionList metadata { internal: true, trace_hidden: true } {
+  const s = settings()
+  const wanted = query.trim().lower()
+  const hits = board()?.tickets.values().filter(t => t.is_live()).map(t => ticket_tier(t, wanted).map(tier => { tier, t })).compact()
+  const best = newest_first(hits.sorted_by(h => h.t.key), h => h.t.updated_at).sorted_by(h => h.tier).take(how_many(limit)).map(h => h.t)
+  return { items: best.map(t => MentionItem { id: t.id, label: t.title, hint: t.key, description: [label_of(s, t.status), t.priority].concat(as_list(t.assigned_to())).join(" · "), color: ticket_color(t) }) }
+}
+/// Resolve a @kanban(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the kanban mention provider.
+export fn mention_get as "mention::get"(id: String): MentionView? metadata {
+  internal: true,
+  trace_hidden: true,
+  mention: { v: 1, name: "kanban", label: "Tickets", description: "A kanban ticket, by uuid or human key (KAN-12)", icon: "ticket", color: "blue", search: "kanban::mention::search", details: { function_id: "kanban::ticket::get", id_field: "id" } },
+} {
+  const b = board()?
+  return b.find_ticket(id).map(t => ticket_mention(b, t, settings()))
+}
+/// The parent's key, and the names of the project and the release.
+fn relation_fields(b: Board, t: Ticket): MentionField[] {
+  const parent = t.parent_id.then(id => b.tickets.get(id)).map(p => p.key)
+  const project = t.project_id.then(id => b.projects.get(id)).map(p => p.name)
+  const release = t.release_id.then(id => b.releases.get(id)).map(r => r.name)
+  return some_field("Parent", parent).concat(some_field("Project", project)).concat(some_field("Release", release))
+}
+fn ticket_mention(b: Board, t: Ticket, s: Settings): MentionView {
+  const status = label_of(s, t.status)
+  const labels = t.labels.join(", ")
+  const comments = if t.comments.is_empty() { None } else { Some("${t.comments.len()}") }
+  const deleted = if t.is_live() { [] } else { [field("Deleted", "yes", "danger")] }
+  const fields = [field("Status", status), field("Priority", t.priority, priority_tone(t.priority))].concat(some_field("Assignee", t.assigned_to()))
+  return MentionView {
+    id: t.id,
+    label: t.title,
+    hint: t.key,
+    description: status,
+    icon: "ticket",
+    color: ticket_color(t),
+    fields: fields.concat(relation_fields(b, t)).concat(some_field("Labels", labels)).concat(some_field("Comments", comments)).concat(deleted),
+    open: MentionOpen { page: "kanban-ticket", context: { id: t.key } },
+    summary: ticket_line(b, t, s),
+    data: json_of(b.summary(t, s.stages)).and("description", cut(t.description, EXCERPT_CHARS)),
+    updated_at: b.changed_at(t),
+  }
+}
+fn ticket_line(b: Board, t: Ticket, s: Settings): String {
+  // A key is the worker's own; a project's or a release's name is somebody's words.
+  const relations = b.relation_fields(t).map(f => "${f.label.lower()}: ${if f.label == "Parent" { f.value } else { quoted(f.value) }}")
+  const parts = ["Kanban ticket ${t.key} ${quoted(t.title)}", "status: ${label_of(s, t.status)}", "priority: ${t.priority}", t.assigned_to().map(a => "assignee: ${a}").or("unassigned")].concat(relations)
+  const rest = [if t.labels.is_empty() { "" } else { "labels: ${t.labels.join(", ")}" }, if t.comments.is_empty() { "" } else { "${t.comments.len()} comment(s)" }, if t.is_live() { "" } else { "deleted" }]
+  return name_line(parts.concat(rest.filter(r => !r.is_empty())).join(" · "))
+}
+
+fn project_color(p: Project?): String = p.then(p => p.color).or("blue")
+fn project_line(v: ProjectView): String = "${if v.status == ProjectStatus.Archived { "archived · " } else { "" }}${v.done} of ${v.total} done"
+fn question_fields(open: Int): MentionField[] = if open > 0 { [field("Open questions", "${open}", "warning")] } else { [] }
+/// `label: value` for each field, as the agent's line has them. The field `named` has another name in it, and says `words`.
+fn mention_line(what: String, name: String, fields: MentionField[], named: String, words: String): String = name_line(["Kanban ${what} ${quoted(name)}"].concat(fields.map(f => "${f.label.lower()}: ${if f.label == named { words } else { f.value }}")).join(" · "))
+fn with_day(m: Milestone, name: String): String = m.target_at.map(d => "${name}, due ${d}").or(name)
+
+/// Search the projects that are not archived for the chat @kanban-project mention menu, by name; best match first.
+export fn mention_project_search as "mention::project::search"(query: String = "", limit: Int?, context: SearchContext?): MentionList metadata { internal: true, trace_hidden: true } {
+  const b = board()?
+  const s = settings()
+  const wanted = query.trim().lower()
+  const hits = active_projects(b).map(p => tier(p.name, [p.description], wanted).map(tier => { tier, p })).compact()
+  const best = newest_first(hits.sorted_by(h => h.p.name), h => h.p.updated_at).sorted_by(h => h.tier).take(how_many(limit)).map(h => h.p)
+  return { items: best.map(p => MentionItem { id: p.id, label: p.name, description: project_line(b.project_view(p, s)), color: project_color(p) }) }
+}
+/// Resolve a @kanban-project(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the kanban-project mention provider.
+export fn mention_project_get as "mention::project::get"(id: String): MentionView? metadata {
+  internal: true,
+  trace_hidden: true,
+  mention: { v: 1, name: "kanban-project", label: "Projects", description: "A kanban project, by uuid or name", icon: "folder", color: "blue", search: "kanban::mention::project::search", details: { function_id: "kanban::overview::get", id_field: "project" } },
+} {
+  const b = board()?
+  const p = b.find_project(id)?
+  const v = b.project_view(p, settings())
+  const next = b.milestones_of(p.id).find(m => m.completed_at == None)
+  const fields = [field("Status", if v.status == ProjectStatus.Archived { "archived" } else { "active" }), field("Done", "${v.done} of ${v.total}")]
+    .concat(some_field(NEXT_STEP, next.map(m => with_day(m, m.name)))).concat(question_fields(v.open_questions))
+  return Some(MentionView {
+    id: p.id,
+    label: p.name,
+    description: project_line(v),
+    icon: "folder",
+    color: project_color(p),
+    fields,
+    open: MentionOpen { page: "kanban-projects", context: { id: p.id } },
+    summary: mention_line("project", p.name, fields, NEXT_STEP, next.map(m => with_day(m, quoted(m.name))).or("")),
+    updated_at: p.updated_at,
+  })
+}
+
+/// Milestones of the projects that are not archived, by project name, then in their order.
+fn all_milestones(b: Board, project_id: String?, completed: Bool): Milestone[] {
+  const projects = b.projects.values().filter(p => project_id ?> { Some(id) => p.id == id, None => p.archived_at == None }).sorted_by(p => natural(p.name))
+  return projects.flat_map(p => b.milestones_of(p.id)).filter(m => completed || m.completed_at == None)
+}
+type StepHit = { tier: Int, completed: Int, day: String }
+/// Search milestones for the chat @kanban-milestone mention menu, by their name or their project's; best match first, open ones before completed ones.
+export fn mention_milestone_search as "mention::milestone::search"(query: String = "", limit: Int?, context: SearchContext?): MentionList metadata { internal: true, trace_hidden: true } {
+  const b = board()?
+  const wanted = query.trim().lower()
+  const hits = all_milestones(b, None, true).map(m => tier(m.name, [b.project_name(m.project_id), m.description], wanted).map(tier => { m, place: StepHit { tier, completed: if m.completed_at != None { 1 } else { 0 }, day: m.target_at.or("~") } })).compact()
+  const best = hits.sorted_by(h => h.place).take(how_many(limit)).map(h => h.m)
+  return { items: best.map(m => MentionItem {
+    id: m.id,
+    label: m.name,
+    hint: b.project_name(m.project_id),
+    description: if m.completed_at != None { "completed" } else { m.target_at.map(d => "due ${d}").or("no date") },
+    color: project_color(b.projects.get(m.project_id)),
+  }) }
+}
+fn state_words(s: MilestoneState): String = s ?> { Planned => "planned", Active => "active", Ready => "ready to complete", Completed => "completed" }
+/// Resolve a @kanban-milestone(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the kanban-milestone mention provider.
+export fn mention_milestone_get as "mention::milestone::get"(id: String): MentionView? metadata {
+  internal: true,
+  trace_hidden: true,
+  mention: { v: 1, name: "kanban-milestone", label: "Milestones", description: "A milestone of a kanban project, by uuid", icon: "calendar", color: "blue", search: "kanban::mention::milestone::search", details: { function_id: "kanban::milestone::get", id_field: "milestone" } },
+} {
+  const b = board()?
+  const m = milestone_of_mention(b, id)?
+  const v = milestone_view(m, b.members(m.id), settings().stages)
+  const p = b.projects.get(m.project_id)
+  const deleted = if m.deleted_at == None { [] } else { [field("Deleted", "yes", "danger")] }
+  const fields = some_field("Project", p.map(p => p.name)).concat([field("State", state_words(v.state)), field("Done", "${v.counts.done} of ${v.counts.total}")])
+    .concat(some_field("Due", m.target_at)).concat(question_fields(v.open_questions)).concat(deleted)
+  return Some(MentionView {
+    id: m.id,
+    label: m.name,
+    hint: p.map(p => p.name),
+    description: state_words(v.state),
+    icon: "calendar",
+    color: if m.deleted_at != None { "neutral" } else { project_color(p) },
+    fields,
+    open: MentionOpen { page: "kanban-projects", context: { id: m.project_id } },
+    summary: mention_line("milestone", m.name, fields, "Project", p.map(p => quoted(p.name)).or("")),
+    updated_at: m.updated_at,
+  })
+}
+/// By its id, deleted or not, or by a name that only one has.
+fn milestone_of_mention(b: Board, reference: String): Milestone? {
+  const by_id = b.milestones.get(reference.trim())
+  if by_id != None { return by_id }
+  return find_milestone(b, reference, None) ?> { Ok(m) => Some(m), Err(e) => None }
+}
+
+test "a search finds a key before a title, and a title before a label" {
+  const t = Ticket { ..card("KAN-12", "p"), title: "Sign the payload", labels: ["crypto"] }
+  expect ticket_tier(t, "#12") == Some(0)
+  expect ticket_tier(t, "kan-1") == Some(1)
+  expect ticket_tier(t, "sign") == Some(2)
+  expect ticket_tier(t, "pay si") == Some(3)
+  expect ticket_tier(t, "load") == Some(4)
+  expect ticket_tier(t, "crypt") == Some(5)
+  expect ticket_tier(t, "zebra") == None
+}

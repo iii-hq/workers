@@ -1,0 +1,85 @@
+// `team.json` and `servers.json`: only this user reads them, one write at a time changes them, and one that does not read is
+// an error and never overwritten. Who writes has the turn `team` or `servers` from the read to the write.
+resource Data = folder(setting "data_path", "data/identity")
+const ONLY_ME = 384
+
+fn team_file(): File = Data.at("team.json")
+fn servers_file(): File = Data.at("servers.json")
+
+fn stored_in(f: File): Json? throws IdentityError {
+  const raw = f.read() ?> { Ok(b) => b, Err(NoFile { path }) => { return None }, Err(e) => throw Failed { why: "cannot read ${f.path}: ${e.code}" } }
+  return raw.text().then(t => json_in(t)) ?> { Some(j) => Some(j), None => throw Failed { why: "${f.path} is not valid JSON" } }
+}
+fn keep(f: File, j: Json) throws IdentityError {
+  f.folder().make_folder() ?> { Ok(_) => {}, Err(e) => throw Failed { why: "cannot write ${f.path}: ${e.code}" } }
+  f.write(spread(j.text()).bytes(), ONLY_ME) ?> { Ok(_) => {}, Err(e) => throw Failed { why: "cannot write ${f.path}: ${e.code}" } }
+}
+
+/// The team's file does not work. What is wrong with it is for the log here: who asks may be on another machine.
+fn not_kept(why: String): IdentityError {
+  log.error("identity cannot read or keep who is on the team", { why })
+  return Unavailable { why: "the team's engine cannot read or keep who is on the team; the log of its identity worker says why" }
+}
+fn team_now(): Team throws IdentityError {
+  const f = team_file()
+  const j = stored_in(f) ?> { Ok(Some(j)) => j, Ok(None) => { return no_team() }, Err(e) => throw not_kept(e.message) }
+  return j.read<Team>() ?> { Some(t) => t, None => throw not_kept("${f.path} is not valid") }
+}
+fn save_team(was: Team, t: Team) throws IdentityError {
+  if t == was { return }
+  // The other worker writes `null` where there is no team.
+  const j: Json = t
+  keep(team_file(), j.over({ host: null, url: null })) ?> { Ok(_) => {}, Err(e) => throw not_kept(e.message) }
+}
+
+/// A team this machine joined.
+type Server = {
+  /// `host[:port]`: what `identity::token` and `identity::leave` take.
+  server: String,
+  /// The engine address a worker connects to.
+  url: String,
+  /// What the team calls the person of this machine.
+  name: String,
+  /// What the team calls the person of the machine it is on.
+  host: String??,
+  /// `invite`, or the provider of the account this machine comes with.
+  provider: String,
+  joined_at: String,
+  ..
+}
+/// As it is stored: with the secret that holds this machine's token.
+type Joined = { server: String, url: String, name: String, host: String??, provider: String, joined_at: String, secret: String?, .. }
+type Servers = { servers: Joined[], .. }
+/// A server without where its token is kept.
+fn shown(s: Joined): Server = { server: s.server, url: s.url, name: s.name, host: nullable(s.host.or(None)), provider: s.provider, joined_at: s.joined_at }
+
+fn servers_now(): Joined[] throws IdentityError {
+  const j = stored_in(servers_file())? ?> { Some(j) => j, None => { return [] } }
+  return j.read<Servers>() ?> { Some(s) => s.servers, None => throw Failed { why: "${servers_file().path} is not valid" } }
+}
+fn save_servers(was: Joined[], next: Joined[]) throws IdentityError {
+  if next == was { return }
+  const j: Json = Servers { servers: next }
+  keep(servers_file(), j)
+}
+/// By `host[:port]` or address.
+fn server_in(all: Joined[], server: String): Joined throws IdentityError {
+  const wanted = host_of(server.trim())
+  return all.find(s => s.server == wanted) ?> { Some(s) => s, None => throw NotJoined { why: "this machine is not on the team of ${wanted}; join it with an invite (identity::join)" } }
+}
+
+/// The layout of the files: each field on a line of its own, two blanks deeper for each level.
+fn spread(compact: String): String {
+  let out: String[] = []
+  let depth = 0
+  for m in compact.match_all("\"(?:[^\"\\\\]|\\\\.)*\"|\\{\\}|\\[\\]|[^\"{}\\[\\],:]+|[{}\\[\\],:]") {
+    if m.text == "{" || m.text == "[" {
+      depth += 1
+      out.push("${m.text}\n${"  ".repeat(depth)}")
+    } else if m.text == "}" || m.text == "]" {
+      depth -= 1
+      out.push("\n${"  ".repeat(depth)}${m.text}")
+    } else if m.text == "," { out.push(",\n${"  ".repeat(depth)}") } else { out.push(if m.text == ":" { ": " } else { m.text }) }
+  }
+  return out.join("")
+}

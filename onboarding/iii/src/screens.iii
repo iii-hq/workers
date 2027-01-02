@@ -1,0 +1,17 @@
+// The page of the tour. It is built from `ui/` and goes into the program.
+
+const PAGE = embed("dist/page.js")
+const STYLES = embed("dist/styles.css")
+
+enum ScreenError { UnknownAsset "invocation_failed" { path: String } says "unknown ui asset: ${path}" }
+
+/// Serve the injectable learn-iii console page assets.
+export fn ui_content as "ui-content"(path: String): { content: String, content_type: String } metadata { internal: true } {
+  return path ?> {
+    "learn-iii/page.js" => { content: PAGE, content_type: "text/javascript" }
+    "learn-iii/styles.css" => { content: STYLES, content_type: "text/css" }
+    _ => throw UnknownAsset { path }
+  }
+}
+ade::ui::asset { kind: "script", path: "learn-iii/page.js" } ~> ui_content
+ade::ui::asset { kind: "style", path: "learn-iii/styles.css" } ~> ui_content

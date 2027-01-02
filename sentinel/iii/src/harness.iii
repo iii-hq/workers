@@ -1,0 +1,103 @@
+// The harness and the chats, as an investigation uses them. What is recorded lives in this worker's store, so a harness that is slow or
+// away costs the conversation and never the data. Only `harness::send` changes what is recorded: one that never began has failed.
+
+fn ask_mesh(function_id: String, args: Json): Json throws Refusal =
+  call(function_id, args) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer(function_id, e.code, e.message) }
+/// None when nobody has the function, or it fails.
+fn ask_if_there(function_id: String, args: Json): Json? = is_there(function_id) ?> {
+  Ok(yes) => if yes { ask_mesh(function_id, args) ?> { Ok(v) => Some(v), Err(_) => None } } else { None }
+  Err(_) => None
+}
+
+/// Whether the harness holds a chat to its own folder and to the functions it began with, whatever its settings are. An older one doesn't
+/// say, and that is a no. Without it an investigation gets no code to read: `coder::*` would reach every folder that is open here.
+fn holds_to_a_folder(): Bool = ask_mesh("harness::filesystem::info", {}) ?> {
+  Ok(info) => info.get("session_boundary").then(b => b.bool()).or(false)
+  Err(e) => { log.warn("could not ask the harness how it scopes a session", { error: e.message }); false }
+}
+/// A refused grant costs the agent its source, and not the investigation.
+fn grant_checkout(session_id: String, root: String) {
+  if root == "" { return }
+  ask_mesh("harness::filesystem::grant", { session_id, root }) ?> { Ok(_) => {}, Err(e) => log.warn("could not grant the investigation its checkout", { session_id, root, error: e.message }) }
+}
+/// The id of the turn that began.
+fn send_turn(request: Json): String throws Refusal {
+  const answer = ask_mesh("harness::send", request)?
+  if answer.get("accepted").then(a => a.bool()) == Some(false) { throw HarnessUnavailable { why: "harness::send refused the investigation turn" } }
+  return word_of(answer, "turn_id") ?> { Some(t) => t, None => throw HarnessUnavailable { why: "harness::send answered without a turn id" } }
+}
+/// What a turn looked like when the harness was asked. One that observes goes on by itself later, so it isn't over.
+type TurnState = { status: String, observing: Bool, error: String? }
+fn in_flight(t: TurnState): Bool = t.observing || t.status == "running" || t.status == "awaiting_functions"
+/// None when the harness never heard of the chat.
+fn turn_state(session_id: String): TurnState? throws Refusal {
+  const s = ask_mesh("harness::status", { session_id, verbose: true })?
+  if s == null { return None }
+  return Some({ status: word_of(s, "status").or("unknown"), observing: ["observing", "expects_wake"].any(k => s.get(k).then(b => b.bool()).or(false)), error: word_of(s, "result_error") })
+}
+fn stop_turn(session_id: String) throws Refusal { ask_mesh("harness::stop", { session_id, quiet_deadlines: true })? }
+/// What it cost, after the fact. Nothing depends on it.
+type TurnCost = { turns: Int?, duration_ms: Int?, cost_usd: Float? }
+fn turn_cost(session_id: String): TurnCost {
+  const m = ask_mesh("harness::metrics", { root_session_id: session_id }) ?> { Ok(m) => m, Err(_) => { return {} } }
+  return { turns: first_json(m, "turns", "turn_count").then(x => x.int()).filter(n => n >= 0), duration_ms: first_json(m, "duration_ms", "wall_ms").then(x => x.int()), cost_usd: first_json(m, "cost_usd", "total_cost_usd").then(x => x.float()) }
+}
+fn first_json(j: Json, a: String, b: String): Json? = j.get(a) ?> { Some(v) => Some(v), None => j.get(b) }
+/// The chats in which approval-gate holds a call until somebody answers. None without it.
+fn waiting_for_somebody(): String[] = ask_if_there("approval::list-pending", { limit: 500 }).map(a => items_of(a, "pending").map(p => word_of(p, "session_id")).compact()).or([])
+
+/// An investigation is never the person's own chat: their list leaves out what is `automation`.
+fn ensure_chat(session_id: String, title: String, metadata: Json) throws Refusal { ask_mesh("session::ensure", { session_id, title, kind: "automation", metadata })? }
+/// A message of the user's, and no entry of its own kind: that would never reach the model, and the evidence is what the chat is for.
+fn append_to_chat(session_id: String, entry_id: String, text: String, origin: Json) throws Refusal {
+  ask_mesh("session::append", { session_id, message: { role: "user", content: [{ type: "text", text }], timestamp: now() }, entry_id, origin })?
+}
+
+// What a turn of an investigation may do. No approval-gate stands between, so these lists are all there is. The agent reads text of an
+// error that a stranger may have written, so what it may do is what that text could talk it into. Nothing here takes an address, or a name
+// that can hold one: no `web::*`, and no GitHub read with a `repo` or an `owner`, which `gh` also reads as `HOST/OWNER/REPO`.
+const CODER = ["coder::info", "coder::read-file", "coder::search", "coder::list-folder", "coder::tree"]
+const ALLOWED = [
+  "engine::functions::info", "engine::functions::list", "sentinel::evidence::get", "sentinel::trace::get", "sentinel::logs::list", "sentinel::diagnosis::record", "sentinel::diagnosis::note",
+  "github::search::code", "github::search::issues", "github::search::prs", "github::search::repos",
+]
+const ALLOWED_JOINT = ["sentinel::diagnosis::record", "sentinel::source::read"]
+/// Denied wins over allowed, so a function that this worker gets later is refused until somebody decides. What an earlier investigation
+/// found is denied too: to read it would tie the second opinion to the first.
+const DENIED = [
+  "sentinel::source::read", "shell::*", "state::*", "queue::*", "worktree::*", "harness::*", "configuration::*", "storage::*", "database::*", "engine::traces::*", "engine::logs::*", "web::*", "session::*",
+  "router::*", "sentinel::groups::*", "sentinel::investigate", "sentinel::investigate::models", "sentinel::investigate_many", "sentinel::investigations::*", "sentinel::on-*", "sentinel::ingest", "sentinel::status",
+  "sentinel::occurrences::list", "sentinel::diagnoses::list",
+]
+type Opening = {
+  session_id: String, message: String, model: String, provider: String?, idempotency_key: String, title: String, metadata: Json,
+  /// The harness holds the chat to one folder and to these functions.
+  held: Bool,
+  /// The one folder that it may read.
+  checkout: String?,
+  system_prompt: String, allow: String[], deny: String[],
+}
+fn allowed_for(held: Bool, checkout: String?): String[] = if held && checkout.is_some() { CODER.concat(ALLOWED) } else { ALLOWED }
+/// The first message of a turn. There is no `options.output`: then every message of the agent would be JSON, also to the person who
+/// watches. `held_to_reads` lets an app say that this chat only reads, and names the chat, since a copy of it is held to nothing.
+fn opening_of(o: Opening): Json {
+  const mark: Json = if o.held { { held_to_reads: o.session_id } } else { empty() }
+  const scope: Json = if !o.held { empty() } else { o.checkout ?> { Some(root) => { fs_scope: { boundary: "workspace", root } }, None => { fs_scope: { boundary: "workspace" } } } }
+  return {
+    session_id: o.session_id, message: o.message, model: o.model, provider: text_or_null(o.provider), idempotency_key: o.idempotency_key,
+    session: { title: o.title, kind: "automation", metadata: mark.over(o.metadata) },
+    options: { system_prompt: o.system_prompt, system_prompt_strategy: "override", functions: { allow: o.allow, deny: o.deny, expose: "agent_call" }, metadata: scope },
+  }
+}
+fn empty(): Json { const none: Map<String, Json> = map(); return none }
+
+test "an agent reads code only where the harness holds it to a folder" {
+  expect !allowed_for(false, Some("/a")).any(f => f.starts_with("coder::")) && !allowed_for(true, None).any(f => f.starts_with("coder::")) && allowed_for(true, Some("/a")).contains("coder::read-file")
+  const o = Opening { session_id: "s", message: "m", model: "x", idempotency_key: "k", title: "t", metadata: { sentinel: true }, held: true, checkout: Some("/a"), system_prompt: "p", allow: ["a"], deny: ["b"] }
+  const open = opening_of(o)
+  expect open.get("options").then(x => x.get("metadata")) == Some({ fs_scope: { boundary: "workspace", root: "/a" } })
+  expect open.get("session").then(x => x.get("metadata")) == Some({ sentinel: true, held_to_reads: "s" })
+  const free = opening_of({ ..o, held: false })
+  expect free.get("options").then(x => x.get("metadata")) == Some(empty())
+  expect ALLOWED.all(f => !f.starts_with("web::") && !f.starts_with("github::") || f.starts_with("github::search::"))
+}

@@ -1,0 +1,179 @@
+// The webhooks as others call them: watching a pull request, and hearing of it.
+
+/// Watch a PR via authenticated webhooks until merged/closed; expires_at must be in the future within webhooks.max_watch_days (default 30, the tunnel lease cap). Refuses with the fix list when a webhook prerequisite is missing (see github::setup::webhooks-status).
+export fn pr_watch as "pr::watch"(
+  repo: String?,
+  number: U64?,
+  /// Omitted means all four categories; empty means lifecycle notifications only.
+  events: Category[]?,
+  /// Required absolute RFC3339 expiry; leases never outlive this deadline.
+  expires_at: String,
+  /// HTTPS github.com/owner/repo/pull/number, exclusive with repo + number.
+  pr_url: String?,
+  stop_on: StopOn?,
+  /// Stable caller-selected identifier. Observe github::pr::on-event before calling watch.
+  watch_id: String,
+): WatchResponse metadata { title: "Watch a pull request until it ends" } throws GhError = watch_checked({ watch_id, pr_url, repo, number, events, stop_on, expires_at }) ?> { Ok(r) => r, Err(e) => throw handler_error(e.message) }
+
+fn watch_checked(a: WatchAsk): WatchResponse throws HookFailure {
+  // What is surely missing is said at once, with how to get it.
+  if is_open() { require_setup() }
+  return watch_pull(a)
+}
+
+/// Stop a watch and clean up owned resources. Use confirm_hook_removed only after an admin verifies removal of the blocked repository hook.
+export fn pr_unwatch as "pr::unwatch"(
+  /// Supply the exact hook ID only after a repository admin verifies removal. Resolves blocked cleanup locally for all pending watches on this repository.
+  confirm_hook_removed: U64?,
+  /// Identifier returned by/used with watch.
+  watch_id: String,
+): WatchResponse metadata { title: "Stop watching a pull request" } throws GhError = unwatch_pull(watch_id, confirm_hook_removed.map(n => int(n))) ?> { Ok(r) => r, Err(e) => throw handler_error(e.message) }
+
+/// Read persisted snapshot and health without secrets or polling GitHub.
+export fn pr_watch_status as "pr::watch-status"(
+  /// Identifier returned by/used with watch.
+  watch_id: String,
+): WatchResponse metadata { title: "See how a watch is going" } throws GhError = status_of(watch_id) ?> { Ok(r) => r, Err(e) => throw handler_error(e.message) }
+
+/// Read a retained full webhook event by id without polling GitHub; seven-day bounded retention.
+export fn pr_event_detail as "pr::event-detail"(
+  /// Full normalized event id received in a notification, retained for seven days (bounded).
+  event_id: String,
+): PrEvent metadata { title: "Read one event in full" } throws GhError = event_at(event_id) ?> { Ok(r) => r, Err(e) => throw handler_error(e.message) }
+
+fn event_at(id: String): PrEvent throws HookFailure = data().event_history.get(id) ?> { Some(e) => e.event, None => throw NoWatch }
+
+/// Manually reconcile watches and request bounded redelivery of failed owned-hook deliveries.
+export fn pr_recover as "pr::recover"(
+  /// Optional repository; omitted recovers all managed repositories.
+  repo: String?,
+): OperationResponse metadata { title: "Ask again for events that were missed" } throws GhError = recover_all(repo, true) ?> { Ok(r) => r, Err(e) => throw handler_error(e.message) }
+
+/// Internal tunnel change acceptance; queues authoritative lifecycle reconciliation.
+export fn webhooks_tunnel_changed as "webhooks::tunnel-changed"(function_id: String?, output: TunnelSnapshot?, ..): OperationResponse metadata { title: "Follow a change of the tunnel" } throws GhError {
+  const t = output ?> { Some(t) => t, None => throw handler_error("observed call of ${function_id.or("")} carried no tunnel snapshot") }
+  const r = tunnel_changed(t) ?> { Ok(r) => r, Err(e) => throw handler_error(e.message) }
+  // It is on the disk: what fails from here on is tried again.
+  drain("tunnel lifecycle job retained for retry") with { wait: false }
+  return r
+}
+/// Internal bounded cleanup, expiry and outbox recovery; never polls PRs.
+export fn webhooks_maintain as "webhooks::maintain"(function_id: String?, ..): OperationResponse metadata { title: "Clean up old watches and events" } throws GhError {
+  const r = maintain_once() ?> { Ok(r) => r, Err(e) => throw handler_error(e.message) }
+  reconcile_subscribers() ?> { Ok(_) => {}, Err(e) => { log.warn("subscriber reconciliation skipped", { error: e.message }) } }
+  return r
+}
+fn maintain_once(): OperationResponse throws HookFailure {
+  using o = operation() then o.give()
+  return maintain_all()
+}
+
+// ── who hears
+
+/// Durable PR lifecycle, comment, review and per-entity CI notifications. Observe it with args { notifications?, watch_id?, repo?, number?, categories? } before calling github::pr::watch, then read one snapshot after watch. Each notification goes to one observer: its target receives the payload (the full event, or a compact event or digest per its notification policy) and its result acks it; an error retries the delivery. Only the github worker calls it.
+export event on_event as "pr::on-event"(
+  event_id: String, watch_id: String, repo: String, number: Int, category: Category, kind: String, final_event: Bool,
+  entity: String?, attempt: Int?, snapshot: Snapshot?, detail: EventDetail?,
+  head_sha: String??, failures: CiFailure[]?, omitted_failures: Int?, selected_checks: Int?, body_truncated: Bool?, items: DigestItem[]?, omitted_items: Int?,
+) for (
+  /// Omitted inherits webhooks.notifications; profile=all explicitly keeps the legacy stream.
+  notifications: NotificationPolicy?,
+  watch_id: String?,
+  repo: String?,
+  number: U64?,
+  categories: Category[]?,
+) if false
+joins (id, asked) => {
+  add_subscriber(id, { notifications: asked.notifications, watch_id: asked.watch_id, repo: asked.repo, number: asked.number, categories: asked.categories })
+}
+leaves (id, asked) => { remove_subscriber(id) } metadata { title: "Something happened in a pull request" }
+
+/// Tells one observer, whose answer says that it arrived: a failure tries the job again. It has eight seconds. It fails when the
+/// observer is gone, and is done without a call when its filters do not take it. iii can not do this yet: an event tells all who
+/// observe it, and hears nothing.
+fn notify(subscriber: String, _payload: Json) throws HookFailure {
+  throw EngineFailed { why: "subscriber `${subscriber}` of github::pr::on-event can not be told: the iii language can not call one observer and hear its answer yet" }
+}
+enum NotObservable {
+  InvalidArgs "INVALID_ARGS" { message: String } says "${message}"
+  StorageFailed "STORAGE_FAILURE" { message: String } says "${message}"
+}
+/// The observers that the engine told this process of.
+resource Joined = memory<Bool>() aside
+fn add_subscriber(id: String, filter: EventFilter) throws NotObservable {
+  filter.repo ?> { Some(r) => { check_repo(r) ?> { Ok(_) => {}, Err(e) => throw InvalidArgs { message: e.message } } }, None => {} }
+  filter.notifications.then(p => bad_policy(policy_of(p))) ?> { Some(why) => throw InvalidArgs { message: why }, None => {} }
+  Joined.set(id, true)
+  if !is_open() { return }
+  keep_subscriber(id, filter) ?> { Ok(_) => {}, Err(e) => throw StorageFailed { message: e.message } }
+}
+fn keep_subscriber(id: String, filter: EventFilter) throws HookFailure { change(d => { let e = d; e.subscribers.set(id, { id, filter }); return e }) }
+fn remove_subscriber(id: String) {
+  Joined.delete(id)
+  if !is_open() { return }
+  drop_subscribers([id]) ?> { Ok(_) => {}, Err(e) => { log.warn("dropping a github::pr::on-event subscriber failed", { observer: id, error: e.message }) } }
+}
+/// Observers that left while this worker was away. `absent`: who was not there the last time, five minutes ago: the engine may
+/// not have told of them yet.
+type Look = { at: Int, absent: String[] }
+resource Looks = memory<Look>() aside
+fn reconcile_subscribers() throws HookFailure {
+  const last = Looks.get("last")
+  if last.map(l => uptime() - l.at < 300000).or(false) { return }
+  // Read before the observers, so that one who comes meanwhile is not taken for gone.
+  const absent = data().subscribers.keys().filter(id => Joined.get(id) == None)
+  const before = last.map(l => l.absent).or([])
+  Looks.set("last", { at: uptime(), absent: absent.filter(id => !before.contains(id)) })
+  const stale = absent.filter(id => before.contains(id))
+  if stale.is_empty() { return }
+  log.info("dropping subscribers without an observer", { subscribers: stale })
+  drop_subscribers(stale)
+}
+
+// ── the start
+
+/// Only when the webhooks are on is there a file, a route, a queue or a tunnel.
+fn start_webhooks() {
+  const h = hooks()
+  if !h.enabled { return }
+  open_store(h) ?> {
+    Ok(_) => {}
+    Err(e) => { log.error("webhook storage unavailable; mutations disabled", { error: e.message }); NotOpen.set("", e.message); return }
+  }
+  observe_sources(h) ?> { Ok(_) => {}, Err(e) => { log.error("webhook observer refused", { error: e.message }); record_failure(e.message) ?> { Ok(_) => {}, Err(_) => {} } } }
+  spawn recover_at_start()
+}
+fn recover_at_start() {
+  const why = recover_all(None, false) ?> { Ok(_) => { return }, Err(e) => e.message }
+  record_failure(why) ?> { Ok(_) => {}, Err(e) => { log.error("cannot persist startup recovery failure", { error: e.message }) } }
+  log.error("webhook startup recovery failed; durable work retained", { error: why })
+}
+/// The four sources of the webhooks, which only exist while they are on, with arguments from the settings. iii can not observe
+/// so yet. When it can:
+/// - `http::on-request { method: "POST", path: "/webhooks/github/:endpoint_id", public_webhook: true }` to `webhooks::receive`
+/// - `queue::on-message { topic: <webhooks.queue>, group: "github-webhooks", max_retries: 5, backoff_ms: 1000 }` to
+///   `webhooks::process`, under the fixed id of `queue_observer_id`, which takes the place of the process before
+/// - `tunnel::on-changed` with the filter `input.tunnel_id == <webhooks.tunnel_id>` to `webhooks::tunnel-changed`
+/// - `cron::on-tick { expression: "*/10 * * * * *" }` to `webhooks::maintain`
+/// A route or an id that another one still holds (`HTTP_ROUTE_CONFLICT`, `OBSERVER_ID_CONFLICT`) is asked for again after 1, 2, 4…
+/// seconds, 30 at most; any other refusal stays as the last error of `watch-status`.
+fn observe_sources(h: Hooks) throws HookFailure {
+  throw EngineFailed { why: "webhook observer ${queue_observer_id(env("III_NAMESPACE"), worker_name(), h.queue)} refused: the iii language can not observe what the settings name yet" }
+}
+/// The same for every process of the worker, so that a new one takes over from the one before. The engine takes 128 bytes: a
+/// longer one is the start of the name with a digest.
+fn queue_observer_id(namespace: String?, worker: String, queue: String): String {
+  const id = "${namespace.map(n => "${n}/").or("")}${worker}:webhooks:${queue}"
+  if id.len() <= 128 { return id }
+  const tail = ":webhooks:sha256:${id.sha256().hex()}"
+  let name = worker
+  while name.len() > 128 - tail.len() { name = name.take(name.char_count() - 1) }
+  return "${name}${tail}"
+}
+
+test "the name of the queue's observer" {
+  expect queue_observer_id(None, "github", "github-webhooks") == "github:webhooks:github-webhooks"
+  expect queue_observer_id(Some("ops"), "github", "github-webhooks") == "ops/github:webhooks:github-webhooks"
+  const long = queue_observer_id(Some("ops"), "github", "q".repeat(200))
+  expect long.len() <= 128 && long.starts_with("github:webhooks:sha256:") && long != queue_observer_id(Some("dev"), "github", "q".repeat(200))
+}

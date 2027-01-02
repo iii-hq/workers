@@ -1,0 +1,36 @@
+// A request that says which one it is, made again because its answer was lost: it gets that answer, and nothing is done twice. It is
+// written with what the request changed, so that it holds after a restart too.
+
+/// What was answered to a request.
+type Answered = {
+  request: String,
+  /// The function that was asked.
+  of: String,
+  at: Int,
+  /// What it asked, in short. Missing in what older versions wrote.
+  asked: String?,
+  answer: Json,
+  ..
+}
+/// A request that says which one it is, and a digest of what it asks: the same id with other words is no repetition.
+type Request = { id: String, asked: String }
+/// None when the caller gave it no id.
+fn request_of(id: String?, asks: Json): Request? throws Refusal {
+  const name = id ?> { Some(i) => i, None => { return None } }
+  if name == "" || name.char_count() > 64 { throw Bad { why: "`request_id` has from 1 to 64 letters: make a new one for each thing you ask, and say it again only to try again" } }
+  return Some(Request { id: name, asked: asks.text().sha256().hex().slice(0, 16) })
+}
+/// What this request was answered, if it was made before. Refused when its id was another one's: that answer would be none to this.
+fn answered_before(c: Canvas, of: String, request: Request?): Json? throws Refusal {
+  const r = request ?> { Some(r) => r, None => { return None } }
+  const known = c.file.answered.find(a => c.now - a.at < DAY && a.request == r.id && a.of == of) ?> { Some(a) => a, None => { return None } }
+  if known.asked != None && known.asked != Some(r.asked) { throw Bad { why: "the `request_id` ${quote(r.id)} was used for something else, and nothing was done now: make a new one for each thing you ask, and say it again only to try the very same thing again" } }
+  return Some(known.answer)
+}
+/// Remembers what a request was answered, for a day.
+fn remember(mut c: Canvas, of: String, request: Request?, answer: Json): Unit {
+  const r = request ?> { Some(r) => r, None => { return } }
+  const rest = c.file.answered.filter(a => c.now - a.at < DAY && !(a.request == r.id && a.of == of))
+  c.file.answered = rest.skip(max(rest.len() - 1999, 0)).concat([Answered { request: r.id, of, at: c.now, asked: r.asked, answer }])
+  c.changed = true
+}

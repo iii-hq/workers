@@ -1,0 +1,89 @@
+// Accounts, tailnet lock, and the client itself.
+
+/// Report whether tailnet lock is enabled and this node's tailnet-lock public key.
+export fn lock_status as "lock::status"(): LockStatusOutput throws Failed = lock_in(run_text(settings(), ["lock", "status"]))
+type LockStatusOutput = {
+  /// Whether tailnet lock is enabled for the tailnet.
+  enabled: Bool,
+  /// This node's tailnet-lock public key (`tlpub:…`), safe to share with admins.
+  node_key: String??,
+  /// Whether this node is signed under tailnet lock, when enabled.
+  node_signed: Bool??,
+  /// The CLI's own output.
+  output: String,
+}
+fn lock_in(output: String): LockStatusOutput {
+  const said = output.lower()
+  const enabled = said.contains("tailnet lock is enabled")
+  const key = output.find_match(r"(?:^|\s)(?<key>tlpub:\S*)").map(m => m.key.replace_match(r"\.+$", ""))
+  return { enabled, node_key: Some(key), node_signed: Some(if enabled { Some(!said.contains("not signed")) } else { None }), output }
+}
+
+type Account = {
+  /// Short id used by `switch`.
+  id: String,
+  /// Login name.
+  account: String,
+  /// Tailnet name.
+  tailnet: String,
+  /// Nickname, when set.
+  nickname: String??,
+  /// Whether this account is active.
+  selected: Bool,
+}
+type AccountsOutput = {
+  /// Accounts logged in on this device.
+  accounts: Account[],
+}
+/// List the Tailscale accounts logged in on this device and which one is active.
+export fn accounts_list as "accounts::list"(): AccountsOutput throws Failed = accounts_now(settings())
+fn accounts_now(c: Config): AccountsOutput throws Failed = { accounts: run_json(c, ["switch", "--list", "--json"]).items().map(a => Account { id: text_at(a, "id").or(""), account: text_at(a, "account").or(""), tailnet: text_at(a, "tailnet").or(""), nickname: Some(said_at(a, "nickname")), selected: flag_at(a, "selected") }) }
+/// Switch this device to another logged-in Tailscale account by id, tailnet, or login name.
+export fn accounts_switch as "accounts::switch"(
+  /// Account id, tailnet, login name, or nickname from accounts::list.
+  account: String,
+  ..
+): AccountsOutput throws Failed {
+  const to = account.trim()
+  if to == "" || to.starts_with("-") || to.matches(r"\s") { throw Failed { why: "account must be an id, tailnet, login name, or nickname" } }
+  const c = settings()
+  run(c, ["switch", to])
+  return accounts_now(c)
+}
+
+type TextOutput = {
+  /// The CLI's own output.
+  output: String,
+}
+/// Update the Tailscale client to the latest release. With dry_run=true, only report what would change.
+export fn update(
+  /// Report what an update would do without applying it.
+  dry_run: Bool = false,
+  ..
+): TextOutput throws Failed = { output: run_text(settings(), ["update", if dry_run { "--dry-run" } else { "--yes" }]) }
+/// Return the client's user-facing metrics in Prometheus text format.
+export fn metrics(): TextOutput throws Failed = { output: run_text(settings(), ["metrics", "print"]) }
+/// Generate a Tailscale bug report identifier that support can look up; optional note and in-depth diagnosis.
+export fn bugreport(
+  /// Free-text note attached to the report.
+  note: String?,
+  /// Run additional in-depth checks.
+  diagnose: Bool = false,
+  ..
+): {
+  /// Shareable bug report identifier.
+  report_id: String,
+  /// The CLI's own output.
+  output: String,
+} throws Failed {
+  const about = note.map(n => n.trim()).filter(n => n != "")
+  if about.map(n => n.starts_with("-")).or(false) { throw Failed { why: "note must not start with -" } }
+  const output = run_text(settings(), ["bugreport"].concat(if diagnose { ["--diagnose"] } else { [] }).concat([about].compact()))
+  return { report_id: output.split_match(r"\s+").find(w => w.starts_with("BUG-")).or(""), output }
+}
+
+test "tailnet lock" {
+  const on = lock_in("Tailnet Lock is ENABLED.\n\nThis node is signed under tailnet lock. Key: tlpub:abc.")
+  expect on.enabled && on.node_key == Some(Some("tlpub:abc")) && on.node_signed == Some(Some(true))
+  expect lock_in("Tailnet lock is NOT enabled.").node_signed == Some(None)
+}

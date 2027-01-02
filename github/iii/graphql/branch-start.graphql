@@ -1,0 +1,6 @@
+query($owner: String!, $name: String!, $from: String!) {
+  repository(owner: $owner, name: $name) {
+    id
+    start: object(expression: $from) { ... on Commit { oid } }
+  }
+}

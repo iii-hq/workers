@@ -1,0 +1,488 @@
+// What is in the queues, and the files that keep it: a snapshot (`queue_store.json`) and a journal with one line for each
+// change (`queue_store.journal`), as every version of this worker writes them.
+//
+// A change is in the journal before it is made here, so what this worker knows is never ahead of what a restart reads. An
+// entry starts with its line break: one that a failed write cut short ends at the next, and is skipped when it is read.
+// From time to time the journal becomes a segment named after the revision it leads to, and goes once a snapshot has it.
+
+resource Files = folder(setting "adapter.config.file_path", "data/queue")
+/// What waits, by its queue and its place in the line. Places go up, and down for what goes back to the front.
+resource Lines = groups<Job>()
+resource Ends = memory<LineEnds>() aside
+/// Handed out and not settled, in the order in which they went.
+resource Flying = groups<Job>()
+/// What gave up, the oldest first.
+resource Dead = groups<Job>()
+resource Totals = memory<Total>()
+/// `now`: the last change. `kept`: the one that the snapshot has.
+resource Revision = memory<Int>() aside
+/// Since when each one that was handed out runs. None for one that waits all the same.
+resource Running = groups<Int?>() aside
+
+type LineEnds = { first: Int, last: Int }
+type Total = { delivered: Int, failed: Int }
+
+/// Who wrote what a job holds. What is published can look like anything, also like a call.
+enum WrittenBy {
+  /// This worker, for a call through a named queue.
+  ThisWorker "worker"
+  Publisher "publisher"
+}
+type Job = {
+  id: String,
+  payload: Json,
+  attempts: Int,
+  enqueued_at_ms: Int,
+  ready_at_ms: Int?,
+  /// The deliveries that failed since it was sent or put back, the oldest first.
+  tries: Try[]?,
+  /// None only in a file of a version that didn't keep it.
+  written_by: WrittenBy?,
+  ..
+}
+fn due(j: Job): Int = j.ready_at_ms.or(0)
+fn is_call(j: Job): Bool = j.written_by == Some(ThisWorker)
+fn tried(j: Job): Try[] = j.tries.or([])
+
+/// One delivery that failed.
+type Try = {
+  /// When it began, epoch ms.
+  at: Int,
+  took_ms: Int,
+  /// What the function answered, cut at 500 characters.
+  error: String,
+}
+const KEPT_TRIES = 20
+const ERROR_CHARS = 500
+fn cut_error(error: String): String {
+  const e = error.trim()
+  return if e.char_count() <= ERROR_CHARS { e } else { "${e.chars().take(ERROR_CHARS - 1).join("")}…" }
+}
+fn with_tries(j: Job, failed: Try[]): Job {
+  const all = j.tried().concat(failed)
+  return Job { ..j, tries: if all.is_empty() { None } else { Some(all.skip(max(all.len() - KEPT_TRIES, 0))) } }
+}
+
+/// One change, with its exact values, so that reading it again asks no clock.
+enum Mutation {
+  Enqueue { topic: String, job: Job }
+  Dequeue { topic: String, job_id: String }
+  Ack { topic: String, job_id: String }
+  /// `job` has its new `attempts` and `ready_at_ms`.
+  Nack { topic: String, job: Job, retrying: Bool }
+  Requeue { topic: String, job: Job }
+  RedriveDlq { topic: String, ready_at_ms: Int }
+  RedriveDlqMessage { topic: String, job_id: String, ready_at_ms: Int }
+  DiscardDlqMessage { topic: String, job_id: String }
+  RedriveDlqMessages { topic: String, job_ids: String[], ready_at_ms: Int }
+  DiscardDlqMessages { topic: String, job_ids: String[] }
+  ReplaceDlqMessage { topic: String, job_id: String, payload: Json, ready_at_ms: Int }
+}
+type JournalEntry = { revision: Int, mutation: Mutation, .. }
+
+const SNAPSHOT = "queue_store.json"
+const JOURNAL = "queue_store.journal"
+const ROUTES = "queue_routes.json"
+
+fn push_back(queue: String, job: Job) {
+  const e = Ends.get(queue).or(LineEnds { first: 0, last: -1 })
+  Lines.set(queue, "${e.last + 1}", job)
+  Ends.set(queue, LineEnds { ..e, last: e.last + 1 })
+}
+fn push_front(queue: String, job: Job) {
+  const e = Ends.get(queue).or(LineEnds { first: 0, last: -1 })
+  Lines.set(queue, "${e.first - 1}", job)
+  Ends.set(queue, LineEnds { ..e, first: e.first - 1 })
+}
+/// The line from its front on, as far as `wanted` goes on looking.
+fn find_place(queue: String, wanted: (Job) => Bool): Int? {
+  const e = Ends.get(queue)?
+  let first = e.first
+  while first <= e.last && Lines.get(queue, "${first}") == None { first += 1 }
+  if first > e.last { Ends.delete(queue); return None }
+  if first != e.first { Ends.set(queue, LineEnds { ..e, first }) }
+  for at in first..(e.last + 1) {
+    Lines.get(queue, "${at}") ?> { Some(j) if wanted(j) => { return Some(at) }, _ => {} }
+  }
+  return None
+}
+fn line_of(queue: String): Job[] {
+  const e = Ends.get(queue) ?> { Some(e) => e, None => { return [] } }
+  let out: Job[] = []
+  for at in e.first..(e.last + 1) { Lines.get(queue, "${at}") ?> { Some(j) => { out.push(j) }, None => {} } }
+  return out
+}
+fn flying(queue: String): Job[] = Flying.list(queue)
+fn dead_in(queue: String): Job[] = Dead.list(queue)
+fn total(queue: String): Total = Totals.get(queue).or(Total { delivered: 0, failed: 0 })
+
+/// Takes dead letters out, in the order of the ids.
+fn take_dead(queue: String, ids: String[]): Job[] {
+  let out: Job[] = []
+  for id in ids { Dead.get(queue, id) ?> { Some(j) => { Dead.delete(queue, id); out.push(j) }, None => {} } }
+  return out
+}
+/// Puts dead letters back in line, as new ones.
+fn put_back(queue: String, jobs: Job[], ready_at_ms: Int) {
+  for j in jobs { push_back(queue, Job { ..j, attempts: 0, tries: None, ready_at_ms: Some(ready_at_ms) }) }
+}
+/// The one place that changes what is in the queues, now and when the journal is read. One that is not there is no error: a
+/// failed write can leave a gap in the journal.
+fn apply(m: Mutation) {
+  m ?> {
+    Enqueue { topic, job } => push_back(topic, job)
+    Dequeue { topic, job_id } => {
+      const at = find_place(topic, j => j.id == job_id) ?> { Some(at) => at, None => { return } }
+      const job = Lines.get(topic, "${at}") ?> { Some(j) => j, None => { return } }
+      Lines.delete(topic, "${at}")
+      Flying.set(topic, job_id, job)
+    }
+    Ack { topic, job_id } => {
+      Flying.delete(topic, job_id)
+      const t = total(topic)
+      Totals.set(topic, Total { ..t, delivered: t.delivered + 1 })
+    }
+    Nack { topic, job, retrying } => {
+      Flying.delete(topic, job.id)
+      if retrying { push_back(topic, job) } else {
+        Dead.set(topic, job.id, job)
+        const t = total(topic)
+        Totals.set(topic, Total { ..t, failed: t.failed + 1 })
+      }
+    }
+    Requeue { topic, job } => {
+      Flying.delete(topic, job.id)
+      push_front(topic, job)
+    }
+    RedriveDlq { topic, ready_at_ms } => put_back(topic, take_dead(topic, Dead.keys(topic)), ready_at_ms)
+    RedriveDlqMessage { topic, job_id, ready_at_ms } => put_back(topic, take_dead(topic, [job_id]), ready_at_ms)
+    DiscardDlqMessage { topic, job_id } => { take_dead(topic, [job_id]) }
+    RedriveDlqMessages { topic, job_ids, ready_at_ms } => put_back(topic, take_dead(topic, job_ids), ready_at_ms)
+    DiscardDlqMessages { topic, job_ids } => { take_dead(topic, job_ids) }
+    ReplaceDlqMessage { topic, job_id, payload, ready_at_ms } => put_back(topic, take_dead(topic, [job_id]).map(j => Job { ..j, payload }), ready_at_ms)
+  }
+}
+
+/// Who changes the store waits for the one before. What is decided under this turn stays so until it is given.
+fn store_turn(): Turn = turn("the store")
+/// Writes it down, and then makes it. An error says that nothing changed. Under `store_turn` only.
+fn commit(m: Mutation) throws FileError {
+  const revision = Revision.get("now").or(0) + 1
+  if open_as().on_disk {
+    const entry: Json = JournalEntry { revision, mutation: m }
+    append_line("\n${entry}".bytes())
+  }
+  apply(m)
+  Revision.set("now", revision)
+}
+fn append_line(line: Bytes) throws FileError {
+  Files.at(JOURNAL).append(line) ?> {
+    Ok(_) => {}
+    // The folder went away under this worker.
+    Err(NoFile { path }) => { Files.make_folder(); Files.at(JOURNAL).append(line) }
+    Err(e) => throw e
+  }
+}
+
+fn store(queue: String, payload: Json, written_by: WrittenBy): String throws FileError {
+  const at = now()
+  const job = Job { id: uuid(), payload, attempts: 0, enqueued_at_ms: at, ready_at_ms: Some(at), tries: None, written_by: Some(written_by) }
+  using t = store_turn() then t.give()
+  commit(Enqueue { topic: queue, job })
+  return job.id
+}
+/// Hands out the first that is ready. An error says that it still waits.
+fn hand_out(queue: String): Job? throws FileError {
+  using t = store_turn() then t.give()
+  const at = now()
+  const place = find_place(queue, j => j.due() <= at) ?> { Some(p) => p, None => { return None } }
+  const job = Lines.get(queue, "${place}") ?> { Some(j) => j, None => { return None } }
+  commit(Dequeue { topic: queue, job_id: job.id })
+  Running.set(queue, job.id, Some(at))
+  return Some(job)
+}
+/// Takes a job out of flight. Who settles one that is not there any more comes too late: what came first holds.
+fn settled(queue: String, id: String, m: Mutation) throws FileError {
+  using t = store_turn() then t.give()
+  if Flying.get(queue, id) == None { return }
+  commit(m)
+  Running.delete(queue, id)
+}
+fn done(queue: String, id: String) throws FileError { settled(queue, id, Ack { topic: queue, job_id: id }) }
+/// Lines it up for another try, or puts it with what gave up when it had `most` of them.
+fn failed(queue: String, j: Job, most: Int, backoff: Int) throws FileError {
+  const attempts = j.attempts + 1
+  const retrying = attempts < most
+  const job = Job { ..j, attempts, ready_at_ms: if retrying { Some(now() + backoff_after(backoff, attempts)) } else { j.ready_at_ms } }
+  settled(queue, j.id, Nack { topic: queue, job, retrying })
+}
+/// Back to the front of the line, without a try spent.
+fn give_back(queue: String, j: Job) throws FileError { settled(queue, j.id, Requeue { topic: queue, job: Job { ..j, ready_at_ms: Some(now()) } }) }
+
+const LONGEST_WAIT = 4000000000000000
+/// `backoff`, twice that, four times that, and so on.
+fn backoff_after(backoff: Int, attempts: Int): Int {
+  let wait = backoff
+  for i in 1..attempts {
+    if wait >= LONGEST_WAIT { return LONGEST_WAIT }
+    wait = wait * 2
+  }
+  return min(wait, LONGEST_WAIT)
+}
+/// How long until one that waits is ready. None when none waits.
+fn next_due(queue: String): Int? = line_of(queue).map(j => j.due()).min().map(at => max(at - now(), 0))
+
+/// Whether one that was handed out runs, or waits all the same.
+fn mark_running(queue: String, id: String, runs: Bool) {
+  const since = Running.get(queue, id) ?> { Some(s) => s, None => { return } }
+  Running.set(queue, id, if runs { Some(since.or(now())) } else { None })
+}
+fn is_held(queue: String, id: String): Bool = Running.get(queue, id) == Some(None)
+
+fn redrive_all(queue: String): Int throws FileError {
+  using t = store_turn() then t.give()
+  const n = Dead.len(queue)
+  if n > 0 { commit(RedriveDlq { topic: queue, ready_at_ms: now() }) }
+  return n
+}
+/// The ids that are dead letters, once each, in the order asked.
+fn dead_among(queue: String, ids: String[]): String[] = ids.unique().filter(id => Dead.get(queue, id) != None)
+fn redrive_these(queue: String, ids: String[]): String[] throws FileError {
+  using t = store_turn() then t.give()
+  const job_ids = dead_among(queue, ids)
+  if !job_ids.is_empty() { commit(RedriveDlqMessages { topic: queue, job_ids, ready_at_ms: now() }) }
+  return job_ids
+}
+fn discard_these(queue: String, ids: String[]): String[] throws FileError {
+  using t = store_turn() then t.give()
+  const job_ids = dead_among(queue, ids)
+  if !job_ids.is_empty() { commit(DiscardDlqMessages { topic: queue, job_ids }) }
+  return job_ids
+}
+fn redrive_one(queue: String, id: String): Bool throws FileError {
+  using t = store_turn() then t.give()
+  if Dead.get(queue, id) == None { return false }
+  commit(RedriveDlqMessage { topic: queue, job_id: id, ready_at_ms: now() })
+  return true
+}
+fn discard_one(queue: String, id: String): Bool throws FileError {
+  using t = store_turn() then t.give()
+  if Dead.get(queue, id) == None { return false }
+  commit(DiscardDlqMessage { topic: queue, job_id: id })
+  return true
+}
+/// The queues that hold something: messages in line, or dead letters.
+fn holding(): String[] = Lines.groups().filter(q => Lines.len(q) > 0).concat(Dead.groups().filter(q => Dead.len(q) > 0)).unique().sorted()
+
+// The files.
+
+enum StoreError {
+  Unreadable "invocation_failed" { file: String, why: String } says "unreadable entry in ${file}: ${why}"
+}
+type OldTotals = { delivered: Int, failed: Int, .. }
+type Snapshot = {
+  revision: Int?,
+  queues: Map<String, Job[]>,
+  inflight: Map<String, Job[]>?,
+  dlqs: Map<String, Job[]>,
+  stats: Map<String, OldTotals>,
+  ..
+}
+
+/// Reads all that the folder has, and puts what was under way when the last process ended back at the front.
+fn load_store(): Unit throws FileError | StoreError {
+  Files.make_folder()
+  const snapshot = Files.at(SNAPSHOT)
+  const had = snapshot.exists()
+  if had { take_snapshot(snapshot.read_text()) }
+  let journals = segments()
+  if Files.at(JOURNAL).exists() { journals.push(Files.at(JOURNAL)) }
+  for f in journals { replay(f) }
+  const restores = Flying.groups().filter(q => Flying.len(q) > 0)
+  for q in restores {
+    for j in flying(q).reverse() { push_front(q, Job { ..j, ready_at_ms: Some(now()) }) }
+    for id in Flying.keys(q) { Flying.delete(q, id) }
+  }
+  const told = tell_who_wrote()
+  // The journals go only when a snapshot has all that they have.
+  if !had || !journals.is_empty() || !restores.is_empty() || told {
+    snapshot.write_text(written_store())
+    for f in journals { f.remove() }
+  }
+  Revision.set("kept", Revision.get("now").or(0))
+}
+fn take_snapshot(text: String): Unit throws StoreError {
+  const json = text.json() ?> { Some(j) => j, None => throw Unreadable { file: SNAPSHOT, why: "it is no JSON" } }
+  const s = json.read<Snapshot>() ?> { Some(s) => s, None => throw Unreadable { file: SNAPSHOT, why: json.misread<Snapshot>().or("it is no store") } }
+  Revision.set("now", s.revision.or(0))
+  for e in s.queues.entries() { for j in e.value { push_back(e.key, j) } }
+  for e in s.inflight.or(map()).entries() { for j in e.value { Flying.set(e.key, j.id, j) } }
+  for e in s.dlqs.entries() { for j in e.value { Dead.set(e.key, j.id, j) } }
+  for e in s.stats.entries() { Totals.set(e.key, Total { delivered: e.value.delivered, failed: e.value.failed }) }
+}
+/// Jobs of a version that didn't keep who wrote them: the ones in an envelope were calls to it, and still are.
+fn told_by(j: Job): Job = Job { ..j, written_by: Some(if has_envelope(j.payload) { ThisWorker } else { Publisher }) }
+fn tell_who_wrote(): Bool {
+  let told = false
+  for q in Lines.groups() {
+    for at in Lines.keys(q) { Lines.get(q, at) ?> { Some(j) if j.written_by == None => { Lines.set(q, at, told_by(j)); told = true }, _ => {} } }
+  }
+  for q in Dead.groups() {
+    for id in Dead.keys(q) { Dead.get(q, id) ?> { Some(j) if j.written_by == None => { Dead.set(q, id, told_by(j)); told = true }, _ => {} } }
+  }
+  return told
+}
+fn replay(f: File): Unit throws FileError | StoreError {
+  for line in f.read_text().split("\n") {
+    if line == "" { continue }
+    const json = line.json() ?> {
+      Some(j) => j
+      None => {
+        if !is_cut_short(line) { throw Unreadable { file: f.name(), why: "it is no JSON" } }
+        log.warn("ignoring a queue journal line cut short by a failed write or a crash", { file: f.name() })
+        continue
+      }
+    }
+    const entry = json.read<JournalEntry>() ?> { Some(e) => e, None => throw Unreadable { file: f.name(), why: json.misread<JournalEntry>().or("it is no change") } }
+    if entry.revision > Revision.get("now").or(0) {
+      apply(entry.mutation)
+      Revision.set("now", entry.revision)
+    }
+  }
+}
+/// Whether this is the start of some JSON: with an end to it, it can be read. Anything else is damage.
+fn is_cut_short(text: String): Bool {
+  let open: String[] = []
+  let quoted = false
+  let escaped = false
+  for c in text.bytes().list() {
+    const b = int(c)
+    if quoted {
+      if escaped { escaped = false } else if b == 92 { escaped = true } else if b == 34 { quoted = false }
+      continue
+    }
+    if b == 34 { quoted = true }
+    if b == 123 { open.push("}") }
+    if b == 91 { open.push("]") }
+    if b == 125 || b == 93 { open.pop() }
+  }
+  const close = open.reverse().join("")
+  // A `\u12` needs its other figures, and a word its other letters.
+  const ends = if quoted { ["\"", "\":0", "\\\"", "0\"", "00\"", "000\"", "0000\"", "0\":0", "00\":0", "000\":0", "0000\":0"] }
+    else { ["", "0", ":0", "\"a\":0", "rue", "ue", "e", "alse", "lse", "se", "ull", "ll", "l"] }
+  return (!open.is_empty() || quoted) && ends.any(e => "${text}${e}${close}".json() != None)
+}
+type Segment = { revision: Int, file: File }
+/// The parts of the journal that were put aside, the oldest first.
+fn numbered(): Segment[] throws FileError {
+  let out: Segment[] = []
+  for f in Files.list() {
+    const n = f.name()
+    if !n.starts_with("${JOURNAL}.") { continue }
+    n.after("${JOURNAL}.").int() ?> { Some(revision) => { out.push(Segment { revision, file: f }) }, None => {} }
+  }
+  return out.sorted_by(s => s.revision)
+}
+fn segments(): File[] throws FileError = numbered().map(s => s.file)
+
+/// The whole store as the text of its snapshot. A large one takes a while: others go on, and who wants to change it waits.
+fn written_store(): String {
+  const names = Lines.groups().concat(Flying.groups()).concat(Dead.groups()).concat(Totals.keys()).unique()
+  let stats: String[] = []
+  for q in names {
+    const t = total(q)
+    const s: Json = { depth: Lines.len(q), dlq_depth: Dead.len(q), delivered: t.delivered, failed: t.failed, dlq_counted: "Now" }
+    stats.push("${quoted_name(q)}:${s}")
+  }
+  let parts = { queues: [""], inflight: [""], dlqs: [""] }
+  for q in names {
+    for part in [1, 2, 3] {
+      const jobs = part ?> { 1 => line_of(q), 2 => flying(q), _ => dead_in(q) }
+      if jobs.is_empty() { continue }
+      let texts: String[] = []
+      for some in jobs.chunks(500) { texts.push(some.map(j => text_of(j)).join(",")); sleep(0) }
+      const said = "${quoted_name(q)}:[${texts.join(",")}]"
+      part ?> { 1 => { parts.queues.push(said) }, 2 => { parts.inflight.push(said) }, _ => { parts.dlqs.push(said) } }
+    }
+  }
+  return "{\"revision\":${Revision.get("now").or(0)},\"queues\":{${parts.queues.skip(1).join(",")}},\"inflight\":{${parts.inflight.skip(1).join(",")}},\"dlqs\":{${parts.dlqs.skip(1).join(",")}},\"stats\":{${stats.join(",")}}}"
+}
+fn quoted_name(s: String): String { const j: Json = s; return j.text() }
+fn text_of(j: Job): String { const v: Json = j; return v.text() }
+
+/// Folds the journal into the snapshot. What is published meanwhile goes into a new journal.
+fn compact(): Unit throws FileError {
+  const put = put_aside()
+  const taken = put ?> { Some(t) => t, None => { return } }
+  Files.at(SNAPSHOT).write_text(taken.text)
+  Revision.set("kept", taken.revision)
+  for s in numbered() { if s.revision <= taken.revision { s.file.remove() } }
+}
+fn put_aside(): { revision: Int, text: String }? throws FileError {
+  using t = store_turn() then t.give()
+  const revision = Revision.get("now").or(0)
+  if revision == Revision.get("kept").or(0) { return None }
+  const segment = Files.at("${JOURNAL}.${revision}")
+  // After a try that failed the segment has the entries, and the journal at most what a refused change left.
+  if !segment.exists() { Files.at(JOURNAL).move(segment) ?> { Ok(_) => {}, Err(NoFile { path }) => {}, Err(e) => throw e } }
+  return Some({ revision, text: written_store() })
+}
+fn compact_from_time_to_time() {
+  while true {
+    sleep(max(open_as().every, 1))
+    compact() ?> { Ok(_) => {}, Err(e) => log.warn("queue store compaction failed; keeping the journal and retrying on the next tick", { error: "${e}" }) }
+  }
+}
+
+fn forget_all() {
+  for q in Lines.groups() { for k in Lines.keys(q) { Lines.delete(q, k) } }
+  for q in Flying.groups() { for k in Flying.keys(q) { Flying.delete(q, k) } }
+  for q in Dead.groups() { for k in Dead.keys(q) { Dead.delete(q, k) } }
+  for q in Ends.keys() { Ends.delete(q) }
+  for q in Totals.keys() { Totals.delete(q) }
+  Revision.set("now", 0)
+  Revision.set("kept", 0)
+}
+test "what was under way waits again after a restart, at the front" {
+  Open.set("", Opened { transport: Builtin, on_disk: true, every: 5000 })
+  load_store()
+  for n in [1, 2, 3] { store("q", { n }, Publisher) }
+  const a = hand_out("q")??
+  const b = hand_out("q")??
+  failed("q", with_tries(a, [Try { at: 1, took_ms: 2, error: "no" }]), 1, 0)
+  const before = written_store()
+  forget_all()
+  load_store()
+  expect line_of("q").map(j => j.payload) == [{ n: 2 }, { n: 3 }]
+  expect dead_in("q").map(j => j.tried().len()) == [1]
+  expect !Files.at(JOURNAL).exists()
+  expect redrive_one("q", a.id)
+  done("q", b.id)
+  compact()
+  forget_all()
+  load_store()
+  expect line_of("q").map(j => j.payload) == [{ n: 2 }, { n: 3 }, { n: 1 }]
+  expect line_of("q")[2].tries == None
+}
+test "the files of an older version" {
+  Open.set("", Opened { transport: Builtin, on_disk: true, every: 5000 })
+  Files.make_folder()
+  const call = "{\"function_id\":\"f\",\"data\":{},\"message_id\":\"w\",\"max_retries\":0,\"backoff_ms\":100}"
+  Files.at(SNAPSHOT).write_text("{\"revision\":1,\"queues\":{\"w\":[{\"id\":\"w1\",\"payload\":${call},\"attempts\":1,\"enqueued_at_ms\":5}]},\"dlqs\":{},\"stats\":{}}")
+  Files.at("${JOURNAL}.2").write_text("\n{\"revision\":2,\"mutation\":{\"Dequeue\":{\"topic\":\"w\",\"job_id\":\"w1\"}}}")
+  Files.at(JOURNAL).write_text("\n{\"revision\":3,\"mutation\":{\"Enqueue\":{\"topic\":\"w\",\"job\":{\"id\":\"w2\",\"payload\":1,\"attempts\":0,\"enqueued_at_ms\":5,\"ready_at_ms\":5}}}}\n{\"revision\":4,\"mutation\":{\"Ack\":{\"topic\":\"w\",\"job_")
+  load_store()
+  expect line_of("w").map(j => j.id) == ["w1", "w2"]
+  expect line_of("w").map(j => j.is_call()) == [true, false]
+  Files.at(JOURNAL).write_text("\n{\"revision\":9,\"mutation\":{\"Later\":{\"topic\":\"w\"}}}")
+  expect load_store() throws Unreadable
+}
+test "a line cut short, and a damaged one" {
+  const line = "{\"a\":[1,true,\"x\\u00e9\"],\"b\":{\"c\":null}}"
+  for n in 1..line.len() { expect is_cut_short(line.take(n)) }
+  expect !is_cut_short("{\"a\":]")
+}
+test "waits" {
+  expect [1, 2, 3, 80].map(n => backoff_after(1000, n)) == [1000, 2000, 4000, LONGEST_WAIT]
+  expect cut_error("x".repeat(501)).char_count() == 500
+}

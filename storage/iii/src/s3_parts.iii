@@ -1,0 +1,90 @@
+// Uploads to S3 in parts: for clients that send them over signed URLs, and for this worker itself.
+
+/// A part as the provider knows it.
+type Sent = { number: Int, etag: String, checksum: String? }
+type ShownPart = { part_number: Int, size: Int, etag: String, checksum_sha256: String? }
+type Completed = { etag: String, checksum_sha256: String?, checksum_type: String? }
+
+/// A checksum of checksums, with the count of its parts: `<base64 of 32 bytes>-<count>`.
+fn is_composite(value: String, kind: String?, parts: Int?): Bool {
+  const m = value.find_match(r"^(?<digest>.*)-(?<count>[1-9]\d{0,4})$") ?> { Some(m) => m, None => { return false } }
+  const count = m.count.int().or(0)
+  return is_sha256(m.digest) && count <= 10000 && parts.map(n => n == count).or(true) && kind.map(k => k == "COMPOSITE").or(true)
+}
+/// The base64 of 32 bytes, in the one way to write it.
+fn is_sha256(value: String): Bool = strict_base64(value).map(b => b.len() == 32).or(false)
+fn is_r2(b: S3Bucket): Bool = b.provider == "r2"
+fn upload_query(upload_id: String): Pair[] = [{ key: "uploadId", value: upload_id }]
+
+fn start_parts(b: S3Bucket, key: String, headers: Header[]): String throws BackendError {
+  const a = do_s3(b, s3_call("POST", key, [{ key: "uploads", value: "" }], headers))
+  return tag(a.body.text().or(""), "UploadId").filter(id => id != "") ?> { Some(id) => id, None => throw integrity_fault("missing upload id") }
+}
+fn send_part(b: S3Bucket, key: String, upload_id: String, number: Int, body: Bytes): Sent throws BackendError {
+  const a = do_s3(b, { ..s3_call("PUT", key, [Pair { key: "partNumber", value: "${number}" }].concat(upload_query(upload_id)), []), body })
+  return { number, etag: header(a.head, "etag").or("") }
+}
+fn finish_parts(b: S3Bucket, key: String, upload_id: String, parts: Sent[], headers: Header[], if_none_match: Bool): S3Answer throws BackendError {
+  const each = parts.map(p => "<Part><PartNumber>${p.number}</PartNumber><ETag>${escaped(p.etag)}</ETag>${p.checksum.map(c => "<ChecksumSHA256>${escaped(c)}</ChecksumSHA256>").or("")}</Part>").join("")
+  const xml = "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">${each}</CompleteMultipartUpload>"
+  return do_create(b, { ..s3_call("POST", key, upload_query(upload_id), headers.concat([{ name: "content-type", value: "application/xml" }])), body: xml.bytes() }, if_none_match)
+}
+fn done_in(a: S3Answer, size: Int): Written = { etag: tag(a.body.text().or(""), "ETag").or(""), size, version_id: header(a.head, "x-amz-version-id") }
+/// An upload that is gone already is fine.
+fn drop_parts(b: S3Bucket, key: String, upload_id: String): Unit throws BackendError {
+  const a = heard(b, { ..s3_call("DELETE", key, upload_query(upload_id), []), within: Some(ABORT_WITHIN) })
+  if is_refused(a) && a.head.status != 404 && s3_code(a) != "NoSuchUpload" { throw Trouble { fault: s3_fault(a) } }
+}
+
+// For clients
+
+fn create_upload(b: S3Bucket, key: String, content_type: String, metadata: Map<String, String>): String throws BackendError {
+  const sums = if is_r2(b) { [] } else { [Header { name: "x-amz-checksum-algorithm", value: "SHA256" }, Header { name: "x-amz-checksum-type", value: "COMPOSITE" }] }
+  return start_parts(b, key, object_headers(Some(content_type), None, metadata).concat(sums))
+}
+/// The URL is good for these bytes only. R2 knows no checksums of parts, but refuses bytes with another hash than the signed one.
+fn sign_part(b: S3Bucket, key: String, upload_id: String, number: Int, size: Int, checksum: String, expires: Int): Signed throws BackendError {
+  const hash = strict_base64(checksum) ?> { Some(h) => h, None => throw integrity_fault("invalid checksum") }
+  const proof = if is_r2(b) { Header { name: "x-amz-content-sha256", value: hash.hex() } } else { Header { name: "x-amz-checksum-sha256", value: checksum } }
+  const query = [Pair { key: "partNumber", value: "${number}" }].concat(upload_query(upload_id))
+  const url = signed_s3_url(b, "PUT", key, query, [{ name: "content-length", value: "${size}" }, proof], expires)
+  let headers: Map<String, String> = map()
+  headers.set(proof.name, proof.value)
+  return { url, expires_at: expiry(expires), headers }
+}
+fn list_parts(b: S3Bucket, key: String, upload_id: String): ShownPart[] throws BackendError {
+  let parts: ShownPart[] = []
+  let marker: String? = None
+  while true {
+    const from = [marker.map(m => Pair { key: "part-number-marker", value: m })].compact()
+    const xml = do_s3(b, s3_call("GET", key, upload_query(upload_id).concat(from), [])).body.text().or("")
+    for p in blocks(xml, "Part") { parts.push(part_in(p)) }
+    if tag(xml, "IsTruncated") != Some("true") { return parts }
+    const next = tag(xml, "NextPartNumberMarker") ?> { Some(n) => n, None => throw integrity_fault("missing list marker") }
+    if marker == Some(next) { throw integrity_fault("repeated list marker") }
+    marker = Some(next)
+  }
+}
+fn part_in(xml: String): ShownPart throws BackendError {
+  const part_number = tag(xml, "PartNumber").then(n => n.int()) ?> { Some(n) => n, None => throw integrity_fault("missing part number") }
+  const size = tag(xml, "Size").then(n => n.int()) ?> { Some(n) => n, None => throw integrity_fault("missing part size") }
+  const etag = tag(xml, "ETag") ?> { Some(e) => e, None => throw integrity_fault("missing ETag") }
+  return { part_number, size, etag, checksum_sha256: tag(xml, "ChecksumSHA256") }
+}
+/// It never replaces an object. `says_taken`: whether the caller wants to hear that as such, or in the provider's words.
+fn complete_upload(b: S3Bucket, key: String, upload_id: String, parts: Sent[], says_taken: Bool): Completed throws BackendError {
+  const sends = if is_r2(b) { parts.map(p => Sent { number: p.number, etag: p.etag }) } else { parts }
+  const xml = finish_parts(b, key, upload_id, sends, only_new(true), says_taken).body.text().or("")
+  const etag = tag(xml, "ETag") ?> { Some(e) => e, None => throw integrity_fault("missing completion ETag") }
+  if is_r2(b) { return { etag } }
+  const checksum = tag(xml, "ChecksumSHA256") ?> { Some(c) => c, None => throw integrity_fault("missing completion checksum") }
+  if !is_composite(checksum, tag(xml, "ChecksumType"), Some(parts.len())) { throw integrity_fault("invalid composite checksum") }
+  return { etag, checksum_sha256: Some(checksum), checksum_type: Some("COMPOSITE") }
+}
+
+test "a composite checksum" {
+  const sum = "x".sha256().base64()
+  expect is_composite("${sum}-2", Some("COMPOSITE"), Some(2)) && is_composite("${sum}-10000", None, None)
+  for bad in [sum, "${sum}-0", "${sum}-02", "${sum}-10001", "abcd-2"] { expect !is_composite(bad, None, None) }
+  expect !is_composite("${sum}-2", Some("FULL_OBJECT"), None) && !is_composite("${sum}-2", None, Some(3))
+}

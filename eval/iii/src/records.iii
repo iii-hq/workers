@@ -1,0 +1,86 @@
+// What a user reads, cancels and deletes.
+
+const DEFAULT_LIST_LIMIT = 50
+const MAX_LIST_LIMIT = 200
+
+/// List recent monitor analyses as compact records, newest first, without evidence; observation_key keeps only the analyses of one observed turn.
+export fn list(
+  limit: Int?,
+  /// Only the analyses of this observed turn (the `observation_key` of a record), reanalyses included.
+  observation_key: String?,
+): EvalListResponse throws EvalError {
+  const most = limit.or(DEFAULT_LIST_LIMIT)
+  if most < 1 || most > MAX_LIST_LIMIT { throw InvalidRequest { why: "limit must be between 1 and ${MAX_LIST_LIMIT}" } }
+  return { evaluations: newest_first(records().filter(r => observation_key.map(k => r.observation_key == k).or(true))).take(most) }
+}
+fn newest_first(all: AnalysisRecord[]): AnalysisRecord[] = all.sorted_by(r => r.evaluation_id).sorted_by(r => r.created_at).reverse()
+
+/// Read one analysis record (status, counters, failure stage) or null.
+export fn status(evaluation_id: String): AnalysisRecord? throws EvalError = record(evaluation_id)
+
+/// Read an analysis with its captured evidence, deterministic diagnostics, Jev triage, suggestions, the monitor's own consumption and linked E2E executions, or null. A completed analysis is not a validated improvement.
+export fn result(evaluation_id: String): EvalResultResponse? throws EvalError {
+  const r = record(evaluation_id)
+  if r == None { return None }
+  const assets = assets_of(evaluation_id)
+  return r.map(r => EvalResultResponse { record: r, assets, reviews: Some(rows_of(assets, evaluation_id)) })
+}
+
+/// Cancel an analysis: signals its Jev call and stops its investigation session. Never touches the observed session or the captured evidence.
+export fn cancel(evaluation_id: String): EvalCancelResponse throws EvalError {
+  const c = cancelled(evaluation_id)
+  if c.now { interrupt(c.record) }
+  return { cancelled: c.now, status: if c.now { EvalStatus::Cancelled } else { c.record.status } }
+}
+fn cancelled(evaluation_id: String): { record: AnalysisRecord, now: Bool } throws EvalError {
+  using t = turn(analysis_lock(evaluation_id)) then t.give()
+  const stored = record(evaluation_id)
+  const r = stored ?> { Some(r) => r, None => throw NotFound { id: evaluation_id } }
+  if is_over(r.status) { return { record: r, now: false } }
+  finish(r, EvalStatus::Cancelled)
+  return { record: r, now: true }
+}
+
+/// Delete a terminal analysis and its stored previews. The turn stays marked as analyzed until retention, so it is not re-admitted automatically.
+export fn delete(evaluation_id: String): EvalDeleteResponse throws EvalError {
+  using t = turn(analysis_lock(evaluation_id)) then t.give()
+  const stored = record(evaluation_id)
+  const r = stored ?> { Some(r) => r, None => { return { deleted: false } } }
+  if !is_over(r.status) { throw Conflict { why: "${r.evaluation_id} is still ${in_title(r.status)}; cancel it or wait before deleting" } }
+  delete_analysis(evaluation_id)
+  return { deleted: true }
+}
+
+/// Stops what the monitor itself has running. After a restart only the deadline ends a call of Jev.
+fn interrupt(r: AnalysisRecord) {
+  const id = r.evaluation_id
+  r.judge_call.filter(j => is_running(j.request_id)) ?> {
+    Some(j) => { ask("judge::cancel", { request_id: j.request_id, provider: JUDGE_PROVIDER }) ?> { Ok(_) => {}, Err(e) => { log.warn("judge::cancel failed", { evaluation_id: id, error: told(e) }) } } }
+    None => {}
+  }
+  r.analyst ?> {
+    Some(a) => {
+      stop_session(a.session_id)
+      // What it cost so far stays on the record.
+      ask("harness::metrics", { root_session_id: a.session_id }) ?> { Ok(m) => keep_usage(id, m), Err(_) => {} }
+    }
+    None => {}
+  }
+}
+fn keep_usage(id: String, metrics: Json) {
+  using t = turn(analysis_lock(id)) then t.give()
+  add_usage(id, metrics) ?> { Ok(_) => {}, Err(e) => { log.warn("could not keep the investigation usage", { evaluation_id: id, error: told(e) }) } }
+}
+fn add_usage(id: String, metrics: Json) throws EvalError {
+  record(id) ?> { Ok(Some(r)) => put_record({ ..r, usage: with_usage(r.usage, metrics) }), Ok(None) => {}, Err(e) => throw e }
+}
+/// The metrics are those of the whole session, so only what is new is added to the day.
+fn with_usage(u: MonitorUsage, metrics: Json): MonitorUsage {
+  const cost = float_at(metrics, "totals/cost_usd")
+  const more = cost.or(0.0) - u.llm_cost_usd.or(0.0)
+  if more > 0.0 { add_spend(more) }
+  return { ..u, llm_input_tokens: whole_at(metrics, "totals/input_tokens"), llm_output_tokens: whole_at(metrics, "totals/output_tokens"), llm_cost_usd: cost }
+}
+fn stop_session(session_id: String) {
+  ask("harness::stop", { session_id, quiet_deadlines: true }) ?> { Ok(_) => {}, Err(e) => { log.warn("harness::stop failed", { session_id, error: told(e) }) } }
+}

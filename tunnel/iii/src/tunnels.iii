@@ -1,0 +1,91 @@
+// The tunnels themselves: one for each target, open as long as somebody holds a lease on it.
+
+enum Status { Starting "starting", Ready "ready", Reconnecting "reconnecting", Failed "failed", Stopped "stopped" }
+type Snapshot = {
+  tunnel_id: String,
+  status: Status,
+  public_url: String??,
+  /// A generation is opaque. Compare equality, never lexical ordering.
+  generation: String,
+  /// Sanitized lifecycle failure, never raw cloudflared output.
+  error: String??,
+}
+/// `open`: a provider runs for it. The times are those of `uptime`.
+type Tunnel = { shown: Snapshot, open: Bool, url: String?, connected: Bool, deadline: Int?, retry_at: Int?, attempts: Int, ready_since: Int? }
+resource Tunnels = memory<Tunnel>() aside
+
+/// What a provider says of a tunnel.
+enum Signal { Url { url: String }, Connected, Disconnected, Fatal { why: String } }
+
+/// Tunnel lifecycle snapshot changed. Observe it before acquire, filtered on input.tunnel_id, then read status to close races
+export event on_changed as "on-changed"(tunnel_id: String, status: Status, public_url: String??, generation: String, error: String??)
+
+fn new_tunnel(id: String): Tunnel = { shown: { tunnel_id: id, status: Stopped, public_url: Some(None), generation: uuid(), error: Some(None) }, open: false, url: None, connected: false, deadline: None, retry_at: None, attempts: 0, ready_since: None }
+fn change(id: String, f: (Tunnel) => Tunnel) { Tunnels.get(id) ?> { Some(t) => Tunnels.set(id, f(t)), None => {} } }
+/// Shows a new status, and tells it to who observes.
+fn tell(id: String, status: Status, error: String?) {
+  const t = Tunnels.get(id) ?> { Some(t) => t, None => { return } }
+  const shown = Snapshot { ..t.shown, status, error: Some(error), public_url: Some(if status == Ready { t.url } else { None }) }
+  Tunnels.set(id, Tunnel { ..t, shown })
+  on_changed(shown.tunnel_id, shown.status, shown.public_url, shown.generation, shown.error)
+}
+
+/// Brings each tunnel to what its leases want. It runs with each request, and each 50 ms.
+fn reconcile() { if Broken.get("") == None { for id in Tunnels.keys() { bring(id) } } }
+fn bring(id: String) {
+  const t = Tunnels.get(id) ?> { Some(t) => t, None => { return } }
+  if !leases().any(l => l.tunnel_id == id) {
+    if t.open { end_session(id) }
+    if t.shown.status != Stopped { tell(id, Stopped, None) }
+    change(id, t => Tunnel { ..t, attempts: 0, retry_at: None, ready_since: None })
+    return
+  }
+  const now_ = uptime()
+  if t.open && is_over(t.deadline, now_) { fail(id, "${provider_name()} startup/reconnect timeout") }
+  const reset = in_force().retry_budget_reset_ms
+  if reset > 0 && t.shown.status == Ready && is_over(t.ready_since.map(s => s + reset), now_) { change(id, t => Tunnel { ..t, attempts: 0, ready_since: None }) }
+  const after = Tunnels.get(id).or(t)
+  if after.shown.status == Stopped || is_over(after.retry_at, now_) { open_tunnel(id, after) }
+}
+fn is_over(at: Int?, now_: Int): Bool = at.map(a => now_ >= a).or(false)
+fn open_tunnel(id: String, t: Tunnel) {
+  const generation = uuid()
+  Tunnels.set(id, Tunnel { ..t, shown: Snapshot { ..t.shown, generation }, attempts: t.attempts + 1, url: None, connected: false, retry_at: None, deadline: Some(uptime() + in_force().startup_timeout_ms), ready_since: None })
+  tell(id, if t.shown.status == Stopped { Starting } else { Reconnecting }, None)
+  begin_session(id, generation) ?> { Ok(_) => change(id, t => Tunnel { ..t, open: true }), Err(e) => fail(id, e.message) }
+}
+fn end_session(id: String) {
+  close_session(id)
+  change(id, t => Tunnel { ..t, open: false })
+}
+/// Tries again soon, then once for each cooldown, or not at all.
+fn fail(id: String, why: String) {
+  end_session(id)
+  const t = Tunnels.get(id) ?> { Some(t) => t, None => { return } }
+  const c = in_force()
+  const again = t.attempts <= c.max_retries
+  const wait = if again { min(c.retry_initial_ms << min(max(t.attempts - 1, 0), 16), c.retry_max_ms) } else { c.failed_cooldown_ms }
+  Tunnels.set(id, Tunnel { ..t, connected: false, deadline: None, ready_since: None, retry_at: if wait > 0 { Some(uptime() + wait) } else { None } })
+  tell(id, if again { Reconnecting } else { Failed }, Some(why))
+}
+/// What the provider of one generation says. What an older one still says counts for nothing.
+fn take_signal(id: String, generation: String, s: Signal) {
+  const t = Tunnels.get(id) ?> { Some(t) if t.open && t.shown.generation == generation => t, _ => { return } }
+  s ?> {
+    Fatal { why } => { fail(id, why); return }
+    Url { url } => {
+      if t.url != None && t.url != Some(url) { fail(id, "conflicting public URLs in one generation"); return }
+      change(id, t => Tunnel { ..t, url: Some(url) })
+    }
+    Connected => change(id, t => Tunnel { ..t, connected: true })
+    Disconnected => {
+      change(id, t => Tunnel { ..t, connected: false, deadline: Some(t.deadline.or(uptime() + in_force().startup_timeout_ms)) })
+      tell(id, Reconnecting, Some("${provider_name()} edge connection interrupted"))
+    }
+  }
+  const after = Tunnels.get(id).or(t)
+  if after.connected && after.url != None && after.shown.status != Ready {
+    change(id, t => Tunnel { ..t, deadline: None, ready_since: Some(uptime()) })
+    tell(id, Ready, None)
+  }
+}

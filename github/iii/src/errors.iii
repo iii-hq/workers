@@ -1,0 +1,95 @@
+// What goes wrong: a code to branch on, and a text that says what to do about it.
+
+enum GhError {
+  /// A failure without a code of its own.
+  Failed "invocation_failed" { message: String } says "${message}"
+  // gh itself
+  GhNotFound "gh_not_found" { message: String } says "${message}"
+  SpawnFailed "spawn_failed" { message: String } says "${message}"
+  TimedOut "timeout" { message: String } says "${message}"
+  TokenNotFound "token_not_found" { message: String } says "${message}"
+  TokenForbidden "token_forbidden" { message: String } says "${message}"
+  TokenUnavailable "token_unavailable" { message: String } says "${message}"
+  TokenFailed "token_failed" { message: String } says "${message}"
+  BadReference "invalid_token_reference" { message: String } says "${message}"
+  // what GitHub answers
+  NotSignedIn "not_signed_in" { message: String } says "${message}"
+  BadToken "bad_token" { message: String } says "${message}"
+  MissingScope "missing_scope" { message: String } says "${message}"
+  Saml "saml" { message: String } says "${message}"
+  RateLimited "rate_limited" { message: String } says "${message}"
+  Forbidden "forbidden" { message: String } says "${message}"
+  NotFound "not_found" { message: String } says "${message}"
+  Offline "offline" { message: String } says "${message}"
+  GithubError "github_error" { message: String } says "${message}"
+  TooBig "too_big" { message: String } says "${message}"
+  AccountChanged "account_changed" { message: String } says "${message}"
+  // what a call may not ask for
+  HeadMoved "head_moved" { message: String } says "${message}"
+  BaseMoved "base_moved" { message: String } says "${message}"
+  InvalidCommit "invalid_commit" { message: String } says "${message}"
+  InvalidReviewer "invalid_reviewer" { message: String } says "${message}"
+  InvalidPath "invalid_path" { message: String } says "${message}"
+  InvalidContent "invalid_content" { message: String } says "${message}"
+  NoChanges "no_changes" { message: String } says "${message}"
+  NoMessage "no_message" { message: String } says "${message}"
+  BranchExists "branch_exists" { message: String } says "${message}"
+  DefaultBranch "default_branch" { message: String } says "${message}"
+  TooMany "too_many" { message: String } says "${message}"
+  InvalidSearch "invalid_search" { message: String } says "${message}"
+  StorageFailure "storage_failure" { message: String } says "${message}"
+  Unsupported "unsupported" { message: String } says "${message}"
+  InvalidRequest "invalid_request" { message: String } says "${message}"
+}
+fn failure(code: String, message: String): GhError = code ?> {
+  "gh_not_found" => GhNotFound { message }
+  "spawn_failed" => SpawnFailed { message }
+  "timeout" => TimedOut { message }
+  "token_not_found" => TokenNotFound { message }
+  "token_forbidden" => TokenForbidden { message }
+  "token_unavailable" => TokenUnavailable { message }
+  "token_failed" => TokenFailed { message }
+  "invalid_token_reference" => BadReference { message }
+  "not_signed_in" => NotSignedIn { message }
+  "bad_token" => BadToken { message }
+  "missing_scope" => MissingScope { message }
+  "saml" => Saml { message }
+  "rate_limited" => RateLimited { message }
+  "forbidden" => Forbidden { message }
+  "not_found" => NotFound { message }
+  "offline" => Offline { message }
+  "github_error" => GithubError { message }
+  "too_big" => TooBig { message }
+  "account_changed" => AccountChanged { message }
+  "head_moved" => HeadMoved { message }
+  "base_moved" => BaseMoved { message }
+  "invalid_commit" => InvalidCommit { message }
+  "invalid_reviewer" => InvalidReviewer { message }
+  "invalid_path" => InvalidPath { message }
+  "invalid_content" => InvalidContent { message }
+  "no_changes" => NoChanges { message }
+  "no_message" => NoMessage { message }
+  "branch_exists" => BranchExists { message }
+  "default_branch" => DefaultBranch { message }
+  "too_many" => TooMany { message }
+  "invalid_search" => InvalidSearch { message }
+  "storage_failure" => StorageFailure { message }
+  "unsupported" => Unsupported { message }
+  "invalid_request" => InvalidRequest { message }
+  _ => Failed { message }
+}
+/// What a handler says that has no code for it.
+fn handler_error(message: String): GhError = Failed { message: "handler error: ${message}" }
+/// An argument that is a text and still not one that this function takes.
+fn unfit(message: String): GhError = Failed { message: "serialization error: ${message}" }
+
+/// Something GitHub kept from an answer that still came.
+type Problem = {
+  /// `missing_scope`, `saml` (the organization wants the token authorized), `forbidden`, or `not_answered` for a part GitHub failed to give this time.
+  code: String,
+  /// GitHub's own words.
+  message: String,
+}
+fn problem_of(code: String, message: String): Problem = { code: if code == "invocation_failed" { "github_error" } else { code }, message }
+/// A failure that passes by itself.
+fn passes(code: String): Bool = ["offline", "rate_limited", "timeout", "github_error"].contains(code)

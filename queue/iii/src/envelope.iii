@@ -1,0 +1,20 @@
+/// A call through a named queue, as it is stored.
+type Envelope = {
+  function_id: String,
+  data: Json,
+  message_id: String,
+  max_retries: Int,
+  backoff_ms: Int,
+  traceparent: Json,
+  baggage: Json,
+  namespace: Json,
+  priority: Json,
+  ..
+}
+const ENVELOPE_ALWAYS = ["function_id", "data", "message_id", "max_retries", "backoff_ms"]
+const ENVELOPE_MAYBE = ["traceparent", "baggage", "namespace", "priority"]
+fn field_names(j: Json): String[] = j ?> { Object(all) => all.keys(), _ => [] }
+/// Whether it looks like the envelope of a call. Anybody can publish what does: whether it is one, `is_call` says.
+fn has_envelope(payload: Json): Bool = ENVELOPE_ALWAYS.all(n => field_names(payload).contains(n))
+/// Whether it is an envelope, and nothing else that looks like it.
+fn is_envelope(payload: Json): Bool = has_envelope(payload) && field_names(payload).all(n => ENVELOPE_ALWAYS.contains(n) || ENVELOPE_MAYBE.contains(n))

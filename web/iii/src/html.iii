@@ -1,0 +1,256 @@
+// HTML as a tree, read as browsers read it: what stands in a wrong place or is not closed still has one. The tree knows
+// where each element stands in the source, so that parts of the page can be cut out of it.
+// Left out of the standard: formatting that goes on over the end of its paragraph, templates, and the inside of SVG and MathML.
+
+type Attr = { name: String, value: String }
+/// An element, or a text when `name` is empty. `from` and `to`: its place in the source, -1 for an element that nobody wrote.
+type Node = { name: String, text: String, attrs: Attr[], kids: Int[], up: Int, from: Int, to: Int }
+type Page = { nodes: Node[], depth: Int }
+const HTML = 0
+const HEAD = 1
+const BODY = 2
+fn attr(n: Node, name: String): String? = n.attrs.find(a => a.name == name).map(a => a.value)
+
+/// What is being read: the elements that are open, the innermost last, and whether the head is over.
+type Reading = { nodes: Node[], open: Int[], in_body: Bool, depth: Int }
+
+fn page_of(source: String): Page {
+  let r = Reading { nodes: [root_node("html", -1, [HEAD, BODY]), root_node("head", HTML, []), root_node("body", HTML, [])], open: [HTML, BODY], in_body: false, depth: 3 }
+  for m in source.match_all(r"(?is)<!--(?:-?>|.*?(?:--!?>|$))|(?<raw><script(?:[\s/](?:=\s*\x22[^\x22]*\x22|=\s*'[^']*'|[^>])*)?>.*?(?:</script[^>]*>|$)|<style(?:[\s/](?:=\s*\x22[^\x22]*\x22|=\s*'[^']*'|[^>])*)?>.*?(?:</style[^>]*>|$)|<textarea(?:[\s/](?:=\s*\x22[^\x22]*\x22|=\s*'[^']*'|[^>])*)?>.*?(?:</textarea[^>]*>|$)|<title(?:[\s/](?:=\s*\x22[^\x22]*\x22|=\s*'[^']*'|[^>])*)?>.*?(?:</title[^>]*>|$)|<xmp(?:[\s/](?:=\s*\x22[^\x22]*\x22|=\s*'[^']*'|[^>])*)?>.*?(?:</xmp[^>]*>|$)|<iframe(?:[\s/](?:=\s*\x22[^\x22]*\x22|=\s*'[^']*'|[^>])*)?>.*?(?:</iframe[^>]*>|$)|<noembed(?:[\s/](?:=\s*\x22[^\x22]*\x22|=\s*'[^']*'|[^>])*)?>.*?(?:</noembed[^>]*>|$)|<noframes(?:[\s/](?:=\s*\x22[^\x22]*\x22|=\s*'[^']*'|[^>])*)?>.*?(?:</noframes[^>]*>|$)|<noscript(?:[\s/](?:=\s*\x22[^\x22]*\x22|=\s*'[^']*'|[^>])*)?>.*?(?:</noscript[^>]*>|$))|</(?<shut>[a-z][^\s/>]*)[^>]*>|<(?<open>[a-z][^\s/>]*)(?<attrs>(?:[\s/](?:=\s*\x22[^\x22]*\x22|=\s*'[^']*'|[^>])*)?)>|<[!?/][^>]*>|<[a-z/!?][^>]*$|[^<]+|<") {
+    if m.raw != None { read_raw(mut r, m.text, m.start, m.end); continue }
+    if m.shut != None { shut_tag(mut r, m.shut.or("").lower(), m.start, m.end); continue }
+    if m.open != None { open_tag(mut r, m.open.or("").lower(), attrs_of(m.attrs.or("")), m.start, m.end); continue }
+    // The rest are comments and their like.
+    if m.text == "<" || !m.text.starts_with("<") { read_text(mut r, decoded(m.text, false)) }
+  }
+  while r.open.len() > 2 { close(mut r, source.len()) }
+  for id in [HTML, BODY] { if r.nodes[id].from >= 0 && r.nodes[id].to < 0 { r.nodes[id].to = source.len() } }
+  return { nodes: r.nodes, depth: r.depth }
+}
+fn root_node(name: String, up: Int, kids: Int[]): Node = { name, text: "", attrs: [], kids, up, from: -1, to: -1 }
+fn current(r: Reading): String = r.nodes[r.open[r.open.len() - 1]].name
+/// Ends the innermost element, whose source goes up to `at`.
+fn close(mut r: Reading, at: Int) {
+  const id = r.open.pop().or(HTML)
+  if r.nodes[id].from >= 0 { r.nodes[id].to = at }
+}
+/// Ends the innermost element of this name, whose own source ends at `end`, and all in it.
+fn close_to(mut r: Reading, name: String, at: Int, end: Int) {
+  while current(r) != name { close(mut r, at) }
+  close(mut r, end)
+}
+fn close_until(mut r: Reading, names: String[], at: Int) { while !names.contains(current(r)) { close(mut r, at) } }
+fn has_open(r: Reading, name: String, stops: String[]): Bool {
+  for id in r.open.reverse() {
+    const n = r.nodes[id].name
+    if n == name { return true }
+    if stops.contains(n) { return false }
+  }
+  return false
+}
+const WALLS = ["html", "table", "td", "th", "caption", "marquee", "object", "applet", "template"]
+const LIST_WALLS = ["html", "table", "td", "th", "caption", "marquee", "object", "applet", "template", "ol", "ul"]
+const BUTTON_WALLS = ["html", "table", "td", "th", "caption", "marquee", "object", "applet", "template", "button"]
+const TABLE_PARTS = ["table", "tbody", "thead", "tfoot", "tr"]
+const VOID = ["area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen", "link", "meta", "param", "source", "track", "wbr"]
+/// These end a paragraph that is still open.
+const BLOCKS = ["address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "dd", "dt", "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "ul", "xmp"]
+const FORMATS = ["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"]
+const HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"]
+
+/// Puts it into the innermost element. What can not stand in a table comes before the table.
+fn add(mut r: Reading, name: String, text: String, attrs: Attr[], from: Int, to: Int): Int {
+  const id = r.nodes.len()
+  const inner = r.open[r.open.len() - 1]
+  const astray = TABLE_PARTS.contains(current(r)) && !(TABLE_PARTS.contains(name) || ["td", "th", "caption", "colgroup", "col", "script", "style", "template"].contains(name) || name == "" && text.trim() == "")
+  const table = if astray { r.open.filter(o => r.nodes[o].name == "table").last() } else { None }
+  const up = table.map(t => r.nodes[t].up).or(inner)
+  r.nodes.push({ name, text, attrs, kids: [], up, from, to })
+  table ?> {
+    Some(t) => r.nodes[up].kids.insert(r.nodes[up].kids.index_of(t).or(0), id)
+    None => r.nodes[up].kids.push(id)
+  }
+  r.depth = max(r.depth, r.open.len() + 1)
+  return id
+}
+fn read_text(mut r: Reading, text: String) {
+  if !r.in_body && text.matches(r"^[ \t\n\r\f]*$") {
+    if r.nodes[HEAD].from >= 0 || r.nodes[HEAD].kids.len() > 0 {
+      r.open.push(HEAD)
+      add(mut r, "", text, [], -1, -1)
+      r.open.pop()
+    }
+    return
+  }
+  r.in_body = true
+  add(mut r, "", text, [], -1, -1)
+}
+/// An element whose inside is text, whatever it looks like.
+fn read_raw(mut r: Reading, source: String, from: Int, to: Int) {
+  const m = source.find_match(r"(?is)^<(?<name>[a-z]+)(?<attrs>(?:[\s/](?:=\s*\x22[^\x22]*\x22|=\s*'[^']*'|[^>])*)?)>(?<rest>.*)$") ?> { Some(m) => m, None => { return } }
+  const name = m.name.lower()
+  const inside = m.rest.slice(0, m.rest.last_index_of("</").filter(_ => m.rest.ends_with(">")).or(m.rest.len()))
+  const in_head = !r.in_body && ["script", "style", "title", "noscript", "noframes"].contains(name)
+  if in_head { r.open.push(HEAD) } else {
+    r.in_body = true
+    if name == "xmp" && has_open(r, "p", BUTTON_WALLS) { close_to(mut r, "p", from, from) }
+  }
+  r.open.push(add(mut r, name, "", attrs_of(m.attrs), from, to))
+  if inside != "" { add(mut r, "", if name == "title" || name == "textarea" { decoded(inside, false) } else { inside }, [], -1, -1) }
+  r.open.pop()
+  if in_head { r.open.pop() }
+}
+fn open_tag(mut r: Reading, name: String, attrs: Attr[], from: Int, to: Int) {
+  const root = name ?> { "html" => HTML, "head" => HEAD, "body" => BODY, _ => -1 }
+  if root >= 0 {
+    if r.nodes[root].from < 0 { r.nodes[root].from = from; r.nodes[root].attrs = attrs }
+    if root == HEAD { r.nodes[HEAD].to = to }
+    if root == BODY { r.in_body = true }
+    return
+  }
+  if !r.in_body && ["base", "basefont", "bgsound", "link", "meta"].contains(name) {
+    r.open.push(HEAD)
+    add(mut r, name, "", attrs, from, to)
+    r.open.pop()
+    return
+  }
+  r.in_body = true
+  if !make_room(mut r, name, from) { return }
+  const id = add(mut r, name, "", attrs, from, to)
+  if !VOID.contains(name) { r.open.push(id) }
+}
+/// Ends what this element ends by starting. False when it has no meaning where it stands.
+fn make_room(mut r: Reading, name: String, at: Int): Bool {
+  if ["caption", "colgroup", "col", "tbody", "thead", "tfoot", "tr", "td", "th"].contains(name) { return make_table_room(mut r, name, at) }
+  if BLOCKS.contains(name) {
+    if name == "li" && has_open(r, "li", LIST_WALLS) { close_to(mut r, "li", at, at) }
+    for part in ["dd", "dt"] { if (name == "dd" || name == "dt") && has_open(r, part, LIST_WALLS.concat(["dl"])) { close_to(mut r, part, at, at) } }
+    if has_open(r, "p", BUTTON_WALLS) { close_to(mut r, "p", at, at) }
+    if HEADINGS.contains(name) && HEADINGS.contains(current(r)) { close(mut r, at) }
+  }
+  if (name == "a" || name == "button" || name == "nobr") && has_open(r, name, WALLS) { close_to(mut r, name, at, at) }
+  if (name == "option" || name == "optgroup") && current(r) == "option" { close(mut r, at) }
+  if name == "optgroup" && current(r) == "optgroup" { close(mut r, at) }
+  return true
+}
+fn make_table_room(mut r: Reading, name: String, at: Int): Bool {
+  if !has_open(r, "table", ["html"]) { return false }
+  if name == "tr" {
+    close_until(mut r, ["table", "tbody", "thead", "tfoot"], at)
+  } else if name == "td" || name == "th" {
+    close_until(mut r, TABLE_PARTS, at)
+  } else if name == "col" && current(r) == "colgroup" { return true } else { close_until(mut r, ["table"], at) }
+  if (name == "tr" || name == "td" || name == "th") && current(r) == "table" { r.open.push(add(mut r, "tbody", "", [], -1, -1)) }
+  if (name == "td" || name == "th") && current(r) != "tr" { r.open.push(add(mut r, "tr", "", [], -1, -1)) }
+  return true
+}
+fn shut_tag(mut r: Reading, name: String, from: Int, to: Int) {
+  if name == "head" { r.in_body = r.in_body || r.nodes[HEAD].kids.len() > 0; if r.nodes[HEAD].from >= 0 { r.nodes[HEAD].to = to }; return }
+  if name == "body" || name == "html" {
+    const id = if name == "body" { BODY } else { HTML }
+    if r.nodes[id].from >= 0 { r.nodes[id].to = to }
+    return
+  }
+  if name == "br" || name == "p" && !has_open(r, "p", BUTTON_WALLS) {
+    r.in_body = true
+    add(mut r, name, "", [], from, to)
+    return
+  }
+  if HEADINGS.contains(name) {
+    HEADINGS.find(h => has_open(r, h, WALLS)) ?> { Some(h) => close_to(mut r, h, from, to), None => {} }
+    return
+  }
+  const walls = if TABLE_PARTS.contains(name) || ["td", "th", "caption"].contains(name) { ["html"] } else if name == "li" { LIST_WALLS } else { WALLS }
+  if name == "td" || name == "th" { if !has_open(r, name, ["html", "table"]) { return } }
+  if !has_open(r, name, walls) { return }
+  if FORMATS.contains(name) || !BLOCKS.contains(name) && !WALLS.contains(name) && !TABLE_PARTS.contains(name) {
+    if !shut_inline(mut r, name, from, to) { return }
+  }
+  close_to(mut r, name, from, to)
+}
+/// With a block inside that is still open, only the element itself ends, and the block goes on.
+fn shut_inline(mut r: Reading, name: String, from: Int, to: Int): Bool {
+  let at = r.open.len() - 1
+  let block = false
+  while r.nodes[r.open[at]].name != name {
+    block = block || BLOCKS.contains(r.nodes[r.open[at]].name)
+    at -= 1
+  }
+  if !block { return true }
+  if FORMATS.contains(name) {
+    const id = r.open.remove(at)
+    r.nodes[id].to = to
+  }
+  return false
+}
+
+fn attrs_of(text: String): Attr[] {
+  if text == "" { return [] }
+  let out: Attr[] = []
+  for m in text.match_all(r"(?<name>[^\s=\x22'>/][^\s=>/]*)(?:\s*=\s*(?:\x22(?<double>[^\x22]*)\x22|'(?<single>[^']*)'|(?<plain>[^\s>]+)))?") {
+    const name = m.name.lower()
+    if !out.any(a => a.name == name) { out.push({ name, value: decoded(m.double.or(m.single.or(m.plain.or(""))), true) }) }
+  }
+  return out
+}
+
+type Entities = {
+  /// By name, for `&name;`.
+  names: Map<String, String>,
+  /// Those that also count without the `;`.
+  bare: String[],
+}
+const ENTITIES = read_entities(embed("entities.json"))
+fn read_entities(text: String): Entities = text.json().then(j => j.read<Entities>()).or(Entities { names: map(), bare: [] })
+/// With `&amp;` and its like as what they stand for. In an attribute, `&copy=1` is a part of a URL.
+fn decoded(text: String, attribute: Bool): String {
+  if !text.contains("&") { return text }
+  return text.replace_match(r"&(?:#[xX](?<hex>[0-9a-fA-F]+)|#(?<number>\d+)|(?<name>[a-zA-Z][a-zA-Z0-9]*))(?<after>[;=]?)", m => {
+    const rest = if m.after == "=" { "=" } else { "" }
+    if m.name != None {
+      const name = m.name.or("")
+      const counts = m.after == ";" || !(attribute && m.after == "=") && ENTITIES.bare.contains(name)
+      return if counts { ENTITIES.names.get(name).map(c => "${c}${rest}").or(m.text) } else { m.text }
+    }
+    const code = m.hex ?> { Some(h) => if h.len() > 8 { None } else { h.int_of(16) }, None => m.number.filter(n => n.len() < 10).then(n => n.int()) }
+    return "${character(code.or(0))}${rest}"
+  })
+}
+/// What Windows wrote for the numbers that Unicode leaves to controls.
+const OLD = ["€", "\u{81}", "‚", "ƒ", "„", "…", "†", "‡", "ˆ", "‰", "Š", "‹", "Œ", "\u{8d}", "Ž", "\u{8f}", "\u{90}", "‘", "’", "“", "”", "•", "–", "—", "˜", "™", "š", "›", "œ", "\u{9d}", "ž", "Ÿ"]
+fn character(code: Int): String {
+  if code >= 128 && code < 160 { return OLD[code - 128] }
+  if code <= 0 || code > 1114111 || code >= 55296 && code < 57344 { return "\u{fffd}" }
+  return code.char()
+}
+
+/// All text in an element, as it stands there.
+fn inner_text(p: Page, id: Int): String throws Never {
+  const n = p.nodes[id]
+  return if n.name == "" { n.text } else { n.kids.map(k => inner_text(p, k)).join("") }
+}
+
+fn outline(p: Page, id: Int): String throws Never {
+  const n = p.nodes[id]
+  return if n.name == "" { n.text } else { "${n.name}(${n.kids.map(k => outline(p, k)).join(" ")})" }
+}
+fn body_of(source: String): String = outline(page_of(source), BODY)
+test "a tree of what is not closed or stands in a wrong place" {
+  expect body_of("<p>a<p>b<div>c") == "body(p(a) p(b) div(c))"
+  expect body_of("<ul><li>a<li>b<ul><li>c</ul><li>d</ul>e") == "body(ul(li(a) li(b ul(li(c))) li(d)) e)"
+  expect body_of("<table><tr><td>1<td>2<tr><td>3</table>") == "body(table(tbody(tr(td(1) td(2)) tr(td(3)))))"
+  expect body_of("<table><b>x</b><tr><td>1</table>") == "body(b(x) table(tbody(tr(td(1)))))"
+  expect body_of("<br/><p>x</p></p>a</b><hr>") == "body(br() p(x) p() a hr())"
+  expect body_of("<script>if (a<b) '<p>'</script><style>p{}</style>x<!-- <p> -->y</SCRIPT>") == "body(x y)"
+  expect body_of("<p title='>' id=a>x</p><i><div>y</i>z</div>1 < 2") == "body(p(x) i(div(y z)) 1  <  2)"
+}
+test "the head, and where things stand" {
+  const source = "<!doctype html><html><head><title>A &amp; B</title><meta name=x></head><body class=c><p>x</p></body></html>"
+  const p = page_of(source)
+  expect outline(p, HEAD) == "head(title(A & B) meta())"
+  expect p.nodes.filter(n => n.name == "p" || n.name == "body").map(n => source.slice(n.from, n.to)) == ["<body class=c><p>x</p></body>", "<p>x</p>"]
+}
+test "characters by name and number" {
+  expect decoded("&lt;&eacute;&copy &#8364;&#x1F600;&#128;&nope;&amp", false) == "<é© €😀€&nope;&"
+  expect decoded("?a=1&copy=2&amp;b=3", true) == "?a=1&copy=2&b=3"
+}

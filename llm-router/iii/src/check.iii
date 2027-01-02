@@ -1,0 +1,83 @@
+// What a provider's key may do. The provider asks its service; the router only passes that on.
+
+const CHECK_PATIENCE = 25000
+enum CheckState {
+  Yes "yes"
+  No "no"
+  /// Nobody could tell; `says` says why.
+  Unknown "unknown"
+}
+/// One thing a key may or may not do.
+type Check = {
+  /// `signs_in`, `reads_aloud`, `writes_speech`, `lists_voices`, `shows_credits`, or one of the provider's own.
+  id: String,
+  /// What a person calls it.
+  name: String,
+  state: CheckState,
+  /// One sentence: what it means, or what stops working.
+  says: String,
+  /// On `no`: how to give the key that permission.
+  how: String?,
+  /// On `unknown`: what `spend: true` would use to settle it.
+  proof: String?,
+  ..
+}
+/// What is left of the account's credits, in the service's own unit.
+type Credits = { left: Count, limit: Count, resets_at_ms: Int?, .. }
+/// A short sound the account paid for, to be heard instead of paid again.
+type Sample = {
+  audio_base64: String,
+  /// `audio/mpeg`, `audio/wav`.
+  mime: String,
+  ..
+}
+type CheckReply = { checks: Check[]?, credits: Credits?, manage_url: String?, sample: Sample?, .. }
+
+/// What a provider's key may do, one line per permission: {provider, spend?} to {provider, supported, checks: [{id, name, state: yes|no|unknown, says, how?, proof?}], credits?, manage_url?}, from provider::<id>::check. Spends nothing unless spend is true; never returns the key.
+export fn provider_check as "provider::check"(
+  /// Provider id.
+  provider: String,
+  /// Settle what a free request cannot, with the smallest real one: it uses the account (each `proof` says how much). Off when omitted.
+  spend: Bool?,
+  ..
+): {
+  provider: String,
+  /// `false`: this provider has no check, and `checks` is empty.
+  supported: Bool,
+  checks: Check[],
+  /// Absent when the key may not show them.
+  credits: Credits?,
+  /// The page of the service where keys are edited.
+  manage_url: String?,
+  /// With `spend: true`: what the key read aloud to prove it may.
+  sample: Sample?,
+} throws RouterError {
+  const p = provider.trim()
+  if Records.get(p) == None { throw UnknownProvider { why: "Provider \"${p}\" is not registered." } }
+  // Somebody who just replaced the key wants to know about the new one.
+  read_secrets(references(current()).entries().filter(u => u.value.contains(p)).map(u => u.key), false)
+  const said = call("provider::${p}::check", { spend: spend.or(false) }) with { timeout: CHECK_PATIENCE } ?> {
+    Ok(v) => v
+    Err(e) if is_missing(e.code) => { return { provider: p, supported: false, checks: [] } }
+    Err(e) if is_timeout(e.code) => throw ProviderUnavailable { why: "Provider ${p} did not answer provider::${p}::check." }
+    Err(e) => {
+      const f = provider_failed(p, "check its key", { code: e.code, message: e.message })
+      throw coded(f.code, f.message)
+    }
+  }
+  const r = said.read<CheckReply>() ?> { Some(r) => r, None => throw BadProviderResponse { why: "provider::${p}::check did not return a checks array." } }
+  return { provider: p, supported: true, checks: r.checks.or([]), credits: r.credits, manage_url: r.manage_url.filter(u => u.starts_with("https://")), sample: r.sample }
+}
+
+/// A provider's failure can hold what its service answered. Its code goes on, and its words do not.
+fn provider_failed(provider: String, task: String, e: Failed): Failed {
+  if is_lost(e.code) || is_timeout(e.code) { return { code: "router/provider_unavailable", message: "Could not reach ${provider} to ${task}." } }
+  // Providers from before have their code in front of the text.
+  const own = if e.code.lower() == "invocation_failed" { e.message.find_match(r"^(handler error: )?(?<code>provider/[a-z0-9_]{1,64}):").map(m => m.code) } else { None }
+  return { code: own.or(e.code), message: "Provider ${provider} failed to ${task}." }
+}
+test "only the code of a provider's failure goes on" {
+  expect provider_failed("p", "list its voices", { code: "provider/not_configured", message: "secret" }) == Failed { code: "provider/not_configured", message: "Provider p failed to list its voices." }
+  expect provider_failed("p", "x", { code: "invocation_failed", message: "handler error: provider/upstream: body" }).code == "provider/upstream"
+  expect provider_failed("p", "x", { code: "TIMEOUT", message: "" }).message == "Could not reach p to x."
+}

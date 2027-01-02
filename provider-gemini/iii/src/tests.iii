@@ -1,0 +1,160 @@
+// What this worker promises, rule by rule.
+
+fn words(text: String): Json = { type: "text", text }
+fn calls(id: String, arguments: Json): Json = { type: "function_call", id, function_id: "agent_call", arguments }
+fn user(text: String): Json = { role: "user", content: [words(text)], timestamp: 1 }
+fn model(content: Json): Json = { role: "assistant", content, provider: "gemini", timestamp: 1 }
+fn result(id: String, text: String): Json = { role: "function_result", function_call_id: id, function_id: "shell::exec", content: [words(text)], details: {}, is_error: false, timestamp: 1 }
+fn sent(all: Json): Json {
+  let warnings: String[] = []
+  return input_of(all.read<Message[]>().or([]), mut warnings).or([])
+}
+fn types(all: Json): String[] = all.items().map(s => text_in(s, "type").or(""))
+/// What a whole stream is for the router.
+fn heard(body: String): Frame[] {
+  let a = answering("gemini-test", [])
+  let out: Frame[] = []
+  for block in body.split("\n\n") { for f in on_event(mut a, block) { out.push(f) } }
+  return out
+}
+fn done(body: String): Said? = heard(body).last()? ?> { Done { message } => Some(message), _ => None }
+
+test "four answers of Google's, and the conversation that Google took after them" {
+  let all: Json[] = [user("Look up the population of Lisbon, then Porto, then Braga with the tool, strictly one tool call per turn, then tell me the sum.")]
+  const gave = ["545000", "232000", "193000"]
+  const answers = [embed("tests/fixtures/loop_r0.sse"), embed("tests/fixtures/loop_r1.sse"), embed("tests/fixtures/loop_r2.sse"), embed("tests/fixtures/loop_r3.sse")]
+  for r in answers.indexed() {
+    const m = done(r.value)?
+    all.push(m)
+    gave.get(r.index) ?> {
+      Some(g) => { for b in m.content { b ?> { Calls { id } => { all.push(result(id, g)) }, _ => {} } } }
+      None => {}
+    }
+  }
+  all.push(user("Which city was the largest?"))
+  expect sent(all) == embed("tests/fixtures/loop_replay.json").json()?.get("input")?
+}
+test "counts are what each part costs" {
+  const u = done(embed("tests/fixtures/cached_usage.sse"))?.usage?
+  expect u.cache_read == Some(34348)
+  expect u.input == Some(2054)
+  const m = done(embed("tests/fixtures/incomplete_thought_only.sse"))?
+  expect m.stop_reason == Length
+  expect m.content.len() == 1
+  expect done(embed("tests/fixtures/parallel_calls.sse"))?.content.count(b => b ?> { Calls => true, _ => false }) == 2
+}
+test "errors in each of Google's forms" {
+  expect kind_of_error(Some(400), embed("tests/fixtures/400_sse_framed.txt")) == Permanent
+  expect kind_of_error(Some(400), embed("tests/fixtures/400_bad_key.json")) == AuthExpired
+  expect kind_of_error(Some(402), embed("tests/fixtures/402_credits_depleted.json")) == Permanent
+  expect kind_of_error(Some(400), embed("tests/fixtures/400_overflow.json")) == ContextOverflow
+  expect kind_of_error(Some(400), embed("tests/fixtures/400_thinking_level.json")) == Permanent
+  expect kind_of_error(Some(404), embed("tests/fixtures/404_retired_model.json")) == Permanent
+  expect error_text(Some(400), embed("tests/fixtures/400_sse_framed.txt")) == "Request contains an invalid argument."
+  expect error_text(Some(502), "") == "gemini http 502"
+  expect kind_of_code(None, { code: 3 }) == Transient
+  expect kind_of_code(None, { code: 429 }) == RateLimited
+  expect kind_of_code(Some(429), { code: "brand_new", message: "m" }) == RateLimited
+  expect kind_of_code(Some(500), { code: "invalid_request" }) == Permanent
+}
+test "what comes for a part that has ended is in the next whole frame" {
+  let a = answering("m", [])
+  const f: Json = { type: "function_call", name: "f", arguments: {} }
+  on_named(mut a, "step.start", { index: 1, step: f.over({ id: "a" }) })
+  on_named(mut a, "step.start", { index: 2, step: f.over({ id: "b" }) })
+  expect on_named(mut a, "step.delta", { index: 1, delta: { type: "arguments_delta", arguments: "{\"x\":1}" } }).is_empty()
+  expect cut_short(a, "")?.contains("open_function_call")
+  const end = on_named(mut a, "step.stop", { index: 2 })
+  expect end.len() == 1
+  expect content(a)[0] == Calls { id: "a", function_id: "f", arguments: { x: 1 } }
+  expect on_named(mut a, "step.stop", { index: 1 }).is_empty()
+}
+test "an answer that failed keeps what there is" {
+  const all = heard("data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"so far\"}}\n\nevent: interaction.completed\ndata: {\"interaction\":{\"status\":\"failed\",\"errors\":[{\"code\":\"safety\",\"message\":\"blocked\"}]}}")
+  const e = all.last()? ?> { Broke { error } => Some(error), _ => None }
+  expect e?.error_kind == Some(Permanent)
+  expect e?.error_message == Some("blocked")
+  expect e?.content == [Words { text: "so far" }]
+}
+test "the router sees that it goes on" {
+  let a = answering("m", [])
+  expect heartbeat(a) == None
+  on_named(mut a, "step.start", { index: 0, step: { type: "thought" } })
+  expect has_begun(a)
+  expect heartbeat(a) == Some(ThinkingDelta { delta: "" })
+}
+
+test "a conversation starts with the user and ends with no words of the model" {
+  const thought: Json = { type: "thinking", text: "hm", signature: "s" }
+  expect types(sent([model([thought, calls("c", {})]), result("c", "ok")])) == ["user_input", "thought", "function_call", "function_result"]
+  let warnings: String[] = []
+  const cut: Json = [user("hi"), model([thought, words("partial")])]
+  expect input_of(cut.read<Message[]>()?, mut warnings)?.len() == 1
+  expect warnings == ["trailing partial assistant message dropped: the conversation must end with a user turn"]
+  const nothing: Json = [model([words("x")])]
+  expect input_of(nothing.read<Message[]>()?, mut warnings) == None
+}
+test "a call has a thought before it and one result after it, with the name of the call" {
+  const all = sent([user("go"), model([calls("c", "no object")]), user("wait"), result("c", "1"), result("c", "2")])
+  expect types(all) == ["user_input", "thought", "function_call", "function_result", "user_input"]
+  expect all.at(1)?.get("signature") == Some(NO_SIGNATURE)
+  expect all.at(2)?.get("arguments") == Some(nothing_in_it())
+  expect all.at(3)?.get("name") == Some("agent_call")
+  expect inside_of(all.at(3)?, "result").at(0)?.get("text") == Some("2")
+  expect inside_of(sent([user("go"), model([calls("c", {})])]).at(3)?, "is_error") == true
+}
+test "a picture that Google does not take is told in words" {
+  let warnings: String[] = []
+  expect item_of(Picture { mime: "image/x-icon", data: "AAAA" }, PICTURES, mut warnings) == Some(ItemText { text: "[image omitted: unsupported type image/x-icon]" })
+  expect warnings == ["image omitted: unsupported type image/x-icon"]
+}
+test "what stands in allOf moves up, and const is an enum" {
+  const s: Json = { description: "parent", properties: { a: { type: "string" }, const: { const: "v" } }, required: ["a"], allOf: [{ "$ref": "#/X", description: "member", properties: { a: { type: "integer" }, b: { type: "integer" } }, required: ["b"] }, { "$ref": "#/Y", required: ["a", "c"] }] }
+  expect as_google_reads(s) == { description: "parent", "$ref": "#/X", properties: { a: { type: "string" }, b: { type: "integer" }, const: { enum: ["v"] } }, required: ["a", "b", "c"] }
+  const lit: Json = { default: { const: 1, allOf: [] } }
+  expect as_google_reads(lit) == lit
+}
+
+test "a level that the model lacks is the nearest one, and is told" {
+  let warnings: String[] = []
+  expect thinking_for(Some(Minimal), "gemini-3.8-flash", None, mut warnings).level == Some("low")
+  expect thinking_for(Some(Xhigh), "gemini-4-hydrogen", None, mut warnings).level == Some("xhigh")
+  expect thinking_for(Some(Off), "gemini-3.6-flash", None, mut warnings).level == Some("minimal")
+  expect warnings == ["thinking_level minimal is not supported on gemini-3.8-flash; ran at low", "thinking cannot be switched off on gemini-3.6-flash; ran at minimal"]
+  expect !thinking_for(Some(High), "gemma-4", None, mut warnings).at_all
+  expect levels_of("gemini-3.6-flashy") == ["low", "medium", "high"]
+}
+test "a model costs what the longest name says, and fast twice that" {
+  expect price_of("gemini-3.1-pro-preview-customtools")?.output == 12.0
+  expect price_of("gemini-3.5-flash")?.id == "gemini-3.6-flash"
+  expect price_of("gemini-3.5-flash-lite")?.output == 2.5
+  expect price_of("gemini-3.8-flashy") == None
+  expect card_times("gemini-4-hydrogen", 2.0)?.input == 3.0
+  expect !can_be_fast("gemini-4-carbonate")
+}
+test "a downgrade is told, and silence costs the higher price" {
+  let a = answering("m", [])
+  a.fast = Some({ card: Some({ input: Some(1.0), output: Some(2.0) }), served: false })
+  let b = a
+  served_at(mut a, Some("Standard"))
+  expect a.warnings.len() == 1
+  served_at(mut b, None)
+  let out: Frame[] = []
+  count_usage(mut b, { total_input_tokens: 1000000, total_output_tokens: 400000, total_thought_tokens: 100000 }, mut out)
+  expect b.usage?.cost_usd == Some(2.0)
+}
+test "the key goes to where somebody meant it to go" {
+  expect list_url("https://gw.example/v1beta/interactions/") == Some("https://gw.example/v1beta/models?pageSize=1000")
+  expect list_url("https://gw.example/chat") == None
+  const r = Resolved { credential: Some(ApiKey { key: " k \n" }), api_url: Some(" "), max_tokens: Some(900000) }
+  expect access(r, None)?.key == "k"
+  expect access(r, None)?.max_tokens == 65536
+  expect access(Resolved { ..r, credential: Some(Oauth { access_token: "t" }) }, None) throws NoOauth
+  expect access(Resolved { ..r, api_url: Some("nowhere") }, None) throws BadUrl
+}
+test "the list has what is for a conversation" {
+  const all = models_of({ models: [{ name: "models/gemini-3.8-flash", inputTokenLimit: 1000, outputTokenLimit: 999999, displayName: "F" }, { name: "models/gemini-3.8-flash-tts" }, { name: "models/gemini-2.5-pro" }, { name: "models/gemini-9", thinking: false }] })
+  expect all.map(m => m.id) == ["gemini-3.8-flash", "gemini-9"]
+  expect all[0].max_output_tokens == 65536
+  expect all[1].reasoning_efforts == None
+}

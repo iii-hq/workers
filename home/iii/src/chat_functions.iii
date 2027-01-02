@@ -1,0 +1,196 @@
+// Home's chat on the mesh: for the person's apps.
+
+/// What whoever is no app of the person is told to do instead.
+const PERSONS = "Who runs Home's chat and what it may do is the person's to choose, in the chat itself"
+const PERSONS_CALL = "A call is the person's to begin, on their own screen: it costs money and opens their microphone"
+/// What the voice is told before the first word, as the person is asked about it: the text of `home::look`.
+const TOLD_BEFORE = "what Home shows and the titles of the chats that work or wait for you"
+
+/// `chat`, with what somebody at `device` could ask it first. While the board cannot be read, that is what anybody could.
+fn with_ideas(chat: Chat, device: String?): Chat {
+  const board = stored_now() ?> { Ok(s) => s.board, Err(_) => no_board(0) }
+  const view = open_at(board, looking_at(board), device)
+  return { ..chat, ideas: ideas_of(board.views, view, catalog().kinds) }
+}
+
+/// For the iii app: Home's own chat, one on every device. Answers which conversation it is, who runs it, what it may do, and `send`: all that a harness::send of it takes besides the message, its key and options.metadata. With `check` it also says what stands in the way of the next message.
+export fn chat_get as "chat::get"(
+  /// Looks also at whether the harness and the model are there, for `problem`: when the chat opens.
+  check: Bool?,
+  /// The `id` that this device says in `home::here`: `ideas` are about the view it shows. Left out: the one looking last.
+  device: String?,
+  ..
+): Chat metadata { title: "Read who runs Home's chat" } throws Refusal misread (why) => unreadable(why) {
+  const c = choice() ?> { Ok(c) => c, Err(No { code, why, data }) => throw refusal(code, why, data) }
+  return with_ideas(chat_of(c, check.or(false)), device)
+}
+
+/// Lines to change; the others stay.
+type SomeLines = {
+  /// Arrange Home.
+  arrange: May?,
+  /// Read the engine.
+  read: May?,
+  /// Act on the engine.
+  act: May?,
+  /// Spend, delete, send out, and run what it writes: `ask` or `never`.
+  spend: May?,
+  ..
+}
+/// For the iii app: the person chooses who runs Home's chat, what it may do by itself, what it asks about and what it never does, and how a call hangs up. What is left out stays. Another harness begins a new conversation, and the one before stays in Chats.
+export fn chat_set as "chat::set"(
+  /// Who runs it, whole. Another harness begins a new chat; another model or effort does not.
+  who: Runner?,
+  may: SomeLines?,
+  talk: Talk?,
+  /// Takes away what the person always allows in this chat.
+  forget_always: Bool?,
+  /// Refuses the change when the choice is at another revision.
+  if_rev: Int?,
+  ..
+): Chat metadata { title: "Choose who runs Home's chat" } throws Refusal misread (why) => unreadable(why) {
+  const c = set_choice(who, may, talk, forget_always.or(false), if_rev) ?> { Ok(c) => c, Err(No { code, why, data }) => throw refusal(code, why, data) }
+  return with_ideas(chat_of(c, false), None)
+}
+fn set_choice(who: Runner?, may: SomeLines?, talk: Talk?, forget: Bool, if_rev: Int?): Choice throws No {
+  const caller_ = the_person("home::chat::set", PERSONS)
+  const runner: Runner? = who ?> { Some(w) => Some(checked(w)), None => None }
+  talk ?> {
+    Some(t) => {
+      if !SILENCES.contains(t.pause_after_secs) { throw bad_choice("a call hangs up after 60, 180 or 600 seconds of silence") }
+      t.voice ?> { Some(v) => check_id("a voice", v, MAX_ID), None => {} }
+    }
+    None => {}
+  }
+  const unheld = runner.then(w => unheld_now(w.harness))
+  if may.then(m => m.spend) == Some(Itself) { throw bad_choice("spending, deleting and sending out are never done without asking: `spend` is \"ask\" or \"never\"") }
+  const c = change_chat(Set_ { who: runner, may, talk, if_rev, unheld })
+  return if forget { forgotten(c) } else { c }
+}
+/// Takes away what the person always allows in this chat. The harness keeps it, so it does it before anybody is told; and it
+/// comes after the rest, which can be refused.
+fn forgotten(c: Choice): Choice throws No {
+  ask_other("harness::limits::forget", { session_id: c.session_id }, HARNESSES_WITHIN) ?> {
+    Said(_) => {}
+    Refused { code, message } => throw no(HARNESS_UNAVAILABLE, "the harness did not say that it forgot what is always allowed in this chat (${shown(code, message)}). Try again; whatever else was asked for is done")
+  }
+  return change_chat(Forgot) ?> {
+    Ok(told) => told
+    Err(No { code, why }) => {
+      log.warn("nobody is told that what was always allowed is forgotten", { why })
+      c
+    }
+  }
+}
+
+/// For the iii app: begins a new conversation on Home, with the same choices. The one before stays in Chats.
+export fn chat_fresh as "chat::fresh"(
+  /// The chat to leave. When another has begun already, that one is answered: two devices that ask at once get one new chat.
+  if_session_id: String?,
+  ..
+): Chat metadata { title: "Start a new chat on Home" } throws Refusal misread (why) => unreadable(why) {
+  const c = fresh_choice(if_session_id) ?> { Ok(c) => c, Err(No { code, why, data }) => throw refusal(code, why, data) }
+  return with_ideas(chat_of(c, false), None)
+}
+fn fresh_choice(left: String?): Choice throws No {
+  const caller_ = the_person("home::chat::fresh", PERSONS)
+  return change_chat(Begin { left })
+}
+
+/// For the iii app: who can run Home's chat, with whether each is told how Home works and how far what the chat may do holds it.
+export fn chat_harnesses as "chat::harnesses"(): Harness[] metadata { title: "See who can run Home's chat" } throws Refusal {
+  return harnesses_now() ?> { Ok(all) => all, Err(No { code, why, data }) => throw refusal(code, why, data) }
+}
+
+// ---- a call
+
+/// What a call goes through: the worker, the function, the field by which it takes a chat that is no side chat, and a function
+/// that the worker had before.
+const CALLS = [
+  { worker: "voice", id: "voice::talk::start", takes: "conversation", before: "voice::transcribe" },
+  { worker: "harness", id: "harness::side-chat::said", takes: "own", before: "harness::send" },
+]
+/// The chat as the voice worker takes it.
+type Conversation = {
+  send: Send,
+  /// What the voice knows when the call begins.
+  brief: String,
+  /// What `brief` tells, for the question to the person.
+  about: String,
+  name: String,
+  /// Who does what is asked for.
+  harness_name: String,
+  /// It acts on the engine without asking: the voice's question says that whoever is near the microphone can ask it to.
+  acts_alone: Bool,
+}
+type TalkCall = {
+  session_id: String,
+  conversation: Conversation,
+  /// It hangs up after this long with nobody speaking: 60, 180 or 600.
+  pause_after_secs: Int,
+  /// A voice of `voice::talk::options`. Left out: the one for the language.
+  voice: String?,
+}
+/// For the iii app: what a call with Home's chat needs. The answer goes as it is into voice::talk::start, and its `session_id` and `conversation` into voice::talk::options, which has the price and the question to the person. This starts no call.
+export fn chat_talk as "chat::talk"(
+  /// The `id` that this device says in `home::here`: the voice is told what it shows. Left out: the one looking last.
+  device: String?,
+  ..
+): TalkCall metadata { title: "Get ready to talk with Home's chat" } throws Refusal misread (why) => unreadable(why) {
+  return talk_with(device) ?> { Ok(c) => c, Err(No { code, why, data }) => throw refusal(code, why, data) }
+}
+/// Refused before the person is asked for a yes: nothing would be done of what they say.
+fn talk_with(device: String?): TalkCall throws No {
+  const caller_ = the_person("home::chat::talk", PERSONS_CALL)
+  const stored = stored_now()
+  const devices = looking_at(stored.board)
+  const brief = home_in_words(stored.board, open_at(stored.board, devices, device), devices, now_for(caller_.session))
+  for c in CALLS { takes_field(c.worker, c.id, c.takes, c.before) }
+  const own = choice()
+  const list = spawn list_harnesses(CHECK_WITHIN)
+  const chat = chat_of(own, true)
+  const name = list.join() ?> { All(all) => all.find(h => h.shown.id == chat.who.harness).map(h => h.shown.name), _ => None }
+  chat.problem ?> { Some(p) => throw No { code: HARNESS_UNAVAILABLE, why: p.message, data: Some({ problem: { code: p.code, message: p.message, way_out: p.way_out } }) }, None => {} }
+  // One that nothing holds asks by its own rules, or not at all.
+  const unheld = chat.send.options.get("functions").then(f => f.get("unheld")) == Some(true)
+  const conversation = Conversation { send: chat.send, brief, about: TOLD_BEFORE, name: "Home", harness_name: name.or(harness_name(chat.who.harness)), acts_alone: chat.may.act == Itself || unheld }
+  return { session_id: chat.session_id, conversation, pause_after_secs: chat.talk.pause_after_secs, voice: chat.talk.voice }
+}
+/// Whether the function is there and takes the field. An engine that does not say stops nobody: the call says it then.
+fn takes_field(worker: String, id: String, takes: String, before: String) throws No {
+  const old = ask_other("engine::functions::info", { function_id: id }, ASK_WITHIN) ?> {
+    Said(info) => info.get("request_schema").then(s => s.get("properties")).then(p => there(p, takes)) == None
+    // As the engine says it of a function that nobody registered.
+    Refused { code, message } => {
+      if code == "NOT_FOUND" {
+        ask_other("engine::functions::info", { function_id: before }, ASK_WITHIN) ?> {
+          Refused { code: "NOT_FOUND", message } => throw No { code: TALK_MISSING, why: "Talking with Home needs the ${worker} worker, and it is not running on this engine", data: Some({ worker }) }
+          _ => {}
+        }
+        true
+      } else { false }
+    }
+  }
+  if old { throw No { code: TALK_OLD, why: "Update the ${worker} worker to talk with Home: this one is older than that", data: Some({ worker }) } }
+}
+
+// ---- a chat that was deleted
+
+type DeletedSession = { session_id: String, .. }
+type Heard = { ok: Bool }
+/// Called by session-manager when a session and what is in it are gone.
+session::on-deleted ~> (d: DeletedSession) => { chat_was_deleted(d.session_id) }
+
+/// Internal: begins another chat on Home when the one there is was deleted.
+export fn on_session_deleted as "on-session-deleted"(output: DeletedSession?, ..): Heard metadata { internal: true } throws Refusal {
+  output ?> { Some(d) => { chat_was_deleted(d.session_id) ?> { Ok(_) => {}, Err(No { code, why, data }) => throw refusal(code, why, data) } }, None => {} }
+  return { ok: true }
+}
+/// When it was Home's, another begins. A deleted id is never used again. Anybody can say so, and it is looked at.
+fn chat_was_deleted(session_id: String) throws No {
+  if choice().session_id != session_id { return }
+  // It answers null of a session that is not there.
+  if ask_other("session::get", { session_id }, HARNESSES_WITHIN) ?> { Said(a) => a == null, _ => false } {
+    const next = change_chat(Begin { left: Some(session_id) })
+  }
+}

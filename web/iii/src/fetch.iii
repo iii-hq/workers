@@ -1,0 +1,336 @@
+// web::fetch: one request and its redirects, each address checked, and the answer shaped for who reads it.
+
+const BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+type Whole = Int where it >= 0
+enum ResponseFormat { Text "text", Base64 "base64", Json "json" }
+enum PageFormat { Markdown "markdown", Text "text", Html "html" }
+enum FilterType { Pruning "pruning", Bm25 "bm25" }
+enum ThresholdType { Fixed "fixed", Dynamic "dynamic" }
+/// Content-filter request block. `query`, `threshold`, `threshold_type`, and `min_word_threshold` are optional; their default values are applied when the filter runs (see the content pipeline), not at deserialization.
+type ContentFilter = { type: FilterType, query: String?, threshold: Float?, threshold_type: ThresholdType?, min_word_threshold: Whole?, .. }
+
+/// A request, as the caller wrote it.
+type Asked = {
+  url: String,
+  method: String,
+  headers: Map<String, String>,
+  body: String?,
+  json: Json?,
+  timeout_ms: Whole?,
+  max_bytes: Whole?,
+  follow_redirects: Bool,
+  response_format: ResponseFormat,
+  format: PageFormat?,
+  content_filter: ContentFilter?,
+  target_elements: String[],
+  excluded_tags: String[],
+  include_links: Bool,
+  include_media: Bool,
+  offset: Whole?,
+  fresh: Bool,
+}
+/// An error code and a message.
+type Why = { error: String, message: String }
+type Seen = { type: String, mime: String?, data: String?, text: String? }
+type ImageDetails = { ok: Bool, status: Int, status_text: String, content_type: String, bytes: Int, redirect_chain: String[]?, final_url: String? }
+type FetchResponse = {
+  ok: Bool?,
+  error: String?,
+  message: String?,
+  status: Int?,
+  status_text: String?,
+  headers: Map<String, String>?,
+  body: String?,
+  response_format: String?,
+  bytes_truncated: Bool?,
+  content_type: String?,
+  transformed: String?,
+  json: Json?,
+  parse_error: String?,
+  redirect_chain: String[]?,
+  /// With `offset`: where the text goes on, to pass as `offset`; null at its end. A page reader's answer leaves it out at the end, and where `web` had to cut its body (`bytes_truncated`); a viewable image has none.
+  next_offset: Int??,
+  /// Set when a page reader answered: its offsets count in its own text.
+  page_reader: Bool?,
+  /// From a page reader's answer: what it says of what it read, any of `kind`, `site`, `author`, `published`, `duration_seconds`, `complete`, `paywalled` and `warnings`. It takes what the body leaves of `max_bytes`: its warnings are emptied, or it is left out, to fit.
+  reader: Json?,
+  /// Why web fell back to its own fetch. Contains `error` and `message`. The code is `invalid_page_reader` for an invalid name, `not_running` when the configured reader is missing, `timeout` or `failed` when it did not answer usably, or the reader's own failure code.
+  reader_error: Why?,
+  /// The URL the response came from, after the redirects in `redirect_chain` (present with it).
+  final_url: String?,
+  content: Seen[]?,
+  details: ImageDetails?,
+  links: Links?,
+  media: Media?,
+}
+fn failed(error: String, message: String): FetchResponse = { ok: false, error, message }
+enum FetchError { InvalidPayload "invalid_payload" { why: String } says "${why}" }
+
+/// Fetch a URL over HTTP(S) and return the response as a structured envelope. Use this INSTEAD of `shell::exec` with curl for any HTTP request — it returns {ok, status, headers, body} as JSON, enforces size/timeout caps, and blocks private / cloud-metadata / link-local addresses server-side (SSRF guard; loopback is allowed by default for harness dev workflows). To READ A WEB PAGE, set `format: "markdown"` — HTML is converted to Markdown and images come back viewable (image responses in that mode return the image itself plus a text line, not the {ok,...} envelope). For JSON: pass `json: {...}` (auto-stringifies + sets content-type) and `response_format: "json"` (auto-parses response into the `json` field). Method is case-insensitive. On failure returns `{ok:false, error, message}` where `error` is one of: invalid_payload, invalid_url, blocked_host, timeout, too_many_redirects, transport_error. Branch on `error`, not on text.
+export fn fetch(
+  /// Absolute http(s):// URL to fetch.
+  url: String,
+  /// HTTP method. Defaults to GET. Case-insensitive ("get" works).
+  method: String?,
+  /// Request headers. Lower-cased keys recommended.
+  headers: Map<String, String>?,
+  /// Raw request body as a string. Prefer `json` for JSON payloads.
+  body: String?,
+  /// Structured JSON payload. When set, the handler stringifies it and forces `content-type: application/json`; wins over `body`.
+  json: Json?,
+  /// Per-request timeout in ms. Capped by the worker's max_timeout_ms.
+  timeout_ms: Whole?,
+  /// Cap on response body bytes. Defaults to the worker ceiling for raw fetches, or 256 KiB in page-reading mode (`format` set).
+  max_bytes: Whole?,
+  /// Follow 3xx redirects. Defaults to true. Each hop is re-checked against the SSRF blocklist.
+  follow_redirects: Bool?,
+  /// How to return the body: "text" (default), "base64", or "json".
+  response_format: ResponseFormat?,
+  /// Page-reading mode; when set, HTML is transformed and `response_format` is treated as `text`.
+  format: PageFormat?,
+  /// Content filter: prunes boilerplate. When set, `body` holds the filtered output in the requested `format` (page-reading mode only).
+  content_filter: ContentFilter?,
+  /// CSS selectors (tl subset: tag/.class/#id). Restrict rendered content to these regions. Unmatched selectors are ignored.
+  target_elements: String[]?,
+  /// Tag names / selectors to drop before rendering (e.g. "nav", "footer").
+  excluded_tags: String[]?,
+  /// Add `links: { internal, external }` to the envelope.
+  include_links: Bool?,
+  /// Add `media: { images, videos, audios }` to the envelope.
+  include_media: Bool?,
+  /// Page-reading mode: where in the page's text to start, in bytes. The answer holds up to `max_bytes` from there and, while the text goes on, `next_offset` to pass back as `offset`. Ignored without `format`.
+  offset: Whole?,
+  /// Page-reading mode: `true`, on a first window (no `offset`, or 0), asks a configured `page_reader` to read the link again rather than answer from what it kept. Without a reader it changes nothing. Ignored without `format`.
+  fresh: Bool?,
+  ..
+): FetchResponse misread (why) => InvalidPayload { why } metadata { display: true } {
+  const p = Asked {
+    url, method: method.or("GET").upper(), headers: headers.or(map()), body, json: json.filter(j => j != null), timeout_ms, max_bytes,
+    follow_redirects: follow_redirects.or(true), response_format: if format != None { Text } else { response_format.or(Text) }, format, content_filter,
+    target_elements: target_elements.or([]), excluded_tags: excluded_tags.or([]), include_links: include_links.or(false), include_media: include_media.or(false),
+    offset: if format == None { None } else { offset }, fresh: fresh.or(false),
+  }
+  wrong_with(p) ?> { Some(why) => { return failed("invalid_payload", why) }, None => {} }
+  return read_by_reader(p) ?> {
+    Answered { answer } => answer
+    Own { until, error } => { ..own_fetch(p, until), reader_error: error }
+  }
+}
+
+/// What the types of the fields do not say.
+fn wrong_with(p: Asked): String? {
+  if p.url == "" { return Some("url: must be a non-empty string") }
+  if !METHODS.contains(p.method) { return Some("method: must be one of ${METHODS.join(", ")}") }
+  if p.timeout_ms == Some(0) { return Some("timeout_ms: must be a positive integer") }
+  if p.max_bytes == Some(0) { return Some("max_bytes: must be a positive integer") }
+  if is_enriched(p) && p.format == None { return Some("format: required with content_filter/target_elements/excluded_tags/include_links/include_media") }
+  const filter = p.content_filter
+  const least = filter.then(f => f.threshold).or(0.5)
+  if least < 0.0 || least > 1.0 {
+    if filter.map(f => f.type) == Some(Pruning) { return Some("content_filter.threshold: pruning threshold must be in [0,1]") }
+    if least < 0.0 { return Some("content_filter.threshold: bm25 threshold must be >= 0") }
+  }
+  if p.target_elements.any(s => s.trim() == "") { return Some("target_elements: selectors must be non-empty strings") }
+  if p.excluded_tags.any(s => s.trim() == "") { return Some("excluded_tags: selectors must be non-empty strings") }
+  return None
+}
+/// Whether more is asked for than the page in another form.
+fn is_enriched(p: Asked): Bool = p.content_filter != None || p.target_elements.len() > 0 || p.excluded_tags.len() > 0 || p.include_links || p.include_media
+fn time_for(p: Asked): Int = min(p.timeout_ms.or(config.default_timeout_ms), config.max_timeout_ms)
+/// A page has a default that fits in a context; anything else has the ceiling.
+fn size_for(p: Asked): Int = min(p.max_bytes.or(if p.format != None { config.default_response_bytes } else { config.max_response_bytes }), config.max_response_bytes)
+fn too_late(p: Asked): FetchResponse = failed("timeout", "request timed out after ${time_for(p)}ms (${if p.offset != None { "raise timeout_ms" } else { "raise timeout_ms or shrink response with smaller max_bytes" }})")
+
+fn caps_of(p: Asked): Caps {
+  const size = size_for(p)
+  if p.offset == None { return { html: size, image: size, other: size } }
+  // With `offset` the answer is a window of the page's text, so the page is read as far as it is converted, or up to the ceiling.
+  const converts = p.format != Some(Html) || is_enriched(p)
+  return { html: if converts { min(config.max_response_bytes, config.max_transform_bytes) } else { config.max_response_bytes }, image: size, other: config.max_response_bytes }
+}
+fn accepted(f: PageFormat): String = f ?> {
+  Markdown => "text/markdown;q=1.0, text/x-markdown;q=0.9, text/plain;q=0.8, text/html;q=0.7, */*;q=0.1"
+  Text => "text/plain;q=1.0, text/markdown;q=0.9, text/html;q=0.8, */*;q=0.1"
+  Html => "text/html;q=1.0, application/xhtml+xml;q=0.9, text/plain;q=0.8, text/markdown;q=0.7, */*;q=0.1"
+}
+/// The caller's headers, and ours where the caller has none.
+fn headers_of(p: Asked): Header[] {
+  const own = p.headers.entries().map(h => Header { name: h.key, value: h.value })
+  let usual = [Header { name: "user-agent", value: if p.format != None { BROWSER } else { config.user_agent } }]
+  p.format ?> {
+    Some(f) => { usual.push({ name: "accept", value: accepted(f) }); usual.push({ name: "accept-language", value: "en-US,en;q=0.9" }) }
+    None => {}
+  }
+  if p.json != None { usual.push({ name: "content-type", value: "application/json" }) }
+  return own.concat(usual.filter(u => !says(own, u.name)))
+}
+fn says(headers: Header[], name: String): Bool = headers.any(h => h.name.lower() == name)
+const SECRET = ["authorization", "cookie", "proxy-authorization"]
+/// Without what is meant for the first machine alone, when the redirect leads to another one, or out of TLS.
+fn carried(headers: Header[], from: Web, to: Web): Header[] {
+  const same = from.host == to.host && from.port == to.port && !(from.scheme == "https" && to.scheme == "http")
+  return if same { headers } else { headers.filter(h => !SECRET.contains(h.name.lower())) }
+}
+
+/// Fetches it, and follows where it leads. `until`: on the clock of `uptime`, for all of it together.
+fn own_fetch(p: Asked, until: Int?): FetchResponse {
+  const caps = caps_of(p)
+  const body = p.json ?> { Some(j) => Some(j.text()), None => p.body }
+  let headers = headers_of(p)
+  let at = p.url
+  let chain: String[] = []
+  while true {
+    const url = parsed(at) ?> {
+      Http { url } => url
+      Other { scheme } => { return failed("invalid_url", "scheme not allowed: ${scheme}: (only http: and https: are permitted)") }
+      Bad => { return failed("invalid_url", "url is not a valid absolute URL") }
+    }
+    const ip = checked_address(url, config.allow_loopback) ?> { Ok(ip) => ip, Err(e) => { return failed("blocked_host", e.message) } }
+    const got = asked_honestly({ method: p.method, url, headers, body }, ip, p, until, caps) ?> {
+      Ok(g) => g
+      Err(NoAnswer) => { return too_late(p) }
+      Err(BadHeader) => { return failed("transport_error", "builder error") }
+      Err(Unreachable { why }) => { return failed("transport_error", unsent(url, why)) }
+      Err(Disconnected { why }) => { return failed("transport_error", unsent(url, why)) }
+      Err(e) => { return failed("transport_error", unsent(url, e.message)) }
+    }
+    const location = if p.follow_redirects && got.head.status >= 300 && got.head.status < 400 { header(got.head, "location") } else { None }
+    const leads = location ?> { Some(l) => l, None => { return shaped(p, got, chain, at) } }
+    const next = parsed(leads, Some(url)) ?> {
+      Http { url: u } => { headers = carried(headers, url, u); url_text(u) }
+      Other { text } => text
+      Bad => { return failed("transport_error", "redirect target is not a valid URL: ${leads}") }
+    }
+    if chain.len() >= config.max_redirects { return failed("too_many_redirects", "exceeded max_redirects (${config.max_redirects})") }
+    chain.push(at)
+    at = next
+  }
+}
+/// Some sites ask a browser to prove that it is one, and let a program pass that says what it is.
+fn asked_honestly(r: Request, ip: Ip, p: Asked, until: Int?, caps: Caps): Got throws NetError | HttpError {
+  const got = ask(r, ip, time_left(p, until), caps)
+  const disguised = p.format != None && !p.headers.keys().any(k => k.lower() == "user-agent")
+  const challenged = got.head.status == 403 && header(got.head, "cf-mitigated") == Some("challenge")
+  if !(disguised && challenged && (r.method == "GET" || r.method == "HEAD")) { return got }
+  return ask({ ..r, headers: r.headers.map(h => if h.name.lower() == "user-agent" { { ..h, value: config.user_agent } } else { h }) }, ip, time_left(p, until), caps)
+}
+fn time_left(p: Asked, until: Int?): Int = until ?> { Some(u) => min(time_for(p), max(u - uptime(), 0)), None => time_for(p) }
+
+/// Repeated headers stand in one text.
+fn flat(headers: Header[]): Map<String, String> {
+  let out: Map<String, String> = map()
+  for h in headers { out.set(h.name, out.get(h.name) ?> { Some(v) => "${v}, ${h.value}", None => h.value }) }
+  return out
+}
+fn shaped(p: Asked, got: Got, chain: String[], at: String): FetchResponse {
+  const way = chain.len() > 0
+  const answer = FetchResponse {
+    ok: true, status: got.head.status, status_text: reason(got.head.status), headers: flat(got.head.headers), bytes_truncated: got.cut,
+    redirect_chain: if way { Some(chain) } else { None }, final_url: if way { Some(at) } else { None },
+  }
+  return p.format ?> { Some(f) => page_answer(p, f, got, answer, at), None => raw_answer(p, got, answer) }
+}
+fn raw_answer(p: Asked, got: Got, answer: FetchResponse): FetchResponse = p.response_format ?> {
+  Text => { ..answer, body: lossy(got.body), response_format: "text" }
+  Base64 => { ..answer, body: got.body.base64(), response_format: "base64" }
+  Json => {
+    const body = lossy(got.body)
+    const said = if got.cut { None } else { json_of(body) }
+    { ..answer, body, response_format: "json", json: said, parse_error: if got.cut || said != None { None } else { Some("the body is not JSON") } }
+  }
+}
+const VIEWABLE = ["image/jpeg", "image/png", "image/gif", "image/webp"]
+fn page_answer(p: Asked, format: PageFormat, got: Got, answer: FetchResponse, at: String): FetchResponse {
+  const kind = media_type(header(got.head, "content-type"))
+  if !kind.starts_with("image/") { return window(p, page_read(p, format, got, { ..answer, content_type: kind }, at)) }
+  const size = got.body.len()
+  if !VIEWABLE.contains(kind) || got.head.status < 200 || got.head.status > 299 || got.cut || size == 0 {
+    return { ..answer, body: got.body.base64(), response_format: "base64", content_type: kind, next_offset: if p.offset != None { Some(None) } else { None } }
+  }
+  return {
+    content: [Seen { type: "image", mime: Some(kind), data: Some(got.body.base64()) }, Seen { type: "text", text: Some("Image fetched (${kind}, ${size} bytes)") }],
+    details: { ok: true, status: got.head.status, status_text: reason(got.head.status), content_type: kind, bytes: size, redirect_chain: answer.redirect_chain, final_url: answer.final_url },
+  }
+}
+/// More than this many elements in each other are not converted.
+const MOST_DEPTH = 200
+fn page_read(p: Asked, format: PageFormat, got: Got, answer: FetchResponse, at: String): FetchResponse {
+  const raw = lossy(got.body)
+  const plain = { ..answer, body: raw, response_format: "text" }
+  const enriched = is_enriched(p)
+  if !is_html(answer.content_type.or("")) || format == Html && !enriched { return plain }
+  const small = got.body.len() <= config.max_transform_bytes
+  if !small && !p.include_links && !p.include_media { return plain }
+  const page = page_of(raw)
+  const more = { ..plain, links: if p.include_links { Some(links_of(page, at)) } else { None }, media: if p.include_media { Some(media_of(page, at)) } else { None } }
+  if !small || page.depth > MOST_DEPTH { return more }
+  const source = if enriched { kept(p, raw, page) } else { raw }
+  const text = format ?> {
+    Markdown => markdown_of(if source == raw { page } else { page_of(source) })
+    Text => plain_text(if source == raw { page } else { page_of(source) })
+    Html => source
+  }
+  return { ..more, body: if got.cut && format != Html { "${text}${cut_note(p, got)}" } else { text }, transformed: name_of(format) }
+}
+fn name_of(f: PageFormat): String = f ?> { Markdown => "markdown", Text => "text", Html => "html" }
+/// What is left of the page without the parts that the caller does not want.
+fn kept(p: Asked, raw: String, page: Page): String {
+  const rest = if p.excluded_tags.len() > 0 { without(raw, spans_of(raw, p.excluded_tags)) } else { raw }
+  const scope = only(rest, p.target_elements).or(rest)
+  const f = p.content_filter ?> { Some(f) => f, None => { return scope } }
+  const filtered = f.type ?> {
+    Pruning => pruned(scope, f.threshold.or(0.48), f.threshold_type == Some(Dynamic), f.min_word_threshold.or(0))
+    Bm25 => relevant(scope, f.query.filter(q => q.trim() != "").or(about(page)), f.threshold.or(1.0))
+  }
+  return if filtered.trim() == "" { scope } else { filtered }
+}
+fn cut_note(p: Asked, got: Got): String {
+  const where = if p.offset == None { "max_bytes" } else if config.max_transform_bytes < config.max_response_bytes && got.body.len() >= config.max_transform_bytes { "max_transform_bytes, the most of a page that is converted" } else { "max_response_bytes, the most of a page that is read" }
+  return "\n\n[Content truncated at ${where} — the page continues beyond this point]"
+}
+
+/// With `offset`, only so much of the text as the caller wants, and where it goes on.
+fn window(p: Asked, a: FetchResponse): FetchResponse {
+  const offset = p.offset ?> { Some(o) => o, None => { return a } }
+  const part = window_of(a.body.or(""), offset, size_for(p))
+  const first = offset == 0
+  return { ..a, body: part.text, next_offset: Some(part.next), bytes_truncated: a.bytes_truncated.or(false) || part.next != None, links: if first { a.links } else { None }, media: if first { a.media } else { None } }
+}
+/// Up to `most` bytes from `offset` on, in whole characters, and at least one, so that reading always goes on.
+fn window_of(body: String, offset: Int, most: Int): { text: String, next: Int? } {
+  let from = min(offset, body.len())
+  while in_character(body, from) { from += 1 }
+  let to = min(from + most, body.len())
+  while in_character(body, to) { to -= 1 }
+  if to <= from && from < body.len() {
+    to = from + 1
+    while in_character(body, to) { to += 1 }
+  }
+  return { text: body.slice(from, to), next: if to < body.len() { Some(to) } else { None } }
+}
+/// Whether this place is inside a character.
+fn in_character(t: String, at: Int): Bool = at > 0 && at < t.len() && t.byte(at) >= 128 && t.byte(at) < 192
+
+const REASONS = [
+  "100 Continue", "101 Switching Protocols", "102 Processing", "103 Early Hints",
+  "200 OK", "201 Created", "202 Accepted", "203 Non Authoritative Information", "204 No Content", "205 Reset Content", "206 Partial Content", "207 Multi-Status", "208 Already Reported", "226 IM Used",
+  "300 Multiple Choices", "301 Moved Permanently", "302 Found", "303 See Other", "304 Not Modified", "305 Use Proxy", "307 Temporary Redirect", "308 Permanent Redirect",
+  "400 Bad Request", "401 Unauthorized", "402 Payment Required", "403 Forbidden", "404 Not Found", "405 Method Not Allowed", "406 Not Acceptable", "407 Proxy Authentication Required", "408 Request Timeout", "409 Conflict", "410 Gone", "411 Length Required", "412 Precondition Failed", "413 Payload Too Large", "414 URI Too Long", "415 Unsupported Media Type", "416 Range Not Satisfiable", "417 Expectation Failed", "418 I'm a teapot", "421 Misdirected Request", "422 Unprocessable Entity", "423 Locked", "424 Failed Dependency", "425 Too Early", "426 Upgrade Required", "428 Precondition Required", "429 Too Many Requests", "431 Request Header Fields Too Large", "451 Unavailable For Legal Reasons",
+  "500 Internal Server Error", "501 Not Implemented", "502 Bad Gateway", "503 Service Unavailable", "504 Gateway Timeout", "505 HTTP Version Not Supported", "506 Variant Also Negotiates", "507 Insufficient Storage", "508 Loop Detected", "510 Not Extended", "511 Network Authentication Required",
+]
+/// The name of a status in the standard, whatever the machine calls it.
+fn reason(status: Int): String = REASONS.find(r => r.starts_with("${status} ")).map(r => r.after(" ")).or("")
+
+test "a window ends between characters, and always goes on" {
+  expect window_of("aäb", 0, 2) == { text: "a", next: Some(1) }
+  expect window_of("aäb", 1, 1) == { text: "ä", next: Some(3) }
+  expect window_of("aäb", 2, 9) == { text: "b", next: None }
+  expect window_of("ab", 9, 9) == { text: "", next: None }
+}
+test "secrets stay with the first machine" {
+  const headers = [Header { name: "Authorization", value: "s" }, Header { name: "cookie", value: "c" }, Header { name: "x-a", value: "1" }]
+  for c in [{ from: "https://a.example/x", to: "https://a.example/y", left: 3 }, { from: "https://a.example/", to: "http://a.example/", left: 1 }, { from: "http://a.example/", to: "http://b.example/", left: 1 }, { from: "http://a.example/", to: "http://a.example:81/", left: 1 }] {
+    expect web_url(c.from).then(f => web_url(c.to).map(t => carried(headers, f, t).len())) == Some(c.left)
+  }
+}

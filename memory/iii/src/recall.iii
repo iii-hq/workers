@@ -1,0 +1,177 @@
+// `memory::recall` and `memory::preview`: what a bank holds on a question, and what a turn would be given of it. No model is asked.
+
+enum RecallMode { Hybrid "hybrid", Lexical "lexical", Semantic "semantic" }
+type ScoredMemory = {
+  memory: Memory,
+  score: Float,
+  /// The bank holding it, when not `bank`: the default bank, read under a bank the session's directory chose, or its agent profile's bank.
+  bank: String?,
+}
+/// Live memories of the response's `bank` with a vector comparable with the query's, of all its live memories. Layers read under it are not counted.
+type VectorCoverage = {
+  covered: Int,
+  live: Int,
+}
+type RecallResponse = {
+  bank: String,
+  memories: ScoredMemory[],
+  /// Retrieval mode actually used — degradation is explicit, never silent. `hybrid`: `bm25-entity`, or `bm25-entity-semantic` when the query was embedded through `router::embed`. `lexical`: `lexical`. `semantic`: `semantic`, or `semantic-unavailable` (empty result — NOT "no matches") when the query could not be embedded. A label with semantic does not say every memory has a vector: see `vector_coverage`.
+  retrieval: String,
+  /// How much of `bank` the semantic signal could reach. Present when the query was embedded and `bank` exists, so never in `lexical` mode. `covered < live` means some live memories have no vector in the query's model yet (backfill or a re-embed is still running), and the semantic arm cannot find them; `retrieval` does not change.
+  vector_coverage: VectorCoverage?,
+}
+type Seeking = { query: String, vec: Embedded?, mode: RecallMode, tag: String?, superseded: Bool, limit: Int, best: Float }
+
+/// Search a bank's memories relevant to a query (BM25 + entities + corroboration + recency; no LLM). The same scorer the pre-generate hook uses; the hook injects only the hits with evidence, one line per fact and the newer of a stated change, never an unpinned work-item or transient line stated over 7 days ago, and memory::preview shows exactly what it injects. mode lexical/semantic returns one raw arm (plain BM25, or cosine).
+export fn recall(
+  /// Bank to search; omitted: the calling session's bank (with the default bank's memories about the user under one its directory chose, and its agent profile's bank, as the hook reads), else the configured default.
+  bank: String?,
+  query: String,
+  /// Max memories returned (default: the configured recall_limit).
+  limit: Int?,
+  /// Also rank superseded/tombstoned records (the history view).
+  include_superseded: Bool?,
+  /// Only rank memories carrying this tag.
+  tag: String?,
+  /// `hybrid` (default) is the fused scorer the hook uses. `lexical` and `semantic` return ONE raw arm (plain BM25, or cosine as the score) for callers that fuse arms themselves — consolidation interleaves both so a near-duplicate is never buried by the fused rank.
+  mode: RecallMode = Hybrid,
+  ..
+): RecallResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Find the memories that fit a question" }
+{
+  const c = settings()
+  const asked = cap_query(query)
+  const scope = request_scope(bank)
+  // The banks under that of the session need not be there yet.
+  const layers = layers_of(scope, c.default_bank).filter(l => Banks.get(l).is_some()).map(l => Source { bank: l, layered: true })
+  const own = Banks.get(scope.bank).is_some()
+  if !own && layers.is_empty() { throw BankNotFound { why: scope.bank } }
+  const vec = if mode == Lexical { None } else { vector_for(asked, NoReasons) }
+  // Before the ranking, so it says no more than what that saw.
+  const coverage = if own { vec.map(v => vector_coverage(scope.bank, v.model)) } else { None }
+  const sources = (if own { [Source { bank: scope.bank, layered: false }] } else { [] }).concat(layers)
+  const best = sources.map(s => bm25_best(s.bank, asked, m => reads(s, c.default_bank, m))).fold(0.0, (a, b) => max(a, b))
+  const s = Seeking { query: asked, vec, mode, tag, superseded: include_superseded.or(false), limit: min(limit.or(c.recall_limit), 100), best }
+  let found: ToldLine[] = []
+  for from in sources { found = found.concat(ranked_in(from, s, c).map(h => ToldLine { memory: h.memory, score: h.score, bank: from.bank })) }
+  const first = first_copies(found).sorted_by(l => 0.0 - l.score).take(s.limit)
+  return {
+    bank: scope.bank, memories: first.map(l => ScoredMemory { memory: l.memory, score: l.score, bank: Some(l.bank).filter(b => b != scope.bank) }),
+    retrieval: retrieval_name(mode, vec.is_some()), vector_coverage: coverage.map(x => VectorCoverage { covered: x.covered, live: x.live }),
+  }
+}
+/// The first bank that holds a memory holds it, and the session's own is the first.
+fn first_copies(list: ToldLine[]): ToldLine[] {
+  let seen: Set<String> = set()
+  let out: ToldLine[] = []
+  for l in list { if !seen.has(l.memory.id) { seen.add(l.memory.id); out.push(l) } }
+  return out
+}
+/// Ranked, then filtered, then cut. Cut first, a hit behind the limit would never meet the filter.
+fn ranked_in(from: Source, s: Seeking, c: Config): Scored[] {
+  const most = if s.tag.is_some() || (from.layered && from.bank == c.default_bank) { 1000000000 } else { s.limit }
+  const hits = s.mode ?> {
+    Hybrid => recall_ranked(from.bank, {
+      query: s.query, vec: s.vec.map(v => v.vectors[0]), model: s.vec.map(v => v.model).or(""), limit: most, half_life: c.decay_half_life_days, superseded: s.superseded, best: s.best,
+    }, m => reads(from, c.default_bank, m)).hits
+    Lexical => lexical_hits(from.bank, s.query, most, s.superseded)
+    Semantic => by_meaning(from.bank, s, most)
+  }
+  return hits.filter(h => s.tag.map(t => h.memory.tags.contains(t)).or(true) && reads(from, c.default_bank, h.memory)).take(s.limit)
+}
+fn by_meaning(bank: String, s: Seeking, most: Int): Scored[] = s.vec ?> { Some(v) => semantic_hits(bank, v.vectors[0], v.model, most, s.superseded), None => [] }
+fn retrieval_name(mode: RecallMode, embedded: Bool): String = mode ?> {
+  Hybrid => if embedded { "bm25-entity-semantic" } else { "bm25-entity" }
+  Lexical => "lexical"
+  Semantic => if embedded { "semantic" } else { "semantic-unavailable" }
+}
+
+type PreviewMemory = {
+  memory: Memory,
+  /// Recall score; 0 for a pinned line, shown whatever the message asks.
+  score: Float,
+  /// The bank holding it, when not `bank`: the default bank, read under a bank the session's directory chose, or its agent profile's bank.
+  bank: String?,
+  /// With `explain`: the question's words it was matched by. Empty: it is close in meaning alone. Absent on a pinned one.
+  by: Matched[]?,
+}
+type PreviewLeftOut = {
+  memory: Memory,
+  /// The bank holding it, when not `bank`.
+  bank: String?,
+  reason: LeftOut,
+  /// The question's words it does hold.
+  by: Matched[],
+}
+type PreviewResponse = {
+  bank: String,
+  /// The memory section appended to the system prompt (ambient header + rules) as the user's own session gets it, truncation markers included; a sub-agent's or automation session's header says nothing is captured.
+  system_prompt_section: String,
+  /// Rules included, and whether any were cut by `max_rule_chars`.
+  rules: Int,
+  rules_truncated: Bool,
+  /// Memories the turn would be handed, in injection order: the pinned ones first (`pinned_limit`, `pinned_max_chars`), then the recalled ones past the relevance cut and token budget.
+  memories: PreviewMemory[],
+  /// Pinned memories past the cap, by id: the least recently updated.
+  pinned_skipped: String[],
+  /// The appended `<memory>` message body, verbatim. With rules it can hold only the rules reminder while `memories` is empty; absent when neither a memory fits the budget nor a reminder applies.
+  message: String?,
+  /// Retrieval mode that ran (`bm25-entity` or `bm25-entity-semantic`; `none` when none did: no question, a bank with nothing yet, or memories that are not injected).
+  retrieval: String,
+  /// Whether sessions here are given memories at all (`inject_memories`); false for a deleted bank too.
+  injects_memories: Bool,
+  /// With `explain`: the closest memories the turn is not given, best first, 20 at most.
+  left_out: PreviewLeftOut[]?,
+}
+/// Preview the memory injection for a hypothetical chat message: the exact system-prompt memory section a new session gets (rules, budgets, truncation markers; running sessions receive changes as an appended update), the memories the turn would be handed (past the relevance cut and token budget), and the appended message verbatim. Runs the pre-generate hook's own code.
+export fn preview(
+  /// Bank to preview; a directory's bank (`<name>-<6 hex>`) reads `default_bank` under it, as its turns do. Omitted: the calling session's bank with its layers (its agent profile's bank too), else the configured default.
+  bank: String?,
+  /// The hypothetical user message (what someone would type in chat).
+  query: String,
+  /// Also why: the words each recalled memory was matched by, and the memories that came close and are not told.
+  explain: Bool = false,
+  /// Look for the question by its words alone, on this engine: it is sent to no embedding model, and what only its meaning would bring is missing. Default false: by meaning too, as a turn does.
+  by_words: Bool = false,
+  ..
+): PreviewResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "See what a chat would be told" }
+{
+  const c = capture_settings()
+  const asked = request_scope(bank)
+  // A directory's bank that the console names is shown as its turns read it.
+  const scope = Scope { ..asked, derived: asked.derived || (bank.is_some() && directory_shaped(asked.bank)) }
+  validate_name(scope.bank)
+  // Of a deleted one a session gets no memory at all.
+  const deleted = Banks.get(scope.bank).is_none() && scope.bank != c.default_bank && is_deleted(scope.bank)
+  const capture = if !c.extraction_enabled { Save } else if c.agent_notes_in_captured { Noted } else { Captured }
+  const turn_of: ForTurn = {
+    bank: scope.bank, layers: layers_of(scope, c.default_bank), opening: true, capture, query: Some(query), shown: set(), why: if by_words { ReasonsByWords } else { Reasons },
+  }
+  const i = if deleted { no_injection() } else { injection(c, turn_of) }
+  return {
+    bank: scope.bank, system_prompt_section: i.section, rules: i.rules, rules_truncated: i.rules_truncated,
+    memories: i.memories.map(l => PreviewMemory { memory: l.memory, score: l.score, bank: other(l.bank, scope.bank), by: if explain { i.by.get(l.memory.id) } else { None } }),
+    pinned_skipped: i.pinned_skipped, message: i.message, retrieval: i.retrieval, injects_memories: c.inject_memories && !deleted,
+    left_out: if explain { Some(i.left_out.map(l => PreviewLeftOut { memory: l.memory, bank: other(l.bank, scope.bank), reason: l.why, by: l.by })) } else { None },
+  }
+}
+fn other(held: String, bank: String): String? = if held == bank { None } else { Some(held) }
+
+test "a turn is told what answers it" {
+  InUse.set("", { ..config, embeddings_enabled: false, local_only: false })
+  save_text("The user lives in Lisbon.")
+  save_text("The user has a dog called Rex.")
+  rule_set(None, "style", "Be brief.", None)
+  const r = recall(None, "where does the user live?", None, None, None, Hybrid)
+  expect r.retrieval == "bm25-entity" && r.memories.len() == 2 && r.vector_coverage.is_none()
+  const p = preview(None, "what is my dog called?", true, true)
+  expect p.memories.map(m => m.memory.text) == ["The user has a dog called Rex."] && p.rules == 1
+  expect p.memories[0].by.map(b => b.map(w => w.word).contains("dog")) == Some(true)
+  expect p.system_prompt_section.starts_with("\n\n# Memory — bank: main\nMemory is automatic here") && p.message.map(m => m.contains("Be brief.\n</memory>")) == Some(true)
+  const under = preview(Some("repo-0a1b2c"), "what is my dog called?", false, true)
+  expect under.memories.map(m => m.bank) == [Some("main")] && under.left_out.is_none()
+  expect recall(Some("nobody"), "x", None, None, None, Hybrid) throws BankNotFound
+}

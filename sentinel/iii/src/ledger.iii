@@ -1,0 +1,86 @@
+// What `sentinel::status` counts. Each number is counted where the thing happens, so nothing has to be made to agree with it.
+
+resource Counts = memory<Int>() aside
+resource HeardSince = memory<Int>() aside
+resource StorePass = memory<StoredPass>() aside
+
+fn counted(name: String): Int = Counts.get(name).or(0)
+fn add_up(name: String, by: Int = 1) { if by != 0 { Counts.set(name, counted(name) + by) } }
+/// What is gone for good: counted, and noted when.
+const LOSSES = ["lost_before_capture", "tick_backlog_dropped", "dropped_failed", "dropped_unqueued", "cut_from_traces"]
+fn lose(name: String, by: Int) {
+  if by <= 0 { return }
+  add_up(name, by)
+  if counted("lost_since_ms") == 0 { Counts.set("lost_since_ms", now()) }
+  Counts.set("lost_last_ms", max(now(), counted("lost_last_ms")))
+}
+fn moment(name: String): Int? = Counts.get(name).filter(at => at > 0)
+
+/// The store and the queue are claimed: errors may be recorded.
+fn is_ready(): Bool = counted("ready") == 1
+/// The groups that are stored read the way a failure reads now, or took too long: a job may look for the group of its failure.
+fn may_jobs_go(): Bool = counted("jobs_go") == 1
+fn let_jobs_go() { Counts.set("jobs_go", 1) }
+fn wait_for_jobs_to_go() { while !may_jobs_go() { sleep(250) } }
+
+fn queue_is_down(): Bool = counted("queue_down_since_ms") != 0
+fn queue_up() { Counts.set("queue_down_since_ms", 0) }
+fn queue_down() { if !queue_is_down() { Counts.set("queue_down_since_ms", now()) } }
+/// What the queue says it holds, and how many jobs it has given up. Those of before this run asked are not this run's.
+fn queue_holds(waiting: Int, failed: Int) {
+  Counts.set("queued", waiting)
+  Counts.get("failed_seen") ?> { Some(before) => lose("dropped_failed", failed - before), None => {} }
+  Counts.set("failed_seen", failed)
+  queue_up()
+}
+fn one_less_queued() { Counts.set("queued", max(counted("queued") - 1, 0)) }
+
+/// Which sources are watched now. One that is new counts from now: what it said before was not read.
+fn watch(trace: Bool, log_source: Bool) {
+  const began = trace && counted("watch_trace") == 0 || log_source && counted("watch_log") == 0
+  Counts.set("watch_trace", if trace { 1 } else { 0 })
+  Counts.set("watch_log", if log_source { 1 } else { 0 })
+  if !trace && !log_source { Counts.set("reading_since_ms", 0) } else if began { Counts.set("reading_since_ms", now()) }
+}
+/// A worker that left `ignore_services` is heard from now on.
+fn hear_again(before: String[], after: String[], at: Int) {
+  for w in HeardSince.keys() { if after.contains(w) { HeardSince.delete(w) } }
+  for w in before { if !after.contains(w) { HeardSince.set(w, at) } }
+}
+fn heard_since(): Map<String, Int>? {
+  let out: Map<String, Int> = map()
+  for w in HeardSince.keys() { HeardSince.get(w) ?> { Some(at) => out.set(w, at), None => {} } }
+  return if out.is_empty() { None } else { Some(out) }
+}
+
+fn stored_pass(): StoredPass = {
+  ..StorePass.get("").or({ rows_read: 0, rows_rewritten: 0, groups_same_as_another: 0 }),
+  failures_wait: if may_jobs_go() { None } else { Some(true) },
+}
+fn ingest_status(): IngestStatus = {
+  queued: counted("queued"),
+  tick_backlog: counted("tick_backlog") + counted("kept"),
+  processed_total: counted("processed_total"),
+  deduped: counted("deduped"),
+  dropped_own_trace: counted("dropped_own_trace"),
+  dropped_investigation: counted("dropped_investigation"),
+  dropped_ignored_service: counted("dropped_ignored_service"),
+  phantom_ticks_dropped: counted("phantom_ticks_dropped"),
+  logs_pending_join: counted("logs_pending_join"),
+  logs_unattributed: counted("logs_unattributed"),
+  redactions: counted("redactions"),
+  lost_before_capture: counted("lost_before_capture"),
+  tick_backlog_dropped: counted("tick_backlog_dropped"),
+  dropped_not_ready: counted("dropped_not_ready"),
+  dropped_failed: counted("dropped_failed"),
+  dropped_unqueued: counted("dropped_unqueued"),
+  cut_from_traces: counted("cut_from_traces"),
+  lost_total: LOSSES.map(l => counted(l)).sum(),
+  lost_since_ms: moment("lost_since_ms"),
+  lost_last_ms: moment("lost_last_ms"),
+  queue_down_since_ms: moment("queue_down_since_ms"),
+  evidence_left_out: counted("evidence_left_out"),
+  reading_since_ms: moment("reading_since_ms"),
+  heard_since_ms: heard_since(),
+  paused_until: None,
+}

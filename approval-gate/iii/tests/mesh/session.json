@@ -1,0 +1,1 @@
+{"worker": "session", "functions": [{"id": "session::get", "request": {"type": "object", "properties": {"session_id": {}}, "required": ["session_id"], "x-iii-args": ["session_id"]}, "response": {}}]}

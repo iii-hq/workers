@@ -1,0 +1,229 @@
+// What the board file and the plans file hold, field by field.
+
+type Change = { field: String, from: Json, to: Json }
+type AskOption = { label: String, description: String?, recommended: Bool, .. }
+type AskQuestion = {
+  header: String,
+  question: String,
+  multi_select: Bool,
+  options: AskOption[],
+  /// `false` on a harness worker's question that takes only its options.
+  free_text: Bool?,
+  ..
+}
+type AskAbout = { ticket: String?, blocks: String[], class: String, why: String?, .. }
+type Question = {
+  session_id: String,
+  question_id: String,
+  questions: AskQuestion[],
+  about: AskAbout?,
+  /// Unix epoch milliseconds, as stored by the harness.
+  asked_at: Int,
+  ..
+}
+type AnswerBy = { channel: String, user: String?, .. }
+enum Outcome {
+  Answered "answered"
+  Dismissed "dismissed"
+  Withdrawn "withdrawn"
+  ExpiredDefault "expired_default"
+  NotDelivered "not_delivered"
+}
+type Answer = { answer_text: String, by: AnswerBy?, outcome: Outcome, .. }
+type Comment = {
+  id: String,
+  ticket_id: String,
+  /// Set for a reply; replies stay one level deep.
+  parent_id: String?,
+  body: String,
+  /// Agent profile id, or `user`.
+  author: String,
+  created_at: String,
+  question: Question?,
+  answer: Answer?,
+  /// Agent profile that recorded a material choice without asking a person.
+  recorded_by: String?,
+  ..
+}
+type Activity = {
+  id: String,
+  ticket_id: String,
+  seq: Int,
+  /// ticket.created | ticket.updated | ticket.moved | ticket.deleted | ticket.restored | comment.created
+  type: String,
+  actor: String,
+  at: String,
+  changes: Change[]?,
+  comment_id: String?,
+  /// The agent session whose turn made this change; absent for a person in the console or any caller outside an agent turn.
+  session_id: String?,
+  /// The turn of that session.
+  turn_id: String?,
+  ..
+}
+/// One badge on a ticket: a lucide icon name (`alarm-clock`, `calendar`, `flag`) and a short text.
+type Pill = { icon: String, text: String, .. }
+/// How a criterion is known to be met: a few words and, when there is something to open, its link.
+type Proof = { text: String, link: String?, .. }
+/// One line of what done means for a ticket.
+type Criterion = {
+  id: String,
+  text: String,
+  met: Bool,
+  /// How it is known to be met.
+  proof: Proof?,
+  /// Who said so (agent profile id, or `user`), and when.
+  by: String?,
+  at: String?,
+  ..
+}
+type Ticket = {
+  /// Internal uuid.
+  id: String,
+  /// Human-readable id, e.g. KAN-1.
+  key: String,
+  title: String,
+  description: String,
+  /// Column id.
+  status: String,
+  priority: String,
+  /// Agent profile id.
+  assignee: String?,
+  labels: String[],
+  /// Small icon-and-text badges another worker pins on the ticket (a due date, a priority, an alarm). Shown on the card and the ticket page.
+  pills: Pill[],
+  /// Uuid of the parent ticket. One level deep: a parent has no parent.
+  parent_id: String?,
+  /// Uuid of the project (several tickets, independent of the release).
+  project_id: String?,
+  /// Uuid of the release.
+  release_id: String?,
+  /// Position inside its column.
+  order: Int,
+  created_at: String,
+  updated_at: String,
+  /// Set when soft-deleted; the row stays on disk.
+  deleted_at: String?,
+  created_by: String,
+  comments: Comment[],
+  activity: Activity[],
+  /// Uuids of the milestones the ticket is in, all of its project, in their order when they were set.
+  milestone_ids: String[],
+  /// The day it should be done, `YYYY-MM-DD`.
+  due_at: String?,
+  /// When it first entered a column of work, review or done.
+  started_at: String?,
+  /// When it last entered done; empty while it is anywhere else.
+  done_at: String?,
+  /// What done means, a line each.
+  criteria: Criterion[],
+  /// Uuids of the tickets it comes after, in the order they were set, deleted ones too.
+  after_ids: String[],
+  ..
+}
+enum StepState { Todo "todo", Doing "doing", Done "done" }
+type PlanStep = {
+  id: String,
+  title: String,
+  state: StepState,
+  /// When it last changed state; absent while it never did.
+  at: String?,
+  ..
+}
+/// A session's last write of a plan.
+type PlanWriter = { session_id: String, by: String, at: String, .. }
+/// The steps an agent says it will take on a ticket, and what it is doing now.
+type Plan = {
+  steps: PlanStep[],
+  /// What is being done now, in a few words.
+  doing: String?,
+  /// The session of the agent's turn that wrote it.
+  session_id: String?,
+  /// Agent profile id, or `user`.
+  by: String,
+  at: String,
+  /// The sessions that wrote it, each with its last write, the newest last. In the file only.
+  writers: PlanWriter[]?,
+  ..
+}
+/// The agents a project may have at once went from one number to another.
+type LimitChange = { at: String, from: Int, to: Int, .. }
+/// A named group of tickets (a product area), independent of releases.
+type Project = {
+  id: String,
+  /// Unique among projects (trimmed, ASCII case ignored).
+  name: String,
+  description: String,
+  /// Agent profile id, or `user`.
+  lead: String?,
+  /// blue | purple | teal | green | amber | rose.
+  color: String?,
+  /// GitHub repositories, each written as `owner/name`.
+  repos: String[]?,
+  /// The label this project was converted from, if any.
+  source_label: String?,
+  created_at: String,
+  updated_at: String,
+  /// Set when archived; an archived project refuses new tickets.
+  archived_at: String?,
+  /// When the number of agents it may have changed, the oldest first. In the file only, no answer has it.
+  agents_changes: LimitChange[]?,
+  ..
+}
+/// A deliverable that tickets are filed under. Its status is derived from the tickets; only `released_at` is stored.
+type Release = {
+  id: String,
+  /// Unique among releases (trimmed, ASCII case ignored).
+  name: String,
+  description: String,
+  /// `YYYY-MM-DD`.
+  target_at: String?,
+  released_at: String?,
+  /// The label this release was converted from, if any.
+  source_label: String?,
+  created_at: String,
+  updated_at: String,
+  ..
+}
+/// A step of one project, in order, with a due date. Only that a person completed it is stored; the rest is worked out.
+type Milestone = {
+  id: String,
+  project_id: String,
+  /// Unique in its project (trimmed, ASCII case ignored).
+  name: String,
+  description: String,
+  /// The day it is due, `YYYY-MM-DD`.
+  target_at: String?,
+  /// The day work on it is meant to start, `YYYY-MM-DD`.
+  start_at: String?,
+  /// Its place in the project, from 1.
+  order: Int,
+  completed_at: String?,
+  completed_by: String?,
+  /// The label this milestone was converted from, if any.
+  source_label: String?,
+  created_at: String,
+  updated_at: String,
+  /// Set when deleted; the row stays on disk, in no answer.
+  deleted_at: String?,
+  ..
+}
+/// What the board file holds, and the plans, which have a file of their own.
+type Board = {
+  version: Int,
+  next_number: Int,
+  tickets: Map<String, Ticket>,
+  projects: Map<String, Project>,
+  releases: Map<String, Release>,
+  milestones: Map<String, Milestone>,
+  plans: Map<String, Plan>,
+}
+
+enum Refusal {
+  /// What the caller asked for does not go; the text says why and what does.
+  Refused "invocation_failed" { why: String } says "${why}"
+  OtherProject "MILESTONE_OTHER_PROJECT" { why: String } says "${why}"
+  MilestonePersonOnly "MILESTONE_PERSON_ONLY" { why: String } says "${why}"
+  ProjectPersonOnly "PROJECT_PERSON_ONLY" { why: String } says "${why}"
+  InvalidRequest "invalid_request" { why: String } says "${why}"
+}

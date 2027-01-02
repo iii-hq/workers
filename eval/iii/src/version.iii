@@ -1,0 +1,32 @@
+// Versions like `1.8.43-next.2`, for what came before a release and what came after it.
+
+type Version = { numbers: Int[], pre: String[] }
+/// A `v` in front and what follows a `+` do not count.
+fn version_of(text: String): Version? {
+  const plain = text.trim().replace_match(r"^v+", m => "").before("+")
+  const core = plain.before("-")
+  const numbers = core.split(".").map(p => if p.matches(r"^\+?\d+$") { p.int() } else { None })
+  const pre = if plain.contains("-") { plain.after("-").split(".") } else { [] }
+  if numbers.len() != 3 || numbers.contains(None) || pre.contains("") { return None }
+  return Some({ numbers: numbers.compact(), pre })
+}
+fn is_before(a: Version, b: Version): Bool {
+  for p in a.numbers.zip(b.numbers) { if p.left != p.right { return p.left < p.right } }
+  // A release comes after its own trials.
+  if a.pre.is_empty() || b.pre.is_empty() { return !a.pre.is_empty() && b.pre.is_empty() }
+  for p in a.pre.zip(b.pre) { if p.left != p.right { return is_part_before(p.left, p.right) } }
+  return a.pre.len() < b.pre.len()
+}
+/// Numbers come before words.
+fn is_part_before(a: String, b: String): Bool {
+  const x = a.int()
+  const y = b.int()
+  return if x != None && y != None { x.or(0) < y.or(0) } else if x != None || y != None { x != None } else { a < b }
+}
+
+test "which version comes first" {
+  const all = ["1.8.0-alpha", "1.8.0-next.2", "1.8.0-next.10", "1.8.0", "v1.8.1+x", "1.10.0"].map(t => version_of(t)).compact()
+  expect all.len() == 6
+  for i in 0..5 { expect is_before(all[i], all[i + 1]) && !is_before(all[i + 1], all[i]) }
+  expect version_of("1.8") == None && version_of("main") == None && version_of("1.8.0-") == None
+}

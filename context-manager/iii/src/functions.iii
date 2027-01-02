@@ -1,0 +1,154 @@
+// The smaller functions. What an agent may call itself counts and prunes, and asks nobody.
+
+/// Estimate token usage for a set of messages (+ optional invocation schemas / system prompt) vs a model.
+export fn count_tokens as "count-tokens"(
+  /// Messages to estimate, oldest first.
+  messages: AgentMessage[]?,
+  /// Counted on top of the messages when present.
+  system_prompt: String?,
+  /// Invocation schema(s) to include in the estimate (typically the single `agent_call` entry).
+  tools: AgentFunction[]?,
+  /// Named auxiliary texts to count individually with the same estimator (for example the segments a system prompt is built from). Counted in `by_part` only; never added to `tokens`.
+  parts: Map<String, String>?,
+  /// Tokenizer selection; falls back to a generic estimator.
+  model: ModelInput,
+  ..
+): TokenCount metadata { trace_hidden: true } throws ContextError execution { idempotent } {
+  const v = view_of(given(messages))
+  const tools_tokens = tools.map(all => tools_cost(offered(Some(all))))
+  return {
+    tokens: v.sizes.sum() + system_prompt.map(s => text_tokens(s)).or(0) + tools_tokens.or(0), by_role: by_role(v.messages, v.sizes), tools_tokens,
+    by_part: parts.map(all => all.map_values(t => text_tokens(t))), estimator: Heuristic,
+  }
+}
+fn tools_cost(tools: AgentFunction[]): Int = tools.map(t => function_tokens(t)).sum()
+type TokenCount = {
+  /// Total estimate: messages + system prompt + tools.
+  tokens: Int,
+  /// Breakdown of the message tokens by role (system prompt and tools are not part of any role bucket).
+  by_role: ByRoleTokens,
+  /// The `tools` share of `tokens`; present when the request carried `tools`.
+  tools_tokens: Int?,
+  /// Per-part estimates for the request's `parts`, keyed by the caller's names; present when the request carried `parts`.
+  by_part: Map<String, Int>?,
+  estimator: EstimatorName,
+}
+
+type PruneOptions = {
+  /// Newest function-output tokens kept by normal pruning (default 40000).
+  protect_recent_tokens: Whole?,
+  /// Prune outputs after this many subsequent user turns. `null` uses worker config (default 0); `0` disables age-based pruning.
+  decay_user_turns: Whole?,
+  /// Most recent user turns exempt from normal pruning. `null` uses worker config (default 2); `0` disables only this exemption.
+  protected_user_turns: Whole?,
+  /// Skip the pass entirely when it would free less (default 20000).
+  min_free_tokens: Whole?,
+  /// Per-output verbosity threshold in chars (default 2000). Outputs at or under it can still be pruned after the configured decay age.
+  max_output_chars: Whole?,
+  /// `function_id`s whose outputs are never pruned.
+  protected_functions: String[]?,
+  ..
+}
+/// Replace eligible old function outputs with placeholders without summarising. A cheaper first pass before compaction.
+export fn prune(
+  /// Messages to prune, oldest first.
+  messages: AgentMessage[]?,
+  /// Only used for token math; the heuristic estimator needs no model, so this is optional.
+  model: ModelInput?,
+  options: PruneOptions?,
+  ..
+): PruneResponse metadata { trace_hidden: true } throws ContextError execution { idempotent } {
+  let v = view_of(given(messages))
+  const o = options.or({})
+  const done = prune_old(mut v, {
+    protect_recent_tokens: int(o.protect_recent_tokens.or(config.protect_recent_tokens)), decay_user_turns: int(o.decay_user_turns.or(config.decay_user_turns)),
+    protected_user_turns: int(o.protected_user_turns.or(config.protected_user_turns)), min_free_tokens: int(o.min_free_tokens.or(config.min_free_tokens)),
+    max_output_chars: int(o.max_output_chars.or(config.max_output_chars)), protected_functions: o.protected_functions.or([]),
+  })
+  return { messages: v.messages, pruned_tokens: done.tokens, pruned_parts: done.parts, scanned_parts: done.scanned }
+}
+type PruneResponse = {
+  /// Same array with pruned outputs replaced by placeholders — no message or block is ever removed.
+  messages: Message[],
+  /// Estimated tokens freed.
+  pruned_tokens: Int,
+  /// Outputs replaced with placeholders.
+  pruned_parts: Int,
+  /// Prunable outputs examined.
+  scanned_parts: Int,
+}
+
+type CompactOptions = {
+  /// user+assistant pairs kept verbatim (default 2).
+  tail_turns: Whole?,
+  /// Anchor from a prior compaction so summaries converge instead of growing; the summariser updates it rather than starting over.
+  previous_summary: String?,
+  /// Override the adaptive verbatim-tail token budget.
+  preserve_recent_tokens: Whole?,
+  /// Mutual-exclusion key (e.g. a session id); default: hash of the message set.
+  lease_key: String?,
+  /// One-shot caller guidance for the summariser — what to keep, drop, or emphasise (e.g. the text after a user's `/compact`). Applied within the fixed summary template, never replacing it. Trimmed; blank is ignored; cut past 2000 chars. Not carried forward — pass it again to steer a later compaction.
+  instructions: String?,
+  /// Indices into `messages` of the user messages that nobody sent: what the caller tells the model on its own (a notice, a reminder). None of them begins a turn, so the tail keeps the question they came after.
+  notice_indices: Int[]?,
+  /// `router::chat` `provider_options`, namespaced by provider id (e.g. the conversation's account under `claude-code`), forwarded verbatim to every summariser call. Absent: the router's defaults.
+  provider_options: ProviderOptions?,
+  ..
+}
+/// Discriminated on `status`.
+enum CompactResponse by "status" {
+  /// Compaction ran; the caller should persist `summary` and map `tail_start_index` onto its own storage ids.
+  Done "ok" {
+    summary: String,
+    /// Index into the request `messages` where the verbatim tail begins; `null` when everything was summarised.
+    tail_start_index: Int??,
+    /// Estimated tokens of the summarised head.
+    tokens_before: Int,
+    /// Estimated tokens of summary + verbatim tail.
+    tokens_after: Int,
+    used_prior_summary: Bool,
+  }
+  /// A compaction lease is held; the caller may retry.
+  Held "busy"
+  /// Nothing to compact.
+  Empty "empty"
+  /// The summariser is unavailable, overflowed, or returned no summary.
+  TooMuch "overflow" {
+    /// Why: present on every `overflow` from 1.3.0; older versions sent none.
+    failure: Cause?,
+  }
+}
+/// Summarise the head of a history into a single compaction summary, keeping a recent tail verbatim. Transient: the caller persists the result.
+export fn compact(
+  /// Full candidate history, oldest first.
+  messages: AgentMessage[]?,
+  model: ModelInput,
+  options: CompactOptions?,
+  ..
+): CompactResponse metadata { internal: true, trace_hidden: true } throws ContextError {
+  const all = given(messages)
+  if all.is_empty() { return Empty }
+  const o = options.or({})
+  const r = resolved(model)
+  const key = o.lease_key.or_else(() => default_key(all))
+  const nonce = claim(key) ?> { Some(n) => n, None => { return Held } }
+  using mine = nonce then give_back(key, mine)
+  return compacted(all, model, o, usable_of(r, default_reserve(r.window), None))
+}
+fn compacted(all: Message[], model: ModelInput, o: CompactOptions, room: Int): CompactResponse {
+  const sizes = all.map(m => message_tokens(m))
+  // A person asked for room, so at least half of the budget has to be free, also when that cuts the last turn.
+  const ceiling = room / 2
+  const recent = o.preserve_recent_tokens.map(n => int(n)).or(recent_budget(room))
+  const cut = fitted(all, sizes, kept_from(all, sizes, recent, int(o.tail_turns.or(config.tail_turns)), o.notice_indices.or([]), ceiling), ceiling)
+  const head = head_len(cut, all)
+  if head == 0 { return Empty }
+  return try_summary(model, all.take(head), room, int(config.max_result_tokens), { previous: o.previous_summary, instructions: o.instructions, options: o.provider_options }) ?> {
+    Ready { summary } => Done { summary, tail_start_index: Some(cut), tokens_before: sizes.take(head).sum(), tokens_after: text_tokens(summary) + sizes.skip(head).sum(), used_prior_summary: o.previous_summary != None }
+    NotReady { cause } => {
+      const permanent: String? = if cause.kind == Unavailable { Some("permanent") } else { None }
+      log.error("compaction failed", { error: cause, error_kind: permanent })
+      TooMuch { failure: Some(cause) }
+    }
+  }
+}

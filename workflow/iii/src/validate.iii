@@ -1,0 +1,172 @@
+// What a definition has to be. Each rule that is broken is one text, which says what to change; the first one is told.
+
+const MOST_WRITTEN_NODES = 10000
+const LEAST_TIMEOUT_MS = 1000
+const MOST_RETRIES = 10
+const MOST_LABEL_CHARS = 80
+/// Each pass of each node is a new session, and no loop that gets anywhere takes so many.
+const MOST_REPEATS = 100
+const MOST_CONDITIONS = 16
+
+/// The functions of fp that change a value and do nothing else. A function node calls without a session, so no approval and no hook
+/// would see another function.
+const TRANSFORMS = ["fp::get", "fp::pick", "fp::omit", "fp::take", "fp::drop", "fp::map", "fp::filter", "fp::split", "fp::join", "fp::uniq", "fp::uniqBy", "fp::differenceBy", "fp::size", "fp::compact", "fp::nth", "fp::getOr", "fp::flatten", "fp::sortBy", "fp::reverse", "fp::sum", "fp::mean", "fp::min", "fp::max", "fp::groupBy", "fp::countBy", "fp::coverage"]
+
+/// The first node that breaks a rule, by its id.
+fn each_node(d: Definition, rule: (String, Node) => String?): String? {
+  for id in d.nodes.keys().sorted() {
+    const n = d.nodes.get(id) ?> { Some(n) => n, None => { continue } }
+    const why = rule(id, n)
+    if why != None { return why }
+  }
+  return None
+}
+fn hold(why: String?): Unit throws Trouble { why ?> { Some(w) => throw Invalid { why: w }, None => {} } }
+/// Refuses a definition that can't run, or that would fail after nodes were paid for.
+fn validate(d: Definition): Unit throws Trouble {
+  const g = graph(d)
+  hold(output_fault(d))?
+  hold(each_node(d, (id, n) => profile_fault(n).map(w => "node '${id}': ${w}")))?
+  if d.max_concurrency == Some(0) { throw Invalid { why: "max_concurrency must be at least 1" } }
+  hold(each_node(d, (id, n) => limit_fault(n).map(w => "node '${id}': ${w}")))?
+  hold(submit_blocked(d).map(w => "${w}; remove it or narrow it"))?
+  hold(each_node(d, (id, n) => own_schema_fault(n).map(w => "node '${id}': ${w}")))?
+  hold(each_node(d, (id, n) => chain_fault(g, id, n)))?
+  hold(each_node(d, (id, n) => over_fault(g, id, n)))?
+  hold(each_node(d, (id, n) => not_list_fault(g, id, n)))?
+  hold(each_node(d, (id, n) => read_fault(d, id, n)))?
+  hold(each_node(d, (id, n) => when_fault(d, id, n)))?
+  hold(loop_fault(g))?
+  hold(circle(d))?
+  hold(d.accept.then(a => accept_fault(g, a)))?
+  hold(each_node(d, (id, n) => call_fault(id, n)))?
+}
+fn output_fault(d: Definition): String? {
+  if d.nodes.len() > MOST_WRITTEN_NODES { return Some("the workflow has ${d.nodes.len()} nodes (max ${MOST_WRITTEN_NODES})") }
+  let seen: Set<String> = set()
+  for id in d.output.ids() {
+    if !d.nodes.has(id) { return Some("output references unknown node '${id}'") }
+    if seen.has(id) { return Some("output lists node '${id}' twice") }
+    seen.add(id)
+  }
+  return if seen.is_empty() { Some("output must name at least one node") } else { None }
+}
+fn profile_fault(n: Node): String? {
+  const p = n.agent.profile?
+  if !p.matches(r"^[a-z0-9_-]{1,64}$") { return Some("profile ${quote(p)} is not a profile id (lowercase letters, digits, '-' and '_', at most 64 characters)") }
+  return if n.agent.system_prompt != None { Some("profile supplies the system prompt; drop system_prompt or profile") } else { None }
+}
+fn limit_fault(n: Node): String? {
+  if n.timeout_ms.map(t => t < LEAST_TIMEOUT_MS).or(false) { return Some("timeout_ms must be at least ${LEAST_TIMEOUT_MS} (milliseconds)") }
+  if n.retries.map(r => r > MOST_RETRIES).or(false) { return Some("retries must be at most ${MOST_RETRIES}") }
+  const named = [n.label.map(t => ["label", t]), n.phase.map(t => ["phase", t]), n.agent.effort.map(t => ["effort", t])].compact()
+  return named.find(x => x[1].trim() == "" || x[1].char_count() > MOST_LABEL_CHARS).map(x => "${x[0]} must be non-empty and at most ${MOST_LABEL_CHARS} characters")
+}
+/// A node that answers in JSON delivers it with `workflow-result::submit`, and for the harness a deny goes before an allow.
+fn submit_blocked(d: Definition): String? = each_node(d, (id, n) => {
+  if n.call != None || n.agent.json_output() == None { return None }
+  const whose = if n.agent.functions != None { "its functions" } else { "default_functions" }
+  const policy = n.agent.functions.or(d.default_functions.or(null))
+  const glob = policy.get("deny").or(null).items().map(g => g.string()).compact().find(g => glob_fits(g, "workflow-result::submit") == Some(true))
+  return glob.map(x => "node '${id}': deny entry \"${x}\" in ${whose} blocks workflow-result::submit, which a JSON node delivers its result with")
+})
+fn own_schema_fault(n: Node): String? {
+  const s = schema_of(n.agent.json_output()?)?
+  if s.type_name() == "an object" && s.text_at("type").map(t => t.trim()).or("") == "" {
+    return Some("schema has no top-level \"type\" — an empty/typeless schema is rejected by the provider (\"input_schema.type: Field required\"). Use a real JSON Schema, e.g. {\"type\":\"object\",\"properties\":{...}}.")
+  }
+  return schema_fault(s).map(w => "schema is not a valid JSON Schema: ${w}")
+}
+/// The fanouts that one follows, the nearest first.
+fn chain_before(g: Graph, id: String): String[] {
+  let found: String[] = []
+  let at = g.follows(id)
+  for _ in 0..g.def.nodes.len() {
+    const up = at ?> { Some(up) => up, None => { return found } }
+    found.push(up)
+    at = g.follows(up)
+  }
+  return found
+}
+/// Reading a fanout waits for all its copies, and following one is there so that nobody has to.
+fn chain_fault(g: Graph, id: String, n: Node): String? {
+  const chain = g.chain_before(id)
+  const dep = n.input.from.texts().filter(s => s.starts_with("node:")).map(s => s.after("node:")).find(x => chain.contains(x))?
+  const pass_on = if dep == chain[0] { "" } else { "; only the previous stage's result arrives, so have '${chain[0]}' pass on in its own result what '${id}' needs from '${dep}'" }
+  return Some("node '${id}': reads \"${dep}\", a fanout node of the chain it follows, so every copy of '${id}' would wait for all of '${dep}'. A copy already receives its own item's previous result as `fanout_item`; drop \"${dep}\" from `reads`${pass_on}. A plain node that reads \"${dep}\" gets all its results as one array")
+}
+/// The path that a fanout goes over, when it does not follow another.
+fn over_path(g: Graph, id: String, n: Node): String? = if g.follows(id) != None { None } else { n.fanout.then(f => f.over).filter(o => o.starts_with("node:")).map(o => o.after("node:")) }
+fn over_fault(g: Graph, id: String, n: Node): String? {
+  const dep = g.over_path(id, n)?.before(".")
+  const source = g.node(dep) ?> { Some(s) => s, None => { return Some("node '${dep}' referenced but not defined") } }
+  return if source.agent.json_output() != None { None } else { Some("node '${dep}' is read by a fanout but has no `schema`; a fanout walks a JSON value to an array (`reads` may read a text node whole)") }
+}
+/// Otherwise the nodes before it would run, and be paid for, and then the fanout would fail.
+fn not_list_fault(g: Graph, id: String, n: Node): String? {
+  const path = g.over_path(id, n)?
+  const dep = path.before(".")
+  const schema = schema_of(g.node(dep)?.agent.json_output()?).filter(s => s.type_name() == "an object")?
+  const found = walk(schema, path.split(".").skip(1).filter(s => s != "")) ?> { At(a) => no_array_type(a), _ => None }
+  return found.map(t => "node '${id}': fanout \"${path}\" resolves to a ${t} in node '${dep}'s declared schema, but a fanout iterates an ARRAY. Point `fanout` at a field that node '${dep}'s schema declares as {\"type\":\"array\"}. (To run several agents over one value, for example several critics over one draft, write the angles as an array in `fanout` and name the value in `reads`: {\"fanout\":[\"security\",\"cost\"],\"reads\":\"draft\"}.)")
+}
+/// `reads` with a path takes one field of the result of a node that answers in JSON.
+fn read_fault(d: Definition, id: String, n: Node): String? {
+  for source in n.input.from.texts().filter(s => s.starts_with("node:") && s.contains(".")).map(s => s.after("node:")) {
+    const dep = source.before(".")
+    const path = source.after(".")
+    const from = d.nodes.get(dep) ?> { Some(x) => x, None => { continue } }
+    if from.fanout != None { return Some("node '${id}': reads \"${source}\" picks a field, but '${dep}' is a fanout node: its result is the array of its copies' results. Read \"${dep}\" whole") }
+    const output = from.agent.json_output() ?> { Some(o) => o, None => { return Some("node '${id}': reads \"${source}\" picks a field, but '${dep}' has no `schema`, so its result is text. Give '${dep}' a `schema` that declares the field, or read \"${dep}\" whole") } }
+    const schema = schema_of(output).filter(s => s.type_name() == "an object") ?> { Some(s) => s, None => { continue } }
+    walk(schema, path.split(".")) ?> {
+      Missing(m) => { return Some("node '${id}': reads \"${source}\" is not declared in node '${dep}'s schema (missing segment '${m}')") }
+      _ => {}
+    }
+  }
+  return None
+}
+fn call_fault(id: String, n: Node): String? {
+  const called = n.call?.function_id
+  if TRANSFORMS.contains(called) { return None }
+  const pipe = if called == "fp::pipe" { "; fp::pipe returns receipts, not the value: chain function nodes instead" } else { "" }
+  return Some("node '${id}': call.function_id \"${called}\" cannot run in a function node: only fp value transforms can (fp::compact, fp::flatten, fp::uniqBy, fp::countBy, …). The call runs without a session, so no approval gate or pre-call hook would see another function${pipe}")
+}
+
+fn for_test(raw: Json): Definition throws Refusal = definition_of(request_in(raw)?)
+fn told(raw: Json): String = for_test(raw) ?> {
+  Ok(d) => validate(d) ?> { Ok(u) => "", Err(e) => e.message }
+  Err(e) => e.message
+}
+test "a request becomes a definition" {
+  const d = for_test({ nodes: { a: { task: "x", schema: { type: "object", properties: { l: { type: "array" } } } }, b: { task: "y", fanout: "a.l" }, c: { task: "z", fanout: "b" }, d: { task: "w", reads: ["a", "c"] } } })
+  expect validate(d) ?> { Ok(u) => true, Err(e) => false }
+  expect d.output.from == "node:d"
+  expect d.nodes.get("b").map(n => n.depends_on) == Some(["a"])
+  expect d.nodes.get("b").then(n => n.on_error) == Some(OnError.Continue)
+  expect d.nodes.get("d").then(n => n.on_error) == Some(OnError.Fail)
+  expect d.nodes.get("c").map(n => n.input.from) == Some("fanout_item")
+}
+test "what a graph can't do is refused" {
+  expect told({ nodes: { a: { task: "x", reads: "b" }, b: { task: "y", reads: "a" } } }).contains("cycle through node")
+  expect told({ nodes: { a: { task: "x" }, b: { task: "y", fanout: "a.l" } } }).contains("node 'a' is read by a fanout but has no `schema`")
+  expect told({ nodes: { a: { task: "x", schema: { type: "object", properties: { l: { type: "string" } } } }, b: { task: "y", fanout: "a.l" } } }).contains("resolves to a string")
+  expect told({ nodes: { a: { task: "x" }, b: { reads: "a", call: { function_id: "shell::exec" } } } }).contains("cannot run in a function node")
+  expect told({ nodes: { a: { task: "x", schema: { type: "object" } } }, default_functions: { allow: ["*"], deny: ["workflow-result::*"] } }).contains("blocks workflow-result::submit")
+}
+test "a loop ends on a field that its schema has" {
+  const verdict: Json = { type: "object", properties: { v: { type: "string", enum: ["ok", "bad"] } }, required: ["v"] }
+  expect looped(verdict, { field: "v", equals: "bad" }) == ""
+  expect looped(verdict, { field: "v", equals: "no" }).contains("loop.while.equals = \"no\" is not one of the values")
+  expect looped(verdict, { field: "w", equals: "no" }).contains("missing segment 'w'")
+  expect looped(verdict, { field: "v", lt: 3 }).contains("is declared as string; `lt` compares numbers")
+  expect looped(verdict.and("required", []), { field: "v", equals: "bad" }).contains("ends the loop after one pass")
+}
+fn looped(schema: Json, while_: Json): String = told({ nodes: { w: { task: "x" }, c: { task: "y", reads: "w", schema, loop: { body: ["w"], while: while_, max_repeats: 3 } } } })
+test "a result is approved by another node" {
+  const verdict: Json = { type: "object", properties: { v: { type: "string" } }, required: ["v"] }
+  const nodes: Json = { s: { task: "x" }, r: { task: "y", reads: "s", schema: verdict } }
+  expect told({ nodes, output: "r", accept: { when: [{ field: "r.v", equals: "pass" }], subject: "s", reviewer: "r" } }) == ""
+  expect told({ nodes, output: "r", accept: { when: [{ field: "r.v", equals: "pass" }], subject: "s" } }).contains("go together")
+  expect told({ nodes, output: "s", accept: { when: [{ field: "r.v", equals: "pass" }] } }).contains("not in the closure of `output`")
+}

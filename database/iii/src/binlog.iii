@@ -1,0 +1,292 @@
+// The binary log of a MySQL server: nothing is installed in the database, the worker reads along like a replica does.
+
+const GRANT_HINT = "the worker's user needs: GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO '<user>'@'%'"
+type Position = { file: String, at: Int }
+
+fn check_binlog(l: MyLink, db: String, table: String) throws CaptureError {
+  const settings = my_simple(l, "SELECT @@log_bin, @@binlog_format") ?> { Ok(a) => a.rows.first().or([]), Err(Failed { body }) => throw NoCapture { why: "db `${db}`: ${told(body)}" } }
+  if settings.first().map(v => word_of(v)) != Some("1") { throw NoCapture { why: "db `${db}`: the server runs without a binary log (log_bin=OFF); native capture reads the binlog and cannot work here" } }
+  const format = settings.last().map(v => word_of(v)).or("")
+  if format.upper() != "ROW" { throw NoCapture { why: "db `${db}`: binlog_format is ${format}; native capture needs ROW (SET GLOBAL binlog_format = 'ROW', the 8.x default)" } }
+  binlog_position(l) ?> { Ok(_) => {}, Err(e) => throw NoCapture { why: "db `${db}`: ${e.message}" } }
+  const names = my_simple(l, "SELECT @@binlog_row_metadata") ?> { Ok(a) => a.rows.first().then(r => r.first()).map(v => word_of(v)).or(""), Err(_) => "" }
+  if names.upper() != "FULL" { log.warn("binlog_row_metadata is not FULL; row-changed events on this database carry no primary-key values (SET GLOBAL binlog_row_metadata = 'FULL', or binlog_row_metadata=FULL in my.cnf)", { db, table }) }
+}
+fn word_of(v: Json): String = v ?> { Text(s) => s, _ => v.text() }
+
+/// Newer servers know the first name and older ones the second.
+fn binlog_position(l: MyLink): Position throws CaptureError {
+  let last = ""
+  for sql in ["SHOW BINARY LOG STATUS", "SHOW MASTER STATUS"] {
+    my_simple(l, sql) ?> {
+      Ok(a) => {
+        const row = a.rows.first() ?> { Some(r) => r, None => throw NoCapture { why: "the server reports no binlog position — is log_bin enabled?" } }
+        const at = row.get(1).then(v => word_of(v).int()) ?> { Some(n) => n, None => throw NoCapture { why: "`${sql}` returned an unreadable row" } }
+        return { file: word_of(row[0]), at }
+      }
+      Err(Failed { body }) => {
+        last = told(body)
+        if !last.contains("error in your SQL syntax") && !last.contains("Unknown") { throw NoCapture { why: "${last}; ${GRANT_HINT}" } }
+      }
+    }
+  }
+  throw NoCapture { why: "${last}; ${GRANT_HINT}" }
+}
+
+/// The server tells replicas apart by a number. Two processes may not have the same one.
+fn replica_id(db: String): Int = 1000000000 + "${db} ${process_mark()}".sha256().hex().slice(0, 7).int_of(16).or(0) % 1000000
+resource Marks = memory<String>() aside
+fn process_mark(): String {
+  const mark = Marks.get("").or(uuid())
+  Marks.set("", mark)
+  return mark
+}
+
+fn follow_binlog(p: Pool) throws CaptureError {
+  const link = own_link(p)
+  const l = link ?> { My { l } => l, _ => throw NoCapture { why: "internal: a binlog of something that is no mysql" } }
+  read_binlog(p, l) ?> { Ok(_) => close_link(link), Err(e) => { close_link(link); throw NoCapture { why: e.message } } }
+}
+fn read_binlog(p: Pool, l: MyLink) throws CaptureError {
+  const from = binlog_position(l)
+  const id = replica_id(p.name)
+  ask_binlog(l, from, id) ?> { Ok(_) => {}, Err(Failed { body }) => throw NoCapture { why: "${told(body)}; ${GRANT_HINT}" } }
+  log.info("native capture streaming binlog", { db: p.name, file: from.file, pos: from.at })
+  let tables: Map<Int, LoggedTable> = map()
+  let open: RowRun? = None
+  while true {
+    const b = my_next(l, 0 - 1) ?> { Ok(b) => b, Err(Failed { body }) => throw NoCapture { why: told(body) } }
+    if b.at(0) == 254 { tell_run(p.name, open); return }
+    if b.at(0) == 255 { throw NoCapture { why: "${told(body_of(my_refusal(b)))}; ${GRANT_HINT}" } }
+    const event = b.slice(1, b.len())
+    const kind = int(event.at(4))
+    const body = event.slice(19, event.len())
+    if kind == TABLE_MAP { const t = logged_table(body); if tables.len() > 1000 { tables = map() }; tables.set(t.id, t) }
+    const rows = if is_rows(kind) { rows_of(kind, body, tables, p) } else { None }
+    const goes_on = same_run(open, rows)
+    if !goes_on { tell_run(p.name, open) }
+    open = if goes_on { joined_run(open, rows) } else { rows }
+  }
+}
+fn ask_binlog(l: MyLink, from: Position, id: Int) throws DbError {
+  for name in ["master_binlog_checksum", "source_binlog_checksum"] { my_simple(l, "SET @${name} = 'NONE'") }
+  my_send(l, joined([bytes_of([21]), little(id, 4), bytes_of([0, 0, 0]), little(0, 2), little(0, 4), little(0, 4)]))
+  const said = my_next(l, uptime() + 30000)
+  if said.at(0) == 255 { throw my_refusal(said) }
+  my_send(l, joined([bytes_of([18]), little(from.at, 4), little(0, 2), little(id, 4), from.file.bytes()]))
+}
+
+/// The rows that one statement changed in one table come in several parts.
+type RowRun = { table: String, op: Op, count: Int, keys: Map<String, Json>[] }
+fn same_run(a: RowRun?, b: RowRun?): Bool = a != None && a.map(x => "${x.table} ${x.op}") == b.map(x => "${x.table} ${x.op}")
+fn joined_run(a: RowRun?, b: RowRun?): RowRun? = a.then(x => b.map(y => RowRun { ..x, count: x.count + y.count, keys: x.keys.concat(y.keys).take(KEY_CAP) }))
+fn tell_run(db: String, run: RowRun?) {
+  const r = run ?> { Some(r) => r, None => { return } }
+  if r.count == 0 { return }
+  tell_rows(db, Some(r.table), r.op, r.count, r.keys, r.keys.len() > 0 && r.keys.len() < r.count)
+}
+
+const TABLE_MAP = 19
+fn is_rows(kind: Int): Bool = kind >= 23 && kind <= 25 || kind >= 30 && kind <= 32 || kind == 39
+fn op_of(kind: Int): Op = if kind == 23 || kind == 30 { Insert } else if kind == 25 || kind == 32 { Delete } else { Update }
+
+type LoggedColumn = { kind: Int, meta: Int[], unsigned: Bool, binary: Bool, name: String, in_key: Bool }
+type LoggedTable = { id: Int, schema: String, name: String, columns: LoggedColumn[] }
+
+fn logged_table(b: Bytes): LoggedTable {
+  let r = reader(b)
+  const id = take_little(mut r, 6)
+  take_bytes(mut r, 2)
+  const schema = lossy(take_bytes(mut r, take_int(mut r, 1)))
+  take_bytes(mut r, 1)
+  const name = lossy(take_bytes(mut r, take_int(mut r, 1)))
+  take_bytes(mut r, 1)
+  const kinds = take_bytes(mut r, take_length(mut r).or(0)).list().map(k => int(k))
+  let m = reader(take_sized(mut r).or("".bytes()))
+  let columns: LoggedColumn[] = []
+  for kind in kinds { columns.push({ kind, meta: take_bytes(mut m, meta_size(kind)).list().map(x => int(x)), unsigned: false, binary: false, name: "", in_key: false }) }
+  take_bytes(mut r, (kinds.len() + 7) / 8)
+  while !r.over && r.at < b.len() {
+    const what = take_int(mut r, 1)
+    columns = with_note(columns, what, take_sized(mut r).or("".bytes()))
+  }
+  return { id, schema, name, columns }
+}
+fn meta_size(kind: Int): Int = kind ?> {
+  4 | 5 | 17 | 18 | 19 | 242 | 245 | 249 | 250 | 251 | 252 | 255 => 1
+  15 | 16 | 246 | 247 | 248 | 253 | 254 => 2
+  _ => 0
+}
+/// What the server adds with binlog_row_metadata: the signs always, and the names and the key with FULL.
+fn with_note(columns: LoggedColumn[], what: Int, b: Bytes): LoggedColumn[] {
+  let r = reader(b)
+  let out = columns
+  what ?> {
+    1 => {
+      let n = 0
+      for i in 0..columns.len() {
+        if [1, 2, 3, 4, 5, 8, 9, 246].contains(columns[i].kind) { out[i] = { ..out[i], unsigned: has_bit_from_top(b, n) }; n += 1 }
+      }
+    }
+    4 => { for i in 0..columns.len() { out[i] = { ..out[i], name: lossy(take_sized(mut r).or("".bytes())) } } }
+    8 | 9 => {
+      while !r.over && r.at < b.len() {
+        const i = take_length(mut r).or(0)
+        if what == 9 { take_length(mut r) }
+        if i < out.len() { out[i] = { ..out[i], in_key: true } }
+      }
+    }
+    _ => {}
+  }
+  return out
+}
+fn has_bit_from_top(b: Bytes, n: Int): Bool = n / 8 < b.len() && int(b.at(n / 8)) & 128 >> n % 8 != 0
+fn has_bit(b: Bytes, n: Int): Bool = n / 8 < b.len() && int(b.at(n / 8)) >> n % 8 & 1 != 0
+
+fn rows_of(kind: Int, body: Bytes, tables: Map<Int, LoggedTable>, p: Pool): RowRun? {
+  let r = reader(body)
+  const t = tables.get(take_little(mut r, 6))?
+  if t.schema != schema_of(p).or(t.schema) { return None }
+  take_bytes(mut r, 2)
+  if kind >= 30 { take_bytes(mut r, take_little(mut r, 2) - 2) }
+  const n = take_length(mut r).or(0)
+  const op = op_of(kind)
+  const before = take_bytes(mut r, (n + 7) / 8)
+  const after = if op == Update { take_bytes(mut r, (n + 7) / 8) } else { before }
+  let run = RowRun { table: t.name, op, count: 0, keys: [] }
+  while !r.over && r.at < body.len() {
+    const old = take_row(mut r, t, before, false)
+    const new = if op == Update { take_row(mut r, t, after, kind == 39) } else { None }
+    if r.over { break }
+    run.count += 1
+    const key = new.else_try(() => old)
+    if run.keys.len() < KEY_CAP { key ?> { Some(k) => run.keys.push(k), None => {} } }
+  }
+  return Some(run)
+}
+fn schema_of(p: Pool): String? = p.plan ?> { ToMysql { plan } => plan.database, _ => None }
+
+/// One row, of which only the key is kept. `None` when the key is not all there.
+fn take_row(mut r: Reader, t: LoggedTable, present: Bytes, partial: Bool): Map<String, Json>? {
+  const here = t.columns.indexed().filter(c => has_bit(present, c.index)).map(c => c.value)
+  if partial && take_length(mut r).or(0) & 1 == 1 { take_bytes(mut r, (t.columns.filter(c => c.kind == 245).len() + 7) / 8) }
+  const nulls = take_bytes(mut r, (here.len() + 7) / 8)
+  let key: Map<String, Json> = map()
+  for i in 0..here.len() {
+    const v: Json = if has_bit(nulls, i) { null } else { logged_value(here[i], mut r) }
+    if here[i].in_key && here[i].name != "" { key.set(here[i].name, v) }
+  }
+  const wanted = t.columns.filter(c => c.in_key && c.name != "").len()
+  return if wanted == 0 || key.len() != wanted { None } else { Some(key) }
+}
+fn logged_value(c: LoggedColumn, mut r: Reader): Json {
+  const first = c.meta.first().or(0)
+  const second = c.meta.get(1).or(0)
+  return c.kind ?> {
+    1 => logged_int(mut r, 1, c.unsigned)
+    2 => logged_int(mut r, 2, c.unsigned)
+    9 => logged_int(mut r, 3, c.unsigned)
+    3 => logged_int(mut r, 4, c.unsigned)
+    8 => logged_int(mut r, 8, c.unsigned)
+    4 => real(take_little(mut r, 4), false)
+    5 => real(take_little(mut r, 8), true)
+    7 => take_little(mut r, 4)
+    13 => "${1900 + take_int(mut r, 1)}"
+    10 | 14 => { const n = take_little(mut r, 3); return date_json({ year: n >> 9, month: n >> 5 & 15, day: n & 31, micros: 0 }, false) }
+    11 => { const n = take_little(mut r, 3); return clock_text((n / 10000 * 3600 + n / 100 % 100 * 60 + n % 100) * 1000000) }
+    12 => { const n = take_little(mut r, 8); return date_json({ year: n / 10000000000, month: n / 100000000 % 100, day: n / 1000000 % 100, micros: (n / 10000 % 100 * 3600 + n / 100 % 100 * 60 + n % 100) * 1000000 }, false) }
+    17 => { const s = take_int(mut r, 4); const us = logged_fraction(mut r, first); return if us == 0 { "${s}" } else { "${s}.${"${us}".pad_start(6, "0")}" } }
+    18 => logged_datetime(mut r, first)
+    19 => logged_time(mut r, first)
+    16 => logged_bytes(take_bytes(mut r, (second * 8 + first + 7) / 8))
+    245 => json_or_text(take_bytes(mut r, take_little(mut r, 4)))
+    246 => logged_decimal(mut r, first, second)
+    249 | 250 | 251 | 252 | 255 => logged_bytes(take_bytes(mut r, take_little(mut r, first)))
+    15 | 253 => logged_bytes(take_bytes(mut r, take_little(mut r, if first + second * 256 < 256 { 1 } else { 2 })))
+    247 => take_little(mut r, second)
+    248 => logged_bytes(take_bytes(mut r, second))
+    254 => logged_string(mut r, first, second)
+    _ => { r.over = true; return null }
+  }
+}
+fn logged_int(mut r: Reader, size: Int, unsigned: Bool): Json {
+  const n = take_little(mut r, size)
+  return if !unsigned { signed(n, size * 8) } else if n < 0 { unsigned_text(n) } else { n }
+}
+fn logged_bytes(b: Bytes): Json = b.text() ?> { Some(s) => s, None => b.base64() }
+/// ENUM and SET are logged as CHAR, with their own kind in the first byte. A CHAR that is longer than 255 bytes has two bits of
+/// its length there.
+fn logged_string(mut r: Reader, first: Int, second: Int): Json {
+  if first == 247 { return take_little(mut r, second) }
+  if first == 248 { return logged_bytes(take_bytes(mut r, second)) }
+  const most = if first & 48 != 48 { second | (first & 48 ^ 48) << 4 } else { second }
+  return logged_bytes(take_bytes(mut r, take_little(mut r, if most < 256 { 1 } else { 2 })))
+}
+/// Millionths of a second, from as many digits as the column has.
+fn logged_fraction(mut r: Reader, digits: Int): Int = (digits + 1) / 2 ?> {
+  0 => 0
+  1 => take_int(mut r, 1) * 10000
+  2 => take_int(mut r, 2) * 100
+  _ => take_int(mut r, 3)
+}
+fn logged_datetime(mut r: Reader, digits: Int): Json {
+  const n = take_int(mut r, 5) - 549755813888
+  const us = logged_fraction(mut r, digits)
+  const months = n >> 22
+  const clock = ((n >> 12 & 31) * 3600 + (n >> 6 & 63) * 60 + (n & 63)) * 1000000 + us
+  return date_json({ year: months / 13, month: months % 13, day: n >> 17 & 31, micros: clock }, false)
+}
+fn logged_time(mut r: Reader, digits: Int): Json {
+  const size = (digits + 1) / 2
+  const whole = take_int(mut r, 3 + size) - (8388608 << 8 * size)
+  const n = whole.abs()
+  const clock = n >> 8 * size
+  const parts = n & (1 << 8 * size) - 1
+  const us = size ?> { 0 => 0, 1 => parts * 10000, 2 => parts * 100, _ => parts }
+  return "${if whole < 0 { "-" } else { "" }}${clock_text(((clock >> 12 & 1023) * 3600 + (clock >> 6 & 63) * 60 + (clock & 63)) * 1000000 + us)}"
+}
+/// Nine digits to each four bytes, fewer in the parts at both ends, and the sign in the first bit.
+fn logged_decimal(mut r: Reader, precision: Int, scale: Int): Json {
+  const sizes = [0, 1, 1, 2, 2, 3, 3, 4, 4, 4]
+  const before = precision - scale
+  const groups = [before % 9].concat((0..before / 9).map(_ => 9)).concat((0..scale / 9).map(_ => 9)).concat([scale % 9])
+  const raw = take_bytes(mut r, groups.map(g => sizes[g]).sum()).list().map(x => int(x))
+  if raw.len() == 0 { return "0" }
+  const negative = raw[0] & 128 == 0
+  const plain_bytes = raw.indexed().map(x => if x.index == 0 { x.value ^ 128 } else { x.value }).map(x => if negative { x ^ 255 } else { x })
+  let digits = ""
+  let at = 0
+  for g in groups {
+    let n = 0
+    for _ in 0..sizes[g] { n = n << 8 | plain_bytes[at]; at += 1 }
+    if g > 0 { digits = digits + "${n}".pad_start(g, "0") }
+  }
+  const whole = digits.slice(0, before).replace_match("^0+", m => "")
+  const rest = digits.slice(before, digits.len())
+  return "${if negative { "-" } else { "" }}${if whole == "" { "0" } else { whole }}${if rest == "" { "" } else { ".${rest}" }}"
+}
+
+fn logged(kind: Int, meta: Int[], hex: String, unsigned: Bool = false): Json {
+  let r = reader(hex.from_hex().or("".bytes()))
+  return logged_value({ kind, meta, unsigned, binary: false, name: "x", in_key: true }, mut r)
+}
+test "values in the binary log" {
+  expect logged(3, [], "feffffff") == -2
+  expect logged(8, [], "ffffffffffffffff", true) == "18446744073709551615"
+  expect logged(246, [10, 4], "8004d20929") == "1234.2345"
+  expect logged(246, [10, 4], "7ffb2df6d6") == "-1234.2345"
+  expect logged(254, [254, 20], "036f6e65") == "one"
+  expect logged(254, [247, 1], "02") == 2
+  expect logged(18, [0], "99a5a2d1a5") == "2020-02-17T13:06:37Z"
+}
+test "a change of a row in the binary log tells its key" {
+  const t = logged_table(joined([little(7, 6), little(1, 2), "\u{4}shop".bytes(), bytes_of([0]), "\u{2}ab".bytes(), bytes_of([0, 2, 3, 15, 2, 80, 0, 2, 1, 1, 0, 4, 7]), "\u{2}id\u{3}who".bytes(), bytes_of([8, 1, 0])]))
+  expect t.columns.map(c => c.name) == ["id", "who"]
+  const p = Pool { id: "", name: "", driver: Sqlite, plan: ToFile { path: "", journal: false }, max: 1, idle_ms: 1, acquire_ms: 1, mark: "" }
+  let tables: Map<Int, LoggedTable> = map()
+  tables.set(7, t)
+  const row = joined([little(7, 6), little(1, 2), little(2, 2), bytes_of([2, 3, 0, 5, 0, 0, 0, 1, 65, 2, 6, 0, 0, 0])])
+  const run = rows_of(30, row, tables, p).or({ table: "", op: Other, count: 0, keys: [] })
+  expect run.count == 2
+  expect run.keys.map(k => k.get("id")) == [Some(5), Some(6)]
+}

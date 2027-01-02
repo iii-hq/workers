@@ -1,0 +1,233 @@
+// Text to speech.
+
+const SPEAKS_WITH = "eleven_multilingual_v2"
+/// George, one of the voices that every account has.
+const GEORGE = "JBFqnCBsd6RMkjVDRZzb"
+const SPEAK_PATIENCE = 110000
+
+/// The `voice_settings` ElevenLabs takes on a text-to-speech request.
+type VoiceSettings = {
+  /// 0 to 1: lower is more expressive, higher is steadier.
+  stability: Float?,
+  /// 0 to 1: how closely the output keeps to the original voice.
+  similarity_boost: Float?,
+  /// 0 to 1: style exaggeration.
+  style: Float?,
+  /// Speaking-rate multiplier, 0.7 to 1.2.
+  speed: Float?,
+  use_speaker_boost: Bool?,
+  /// The country to read with, as `pt-BR`: one that `provider::elevenlabs::accents` lists. A model that reads audio tags is told it before the text, unless the voice is from there or `language` is another one; ElevenLabs charges for the tag. Others leave it out. Not one of ElevenLabs' own settings, and never sent as one.
+  accent: String?,
+}
+/// What goes out. A field that is None stays away.
+type SpeakBody = { text: String, model_id: String, language_code: String?, voice_settings: VoiceSettings? }
+/// What is asked for, checked. `plays`: ElevenLabs' name for the format. `accent`: the country, and the tag that asks for it.
+type Plan = { text: String, plays: String, mime: String, wrap: Bool, accent: { tag: String, words: String }?, body: SpeakBody }
+
+/// Text to speech on the ElevenLabs voices behind router::speak: text and a voice id or name in, base64 audio out (mp3, wav, pcm16, opus). Optional voice_settings tune the voice. Ask for words to get word timings. Includes duration and billed characters when available.
+export fn speak(
+  /// Text-to-speech model id; `eleven_multilingual_v2` when omitted.
+  model: String?,
+  /// Text to speak. Audio tags such as `[whispers]` are passed on to the models that read them.
+  text: String,
+  /// Voice id, or the name of a voice on the account; George when omitted.
+  voice: String?,
+  /// `mp3` (default), `wav`, `pcm16`, `opus` (Ogg with the opus codec; `ogg` is an alias).
+  format: String?,
+  /// ISO 639-1 language to enforce, or a BCP-47 tag, of which the language goes out (`pt-BR` as `pt`); ignored by models that pick it from the text. Its region asks for nothing: `voice_settings.accent` does.
+  language: String?,
+  /// Speaking-rate multiplier, 0.7 to 1.2; 1.0 is the voice's own pace. `voice_settings.speed` wins when both are given.
+  speed: Float?,
+  /// Also return `words`: the words of `text` split on whitespace, each with its start and end in the audio. Markup interpreted by the selected model is left out.
+  words: Bool?,
+  /// ElevenLabs voice settings for this request; settings left out keep ElevenLabs' defaults.
+  voice_settings: VoiceSettings?,
+  ..
+): {
+  model: String,
+  audio_base64: String,
+  mime: String,
+  /// The voice id used.
+  voice: String,
+  /// Playing time measured from the audio. If measurement fails, only requests with `words: true` can fall back to an alignment end. Omitted when neither is available.
+  duration_secs: Float?,
+  /// When `words` was asked for: one entry per word of the text, in order, times in seconds from the start of the audio. Absent when no usable alignment is available.
+  words: SpokenWord[]?,
+  /// Characters of quota ElevenLabs charged, from its `character-cost` header. Omitted unless the charge is a nonnegative whole number.
+  characters_billed: Int?,
+} metadata { internal: true } throws Refusal misread (why) => unreadable(why) {
+  const settings = voice_settings.or({})
+  const p = plan(text, model.filter(m => m.trim() != "").or(SPEAKS_WITH), format, language, VoiceSettings { ..settings, speed: if settings.speed != None { settings.speed } else { speed } })?
+  const to = access()?
+  const named = voice.map(v => v.trim()).filter(v => v != "")
+  const voice_id = named ?> { Some(v) => voice_named(to, v)?, None => GEORGE }
+  const accent = p.accent.filter(a => !is_from(to, voice_id, a.tag))
+  const body: Json = SpeakBody { ..p.body, text: accent.map(a => "${a.words} ${p.text}").or(p.text) }
+  const timed = words.or(false)
+  const end = if timed { "/with-timestamps" } else { "" }
+  const most = if timed { MOST_TIMED } else { MOST_SOUND }
+  const g = fetch(post_json(to, "/text-to-speech/${voice_id.url_encode()}${end}?output_format=${p.plays}", body)?, most, MOST_REFUSAL, SPEAK_PATIENCE) ?> { Ok(g) => g, Err(e) => throw bad("upstream", e.message) }
+  if is_good(g.head) && !timed && is_text(g.head) { throw bad("bad_response", "the answer is text, not sound") }
+  const back = good(g, most, to.key)?
+  const s = if timed { timed_sound(back, p.text, p.body.model_id)? } else { { sound: back } }
+  if s.sound.len() == 0 { throw bad("bad_response", "empty audio body") }
+  // Both WAV and plain samples arrive as 16 kHz of 16 bits on one channel, without a header.
+  const long = if p.plays == "pcm_16000" { Some(float(s.sound.len()) / 32000.0) } else { duration_of(s.sound, p.mime) }
+  const audio_base64 = (if p.wrap { wav_of(s.sound, 16000) } else { s.sound }).base64()
+  return { model: p.body.model_id, audio_base64, mime: p.mime, voice: voice_id, duration_secs: if long != None { long } else { s.end }, words: s.words.filter(w => fit_beside(w, audio_base64.len())), characters_billed: header(g.head, "character-cost").then(characters_in) }
+}
+/// The settings are the only part of the request where a name that nobody knows is refused.
+fn unreadable(why: String): Refusal {
+  const m = why.find_match(r"unknown field `(?<name>[^`]*)`") ?> { Some(m) => m, None => { return Failed { why } } }
+  const name = m.name
+  const shown = if name.matches(r"^[A-Za-z0-9_]{1,32}$") { " `${name}`" } else { "" }
+  return invalid("unknown voice setting${shown}. Accepted settings are stability, similarity_boost, style, speed, use_speaker_boost and accent")
+}
+/// A charge, also one written as `70.0`. Nothing is rounded.
+fn characters_in(cost: String): Int? = cost.trim().find_match(r"^\+?(?<whole>\d{1,18})(\.0+)?$").then(m => m.whole.int())
+
+fn no_settings(): VoiceSettings = {}
+fn plan(all: String, model: String, format: String?, language: String?, settings: VoiceSettings): Plan throws Refusal {
+  const text = all.trim()
+  if text == "" { throw invalid("text is empty") }
+  const f = format_of(format.map(f => f.trim()).filter(f => f != "").or("mp3"))?
+  if settings.speed.map(s => s < 0.7 || s > 1.2 || !s.is_finite()).or(false) { throw invalid("speed must be between 0.7 and 1.2 inclusive") }
+  const plays = fitting(text, f.plays, settings.speed.or(1.0))?
+  const spoken = language_code(language)
+  // A text in English is not read as a Brazilian would.
+  const accent = settings.accent.filter(a => (spoken == None || spoken == language_code(Some(a))) && reads_audio_tags(model))
+  const own = VoiceSettings { ..settings, accent: None }
+  return {
+    text,
+    plays,
+    mime: f.mime,
+    wrap: f.wrap,
+    accent: accent.then(a => tag_of(a).map(words => ({ tag: a, words }))),
+    body: { text, model_id: model, language_code: spoken.filter(_ => model != SPEAKS_WITH), voice_settings: if own == no_settings() { None } else { Some(own) } },
+  }
+}
+fn format_of(name: String): { plays: String, mime: String, wrap: Bool } throws Refusal = name ?> {
+  "mp3" => { plays: "mp3_44100_128", mime: "audio/mpeg", wrap: false }
+  "wav" => { plays: "pcm_16000", mime: "audio/wav", wrap: true }
+  "pcm16" | "pcm" => { plays: "pcm_16000", mime: "audio/pcm", wrap: false }
+  "opus" | "ogg" => { plays: "opus_48000_64", mime: "audio/ogg", wrap: false }
+  _ => throw invalid("format `${name}` is not one of mp3, wav, pcm16, opus (ogg)")
+}
+
+/// Letters that a slow voice reads in a second.
+const LETTERS_A_SECOND = 12.0
+/// A character that stands for a syllable or a word takes the time of three letters.
+fn letters(text: String): Int = text.char_count() + 2 * text.match_all("[\\x{3040}-\\x{30ff}\\x{3400}-\\x{9fff}\\x{ac00}-\\x{d7af}]").len()
+/// The format to ask for. An MP3 that may be too long gets half the bytes a second. A text whose sound could not come back is
+/// refused before it is paid for, by the time that a slow voice takes: to ask again is free, and a sound that was paid for and
+/// lost is not.
+fn fitting(text: String, plays: String, speed: Float): String throws Refusal {
+  const n = float(letters(text))
+  const at_16000 = float(MOST_SOUND) / 16000.0 * LETTERS_A_SECOND * speed
+  if plays == "mp3_44100_128" && n <= at_16000 { return plays }
+  const smaller = if plays == "mp3_44100_128" { "mp3_44100_64" } else { plays }
+  const most = if plays == "pcm_16000" { at_16000 / 2.0 } else { at_16000 * 2.0 }
+  if n <= most { return smaller }
+  const chars = int((float(text.char_count()) * most / n).floor())
+  throw invalid("the text is too long to come back as one sound in this format, ${chars} characters at most; read it in parts, or ask for opus or mp3")
+}
+
+// ── a sound with its times
+
+/// What the sound and the words may have together: the engine carries 64 MiB a message, and the rest of it needs a little.
+const SOUND_AND_WORDS = 66060288
+const MOST_ALIGNMENT = 4194304
+/// Both alignments, and their own fields.
+const MOST_TIMED = 75497472
+/// Above this the times are left out. Numbers and abbreviations can grow when they are read, and both have an end.
+const MOST_TIMED_TEXT = 100000
+const MOST_ALIGNED = 200000
+type Timed = { sound: Bytes, words: SpokenWord[]?, end: Float? }
+
+fn fit_beside(words: SpokenWord[], audio: Int): Bool {
+  const j: Json = words
+  return j.bytes() <= SOUND_AND_WORDS - audio
+}
+fn timed_sound(b: Bytes, text: String, model: String): Timed throws Refusal {
+  const j = b.text().then(json_of)
+  const encoded = j.then(x => x.get("audio_base64")).then(a => a.string()) ?> { Some(a) => a.trim(), None => throw bad("bad_response", "invalid timestamped reply") }
+  const sound = decoded(encoded, MOST_SOUND)?
+  const chars = text.char_count()
+  if chars > MOST_TIMED_TEXT { return { sound } }
+  let words: SpokenWord[]? = None
+  let end: Float? = None
+  // One of them can be bad on its own.
+  for name in ["alignment", "normalized_alignment"] {
+    const a = j.then(x => x.get(name)).then(x => usable(x, chars)) ?> { Some(a) => a, None => continue }
+    if end == None { end = end_of(a) }
+    if words == None { words = words_from(text, a, model) }
+    if end != None && words != None { break }
+  }
+  return { sound, words, end }
+}
+fn decoded(encoded: String, most: Int): Bytes throws Refusal {
+  const too_large = bad("bad_response", "audio exceeds ${most} bytes")
+  if encoded.len() > (most + 2) / 3 * 4 { throw too_large }
+  const sound = encoded.from_base64() ?> { Some(b) => b, None => throw bad("bad_response", "invalid audio_base64") }
+  // The last four characters can be one, two or three bytes.
+  if sound.len() > most { throw too_large }
+  return sound
+}
+fn usable(j: Json, chars: Int): Alignment? {
+  if j.bytes() > min(max(128 * chars, 8192), MOST_ALIGNMENT) { return None }
+  const a = j.read<Alignment>()?
+  const count = a.characters.or([]).map(c => c.char_count()).sum()
+  return if count <= min(max(16 * chars, 256), MOST_ALIGNED) { Some(a) } else { None }
+}
+
+fn mp3_plan(letters_: Int): String = plan("a".repeat(letters_), SPEAKS_WITH, None, None, {}) ?> { Ok(p) => p.plays, Err(e) => e.message }
+test "a text whose sound could not come back is refused before it is paid for" {
+  expect mp3_plan(36000) == "mp3_44100_128" && mp3_plan(40000) == "mp3_44100_64" && mp3_plan(73000) == "mp3_44100_64"
+  expect mp3_plan(74000).contains("too long")
+  expect fitting("a".repeat(18000), "pcm_16000", 1.0)? == "pcm_16000"
+  expect fitting("a".repeat(19000), "pcm_16000", 1.0) throws Failed
+  expect fitting("a".repeat(60000), "mp3_44100_128", 0.7) throws Failed
+  // The limit it names is one that this text has.
+  const why = fitting("語".repeat(26000), "mp3_44100_128", 1.0) ?> { Ok(f) => f, Err(e) => e.message }
+  expect why.contains(" 24641 characters at most")
+  expect fitting("語".repeat(24641), "mp3_44100_128", 1.0)? == "mp3_44100_64"
+}
+fn planned(model: String, language: String?, settings: VoiceSettings): Plan throws Refusal = plan(" Oi ", model, Some("wav"), language, settings)
+test "an accent is asked for only where it is understood" {
+  const a = VoiceSettings { accent: "pt-BR" }
+  expect planned("eleven_v3", None, a)?.accent == Some({ tag: "pt-BR", words: "[Brazilian Portuguese accent]" })
+  expect planned("eleven_v3", Some("pt-PT"), a)?.accent != None
+  expect planned("eleven_v3", Some("en"), a)?.accent == None
+  expect planned(SPEAKS_WITH, None, a)?.accent == None
+  const body: Json = planned("eleven_v3", Some("pt-BR"), a)?.body
+  expect body == { text: "Oi", model_id: "eleven_v3", language_code: "pt" }
+  const other: Json = planned(SPEAKS_WITH, Some("pt"), { speed: 1.1 })?.body
+  expect other == { text: "Oi", model_id: SPEAKS_WITH, voice_settings: { speed: 1.1 } }
+  expect planned("eleven_v3", None, { speed: 1.3 }) throws Failed
+}
+test "a setting that nobody knows is named when it is short" {
+  const e = call("provider::elevenlabs::speak", { text: "a", voice_settings: { pitch: 1 } }) ?> { Ok(_) => "", Err(e) => e.message }
+  expect e.contains("provider/invalid_input: unknown voice setting `pitch`. Accepted")
+}
+test "a charge is a whole number" {
+  expect characters_in("70.0") == Some(70) && characters_in(" 2 ") == Some(2)
+  expect characters_in("70.5") == None && characters_in("-1") == None && characters_in("7.") == None
+}
+fn timed(alignment: Json, normalized: Json): Timed throws Refusal {
+  const j: Json = { audio_base64: "YWJj", alignment, normalized_alignment: normalized }
+  return timed_sound(j.text().bytes(), "Hi", "eleven_v3")
+}
+fn aligned(chars: String): Json = { characters: [chars], character_start_times_seconds: [0.1], character_end_times_seconds: [0.5] }
+test "a bad alignment does not lose the sound or the other one" {
+  const broken: Json = { characters: false }
+  for first in [broken, aligned("x".repeat(257)), aligned("x".repeat(8193)), null] {
+    const t = timed(first, aligned("Hi"))?
+    expect t.sound == "abc".bytes() && t.end == Some(0.5) && t.words.or([]).map(w => w.text) == ["Hi"]
+  }
+  const none = timed(aligned("x".repeat(257)), "broken")?
+  expect none.words == None && none.end == None
+  const two = timed({ character_end_times_seconds: [0.7] }, aligned("Hi"))?
+  expect two.end == Some(0.7) && two.words.or([])[0].end == 0.5
+  expect decoded("YWJjZA==", 2) throws Failed
+  expect decoded("YWI=", 2)? == "ab".bytes()
+}

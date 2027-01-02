@@ -1,0 +1,1 @@
+{"worker": "harness", "functions": [{"id": "harness::function::resolve", "request": {"type": "object", "properties": {"session_id": {}, "turn_id": {}, "function_call_id": {}, "action": {}}, "required": ["session_id", "turn_id", "function_call_id", "action"], "x-iii-args": ["session_id", "turn_id", "function_call_id", "action"]}, "response": {}}]}

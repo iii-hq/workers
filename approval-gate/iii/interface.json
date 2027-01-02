@@ -1,0 +1,4020 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "approval-gate",
+  "source": {
+    "iii.worker.yaml": "sha256:2b940c92d40c861f8121ff03d5b25d748c96b5a9eb28dccfe6310302d894ce82",
+    "src/credentials.iii": "sha256:d1e7f43ca01f2b013486f232c731560ca3f7c9b57ed86961675b2fe1356b60fd",
+    "src/denial.iii": "sha256:6016b31552ac9a1c91af2df8ce491100a32508c4928cc39458c9fefb0356e372",
+    "src/folders.iii": "sha256:93ad3ba2d1e0c688aff57884051e15a4ff6ca88933f70c9f86f06800fac10d91",
+    "src/gate.iii": "sha256:1321581ab2e032cb16e9ba191816839915cc196c4996aa0c4933ae08739ad8cb",
+    "src/inbox.iii": "sha256:24fc84feac3797b10040cb0e80aa33139f08b211ee289d7efc248125fd251277",
+    "src/ladder.iii": "sha256:62b31ad72194444240c145239193bda78615539279c509fd704fa04512521dd8",
+    "src/policy.iii": "sha256:70694e3d543e797b34011252498534cec543372f3db5c27301206d39bda3553e",
+    "src/reach.iii": "sha256:7a042805ddf23c061da883b8255412b918c06eb2048995d055c6bf32e1b18f43",
+    "src/redact.iii": "sha256:e7ad2623899eb21ac67d99db72e76afaec5c422f98361db99e3e548d4eed16a2",
+    "src/resolve.iii": "sha256:a359367860d88e855d30eb6dc348abc0fc8c5e69671648d73908db2cdefe5936",
+    "src/rules.iii": "sha256:012b4bf619c07194ed256ccc13d55d636cb16e110caab2488e5b20e19b27cc7f",
+    "src/sessions.iii": "sha256:c4088ff7917186be3dea7d1e3305f6244527c3ccc26616a217aee1e5a7c8947e",
+    "src/settings.iii": "sha256:2ae47504e5f62524147b265672ced8f8a6bc7198537617e8553909e6722633e3"
+  },
+  "functions": [
+    {
+      "id": "approval::add-always-allow",
+      "description": "Add a function to the session's auto-mode trust list (idempotent). Human/console-only.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "Namespace the entry covers; absent = the implicit namespace."
+          },
+          "function_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "function_id"
+        ],
+        "title": "add_always_allow input",
+        "x-iii-args": [
+          "session_id",
+          "namespace",
+          "function_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "settings": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "title": "Mode",
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "auto",
+                  "full"
+                ]
+              },
+              "always_allow": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace."
+                    },
+                    "function_id": {
+                      "type": "string"
+                    },
+                    "granted_at": {
+                      "type": "integer",
+                      "description": "ms epoch"
+                    },
+                    "granted_by": {
+                      "title": "GrantedBy",
+                      "type": "string",
+                      "enum": [
+                        "user_click",
+                        "seed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "function_id",
+                    "granted_at",
+                    "granted_by"
+                  ],
+                  "title": "AlwaysAllowEntry"
+                },
+                "description": "Consulted only in auto mode."
+              },
+              "approved_always": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace."
+                    },
+                    "function_id": {
+                      "type": "string"
+                    },
+                    "granted_at": {
+                      "type": "integer",
+                      "description": "ms epoch"
+                    },
+                    "granted_by": {
+                      "title": "GrantedBy",
+                      "type": "string",
+                      "enum": [
+                        "user_click",
+                        "seed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "function_id",
+                    "granted_at",
+                    "granted_by"
+                  ],
+                  "title": "AlwaysAllowEntry"
+                },
+                "description": "Consulted in every mode — remembered human decisions."
+              },
+              "limits_ask": {
+                "type": "boolean",
+                "description": "The session's own limits do the asking (`approval::let-through`): a call nothing else decided on runs, in every mode, while the harness says the session has them. Absent while false."
+              },
+              "mode_set_at": {
+                "type": "integer",
+                "description": "ms epoch"
+              }
+            },
+            "required": [
+              "mode",
+              "always_allow",
+              "approved_always",
+              "mode_set_at"
+            ],
+            "title": "ApprovalSettings"
+          }
+        },
+        "required": [
+          "settings"
+        ],
+        "title": "SettingsResponse"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::approve-always",
+      "description": "Record a per-session 'approve always' grant (honoured in every mode). Human/console-only.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "Namespace the grant covers; absent = the implicit namespace."
+          },
+          "function_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "function_id"
+        ],
+        "title": "approve_always input",
+        "x-iii-args": [
+          "session_id",
+          "namespace",
+          "function_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "settings": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "title": "Mode",
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "auto",
+                  "full"
+                ]
+              },
+              "always_allow": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace."
+                    },
+                    "function_id": {
+                      "type": "string"
+                    },
+                    "granted_at": {
+                      "type": "integer",
+                      "description": "ms epoch"
+                    },
+                    "granted_by": {
+                      "title": "GrantedBy",
+                      "type": "string",
+                      "enum": [
+                        "user_click",
+                        "seed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "function_id",
+                    "granted_at",
+                    "granted_by"
+                  ],
+                  "title": "AlwaysAllowEntry"
+                },
+                "description": "Consulted only in auto mode."
+              },
+              "approved_always": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace."
+                    },
+                    "function_id": {
+                      "type": "string"
+                    },
+                    "granted_at": {
+                      "type": "integer",
+                      "description": "ms epoch"
+                    },
+                    "granted_by": {
+                      "title": "GrantedBy",
+                      "type": "string",
+                      "enum": [
+                        "user_click",
+                        "seed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "function_id",
+                    "granted_at",
+                    "granted_by"
+                  ],
+                  "title": "AlwaysAllowEntry"
+                },
+                "description": "Consulted in every mode — remembered human decisions."
+              },
+              "limits_ask": {
+                "type": "boolean",
+                "description": "The session's own limits do the asking (`approval::let-through`): a call nothing else decided on runs, in every mode, while the harness says the session has them. Absent while false."
+              },
+              "mode_set_at": {
+                "type": "integer",
+                "description": "ms epoch"
+              }
+            },
+            "required": [
+              "mode",
+              "always_allow",
+              "approved_always",
+              "mode_set_at"
+            ],
+            "title": "ApprovalSettings"
+          }
+        },
+        "required": [
+          "settings"
+        ],
+        "title": "SettingsResponse"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::clear-settings",
+      "description": "Drop the session's stored settings record (revert to configuration defaults).",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "clear_settings input",
+        "x-iii-args": [
+          "session_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "cleared": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cleared"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::delete` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::delete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::delete",
+          "from": {
+            "function": "state::delete",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::evaluate",
+      "description": "Report what approval::gate WOULD decide for a function id (allow / deny / needs_approval) without deciding it: no pending record, no writes. Called by the harness before an agent observes a function with an ordinary function as the target, since an observer's target runs outside any turn and cannot ask a human.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Session whose effective settings apply (mode + always-allow list)."
+          },
+          "function_id": {
+            "type": "string",
+            "description": "The function id to evaluate."
+          },
+          "namespace": {
+            "type": "string",
+            "description": "Resolved target namespace of the call. Absent from an older harness: a namespaced grant or allow rule then does not match."
+          },
+          "implicit_namespace": {
+            "type": "string",
+            "description": "Where a call to `function_id` without `namespace` runs."
+          },
+          "arguments": {
+            "description": "Call arguments, for deployments whose rules carry argument constraints. Defaults to `{}`."
+          },
+          "limited": {
+            "type": "boolean",
+            "description": "The session has limits of its own, by which the harness judges the call too.. false when it is left out"
+          }
+        },
+        "required": [
+          "session_id",
+          "function_id"
+        ],
+        "title": "evaluate input",
+        "x-iii-args": [
+          "session_id",
+          "function_id",
+          "namespace",
+          "implicit_namespace",
+          "arguments",
+          "limited"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "verdict": {
+            "title": "EvaluateVerdict",
+            "type": "string",
+            "enum": [
+              "allow",
+              "deny",
+              "needs_approval"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why, for the non-allow verdicts."
+          }
+        },
+        "required": [
+          "verdict"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `engine::fx::check` does",
+          "nobody says what `state::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "approval-gate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::fx::check",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::fx::check",
+          "from": {
+            "function": "engine::fx::check",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::filesystem-access-watch",
+      "description": "post_call hook (observer of harness::hook::on-post-call): watch shell::*/coder::* dispatch failures for a jail-scope filesystem_access_request and hold a filesystem_access pending approval for it. Called by the harness only.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "point": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          },
+          "step": {
+            "type": "integer"
+          },
+          "depth": {
+            "type": "integer",
+            "description": "Sub-agent depth (hooks run for child turns too).. 0 when it is left out"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "The per-send tracing metadata (`metadata.fs_scope.root` is the user-picked session workspace, absolute + canonical)."
+          },
+          "limited": {
+            "type": "boolean",
+            "description": "pre_call: the session has limits of its own, by which the harness judges the call after its hooks. Absent from an older harness.. false when it is left out"
+          },
+          "call": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "function_id": {
+                "type": "string"
+              },
+              "namespace": {
+                "type": "string",
+                "description": "Resolved target namespace. Absent from an older harness."
+              },
+              "implicit_namespace": {
+                "type": "string",
+                "description": "Where a call to `function_id` without `namespace` runs."
+              },
+              "arguments": {}
+            },
+            "required": [
+              "id",
+              "function_id"
+            ],
+            "title": "HookCall",
+            "description": "pre_call payload."
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "function_call_id": {
+                "type": "string"
+              },
+              "function_id": {
+                "type": "string"
+              },
+              "content": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "text"
+                  ],
+                  "title": "TextBlock"
+                }
+              },
+              "is_error": {
+                "type": "boolean"
+              },
+              "details": {
+                "type": "object",
+                "properties": {
+                  "error": {
+                    "type": "object",
+                    "properties": {
+                      "code": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message"
+                    ],
+                    "title": "HookResultError"
+                  }
+                },
+                "required": [],
+                "title": "HookResultDetails"
+              }
+            },
+            "required": [],
+            "title": "HookResult",
+            "description": "post_call payload: the function_result about to be delivered."
+          }
+        },
+        "required": [
+          "session_id",
+          "turn_id"
+        ],
+        "title": "filesystem_access_watch input",
+        "x-iii-args": [
+          "point",
+          "session_id",
+          "turn_id",
+          "step",
+          "depth",
+          "metadata",
+          "limited",
+          "call",
+          "result"
+        ]
+      },
+      "response": {
+        "title": "HookOutput",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "decision": {
+                "type": "string",
+                "const": "continue"
+              }
+            },
+            "required": [
+              "decision"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "decision": {
+                "type": "string",
+                "const": "deny"
+              }
+            },
+            "required": [
+              "decision",
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "decision": {
+                "type": "string",
+                "const": "hold"
+              }
+            },
+            "required": [
+              "decision"
+            ]
+          }
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `harness::filesystem::grants` does",
+          "nobody says what `session::get` does",
+          "nobody says what `state::delete` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "harness::filesystem::grants",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::delete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "approval::on-pending-created",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::filesystem::grants",
+          "from": {
+            "function": "harness::filesystem::grants",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "session::get",
+          "from": {
+            "function": "session::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::delete",
+          "from": {
+            "function": "state::delete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::gate",
+      "description": "pre_call hook (observer of harness::hook::on-pre-call): evaluate the permission model and answer continue / deny / hold; writes the pending inbox record on hold. Called by the harness only.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "point": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          },
+          "step": {
+            "type": "integer"
+          },
+          "depth": {
+            "type": "integer",
+            "description": "Sub-agent depth (hooks run for child turns too).. 0 when it is left out"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "The per-send tracing metadata (`metadata.fs_scope.root` is the user-picked session workspace, absolute + canonical)."
+          },
+          "limited": {
+            "type": "boolean",
+            "description": "pre_call: the session has limits of its own, by which the harness judges the call after its hooks. Absent from an older harness.. false when it is left out"
+          },
+          "call": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "function_id": {
+                "type": "string"
+              },
+              "namespace": {
+                "type": "string",
+                "description": "Resolved target namespace. Absent from an older harness."
+              },
+              "implicit_namespace": {
+                "type": "string",
+                "description": "Where a call to `function_id` without `namespace` runs."
+              },
+              "arguments": {}
+            },
+            "required": [
+              "id",
+              "function_id"
+            ],
+            "title": "HookCall",
+            "description": "pre_call payload."
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "function_call_id": {
+                "type": "string"
+              },
+              "function_id": {
+                "type": "string"
+              },
+              "content": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "text"
+                  ],
+                  "title": "TextBlock"
+                }
+              },
+              "is_error": {
+                "type": "boolean"
+              },
+              "details": {
+                "type": "object",
+                "properties": {
+                  "error": {
+                    "type": "object",
+                    "properties": {
+                      "code": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message"
+                    ],
+                    "title": "HookResultError"
+                  }
+                },
+                "required": [],
+                "title": "HookResultDetails"
+              }
+            },
+            "required": [],
+            "title": "HookResult",
+            "description": "post_call payload: the function_result about to be delivered."
+          }
+        },
+        "required": [
+          "session_id",
+          "turn_id"
+        ],
+        "title": "gate input",
+        "x-iii-args": [
+          "point",
+          "session_id",
+          "turn_id",
+          "step",
+          "depth",
+          "metadata",
+          "limited",
+          "call",
+          "result"
+        ]
+      },
+      "response": {
+        "title": "HookOutput",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "decision": {
+                "type": "string",
+                "const": "continue"
+              }
+            },
+            "required": [
+              "decision"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "decision": {
+                "type": "string",
+                "const": "deny"
+              }
+            },
+            "required": [
+              "decision",
+              "reason"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "decision": {
+                "type": "string",
+                "const": "hold"
+              }
+            },
+            "required": [
+              "decision"
+            ]
+          }
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `engine::fx::check` does",
+          "nobody says what `session::get` does",
+          "nobody says what `state::delete` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "approval-gate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::delete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "approval::on-pending-resolved",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::fx::check",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "approval::on-pending-created",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::fx::check",
+          "from": {
+            "function": "engine::fx::check",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "session::get",
+          "from": {
+            "function": "session::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::delete",
+          "from": {
+            "function": "state::delete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::get-pending",
+      "description": "Read one pending record; null when resolved or unknown.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "The session the pending record belongs to."
+          },
+          "function_call_id": {
+            "type": "string",
+            "description": "The function call id of the held call."
+          }
+        },
+        "required": [
+          "session_id",
+          "function_call_id"
+        ],
+        "title": "get_pending input",
+        "x-iii-args": [
+          "session_id",
+          "function_call_id"
+        ]
+      },
+      "response": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "pending": {
+            "type": "object",
+            "properties": {
+              "session_id": {
+                "type": "string"
+              },
+              "turn_id": {
+                "type": "string"
+              },
+              "function_call_id": {
+                "type": "string"
+              },
+              "function_id": {
+                "type": "string"
+              },
+              "namespace": {
+                "type": "string",
+                "description": "Engine namespace the held call targets. Absent from an older harness."
+              },
+              "implicit_namespace": {
+                "type": "string",
+                "description": "Where a call to `function_id` without `namespace` runs."
+              },
+              "arguments_excerpt": {
+                "description": "Redacted — safe to forward to notification channels."
+              },
+              "pending_at": {
+                "type": "integer",
+                "description": "ms epoch"
+              },
+              "session_title": {
+                "type": "string"
+              },
+              "session_description": {
+                "type": "string"
+              },
+              "session_metadata": {
+                "type": "object",
+                "additionalProperties": {},
+                "description": "Tenancy + routing (what observers filter on as `input.session_metadata.<key>`)."
+              },
+              "depth": {
+                "type": "integer",
+                "description": "Sub-agent depth (0 = top-level), from `HookInput`."
+              },
+              "assistant_excerpt": {
+                "type": "string",
+                "description": "First text block of the assistant message that contained this function_call. Best-effort; not derivable from the `pre_call` `HookInput` in v1, so always omitted today."
+              },
+              "kind": {
+                "title": "PendingKind",
+                "type": "string",
+                "enum": [
+                  "function",
+                  "filesystem_access"
+                ],
+                "description": "`\"function\"` or `\"filesystem_access\"`."
+              },
+              "access_request": {
+                "type": "object",
+                "properties": {
+                  "requested_root": {
+                    "type": "string",
+                    "description": "Canonical root a grant should target (existing directory, or nearest existing ancestor directory of the offending path)."
+                  },
+                  "attempted_path": {
+                    "type": "string",
+                    "description": "The raw offending path from the request, as sent by the caller."
+                  },
+                  "error_code": {
+                    "type": "string",
+                    "description": "The jail-scope rejection code that produced this hint (`S215`, `S220`, `C215`, `C220`)."
+                  }
+                },
+                "required": [
+                  "requested_root",
+                  "attempted_path",
+                  "error_code"
+                ],
+                "title": "AccessRequest",
+                "description": "Present only when `kind == \"filesystem_access\"`."
+              },
+              "reach": {
+                "type": "object",
+                "properties": {
+                  "touches": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "description": "`delete`, `write`, `read`, `observe`, `connect`, `io`, or `unknown`: nobody knows what this function does."
+                        },
+                        "name": {
+                          "type": "string",
+                          "description": "The resource, connection or function. Absent when it has no name."
+                        },
+                        "text": {
+                          "type": "string",
+                          "description": "The same, for people: `changes Entry of state`."
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "text"
+                      ],
+                      "title": "Touch"
+                    },
+                    "description": "What the call itself can touch, also through the functions it calls. Absent when the engine could not say. Empty: it touches nothing."
+                  },
+                  "grants": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "worker": {
+                          "type": "string"
+                        },
+                        "limited": {
+                          "type": "boolean",
+                          "description": "The call gives it limits, and the engine holds it to them."
+                        },
+                        "may": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Each thing it may do, for people."
+                        }
+                      },
+                      "required": [
+                        "worker",
+                        "limited",
+                        "may"
+                      ],
+                      "title": "Grant"
+                    },
+                    "description": "The workers that the call starts, with what each may touch."
+                  }
+                },
+                "required": [],
+                "title": "Reach",
+                "description": "What the call can touch, and what a worker that it starts may touch, in plain words. Absent when nobody knows: that is not \"nothing\"."
+              },
+              "approved": {
+                "type": "boolean",
+                "description": "Set by `approval::resolve` on an allowed `function` record while the harness resumes the call, so a later `approval::gate` binding lets the same function id and namespace pass. Absent (false) otherwise, a record stored before the mark existed included."
+              }
+            },
+            "required": [
+              "session_id",
+              "turn_id",
+              "function_call_id",
+              "function_id",
+              "arguments_excerpt",
+              "pending_at",
+              "depth",
+              "kind"
+            ],
+            "title": "PendingApprovalRecord"
+          }
+        },
+        "required": [
+          "pending"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::get-settings",
+      "description": "Read the session's effective settings (stored record or configuration defaults); never writes.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "get_settings input",
+        "x-iii-args": [
+          "session_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "settings": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "title": "Mode",
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "auto",
+                  "full"
+                ]
+              },
+              "always_allow": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace."
+                    },
+                    "function_id": {
+                      "type": "string"
+                    },
+                    "granted_at": {
+                      "type": "integer",
+                      "description": "ms epoch"
+                    },
+                    "granted_by": {
+                      "title": "GrantedBy",
+                      "type": "string",
+                      "enum": [
+                        "user_click",
+                        "seed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "function_id",
+                    "granted_at",
+                    "granted_by"
+                  ],
+                  "title": "AlwaysAllowEntry"
+                },
+                "description": "Consulted only in auto mode."
+              },
+              "approved_always": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace."
+                    },
+                    "function_id": {
+                      "type": "string"
+                    },
+                    "granted_at": {
+                      "type": "integer",
+                      "description": "ms epoch"
+                    },
+                    "granted_by": {
+                      "title": "GrantedBy",
+                      "type": "string",
+                      "enum": [
+                        "user_click",
+                        "seed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "function_id",
+                    "granted_at",
+                    "granted_by"
+                  ],
+                  "title": "AlwaysAllowEntry"
+                },
+                "description": "Consulted in every mode — remembered human decisions."
+              },
+              "limits_ask": {
+                "type": "boolean",
+                "description": "The session's own limits do the asking (`approval::let-through`): a call nothing else decided on runs, in every mode, while the harness says the session has them. Absent while false."
+              },
+              "mode_set_at": {
+                "type": "integer",
+                "description": "ms epoch"
+              }
+            },
+            "required": [
+              "mode",
+              "always_allow",
+              "approved_always",
+              "mode_set_at"
+            ],
+            "title": "ApprovalSettings"
+          },
+          "source": {
+            "title": "SettingsSource",
+            "type": "string",
+            "enum": [
+              "stored",
+              "defaults"
+            ],
+            "description": "Whether a per-session record exists."
+          }
+        },
+        "required": [
+          "settings",
+          "source"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::let-through",
+      "description": "Say that the session's own limits do the asking there: a call that never, always_ask, the mode, the rules, the allowed effects and the policy all left undecided is not held, while the harness says the session has limits. Human/console-only.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "limits": {
+            "type": "boolean",
+            "description": "`true`: the session's own limits (the harness's `functions.ask`) do the asking in it. `false`: the gate asks again."
+          }
+        },
+        "required": [
+          "session_id",
+          "limits"
+        ],
+        "title": "let_through input",
+        "x-iii-args": [
+          "session_id",
+          "limits"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "settings": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "title": "Mode",
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "auto",
+                  "full"
+                ]
+              },
+              "always_allow": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace."
+                    },
+                    "function_id": {
+                      "type": "string"
+                    },
+                    "granted_at": {
+                      "type": "integer",
+                      "description": "ms epoch"
+                    },
+                    "granted_by": {
+                      "title": "GrantedBy",
+                      "type": "string",
+                      "enum": [
+                        "user_click",
+                        "seed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "function_id",
+                    "granted_at",
+                    "granted_by"
+                  ],
+                  "title": "AlwaysAllowEntry"
+                },
+                "description": "Consulted only in auto mode."
+              },
+              "approved_always": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace."
+                    },
+                    "function_id": {
+                      "type": "string"
+                    },
+                    "granted_at": {
+                      "type": "integer",
+                      "description": "ms epoch"
+                    },
+                    "granted_by": {
+                      "title": "GrantedBy",
+                      "type": "string",
+                      "enum": [
+                        "user_click",
+                        "seed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "function_id",
+                    "granted_at",
+                    "granted_by"
+                  ],
+                  "title": "AlwaysAllowEntry"
+                },
+                "description": "Consulted in every mode — remembered human decisions."
+              },
+              "limits_ask": {
+                "type": "boolean",
+                "description": "The session's own limits do the asking (`approval::let-through`): a call nothing else decided on runs, in every mode, while the harness says the session has them. Absent while false."
+              },
+              "mode_set_at": {
+                "type": "integer",
+                "description": "ms epoch"
+              }
+            },
+            "required": [
+              "mode",
+              "always_allow",
+              "approved_always",
+              "mode_set_at"
+            ],
+            "title": "ApprovalSettings"
+          }
+        },
+        "required": [
+          "settings"
+        ],
+        "title": "SettingsResponse"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::list-pending",
+      "description": "The pending inbox across sessions, with tenancy filters; the catch-up path for notification workers after a restart.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "Equality match against `session_metadata` (tenancy)."
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit",
+            "minimum": 0,
+            "x-iii-rule": "it >= 0",
+            "description": "Default 50."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Opaque."
+          }
+        },
+        "required": [],
+        "title": "list_pending input",
+        "x-iii-args": [
+          "session_id",
+          "metadata",
+          "limit",
+          "cursor"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "pending": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                },
+                "turn_id": {
+                  "type": "string"
+                },
+                "function_call_id": {
+                  "type": "string"
+                },
+                "function_id": {
+                  "type": "string"
+                },
+                "namespace": {
+                  "type": "string",
+                  "description": "Engine namespace the held call targets. Absent from an older harness."
+                },
+                "implicit_namespace": {
+                  "type": "string",
+                  "description": "Where a call to `function_id` without `namespace` runs."
+                },
+                "arguments_excerpt": {
+                  "description": "Redacted — safe to forward to notification channels."
+                },
+                "pending_at": {
+                  "type": "integer",
+                  "description": "ms epoch"
+                },
+                "session_title": {
+                  "type": "string"
+                },
+                "session_description": {
+                  "type": "string"
+                },
+                "session_metadata": {
+                  "type": "object",
+                  "additionalProperties": {},
+                  "description": "Tenancy + routing (what observers filter on as `input.session_metadata.<key>`)."
+                },
+                "depth": {
+                  "type": "integer",
+                  "description": "Sub-agent depth (0 = top-level), from `HookInput`."
+                },
+                "assistant_excerpt": {
+                  "type": "string",
+                  "description": "First text block of the assistant message that contained this function_call. Best-effort; not derivable from the `pre_call` `HookInput` in v1, so always omitted today."
+                },
+                "kind": {
+                  "title": "PendingKind",
+                  "type": "string",
+                  "enum": [
+                    "function",
+                    "filesystem_access"
+                  ],
+                  "description": "`\"function\"` or `\"filesystem_access\"`."
+                },
+                "access_request": {
+                  "type": "object",
+                  "properties": {
+                    "requested_root": {
+                      "type": "string",
+                      "description": "Canonical root a grant should target (existing directory, or nearest existing ancestor directory of the offending path)."
+                    },
+                    "attempted_path": {
+                      "type": "string",
+                      "description": "The raw offending path from the request, as sent by the caller."
+                    },
+                    "error_code": {
+                      "type": "string",
+                      "description": "The jail-scope rejection code that produced this hint (`S215`, `S220`, `C215`, `C220`)."
+                    }
+                  },
+                  "required": [
+                    "requested_root",
+                    "attempted_path",
+                    "error_code"
+                  ],
+                  "title": "AccessRequest",
+                  "description": "Present only when `kind == \"filesystem_access\"`."
+                },
+                "reach": {
+                  "type": "object",
+                  "properties": {
+                    "touches": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "description": "`delete`, `write`, `read`, `observe`, `connect`, `io`, or `unknown`: nobody knows what this function does."
+                          },
+                          "name": {
+                            "type": "string",
+                            "description": "The resource, connection or function. Absent when it has no name."
+                          },
+                          "text": {
+                            "type": "string",
+                            "description": "The same, for people: `changes Entry of state`."
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "text"
+                        ],
+                        "title": "Touch"
+                      },
+                      "description": "What the call itself can touch, also through the functions it calls. Absent when the engine could not say. Empty: it touches nothing."
+                    },
+                    "grants": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "worker": {
+                            "type": "string"
+                          },
+                          "limited": {
+                            "type": "boolean",
+                            "description": "The call gives it limits, and the engine holds it to them."
+                          },
+                          "may": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "Each thing it may do, for people."
+                          }
+                        },
+                        "required": [
+                          "worker",
+                          "limited",
+                          "may"
+                        ],
+                        "title": "Grant"
+                      },
+                      "description": "The workers that the call starts, with what each may touch."
+                    }
+                  },
+                  "required": [],
+                  "title": "Reach",
+                  "description": "What the call can touch, and what a worker that it starts may touch, in plain words. Absent when nobody knows: that is not \"nothing\"."
+                },
+                "approved": {
+                  "type": "boolean",
+                  "description": "Set by `approval::resolve` on an allowed `function` record while the harness resumes the call, so a later `approval::gate` binding lets the same function id and namespace pass. Absent (false) otherwise, a record stored before the mark existed included."
+                }
+              },
+              "required": [
+                "session_id",
+                "turn_id",
+                "function_call_id",
+                "function_id",
+                "arguments_excerpt",
+                "pending_at",
+                "depth",
+                "kind"
+              ],
+              "title": "PendingApprovalRecord"
+            },
+            "description": "Ordered by pending_at ascending."
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pending"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::list` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::list",
+          "from": {
+            "function": "state::list",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::observer-6",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "approval-gate:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "approval-gate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "approval/invalid_configuration",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::on-config-change",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "approval-gate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::on-pending-created",
+      "description": "Called when a function call was held for human approval and its inbox record written. Event: PendingApprovalRecord with status \"pending\" (redacted args, session context). No args; filter on input.session_id or input.session_metadata.<key>. Observe it from notification workers.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          },
+          "function_call_id": {
+            "type": "string"
+          },
+          "function_id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "Engine namespace the held call targets. Absent from an older harness."
+          },
+          "implicit_namespace": {
+            "type": "string",
+            "description": "Where a call to `function_id` without `namespace` runs."
+          },
+          "arguments_excerpt": {
+            "description": "Redacted — safe to forward to notification channels."
+          },
+          "pending_at": {
+            "type": "integer",
+            "description": "ms epoch"
+          },
+          "session_title": {
+            "type": "string"
+          },
+          "session_description": {
+            "type": "string"
+          },
+          "session_metadata": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "Tenancy + routing (what observers filter on as `input.session_metadata.<key>`)."
+          },
+          "depth": {
+            "type": "integer",
+            "description": "Sub-agent depth (0 = top-level), from `HookInput`."
+          },
+          "assistant_excerpt": {
+            "type": "string",
+            "description": "First text block of the assistant message that contained this function_call. Always omitted today."
+          },
+          "kind": {
+            "title": "PendingKind",
+            "type": "string",
+            "enum": [
+              "function",
+              "filesystem_access"
+            ],
+            "description": "`\"function\"` or `\"filesystem_access\"`."
+          },
+          "access_request": {
+            "type": "object",
+            "properties": {
+              "requested_root": {
+                "type": "string",
+                "description": "Canonical root a grant should target (existing directory, or nearest existing ancestor directory of the offending path)."
+              },
+              "attempted_path": {
+                "type": "string",
+                "description": "The raw offending path from the request, as sent by the caller."
+              },
+              "error_code": {
+                "type": "string",
+                "description": "The jail-scope rejection code that produced this hint (`S215`, `S220`, `C215`, `C220`)."
+              }
+            },
+            "required": [
+              "requested_root",
+              "attempted_path",
+              "error_code"
+            ],
+            "title": "AccessRequest",
+            "description": "Present only when `kind == \"filesystem_access\"`."
+          },
+          "reach": {
+            "type": "object",
+            "properties": {
+              "touches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "description": "`delete`, `write`, `read`, `observe`, `connect`, `io`, or `unknown`: nobody knows what this function does."
+                    },
+                    "name": {
+                      "type": "string",
+                      "description": "The resource, connection or function. Absent when it has no name."
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "The same, for people: `changes Entry of state`."
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "text"
+                  ],
+                  "title": "Touch"
+                },
+                "description": "What the call itself can touch, also through the functions it calls. Absent when the engine could not say. Empty: it touches nothing."
+              },
+              "grants": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "worker": {
+                      "type": "string"
+                    },
+                    "limited": {
+                      "type": "boolean",
+                      "description": "The call gives it limits, and the engine holds it to them."
+                    },
+                    "may": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Each thing it may do, for people."
+                    }
+                  },
+                  "required": [
+                    "worker",
+                    "limited",
+                    "may"
+                  ],
+                  "title": "Grant"
+                },
+                "description": "The workers that the call starts, with what each may touch."
+              }
+            },
+            "required": [],
+            "title": "Reach",
+            "description": "What the call can touch, and what a worker that it starts may touch, in plain words. Absent when nobody knows: that is not \"nothing\"."
+          },
+          "approved": {
+            "type": "boolean"
+          },
+          "status": {
+            "title": "PendingStatus",
+            "type": "string",
+            "enum": [
+              "pending"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "turn_id",
+          "function_call_id",
+          "function_id",
+          "arguments_excerpt",
+          "pending_at",
+          "depth",
+          "kind",
+          "status"
+        ],
+        "title": "on_pending_created input",
+        "x-iii-args": [
+          "session_id",
+          "turn_id",
+          "function_call_id",
+          "function_id",
+          "namespace",
+          "implicit_namespace",
+          "arguments_excerpt",
+          "pending_at",
+          "session_title",
+          "session_description",
+          "session_metadata",
+          "depth",
+          "assistant_excerpt",
+          "kind",
+          "access_request",
+          "reach",
+          "approved",
+          "status"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          },
+          "function_call_id": {
+            "type": "string"
+          },
+          "function_id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "Engine namespace the held call targets. Absent from an older harness."
+          },
+          "implicit_namespace": {
+            "type": "string",
+            "description": "Where a call to `function_id` without `namespace` runs."
+          },
+          "arguments_excerpt": {
+            "description": "Redacted — safe to forward to notification channels."
+          },
+          "pending_at": {
+            "type": "integer",
+            "description": "ms epoch"
+          },
+          "session_title": {
+            "type": "string"
+          },
+          "session_description": {
+            "type": "string"
+          },
+          "session_metadata": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "Tenancy + routing (what observers filter on as `input.session_metadata.<key>`)."
+          },
+          "depth": {
+            "type": "integer",
+            "description": "Sub-agent depth (0 = top-level), from `HookInput`."
+          },
+          "assistant_excerpt": {
+            "type": "string",
+            "description": "First text block of the assistant message that contained this function_call. Always omitted today."
+          },
+          "kind": {
+            "title": "PendingKind",
+            "type": "string",
+            "enum": [
+              "function",
+              "filesystem_access"
+            ],
+            "description": "`\"function\"` or `\"filesystem_access\"`."
+          },
+          "access_request": {
+            "type": "object",
+            "properties": {
+              "requested_root": {
+                "type": "string",
+                "description": "Canonical root a grant should target (existing directory, or nearest existing ancestor directory of the offending path)."
+              },
+              "attempted_path": {
+                "type": "string",
+                "description": "The raw offending path from the request, as sent by the caller."
+              },
+              "error_code": {
+                "type": "string",
+                "description": "The jail-scope rejection code that produced this hint (`S215`, `S220`, `C215`, `C220`)."
+              }
+            },
+            "required": [
+              "requested_root",
+              "attempted_path",
+              "error_code"
+            ],
+            "title": "AccessRequest",
+            "description": "Present only when `kind == \"filesystem_access\"`."
+          },
+          "reach": {
+            "type": "object",
+            "properties": {
+              "touches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "description": "`delete`, `write`, `read`, `observe`, `connect`, `io`, or `unknown`: nobody knows what this function does."
+                    },
+                    "name": {
+                      "type": "string",
+                      "description": "The resource, connection or function. Absent when it has no name."
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "The same, for people: `changes Entry of state`."
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "text"
+                  ],
+                  "title": "Touch"
+                },
+                "description": "What the call itself can touch, also through the functions it calls. Absent when the engine could not say. Empty: it touches nothing."
+              },
+              "grants": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "worker": {
+                      "type": "string"
+                    },
+                    "limited": {
+                      "type": "boolean",
+                      "description": "The call gives it limits, and the engine holds it to them."
+                    },
+                    "may": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Each thing it may do, for people."
+                    }
+                  },
+                  "required": [
+                    "worker",
+                    "limited",
+                    "may"
+                  ],
+                  "title": "Grant"
+                },
+                "description": "The workers that the call starts, with what each may touch."
+              }
+            },
+            "required": [],
+            "title": "Reach",
+            "description": "What the call can touch, and what a worker that it starts may touch, in plain words. Absent when nobody knows: that is not \"nothing\"."
+          },
+          "approved": {
+            "type": "boolean"
+          },
+          "status": {
+            "title": "PendingStatus",
+            "type": "string",
+            "enum": [
+              "pending"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "turn_id",
+          "function_call_id",
+          "function_id",
+          "arguments_excerpt",
+          "pending_at",
+          "depth",
+          "kind",
+          "status"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "observer_args": false
+    },
+    {
+      "id": "approval::on-pending-resolved",
+      "description": "Called when a pending approval left the inbox (outcome: allow | deny | aborted). Called exactly once per record; lets UIs clear badges. No args; filter on input.session_id or input.session_metadata.<key>.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          },
+          "function_call_id": {
+            "type": "string"
+          },
+          "function_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "title": "ResolvedOutcome",
+            "type": "string",
+            "enum": [
+              "allow",
+              "deny",
+              "aborted"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Operator-supplied on deny."
+          },
+          "session_metadata": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "Tenancy routing, from the record."
+          },
+          "resolved_at": {
+            "type": "integer",
+            "description": "ms epoch"
+          }
+        },
+        "required": [
+          "session_id",
+          "turn_id",
+          "function_call_id",
+          "function_id",
+          "outcome",
+          "resolved_at"
+        ],
+        "title": "on_pending_resolved input",
+        "x-iii-args": [
+          "session_id",
+          "turn_id",
+          "function_call_id",
+          "function_id",
+          "outcome",
+          "reason",
+          "session_metadata",
+          "resolved_at"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          },
+          "function_call_id": {
+            "type": "string"
+          },
+          "function_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "title": "ResolvedOutcome",
+            "type": "string",
+            "enum": [
+              "allow",
+              "deny",
+              "aborted"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Operator-supplied on deny."
+          },
+          "session_metadata": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "Tenancy routing, from the record."
+          },
+          "resolved_at": {
+            "type": "integer",
+            "description": "ms epoch"
+          }
+        },
+        "required": [
+          "session_id",
+          "turn_id",
+          "function_call_id",
+          "function_id",
+          "outcome",
+          "resolved_at"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "observer_args": false
+    },
+    {
+      "id": "approval::on-session-deleted",
+      "description": "Internal: observer of session::on-deleted (purge the session's settings and pending records).",
+      "request": {
+        "type": "object",
+        "properties": {
+          "output": {
+            "type": "object",
+            "properties": {
+              "session_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "session_id"
+            ],
+            "title": "SessionDeletedEvent"
+          }
+        },
+        "required": [],
+        "title": "on_session_deleted input",
+        "x-iii-args": [
+          "output"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::delete` does",
+          "nobody says what `state::list` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::delete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "approval::on-pending-resolved",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::delete",
+          "from": {
+            "function": "state::delete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::list",
+          "from": {
+            "function": "state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::on-turn-completed",
+      "description": "Internal: observer of harness::on-turn-completed (purge the turn's pending records).",
+      "request": {
+        "type": "object",
+        "properties": {
+          "output": {
+            "type": "object",
+            "properties": {
+              "turn_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "turn_id"
+            ],
+            "title": "TurnCompletedEvent"
+          }
+        },
+        "required": [],
+        "title": "on_turn_completed input",
+        "x-iii-args": [
+          "output"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::delete` does",
+          "nobody says what `state::list` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::delete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "approval::on-pending-resolved",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::delete",
+          "from": {
+            "function": "state::delete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::list",
+          "from": {
+            "function": "state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::remove-always-allow",
+      "description": "Remove a function from the session's auto-mode trust list (no-op when absent). Human/console-only.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "Namespace the entry covers; absent = the implicit namespace."
+          },
+          "function_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "function_id"
+        ],
+        "title": "remove_always_allow input",
+        "x-iii-args": [
+          "session_id",
+          "namespace",
+          "function_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "settings": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "title": "Mode",
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "auto",
+                  "full"
+                ]
+              },
+              "always_allow": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace."
+                    },
+                    "function_id": {
+                      "type": "string"
+                    },
+                    "granted_at": {
+                      "type": "integer",
+                      "description": "ms epoch"
+                    },
+                    "granted_by": {
+                      "title": "GrantedBy",
+                      "type": "string",
+                      "enum": [
+                        "user_click",
+                        "seed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "function_id",
+                    "granted_at",
+                    "granted_by"
+                  ],
+                  "title": "AlwaysAllowEntry"
+                },
+                "description": "Consulted only in auto mode."
+              },
+              "approved_always": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace."
+                    },
+                    "function_id": {
+                      "type": "string"
+                    },
+                    "granted_at": {
+                      "type": "integer",
+                      "description": "ms epoch"
+                    },
+                    "granted_by": {
+                      "title": "GrantedBy",
+                      "type": "string",
+                      "enum": [
+                        "user_click",
+                        "seed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "function_id",
+                    "granted_at",
+                    "granted_by"
+                  ],
+                  "title": "AlwaysAllowEntry"
+                },
+                "description": "Consulted in every mode — remembered human decisions."
+              },
+              "limits_ask": {
+                "type": "boolean",
+                "description": "The session's own limits do the asking (`approval::let-through`): a call nothing else decided on runs, in every mode, while the harness says the session has them. Absent while false."
+              },
+              "mode_set_at": {
+                "type": "integer",
+                "description": "ms epoch"
+              }
+            },
+            "required": [
+              "mode",
+              "always_allow",
+              "approved_always",
+              "mode_set_at"
+            ],
+            "title": "ApprovalSettings"
+          }
+        },
+        "required": [
+          "settings"
+        ],
+        "title": "SettingsResponse"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::resolve",
+      "description": "Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). Human/console-only.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "function_call_id": {
+            "type": "string"
+          },
+          "decision": {
+            "title": "ResolveDecision",
+            "type": "string",
+            "enum": [
+              "allow",
+              "deny"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Surfaced to the model on deny."
+          },
+          "access_duration": {
+            "title": "AccessDuration",
+            "type": "string",
+            "enum": [
+              "once",
+              "session",
+              "always"
+            ],
+            "description": "Only meaningful when the target record is `kind: \"filesystem_access\"` and `decision: \"allow\"`. Defaults to `once`."
+          },
+          "namespace": {
+            "type": "string",
+            "description": "The namespace the surface showed for this call. Required to allow a call held in another namespace."
+          }
+        },
+        "required": [
+          "session_id",
+          "function_call_id",
+          "decision"
+        ],
+        "title": "resolve input",
+        "x-iii-args": [
+          "session_id",
+          "function_call_id",
+          "decision",
+          "reason",
+          "access_duration",
+          "namespace"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "resolved": {
+            "type": "boolean",
+            "description": "false: unknown/already-resolved pending call."
+          },
+          "turn_resumed": {
+            "type": "boolean",
+            "description": "Passthrough from harness::function::resolve."
+          }
+        },
+        "required": [
+          "resolved"
+        ],
+        "title": "ResolveResponse"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::set` does",
+          "nobody says what `harness::filesystem::grant` does",
+          "nobody says what `harness::function::resolve` does",
+          "nobody says what `ide::configuration-id` does",
+          "nobody says what `state::compare-and-set` does",
+          "nobody says what `state::delete` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::function::resolve",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "approval::on-pending-resolved",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::delete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::filesystem::grant",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ide::configuration-id",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::set",
+          "from": {
+            "function": "configuration::set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::filesystem::grant",
+          "from": {
+            "function": "harness::filesystem::grant",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::function::resolve",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "ide::configuration-id",
+          "from": {
+            "function": "ide::configuration-id",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::compare-and-set",
+          "from": {
+            "function": "state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::delete",
+          "from": {
+            "function": "state::delete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "approval::set-mode",
+      "description": "Set the session's permission mode (manual / auto / full). Human/console-only.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string",
+            "enum": [
+              "manual",
+              "auto",
+              "full"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "mode"
+        ],
+        "title": "set_mode input",
+        "x-iii-args": [
+          "session_id",
+          "mode"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "settings": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "title": "Mode",
+                "type": "string",
+                "enum": [
+                  "manual",
+                  "auto",
+                  "full"
+                ]
+              },
+              "always_allow": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace."
+                    },
+                    "function_id": {
+                      "type": "string"
+                    },
+                    "granted_at": {
+                      "type": "integer",
+                      "description": "ms epoch"
+                    },
+                    "granted_by": {
+                      "title": "GrantedBy",
+                      "type": "string",
+                      "enum": [
+                        "user_click",
+                        "seed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "function_id",
+                    "granted_at",
+                    "granted_by"
+                  ],
+                  "title": "AlwaysAllowEntry"
+                },
+                "description": "Consulted only in auto mode."
+              },
+              "approved_always": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "namespace": {
+                      "type": "string",
+                      "description": "Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace."
+                    },
+                    "function_id": {
+                      "type": "string"
+                    },
+                    "granted_at": {
+                      "type": "integer",
+                      "description": "ms epoch"
+                    },
+                    "granted_by": {
+                      "title": "GrantedBy",
+                      "type": "string",
+                      "enum": [
+                        "user_click",
+                        "seed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "function_id",
+                    "granted_at",
+                    "granted_by"
+                  ],
+                  "title": "AlwaysAllowEntry"
+                },
+                "description": "Consulted in every mode — remembered human decisions."
+              },
+              "limits_ask": {
+                "type": "boolean",
+                "description": "The session's own limits do the asking (`approval::let-through`): a call nothing else decided on runs, in every mode, while the harness says the session has them. Absent while false."
+              },
+              "mode_set_at": {
+                "type": "integer",
+                "description": "ms epoch"
+              }
+            },
+            "required": [
+              "mode",
+              "always_allow",
+              "approved_always",
+              "mode_set_at"
+            ],
+            "title": "ApprovalSettings"
+          }
+        },
+        "required": [
+          "settings"
+        ],
+        "title": "SettingsResponse"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "life": {
+    "start": {
+      "effects": [
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "approval-gate:InUse",
+          "place": {
+            "memory": "InUse"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "grade": "declared",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      }
+    }
+  },
+  "observes": [
+    "configuration::on-updated",
+    "harness::hook::on-post-call",
+    "harness::hook::on-pre-call",
+    "harness::on-turn-completed",
+    "session::on-deleted"
+  ]
+}

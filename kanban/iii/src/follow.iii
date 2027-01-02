@@ -1,0 +1,77 @@
+// The settings change while the worker runs, and each project keeps when the number of its agents did.
+
+/// The id of the entry with this worker's settings. Compose can give one of its own.
+fn entry_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("kanban")
+/// The rules as they were last looked at, under `now`.
+resource Rules = memory<DispatchRule[]>() aside
+
+/// What the configuration worker says counts, and not what the event does.
+fn settings_changed(): Unit {
+  using t = turn("settings") then t.give()
+  call("kanban::on-config-change", { id: entry_id() }) ?> { Ok(v) => {}, Err(e) => log.warn("the settings were not read", { error: e.message }) }
+  const next = settings().dispatch
+  const before = Rules.get("now").or(next)
+  Rules.set("now", next)
+  if before != next { keep_noted(before, next) }
+  log.info("kanban configuration reloaded")
+  tell_config()
+  poke_dispatch()
+}
+/// When it can't be written the number changes all the same: the project's changes no longer end at it, so they are not used.
+fn keep_noted(before: DispatchRule[], next: DispatchRule[]): Unit {
+  write_noted(before, next) ?> {
+    Ok(u) => {}
+    Err(e) => log.warn("a project has another number of agents, and its board can't keep since when", { error: e.message })
+  }
+}
+fn write_noted(before: DispatchRule[], next: DispatchRule[]): Unit {
+  using t = turn("board") then t.give()
+  const was = kept_board()?
+  let b = was.board
+  note_agents(mut b, before, next, now().iso())
+  if b.projects != was.board.projects { keep(was, b)? }
+}
+type SettingsNews = { id: String?, event_type: String?, .. }
+configuration::on-updated ~> (e: SettingsNews) if e.event_type == Some("configuration:updated") => {
+  if e.id == Some(entry_id()) { settings_changed() }
+}
+
+/// The settings as they are stored, with each `${VAR}` read or as it was written.
+fn stored_settings(raw: Bool): Json throws Refusal = call("configuration::get", { id: entry_id(), raw }) with { timeout: 10000, namespace: "default" } ?> {
+  Ok(v) => v.get("value").or(null)
+  Err(e) => throw refuse("configuration::get: ${e.message}")
+}
+type BothSettings = { read: Json, stored: Json }
+/// Both of one moment: nobody saved others in between. The stored ones are read last, right before they are written.
+fn both_settings(): BothSettings throws Refusal {
+  let before = stored_settings(true)?
+  for k in 0..3 {
+    const read = stored_settings(false)?
+    const stored = stored_settings(true)?
+    if stored == before { return BothSettings { read, stored } }
+    before = stored
+  }
+  throw refuse("the kanban configuration keeps changing; nothing was written, try again")
+}
+/// Set how many agents may work on a project at once, by changing the dispatch rules that name it in the kanban configuration. A person decides this, never an agent. One more goes to the rule with the longest queue, one less comes from the one with the fewest running, and each keeps at least one. Returns the number before and after, and each rule's part; dry_run answers the same without changing anything. When the project would land with as many: kanban::overview::get with agents.
+export fn project_agents as "project::agents"(
+  /// Project id or name.
+  project: String,
+  /// How many agents may work on it at once, 1 to 99; at least one for each dispatch rule that names it.
+  agents: Int,
+  /// Answer what would change, without changing it.
+  dry_run: Bool = false,
+  /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
+  session_id: String?,
+): AgentsChange metadata { title: "Change how many agents a project has" } {
+  if !is_a_persons(session_id)? { throw ProjectPersonOnly { why: "only a person changes how many agents work on a project; say in your answer how many you would have, and why" } }
+  // Two people at once: the second reads what the first wrote. An edit by hand between the last read and the write is lost:
+  // the configuration worker has no way to write only over what was read.
+  using t = turn("agents") then t.give()
+  const both = both_settings()?
+  const done = change_agents(board()?, both.read.rows_in("dispatch"), both.stored.rows_in("dispatch"), project, agents)?
+  const next = both.stored.and("dispatch", done.rules)
+  if dry_run || next == both.stored { return done.answer }
+  call("configuration::set", { id: entry_id(), value: next }) with { timeout: 10000, namespace: "default" } ?> { Ok(v) => {}, Err(e) => throw refuse("configuration::set: ${e.message}") }
+  return done.answer
+}

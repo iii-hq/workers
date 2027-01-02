@@ -1,0 +1,117 @@
+// What stands after a mark of the older redactor and belongs to the value it was left for. That one took a value up to its first space,
+// comma or quote, with its name, so all there is to go by is how the rest looks.
+
+const SIGNED_WITH = ["username", "realm", "nonce", "credential", "keyid", "algorithm", "signature", "response"]
+/// More than any one word has that stands in a pair of quotes: what is longer is taken whole.
+const LONGEST_WORD = 512
+
+fn left_behind(t: String): Find[] {
+  let finds: Find[] = []
+  let start = 0
+  for line in t.split_match(r"[\r\n]") {
+    if line.contains(MARK) { for f in left_in_a_line(line) { finds.push({ ..f, from: start + f.from, to: start + f.to }) } }
+    start = start + line.len() + 1
+  }
+  return finds
+}
+type QuoteMark = { at: Int, escapes: Int }
+fn left_in_a_line(line: String): Find[] {
+  const quotes: QuoteMark[] = line.match_all(r"\\*\x22").map(m => { at: m.end - 1, escapes: m.text.len() - 1 })
+  let finds: Find[] = []
+  // How many quotes stand before the mark, by the backslashes in front: each mark goes on where the one before it stopped.
+  let passed: Map<Int, Int> = map()
+  let read = 0
+  let from = 0
+  while true {
+    const at = rest(line, from).index_of(MARK) ?> { Some(i) => from + i, None => { return finds } }
+    const after = at + MARK.len()
+    from = after
+    while read < quotes.len() && quotes[read].at < at { const e = quotes[read].escapes; passed.set(e, passed.get(e).or(0) + 1); read = read + 1 }
+    const before = line.slice(0, at)
+    const behind = rest(line, after)
+    // One cookie of several: with a name again, the list goes whole.
+    if behind.starts_with(";") && before.trim_end().lower().ends_with("cookie:") { finds.push({ from: at, to: after, written: "token=x" }); continue }
+    const quote = quotes.get(read).map(q => q.at - after)
+    const length = rest_of_the_value(before, behind, quote, passed)
+    // `Authorization: Basic …==` keeps its name today, and a failure has to read the same to be the same.
+    const basic = basic_length(behind).filter(b => !has_word(behind.slice(b, max(b, length)))).or(0)
+    if basic > 0 {
+      const written = if before.trim_end().matches(r"[{,]\z") { "\"authorization\":\"[redacted:basic]" } else { "Authorization: [redacted:basic]" }
+      finds.push({ from: at, to: after + basic, written })
+      from = after + basic
+      continue
+    }
+    if length > 0 { finds.push({ from: at, to: after + length, written: MARK }); from = after + length }
+  }
+}
+/// How long the credentials are of a `Basic` whose name went.
+fn basic_length(behind: String): Int? {
+  const word = behind.find_match(r"^ (?P<word>[^ \t\x22'\\,;]*)").map(m => m.word)?.replace_match(r"\.+\z", "")
+  return if padded(word) { Some(1 + word.len()) } else { None }
+}
+/// How much of the line after a mark is still the value.
+fn rest_of_the_value(before: String, behind: String, quote: Int?, passed: Map<Int, Int>): Int {
+  const until = behind.slice(0, quote.or(behind.len()))
+  const inside = until.slice(0, until.len() - escapes_before(until, until.len()))
+  const next = quote.map(q => rest(behind, q + 1)).or("")
+  // It went up to the quote that opens the value: `Some("…")`, `=>"…"`, and `\"…\"` in a JSON text.
+  if is_word(char_at(behind, 0)) {
+    const wrapped = next.starts_with(")") && inside.len() <= LONGEST_WORD && !inside.contains(" ")
+    // `token: Ident("foo")` reads like that today as well.
+    return quote.filter(_ => !wrapped || inside.count("-") > 1 || looks_like_a_secret(inside)).map(q => q + 1 + if wrapped && inside.len() == q { 1 } else { 0 }).or(0)
+  }
+  // A quote that closes here and opened nowhere: `"correct horse"`.
+  if quote.is_some() && closes_the_value(before, inside, next, quote.or(0) - inside.len(), passed) { return quote.or(0) + 1 }
+  // `a,b` is one value, and `a, b` two, as `a,"b"` is.
+  const second = char_at(behind, char_at(behind, 0).len())
+  if behind.matches(r"^[,;&\[']") && second != "" && second != " " && second != "\"" && second != "\\" { return unquoted_end(behind, 0, Word) }
+  const word = behind.replace_match(r"^[ \t]+", "")
+  const gap = behind.len() - word.len()
+  if gap == 0 { return 0 }
+  // `Authorization: Digest username="…", …`: the scheme went, its list not.
+  const small = word.slice(0, min(word.len(), 16)).lower()
+  if SIGNED_WITH.any(n => small.starts_with(n + "=")) { return gap + unquoted_end(word, 0, Line) }
+  // `Authorization: token …`.
+  const one = word.slice(0, unquoted_end(word, 0, Word)).find_match(r"^[^\x22\\]*").map(m => m.text).or("")
+  return if stands_for_a_key(one) { gap + one.len() } else { 0 }
+}
+fn closes_the_value(before: String, inside: String, next: String, escapes: Int, passed: Map<Int, Int>): Bool {
+  const last = char_at(inside, char_start(inside, inside.len()))
+  return opened_with_the_value(before, escapes, passed) &&
+    last != "" && !is_blank(last) && !last.matches(r"^[,:(\[{]$") &&
+    (last != "=" || padded(inside)) &&
+    (next == "" || next.matches(r"^[\s,;)\]}\\\x22]"))
+}
+/// Whether a quote behind this many backslashes is closed before a mark, so that the next one closes the value. The mark also took the
+/// quote before the name, which in `{"error":"password: …"}` opened the text around it.
+fn opened_with_the_value(before: String, escapes: Int, passed: Map<Int, Int>): Bool {
+  const run = escapes_before(before, before.len())
+  const named = before.slice(0, before.len() - run).trim_end()
+  // Only a key of a document: `refused by "norte": password=…` is prose.
+  const around = if named.ends_with(":") { is_a_key(named.slice(0, named.len() - 1).trim_end(), escapes) } else { named.ends_with("=") && run == escapes }
+  return (passed.get(escapes).or(0) + if around { 1 } else { 0 }) % 2 == 0
+}
+fn is_a_key(said: String, escapes: Int): Bool {
+  if !said.ends_with("\"") { return false }
+  const key = said.slice(0, said.len() - 1)
+  const opens = key.slice(0, key.last_index_of("\"").or(0))
+  return escapes_before(key, key.len()) == escapes && opens.replace_match(r"\\+\z", "").trim_end().matches(r"[{,]\z")
+}
+/// Whether an unquoted word right behind an old mark can only be the rest of a value. The next word of the sentence stands there as
+/// often: `E11000`, `node18`, `us-east-1`, `pod/pay-7f9c` and `usr_01HV3` stay, and so does a short rest.
+fn stands_for_a_key(said: String): Bool {
+  const word = said.replace_match(r"\.+\z", "")
+  // `PaymentIntentService2` is a name with a number.
+  const name = word.replace_match(r"[0-9]+\z", "")
+  return word.len() >= 16 && !word.matches(r"[-_/.:]") && !word.replace_match(r"=+\z", "").contains("=") && name != "" &&
+    looks_like_a_secret(if name.matches(r"[0-9]") { word } else { name })
+}
+/// Whether the `=` at the end pads a value, and names none: `user="…"`.
+fn padded(t: String): Bool {
+  if !t.ends_with("=") { return false }
+  const value = t.slice(0, t.len() - 1)
+  if value.ends_with("=") { return true }
+  const near = value.slice(max(value.len() - LONGEST_WORD, 0), value.len())
+  const word = near.find_match(r"[^ ,;]*\z").map(m => m.text).or("")
+  return word.len() > 14 && looks_like_a_secret(word)
+}

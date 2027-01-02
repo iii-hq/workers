@@ -1,0 +1,138 @@
+// The attachments of a session: `<id>.bin` has the bytes and `<id>.json` what they are. The second is written last and
+// removed first, so what is listed always has its bytes.
+
+/// Attachment id to the sessions that hold it, in order. A fork holds the same one under the same id.
+resource Owners = memory<String[]>() aside
+resource OwnersKnown = memory<Bool>() aside
+
+fn bin_file(session: String, id: String): File = session_file(session, id, "bin")
+fn json_file(session: String, id: String): File = session_file(session, id, "json")
+fn save_json(f: File, j: Json) throws SessionError = put_file(f, j.text().bytes())
+
+fn attachment_in(f: File): AttachmentMeta? throws SessionError {
+  const raw = read_all(f)
+  return raw ?> {
+    None => None
+    Some(b) => b.text().then(t => json_in(t)).then(j => j.read<AttachmentMeta>()) ?> {
+      Some(m) => Some(m)
+      None => throw Storage { why: "malformed attachment meta ${f.path}" }
+    }
+  }
+}
+fn attachment_meta(session: String, id: String): AttachmentMeta? throws SessionError = attachment_in(json_file(session, id))
+fn list_metas_of(session: String): AttachmentMeta[] throws SessionError {
+  const files = with_extension(files_in(session_folder(session)), "json")
+  return files.map(f => attachment_in(f)).compact()
+}
+
+/// Writes an attachment as it is, its name included.
+fn put_raw(meta: AttachmentMeta, b: Bytes) throws SessionError {
+  new_folder(session_folder(meta.session_id))
+  put_file(bin_file(meta.session_id, meta.attachment_id), b)
+  save_json(json_file(meta.session_id, meta.attachment_id), meta)
+  holds(meta.session_id, meta.attachment_id)
+}
+/// Stores an attachment under the first form of its name that no file of the session has, and gives that name.
+fn add_attachment(meta: AttachmentMeta, b: Bytes): String throws SessionError {
+  new_folder(session_folder(meta.session_id))
+  // The bytes before the name: nobody waits for the write of a large file.
+  put_file(bin_file(meta.session_id, meta.attachment_id), b)
+  const name = take_name(meta)
+  holds(meta.session_id, meta.attachment_id)
+  return name
+}
+fn take_name(meta: AttachmentMeta): String throws SessionError {
+  using t = turn("names") then t.give()
+  const name = free_name(meta.session_id, meta.name)
+  save_json(json_file(meta.session_id, meta.attachment_id), { ..meta, name })
+  return name
+}
+/// Who calls it has the turn `names` until the file that takes the name is there.
+fn free_name(session: String, name: String): String throws SessionError {
+  let taken = uploads_of(Some(session)).filter(u => !u.finished).map(u => u.name)
+  for f in with_extension(files_in(session_folder(session)), "json") {
+    attachment_in(f) ?> {
+      Ok(Some(m)) => taken.push(m.name)
+      Ok(None) => {}
+      // Its name is not known, which must not stop the next files.
+      Err(e) => log.warn("a new file is named without knowing this one's name", { session_id: session, error: e.message })
+    }
+  }
+  return unique_name(name, taken)
+}
+
+/// What an attachment is and some of its bytes, cut at its end.
+fn read_piece(session: String, id: String, offset: Int, length: Int): { meta: AttachmentMeta, bytes: Bytes }? throws SessionError {
+  const found = attachment_meta(session, id)
+  return found ?> {
+    None => None
+    Some(meta) => {
+      const most = min(length, max(0, meta.size - offset))
+      return Some({ meta, bytes: if most > 0 { read_some(bin_file(session, id), offset, most) } else { "".bytes() } })
+    }
+  }
+}
+fn read_whole(session: String, meta: AttachmentMeta): Bytes throws SessionError {
+  const b = read_all(bin_file(session, meta.attachment_id))
+  return b ?> { Some(x) => x, None => throw Storage { why: "attachment ${meta.attachment_id} of session ${session} has metadata but no bytes" } }
+}
+/// Gives another session its own copy under the same id; false when this one does not hold it.
+fn copy_attachment(session: String, id: String, to: String): Bool throws SessionError {
+  const found = attachment_meta(session, id)
+  const meta = found ?> { Some(m) => m, None => { return false } }
+  new_folder(session_folder(to))
+  // The bytes of an id never change, so a file that is there is the same one.
+  if !bin_file(to, id).exists() { put_file(bin_file(to, id), read_whole(session, meta)) }
+  save_json(json_file(to, id), { ..meta, session_id: to })
+  holds(to, id)
+  return true
+}
+fn remove_attachment(session: String, id: String): Bool throws SessionError {
+  const was = remove_file(json_file(session, id))
+  remove_file(bin_file(session, id))
+  if was { lets_go(session, id) }
+  return was
+}
+/// Removes every attachment of a session, and every upload.
+fn remove_attachments(session: String) throws SessionError {
+  forget_uploads(session)
+  remove_file(session_folder(session))
+  for id in Owners.keys() { lets_go(session, id) }
+}
+
+fn holds(session: String, id: String) {
+  if OwnersKnown.get("") == None { return }
+  Owners.set(id, Owners.get(id).or([]).concat([session]).unique().sorted())
+}
+fn lets_go(session: String, id: String) {
+  const left = Owners.get(id).or([]).filter(s => s != session)
+  if left.is_empty() { Owners.delete(id) } else { Owners.set(id, left) }
+}
+/// Every session that holds an attachment, in order. The first call looks into all folders.
+fn owners_of(id: String): String[] throws SessionError {
+  using t = turn("owners") then t.give()
+  if OwnersKnown.get("") == None {
+    let all: Map<String, String[]> = map()
+    for folder in files_in(attachments_folder()) {
+      const session = decoded(folder.name()) ?> { Some(s) => s, None => { continue } }
+      const files = files_in(folder) ?> { Ok(fs) => fs, Err(_) => [] }
+      for f in with_extension(files, "json") {
+        decoded(stem(f)) ?> { Some(a) => all.update(a, [], s => s.concat([session])), None => {} }
+      }
+    }
+    OwnersKnown.set("", true)
+    for e in all.entries() { for s in e.value { holds(s, e.key) } }
+  }
+  return Owners.get(id).or([])
+}
+
+type StoredSize = {
+  /// The session log's length as stored, superseded records included.
+  transcript_bytes: Int,
+  /// The size of every file in the session's attachment folder (data, sidecars and what the open uploads hold so far).
+  attachment_bytes: Int,
+}
+fn stored_size(session: String): StoredSize throws SessionError = {
+  transcript_bytes: size_of_file(log_file(session)).or(0),
+  attachment_bytes: files_in(session_folder(session)).map(f => info_of(f).filter(i => i.kind == Plain).map(i => i.size).or(0)).sum(),
+}

@@ -1,0 +1,154 @@
+// Writing a transcript.
+
+fn checked_parent(session: String, parent: String?): String? throws SessionError {
+  parent ?> {
+    Some(p) => {
+      if !has_entry(session, p) { throw ParentNotFound { why: "parent entry ${p} does not exist in session ${session}" } }
+      return Some(p)
+    }
+    None => { return active_leaf(session) }
+  }
+}
+fn message_entry(id: String, parent: String?, at: Int, origin: Map<String, Json>?, m: AgentMessage): SessionEntry = {
+  kind: MessageEntry, id, parent_id: Some(parent), timestamp: at, revision: Some(0), origin, message: Some(kept(m)), custom_type: None, data: None,
+}
+fn told_added(session: String, e: SessionEntry, about: Map<String, Json>?) = tell_added({
+  session_id: session, entry_id: e.id, parent_id: Some(parent_of_entry(e)), message: e.message,
+  custom: if is_message(e) { None } else { Some(payload_of(e)) }, origin: e.origin, timestamp: e.timestamp,
+}, about)
+
+/// Append one entry (idempotent on entry_id); calls session::on-message-added.
+export fn append(
+  session_id: String,
+  /// The message to append (a `kind: "message"` entry). Exactly one of `message` / `custom` must be supplied.
+  message: AgentMessage?,
+  /// Append a bookkeeping `kind: "custom"` entry instead of a message (e.g. the harness's compaction record). Custom entries do not count toward `message_count` and are only returned by `session::messages` when `include_custom` is set.
+  custom: CustomPayload?,
+  /// Override the parent (default: active leaf). Appending always moves the active leaf to the new entry.
+  parent_id: String?,
+  /// Caller-supplied id for idempotent appends: appending an id that already exists is a no-op — the existing entry is returned and no event fires.
+  entry_id: String?,
+  /// Opaque correlation (e.g. `{ "turn_id": ... }`), echoed on events.
+  origin: Map<String, Json>?,
+  ..
+): { entry_id: String, parent_id: String??, timestamp: Int } metadata { internal: true, trace_hidden: true } throws SessionError {
+  using started = uptime() then tell_slow(session_id, uptime() - started)
+  using t = turn("session ${session_id}") then t.give()
+  using s = session_id then stale(s)
+  must_meta(session_id)
+  if message.is_some() == custom.is_some() { throw InvalidRequest { why: "exactly one of `message` / `custom` must be supplied" } }
+  const there = entry_id ?> { Some(id) => has_entry(session_id, id), None => false }
+  // An entry that is there counts as it is, so its parent is not looked at.
+  const parent = if there { None } else { checked_parent(session_id, parent_id) }
+  const id = entry_id.or_else(() => id_of("e"))
+  const entry = message ?> {
+    Some(m) => message_entry(id, parent, now(), origin, m)
+    None => SessionEntry {
+      kind: CustomEntry, id, parent_id: Some(parent), timestamp: now(), revision: Some(0), origin, message: None,
+      custom_type: custom.map(c => c.custom_type), data: Some(custom.then(c => c.data.or(None))),
+    }
+  }
+  const done = commit_append(session_id, entry, parent_id.is_some())
+  if done.committed { told_added(session_id, done.entry, done.meta.metadata) }
+  return { entry_id: done.entry.id, parent_id: Some(parent_of_entry(done.entry)), timestamp: done.entry.timestamp }
+}
+/// A caller gives an append about ten seconds, so a slow disk shows here before its turn fails.
+fn tell_slow(session: String, ms: Int) { if ms > 1000 { log.warn("slow session::append", { session_id: session, elapsed_ms: ms }) } }
+
+/// Append several message entries in order; calls session::on-message-added per entry.
+export fn append_many as "append-many"(
+  session_id: String,
+  /// Messages appended in order, each chained to the previous one. Not idempotent — use `session::append` with `entry_id` where redelivery is possible.
+  messages: AgentMessage[],
+  /// Parent of the first appended entry (default: active leaf).
+  parent_id: String?,
+  /// Opaque correlation echoed on every emitted event.
+  origin: Map<String, Json>?,
+  ..
+): { entry_ids: String[], last_entry_id: String } metadata { internal: true, trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  using s = session_id then stale(s)
+  const meta = must_meta(session_id)
+  if messages.is_empty() { throw EmptyBatch { why: "messages must contain at least one message" } }
+  let parent = checked_parent(session_id, parent_id)
+  const at = now()
+  let entries: SessionEntry[] = []
+  for m in messages {
+    const e = message_entry(id_of("e"), parent, at, origin, m)
+    put_entry(session_id, e)
+    parent = Some(e.id)
+    entries.push(e)
+  }
+  const last = parent.or("")
+  set_leaf(session_id, last)
+  put_meta({ ..meta, message_count: meta.message_count + entries.len(), updated_at: at })
+  for e in entries { told_added(session_id, e, meta.metadata) }
+  return { entry_ids: entries.map(e => e.id), last_entry_id: last }
+}
+
+/// Replace a message entry's content (optimistic concurrency via expected_revision); calls session::on-message-updated.
+export fn update_message as "update-message"(
+  session_id: String,
+  entry_id: String,
+  /// New content for the message (full replacement).
+  content: ContentBlock[],
+  /// New `details` — only for `function_result` / `custom` messages.
+  details: Json?,
+  /// Final token/cost accounting — only for `assistant` messages. Omit for streaming content updates that do not yet have terminal usage.
+  usage: Usage?,
+  /// Terminal stop reason — only for `assistant` messages. Sent by the final write of a streamed reply; it also clears the message's `streaming` flag. Omit on streaming content updates.
+  stop_reason: StopReason?,
+  /// `true` marks an `assistant` message as streaming again: sent by the writes of a stream that may regenerate over a finished reply. A `stop_reason` in the same call still ends the stream.
+  streaming: Bool = false,
+  /// The message's own time (epoch ms). The final write of a streamed reply sets it to when the reply finished; omit it to keep the old value. The entry's `timestamp` (append time, the ordering anchor) never changes.
+  timestamp: Int?,
+  /// Who served an `assistant` message: the provider the router resolved. The final write of a streamed reply sends it, because the placeholder appended before generation may not know it (a turn that names only a model). Omit or send empty to keep the stored value.
+  provider: String?,
+  /// The model that served an `assistant` message, as the provider named it. Same rules as `provider`.
+  model: String?,
+  /// Optimistic concurrency: when supplied and it does not match the entry's current revision, nothing is written and `{ updated: false, revision }` returns the current revision.
+  expected_revision: Whole?,
+  /// Opaque correlation echoed on the event.
+  origin: Map<String, Json>?,
+  ..
+): {
+  updated: Bool,
+  /// The entry's revision after this call (unchanged on a mismatch).
+  revision: Int,
+} metadata { internal: true, trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  using s = session_id then stale(s)
+  const meta = must_meta(session_id)
+  const found = get_entry(session_id, entry_id)
+  const entry = found ?> { Some(e) => e, None => throw missing_entry(entry_id, session_id) }
+  const old = entry.message ?> {
+    Some(m) => m
+    None => throw InvalidEntryKind { why: "entry ${entry_id} is a custom entry; session::update-message only applies to messages" }
+  }
+  const revision = entry.revision.or(0)
+  if expected_revision.map(r => int(r) != revision).or(false) { return { updated: false, revision } }
+  only_assistant(entry_id, old, usage.is_some(), "`usage` applies")
+  only_assistant(entry_id, old, streaming, "`streaming` applies")
+  only_assistant(entry_id, old, stop_reason.is_some(), "`stop_reason` applies")
+  only_assistant(entry_id, old, provider.is_some() || model.is_some(), "`provider` and `model` apply")
+  if details.is_some() && old.role != Role::FunctionResult && old.role != Role::Custom {
+    throw DetailsNotSupported { why: "entry ${entry_id} has role ${role_name(old.role)}; `details` applies to function_result and custom messages" }
+  }
+  const message = normal({
+    ..old, content, timestamp: timestamp.or(old.timestamp), usage: if usage.is_some() { usage } else { old.usage },
+    streaming: if stop_reason.is_some() { None } else if streaming { Some(true) } else { old.streaming },
+    stop_reason: if stop_reason.is_some() { stop_reason } else { old.stop_reason },
+    provider: not_empty(provider, old.provider), model: not_empty(model, old.model),
+    details: if details.is_some() { Some(details) } else { old.details },
+  })
+  put_entry(session_id, { ..entry, revision: Some(revision + 1), message: Some(message) })
+  const at = now()
+  put_meta({ ..meta, updated_at: at })
+  tell_updated({ session_id, entry_id, message, revision: revision + 1, origin, timestamp: at }, meta.metadata)
+  return { updated: true, revision: revision + 1 }
+}
+fn only_assistant(entry: String, m: Message, given: Bool, what: String) throws SessionError {
+  if given && m.role != Role::Assistant { throw InvalidEntryKind { why: "entry ${entry} has role ${role_name(m.role)}; ${what} only to assistant messages" } }
+}
+fn not_empty(given: String?, old: String?): String? = given.filter(g => g != "") ?> { Some(g) => Some(g), None => old }
+fn role_name(r: Role): String = r ?> { User => "User", Assistant => "Assistant", FunctionResult => "FunctionResult", Custom => "Custom" }

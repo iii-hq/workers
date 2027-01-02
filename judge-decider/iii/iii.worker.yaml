@@ -1,0 +1,12 @@
+iii: v1
+name: judge-decider
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [evaluation, judge, decider, llama.cpp, noul, choice, score, local, gpu]
+description: decider provider for the judge hub (judge-decider::evaluate, judge-decider::models::list, judge-decider::cancel) — decider-4b v2 (a Qwen3.5-4B-Base fine-tune for typed decisions, GGUF) downloaded from the Hugging Face Hub and run in-process through llama.cpp, answering from the next-token logits of the option labels at its fitted temperature; picks Metal (macOS), Vulkan (Linux, when a driver is present) or the CPU automatically; no API key or external service.
+scripts:
+  build: iiic build .
+  start: ./build/judge-decider
+dependencies:
+  configuration: "latest"

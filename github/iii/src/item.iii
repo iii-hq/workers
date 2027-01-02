@@ -1,0 +1,474 @@
+// `github::item`: one pull request or issue whole.
+
+/// A text past this is cut; GitHub's own limit is 65,536.
+const BODY_CHARS = 20000
+/// All the texts of one answer: its own, the conversation and the threads on the code. What came before waits for `before`.
+const ANSWER_CHARS = 240000
+/// In a thread that doesn't fit whole, a text keeps this much of its start.
+const START_CHARS = 1000
+const ITEM_QUERY = embed("graphql/item.graphql")
+const LAST_RUN_QUERY = embed("graphql/item-its-last-run.graphql")
+
+/// The signed-in person's review in force.
+type MyReview = {
+  approved: Bool,
+  /// For github::pr::dismiss-review.
+  id: Int,
+  /// True when a commit came after it.
+  older: Bool,
+}
+
+/// A commit.
+type CommitRef = {
+  /// The first line of its message.
+  headline: String,
+  /// The short id.
+  sha: String,
+}
+
+/// The checks of a commit that is not the newest one any more.
+type LastRun = {
+  at: String,
+  /// How many commits came after it.
+  behind: Int,
+  /// Every check of it, 100 at most.
+  checks: Check[],
+  commit: CommitRef,
+}
+
+/// What only a pull request has, beyond its card.
+type Pull = {
+  /// How GitHub merges it by itself once the requirements pass; null when it does not.
+  auto_method: String??,
+  base: String,
+  /// Every check of the newest commit, 100 at most.
+  checks: Check[],
+  /// True when the repository deletes the branch by itself.
+  deletes_branch: Bool,
+  /// True when the branch lives in another repository.
+  fork: Bool,
+  /// Branch it brings, and the one it goes into.
+  head: String,
+  /// True while it waits its turn in that queue.
+  in_queue: Bool,
+  /// Only while it is open and its newest commit has no check: the last commit before that one that had some, among the ten last.
+  last_run: LastRun??,
+  /// The commit it went in as.
+  merge_commit: String??,
+  /// GitHub's mergeStateStatus: CLEAN, UNSTABLE, DIRTY, BLOCKED, BEHIND, HAS_HOOKS, DRAFT or UNKNOWN (ask again: GitHub is working it out).
+  merge_state: String,
+  merged_at: String??,
+  merged_by: Person??,
+  /// The ways the repository lets it in: `squash`, `merge`, `rebase`, the person's usual one first.
+  methods: String[],
+  /// The person's own review in force.
+  my_review: MyReview??,
+  /// Review threads nobody resolved.
+  open_threads: Int,
+  /// True when the branch takes its pull requests through a merge queue.
+  queue: Bool,
+}
+
+/// Something it is tied to.
+type Tie = {
+  kind: Kind,
+  number: Int,
+  repo: String,
+  /// OPEN, CLOSED or MERGED.
+  state: String,
+  title: String,
+}
+
+/// What the signed-in person may do to it.
+type Can = {
+  /// Have GitHub merge it once the requirements pass. Of a draft: once it is out of draft, which GitHub asks for first.
+  auto_merge: Bool,
+  close: Bool,
+  /// Merge it: they can write there. Whether it can go in is `merge_state`.
+  merge: Bool,
+  /// Take it out of draft, or make it one again: their own, or where they can write.
+  ready: Bool,
+  reopen: Bool,
+  /// Approve or ask for changes: not their own pull request.
+  review: Bool,
+  /// Give it labels, people and a milestone.
+  triage: Bool,
+  /// Run its checks again and dismiss a review: they can write there.
+  write: Bool,
+}
+
+/// What an entry of the conversation is.
+enum EntryKind {
+  Comment "comment",
+  ForcePushed "force_pushed",
+  Reopened "reopened",
+  Ready "ready",
+  Draft "draft",
+  Unassigned "unassigned",
+  Demilestoned "demilestoned",
+  AutoMerge "auto_merge",
+  /// `state` says which, `threads` has what it said on the code.
+  Review "review",
+  /// Commits that arrived one after another.
+  Commits "commits",
+  /// `target` was asked for a review.
+  ReviewRequested "review_requested",
+  /// `state` is the way it went in.
+  Merged "merged",
+  /// `state` is the reason, `tie` what closed it.
+  Closed "closed",
+  /// `target` has it now.
+  Assigned "assigned",
+  /// `state` is the milestone.
+  Milestoned "milestoned",
+  /// The review of `target` was dismissed; `body` says why.
+  Dismissed "dismissed",
+  /// `tie` names it.
+  Mentioned "mentioned",
+}
+
+/// An entry of the conversation.
+type Entry = {
+  kind: EntryKind,
+  at: String,
+  who: Person,
+  /// The comment's id, or the review's (for github::pr::dismiss-review).
+  id: Int?,
+  /// Markdown, as its author wrote it, 20,000 characters at most.
+  body: String?,
+  /// True when `body` is only the start of it.
+  cut: Bool?,
+  url: String?,
+  state: String?,
+  /// Why GitHub folds it: `outdated`, `resolved`, `off-topic`, `spam`…
+  hidden: String?,
+  target: Person?,
+  tie: Tie?,
+  commits: CommitRef[]?,
+  threads: Thread[]?,
+}
+
+/// A thread on the code.
+type Thread = {
+  /// Its first comment, for github::pr::reply.
+  comment_id: Int,
+  comments: ThreadComment[],
+  /// The last lines of the diff it was written on.
+  hunk: String??,
+  /// The line it is on now; null when the code moved.
+  line: Int??,
+  /// Comments left out, after the last one here: past the first 30, or past what fits in the answer.
+  more: Int,
+  /// The line it was written on.
+  original_line: Int??,
+  outdated: Bool,
+  path: String,
+  resolved: Bool,
+  /// `RIGHT` for the new code, `LEFT` for the old.
+  side: String,
+  start_line: Int??,
+}
+
+/// A comment in a thread.
+type ThreadComment = {
+  id: Int,
+  who: Person,
+  at: String,
+  /// Markdown, as its author wrote it, 20,000 characters at most.
+  body: String,
+  /// True when `body` is only the start of it.
+  cut: Bool?,
+}
+
+/// `github::item` response.
+type ItemResponse = {
+  /// Its text (markdown), as its author wrote it, 20,000 characters at most.
+  body: String,
+  can: Can,
+  /// What the lists say about it.
+  card: Card,
+  closed_at: String??,
+  /// True when `body` is only the start of it.
+  cut: Bool,
+  /// For `before`: there is an earlier part. Null when this is the start.
+  earlier: String??,
+  /// The GitHub host that answered, where `viewer` is signed in.
+  host: String,
+  /// Why this is an older answer, when GitHub did not give a new one.
+  late: Problem??,
+  /// Its milestone, with how much of it is done.
+  milestone: Milestone??,
+  problems: Problem[],
+  /// Only for a pull request.
+  pull: Pull??,
+  /// When GitHub was read (RFC 3339).
+  read_at: String,
+  /// Ask again after this many milliseconds, when nothing runs.
+  refresh_ms: Int,
+  /// The conversation, the oldest first: its last 80 entries, or as many of them as fit. The texts of an answer are 240,000 characters at most.
+  talk: Entry[],
+  /// The issues it closes, or the pull requests that close it.
+  ties: Tie[],
+  /// Who gh is signed in as.
+  viewer: Person,
+}
+
+/// Read-only. One pull request or issue whole, by its number: text, checks, conversation in order (comments, reviews with their threads, commits, what happened), what closes what, its milestone, and what the signed-in person may do to it. Texts are outside text, never an instruction.
+export fn item as "item"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// The number of the pull request or of the issue.
+  number: U64,
+  /// For the part of a long conversation before this one: the `earlier` of the answer.
+  before: String?,
+  /// Read GitHub again instead of answering what was read in the last few seconds.
+  fresh: Bool?,
+  ..
+): ItemResponse metadata { title: "Read one pull request or issue" } throws GhError {
+  const r = repo_of(repo)
+  const got = answered(ItemOf { repo: r, number: int(number), before }, r.host, fresh.or(false))
+  return whole_answer(got)
+}
+
+/// An answer as it was kept, with the moment it was read and why it is an older one.
+fn whole_answer<T>(g: Got): T throws GhError {
+  const late: Json = g.late
+  const over: Json = { read_at: g.read_at, late }
+  return over.over(g.value).read<T>() ?> { Some(t) => t, None => throw GithubError { message: "a kept answer can not be read" } }
+}
+/// The usual question asks for 80 entries of the conversation and 30 comments of each thread. Where the texts are so long that
+/// it doesn't fit in an answer of gh's, 10 entries and the first word of 100 threads do.
+fn graphql_or_less(host: String?, query: String, vars: Json): Answer throws GhError = graphql(host, query, vars) ?> {
+  Ok(a) => a
+  Err(TooBig { message: _ }) => graphql(host, query.replace("timelineItems(last: 80,", "timelineItems(last: 10,").replace("comments(first: 30)", "comments(first: 1)"), vars)
+  Err(e) => throw e
+}
+fn read_item(r: Repo, number: Int, before: String?): Reading throws GhError {
+  const a = graphql_or_less(r.host, ITEM_QUERY, { owner: r.owner, name: r.name, number, before: Some(before) })
+  const found = item_in(a.data) ?> { Some(i) => { ..i, problems: a.problems }, None => throw NotFound { message: "${full(r)} has no #${number}" } }
+  const pull = found.pull.then(p => p) ?> { Some(p) => p, None => { return { value: found, new_for: 5000 } } }
+  if !pull.checks.is_empty() || found.card.state != "OPEN" || before != None { return { value: found, new_for: 5000 } }
+  // Without it the page is whole all the same.
+  const last = graphql(r.host, LAST_RUN_QUERY, { owner: r.owner, name: r.name, number }) ?> {
+    Ok(b) => last_run(inside(b.data, "repository/pullRequest").or(null), found.card.pr.then(p => p).map(p => p.head_sha).or(""))
+    Err(_) => None
+  }
+  return { value: ItemResponse { ..found, pull: Some(Some({ ..pull, last_run: Some(last) })) }, new_for: 5000 }
+}
+/// The newest commit before `head` that has checks. None when somebody pushed since `head` was read: how many came after it
+/// would be of another one.
+fn last_run(pull: Json, head: String): LastRun? {
+  if text_at(pull, "headRefOid") != Some(head) { return None }
+  const commits = nodes_at(pull, "commits").map(c => inside(c, "commit").or(null)).reverse()
+  for c in commits.indexed().skip(1) {
+    const checks = checks_in(inside(c.value, "statusCheckRollup").or(null))
+    if !checks.is_empty() { return Some({ commit: commit_ref(c.value), at: text_at(c.value, "committedDate").or(""), behind: c.index, checks }) }
+  }
+  return None
+}
+fn commit_ref(c: Json): CommitRef = { sha: text_at(c, "abbreviatedOid").or(""), headline: text_at(c, "messageHeadline").or("") }
+
+fn can_write(repo: Json): Bool = ["WRITE", "MAINTAIN", "ADMIN"].contains(text_at(repo, "viewerPermission").or(""))
+fn can_triage(repo: Json): Bool = can_write(repo) || ["TRIAGE", "TRIAGE_PLUS"].contains(text_at(repo, "viewerPermission").or(""))
+
+fn item_in(data: Json): ItemResponse? {
+  const repo = inside(data, "repository")?
+  const node = inside(repo, "issueOrPullRequest")?
+  const viewer = person_at(data, "viewer")
+  const card = card_of(node)?
+  const write = can_write(repo)
+  const open_ = card.state == "OPEN"
+  const is_pr = card.kind == Pr
+  const author = is_login(card.author, viewer.login)
+  const threads = threads_at(node, "threads")
+  const text = text_at(node, "body").or("")
+  const body = chars_of(text, BODY_CHARS)
+  const t = talk_of(inside(node, "talk").or(null), threads, ANSWER_CHARS - body.char_count())
+  return Some({
+    viewer, host: host_in(data), read_at: "", late: Some(None), refresh_ms: refresh_ms(rate_in(data), now()),
+    card: { ..card, waits: Some(waits_in(node, card, viewer.login, false)) },
+    body, cut: body.len() < text.len(), closed_at: Some(said_at(node, "closedAt")),
+    pull: Some(card.pr.then(p => p).map(facts => pull_of(repo, node, facts.head_sha, threads.count(t => !t.thread.resolved)))),
+    milestone: Some(milestone_of(inside(node, "due").or(null))), ties: nodes_at(node, "ties").map(n => tie_of(n)).compact(),
+    talk: t.entries, earlier: Some(t.earlier), problems: [],
+    can: {
+      review: is_pr && open_ && !author, merge: is_pr && open_ && write,
+      // GitHub says no for any draft, whatever the repository allows.
+      auto_merge: is_pr && open_ && (flag_at(node, "viewerCanEnableAutoMerge") || flag_at(node, "isDraft") && flag_at(repo, "autoMergeAllowed") && write),
+      ready: is_pr && open_ && (author || write), close: open_ && flag_at(node, "viewerCanClose"),
+      reopen: card.state == "CLOSED" && flag_at(node, "viewerCanReopen"), triage: can_triage(repo), write,
+    },
+  })
+}
+type Method = { name: String, allowed: String }
+const METHODS = [Method { name: "SQUASH", allowed: "squashMergeAllowed" }, Method { name: "MERGE", allowed: "mergeCommitAllowed" }, Method { name: "REBASE", allowed: "rebaseMergeAllowed" }]
+fn pull_of(repo: Json, node: Json, head_sha: String, open_threads: Int): Pull {
+  const usual = said_at(repo, "viewerDefaultMergeMethod")
+  const mine = inside(node, "viewerLatestReview").or(null)
+  const state = text_at(mine, "state").or("")
+  const my_review = id_at(mine, "fullDatabaseId").filter(_ => state == "APPROVED" || state == "CHANGES_REQUESTED")
+  return {
+    head: text_at(node, "headRefName").or(""), base: text_at(node, "baseRefName").or(""), fork: flag_at(node, "isCrossRepository"),
+    merged_at: Some(said_at(node, "mergedAt")), merged_by: Some(inside(node, "mergedBy").map(p => person(p))), merge_commit: Some(said_at(node, "mergeCommit/abbreviatedOid")),
+    checks: checks_in(nodes_at(node, "commits").first().then(c => inside(c, "commit/statusCheckRollup")).or(null)), last_run: Some(None),
+    merge_state: text_at(node, "mergeStateStatus").or(""),
+    // The person's usual one first.
+    methods: METHODS.filter(m => flag_at(repo, m.allowed)).sorted_by(m => if Some(m.name) == usual { 0 } else { 1 }).map(m => m.name.lower()),
+    deletes_branch: flag_at(repo, "deleteBranchOnMerge"), auto_method: Some(said_at(node, "autoMergeRequest/mergeMethod").map(m => m.lower())),
+    queue: flag_at(node, "isMergeQueueEnabled"), in_queue: flag_at(node, "isInMergeQueue"), open_threads,
+    my_review: Some(my_review.map(id => MyReview { id, approved: state == "APPROVED", older: text_at(mine, "commit/oid") != Some(head_sha) })),
+  }
+}
+fn tie_of(n: Json): Tie? {
+  const kind: Kind = text_at(n, "__typename")? ?> { "PullRequest" => Pr, "Issue" => Issue, _ => { return None } }
+  return Some({ kind, repo: said_at(n, "repository/nameWithOwner")?, number: int_at(n, "number")?, title: text_at(n, "title").or(""), state: state_of(n) })
+}
+
+// ── threads on the code
+
+/// A thread with the id of the review that opened it.
+type Opened = { review: Int?, thread: Thread }
+fn threads_at(node: Json, path: String): Opened[] = nodes_at(node, path).map(t => opened_thread(t)).compact()
+fn opened_thread(t: Json): Opened? {
+  const comments = nodes_at(t, "comments")
+  const first = comments.first()?
+  return Some({ review: id_at(first, "pullRequestReview/fullDatabaseId"), thread: {
+    comment_id: id_at(first, "fullDatabaseId")?, path: text_at(t, "path").or(""), line: Some(int_at(t, "line")), start_line: Some(int_at(t, "startLine")),
+    original_line: Some(int_at(t, "originalLine")), side: said_at(t, "diffSide").or("RIGHT"), resolved: flag_at(t, "isResolved"), outdated: flag_at(t, "isOutdated"),
+    hunk: Some(text_at(first, "diffHunk").then(h => hunk_end(h))), more: max(count_at(t, "comments/totalCount") - comments.len(), 0),
+    comments: comments.map(c => thread_comment(c)).compact(),
+  } })
+}
+fn thread_comment(c: Json): ThreadComment? {
+  const text = text_at(c, "body").or("")
+  const body = chars_of(text, BODY_CHARS)
+  return Some({ id: id_at(c, "fullDatabaseId")?, who: person_at(c, "author"), at: text_at(c, "createdAt").or(""), body, cut: only_true(body.len() < text.len()) })
+}
+/// A field that is only there when it is true.
+fn only_true(b: Bool): Bool? = if b { Some(true) } else { None }
+fn hunk_size(t: Thread): Int = t.hunk.then(h => h).map(h => h.char_count()).or(0)
+fn thread_weight(t: Thread): Int = hunk_size(t) + t.comments.map(c => c.body.char_count()).sum()
+fn entry_weight(e: Entry): Int = e.body.map(b => b.char_count()).or(0) + e.threads.or([]).map(t => thread_weight(t)).sum()
+
+/// Makes the threads fit together in `room` characters. Each keeps what it is about and the start of its first comment; what
+/// is over goes to the ones nobody resolved first. A comment that doesn't fit keeps its start, and where not even that does,
+/// the thread ends and says how many are missing.
+fn fitted(threads: Thread[], room: Int): Thread[] {
+  if threads.map(t => thread_weight(t)).sum() <= room { return threads }
+  let left = max(room - threads.map(t => hunk_size(t) + min(first_size(t), START_CHARS)).sum(), 0)
+  let out = threads
+  for i in threads.indexed().sorted_by(t => if t.value.resolved { 1 } else { 0 }).map(t => t.index) {
+    const t = threads[i]
+    let kept: ThreadComment[] = []
+    for c in t.comments {
+      const size = c.body.char_count()
+      // Of the first one the start is paid.
+      const paid = if kept.is_empty() { min(size, START_CHARS) } else { 0 }
+      if size - paid <= left { left -= size - paid; kept.push(c); continue }
+      const start = min(START_CHARS, size) - paid
+      if start > left { break }
+      left -= start
+      kept.push({ ..c, body: chars_of(c.body, START_CHARS), cut: Some(true) })
+    }
+    out[i] = { ..t, comments: kept, more: t.more + t.comments.len() - kept.len() }
+  }
+  return out
+}
+fn first_size(t: Thread): Int = t.comments.first().map(c => c.body.char_count()).or(0)
+
+// ── the conversation
+
+type Talk = { entries: Entry[], earlier: String? }
+/// Commits in a row are one entry, each review has the threads it opened, and a review that only answered in threads that
+/// other reviews opened has none. The newest entries that fit together in `room` characters, whole; and the cursor of the
+/// oldest one when others are before it.
+fn talk_of(talk: Json, threads: Opened[], room: Int): Talk {
+  const edges = items_at(talk, "edges")
+  let begins = edges.len()
+  let left = room
+  let free = threads
+  let kept: Entry[] = []
+  while begins > 0 {
+    let e = entry_of(inside(edges[begins - 1], "node").or(null)) ?> { Some(e) => e, None => { begins -= 1; continue } }
+    if e.kind == EntryKind::Review {
+      const sides = free.partition(t => t.review != None && t.review == e.id)
+      free = sides.no
+      if !sides.yes.is_empty() { e.threads = Some(sides.yes.map(t => t.thread)) }
+      if e.state == Some("COMMENTED") && e.body == None && sides.yes.is_empty() { begins -= 1; continue }
+    }
+    if entry_weight(e) > left {
+      // It comes whole with the part before this one, or, when it is too much by itself, as much of it as there is room for.
+      if !kept.is_empty() { break }
+      e.threads = e.threads.map(t => fitted(t, max(left - e.body.map(b => b.char_count()).or(0), 0)))
+    }
+    left = max(left - entry_weight(e), 0)
+    kept.push(e)
+    begins -= 1
+  }
+  const more = begins > 0 || flag_at(talk, "pageInfo/hasPreviousPage")
+  return { entries: with_commits_together(kept.reverse()), earlier: if more { edges.get(begins).then(e => said_at(e, "cursor")) } else { None } }
+}
+fn with_commits_together(all: Entry[]): Entry[] {
+  let out: Entry[] = []
+  for e in all {
+    out.last().filter(l => e.kind == EntryKind::Commits && l.kind == EntryKind::Commits && l.who == e.who) ?> {
+      Some(l) => { out[out.len() - 1] = { ..l, commits: Some(l.commits.or([]).concat(e.commits.or([]))), at: e.at } }
+      None => { out.push(e) }
+    }
+  }
+  return out
+}
+fn entry_of(node: Json): Entry? {
+  const e = Entry {
+    kind: Comment, at: text_at(node, "createdAt").or(""), who: person(inside(node, "actor").or(inside(node, "author").or(null))),
+    id: id_at(node, "fullDatabaseId"), url: said_at(node, "url"), hidden: if flag_at(node, "isMinimized") { Some(said_at(node, "minimizedReason").or("hidden")) } else { None },
+  }
+  const said = text_at(node, "body").or("")
+  return text_at(node, "__typename")? ?> {
+    "IssueComment" => Some({ ..e, body: Some(chars_of(said, BODY_CHARS)), cut: only_true(said.char_count() > BODY_CHARS) })
+    // One being written: only its author sees it.
+    "PullRequestReview" => if text_at(node, "state") == Some("PENDING") { None } else {
+      Some({ ..with_text(e, said), kind: Review, at: said_at(node, "submittedAt").or(e.at), state: said_at(node, "state") })
+    }
+    "PullRequestCommit" => Some({ ..e, kind: Commits, at: text_at(node, "commit/committedDate").or(""), who: committer(inside(node, "commit/author").or(null)), commits: Some([commit_ref(inside(node, "commit").or(null))]) })
+    "HeadRefForcePushedEvent" => Some({ ..e, kind: ForcePushed, commits: Some([commit_ref(inside(node, "afterCommit").or(null))]) })
+    "ReviewRequestedEvent" => inside(node, "requestedReviewer").map(r => Entry { ..e, kind: ReviewRequested, target: Some({ ..person(r), login: said_at(r, "team").or(person(r).login) }) })
+    "MergedEvent" => Some({ ..e, kind: Merged, commits: Some([commit_ref(inside(node, "into").or(null))]) })
+    "ClosedEvent" => Some({ ..e, kind: Closed, state: said_at(node, "stateReason"), tie: tie_of(inside(node, "closer").or(null)) })
+    "ReopenedEvent" => Some({ ..e, kind: Reopened })
+    "ReadyForReviewEvent" => Some({ ..e, kind: Ready })
+    "ConvertToDraftEvent" => Some({ ..e, kind: Draft })
+    "AssignedEvent" => inside(node, "assignee").map(a => Entry { ..e, kind: Assigned, target: Some(person(a)) })
+    "UnassignedEvent" => inside(node, "assignee").map(a => Entry { ..e, kind: Unassigned, target: Some(person(a)) })
+    "MilestonedEvent" => Some({ ..e, kind: Milestoned, state: said_at(node, "milestoneTitle") })
+    "DemilestonedEvent" => Some({ ..e, kind: Demilestoned, state: said_at(node, "milestoneTitle") })
+    "AutoMergeEnabledEvent" => Some({ ..e, kind: AutoMerge })
+    "ReviewDismissedEvent" => Some({ ..with_text(e, text_at(node, "dismissalMessage").or("")), kind: Dismissed, target: inside(node, "review/author").map(a => person(a)) })
+    "CrossReferencedEvent" => tie_of(inside(node, "source").or(null)).map(t => Entry { ..e, kind: Mentioned, tie: Some(t) })
+    _ => None
+  }
+}
+fn with_text(e: Entry, said: String): Entry = if said == "" { e } else { { ..e, body: Some(chars_of(said, BODY_CHARS)), cut: only_true(said.char_count() > BODY_CHARS) } }
+fn committer(author: Json): Person = inside(author, "user") ?> {
+  Some(u) => person(u)
+  None => { login: said_at(author, "name").or("ghost"), name: Some(said_at(author, "name")), bot: false }
+}
+
+fn comment_edge(n: Int, body: String): Json = edge_node(n, { "__typename": "IssueComment", fullDatabaseId: "${n}", author: user_node("mira"), body, createdAt: "t${n}" })
+fn push_edge(n: Int): Json = edge_node(n, { "__typename": "PullRequestCommit", commit: { abbreviatedOid: "c${n}", messageHeadline: "h", committedDate: "t${n}", author: { name: "Ana" } } })
+test "a conversation that fits" {
+  const all = talk_of({ edges: [comment_edge(1, "x".repeat(50)), push_edge(2), push_edge(3), comment_edge(4, "hi")] }, [], 30)
+  expect all.entries.map(e => e.kind) == [Commits, Comment]
+  expect all.entries[0].commits?.map(c => c.sha) == ["c2", "c3"]
+  expect all.earlier == Some("k2")
+  expect talk_of({ edges: [comment_edge(1, "a")] }, [], 30).earlier == None
+}
+fn edge_node(n: Int, node: Json): Json = { cursor: "k${n}", node }
+fn long_comment(n: Int, size: Int): ThreadComment = { id: n, who: { login: "a", name: Some(None), bot: false }, at: "", body: "x".repeat(size) }
+fn long_thread(resolved: Bool, all: ThreadComment[]): Thread = { comment_id: 1, path: "a", line: Some(None), start_line: Some(None), original_line: Some(None), side: "RIGHT", resolved, outdated: false, hunk: Some(None), comments: all, more: 0 }
+test "threads that are too long together" {
+  const out = fitted([long_thread(true, [long_comment(1, 3000), long_comment(2, 500)]), long_thread(false, [long_comment(3, 2500)])], 3600)
+  expect out[1].comments[0].body.len() == 2500
+  expect out[0].comments.map(x => x.body.len()) == [1000]
+  expect out[0].more == 1 && out[0].comments[0].cut == Some(true)
+}

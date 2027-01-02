@@ -1,0 +1,36 @@
+// The one thing that is missing: llama.cpp can not be called from iii yet (see `gaps/judge-clef.md`). Both functions here say so,
+// and the rest of this worker is ready for them.
+
+const NO_LLAMA = "llama.cpp can not be called from iii yet"
+
+/// Opens the model: the file that `III_CLEF_CHECKPOINT_DIR` names, or else `FILE` of `REPO` at `REVISION` from the Hugging Face Hub.
+fn load_models(): Loaded[] throws NoModel {
+  log.info("loading the clef checkpoint", { model: MODEL, revision: REVISION })
+  throw NotLoaded { why: NO_LLAMA }
+}
+/// Frees what `load_models` opened.
+fn release_models() {}
+/// One pass over the tokens of `encoded`, which gives the score of each option. One pass at a time, in the order of the calls. A
+/// pass that runs can not be stopped, and one that waits is left out when its call is over.
+fn forward(id: String, jobs: Job[]): Scored[] throws NoModel | Trouble {
+  going(id)
+  throw NotLoaded { why: NO_LLAMA }
+}
+/// `logits`: one for each option, of each question. `tokens`: what the model read.
+type Scored = { logits: Float[][], tokens: Int }
+/// What its card says.
+fn card_of(device: String, revision: String): Loaded = {
+  name: MODEL,
+  revision,
+  description: "${ABOUT}; running in-process on ${device} with a ${options().context_tokens}-token window",
+  context_window: Some(options().context_tokens),
+}
+
+test "without llama.cpp nothing is made up" {
+  const e = asked({ q: { type: "noul", instructions: "Is it?" } })
+  const r = judged(None, None, 1000, None, [e])
+  expect r ?> { NotJudged { code, http_status: _, provider_error: _, retry_after_ms, stats } => code == ProviderUnavailable && retry_after_ms != None && stats.attempts == 0, _ => false }
+  const l = listed(1000, None)
+  expect l ?> { NotListed { code, http_status: _, provider_error: _, retry_after_ms: _, stats: _ } => code == ProviderUnavailable, _ => false }
+  expect card_of("CPU", REVISION).description.ends_with("; running in-process on CPU with a 16384-token window")
+}

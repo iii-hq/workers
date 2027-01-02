@@ -1,0 +1,207 @@
+// Vectors of texts. Whoever asks names a provider, or the router takes the first that gives some. It never goes from one that only
+// fails for now to another: the vectors of two models do not fit together, and nobody could tell them apart later.
+
+const EMBED_PATIENCE = 30000
+const LIST_PATIENCE = 5000
+
+/// Batch text embeddings through a provider's provider::<id>::embed surface. Names a provider or discovers the first embed-capable one from the live registry, then from embed-only workers; one vector per input, order preserved.
+export fn embed_ as "embed"(
+  /// Embedding model id; the provider's default when omitted.
+  model: String?,
+  /// Provider id (e.g. `openai`); the first embed-capable provider in the live registry when omitted.
+  provider: String?,
+  /// Texts to embed, one vector returned per input, order preserved.
+  input: String[],
+  /// Only call a provider whose locality is `local`. A named provider that is not is refused, an automatic pick skips it. A router without `router::embed::providers` ignores this field.
+  local_only: Bool = false,
+  ..
+): Vectors metadata { internal: true } throws RouterError {
+  if input.is_empty() { throw Plain { why: "router/invalid_input: input must not be empty" } }
+  const q = Question { model, input, local_only }
+  const v = provider.filter(p => p.trim() != "") ?> { Some(p) => from_one(p, q), None => from_first(q) }
+  // Who asked does not wait until it is written down.
+  gave(v.provider) with { wait: false }
+  return v
+}
+type Question = { model: String?, input: String[], local_only: Bool }
+type Vectors = {
+  provider: String,
+  model: String,
+  /// One embedding per input, in input order.
+  embeddings: Float[][],
+}
+fn gave(provider: String) { gave_vectors(provider) }
+
+fn from_one(p: String, q: Question): Vectors throws RouterError {
+  if q.local_only {
+    const where_ = Records.get(p) ?> { Some(r) => locality(current(), r.declaration), None => listed_locality(provider_functions(), p) }
+    not_local(p, where_) ?> { Some(why) => throw Plain { why: "router/not_local: ${why}" }, None => {} }
+  }
+  return vectors(p, q) ?> {
+    Given(v) => v
+    Without => throw none_gives([p], [], q)
+    Wrong { e } => throw coded(e.code, e.message)
+  }
+}
+/// The registered ones first, and then those that only give vectors and never say themselves to the router.
+fn from_first(q: Question): Vectors throws RouterError {
+  const e = current()
+  const all = in_order()
+  const known = all.map(r => r.declaration.id)
+  const first = all.filter(r => !q.local_only || locality(e, r.declaration) == Local).map(r => r.declaration.id)
+  let without: String[] = []
+  let no_key: String[] = []
+  one_of(first, q, e, mut without, mut no_key) ?> { Ok(Some(v)) => { return v }, Ok(None) => {}, Err(e) => throw e }
+  const more = only_vectors(without, known, q.local_only)
+  one_of(more, q, e, mut without, mut no_key) ?> { Ok(Some(v)) => { return v }, Ok(None) => {}, Err(e) => throw e }
+  throw none_gives(first.concat(more), no_key, q)
+}
+fn one_of(ids: String[], q: Question, e: Entry, mut without: String[], mut no_key: String[]): Vectors? throws RouterError {
+  for p in ids {
+    vectors(p, q) ?> {
+      Given(v) => { return Some(v) }
+      Without => { without.push(p) }
+      Wrong { e: f } => {
+        // Without a key it stays so until somebody gives it one. Everything else can pass, and then it is the one.
+        if !misses_key(f) || !unconfigured_for_good(e, p) { throw coded(f.code, f.message) }
+        no_key.push(p)
+      }
+    }
+  }
+  return None
+}
+fn none_gives(asked: String[], no_key: String[], q: Question): RouterError {
+  const local = if q.local_only { " (local_only: only providers that run on this machine count)" } else { "" }
+  if asked.is_empty() { return Plain { why: "router/no_embed_provider: no providers are registered${local}" } }
+  const detail = if no_key.is_empty() { "" } else { "; not configured: ${no_key.join(", ")}" }
+  return Plain { why: "router/no_embed_provider: none of the providers (${asked.join(", ")}) can serve provider::<id>::embed${detail}${local}" }
+}
+
+enum Gave {
+  Given(Vectors)
+  /// It has no such function.
+  Without
+  Wrong { e: Failed }
+}
+type VectorReply = { model: String?, embeddings: Json?, .. }
+fn vectors(p: String, q: Question): Gave {
+  let ask: Map<String, Json> = map()
+  ask.set("model", q.model)
+  ask.set("input", q.input)
+  // The provider looks at the address that it is about to call.
+  if q.local_only { ask.set("local_only", true) }
+  const said = call("provider::${p}::embed", ask) with { timeout: EMBED_PATIENCE } ?> {
+    Ok(v) => v
+    Err(e) if is_missing(e.code) => { return Without }
+    Err(e) => { return Wrong { e: { code: e.code, message: e.message } } }
+  }
+  const model = said.get("model").then(m => m.string()).filter(m => m != "") ?> { Some(m) => m, None => { return odd(p, "returned no model") } }
+  const all = said.get("embeddings").then(e => e.read<Float[][]>()) ?> { Some(a) => a, None => { return odd(p, "returned no embeddings array") } }
+  // Who asked puts them to the texts by their place.
+  if all.len() != q.input.len() { return odd(p, "returned ${all.len()} embeddings for ${q.input.len()} inputs") }
+  return Given({ provider: p, model, embeddings: all })
+}
+fn odd(p: String, what: String): Gave = Wrong { e: { code: "invocation_failed", message: "router/bad_provider_response: provider::${p}::embed ${what}" } }
+
+/// By id, with `openai` in the place of the first: who names none has always got that one.
+fn in_order(): Record[] {
+  let all = all_records()
+  const at = all.find_index(r => r.declaration.id == "openai") ?> { Some(i) => i, None => { return all } }
+  const first = all[0]
+  all[0] = all[at]
+  all[at] = first
+  return all
+}
+
+// ── who is there, as the engine says it
+
+type Row = { function_id: String, namespace: String?, metadata: Json?, .. }
+/// What `engine::functions::list` has of providers, with those that are marked as internal: most are.
+fn provider_functions(): Row[] throws RouterError {
+  const said = call("engine::functions::list", { prefix: "provider::", include_internal: true }) with { timeout: LIST_PATIENCE } ?> { Ok(v) => v, Err(e) => throw e }
+  return rows_of(said)
+}
+/// The engine lists every namespace, and a call goes to one of them.
+fn rows_of(said: Json): Row[] {
+  const mine = own_namespace()
+  return said.get("functions").or(null).items().map(r => r.read<Row>()).compact().filter(r => r.namespace.or("default") == mine)
+}
+fn own_namespace(): String = env("III_NAMESPACE").filter(n => n != "").or("default")
+/// Whether this provider has this function.
+fn has(rows: Row[], provider: String, surface: String): Bool = rows.any(r => r.function_id == "provider::${provider}::${surface}")
+/// The ids of those that have it, in order.
+fn with_surface(rows: Row[], surface: String): String[] = rows.map(r => r.function_id.after("provider::").split_once("::").filter(h => h.before != "" && h.after == surface).map(h => h.before)).compact().unique().sorted()
+/// Where a worker runs that never says itself to the router. When there are two of them, the less local one counts.
+fn listed_locality(rows: Row[], provider: String): Locality {
+  const all = rows.filter(r => r.function_id == "provider::${provider}::embed").map(r => r.metadata.then(m => m.get("locality")).then(l => l.read<Locality>()).or(Unknown))
+  const far = all.filter(l => l != Local).last()
+  return if far != None { far } else { all.first() }.or(Unknown)
+}
+fn only_embed(rows: Row[], known: String[]): String[] = with_surface(rows, "embed").filter(p => !known.contains(p) && !has(rows, p, "on_router_ready"))
+/// Not while one that gave vectors before is away for a moment: somebody has those vectors.
+fn only_vectors(without: String[], known: String[], local_only: Bool): String[] throws RouterError {
+  const said = call("engine::functions::list", { prefix: "provider::", include_internal: true }) with { timeout: LIST_PATIENCE } ?> {
+    Ok(v) => v
+    Err(e) => {
+      log.debug("embed-only provider discovery failed", { error: e.message })
+      return []
+    }
+  }
+  const waiting = without.filter(p => Records.get(p).map(is_awaited).or(false))
+  if !waiting.is_empty() { throw Plain { why: "router/provider_unavailable: waiting for ${waiting.join(", ")} (down or restarting); embed-only providers are not tried meanwhile" } }
+  const rows = rows_of(said)
+  return only_embed(rows, known).filter(p => !local_only || listed_locality(rows, p) == Local)
+}
+
+type EmbedProvider = {
+  id: String,
+  display_name: String,
+  /// False for an embed-only worker, which never declares itself and is tried after every registered provider.
+  registered: Bool,
+  /// Whether a registered provider has what it needs to be called. Always true for an embed-only worker: only a call can tell. With `local_only`, a provider that is not local is told from what the router already knows: its secret is not looked up.
+  configured: Bool,
+  locality: Locality,
+}
+/// List the providers with a live embed surface, where each one runs (local, remote or unknown), and the one a router::embed call that names none reaches now. Calls no provider.
+export fn embed_providers as "embed::providers"(
+  /// Pick `automatic` as a `router::embed` call with `local_only` would.
+  local_only: Bool = false,
+  ..
+): {
+  /// Providers with a live embed surface, in the order an automatic pick tries them.
+  providers: EmbedProvider[],
+  /// The provider a `router::embed` call that names none reaches now.
+  automatic: String?,
+  /// Providers whose embeddings callers may hold and that are down or restarting: until they return, an automatic pick fails instead of trying an embed-only worker.
+  waiting: String[],
+} metadata { internal: true } throws RouterError {
+  const rows = provider_functions()
+  const e = current()
+  const all = in_order().map(r => ({ r, l: locality(e, r.declaration), live: has(rows, r.declaration.id, "embed") }))
+  have_secrets(all.filter(x => x.live && (!local_only || x.l == Local)).map(x => reference_of(e, x.r.declaration.id)).compact())
+  let providers: EmbedProvider[] = []
+  let waiting: String[] = []
+  for x in all {
+    const d = x.r.declaration
+    const counts = !local_only || x.l == Local
+    if !x.live {
+      if counts && is_awaited(x.r) { waiting.push(d.id) }
+      continue
+    }
+    // One whose secret is only late is not passed over.
+    const configured = is_configured(access_of(e, d), d) || (counts && !unconfigured_for_good(e, d.id))
+    providers.push({ id: d.id, display_name: shown_name(d), registered: true, configured, locality: x.l })
+  }
+  const known = all.map(x => x.r.declaration.id)
+  for p in only_embed(rows, known) { providers.push({ id: p, display_name: p, registered: false, configured: true, locality: listed_locality(rows, p) }) }
+  const automatic = providers.find(p => (!local_only || p.locality == Local) && p.configured && (p.registered || waiting.is_empty())).map(p => p.id)
+  return { providers, automatic, waiting }
+}
+
+test "one that only gives vectors is found by what it has" {
+  const rows = rows_of({ functions: [{ function_id: "provider::local::embed", metadata: { locality: "local" } }, { function_id: "provider::openai::embed" }, { function_id: "provider::late::embed" }, { function_id: "provider::late::on_router_ready" }, { function_id: "provider::far::embed", namespace: "other" }] })
+  expect only_embed(rows, ["openai"]) == ["local"]
+  expect listed_locality(rows, "local") == Local
+  expect listed_locality(rows, "openai") == Unknown
+  expect with_surface(rows, "embed") == ["late", "local", "openai"]
+}

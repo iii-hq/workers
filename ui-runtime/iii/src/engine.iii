@@ -1,0 +1,104 @@
+// The JavaScript engine. The language has none, so `script` stands for it, and it says so. Everything around it is written as if it were
+// there.
+
+const HEAP = 67108864
+const STACK = 1048576
+const COMPILE_WITHIN = 5000
+const LOAD_WITHIN = 2000
+const STEP_WITHIN = 250
+const MOST_MESSAGE = 8388608
+/// The sign of `ready` in a message.
+const READY = 23
+
+type Engine = { engine: String, abi: Int }
+/// What the script of a VM is asked to do. `Load` compiles the source in a VM of its own that may `eval`, and runs it in one that may
+/// not, with `console`, timers, `queueMicrotask`, `performance.now` and `__host_send`.
+enum Ask {
+  Load { name: String, source: String, heap: Int, stack: Int, compile_within: Int, within: Int, most_message: Int }
+  /// `__vm_receive(text)`.
+  Deliver { text: String, within: Int }
+  Timers { within: Int }
+  Jobs { within: Int }
+  Collect
+  /// Only how much memory it has.
+  Look
+  /// At once, also while it runs.
+  Stop
+}
+enum Sent { Message { data: Bytes }, Said { level: Int, line: String } }
+enum Fault { Exception, Interrupted, NoMemory, Invalid }
+/// What came of it. `timer` is in how many ms the next one is due.
+type Ran = { sent: Sent[], fault: Fault?, why: String, compiling: Bool, timer: Int?, jobs: Bool, heap: Int, used: Int, objects: Int }
+
+fn script(vm: Int, ask: Ask): Ran throws Refusal { throw NoEngine }
+fn script_engine(): Engine throws Refusal { throw NoEngine }
+
+/// Whether a message of the script has an entry with this sign. Only as much of bin-v1 as that takes: what is broken has none.
+fn has_entry(m: Bytes, sign: Int): Bool {
+  if m.len() < 3 || m.at(0) != 0xb1 || m.at(1) != 7 { return false }
+  const count = varint(m, 2) ?> { Some(c) if c.value <= m.len() => c, _ => { return false } }
+  let at = count.next
+  for i in 0..count.value {
+    if first_int(m, at) == Some(sign) { return true }
+    at = skipped(m, at, 1) ?> { Some(n) => n, None => { return false } }
+  }
+  return false
+}
+type Read = { value: Int, next: Int }
+fn byte(m: Bytes, at: Int): Int? = if at < m.len() { Some(m.at(at)) } else { None }
+fn varint(m: Bytes, from: Int): Read? {
+  let value = 0
+  let unit = 1
+  for k in 0..5 {
+    const b = byte(m, from + k)?
+    value += (b % 128) * unit
+    if b < 128 { return if value > 2147483647 { None } else { Some(Read { value, next: from + k + 1 }) } }
+    unit *= 128
+  }
+  return None
+}
+/// The first element of an array, when it is a whole number.
+fn first_int(m: Bytes, at: Int): Int? {
+  if byte(m, at)? != 7 { return None }
+  const count = varint(m, at + 1)?
+  if count.value == 0 { return None }
+  const sign = byte(m, count.next)?
+  if sign >= 128 { return Some(sign - 128) }
+  if sign != 3 { return None }
+  return varint(m, count.next + 1).map(z => if z.value % 2 == 0 { z.value / 2 } else { -(z.value + 1) / 2 })
+}
+fn skipped(m: Bytes, at: Int, depth: Int): Int? throws Never {
+  if depth > 64 { return None }
+  const sign = byte(m, at)?
+  if sign >= 128 || sign <= 2 { return Some(at + 1) }
+  return sign ?> {
+    3 => end_of_varint(m, at + 1)
+    4 => within(m, at + 9)
+    5 => varint(m, at + 1).then(n => within(m, n.next + n.value))
+    6 => varint(m, at + 1).map(n => n.next)
+    7 => varint(m, at + 1).then(n => skip_many(m, n.next, n.value, depth))
+    8 => varint(m, at + 1).then(n => skip_many(m, n.next, n.value * 2, depth))
+    _ => None
+  }
+}
+fn within(m: Bytes, end: Int): Int? = if end <= m.len() { Some(end) } else { None }
+fn end_of_varint(m: Bytes, from: Int): Int? {
+  for k in 0..10 { if byte(m, from + k)? < 128 { return Some(from + k + 1) } }
+  return None
+}
+fn skip_many(m: Bytes, from: Int, count: Int, depth: Int): Int? throws Never {
+  if count > m.len() - from { return None }
+  let at = from
+  for i in 0..count { at = skipped(m, at, depth + 1)? }
+  return Some(at)
+}
+
+test "`ready` among the entries of a message" {
+  const m = [u8(0xb1), u8(7), u8(2), u8(7), u8(2), u8(0x81), u8(5), u8(1), u8(97), u8(7), u8(2), u8(0x97), u8(8), u8(0)].bytes()
+  expect has_entry(m, READY)
+  expect has_entry(m, 1)
+  expect !has_entry(m, 2)
+  expect !has_entry("".bytes(), READY)
+  expect !has_entry("[[23]]".bytes(), READY)
+  expect !has_entry([u8(0xb1), u8(7), u8(0x7f), u8(7)].bytes(), READY)
+}

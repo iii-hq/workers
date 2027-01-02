@@ -1,0 +1,42 @@
+// An engine that is none: a state worker, and an agent whose ways are in `Mode`.
+
+resource Kept = memory<Json>() aside
+resource Mode = memory<String>() aside
+resource Calls = memory<Json[]>() aside
+fn mode(key: String): String = Mode.get(key).or("")
+fn calls_of(id: String): Json[] = Calls.get(id).or([])
+fn asked(id: String, data: Json, within: Int): Heard {
+  Calls.set(id, calls_of(id).concat([data]))
+  const key = word_of(data, "key")
+  return id ?> {
+    "state::get" => if mode("state") == "down" { Refused { why: { code: "DOWN", message: "no state" } } } else { Said { value: { value: Kept.get(key).or(null) } } }
+    "state::set" => { Kept.set(key, data.get("value").or(null)); Said { value: null } }
+    "state::delete" => { Kept.delete(key); Said { value: null } }
+    "state::compare-and-set" => {
+      const there = Kept.get(key)
+      if there != data.get("expected") { return Said { value: { swapped: false, current: there.or(null) } } }
+      Kept.set(key, data.get("value").or(null))
+      Said { value: { swapped: true } }
+    }
+    "engine::functions::info" => if mode("feed") == "missing" { Refused { why: { code: "NOT_FOUND", message: "nothing" } } } else { Said { value: {} } }
+    "b::run" => run_b(word_of(data, "session_id"), within)
+    "b::stop" => { Mode.set("stopped", "1"); Said { value: if mode("gone") != "" { { terminal: true } } else { { stopped: true } } } }
+    _ => Said { value: null }
+  }
+}
+fn run_b(session: String, within: Int): Heard {
+  if mode("agent") == "events" {
+    for n in [1, 0, 2, 2] { tell_event(session, n) }
+  }
+  if mode("agent") == "slow" {
+    const until = uptime() + within
+    while uptime() < until && mode("stopped") == "" { pause(50) }
+    if mode("deaf") != "" { pause(70000) }
+    return Said { value: { stop_reason: "aborted" } }
+  }
+  if mode("agent") == "lost" { return late() }
+  return Said { value: { result: "all of it", stop_reason: "length" } }
+}
+fn tell_event(session: String, n: Int) {
+  own_function(on_event_id(), { output: { session_id: session, seq: n, epoch: "1", event: { type: "message_update", llm_event: { type: "text_delta", delta: "${n}" } } } }) ?> { Ok(_) => {}, Err(_) => {} }
+}

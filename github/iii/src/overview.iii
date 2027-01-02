@@ -1,0 +1,219 @@
+// One repository: its lists, and what a pull request or an issue of it can be given.
+
+const OVERVIEW_QUERY = embed("graphql/overview.graphql")
+const SEARCH_QUERY = embed("graphql/overview-searched.graphql")
+const CHOICES_QUERY = embed("graphql/choices.graphql")
+const PULL_CHOICES_QUERY = embed("graphql/choices-for-a-pull-request.graphql")
+/// GitHub refuses a longer search.
+const SEARCH_CHARS = 200
+
+/// `github::repo::overview` response.
+type OverviewResponse = {
+  archived: Bool,
+  /// True when the person can label, assign and close there.
+  can_triage: Bool,
+  description: String??,
+  /// False where the repository has its issues turned off.
+  has_issues: Bool,
+  /// The GitHub host that answered, where `viewer` is signed in.
+  host: String,
+  issues: Card[],
+  issues_total: Int,
+  /// Why this is an older answer, when GitHub did not give a new one.
+  late: Problem??,
+  /// Its open milestones, the first due first.
+  milestones: Milestone[],
+  open_issues: Int,
+  /// Open pull requests and issues, whatever was asked for.
+  open_prs: Int,
+  private: Bool,
+  problems: Problem[],
+  prs: Card[],
+  /// How many there are of what was asked for; `prs` has the first 50.
+  prs_total: Int,
+  /// When GitHub was read (RFC 3339).
+  read_at: String,
+  /// Ask again after this many milliseconds.
+  refresh_ms: Int,
+  /// `owner/name`.
+  repo: String,
+  url: String,
+  /// Who gh is signed in as.
+  viewer: Person,
+}
+
+/// Read-only. One repository: its open pull requests and issues, the last updated first and 50 of each at most, with checks, reviews and what waits for the signed-in person, and its open milestones with how much of each is done. `closed` lists the closed ones, `search` the ones that match.
+export fn repo_overview as "repo::overview"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// The closed and merged ones instead of the open ones.
+  closed: Bool?,
+  /// Read GitHub again instead of answering what was read in the last 20 seconds.
+  fresh: Bool?,
+  /// Only what matches: words, a number, or GitHub's search qualifiers (`author:mira label:bug`).
+  search: String?,
+  ..
+): OverviewResponse metadata { title: "See what is open in a repository" } throws GhError {
+  const r = repo_of(repo)
+  const words = search.map(s => s.trim()).filter(s => s != "")
+  if words.map(w => w.char_count() > SEARCH_CHARS).or(false) { throw InvalidSearch { message: "a search has ${SEARCH_CHARS} characters at most" } }
+  return whole_answer(answered(OverviewOf { repo: r, closed: closed.or(false), search: words }, r.host, fresh.or(false)))
+}
+
+fn read_overview(r: Repo, closed: Bool, search: String?): Reading throws GhError {
+  const a = graphql(r.host, if search == None { OVERVIEW_QUERY } else { SEARCH_QUERY }, overview_vars(r, closed, search))
+  const found = overview_in(a.data) ?> { Some(o) => { ..o, problems: a.problems }, None => throw NotFound { message: "${full(r)} is not there" } }
+  return { value: found, new_for: new_for(rate_in(a.data)) }
+}
+fn overview_vars(r: Repo, closed: Bool, search: String?): Json {
+  const s = search ?> {
+    Some(s) => s
+    None => { return if closed { { owner: r.owner, name: r.name, prStates: ["CLOSED", "MERGED"], issueStates: ["CLOSED"] } } else { { owner: r.owner, name: r.name, prStates: ["OPEN"], issueStates: ["OPEN"] } } }
+  }
+  // `#482` finds the number.
+  const words = if s.matches(r"\A#[0-9]+\z") { s.slice(1, s.len()) } else { s }
+  const state = if closed { "is:closed" } else { "is:open" }
+  return {
+    owner: r.owner, name: r.name,
+    prSearch: "repo:${r.owner}/${r.name} is:pr ${state} sort:updated-desc ${words}",
+    issueSearch: "repo:${r.owner}/${r.name} is:issue ${state} sort:updated-desc ${words}",
+  }
+}
+fn overview_in(data: Json): OverviewResponse? {
+  const repo = inside(data, "repository")?
+  const lists = inside(data, "lists").or(data)
+  const viewer = person_at(data, "viewer")
+  const name = said_at(repo, "nameWithOwner")?
+  return Some({
+    viewer, host: host_in(data), read_at: "", late: Some(None), refresh_ms: list_refresh_ms(rate_in(data), now()),
+    repo: name, description: Some(said_at(repo, "description")), url: text_at(repo, "url").or(""), private: flag_at(repo, "isPrivate"),
+    archived: flag_at(repo, "isArchived"), has_issues: flag_at(repo, "hasIssuesEnabled"), can_triage: can_triage(repo),
+    open_prs: count_at(repo, "openPrs/totalCount"), open_issues: count_at(repo, "openIssues/totalCount"),
+    milestones: nodes_at(repo, "milestones").map(m => milestone_of(m)).compact(),
+    prs: rows_of(lists, "prs", viewer.login, name), prs_total: count_at(lists, "prs/total"),
+    issues: rows_of(lists, "issues", viewer.login, name), issues_total: count_at(lists, "issues/total"), problems: [],
+  })
+}
+/// A `repo:` in somebody's search would bring rows of another repository.
+fn rows_of(lists: Json, page: String, viewer: String, repo: String): Card[] = nodes_at(lists, page)
+  .map(n => card_of(n).filter(c => c.repo == repo).map(c => Card { ..c, waits: Some(waits_in(n, c, viewer, false)) })).compact()
+
+// ── what can be given
+
+/// A label with what it is for.
+type LabelChoice = {
+  /// Six hexadecimal digits, without `#`.
+  color: String,
+  description: String??,
+  name: String,
+}
+
+/// Somebody who knows what a pull request changes, by GitHub's account.
+type Suggested = {
+  /// They commented on it in other reviews.
+  reviewed: Bool,
+  who: Person,
+  /// They committed to what it changes.
+  wrote: Bool,
+}
+
+/// `github::repo::choices` response.
+type ChoicesResponse = {
+  /// The first 100 labels, by name.
+  labels: LabelChoice[],
+  milestones: Milestone[],
+  /// How many labels and people there are beyond those.
+  more_labels: Int,
+  more_people: Int,
+  /// The first 100 people it can be assigned to.
+  people: Person[],
+  /// Who GitHub suggests for a review of the pull request `number`.
+  suggested: Suggested[],
+}
+
+/// Read-only. What an issue or a pull request of a repository can be given: its labels, the people it can be assigned to and its open milestones; with the `number` of a pull request, who GitHub suggests to review it.
+export fn repo_choices as "repo::choices"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// A pull request of it, to know who could review that one.
+  number: U64?,
+  ..
+): ChoicesResponse metadata { title: "List a repository's labels and people" } throws GhError {
+  const r = repo_of(repo)
+  const got = answered(ChoicesOf { repo: r, number: number.map(n => int(n)) }, r.host)
+  return got.value.read<ChoicesResponse>() ?> { Some(c) => c, None => throw GithubError { message: "a kept answer can not be read" } }
+}
+
+fn read_choices(r: Repo, number: Int?): Reading throws GhError {
+  const a = number ?> {
+    // Who could review it takes GitHub a moment to work out.
+    Some(n) => graphql(r.host, PULL_CHOICES_QUERY, { owner: r.owner, name: r.name, number: n })
+    None => graphql(r.host, CHOICES_QUERY, { owner: r.owner, name: r.name })
+  }
+  return inside(a.data, "repository") ?> { Some(found) => { value: choices_in(found), new_for: 120000 }, None => throw NotFound { message: "${full(r)} is not there" } }
+}
+fn choices_in(repo: Json): ChoicesResponse {
+  const labels = nodes_at(repo, "labels").map(l => LabelChoice { name: text_at(l, "name").or(""), color: text_at(l, "color").or(""), description: Some(said_at(l, "description")) })
+  const people = nodes_at(repo, "assignableUsers").map(p => person(p))
+  return {
+    labels, people, milestones: nodes_at(repo, "milestones").map(m => milestone_of(m)).compact(),
+    more_labels: max(count_at(repo, "labels/totalCount") - labels.len(), 0), more_people: max(count_at(repo, "assignableUsers/totalCount") - people.len(), 0),
+    suggested: items_at(repo, "pullRequest/suggestedReviewers").filter(s => inside(s, "reviewer") != None)
+      .map(s => Suggested { who: person_at(s, "reviewer"), wrote: flag_at(s, "isAuthor"), reviewed: flag_at(s, "isCommenter") }),
+  }
+}
+
+// ── the repositories somebody works in
+
+const RECENT_QUERY = embed("graphql/recent.graphql")
+
+/// A repository of `github::repo::recent`.
+type RecentRepo = {
+  description: String??,
+  open_issues: Int,
+  open_prs: Int,
+  private: Bool,
+  pushed_at: String??,
+  /// `owner/name`.
+  repo: String,
+}
+
+/// `github::repo::recent` response.
+type RecentResponse = {
+  repos: RecentRepo[],
+}
+
+/// Read-only. The repositories the signed-in person works in, the last pushed to first, with how many pull requests and issues are open in each.
+export fn repo_recent as "repo::recent"(
+  /// How many at most (30 by default, 100 at most).
+  limit: U32?,
+  ..
+): RecentResponse metadata { title: "List the repositories you work in" } throws GhError = { repos: recent_repos(int(limit.or(30))) }
+
+fn recent_repos(most: Int): RecentRepo[] throws GhError {
+  const a = graphql(None, RECENT_QUERY, { first: min(max(most, 1), 100) })
+  return nodes_at(a.data, "viewer/repositoriesContributedTo").filter(n => !flag_at(n, "isArchived")).map(n => recent_repo(n)).compact()
+}
+fn recent_repo(n: Json): RecentRepo? = Some({
+  repo: said_at(n, "nameWithOwner")?, description: Some(said_at(n, "description")), private: flag_at(n, "isPrivate"), pushed_at: Some(said_at(n, "pushedAt")),
+  open_prs: count_at(n, "pullRequests/totalCount"), open_issues: count_at(n, "issues/totalCount"),
+})
+
+/// A choice of a widget's form.
+type RepoOption = {
+  detail: String??,
+  label: String,
+  /// `owner/name`, or `any`.
+  value: String,
+}
+
+/// `github::repo::options` response.
+type OptionsResponse = {
+  options: RepoOption[],
+}
+
+/// Read-only. The repositories of github::repo::recent as the choices of a widget's form: { options: [{ value, label, detail? }] }, value 'any' first, for whichever fits.
+export fn repo_options as "repo::options"(): OptionsResponse metadata { title: "List the repositories a widget can show" } throws GhError {
+  const any = RepoOption { value: "any", label: "Any repository", detail: Some(None) }
+  return { options: [any].concat(recent_repos(30).map(r => RepoOption { value: r.repo, label: r.repo, detail: r.description })) }
+}

@@ -1,0 +1,133 @@
+// The models: what the backend lists for who is signed in, each with `codex/` in front of its name.
+
+const LIST_EVERY = 180000
+/// The efforts that the API takes. The list has more: `max`, which the Codex app does not offer either, and `ultra`, which the
+/// API refuses.
+const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"]
+
+type CatalogRow = {
+  slug: String,
+  display_name: String,
+  visibility: String,
+  priority: Int?,
+  context_window: Int?,
+  max_context_window: Int?,
+  max_output_tokens: Int?,
+  supported_reasoning_levels: { effort: String, description: String?, .. }[]?,
+  input_modalities: String[]?,
+  service_tiers: { id: String, description: String?, .. }[]?,
+  ..
+}
+type Model = {
+  id: String,
+  provider: String,
+  display_name: String,
+  context_window: Int,
+  max_output_tokens: Int,
+  supports_thinking: Bool,
+  supports_xhigh: Bool,
+  supports_thinking_off: Bool?,
+  reasoning_efforts: { effort: String, description: String? }[]?,
+  supports_tools: Bool,
+  supports_vision: Bool,
+  supports_cache: Bool,
+  speeds: { speed: String, description: String? }[]?,
+}
+fn model_of(m: CatalogRow): Model {
+  const efforts = m.supported_reasoning_levels.or([]).filter(l => EFFORTS.contains(l.effort)).map(l => ({ effort: l.effort, description: l.description }))
+  const names = efforts.map(e => e.effort)
+  return {
+    id: "codex/${m.slug}",
+    provider: PROVIDER,
+    display_name: "${m.display_name} (Codex)",
+    // `context_window` is only what the CLI works with by default.
+    context_window: (if m.max_context_window != None { m.max_context_window } else { m.context_window }).or(128000),
+    max_output_tokens: m.max_output_tokens.or(128000),
+    supports_thinking: !efforts.is_empty(),
+    supports_xhigh: names.contains("xhigh"),
+    supports_thinking_off: if efforts.is_empty() { None } else { Some(names.contains("none")) },
+    reasoning_efforts: if efforts.is_empty() { None } else { Some(efforts) },
+    supports_tools: true,
+    supports_vision: m.input_modalities.or([]).contains("image"),
+    supports_cache: true,
+    speeds: m.service_tiers.or([]).find(t => t.id == "priority").map(t => [{ speed: "fast", description: t.description }]),
+  }
+}
+/// Those that a person may choose, in the order that the backend gives them.
+fn models_of(all: CatalogRow[]): Model[] {
+  const shown = all.sorted_by(m => m.slug).sorted_by(m => m.priority.or(0)).filter(m => m.visibility == "list" && m.slug.trim() != "").map(model_of)
+  const ids = shown.map(m => m.id)
+  return shown.indexed().filter(m => ids.index_of(m.value.id) == Some(m.index)).map(m => m.value)
+}
+
+/// Beside the address that answers. It never names another host: the token goes with it.
+fn models_url(u: Url): Url = Url { ..u, path: "${bare_path(u).replace_match(r"/responses$", "")}/models?client_version=${COMPAT_VERSION}" }
+
+/// The list as it came last, by what the backend calls this version of it.
+type Version = { etag: String?, count: Int }
+resource LastList = memory<Version>() aside
+type Fetched = { models: Model[], etag: String? }
+fn fetched(a: Access): Fetched throws Refusal {
+  const said = ask({ method: "GET", url: models_url(a.url), headers: backend_headers(a), body: "" }, silence()) ?> { Ok(s) => s, Err(e) => throw ModelsFetchFailed { why: e.message } }
+  if said.head.status == 401 { throw ModelsAuthExpired { why: "Codex rejected the current session." } }
+  if !is_good(said.head) { throw ModelsHttpError { why: "Codex models endpoint returned ${status(said.head)}: ${said.body}" } }
+  const j = json_of(said.body) ?> { Some(j) => j, None => throw BadModels { why: "failed to decode Codex models response: it is no JSON" } }
+  const all = j.get("models").then(rows => rows.read<CatalogRow[]>()) ?> { Some(a) => a, None => throw BadModels { why: "failed to decode Codex models response: it holds no list of models" } }
+  const models = models_of(all)
+  if models.is_empty() { throw EmptyModels { why: "Codex models endpoint returned no picker-visible models; keeping the last known catalog" } }
+  return { models, etag: header(said.head, "etag") }
+}
+fn access_to_list(mut a: CallAuth, s: Settings, rejected: String?): { to: Access, held: Held? } throws Refusal {
+  const held = credential_for(mut a, rejected) ?> { Ok(h) => h, Err(Stuck { what, text }) => throw for_caller(what, text) }
+  return { to: access(s, held) ?> { Ok(a) => a, Err(e) => throw ModelsNotConfigured { why: e.message } }, held }
+}
+/// The list of the one who is the default account, and again with a new token when that can be had.
+fn list_for(mut a: CallAuth, s: Settings): Fetched throws Refusal {
+  const first = access_to_list(mut a, s, None).to
+  return fetched(first) ?> {
+    Ok(f) => f
+    Err(ModelsAuthExpired) => {
+      const again = access_to_list(mut a, s, Some(first.secret))
+      if !again.held.map(is_renewed).or(false) { throw ModelsAuthExpired { why: "Codex rejected the current session. Sign in again." } }
+      fetched(again.to)
+    }
+    Err(e) => throw e
+  }
+}
+/// One at a time, so that a slow old list does not take the place of a new one. `anyway`: a router that was started again may not
+/// have the list although it is the same.
+fn list_now(anyway: Bool): Int throws Refusal {
+  using t = turn("models") then t.give()
+  forget_resolved()
+  const s = settings()
+  let a = auth_on(None) ?> { Ok(a) => a, Err(Stuck { what, text }) => throw for_caller(what, text) }
+  const f = list_for(mut a, s)
+  const last = LastList.get("")
+  if !anyway && f.etag != None && last.then(l => l.etag) == f.etag { return last.map(l => l.count).or(f.models.len()) }
+  reconcile(f.models)
+  LastList.set("", { etag: f.etag, count: f.models.len() })
+  return f.models.len()
+}
+fn list_again() { list_now(true) ?> { Ok(count) => log.info("the models are listed", { count }), Err(e) => log.warn("the models could not be listed; the last known list stays", { why: e.message }) } }
+/// As often as the Codex app does.
+fn list_from_time_to_time() {
+  while true {
+    sleep(LIST_EVERY)
+    list_now(false) ?> { Ok(_) => {}, Err(e) => log.warn("the models could not be listed; the last known list stays", { why: e.message }) }
+  }
+}
+
+/// Fetch the authenticated Codex model catalog and replace this provider's namespaced router slice; returns the active model count.
+export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal = { ok: true, count: list_now(true) }
+
+test "a model is listed as the backend describes it" {
+  const row: Json = { slug: "gpt-6-sol", display_name: "GPT-6 Sol", visibility: "list", priority: 2, context_window: 272000, max_context_window: 872000, supported_reasoning_levels: [{ effort: "low" }, { effort: "xhigh" }, { effort: "ultra" }], input_modalities: ["text", "image"], service_tiers: [{ id: "priority", description: "2x" }] }
+  const first: Json = { slug: "a", display_name: "A", visibility: "list", priority: 1 }
+  const hidden: Json = { slug: "b", display_name: "B", visibility: "hide" }
+  const rows: Json = [row, first, hidden, row]
+  const all = models_of(rows.read<CatalogRow[]>()?)
+  expect all.map(m => m.id) == ["codex/a", "codex/gpt-6-sol"]
+  expect all[0].context_window == 128000 && !all[0].supports_thinking && all[0].supports_thinking_off == None && all[0].speeds == None
+  expect all[1].context_window == 872000 && all[1].supports_xhigh && all[1].reasoning_efforts?.len() == 2 && all[1].supports_thinking_off == Some(false)
+  expect text(models_url(url_of(API)?)) == "https://chatgpt.com/backend-api/codex/models?client_version=${COMPAT_VERSION}"
+}

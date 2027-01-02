@@ -1,0 +1,87 @@
+// The verdict on a mission.
+
+type Finding = { failed_gate: String?, offending_file: String?, line: Float?, severity: String?, resolution_hint: String? }
+type Verdict = { status: String, phase: String?, message: String?, error_code: String?, exit_code: Float?, msn_id: String?, mission_file_path: String?, findings: Finding[]?, fix_hints: String[]?, next_actions: String[]? }
+type ToVerify = { repo_root: String, msn_id: String?, mission_rel_path: String?, options: Json? }
+
+const MOST_AT_ONCE = 32
+/// Verdicts that are being worked out.
+resource Busy = memory<Int>() aside
+
+/// Called once per completed gantry::verify with its verdict: { status, error_code, repo_root, msn_id, mission_rel_path }. Private: observe it; only opengantry calls it.
+export event on_verdict as "on-verdict"(status: String, error_code: String??, repo_root: String??, msn_id: String??, mission_rel_path: String??)
+
+/// Verify a mission by running the repo's own build and test gates. Returns a signed verdict token bound to that mission revision, which promote-class calls must carry.
+export fn verify(repo_root: String, msn_id: String?, mission_rel_path: String?, options: Json?): Verdict throws Refusal {
+  const asked = ToVerify { repo_root, msn_id, mission_rel_path, options }
+  const v = after_it(asked, run_once(asked)?)
+  on_verdict(v.status, Some(v.error_code), Some(repo_root), Some(first_of(msn_id, v.msn_id)), Some(first_of(mission_rel_path, v.mission_file_path)))
+  return v
+}
+fn no(code: String, hint: String): Verdict = Verdict { status: "failed", error_code: code, findings: [Finding { failed_gate: "gate", resolution_hint: hint }] }
+
+fn run_once(a: ToVerify): Verdict throws Refusal {
+  if Busy.get("all").or(0) >= MOST_AT_ONCE { return no("GXT_VERIFY_SATURATED", "verify queue saturated; retry later") }
+  return counted(a)
+}
+fn counted(a: ToVerify): Verdict throws Refusal {
+  using busy = add(1) then done(busy)
+  const root = root_to_verify(a.repo_root)?
+  return verdict_on(root, a) ?> { Ok(v) => v, Err(e) => throw Failed { why: e.message } }
+}
+fn add(n: Int): Int {
+  Busy.set("all", Busy.get("all").or(0) + n)
+  return n
+}
+fn done(n: Int) { const was = add(-n) }
+/// The verdict takes `git` and the gate command of the mission, which are other programs. This worker can't run them yet, so it has no
+/// verdict: it fails, and nothing counts as verified.
+fn verdict_on(root: String, a: ToVerify): Verdict throws KernelError {
+  const skills = read_manifest(root)?
+  const place = filled(a.mission_rel_path) ?> { Some(p) => p, None => throw fault("gantry::verify: mission_rel_path required") }
+  const m = read_mission(root, place)?
+  throw fault("gantry::verify can't run git and the gate of ${m.id.or(place)} yet, so there is no verdict")
+}
+
+/// A mission that passed is bound to its lease, so that a promote knows which file its token is about.
+fn after_it(a: ToVerify, v: Verdict): Verdict {
+  const id = filled(a.msn_id) ?> { Some(i) if v.status == "passed" => i, _ => { return v } }
+  const mission = filled(a.mission_rel_path) ?> { Some(m) => m, None => { return v } }
+  return passed(a.repo_root, id, mission) ?> {
+    Ok(_) => v
+    Err(GantryDenied { hint }) => no("GXT_VERIFY_BIND_FAILED", "verdict scope bind failed: ${hint}")
+    Err(Failed { why }) => no("GXT_VERIFY_BIND_FAILED", "verdict scope bind failed: ${why}")
+  }
+}
+fn passed(repo: String, id: String, mission: String) throws Refusal {
+  const place = lease_place(tidy(root_to_verify(repo)?))?
+  if rows_at(place) == None { throw denied("LEASE_STORE_CORRUPTED", "lease store corrupted; repair .gitagent/leases.json before verify bind") }
+  if !bind(place, id, mission)? { throw denied("LEASE_BIND_FAILED", "failed to bind mission on lease store") }
+  lease(place, id).map(r => r.state()) ?> {
+    Some("tombstoned") => recover(place, id, TOMBSTONED, "failed to recover tombstoned lease")?
+    Some("dirty_rewritten") => recover(place, id, DIRTY, "failed to recover dirty lease")?
+    _ => {}
+  }
+}
+fn recover(place: String, id: String, from: String, why: String) throws Refusal {
+  if !transition(place, id, from, ACTIVE)? { throw denied("LEASE_RECOVERY_FAILED", why) }
+}
+
+test "a mission that passed is bound, and can be promoted again" {
+  const r = a_repo()?
+  const place = lease_place(r.root)?
+  expect bind(place, "MSN-0175", None)?
+  expect transition(place, "MSN-0175", ACTIVE, DIRTY)?
+  const a = ToVerify { repo_root: r.root, msn_id: "MSN-0175", mission_rel_path: r.mission }
+  expect after_it(a, Verdict { status: "passed" }).status == "passed"
+  expect lease(place, "MSN-0175").map(x => x.state()) == Some(ACTIVE)
+  expect lease(place, "MSN-0175").then(x => mission_of(x)) == Some(r.mission)
+  on_disk(place).write_text("{\"leases\": null}")
+  expect after_it(a, Verdict { status: "passed" }).error_code == Some("GXT_VERIFY_BIND_FAILED")
+}
+test "without a gate that ran there is no verdict" {
+  const r = a_repo()?
+  expect verify(r.root, "MSN-0175", r.mission) throws Failed
+  expect verify("repo") throws Failed
+  expect Busy.get("all").or(0) == 0
+}

@@ -1,0 +1,177 @@
+// A trace comes in, and failures go out. A failure comes up through its callers, so only the span at the end that broke counts, and the
+// callers go along with it. And a trace whose root is this worker is left alone as a whole: the error that it causes shows in the
+// worker that it called.
+
+const OWN = "sentinel"
+
+type SpanEvent = { name: String, timestamp_unix_nano: Int, attributes: Attribute[] }
+type SpanNode = {
+  span_id: String, parent_span_id: String?, name: String, service_name: String, status: String, status_description: String?,
+  start_time_unix_nano: Int, end_time_unix_nano: Int, attributes: Attribute[], events: SpanEvent[], depth: Int,
+}
+enum Exclusion { OwnTrace "dropped_own_trace", InvestigationTrace "dropped_investigation", IgnoredService "dropped_ignored_service" }
+
+fn said_of(j: Json): String = j.string().or(j.text())
+/// Attributes of a span come as pairs of a name and a value, those of a log as an object.
+fn pairs_of(j: Json?): Attribute[] =
+  j.map(j => j.items()).or([]).map(p => p.at(0).then(k => k.string()).then(k => p.at(1).map(v => Attribute { key: k, value: said_of(v) }))).compact()
+fn fields_as_attributes(j: Json?): Attribute[] = j.map(j => fields_of(j)).or([]).map(f => Attribute { key: f.key, value: said_of(f.value) })
+fn flat(roots: Json[]): SpanNode[] {
+  let out: SpanNode[] = []
+  for r in roots { take_node(r, 0, mut out) }
+  return out
+}
+fn take_node(n: Json, depth: Int, mut out: SpanNode[]) throws Never {
+  const id = word_of(n, "span_id") ?> { Some(id) => id, None => { return } }
+  out.push({
+    span_id: id, parent_span_id: word_of(n, "parent_span_id"), name: word_of(n, "name").or(""), service_name: word_of(n, "service_name").or(""), status: word_of(n, "status").or("unset"),
+    status_description: word_of(n, "status_description"), start_time_unix_nano: whole(n, "start_time_unix_nano"), end_time_unix_nano: whole(n, "end_time_unix_nano"), attributes: pairs_of(n.get("attributes")),
+    events: items_of(n, "events").map(e => SpanEvent { name: word_of(e, "name").or(""), timestamp_unix_nano: whole(e, "timestamp_unix_nano"), attributes: pairs_of(e.get("attributes")) }), depth,
+  })
+  for c in items_of(n, "children") { take_node(c, depth + 1, mut out) }
+}
+
+fn is_error(s: SpanNode): Bool = same_word(s.status, "error")
+/// The attribute when the worker set one, else the name that the engine gave the call.
+fn function_of(s: SpanNode): String? = attribute(s.attributes, "function_id") ?> {
+  Some(f) => Some(f)
+  None => s.name.find_match(r"(?s)^(?:execute|call) (?P<id>.*)\z").map(m => m.id.trim()).filter(f => f != "")
+}
+/// The engine's own work.
+fn is_internal(s: SpanNode): Bool = attribute(s.attributes, "iii.function.kind") == Some("internal") || function_of(s).map(f => f.starts_with("engine::")).or(false)
+/// When it failed: at its end, or at its start while it is open.
+fn at_of(s: SpanNode): Int = (if s.end_time_unix_nano > 0 { s.end_time_unix_nano } else { s.start_time_unix_nano }) / 1000000
+fn of_exception(s: SpanNode, key: String): String? = s.events.find(e => e.name == "exception").then(e => attribute(e.attributes, key))
+/// What it said when it broke; None when it said nothing.
+fn words_of(s: SpanNode): String? = filled(first_of(of_exception(s, "exception.message"), s.status_description).map(w => w.trim()))
+
+/// One of this worker's functions, or a handler that its page registers from a browser. An error there is never a group: a closed tab
+/// leaves its handler behind, to tell it of a change fails, and that failure would change a group again.
+fn is_own_function(f: String): Bool = f.starts_with(OWN + "::") || f.starts_with("iii::${OWN}-ui::")
+fn is_own_root(service: String, function_id: String, name: String): Bool = service == OWN || is_own_function(function_id) || name.starts_with("fn_queue ${OWN}-")
+/// Whether the whole trace is left alone, going by its root.
+fn exclusion(spans: SpanNode[], tags: Map<String, String>, c: Config): Exclusion? {
+  if session_of_trace(tags).map(s => is_investigation_session(s)).or(false) { return Some(InvestigationTrace) }
+  return if spans.any(s => s.depth == 0 && is_own_root(alias_of(c, s.service_name), function_of(s).or(""), s.name)) { Some(OwnTrace) } else { None }
+}
+/// The same, going by a summary: that is all that a log has.
+fn exclusion_of_summary(s: TraceSummary, c: Config): Exclusion? {
+  if session_of_trace(s.trace_tags).map(s => is_investigation_session(s)).or(false) { return Some(InvestigationTrace) }
+  return if is_own_root(s.service_name.map(n => alias_of(c, n)).or(""), s.function_id.or(""), s.name.or("")) { Some(OwnTrace) } else { None }
+}
+
+/// The spans that are the failure itself. One whose own call failed as well only hands it on.
+fn leaf_errors(spans: SpanNode[]): SpanNode[] {
+  const handing = spans.filter(s => is_error(s)).map(s => s.parent_span_id).compact()
+  return spans.filter(s => is_error(s) && !is_internal(s) && !handing.contains(s.span_id))
+}
+/// The callers of a failed span that broke with words of their own, the nearest first. One that hands on what a call of it said, or says
+/// nothing, broke only because that call did. One that did not break caught the failure.
+fn own_failures_above(spans: SpanNode[], failed: SpanNode): SpanNode[] {
+  let own: SpanNode[] = []
+  let seen = [failed.span_id]
+  let parent = failed.parent_span_id
+  // A tracer can send spans that name each other as parent.
+  while true {
+    const id = parent ?> { Some(p) => p, None => { return own } }
+    if seen.contains(id) { return own }
+    seen.push(id)
+    const at = spans.find_index(s => s.span_id == id) ?> { Some(i) => i, None => { return own } }
+    const caller_span = spans[at]
+    if !is_error(caller_span) { return own }
+    // The list is flat, each span before all that it called.
+    const after = spans.skip(at + 1)
+    const below = after.take(after.find_index(s => s.depth <= caller_span.depth).or(after.len()))
+    const told = below.filter(s => is_error(s)).map(s => words_of(s)).compact()
+    if !is_internal(caller_span) && words_of(caller_span).map(w => !told.any(t => hands_on(w, t))).or(false) { own.push(caller_span) }
+    parent = caller_span.parent_span_id
+  }
+}
+/// Whether these words only hand on what a call said: the same, or at their end after a colon. A word or two can end anybody's sentence,
+/// so before those there is only what an SDK puts there.
+fn hands_on(words: String, said: String): Bool {
+  if !words.ends_with(said) { return false }
+  const before = words.slice(0, words.len() - said.len())
+  if !before.ends_with(": ") { return before == "" }
+  return said.split_match(r"\s+").filter(w => w != "").len() > 2 || before.slice(0, before.len() - 2).split(": ").all(p => is_code(p))
+}
+/// `invocation_failed`, `handler error`, `remote error (timeout)`, `TypeError`, `shop::pay`.
+fn is_code(part: String): Bool =
+  part == "handler error" || part.starts_with("remote error (") || !part.contains(" ") && (part.contains("_") || part.contains("::") || part.ends_with("Error") || part.ends_with("Exception"))
+/// The callers that carry the same failure up, each once.
+fn came_up_through(spans: SpanNode[], leaf: SpanNode): String[] {
+  let chain: String[] = []
+  let seen = [leaf.span_id]
+  let parent = leaf.parent_span_id
+  while true {
+    const id = parent ?> { Some(p) => p, None => { return chain } }
+    if seen.contains(id) { return chain }
+    seen.push(id)
+    const s = spans.find(s => s.span_id == id) ?> { Some(s) => s, None => { return chain } }
+    if is_error(s) { chain.push(id) }
+    parent = s.parent_span_id
+  }
+}
+
+/// A failure, whatever it came from: who failed, what, where, when, in which version, in whose session. `message` has no secrets any more.
+type ErrorEvent = {
+  source: ErrorSource, dedupe_key: String, at_ms: Int,
+  /// The worker whose function it is, by the registry: a span names who sent it, which can be the engine's own step of the call.
+  service_name: String, namespace: String, function_id: String?, span_name: String?, exception_type: String?, message: String,
+  trace_id: String?, span_id: String?, session_id: String?, turn_id: String?, worker_version: String?, never_versioned: Bool, namespace_ambiguous: Bool,
+}
+fn failure_of(mut t: Taking, s: SpanNode, trace_id: String, tags: Map<String, String>, c: Config): ErrorEvent {
+  const message = clean_text(mut t, first_of(of_exception(s, "exception.message"), s.status_description).or(s.name))
+  // The stack is in the evidence. What goes from it counts as well.
+  const redactor = t.redactor
+  t.hits = t.hits + of_exception(s, "exception.stacktrace").map(stack => redact(redactor, stack).hits).or(0)
+  return {
+    source: Trace, dedupe_key: "trace:${trace_id}:${s.span_id}", at_ms: at_of(s), service_name: alias_of(c, s.service_name), namespace: "", function_id: function_of(s), span_name: Some(s.name),
+    exception_type: of_exception(s, "exception.type"), message, trace_id: Some(trace_id), span_id: Some(s.span_id), session_id: session_of_trace(tags),
+    turn_id: tags.entries().find(e => e.key == "iii.message.id").map(e => e.value), never_versioned: false, namespace_ambiguous: false,
+  }
+}
+fn frozen_span(mut t: Taking, s: SpanNode): EvidenceSpan {
+  const described = s.status_description ?> { Some(d) => Some(clean_text(mut t, d)), None => None }
+  const attributes = clean_attributes(mut t, s.attributes)
+  let events: EvidenceEvent[] = []
+  for e in s.events { events.push({ name: e.name, timestamp_unix_nano: e.timestamp_unix_nano, attributes: clean_attributes(mut t, e.attributes) }) }
+  return { span_id: s.span_id, parent_span_id: s.parent_span_id, name: s.name, service_name: s.service_name, function_id: function_of(s), start_time_unix_nano: s.start_time_unix_nano, end_time_unix_nano: s.end_time_unix_nano, status: s.status, status_description: described, attributes, events, depth: s.depth }
+}
+fn frozen_log(mut t: Taking, l: Json): EvidenceLog {
+  const body = clean_text(mut t, word_of(l, "body").or(""))
+  return { timestamp_unix_nano: whole(l, "timestamp_unix_nano"), severity_text: word_of(l, "severity_text").or(""), body, span_id: word_of(l, "span_id"), attributes: clean_attributes(mut t, fields_as_attributes(l.get("attributes"))) }
+}
+/// The trace around one failure.
+fn freeze(mut t: Taking, leaf: SpanNode, spans: SpanNode[], logs: Json[], trace_id: String, tags: Map<String, String>, c: Config): EvidenceBundle {
+  const before = t.left_out
+  let frozen: EvidenceSpan[] = []
+  for s in spans { frozen.push(frozen_span(mut t, s)) }
+  let kept: EvidenceLog[] = []
+  for l in logs.take(LOGS_KEPT) { kept.push(frozen_log(mut t, l)) }
+  return {
+    version: EVIDENCE_VERSION, captured_at_ms: now(), settled: false, trace_id, origin_span_id: leaf.span_id, propagated_through: came_up_through(spans, leaf), trace_tags: tags,
+    spans: frozen, logs: kept, worker: { service_name: alias_of(c, leaf.service_name) },
+    truncated: { spans: 0, logs: max(logs.len() - LOGS_KEPT, 0), attributes: t.left_out - before },
+  }
+}
+
+fn node(id: String, parent: String?, status: String, said: String?, depth: Int): SpanNode = { span_id: id, parent_span_id: parent, name: "execute shop::${id}", service_name: "shop", status, status_description: said, start_time_unix_nano: 1000000, end_time_unix_nano: 2000000, attributes: [], events: [], depth }
+test "only the span that broke counts, and its callers go along" {
+  const spans = [node("a", None, "error", Some("invocation_failed: no route"), 0), node("b", Some("a"), "error", Some("no route"), 1), node("c", Some("a"), "ok", None, 1)]
+  expect leaf_errors(spans).map(s => s.span_id) == ["b"]
+  expect came_up_through(spans, spans[1]) == ["a"]
+  expect own_failures_above(spans, spans[1]).is_empty()
+  const other = [node("a", None, "error", Some("the order can not be shipped"), 0), spans[1]]
+  expect own_failures_above(other, other[1]).map(s => s.span_id) == ["a"]
+  expect at_of(spans[0]) == 2 && function_of(spans[0]) == Some("shop::a")
+}
+test "what is this worker's own is left alone" {
+  const none: Map<String, String> = map()
+  expect exclusion([SpanNode { ..node("a", None, "error", None, 0), name: "fn_queue sentinel-ingest" }], none, config) == Some(OwnTrace)
+  expect exclusion([node("a", None, "error", None, 0)], none, config) == None
+  let tags: Map<String, String> = map()
+  tags.set("iii.session.id", "sentinel-inv-inv_1")
+  expect exclusion([], tags, config) == Some(InvestigationTrace)
+  expect is_own_function("iii::sentinel-ui::x") && !is_own_function("sentinels::x")
+}

@@ -1,0 +1,224 @@
+// The files that come with a chat: `session::*-attachment`, and the uploads in parts for what one message does not carry.
+
+/// What one message carries whole, and the largest piece of one read.
+const WHOLE = 49283072
+const PIECE = 8388608
+
+/// An attachment's name as it is stored.
+fn attachment_name(name: String): String throws SessionError {
+  const clean = clean_name(name)
+  if clean == "" { throw InvalidRequest { why: "attachment name must not be empty" } }
+  return clean
+}
+fn attachment_mime(mime: String): String = if mime.trim() == "" { "application/octet-stream" } else { mime.trim() }
+/// The bytes of base64 as the other side writes it: the plain alphabet, with its `=`.
+fn bytes_in(data: String, what: String): Bytes throws SessionError {
+  if data == "" { return "".bytes() }
+  const b = if data.len() % 4 == 0 && data.matches(r"^[A-Za-z0-9+/]*={0,2}$") { data.from_base64() } else { None }
+  return b ?> { Some(b) => b, None => throw InvalidRequest { why: "${what} is not valid base64" } }
+}
+
+type PutAnswer = {
+  attachment: AttachmentMeta,
+  /// Ready-made `type: "file"` content block referencing the attachment, to embed in the message's `content`.
+  block: ContentBlock,
+}
+/// Store an attachment's original bytes (base64) for a session and return the `file` content block that references it, under a name no other file of the session has; event-silent. A larger file goes in parts: session::upload-start.
+export fn put_attachment as "put-attachment"(
+  session_id: String,
+  /// Original filename (non-empty).
+  name: String,
+  /// MIME type; pass `application/octet-stream` when unknown.
+  mime: String,
+  /// The bytes as standard (padded) base64. Decoded size must not exceed the configured `max_attachment_bytes`.
+  data: String,
+  ..
+): PutAnswer metadata { internal: true, trace_hidden: true } throws SessionError {
+  const clean = attachment_name(name)
+  const b = bytes_in(data, "attachment data")
+  const most = int(config.max_attachment_bytes)
+  if b.len() > most { throw AttachmentTooLarge { why: "attachment ${clean} is ${b.len()} bytes; the limit is ${most} bytes" } }
+  using t = turn("session ${session_id}") then t.give()
+  must_meta(session_id)
+  const meta = AttachmentMeta {
+    attachment_id: id_of("a"), session_id, name: clean, mime: attachment_mime(mime), size: b.len(), sha256: b.sha256().hex(), created_at: now(),
+  }
+  const named = { ..meta, name: add_attachment(meta, b) }
+  return { attachment: named, block: file_block(named) }
+}
+
+/// Read one stored attachment's metadata and bytes, whole or a piece (offset, length) of a large file (null when unknown).
+export fn get_attachment as "get-attachment"(
+  session_id: String,
+  attachment_id: String,
+  /// Include the bytes (`data`, standard base64). Default true; pass false for a metadata-only read.
+  include_data: Bool?,
+  /// Read a piece that starts at this byte. Default 0 when `length` is given; without either, `data` is the whole file, refused above 47 MiB.
+  offset: Whole?,
+  /// Bytes in the piece: at most 8388608 (8 MiB), the default when `offset` is given. The piece is shorter at the end of the file, and empty past it.
+  length: Whole?,
+  ..
+): {
+  attachment: AttachmentMeta,
+  /// Standard base64 of the bytes; `null` when `include_data` was false.
+  data: String??,
+  /// Where `data` starts in the file; absent when `data` is not a piece.
+  offset: Int?,
+}? metadata { trace_hidden: true } throws SessionError {
+  if !include_data.or(true) {
+    const found = attachment_meta(session_id, attachment_id)
+    return found.map(a => { attachment: a, data: Some(None), offset: None })
+  }
+  if offset.is_some() || length.is_some() {
+    const from = offset.map(n => int(n)).or(0)
+    const most = length.map(n => int(n)).or(PIECE)
+    if most > PIECE { throw InvalidRequest { why: "length is ${most}; one read answers at most ${PIECE} bytes" } }
+    const piece = read_piece(session_id, attachment_id, from, most)
+    return piece.map(p => { attachment: p.meta, data: Some(Some(p.bytes.base64())), offset: Some(from) })
+  }
+  const found = attachment_meta(session_id, attachment_id)
+  const a = found ?> { Some(a) => a, None => { return None } }
+  if a.size > WHOLE {
+    throw AttachmentTooLarge { why: "attachment ${a.attachment_id} is ${a.size} bytes, more than one message carries whole (${WHOLE}); read it in pieces with offset and length (at most ${PIECE} bytes each)" }
+  }
+  return Some({ attachment: a, data: Some(Some(read_whole(session_id, a).base64())), offset: None })
+}
+
+/// List the metadata of every attachment stored for a session.
+export fn list_attachments as "list-attachments"(session_id: String, ..): {
+  /// Oldest first (`created_at`, then `attachment_id`).
+  attachments: AttachmentMeta[],
+} metadata { trace_hidden: true } throws SessionError {
+  must_meta(session_id)
+  return { attachments: list_metas_of(session_id).sorted_by(a => a.attachment_id).sorted_by(a => a.created_at) }
+}
+
+/// Delete one stored attachment no transcript entry references (e.g. a chip removed from the composer); also drops it from the draft. Event-silent.
+export fn delete_attachment as "delete-attachment"(session_id: String, attachment_id: String, ..): {
+  /// `false` when the attachment was already absent (a silent no-op).
+  deleted: Bool,
+} metadata { internal: true, trace_hidden: true } throws SessionError {
+  using t = turn("session ${session_id}") then t.give()
+  const meta = must_meta(session_id)
+  let holder: String? = None
+  // In the order of the ids, so the same entry is named each time.
+  each_entry(session_id, summaries(session_id).sorted_by(s => s.id).map(s => { id: s.id, size: s.size }), e => {
+    if e.message.map(m => attachment_ids(m.content).contains(attachment_id)).or(false) { holder = Some(e.id) }
+    return holder == None
+  })
+  if holder.is_some() { throw AttachmentInUse { why: "attachment ${attachment_id} is referenced by entry ${holder.or("")}" } }
+  const deleted = remove_attachment(session_id, attachment_id)
+  const parked = meta.draft_attachments.or([])
+  const left = parked.filter(a => a.attachment_id != attachment_id)
+  if left.len() != parked.len() { put_meta({ ..meta, draft_attachments: if left.is_empty() { None } else { Some(left) } }) }
+  return { deleted }
+}
+
+// ── uploads in parts
+
+type UploadProgress = {
+  /// Bytes held so far: where the next chunk starts.
+  received: Int,
+  /// When the upload is removed if no byte arrives before, in milliseconds since epoch.
+  expires_at: Int,
+}
+fn progress(u: StagedUpload): UploadProgress = { received: u.received, expires_at: u.touched_at + IDLE }
+fn no_upload(session: String, id: String): SessionError =
+  UploadNotFound { why: "session ${session} has no open upload ${id}: finished, aborted, or idle for more than 24 hours; start it again with session::upload-start" }
+
+/// Open an upload in parts for an attachment too large for one message; answers its id, the name the file will have and the most bytes a chunk takes. Send a client_key of your own, so that a start sent again answers the same upload. Event-silent.
+export fn upload_start as "upload-start"(
+  session_id: String,
+  /// Original filename (non-empty). When the session already has a file or an open upload with it, the answer's `name` is numbered.
+  name: String,
+  /// MIME type; pass `application/octet-stream` when unknown.
+  mime: String,
+  /// The whole file's size in bytes, at most the configured `max_upload_bytes`.
+  size: Whole,
+  /// Always send one: a string of the client's own for this file, 1 to 128 bytes, a new one (a UUID) each time a file is picked. A start sent again with it, and with the same name, mime and size, answers the upload already there with what it has `received`, a finished one too; with another file it is `session/invalid_request`. Without a key, an upload whose answer was lost keeps its name taken for 24 hours.
+  client_key: String?,
+  ..
+): UploadProgress & {
+  upload_id: String,
+  /// The name the attachment will have, the session's only one.
+  name: String,
+  /// The most bytes one `session::upload-chunk` takes, before base64.
+  chunk_bytes: Int,
+} metadata { internal: true, trace_hidden: true } throws SessionError {
+  const clean = attachment_name(name)
+  const key = client_key.map(k => k.len()).or(1)
+  if key < 1 || key > 128 { throw InvalidRequest { why: "client_key must have from 1 to 128 bytes, not ${key}" } }
+  const most = int(config.max_upload_bytes)
+  if int(size) > most { throw AttachmentTooLarge { why: "${clean} is ${size} bytes; an upload takes at most ${most} bytes" } }
+  using t = turn("session ${session_id}") then t.give()
+  must_meta(session_id)
+  const started = stage({
+    upload_id: id_of("u"), session_id, attachment_id: id_of("a"), name: clean, asked_name: clean, client_key: nullable(client_key),
+    mime: attachment_mime(mime), size: int(size), received: 0, touched_at: now(), finished: false,
+  })
+  const u = started ?> {
+    Open { upload } => upload
+    OtherFile { upload } => throw InvalidRequest { why: "client_key is already that of ${upload.asked_name} (${upload.mime}, ${upload.size} bytes) in this session; make one for each file" }
+    Full { open, in_session } => throw TooManyUploads { why: "${open} uploads are open in ${if in_session { "this session" } else { "all sessions" }}, the most there may be; finish or abort one first" }
+  }
+  return { ..progress(u), upload_id: u.upload_id, name: u.name, chunk_bytes: CHUNK }
+}
+
+/// Send the next bytes (base64) of an upload, from the offset last answered as received; a chunk already held is answered again without effect.
+export fn upload_chunk as "upload-chunk"(
+  session_id: String,
+  upload_id: String,
+  /// Where the chunk starts in the file: the `received` last answered. A chunk already held is answered again without effect.
+  offset: Whole,
+  /// The bytes as standard (padded) base64, at most `chunk_bytes` decoded.
+  data: String,
+  ..
+): UploadProgress metadata { internal: true, trace_hidden: true } throws SessionError {
+  // By its length first: a huge one is refused without being decoded.
+  if data.len() > (CHUNK + 2) / 3 * 4 { throw long_chunk() }
+  const b = bytes_in(data, "chunk data")
+  if b.len() > CHUNK { throw long_chunk() }
+  const end = int(offset) + b.len()
+  const most = int(config.max_upload_bytes)
+  if end > most { throw AttachmentTooLarge { why: "the chunk ends at byte ${end}; an upload takes at most ${most} bytes" } }
+  // Without the turn of the session: a file on its way does not hold up the messages.
+  const found = append_upload(session_id, upload_id, int(offset), b, now())
+  const a = found ?> { Some(a) => a, None => throw no_upload(session_id, upload_id) }
+  const u = a.upload
+  if a.accepted { return progress(u) }
+  if end > u.size { throw InvalidRequest { why: "the chunk ends at byte ${end}; upload ${u.upload_id} was started for ${u.size} bytes" } }
+  throw UploadOffsetMismatch { why: "upload ${u.upload_id} holds ${u.received} bytes, and the chunk at ${offset} is not the next one nor one already held; send from offset ${u.received}" }
+}
+fn long_chunk(): SessionError = InvalidRequest { why: "a chunk takes at most ${CHUNK} bytes before base64" }
+
+/// How many bytes of an upload are held, to go on from there after a dropped connection.
+export fn upload_status as "upload-status"(session_id: String, upload_id: String, ..): UploadProgress metadata { internal: true, trace_hidden: true } throws SessionError {
+  const found = upload_of(session_id, upload_id)
+  return found ?> { Some(u) => progress(u), None => throw no_upload(session_id, upload_id) }
+}
+
+/// Turn an upload with all of its bytes into an attachment and return what session::put-attachment does; safe to send again.
+export fn upload_finish as "upload-finish"(
+  session_id: String,
+  upload_id: String,
+  /// The whole file's SHA-256 in hexadecimal. When given and the bytes received have another one, the upload is removed and the call refused.
+  sha256: String?,
+  ..
+): PutAnswer metadata { internal: true, trace_hidden: true } throws SessionError {
+  if !sha256.map(s => s.matches(r"^[0-9a-fA-F]{64}$")).or(true) { throw InvalidRequest { why: "sha256 must be the file's SHA-256 as 64 hexadecimal digits" } }
+  using t = turn("session ${session_id}") then t.give()
+  must_meta(session_id)
+  const done = finish(session_id, upload_id, sha256, now())
+  done ?> {
+    Done { attachment } => { return { attachment, block: file_block(attachment) } }
+    Incomplete { upload } => throw UploadIncomplete { why: "upload ${upload.upload_id} holds ${upload.received} of its ${upload.size} bytes; send the rest from offset ${upload.received}" }
+    Mismatch { sha256 } => throw UploadChecksumMismatch { why: "the bytes received have SHA-256 ${sha256}, not the one given" }
+    Unknown => throw no_upload(session_id, upload_id)
+  }
+}
+
+/// Give up an upload and remove its bytes.
+export fn upload_abort as "upload-abort"(session_id: String, upload_id: String, ..): {
+  /// `false` when there was no such open upload.
+  aborted: Bool,
+} metadata { internal: true, trace_hidden: true } throws SessionError = { aborted: delete_upload(session_id, upload_id) }

@@ -1,0 +1,99 @@
+// What a JSON Schema says about the value at a path, before there is one. Only what it proves counts: the rest is found out in the
+// run.
+
+const MANY_FORMS = ["$ref", "$dynamicRef", "anyOf", "oneOf", "allOf"]
+fn has_many_forms(schema: Json): Bool = MANY_FORMS.any(k => schema.get(k) != None)
+
+enum Reached {
+  At { schema: Json }
+  /// The schema has no such field, and allows no others.
+  Missing { segment: String }
+  /// It may be there or not.
+  Unsure
+}
+fn walk(schema: Json, path: String[]): Reached {
+  let here = schema
+  for segment in path {
+    if has_many_forms(here) { return Unsure }
+    const fields = here.get("properties") ?> { Some(p) => p, None => { return Unsure } }
+    here = fields.get(segment) ?> {
+      Some(next) => next
+      None => {
+        const open = here.get("patternProperties") != None || here.get("additionalProperties").map(a => a != false).or(false)
+        return if open { Unsure } else { Missing { segment } }
+      }
+    }
+  }
+  return At { schema: here }
+}
+fn declared_types(schema: Json): String[] = schema.get("type").or(null).texts()
+/// The type, when it is proven that the value is no array.
+fn no_array_type(schema: Json): String? {
+  const types = declared_types(schema)
+  return if has_many_forms(schema) || types.is_empty() || types.contains("array") { None } else { Some(types.join("|")) }
+}
+/// The first part of a path that the object around it does not require.
+fn not_required(schema: Json, path: String[]): String? {
+  let here = schema
+  for segment in path {
+    if ["anyOf", "oneOf", "allOf", "$ref"].any(k => here.get(k) != None) { return None }
+    if !here.get("required").or(null).items().any(x => x == segment) { return Some(segment) }
+    here = here.get("properties").then(p => p.get(segment))?
+  }
+  return None
+}
+
+const TYPES = ["null", "boolean", "object", "array", "number", "string", "integer"]
+/// Why this can't be a JSON Schema. A model could never answer in a way that fits it.
+fn schema_fault(s: Json, depth: Int = 0): String? throws Never {
+  if s.type_name() == "a boolean" { return None }
+  if s.type_name() != "an object" { return Some("${s.text()} is not of types \"boolean\", \"object\"") }
+  if depth > 64 { return None }
+  const type_ = s.get("type")
+  if type_.map(t => t.texts().is_empty() || t.is_several() && t.texts().len() != t.items().len()).or(false) { return Some("${type_.or(null).text()} is no type") }
+  const strange = type_.or(null).texts().find(t => !TYPES.contains(t))
+  if strange != None { return Some("\"${strange.or("")}\" is no type") }
+  if s.get("required").map(r => !r.is_several() || !r.items().all(x => x.is_text())).or(false) { return Some("`required` must be an array of names") }
+  if s.get("enum").map(r => !r.is_several()).or(false) { return Some("`enum` must be an array") }
+  if s.get("pattern").map(p => p.string().then(t => t.pattern()) == None).or(false) { return Some("`pattern` ${s.get("pattern").or(null).text()} is no regular expression") }
+  for k in ["minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties"] { if s.get(k).map(n => n.int().filter(x => x >= 0) == None).or(false) { return Some("`${k}` must be a whole number from 0 on") } }
+  for k in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"] { if s.get(k).map(n => n.float() == None).or(false) { return Some("`${k}` must be a number") } }
+  for k in ["properties", "patternProperties", "$defs", "definitions"] {
+    const inner = s.get(k) ?> { Some(x) => x, None => { continue } }
+    if inner.type_name() != "an object" { return Some("`${k}` must be an object") }
+    for x in fields_of(inner).values() {
+      const why = schema_fault(x, depth + 1)
+      if why != None { return why }
+    }
+  }
+  for k in ["anyOf", "oneOf", "allOf"] {
+    const inner = s.get(k) ?> { Some(x) => x, None => { continue } }
+    if inner.items().is_empty() { return Some("`${k}` must be an array of schemas") }
+    for x in inner.items() {
+      const why = schema_fault(x, depth + 1)
+      if why != None { return why }
+    }
+  }
+  for k in ["not", "additionalProperties", "items"] {
+    const inner = s.get(k).filter(x => !x.is_several()) ?> { Some(x) => x, None => { continue } }
+    const why = schema_fault(inner, depth + 1)
+    if why != None { return why }
+  }
+  return None
+}
+
+test "a path in a schema" {
+  const s: Json = { type: "object", properties: { a: { type: "object", properties: { n: { type: ["number", "null"] } }, required: ["n"] }, any: {} }, required: ["a"] }
+  expect walk(s, ["a", "n"]) == At { schema: { type: ["number", "null"] } }
+  expect walk(s, ["a", "m"]) == Missing { segment: "m" }
+  expect walk(s, ["any", "m"]) == Unsure
+  expect walk(s.and("additionalProperties", true), ["b"]) == Unsure
+  expect not_required(s, ["a", "n"]) == None
+  expect not_required(s, ["any"]) == Some("any")
+  expect no_array_type({ type: ["string", "array"] }) == None
+}
+test "what is no schema" {
+  expect schema_fault({ type: "object", properties: { a: { type: "strin" } } }) == Some("\"strin\" is no type")
+  expect schema_fault({ type: "array", items: { type: "string", pattern: "^a+$" } }) == None
+  expect schema_fault({ type: "string", pattern: "(" }) != None
+}

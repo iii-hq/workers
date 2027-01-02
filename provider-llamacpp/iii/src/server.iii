@@ -1,0 +1,54 @@
+// Where the server is, and as whom it is asked. Here a key is not needed, so `access` of `router.iii` does not fit.
+
+/// Which of the two usual ports answered the last look, while nobody configured an address.
+resource Found = memory<String>() aside
+
+/// The endpoint for an address as people write it: the server alone, or with `/v1`, or the whole route. Any other path is a
+/// gateway's own.
+fn chat_endpoint(u: Url): Url {
+  if u.path.contains("?") { return u }
+  const path = bare_path(u)
+  if path == "" { return Url { ..u, path: "/v1/chat/completions" } }
+  return if path.ends_with("/v1") { Url { ..u, path: "${path}/chat/completions" } } else { u }
+}
+fn configured(r: Resolved): String? = r.api_url.map(u => u.trim()).filter(u => u != "")
+/// A key with nothing in it is none.
+fn key_of(r: Resolved): String = (r.credential ?> { Some(ApiKey { key }) => key, Some(Oauth { access_token }) => access_token, None => "" }).trim()
+fn server(r: Resolved, most: Int?): Access throws NoAccess {
+  const said = configured(r).or(Found.get("").or(API))
+  const url = url_of(said) ?> { Some(u) => chat_endpoint(u), None => throw BadUrl { url: said } }
+  return { url, secret: key_of(r), max_tokens: if most != None { most } else { r.max_tokens } }
+}
+/// The same for an answer. `here_only`: what is asked must not leave this machine.
+fn server_for(model: String, most: Int?, here_only: Bool): Access throws NoCall {
+  const r = resolved() ?> { Ok(r) => r, Err(e) => throw CannotAsk { last: refused(model, if e.code == "router/registration_rejected" { Permanent } else { Transient }, "router::provider::resolve failed: remote error (${e.code}): ${e.message}") } }
+  const a = server(r, most) ?> { Ok(a) => a, Err(e) => throw CannotAsk { last: refused(model, Permanent, e.message) } }
+  if here_only && !is_here(a.url) { throw CannotAsk { last: refused(model, Permanent, NOT_HERE) } }
+  return a
+}
+/// A route beside the one of chats.
+fn route(u: Url, name: String): Url = beside(u, ["/chat/completions"], name)
+/// A route of the server itself, which is not under `/v1`.
+fn root_route(u: Url, name: String): Url = beside(u, ["/v1/chat/completions"], name)
+
+/// An address that is a constant here.
+fn at(address: String): Url = url_of(address).or({ tls: false, host: "", port: 0, path: "" })
+test "an address can be written in three ways" {
+  for a in ["http://box:8080", "http://box:8080/", "http://box:8080/v1", "http://box:8080/v1/", "http://box:8080/v1/chat/completions"] { expect text(chat_endpoint(at(a))) == "http://box:8080/v1/chat/completions" }
+  expect text(chat_endpoint(at("https://gw.example/own/route"))) == "https://gw.example/own/route"
+  expect text(chat_endpoint(at("http://box:8080/v1?x=1"))) == "http://box:8080/v1?x=1"
+}
+test "the other routes are found from it" {
+  expect text(route(at(API), "models")) == "http://127.0.0.1:8080/v1/models"
+  expect text(root_route(at(API), "props")) == "http://127.0.0.1:8080/props"
+}
+test "no key is no mistake" {
+  Found.delete("")
+  const a = server({ credential: None, api_url: " " }, None)?
+  expect a.secret == "" && text(a.url) == API
+  expect headers_for(a) == [AS_JSON]
+  expect server({ credential: Some(ApiKey { key: " k\n" }) }, Some(5))?.secret == "k"
+  expect server({ api_url: "box:8080" }, None) throws BadUrl
+  Found.set("", DESKTOP_API)
+  expect text(server({}, None)?.url) == DESKTOP_API
+}

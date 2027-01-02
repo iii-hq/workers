@@ -1,0 +1,1 @@
+{"worker": "router", "functions": [{"id": "router::provider::register", "request": {"type": "object", "properties": {"id": {}}, "required": ["id"], "x-iii-args": ["id"]}, "response": {}}]}

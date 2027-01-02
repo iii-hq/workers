@@ -1,0 +1,14 @@
+iii: v1
+name: identity
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [identity, team, members, invites, auth]
+description: Who is on a team, for the workers that serve one to other machines, such as kanban's team board. Members join with an invite, without an account anywhere, or with an account that an identity-<provider> worker vouches for; identity::verify says whose token a worker was shown, and identity::authenticate is the auth function of the rbac-proxy in front of the engine.
+scripts:
+  build: iiic build .
+  start: ./build/identity
+dependencies:
+  configuration: "latest"
+  # Keeps this machine's token of each team it joined.
+  secrets: "latest"

@@ -1,0 +1,37 @@
+// An ERROR log says what no trace does: the loop in the background that nobody called, the handler that logged and went on. It has a
+// trace and a span, but no session: that comes from looking at the trace.
+
+type LogRecord = { timestamp_unix_nano: Int, severity_text: String, body: String, service_name: String, trace_id: String?, span_id: String?, attributes: Attribute[], scope: String? }
+fn log_record(j: Json): LogRecord = {
+  timestamp_unix_nano: whole(j, "timestamp_unix_nano"), severity_text: word_of(j, "severity_text").or(""), body: word_of(j, "body").or(""), service_name: word_of(j, "service_name").or(""),
+  trace_id: filled(word_of(j, "trace_id")), span_id: filled(word_of(j, "span_id")), attributes: fields_as_attributes(j.get("attributes")), scope: filled(word_of(j, "instrumentation_scope_name")),
+}
+/// Where the log was written, in place of a function. `function_id` comes before the scope: the engine's own logs name there the function
+/// that they are about, and all share one scope.
+fn call_site(l: LogRecord): String? =
+  first_of(attribute(l.attributes, "code.function"), first_of(attribute(l.attributes, "target"), first_of(attribute(l.attributes, "function_id"), l.scope)))
+/// Two of the same text a second apart are two, the same one delivered again is one.
+fn log_key(l: LogRecord): String = "log:${l.trace_id.or("-")}:${l.span_id.or("-")}:${l.timestamp_unix_nano}:${l.body.sha256().hex().slice(0, 16)}"
+/// Written by this worker, or by anyone about one of its functions: above all the engine's "Function not found" for a closed tab.
+fn is_own_log(l: LogRecord, c: Config): Bool =
+  alias_of(c, l.service_name) == OWN || [attribute(l.attributes, "function_id"), call_site(l)].compact().any(f => is_own_function(f))
+fn log_failure(mut t: Taking, l: LogRecord, session_id: String?): ErrorEvent = {
+  source: Log, dedupe_key: log_key(l), at_ms: l.timestamp_unix_nano / 1000000, service_name: l.service_name, namespace: "", function_id: call_site(l), message: clean_text(mut t, l.body),
+  trace_id: l.trace_id, span_id: l.span_id, session_id, never_versioned: false, namespace_ambiguous: false,
+}
+/// A log that never found its span has no trace to freeze: the record itself is the evidence.
+fn freeze_log(mut t: Taking, l: LogRecord, at_ms: Int): EvidenceBundle {
+  const before = t.left_out
+  const body = clean_text(mut t, l.body)
+  const entry = EvidenceLog { timestamp_unix_nano: l.timestamp_unix_nano, severity_text: l.severity_text, body, span_id: l.span_id, attributes: clean_attributes(mut t, l.attributes) }
+  return {
+    version: EVIDENCE_VERSION, captured_at_ms: at_ms, settled: true, trace_id: l.trace_id.or(""), origin_span_id: l.span_id.or(""), propagated_through: [], trace_tags: map(), spans: [], logs: [entry],
+    worker: { service_name: l.service_name }, truncated: { spans: 0, logs: 0, attributes: t.left_out - before },
+  }
+}
+test "a log names its place" {
+  const l = log_record({ body: "no", service_name: "iii", severity_text: "ERROR", timestamp_unix_nano: 5000000, attributes: { function_id: "iii::sentinel-ui::x", n: 3 }, instrumentation_scope_name: "engine" })
+  expect call_site(l) == Some("iii::sentinel-ui::x") && is_own_log(l, config)
+  expect attribute(l.attributes, "n") == Some("3")
+  expect log_key(l).starts_with("log:-:-:5000000:")
+}

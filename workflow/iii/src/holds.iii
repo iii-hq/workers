@@ -1,0 +1,47 @@
+// Calls that approval-gate holds until a person decides. Without approval-gate nothing is held.
+
+/// A call held by approval-gate. `session_id` and `function_call_id` name the hold for `approval::resolve`.
+type PendingCall = {
+  /// The session of the held turn: the node's, or a direct sub-agent's.
+  session_id: String,
+  function_call_id: String,
+  function_id: String,
+  /// Epoch ms the call was held.
+  pending_at: Int,
+  ..
+}
+
+/// The held calls of each session. One of a direct sub-agent is also with the session that started it.
+fn by_session(rows: Json[]): Map<String, PendingCall[]> {
+  let all: Map<String, PendingCall[]> = map()
+  for row in rows {
+    const held = row.read<PendingCall>() ?> { Some(h) => h, None => { continue } }
+    const parent = row.get("session_metadata").then(m => m.get("parent_session_id")).then(p => p.string()).filter(p => p != held.session_id)
+    parent ?> { Some(p) => { all.update(p, [], l => l.concat([held])) }, None => {} }
+    all.update(held.session_id, [], l => l.concat([held]))
+  }
+  return all
+}
+fn earliest(holds: Map<String, PendingCall[]>, session_id: String): Int? = holds.get(session_id).then(all => all.map(h => h.pending_at).min())
+/// None when nobody can say.
+fn all_holds(within: Int): Map<String, PendingCall[]>? = held_rows(wanted: {}, within).map(rows => by_session(rows))
+/// Since when a call of this session, or of a direct sub-agent, is held.
+fn held_from(session_id: String): Int? {
+  const own = held_rows({ session_id }, patience())?
+  const below = held_rows({ metadata: { parent_session_id: session_id } }, patience())?
+  return by_session(own.concat(below)).earliest(session_id)
+}
+/// At most 20 pages of 500.
+fn held_rows(wanted: Json, within: Int): Json[]? {
+  let rows: Json[] = []
+  let cursor: String? = None
+  for page in 0..20 {
+    const args: Json = { limit: 500, cursor }
+    const answer = call("approval::list-pending", args.over(wanted)) with { timeout: within } ?> { Ok(v) => v, Err(e) => { return None } }
+    const found = answer.get("pending").filter(p => p.is_several()) ?> { Some(p) => p, None => { return None } }
+    rows = rows.concat(found.items())
+    cursor = answer.get("next_cursor").then(c => c.string())
+    if cursor == None { break }
+  }
+  return Some(rows)
+}

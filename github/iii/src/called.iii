@@ -1,0 +1,242 @@
+// `github::on-called`: that a function ran, for the activity feed, with a short summary and a small preview of its result.
+
+/// Summaries are bounded so that a huge diff or body can never bloat the event past what a row of the feed needs.
+const MAX_SUMMARY = 512
+const MAX_ARGS = 256
+/// A preview of a list keeps so many items at most (with the true total); any other is capped in bytes.
+const PREVIEW_ITEMS = 12
+const PREVIEW_BYTES = 6144
+/// For one value of an item; an `author` or a `repository` stays whole.
+const ITEM_VALUE_BYTES = 512
+/// For a long text at the top of an object, such as the body of a pull request.
+const TEXT_BYTES = 1024
+/// For each stream of an outcome, so that both together still fit.
+const STREAM_BYTES = 3072
+
+/// Called after each github function runs; returns the event: the call (function_id, args_summary, repo, ok, duration_ms) and a short result summary and budgeted preview. Takes no args; observe it with filters on input.function_id or input.repo. Only the github worker calls it.
+export event on_called as "on-called"(
+  /// The `github::*` function id that ran.
+  function_id: String,
+  /// One-line echo of the salient input (repo, number, query), bodies and the `--json` field list stripped.
+  args_summary: String,
+  /// `owner/name` when the call named one, else null.
+  repo: String??,
+  /// True when the function returned Ok.
+  ok: Bool,
+  /// True when it can have changed something on GitHub: what a list shows may be old now. False for a function, or a gh command, that only reads.
+  wrote: Bool,
+  /// Wall-clock duration of the wrapped handler, in ms.
+  duration_ms: Int,
+  /// Short human string derived from the result (e.g. "3 pull requests") — the collapsed row header.
+  result_summary: String,
+  /// Which renderer the UI should use for `result_preview`, derived from the response envelope + function id: `"list" | "object" | "text" | "diff" | "outcome"`.
+  kind: String,
+  /// The ACTUAL result, budgeted small: a projected + truncated slice of what the call returned so the feed shows the substance, not just a count. `null` when there is nothing useful.
+  result_preview: Json,
+  /// RFC 3339 UTC timestamp of completion.
+  timestamp: String,
+) metadata { title: "A GitHub function ran" }
+
+/// A call that runs: what the event will say of it.
+type Running = { id: String, about: String, repo: String?, wrote: Bool, started: Int }
+/// `id` without the worker's name.
+fn running(id: String, args: String[], wrote: Bool): Running = { id: "github::${id}", about: about_args(args), repo: repo_in_args(args), wrote, started: uptime() }
+/// The same for a call that is more than one gh command.
+fn running_about(id: String, about: String, repo: String): Running = { id: "github::${id}", about, repo: Some(repo), wrote: true, started: uptime() }
+fn went_well(r: Running, result: Json) {
+  const p = preview(r.id, result)
+  tell(r, true, summary(r.id, result), p.kind, p.value)
+}
+fn went_wrong(r: Running, code: String, message: String) {
+  // As the SDK writes a failure that has a code.
+  const said = if code == "invocation_failed" { message } else { "remote error (${code}): ${message}" }
+  tell(r, false, shortened(said, MAX_SUMMARY), "text", { text: said.take(PREVIEW_BYTES), truncated: said.len() > PREVIEW_BYTES })
+}
+fn tell(r: Running, ok: Bool, result_summary: String, kind: String, result_preview: Json) {
+  on_called(function_id: r.id, args_summary: r.about, repo: Some(r.repo), ok, wrote: r.wrote, duration_ms: uptime() - r.started, result_summary, kind, result_preview, timestamp: seconds_iso(now()))
+}
+/// A moment in whole seconds: `2026-01-02T03:04:05Z`.
+fn seconds_iso(ms: Int): String = ms.iso().replace_match(r"\.\d+Z$", "Z")
+
+// ── what came out
+
+/// By the field that it has.
+fn summary(id: String, result: Json): String {
+  const o = result ?> { Object(o) => o, _ => map() }
+  const line = if o.has("output") {
+    const said = first_line(if text_at(result, "output").or("") != "" { text_at(result, "output").or("") } else { text_at(result, "note").or("") })
+    if said == "" { "ok" } else { said }
+  } else if o.has("diff") {
+    "${human_bytes(text_at(result, "diff").or("").len())} diff${if flag_at(result, "truncated") { ", truncated" } else { "" }}"
+  } else if o.has("value") {
+    summary_of_value(id, o.get("value").or(null))
+  } else if o.has("exit_code") || o.has("stdout") {
+    summary_of_outcome(result)
+  } else { first_line(result.text()) }
+  return shortened(line, MAX_SUMMARY)
+}
+fn summary_of_value(id: String, v: Json): String = v ?> {
+  List(l) => "${l.len()} ${several(noun_for(id), l.len())}"
+  Object(_) => "1 ${noun_for(id)}"
+  _ => if v == null { "no data" } else { first_line(v.text()) }
+}
+fn summary_of_outcome(o: Json): String {
+  if flag_at(o, "timed_out") { return "timed out" }
+  return inside(o, "exit_code").then(c => c.int()) ?> { Some(code) => "exit ${code}, ${human_bytes(text_at(o, "stdout").or("").len())} out", None => "killed" }
+}
+fn noun_for(id: String): String {
+  if id.contains("::pr::") || id.ends_with("::prs") { return "pull request" }
+  for n in ["issue", "run", "release"] { if id.contains(n) { return n } }
+  if id.contains("repo") { return "repository" }
+  if id.contains("workflow") { return "workflow" }
+  return if id.ends_with("::code") { "code result" } else { "result" }
+}
+fn several(noun: String, n: Int): String = if n == 1 { noun } else if noun.ends_with("y") { "${noun.slice(0, noun.len() - 1)}ies" } else { "${noun}s" }
+fn first_line(s: String): String = s.lines().map(l => l.trim()).find(l => l != "").or("")
+fn human_bytes(n: Int): String = if n < 1024 { "${n} B" } else if n < 1048576 { "${(float(n) / 1024.0).text(1)} KB" } else { "${(float(n) / 1048576.0).text(1)} MB" }
+
+type Preview = { kind: String, value: Json }
+/// - `{ output }` → `"text"`, `{ text, truncated }`
+/// - `{ diff }` → `"diff"`, `{ diff, truncated }`
+/// - `{ value: [] }` → `"list"`, `{ items, total }`, each item with its salient fields
+/// - `{ value: {} }` → `"object"`, whole when it is small enough, or else its plain fields
+/// - `{ exit_code, stdout }` → `"outcome"`
+/// - anything else → `"object"`
+fn preview(id: String, result: Json): Preview {
+  const o = result ?> { Object(o) => o, _ => map() }
+  if o.has("output") {
+    const t = text_at(result, "output").or("")
+    return { kind: "text", value: { text: t.take(PREVIEW_BYTES), truncated: t.len() > PREVIEW_BYTES } }
+  }
+  if o.has("diff") {
+    const t = text_at(result, "diff").or("")
+    return { kind: "diff", value: { diff: t.take(PREVIEW_BYTES), truncated: flag_at(result, "truncated") || t.len() > PREVIEW_BYTES } }
+  }
+  if o.has("value") {
+    return o.get("value").or(null) ?> { List(l) => { kind: "list", value: preview_of_list(id, l) }, v => { kind: "object", value: preview_of_object(v) } }
+  }
+  if o.has("exit_code") || o.has("stdout") { return { kind: "outcome", value: preview_of_outcome(result) } }
+  return { kind: "object", value: preview_of_object(result) }
+}
+fn preview_of_list(id: String, all: Json[]): Json {
+  const keys = keys_for(id)
+  let kept: Json[] = []
+  let used = 0
+  for item in all.take(PREVIEW_ITEMS) {
+    const small = preview_of_item(item, keys)
+    used += small.text().len()
+    // The first one always stays.
+    if !kept.is_empty() && used > PREVIEW_BYTES { break }
+    kept.push(small)
+  }
+  return { items: kept, total: all.len() }
+}
+/// With `keys`, these fields, each bounded; without, the plain ones that are not long.
+fn preview_of_item(item: Json, keys: String[]): Json {
+  const o = item ?> { Object(o) => o, _ => { return item } }
+  let out: Map<String, Json> = map()
+  if keys.is_empty() {
+    for e in o.entries() {
+      const plain = e.value ?> { Text(t) => t.len() <= ITEM_VALUE_BYTES, List(_) => false, Object(_) => false, _ => true }
+      if plain { out.set(e.key, e.value) }
+    }
+  }
+  for k in keys { o.get(k) ?> { Some(v) => { out.set(k, bounded(v)) }, None => {} } }
+  return out
+}
+fn bounded(v: Json): Json = v ?> {
+  Text(t) => t.take(ITEM_VALUE_BYTES)
+  _ => if v.text().len() > ITEM_VALUE_BYTES { "… (${v.text().len()} bytes elided)" } else { v }
+}
+fn preview_of_object(v: Json): Json {
+  if v.text().len() <= PREVIEW_BYTES { return v }
+  const o = v ?> { Object(o) => o, Text(t) => { return t.take(PREVIEW_BYTES) }, _ => { return v } }
+  let out: Map<String, Json> = map()
+  for e in o.entries() {
+    e.value ?> { Text(t) => { out.set(e.key, t.take(TEXT_BYTES)) }, List(_) => {}, Object(_) => {}, _ => { out.set(e.key, e.value) } }
+  }
+  return out
+}
+fn preview_of_outcome(o: Json): Json {
+  const out = text_at(o, "stdout").or("")
+  const err = text_at(o, "stderr").or("")
+  const cut = flag_at(o, "stdout_truncated") || flag_at(o, "stderr_truncated") || out.len() > STREAM_BYTES || err.len() > STREAM_BYTES
+  return { exit_code: o.get("exit_code").or(null), timed_out: flag_at(o, "timed_out"), stdout: out.take(STREAM_BYTES), stderr: err.take(STREAM_BYTES), truncated: cut }
+}
+/// The fields that a row of each list shows.
+fn keys_for(id: String): String[] = id ?> {
+  "github::pr::list" => ["number", "title", "state", "url", "author", "isDraft"]
+  "github::search::prs" => ["number", "title", "state", "url", "repository", "author", "isDraft"]
+  "github::issue::list" => ["number", "title", "state", "url", "author"]
+  "github::search::issues" => ["number", "title", "state", "url", "repository", "author"]
+  "github::pr::checks" => ["name", "state", "bucket", "workflow", "link"]
+  "github::repo::list" => ["nameWithOwner", "name", "description", "url", "stargazerCount", "primaryLanguage", "visibility"]
+  "github::search::repos" => ["fullName", "description", "url", "stargazersCount", "language", "visibility"]
+  "github::run::list" => ["databaseId", "displayTitle", "workflowName", "name", "status", "conclusion", "headBranch", "event", "url"]
+  "github::workflow::list" => ["id", "name", "path", "state"]
+  "github::release::list" => ["tagName", "name", "isLatest", "isPrerelease", "isDraft"]
+  "github::search::code" => ["path", "repository", "sha", "url"]
+  _ => []
+}
+
+// ── what was asked
+
+/// The flags whose value is a name, a number, a choice or what was looked for: it says what the call is about. The value of
+/// every other one stays out of the event, since it may be what somebody wrote, or a secret.
+const SHOWN = ["-R", "--repo", "-L", "--limit", "-X", "--method", "-B", "--base", "--head", "--branch", "--ref", "--target", "--state", "--status", "--reason", "--event", "--author", "--assignee", "--reviewer", "--add-assignee", "--remove-assignee", "--add-reviewer", "--remove-reviewer", "--label", "--add-label", "--remove-label", "--milestone", "--workflow", "--search", "--sort", "--order", "--hostname", "--match-head-commit"]
+/// The ones that always take a value, whatever it begins with.
+const HIDDEN = ["--body", "-b", "--title", "-t", "--comment", "-c", "--notes", "-n", "--subject", "--description", "--body-file", "--notes-file", "--input", "-F", "--field", "--raw-field", "-H", "--header", "--json"]
+/// The ones that take none.
+const SWITCHES = ["--squash", "--merge", "--rebase", "--auto", "--disable-auto", "--delete-branch", "--admin", "--draft", "--undo", "--approve", "--request-changes", "--comments", "--failed", "--log", "--log-failed", "--watch", "--web", "--all", "--paginate", "--slurp", "--silent", "--verbose", "--include", "--generate-notes", "--prerelease", "--latest", "--remove-milestone", "--yes", "--help", "--version"]
+fn takes_in(args: String[], name: String): Takes {
+  const group = args.first().or("")
+  // A kind of review; anywhere else, what somebody says.
+  if (name == "--comment" || name == "-c") && group == "pr" && args.get(1) == Some("review") { return Nothing }
+  if name == "-f" && (group == "api" || group == "workflow") { return Value }
+  if SHOWN.contains(name) || HIDDEN.contains(name) { return Value }
+  return if SWITCHES.contains(name) { Nothing } else { Perhaps }
+}
+/// The words of the command, the number, and the flags, with the value of the ones in `SHOWN`. A field keeps its key, and any
+/// other value is only `…`.
+fn about_args(args: String[]): String {
+  const looks = args.first() == Some("search")
+  const words = parts(args, n => takes_in(args, n)).map(p => p ?> {
+    // A name or a number has no spaces in it.
+    Word { text } => Some(if looks || !text.matches(r"\s") { text } else { "…" })
+    Flag { name, value, joint } => if name == "--json" { None } else { Some(about_flag(name, value, joint)) }
+  })
+  return shortened(words.compact().join(" "), MAX_ARGS)
+}
+fn about_flag(written_as: String, value: String?, joint: String): String {
+  const name = if is_plain(written_as) { written_as } else { "…" }
+  const v = value ?> { Some(v) => v, None => { return name } }
+  if SHOWN.contains(name) || SWITCHES.contains(name) && (v == "true" || v == "false") { return "${name}${joint}${v}" }
+  const key = if ["-f", "-F", "--field", "--raw-field"].contains(name) { v.split_once("=").map(p => p.before).filter(k => is_plain(k)) } else { None }
+  return "${name}${joint}${key.map(k => "${k}=…").or("…")}"
+}
+fn is_plain(s: String): Bool = s.matches(r"\A[A-Za-z0-9_\[\]-]+\z")
+/// `owner/name` of a command (`-R`, `--repo`, or the address `repos/<owner>/<name>/…` of `gh api`).
+fn repo_in_args(args: String[]): String? {
+  const named = parts(args, n => takes_in(args, n)).map(p => p ?> { Flag { name, value } if name == "-R" || name == "--repo" => value, _ => None }).compact().first()
+  if named != None || args.first() != Some("api") { return named }
+  return args.map(a => a.find_match(r"\A/*repos/(?<owner>[A-Za-z0-9._-]+)/(?<name>[A-Za-z0-9._-]+)(?:/|\z)").map(m => "${m.owner}/${m.name}")).compact().first()
+}
+
+test "what the feed hears of a call" {
+  expect about_args(["pr", "create", "-R", "a/b", "--title", "my secret", "--body", "--x", "--head", "fix", "--draft"]) == "pr create -R a/b --title … --body … --head fix --draft"
+  expect about_args(["pr", "list", "-R", "a/b", "--json", "number,title", "--limit", "3"]) == "pr list -R a/b --limit 3"
+  expect about_args(["api", "-X", "POST", "repos/a/b/x", "-f", "body=hello you", "--jq", ".html_url"]) == "api -X POST repos/a/b/x -f body=… --jq …"
+  expect about_args(["pr", "review", "1", "--comment", "--body", "x"]) == "pr review 1 --comment --body …"
+  expect about_args(["api", "-HAuthorization: token x"]) == "api -H…"
+  expect about_args(["search", "prs", "--", "-label:bug in title"]) == "search prs -label:bug in title"
+  expect repo_in_args(["api", "/repos/a/b/pulls"]) == Some("a/b")
+  expect repo_in_args(["api", "repos/{owner}/b"]) == None
+}
+test "what the feed hears of an answer" {
+  expect summary("github::pr::list", { value: [{ n: 1 }, { n: 2 }] }) == "2 pull requests"
+  expect summary("github::repo::list", { value: [] }) == "0 repositories"
+  expect summary("github::pr::merge", { output: "", note: "was already merged" }) == "was already merged"
+  expect summary("github::pr::diff", { diff: "x".repeat(2048), truncated: true }) == "2.0 KB diff, truncated"
+  expect summary("github::exec", { exit_code: 1, stdout: "abc" }) == "exit 1, 3 B out"
+  expect preview("github::pr::checks", { value: [{ name: "a", other: 1 }] }).value.text() == "{\"items\":[{\"name\":\"a\"}],\"total\":1}"
+}

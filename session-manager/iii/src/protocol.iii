@@ -1,0 +1,215 @@
+// What other session-managers use to store their chats in this one (`adapter: bridge`): each function is one step of the
+// store, without the rules of the public ones.
+type Ok_ = { ok: Bool }
+type Entries = { entries: SessionEntry[] }
+type Deleted_ = { deleted: Bool }
+/// One stored attachment as the protocol moves it: metadata plus the bytes as standard base64.
+type StoredAttachment = { meta: AttachmentMeta, data: String }
+/// What the transcript readers need of an entry without its body.
+type StoredEntrySummary = {
+  id: String,
+  parent_id: String??,
+  /// The message's role; `null` for a `kind: "custom"` entry.
+  role: Role??,
+  /// A `kind: "custom"` entry's type; `null` for a message.
+  custom_type: String??,
+  /// Part of an activity run (a function call or its result).
+  run_member: Bool,
+  /// Bytes of the entry as stored; 0 when unknown.
+  size: Int,
+}
+/// An event of a bridged instance.
+type EventEnvelope = {
+  /// The event function the event belongs to (`session::on-created`, ...).
+  function_id: String,
+  /// The event, without the session metadata.
+  payload: Json,
+  /// `SessionMeta.metadata` as of the mutation.
+  session_metadata: Map<String, Json>?,
+  ..
+}
+
+/// Internal store protocol: read one SessionMeta (null when unknown).
+export fn store_get_meta as "store::get-meta"(session_id: String, ..): SessionMeta? metadata { internal: true, trace_hidden: true } throws SessionError = get_meta(session_id)
+/// Internal store protocol: write one SessionMeta.
+export fn store_put_meta as "store::put-meta"(meta: SessionMeta, ..): Ok_ metadata { internal: true, trace_hidden: true } throws SessionError {
+  put_meta(meta)
+  stale(meta.session_id)
+  return { ok: true }
+}
+/// Internal store protocol: delete one SessionMeta.
+export fn store_delete_meta as "store::delete-meta"(session_id: String, ..): Ok_ metadata { internal: true, trace_hidden: true } throws SessionError {
+  delete_meta(session_id)
+  return { ok: true }
+}
+/// Internal store protocol: list every SessionMeta.
+export fn store_list_metas as "store::list-metas"(): { metas: SessionMeta[] } metadata { internal: true, trace_hidden: true } throws SessionError = { metas: all_metas() }
+
+/// Internal store protocol: read one SessionEntry (null when unknown).
+export fn store_get_entry as "store::get-entry"(session_id: String, entry_id: String, ..): SessionEntry? metadata { internal: true, trace_hidden: true } throws SessionError = get_entry(session_id, entry_id)
+/// Internal store protocol: write one SessionEntry.
+export fn store_put_entry as "store::put-entry"(session_id: String, entry: SessionEntry, ..): Ok_ metadata { internal: true, trace_hidden: true } throws SessionError {
+  put_entry(session_id, entry)
+  stale(session_id)
+  return { ok: true }
+}
+/// Internal store protocol: atomically commit one session append.
+export fn store_commit_append as "store::commit-append"(session_id: String, entry: SessionEntry, parent_explicit: Bool, ..): { entry: SessionEntry, meta: SessionMeta, committed: Bool } metadata { internal: true, trace_hidden: true } throws SessionError {
+  const done = commit_append(session_id, entry, parent_explicit)
+  stale(session_id)
+  return { entry: done.entry, meta: done.meta, committed: done.committed }
+}
+/// Internal store protocol: list every entry of a session.
+export fn store_list_entries as "store::list-entries"(session_id: String, ..): Entries metadata { internal: true, trace_hidden: true } throws SessionError =
+  { entries: get_entries(session_id, summaries(session_id).map(s => s.id)) }
+/// Internal store protocol: every entry of a session without its body (id, parent, role, custom type, run membership, stored size).
+export fn store_list_entry_summaries as "store::list-entry-summaries"(session_id: String, ..): {
+  /// Every entry of the session, unordered.
+  summaries: StoredEntrySummary[],
+} metadata { internal: true, trace_hidden: true } throws SessionError = {
+  summaries: summaries(session_id).map(s => {
+    id: s.id, parent_id: nullable(s.parent_id), role: nullable(s.role), custom_type: nullable(s.custom_type), run_member: s.run_member, size: s.size,
+  }),
+}
+/// Internal store protocol: the named entries of a session, in the order asked.
+export fn store_get_entries as "store::get-entries"(
+  session_id: String,
+  /// The entries to read; the reply keeps this order and leaves an unknown id out.
+  entry_ids: String[],
+  ..
+): Entries metadata { internal: true, trace_hidden: true } throws SessionError = { entries: get_entries(session_id, entry_ids) }
+/// Internal store protocol: delete every entry of a session.
+export fn store_delete_entries as "store::delete-entries"(session_id: String, ..): Ok_ metadata { internal: true, trace_hidden: true } throws SessionError {
+  delete_entries(session_id)
+  stale(session_id)
+  return { ok: true }
+}
+
+/// Internal store protocol: read a session's active leaf pointer.
+export fn store_get_active_leaf as "store::get-active-leaf"(session_id: String, ..): {
+  /// `null` when the session has no active leaf.
+  entry_id: String??,
+} metadata { internal: true, trace_hidden: true } throws SessionError = { entry_id: nullable(active_leaf(session_id)) }
+/// Internal store protocol: move a session's active leaf pointer.
+export fn store_set_active_leaf as "store::set-active-leaf"(session_id: String, entry_id: String, ..): Ok_ metadata { internal: true, trace_hidden: true } throws SessionError {
+  set_leaf(session_id, entry_id)
+  return { ok: true }
+}
+/// Internal store protocol: clear a session's active leaf pointer.
+export fn store_delete_active_leaf as "store::delete-active-leaf"(session_id: String, ..): Ok_ metadata { internal: true, trace_hidden: true } throws SessionError {
+  clear_leaf(session_id)
+  return { ok: true }
+}
+
+/// Internal store protocol: write one attachment (metadata + base64 bytes) as it is, its name included.
+export fn store_put_attachment as "store::put-attachment"(
+  meta: AttachmentMeta,
+  /// Standard (padded) base64 of the bytes.
+  data: String,
+  ..
+): Ok_ metadata { internal: true, trace_hidden: true } throws SessionError {
+  put_raw(meta, bytes_in(data, "attachment data"))
+  return { ok: true }
+}
+/// Internal store protocol: read one attachment whole (metadata + base64 bytes; null when unknown), refused when no message carries it.
+export fn store_get_attachment as "store::get-attachment"(session_id: String, attachment_id: String, ..): StoredAttachment? metadata { internal: true, trace_hidden: true } throws SessionError {
+  const found = attachment_meta(session_id, attachment_id)
+  const a = found ?> { Some(a) => a, None => { return None } }
+  if a.size > WHOLE { throw AttachmentTooLarge { why: "attachment ${a.attachment_id} is ${a.size} bytes, more than one message carries (${WHOLE}); read it in pieces with session::store::read-attachment" } }
+  return Some({ meta: a, data: read_whole(session_id, a).base64() })
+}
+/// Internal store protocol: list every attachment's metadata of a session.
+export fn store_list_attachments as "store::list-attachments"(session_id: String, ..): { attachments: AttachmentMeta[] } metadata { internal: true, trace_hidden: true } throws SessionError = { attachments: list_metas_of(session_id) }
+/// Internal store protocol: delete one attachment (deleted: false when unknown).
+export fn store_delete_attachment as "store::delete-attachment"(session_id: String, attachment_id: String, ..): Deleted_ metadata { internal: true, trace_hidden: true } throws SessionError = { deleted: remove_attachment(session_id, attachment_id) }
+/// Internal store protocol: delete every attachment of a session.
+export fn store_delete_attachments as "store::delete-attachments"(session_id: String, ..): Ok_ metadata { internal: true, trace_hidden: true } throws SessionError {
+  remove_attachments(session_id)
+  return { ok: true }
+}
+/// Internal store protocol: store a new attachment (metadata + base64 bytes) under its name or, when a file of the session has it, a numbered one; answers the name.
+export fn store_add_attachment as "store::add-attachment"(
+  meta: AttachmentMeta,
+  /// Standard (padded) base64 of the bytes.
+  data: String,
+  ..
+): {
+  /// The name the attachment got: the one asked for, or a numbered form.
+  name: String,
+} metadata { internal: true, trace_hidden: true } throws SessionError = { name: add_attachment(meta, bytes_in(data, "attachment data")) }
+/// Internal store protocol: read a piece of one attachment (metadata + base64 bytes; null when unknown).
+export fn store_read_attachment as "store::read-attachment"(
+  session_id: String,
+  attachment_id: String,
+  /// The first byte to read.
+  offset: Whole,
+  /// How many bytes to read; fewer come at the end of the file.
+  length: Whole,
+  ..
+): StoredAttachment? metadata { internal: true, trace_hidden: true } throws SessionError {
+  const piece = read_piece(session_id, attachment_id, int(offset), int(length))
+  return piece.map(p => { meta: p.meta, data: p.bytes.base64() })
+}
+/// Internal store protocol: give another session its own copy of an attachment (copied: false when unknown).
+export fn store_copy_attachment as "store::copy-attachment"(session_id: String, attachment_id: String, to_session: String, ..): { copied: Bool } metadata { internal: true, trace_hidden: true } throws SessionError = { copied: copy_attachment(session_id, attachment_id, to_session) }
+
+/// Internal store protocol: open an upload in parts under a name no file of the session has, or find the one its client key opened.
+export fn store_create_upload as "store::create-upload"(upload: StagedUpload, ..): StartedUpload? metadata { internal: true, trace_hidden: true } throws SessionError = Some(stage(upload))
+/// Internal store protocol: list the uploads in parts of a session, or of every session.
+export fn store_list_uploads as "store::list-uploads"(
+  /// Every session's when absent.
+  session_id: String?,
+  ..
+): { uploads: StagedUpload[] } metadata { internal: true, trace_hidden: true } throws SessionError = { uploads: uploads_of(session_id) }
+/// Internal store protocol: add base64 bytes to an upload (null when it is not open).
+export fn store_append_upload as "store::append-upload"(
+  session_id: String,
+  upload_id: String,
+  offset: Whole,
+  /// Standard (padded) base64 of the bytes.
+  data: String,
+  /// Milliseconds since epoch.
+  now: Int,
+  ..
+): AppendedUpload? metadata { internal: true, trace_hidden: true } throws SessionError = append_upload(session_id, upload_id, int(offset), bytes_in(data, "attachment data"), now)
+/// Internal store protocol: make a complete upload an attachment.
+export fn store_finish_upload as "store::finish-upload"(
+  session_id: String,
+  upload_id: String,
+  sha256: String?,
+  /// Milliseconds since epoch.
+  now: Int,
+  ..
+): FinishedUpload metadata { internal: true, trace_hidden: true } throws SessionError = finish(session_id, upload_id, sha256, now)
+/// Internal store protocol: remove an open upload (deleted: false when unknown).
+export fn store_delete_upload as "store::delete-upload"(session_id: String, upload_id: String, ..): Deleted_ metadata { internal: true, trace_hidden: true } throws SessionError = { deleted: delete_upload(session_id, upload_id) }
+
+/// Internal store protocol: the disk space each session takes (log length and attachment files, from a stat; never a replay).
+export fn store_stored_sizes as "store::stored-sizes"(
+  /// At most 500 ids (`session/invalid_request` otherwise).
+  session_ids: String[],
+  ..
+): {
+  /// Every asked id; one the store holds nothing for answers zeros.
+  sizes: Map<String, StoredSize>,
+} metadata { internal: true, trace_hidden: true } throws SessionError {
+  if session_ids.len() > 500 { throw InvalidRequest { why: "session::store::stored-sizes takes at most 500 session ids, got ${session_ids.len()}" } }
+  let sizes: Map<String, StoredSize> = map()
+  for id in session_ids { sizes.set(id, stored_size(id)) }
+  return { sizes }
+}
+/// Internal store protocol: ingest a bridged instance's event envelopes and call this instance's session::on-* event functions and session::store::on-events with them.
+export fn store_publish_events as "store::publish-events"(
+  /// Event envelopes produced by a bridged instance's mutation.
+  events: EventEnvelope[],
+  ..
+): {
+  /// Number of well-formed envelopes accepted and fanned out.
+  published: Int,
+} metadata { internal: true, trace_hidden: true } {
+  let published = 0
+  for e in events {
+    if tell_sent(e.function_id, e.payload, e.session_metadata) { published += 1 } else { log.warn("dropping a malformed event of a bridged instance", { function_id: e.function_id }) }
+  }
+  return { published }
+}

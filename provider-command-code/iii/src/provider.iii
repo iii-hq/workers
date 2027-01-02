@@ -1,0 +1,130 @@
+// Command Code: one key for models of many makers. Claude's are asked in Anthropic's format and all others in OpenAI's.
+
+/// Every machine, unless the environment names some: `api.commandcode.ai:443, gateway.example.com:443`. Where a call goes the
+/// router says with each one, so it is not known here. A proxy of this machine's environment has to be among them too.
+resource Machines = tls(env "PROVIDER_COMMAND_CODE_HOSTS", "*")
+/// The same without TLS, for a gateway on this machine or in its network, and for the way to a proxy.
+resource PlainMachines = tcp(env "PROVIDER_COMMAND_CODE_HOSTS", "*")
+
+const PROVIDER = "command-code"
+const NAME = "Command Code"
+const API = "https://api.commandcode.ai/provider/v1"
+const KEY_NAME = "COMMAND_CODE_API_KEY"
+fn own_key(): String? = env("COMMAND_CODE_API_KEY")
+const MOST_TOKENS = 8192
+
+fn ways(): Ways = {
+  thinks_in: ["reasoning", "reasoning_content"],
+  text_first: false,
+  order: OneOfEach,
+  most_calls: 256,
+  cached_in: ["input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens"],
+  missed_in: [],
+  written_in: [],
+  reasoned_in: ["completion_tokens_details.reasoning_tokens"],
+  wants_something: false,
+  ping_every: 2000,
+  waits_for_ever: false,
+  remembers: true,
+  looks_first: true,
+  secret_stands: true,
+}
+fn own_event(mut a: Answering, e: Json): Frame[]? = if is_claude(a.model) { Some(on_claude(mut a, e)) } else { None }
+fn limit_reached(model: String, status: Int, body: String): Frame? = None
+fn other_try(mut q: Ask, status: Int, body: String): Bool = false
+
+// ── which model, and where it is asked
+
+/// The catalog says `command-code/<id>`, so that no id is the same as one of the maker's own provider.
+const IN_FRONT = "command-code/"
+fn own_id(model: String): String = if model.starts_with(IN_FRONT) { model.slice(IN_FRONT.len(), model.len()) } else { model }
+fn is_claude(model: String): Bool = own_id(model).split("/").last().or("").starts_with("claude-")
+
+fn without_slash(text: String): String = text.trim().replace_match(r"/+$", "")
+/// The address that the routes are under. Somebody can have pasted the one of a route.
+fn base_of(text: String): Url? {
+  const u = url_of(without_slash(text))?
+  const path = without_slash(u.path)
+  const end = ["/chat/completions", "/messages", "/models"].find(e => path.ends_with(e)).or("")
+  return Some(Url { ..u, path: without_slash(path.slice(0, path.len() - end.len())) })
+}
+fn route(base: Url, name: String): Url = { ..base, path: "${base.path}/${name}" }
+
+/// Whether only makers that keep nothing may see what is asked (zero data retention). A word that is neither yes nor no is
+/// refused: taking it for a no would send it to all of them.
+fn wants_zdr(said: String?): Bool throws NoAccess = said.or("").trim() ?> {
+  "" | "0" | "false" | "FALSE" | "False" => false
+  "1" | "true" | "TRUE" | "True" => true
+  value => throw BadZdr { value }
+}
+fn bearer(key: String): Header = { name: "authorization", value: "Bearer ${key}" }
+fn headers_for(a: Access): Header[] {
+  const zdr = wants_zdr(env("CMD_ZDR")) ?> { Ok(z) => z, Err(_) => true }
+  return [bearer(a.secret), { name: "content-type", value: "application/json" }].concat(if zdr { [{ name: "x-cmd-zdr", value: "1" }] } else { [] })
+}
+
+// ── being there
+
+type Declaration = {
+  id: String,
+  display_name: String,
+  credential_env_var: String,
+  defaults: { api_url: String, max_tokens: Int },
+  supports_model_listing: Bool,
+  worker_id: String,
+  icon_svg: String,
+  token: String?,
+}
+fn declaration(): Declaration = {
+  id: PROVIDER,
+  display_name: NAME,
+  credential_env_var: KEY_NAME,
+  defaults: { api_url: API, max_tokens: MOST_TOKENS },
+  supports_model_listing: true,
+  worker_id: "provider-command-code",
+  icon_svg: embed("icon.svg"),
+  token: token(),
+}
+fn start() {
+  spawn declare_and_list()
+}
+
+// ── how it goes wrong
+
+const LONGER_THAN_IT_TAKES = ["context length", "context window", "too many tokens", "maximum context"]
+/// What the error says in its `type` or its `code` counts before the status.
+fn kind_of_error(status: Int?, body: String): ErrorKind {
+  const e = json_of(body).then(j => j.get("error")).or(null)
+  const words_ = [dig_text(e, "type"), dig_text(e, "code")].compact()
+  if has_one(words_, ["authentication_error", "invalid_api_key"]) { return AuthExpired }
+  if has_one(words_, ["rate_limit_error", "rate_limit_exceeded"]) { return RateLimited }
+  if has_one(words_, ["server_error", "api_error", "overloaded_error"]) { return Transient }
+  const refused_ = words_.contains("invalid_request_error")
+  if words_.contains("context_length_exceeded") || refused_ && says_one_of(dig_text(e, "message").or(""), LONGER_THAN_IT_TAKES) { return ContextOverflow }
+  if refused_ || has_one(words_, ["cmd_zdr_no_providers", "upgrade_required"]) { return Permanent }
+  // A 403 is not about the key here.
+  return status ?> {
+    None => Transient
+    Some(401) => AuthExpired
+    Some(413) => ContextOverflow
+    Some(429) => RateLimited
+    Some(s) => if s >= 500 { Transient } else if says_one_of(body, LONGER_THAN_IT_TAKES) { ContextOverflow } else { Permanent }
+  }
+}
+fn has_one(all: String[], of: String[]): Bool = all.any(w => of.contains(w))
+
+test "an error says by its type or its code what it is, and then by the status" {
+  expect kind_of_error(Some(422), "{\"error\":{\"code\":\"cmd_zdr_no_providers\"}}") == Permanent
+  expect kind_of_error(Some(400), "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"over the Context Window\"}}") == ContextOverflow
+  expect kind_of_error(None, "{\"error\":{\"type\":\"overloaded_error\"}}") == Transient
+  expect kind_of_error(Some(401), "") == AuthExpired && kind_of_error(Some(403), "no") == Permanent && kind_of_error(Some(502), "") == Transient
+}
+test "an address of a route is the address above it" {
+  for end in ["", "/", "/messages", "/chat/completions/", "/models"] { expect base_of(" ${API}${end} ").map(b => text(route(b, "messages"))) == Some("${API}/messages") }
+  expect base_of("ftp://a.b") == None && base_of("api.commandcode.ai") == None
+  expect is_claude("command-code/anthropic/claude-x") && is_claude("claude-x") && !is_claude("command-code/gpt-claude-x")
+}
+test "nobody is asked without a clear word on what is kept" {
+  expect !wants_zdr(None) && !wants_zdr(Some(" ")) && !wants_zdr(Some("False")) && wants_zdr(Some(" 1 "))
+  expect wants_zdr(Some("yes")) throws BadZdr
+}

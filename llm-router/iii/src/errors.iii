@@ -1,0 +1,82 @@
+// How a call of the router fails. Each code is a promise to who calls it.
+
+enum RouterError {
+  InvalidRequest "router/invalid_request" { why: String } says "${why}"
+  UnknownProvider "router/unknown_provider" { why: String } says "${why}"
+  NoProviderForModel "router/no_provider_for_model" { why: String } says "${why}"
+  AmbiguousModel "router/ambiguous_model" { why: String } says "${why}"
+  ProviderUnavailable "router/provider_unavailable" { why: String } says "${why}"
+  NoVoiceListing "router/no_voice_listing" { why: String } says "${why}"
+  BadProviderResponse "router/bad_provider_response" { why: String } says "${why}"
+  NotConfigured "router/not_configured" { why: String } says "${why}"
+  NotLocal "router/not_local" { why: String } says "${why}"
+  NoStructuredOutput "router/structured_output_unsupported" { why: String } says "${why}"
+  /// The token is not the one that this provider was given.
+  RegistrationRejected "router/registration_rejected" { why: String } says "${why}"
+  RequestInProgress "router/request_in_progress" { why: String } says "${why}"
+  CapacityExceeded "router/capacity_exceeded" { why: String } says "${why}"
+  StreamSetupFailed "router/stream_setup_failed" { why: String } says "${why}"
+  StreamIdleTimeout "router/stream_idle_timeout" { why: String } says "${why}"
+  StreamIncomplete "router/stream_incomplete" { why: String } says "${why}"
+  StreamTimeout "router/stream_timeout" { why: String } says "${why}"
+  ProviderAuthExpired "router/provider_auth_expired" { why: String } says "${why}"
+  ProviderRateLimited "router/provider_rate_limited" { why: String } says "${why}"
+  ContextOverflow "router/context_overflow" { why: String } says "${why}"
+  ProviderTransient "router/provider_transient" { why: String } says "${why}"
+  ProviderRejected "router/provider_rejected" { why: String } says "${why}"
+  /// Some failures have always had their code in front of the text, and this one for a code. Callers look at the text.
+  Plain "invocation_failed" { why: String } says "${why}"
+  /// What a provider says of itself, with its own code.
+  ProviderInvalid "provider/invalid_request" { why: String } says "${why}"
+  ProviderNotConfigured "provider/not_configured" { why: String } says "${why}"
+  ProviderConfig "provider/config" { why: String } says "${why}"
+  ProviderUpstream "provider/upstream" { why: String } says "${why}"
+  ProviderUpstreamGone "provider/upstream_unavailable" { why: String } says "${why}"
+}
+
+/// A failure with a code that only the running program knows. The language throws the ones that are written in the program, so
+/// any other code goes into the text, as `invocation_failed`.
+fn coded(code: String, why: String): RouterError = code ?> {
+  "router/invalid_request" => InvalidRequest { why }
+  "router/unknown_provider" => UnknownProvider { why }
+  "router/no_provider_for_model" => NoProviderForModel { why }
+  "router/ambiguous_model" => AmbiguousModel { why }
+  "router/provider_unavailable" => ProviderUnavailable { why }
+  "router/no_voice_listing" => NoVoiceListing { why }
+  "router/bad_provider_response" => BadProviderResponse { why }
+  "router/not_configured" => NotConfigured { why }
+  "router/not_local" => NotLocal { why }
+  "router/structured_output_unsupported" => NoStructuredOutput { why }
+  "router/registration_rejected" => RegistrationRejected { why }
+  "router/request_in_progress" => RequestInProgress { why }
+  "router/capacity_exceeded" => CapacityExceeded { why }
+  "router/stream_setup_failed" => StreamSetupFailed { why }
+  "router/stream_idle_timeout" => StreamIdleTimeout { why }
+  "router/stream_incomplete" => StreamIncomplete { why }
+  "router/stream_timeout" => StreamTimeout { why }
+  "router/provider_auth_expired" => ProviderAuthExpired { why }
+  "router/provider_rate_limited" => ProviderRateLimited { why }
+  "router/context_overflow" => ContextOverflow { why }
+  "router/provider_transient" => ProviderTransient { why }
+  "router/provider_rejected" => ProviderRejected { why }
+  "provider/invalid_request" => ProviderInvalid { why }
+  "provider/not_configured" => ProviderNotConfigured { why }
+  "provider/config" => ProviderConfig { why }
+  "provider/upstream" => ProviderUpstream { why }
+  "provider/upstream_unavailable" => ProviderUpstreamGone { why }
+  "invocation_failed" => Plain { why }
+  _ => Plain { why: "${code}: ${why}" }
+}
+
+/// A call that went wrong, kept for later.
+type Failed = { code: String, message: String }
+fn is_missing(code: String): Bool = code.lower() == "function_not_found"
+fn is_timeout(code: String): Bool = code == "TIMEOUT"
+/// It never came to an answer: the connection to the engine was not there, or broke.
+fn is_lost(code: String): Bool = code == "engine_lost" || code == "not_connected"
+/// As the same failure is written inside of another text.
+fn in_words(f: Failed): String =
+  if is_timeout(f.code) { "invocation timed out" } else if is_lost(f.code) { "iii is not connected" } else if f.code == "invocation_failed" { "handler error: ${f.message}" } else { "remote error (${f.code}): ${f.message}" }
+/// It misses a key or a setting, and only somebody who gives it one changes that. Some providers say so with the code, others in
+/// the text.
+fn misses_key(f: Failed): Bool = ["provider/not_configured", "provider/config"].contains(f.code) || f.message.contains("provider/not_configured:") || f.message.contains("provider/config:")

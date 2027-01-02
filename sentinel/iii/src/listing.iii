@@ -1,0 +1,166 @@
+// What the console reads of the groups. One that came back after somebody solved it is the one piece of news in the list, so it is first.
+
+const SPARK_HOURS = 24
+const BRIEF_CHARS = 400
+const OPEN_STATES = [GroupStatus.New, GroupStatus.Investigating, GroupStatus.Diagnosed, GroupStatus.Regressed]
+/// What stands for whichever group needs a person first. An app shows this many choices at most.
+const ANY_GROUP = "any"
+const OPTIONS_MOST = 64
+
+type GroupsWanted = { status: GroupStatus[]?, service_name: String?, since_ms: Int?, search: String?, relevance: Relevance?, with_diagnosis: Bool, offset: Int?, limit: Int? }
+type Filter = { sql: String, params: Json[] }
+fn filter_of(w: GroupsWanted): Filter {
+  let sql = "archived = 0"
+  let params: Json[] = []
+  const statuses = w.status.or(OPEN_STATES)
+  if !statuses.is_empty() {
+    sql = sql + " AND status IN (${holes(statuses.len())})"
+    for s in statuses { params.push(s) }
+  }
+  filled(w.service_name) ?> { Some(s) => { sql = sql + " AND service_name = ?"; params.push(s) }, None => {} }
+  w.since_ms ?> { Some(s) => { sql = sql + " AND last_seen_ms >= ?"; params.push(s) }, None => {} }
+  filled(w.search.map(s => s.trim())) ?> {
+    Some(s) => {
+      sql = sql + " AND (title LIKE ? OR message_sample LIKE ? OR function_id LIKE ? OR service_name LIKE ?)"
+      // `LIKE` takes these for anything; a search for `100%` is to find `100%`.
+      for _ in 0..4 { params.push("%${s.replace("%", "").replace("_", "")}%") }
+    }
+    None => {}
+  }
+  return { sql, params }
+}
+fn list_groups(w: GroupsWanted): GroupsListResponse throws Refusal {
+  const f = filter_of(w)
+  const wanted = relevant_sql()
+  // Both sides are counted by the same filter, so that the page can say what the other one holds.
+  const counts = query("SELECT COUNT(*) AS total, SUM(CASE WHEN ${wanted} THEN 1 ELSE 0 END) AS relevant FROM sentinel_groups WHERE ${f.sql}", f.params).first()
+  const relevant_total = count_in(counts, "relevant")
+  const noise_total = max(count_in(counts, "total") - relevant_total, 0)
+  const side = w.relevance ?> { Some(Relevant) => " AND ${wanted}", Some(Noise) => " AND NOT ${wanted}", None => "" }
+  // The label is stored with its kind first, so noise comes by kind: a run of closed tabs, then a run of wrong arguments.
+  const order = if w.relevance == Some(Noise) { "triage, last_seen_ms DESC" } else { "(status = 'regressed') DESC, COALESCE(regressed_at_ms, 0) DESC, last_seen_ms DESC" }
+  const page: Json[] = [min(w.limit.or(SHOWN), SHOWN_MOST), w.offset.or(0)]
+  const rows = query("SELECT * FROM sentinel_groups WHERE ${f.sql}${side} ORDER BY ${order} LIMIT ? OFFSET ?", f.params.concat(page))
+  const beside = beside_groups(rows.map(r => text_in(r, "id")).compact())?
+  const briefs = if w.with_diagnosis { diagnosis_briefs(rows.map(r => text_in(r, "diagnosis_id")).compact())? } else { map() }
+  return {
+    groups: rows.map(r => { ..summary_row(r, beside), diagnosis: of_group(briefs, r) }),
+    total: w.relevance ?> { Some(Relevant) => relevant_total, Some(Noise) => noise_total, None => relevant_total + noise_total },
+    relevant_total, noise_total,
+  }
+}
+fn of_group<T>(all: Map<String, T>, row: Json): T? = text_in(row, "id").then(id => if all.is_empty() { None } else { all.get(id) })
+
+/// What is read beside the groups of a page, once for all of them: a question for each row took a list of fifty a hundred ways through the
+/// database worker.
+type Beside = { sessions: Map<String, Int>, hours: Map<String, Int[]>, links: Map<String, GroupLink> }
+fn beside_groups(ids: String[]): Beside throws Refusal {
+  let b = Beside { sessions: map(), hours: map(), links: map() }
+  if ids.is_empty() { return b }
+  const named: Json[] = ids.map(i => text_or_null(Some(i)))
+  const from = hour_of(now()) - (SPARK_HOURS - 1) * HOUR
+  for r in query("SELECT group_id, COUNT(*) AS total FROM sentinel_group_sessions WHERE group_id IN (${holes(ids.len())}) GROUP BY group_id", named) { text_in(r, "group_id") ?> { Some(g) => b.sessions.set(g, count_in(Some(r), "total")), None => {} } }
+  for r in query("SELECT group_id, hour_ms, count FROM sentinel_buckets WHERE group_id IN (${holes(ids.len())}) AND hour_ms >= ?", named.concat([from])) {
+    const g = text_in(r, "group_id").or("")
+    const at = (int_in(r, "hour_ms").or(from - HOUR) - from) / HOUR
+    if g != "" { b.hours.set(g, with_hour(if b.hours.is_empty() { QUIET_DAY } else { b.hours.get(g).or(QUIET_DAY) }, at, count_in(Some(r), "count"))) }
+  }
+  for r in query("SELECT * FROM sentinel_links WHERE group_id IN (${holes(ids.len())})", named) {
+    const url = text_in(r, "url") ?> { Some(u) => u, None => { continue } }
+    const title = text_in(r, "title") ?> { Some(t) => t, None => { continue } }
+    text_in(r, "group_id") ?> { Some(g) => b.links.set(g, { url, title, at_ms: int_in(r, "created_ms").or(0) }), None => {} }
+  }
+  return b
+}
+const QUIET_DAY = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+fn with_hour(day: Int[], at: Int, count: Int): Int[] = day.indexed().map(x => if x.index == at { count } else { x.value })
+/// The diagnosis that holds for each group. One that can't be read any more is left out, as if there were none.
+fn diagnosis_briefs(ids: String[]): Map<String, DiagnosisBrief> throws Refusal {
+  let out: Map<String, DiagnosisBrief> = map()
+  if ids.is_empty() { return out }
+  for r in query("SELECT id, group_id, investigation_id, diagnosis, created_ms FROM sentinel_diagnoses WHERE id IN (${holes(ids.len())})", ids.map(i => text_or_null(Some(i)))) {
+    const d: Diagnosis = text_in(r, "diagnosis").then(t => t.json()).then(j => j.read<Diagnosis>()) ?> { Some(d) => d, None => { continue } }
+    text_in(r, "group_id") ?> {
+      Some(g) => out.set(g, { id: text_in(r, "id").or(""), investigation_id: text_in(r, "investigation_id").or(""), created_ms: int_in(r, "created_ms").or(0), summary: cut_to(d.summary, BRIEF_CHARS), category: d.category, confidence: d.confidence, has_fix: d.proposed_fix.is_some(), related_groups: d.related_groups })
+      None => {}
+    }
+  }
+  return out
+}
+/// At most this many characters, the last one an ellipsis when it was cut.
+fn cut_to(t: String, most: Int): String = if t.char_count() <= most { t } else { first_chars(t, most - 1).trim_end() + "…" }
+
+fn source_named(s: String?): ErrorSource = s ?> { Some("log") => Log, Some("harness-turn") => HarnessTurn, Some("report") => Report, _ => Trace }
+fn summary_row(r: Json, beside: Beside): GroupSummary {
+  const status = status_named(text_in(r, "status")).or(New)
+  const count = count_in(Some(r), "occurrence_count")
+  const first_seen_ms = int_in(r, "first_seen_ms").or(0)
+  const last_seen_ms = int_in(r, "last_seen_ms").or(0)
+  const triage = text_in(r, "triage").then(t => t.json()).then(j => j.read<GroupTriage>())
+  return {
+    id: text_in(r, "id").or(""), fingerprint: text_in(r, "fingerprint").or(""), source: source_named(text_in(r, "source")), namespace: text_in(r, "namespace").or(""), service_name: text_in(r, "service_name").or(""),
+    function_id: text_in(r, "function_id"), exception_type: text_in(r, "exception_type"), title: text_in(r, "title").or(""), status, occurrence_count: count, sessions_affected: of_group(beside.sessions, r).or(0),
+    first_seen_ms, last_seen_ms, first_version: text_in(r, "first_version"), last_version: text_in(r, "last_version"), sparkline: of_group(beside.hours, r).or(QUIET_DAY), has_diagnosis: text_in(r, "diagnosis_id").is_some(),
+    ignore_rule: rule_in(r), ignore_baseline: baseline_in(r), regressed_at_ms: int_in(r, "regressed_at_ms"), resolved_at_ms: int_in(r, "resolved_at_ms"), resolved_version: text_in(r, "resolved_version"),
+    resolve_until_version_change: when_true(flag_in(r, "resolve_until_version_change")), triage, relevant: is_relevant(status, triage.map(t => t.kind), count, first_seen_ms, last_seen_ms), link: of_group(beside.links, r),
+  }
+}
+/// Said only when it is so.
+fn when_true(yes: Bool): Bool? = if yes { Some(true) } else { None }
+
+fn group_options(): GroupOptionsResponse throws Refusal {
+  const listed = list_groups({ status: Some(OPEN_STATES.concat([GroupStatus.Ignored])), with_diagnosis: false, limit: Some(OPTIONS_MOST - 1) })?
+  const any = GroupOption { value: ANY_GROUP, label: "The one that needs you first" }
+  return { options: [any].concat(listed.groups.map(g => GroupOption { value: g.id, label: readable(g.title), detail: Some(g.service_name) })) }
+}
+
+fn group_whole(id: String): GroupGetResponse throws Refusal {
+  const row = need_row(id)?
+  const beside = beside_groups([id])?
+  const latest = query("SELECT * FROM sentinel_occurrences WHERE group_id = ? ORDER BY at_ms DESC LIMIT 1", [id]).first().map(r => occurrence_in(r))
+  return {
+    group: summary_row(row, beside), message_sample: text_in(row, "message_sample").or(""), same_as: same_as(id)?, latest_occurrence: latest,
+    // The newest row and not the id on the group: both agree, and the row says where it came from.
+    diagnosis: diagnoses_page(id, 0, 1)?.diagnoses.first(), active_investigation: running_investigation(id)?, latest_investigation: latest_investigation(id)?,
+    trace_available: latest.then(o => o.trace_id).map(t => trace_exists(t)).or(false),
+  }
+}
+fn occurrence_in(r: Json): OccurrenceSummary = {
+  id: text_in(r, "id").or(""), at_ms: int_in(r, "at_ms").or(0), source: source_named(text_in(r, "source")), trace_id: text_in(r, "trace_id"), span_id: text_in(r, "span_id"), session_id: text_in(r, "session_id"),
+  turn_id: text_in(r, "turn_id"), worker_version: text_in(r, "worker_version"), message: text_in(r, "message").or(""), has_evidence: text_in(r, "evidence").is_some(), settled: flag_in(r, "settled"),
+  namespace_ambiguous: flag_in(r, "namespace_ambiguous"),
+}
+fn occurrences_of(group_id: String, offset: Int, limit: Int, most_chars: Int?): OccurrencesListResponse throws Refusal = {
+  total: total_of("SELECT COUNT(*) AS total FROM sentinel_occurrences WHERE group_id = ?", [group_id])?,
+  occurrences: query("SELECT * FROM sentinel_occurrences WHERE group_id = ? ORDER BY at_ms DESC LIMIT ? OFFSET ?", [group_id, limit, offset]).map(r => shortened(occurrence_in(r), most_chars)),
+}
+fn shortened(o: OccurrenceSummary, most: Int?): OccurrenceSummary = most ?> {
+  Some(m) if o.message.char_count() > max(m, 1) => { ..o, message: first_chars(o.message, max(m, 1)), message_cut: Some(true) }
+  _ => o
+}
+fn history_of(group_id: String, offset: Int, limit: Int): GroupHistoryResponse throws Refusal = {
+  total: total_of("SELECT COUNT(*) AS total FROM sentinel_transitions WHERE group_id = ?", [group_id])?,
+  // The id breaks a tie: a decision and the diagnosis that it raced can be of the same millisecond.
+  transitions: query("SELECT * FROM sentinel_transitions WHERE group_id = ? ORDER BY at_ms DESC, id DESC LIMIT ? OFFSET ?", [group_id, limit, offset]).map(r => transition_in(r)),
+}
+fn transition_in(r: Json): GroupTransition {
+  const who = read_actor(text_in(r, "actor").or("unknown"))
+  return {
+    id: text_in(r, "id").or(""), from_status: text_in(r, "from_status").map(s => status_named(Some(s)).or(New)), to_status: status_named(text_in(r, "to_status")).or(New),
+    reason: text_in(r, "reason").then(t => reason_named(t)), actor: who.role, asked_in: filled(who.asked_in), approved_by_person: when_true(who.by_person), at_ms: int_in(r, "at_ms").or(0),
+  }
+}
+fn reason_named(t: String): GroupChangeReason? { const j: Json = t; return j.read<GroupChangeReason>() }
+fn evidence_of(id: String, with_message: Bool): EvidenceGetResponse throws Refusal {
+  const r = query("SELECT evidence, message FROM sentinel_occurrences WHERE id = ?", [id]).first() ?> { Some(r) => r, None => throw NotFound { what: "occurrence ${id}" } }
+  const evidence = text_in(r, "evidence").then(e => read_bundle(e))
+  return { evidence, pruned: evidence.is_none(), message: if with_message { Some(text_in(r, "message").or("")) } else { None } }
+}
+
+test "a search finds what it says, in the open groups" {
+  const f = filter_of({ search: Some(" 100%_ "), with_diagnosis: false })
+  expect f.sql.starts_with("archived = 0 AND status IN (?, ?, ?, ?) AND (title LIKE ?") && f.params.len() == 8 && f.params.last() == Some("%100%")
+  expect filter_of({ status: Some([]), with_diagnosis: false }).sql == "archived = 0"
+  expect with_hour(QUIET_DAY, 23, 4).sum() == 4 && with_hour(QUIET_DAY, -1, 4).sum() == 0 && QUIET_DAY.len() == SPARK_HOURS
+  expect cut_to("abcdef", 4) == "abc…" && cut_to("abcd", 4) == "abcd"
+}

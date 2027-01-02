@@ -1,0 +1,214 @@
+// Speech to text with Saaras, and text to speech with Bulbul. Their routes are at the root of the machine that has the chats,
+// and not under its `/v1`.
+
+const MOST_RECORDING = 52428800
+const WRITE_PATIENCE = 280000
+const SPEAK_PATIENCE = 110000
+/// Words further apart than this, in seconds, start a new segment.
+const GAP = 0.8
+
+type Segment = { text: String, start_secs: Float?, end_secs: Float? }
+type Transcript = {
+  model: String,
+  text: String,
+  /// Sentences, cut at punctuation or a pause, with word timings.
+  segments: Segment[]?,
+  /// Language Saaras detected or was told, as `hi-IN`.
+  language: String?,
+  duration_secs: Float?,
+}
+type Times_ = { words: String[]?, start_time_seconds: Float[]?, end_time_seconds: Float[]?, .. }
+type WireTranscript = { transcript: String?, language_code: String?, timestamps: Times_?, .. }
+
+/// Speech to text on Sarvam Saaras behind router::transcribe: base64 audio in, text with timed segments and the detected language out; 22 Indian languages and English.
+export fn transcribe(
+  /// Speech-to-text model id; `saaras:v3` when omitted.
+  model: String?,
+  /// The audio, base64. WAV, MP3, AAC, OGG, OPUS, FLAC, M4A, WebM.
+  audio_base64: String,
+  /// MIME type of the audio; `audio/wav` when omitted.
+  mime: String?,
+  /// Language hint (`hi`, `hi-IN`, ...); detected when omitted.
+  language: String?,
+  /// Accepted for the shared contract; Saaras takes no prompt.
+  prompt: String?,
+  ..
+): Transcript metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+  const sound = recording(audio_base64)?
+  const with_ = model.filter(m => m.trim() != "").or("saaras:v3")
+  const a = key_for_speech()?
+  const kind = mime.or("audio/wav")
+  const plain = kind.before(";").trim()
+  if !plain.matches(r"^[!#$&^_.+A-Za-z0-9-]+/[!#$&^_.+A-Za-z0-9-]+$") { throw invalid("mime `${kind}`: it is none") }
+  let form = [Part { name: "file", data: sound, file: Some("audio.${extension_for(plain)}"), kind: Some(plain) }, said_as("model", with_), said_as("with_timestamps", "true")]
+  if with_.starts_with("saaras") { form.push(said_as("mode", "transcribe")) }
+  language_code(language) ?> { Some(l) => { form.push(said_as("language_code", l)) }, None => {} }
+  const mark = uuid().replace("-", "")
+  const reply = spoken_to(a, "/speech-to-text", "multipart/form-data; boundary=${mark}", form_of(form, mark), WRITE_PATIENCE)?
+  const wire = reply.read<WireTranscript>() ?> { Some(t) => t, None => throw NotDone { why: "provider/bad_response: ${reply.misread<WireTranscript>().or("")}" } }
+  const times = wire.timestamps.or({})
+  const segments = segments_of(times)
+  return { model: with_, text: wire.transcript.or("").trim(), segments: if segments.is_empty() { None } else { Some(segments) }, language: wire.language_code, duration_secs: times.end_time_seconds.or([]).max() }
+}
+fn invalid(why: String): Refusal = NotDone { why: "provider/invalid_input: ${why}" }
+fn recording(audio_base64: String): Bytes throws Refusal {
+  const encoded = audio_base64.trim()
+  if encoded.len() > MOST_RECORDING / 3 * 4 + 4 { throw invalid("audio_base64 is ${encoded.len()} characters, more than a ${MOST_RECORDING}-byte file encodes to") }
+  const sound = encoded.from_base64() ?> { Some(b) => b, None => throw invalid("audio_base64 is not base64") }
+  if sound.len() == 0 { throw invalid("audio is empty") }
+  if sound.len() > MOST_RECORDING { throw invalid("audio is ${sound.len()} bytes, over the ${MOST_RECORDING}-byte limit") }
+  return sound
+}
+fn extension_for(mime: String): String = mime ?> {
+  "audio/mpeg" | "audio/mp3" => "mp3"
+  "audio/webm" | "video/webm" => "webm"
+  "audio/ogg" | "audio/opus" => "ogg"
+  "audio/flac" | "audio/x-flac" => "flac"
+  "audio/mp4" | "audio/m4a" | "audio/x-m4a" => "m4a"
+  "audio/aac" => "aac"
+  _ => "wav"
+}
+/// Sarvam's name of a language: `hi` is `hi-IN`, and Odia is `od` here. None when it does not know it: then Saaras finds it out.
+fn language_code(hint: String?): String? {
+  const base = hint.or("").trim().lower().split_match("[-_]")[0]
+  const code = if base == "or" { "od" } else { base }
+  return if HEARD.contains("${code}-IN") { Some("${code}-IN") } else { None }
+}
+/// Sentences: cut at the end of one, or at a pause.
+fn segments_of(t: Times_): Segment[] {
+  const starts = t.start_time_seconds.or([])
+  const ends = t.end_time_seconds.or([])
+  let out: Segment[] = []
+  let ended = true
+  for w in t.words.or([]).indexed() {
+    const text = w.value.trim()
+    if text == "" { continue }
+    const start_secs = starts.get(w.index)
+    const before = out.last().filter(_ => !ended)
+    const paused = before.then(b => b.end_secs).then(e => start_secs.map(s => s - e > GAP)).or(false)
+    before.filter(_ => !paused) ?> {
+      Some(b) => { out[out.len() - 1] = { text: "${b.text} ${text}", start_secs: if b.start_secs != None { b.start_secs } else { start_secs }, end_secs: if ends.get(w.index) != None { ends.get(w.index) } else { b.end_secs } } }
+      None => { out.push({ text, start_secs, end_secs: ends.get(w.index) }) }
+    }
+    ended = text.matches("[.?!।॥]$")
+  }
+  return out
+}
+
+type WireSpeech = { audios: String[]?, .. }
+type Spoken = {
+  model: String,
+  audio_base64: String,
+  mime: String,
+  /// The speaker used.
+  voice: String,
+}
+/// Text to speech on Sarvam Bulbul behind router::speak: text, a speaker name and a language in, base64 audio out (mp3, wav, pcm16, opus).
+export fn speak(
+  /// Text-to-speech model id; `bulbul:v3` when omitted.
+  model: String?,
+  /// Text to speak, up to 2500 characters. Write Indic words in their own script for natural speech.
+  text: String,
+  /// Speaker name (`shubh`, `shreya`, `manan`, `ishita`, ...; the v2 voices `anushka`, `abhilash`, ... only with `bulbul:v2`).
+  voice: String?,
+  /// `mp3` (default), `wav`, `pcm16`, `opus`.
+  format: String?,
+  /// Language of the text (`hi`, `hi-IN`, ...); English when omitted.
+  language: String?,
+  /// Speaking-rate multiplier, 0.5 to 2.0; 1.0 is the voice's own pace.
+  speed: Float?,
+  ..
+): Spoken metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+  const words_ = text.trim()
+  if words_ == "" { throw invalid("text is empty") }
+  const with_ = model.filter(m => m.trim() != "").or("bulbul:v3")
+  const speaker = voice.map(v => v.trim()).filter(v => v != "").or(if with_.starts_with("bulbul:v2") { "anushka" } else { "shubh" })
+  const c = codec(format)?
+  const a = key_for_speech()?
+  const body: Json = SpeechAsk { text: words_, target_language_code: language_code(language).or("en-IN"), speaker, model: with_, speech_sample_rate: c.rate, output_audio_codec: c.name, pace: speed }
+  const reply = spoken_to(a, "/text-to-speech", "application/json", body.text().bytes(), SPEAK_PATIENCE)?
+  const wire = reply.read<WireSpeech>() ?> { Some(w) => w, None => throw NotDone { why: "provider/bad_response: ${reply.misread<WireSpeech>().or("")}" } }
+  const audio = wire.audios.or([]).find(s => s != "") ?> { Some(s) => s, None => throw NotDone { why: "provider/bad_response: no audio in the reply" } }
+  return { model: with_, audio_base64: audio, mime: c.mime, voice: speaker }
+}
+type SpeechAsk = { text: String, target_language_code: String, speaker: String, model: String, speech_sample_rate: Int, output_audio_codec: String, pace: Float? }
+type Codec = { name: String, rate: Int, mime: String }
+fn codec(format: String?): Codec throws Refusal = format.map(f => f.trim()).filter(f => f != "").or("mp3") ?> {
+  "mp3" => { name: "mp3", rate: 24000, mime: "audio/mpeg" }
+  "wav" => { name: "wav", rate: 24000, mime: "audio/wav" }
+  "pcm16" | "pcm" => { name: "linear16", rate: 16000, mime: "audio/pcm" }
+  "opus" => { name: "opus", rate: 24000, mime: "audio/ogg" }
+  other => throw invalid("format `${other}` is not one of mp3, wav, pcm16, opus")
+}
+
+// ── the line to Sarvam
+
+fn key_for_speech(): Access throws Refusal = access(resolved()?, None) ?> {
+  Ok(a) => a
+  Err(NotConfigured) => throw NotDone { why: "provider/not_configured: no api_key in the llm-router entry for sarvam (set SARVAM_API_KEY or paste the key in Settings)" }
+  Err(e) => throw NotDone { why: "provider/config: ${e.message}" }
+}
+fn at_root(u: Url, path: String): Url = Url { ..u, path }
+fn spoken_to(a: Access, path: String, kind: String, body: Bytes, within: Int): Json throws Refusal {
+  const url = at_root(a.url, path)
+  const said = send_bytes(url, [own_header(a), { name: "content-type", value: kind }], body, uptime() + within) ?> { Ok(s) => s, Err(e) => throw NotDone { why: "provider/upstream: ${e.message}" } }
+  if !is_good(said.head) { throw speech_refused(said.head.status, said.body) }
+  return json_of(said.body) ?> { Some(j) => j, None => throw NotDone { why: "provider/bad_response: it is not JSON" } }
+}
+fn speech_refused(code: Int, body: String): Refusal {
+  const j = json_of(body).or(null)
+  const detail = ["error.message", "detail", "message"].map(p => dig(j, p)).compact().first().then(d => d.string()).or(start_of(body, 300))
+  const name = code ?> {
+    401 | 403 => "auth_expired"
+    402 => "quota_exceeded"
+    400 | 422 => "invalid_input"
+    429 => "rate_limited"
+    _ => if code >= 500 { "upstream_transient" } else { "upstream_status" }
+  }
+  return NotDone { why: "provider/${name}: HTTP ${code}: ${detail}" }
+}
+/// As `ask` of `http.iii`, for a body that is no text.
+fn send_bytes(url: Url, headers: Header[], body: Bytes, until: Int): { head: Head, body: String } throws NetError | HttpError {
+  const to = connection_to(url)
+  return on_line(to.c, to.place, to.proxied, { method: "POST", url, headers, body: "" }, body, until) ?> { Ok(a) => a, Err(e) => { to.c.close(); throw e } }
+}
+fn on_line(c: Connection, place: String, proxied: Bool, r: Request, body: Bytes, until: Int): { head: Head, body: String } throws NetError | HttpError {
+  // `send_to` writes the length of its own body, which is a text. This one goes out in pieces with their sizes.
+  for h in r.headers { if h.value.matches("[\\x00-\\x08\\x0a-\\x1f\\x7f]") { throw BadHeader { name: h.name } } }
+  const lines = ["POST ${if proxied { text(r.url) } else { r.url.path }} HTTP/1.1", "host: ${authority(r.url)}", "accept: */*", "content-length: ${body.len()}"].concat(r.headers.map(h => "${h.name}: ${h.value}"))
+  c.write("${lines.join("\r\n")}\r\n\r\n".bytes().concat(body))
+  let a = begun(c, place, max(until - uptime(), 0))
+  const head = a.head
+  return { head, body: rest_of(mut a, until) }
+}
+type Part = { name: String, data: Bytes, file: String?, kind: String? }
+fn said_as(name: String, value: String): Part = { name, data: value.bytes() }
+fn form_of(parts: Part[], mark: String): Bytes {
+  let all: Bytes[] = []
+  for p in parts {
+    const file = p.file.map(f => "; filename=\"${f}\"").or("")
+    const kind = p.kind.map(k => "\r\nContent-Type: ${k}").or("")
+    all.push("--${mark}\r\nContent-Disposition: form-data; name=\"${p.name}\"${file}${kind}\r\n\r\n".bytes())
+    all.push(p.data)
+    all.push("\r\n".bytes())
+  }
+  all.push("--${mark}--\r\n".bytes())
+  return joined(all)
+}
+
+test "a hint becomes Sarvam's name of the language" {
+  expect ["hi", "hi-IN", "en-US", "or", "sat"].map(h => language_code(Some(h))).compact() == ["hi-IN", "hi-IN", "en-IN", "od-IN", "sat-IN"]
+  expect [Some("fr"), Some("unknown"), Some(" "), None].all(h => language_code(h) == None)
+}
+test "words become sentences at their end and at a pause" {
+  const t = Times_ { words: ["नमस्ते", "दुनिया।", "How", "are", "you?", "Late", "but", " ", "here"], start_time_seconds: [0.0, 0.5, 1.2, 1.5, 1.8, 4.0, 6.0], end_time_seconds: [0.4, 0.9, 1.4, 1.7, 2.1, 4.4, 6.2] }
+  const s = segments_of(t)
+  expect s.map(x => x.text) == ["नमस्ते दुनिया।", "How are you?", "Late", "but here"]
+  expect s[0].end_secs == Some(0.9) && s[2].start_secs == Some(4.0) && s[3].end_secs == Some(6.2)
+}
+test "speech is beside the chats, and its errors have their own names" {
+  expect text(at_root(url_of("https://api.in.sarvam.ai/v1/chat/completions")?, "/text-to-speech")) == "https://api.in.sarvam.ai/text-to-speech"
+  expect speech_refused(402, "{\"detail\":\"no credits\"}") == NotDone { why: "provider/quota_exceeded: HTTP 402: no credits" }
+  expect codec(Some("aiff")) throws NotDone
+  expect codec(None)?.rate == 24000
+}

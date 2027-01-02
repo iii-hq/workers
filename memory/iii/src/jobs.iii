@@ -1,0 +1,111 @@
+// The end of a turn becomes one job in the queue of this worker, which the worker runs itself. Without a queue it runs at once.
+
+const QUEUE = "memory-extraction"
+type Ended = { session_id: String?, turn_id: String?, parent: Json?, parent_session_id: String?, .. }
+
+/// Internal: target of the harness::on-turn-completed observer — enqueues one durable extraction job (a single router::complete call) for the finished turn; inline fallback without a queue. A direct call is refused.
+export fn turn_completed as "on-turn-completed"(
+  output: Ended?,
+  ..
+): AckResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true }
+{
+  need_delivery("memory::on-turn-completed")
+  turn_ended(output.or({ session_id: None, turn_id: None, parent: None, parent_session_id: None }))
+  return { ok: true }
+}
+harness::on-turn-completed ~> memory::on-turn-completed
+
+/// Nobody saw the turn here, or it ran without memory, or in this bank.
+enum TurnScope { Unseen, Without, In { scope: Scope } }
+fn turn_ended(e: Ended) {
+  const c = capture_settings()
+  const noted = e.turn_id.then(t => taken_turn(t))
+  const session = e.session_id.filter(s => s != "") ?> { Some(s) => s, None => { return } }
+  if is_sub_agent(e.parent, e.parent_session_id) { return }
+  const end = e.turn_id ?> { Some(t) => end_of_turn(session, t), None => { entry: None, scope: None } }
+  // After a restart: the bank that the hook noted on the reply.
+  const scope = noted ?> { Some(s) => s, None => end.scope ?> { Some(s) => In { scope: s }, None => Unseen } }
+  const job = job_for(session, e.turn_id, if c.extraction_enabled { scope } else { Without }, end.entry) ?> { Some(j) => j, None => { return } }
+  const failed = queued(job, "memx-${e.turn_id.or("t${now()}")}", 5000) ?> { Ok(_) => None, Err(x) => Some(x.message) }
+  const why = failed ?> { Some(w) => w, None => { QueueDown.delete(""); return } }
+  if QueueDown.get("").is_none() { log.warn("extraction job not queued; extracting inline", { error: why }) } else { log.debug("extraction job not queued; extracting inline", { error: why }) }
+  QueueDown.set("", true)
+  release_job(job) ?> { Ok(_) => {}, Err(_) => {} }
+  spawn run_inline(job)
+}
+resource QueueDown = memory<Bool>() aside
+fn taken_turn(turn_id: String): TurnScope? {
+  const t = TurnBanks.get(turn_id)
+  TurnBanks.delete(turn_id)
+  return t.map(x => x.scope ?> { Some(s) => In { scope: s }, None => Without })
+}
+/// A failed turn too, or the next one would read it into its own bank. One that ran without memory only takes the cursor past itself, and for that its end must be known.
+fn job_for(session: String, turn_id: String?, scope: TurnScope, until: String?): Job? {
+  const job: Job = { session_id: session, turn_id, bank: None, derived: None, agent: None, skip: None, until }
+  return scope ?> {
+    Unseen => Some(job)
+    Without => if until.is_some() { Some(Job { ..job, skip: Some(true) }) } else { None }
+    In { scope } => Some(Job { ..job, bank: Some(scope.bank), derived: flag(scope.derived), agent: scope.agent })
+  }
+}
+/// The queue gives a message with the same receipt once. It runs the job in `default` unless the job names another place.
+type Queued = { queue: String, function_id: String, data: Job, messageReceiptId: String, namespace: String? }
+fn queued(job: Job, receipt: String, timeout: Int) throws PassStop | MemoryError {
+  hold_job(job)
+  call("engine::queue::enqueue", message_for(job, receipt)) with { timeout, namespace: own_space() } ?> { Ok(_) => {}, Err(e) => throw Stop { why: words_of(e.code, e.message) } }
+}
+fn message_for(job: Job, receipt: String): Queued = { queue: QUEUE, function_id: "memory::extract-job", data: job, messageReceiptId: receipt, namespace: if own_space() == "default" { None } else { Some(own_space()) } }
+
+/// Internal: target of the queue::on-message observer on the memory-extraction topic and of the memory-extraction function queue — runs one extraction job; errors propagate so the queue retries and dead-letters instead of losing the pass. A job this worker did not queue is refused, whoever calls it.
+export fn extract_job as "extract-job"(
+  session_id: String,
+  /// The turn that queued the job. Absent on jobs queued before it existed.
+  turn_id: String?,
+  /// The bank the turn was injected with. Absent: resolved when the job runs (the worker never saw the turn, or the job predates this).
+  bank: String?,
+  /// The turn's directory chose `bank`: `default_bank` is read under it (`scope::Resolved::layer`).
+  derived: Bool = false,
+  /// The session's agent profile, its bank read under `bank` (`scope::Resolved::agent`).
+  agent: String?,
+  /// The turn ran without memory (an invalid or deleted bank): the job only steps the cursor past it.
+  skip: Bool = false,
+  /// The turn's last user/assistant entry: the pass reads no further.
+  until: String?,
+  ..
+): AckResponse throws MemoryError | PassStop
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true }
+{
+  const job: Job = { session_id, turn_id, bank, derived: flag(derived), agent, skip: flag(skip), until }
+  if !holds_job(job) {
+    log.warn("extraction job refused: not one this worker queued", { session_id })
+    throw Forbidden { why: "`memory::extract-job` runs only an extraction job this worker queued" }
+  }
+  try_run(job)
+  release_job(job)
+  return { ok: true }
+}
+queue::on-message { topic: "memory-extraction", max_retries: 3, backoff_ms: 2000 } ~> memory::extract-job
+
+/// A queue that is not defined takes nothing, and its worker may start after this one.
+fn define_queue() {
+  while true {
+    const done = call("queue::define", { queue: QUEUE, config: {} }) with { timeout: 5000 } ?> { Ok(_) => true, Err(_) => false }
+    if done { log.info("memory extraction queue defined"); return }
+    sleep(15.seconds())
+  }
+}
+
+test "the job of a turn" {
+  const s: Scope = { bank: "b", derived: true, agent: Some("a") }
+  const job = job_for("s", Some("t"), In { scope: s }, Some("e"))?
+  expect job.bank == Some("b") && job.derived == Some(true) && job.skip == None
+  expect job_for("s", Some("t"), Without, None) == None && job_for("s", Some("t"), Without, Some("e"))?.skip == Some(true)
+  expect job_for("s", None, Unseen, None)?.bank == None
+  expect extract_job("s", Some("t"), None, false, None, false, None) throws Forbidden
+  const sent: Json = message_for(job_for("s", Some("t"), In { scope: named_scope("main") }, Some("2"))?, "memx-t")
+  expect sent == { queue: "memory-extraction", function_id: "memory::extract-job", data: { session_id: "s", turn_id: "t", bank: "main", until: "2" }, messageReceiptId: "memx-t" }
+  expect turn_completed(None) throws Forbidden
+}

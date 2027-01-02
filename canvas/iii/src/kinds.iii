@@ -1,0 +1,93 @@
+// What bytes are, told by the bytes.
+
+/// A still screen, or the picture of one.
+type PictureKind = { mime: String, ext: String, width: Int, height: Int }
+fn big(b: Bytes, at: Int, n: Int): Int = (0..n).fold(0, (sum, i) => sum * 256 + b.at(at + i))
+fn little(b: Bytes, at: Int, n: Int): Int = (0..n).fold(0, (sum, i) => sum * 256 + b.at(at + n - 1 - i))
+/// None for what is no picture that every device can show. One that promises more than any screen shows is none.
+fn picture_of(b: Bytes): PictureKind? = sized_picture(b).filter(p => p.width > 0 && p.height > 0 && p.width * p.height <= 100000000)
+fn sized_picture(b: Bytes): PictureKind? {
+  if b.len() >= 24 && b.slice(0, 8).hex() == "89504e470d0a1a0a" { return Some(PictureKind { mime: "image/png", ext: "png", width: big(b, 16, 4), height: big(b, 20, 4) }) }
+  const start = b.slice(0, min(6, b.len())).text().or("")
+  if b.len() >= 10 && (start == "GIF87a" || start == "GIF89a") { return Some(PictureKind { mime: "image/gif", ext: "gif", width: little(b, 6, 2), height: little(b, 8, 2) }) }
+  if b.len() >= 30 && b.slice(0, 4).text() == Some("RIFF") && b.slice(8, 12).text() == Some("WEBP") { return webp(b) }
+  if b.len() >= 4 && b.slice(0, 3).hex() == "ffd8ff" { return jpeg(b) }
+  return None
+}
+fn webp(b: Bytes): PictureKind? {
+  const sizes = b.slice(12, 16).text().or("") ?> {
+    "VP8X" => [little(b, 24, 3) + 1, little(b, 27, 3) + 1]
+    "VP8L" => {
+      const bits = little(b, 21, 4)
+      return Some(PictureKind { mime: "image/webp", ext: "webp", width: bits % 16384 + 1, height: (bits >> 14) % 16384 + 1 })
+    }
+    "VP8 " => [little(b, 26, 2) % 16384, little(b, 28, 2) % 16384]
+    _ => { return None }
+  }
+  return Some(PictureKind { mime: "image/webp", ext: "webp", width: sizes[0], height: sizes[1] })
+}
+/// The size stands in the part of the file that says how it is pressed.
+fn jpeg(b: Bytes): PictureKind? {
+  let at = 2
+  while at + 9 < b.len() {
+    if b.at(at) != 255 {
+      at += 1
+      continue
+    }
+    const mark = b.at(at + 1)
+    if mark == 255 {
+      at += 1
+      continue
+    }
+    if mark >= 192 && mark <= 207 && mark != 196 && mark != 200 && mark != 204 { return Some(PictureKind { mime: "image/jpeg", ext: "jpg", width: big(b, at + 7, 2), height: big(b, at + 5, 2) }) }
+    at += 2 + (if mark == 1 || mark >= 208 && mark <= 217 { 0 } else { big(b, at + 2, 2) })
+  }
+  return None
+}
+
+/// What a page can begin with. Any other XML may be somebody's settings, and is not taken for a page.
+const FIRST = ["html", "head", "body", "meta", "link", "title", "style", "script", "base", "template", "main", "div", "section", "header", "footer", "article", "aside", "nav", "p", "h1", "h2", "h3", "h4", "h5", "h6", "span", "a", "b", "strong", "em", "ul", "ol", "dl", "table", "form", "label", "input", "button", "img", "picture", "figure", "video", "canvas", "svg", "details", "dialog", "fieldset", "center"]
+fn is_page(text: String): Bool {
+  if text.contains("\u{0}") { return false }
+  const m = text.find_match(r"^\x{feff}*\s*(?:<!--[\s\S]*?-->\s*)*<(![Dd][Oo][Cc][Tt][Yy][Pp][Ee]\s*[Hh][Tt][Mm][Ll]|[A-Za-z0-9]+)") ?> { Some(m) => m.text, None => { return false } }
+  const name = m.slice(m.last_index_of("<").or(0) + 1, m.len()).lower()
+  return name.starts_with("!doctype") || FIRST.contains(name)
+}
+/// How a file is called in a `data:` address, by its name. What the bytes of a picture say wins.
+fn mime_of(ext: String, b: Bytes): String {
+  const p = picture_of(b)
+  if p != None { return p.map(x => x.mime).or("") }
+  return ext ?> {
+    "svg" => "image/svg+xml"
+    "avif" => "image/avif"
+    "ico" => "image/x-icon"
+    "woff2" => "font/woff2"
+    "woff" => "font/woff"
+    "ttf" => "font/ttf"
+    "otf" => "font/otf"
+    "css" => "text/css"
+    "js" | "mjs" => "text/javascript"
+    "json" => "application/json"
+    "mp4" | "m4v" => "video/mp4"
+    "webm" => "video/webm"
+    "mov" => "video/quicktime"
+    "mp3" => "audio/mpeg"
+    "m4a" => "audio/mp4"
+    "ogg" | "oga" => "audio/ogg"
+    "wav" => "audio/wav"
+    "vtt" => "text/vtt"
+    _ => "application/octet-stream"
+  }
+}
+
+fn png_of(width: Int, height: Int): Bytes = "89504e470d0a1a0a0000000d49484452${width.text(16).pad_start(8, "0")}${height.text(16).pad_start(8, "0")}0806000000".from_hex().or("".bytes())
+test "a picture is told by its bytes" {
+  expect picture_of(png_of(780, 1688)) == Some(PictureKind { mime: "image/png", ext: "png", width: 780, height: 1688 })
+  expect picture_of(png_of(100000, 100000)) == None
+  expect picture_of("<svg>".bytes()) == None
+  expect mime_of("svg", "<svg/>".bytes()) == "image/svg+xml"
+}
+test "a page is told from any other text" {
+  for page in ["<!DOCTYPE html><p>x", "\u{feff} <html>", "<!-- cart --><div>x</div>"] { expect is_page(page) }
+  for other in ["", "root:x:0:0", "{\"html\":\"<div>\"}", "<?xml version='1.0'?><key/>", "<<<", "<settings><p>x</p></settings>", "<!DOCTYPE plist><dict>", "<!-- never closed <div>"] { expect !is_page(other) }
+}

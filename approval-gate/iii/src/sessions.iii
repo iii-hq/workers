@@ -1,0 +1,177 @@
+// What a session has decided: `approval_settings/<session>` in State. It is written with the first change, from the
+// deployment's settings of that moment, and from then on it is what counts.
+
+const SETTINGS = "approval_settings"
+
+enum GrantedBy {
+  UserClick "user_click"
+  /// Copied from deployment auto-scoped allow rules on first mutation.
+  FromSeed "seed"
+}
+type AlwaysAllowEntry = {
+  /// Engine namespace the grant covers. Absent on grants stored before namespaces: those cover only the call's implicit namespace.
+  namespace: String?,
+  function_id: String,
+  /// ms epoch
+  granted_at: Int,
+  granted_by: GrantedBy,
+}
+/// The stored per-session record (scope `approval_settings`). Reads compute the effective settings from configuration defaults when no record exists — see settings.rs.
+type ApprovalSettings = {
+  mode: Mode,
+  /// Consulted only in auto mode.
+  always_allow: AlwaysAllowEntry[],
+  /// Consulted in every mode — remembered human decisions.
+  approved_always: AlwaysAllowEntry[],
+  /// The session's own limits do the asking (`approval::let-through`): a call nothing else decided on runs, in every mode, while the harness says the session has them. Absent while false.
+  limits_ask: Bool?,
+  /// ms epoch
+  mode_set_at: Int,
+}
+type SettingsResponse = { settings: ApprovalSettings }
+
+fn settings_in(v: Json): ApprovalSettings? {
+  if !is_object(v) { return None }
+  const s: ApprovalSettings? = v.over({ mode: "manual", always_allow: [], approved_always: [], mode_set_at: 0 }).read()
+  if s == None { log.warn("unparseable approval_settings record; treating as absent") }
+  return s
+}
+fn seeded(c: Config, at: Int): ApprovalSettings = ApprovalSettings {
+  mode: c.default_mode,
+  always_allow: trusted_in_auto(c).map(p => { const s = split_namespace(p); return AlwaysAllowEntry { namespace: s.namespace, function_id: s.id, granted_at: at, granted_by: FromSeed } }),
+  approved_always: [],
+  mode_set_at: 0,
+}
+/// For a decision: without State it is made with the deployment's settings, which never allow more than it chose.
+fn effective(c: Config, session_id: String): ApprovalSettings {
+  const stored = state_get(SETTINGS, session_id) ?> { Ok(v) => settings_in(v), Err(e) => { log.warn("settings read failed; using defaults", { session_id, error: e.message }); return seeded(c, 0) } }
+  return stored.or_else(() => seeded(c, 0))
+}
+/// For a change: what can not be read must not be written over.
+fn stored_settings(session_id: String): ApprovalSettings? throws GateError = state_get(SETTINGS, session_id) ?> { Ok(v) => settings_in(v), Err(e) => throw StateUnavailable { why: "settings read failed: ${e.message}" } }
+
+/// What is there, or the defaults of now. The caller has the turn of this session.
+fn to_change(session_id: String): ApprovalSettings throws GateError = stored_settings(session_id)?.or_else(() => seeded(in_use(), now()))
+fn keep(session_id: String, s: ApprovalSettings): SettingsResponse throws GateError {
+  state_set(SETTINGS, session_id, s) ?> { Ok(_) => {}, Err(e) => throw StateUnavailable { why: "settings write failed: ${e.message}" } }
+  return { settings: s }
+}
+fn clear_stored(session_id: String): Bool throws GateError {
+  check_id("session_id", session_id)?
+  return state_delete(SETTINGS, session_id) ?> { Ok(old) => old != null, Err(e) => throw StateUnavailable { why: "settings delete failed: ${e.message}" } }
+}
+fn turn_of(session_id: String): String = "settings ${session_id}"
+
+/// An empty namespace is no namespace left out: that would grant more than somebody meant.
+fn check_namespace(namespace: String?): Unit throws GateError { if namespace.map(n => n.trim() == "").or(false) { throw InvalidPayload { why: "namespace must be a non-empty string" } } }
+fn check_function(id: String): Unit throws GateError { if id == "" { throw InvalidPayload { why: "function_id must be a non-empty string" } } }
+fn is_for(e: AlwaysAllowEntry, namespace: String?, id: String): Bool = e.namespace == namespace && e.function_id == id
+fn with_grant(all: AlwaysAllowEntry[], namespace: String?, id: String): AlwaysAllowEntry[] =
+  if all.any(e => is_for(e, namespace, id)) { all } else { all.concat([AlwaysAllowEntry { namespace, function_id: id, granted_at: now(), granted_by: UserClick }]) }
+
+/// Set the session's permission mode (manual / auto / full). Human/console-only.
+export fn set_mode as "set-mode"(session_id: String, mode: Mode, ..): SettingsResponse throws GateError {
+  using t = turn(turn_of(session_id)) then t.give()
+  check_id("session_id", session_id)?
+  return keep(session_id, ApprovalSettings { ..to_change(session_id)?, mode, mode_set_at: now() })
+}
+/// Add a function to the session's auto-mode trust list (idempotent). Human/console-only.
+export fn add_always_allow as "add-always-allow"(
+  session_id: String,
+  /// Namespace the entry covers; absent = the implicit namespace.
+  namespace: String?,
+  function_id: String,
+  ..
+): SettingsResponse throws GateError {
+  using t = turn(turn_of(session_id)) then t.give()
+  check_namespace(namespace)?
+  check_function(function_id)?
+  check_id("session_id", session_id)?
+  const s = to_change(session_id)?
+  return keep(session_id, ApprovalSettings { ..s, always_allow: with_grant(s.always_allow, namespace, function_id) })
+}
+/// Remove a function from the session's auto-mode trust list (no-op when absent). Human/console-only.
+export fn remove_always_allow as "remove-always-allow"(
+  session_id: String,
+  /// Namespace the entry covers; absent = the implicit namespace.
+  namespace: String?,
+  function_id: String,
+  ..
+): SettingsResponse throws GateError {
+  using t = turn(turn_of(session_id)) then t.give()
+  check_namespace(namespace)?
+  check_id("session_id", session_id)?
+  const s = to_change(session_id)?
+  return keep(session_id, ApprovalSettings { ..s, always_allow: s.always_allow.filter(e => !is_for(e, namespace, function_id)) })
+}
+/// Record a per-session 'approve always' grant (honoured in every mode). Human/console-only.
+export fn approve_always as "approve-always"(
+  session_id: String,
+  /// Namespace the grant covers; absent = the implicit namespace.
+  namespace: String?,
+  function_id: String,
+  ..
+): SettingsResponse throws GateError {
+  using t = turn(turn_of(session_id)) then t.give()
+  check_namespace(namespace)?
+  check_function(function_id)?
+  check_id("session_id", session_id)?
+  const s = to_change(session_id)?
+  return keep(session_id, ApprovalSettings { ..s, approved_always: with_grant(s.approved_always, namespace, function_id) })
+}
+/// Say that the session's own limits do the asking there: a call that never, always_ask, the mode, the rules, the allowed effects and the policy all left undecided is not held, while the harness says the session has limits. Human/console-only.
+export fn let_through as "let-through"(
+  session_id: String,
+  /// `true`: the session's own limits (the harness's `functions.ask`) do the asking in it. `false`: the gate asks again.
+  limits: Bool,
+  ..
+): SettingsResponse throws GateError {
+  using t = turn(turn_of(session_id)) then t.give()
+  check_id("session_id", session_id)?
+  return keep(session_id, ApprovalSettings { ..to_change(session_id)?, limits_ask: if limits { Some(true) } else { None } })
+}
+
+enum SettingsSource { Stored "stored", Defaults "defaults" }
+/// Read the session's effective settings (stored record or configuration defaults); never writes.
+export fn get_settings as "get-settings"(session_id: String, ..): {
+  settings: ApprovalSettings,
+  /// Whether a per-session record exists.
+  source: SettingsSource,
+} throws GateError {
+  check_id("session_id", session_id)?
+  return stored_settings(session_id)? ?> { Some(settings) => { settings, source: Stored }, None => { settings: seeded(in_use(), 0), source: Defaults } }
+}
+/// Drop the session's stored settings record (revert to configuration defaults).
+export fn clear_settings as "clear-settings"(session_id: String, ..): { cleared: Bool } throws GateError {
+  using t = turn(turn_of(session_id)) then t.give()
+  return { cleared: clear_stored(session_id)? }
+}
+
+// ── what it lets through
+
+/// A grant covers its own namespace. One from before there were any covers where a call without one runs.
+fn is_granted(e: AlwaysAllowEntry, t: Target): Bool = e.namespace ?> { Some(n) => t.namespace == Some(n), None => t.namespace == None || t.namespace == t.implicit }
+/// "Approve always" is for exactly the id that the person saw, also when it has a `*`.
+fn is_approved_always(s: ApprovalSettings, t: Target): Bool = s.approved_always.any(e => e.function_id == t.id && is_granted(e, t))
+fn is_trusted(s: ApprovalSettings, t: Target): Bool =
+  s.mode == Full || is_approved_always(s, t) || s.mode == Auto && s.always_allow.any(e => glob_fits(e.function_id, t.id) && is_granted(e, t))
+
+fn grant(namespace: String?, function_id: String): AlwaysAllowEntry = AlwaysAllowEntry { namespace, function_id, granted_at: 0, granted_by: UserClick }
+fn having(mode: Mode, always_allow: AlwaysAllowEntry[], approved_always: AlwaysAllowEntry[]): ApprovalSettings = ApprovalSettings { mode, always_allow, approved_always, mode_set_at: 0 }
+test "a grant is exact, and for its namespace" {
+  const s = having(Manual, [], [grant(None, "shell::*"), grant(Some("laptop"), "a::b")])
+  expect is_trusted(s, at(None, "shell::*")) && is_trusted(s, at(Some("home"), "shell::*")) && is_trusted(s, at(Some("laptop"), "a::b"))
+  expect !is_trusted(s, at(None, "shell::exec")) && !is_trusted(s, at(Some("laptop"), "shell::*")) && !is_trusted(s, at(None, "a::b"))
+}
+test "the trust list sleeps outside of auto" {
+  const list = [grant(None, "shell::*")]
+  expect is_trusted(having(Auto, list, []), at(None, "shell::x"))
+  expect !is_trusted(having(Manual, list, []), at(None, "shell::x"))
+  expect is_trusted(having(Full, [], []), at(None, "shell::x"))
+}
+test "a new session starts with what the rules trust in auto" {
+  const rules: Json[] = [{ function: "laptop/web::fetch", action: "allow", modes: ["auto"] }, "a::b"]
+  const e = seeded(Config { ..config, rules }, 5).always_allow
+  expect e == [AlwaysAllowEntry { namespace: Some("laptop"), function_id: "web::fetch", granted_at: 5, granted_by: FromSeed }]
+  expect seeded(Config { ..config, rules: rules.concat([5]) }, 5).always_allow == []
+}

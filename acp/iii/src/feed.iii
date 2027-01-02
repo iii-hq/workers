@@ -1,0 +1,187 @@
+// What an agent worker tells while it runs, in the order in which it happened.
+
+const REORDER_WINDOW = 250
+const MOST_PENDING = 256
+
+type FeedEvent = { session: String, id: String, seq: Int, epoch: String, source: String, event: Json }
+fn text_at(v: Json, key: String): String? = v.get(key).then(x => x.string())
+fn list_at(v: Json, key: String): Json[]? = v.get(key) ?> { Some(List(all)) => Some(all), _ => None }
+fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
+fn flag_at(v: Json, key: String): Bool = v.get(key) == Some(true)
+
+/// The event in what an observer got.
+fn event_in(given: Json): FeedEvent? {
+  const v = given.get("output")?
+  const session = text_at(v, "session_id").filter(s => s != "")?
+  const seq = v.get("seq").then(s => s.int()).filter(s => s >= 0)?
+  const epoch = text_at(v, "epoch")?
+  const event = v.get("event").filter(e => is_object(e))?
+  return Some({ session, id: text_at(v, "event_id").or("${session}-${epoch}-${"${seq}".pad_start(8, "0")}"), seq, epoch, source: text_at(v, "source").or(""), event })
+}
+
+/// Where the events of `claude::run` are said.
+fn usual_feed(brain: String): String? {
+  const space = brain.before("::")
+  return if !brain.contains("::") || space == "" || brain.after("::") == "" { None } else { Some("${space}::on-agent-event") }
+}
+fn feeds_for(given: String[], brain: String?): String[] {
+  const named = given.map(f => f.trim()).filter(f => f != "").unique()
+  return if named.is_empty() { brain.then(b => usual_feed(b)) ?> { Some(f) => [f], None => [] } } else { named }
+}
+/// Why a prompt would show nothing in the editor.
+fn feed_trouble(feeds: String[], missing: String[]): String? {
+  if feeds.is_empty() { return Some("iii-acp: no agent event function is configured for the external brain; set --events-function (IIIACP_EVENTS_FUNCTION), e.g. claude::on-agent-event.") }
+  if missing.is_empty() { return None }
+  return Some("iii-acp: agent event function ${missing.map(id => "`${id}` (provided by the `${id.before("::")}` agent worker)").join(", ")} is not registered with the engine; external brain updates would not reach the editor. Start the agent worker that provides it before retrying.")
+}
+type NotObserved = { feed: String, why: Trouble }
+fn refused_trouble(all: NotObserved[]): String? = if all.is_empty() { None } else {
+  Some("iii-acp: agent event function ${all.map(r => "`${r.feed}` (${r.why.code}: ${r.why.message})").join(", ")} rejected this session's observer; external brain updates would not reach the editor. The next prompt observes again.")
+}
+fn says_not_found(message: String): Bool { const m = message.lower(); return m.contains("not_found") || m.contains("not found") }
+
+/// The whole answer of a turn, for when none of its events came through.
+fn final_text(given: Json): String? {
+  const v = given.get("value").filter(x => is_object(x)).or(given)
+  if flag_at(v, "is_error") { return None }
+  text_at(v, "result").filter(t => t.trim() != "") ?> { Some(t) => { return Some(t) }, None => {} }
+  const content = list_at(v, "messages")?.filter(m => text_at(m, "role") == Some("assistant")).last()?.get("content")?
+  const text = content.string() ?> { Some(t) => t, None => (content ?> { List(all) => Some(all), _ => None })?.filter(b => text_at(b, "type") == Some("text")).map(b => text_at(b, "text").or("")).join("") }
+  return if text.trim() == "" { None } else { Some(text) }
+}
+
+// ── the order of events
+
+/// One run of one worker. `next`: what comes next, once that is known. `pending`: what came too early. `since`: how long that
+/// has waited.
+type Stream = { key: String, session: String, next: Int?, pending: FeedEvent[], since: Int? }
+resource Streams = memory<Stream>() aside
+fn stream_key(e: FeedEvent): String { const all: Json = [e.session, e.source, e.epoch]; return all.text() }
+/// The events that can be told now. One that was told or waits already is left out.
+fn in_turn(e: FeedEvent, at: Int): FeedEvent[] {
+  const s = Streams.get(stream_key(e)).or({ key: stream_key(e), session: e.session, next: None, pending: [], since: None })
+  if s.next.map(n => e.seq < n).or(false) || s.pending.any(p => p.seq == e.seq) { return [] }
+  let out: FeedEvent[] = []
+  let next = s.next
+  let pending = s.pending
+  if e.seq == s.next.or(0) {
+    out.push(e)
+    next = Some(e.seq + 1)
+    while true {
+      const more = pending.find(p => Some(p.seq) == next) ?> { Some(p) => p, None => break }
+      pending = pending.filter(p => p.seq != more.seq)
+      out.push(more)
+      next = Some(more.seq + 1)
+    }
+  } else {
+    pending.push(e)
+    if pending.len() > MOST_PENDING { return release(Stream { ..s, pending }) }
+  }
+  Streams.set(s.key, Stream { ..s, next, pending, since: if pending.is_empty() { None } else { Some(s.since.or(at)) } })
+  return out
+}
+/// Waits no longer for what is missing.
+fn release(s: Stream): FeedEvent[] {
+  const all = s.pending.sorted_by(p => p.seq)
+  Streams.set(s.key, Stream { ..s, pending: [], since: None, next: all.last().map(e => e.seq + 1) ?> { Some(n) => Some(n), None => s.next } })
+  return all
+}
+fn streams_of(session: String): Stream[] = Streams.list().filter(s => s.session == session).sorted_by(s => s.key)
+fn overdue(session: String, at: Int, all: Bool): FeedEvent[] {
+  let out: FeedEvent[] = []
+  for s in streams_of(session) { if all || s.since.map(t => at >= t + REORDER_WINDOW).or(false) { out = out.concat(release(s)) } }
+  return out
+}
+fn next_due(session: String): Int? = streams_of(session).map(s => s.since).compact().sorted().first().map(t => t + REORDER_WINDOW)
+fn forget_streams(session: String) { for s in streams_of(session) { Streams.delete(s.key) } }
+
+// ── what the editor sees of an event
+
+/// None: nothing of it is for the editor.
+fn updates_of(e: Json): Json[]? = text_at(e, "type")? ?> {
+  "message_update" => {
+    const m = e.get("llm_event")?
+    const delta = text_at(m, "delta").or("")
+    if delta == "" { return None }
+    Some([chunk(chunk_kind(text_at(m, "type")?, "text_delta", "thinking_delta")?, delta)])
+  }
+  "message_complete" => {
+    // A body that came in pieces was told already.
+    if flag_at(e, "body_streamed") { return None }
+    const m = e.get("message")?
+    if text_at(m, "role") != Some("assistant") { return None }
+    const all = list_at(m, "content")?.map(b => chunk_of(b)).compact()
+    if all.is_empty() { None } else { Some(all) }
+  }
+  "tool_execution_start" | "function_execution_start" => {
+    const id = first_at(e, "tool_call_id", "function_call_id")?
+    const name = first_at(e, "tool_name", "function_id")?
+    const args = e.get("args").or({})
+    Some([{ sessionUpdate: "tool_call", toolCallId: id, title: "Running ${name}", kind: tool_kind(name), status: "in_progress", rawInput: args }])
+  }
+  "tool_execution_end" | "function_execution_end" => {
+    const id = first_at(e, "tool_call_id", "function_call_id")?
+    Some([{ sessionUpdate: "tool_call_update", toolCallId: id, status: if flag_at(e, "is_error") { "failed" } else { "completed" }, rawOutput: e.get("result").or(null) }])
+  }
+  _ => None
+}
+fn first_at(v: Json, a: String, b: String): String? = (v.get(a) ?> { Some(x) => Some(x), None => v.get(b) }).then(x => x.string())
+fn chunk(kind: String, text: String): Json = { sessionUpdate: kind, content: { type: "text", text } }
+fn chunk_kind(kind: String, said: String, thought: String): String? = if kind == said { Some("agent_message_chunk") } else if kind == thought { Some("agent_thought_chunk") } else { None }
+fn chunk_of(b: Json): Json? {
+  const kind = chunk_kind(text_at(b, "type")?, "text", "thinking")?
+  const text = text_at(b, "text").or("")
+  return if text == "" { None } else { Some(chunk(kind, text)) }
+}
+type KindWords = { kind: String, words: String[] }
+fn tool_kind(name: String): String {
+  const n = name.lower()
+  const all: KindWords[] = [
+    { kind: "read", words: ["read", "cat", "grep"] }, { kind: "edit", words: ["write", "edit", "patch"] }, { kind: "delete", words: ["delete", "rm"] }, { kind: "move", words: ["move", "rename"] },
+    { kind: "search", words: ["search", "find"] }, { kind: "execute", words: ["exec", "bash", "shell", "run"] }, { kind: "think", words: ["think", "plan"] }, { kind: "fetch", words: ["fetch", "http", "curl"] },
+  ]
+  return all.find(k => k.words.any(w => n.contains(w))).map(k => k.kind).or("other")
+}
+
+fn test_event(seq: Int, source: String = "a", session: String = "s"): FeedEvent = { session, id: "e${seq}", seq, epoch: "1", source, event: {} }
+fn seqs(all: FeedEvent[]): Int[] = all.map(e => e.seq)
+test "events come in their order, each once" {
+  expect seqs(in_turn(test_event(0), 0)) == [0] && seqs(in_turn(test_event(2), 10)) == [] && seqs(in_turn(test_event(2), 11)) == []
+  expect next_due("s") == Some(260) && seqs(in_turn(test_event(1), 20)) == [1, 2] && next_due("s") == None && seqs(in_turn(test_event(1), 30)) == []
+  expect seqs(in_turn(test_event(5), 40)) == [] && seqs(in_turn(test_event(4), 50)) == [] && overdue("s", 289, false).is_empty()
+  expect seqs(overdue("s", 290, false)) == [4, 5] && seqs(in_turn(test_event(3), 300)) == [] && seqs(in_turn(test_event(6), 300)) == [6]
+  // Who joins late does not wait for what it missed for ever, and another worker has an order of its own.
+  expect seqs(in_turn(test_event(7, source: "b"), 400)) == [] && seqs(overdue("s", 400, true)) == [7] && seqs(in_turn(test_event(0, source: "c"), 400)) == [0]
+  forget_streams("s")
+  expect Streams.len() == 0
+}
+test "too many that wait are let go" {
+  let out: FeedEvent[] = []
+  for i in 0..MOST_PENDING { out = in_turn(test_event(i + 1), 0) }
+  expect out.is_empty() && in_turn(test_event(MOST_PENDING + 1), 0).len() == MOST_PENDING + 1
+}
+test "what an observer gets" {
+  const e = event_in({ output: { session_id: "s", seq: 3, epoch: "x", source: "cursor", event: { type: "t" } } })?
+  expect e.id == "s-x-00000003" && e.source == "cursor"
+  expect event_in({ session_id: "s", seq: 3, epoch: "x", event: {} }) == None && event_in({ output: { session_id: "", seq: 3, epoch: "x", event: {} } }) == None && event_in({ output: { session_id: "s", seq: 0 - 1, epoch: "x", event: {} } }) == None
+}
+test "which functions are observed" {
+  expect feeds_for([], Some("claude::run")) == ["claude::on-agent-event"] && feeds_for([" a::b", "a::b", ""], Some("c::run")) == ["a::b"] && feeds_for([], Some("run")) == []
+  expect feed_trouble(["a::b"], []) == None && feed_trouble(["a::b"], ["a::b"])?.contains("`a::b` (provided by the `a` agent worker)") && feed_trouble([], [])?.contains("--events-function")
+  expect refused_trouble([{ feed: "a::b", why: { code: "OBSERVER_LIMIT", message: "full" } }])?.contains("`a::b` (OBSERVER_LIMIT: full)")
+}
+test "what the editor sees" {
+  expect updates_of({ type: "message_update", llm_event: { type: "text_delta", delta: "hello" } }) == Some([chunk("agent_message_chunk", "hello")])
+  expect updates_of({ type: "message_update", llm_event: { type: "thinking_delta", delta: "hm" } }) == Some([chunk("agent_thought_chunk", "hm")])
+  const start = updates_of({ type: "function_execution_start", function_call_id: "f1", function_id: "cursor::tool::read", args: { path: "x" } })?
+  expect start == [{ sessionUpdate: "tool_call", toolCallId: "f1", title: "Running cursor::tool::read", kind: "read", status: "in_progress", rawInput: { path: "x" } }]
+  expect updates_of({ type: "tool_execution_end", tool_call_id: "t", result: null, is_error: true }) == Some([{ sessionUpdate: "tool_call_update", toolCallId: "t", status: "failed", rawOutput: null }])
+  const whole: Json = { role: "assistant", content: [{ type: "text", text: "hi" }, { type: "image" }] }
+  expect updates_of({ type: "message_complete", message: whole }) == Some([chunk("agent_message_chunk", "hi")]) && updates_of({ type: "message_complete", message: whole, body_streamed: true }) == None
+  expect updates_of({ type: "message_complete", message: { role: "user", content: [{ type: "text", text: "x" }] } }) == None && updates_of({ type: "message_start" }) == None
+  expect tool_kind("shell::exec") == "execute" && tool_kind("x") == "other"
+}
+test "the text of a whole answer" {
+  expect final_text({ result: "hi" }) == Some("hi") && final_text({ value: { result: "hi" } }) == Some("hi") && final_text({ result: "hi", is_error: true }) == None
+  expect final_text({ messages: [{ role: "assistant", content: [{ type: "text", text: "a" }, { type: "text", text: "b" }] }, { role: "user", content: "x" }] }) == Some("ab") && final_text({ result: " " }) == None
+}

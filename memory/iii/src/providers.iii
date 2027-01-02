@@ -1,0 +1,201 @@
+// Where the text of the memories goes.
+
+const LISTING_WAIT = 3000
+
+enum FeatureState {
+  /// Turned off in the configuration.
+  Off "off"
+  /// The provider named here gets the calls. With `detail` the router did not say who does: take it as leaving this machine.
+  Ready "ready"
+  /// Local-only mode stops every call: nothing suitable runs on this machine.
+  Blocked "blocked"
+  /// No provider can serve the calls now.
+  Unavailable "unavailable"
+}
+/// Where one feature sends its calls.
+type FeatureStatus = {
+  state: FeatureState,
+  provider: String?,
+  provider_name: String?,
+  /// The model called. For embeddings with no model configured, the one the provider last reported; absent until it has answered once.
+  model: String?,
+  locality: Locality,
+  reason: PickReason?,
+  /// What is wrong, when `state` is `blocked` or `unavailable`; why nobody can tell who gets the calls, when it is `ready`.
+  detail: String?,
+  /// The providers that are down and get the calls, instead of the one named here if there is one, once they are back.
+  waiting: String[]?,
+  /// The latest failure of the live configuration's calls, until one succeeds (an exhausted quota, say).
+  last_error: String?,
+  /// Embeddings only: why memories still wait for a vector. Recall matches those by words, the others as usual.
+  backfill_error: String?,
+  /// Embeddings only: whether this provider has answered for this choice since the worker started. Until then nobody knows that it serves `embedding_model`.
+  confirmed: Bool?,
+}
+/// Another worker that sends memories to a model, by its own settings: local-only mode does not cover it.
+type OtherSender = {
+  worker: String,
+  state: SenderState,
+}
+/// A provider `embedding_provider` can name.
+type EmbeddingChoice = {
+  id: String,
+  name: String,
+  configured: Bool,
+  locality: Locality,
+}
+enum SenderState {
+  Connected "connected"
+  /// The engine did not say whether it is connected.
+  Unsaid "unknown"
+}
+type Providers = {
+  local_only: Bool,
+  extraction: FeatureStatus,
+  embeddings: FeatureStatus,
+  /// Empty when the router does not list them.
+  embedding_choices: EmbeddingChoice[],
+  /// Other workers that send memories to a model, which local-only mode does not cover.
+  other_senders: OtherSender[],
+}
+
+/// An error of a provider can quote the key that it refused.
+fn told(why: String?): String? = why.map(w => redact(w).text)
+fn status(state: FeatureState, detail: String? = None, waiting: String[] = []): FeatureStatus = {
+  state, provider: None, provider_name: None, model: None, locality: Unknown, reason: None, detail, waiting: filled(waiting), last_error: None, backfill_error: None,
+  confirmed: None,
+}
+fn filled(list: String[]): String[]? = if list.is_empty() { None } else { Some(list) }
+/// The calls go on and nobody can tell to whom, but for a provider that is named.
+fn untold_status(pinned: String?, model: String, why: String): FeatureStatus = FeatureStatus {
+  ..status(Ready, Some(why)), provider: pinned, model: Some(model).filter(m => m != ""), reason: pinned.map(p => Pinned),
+}
+
+fn extraction_status(c: Config, timeout: Int): FeatureStatus {
+  if !c.extraction_enabled { return status(Off) }
+  const pick = pick_model(c.extraction_model, c.local_only, timeout) ?> {
+    Ok(p) => p
+    Err(Held { why }) => { return status(Blocked, Some(why)) }
+    Err(NoneUsable { why, waiting }) => { return status(Unavailable, Some(why), waiting) }
+    Err(NoWord { why }) => {
+      // In local-only mode the router is asked before each call.
+      if c.local_only { return status(Unavailable, Some(why)) }
+      return untold_status(if c.extraction_model.contains("::") { Some(c.extraction_model.before("::")) } else { None }, c.extraction_model, why)
+    }
+  }
+  // A pass names its model at the end of its error. The failure of another one says nothing about this one.
+  const error = pass_health().last_error.filter(e => e.ends_with("(model ${pick.model})") || (c.extraction_model != "" && e.ends_with("(model ${c.extraction_model})")))
+  return FeatureStatus {
+    ..status(Ready), provider: Some(pick.provider), provider_name: Some(pick.provider_name), model: Some(pick.model), locality: pick.locality, reason: Some(pick.reason),
+    waiting: filled(pick.waiting), last_error: told(error),
+  }
+}
+fn answered_by(t: EmbedTarget, p: Embedder, reason: PickReason): FeatureStatus {
+  const reported = reported_model(t, p.id)
+  return FeatureStatus {
+    ..status(Ready), provider: Some(p.id), provider_name: Some(p.display_name), confirmed: Some(reported.is_some()),
+    model: if t.model != "" { Some(t.model) } else { reported }, locality: p.locality, reason: Some(reason), last_error: told(QueryErrors.get(target_key(t))),
+    backfill_error: told(backfill_error(t)),
+  }
+}
+fn embedding_status(c: Config, listed: Embedders?, why: String): FeatureStatus {
+  if !c.embeddings_enabled { return status(Off) }
+  const t = embed_target(c)
+  const l = listed ?> {
+    Some(x) => x
+    None => {
+      // In local-only mode the router is asked before each call. Without it the calls go on.
+      if t.local_only { return status(Unavailable, Some(why)) }
+      const known = untold_status(Some(t.provider).filter(p => p != ""), t.model, why)
+      return FeatureStatus { ..known, last_error: told(QueryErrors.get(target_key(t))), backfill_error: told(backfill_error(t)) }
+    }
+  }
+  if t.provider != "" { return named_embedder(t, l) }
+  const automatic = l.automatic.then(id => l.providers.find(p => p.id == id))
+  automatic ?> {
+    Some(p) => {
+      // The router tries OpenAI first and then the others by id.
+      const first = l.waiting.filter(id => !p.registered || (p.id != "openai" && (id == "openai" || id < p.id)))
+      const s = answered_by(t, p, if p.registered { FirstEmbedder } else { EmbedOnlyFallback })
+      return FeatureStatus { ..s, waiting: filled(first.map(id => embedder_name(l, id))) }
+    }
+    None => {}
+  }
+  if !l.waiting.is_empty() { return status(Unavailable, Some("waiting for ${l.waiting.join(", ")}, which is down or restarting"), l.waiting.map(id => embedder_name(l, id))) }
+  if t.local_only && l.providers.any(p => p.locality != Local) { return status(Blocked, Some("local-only mode: no embedding provider runs on this machine")) }
+  return status(Unavailable, Some("no configured provider can embed"))
+}
+fn embedder_name(l: Embedders, id: String): String = l.providers.find(p => p.id == id).map(p => p.display_name).or(id)
+fn named_embedder(t: EmbedTarget, l: Embedders): FeatureStatus {
+  const p = l.providers.find(p => p.id == t.provider) ?> { Some(x) => x, None => { return status(Unavailable, Some("${t.provider} is not running or cannot embed; choose another embedding provider"), [t.provider]) } }
+  const s = answered_by(t, p, Pinned)
+  if t.local_only && p.locality != Local { return FeatureStatus { ..s, state: Blocked, detail: Some("local-only mode blocks ${p.display_name}: it ${why_not_local(p.locality)}") } }
+  if !p.configured { return FeatureStatus { ..s, state: Unavailable, detail: Some("${p.display_name} is not configured"), waiting: Some([p.display_name]) } }
+  return s
+}
+/// Its judges read memories by its own settings. It is not left out when the engine can not say whether it is there.
+fn other_senders(): OtherSender[] {
+  const worker = "memory-consolidate"
+  return call("engine::workers::info", { name: worker, namespace: env("III_NAMESPACE").filter(n => n != "") }) with { timeout: LISTING_WAIT } ?> {
+    Ok(_) => [{ worker, state: Connected }]
+    Err(e) => if e.code == "NOT_FOUND" { [] } else { [{ worker, state: Unsaid }] }
+  }
+}
+
+/// Where extraction and embeddings send data: for each, the provider and model used, why that one, whether it runs on this machine (local, remote or unknown), what blocks it and its latest failure, plus the providers `embedding_provider` can name and the other workers that send memories to a model, which local-only mode does not cover. Reads the live configuration, or a draft of it given as fields. Calls no provider.
+export fn providers(
+  local_only: Bool?,
+  extraction_enabled: Bool?,
+  extraction_model: String?,
+  embeddings_enabled: Bool?,
+  embedding_provider: String?,
+  embedding_model: String?,
+  ..
+): Providers throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "See where the memory's text goes" }
+{
+  const live = settings()
+  const c = Config {
+    ..live, local_only: local_only.or(live.local_only), extraction_enabled: extraction_enabled.or(live.extraction_enabled),
+    extraction_model: extraction_model.or(live.extraction_model), embeddings_enabled: embeddings_enabled.or(live.embeddings_enabled),
+    embedding_provider: embedding_provider.or(live.embedding_provider), embedding_model: embedding_model.or(live.embedding_model),
+  }
+  const l = listing(c.local_only)
+  return {
+    local_only: c.local_only, extraction: extraction_status(c, LISTING_WAIT), embeddings: embedding_status(c, l.listed, l.why),
+    embedding_choices: l.listed.map(l => l.providers).or([]).map(p => EmbeddingChoice { id: p.id, name: p.display_name, configured: p.configured, locality: p.locality }),
+    other_senders: other_senders(),
+  }
+}
+type Listing = { listed: Embedders?, why: String }
+fn listing(local_only: Bool): Listing = embedders(local_only, LISTING_WAIT) ?> { Ok(l) => Listing { listed: Some(l), why: "" }, Err(e) => Listing { listed: None, why: e.message } }
+/// What does not fit, without the value: an error is kept in the traces, and the words of a memory would be in it.
+fn unfit(why: String): String = why.replace_match(r"(?s), and this is .*$", m => "")
+
+/// Internal: turn local-only mode on or off and leave the rest of the configuration as it is stored; in force once this answers. `memory::providers` says of a draft where the text would go. A person's choice, refused from inside a turn.
+export fn set_local_only_mode as "local-only"(
+  /// True: the memory's text goes only to providers that run on this machine. False: any provider may get it, the ones the configuration names or, with none named, the first that can.
+  on: Bool,
+  ..
+): {
+  /// The mode in force once this answers.
+  local_only: Bool,
+} throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true, trace_hidden: true }
+{
+  human_only("memory::local-only")
+  set_local_only(on) ?> { Ok(_) => {}, Err(e) => throw SiblingUnavailable { why: e.message } }
+  return { local_only: settings().local_only }
+}
+
+fn embedder(id: String, locality: Locality): Embedder = { id, display_name: id.upper(), registered: true, configured: true, locality }
+test "who embeds" {
+  const c = Config { ..config, local_only: false, embeddings_enabled: true }
+  const l: Embedders = { providers: [embedder("voyage", Remote), embedder("local", Local)], automatic: Some("voyage"), waiting: ["openai", "zeta"] }
+  const s = embedding_status(c, Some(l), "")
+  expect s.state == Ready && s.reason == Some(FirstEmbedder) && s.waiting == Some(["openai"]) && s.confirmed == Some(false)
+  expect embedding_status(Config { ..c, embedding_provider: "voyage", local_only: true }, Some(l), "").detail == Some("local-only mode blocks VOYAGE: it is a remote provider")
+  expect embedding_status(c, None, "down").state == Ready && embedding_status(Config { ..c, local_only: true }, None, "down").state == Unavailable
+}

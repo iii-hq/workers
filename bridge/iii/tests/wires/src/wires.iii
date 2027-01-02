@@ -1,0 +1,32 @@
+resource TestEngine = port("7073")
+resource TestThere = tcp("127.0.0.1:7073")
+/// Says back what it is asked, and calls what it is offered.
+fn test_engine(l: Listener) {
+  const c = l.accept() ?> { Ok(c) => c, Err(_) => { return } }
+  const s = open_socket(c, next_request(c, 5000)?)?
+  while true {
+    const v = next_message(s) ?> { Ok(Words { text }) => text.json().or(null), Ok(_) => continue, Err(_) => { return } }
+    const id = v.get("function_id").then(i => i.string()).or("")
+    if v.get("type") == Some("registerfunction") { say_frame(s, { type: "invokefunction", invocation_id: uuid(), function_id: v.get("id").or(null), data: 7 }) }
+    if v.get("type") == Some("invocationresult") { Heard.set("", v) }
+    if id == "echo" && v.get("invocation_id") != None { say_frame(s, { type: "invocationresult", invocation_id: v.get("invocation_id").or(null), function_id: id, result: v.get("data").or(null) }) }
+    if id == "bad" { say_frame(s, { type: "invocationresult", invocation_id: v.get("invocation_id").or(null), function_id: id, error: { code: "NO", message: "no" } }) }
+  }
+}
+resource Heard = memory<Json>() aside
+test "calls go over, and come back" {
+  const l = TestEngine.listen()
+  test_engine(l) with { wait: false }
+  InForce.set("", config_in({ expose: [{ local_function: "other::f", remote_function: "gone" }] })?)
+  offer_there("there", "not-there", "")
+  keep("there", TestThere, "ws://127.0.0.1:7073") with { wait: false }
+  expect ask_there("echo", { a: [1] }, 5000) == { a: [1] }
+  const no = ask_there("bad", null, 5000) ?> { Ok(_) => "", Err(e) => "${e.code} ${e.message}" }
+  expect no == "bridge_error remote error (NO): no"
+  const late = ask_there("silent", null, 50) ?> { Ok(_) => "", Err(e) => "${e.code} ${e.message}" }
+  expect late == "bridge_error invocation timed out"
+  expect Heard.get("").then(h => h.get("error")).then(e => e.get("code")) == Some("bridge_error")
+  tell_there("echo", 1)?
+  cut("there")
+  l.close()
+}

@@ -1,0 +1,252 @@
+// The hook of the harness before each step. The start of a conversation never changes for the model: the rules go into the system
+// prompt once, and a change of them comes as one message. The memories come as one message on the first step of a turn. Nothing
+// that fails here stops a turn.
+
+type GenerateInput = {
+  system_prompt: String?,
+  /// Transcript messages as assembled so far — the window this step sends, persisted notices (earlier rules updates included) replayed in place (schema-free: shapes belong to the router).
+  messages: Json?,
+}
+type Mutations = {
+  system_prompt: String?,
+  append_messages: Json[]?,
+}
+/// Hook reply: `continue` with optional mutations (never deny — memory is an enrichment, not a gate).
+type HookResponse = {
+  decision: String,
+  mutations: Mutations?,
+  annotations: Map<String, Json>?,
+}
+type Step = {
+  session_id: String, turn_id: String?, step: Int, metadata: Json?, generate: GenerateInput?, recall_context: Json?, parent: Json?, parent_session_id: String?,
+}
+/// How the entry that opened the turn came, and what recall reads. Version 1.
+type RecallContext = {
+  version: Int, session_id: String, turn_id: String, source: { kind: String, entry_id: String, .. }, query: RecallText?, continuation: RecallText?, ..
+}
+type RecallText = { entry_id: String, text: String, .. }
+
+/// Internal: target of the harness::hook::on-pre-generate observer — injects the session bank's rules into the system prompt and its pinned and recalled memories as one appended message. Never denies.
+export fn pre_generate as "hook::pre-generate"(
+  session_id: String = "",
+  /// The turn this step belongs to; its bank is recorded under it.
+  turn_id: String?,
+  /// Step within the turn; 0 is the step that opens it.
+  step: Int = 0,
+  /// Turn metadata (`harness::send` options.metadata); `memory_bank` here overrides the session-level selection for this turn.
+  metadata: Json?,
+  generate: GenerateInput?,
+  /// Delivery context the harness attaches to this hook call. Absent on a harness that predates it: recall then reads the last user message. Its `extraction_history` is imported, then dropped before the hook runs.
+  recall_context: Json?,
+  /// The turn's parent as `harness::on-turn-completed` will report it ([`TurnCompletedInput`]). Absent on a top-level turn, and on a harness that predates it: the session record alone then decides the header.
+  parent: Json?,
+  parent_session_id: String?,
+  ..
+): HookResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true }
+{
+  const observed = delivered()
+  const rows = recoverable(recall_context)
+  if !rows.is_empty() { import_soon(session_id, turn_id, recall_context.or(null), rows, if observed { caller().then(c => c.worker_id).or("") } else { "" }) }
+  return answer_step({ session_id, turn_id, step, metadata, generate, recall_context, parent, parent_session_id }, observed)
+}
+harness::hook::on-pre-generate { priority: 100, timeout_ms: 3000, on_error: "fail_open" } ~> memory::hook::pre-generate
+
+/// None: nothing is recalled. Without a context it is the last user message. With one, only a message that a person or an agent
+/// sent, or the earlier one that it goes on with ("do it").
+fn recall_query(s: Step): String? {
+  if s.step != 0 { return None }
+  const context = s.recall_context ?> { Some(c) => c, None => { return Some(last_user_text(s.generate.then(g => g.messages))) } }
+  const c = context.read<RecallContext>()?
+  if c.version != 1 || c.session_id != s.session_id || Some(c.turn_id) != s.turn_id || !["direct", "invoked-agent"].contains(c.source.kind) { return None }
+  const current = c.query.filter(q => is_given(q) && q.entry_id == c.source.entry_id)?
+  const earlier = c.continuation ?> { Some(e) => e, None => { return Some(current.text) } }
+  return if is_given(earlier) && earlier.entry_id != current.entry_id { Some(earlier.text) } else { None }
+}
+fn is_given(q: RecallText): Bool = q.entry_id != "" && q.text.trim() != ""
+/// The turn has a parent, so it is a sub-agent's: it is not read, and its header says so.
+fn is_sub_agent(parent: Json?, parent_session_id: String?): Bool = parent.is_some() || parent_session_id.is_some()
+fn turn_capture(c: Config, session_id: String, sub_agent: Bool): Capture throws Unheard {
+  const capture = capture_of(session_id)
+  if capture == Captured && (!c.extraction_enabled || sub_agent) { return Save }
+  if capture == Captured && c.agent_notes_in_captured { return Noted }
+  return if capture == Automation && c.recall_in_automation { Scripted } else { capture }
+}
+
+/// What the step gets so far. The marks land on its entry, where extraction and the chat read them.
+type Draft = { system_prompt: String?, messages: Json[], marks: Map<String, Json> }
+fn mark(mut d: Draft, key: String, value: Json) { d.marks.set(key, value) }
+fn passed(): HookResponse = { decision: "continue", mutations: None, annotations: None }
+fn given(d: Draft): HookResponse =
+  { decision: "continue", mutations: Some({ system_prompt: d.system_prompt, append_messages: Some(d.messages).filter(l => !l.is_empty()) }), annotations: Some(d.marks) }
+
+/// The bank of the turn: that of its first step for the later ones, a bank for this turn alone included.
+fn bank_of_step(s: Step, c: Config, observed: Bool): Scope? throws Unheard {
+  const pinned = pinned_turn_bank(s.turn_id, s.step)
+  pinned ?> { Some(t) => { return t.scope }, None => {} }
+  if !c.inject_rules && !c.inject_memories && s.turn_id.is_none() { return None }
+  const scope = resolve_scope(s.session_id, s.metadata)
+  // Only the harness: an agent's own call would move the bank that its writes go to.
+  if observed { s.turn_id ?> { Some(t) => remember_turn(t, scope), None => {} } }
+  return scope
+}
+/// A turn that this process did not see reads them back after a restart, and extraction reads whether it may.
+fn mark_scope(mut d: Draft, scope: Scope?, c: Config) {
+  mark(mut d, "memory_extraction", c.extraction_enabled && scope.is_some())
+  const s = scope ?> { Some(x) => x, None => { return } }
+  mark(mut d, "memory_bank", s.bank)
+  mark(mut d, "memory_derived", s.derived)
+  layer_of(s, c.default_bank) ?> { Some(l) => mark(mut d, "memory_layer", l), None => {} }
+  s.agent ?> { Some(a) => mark(mut d, "memory_agent", agent_bank(a)), None => {} }
+}
+fn answer_step(s: Step, observed: Bool): HookResponse {
+  if s.session_id == "" { return passed() }
+  const c = capture_settings()
+  let d: Draft = { system_prompt: None, messages: [], marks: map() }
+  const found = scope_or_word(s, c, observed)
+  if !found.failed { mark_scope(mut d, found.scope, c) }
+  // Memory that is off is an empty section, told like any change of the rules.
+  if !c.inject_rules && !c.inject_memories { return nothing_told(d, s, "memories_off") }
+  if found.failed {
+    // Nothing new, and the section that the prompt of this session has stays.
+    d.system_prompt = frozen_prompt(s)
+    mark_recall(mut d, s, "skipped", Some("bank_lookup_failed"))
+    return if d.system_prompt.is_some() { given(d) } else { HookResponse { ..passed(), annotations: Some(d.marks) } }
+  }
+  const scope = found.scope ?> { Some(x) => x, None => { return nothing_told(d, s, "no_bank") } }
+  const capture = turn_capture(c, s.session_id, is_sub_agent(s.parent, s.parent_session_id)) ?> {
+    Ok(x) => x
+    Err(e) => {
+      log.warn("session lookup failed; injecting nothing new", { session_id: s.session_id, error: e.message })
+      d.system_prompt = frozen_prompt(s)
+      return if d.system_prompt.is_some() { given(d) } else { HookResponse { ..passed(), annotations: Some(d.marks) } }
+    }
+  }
+  return with_memories(d, s, c, scope, capture)
+}
+type ScopeFound = { scope: Scope?, failed: Bool }
+fn scope_or_word(s: Step, c: Config, observed: Bool): ScopeFound = bank_of_step(s, c, observed) ?> {
+  Ok(scope) => { scope, failed: false }
+  Err(e) => lookup_failed(s, e.message)
+}
+fn lookup_failed(s: Step, why: String): ScopeFound {
+  log.warn("bank lookup failed; injecting nothing new (scope-safe)", { session_id: s.session_id, error: why })
+  return { scope: None, failed: true }
+}
+fn nothing_told(given_draft: Draft, s: Step, why: String): HookResponse {
+  let d = given_draft
+  tell_section(mut d, s, "")
+  mark_recall(mut d, s, "skipped", Some(why))
+  return given(d)
+}
+fn with_memories(given_draft: Draft, s: Step, c: Config, scope: Scope, capture: Capture): HookResponse {
+  let d = given_draft
+  // The work items of the user lead a machine run astray. Its rules and the pinned memories still go in.
+  const query = if capture == Automation { None } else { recall_query(s) }
+  const shown = shown_in_window(s.generate.then(g => g.messages))
+  const i = injection(c, { bank: scope.bank, layers: layers_of(scope, c.default_bank), opening: s.step == 0, capture, query, shown, why: NoReasons })
+  if i.rules > 0 { mark(mut d, "memory_rules", i.rules) }
+  if i.rules_truncated {
+    log.warn("memory rules exceed the injection budget; truncated", { bank: scope.bank, max_rule_chars: c.max_rule_chars })
+    mark(mut d, "memory_rules_truncated", true)
+  }
+  if !i.pinned_skipped.is_empty() {
+    log.warn("pinned memories exceed the injection cap; the least recently updated skipped", { bank: scope.bank, skipped: i.pinned_skipped.len(), pinned_limit: c.pinned_limit, pinned_max_chars: c.pinned_max_chars })
+    mark(mut d, "memory_pinned_skipped", i.pinned_skipped)
+  }
+  tell_section(mut d, s, i.section)
+  if i.retrieval == "bm25-entity-semantic" { mark(mut d, "memory_retrieval", i.retrieval) }
+  i.message ?> { Some(text) => d.messages.push(user_message(text)), None => {} }
+  // A message with the rules alone recalled nothing. Ids only, from which the chat fetches the rest.
+  if i.message.is_some() && !i.memories.is_empty() {
+    mark(mut d, "memory_recalled", i.memories.len())
+    mark(mut d, "memory_ids", i.memories.map(l => l.memory.id))
+    mark(mut d, "memory_banks", i.memories.map(l => l.bank))
+  }
+  if i.retrieval != "none" { mark_recall(mut d, s, if i.memories.len() <= i.pinned { "miss" } else { "hit" }, None) } else { mark_recall(mut d, s, "skipped", Some(why_no_recall(s, c, capture, query))) }
+  return given(d)
+}
+fn why_no_recall(s: Step, c: Config, capture: Capture, query: String?): String {
+  if !c.inject_memories { return "memories_off" }
+  if s.step != 0 { return "later_step" }
+  if capture == Automation { return "automation" }
+  return if query.map(q => q.trim() == "").or(true) { "no_query" } else { "bank_not_created" }
+}
+/// What recall did, and how many characters memory put into the step.
+fn mark_recall(mut d: Draft, s: Step, outcome: String, why: String?) {
+  mark(mut d, "memory_recall", outcome)
+  why ?> { Some(w) => mark(mut d, "memory_recall_skip_reason", w), None => {} }
+  const base = s.generate.map(g => g.system_prompt.or("").char_count()).or(0)
+  const section = d.system_prompt.map(p => max(p.char_count() - base, 0)).or(0)
+  mark(mut d, "memory_injected_chars", section + d.messages.map(m => text_of(m.get("content")).char_count()).sum())
+}
+
+/// The section that the system prompt of a session began with. Only in memory: after a restart the next step takes the present one.
+type Frozen = { system: String, used: Int }
+resource FrozenRules = memory<Frozen>() aside
+const FROZEN_CAP = 4096
+const RULES_UPDATE_OPEN = "<memory update=\"rules\">"
+/// Closes an update without a rule. The prompt still has the old ones, and an agent that was only told of the new section went on
+/// following them.
+const RULES_WITHDRAWN = "\nNo memory rule applies now. The standing instructions of the memory section, also where earlier messages repeat them, are withdrawn: do not follow them in this reply or any later one. What the user asked for in this chat still stands.\n"
+
+fn base_prompt(s: Step): String = s.generate.then(g => g.system_prompt).or("")
+fn frozen_prompt(s: Step): String? = FrozenRules.get(s.session_id).filter(f => f.system != "").map(f => base_prompt(s) + f.system)
+/// The section of the first step goes verbatim into each later one. What differs from what the model saw last comes as one message.
+/// That is read from the window and not from what was sent, so that one that got lost is sent again.
+fn tell_section(mut d: Draft, s: Step, section: String) {
+  const frozen = freeze(s.session_id, section)
+  if frozen != "" { d.system_prompt = Some(base_prompt(s) + frozen) }
+  const update = rules_update(section)
+  const sent = user_texts(s.generate.then(g => g.messages)).reverse().find(t => t.trim_start().starts_with(RULES_UPDATE_OPEN))
+  if sent.map(t => t == update).or(frozen == section) { return }
+  d.messages.push(user_message(update))
+  mark(mut d, "memory_rules_updated", true)
+}
+fn freeze(session_id: String, section: String): String {
+  const system = FrozenRules.get(session_id).map(f => f.system).or(section)
+  if FrozenRules.get(session_id).is_none() && FrozenRules.len() >= FROZEN_CAP {
+    FrozenRules.keys().sorted_by(k => FrozenRules.get(k).map(f => f.used).or(0)).first() ?> { Some(k) => { FrozenRules.delete(k) }, None => {} }
+  }
+  FrozenRules.set(session_id, { system, used: now() })
+  return system
+}
+fn rules_update(section: String): String {
+  const withdrawn = if section.contains(RULES_INTRO) { "" } else { RULES_WITHDRAWN }
+  const text = if section == "" { "\nNo memory section applies now.\n" } else { section }
+  return "${RULES_UPDATE_OPEN}\nThe memory rules changed. This block replaces the memory section of the system prompt and any earlier update:${text}${withdrawn}</memory>"
+}
+
+fn step_of(n: Int, messages: Json): Step = {
+  session_id: "s", turn_id: Some("t"), step: n, metadata: Some({ memory_bank: "main" }), generate: Some({ system_prompt: Some("You help."), messages: Some(messages) }), recall_context: None,
+  parent: None, parent_session_id: None,
+}
+fn asks(text: String): Json = { role: "user", content: [{ type: "text", text }] }
+fn mark_of(r: HookResponse, key: String): Json? = r.annotations.then(a => a.get(key))
+test "a turn gets its memories once, and a change of the rules as a message" {
+  InUse.set("", { ..config, embeddings_enabled: false, local_only: false })
+  SessionCapture.set("s", Captured)
+  save_text("The user has a dog called Rex.")
+  const first = answer_step(step_of(0, [asks("what is my dog called?")]), true)
+  expect mark_of(first, "memory_recall") == Some("hit") && mark_of(first, "memory_bank") == Some("main") && mark_of(first, "memory_extraction") == Some(true)
+  const prompt = first.mutations.then(m => m.system_prompt).or("")
+  expect prompt.starts_with("You help.\n\n# Memory — bank: main")
+  rule_set(None, "style", "Be brief.", None)
+  const second = answer_step(step_of(1, [asks("what is my dog called?")]), true)
+  expect second.mutations.then(m => m.system_prompt) == Some(prompt) && mark_of(second, "memory_recall_skip_reason") == Some("later_step")
+  const update = second.mutations.then(m => m.append_messages).or([])
+  expect update.len() == 1 && text_of(update[0].get("content")).starts_with(RULES_UPDATE_OPEN)
+  expect answer_step(step_of(1, update), true).mutations.then(m => m.append_messages).is_none()
+}
+test "a context that is not of this turn recalls nothing" {
+  const text: Json = { entry_id: "e", text: "what is my dog called?" }
+  const context: Json = { version: 1, session_id: "s", turn_id: "t", source: { kind: "direct", entry_id: "e" }, query: text }
+  const noted: Json = { source: { kind: "notification", entry_id: "e" } }
+  const goes_on: Json = { continuation: { entry_id: "d", text: "earlier" } }
+  const s = Step { ..step_of(0, []), recall_context: Some(context) }
+  expect recall_query(s) == Some("what is my dog called?")
+  expect recall_query(Step { ..s, turn_id: Some("other") }) == None
+  expect recall_query(Step { ..s, recall_context: Some(noted.over(context)) }) == None
+  expect recall_query(Step { ..s, recall_context: Some(goes_on.over(context)) }) == Some("earlier")
+}

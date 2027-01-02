@@ -1,0 +1,126 @@
+// decider-4b: every question is a prompt of its own after the state, and the answer is what the model thinks of the label
+// that comes next (`decider/prompt_fast.py` and `decider/systemone.py` of decider-ai 1.5.0).
+
+const MODEL = "decider-4b-v2"
+const REPO = "mindchain/decider-4b-v2-GGUF"
+const FILE = "decider-4b.v2-Q4_K_M.gguf"
+const REVISION = "2796fac5cdad018ef6d9a4a004735ff819f424a2"
+const ABOUT = "decider-4b v2 Q4_K_M (2.7 GB), a Qwen3.5-4B-Base fine-tune trained for option-logit decisions"
+const TEMPERATURE = 1.935
+/// All evaluations of a request go to the model together.
+const PASS = 512
+
+/// What is turned into tokens on its own.
+enum Piece {
+  Words(String)
+  /// The line break and the bracket that open a label, and the label with this number: `A` to `Z`, then those of two
+  /// letters that are one token.
+  Label(Int)
+}
+type Prompt = { pieces: Piece[], options: Int }
+/// `context`: what all prompts begin with.
+type Job = { context: String, prompts: Prompt[] }
+
+const NO_INSTRUCTIONS = "Which answer fits the context?"
+/// Up to so many options are written with their letters in one piece.
+const NARROW = 10
+
+fn text_of(j: Json?): String = j.or(null) ?> { Null => "", Text(s) => s, other => as_python(other, loose()) }
+fn prompt(question: String, options: String[]): Prompt {
+  const head = "\n\nQuestion: ${question}\nOptions:"
+  const tail = "\nAnswer: ("
+  if options.len() <= NARROW {
+    const lines = options.indexed().map(o => "\n(${"ABCDEFGHIJ".slice(o.index, o.index + 1)}) ${o.value}").join("")
+    return { pieces: [Words("${head}${lines}${tail}")], options: options.len() }
+  }
+  let pieces = [Words(head)]
+  for o in options.indexed() {
+    pieces.push(Label(o.index))
+    pieces.push(Words(") ${o.value}"))
+  }
+  pieces.push(Words(tail))
+  return { pieces, options: options.len() }
+}
+/// A level of a scale is judged on its own, without its number and its neighbours.
+fn level_prompt(question: String, level: String): Prompt {
+  const number = level.find_match(r"^\s*-?[0-9]+\s*:\s*").map(m => m.text).or("")
+  return prompt("${question}\nProposed answer: ${level.slice(number.len(), level.len())}\nDoes the proposed answer fit?", ["no", "yes"])
+}
+fn option(name: String, about: String): String = if about == "" { name } else { "${name}: ${about}" }
+/// A scale needs one for each level, anything else one.
+fn prompts_of(q: Question): Prompt[] throws Trouble = q ?> {
+  Noul { instructions, criteria } => {
+    const yes = text_of(criteria.then(c => c.get("true")))
+    const no = text_of(criteria.then(c => c.get("false")))
+    const asked_ = text_of(instructions)
+    if asked_ == "" && yes == "" && no == "" { throw failed(InvalidRequest) }
+    [prompt(if asked_ == "" { NO_INSTRUCTIONS } else { asked_ }, [option("no", no), option("yes", yes)])]
+  }
+  Choice { instructions, criteria } => [prompt(question_of(instructions), criteria.entries().map(c => option(c.key, text_of(Some(c.value)))))]
+  Score { instructions, criteria } => criteria.map(l => level_prompt(question_of(instructions), text_of(Some(l))))
+}
+fn question_of(instructions: Json?): String = if text_of(instructions) == "" { NO_INSTRUCTIONS } else { text_of(instructions) }
+
+fn job_of(e: Evaluation, model: String?, loaded: Loaded[]): Job throws Trouble {
+  let prompts: Prompt[] = []
+  for q in e.questions.values() { prompts = prompts.concat(prompts_of(q)) }
+  const most = loaded[0].max_options.map(n => int(n)).or(255)
+  if prompts.any(p => p.options > most) { throw failed(PayloadTooLarge) }
+  const state = e.state.string().or(as_python(e.state, Spelling { ..loose(), indexed: true }))
+  return { context: "Context:\n${state}", prompts }
+}
+/// The answers, from the logits of the options of each prompt.
+fn answers_in(e: Evaluation, logits: Float[][]): Map<String, Answer>? {
+  let out: Map<String, Answer> = map()
+  let at = 0
+  for q in e.questions.entries() {
+    const n = q.value ?> { Score { instructions: _, criteria } => criteria.len(), _ => 1 }
+    if at + n > logits.len() { return None }
+    const p = probabilities(q.value, logits.slice(at, at + n))?
+    at += n
+    out.set(q.key, readout(q.value, keys_of(q.value), p))
+  }
+  return Some(out)
+}
+fn keys_of(q: Question): String[] = q ?> {
+  Noul { instructions: _, criteria: _ } => ["false", "true"]
+  Choice { instructions: _, criteria } => criteria.keys()
+  Score { instructions: _, criteria } => level_names(criteria.len())
+}
+fn probabilities(q: Question, logits: Float[][]): Float[]? {
+  const levels = q ?> { Score { instructions: _, criteria: _ } => true, _ => false }
+  if !levels { return shares(logits[0], TEMPERATURE) }
+  let fits: Float[] = []
+  for z in logits {
+    const yes = shares(z, TEMPERATURE)?
+    fits.push(yes[1])
+  }
+  const all = if fits.sum() == 0.0 { 0.000000001 } else { fits.sum() }
+  return Some(fits.map(f => f / all))
+}
+
+fn words_of(p: Prompt): String = p.pieces.map(x => x ?> { Words(w) => w, Label(n) => "<${n}>" }).join("|")
+fn prompts_in(questions: Json): String[] throws Trouble = asked(questions).questions.values().flat_map(q => prompts_of(q)).map(p => words_of(p))
+test "questions as the model knows them" {
+  expect prompts_in({ q: { type: "noul", criteria: { "true": "it burns" } } }) == ["\n\nQuestion: Which answer fits the context?\nOptions:\n(A) no\n(B) yes: it burns\nAnswer: ("]
+  expect prompts_in({ q: { type: "noul" } }) throws Stopped
+  expect prompts_in({ q: { type: "choice", instructions: { ask: "who" }, criteria: { b: null, a: { x: 1 } } } }) == ["\n\nQuestion: {\"ask\": \"who\"}\nOptions:\n(A) a: {\"x\": 1}\n(B) b\nAnswer: ("]
+  expect prompts_in({ q: { type: "score", instructions: "How bad?", criteria: ["0: fine", "bad"] } }) == [
+    "\n\nQuestion: How bad?\nProposed answer: fine\nDoes the proposed answer fit?\nOptions:\n(A) no\n(B) yes\nAnswer: (",
+    "\n\nQuestion: How bad?\nProposed answer: bad\nDoes the proposed answer fit?\nOptions:\n(A) no\n(B) yes\nAnswer: (",
+  ]
+}
+test "many options have labels of their own" {
+  let criteria: Map<String, Json> = map()
+  for i in 10..21 { criteria.set("o${i}", null) }
+  const p = prompt("Which?", criteria.keys())
+  expect words_of(p).starts_with("\n\nQuestion: Which?\nOptions:|<0>|) o10|<1>|) o11|")
+  expect words_of(p).ends_with("|<10>|) o20|\nAnswer: (")
+}
+test "levels are weighed against each other" {
+  const e = asked({ bad: { type: "score", criteria: ["a", "b"] }, yes: { type: "noul", instructions: "x" } })
+  const a = answers_in(e, [[0.0, 0.0], [0.0, 0.0], [0.0, 40.0]])?
+  expect a.get("bad") ?> { Some(SaidScore { score, probabilities: _, confidence: _, legend: _ }) => is_near(score, 0.5), _ => false }
+  expect a.get("yes") ?> { Some(SaidNoul { noul }) => noul > 0.99, _ => false }
+  expect answers_in(e, [[0.0, 0.0]]) == None
+}

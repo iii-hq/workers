@@ -1,0 +1,59 @@
+// What the router sends: a conversation in iii's own words.
+
+/// A part of a message.
+enum Block by "type" {
+  Words "text" { text: String, .. }
+  /// `data`: base64, and empty when the picture stayed where it is kept.
+  Picture "image" { mime: String, data: String, .. }
+  /// A reference to an upload.
+  Upload "file" { name: String, .. }
+  /// agy takes none of these three.
+  Audio "audio"
+  Video "video"
+  Document "document"
+  Thought "thinking" { text: String, .. }
+  HiddenThought "redacted_thinking"
+  Calls "function_call" { id: String, function_id: String, arguments: Json, .. }
+  /// What a function gave, inside of another message.
+  Gave "function_result" { function_call_id: String, content: Block[], is_error: Bool?, .. }
+}
+enum Message by "role" {
+  FromUser "user" { content: Block[], .. }
+  FromModel "assistant" { content: Block[], .. }
+  FromFunction "function_result" { function_call_id: String, function_id: String, content: Block[], is_error: Bool, .. }
+  /// An app's own. `display`: what it shows of it.
+  FromApp "custom" { content: Block[], display: String?, .. }
+}
+/// A function that the model may call. `parameters`: the JSON Schema of its arguments.
+type Callable = { name: String, description: String, parameters: Json, .. }
+enum Level { Off "off", Minimal "minimal", Low "low", Medium "medium", High "high", Xhigh "xhigh" }
+
+fn content_of(m: Message): Block[] = m ?> { FromUser { content } => content, FromModel { content } => content, FromFunction { content } => content, FromApp { content } => content }
+
+/// How deep the result of a function may lie in another one.
+const DEEPEST = 4
+/// The first part of these messages that agy does not take, and why. It says where, and never what is in it.
+fn refused_part(all: Message[]): String? {
+  for m in all.indexed() {
+    const why = refused_in(content_of(m.value), "messages[${m.index}]", 0)
+    if why != None { return why }
+  }
+  return None
+}
+fn refused_in(all: Block[], path: String, depth: Int): String? throws Never {
+  for b in all.indexed() {
+    const here = "${path}.content[${b.index}]"
+    b.value ?> {
+      Audio => { return Some("${here}: audio input is not accepted") }
+      Video => { return Some("${here}: video input is not accepted") }
+      Document => { return Some("${here}: file input is not accepted") }
+      Gave { content } => {
+        if depth >= DEEPEST { return Some("${here}: function results nest deeper than ${DEEPEST} levels") }
+        const why = refused_in(content, here, depth + 1)
+        if why != None { return why }
+      }
+      _ => {}
+    }
+  }
+  return None
+}

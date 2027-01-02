@@ -1,0 +1,26 @@
+// How agents learn to use web::fetch.
+
+const GUIDANCE = "For any HTTP(S) request — fetching a URL, calling a JSON/REST API, or downloading a file — ALWAYS use `web::fetch`, never `shell::exec` with `curl` or `wget`. It returns a parsed `{ ok, status, headers, body }` envelope, enforces size/timeout caps, and applies server-side SSRF protection a shell `curl` cannot. This includes localhost and endpoints YOU just bound: to test an HTTP route, call `web::fetch` with its local URL — that call IS the verification, and it counts only once you READ the envelope (`ok: true`, the expected `status`, and a body matching what the handler should return). There is no quick-local-test exception for `curl`. To READ a web page or docs, pass `format: \"markdown\"` — it converts HTML to compact Markdown instead of raw HTML that floods your context. `ok: true` means the request completed, not that HTTP succeeded — branch on `status` for 4xx/5xx and on `error` (one of invalid_payload, invalid_url, blocked_host, timeout, too_many_redirects, transport_error), never on message text. Its exact request shape is in your preloaded functions when listed there; otherwise fetch it via `engine::functions::info { function_id: \"web::fetch\" }` before its first call in this session."
+
+type Mutations = {
+  /// Full replacement system prompt (base + appended guidance). The harness overwrites, it does not merge.
+  system_prompt: String?,
+}
+/// Internal pre_generate hook: appends web::fetch usage guidance to the agent system prompt. Observes harness::hook::on-pre-generate from worker startup; not called directly.
+export fn inject_guidance as "inject-guidance"(
+  generate: {
+    /// The system prompt assembled so far (base + any prior hook's mutation).
+    system_prompt: String?,
+    ..
+  }?,
+  ..
+): { mutations: Mutations } metadata { internal: true } = { mutations: mutations_for(generate.then(g => g.system_prompt).or(""), config.inject_guidance) }
+/// Without a prompt to add to there is none to replace: the harness keeps its own.
+fn mutations_for(base: String, on: Bool): Mutations = if base == "" || !on { {} } else { { system_prompt: Some("${base}\n\n${GUIDANCE}") } }
+// A turn never stops because this is missing.
+harness::hook::on-pre-generate { on_error: "fail_open", input: ["generate.system_prompt"] } ~> inject_guidance
+
+test "the guidance comes after the prompt that is there" {
+  expect mutations_for("BASE", true).system_prompt.or("").starts_with("BASE\n\nFor any HTTP(S) request")
+  expect mutations_for("", true) == {} && mutations_for("BASE", false) == {}
+}

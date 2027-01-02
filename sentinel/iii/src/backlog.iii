@@ -1,0 +1,96 @@
+// Traces that ticked and were not read yet. One read at a time takes what came meanwhile: a slow engine hears one question, and not one for
+// each tick and one more for each trace.
+
+/// The engine tells of a span before it stores it: a read right away can miss the very one.
+const TICK_DELAY = 300
+const BACKLOG_MOST = 4096
+const BACKLOG_BATCH = 128
+/// What one tick reads before it leaves the rest to the next.
+const BACKLOG_BATCHES = 4
+const BACKLOG_RETRY = 1000
+const BACKLOG_RETRY_MOST = 30000
+
+type Ticked = { trace_id: String, at: Int }
+type Backlog = { ids: Ticked[], failures: Int, retry_at: Int }
+resource Ticks = memory<Backlog>() aside
+fn backlog(): Backlog = Ticks.get("").or({ ids: [], failures: 0, retry_at: 0 })
+fn keep_backlog(b: Backlog) {
+  const over = max(b.ids.len() - BACKLOG_MOST, 0)
+  Ticks.set("", { ..b, ids: b.ids.skip(over) })
+  Counts.set("tick_backlog", b.ids.len() - over)
+  lose("tick_backlog_dropped", over)
+}
+/// One that waits already goes to the end: its newest span is told before it is stored.
+fn with_ticks(b: Backlog, ids: String[], at: Int): Backlog {
+  const fresh = ids.unique()
+  return { ..b, ids: b.ids.filter(t => !fresh.contains(t.trace_id)).concat(fresh.map(i => Ticked { trace_id: i, at })) }
+}
+/// A batch that could not be read goes to the front again: it is older.
+fn given_back(b: Backlog, batch: Ticked[], at: Int): Backlog {
+  const failures = b.failures + 1
+  let wait = BACKLOG_RETRY
+  for _ in 1..min(failures, 6) { wait = wait * 2 }
+  const waiting = b.ids.map(t => t.trace_id)
+  return { ids: batch.filter(t => !waiting.contains(t.trace_id)).concat(b.ids), failures, retry_at: at + min(wait, BACKLOG_RETRY_MOST) }
+}
+/// Those whose span is stored by now. One that came during a read is too young for it.
+fn ready_ticks(b: Backlog, at: Int): Ticked[] {
+  const until = b.ids.find_index(t => t.at + TICK_DELAY > at).or(b.ids.len())
+  return b.ids.take(min(until, BACKLOG_BATCH))
+}
+
+/// The traces of a tick that hold an error, and how many were this worker's own.
+type Wanted = { trace_ids: String[], own: Int }
+fn wanted_of(ids: String[]): Wanted {
+  const kept = ids.filter(i => !is_own_trace(i))
+  const own = ids.len() - kept.len()
+  add_up("phantom_ticks_dropped", own)
+  if !kept.is_empty() { keep_backlog(with_ticks(backlog(), kept, uptime())) }
+  return { trace_ids: with_errors(), own }
+}
+fn with_errors(): String[] {
+  using t = free_turn("backlog") then t.then(t => Some(t.give()))
+  if t.is_none() || uptime() < backlog().retry_at { return [] }
+  let found: String[] = []
+  for _ in 0..BACKLOG_BATCHES {
+    const first = backlog().ids.first() ?> { Some(f) => f, None => { break } }
+    sleep(max(first.at + TICK_DELAY - uptime(), 0))
+    const b = backlog()
+    const batch = ready_ticks(b, uptime())
+    // It ticked again meanwhile, and waits for its new time.
+    if batch.is_empty() { continue }
+    keep_backlog({ ..b, ids: b.ids.skip(batch.len()) })
+    traces(batch.map(t => t.trace_id)) ?> {
+      Ok(rows) => {
+        keep_backlog({ ..backlog(), failures: 0, retry_at: 0 })
+        trace_store_is(Memory)
+        lose("lost_before_capture", batch.len() - rows.len())
+        found = found.concat(rows.filter(r => holds_error(r)).map(r => r.trace_id))
+      }
+      Err(e) => {
+        if is_store_off(e.message) { trace_store_is(Disabled); keep_backlog({ ..backlog(), ids: [] }); break }
+        const again = given_back(backlog(), batch, uptime())
+        keep_backlog(again)
+        log.warn("could not read a tick's traces; keeping them for one later read", { error: e.message, retry_in_ms: again.retry_at - uptime() })
+        break
+      }
+    }
+  }
+  return found
+}
+/// When the next read is worth it. What a read leaves behind would wait for the next tick, which may never come once all is quiet.
+fn backlog_due(): Int? { const b = backlog(); return b.ids.first().map(f => max(f.at + TICK_DELAY, b.retry_at)) }
+
+/// The engine says that it keeps no spans as an error of each read. That is a state and no failure: this worker goes on with logs alone.
+fn is_store_off(why: String): Bool = why.contains("memory_exporter_not_enabled")
+resource TraceStore = memory<TraceStoreState>() aside
+fn trace_store_is(s: TraceStoreState) { TraceStore.set("", s) }
+
+test "a trace that ticks again waits anew, and a failed read comes first" {
+  const b = with_ticks(with_ticks({ ids: [], failures: 0, retry_at: 0 }, ["a", "b"], 0), ["a"], 200)
+  expect b.ids.map(t => t.trace_id) == ["b", "a"]
+  expect ready_ticks(b, 300).map(t => t.trace_id) == ["b"]
+  const back = given_back({ ..b, ids: b.ids.skip(1), failures: 1 }, b.ids.take(1), 1000)
+  expect back.ids.map(t => t.trace_id) == ["b", "a"] && back.retry_at == 3000
+  expect given_back({ ..b, failures: 50 }, [], 0).retry_at == 30000
+}

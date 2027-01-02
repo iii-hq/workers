@@ -1,0 +1,16 @@
+iii: v1
+name: eval
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [evaluation, monitoring, sessions, metrics, harness, diagnostics]
+description: Session monitor for the Harness (deterministic diagnostics, Jev triage through judge, investigation by the user-chosen LLM, E2E validation plans; inactive until configured).
+scripts:
+  build: iiic build .
+  start: ./build/eval
+dependencies:
+  state: "latest"
+  queue: "latest"
+  cron: "latest"
+  iii-observability: "latest"
+  judge: "latest"

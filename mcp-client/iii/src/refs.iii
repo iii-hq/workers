@@ -1,0 +1,68 @@
+// What stands in an entry: a value as it is, or `secret://NAME` and `env://NAME`, which the secrets worker resolves.
+
+type Word = { text: String, kept: Bool }
+/// A reference as it is written in one way, or None for any other text.
+fn ref_in(s: String): String? {
+  const m = s.find_match(r"^(?<store>[A-Za-z]+)://(?<name>[A-Za-z_][A-Za-z0-9_.-]{0,127})$")?
+  const store = m.store.lower()
+  return if store == "secret" || store == "env" { Some("${store}://${m.name}") } else { None }
+}
+fn word_in(s: String): Word = ref_in(s) ?> { Some(r) => { text: r, kept: true }, None => { text: s, kept: false } }
+
+const SECRET_WORDS = ["KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PAT", "AUTH", "CREDENTIAL", "CREDENTIALS"]
+fn looks_secret(name: String): Bool = ["authorization", "cookie", "proxy-authorization"].contains(name.lower()) || name.upper().replace("-", "_").split("_").any(w => SECRET_WORDS.contains(w))
+
+/// What the references of an entry hold, by the reference.
+type Resolved = Map<String, String>
+fn text_of(r: Resolved, w: Word): String = if w.kept { r.get(w.text).or("") } else { w.text }
+fn secrets_in(r: Resolved): String[] = r.values().flat_map(v => [v].concat(web_of(v).map(u => web_text(u)).filter(t => t != v) ?> { Some(t) => [t], None => [] }))
+
+// ── the secrets worker
+
+enum VaultError {
+  NotSet "SECRET_NOT_FOUND"
+  NotShared "SECRET_FORBIDDEN"
+  VaultAway "UNAVAILABLE" { why: String } says "${why}"
+}
+fn vault_error(code: String, why: String): VaultError = code ?> { "SECRET_NOT_FOUND" => NotSet, "SECRET_FORBIDDEN" => NotShared, _ => VaultAway { why } }
+fn resolve(ref: String): String throws VaultError {
+  const r = ask_vault("secrets::resolve", { ref })?
+  return r.get("value").then(v => v.string()) ?> { Some(v) => v, None => throw VaultAway { why: "secrets::resolve answered without a value" } }
+}
+/// None: there is none of this name.
+fn resolve_if_set(ref: String): String? throws VaultError = resolve(ref) ?> { Ok(v) => Some(v), Err(NotSet) => None, Err(e) => throw e }
+/// Puts the value there if what is there is still `expected`. False when it is not.
+fn swap(name: String, expected: String?, value: String): Bool throws VaultError {
+  const input: Json = { name, expected: expected.map(e => json_of_text(e)).or(null), value, consumers: ["mcp-client"] }
+  const r = ask_vault("secrets::compare-and-set", input)?
+  return r.get("swapped").then(v => v.bool()) ?> { Some(v) => v, None => throw VaultAway { why: "secrets::compare-and-set answered without `swapped`" } }
+}
+fn json_of_text(s: String): Json = s
+/// As the SDK says what went wrong with a call.
+fn call_words(code: String, message: String): String = if code == "TIMEOUT" { "invocation timed out" } else { "remote error (${code}): ${message}" }
+fn vault_trouble(ref: String, code: String, why: String): ServerError = code ?> {
+  "SECRET_NOT_FOUND" => { code: SecretMissing, message: "`${ref}` is not set" }
+  "SECRET_FORBIDDEN" => { code: SecretNotShared, message: "`${ref}` is not shared with `mcp-client`" }
+  _ => { code: ConnectFailed, message: "could not resolve `${ref}`: ${why}" }
+}
+enum NotResolved { NotResolved { error: ServerError } }
+fn resolve_all(refs: String[]): Resolved throws NotResolved {
+  let out: Resolved = map()
+  for r in refs { if !out.has(r) { out.set(r, resolve(r) ?> { Ok(v) => v, Err(e) => throw NotResolved { error: vault_trouble(r, e.code, e.message) } }) } }
+  return out
+}
+
+/// What `secrets::on-changed` tells.
+type SecretChange = { name: String?, ref: String?, action: String?, .. }
+fn is_about(change: SecretChange, refs: String[]): Bool = change.ref.then(r => ref_in(r)) ?> {
+  Some(r) => refs.contains(r)
+  None => change.name ?> { Some(n) => refs.any(r => r.after("://") == n), None => false }
+}
+
+test "references and names of secrets" {
+  expect ref_in("SECRET://A.b-1") == Some("secret://A.b-1") && ref_in("env://_x") == Some("env://_x")
+  for no in ["Bearer secret://X", "secret://", "secret://1A", "vault://A", "secret://a/b", "secret://${"a".repeat(129)}"] { expect ref_in(no) == None }
+  for yes in ["X-API-Key", "GITHUB_TOKEN", "authorization", "my-pat", "Cookie"] { expect looks_secret(yes) }
+  for no in ["X-Workspace", "MONKEY", "PATH", "Tokens"] { expect !looks_secret(no) }
+  expect is_about({ name: Some("A"), ref: None, action: None }, ["env://A"]) && !is_about({ name: Some("A"), ref: Some("secret://A"), action: None }, ["env://A"])
+}

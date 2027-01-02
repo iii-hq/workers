@@ -1,0 +1,143 @@
+// What the nightly check and a person need to put a memory right: where it came from, and new words for it.
+
+type TranscriptResponse = {
+  lines: TranscriptLine[],
+  /// Why there are no lines: `not_found`, `edited`, `no_span`, `session_not_found`, `entry_not_found`, `off_path`, `turn_not_found`, `too_long`, `unreadable` or `empty`.
+  missing: String?,
+  /// The title of the conversation it came from. Absent when it has none, was deleted, or session-manager did not answer.
+  title: String?,
+}
+type CorrectResponse = {
+  corrected: Bool,
+  /// The record that now holds the corrected text.
+  memory: Memory?,
+  /// The retired record.
+  superseded: Memory?,
+  /// Why nothing was written: `changed`, `pinned`, `edited`, `no_change`, `text_exists`, `invalid_text` or `flagged`.
+  skipped: String?,
+}
+/// Internal: the source transcript of one live memory, as redacted lines, a long line as its head and tail (its recorded span, or the turn it was saved from). `missing` says why there is none; `title` is the conversation's, when it still exists and has one.
+export fn transcript(
+  /// Bank; omitted: the calling session's bank, else the configured default.
+  bank: String?,
+  id: String,
+  ..
+): TranscriptResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true, trace_hidden: true }
+{
+  human_only("memory::transcript")
+  const at = request_bank(bank)
+  need_bank(at)
+  const m = Memories.get(at, id).filter(m => m.is_live()) ?> { Some(x) => x, None => { return without_lines("not_found", None) } }
+  const source = m.source.or(no_source())
+  const title = source.session_id.then(s => title_of(s))
+  // Its text is another one than what it was read from.
+  if fingerprint(m.text) != m.id { return without_lines("edited", title) }
+  return source_lines(source) ?> {
+    Ok(lines) => { lines, missing: None, title }
+    Err(NoLines { why }) => without_lines(why, title)
+    Err(SiblingUnavailable { why }) => throw SiblingUnavailable { why }
+    Err(e) => throw Storage { why: e.message }
+  }
+}
+fn without_lines(why: String, title: String?): TranscriptResponse = { lines: [], missing: Some(why), title }
+
+/// Internal: replace a memory its source transcript contradicts. One append writes the new record (the old provenance and statement date, plus the reason) and retires the old one into it; `expected_memory` must still match the old record. `keep_count` is a person rewording their own memory: the count, the pin and the date it was learnt stay.
+export fn correct(
+  /// Bank; omitted: the calling session's bank, else the configured default.
+  bank: String?,
+  /// The memory to correct.
+  id: String,
+  /// Its corrected text.
+  text: String,
+  /// Why, stored on the new record and carried on the events.
+  reason: String,
+  /// The snapshot of the memory the correction was judged on, as `memory::supersede` takes it.
+  expected_memory: Json,
+  /// A person rewording their own memory: the new record keeps how many times it was said, its pin and the date it was learnt, and is stated now. A pinned memory is accepted, and so are words forgotten or replaced before. Default false: a model's rewording starts its own count and never touches a pinned memory.
+  keep_count: Bool = false,
+  ..
+): CorrectResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true, trace_hidden: true }
+{
+  human_only("memory::correct")
+  const at = request_bank(bank)
+  need_bank(at)
+  const old = Memories.get(at, id).filter(m => m.is_live()) ?> { Some(m) => m, None => { return skipped_for("changed") } }
+  if !snapshot_matches(old, expected_memory) { return skipped_for("changed") }
+  if old.pinned && !keep_count { return skipped_for("pinned") }
+  if fingerprint(old.text) != old.id { return skipped_for("edited") }
+  const why = clamp_reason(Some(reason)) ?> { Some(r) => r, None => throw InvalidInput { why: "reason must not be empty" } }
+  if reads_as_order("reason", why) { return skipped_for("flagged") }
+  const clean = redact(text.trim()).text.trim()
+  if clean.len() < 3 || clean.len() > 2000 { return skipped_for("invalid_text") }
+  if reads_as_order("text", clean) { return skipped_for("flagged") }
+  if fingerprint(clean) == old.id { return skipped_for("no_change") }
+  return if keep_count { reword(at, old, clean, why) } else { replace_text(at, old, clean, why, expected_memory) }
+}
+fn skipped_for(why: String): CorrectResponse = { corrected: false, memory: None, superseded: None, skipped: Some(why) }
+fn corrected_to(m: Memory, retired: Memory): CorrectResponse = { corrected: true, memory: Some(m), superseded: Some(retired), skipped: None }
+fn corrected_source(old: Memory, why: String): Provenance? = Some(Provenance { ..old.source.or(no_source()), correction_reason: Some(why) })
+
+/// The words of a model begin to count anew.
+fn replace_text(bank: String, old: Memory, text: String, why: String, expected: Json): CorrectResponse throws MemoryError {
+  const id = fingerprint(text)
+  const there = Memories.get(bank, id)
+  there ?> {
+    // The right words are a memory already: an earlier try that broke off, or a fact said elsewhere.
+    Some(twin) => { return if twin.is_live() && fingerprint(twin.text) == twin.id { retire_into(bank, old, twin, why, expected) } else { skipped_for("text_exists") } }
+    None => {}
+  }
+  const at = now()
+  const m = Memory {
+    ..old, id, text, corroboration: 0, pinned: false, source: corrected_source(old, why), created_at: at, updated_at: at, invalid_at: None, superseded_by: None, revision: 0,
+    stated_at: Some(old.last_stated()),
+  }
+  const effect = commit_effect(bank, effect_receipt("correct:${old.id}:${old.revision}:${id}", bank, 0), m, None, Some(old))
+  const retired = effect ?> { Done { retired } => retired, NothingDone => None }
+  const gone = retired ?> { Some(r) => r, None => { return skipped_for("changed") } }
+  tell_change(bank, Created, m, by(Nightly, Some(why)))
+  tell_change(bank, Superseded, gone, by(Nightly, Some(why)))
+  backfill_soon(bank)
+  return corrected_to(m, gone)
+}
+fn retire_into(bank: String, old: Memory, twin: Memory, why: String, expected: Json): CorrectResponse throws MemoryError {
+  const done = supersede_now(bank, old.id, twin.id, false, Some(expected), Some({ revision: twin.revision })) ?> { Ok(d) => d, Err(InvalidInput { why }) => { return skipped_for("changed") }, Err(e) => throw e }
+  tell_change(bank, Superseded, done.retired, by(Nightly, Some(why)))
+  return corrected_to(twin, done.retired)
+}
+/// A person's new words for the same memory: its count, its pin and the day that it was learnt stay. Words that are a memory already are left to `memory::supersede`.
+fn reword(bank: String, old: Memory, text: String, why: String): CorrectResponse throws MemoryError {
+  const id = fingerprint(text)
+  const before = Memories.get(bank, id)
+  if before.map(m => m.is_live()).or(false) { return skipped_for("text_exists") }
+  const at = stated_now()
+  // Over the record of words that were forgotten, which the reading of the log would keep.
+  let m = Memory { ..old, id, text, source: corrected_source(old, why), updated_at: at, stated_at: Some(at), revision: before.map(b => b.revision + 1).or(0) }
+  make_theirs(mut m)
+  const retired = retired_by(old, id, at)
+  if !commit_all(bank, [{ to: m, from: before }, { to: retired, from: Some(old) }]) { return skipped_for("changed") }
+  tell_change(bank, Created, m, by(You, Some(why)))
+  tell_change(bank, Superseded, retired, by(You, Some(why)))
+  backfill_soon(bank)
+  return corrected_to(m, retired)
+}
+
+test "new words" {
+  InUse.set("", { ..config, embeddings_enabled: false })
+  ensure_bank("main")
+  const old = Memory { ..fact("The user lives in Lisbon."), corroboration: 3, pinned: true }
+  commit_expected("main", old, None)
+  expect correct(None, old.id, "The user lives in Porto.", "moved", { revision: 0 }, false).skipped == Some("pinned")
+  expect correct(None, old.id, "The user lives in Porto.", "moved", { revision: 7 }, true).skipped == Some("changed")
+  const done = correct(None, old.id, "The user lives in Porto.", "moved", { revision: 0 }, true)
+  const m = done.memory?
+  expect m.corroboration == 3 && m.pinned && m.source?.correction_reason == Some("moved") && done.superseded?.superseded_by == Some(m.id)
+  commit_expected("main", fact("The port is 3000."), None)
+  const other = correct(None, fact("The port is 3000.").id, "The port is 4000.", "it says so", { revision: 0 }, false)
+  expect other.memory?.corroboration == 0 && Memories.get("main", fact("The port is 3000.").id)?.is_live() == false
+  expect correct(None, other.memory?.id, "The port is 3000.", "no", { revision: 0 }, false).skipped == Some("text_exists")
+  expect transcript(None, m.id).missing == Some("no_span")
+}

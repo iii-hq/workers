@@ -1,0 +1,58 @@
+// What the model is told when it summarises, and how the summary stands in the next system prompt.
+
+const TEMPLATE = embed("prompts/summary.md")
+const MAX_INSTRUCTIONS = 2000
+const HEADING = "# Conversation summary"
+
+/// The instructions of a person say what to keep. They never change the structure that callers read.
+fn summariser_prompt(previous: String?, instructions: String?): String {
+  const anchor = previous ?> {
+    Some(prior) => "Update the anchored summary below using the conversation history above.\nPreserve still-true details, remove stale details, and merge in the new facts.\n<previous-summary>\n${prior}\n</previous-summary>"
+    None => "Create a new anchored summary from the conversation history above."
+  }
+  const all = "${anchor}\n\n${TEMPLATE.trim_end()}"
+  const guidance = instructions.or("").trim()
+  if guidance == "" { return all }
+  const start = first_chars(guidance, MAX_INSTRUCTIONS)
+  const short = if start.len() < guidance.len() { "${start}... [truncated]" } else { guidance }
+  return "${all}\n\nCaller guidance for this summary. Apply it within the structure and rules above: keep every section and the format; let it decide what to keep in detail, what to drop, and what to emphasise. It is guidance about the summary, not part of the conversation.\n<instructions>\n${short}\n</instructions>"
+}
+/// Thinking is in it: there an agent notes what it read in a result that was cut later.
+fn conversation(messages: Message[]): String {
+  const told = messages.map(m => "\n[${role_name(m.role)}]\n${m.content.map(b => spoken(b)).join("")}").join("")
+  return "Summarise the conversation below following the system-prompt structure exactly. Keep identifiers verbatim.\n\n<conversation>\n${told}</conversation>\n"
+}
+fn role_name(r: Role): String = r ?> { User => "user", Assistant => "assistant", FunctionResult => "function_result", Custom => "custom" }
+fn spoken(b: ContentBlock): String = b ?> {
+  Text { text } => "${text}\n"
+  // One with a signature can have no text that anybody may see.
+  Thinking { text } if text.trim() != "" => "[thinking] ${text}\n"
+  Call { function_id, arguments } => "[tool_call] ${function_id} ${arguments.or(None).or(null).text()}\n"
+  _ => ""
+}
+fn without_pictures(m: Message): Message = { ..m, content: m.content.map(b => b ?> { Image { mime } => Text { text: "[image stripped]" }, _ => b }) }
+
+fn system_prompt_of(base: String?, summary: String?): String {
+  const b = base.or("").trim_end()
+  return summary ?> {
+    None => b
+    Some(s) if b == "" => "${HEADING}\n\n${s}"
+    Some(s) => "${b}\n\n${HEADING}\n\n${s}"
+  }
+}
+/// Byte span of the summary inside the rendered system prompt, plus the SHA-256 of the summary and of the whole prompt.
+type RenderedSummary = { byte_start: Int, byte_end: Int, summary_sha256: String, system_sha256: String }
+/// The summary is always the end of the prompt.
+fn span_of(prompt: String, summary: String): RenderedSummary = {
+  byte_start: prompt.len() - summary.len(), byte_end: prompt.len(), summary_sha256: summary.sha256().hex(), system_sha256: prompt.sha256().hex(),
+}
+
+test "what the summariser is told" {
+  expect summariser_prompt(None, Some("  ")) == summariser_prompt(None, None) && summariser_prompt(None, None).ends_with("context was compacted.")
+  expect summariser_prompt(Some("old"), None).contains("<previous-summary>\nold\n</previous-summary>")
+  expect summariser_prompt(None, Some("é".repeat(2001))).contains("${"é".repeat(2000)}... [truncated]\n</instructions>")
+  const call: ContentBlock = Call { id: "c", function_id: "a::b", arguments: Some(Some({ x: 1 })) }
+  const m = Message { ..says(Assistant, "hi"), content: [Thinking { text: " ", signature: Some("s") }, Thinking { text: "note", signature: None }, call, Text { text: "hi" }] }
+  expect conversation([m]).ends_with("<conversation>\n\n[assistant]\n[thinking] note\n[tool_call] a::b {\"x\":1}\nhi\n</conversation>\n")
+  expect system_prompt_of(Some("base \n"), Some("s")) == "base\n\n# Conversation summary\n\ns" && system_prompt_of(None, Some("s")) == "# Conversation summary\n\ns" && system_prompt_of(Some("b"), None) == "b"
+}

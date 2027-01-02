@@ -1,0 +1,123 @@
+// What the files have that this worker does not know stays in them, wherever it is: a newer or another program wrote it.
+
+/// What is unknown in an object, and what is unknown further in, by the name of the field, the `id` of the row in a list,
+/// or its place.
+type Unknown = { name: String, here: Map<String, Json>, inside: Unknown[] }
+
+fn nothing(): Unknown = { name: "", here: map(), inside: [] }
+fn is_nothing(u: Unknown): Bool = u.here.is_empty() && u.inside.is_empty()
+/// What a list calls its rows.
+fn row_name(row: Json, place: Int): String = row.get("id").then(id => id.string()).or("#${place}")
+fn named_rows(rows: Json[]): Map<String, Json> {
+  let named: Map<String, Json> = map()
+  for r in rows.indexed() { named.set(r.value.row_name(r.index), r.value) }
+  return named
+}
+/// What `raw` has and `known`, which was read from it, has not.
+fn unknown_in(raw: Json, known: Json): Unknown throws Never {
+  const was = raw ?> { Object(all) => all, List(rows) => named_rows(rows), _ => map() }
+  const is = known ?> { Object(all) => all, List(rows) => named_rows(rows), _ => map() }
+  let u = nothing()
+  for e in was.entries() {
+    is.get(e.key) ?> {
+      None => { if e.value != null && raw.get(e.key) != None { u.here.set(e.key, e.value) } }
+      Some(k) => {
+        const further = unknown_in(e.value, k)
+        if !further.is_nothing() { u.inside.push(Unknown { ..further, name: e.key }) }
+      }
+    }
+  }
+  return u
+}
+/// `known` with what is unknown back in its place.
+fn with_unknown(known: Json, u: Unknown): Json throws Never = known ?> {
+  Object(all) => {
+    let next = all
+    for p in u.inside { all.get(p.name) ?> { Some(v) => next.set(p.name, v.with_unknown(p)), None => {} } }
+    for e in u.here.entries() { next.set(e.key, e.value) }
+    const j: Json = next
+    return j
+  }
+  List(rows) => {
+    let next = rows
+    const places = rows.indexed().key_by(r => r.value.row_name(r.index))
+    for p in u.inside { places.get(p.name) ?> { Some(r) => { next[r.index] = r.value.with_unknown(p) }, None => {} } }
+    const j: Json = next
+    return j
+  }
+  _ => known
+}
+/// JSON on many lines, each level two spaces further in.
+fn pretty(j: Json, in: String = ""): String throws Never {
+  const further = in + "  "
+  return j ?> {
+    Object(all) => if all.is_empty() { "{}" } else { "{\n" + all.entries().map(e => { const k: Json = e.key; return further + k.text() + ": " + pretty(e.value, further) }).join(",\n") + "\n${in}}" }
+    List(rows) => if rows.is_empty() { "[]" } else { "[\n" + rows.map(r => further + pretty(r, further)).join(",\n") + "\n${in}]" }
+    _ => j.text()
+  }
+}
+
+test "what nobody here knows stays in the file" {
+  const raw = "{\"a\":1,\"new\":{\"x\":null},\"rows\":[{\"id\":\"r1\",\"t\":\"one\",\"flag\":true},{\"id\":\"r2\",\"t\":\"two\"}]}".json()?
+  const known: Json = { a: 1, rows: [{ id: "r1", t: "one" }, { id: "r2", t: "two" }] }
+  const u = unknown_in(raw, known)
+  const changed: Json = { a: 2, rows: [{ id: "r2", t: "two" }, { id: "r1", t: "uno" }] }
+  const whole = "{\"a\":2,\"rows\":[{\"id\":\"r2\",\"t\":\"two\"},{\"id\":\"r1\",\"t\":\"uno\",\"flag\":true}],\"new\":{\"x\":null}}".json()?
+  expect changed.with_unknown(u) == whole
+  const small: Json = { a: [], b: [1, { c: "d" }] }
+  expect pretty(small) == "{\n  \"a\": [],\n  \"b\": [\n    1,\n    {\n      \"c\": \"d\"\n    }\n  ]\n}"
+}
+/// The object with this field set.
+fn and(j: Json, field: String, value: Json): Json throws Never = j ?> {
+  Object(all) => {
+    let next = all
+    next.set(field, value)
+    const with_it: Json = next
+    return with_it
+  }
+  _ => j
+}
+
+// `text.json()` takes a text that was cut off for what it has up to there. A board read that way would be written back with
+// half of its tickets, so the text is looked at first.
+
+const JSON_PIECES = "\"(?:[^\"\\\\\\x00-\\x1f]|\\\\.)*\"|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false|null|[{}\\[\\],:]|[ \\t\\r\\n]+"
+enum Next { Value, FirstValue, Name, FirstName, Colon, End }
+/// Whether a text is one whole JSON value.
+fn is_json(text: String): Bool {
+  const all = text.match_all(JSON_PIECES).map(m => m.text)
+  if all.map(p => p.len()).sum() != text.len() { return false }
+  let open: String[] = []
+  let next = Value
+  for piece in all.map(p => p.trim()).filter(p => !p.is_empty()) {
+    if piece == "}" || piece == "]" {
+      const closes = if piece == "}" { "{" } else { "[" }
+      if open.last() != Some(closes) || !(next == End || next == FirstName || next == FirstValue) { return false }
+      open.pop()
+      next = End
+    } else if piece == "," {
+      if next != End || open.is_empty() { return false }
+      next = if open.last() == Some("{") { Name } else { Value }
+    } else if piece == ":" {
+      if next != Colon { return false }
+      next = Value
+    } else if next == Name || next == FirstName {
+      if !piece.starts_with("\"") { return false }
+      next = Colon
+    } else if next == Value || next == FirstValue {
+      if piece == "{" || piece == "[" { open.push(piece) }
+      next = if piece == "{" { FirstName } else if piece == "[" { FirstValue } else { End }
+    } else {
+      return false
+    }
+  }
+  return next == End && open.is_empty()
+}
+test "a text that was cut off is no JSON" {
+  const whole = "{\"a\": [1, -2.5e3, {}], \"b\\\"\": {\"c\": null}, \"d\": []}\n"
+  expect is_json(whole)
+  for n in 0..(whole.len() - 1) { expect !is_json(whole.take(n)) }
+  expect !is_json("{\"a\":1,}")
+  expect !is_json("[1 2]")
+  expect !is_json("<html>")
+}

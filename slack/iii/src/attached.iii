@@ -1,0 +1,48 @@
+// The files of a message: what is in them goes to the model with the text, or else their names, for it to read them.
+
+/// The largest text file whose content goes with the message, and the most of a PDF's text.
+const INLINE_BYTES = 102400
+/// The most files whose content goes with one message.
+const INLINE_FILES = 5
+
+/// A file of a message. Of some, Slack says no more than the id.
+type SlackFile = { id: String, name: String?, mimetype: String?, size: Int?, .. }
+/// A piece of text for each file, in their order, and the pictures.
+type Attached = { text: String, pictures: Block[] }
+
+fn attached(files: SlackFile[]): Attached {
+  const wanted = files.filter(f => goes_along(f)).take(INLINE_FILES).map(f => f.id)
+  const contents = files.at_once(f => if wanted.contains(f.id) { content_or_none(f) } else { None })
+  let text = ""
+  let pictures: Block[] = []
+  for z in files.zip(contents) {
+    const about = attributes(z.left)
+    const c = z.right ?> { Some(c) => c, None => { text += "\n<attached-file ${about} read-with=\"slack::files::read\" />"; continue } }
+    let at = ""
+    if c.picture ?> { Some(p) => { pictures.push(p); true }, None => false } { at = " picture=\"${pictures.len()}\"" }
+    text += "\n<attached-file ${about}${at}>\n${window(c.text, 0, INLINE_BYTES, false).replace("</attached-file", "<\\/attached-file")}\n</attached-file>"
+  }
+  return { text, pictures }
+}
+fn content_or_none(f: SlackFile): Content? = content_of(f.id, None, MESSAGE_PICTURE) ?> {
+  Ok(c) => Some(c)
+  Err(e) => { log.warn("an attached file could not be read", { file: f.id, why: e.message }); None }
+}
+/// The files of a message that is only context, by name and id.
+fn names_of(files: SlackFile[]): String = files.map(f => " [file ${attributes(f)}]").join("")
+/// What a person named a file can not end the piece of text that it is in.
+fn attributes(f: SlackFile): String =
+  "path=\"${harmless(f.name.or("file"))}\" id=\"${harmless(f.id)}\"${f.mimetype.map(m => " type=\"${harmless(m)}\"").or("")}${f.size.map(n => " bytes=\"${n}\"").or("")}"
+fn harmless(text: String): String = text.replace_match("[\"<>\\n\\r]", "_")
+fn goes_along(f: SlackFile): Bool {
+  const mime = f.mimetype.or("")
+  const text = mime.starts_with("text/") || ["json", "yaml", "xml", "toml", "javascript", "x-sh", "sql"].any(k => mime == "application/${k}" || mime.ends_with("+${k}"))
+  return is_picture(mime) || is_pdf(mime) || text && (f.size ?> { Some(n) => n <= INLINE_BYTES, None => false })
+}
+
+test "which files go along" {
+  const f = SlackFile { id: "F1", name: Some("a\"<b>.txt"), mimetype: Some("text/plain"), size: Some(10) }
+  expect goes_along(f) && !goes_along(SlackFile { ..f, size: None }) && !goes_along(SlackFile { ..f, size: Some(INLINE_BYTES + 1) })
+  expect goes_along(SlackFile { ..f, mimetype: Some("application/ld+json") }) && !goes_along(SlackFile { ..f, mimetype: Some("application/zip") })
+  expect names_of([f]) == " [file path=\"a__b_.txt\" id=\"F1\" type=\"text/plain\" bytes=\"10\"]"
+}

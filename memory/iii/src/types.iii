@@ -1,0 +1,212 @@
+// What a memory, a rule and a bank are, and the errors of this worker.
+
+enum MemoryError {
+  BankNotFound "invocation_failed" { why: String } says "bank_not_found: ${why}"
+  MemoryNotFound "invocation_failed" { why: String } says "memory_not_found: ${why}"
+  InvalidInput "invocation_failed" { why: String } says "invalid_input: ${why}"
+  Storage "invocation_failed" { why: String } says "storage: ${why}"
+  SiblingUnavailable "invocation_failed" { why: String } says "sibling_unavailable: ${why}"
+  Forbidden "invocation_failed" { why: String } says "forbidden: ${why}"
+}
+
+/// How a memory entered the store.
+enum Confidence {
+  /// Stated directly in the source conversation, or an agent's note that the person confirmed or reworded since.
+  Extracted "extracted"
+  /// Derived by the extraction model rather than stated verbatim.
+  Inferred "inferred"
+  /// Saved explicitly through `memory::save`: by a human (console, REST, CLI), or by an agent from a turn: then
+  /// `source.turn_id` is set and it is that agent's note, not a fact the user stated.
+  Stated "stated"
+}
+
+/// Where a memory came from. Every extracted memory points back into session-manager; nothing in memory duplicates the
+/// transcript store.
+type Provenance = {
+  session_id: String?,
+  /// The turn an explicit save was called from (`memory::save` inside a turn).
+  turn_id: String?,
+  /// The last entry of the run the memory was extracted from.
+  entry_id: String?,
+  /// The first entry of that run: with `entry_id` it bounds the span of transcript the memory came from. Absent on records
+  /// written before spans were kept.
+  first_entry_id: String?,
+  agent: String?,
+  /// Set on a record written by `memory::correct`: why the old text was replaced, quoting the source conversation.
+  correction_reason: String?,
+}
+fn no_source(): Provenance = { session_id: None, turn_id: None, entry_id: None, first_entry_id: None, agent: None, correction_reason: None }
+
+/// One memory item, whole as a line of `memories.jsonl`.
+type Memory = {
+  /// Content fingerprint (`fp` + FNV-1a of the normalized text), so re-ingesting the same source reinforces instead of
+  /// duplicating.
+  id: String,
+  text: String,
+  /// Entity handles used as an exact-match retrieval signal.
+  entities: String[],
+  /// Topical labels for filtering WITHIN a bank ("iii", "workers", "billing") — organization, not ranking. Normalized
+  /// lowercase, capped like entities. Old records without the field load as untagged.
+  tags: String[],
+  confidence: Confidence,
+  /// Times this memory was independently re-observed. Boosts recall rank.
+  corroboration: Int,
+  /// Pinned memories are never touched by any automatic path (consolidation, decay); only an explicit
+  /// `memory::pin`/`memory::update` changes them.
+  pinned: Bool,
+  source: Provenance?,
+  /// Milliseconds since epoch.
+  created_at: Int,
+  updated_at: Int,
+  /// Set when the memory stopped being true (superseded or deleted). The record stays on disk and remains queryable with
+  /// `include_superseded: true`.
+  invalid_at: Int?,
+  /// Memory id that replaced this one, when superseded by content.
+  superseded_by: String?,
+  /// Bumped on every appended revision of this id; replay keeps the highest.
+  revision: Int,
+  /// When the fact was last STATED (said, re-observed, text edited): an extracted memory takes its message's time, not the
+  /// pass's. Unlike `updated_at`, pin/tag/entity edits never bump it, so recency, the shown date and "which statement is
+  /// current" go by it. Legacy records load as None.
+  stated_at: Int?,
+}
+/// A memory as a file may hold it: older ones lack fields.
+type MemoryLine = {
+  id: String, text: String, entities: String[]?, tags: String[]?, confidence: Confidence, corroboration: Int?, pinned: Bool?,
+  source: { session_id: String?, turn_id: String?, entry_id: String?, first_entry_id: String?, agent: String?, correction_reason: String?, .. }?,
+  created_at: Int, updated_at: Int, invalid_at: Int?, superseded_by: String?, revision: Int?, stated_at: Int?, ..
+}
+fn memory_of(l: MemoryLine): Memory = {
+  id: l.id, text: l.text, entities: l.entities.or([]), tags: l.tags.or([]), confidence: l.confidence, corroboration: l.corroboration.or(0), pinned: l.pinned.or(false),
+  source: l.source ?> {
+    Some(s) => Some({ session_id: s.session_id, turn_id: s.turn_id, entry_id: s.entry_id, first_entry_id: s.first_entry_id, agent: s.agent, correction_reason: s.correction_reason })
+    None => None
+  },
+  created_at: l.created_at, updated_at: l.updated_at, invalid_at: l.invalid_at, superseded_by: l.superseded_by, revision: l.revision.or(0), stated_at: l.stated_at,
+}
+fn no_memory(): Memory = {
+  id: "", text: "", entities: [], tags: [], confidence: Stated, corroboration: 0, pinned: false, source: None, created_at: 0, updated_at: 0, invalid_at: None,
+  superseded_by: None, revision: 0, stated_at: None,
+}
+
+/// What a memory is told for that is not pinned, and ends with the work: a tag that a person or an agent sets.
+const TRANSIENT_TAG = "transient"
+const TRANSIENT_MS = 7 * 86400000
+
+fn is_live(m: Memory): Bool = m.invalid_at.is_none()
+/// A note that an agent saved inside a turn: its own words, not a fact that the user stated.
+fn is_agent_note(m: Memory): Bool = m.confidence == Stated && m.source.map(s => s.turn_id.is_some()).or(false)
+/// The person confirmed it or gave it their words: no note any more. Its source still says which turn wrote it first.
+fn make_theirs(mut m: Memory) { if m.is_agent_note() { m.confidence = Extracted } }
+/// When the fact was last stated, even when its record was written later. An old record goes by its last change.
+fn last_stated(m: Memory): Int = m.stated_at.or(m.updated_at)
+/// The last instant at which a turn is given this memory unless it is said again. None: it does not run out.
+fn told_until(m: Memory): Int? = if m.is_live() && !m.pinned && (m.tags.contains(TRANSIENT_TAG) || names_work_item(m.text)) { Some(m.last_stated() + TRANSIENT_MS) } else { None }
+/// A turn is no longer given it. `list` still gives it until the sweep retires it, and `get` always does.
+fn expired(m: Memory, at: Int): Bool = m.told_until() ?> { Some(t) => at > t, None => false }
+
+/// One markdown rule: always injected whole into the system prompt for sessions using its bank. Stored as
+/// `rules/<name>.md` — open it in any editor.
+type Rule = {
+  name: String,
+  content: String,
+  /// Milliseconds since epoch (file mtime).
+  updated_at: Int,
+}
+/// Summary row for `memory::bank::list` and the console page.
+type BankInfo = {
+  name: String,
+  description: String,
+  /// Live memory (memory) count.
+  memories: Int,
+  /// Live memories with a vector in the current embedding space (the model the provider last reported; any vector before its
+  /// first reply since boot). Below `memories` while backfill has work left.
+  vectors: Int,
+  pinned: Int,
+  /// Rule (always-injected markdown) count.
+  rules: Int,
+  /// The entity on the most live memories, `user` aside (recall links on the rest); `""` when none.
+  largest_entity: String,
+  /// Live memories on `largest_entity`.
+  largest_entity_memories: Int,
+  /// Entities on more than 5 live memories: topics, which link no update to a told line.
+  entities_over_link: Int,
+  /// Entities on more than 4 x `recall_limit` live memories (24 by default): more than the pair passes read.
+  entities_over_pool: Int,
+}
+
+resource LastStated = memory<Int>() aside
+/// The time now, never twice the same and never backwards in this process: statements that follow each other keep their order.
+fn stated_now(): Int {
+  const t = max(now(), LastStated.get("at").or(0) + 1)
+  LastStated.set("at", t)
+  return t
+}
+/// Every file: the folders of the sessions can lie anywhere (`root_bank`), and the clock's zone is a link in `/etc`.
+resource Disk = folder("/") read
+/// The zone of this machine, UTC when nothing says it.
+fn own_zone(): String {
+  const named = env("TZ").or("").trim().replace_match("^:", "")
+  if named != "" && now().ahead(named).is_some() { return named }
+  const path = Disk.at("etc/localtime").real() ?> { Ok(f) => f.path, Err(_) => "" }
+  const name = path.split("zoneinfo/").last().or("").replace_match("^(?:posix|right)/", "")
+  return if name != path && now().ahead(name).is_some() { name } else { "UTC" }
+}
+fn local(ms: Int): Moment? = ms.at(own_zone())
+/// `2026-10-15`, where this machine is: what somebody says in the evening is of their day.
+fn local_day(ms: Int): String = local(ms) ?> { Some(m) => m.date.text(), None => "" }
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+/// `2026-10-15 Thursday`
+fn day_and_weekday(ms: Int): String = local(ms) ?> { Some(m) => "${m.date.text()} ${WEEKDAYS[m.date.weekday() - 1]}", None => "" }
+
+fn limb(x: Int): String = x.text(16).pad_start(8, "0")
+const LIMB = 4294967296
+/// FNV-1a of 64 bits. It is stored, so it never changes.
+fn fnv64(s: String): String {
+  let hi = 0xcbf29ce4
+  let lo = 0x84222325
+  for b in s.bytes().list() {
+    const x = lo ^ int(b)
+    const l = x * 435
+    hi = (hi * 435 + x * 256 + l / LIMB) % LIMB
+    lo = l % LIMB
+  }
+  return limb(hi) + limb(lo)
+}
+/// FNV-1a of 128 bits.
+fn fnv128(s: String): String {
+  let a = 0x6295c58d
+  let b = 0x62b82175
+  let c = 0x07bb0142
+  let d = 0x6c62272e
+  for x in s.bytes().list() {
+    const e = a ^ int(x)
+    const w = e * 315
+    const y = b * 315 + w / LIMB
+    const z = c * 315 + e * 16777216 + y / LIMB
+    d = (d * 315 + b * 16777216 + z / LIMB) % LIMB
+    a = w % LIMB
+    b = y % LIMB
+    c = z % LIMB
+  }
+  return limb(d) + limb(c) + limb(b) + limb(a)
+}
+fn squeezed(text: String): String = text.split_match(r"\s+").filter(w => w != "").join(" ")
+/// The id of a text, whatever its case and blanks.
+fn fingerprint(text: String): String = "fp" + fnv64(squeezed(text).lower())
+
+test "hashes that are stored" {
+  expect fnv64("hello world") == "779a65e7023cd2e7"
+  expect fnv128("hello") == "e3e1efd54283d94f7081314b599d31b3"
+  expect fingerprint(" User  likes\nTea ") == fingerprint("user likes tea")
+}
+test "a fact of the day runs out" {
+  const m = Memory { ..no_memory(), text: "x", tags: ["transient"], updated_at: 1000, stated_at: 500 }
+  expect !m.expired(500 + TRANSIENT_MS) && m.expired(501 + TRANSIENT_MS)
+  const pinned = Memory { ..m, pinned: true }
+  expect !pinned.expired(501 + TRANSIENT_MS)
+}
+test "statements keep their order" {
+  const a = stated_now()
+  expect stated_now() > a
+}

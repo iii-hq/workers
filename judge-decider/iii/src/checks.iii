@@ -1,0 +1,67 @@
+// Whether a request is one that a judge can answer, and whether an answer is one to its question. The same file is in each
+// `judge-<provider>`.
+
+const MOST_EVALUATIONS = 512
+const MOST_TIMEOUT = 300000
+
+/// A text, an object, a list, or null. Numbers and the like describe nothing.
+fn is_content(j: Json?): Bool = j.or(null) ?> { Int(_) | Float(_) | Bool(_) => false, _ => true }
+fn is_level(j: Json): Bool = is_content(Some(j)) && j != null
+fn is_answerable(q: Question): Bool = q ?> {
+  Noul { instructions, criteria } => is_content(instructions) && criteria.map(c => c.keys().all(k => k == "true" || k == "false") && c.values().all(v => is_content(Some(v)))).or(true)
+  Choice { instructions, criteria } => is_content(instructions) && criteria.len() >= 1 && criteria.len() <= 255 && criteria.values().all(v => is_content(Some(v)))
+  Score { instructions, criteria } => is_content(instructions) && criteria.len() >= 2 && criteria.len() <= 10 && criteria.all(l => is_level(l))
+}
+fn is_evaluation(e: Evaluation): Bool = e.id.trim() != "" && !e.questions.is_empty() && is_level(e.state) && e.questions.values().all(q => is_answerable(q))
+/// Each one is good, and has an id of its own.
+fn are_good(all: Evaluation[], model: String?): Bool =
+  model.map(m => m.trim() != "").or(true) && !all.is_empty() && all.len() <= MOST_EVALUATIONS && all.all(e => is_evaluation(e)) && all.map(e => e.id).unique().len() == all.len()
+
+fn is_probability(x: Float): Bool = x.is_finite() && x >= 0.0 && x <= 1.0
+/// They come rounded, so their sum is only nearly 1.
+fn is_distribution(all: Map<String, Float>): Bool = !all.is_empty() && all.values().all(p => is_probability(p)) && (all.values().sum() - 1.0).abs() <= 0.020000001
+fn level_names(n: Int): String[] {
+  let all: String[] = []
+  for i in 0..n { all.push("${i}") }
+  return all
+}
+/// Of the type that was asked for, about exactly what was asked, and in its bounds. Nothing is put right.
+fn answers(q: Question, a: Answer): Bool = q ?> {
+  Noul { instructions: _, criteria: _ } => a ?> { SaidNoul { noul } => is_probability(noul), _ => false }
+  Choice { instructions: _, criteria } => a ?> {
+    SaidChoice { choice, probabilities, confidence } => criteria.has(choice) && criteria.keys() == probabilities.keys() && is_distribution(probabilities) && is_probability(confidence)
+    _ => false
+  }
+  Score { instructions: _, criteria } => a ?> {
+    SaidScore { score, probabilities, confidence, legend } => score.is_finite() && score >= 0.0 && score <= float(criteria.len() - 1) && level_names(criteria.len()).sorted() == probabilities.keys() && legend == legend_of(criteria) && is_distribution(probabilities) && is_probability(confidence)
+    _ => false
+  }
+}
+fn legend_of(levels: Json[]): Map<String, Json> {
+  let out: Map<String, Json> = map()
+  for l in levels.indexed() { out.set("${l.index}", l.value) }
+  return out
+}
+
+/// For the tests: questions from JSON.
+fn asked(questions: Json): Evaluation = Evaluation { id: "ticket", state: "state", questions: questions.read<Map<String, Question>>().or(map()) }
+test "a request is checked before anything is sent" {
+  const noul: Json = { type: "noul" }
+  expect are_good([asked({ q: noul })], None)
+  expect !are_good([], None)
+  expect !are_good([asked({ q: noul }), asked({ q: noul })], None)
+  expect !are_good([asked({ q: noul })], Some(" "))
+  expect !are_good([Evaluation { ..asked({ q: noul }), state: 3 }], None)
+  expect !are_good([asked({ q: { type: "noul", instructions: 3 } })], None)
+  expect !are_good([asked({ q: { type: "noul", criteria: { maybe: "x" } } })], None)
+  expect !are_good([asked({ q: { type: "choice", criteria: {} } })], None)
+  expect !are_good([asked({ q: { type: "score", criteria: ["one"] } })], None)
+  expect !are_good([asked({ q: { type: "score", criteria: ["one", null] } })], None)
+}
+test "an answer covers each option once" {
+  const q = Choice { criteria: asked({ q: { type: "choice", criteria: { a: null, b: "x" } } }).questions.get("q")? ?> { Choice { criteria, instructions: _ } => criteria, _ => map() } }
+  fits_choice(q, { a: 0.9, b: 0.1 }, true)
+  fits_choice(q, { a: 1.0 }, false)
+  fits_choice(q, { a: 0.9, b: 0.3 }, false)
+}
+fn fits_choice(q: Question, p: Json, good: Bool) { expect answers(q, SaidChoice { choice: "a", probabilities: p.read<Map<String, Float>>().or(map()), confidence: 0.8 }) == good }

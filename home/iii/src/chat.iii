@@ -1,0 +1,223 @@
+// Home's own chat: which conversation it is, who runs it and what it may do. This worker hands the iii app what to send; it reads
+// no message and calls no model.
+
+/// Who runs the chat.
+type Runner = {
+  /// An `id` of `home::chat::harnesses`.
+  harness: String,
+  /// The `id` of one of the harness's models. Left out: the harness's own choice, or for `iii` the model new chats start with.
+  model: String?,
+  /// The `provider` of that model.
+  provider: String?,
+  /// The effort, as a message says it: `thinking_level`, `provider_options` and `reasoning`.
+  options: Map<String, Json>?,
+  ..
+}
+/// How a call is.
+type Talk = {
+  /// It hangs up after this long with nobody speaking: 60, 180 or 600.
+  pause_after_secs: Int,
+  /// A voice of `voice::talk::options`. Left out: the one for the language.
+  voice: String?,
+  ..
+}
+/// Seconds of silence after which a call hangs up.
+const SILENCES = [60, 180, 600]
+/// What is stored.
+type Choice = {
+  rev: Int,
+  session_id: String,
+  who: Runner,
+  may: Lines,
+  talk: Talk,
+  began_at: Int,
+  /// The person chose `who` while its screen said that nothing holds it to the lines. It is their word, never a reading of today: a
+  /// harness that stops holding them gets no message until they choose it again.
+  unheld: Bool,
+  /// Keys of a newer version, kept as they came.
+  extra: Map<String, Json>,
+}
+type ChoiceFields = { v: Int, rev: Int, session_id: String, who: Runner, may: Lines, talk: Talk, began_at: Int, unheld: Bool?, .. }
+fn choice_json(c: Choice): Json {
+  const own: Json = ChoiceFields { v: VERSION, rev: c.rev, session_id: c.session_id, who: c.who, may: c.may, talk: c.talk, began_at: c.began_at, unheld: if c.unheld { Some(true) } else { None } }
+  return own.over(json_map(c.extra))
+}
+/// None: there is none, or it can not be read.
+fn choice_from(raw: Json): Choice? throws No {
+  if raw == null { return None }
+  if raw.get("v").then(v => v.int()).map(v => v > VERSION).or(false) { throw chat_away("a newer home worker wrote it: update this one", false) }
+  const f = raw.read<ChoiceFields>() ?> {
+    Some(f) => f
+    None => {
+      log.error("the chat's record cannot be read: it starts again", { why: raw.misread<ChoiceFields>() })
+      return None
+    }
+  }
+  return Some(Choice { rev: f.rev, session_id: f.session_id, who: f.who, may: f.may, talk: f.talk, began_at: f.began_at, unheld: f.unheld.or(false), extra: others(raw, ["v", "rev", "session_id", "who", "may", "talk", "began_at", "unheld"]) })
+}
+fn new_choice(rev: Int): Choice = { rev, session_id: new_session(), who: { harness: III }, may: FIRST_LINES, talk: { pause_after_secs: 60 }, began_at: now(), unheld: false, extra: map() }
+fn new_session(): String = "home-${uuid()}"
+/// Another conversation. Nothing is made until its first message, and the one before stays in Chats.
+fn begun_again(c: Choice): Choice = { ..c, session_id: new_session(), began_at: now() }
+
+/// As read or written last: what is answered while State is away.
+resource LastChoice = memory<Choice>() aside
+fn chat_away(why: String, perhaps_done: Bool): No = no(STATE_UNAVAILABLE, if perhaps_done { "nobody knows whether Home's chat was changed: ${why}. Open it again to see" } else { "Home's chat cannot be read or changed now: ${why}. Nothing was changed" })
+/// The choice there is; the first to ask makes it, for every device.
+fn choice(): Choice throws No {
+  const raw = state_read(CHAT) ?> {
+    Ok(raw) => raw
+    Err(Away { why, perhaps_done }) => { return LastChoice.get("") ?> { Some(c) => c, None => throw chat_away(why, perhaps_done) } }
+  }
+  const found_ = choice_from(raw)
+  return found_ ?> {
+    Some(c) => {
+      LastChoice.set("", c)
+      c
+    }
+    None => change_chat(Nothing)
+  }
+}
+/// The id of the chat, for who only wants to leave it out, and waits no longer than `within` for it.
+fn chat_known(within: Int): String? {
+  if LastChoice.get("") == None {
+    ask_for_choice() with { wait: false }
+    const until = uptime() + within
+    while LastChoice.get("") == None && uptime() < until { sleep(20) }
+  }
+  return LastChoice.get("").map(c => c.session_id)
+}
+fn ask_for_choice() { choice() ?> { Ok(_) => {}, Err(_) => {} } }
+
+enum Why {
+  /// Who runs it. With another harness the `session_id` is another.
+  WhoRuns "who",
+  Mays "may",
+  Talks "talk",
+  Always "always",
+  /// Another chat began.
+  Fresh "fresh",
+}
+/// What to do with the choice there is.
+enum Edit {
+  /// Makes one where there is none.
+  Nothing,
+  Set_ { who: Runner?, may: SomeLines?, talk: Talk?, if_rev: Int?, unheld: Bool? },
+  /// What is always allowed is forgotten.
+  Forgot,
+  /// Unless another than this one has begun already.
+  Begin { left: String? },
+  /// The harness holds the lines again: the person's word was for before.
+  Held { harness: String },
+}
+/// What the choice is after it. None leaves it as it is.
+fn edited(own: Choice, e: Edit): { next: Choice, reason: Why }? throws No {
+  return e ?> {
+    Nothing => None
+    Forgot => Some({ next: own, reason: Always })
+    Begin { left } => if left != None && left != Some(own.session_id) { None } else { Some({ next: begun_again(own), reason: Fresh }) }
+    Held { harness } => if own.unheld && own.who.harness == harness { Some({ next: { ..own, unheld: false }, reason: WhoRuns }) } else { None }
+    Set_ { who, may, talk, if_rev, unheld } => {
+      if if_rev != None && if_rev != Some(own.rev) { throw no(STALE, "Home's chat is at revision ${own.rev}, not ${if_rev.or(0)}: somebody changed it. Read it again") }
+      let next = own
+      let reason: Why? = None
+      if talk != None && talk != Some(own.talk) {
+        next.talk = talk.or(own.talk)
+        reason = Some(Talks)
+      }
+      const some = may.or({})
+      next.may = { arrange: some.arrange.or(own.may.arrange), read: some.read.or(own.may.read), act: some.act.or(own.may.act), spend: some.spend.or(own.may.spend) }
+      if next.may != own.may { reason = Some(Mays) }
+      who ?> {
+        Some(w) => {
+          const same = w.harness == own.who.harness
+          if !same { next = begun_again(next) }
+          next.who = w
+          next.unheld = unheld.or(same && own.unheld)
+          if next.who != own.who || next.unheld != own.unheld { reason = Some(WhoRuns) }
+        }
+        None => {}
+      }
+      reason.map(r => { next, reason: r })
+    }
+  }
+}
+/// Changes what is stored, one change at a time, and tells who observes.
+fn change_chat(e: Edit): Choice throws No {
+  using t = turn("chat") then t.give()
+  for i in 0..TRIES {
+    const raw = state_read(CHAT) ?> { Ok(raw) => raw, Err(Away { why, perhaps_done }) => throw chat_away(why, perhaps_done) }
+    const there_ = choice_from(raw)
+    // Devices that knew one that cannot be read ask again.
+    const own = there_.or_else(() => new_choice(raw.get("rev").then(r => r.int()).filter(r => r < TOO_HIGH).map(r => r + 1).or(1)))
+    const done = edited(own, e)
+    if done == None && there_ != None { return own }
+    const next = done ?> { Some(d) => Choice { ..d.next, rev: own.rev + 1 }, None => own }
+    if write_chat(raw, choice_json(next)) {
+      LastChoice.set("", next)
+      done ?> { Some(d) => { tell_chat_change(next.rev, next.session_id, d.reason) with { wait: false } }, None => {} }
+      return next
+    }
+  }
+  throw chat_away("other devices change it all the time", false)
+}
+/// False: somebody else wrote meanwhile. A write whose answer was lost is made again: once there, it is there.
+fn write_chat(there_: Json, value: Json): Bool throws No {
+  let lost: String? = None
+  for i in 0..TRIES {
+    swap(CHAT, there_, value) ?> {
+      Ok(s) => { return is_stored(s, value) }
+      Err(Away { why, perhaps_done }) => {
+        if !perhaps_done { throw lost ?> { Some(l) => chat_away(l, true), None => chat_away(why, false) } }
+        lost = Some(why)
+      }
+    }
+  }
+  throw chat_away(lost.or(""), true)
+}
+
+/// Home's chat is another conversation, or who runs it, what it may do or its call changed: observe it, then ask home::chat::get. Only the home worker calls it.
+export event chat_on_changed as "chat::on-changed"(rev: Int, session_id: String, reason: Why) for () metadata { title: "Home's chat changed" }
+fn tell_chat_change(rev: Int, session_id: String, reason: Why) {
+  using t = turn("tell") then t.give()
+  while true {
+    until_connected()
+    chat_on_changed(rev, session_id, reason) with { timeout: DELIVERY } ?> {
+      Ok(_) => { return }
+      Err(e) if e.code == "engine_lost" => sleep(250)
+      Err(e) => {
+        log.warn("event not sent", { function_id: "home::chat::on-changed", why: shown(e.code, e.message) })
+        return
+      }
+    }
+  }
+}
+
+// ---- a choice
+
+const MAX_ID = 64
+const MAX_MODEL = 200
+/// What the app's effort picker sets on a message, and its size as JSON. Nothing else of `options` is the picker's: a policy is
+/// not.
+const EFFORT = ["thinking_level", "provider_options", "reasoning"]
+const MAX_EFFORT = 4096
+
+fn bad_choice(why: String): No = no(BAD_CHOICE, why)
+/// An id as a message names it. What cannot be one is not kept.
+fn check_id(what: String, id: String, most: Int) throws No {
+  if id == "" || id.char_count() > most || line(id, most) != id { throw bad_choice("${what} is a text of 1 to ${most} characters") }
+}
+/// `who` as it is kept.
+fn checked(who: Runner): Runner throws No {
+  check_id("a harness", who.harness, MAX_ID)
+  if !who.harness.matches(r"^[a-z0-9-]+$") { throw bad_choice("a harness is an id of home::chat::harnesses") }
+  who.model ?> { Some(m) => check_id("a model", m, MAX_MODEL), None => {} }
+  who.provider ?> { Some(p) => check_id("a provider", p, MAX_ID), None => {} }
+  if who.provider != None && who.model == None { throw bad_choice("a provider goes with a model") }
+  // Empty is left out, so that the same choice is the same record.
+  const options = who.options.filter(o => !o.is_empty())
+  const all = options.or(map())
+  all.keys().find(k => !EFFORT.contains(k)) ?> { Some(k) => throw bad_choice("`options` is the effort, ${joined(EFFORT)} and nothing else: not ${k}"), None => {} }
+  if weight(all) > MAX_EFFORT { throw bad_choice("`options` is longer than any effort is") }
+  return Runner { ..who, options }
+}

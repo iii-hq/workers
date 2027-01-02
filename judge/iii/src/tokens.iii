@@ -1,0 +1,75 @@
+// The mention in a text: `@<name>(id="<id>")`, the id as a JSON string of 1 to 512 characters. The console reads it the same
+// way, in `ade/web/src/lib/mentions/token.ts`.
+
+type Mention = {
+  name: String,
+  id: String,
+  /// As it stands there.
+  token: String,
+}
+/// These names are forms of the console's own.
+const RESERVED = ["fn", "file", "skill"]
+const LONGEST_ID = 512
+
+fn is_mention_name(name: String): Bool = name.matches(r"^[a-z][a-z0-9-]{0,39}$") && !RESERVED.contains(name)
+fn token_of(name: String, id: String): String {
+  const literal: Json = id
+  return "@${name}(id=${literal.text()})"
+}
+/// One item has one key, however its id was written.
+fn key_of(m: Mention): String = token_of(m.name, m.id)
+
+/// Every mention in a text, in order. The `@` of `me@kanban(id="1")` belongs to a word. Models forget the last quote so often
+/// that `@kanban(id="1)` is taken too, when nothing in the id leaves a doubt.
+fn mentions_in(text: String): Mention[] {
+  // `\x22` is a quote.
+  const all = text.match_all(r"@(?<name>[a-z][a-z0-9-]*)\(id=\x22(?:(?<strict>(?:[^\x22\\\x00-\x1f]|\\[\x22\\/bfnrt]|\\u[0-9a-fA-F]{4})*)\x22\)|(?<loose>[^\x22\\)\x00-\x1f\x7f-\x{9f}]+)\))")
+  let out: Mention[] = []
+  for m in all {
+    if !is_mention_name(m.name) || text.slice(max(m.start - 4, 0), m.start).matches(r"[\p{L}\p{N}_]$") { continue }
+    const said = m.strict ?> { Some(s) => "\"${s}\"".json().then(j => j.string()), None => m.loose }
+    const id = said.or("")
+    if id != "" && id.char_count() <= LONGEST_ID { out.push({ name: m.name, id, token: m.text }) }
+  }
+  return out
+}
+/// The parts of a text outside of Markdown code: what stands between some backticks and the next ones of the same number is
+/// code, and no mention is drawn there.
+fn prose_of(text: String): String[] {
+  const runs = text.match_all("`+")
+  let out: String[] = []
+  let from = 0
+  let i = 0
+  while i < runs.len() {
+    const size = runs[i].end - runs[i].start
+    let j = i + 1
+    while j < runs.len() && runs[j].end - runs[j].start != size { j += 1 }
+    // One that nothing closes is text.
+    if j < runs.len() {
+      out.push(text.slice(from, runs[i].start))
+      from = runs[j].end
+      i = j
+    }
+    i += 1
+  }
+  out.push(text.slice(from, text.len()))
+  return out
+}
+fn prose_mentions(text: String): Mention[] = prose_of(text).flat_map(p => mentions_in(p))
+
+fn read_as(text: String): String[] = mentions_in(text).map(m => "${m.name}|${m.id}|${m.token}")
+test "a mention is read as the console reads it" {
+  expect read_as("see @kanban(id=\"6ac4\") and (@my-worker2(id=\"x\")).") == ["kanban|6ac4|@kanban(id=\"6ac4\")", "my-worker2|x|@my-worker2(id=\"x\")"]
+  expect read_as("@a(id=\"1\")@b(id=\"2\")") == ["a|1|@a(id=\"1\")", "b|2|@b(id=\"2\")"]
+  expect mentions_in("@kanban(id=\"a\\\"b\\\\c\") @kanban(id=\"\\u00e9t\\u00e9\") @cal(id=\"réunion\")").map(m => m.id) == ["a\"b\\c", "été", "réunion"]
+  expect read_as("@session(id=\"console-9), titled \"hello\":") == ["session|console-9|@session(id=\"console-9)"]
+  const none = ["me@kanban(id=\"1\")", "x_@kanban(id=\"2\")", "é@kanban(id=\"2\")", "@fn(id=\"x\") @file(id=\"y\") @skill(id=\"z\")", "@Kanban(id=\"1\")", "@1x(id=\"1\")", "@kanban(id=1)", "@kanban(id=\"\")", "@kanban(id=\"abc", "@kanban(id=\"1\", x=\"2\")", "@kanban:login", "@kanban(id=\"a\\qb\")", "@kanban(id=\"a\\\"b) @kanban(id=\"a\\b)", "@kanban(id=\")", "@kanban(id=\"a\nb\")"]
+  for t in none { expect read_as(t) == [] }
+}
+test "code holds no mention" {
+  const ids = ["`@k(id=\"1\")` and @k(id=\"2\")", "```\n@k(id=\"1\")\n```\nthen @k(id=\"2\")", "``a ` @k(id=\"1\")`` @k(id=\"2\")", "a ` b @k(id=\"2\")"].map(t => prose_mentions(t).map(m => m.id))
+  expect ids == [["2"], ["2"], ["2"], ["2"]]
+}
+test "a token reads back as what it was written from" (id: String) {
+  expect id == "" || id.char_count() > LONGEST_ID || mentions_in(token_of("kanban", id)).map(m => m.id) == [id]
+}

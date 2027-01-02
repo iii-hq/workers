@@ -1,0 +1,346 @@
+// Drawing, moving and taking off screens.
+
+/// Files that its page uses: names under `assets/`, and their bytes.
+type AssetBytes = { place: String, bytes: Bytes }
+/// A whole screen to draw.
+type Draw = {
+  id: String,
+  bytes: Bytes,
+  title: String?,
+  section: String?,
+  w: Int?,
+  h: Int?,
+  assets: AssetBytes[],
+  /// The version that it is drawn over. Refused if it is another one by now.
+  over: String?,
+}
+/// A screen to come, or what to change of where one stands. The section is named by its title or its id, and an empty one takes the
+/// screen out of its own.
+type Outline = { id: String, title: String?, section: String?, x: Int?, y: Int?, w: Int?, h: Int? }
+/// One change of a page: `old` once in it, or `all` of them.
+type Edit = { old: String, new: String, all: Bool }
+
+fn checked_id(id: String): String throws Refusal {
+  if is_slug(id) { return id }
+  throw Bad { why: "a screen's id is small letters, digits and hyphens, such as ${quote(slug(id, "cart", MOST_SLUG))}" }
+}
+fn checked_size(w: Int?, h: Int?): Unit throws Refusal {
+  if !w.map(x => is_wide(x)).or(true) { throw Bad { why: "the width of a screen goes from 40 to 3840" } }
+  if !h.map(x => is_tall(x)).or(true) { throw Bad { why: "the height of a screen goes from 40 to 20000" } }
+}
+fn index_at(c: Canvas, id: String): Int throws Refusal {
+  const at = c.file.boards.find_index(b => b.id == id)
+  if at != None { return at.or(0) }
+  const ids = c.file.boards.map(b => b.id)
+  const name = quote(id.chars().take(80).join(""))
+  if ids.is_empty() { throw NotFound { why: "there is no screen ${name}, nor any other yet" } }
+  throw NotFound { why: "there is no screen ${name}. There are ${ids.take(30).join(", ")}${if ids.len() > 30 { ", …" } else { "" }}" }
+}
+fn board_at(c: Canvas, id: String): Board throws Refusal = c.file.boards[index_at(c, id)?]
+type LookedAt = { id: String, ink: String }
+/// Somebody looked at the pictures of these screens, each as it was then.
+fn looked_at(mut c: Canvas, seen: LookedAt[]): Unit {
+  for s in seen {
+    c.file.boards.find_index(b => b.id == s.id) ?> {
+      Some(i) => {
+        c.file.boards[i].looked = Some(s.ink)
+        c.changed = true
+      }
+      None => {}
+    }
+  }
+}
+
+/// The section that somebody named, made if there is none like it. None for an empty name.
+fn section_for(mut c: Canvas, name: String): String? throws Refusal {
+  const title = line(name, 80, "a section's title")?
+  if title == "" { return None }
+  const known = c.file.sections.find(s => s.id == title || fold(s.title) == fold(title))
+  if known != None { return known.map(s => s.id) }
+  const base = slug(title, "section", 48)
+  let id = base
+  let n = 2
+  while c.file.sections.any(s => s.id == id) {
+    id = "${base}-${n}"
+    n += 1
+  }
+  c.file.sections.push(Section { id, title })
+  return Some(id)
+}
+fn drop_empty_sections(mut c: Canvas): Unit { c.file.sections = c.file.sections.filter(s => c.file.boards.any(b => b.section == Some(s.id))) }
+fn rename_section(mut c: Canvas, id: String, title: String): Unit throws Refusal {
+  const t = line(title, 80, "a section's title")?
+  const i = c.file.sections.find_index(s => s.id == id) ?> { Some(i) => i, None => throw NotFound { why: "there is no section ${quote(id)}. canvas::get has them all" } }
+  if t == "" { throw Bad { why: "a section needs a title" } }
+  c.file.sections[i].title = t
+  changed_in(mut c, OfPlaces)
+}
+
+fn changed_meanwhile(id: String): Refusal = ChangedMeanwhile { why: "${id} was changed since you read it: read it again, then change it" }
+/// What the bytes of a screen are, as the extension of its file.
+fn ext_of(b: Bytes): String throws Refusal {
+  if b.len() > MOST_FILE { throw TooBig { why: "a screen has at most 8 MB" } }
+  const p = picture_of(b)
+  if p != None { return p.map(x => x.ext).or("") }
+  if b.text().map(t => is_page(t)).or(false) { return "html" }
+  throw Unsupported { why: "a screen is an HTML page, or a PNG, JPEG, WebP or GIF" }
+}
+fn same_kind(file: String, ext: String): Bool {
+  const old = file.last_index_of(".").map(i => file.slice(i + 1, file.len()).lower()).or("")
+  return if ext == "html" { is_page_name(file) } else { old == ext || old == "jpeg" && ext == "jpg" }
+}
+/// Where a file that came with a screen goes: `mug.png`, `img/mug.png` or `assets/mug.png`.
+fn asset_place(name: String): String throws Refusal {
+  const inside = name.replace_match(r"^(?:\./)+", m => "")
+  const place = place_in("assets/${if inside.starts_with("assets/") { inside.slice(7, inside.len()) } else { inside }}")
+  return place ?> { Some(p) => p, None => throw Bad { why: "${quote(name)} can't be the name of a file under assets/" } }
+}
+/// Writes a file over the one whose sha256 is `seen`. What somebody else saved there meanwhile is kept with the bytes of every
+/// version, and given back.
+fn put_over(c: Canvas, place: String, b: Bytes, seen: String?): Bytes? throws Refusal {
+  const theirs = saved_since(c, place, seen)?
+  put_file(c.home, place, b)?
+  return theirs
+}
+/// What somebody saved in a place since it was seen, kept. One that is too large to be a screen is none.
+fn saved_since(c: Canvas, place: String, seen: String?): Bytes? throws Refusal {
+  const is = bytes_of(c.home, place) ?> { Ok(b) => b, Err(TooBig { why }) => None, Err(e) => throw e }
+  const theirs = is.filter(b => Some(sha_of(b)) != seen)
+  theirs ?> { Some(b) => { const kept = keep_object(c.home, b)? }, None => {} }
+  return theirs
+}
+/// Takes a file away. What somebody saved there since is kept, and given back.
+fn clear_file(c: Canvas, place: String, seen: String?): Bytes? throws Refusal {
+  const theirs = saved_since(c, place, seen)?
+  const gone = remove_file(c.home, place)?
+  return theirs
+}
+/// The sha256 of a file as it was last seen: of a screen, or of one that screens use.
+fn seen_sha(f: CanvasFile, place: String): String? {
+  const b = f.boards.find(b => b.file.map(n => "boards/${n}" == place).or(false))
+  return if b == None { f.files.get(place).map(s => s.sha) } else { b.then(x => x.seen).map(s => s.sha) }
+}
+
+/// Draws a whole screen, new or in place of what it was.
+fn draw(mut c: Canvas, d: Draw): Board throws Refusal {
+  const id = checked_id(d.id)?
+  const known = c.file.boards.find_index(b => b.id == id)
+  if d.over != None {
+    const over = d.over.or("")
+    if over.len() < 8 || !known.then(i => c.file.boards[i].version).map(v => v.starts_with(over)).or(false) { throw changed_meanwhile(id) }
+  }
+  if known == None && c.file.boards.len() >= MOST_BOARDS { throw TooBig { why: "a canvas has at most ${MOST_BOARDS} screens" } }
+  const ext = ext_of(d.bytes)?
+  if d.assets.any(a => a.bytes.len() > MOST_FILE) { throw TooBig { why: "a file under assets/ has at most 8 MB" } }
+  checked_size(d.w, d.h)?
+  const title = d.title ?> { Some(t) => line(t, 120, "the title")?, None => "" }
+  const section = d.section ?> { Some(s) => section_for(mut c, s)?, None => None }
+
+  // From here on nothing is refused, unless somebody saves the screen in this very moment.
+  const was = scene(c)
+  const before = c.file
+  const i = known ?> { Some(i) => i, None => new_place(mut c, id) }
+  let b = c.file.boards[i]
+  if title != "" { b.title = title }
+  if d.section != None { b.section = section }
+  if d.w != None || d.h != None {
+    b.w = d.w.or(if b.w > 0 { b.w } else { PHONE_W })
+    b.h = d.h.or(if b.h > 0 { b.h } else { PHONE_H })
+    b.sized = true
+  }
+  const old = b.file
+  const file = old.filter(f => same_kind(f, ext)).or("${id}.${ext}")
+  const place = place_in("boards/${file}") ?> { Some(p) => p, None => throw Bad { why: "this screen's name can't be a file's" } }
+  b.file = Some(file)
+  c.file.boards[i] = b
+
+  // The bytes first, then the round with what was there, then the files: a stop at any point leaves either screen whole.
+  for x in d.assets.concat([AssetBytes { place, bytes: d.bytes }]) { const sha = keep_object(c.home, x.bytes)? }
+  if d.over != None && saved_since(c, place, seen_sha(before, place))? != None { throw changed_meanwhile(id) }
+  drew(mut c, was, [id])?
+  save_rounds(mut c)?
+  for x in d.assets { const theirs = put_over(c, x.place, x.bytes, seen_sha(before, x.place))? }
+  const theirs = put_over(c, place, d.bytes, seen_sha(before, place))?
+  c.files_in = true
+  after_drawing(mut c, i, old.filter(f => f != file), d.assets) ?> { Ok(u) => {}, Err(NoDisk { why }) => { files_are_in(mut c, why) }, Err(e) => throw e }
+  drop_empty_sections(mut c)
+  arrange(mut c)
+  prune_files(mut c)
+  changed_in(mut c, OfBoards)
+  save_rest(mut c)?
+  return c.file.boards[i]
+}
+/// A screen that was here before is where it was.
+fn new_place(mut c: Canvas, id: String): Int {
+  const at = c.file.away.find_index(b => b.id == id)
+  const b = at ?> { Some(i) => c.file.away.remove(i), None => new_board(id, title_of(id)) }
+  c.file.boards.push(b)
+  return c.file.boards.len() - 1
+}
+/// Reads the screen that was just written, goes over what it was, and looks at the other screens that use the files that came with it.
+fn after_drawing(mut c: Canvas, i: Int, old: String?, assets: AssetBytes[]): Unit throws Refusal {
+  old.then(f => place_in("boards/${f}")) ?> { Some(p) => { const theirs = clear_file(c, p, c.file.boards[i].seen.map(s => s.sha))? }, None => {} }
+  look_again(mut c, i)?
+  for j in 0..c.file.boards.len() { if j != i && c.file.boards[j].uses.any(p => assets.any(a => a.place == p)) { look_again(mut c, j)? } }
+}
+
+/// The text of a page.
+fn page_text(c: Canvas, id: String): String throws Refusal {
+  const b = board_at(c, id)?
+  if is_picture(b) { throw Unsupported { why: "${id} is a picture: canvas::look shows it, and it has no text" } }
+  const sha = b.seen ?> { Some(s) => s.sha, None => throw NotFound { why: "${id} isn't drawn yet: canvas::board::write draws it" } }
+  return lossy(object(c.home, sha)?.or("".bytes()))
+}
+type Edited = { board: Board, changed: Int }
+/// Changes pieces of a page, all of them or none. When somebody saves the page in this very moment, the same is changed in what they
+/// saved.
+fn edit_page(mut c: Canvas, id: String, edits: Edit[], over: String?): Edited throws Refusal {
+  for t in 0..5 {
+    const at = board_at(c, id)?.version
+    const now = apply(page_text(c, id)?, edits)?
+    draw(mut c, Draw { id, bytes: now.page.bytes(), assets: [], over: if over == None { at } else { over } }) ?> {
+      Ok(board) => { return Edited { board, changed: now.changed } }
+      Err(ChangedMeanwhile { why }) if over == None => sync(mut c)?
+      Err(e) => throw e
+    }
+  }
+  throw ChangedMeanwhile { why: "somebody saves ${id} again and again, and nothing of this edit was written: try it again when they stop" }
+}
+type Applied = { page: String, changed: Int }
+fn apply(page: String, edits: Edit[]): Applied throws Refusal {
+  let now = page
+  let changed = 0
+  for e in edits.indexed() {
+    const which = if edits.len() == 1 { "`old`" } else { "`old` of edit ${e.index + 1}" }
+    const old = e.value.old
+    if old == "" { throw Bad { why: "${which} is empty" } }
+    const count = now.count(old)
+    if count == 0 { throw NotOnce { why: near(now, old, which) } }
+    if count > 1 && !e.value.all {
+      const pieces = now.split(old)
+      const lines = (1..min(count, 8) + 1).map(n => (pieces.take(n).join(old).count("\n") + 1).text())
+      throw NotOnce { why: "${which} is there ${count} times, on lines ${lines.join(", ")}${if count > 8 { ", …" } else { "" }}. Give more of what is around the one you mean, or `all: true`" }
+    }
+    now = now.replace(old, e.value.new)
+    changed += count
+  }
+  return Applied { page: now, changed }
+}
+/// How much two lines share, in thousandths: the words of one that the other has too.
+fn alike(a: String, b: String): Int {
+  const x = word_set(a)
+  const y = word_set(b)
+  const both = x.filter(w => y.contains(w)).len()
+  return if both == 0 { 0 } else { both * 1000 / max(x.len(), y.len()) }
+}
+fn word_set(s: String): String[] = s.match_all(r"[\p{L}\p{N}]+").map(m => m.text).unique()
+type Score = { score: Int, at: Int }
+/// Why `old` wasn't found, with the lines that it may have meant.
+fn near(page: String, old: String, which: String): String {
+  const lines = page.lines()
+  const wanted = old.lines().map(l => l.words().join(" ")).filter(l => l != "")
+  const first = wanted.first().or("")
+  if first == "" { return "${which} is only white space, and it isn't there" }
+  const scores = lines.indexed().map(l => {
+    const said = l.value.words().join(" ")
+    return Score { at: l.index, score: if said == first || first.len() > 8 && said.contains(first) { 2000 } else { alike(said, first) } }
+  }).filter(s => s.score >= 300).sorted_by(s => -s.score)
+  if scores.is_empty() { return "${which} isn't in the page, nor anything like it. Read it again" }
+  const why = if scores[0].score == 2000 { "is there with other white space, or goes on differently" } else { "isn't in the page" }
+  const shown = scores.take(3).map(s => lines.indexed().slice(s.at, min(s.at + min(wanted.len(), 4), lines.len())).map(l => "\n${l.index + 1}: ${l.value.chars().take(200).join("")}").join(""))
+  return "${which} ${why}. The nearest lines:${shown.join("\n…")}"
+}
+
+/// Takes screens off. Earlier rounds still have them.
+fn remove_boards(mut c: Canvas, ids: String[]): Unit throws Refusal {
+  for id in ids { const i = index_at(c, id)? }
+  const was = scene(c)
+  const leaving = c.file.boards.filter(b => ids.contains(b.id))
+  const drawn = leaving.filter(b => b.version != None).map(b => b.id)
+  if !drawn.is_empty() {
+    drew(mut c, was, drawn)?
+    save_rounds(mut c)?
+  }
+  c.files_in = true
+  for b in leaving { b.file.then(f => place_in("boards/${f}")) ?> { Some(p) => { const theirs = clear_file(c, p, b.seen.map(s => s.sha))? }, None => {} } }
+  c.file.boards = c.file.boards.filter(b => !ids.contains(b.id))
+  // An outline that goes is no step any more; a screen that goes is one.
+  drawing(c) ?> { Some(r) => set_round(mut c, Round { ..r, plan: r.plan.filter(id => !ids.contains(id) || drawn.contains(id)) }), None => {} }
+  drop_empty_sections(mut c)
+  arrange(mut c)
+  prune_files(mut c)
+  changed_in(mut c, OfBoards)
+}
+/// Shows which screens are coming or are to change, in the order in which they will be drawn. What was planned in this round before
+/// and isn't named comes after them.
+fn plan(mut c: Canvas, all: Outline[]): Int throws Refusal {
+  if all.is_empty() { throw Bad { why: "name at least one screen" } }
+  const known = c.file.boards.map(b => b.id)
+  if all.filter(o => !known.contains(o.id)).len() + known.len() > MOST_BOARDS { throw TooBig { why: "a canvas has at most ${MOST_BOARDS} screens" } }
+  let ids: String[] = []
+  for o in all {
+    const id = checked_id(o.id)?
+    if ids.contains(id) { throw Bad { why: "${id} is there twice" } }
+    ids.push(id)
+  }
+  const was = scene(c)
+  for o in all {
+    checked_size(o.w, o.h)?
+    const at = c.file.boards.find_index(b => b.id == o.id)
+    if at == None { c.file.boards.push(Board { ..new_board(o.id, title_of(o.id)), w: o.w.or(PHONE_W), h: o.h.or(PHONE_H) }) }
+    // One that is drawn already is only going to change: it stays as it is until then.
+    const stays = at.map(i => c.file.boards[i].version != None).or(false)
+    shape(mut c, Outline { ..o, x: None, y: None, w: if stays { None } else { o.w }, h: if stays { None } else { o.h } })?
+  }
+  const n = drawing(c) ?> { Some(r) => r.n, None => begin(mut c, was, None) }
+  const r = round_of(mut c, n)?
+  const here = c.file.boards.map(b => b.id)
+  const rest = r.plan.filter(id => !ids.contains(id) && here.contains(id)).partition(id => r.drawn.contains(id))
+  set_round(mut c, Round { ..r, plan: rest.yes.concat(ids).concat(rest.no), wrote_at: c.now })
+  drop_empty_sections(mut c)
+  arrange(mut c)
+  changed_in(mut c, OfPlaces)
+  return n
+}
+/// Moves, sizes, names and groups screens.
+fn place_boards(mut c: Canvas, all: Outline[], tidied: Bool): Unit throws Refusal {
+  for o in all { const i = index_at(c, o.id)? }
+  for o in all { shape(mut c, o)? }
+  drop_empty_sections(mut c)
+  if tidied { c.file.placed = false }
+  arrange(mut c)
+  changed_in(mut c, OfPlaces)
+}
+fn shape(mut c: Canvas, o: Outline): Unit throws Refusal {
+  const i = index_at(c, o.id)?
+  checked_size(o.w, o.h)?
+  const title = o.title ?> { Some(t) => line(t, 120, "the title")?, None => "" }
+  if [o.x, o.y].compact().any(at => at < -FAR || at > FAR) { throw Bad { why: "a place is at most ${FAR} from the middle" } }
+  const section = o.section ?> { Some(s) => section_for(mut c, s)?, None => None }
+  let b = c.file.boards[i]
+  if title != "" { b.title = title }
+  const regrouped = o.section != None && b.section != section
+  if regrouped { b.section = section }
+  const sized = o.w != None || o.h != None
+  if sized {
+    b.w = o.w.or(b.w)
+    b.h = o.h.or(b.h)
+    b.sized = true
+  }
+  if o.x != None || o.y != None {
+    b.x = o.x.or(b.x)
+    b.y = o.y.or(b.y)
+    c.file.placed = true
+  } else if regrouped && c.file.placed {
+    b.x = NOWHERE
+  }
+  c.file.boards[i] = b
+  if sized && b.version != None { look_again(mut c, i)? }
+}
+
+test "an edit happens once, or says where it may be" {
+  expect apply("<p>a</p><p>b</p>", [Edit { old: "a", new: "c", all: false }]) == Applied { page: "<p>c</p><p>b</p>", changed: 1 }
+  expect apply("x\nx", [Edit { old: "x", new: "y", all: true }]).changed == 2
+  apply("x\nx", [Edit { old: "x", new: "y", all: false }]) ?> { Err(NotOnce { why }) => { expect why.contains("2 times, on lines 1, 2. Give") }, _ => { expect false } }
+  expect near("<b>\n  <p class=\"total\">Total  12</p>\n</b>", "<p class=\"total\">Total 12</p>", "`old`") == "`old` is there with other white space, or goes on differently. The nearest lines:\n2:   <p class=\"total\">Total  12</p>"
+}

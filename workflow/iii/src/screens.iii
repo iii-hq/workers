@@ -1,0 +1,21 @@
+// What the iii app shows of this worker: a page with its styles in the browser. It
+// is built from `ui/`, and goes into the program.
+
+const PAGE = embed("dist/page.js")
+const STYLES = embed("dist/styles.css")
+
+enum ScreenError {
+  UnknownAsset "UNKNOWN_UI_ASSET" { path: String } says "'${path}' is not one of this worker's assets"
+}
+
+/// Serve the workflow worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path}).
+export fn ui_content as "ui-content"(path: String): { content: String, content_type: String } metadata { internal: true } {
+  return path ?> {
+    "workflow/page.js" => { content: PAGE, content_type: "text/javascript; charset=utf-8" }
+    "workflow/styles.css" => { content: STYLES, content_type: "text/css; charset=utf-8" }
+    _ => throw UnknownAsset { path }
+  }
+}
+ade::ui::asset { kind: "style", path: "workflow/styles.css" } ~> ui_content
+ade::ui::asset { kind: "script", path: "workflow/page.js" } ~> ui_content
+

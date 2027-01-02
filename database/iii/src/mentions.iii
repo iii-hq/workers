@@ -1,0 +1,90 @@
+// Chat mentions of connections: `@database(id="<name>")`. Only the configuration is read: nothing is connected, and nothing secret is shown.
+
+type SearchContext = { session_id: String?, working_dir: String? }
+type MentionItem = { id: String, label: String, hint: String?, description: String?, icon: String?, color: String? }
+type MentionField = { label: String, value: String, tone: String? }
+/// The page of the console that shows it.
+type MentionOpen = { page: String, context: Json? }
+type MentionView = { id: String, label: String, hint: String?, description: String?, icon: String?, color: String?, fields: MentionField[], open: MentionOpen?, summary: String?, data: Json?, updated_at: String? }
+
+/// `host:port/db`, or the path of a file.
+fn location(e: Entry): String {
+  if driver_of(e) == Sqlite { return e.database.else_try(() => e.url.map(u => u.after("sqlite:"))).or("") }
+  const at = endpoint(e).or({ host: "", port: 0 })
+  return "${at.host}:${at.port}${database_name(e).map(n => "/${n}").or("")}"
+}
+/// The color of the palette that is nearest to a `#RRGGBB`, by its hue.
+fn palette_color(hex: String?): String? {
+  const h = hex?.find_match("^#(?<r>[0-9a-fA-F]{2})(?<g>[0-9a-fA-F]{2})(?<b>[0-9a-fA-F]{2})")?
+  const rgb = [h.r, h.g, h.b].map(x => float(x.from_hex().or(bytes_of([0])).at(0)) / 255.0)
+  const high = rgb.max().or(0.0)
+  const spread = high - rgb.min().or(0.0)
+  if spread < 0.12 { return Some("neutral") }
+  const turned = if high == rgb[0] { (rgb[1] - rgb[2]) / spread } else if high == rgb[1] { (rgb[2] - rgb[0]) / spread + 2.0 } else { (rgb[0] - rgb[1]) / spread + 4.0 }
+  const hue = if turned < 0.0 { turned * 60.0 + 360.0 } else { turned * 60.0 }
+  return Some(if hue < 15.0 || hue >= 330.0 { "rose" } else if hue < 70.0 { "amber" } else if hue < 160.0 { "green" } else if hue < 200.0 { "teal" } else if hue < 255.0 { "blue" } else { "purple" })
+}
+fn mention_line(e: Entry): String = "${driver_of(e)} · ${location(e)}"
+fn mention_item(name: String, e: Entry): MentionItem = { id: name, label: name, hint: name, description: mention_line(e), icon: "database", color: palette_color(e.display.then(d => d.color)) }
+
+/// Search the configured connections for the chat @database mention menu, by name, driver or host; best match first.
+export fn mention_search as "mention::search"(
+  /// What the user typed after `@<name>:`. Empty asks for the most relevant recent items.
+  query: String = "",
+  /// Maximum rows (default 8, at most 50).
+  limit: Natural?,
+  /// Where the search was asked from, for providers that rank by it.
+  context: SearchContext?,
+  ..
+): { items: MentionItem[] } metadata { internal: true, trace_hidden: true } execution { idempotent } {
+  const q = query.trim().lower()
+  const found = in_use().entries.entries().sorted_by(e => e.key.lower()).map(e => mention_rank(e.key, e.value, q).map(rank => Ranked { rank, item: mention_item(e.key, e.value) })).compact()
+  return { items: found.sorted_by(r => r.rank).take(limit.or(8).clamp(1, 50)).map(r => r.item) }
+}
+type Ranked = { rank: Int, item: MentionItem }
+fn mention_rank(name: String, e: Entry, query: String): Int? {
+  const n = name.lower()
+  return if query == "" || n.starts_with(query) { Some(0) } else if n.contains(query) { Some(1) } else if "${driver_of(e)} ${location(e)}".lower().contains(query) { Some(2) } else { None }
+}
+
+/// Resolve a @database(id=…) chat mention to its pill, preview card and agent summary; null for an unknown connection. Declares the database mention provider.
+export fn mention_get as "mention::get"(
+  /// The id from the token.
+  id: String,
+  ..
+): MentionView? metadata {
+  mention: { v: 1, name: "database", label: "Databases", description: "A database connection, by name", icon: "database", color: "teal", search: "database::mention::search", details: { function_id: "database::listTables", id_field: "db" } },
+} execution { idempotent } {
+  const name = id.trim()
+  const e = in_use().entries.get(name)?
+  const error = Broken.get(name).map(b => b.message)
+  const item = mention_item(name, e)
+  let fields = [MentionField { label: "Driver", value: "${driver_of(e)}" }, MentionField { label: if driver_of(e) == Sqlite { "File" } else { "Server" }, value: location(e) }]
+  e.ssh ?> { Some(s) => fields.push({ label: "SSH", value: "${s.user}@${s.host}:${s.port.or(22)}" }), None => {} }
+  e.folder ?> { Some(f) => fields.push({ label: "Queries folder", value: f }), None => {} }
+  fields.push(error ?> { Some(m) => { label: "Status", value: m, tone: "danger" }, None => { label: "Status", value: "available", tone: "success" } })
+  const at = endpoint(e)
+  const data: Json = { name, driver: driver_of(e), host: or_null(at.map(a => as_json(a.host))), port: as_number(at.map(a => a.port)), database: or_null(database_name(e).map(d => as_json(d))), folder: or_null(e.folder.map(f => as_json(f))), display: look(e.display), error: or_null(error.map(m => as_json(m))) }
+  return Some({
+    id: name, label: name, hint: name, description: item.description, icon: item.icon, color: item.color, fields,
+    open: Some(MentionOpen { page: "database", context: Some({ db: name }) }), summary: Some(mention_summary(name, e, error)), data: Some(data),
+  })
+}
+fn as_number(n: Int?): Json = n ?> { Some(x) => x, None => null }
+fn look(d: Display?): Json = d ?> { Some(x) => x, None => null }
+fn or_null(j: Json?): Json = j.or(null)
+fn mention_summary(name: String, e: Entry, error: String?): String {
+  const folder = e.folder ?> {
+    Some(f) => "Queries for this connection are .sql files in ${f}; to save a query, write a .sql file there with the file functions. database::saveQuery only stores a snippet in the web console's list, not a file."
+    None => "This connection has no queries folder, so there is nowhere to save a .sql file for it; database::saveQuery only stores a snippet in the web console's list, not a file."
+  }
+  const status = error.map(m => " It is currently unavailable: ${m}.").or("")
+  return "Database connection \"${name}\" (${driver_of(e)}, ${location(e)}). Pass db: \"${name}\" to the database functions: database::query {db: \"${name}\", sql} for reads, database::execute for writes, database::listTables {db: \"${name}\"} and database::describeTable to explore the schema. ${folder}${status}"
+}
+
+test "colors by their hue" {
+  expect palette_color("#ff0000") == Some("rose")
+  expect palette_color("#3366ff") == Some("blue")
+  expect palette_color("#888888") == Some("neutral")
+  expect palette_color("red") == None
+}

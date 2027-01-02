@@ -1,0 +1,194 @@
+// A chain of calls: what a step answers lands in the payload of the next one. Big values go from worker to worker and never
+// through the chat, which gets the sizes and a glimpse.
+
+const MAX_STEPS = 12
+const GLIMPSE = 400
+/// A glimpse, not another way to bring a whole document into the chat.
+const LONGEST_GLIMPSE = 8000
+const STEP_TIMEOUT = 120000
+
+type PipeStep = {
+  /// Function id to call.
+  function: String,
+  /// Base payload for the call.
+  payload: Json?,
+  /// JSON pointer in this step's payload where the previous value lands (default `/value`); object keys only, no array indexing.
+  into: String?,
+  /// Namespace of the target function (default: this worker's; say `default` for the engine's).
+  namespace: String?,
+}
+type Pipe = { through: PipeStep[], preview_chars: U32?, fs_scope: Json? }
+type StepReceipt = {
+  function: String,
+  /// Size of the value threaded OUT of this step (chars of its string or serialized form).
+  chars: Int,
+  /// Set when the threaded value REPLACED a non-null literal already in this step's payload at the `into` pointer — almost always an omitted `into` on a write step clobbering the value it meant to write.
+  note: String?,
+}
+type PipeAnswer = {
+  steps: StepReceipt[],
+  value_preview: String?,
+  /// True when a `fp::when` guard failed and stopped the pipe: the receipts end at the guard and NO later step ran. Absent (false) on a full run.
+  short_circuited: Bool?,
+}
+
+/// Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, configuration::, oauth::, secrets:: (but list/get/status/detect), identity:: (but team::get and servers::list), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), home:: (but get and look), or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request.
+export fn pipe(
+  /// Steps run in order; step N+1 receives step N's threaded value.
+  through: PipeStep[],
+  /// Preview length of the final threaded value in the receipt (capped at 8000).
+  preview_chars: U32?,
+  /// Stamped by the harness, which overwrites or takes away what a model writes here.
+  fs_scope: Json?,
+  ..
+): PipeAnswer misread (why) => Unreadable { why } {
+  const p = Pipe { through, preview_chars, fs_scope: present(fs_scope) }
+  admit(p)
+  return run(p)
+}
+/// A null is as good as nothing.
+fn present(j: Json?): Json? = j.filter(x => x != null)
+
+// ── may it run
+
+/// Everything that is wrong is said at once, so that one corrected request is enough.
+fn problems_of(p: Pipe, gated: Bool): String[] {
+  let all: String[] = []
+  if p.through.is_empty() || p.through.len() > MAX_STEPS { all.push("a pipe takes 1..=${MAX_STEPS} steps") }
+  for s in p.through.indexed() {
+    const step = s.value
+    const name = "step ${s.index + 1} (${step.function})"
+    for why in reasons(forbidden_step(step.function, false), step.function, step.namespace, "fp::pipe", gated) { all.push("${name}: ${why}") }
+    if !is_scoped(step.function) { continue }
+    if p.fs_scope == None {
+      all.push("${name}: filesystem-scoped steps (shell::*/coder::*) run only under a harness-stamped filesystem scope, and this call carries none (no session working directory, or a non-harness caller) — call the function directly")
+    } else if step.into.then(i => names_in(i)).then(n => n.first()) == Some("fs_scope") {
+      all.push("${name}: `into` must not target `fs_scope` — that field is harness-stamped, never threaded")
+    }
+  }
+  p.through.first() ?> {
+    Some(first) if is_transform(first.function) && first.payload.then(j => j.get("value")) == None =>
+      all.push("step 1 (${first.function}) receives no threaded input — seed it in the first step's payload ({\"value\": …}), or start the pipe with a producing function (a fetch, a state::get)")
+    _ => {}
+  }
+  return all
+}
+/// The gate is only asked for when it decides: asking is a call, and most pipes need none.
+fn admit(p: Pipe) throws Failed {
+  const open = problems_of(p, false)
+  const closed = problems_of(p, true)
+  if closed.is_empty() { return }
+  const gated = if open.is_empty() { gate_for(p) } else if p.through.any(s => needs_gate(s.function, s.namespace)) { is_gate_running() ?> { Ok(g) => g, Err(_) => true } } else { false }
+  refuse("pipe", if gated { closed } else { open })
+}
+/// A step in another namespace is refused when nobody can say whether there is a gate. A database write keeps the error.
+fn gate_for(p: Pipe): Bool throws Failed = is_gate_running() ?> { Ok(g) => g, Err(e) => if p.through.any(s => is_elsewhere(s.namespace)) { true } else { throw e } }
+
+// ── the run
+
+/// What a step is given, and what became of the literal that was in its place.
+fn threaded(step: PipeStep, before: Json?): { args: Json, note: String? } throws Failed {
+  const args = present(step.payload).or({})
+  const value = before ?> { Some(v) => v, None => { return { args, note: None } } }
+  const into = step.into.or("/value")
+  const taken_ = pointed(args, into).map(v => is_written_out(v)).or(false)
+  const note = if taken_ { Some("piped value REPLACED the literal at `${into}` — aim `into` at a subfield (e.g. `${into}/_piped`) to keep your literal payload") } else { None }
+  return { args: inject(args, into, value), note }
+}
+/// An empty list or object is a place to fill, no literal.
+fn is_written_out(j: Json): Bool = j ?> { Null => false, Object(all) => !all.is_empty(), List(all) => !all.is_empty(), _ => true }
+/// Sets a value at a pointer, and makes the objects on the way to it.
+fn inject(payload: Json, pointer: String, value: Json): Json throws Failed {
+  const names = names_in(pointer).or([])
+  if names.is_empty() || names.any(n => n == "") { throw failed("`into` must be a JSON pointer like \"/value\", got ${quoted(pointer)}") }
+  const root = payload ?> {
+    Object(all) => all
+    Null => map()
+    _ => throw failed("step payload must be an object to receive `into`, got ${kind_of(payload)}")
+  }
+  return placed(root, names, value, pointer)
+}
+fn placed(all: Map<String, Json>, names: String[], value: Json, pointer: String): Json throws Failed {
+  let out = all
+  if names.len() == 1 {
+    out.set(names[0], value)
+    return out
+  }
+  const inner = out.get(names[0]).or({}) ?> { Object(i) => i, _ => throw failed("`into` path ${quoted(pointer)} crosses a non-object at ${quoted(names[0])}") }
+  out.set(names[0], placed(inner, names.skip(1), value, pointer))
+  return out
+}
+
+/// What the pipe got to, for whom it fails.
+fn step_failed(at: Int, name: String, why: String, done: StepReceipt[]): Failed {
+  const trail = if done.is_empty() { "" } else { " · completed: ${done.map(r => "${r.function}→${r.chars}ch").join(" · ")}" }
+  return failed("pipe failed at step ${at + 1} (${name}): ${why}${trail}")
+}
+/// The answer of one step. `goes_on` is false for a guard that does not let it through.
+type Stepped = { value: Json, goes_on: Bool, note: String? }
+fn stepped(p: Pipe, step: PipeStep, before: Json?): Stepped throws Failed {
+  const t = threaded(step, before)
+  if step.function == "fp::when" {
+    const g = guarded(t.args)
+    return { value: g.value, goes_on: g.passed, note: t.note }
+  }
+  const here = inline(step.function, t.args)
+  const value = here ?> { Some(v) => v, None => called(p, step, t.args) }
+  return { value, goes_on: true, note: t.note }
+}
+/// The gate may have come up while an earlier step ran, so a step that it decides asks again. The scope goes in last, after
+/// what was threaded: nothing that a step brought may stand in its place.
+fn called(p: Pipe, step: PipeStep, args: Json): Json throws Failed execution { in_order } {
+  const closed = gate_refusals(step.function, step.namespace, "fp::pipe")
+  if !closed.is_empty() && gate_for(p) { throw failed(closed.join("; ")) }
+  const ready = scoped_args(step.function, args, p.fs_scope)
+  return ask(step.function, ready, step.namespace, STEP_TIMEOUT) ?> { Came { value } => value, Lost { code, why } => throw failed(in_words(code, why)) }
+}
+fn run(p: Pipe): PipeAnswer throws Failed execution { in_order } {
+  let done: StepReceipt[] = []
+  let last: Json? = None
+  let keys: String[] = []
+  let stopped = false
+  for s in p.through.indexed() {
+    const step = s.value
+    const now_ = stepped(p, step, last) ?> { Ok(v) => v, Err(e) => throw step_failed(s.index, step.function, words_of(e), done) }
+    done.push({ function: step.function, chars: size_of(now_.value), note: now_.note })
+    keys = keys.concat(stream_keys(now_.value))
+    last = Some(now_.value)
+    if !now_.goes_on {
+      stopped = true
+      break
+    }
+  }
+  const most = min(int(p.preview_chars.or(GLIMPSE)), LONGEST_GLIMPSE)
+  return { steps: done, value_preview: Some(glimpse(last.or(null), most, keys)), short_circuited: if stopped { Some(true) } else { None } }
+}
+/// The keys go before the cut, so that no part of one is left.
+fn glimpse(value: Json, most: Int, keys: String[]): String {
+  const t = without_keys(text_of(value), keys)
+  return if t.char_count() > most { "${t.chars().take(most).join("")}…" } else { t }
+}
+
+test "a value lands in the payload of the next step" {
+  expect inject({ a: 1 }, "/value/content", "x") == { a: 1, value: { content: "x" } }
+  expect inject(null, "/a~1b", 1) == { "a/b": 1 }
+  expect inject({ a: 1 }, "/a/b", 1) throws Failed
+  expect inject([], "/a", 1) throws Failed
+  expect inject({}, "", 1) throws Failed
+  expect inject({}, "value", 1) throws Failed
+}
+test "transforms and a guard need no call" {
+  const all = pipe([{ function: "fp::get", payload: { value: { rows: [3, 1, 2] }, path: "/rows" } }, { function: "fp::sortBy", payload: { path: "" } }, { function: "fp::when", payload: { path: "/0", op: ">", to: 5 } }, { function: "state::set", payload: {} }])
+  expect all.short_circuited == Some(true)
+  expect all.steps.map(s => s.chars) == [7, 7, 7]
+  expect all.value_preview == Some("[1,2,3]")
+}
+fn step(function: String, payload: Json, namespace: String?): PipeStep = { function, payload: Some(payload), namespace }
+test "everything wrong is said at once" {
+  const p = Pipe { through: [step("fp::get", { path: "/a" }, None), step("harness::spawn", {}, None), step("shell::exec", {}, None), step("state::get", {}, Some("far"))] }
+  expect problems_of(p, false).len() == 3
+  expect problems_of(p, true).len() == 4
+  const scoped = Pipe { through: [{ function: "shell::exec", into: Some("/fs_scope/x") }], fs_scope: Some({}) }
+  expect problems_of(scoped, true).len() == 1
+  expect pipe([step("fp::take", { value: "abc", n: 2 }, None), step("fp::join", {}, None)]) throws Failed
+}

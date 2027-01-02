@@ -1,0 +1,115 @@
+// The start of what a message holds, for a screen. What is short stays whole, so the fields that name a message are there
+// whatever is next to them. A long list, text or group of fields is cut to its start, and a `Cut` says how much there was.
+
+/// The most items of a list, or fields of a group, once it is cut.
+const MOST_ITEMS = 200
+fn most_room(): Room = Room { values: 2000, bytes: 64 * 1024 }
+
+/// Something of a payload that is there only from its start.
+type Cut = {
+  /// Where, from the payload: a field's name, or a place in a list from 0. Empty: the payload itself.
+  path: Json[],
+  /// So many are in the answer, the first ones: a list's items, an object's fields, or a text's characters.
+  kept: Int,
+  /// So many there are.
+  of: Int,
+}
+type Room = { values: Int, bytes: Int }
+type Short = { value: Json, cuts: Cut[] }
+
+fn holds(r: Room, other: Room): Bool = other.values <= r.values && other.bytes <= r.bytes
+fn less(r: Room, other: Room): Room = Room { values: max(r.values - other.values, 0), bytes: max(r.bytes - other.bytes, 0) }
+/// How large a value is, itself counted: about its bytes as JSON.
+fn size(j: Json): Room throws Never = j ?> {
+  Null | Bool(_) => Room { values: 1, bytes: 4 }
+  Int(_) | Float(_) => Room { values: 1, bytes: j.bytes() }
+  Text(t) => Room { values: 1, bytes: 2 + t.len() }
+  List(all) => together(all.map(x => size(x)))
+  Object(all) => together(all.entries().map(e => named(e.key, size(e.value))))
+}
+fn together(all: Room[]): Room = Room { values: 1 + all.map(r => r.values).sum(), bytes: 2 + all.map(r => r.bytes + 1).sum() }
+fn named(name: String, r: Room): Room = Room { ..r, bytes: r.bytes + name.len() + 3 }
+
+fn shorten(payload: Json): Short = cut(payload, most_room(), [])
+fn cut(j: Json, room: Room, path: Json[]): Short throws Never {
+  if room.holds(size(j)) { return Short { value: j, cuts: [] } }
+  return j ?> {
+    Text(t) => cut_text(t, room, path)
+    List(all) => cut_list(all, room, path)
+    Object(all) => cut_fields(all, room, path)
+    _ => Short { value: j, cuts: [] }
+  }
+}
+fn said(path: Json[], kept: Int, of: Int): Cut[] = if kept < of { [Cut { path, kept, of }] } else { [] }
+fn cut_text(t: String, room: Room, path: Json[]): Short {
+  const kept = t.take(room.bytes)
+  return Short { value: kept, cuts: said(path, kept.char_count(), t.char_count()) }
+}
+/// The first items that fit whole; when not even the first does, its start.
+fn cut_list(all: Json[], room: Room, path: Json[]): Short throws Never {
+  const kept = fitting(all.map(x => size(x)), room)
+  if kept > 0 { return Short { value: all.take(kept), cuts: said(path, kept, all.len()) } }
+  const place: Json = 0
+  const first = cut(all[0], room, path.concat([place]))
+  return Short { value: [first.value], cuts: first.cuts.concat(said(path, 1, all.len())) }
+}
+/// Every field, the long ones cut to a fair share of what the others leave; the first ones only when there are too many.
+fn cut_fields(all: Map<String, Json>, room: Room, path: Json[]): Short throws Never {
+  const sizes = all.entries().map(e => named(e.key, size(e.value)))
+  // Of each, the least it can be cut to.
+  const least = all.keys().map(k => k.len() + 32).sum()
+  let names = all.keys()
+  if all.len() > min(MOST_ITEMS, room.values) || least > room.bytes {
+    const kept = max(fitting(sizes, room), 1)
+    names = names.take(kept)
+    if kept > 1 { return Short { value: only(all, names), cuts: said(path, kept, all.len()) } }
+  }
+  let out = only(all, names)
+  let cuts: Cut[] = []
+  let left = room
+  let others = names.len()
+  for name in names.sorted_by(n => share_of(named(n, size(out.get(n).or(null))))) {
+    const share = Room { values: left.values / others, bytes: left.bytes / others }
+    others -= 1
+    const value = out.get(name).or(null)
+    let takes = named(name, size(value))
+    if !share.holds(takes) {
+      const step: Json = name
+      const short = cut(value, share, path.concat([step]))
+      out.set(name, short.value)
+      cuts = cuts.concat(short.cuts)
+      takes = named(name, size(short.value))
+    }
+    left = left.less(takes)
+  }
+  return Short { value: out, cuts: cuts.concat(said(path, names.len(), all.len())) }
+}
+fn only(all: Map<String, Json>, names: String[]): Map<String, Json> {
+  let out: Map<String, Json> = map()
+  for n in names { out.set(n, all.get(n).or(null)) }
+  return out
+}
+fn share_of(r: Room): Float = max(float(r.values) / 2000.0, float(r.bytes) / 65536.0)
+/// How many of these fit one after the other.
+fn fitting(sizes: Room[], room: Room): Int {
+  let left = room
+  let n = 0
+  for s in sizes.take(MOST_ITEMS) {
+    if !left.holds(s) { return n }
+    left = left.less(s)
+    n += 1
+  }
+  return n
+}
+
+test "what is short stays, and what is long is cut" {
+  const small: Json = { id: "a", n: 1 }
+  expect shorten(small) == Short { value: small, cuts: [] }
+  let rows: Json[] = []
+  for i in 0..5000 { rows.push({ i }) }
+  const short = shorten({ id: "a", rows, text: "é".repeat(100000) })
+  expect short.value.get("id") == Some("a")
+  expect short.cuts.map(c => c.of).sorted() == [5000, 100000]
+  expect most_room().holds(size(short.value))
+  expect short.value.get("rows").map(r => r.items().len()) == Some(200)
+}

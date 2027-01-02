@@ -1,0 +1,137 @@
+// A pipe from a provider to this router. The language lets a function read a stream that its caller hands in, and not one that it
+// made itself. So the router asks the engine for a pipe and hands the reading end to a function of its own, which puts each frame
+// where the chat finds it.
+
+/// `frames`: what came and nobody took. `over`: nothing more comes. `shut`: nobody wants more, and what is there does not count.
+/// `failed`: how the provider's call ended, when it did not go well. `bell`: who waits for it.
+type Pipe = { bell: String, frames: String[], over: Bool, shut: Bool, failed: Failed? }
+resource Pipes = memory<Pipe>() aside
+type Ends = { writer: Json, reader: Json, .. }
+
+/// Gives the writing end, for the provider, or None when the engine gives no pipe.
+fn open_pipe(id: String, bell: String): Json? {
+  const ends = call("engine::channels::create", { buffer_size: null }) ?> {
+    Ok(v) => v.read<Ends>()
+    Err(e) => {
+      log.error("router channel creation failed", { error: e.message })
+      None
+    }
+  }
+  const e = ends?
+  Pipes.set(id, { bell, frames: [], over: false, shut: false })
+  call("router::read_pipe", { pipe: id, frames: e.reader }) with { wait: false }
+  return Some(e.writer)
+}
+/// Internal: reads the pipe that a chat of this router opened for its provider. Only the router knows the id of one.
+export fn read_pipe(
+  /// The id that the router gave it.
+  pipe: String,
+  /// The reading end.
+  frames: Stream<String>,
+): Ack metadata { internal: true, trace_hidden: true } {
+  for f in frames {
+    const p = Pipes.get(pipe) ?> { Some(p) => p, None => { return { ok: false } } }
+    // The provider's next write fails when this returns, and so it stops.
+    if p.shut { return { ok: true } }
+    Pipes.set(pipe, { ..p, frames: p.frames.concat([f]) })
+    ring(p.bell)
+  }
+  Pipes.get(pipe) ?> {
+    Some(p) => {
+      Pipes.set(pipe, { ..p, over: true })
+      ring(p.bell)
+    }
+    None => {}
+  }
+  return { ok: true }
+}
+fn shut_pipe(id: String, failed: Failed?) {
+  Pipes.get(id) ?> {
+    Some(p) => {
+      Pipes.set(id, { ..p, shut: true, frames: [], failed })
+      ring(p.bell)
+    }
+    None => {}
+  }
+}
+
+enum Read { Frames(String[]), Over, Silence }
+/// What came, all of it at once. `until`: how long it waits, on the clock of `uptime()`.
+fn read_frames(id: String, until: Int): Read {
+  while true {
+    const p = Pipes.get(id) ?> { Some(p) => p, None => { return Over } }
+    if p.shut { return Over }
+    if !p.frames.is_empty() {
+      Pipes.set(id, { ..p, frames: [] })
+      return Frames(p.frames)
+    }
+    if p.over { return Over }
+    if uptime() >= until { return Silence }
+    nap(p.bell, until)
+  }
+}
+
+// ── waiting for somebody, or for a time, whichever is first
+
+/// `asleep`: the turn that wakes who waits. `until`: when it wakes by itself. `rung`: it rang, and nobody was waiting.
+type Bell = { asleep: Int?, until: Int, rung: Bool }
+resource Bells = memory<Bell>() aside
+const LOOK = 1000
+
+/// One that the time rings too, until `put_away`.
+fn hang_up(bell: String) {
+  Bells.set(bell, { until: 0, rung: false })
+  watch(bell) with { wait: false }
+}
+fn put_away(bell: String) { Bells.delete(bell) }
+fn ring(bell: String) {
+  const b = Bells.get(bell) ?> { Some(b) => b, None => { return } }
+  Bells.set(bell, { until: 0, rung: b.asleep == None })
+  b.asleep ?> { Some(t) => { Turn { id: t }.give() }, None => {} }
+}
+/// Waits for a ring, which can have come already. Only one waits at a bell.
+fn nap(bell: String, until: Int) {
+  const t = turn("bell ${bell}")
+  if Bells.get(bell).map(b => b.rung).or(true) {
+    if Bells.get(bell) != None { Bells.set(bell, { until: 0, rung: false }) }
+    t.give()
+    return
+  }
+  Bells.set(bell, { asleep: Some(t.id), until, rung: false })
+  // The same turn again: it comes when somebody rings.
+  const woken = turn("bell ${bell}")
+  woken.give()
+}
+/// One sleeper for the whole of a chat, and not one for each frame that it waits for.
+fn watch(bell: String) {
+  while true {
+    const b = Bells.get(bell) ?> { Some(b) => b, None => { return } }
+    const left = b.until - uptime()
+    if b.asleep != None && left <= 0 { ring(bell) }
+    sleep(if b.asleep != None && left > 0 { left } else { LOOK })
+  }
+}
+/// For a wait that is shorter than the one before.
+fn nap_short(bell: String, until: Int) {
+  ring_at(bell, until) with { wait: false }
+  nap(bell, until)
+}
+fn ring_at(bell: String, until: Int) {
+  sleep(max(until - uptime(), 0))
+  if Bells.get(bell).map(b => b.until == until).or(false) { ring(bell) }
+}
+
+test "a ring ends a wait, and so does the time" {
+  hang_up("b")
+  const from = uptime()
+  ring_soon() with { wait: false }
+  nap("b", from + 10000)
+  const then_ = uptime()
+  nap("b", then_ + 3000)
+  expect uptime() - then_ >= 3000
+  put_away("b")
+}
+fn ring_soon() {
+  sleep(100)
+  ring("b")
+}

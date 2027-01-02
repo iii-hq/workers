@@ -1,0 +1,69 @@
+// A worker, the proxy and an engine that is none. It is a worker of its own, so that the real one may connect to nothing more.
+
+resource TestEngine = port("49134")
+resource Self = tcp("127.0.0.1:49200")
+fn test_engine(l: Listener) {
+  while true {
+    const c = l.accept() ?> { Ok(c) => c, Err(_) => { return } }
+    const a = next_request(c, 5000) ?> { Ok(a) => a, Err(_) => { return } }
+    test_talk(open_socket(c, a), a.target) with { wait: false }
+  }
+}
+fn test_talk(s: Socket, target: String) {
+  say_json(s, { type: "workerregistered", target, features: ["observe.v2", "large-messages.v1"] })
+  while true {
+    next_message(s) ?> {
+      // It says back what it heard, as a call for the worker.
+      Ok(Words { text }) => { say_json(s, { type: "invokefunction", invocation_id: uuid(), function_id: "p::heard", data: text.json() }) }
+      Ok(Raw { data }) => { say_raw(s, data) }
+      Ok(Ended { code: _, why: _ }) => { return }
+      Ok(_) => {}
+      Err(_) => { return }
+    }
+  }
+}
+fn words(s: Socket): Json = next_message(s, within: 5000)? ?> { Words { text } => text.json().or(null), m => "${m}" }
+fn ask_self(path: String, headers: Header[]): Socket throws SocketError | NetError = ask_socket(Self.connect(), "localhost", path, headers)?
+
+test "a worker, its proxy and the engine" {
+  const e = TestEngine.listen()
+  test_engine(e) with { wait: false }
+  const o = open_door("0.0.0.0", 49200)
+  Door.set("", o)
+  const rules: Json = { engine_url: "ws://127.0.0.1:49134", rbac: { loopback_auth: { allow_function_registration: true, function_registration_prefix: "p" }, expose_endpoints: ["match(\"/\")", "match(\"/ws/channels/*\")"], expose_functions: ["match(\"api::*\")"] } }
+  InForce.set("", policy_of(rules))
+  let_in(o.l) with { wait: false }
+
+  const w = ask_self("/?token=x", [])
+  expect words(w) == { type: "workerregistered", target: "/", features: ["observe.v2"] }
+  say_raw(w, "{\"type\":\"ping\"}".bytes())
+  say_json(w, { type: "registerfunction", id: "f" })
+  const back = words(w)
+  expect text_of(back, "function_id") == Some("heard") && text_at(back, "data", "id") == Some("p::f")
+  say_json(w, { type: "invokefunction", invocation_id: uuid(), function_id: "secret::x" })
+  expect text_at(words(w), "error", "code") == Some("FORBIDDEN")
+  expect status().active_connections == 1
+
+  // A channel goes through as it is, with its key.
+  const c = ask_self("/ws/channels/a?key=k&dir=read", [])
+  expect text_of(words(c), "target") == Some("/ws/channels/a?key=k&dir=read")
+  say_raw(c, "abc".bytes())
+  expect next_message(c, within: 5000)? == Raw { data: "abc".bytes() }
+  // And ends when it is served no more.
+  const less = policy_of({ engine_url: "ws://127.0.0.1:49134", rbac: { loopback_auth: {}, expose_endpoints: ["match(\"/\")"], session_max_age_ms: 1000 } })
+  InForce.set("", less)
+  for id in Live.keys() { end_unfit(id, less) }
+  expect next_message(c, within: 5000)? == Ended { code: 1008, why: "endpoint no longer exposed" }
+  expect ask_self("/ws/channels/a", []) throws Broken
+
+  // A new session has an end.
+  const old = ask_self("/", [])
+  words(old)
+  expect next_message(old, within: 5000)? == Ended { code: 4001, why: "session expired" }
+  // A page in a browser is nobody's worker.
+  const page = ask_self("/", [{ name: "origin", value: "http://evil.example" }])
+  expect text_at(words(page), "error", "code") == Some("AUTH_ERROR")
+  end_socket(w, 1000, "")
+  e.close()
+  stop()
+}

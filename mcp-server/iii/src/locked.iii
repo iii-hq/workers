@@ -1,0 +1,203 @@
+// The port of `--restricted`, on this machine only. Who comes has a bearer, and it is looked up with each request.
+
+resource Door = port(env "MCP_RESTRICTED_PORT", "8082")
+resource Opened = memory<Listener>() aside
+resource Rules = memory<Policy>() aside
+/// The sessions, each with who opened it.
+type Visit = { id: String, digest: String, last: Int }
+resource Visits = memory<Visit>() aside
+/// The requests that run, of each client and of all of them.
+resource Running = memory<Int>() aside
+/// The last list of clients, and when it came. Who waited for it meanwhile needs no other.
+resource Clients = memory<{ at: Int, answer: Json }>() aside
+
+const BODY_MOST = 131072
+const BODY_WITHIN = 10000
+const ACCOUNT_MOST = 16
+const ALL_MOST = 32
+const SHOWN_MOST = 100000
+
+fn start_restricted(s: Settings, o: Options) throws Unfit {
+  const p = load_bundle(o.restricted.or(""), o.digest.or(""))?
+  if s.api_path != "/mcp" || !s.middleware_function_ids.is_empty() || !s.allowed_origins.is_empty() || s.max_sessions < 1 || s.session_idle_ttl_secs < 1 { throw Unfit { why: "invalid restricted mode configuration" } }
+  if o.check { throw Unfit { why: "the bundle is as its digest says; --check-bundle ends here" } }
+  if Door.at != "${p.port}" { throw Unfit { why: "the policy asks for port ${p.port}, and this worker may only listen on ${Door.at} of this machine. Set MCP_RESTRICTED_PORT=${p.port} in its environment and add it again" } }
+  InForce.set("", s)
+  Rules.set("", p)
+  keep_link() with { wait: false }
+  checked_mode()? ?> { Proxied { policy: _ } => {}, _ => throw Unfit { why: "restricted mode requires rbac-proxy" } }
+  const l = Door.listen() ?> { Ok(l) => l, Err(e) => throw Unfit { why: "127.0.0.1:${p.port}: ${e.message}" } }
+  Opened.set("", l)
+  const status = reads_status(p)
+  if status.get("ready") == Some(true) { log.info("mcp::status ${word_of(status, "message")}") } else { log.warn("mcp::status ${word_of(status, "message")}") }
+  let_in(l) with { wait: false }
+}
+fn let_in(l: Listener) {
+  while Cut.get("") == None {
+    l.accept() ?> { Ok(c) => { visit(c) with { wait: false } }, Err(e) => { log.warn("a connection can not be taken", { code: e.code }); sleep(100) } }
+  }
+}
+fn visit(c: Connection) {
+  using open = c then open.close()
+  while true {
+    const a = next_request(c, -1) ?> { Ok(a) => a, Err(e) => { refuse(c, e.code ?> { "Gone" => Gone, "HeadTooLarge" => HeadTooLarge, _ => NoRequest { why: e.message } }); return } }
+    const r = visited(c, a)
+    const sent_ = r.rpc ?> { Some(rpc) => answer_json(c, a, r.status, r.headers, rpc), None => answer(c, a, r.status, r.headers, "".bytes()) }
+    // What was not read of a body is not read as the next request.
+    if !sent_ || !a.keep || !r.read { return }
+  }
+}
+
+type Locked = { status: Int, headers: Header[], rpc: Json?, read: Bool }
+fn bare(status: Int, read: Bool = true): Locked = { status, headers: [], rpc: None, read }
+fn rpc_reply(rpc: Json): Locked = { status: 200, headers: [], rpc: Some(rpc), read: true }
+
+/// The one value of a header, or None when it is not there, or there more than once.
+fn one(a: Asked, name: String): String? {
+  const all = a.headers.filter(h => h.name == name)
+  return if all.len() == 1 { Some(all[0].value) } else { None }
+}
+/// Whether the request is for this door: for this machine, and not through something, or for the proxy that the policy names.
+fn is_for_us(p: Policy, a: Asked): Bool {
+  const host = one(a, "host").map(h => h.lower()) ?> { Some(h) => h, None => { return false } }
+  const public = p.public_host ?> {
+    Some(h) => h.lower()
+    None => { return !["forwarded", "x-forwarded-for", "x-forwarded-host"].any(n => header(a, n) != None) && (host == "127.0.0.1:${p.port}" || host == "localhost:${p.port}") }
+  }
+  const name = if public.ends_with(":443") { public.slice(0, public.len() - 4) } else { public }
+  return host == name || !name.contains(":") && host == "${name}:443"
+}
+fn bearer_of(a: Asked): String? {
+  const m = one(a, "authorization")?.find_match("^(?<scheme>[A-Za-z]+) (?<key>[0-9a-f]{64})$")?
+  return if m.scheme.lower() == "bearer" { Some(m.key) } else { None }
+}
+
+type Who = { id: String, digest: String, grant: Grant }
+/// Who has this bearer. Two who do, or a record with something wrong in it, are nobody.
+fn who_is(p: Policy, key: String): Who? {
+  const digest = key.sha256().hex()
+  let found: Who? = None
+  for c in clients(p, uptime()).get("clients").or(null).items() {
+    if !word_of(c, "digest").bytes().same(digest.bytes()) { continue }
+    const id = word_of(c, "id")
+    if id == "" || found != None || c.get("active") != None && c.get("active") != Some(true) { return None }
+    found = Some(Who { id, digest, grant: grant_of(c)? })
+  }
+  return found
+}
+/// Many who come at once share one question, when it was asked after they came.
+fn clients(p: Policy, came: Int): Json {
+  using t = turn("clients") then t.give()
+  Clients.get("") ?> { Some(c) if c.at > came => { return c.answer }, _ => {} }
+  const asked: Json = { supports_functions: true }
+  const answer = ask(p.clients_function, asked, within: 3000) ?> { Said { value } => value, Refused { why: _ } => null }
+  Clients.set("", { at: uptime(), answer })
+  return answer
+}
+
+fn visited(c: Connection, a: Asked): Locked {
+  if a.path != "/mcp" { return bare(404, read: a.length == 0) }
+  const p = Rules.get("") ?> { Some(p) => p, None => { return bare(503, read: false) } }
+  if !is_for_us(p, a) || header(a, "origin") != None || a.query != None { return bare(403, read: a.length == 0) }
+  const key = bearer_of(a) ?> { Some(k) => k, None => { return bare(401, read: a.length == 0) } }
+  const who = who_is(p, key) ?> { Some(w) => w, None => { log.warn("MCP authentication refused"); return bare(401, read: a.length == 0) } }
+  if !take_place(who.id) { return bare(429, read: a.length == 0) }
+  using over = who.id then give_place(over)
+  const clock = uuid()
+  end_slow(c, clock) with { wait: false }
+  Reading.set(clock, true)
+  const body = body_of(c, a, BODY_MOST) ?> { Ok(b) => b, Err(BodyTooLarge { most: _ }) => { Reading.delete(clock); return bare(413, read: false) }, Err(_) => { Reading.delete(clock); return bare(400, read: false) } }
+  Reading.delete(clock)
+  return visit_answer(p, a, key, who, body)
+}
+/// Bodies that are being read. One that takes too long ends with its connection.
+resource Reading = memory<Bool>() aside
+fn end_slow(c: Connection, clock: String) { sleep(BODY_WITHIN); if Reading.delete(clock) { c.close() } }
+fn take_place(id: String): Bool {
+  const own = Running.get("of ${id}").or(0)
+  const all = Running.get("all").or(0)
+  if own >= ACCOUNT_MOST || all >= ALL_MOST { return false }
+  Running.set("of ${id}", own + 1)
+  Running.set("all", all + 1)
+  return true
+}
+fn give_place(id: String) {
+  const own = Running.get("of ${id}").or(1) - 1
+  if own <= 0 { Running.delete("of ${id}") } else { Running.set("of ${id}", own) }
+  Running.set("all", Running.get("all").or(1) - 1)
+}
+fn is_over(v: Visit): Bool = uptime() - v.last >= settings().session_idle_ttl_secs * 1000
+
+fn visit_answer(p: Policy, a: Asked, key: String, who: Who, bytes: Bytes): Locked {
+  const sid = one(a, "mcp-session-id")
+  if sid == None && header(a, "mcp-session-id") != None { return bare(400) }
+  sid ?> {
+    Some(s) => {
+      const v = Visits.get(s) ?> { Some(v) if v.id == who.id && v.digest == who.digest && !is_over(v) => v, _ => { return bare(404) } }
+      Visits.set(s, Visit { ..v, last: uptime() })
+      if a.method == "DELETE" { log.info("restricted MCP session closed", { client_id: who.id }); Visits.delete(s); return bare(200) }
+    }
+    None => {}
+  }
+  if a.method != "POST" { return Locked { ..bare(405), headers: [{ name: "allow", value: "POST, DELETE" }] } }
+  const text = bytes.text().or("")
+  const body = json_in(text) ?> { Some(j) => j, None => { return bare(400) } }
+  const method_ = body.get("method").then(m => m.string()) ?> { Some(m) if body.get("jsonrpc") == Some("2.0") => m, _ => { return bare(400) } }
+  // A bearer has no place in what is asked, also when it is written in another way.
+  if body.text().contains(key) || (method_ == "initialize") == (sid != None) { return bare(400) }
+  const id = rpc_id(body) ?> { Some(i) => i, None => { return bare(202) } }
+  return if method_ == "initialize" { begin_visit(who, id) } else { rpc_reply(locked_rpc(p, who, key, "mcp-${sid.or("").sha256().hex()}", method_, body.get("params").or(null), id)) }
+}
+fn begin_visit(who: Who, id: Json): Locked {
+  for s in Visits.keys() { if Visits.get(s).map(v => is_over(v)).or(false) { Visits.delete(s) } }
+  const most = settings().max_sessions
+  if Visits.len() >= most || Visits.list().count(v => v.id == who.id) >= (most + 1) / 2 { return bare(503) }
+  const s = uuid()
+  Visits.set(s, { id: who.id, digest: who.digest, last: uptime() })
+  log.info("restricted MCP session opened", { client_id: who.id })
+  const guidance = if who.grant.only == None { "Search for available reads, describe an exact id before calling, and use skills for worker guidance. A refusal is final unless it says when to try again. Never supply credentials." } else { "Search for available reads and describe an exact id before calling. A refusal is final unless it says when to try again. Never supply credentials." }
+  return Locked { ..rpc_reply(rpc_result(id, { protocolVersion: PROTOCOL, capabilities: { tools: nothing() }, serverInfo: { name: "mcp-server", version: VERSION }, instructions: guidance })), headers: [{ name: "mcp-session-id", value: s }] }
+}
+fn locked_rpc(p: Policy, who: Who, key: String, session: String, method_: String, params: Json, id: Json): Json = method_ ?> {
+  "ping" => rpc_result(id, nothing())
+  "mcp::status" => rpc_result(id, reads_status(p))
+  "tools/list" => rpc_result(id, reads_list(who.grant))
+  "tools/call" => {
+    const r = shown_read(run_read({ policy: p, grant: who.grant, session }, params) ?> { Ok(v) => Got { value: v }, Err(e) => Not { why: e.message } }, key)
+    const tool = word_of(params, "name")
+    const function_id = word_of(params.get("arguments").or(null), "function_id")
+    log.info("restricted tool request", { client_id: who.id, tool: if ["search", "describe", "skills", "call"].contains(tool) { tool } else { "unknown" }, function: if p.reads.has(function_id) { function_id } else { "" }, error: r.failed })
+    rpc_result(id, { content: [{ type: "text", text: r.text }], isError: r.failed })
+  }
+  _ => rpc_error(id, METHOD_NOT_FOUND, "Unknown method")
+}
+enum ReadResult { Got { value: Json }, Not { why: String } }
+/// What a client sees of a result: nothing that looks like a credential, and nothing that holds its own bearer.
+fn shown_read(r: ReadResult, key: String): { text: String, failed: Bool } = r ?> {
+  Got { value } => {
+    const text = value.text()
+    if is_sensitive(value) || text.contains(key) { { text: "Sensitive result withheld.", failed: true } } else if text.len() > SHOWN_MOST { { text: "Result too large. Narrow the read.", failed: true } } else { { text, failed: false } }
+  }
+  Not { why } => { text: if why.contains(key) { DENIED } else { why.take(500) }, failed: true }
+}
+
+fn test_asked(headers: Header[]): Asked = { method: "POST", target: "/mcp", path: "/mcp", query: None, headers, minor: 1, length: 0, waits: false, keep: true }
+test "which Host is this door" {
+  const near = Policy { ..policy_in(TEST_SEED)?, public_host: None }
+  expect is_for_us(near, test_asked([{ name: "host", value: "127.0.0.1:8082" }])) && is_for_us(near, test_asked([{ name: "host", value: "LocalHost:8082" }]))
+  for h in ["127.0.0.1", "localhost:80", "mcp.example.org", ""] { expect !is_for_us(near, test_asked([{ name: "host", value: h }])) }
+  expect !is_for_us(near, test_asked([{ name: "host", value: "127.0.0.1:8082" }, { name: "x-forwarded-for", value: "1.1.1.1" }]))
+  expect !is_for_us(near, test_asked([{ name: "host", value: "127.0.0.1:8082" }, { name: "host", value: "127.0.0.1:8082" }]))
+  const far = policy_in(TEST_SEED)?
+  for h in ["mcp.example.org", "MCP.example.org:443"] { expect is_for_us(far, test_asked([{ name: "host", value: h }])) }
+  for h in ["mcp.example.org:80", "127.0.0.1:8082", "x.mcp.example.org"] { expect !is_for_us(far, test_asked([{ name: "host", value: h }])) }
+}
+test "what a client never sees" {
+  const key = "a1".repeat(32)
+  expect bearer_of(test_asked([{ name: "authorization", value: "bearer ${key}" }])) == Some(key)
+  for v in ["Bearer ${key.upper()}", "Basic ${key}", "Bearer ${key}0", key] { expect bearer_of(test_asked([{ name: "authorization", value: v }])) == None }
+  expect shown_read(Got { value: { data: [{ access_token: "x" }] } }, key).text == "Sensitive result withheld."
+  expect shown_read(Got { value: key }, key).failed && shown_read(Got { value: "b".repeat(100001) }, key).failed
+  expect shown_read(Not { why: "${"b".repeat(440)}${key}" }, key).text == DENIED
+  expect shown_read(Not { why: "b".repeat(900) }, key).text.len() == 500
+}

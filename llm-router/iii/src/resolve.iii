@@ -1,0 +1,193 @@
+// What a provider may use: its key, its address, its most tokens. And what the console shows of it.
+
+type Resolved = { configured: Bool, source: KeySource, credential: Credential??, api_url: String?, max_tokens: Count?, credential_source: KeyOrigin?, credential_ref: String?, credential_error: String?, discovery_attempt: String? }
+
+fn resolved(e: Entry, d: Declaration): Resolved {
+  const a = access_of(e, d)
+  const own = natural(slice_of(e, d.id).then(s => s.get("max_tokens")))
+  return {
+    configured: is_configured(a, d),
+    source: a.source,
+    credential: Some(a.credential),
+    api_url: effective_url(e, d),
+    max_tokens: (if own != None { own } else { default_most(d) }).map(n => Count(n)),
+    credential_source: a.origin,
+    credential_ref: a.reference,
+    credential_error: a.problem,
+  }
+}
+/// Changes with the settings and the key. It is compared and never leaves this process.
+fn fingerprint(e: Entry, r: Resolved): String {
+  const all: Json = { revision: e.revision, configured: r.configured, source: r.source, credential: r.credential, api_url: r.api_url, max_tokens: r.max_tokens }
+  return all.text().sha256().hex()
+}
+
+/// Resolve a provider's effective credential + api_url + max_tokens (token-gated); a secret://NAME or env://NAME api_key resolves through the secrets worker.
+export fn provider_resolve as "provider::resolve"(
+  /// Begin a latest-wins discovery attempt. Older providers omit this.
+  begin_discovery: Bool = false,
+  /// Provider id to resolve credentials/config for.
+  id: String = "",
+  /// Registration token gating the resolve (optional).
+  token: String?,
+  ..
+): Resolved metadata { internal: true } throws RouterError {
+  using t = turn("entry") then t.give()
+  const r = proven(id, token)
+  const e = current()
+  have_secret_of(e, id)
+  const out = resolved(e, r.declaration)
+  if !begin_discovery { return out }
+  const attempt = uuid()
+  Records.get(id) ?> { Some(r) => { Records.set(id, { ..r, lease: Some({ attempt, of: fingerprint(e, out) }) }) }, None => {} }
+  return { ..out, discovery_attempt: Some(attempt) }
+}
+
+/// OAuth write-back: store a provider credential in the configuration entry under the entry write lock (token-gated).
+export fn update_credential as "provider::update_credential"(
+  /// Provider id whose credential slice is being written.
+  id: String = "",
+  /// Registration token gating the write (optional).
+  token: String?,
+  /// The credential object to store (provider-specific shape).
+  credential: Json = null,
+  ..
+): { ok: Bool } metadata { internal: true } throws RouterError {
+  proven(id, token)
+  if !is_object(credential) { throw InvalidRequest { why: "credential object is required" } }
+  using t = turn("entry") then t.give()
+  const value = with_credential(read_entry(), id, credential)
+  write_entry(value)
+  // The provider's next question has it already, and does not wait for the configuration worker to tell of it.
+  apply(value)
+  return { ok: true }
+}
+fn with_credential(entry: Json, id: String, credential: Json): Json {
+  let all = fields(entry)
+  let providers = fields(all.get("providers").or(null))
+  let own = fields(providers.get(id).or(null))
+  own.set("credential", credential)
+  providers.set(id, own)
+  all.set("providers", providers)
+  return all
+}
+
+/// One `router::provider::list` entry.
+type ProviderInfo = {
+  id: String,
+  display_name: String,
+  /// Environment variable declared by API-key providers. `None` means the provider owns authentication (OAuth, local app login, device flow).
+  credential_env_var: String??,
+  configured: Bool,
+  available: Bool,
+  supports_model_listing: Bool,
+  /// Last completed discovery, independent of configuration and availability.
+  discovery: DiscoveryStatus?,
+  /// The provider's mark as inline SVG, copied from its declaration. Absent when the provider declared none.
+  icon_svg: String?,
+  /// The model a consumer should start with when nothing else names one: the newest model of the best-ranked variant its declared `default_models` name (Terra, Sol, Astra, Luna for GPT providers; Sonnet, Opus, Fable, Haiku for Claude providers), else the first declared id in its catalog slice, else the closest same-family model, else absent (see `registry::availability::resolve_default_model`).
+  default_model: String?,
+  /// The thinking level a consumer should start with when nothing else names one; copied from the declaration. Absent means omit the level and let the provider apply its own default.
+  default_thinking_level: ThinkingLevel?,
+  /// Provider-specific guidance a console appends to a context-overflow failure on one of this provider's models; copied from the declaration. Absent when the provider declared none.
+  context_overflow_hint: String?,
+  /// Where the provider runs requests, from its effective `api_url` and its declaration. Absent from an older router: read that as `unknown`.
+  locality: Locality?,
+  /// Where the credential comes from: `config`, `env`, `secret` or `none`.
+  credential_source: KeyOrigin?,
+  /// The slice's `secret://NAME` or `env://NAME` reference, when it uses one.
+  credential_ref: String?,
+  /// Why the configured credential cannot be used, in words an operator can act on (e.g. the secret is missing or this worker may not read it).
+  credential_error: String?,
+}
+
+/// List registered providers with their configured/available status, where each credential comes from (credential_source, credential_ref, credential_error; never a value), and the provider's starting point (default_model: the newest model of the best-ranked variant its preferences name, else its first declared preference present in the catalog, else the closest same-family model; default_thinking_level).
+export fn provider_list as "provider::list"(): { providers: ProviderInfo[] } {
+  const e = current()
+  have_secrets(references(e).keys())
+  return { providers: all_records().map(r => info_of(e, r)) }
+}
+fn info_of(e: Entry, r: Record): ProviderInfo {
+  const d = r.declaration
+  const a = access_of(e, d)
+  return {
+    id: d.id,
+    display_name: shown_name(d),
+    credential_env_var: Some(d.credential_env_var),
+    configured: is_configured(a, d),
+    available: r.available,
+    supports_model_listing: d.supports_model_listing.or(false),
+    discovery: r.discovery,
+    icon_svg: d.icon_svg,
+    default_model: starting_model(d.default_models.or([]), Slices.get(d.id).or([]).filter(m => m.speech == None).map(m => m.id)),
+    default_thinking_level: d.default_thinking_level,
+    context_overflow_hint: d.context_overflow_hint,
+    locality: locality(e, d),
+    credential_source: a.origin,
+    credential_ref: a.reference,
+    credential_error: a.problem,
+  }
+}
+
+// ── the model to start with. A provider names a few that it recommends. The kinds that they are (`terra` in `gpt-6.1-terra`,
+// `sonnet` in `claude-sonnet-5-5`) count in the order in which it names them, and of the best kind the newest one is taken, named
+// or not. What has no such kind comes after those.
+
+/// The name without the `vendor/` in front, whose hyphens are not the model's.
+fn bare(id: String): String = id.last_index_of("/") ?> { Some(i) => id.slice(i + 1, id.len()), None => id }
+fn kind_of(id: String): String? = bare(id).split("-").skip(1).find(s => s.matches(r"^[A-Za-z]+$"))
+fn shared(a: String, b: String): Int {
+  let n = 0
+  while n < a.len() && n < b.len() && a.byte(n) == b.byte(n) { n += 1 }
+  return n
+}
+/// The numbers that it starts with, as text that sorts as they do: `4.1-2025-04-14` is 4 and 1. A word or a date ends them.
+fn version_key(rest: String): String {
+  let out = ""
+  for part in rest.split_match(r"[.\-]") {
+    const digits = part.find_match(r"^\d+").map(m => m.text).or("")
+    if digits == "" || digits.len() > 3 { break }
+    out = "${out}${digits.pad_start(3, "0")}."
+    if digits.len() < part.len() { break }
+  }
+  return out
+}
+fn starting_model(wanted: String[], ids: String[]): String? {
+  const first = wanted.first()?
+  const vendor = first.slice(0, first.len() - bare(first).len())
+  const family = bare(first).index_of("-").map(i => vendor.len() + i + 1).or(first.len())
+  const kinds = wanted.map(kind_of).compact().unique()
+  const may = ids.filter(id => shared(first, id) >= family || wanted.contains(id) || (id.starts_with(vendor) && kind_of(id).map(k => kinds.contains(k)).or(false)))
+  return may.max_by(id => merit(id, first, wanted, kinds))
+}
+/// A text that is the higher the better the model is: its kind, its version, and then the plain id over the longer one.
+fn merit(id: String, first: String, wanted: String[], kinds: String[]): String {
+  const kind = kind_of(id).then(k => kinds.index_of(k))
+  const within = kind ?> {
+    Some(at) => version_key(bare(id).split("-").skip(1).filter(s => s != kinds[at]).join("-"))
+    None => {
+      const same = shared(first, id)
+      "${high(wanted.len() - wanted.index_of(id).or(wanted.len()))} ${high(same)} ${version_key(id.slice(same, id.len()))}"
+    }
+  }
+  const numbers = id.replace_match(r"\d+", m => "~${m.text.pad_start(20, "0")}")
+  return "${high(kinds.len() - kind.or(kinds.len()))} ${within} ${high(100000 - id.len())} ${numbers}"
+}
+fn high(n: Int): String = "${n}".pad_start(6, "0")
+
+test "the newest of the best kind is where somebody starts" {
+  expect starting_model(["gpt-5.6-terra", "gpt-5.6-luna"], ["gpt-7-luna", "gpt-5.6-terra", "gpt-6.1-terra"]) == Some("gpt-6.1-terra")
+  expect starting_model(["claude-sonnet-4-5"], ["claude-sonnet-4-6-20260115", "claude-sonnet-4-6", "claude-opus-9"]) == Some("claude-sonnet-4-6")
+  expect starting_model(["copilot/gpt-6.1-terra", "copilot/claude-sonnet-5"], ["copilot/claude-sonnet-6", "other/gpt-7-terra"]) == Some("copilot/claude-sonnet-6")
+  expect starting_model(["glm-5.3"], ["glm-5.9", "glm-5.10", "gpt-9"]) == Some("glm-5.10")
+  expect starting_model(["glm-5.9", "glm-5.3"], ["glm-5.10", "glm-5.3"]) == Some("glm-5.3")
+  expect starting_model(["a-1"], ["b-1"]) == None
+  expect starting_model([], ["b-1"]) == None
+}
+test "the credential goes to its place, and the rest stays" {
+  const was: Json = { providers: { a: { api_url: "u" }, b: {} }, default_provider: "a" }
+  const wanted: Json = { providers: { a: { api_url: "u", credential: { type: "oauth" } }, b: {} }, default_provider: "a" }
+  expect with_credential(was, "a", { type: "oauth" }) == wanted
+  const fresh: Json = { providers: { a: { credential: {} } } }
+  expect with_credential(null, "a", {}) == fresh
+}

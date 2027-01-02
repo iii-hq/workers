@@ -1,0 +1,108 @@
+// Which provider answers for a model.
+
+type Wish = { model: String, provider: String?, registered: String[], available: String[], catalog: { provider: String, ids: String[] }[], settings: Settings }
+fn wish(w: Wanted): Wish {
+  const all = all_records()
+  return { model: w.model, provider: w.provider, registered: all.map(r => r.declaration.id), available: all.filter(r => r.available).map(r => r.declaration.id), catalog: model_ids(), settings: current().settings }
+}
+/// The one that was named. Else the only one that has the model, else the first rule of the settings that fits, else the default
+/// one. It never guesses between two.
+fn decide(w: Wish): String throws RouterError {
+  const model = w.model
+  w.provider ?> {
+    Some(p) => {
+      if !w.registered.contains(p) { throw UnknownProvider { why: "Provider \"${p}\" is not registered. Choose a configured provider and try again." } }
+      if !w.available.contains(p) { throw ProviderUnavailable { why: "Provider \"${p}\" is temporarily unavailable. Try again or choose another provider." } }
+      return p
+    }
+    None => {}
+  }
+  const owners = w.catalog.filter(c => w.registered.contains(c.provider) && c.ids.contains(model)).map(c => c.provider).sorted()
+  const there = owners.filter(p => w.available.contains(p))
+  if there.len() > 1 { throw AmbiguousModel { why: "Model \"${model}\" is available from multiple providers: ${there.join(", ")}. Choose a provider and try again." } }
+  there.first() ?> { Some(p) => { return p }, None => {} }
+  const fitting = w.settings.heuristics.filter(h => w.registered.contains(h.provider) && h.fits.map(p => p.fits(model)).or(false)).map(h => h.provider)
+  const next = fitting.concat([w.settings.default_provider.filter(p => w.registered.contains(p))].compact())
+  next.find(p => w.available.contains(p)) ?> { Some(p) => { return p }, None => {} }
+  const gone = owners.concat(next).unique().sorted()
+  if !gone.is_empty() { throw ProviderUnavailable { why: "No provider currently available can serve model \"${model}\" (unavailable: ${gone.join(", ")}). Try again later or choose another model." } }
+  throw NoProviderForModel { why: "No configured provider can serve model \"${model}\". Choose another model or configure a compatible provider." }
+}
+
+/// Read-only routing preview: resolve {model, provider?} to the chosen provider + ordered candidates without streaming.
+export fn route(
+  /// Model id to route.
+  model: String = "",
+  /// Pin an explicit provider, bypassing heuristics (optional).
+  provider: String?,
+  ..
+): { provider: String, candidates: String[] } metadata { internal: true } throws RouterError {
+  if model == "" { throw InvalidRequest { why: "Select a model before sending the request." } }
+  const chosen = decide(wish(meant(provider, model)))
+  return { provider: chosen, candidates: [chosen] }
+}
+
+const COUNT_PATIENCE = 30000
+/// Count prompt tokens for {model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?} through the resolved provider's provider::<id>::count_tokens surface; never runs the model and costs nothing.
+export fn count_tokens(
+  /// Model id the prompt targets; routes exactly like `router::chat` and selects the provider's tokenizer. Optional only when `provider` pins the destination.
+  model: String?,
+  /// Pin an explicit provider, bypassing heuristics (optional).
+  provider: String?,
+  /// System prompt counted as part of the request (optional).
+  system_prompt: String?,
+  /// Function invocation schemas the turn would carry; their serialized schemas count toward the total (optional).
+  tools: AgentFunction[]?,
+  /// Wire agent messages, the same shape `router::chat` accepts. Must be non-empty.
+  messages: AgentMessage[],
+  /// The turn's `router::chat` thinking level (optional). Providers whose prompt template depends on it (a reasoning-effort line, a chat vs thinking transition) count the prompt that level renders.
+  thinking_level: ThinkingLevel?,
+  /// The turn's `router::chat` response format (optional), for providers that render it into the prompt they bill.
+  response_format: ResponseFormat?,
+  ..
+): {
+  provider: String,
+  model: String,
+  /// Prompt tokens the provider counted for the assembled request.
+  tokens: Count,
+  /// `provider` when a provider metering API produced the count, `tiktoken` when a local tokenizer estimated it.
+  estimator: String,
+} metadata { internal: true } throws RouterError {
+  if messages.is_empty() { throw InvalidRequest { why: "messages must not be empty" } }
+  refused_media(messages) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  if model.or("") == "" && provider == None { throw InvalidRequest { why: "model or provider is required" } }
+  const w = meant(provider, model.or(""))
+  const chosen = decide(wish(w))
+  let ask: Map<String, Json> = map()
+  ask.set("model", w.model)
+  ask.set("system_prompt", system_prompt)
+  ask.set("tools", tools)
+  ask.set("messages", messages)
+  // A provider from before these never sees them when nobody set them.
+  thinking_level ?> { Some(l) => { ask.set("thinking_level", l) }, None => {} }
+  response_format ?> { Some(f) => { ask.set("response_format", f) }, None => {} }
+  const said = call("provider::${chosen}::count_tokens", ask) with { timeout: COUNT_PATIENCE } ?> {
+    Ok(v) => v
+    Err(e) if is_missing(e.code) => throw Plain { why: "router/no_token_counter: provider '${chosen}' has no token counter" }
+    Err(e) => throw e
+  }
+  const counted = said.read<Counted>() ?> { Some(c) => c, None => throw unreadable("provider::${chosen}::count_tokens returned an invalid response", said.misread<Counted>()) }
+  return { provider: chosen, model: counted.model, tokens: counted.tokens, estimator: counted.estimator }
+}
+type Counted = { model: String, tokens: Count, estimator: String, .. }
+/// A provider answered something else than it promises.
+fn unreadable(what: String, why: String?): RouterError = Plain { why: "router/bad_provider_response: ${what}: ${why.or("it does not fit")}" }
+
+test "a model finds its provider" {
+  const s = settings_of({ default_provider: "d", routing_heuristics: [{ pattern: "^gpt", provider: "o" }, { pattern: "^gp", provider: "p" }] })
+  const w = Wish { model: "m", registered: ["a", "b", "d", "o", "p"], available: ["a", "b", "d", "p"], catalog: [{ provider: "a", ids: ["m", "x"] }, { provider: "b", ids: ["x"] }, { provider: "gone", ids: ["m"] }], settings: s }
+  expect decide(w) == "a"
+  expect decide({ ..w, model: "x" }) throws AmbiguousModel
+  expect decide({ ..w, provider: Some("b") }) == "b"
+  expect decide({ ..w, provider: Some("z") }) throws UnknownProvider
+  expect decide({ ..w, provider: Some("o") }) throws ProviderUnavailable
+  expect decide({ ..w, model: "gpt-1" }) == "p"
+  expect decide({ ..w, model: "other" }) == "d"
+  expect decide({ ..w, model: "gpt-1", available: [] }) ?> { Err(ProviderUnavailable { why }) => why.contains("unavailable: d, o, p"), _ => false }
+  expect decide({ ..w, model: "other", settings: settings_of(null) }) throws NoProviderForModel
+}

@@ -1,0 +1,53 @@
+// Names, days and references as a caller writes them.
+
+/// The text without the spaces around it; None when nothing is left.
+fn trimmed(s: String?): String? = s.map(t => t.trim()).filter(t => !t.is_empty())
+fn is_break(c: String): Bool = c.code() < 32 || (c.code() >= 127 && c.code() < 160) || c.code() == 0x2028 || c.code() == 0x2029
+/// A name on one line: breaks and other control characters are a space. The spaces between words stay as they were typed.
+fn name_line(raw: String): String {
+  const name = raw.trim()
+  if !name.chars().any(c => is_break(c)) { return name }
+  return name.chars().map(c => if is_break(c) { "\n" } else { c }).join("").split("\n").map(p => p.trim()).filter(p => !p.is_empty()).join(" ")
+}
+/// Words on one line.
+fn one_line(raw: String): String = raw.words().join(" ")
+/// A text without its case, as far as A to Z go: `É` and `é` stay two letters.
+fn ascii_lower(s: String): String = if s.bytes().len() == s.char_count() { s.lower() } else { s.chars().map(c => if c.code() < 128 { c.lower() } else { c }).join("") }
+/// Whether two texts are the same, the case of A to Z left aside.
+fn is_like(a: String, b: String): Bool = a == b || a.ascii_lower() == b.ascii_lower()
+fn is_same_name(a: String, b: String): Bool = a.name_line().is_like(b.name_line())
+/// A text of at most `most` characters, with what was left out told by "…".
+fn cut_short(text: String, most: Int): String {
+  const t = text.trim()
+  return if t.char_count() <= most { t } else { "${t.chars().take(most).join("").trim_end()}…" }
+}
+/// A day as `YYYY-MM-DD`, a real one of the calendar; blank is none. `field` is the name that the caller knows it by.
+fn clean_day(field: String, raw: String): String? throws Refusal {
+  const day = trimmed(Some(raw))?
+  if !day.matches(r"^\d{4}-\d{2}-\d{2}$") || day.date() == None { throw Refused { why: "${field} must be a date as YYYY-MM-DD, got ${day}" } }
+  return Some(day)
+}
+/// A day that a caller sets, clears with null, or says nothing about.
+fn wanted_day(field: String, day: String??): String?? throws Refusal = day ?> {
+  None => None
+  Some(None) => Some(None)
+  Some(Some(d)) => Some(clean_day(field, d)?)
+}
+fn actor_or_user(actor: String?): String = trimmed(actor).or("user")
+/// The end of a key, as a number to sort by: 12 of `KAN-12`.
+fn key_number(key: String): Int = key.split("-").last().then(n => n.int()).or(0x7fffffffffffffff)
+type NaturalKey = { natural: String, name: String }
+/// What names are sorted by: `V2` comes before `V10`.
+fn natural(name: String): NaturalKey = {
+  natural: name.ascii_lower().replace_match(r"\d+", m => { const n = m.text.replace_match("^0+", z => ""); return n.len().text().pad_start(4, "0") + n }),
+  name,
+}
+
+test "a name is one line, and numbers in it count as numbers" {
+  expect name_line("  a\n b\u{2028}c ") == "a b c"
+  expect name_line("a  b") == "a  b"
+  expect ["V10", "v2", "V1"].sorted_by(n => natural(n)) == ["V1", "v2", "V10"]
+  expect cut_short("abcdef", 3) == "abc…"
+  expect clean_day("due_at", "2026-02-30") throws Refused
+  expect clean_day("due_at", " ") == None
+}

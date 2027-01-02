@@ -1,0 +1,114 @@
+// Whole requests, with a router that is only played.
+
+resource Asked = memory<Int>()
+resource Parts = memory<Int>()
+fn small(window: Whole = 20000): ModelInput = { id: "m", limits: Some({ context_window: window, max_output_tokens: 1000 }) }
+fn sent(m: Message): AgentMessage {
+  const j: Json = m
+  return j.read<AgentMessage>().or(FromUser { content: [], timestamp: 0 })
+}
+fn call_and(result_tokens: Int): AgentMessage[] {
+  const call: ContentBlock = Call { id: "c", function_id: "shell::exec", arguments: Some(None) }
+  return [says(User, "q"), { ..says(Assistant, "a"), content: [call], stop_reason: Some(FunctionCall), model: Some("m"), provider: Some("p") }, { ..says(FunctionResult, "r".repeat(result_tokens * 4)), function_call_id: Some("c"), function_id: Some("shell::exec") }].map(m => sent(m))
+}
+fn history(sizes: Int[]): AgentMessage[] = sizes.indexed().map(s => sent(if s.index % 2 == 0 { says(User, "q".repeat(s.value * 4)) } else { { ..says(Assistant, "a".repeat(s.value * 4)), stop_reason: Some(End), model: Some("m"), provider: Some("p") } }))
+fn write_back(writer: Json, text: String) {
+  writer.read<Sink<Json>>() ?> {
+    Some(w) => {
+      w.send({ type: "text_delta", delta: "par" })
+      w.send({ type: "done", message: { content: [{ type: "text", text }] } })
+      w.close()
+    }
+    None => {}
+  }
+}
+fn free_again(key: String): Bool = claim(key) != None
+
+test "what fits stays as it is" {
+  const h = history([10, 10])
+  const r = assemble(messages: Some(h), model: small(), system_prompt: Some("be good"))
+  expect r.messages.len() == 2 && r.token_count <= r.usable && !r.applied.pruned && r.compaction == None && r.model_resolved == Inline && r.usable == 17000
+  expect assemble(messages: None, model: small()) throws InvalidRequest
+  expect count_tokens(messages: Some(h), model: small(), system_prompt: Some("be good")).tokens == r.token_count
+}
+test "a summary takes the place of the head" {
+  with router::chat = (writer_ref, model, system_prompt, messages, provider_options) => {
+    Asked.set("chat", Asked.get("chat").or(0) + 1)
+    expect system_prompt.string().or("").contains("keep X") && provider_options.then(x => x.get("p")) != None
+    write_back(writer_ref, "the gist")
+    return { ok: true }
+  }
+  let account: ProviderOptions = map()
+  account.set("p", 1)
+  const options = AssembleOptions { lease_key: Some("s"), compaction_instructions: Some("keep X"), provider_options: Some(account), provenance: Some(true) }
+  const r = assemble(messages: Some(history([6000, 6000, 6000, 100, 100, 100])), model: small(), system_prompt: Some("base"), options: Some(options))
+  expect r.compaction == Some({ trigger: Usable, status: Compacted }) && r.applied.summary == Some("the gist")
+  expect r.system_prompt == "base\n\n# Conversation summary\n\nthe gist" && r.messages.len() == 3 || r.messages.len() == 2
+  expect r.applied.tail_start_index.or(None) == r.input_indices.then(all => all.first()) && r.summary_origin.map(s => s.span.byte_end) == Some(r.system_prompt.len())
+  expect free_again("s")
+}
+test "who summarises already is not disturbed" {
+  const mine = claim("s")
+  const r = compact(messages: Some(history([6000, 6000, 100, 100])), model: small(), options: Some({ lease_key: Some("s") }))
+  expect r == Held
+  const a = assemble(messages: Some(history([6000, 6000, 100, 100])), model: small(), options: Some({ lease_key: Some("s"), compaction_budget: Some(9000) }))
+  expect a.compaction == Some({ trigger: Budget, status: Taken }) && a.messages.len() == 4 && a.compaction_budget == Some(Some(9000))
+}
+test "a failed summary says why, and only too much is an error" {
+  with router::chat = () => { ok: false, error: { code: "router/x", kind: "rate_limited", message: "used up", error_details: { usage_limit: true, window: "week" } } }
+  const h = history([6000, 6000, 6000, 100, 100, 100])
+  const c = compact(messages: Some(h), model: small(), options: None)
+  expect c ?> { TooMuch { failure: Some(f) } => f.kind == UsageLimit && f.message == "used up", _ => false }
+  expect assemble(messages: Some(h), model: small()) ?> { Err(e) => e.message.contains("but usable budget is 17000; compaction failed: {\"kind\":\"usage_limit\",\"message\":\"used up\",\"error_details\":{\"usage_limit\":true,\"window\":\"week\"}}"), _ => false }
+  expect free_again(default_key(given(Some(h))))
+}
+test "without a router the result of a function gives way" {
+  const r = assemble(messages: Some(call_and(30000)), model: small(), options: Some({ max_result_tokens: Some(0) }))
+  expect r.applied.pruned && r.token_count <= r.usable && r.messages.len() == 3 && text_of(r.messages[2].content).starts_with("[function result reduced for context budget] {\"function_call_id\":\"c\",\"function_id\":\"shell::exec\",\"kind\"")
+  const capped = assemble(messages: Some(call_and(30000)), model: small(100000))
+  expect capped.applied.capped_parts == 1 && result_tokens(capped.messages[2].content) <= 20000
+  const seen = assemble(messages: Some(call_and(30000)), model: small(), options: Some({ preview_only: Some(true), max_result_tokens: Some(0) }))
+  expect seen.token_count > seen.usable && seen.compaction == None
+}
+test "a long history goes in parts, and a refused part gets shorter" {
+  with router::chat = (writer_ref, model, system_prompt, messages) => {
+    const n = messages.bytes()
+    Asked.set("chat", Asked.get("chat").or(0) + 1)
+    if n > 50000 { return { ok: false, error: { code: "router/context_overflow" } } }
+    Parts.set("sent", Parts.get("sent").or(0) + n)
+    write_back(writer_ref, "gist ${Asked.get("chat").or(0)}")
+    return { ok: true }
+  }
+  const r = compact(messages: Some(history([30000, 30000, 100, 100])), model: small(), options: Some({ previous_summary: Some("old") }))
+  expect r ?> { Done { summary, used_prior_summary, tail_start_index } => summary.starts_with("gist") && used_prior_summary && tail_start_index == Some(Some(2)), _ => false }
+  // All of it was sent once.
+  expect Parts.get("sent").or(0) > 240000 && Parts.get("sent").or(0) < 245000
+}
+test "a summary that takes too long" {
+  with router::chat = (writer_ref) => {
+    sleep(400000)
+    return { ok: true }
+  }
+  const c = compact(messages: Some(history([3000, 3000, 100, 100])), model: small(), options: Some({ tail_turns: Some(1) }))
+  expect c ?> { TooMuch { failure: Some(f) } => f.kind == Timeout && f.message == "summary pipeline exceeded its time budget", _ => false }
+}
+test "the router knows the model, and its provider counts" {
+  with router::models::budget = (id) => {
+    Asked.set("budget", Asked.get("budget").or(0) + 1)
+    return { model: { id, context_window: 20000, max_output_tokens: 1000 }, effective_max_output_tokens: 1000 }
+  }
+  // It counts twice as much as the estimate.
+  with router::count_tokens = (model, system_prompt, tools, messages) => { tokens: messages.bytes() / 2 }
+  const r = assemble(messages: Some(call_and(12000)), model: { id: "x" })
+  expect r.model_resolved == Router && r.applied.pruned && r.usable == 17000
+  assemble(messages: Some(history([10, 10])), model: { id: "x" })
+  expect Asked.get("budget") == Some(1)
+  on_models_changed(None)
+  assemble(messages: Some(history([10, 10])), model: { id: "x" })
+  expect Asked.get("budget") == Some(2)
+}
+test "nobody knows the model" {
+  expect assemble(messages: Some(history([10, 10])), model: { id: "x" }).usable == 6349
+  with config = { ..config, allow_fallback_limits: false }
+  expect assemble(messages: Some(history([10, 10])), model: { id: "x" }) throws ModelUnresolved
+}

@@ -1,0 +1,238 @@
+// Every queue at once, for a screen, and how the last five minutes of each went.
+
+resource Readings = memory<Reading[]>() aside
+resource ReadingTime = memory<Int>() aside
+
+const EVERY = 10000
+/// Five minutes: 30 stretches need 31 readings.
+const SAMPLES = 31
+/// So long one step of a worker's own work may take: a call to a model holds a turn of the harness for up to 25 minutes.
+const LONG = 1800000
+/// So long the function its messages wait for may be missing: its worker may only be starting again.
+const AWAY = 60000
+/// Queues beyond this many are answered without their last minutes.
+const MAX_QUEUES = 500
+/// How the ids of the observers the engine itself opens begin.
+const ENGINE_OBSERVERS = "iii-telemetry::"
+const MAX_OPTIONS = 64
+
+type Reading = { depth: Int, running: Int, delivered: Int, failed: Int }
+fn here(r: Reading): Int = r.depth + r.running
+/// How many came in between two readings: the ones there now, and the ones that left meanwhile. One put back comes in too.
+fn arrived(before: Reading, after: Reading): Int = max(after.here() + after.delivered - before.delivered + after.failed - before.failed - before.here(), 0)
+
+/// How many arrived, were done and gave up in each stretch, oldest first.
+type Recent = {
+  /// Where the last stretch ends, epoch ms.
+  until: Int,
+  /// How long each stretch is.
+  every_ms: Int,
+  /// What came in, the ones put back among them. At most 30 stretches: fewer after the worker started.
+  arrived: Int[],
+  done: Int[],
+  gave_up: Int[],
+  /// How many were there when the first stretch began, waiting or running. While none was done and none gave up since, these are still there.
+  there_before: Int,
+}
+fn read_every_queue() {
+  const names = listed_topics().take(MAX_QUEUES)
+  for name in names {
+    const s = stats_of(name)
+    const r = Reading { depth: s.depth, running: waiting_in(name, 0, None).running.len(), delivered: s.delivered, failed: s.failed }
+    const before = Readings.get(name).or([])
+    const all = before.concat([r])
+    Readings.set(name, all.skip(max(all.len() - SAMPLES, 0)))
+  }
+  for name in Readings.keys() { if !names.contains(name) { Readings.delete(name) } }
+  ReadingTime.set("", now())
+}
+fn read_from_time_to_time() {
+  while true {
+    if !over_redis() { read_every_queue() }
+    serve_all()
+    sleep(EVERY)
+  }
+}
+fn recent_of(name: String): Recent? {
+  const all = Readings.get(name)?
+  if all.len() < 2 { return None }
+  const pairs = all.zip(all.skip(1))
+  return Some(Recent {
+    until: ReadingTime.get("").or(0), every_ms: EVERY, there_before: all[0].here(),
+    arrived: pairs.map(p => arrived(p.left, p.right)), done: pairs.map(p => p.right.delivered - p.left.delivered), gave_up: pairs.map(p => p.right.failed - p.left.failed),
+  })
+}
+
+/// What a topic's store queues hold that nobody takes from.
+type LeftCounts = { depth: Int, dlq_depth: Int }
+type OverviewQueue = {
+  name: String,
+  /// Only the engine itself listens to this topic, for its own usage counts: nothing a person made.
+  internal: Bool?,
+  /// The worker that keeps the steps of its own work here: every function its messages go to is one that worker marked internal. Absent for a queue somebody made, and when nothing tells.
+  internal_to: String?,
+  /// It is the engine's or another worker's own, and nothing in it asks for a person: nothing gave up, no listener left messages behind, and what waits moves or waits for one that runs. A screen keeps it out of the counts. Absent when it is somebody's, and when one of these is not so or can't be told.
+  apart: Bool?,
+  /// Nobody listens to this topic now, or this named queue is not set up: it is here for what the store still holds of it. Put back, a message waits until its listener is back.
+  no_listener: Bool?,
+  /// Of `depth` and `dlq_depth`, what was for listeners that are gone. Absent when there is none.
+  left_behind: LeftCounts?,
+  /// What waits, also for its next try or for a function that nobody runs now. `null` when the transport doesn't say (Redis).
+  depth: Int??,
+  /// The functions that messages of this named queue wait for: nobody runs them now. They go on when somebody does. Absent when there is none.
+  nobody_runs: String[]?,
+  /// Since when messages wait for one of `nobody_runs`, epoch ms: the one missing for longest counts. It starts anew once the function was there, and with this worker. Absent when there is none.
+  nobody_runs_since: Int?,
+  /// How many run: their function is called and did not answer yet. `null` when the transport doesn't say.
+  running: Int??,
+  /// When the oldest of the running ones began, epoch ms. Absent when none runs, and when the transport doesn't say.
+  running_since: Int?,
+  /// What gave up; `null` when the transport doesn't say.
+  dlq_depth: Int??,
+  /// When `dlq_depth` was counted, epoch ms, where it can't be counted now: on RabbitMQ, while something goes through the dead letters.
+  dlq_counted_at: Int?,
+  /// Totals since the store began; `null` when the transport doesn't count, and for a topic nobody listens to.
+  delivered: Int??,
+  failed: Int??,
+  /// The rules of a named queue; absent for a topic.
+  config: QueueRules?,
+  /// The last five minutes; absent until there are two readings, and on a transport without totals.
+  recent: Recent?,
+}
+fn when_so(b: Bool): Bool? = if b { Some(true) } else { None }
+
+/// Whether nothing in a queue that somebody else keeps asks for a person.
+fn is_apart(q: OverviewQueue): Bool {
+  const kept = q.internal == Some(true) || q.internal_to != None
+  const left = q.left_behind.map(l => l.depth).or(0) > 0
+  return kept && q.no_listener != Some(true) && !left && q.dlq_depth == Some(Some(0)) && moves(q)
+}
+/// Whether such a queue goes on by itself. It stands still only when some wait and none was settled in the last minutes though
+/// some were there all that time. One step may take long, and hold the ones behind it: not while one runs, unless the oldest
+/// runs for longer than LONG. Nor while the function they wait for has been missing for less than AWAY.
+fn moves(q: OverviewQueue): Bool {
+  const goes_on = q.recent.map(r => r.there_before == 0 || r.done.concat(r.gave_up).any(n => n > 0)).or(false)
+  if q.depth == Some(Some(0)) || goes_on { return true }
+  if q.running.or(None).or(0) > 0 { return q.running_since.map(at => now() - at <= LONG).or(true) }
+  return q.nobody_runs_since.map(at => now() - at < AWAY).or(false)
+}
+
+/// What is left of each topic, and whether all of it was the engine's own.
+type Left = { topic: String, counts: LeftCounts, engines: Bool }
+fn left_counts(): Left[] = left_behind().group_by(l => l.topic).entries().map(e => left_of(e.key, e.value)).sorted_by(l => l.topic)
+fn left_of(topic: String, all: LeftBehind[]): Left {
+  const stats = all.map(l => stats_of(l.queue))
+  return Left { topic, counts: LeftCounts { depth: stats.map(s => s.depth).sum(), dlq_depth: stats.map(s => s.dlq_depth).sum() }, engines: all.all(l => l.queue.after(l.topic).starts_with("::observer:${ENGINE_OBSERVERS}")) }
+}
+
+fn overview_of(name: String, left: LeftCounts?): OverviewQueue {
+  const rules = rules_of(name)
+  const ids = Subscribers.list().filter(s => s.topic == name).map(s => s.id)
+  const internal = when_so(rules == None && !ids.is_empty() && ids.all(id => id.starts_with(ENGINE_OBSERVERS)))
+  const internal_to = keeper_of(name, AskedFor.get(name).or([]))
+  const missed = missed_of(name)
+  const nobody_runs = if missed.functions.is_empty() { None } else { Some(missed.functions) }
+  const bare = OverviewQueue { name, internal, internal_to, left_behind: left, depth: Some(None), running: Some(None), dlq_depth: Some(None), delivered: Some(None), failed: Some(None), config: rules, nobody_runs, nobody_runs_since: missed.since }
+  if over_redis() { return bare }
+  const s = stats_of(name)
+  const w = waiting_in(name, 0, None)
+  const gone = left.or(LeftCounts { depth: 0, dlq_depth: 0 })
+  const q = OverviewQueue {
+    ..bare, depth: Some(Some(s.depth + gone.depth)), dlq_depth: Some(Some(s.dlq_depth + gone.dlq_depth)), running: Some(Some(w.running.len())), running_since: w.since,
+    delivered: Some(Some(s.delivered)), failed: Some(Some(s.failed)), recent: recent_of(name),
+  }
+  return OverviewQueue { ..q, apart: when_so(is_apart(q)) }
+}
+fn without_listener(l: Left): OverviewQueue = OverviewQueue {
+  name: l.topic, internal: when_so(l.engines), internal_to: keeper_of(l.topic, AskedFor.get(l.topic).or([])), no_listener: Some(true), left_behind: Some(l.counts), depth: Some(Some(l.counts.depth)),
+  running: Some(Some(0)), dlq_depth: Some(Some(l.counts.dlq_depth)), delivered: Some(None), failed: Some(None),
+}
+fn every_queue(): OverviewQueue[] {
+  refresh_functions()
+  const left = left_counts()
+  const there = listed_topics()
+  return there.map(t => overview_of(t, left.find(l => l.topic == t).map(l => l.counts)))
+    .concat(left.filter(l => !there.contains(l.topic)).map(l => without_listener(l)))
+    .sorted_by(q => q.name)
+}
+
+/// A stretch during which a timezone's clock keeps one offset.
+type ClockOffset = {
+  /// Where it starts, epoch ms. It ends where the next one starts.
+  from: Int,
+  /// Seconds to add to UTC to read the clock.
+  seconds: Int,
+}
+/// A timezone's clock from a year ago to a month ahead: local time = instant + the offset of the last entry that starts at or before it.
+type Clock = {
+  /// The IANA name. `UTC` when the one asked for is not known.
+  timezone: String,
+  /// The worker's time when it answered, epoch ms.
+  now: Int,
+  /// In order; the first covers everything before it too.
+  offsets: ClockOffset[],
+}
+fn clock_around(asked: String?): Clock {
+  const at = now()
+  const timezone = asked ?> { Some(z) if at.ahead(z) != None => z, _ => "UTC" }
+  let from = at - 370.days()
+  let offsets = [ClockOffset { from, seconds: from.ahead(timezone).or(0) }]
+  while true {
+    const change = from.next_clock_change(timezone) ?> { Some(c) if c < at + 30.days() => c, _ => { return Clock { timezone, now: at, offsets } } }
+    offsets.push(ClockOffset { from: change, seconds: change.ahead(timezone).or(0) })
+    from = change
+  }
+}
+
+/// What this transport can tell and do.
+type Abilities = {
+  /// It retries, and keeps the messages that gave up.
+  dead: Bool,
+  /// `delivered` and `failed` count; otherwise both are always zero.
+  totals: Bool,
+  /// It can say what waits without taking it (`queue::waiting`).
+  waiting: Bool,
+  /// It can put a dead letter back with other data in one step (`queue::replace`).
+  replace: Bool,
+}
+type Overview = {
+  /// `builtin`, `rabbitmq` or `redis`.
+  adapter: String,
+  can: Abilities,
+  clock: Clock,
+  queues: OverviewQueue[],
+}
+/// Every queue with what waits, what gave up, its rules and what its last five minutes were. Read-only; no message is in it
+export fn overview(
+  /// The IANA name of the timezone the reader writes times in, for `clock`.
+  time_zone: String?,
+): Overview metadata { title: "See every queue at once", trace_hidden: true } execution { idempotent } {
+  const all = !over_redis()
+  return Overview { adapter: transport_name(), can: Abilities { dead: all, totals: all, waiting: all, replace: all }, clock: clock_around(time_zone), queues: every_queue() }
+}
+type QueueOption = { value: String, label: String }
+/// The queues a widget of the iii app can show. Read-only
+export fn options(): { options: QueueOption[] } metadata { internal: true, trace_hidden: true } execution { idempotent } {
+  const names = every_queue().filter(q => q.apart != Some(true) && q.no_listener != Some(true)).map(q => QueueOption { value: q.name, label: q.name })
+  return { options: [QueueOption { value: "any", label: "Where the wait is longest" }].concat(names).take(MAX_OPTIONS) }
+}
+
+test "what came in between two readings" {
+  const before = Reading { depth: 3, running: 1, delivered: 10, failed: 2 }
+  expect arrived(before, Reading { depth: 2, running: 1, delivered: 12, failed: 2 }) == 1
+  expect arrived(before, Reading { depth: 0, running: 0, delivered: 10, failed: 2 }) == 0
+}
+test "a queue that stands still asks for a person" {
+  const q = OverviewQueue { name: "q", internal_to: Some("harness"), depth: Some(Some(2)), running: Some(Some(0)), dlq_depth: Some(Some(0)), delivered: Some(Some(1)), failed: Some(Some(0)) }
+  expect !is_apart(q)
+  expect is_apart(OverviewQueue { ..q, running: Some(Some(1)), running_since: Some(now() - 1000) })
+  expect !is_apart(OverviewQueue { ..q, running: Some(Some(1)), running_since: Some(now() - LONG - 1) })
+  expect is_apart(OverviewQueue { ..q, nobody_runs_since: Some(now()) })
+  expect !is_apart(OverviewQueue { ..q, depth: Some(Some(0)), dlq_depth: Some(Some(1)) })
+}
+test "a clock with its changes" {
+  const c = clock_around(Some("Europe/Berlin"))
+  expect c.timezone == "Europe/Berlin"
+  expect c.offsets.len() >= 3
+  expect clock_around(Some("No/Where")).offsets.len() == 1
+}

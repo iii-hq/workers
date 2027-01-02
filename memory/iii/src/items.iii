@@ -1,0 +1,439 @@
+// Save, read, change, forget: what people and agents do with one memory.
+
+const COMMIT_TRIES = 3
+
+/// Where a save came from: the turn that made it, else the session that the caller names.
+fn save_source(named: String?, from: Calling): Provenance? = from.session_id ?> {
+  Some(s) => Some(Provenance { ..no_source(), session_id: Some(s), turn_id: from.turn_id })
+  None => named.map(n => Provenance { ..no_source(), session_id: Some(n) })
+}
+type SaveResponse = {
+  memory: Memory,
+  /// False when the text fingerprint matched an existing memory (it was reinforced instead, or, from a turn, left as it was).
+  created: Bool,
+}
+type SaveAsked = { bank: String?, text: String, entities: String[], tags: String[], pinned: Bool, session_id: String? }
+
+/// Save one memory explicitly. Content-fingerprinted: re-saving the same text reinforces the existing memory instead of duplicating it. A text a newer memory superseded is refused with `memory_retired`, naming that memory. Called from a turn it is the agent's note: 3 to 500 characters, in the turn's own bank, at most `max_memories_per_turn` new notes per turn, with that session and turn as its source; a pin, another bank, the `user` entity and the `demoted-rule` tag are refused there, and so is a save from an automation or test session. From a turn a repeat adds no corroboration: it restates the turn's own note and leaves any other memory as it is. Needed where the `# Memory` header asks for it (a sub-agent, extraction off): save what a later session would need. With `agent_notes_in_captured` on, the user's own captured session is asked too, for a verified finding its messages do not state.
+export fn save(
+  /// Target bank; omitted: the calling session's bank, else the configured default. From a turn only the turn's own bank.
+  bank: String?,
+  /// The memory, one self-contained sentence.
+  text: String,
+  /// Entity handles (people/projects/tools) used as a retrieval signal. None into the default bank from outside a turn (the memory page, the CLI): `user`, read under every repository's bank. From a turn `user` is refused.
+  entities: String[] = [],
+  /// Topical labels for filtering within the bank (organization, not ranking).
+  tags: String[] = [],
+  /// Refused from a turn.
+  pinned: Bool = false,
+  /// Provenance session for a save made outside a turn on behalf of a conversation. A save from a turn records that turn's session and turn id instead.
+  session_id: String?,
+  ..
+): SaveResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Save something to remember" }
+{
+  return save_in({ bank, text, entities, tags, pinned, session_id }, false)
+}
+/// `demoting`: a line of the learned rule goes back to the memories. That is this worker's own write, whatever the call
+/// carries. It does not bring back a bank that was deleted.
+fn save_in(req: SaveAsked, demoting: Bool): SaveResponse throws MemoryError {
+  const from = if demoting { Calling { session_id: None, turn_id: None } } else { calling() }
+  const in_turn = from.session_id.is_some()
+  reject_injection("text", req.text.trim())
+  // Before the id is made, so that the id is that of the text that is kept, and before small letters, which hide a key.
+  const clean = redact(req.text.trim())
+  const text = clean.text.trim()
+  check_text(text, in_turn)
+  const entities = clean_fields(req.entities)
+  const tags = clean_fields(req.tags)
+  const labels = clean.labels.concat(entities.labels).concat(tags.labels).unique()
+  if in_turn { check_turn_save(from, req.pinned, entities.kept, tags.kept) }
+  const target = write_target(req.bank, from, demoting)
+  const default_bank = settings().default_bank
+  // What a person saves there without a word about what it is about, is about them.
+  const own = !in_turn && target == default_bank && entities.kept.all(e => e.trim() == "")
+  // A bank that was deleted since does not come back for a turn.
+  const made = if demoting || in_turn { ensure_extraction_bank(target, default_bank) } else { ensure_bank(target) }
+  if made { tell_bank(BankCreated, target) }
+  const x: SaveInput = {
+    id: fingerprint(text), text, entities: if own { into_layer(entities.kept) } else { entities.kept }, tags: tags.kept, pinned: req.pinned,
+    source: save_source(req.session_id, from), at: stated_now(), demoting, corroborates: !in_turn,
+  }
+  const done = commit_save(target, x, if in_turn { from.turn_id } else { None }, in_turn)
+  if !done.written { return { memory: done.saved.memory, created: false } }
+  const who = if demoting { Nightly } else { writer(in_turn, None) }
+  const kind = if done.saved.event == Updated { Some(Said) } else { None }
+  tell_change(target, done.saved.event, done.saved.memory, by(who, redacted_reason(labels), kind))
+  backfill_soon(target)
+  return { memory: done.saved.memory, created: done.saved.created }
+}
+fn write_target(bank: String?, from: Calling, demoting: Bool): String throws MemoryError {
+  if demoting { return bank.or(settings().default_bank) }
+  const w = write_bank(bank, false)
+  return w.bank
+}
+fn check_turn_save(from: Calling, pinned: Bool, entities: String[], tags: String[]) throws MemoryError {
+  if from.turn_id.is_none() { throw Forbidden { why: "a save from inside a turn needs its turn id (`iii.message.id`)" } }
+  if pinned { throw not_from_a_turn("saving a pinned memory") }
+  refuse_label(entities, "user", "entity")
+  refuse_label(tags, DEMOTED_TAG, "tag")
+}
+type SaveDone = { saved: Saved, written: Bool }
+/// The same text saved twice at once: the second one reads again and counts the first.
+fn commit_save(bank: String, x: SaveInput, turn_id: String?, in_turn: Bool): SaveDone throws MemoryError {
+  for attempt in 0..COMMIT_TRIES {
+    const old = Memories.get(bank, x.id)
+    // A text that a newer memory replaced stays where it is, or both would be told.
+    const live = if old.map(m => !m.is_live()).or(false) { live_successor(bank, x.id) } else { None }
+    live ?> { Some(l) => throw InvalidInput { why: "memory_retired: this text was superseded by memory `${l.id}`; ${act_on_live(in_turn)}" }, None => {} }
+    if in_turn {
+      turn_may_save(bank, old, turn_id.or(""))
+      // An agent that repeats a line is not the user who says it again.
+      old.filter(m => m.is_live() && !is_a_turns_note(m)) ?> { Some(m) => { return { saved: { memory: m, event: Updated, created: false }, written: false } }, None => {} }
+    }
+    const next = saved(old, x)
+    // Brought back by a turn: its note now, and counted there.
+    const memory = if in_turn && next.created { Memory { ..next.memory, source: x.source } } else { next.memory }
+    if commit_expected(bank, memory, old) { return { saved: Saved { ..next, memory: kept_record(bank, memory) }, written: true } }
+  }
+  throw still_changing(x.id)
+}
+/// As it was written, which is without a secret that an older record held.
+fn kept_record(bank: String, m: Memory): Memory = Memories.get(bank, m.id).filter(k => k.revision == m.revision).or(m)
+fn turn_may_save(bank: String, old: Memory?, turn_id: String) throws MemoryError {
+  if old.map(m => m.is_live()).or(false) { return }
+  old.filter(m => !is_a_turns_note(m)) ?> { Some(m) => throw not_from_a_turn("bringing back the retired memory `${m.id}`"), None => {} }
+  const most = settings().max_memories_per_turn
+  if saved_in_turn(bank, turn_id) >= most { throw Forbidden { why: "this turn already saved ${most} memories, the `max_memories_per_turn` cap" } }
+}
+
+fn memory_in(bank: String, id: String): Memory throws MemoryError = Memories.get(bank, id) ?> { Some(m) => m, None => throw MemoryNotFound { why: id } }
+/// Shared response for update/delete/pin.
+type MemoryResponse = { memory: Memory }
+
+/// Fetch one memory by id, including superseded/tombstoned records.
+export fn read_one as "get"(
+  /// Bank; omitted: the calling session's bank, else the configured default.
+  bank: String?,
+  id: String,
+  ..
+): MemoryResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "See one memory, even a forgotten one" }
+{
+  const at = request_bank(bank)
+  need_bank(at)
+  return { memory: memory_in(at, id) }
+}
+
+type ListResponse = {
+  memories: Memory[],
+  /// How many match the request, on every page.
+  total: Int,
+  /// Live memories the bank holds, whatever the request asks for.
+  live: Int,
+  /// With `titles`: conversation titles by `source.session_id`. One that was deleted or has no title is left out.
+  titles: Map<String, String>?,
+  /// With `until`: by memory id, the instant (epoch ms) from which no turn is told the memory unless it is said again; past, it is told no more, and 0 when every ticket it names is closed. Only those that stop: unpinned, naming a ticket, a pull request or a commit, or tagged `transient`.
+  until: Map<String, Int>?,
+}
+/// List a bank's memories page by page, newest first. `include_superseded` shows history too, `titles` names the conversations they came from (outside a turn), and `until` says when those that run out stop being told.
+export fn list(
+  /// Bank; omitted: the calling session's bank, else the configured default.
+  bank: String?,
+  /// Page size, default 50, max 500.
+  limit: Int?,
+  offset: Int?,
+  /// Include superseded/tombstoned records (the history view).
+  include_superseded: Bool?,
+  /// Only memories carrying this tag.
+  tag: String?,
+  /// Also the titles of the conversations this page's memories came from (`titles`). Ignored from inside a turn.
+  titles: Bool = false,
+  /// Also when this page's memories stop being told (`until`).
+  until: Bool = false,
+  /// Only these memories, 500 at most, all in one page (`limit` and `offset` are ignored): what changed, read again.
+  ids: String[]?,
+  ..
+): ListResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "List a place's memories, newest first" }
+{
+  const at = request_bank(bank)
+  need_bank(at)
+  if ids.map(l => l.len() > 500).or(false) { throw InvalidInput { why: "`ids` takes 500 memories at most" } }
+  const page = list_memories(at, Some(if ids.is_some() { 500 } else { min(limit.or(50), 500) }), if ids.is_some() { 0 } else { offset.or(0) }, include_superseded.or(false), tag, ids.map(l => set(l)))
+  const named = if titles && calling().session_id.is_none() { Some(titles_of(page.memories.map(m => m.source.then(s => s.session_id)).compact())) } else { None }
+  return { memories: page.memories, total: page.total, live: live_memories(at).len(), titles: named, until: if until { Some(ends_of(page.memories)) } else { None } }
+}
+fn ends_of(list: Memory[]): Map<String, Int> {
+  let out: Map<String, Int> = map()
+  for m in list { told_end(m) ?> { Some(t) => { out.set(m.id, t) }, None => {} } }
+  return out
+}
+/// By the rules that a turn goes by: 0 when every ticket that it names is closed.
+fn told_end(m: Memory): Int? = if m.is_live() && !m.pinned && tickets_closed(m.text) { Some(0) } else { m.told_until() }
+
+type UpdateAsked = { bank: String?, id: String, text: String?, entities: String[]?, tags: String[]?, pinned: Bool?, again: Bool, week: Bool?, expected: Json?, reason: String? }
+/// Revise a memory's text, entities, or pin flag in place (same id, bumped revision; the prior revision stays in the on-disk log). A retired memory is refused with `memory_retired`, naming the memory that replaced it. From a turn: only a note saved from a turn, in the turn's own bank, never a pinned one, never the pin flag. `again` is a person saying it once more: the count goes up, and a forgotten one is told again.
+export fn update(
+  /// Bank; omitted: the calling session's bank, else the configured default.
+  bank: String?,
+  id: String,
+  text: String?,
+  entities: String[]?,
+  /// Replace the tag set (empty list clears).
+  tags: String[]?,
+  pinned: Bool?,
+  /// A person says it again: it counts as said once more, now, and a forgotten one is told again. Refused from inside a turn.
+  again: Bool = false,
+  /// True: told for a week from now, then no more (the `transient` tag, stated now). False: told until a person says otherwise, unless its text names a ticket, a pull request or a commit, which ends with it.
+  week: Bool?,
+  /// Optional snapshot of the memory as the caller read it (a full record or a revision-bound projection): the write is refused when the memory changed since.
+  expected_memory: Json?,
+  /// Why, carried on the `memory::on-item-changed` event this call emits (not persisted on the record). Secrets redacted, trimmed, capped at 500 chars.
+  reason: String?,
+  ..
+): MemoryResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Change what a memory says" }
+{
+  return { memory: update_it({ bank, id, text, entities, tags, pinned, again, week, expected: expected_memory, reason }) }
+}
+/// Pin or unpin a memory. A pinned memory is shown on every turn that reads its bank, first in the memory message and under a cap (`pinned_limit`, `pinned_max_chars`), ranks higher in recall and is untouchable by every automatic path. Refused from inside a turn.
+export fn pin(
+  /// Bank; omitted: the calling session's bank, else the configured default.
+  bank: String?,
+  id: String,
+  pinned: Bool,
+  ..
+): MemoryResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Pin a memory for every chat" }
+{
+  return { memory: update_it({ bank, id, text: None, entities: None, tags: None, pinned: Some(pinned), again: false, week: None, expected: None, reason: None }) }
+}
+/// A write that comes between the reading and the commit makes it read again.
+fn update_it(req: UpdateAsked): Memory throws MemoryError {
+  for attempt in 0..COMMIT_TRIES {
+    const done = update_once(req)
+    done ?> { Some(m) => { return m }, None => {} }
+  }
+  throw still_changing(req.id)
+}
+fn update_once(req: UpdateAsked): Memory? throws MemoryError {
+  const in_turn = calling().session_id.is_some()
+  if in_turn && req.pinned.is_some() { throw not_from_a_turn("pinning or unpinning a memory") }
+  if in_turn && req.again { throw not_from_a_turn("saying a memory again") }
+  const w = write_bank(req.bank, false)
+  const bank = w.bank
+  need_bank(bank)
+  const old = memory_in(bank, req.id)
+  const forgotten = !old.is_live()
+  if forgotten { check_forgotten(bank, old, req.again, in_turn) }
+  if in_turn && old.pinned { throw pinned_from_a_turn(old.id) }
+  if in_turn && !is_a_turns_note(old) {
+    throw Forbidden { why: "memory `${old.id}` is not a note saved from a turn, or it is read beyond this bank; from inside a turn, delete it and save the corrected text instead" }
+  }
+  need_snapshot(old, req.expected)
+  const asked = clamp_reason(req.reason)
+  const who = writer(in_turn, asked)
+  const e = edited(old, req, in_turn)
+  let m = e.memory
+  const text_changed = m.text != old.text
+  if who == You && (req.again || text_changed) { make_theirs(mut m) }
+  // An older record goes by `updated_at`, which moves now.
+  const next = Memory { ..m, stated_at: Some(m.last_stated()), updated_at: now(), revision: old.revision + 1 }
+  if !commit_expected(bank, next, Some(old)) { return None }
+  const reason = [asked, redacted_reason(e.labels)].compact().join("; ")
+  const kept = kept_record(bank, next)
+  tell_change(bank, if forgotten { Created } else { Updated }, kept, by(who, Some(reason).filter(r => r != ""), if req.again && !forgotten { Some(Said) } else { None }))
+  if text_changed || forgotten { backfill_soon(bank) }
+  return Some(kept)
+}
+/// A change of a record that is gone would never be seen. Said again it comes back, unless another took its place.
+fn check_forgotten(bank: String, old: Memory, again: Bool, in_turn: Bool) throws MemoryError {
+  const live = live_successor(bank, old.id)
+  live ?> { Some(l) => throw InvalidInput { why: "memory_retired: memory `${old.id}` was superseded by `${l.id}`; ${act_on_live(in_turn)}" }, None => {} }
+  if !again { throw InvalidInput { why: "memory_retired: memory `${old.id}` is retired and no live memory replaced it; save its text again to bring it back" } }
+}
+type Edited = { memory: Memory, labels: String[] }
+/// A new text is a new statement. A pin, a tag or an entity is not.
+fn edited(old: Memory, req: UpdateAsked, in_turn: Bool): Edited throws MemoryError {
+  let m = old
+  let labels: String[] = []
+  req.text ?> {
+    Some(t) => {
+      reject_injection("text", t)
+      const clean = redact(t.trim())
+      const text = clean.text.trim()
+      check_text(text, in_turn)
+      labels = labels.concat(clean.labels)
+      if text != old.text { m.stated_at = Some(stated_now()) }
+      m.text = text
+    }
+    None => {}
+  }
+  req.entities ?> {
+    Some(list) => {
+      const c = clean_fields(list)
+      m.entities = normal_entities(c.kept)
+      labels = labels.concat(c.labels)
+      if in_turn { refuse_label(m.entities, "user", "entity") }
+    }
+    None => {}
+  }
+  req.tags ?> {
+    Some(list) => {
+      const c = clean_fields(list)
+      m.tags = normal_tags(c.kept)
+      labels = labels.concat(c.labels)
+      if in_turn { refuse_label(m.tags, DEMOTED_TAG, "tag") }
+    }
+    None => {}
+  }
+  req.week ?> {
+    Some(week) => {
+      const others = m.tags.filter(t => t != TRANSIENT_TAG)
+      m.tags = if week { [TRANSIENT_TAG].concat(others) } else { others }
+      if week { m.stated_at = Some(stated_now()) }
+    }
+    None => {}
+  }
+  m.pinned = req.pinned.or(m.pinned)
+  if req.again { m = Memory { ..m, invalid_at: None, superseded_by: None, corroboration: m.corroboration + 1, stated_at: Some(stated_now()) } }
+  return { memory: m, labels: labels.unique() }
+}
+
+/// Delete a memory (tombstone: sets invalid_at). It leaves recall immediately but stays on disk, readable with include_superseded. From a turn: a memory the turn reads (its bank's, or one recalled from a bank read under it); a pinned memory is refused.
+export fn delete(
+  /// Bank; omitted: the calling session's bank, else the configured default.
+  bank: String?,
+  id: String,
+  /// The memory as the caller saw it, as in `memory::update`: refused when it changed since, one deleted meanwhile included. Omitted: deletes what is there, and one deleted before is answered as it is.
+  expected_memory: Json?,
+  ..
+): MemoryResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Forget a memory" }
+{
+  for attempt in 0..COMMIT_TRIES {
+    const done = delete_once(bank, id, expected_memory)
+    done ?> { Some(m) => { return { memory: m } }, None => {} }
+  }
+  throw still_changing(id)
+}
+fn delete_once(bank: String?, id: String, expected: Json?): Memory? throws MemoryError {
+  const in_turn = calling().session_id.is_some()
+  const w = write_bank(bank, true)
+  need_bank(w.bank)
+  const m = memory_in(w.bank, id)
+  // A turn can forget what it reads and nobody pinned. It can be brought back.
+  if in_turn && m.pinned { throw pinned_from_a_turn(id) }
+  if w.layered && !layer_keeps(w.bank, settings().default_bank, m) { throw not_from_a_turn("deleting memory `${id}` of bank `${w.bank}`, which this turn does not read") }
+  need_snapshot(m, expected)
+  if !m.is_live() { return Some(m) }
+  return tombstone(w.bank, m, by(writer(in_turn, None)))
+}
+/// None: it changed since it was read, and nothing was written.
+fn tombstone(bank: String, m: Memory, cause: Cause): Memory? throws MemoryError {
+  const gone = Memory { ..m, invalid_at: Some(now()), updated_at: now(), revision: m.revision + 1 }
+  if !commit_expected(bank, gone, Some(m)) { return None }
+  const kept = kept_record(bank, gone)
+  tell_change(bank, Deleted, kept, cause)
+  return Some(kept)
+}
+
+type SupersedeResponse = {
+  /// The retired record.
+  memory: Memory,
+  /// True when the survivor was reinforced (`reinforce` asked and the survivor is not pinned).
+  reinforced: Bool,
+  /// Post-commit survivor snapshot for a subsequent proof-bound absorption.
+  survivor: Memory?,
+}
+/// Retire one memory in favor of another: tombstone with a superseded_by pointer, never a plain delete. The consolidation seam; pinned memories cannot be superseded. reinforce makes it a merge (the non-pinned survivor absorbs the retired record's observations); reason is carried on the memory::on-item-changed events.
+export fn supersede(
+  /// Bank; omitted: the calling session's bank, else the configured default.
+  bank: String?,
+  /// Memory to retire.
+  id: String,
+  /// Live memory that replaces it.
+  superseded_by: String,
+  /// Optional proof-bound snapshot of the loser; compared under the same storage lock as the winner snapshot and both writes.
+  expected_memory: Json?,
+  /// Optional proof-bound snapshot of the winner. Legacy callers may omit both.
+  expected_superseded_by: Json?,
+  /// Merge semantics: the survivor absorbs the retired record's observations (corroboration += retired + 1) in the same call. A pinned survivor is never written. Default false (a state change: the new record replaces the old, nothing to absorb).
+  reinforce: Bool = false,
+  /// Why — carried on the `memory::on-item-changed` events this call emits (not persisted on the record). Trimmed, capped at 500 chars.
+  reason: String?,
+  ..
+): SupersedeResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Replace one memory with another" }
+{
+  human_only("memory::supersede")
+  if id == superseded_by { throw InvalidInput { why: "a memory cannot supersede itself" } }
+  const at = request_bank(bank)
+  const why = clamp_reason(reason)
+  const done = supersede_now(at, id, superseded_by, reinforce, expected_memory, expected_superseded_by)
+  const who = writer(false, why)
+  tell_change(at, Superseded, done.retired, by(who, why))
+  done.survivor ?> { Some(s) => tell_change(at, Updated, s, by(who, why, Some(Said))), None => {} }
+  return { memory: done.retired, reinforced: done.survivor.is_some(), survivor: done.survivor }
+}
+
+type TagCount = {
+  tag: String,
+  count: Int,
+}
+/// List the tags across a bank's live memories with usage counts, most used first — the filter source for tag-scoped list/recall.
+export fn tags(
+  /// Bank; omitted: the calling session's bank, else the configured default.
+  bank: String?,
+  ..
+): { bank: String, tags: TagCount[] } throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "List the tags, most used first" }
+{
+  const at = request_bank(bank)
+  need_bank(at)
+  return { bank: at, tags: tag_counts(at).map(c => TagCount { tag: c.name, count: c.count }) }
+}
+
+fn save_text(text: String): SaveResponse throws MemoryError = save_in({ bank: None, text, entities: [], tags: [], pinned: false, session_id: None }, false)
+fn ask_update(id: String): UpdateAsked = { bank: None, id, text: None, entities: None, tags: None, pinned: None, again: false, week: None, expected: None, reason: None }
+test "a person saves, edits and forgets" {
+  InUse.set("", { ..config, embeddings_enabled: false })
+  const a = save_text("I use tabs, key AKIAABCDEFGHIJKLMNOP")
+  expect a.created && a.memory.text == "I use tabs, key [REDACTED:aws_access_key]" && a.memory.entities == ["user"]
+  expect !save_text("I use tabs, key AKIAABCDEFGHIJKLMNOP").created
+  const b = update_it(UpdateAsked { ..ask_update(a.memory.id), text: Some("I use spaces"), week: Some(true) })
+  expect b.revision == 2 && b.corroboration == 1 && b.tags == [TRANSIENT_TAG]
+  const gone = delete_once(None, a.memory.id, None)
+  expect gone.map(m => m.is_live()) == Some(false)
+  expect update_it(UpdateAsked { ..ask_update(a.memory.id), text: Some("x y z") }) throws InvalidInput
+  expect update_it(UpdateAsked { ..ask_update(a.memory.id), again: true }).is_live()
+  expect journal_since(folder_of("main"), 0).map(l => l.kind) == [Learnt, Said, Changed, Forgotten, Back]
+}
+test "what a turn may not do" {
+  InUse.set("", { ..config, embeddings_enabled: false, max_memories_per_turn: 1 })
+  const mine = save_text("the user lives in Lisbon").memory
+  Baggage.set("iii.session.id", "s")
+  Baggage.set("iii.message.id", "t")
+  SessionCapture.set("s", Save)
+  remember_turn("t", Some(named_scope("main")))
+  const note = save_text("the build needs node 22")
+  expect note.created && note.memory.is_agent_note() && note.memory.entities == []
+  expect save_text("another note here") throws Forbidden
+  expect !save_text("the user lives in Lisbon").created
+  expect update_it(UpdateAsked { ..ask_update(mine.id), text: Some("the user lives in Porto") }) throws Forbidden
+  expect update_it(UpdateAsked { ..ask_update(note.memory.id), pinned: Some(true) }) throws Forbidden
+  expect update_it(UpdateAsked { ..ask_update(note.memory.id), entities: Some(["User"]) }) throws Forbidden
+  expect update_it(UpdateAsked { ..ask_update(note.memory.id), text: Some("the build needs node 24") }).confidence == Stated
+  expect save_in({ bank: Some("other"), text: "abc", entities: [], tags: [], pinned: false, session_id: None }, false) throws Forbidden
+  SessionCapture.set("s", Scripted)
+  expect save_text("abcdef") throws Forbidden
+}

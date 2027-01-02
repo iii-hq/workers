@@ -1,0 +1,16 @@
+iii: v1
+name: storage
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [s3, object-storage, gcs, r2, blob]
+description: Object storage across AWS S3, GCS, Cloudflare R2, a native local filesystem backend, and buckets served by another worker. Streamed uploads, signed URLs, and observable object change events.
+scripts:
+  build: iiic build .
+  start: ./build/storage
+dependencies:
+  # The storage configuration entry lives in the configuration worker.
+  configuration: "latest"
+  # Bucket credentials are referenced as secret://NAME (encrypted vault) or
+  # env://NAME and resolved through it.
+  secrets: "latest"

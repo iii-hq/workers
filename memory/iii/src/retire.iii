@@ -1,0 +1,42 @@
+// Work that ended. A line on a ticket that no turn is told any more is let go once it was last said long ago.
+
+/// One tagged `transient` stays: said again word for word it must count, and a deleted one would swallow it. So does one that tells of
+/// a change, as it may still hide the older value.
+fn retirable(m: Memory, at: Int, days: Int): Bool =
+  m.expired(at) && at - m.last_stated() > days * 86400000 && !m.tags.contains(TRANSIENT_TAG) && !states_a_change(m.text)
+
+fn retire_expired(bank: String, at: Int, days: Int): Int {
+  if days == 0 { return 0 }
+  let retired = 0
+  for m in newest_first(live_memories(bank)).filter(m => retirable(m, at, days)) {
+    // None: it was said again or edited since, and waits for the next round.
+    const done = tombstone(bank, m, by(Nightly, Some("expired work item: last stated past retire_expired_after_days"))) ?> {
+      Ok(x) => x.is_some()
+      Err(e) => { log.warn("retiring an expired memory failed", { bank, error: e.message }); break }
+    }
+    if done { retired += 1 }
+  }
+  return retired
+}
+/// Five minutes after the start, and then each hour. The setting counts from the next round on.
+fn retire_all() {
+  sleep(300000)
+  while true {
+    for bank in bank_names() {
+      const retired = retire_expired(bank, now(), settings().retire_expired_after_days)
+      if retired > 0 { log.info("retired expired memories", { bank, retired }) }
+    }
+    sleep(3600000)
+  }
+}
+
+test "only ended work goes" {
+  ensure_bank("main")
+  const day = 86400000
+  const at = now()
+  const old = at - 40 * day
+  for t in ["KAN-1 is in review", "the user has a dog", "KAN-2 moved to the billing board"] { commit_expected("main", Memory { ..fact(t), stated_at: Some(old) }, None) }
+  expect retire_expired("main", at, 0) == 0 && retire_expired("main", at, 60) == 0
+  expect retire_expired("main", at, 30) == 1
+  expect live_memories("main").len() == 2
+}

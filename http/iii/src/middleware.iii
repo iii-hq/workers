@@ -1,0 +1,66 @@
+// What runs before a target, and what each of them may do: let the request on, or answer it.
+
+/// An answer as a function gives it: `{ status_code, headers, body }`.
+fn given(status_code: Int, body: Json): Json = { status_code, body }
+fn error_body(code: String, message: String, error_id: String?): Json {
+  const e: Json = { code, message }
+  return { error: error_id ?> { Some(id) => json_with(e, "error_id", id), None => e } }
+}
+fn json_with(j: Json, name: String, value: Json): Json {
+  let more: Map<String, Json> = map()
+  more.set(name, value)
+  const m: Json = more
+  return m.over(j)
+}
+fn new_error_id(): String = (now() * 1000000 + random_int(0, 999999) & 281474976710655).text(16)
+/// What a caller hears of a call that failed: its own code when a function gave one.
+fn failure_body(e: Failure, error_id: String): Json = e.code ?> {
+  "TIMEOUT" => error_body("INTERNAL_ERROR", "invocation timed out", Some(error_id))
+  "engine_lost" => error_body("INTERNAL_ERROR", "the connection to the engine was lost", Some(error_id))
+  _ => error_body(e.code, e.message, Some(error_id))
+}
+
+/// Runs one of them. None lets the request on, and else it is the answer.
+fn stopped_by(id: String, input: Json, within: Int): Json? {
+  const said: Json = call(id, input) with { timeout: within } ?> {
+    Ok(v) => v
+    Err(e) if e.code == "TIMEOUT" => {
+      log.error("Middleware timed out", { middleware_fn: id })
+      return Some(given(504, error_body("MIDDLEWARE_TIMEOUT", "Middleware timeout", None)))
+    }
+    Err(e) => {
+      const error_id = new_error_id()
+      log.error("Middleware execution failed", { middleware_fn: id, error: e.message, error_id })
+      return Some(given(500, failure_body(e, error_id)))
+    }
+  }
+  return decided(id, said)
+}
+/// Only `continue` lets it on: a middleware that says something else may have wanted to stop it.
+fn decided(id: String, said: Json): Json? {
+  const action = said.get("action").then(a => a.string())
+  return action ?> {
+    Some("continue") => None
+    Some("respond") => Some(answer_in(said.get("response").or(null)))
+    _ => {
+      const error_id = new_error_id()
+      log.error("Middleware answered neither \"continue\" nor \"respond\"; the request ends here", { middleware_fn: id, action, error_id })
+      Some(given(500, error_body("MIDDLEWARE_INVALID_ANSWER", "Middleware gave no valid answer", Some(error_id))))
+    }
+  }
+}
+fn answer_in(r: Json): Json {
+  const texts: Map<String, String>? = r.get("headers").or(null).read()
+  return { status_code: r.get("status_code").then(s => s.int()).filter(s => s >= 0).or(200), headers: texts.or(map()), body: r.get("body").or(null) }
+}
+
+test "only `continue` lets a request on" {
+  expect decided("m", { action: "continue" }) == None
+  expect decided("m", { action: "respond", response: { status_code: 401 } })?.get("status_code") == Some(401)
+  const odd: Json[] = [null, {}, "continue", { action: null }, { action: "Continue" }, { action: "respnd", response: { status_code: 401 } }]
+  for a in odd {
+    const r = decided("m", a)?
+    expect r.get("status_code") == Some(500)
+    expect r.get("body")?.get("error")?.get("code") == Some("MIDDLEWARE_INVALID_ANSWER")
+  }
+}

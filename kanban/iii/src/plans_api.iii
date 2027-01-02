@@ -1,0 +1,381 @@
+// Projects, releases, milestones and labels, as others call them.
+
+type ProjectList = { projects: ProjectView[] }
+/// List projects with their repositories, open_questions and live ticket counts (total, done, per column). Archived projects only with include_archived.
+export fn project_list as "project::list"(
+  /// Include archived projects. Default false.
+  include_archived: Bool = false,
+): ProjectList = { projects: board()?.project_views(settings(), include_archived) }
+/// Create a project: a named group of tickets with an optional lead and color. Names are unique (ASCII case ignored).
+export fn project_create as "project::create"(
+  /// Required; unique among projects (ASCII case ignored).
+  name: String,
+  description: String?,
+  /// Agent profile id, or `user`.
+  lead: String?,
+  /// blue | purple | teal | green | amber | rose.
+  color: String?,
+  /// GitHub repositories as owner/name; null clears on update.
+  repos: String[]?,
+): ProjectView {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const id = create_project(mut e.board, ProjectFields { name, description, lead: lead.map(l => Some(l)), color: color.map(c => Some(c)), repos: repos.map(r => Some(r)) }, e.at)?
+  return finish_plan(e)?.project_now(id, e.s)?
+}
+/// Rename a project or change its description, lead, color or repos (owner/name; null clears lead, color or repos). The id accepts the project id or its name.
+export fn project_update as "project::update"(
+  /// Project id or name.
+  id: String,
+  name: String?,
+  description: String?,
+  /// Agent profile id, `user`, or null to clear.
+  lead: String??,
+  /// blue | purple | teal | green | amber | rose, or null to clear.
+  color: String??,
+  /// GitHub repositories as owner/name; null clears on update.
+  repos: String[]??,
+): ProjectView {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const p = e.board.project_named(id)?
+  e.board.projects.set(p.id, p.with_fields(e.board, ProjectFields { name, description, lead, color, repos }, e.at)?)
+  return finish_plan(e)?.project_now(p.id, e.s)?
+}
+fn put_away(reference: String, away: Bool): ProjectView throws Refusal {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const p = e.board.project_named(reference)?
+  if (p.archived_at != None) != away { e.board.projects.set(p.id, Project { ..p, archived_at: if away { Some(e.at) } else { None }, updated_at: e.at }) }
+  return finish_plan(e)?.project_now(p.id, e.s)?
+}
+/// Archive a project. Its tickets stay; an archived project refuses new tickets. Archiving an archived project changes nothing.
+export fn project_archive as "project::archive"(
+  /// Project or release id, or its name.
+  id: String,
+): ProjectView = put_away(id, true)?
+/// Put an archived project back. Restoring a project that is not archived changes nothing.
+export fn project_restore as "project::restore"(
+  /// Project or release id, or its name.
+  id: String,
+): ProjectView = put_away(id, false)?
+
+type ReleaseList = { releases: ReleaseView[] }
+/// List releases by target date then name, each with open_questions and its derived status (planned, active, released), live ticket counts, how many tickets were reopened after shipping, and a per-project breakdown.
+export fn release_list as "release::list"(): ReleaseList = { releases: board()?.release_views(settings()) }
+/// Create a release with an optional target date (YYYY-MM-DD). Names are unique (ASCII case ignored). Its status is derived from its tickets.
+export fn release_create as "release::create"(
+  /// Required; unique among releases (ASCII case ignored).
+  name: String,
+  description: String?,
+  /// Target date, `YYYY-MM-DD`.
+  target_at: String?,
+): ReleaseView {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const id = create_release(mut e.board, ReleaseFields { name, description, target_at: target_at.map(t => Some(t)) }, e.at)?
+  return finish_plan(e)?.release_now(id, e.s)?
+}
+/// Rename a release or change its description or target date (null clears the date). The id accepts the release id or its name.
+export fn release_update as "release::update"(
+  /// Release id or name.
+  id: String,
+  name: String?,
+  description: String?,
+  /// Target date `YYYY-MM-DD`, or null to clear.
+  target_at: String??,
+): ReleaseView {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const r = e.board.release_named(id)?
+  e.board.releases.set(r.id, r.with_release_fields(e.board, ReleaseFields { name, description, target_at }, e.at)?)
+  return finish_plan(e)?.release_now(r.id, e.s)?
+}
+type ShipResult = {
+  release: ReleaseView,
+  /// The tickets that were not done and moved out of the release.
+  moved: TicketRow[],
+}
+/// Mark a release as released. Live tickets that are not done must go somewhere: move_open_to is another unreleased release (id or name), or null to take them out of any release; it is required when there are such tickets. Returns the release and the tickets moved.
+export fn release_ship as "release::ship"(
+  /// Release id or name.
+  id: String,
+  /// Where the live tickets that are not done go: another release's id or name, or null to take them out of any release. Required when there are such tickets; the target must exist and not be released.
+  move_open_to: String??,
+): ShipResult {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const r = e.board.release_named(id)?
+  const moved = ship_release(mut e.board, r.id, move_open_to, e.s, e.at)?
+  const b = finish(e, "ticket.updated", Touched { related: moved })?
+  return ShipResult { release: b.release_now(r.id, e.s)?, moved: rows_of(b, moved, e.s.stages) }
+}
+/// Clear a release's released date. Tickets moved out when it shipped do not come back.
+export fn release_reopen as "release::reopen"(
+  /// Project or release id, or its name.
+  id: String,
+): ReleaseView {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const r = e.board.release_named(id)?
+  if r.released_at != None { e.board.releases.set(r.id, Release { ..r, released_at: None, updated_at: e.at }) }
+  return finish_plan(e)?.release_now(r.id, e.s)?
+}
+type Deleted = { deleted: Bool }
+/// Delete a release no ticket references (soft-deleted tickets included).
+export fn release_delete as "release::delete"(
+  /// Project or release id, or its name.
+  id: String,
+): Deleted {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  delete_release(mut e.board, id)?
+  finish_plan(e)?
+  return Deleted { deleted: true }
+}
+
+type ConvertResult = {
+  /// The project, release or milestone after the conversion; with `dry_run`, the existing one or null.
+  entity: Json??,
+  created: Bool,
+  /// Ticket keys per outcome, from where the tickets were before the call.
+  buckets: Buckets,
+  /// The tickets that were changed.
+  tickets: TicketRow[],
+}
+/// Turn a label into a project, a release or a milestone: create one (or reuse the one with that name, or pass an existing id) and file every ticket carrying the label under it. A milestone needs its project; a ticket without a project gets it, and one already in another milestone of it is in both. Reports which tickets were added, already there, in another project/release (kept unless replace) or deleted (skipped). Running it twice adds nothing; dry_run changes nothing.
+export fn label_convert as "label::convert"(
+  /// The label to convert; matched ASCII case-insensitively.
+  label: String,
+  /// Convert into a project, a release or a milestone of a project.
+  into: ConvertInto,
+  /// An existing project, release or milestone (id or name) to add the tickets to.
+  id: String?,
+  /// Without `id`: the name of the one to create, or to reuse when one has this name.
+  name: String?,
+  /// Milestones: the project (id or name) it is a step of. Required with `name`.
+  project: String?,
+  /// Description of what this call creates.
+  description: String?,
+  /// Target date `YYYY-MM-DD` of a release or milestone created by this call.
+  target_at: String?,
+  /// Also move tickets that are in another project or release; for a milestone, the ones in another project. Default false: they are kept where they are.
+  replace: Bool = false,
+  /// Remove the label from the tickets that end up in it. Default false.
+  remove_label: Bool = false,
+  /// Releases: mark the release released when every live ticket in it is done, dated at the last of them.
+  mark_released_if_done: Bool = false,
+  /// Compute the buckets and change nothing.
+  dry_run: Bool = false,
+): ConvertResult {
+  const c = Conversion { label, into, id, name, project, description, target_at, replace, remove_label, mark_released_if_done }
+  if dry_run {
+    const b = board()?
+    const p = plan_convert(b, c)?
+    return ConvertResult { entity: Some(p.target.existing().then(x => entity_view(b, into, x, settings())?)), created: false, buckets: p.buckets(), tickets: [] }
+  }
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const p = plan_convert(e.board, c)?
+  const done = convert(mut e.board, p, c, e.s, e.at)?
+  const b = finish(e, "ticket.updated", Touched { related: done.changed })?
+  return ConvertResult { entity: Some(entity_view(b, into, done.id, e.s)?), created: done.created, buckets: p.buckets(), tickets: rows_of(b, done.changed, e.s.stages) }
+}
+
+/// A milestone and its days.
+type DatedMilestone = MilestoneView & Dates
+fn dated(m: MilestoneView, d: Dates): DatedMilestone = { ..m, start: d.start, due: d.due, lands: d.lands, off_days: d.off_days }
+/// Milestones by project name, then in their order, with when each starts, is due and lands. The ones that are left out still
+/// come before the others.
+fn dated_milestones(b: Board, s: Settings, c: Calendar, wanted: Milestone[]): DatedMilestone[] {
+  const ids = wanted.map(m => m.id)
+  return wanted.map(m => m.project_id).unique().flat_map(p => schedule(b, p, b.live_in(p), s, c).entries.filter(e => ids.contains(e.milestone.id)).map(e => dated(milestone_view(e.milestone, e.tickets, s.stages), e.dates(c))))
+}
+type MilestoneList = {
+  milestones: DatedMilestone[],
+  count: Int,
+  /// Only when `zone` was given: its clock, for a reader that knows no timezones. Each is `[from_ms, minutes]`: from that instant on (epoch ms), clocks are that many minutes ahead of UTC, behind it below 0. The first holds at the oldest instant here (and before it); then one for each change, up to a year after now or after the newest instant here.
+  offsets: Offset[]?,
+}
+/// List milestones, the steps of a project in their order, each with its due date, when it lands at the project's pace and how many days that is off (off_days, above 0 = late), its state (planned, active, ready: every ticket done and waiting for a person to complete it, completed) and its tickets by stage. Of one project (id or name), or of every project that is not archived. Completed ones only with include_completed.
+export fn milestone_list as "milestone::list"(
+  /// Only this project's (id or name). Omit for every project that is not archived.
+  project: String?,
+  /// Include the completed ones. Default false.
+  include_completed: Bool = false,
+  /// Whose days the dates are: the name of a timezone, as America/Sao_Paulo. Default UTC.
+  zone: String?,
+): MilestoneList metadata { title: "See the milestones of a project" } {
+  const b = board()?
+  const c = calendar(zone)?
+  const only = trimmed(project) ?> { Some(p) => Some(b.project_named(p)?.id), None => None }
+  const rows = dated_milestones(b, settings(), c, all_milestones(b, only, include_completed))
+  return MilestoneList { count: rows.len(), offsets: c.offsets(zone, rows), milestones: rows }
+}
+enum TicketsWanted {
+  /// The ones that are neither done nor canceled.
+  Open "open"
+  All "all"
+}
+type MilestoneGet = MilestoneView & Dates & {
+  /// Its tickets, by number.
+  tickets: TicketBrief[],
+  /// Only when `zone` was given: its clock, for a reader that knows no timezones. Each is `[from_ms, minutes]`: from that instant on (epoch ms), clocks are that many minutes ahead of UTC, behind it below 0. The first holds at the oldest instant here (and before it); then one for each change, up to a year after now or after the newest instant here.
+  offsets: Offset[]?,
+}
+/// Read one milestone with its tickets, as compact rows: the ones still to be done, or every one with tickets: "all". Give its id, or its name with the project.
+export fn milestone_get as "milestone::get"(
+  /// The milestone's id, or its name with `project`.
+  milestone: String,
+  /// The project (id or name) whose milestone it is.
+  project: String?,
+  /// `open` (default) lists the tickets that are not done, `all` every one.
+  tickets: TicketsWanted = Open,
+  /// Whose days the dates are: the name of a timezone, as America/Sao_Paulo. Default UTC.
+  zone: String?,
+): MilestoneGet metadata { title: "See one milestone and its tickets" } {
+  const b = board()?
+  const s = settings()
+  const c = calendar(zone)?
+  const m = named_milestone(b, milestone, project)?
+  const found = dated_milestones(b, s, c, [m]).first() ?> { Some(d) => d, None => throw refuse("milestone not found: ${milestone}") }
+  const inside = b.members(m.id).filter(t => tickets == TicketsWanted.All || s.stages.stage(t.status).is_open()).sorted_by(t => key_number(t.key))
+  const view = MilestoneGet { ..found, tickets: inside.map(t => t.brief()) }
+  return MilestoneGet { ..view, offsets: c.offsets(zone, view) }
+}
+/// Add a milestone to a project: a step with a name and a due date (target_at, YYYY-MM-DD), last unless after says which one it follows (null = first). Names are unique in a project. Then put tickets in it with add_milestones on kanban::ticket::update, or milestones on kanban::ticket::create.
+export fn milestone_create as "milestone::create"(
+  /// The project (id or name) it is a step of.
+  project: String,
+  /// What will be true when it is over, in a few words: at most 120 characters, unique in its project (ASCII case ignored).
+  name: String,
+  /// What it is about, in Markdown; at most 20,000 characters.
+  description: String?,
+  /// The day it is due, `YYYY-MM-DD`.
+  target_at: String?,
+  /// The day work on it is meant to start, `YYYY-MM-DD`. Omit it to have it follow the milestone before.
+  start_at: String?,
+  /// The milestone (id or name) it comes after; null puts it first. Omit it to put it last.
+  after: String??,
+  /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
+  session_id: String?,
+): MilestoneView metadata { title: "Add a milestone to a project" } {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin(session_id)?
+  const id = add_milestone(mut e.board, project, MilestoneFields { name, description, target_at: target_at.map(t => Some(t)), start_at: start_at.map(t => Some(t)) }, after, e.at)?
+  return finish_plan(e)?.milestone_now(id, e.s)?
+}
+/// Rename a milestone, or change its description, its dates (null clears one) or its place in the project (order, from 1; the others make room). Give its id, or its name with the project.
+export fn milestone_update as "milestone::update"(
+  /// The milestone's id, or its name with `project`.
+  milestone: String,
+  /// The project (id or name) whose milestone it is.
+  project: String?,
+  name: String?,
+  description: String?,
+  /// The day it is due, `YYYY-MM-DD`, or null to clear it.
+  target_at: String??,
+  /// The day work on it is meant to start, `YYYY-MM-DD`, or null to have it follow the milestone before.
+  start_at: String??,
+  /// Its place in the project, from 1; the others make room.
+  order: Int?,
+  /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
+  session_id: String?,
+): MilestoneView metadata { title: "Change a milestone" } {
+  using turn_ = turn("board") then turn_.give()
+  let e = begin(session_id)?
+  const id = change_milestone(mut e.board, milestone, project, MilestoneFields { name, description, target_at, start_at }, order, e.at)?
+  return finish_plan(e)?.milestone_now(id, e.s)?
+}
+/// Completing, reopening and deleting are a person's, whatever the permissions that an agent runs with.
+fn only_a_person(does: String, said: String?): Unit throws Refusal {
+  if !is_a_persons(said)? { throw MilestonePersonOnly { why: "only a person ${does} a milestone; say in a comment or in your answer that it is ready for them" } }
+}
+type MilestoneCompleted = {
+  milestone: MilestoneView,
+  /// The tickets that were not done and left the milestone.
+  moved: TicketBrief[],
+}
+/// Mark a milestone as completed. A person decides this, never an agent. Its tickets that are not done must go somewhere: move_open_to is another open milestone of the project (id or name), or null to leave them in none; it is required when there are such tickets. Returns the milestone and the tickets moved.
+export fn milestone_complete as "milestone::complete"(
+  /// The milestone's id, or its name with `project`.
+  milestone: String,
+  /// The project (id or name) whose milestone it is.
+  project: String?,
+  /// Where its tickets that are not done go: another open milestone of the project (id or name), or null to leave them in none. Required when there are such tickets.
+  move_open_to: String??,
+  /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
+  session_id: String?,
+): MilestoneCompleted metadata { title: "Complete a milestone" } {
+  only_a_person("completes", session_id)?
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const done = complete_milestone(mut e.board, milestone, project, move_open_to, "user", e.s, e.at)?
+  const b = finish(e, "ticket.updated", Touched { related: done.tickets })?
+  return MilestoneCompleted { milestone: b.milestone_now(done.id, e.s)?, moved: b.briefs(done.tickets) }
+}
+/// Open a completed milestone again. A person decides this, never an agent. Tickets moved out when it was completed do not come back.
+export fn milestone_reopen as "milestone::reopen"(
+  /// The milestone's id, or its name with `project`.
+  milestone: String,
+  /// The project (id or name) whose milestone it is.
+  project: String?,
+  /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
+  session_id: String?,
+): MilestoneView metadata { title: "Reopen a completed milestone" } {
+  only_a_person("reopens", session_id)?
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const id = reopen_milestone(mut e.board, milestone, project, e.at)?
+  return finish_plan(e)?.milestone_now(id, e.s)?
+}
+type MilestoneDeleted = {
+  deleted: Bool,
+  /// The tickets that were in it.
+  tickets: TicketBrief[],
+}
+/// Delete a milestone and take its tickets out of it; they stay in the project. A person decides this, never an agent. A completed one is reopened first.
+export fn milestone_delete as "milestone::delete"(
+  /// The milestone's id, or its name with `project`.
+  milestone: String,
+  /// The project (id or name) whose milestone it is.
+  project: String?,
+  /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
+  session_id: String?,
+): MilestoneDeleted metadata { title: "Delete a milestone" } {
+  only_a_person("deletes", session_id)?
+  using turn_ = turn("board") then turn_.give()
+  let e = begin()?
+  const gone = delete_milestone(mut e.board, milestone, project, "user", e.at)?
+  const b = finish(e, "ticket.updated", Touched { related: gone.tickets })?
+  return MilestoneDeleted { deleted: true, tickets: b.briefs(gone.tickets) }
+}
+
+test "a label becomes a milestone, and only a person completes it" {
+  project_create(name: "App", color: "teal")
+  const t = ticket_create(title: "Sign", labels: ["v1"])
+  const dry = label_convert(label: "V1", into: Milestone, name: "First", project: "app", dry_run: true)
+  expect dry.entity == Some(None)
+  expect dry.buckets.added == [t.key]
+  const done = label_convert(label: "V1", into: Milestone, name: "First", project: "app", remove_label: true)
+  expect done.created
+  expect done.tickets[0].labels == Some([])
+  const step = milestone_get("First")
+  expect step.tickets.map(x => x.key) == [t.key]
+  expect milestone_complete("First", session_id: "abc") throws MilestonePersonOnly
+  expect milestone_complete("First") throws Refused
+  expect milestone_complete("First", move_open_to: Some(None)).moved.len() == 1
+  expect milestone_list().count == 0
+  expect project_create(name: "app") throws Refused
+}
+test "a release ships with its open tickets somewhere else" {
+  release_create(name: "1.0", target_at: "2026-10-01")
+  release_create(name: "1.1")
+  ticket_create(title: "A", release: "1.0")
+  expect release_ship("1.0") throws Refused
+  const shipped = release_ship("1.0", move_open_to: Some(Some("1.1")))
+  expect shipped.moved.len() == 1
+  expect shipped.release.status == ReleaseStatus.Released
+  expect release_delete("1.1") throws Refused
+  expect release_delete("1.0").deleted
+}

@@ -1,0 +1,267 @@
+// This worker at iii: its functions, the routes of the http worker, and the streams of its answers.
+
+const HANDLER = "mcp-server::handler"
+const SINK = "mcp-server::observed"
+const RELOAD = "mcp-server::on-http-reload"
+const ON_REQUEST = "http::on-request"
+const ON_RELOAD = "http::on-config-change"
+const METHODS = ["POST", "GET", "DELETE"]
+
+fn start() {
+  if env("III_MCP_ENGINE_URL").or("").trim() != "" { Through.set("", true) }
+  const o = options(args())
+  const s = load_settings(o.config)
+  if o.restricted != None {
+    start_restricted(s, o)
+    return
+  }
+  InForce.set("", s)
+  keep_link() with { wait: false }
+  if s.interface_only {
+    log.warn("interface_only: functions registered, ${s.api_path} not served, every MCP request refused")
+    offer_all()
+    return
+  }
+  const mode = checked_mode()
+  Guarded.set("", mode)
+  bind_for(ask("http::status", nothing(), within: 10000), public_http(), s.api_path, s.middleware_function_ids) ?> {
+    Refuse { why } => throw Unfit { why }
+    Serve { warning } => { warning ?> { Some(w) => log.warn(w), None => {} } }
+  }
+  offer_all()
+  follow_http() with { wait: false }
+  sweep() with { wait: false }
+  log.info("mcp-server ready, waiting for invocations")
+}
+fn stop() {
+  for id in Sessions.keys() { end_session(id) }
+  cut_link()
+  Opened.get("") ?> { Some(l) => l.close(), None => false }
+}
+/// Nothing is registered before it is known who decides what clients may do.
+fn checked_mode(): Mode throws Unfit {
+  const d = mode_for(ask("rbac-proxy::session", nothing(), within: 10000), without_rbac()?, mesh_url())?
+  d.warning ?> { Some(w) => log.warn(w), None => {} }
+  d.note ?> { Some(n) => log.info(n), None => {} }
+  log.info("rbac check passed")
+  return d.mode
+}
+
+type Options = { config: String, restricted: String?, digest: String?, check: Bool }
+fn options(all: String[]): Options throws Unfit {
+  let o = Options { config: "./config.yaml", restricted: None, digest: None, check: false }
+  const words = all.flat_map(a => if a.starts_with("--") && a.contains("=") { [a.before("="), a.after("=")] } else { [a] })
+  let i = 0
+  while i < words.len() {
+    const name = words[i]
+    if name == "--manifest" { throw Unfit { why: "mcp-server: this iii version has no --manifest" } }
+    if name == "--check-bundle" { o = Options { ..o, check: true }; i += 1; continue }
+    const value = words.get(i + 1) ?> { Some(v) => v, None => throw Unfit { why: "mcp-server: ${name} needs a value" } }
+    i += 2
+    o = name ?> {
+      "--config" => Options { ..o, config: value }
+      "--restricted" => Options { ..o, restricted: Some(value) }
+      "--bundle-sha256" => Options { ..o, digest: Some(value) }
+      // The address of iii is a place that this worker may reach, and that is fixed when it is added.
+      "--url" => if value == mesh_place().at { o } else { throw Unfit { why: "mcp-server: set III_MCP_ENGINE_URL=${value} instead of --url: this worker may only connect to ${mesh_url()}" } }
+      _ => throw Unfit { why: "mcp-server: unknown argument ${name}" }
+    }
+  }
+  if (o.restricted == None) != (o.digest == None) || o.check && o.restricted == None { throw Unfit { why: "restricted mode requires a bundle checksum" } }
+  return o
+}
+
+// ── functions. They are registered as they are in the Rust worker, and not by `export`: the handler gets secrets, so nobody
+// may observe it, which the language can not say.
+
+fn offer_all() {
+  offer_own({
+    type: "registerfunction", id: HANDLER, observable: false, description: "MCP 2025-06-18 Streamable HTTP endpoint (gateway tools, sessions, observe).",
+    request_format: { title: "McpRequest", type: "object", required: ["response"], properties: { method: { type: "string", default: "POST" }, headers: { default: null }, body: { default: null }, response: { type: "object" } } },
+    response_format: { type: "null" },
+  })
+  const inside: Json = { internal: true, trace_hidden: true }
+  const empty_: Json = { type: "object", additionalProperties: false }
+  offer_own({
+    type: "registerfunction", id: SINK, metadata: inside, description: "Receives the observations of MCP sessions' poll and SSE observers; internal.",
+    request_format: { type: "object", description: "An observation from one of an MCP session's poll or SSE observers." }, response_format: empty_,
+  })
+  offer_own({
+    type: "registerfunction", id: RELOAD, metadata: inside, description: "Internal: re-checks the http worker's bind after it reloads, and withdraws or restores the MCP routes.",
+    request_format: { type: "object", description: "The http worker's configuration-change observation; its content is not read." }, response_format: empty_,
+  })
+}
+enum NoFunction { NoFunction "function_not_found" { id: String } says "Function ${id} not found" }
+fn own_function(id: String, data: Json): Json throws NoFunction = id ?> {
+  "mcp-server::handler" => { take_request(data); null }
+  "mcp-server::observed" => {
+    admit(data) ?> { Some(o) => { deliver(o); nothing() }, None => { log.warn("mcp-server: dropped a delivery to ${SINK} from a worker that does not host the observed function"); nothing() } }
+  }
+  "mcp-server::on-http-reload" => { recheck_and_recover(); nothing() }
+  _ => throw NoFunction { id }
+}
+
+/// Answers a request into the channel that the http worker reads.
+fn take_request(data: Json) {
+  const end = data.get("response").filter(r => is_object(r)) ?> { Some(r) => r, None => { log.warn("mcp-server: invalid http::on-request payload", { error: "missing field `response`" }); return } }
+  const method_ = data.get("method").or("POST").string() ?> { Some(m) => m, None => { log.warn("mcp-server: invalid http::on-request payload", { error: "method is no text" }); return } }
+  const r = handle_http(method_, data.get("headers").or(null), data.get("body").or(null))
+  const id = word_of(end, "channel_id")
+  const s = open_mesh("/ws/channels/${id.url_encode()}?key=${word_of(end, "access_key").url_encode()}&dir=write") ?> { Ok(s) => s, Err(e) => { log.warn("mcp-server: failed to send the response status and headers", { error: e.message, status: r.status }); return } }
+  const plain: Json = { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" }
+  const headers: Json = plain.over({ "mcp-session-id": r.session_id })
+  if !say_frame(s, { type: "set_status", status_code: r.status }) || !say_frame(s, { type: "set_headers", headers }) {
+    log.warn("mcp-server: failed to send the response status and headers", { status: r.status })
+    s.c.close()
+    return
+  }
+  r.stream ?> { Some(t) => { write_stream(s, t.session, t.last) with { wait: false }; return }, None => {} }
+  r.rpc ?> { Some(rpc) => { if !say_all(s, event_text(rpc.text(), event: Some("message"))) { log.warn("mcp-server: failed to write the response body") } }, None => {} }
+  end_socket(s, 1000, "")
+}
+fn say_all(s: Socket, text: String): Bool {
+  const b = text.bytes()
+  let at = 0
+  while at < b.len() {
+    const to = min(at + WRITE_PART, b.len())
+    if !say_raw(s, b.slice(at, to)) { return false }
+    at = to
+  }
+  return true
+}
+
+/// Writes the observations of a session as they come, until its client goes away or opens another stream.
+fn write_stream(s: Socket, sid: String, last: Int?) {
+  const a = attach(sid, last) ?> { Ok(a) => a, Err(_) => { end_socket(s, 1000, ""); return } }
+  const key = live_key(sid, a.generation)
+  watch_reader(s, key) with { wait: false }
+  using over = key then { Lives.delete(over); s.c.close() }
+  if !say_raw(s, "retry: 1000\n\n".bytes()) { return }
+  for i in a.backlog { if !write_item(s, sid, a.generation, i) { return } }
+  while true {
+    const i = next_item(key) ?> { Some(i) => i, None => break }
+    if !write_item(s, sid, a.generation, i) { return }
+  }
+  end_socket(s, 1000, "")
+}
+/// The http worker closes the channel when its client is gone or was quiet for too long.
+fn watch_reader(s: Socket, key: String) {
+  while Lives.get(key) != None { next_message(s) ?> { Ok(Ended { code: _, why: _ }) => break, Ok(_) => {}, Err(_) => break } }
+  s.c.close()
+  close_live(key)
+}
+fn write_item(s: Socket, sid: String, generation: Int, i: Item): Bool {
+  const id = i ?> { Event { id, observation: _ } => Some(id), Gap { after: _, through: _ } => None }
+  if !claim(sid, generation, id) { return false }
+  const done = say_all(s, item_text(i))
+  id ?> { Some(id) => finish(sid, generation, id, done), None => {} }
+  return done
+}
+fn item_text(i: Item): String {
+  const note: { id: Int, method: String, params: Json } = i ?> {
+    Event { id, observation } => { id, method: "notifications/iii/observation", params: observation }
+    Gap { after, through } => { id: through, method: "notifications/iii/observations_dropped", params: { after_event_id: after, through_event_id: through } }
+  }
+  const rpc: Json = { jsonrpc: "2.0", method: note.method, params: note.params }
+  return "id: ${note.id}\nevent: message\ndata: ${rpc.text()}\n\n"
+}
+/// Sessions that nobody uses end.
+fn sweep() {
+  while Cut.get("") == None {
+    const n = end_idle()
+    if n > 0 { log.info("ended idle MCP sessions", { sessions: n }) }
+    sleep(60000)
+  }
+}
+
+// ── the routes, which are there as long as the http worker is not open to other machines
+
+/// The observers that are the routes.
+resource Routes = memory<String>() aside
+/// Whether a later change of the http worker will be heard.
+resource Following = memory<Bool>() aside
+/// The last check that was asked for: an older one stops trying.
+resource Asked = memory<Int>() aside
+
+fn serves_unwatched(): Bool = public_http() ?> { Ok(f) => f, Err(_) => false }
+fn follow_http() {
+  const id = watch({ function_id: ON_RELOAD }, RELOAD, nothing())
+  const first = trouble_of(id, within: 30000)
+  if first == None && state_of(id) != "active" {
+    log.warn("observing ${ON_RELOAD} is still pending after 30s; ${if serves_unwatched() { "serving the MCP routes anyway (${PUBLIC_ENV}=true), and until it is active, a rebind of the http worker is not seen" } else { "the MCP routes are served once it is active, so that a rebind of the http worker is seen" }}")
+    if serves_unwatched() { recheck_and_recover() }
+    while Cut.get("") == None && !["active", "error", "disposed"].contains(state_of(id)) { sleep(200) }
+  }
+  trouble_of(id, within: 0) ?> {
+    None => { Following.set("", true); log.info("watching ${ON_RELOAD}: the MCP routes follow the http worker's bind"); recheck_and_recover() }
+    Some(e) => {
+      if serves_unwatched() {
+        log.warn("observing ${ON_RELOAD} was refused; serving the MCP routes anyway (${PUBLIC_ENV}=true), so a later rebind of the http worker to a public address will not withdraw them", { error: said_by(e) })
+        recheck_and_recover()
+      } else {
+        log.error("mcp-server: not serving ${settings().api_path}: observing ${ON_RELOAD} was refused (${said_by(e)}), so a later rebind of the http worker to a public address would go unseen.\n  Fix: expose ${ON_RELOAD} in rbac-proxy (rbac.expose_functions), then restart mcp-server.\n  To serve without it:\n    ${PUBLIC_ENV}=true")
+      }
+    }
+  }
+}
+/// Checks now, and some more times while nobody can say where the http worker listens.
+fn recheck_and_recover() {
+  const mine = Asked.get("").or(0) + 1
+  Asked.set("", mine)
+  if recheck() { return }
+  log.warn("could not read http::status; ${if Routes.len() > 0 { "serving the MCP routes anyway (${PUBLIC_ENV}=true)" } else { "the MCP routes stay withdrawn" }}, re-checking after 2, 5, 10, 30 and 60 s, then on the next http reload")
+  recover(mine) with { wait: false }
+}
+fn recover(mine: Int) {
+  for wait in [2000, 5000, 10000, 30000, 60000] {
+    sleep(wait)
+    if Asked.get("") != Some(mine) || recheck() { return }
+  }
+}
+/// Serves or withdraws the routes, by where the http worker listens now. False when nobody can say.
+fn recheck(): Bool {
+  if settings().interface_only { return true }
+  using t = turn("recheck") then t.give()
+  const status = ask("http::status", nothing(), within: 10000)
+  const bind = public_http() ?> { Ok(p) => bind_for(status, p, settings().api_path, settings().middleware_function_ids), Err(e) => Refuse { why: e.message } }
+  bind ?> {
+    Refuse { why } => { if Routes.len() > 0 { withdraw(); log.error("${why}\n  The MCP routes are withdrawn until the http worker is back on loopback.") } }
+    Serve { warning } => {
+      if Routes.len() == 0 && (Following.get("") != None || serves_unwatched()) { serve_routes(); log.info("the http worker's bind is acceptable; MCP routes served", { api_path: settings().api_path }) }
+      warning ?> { Some(w) => log.warn(w), None => {} }
+    }
+  }
+  return host_in(status) != None
+}
+fn serve_routes() {
+  const middleware = settings().middleware_function_ids
+  for m in METHODS {
+    const id = watch({ function_id: ON_REQUEST, args: { method: m, path: settings().api_path, middleware_function_ids: if middleware.is_empty() { None } else { Some(middleware) } } }, HANDLER, nothing())
+    Routes.set(m, id)
+    tell_route(id) with { wait: false }
+  }
+}
+fn tell_route(id: String) {
+  const api_path = settings().api_path
+  const e = trouble_of(id, within: 30000)
+  if Routes.list().contains(id) {
+    e ?> {
+      Some(e) => log.warn("http::on-request route rejected", { error: said_by(e), api_path })
+      None => if state_of(id) == "active" { log.info("http::on-request route active", { api_path, observer_id: id }) } else { log.warn("http::on-request route still pending after 30s; is the http worker running?", { api_path }) }
+    }
+  }
+}
+fn withdraw() {
+  for m in Routes.keys() { Routes.get(m) ?> { Some(id) => unwatch(id), None => {} }; Routes.delete(m) }
+}
+
+test "what it is started with" {
+  expect options([]) == { config: "./config.yaml", restricted: None, digest: None, check: false }
+  expect options(["--config=x.yaml"]).config == "x.yaml"
+  expect options(["--restricted", "a/seed.yaml", "--bundle-sha256", "d", "--check-bundle"]).check
+  for bad in [["--restricted", "a"], ["--check-bundle"], ["--manifest"], ["--config"], ["--url", "ws://10.0.0.1:1"], ["x", "y"]] { expect options(bad) throws Unfit }
+}
+test "what a stream says" {
+  expect item_text(Event { id: 7, observation: { a: 1 } }) == "id: 7\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/iii/observation\",\"params\":{\"a\":1}}\n\n"
+  expect item_text(Gap { after: 1, through: 3 }).contains("\"after_event_id\":1,\"through_event_id\":3")
+}

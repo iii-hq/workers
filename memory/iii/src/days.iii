@@ -1,0 +1,139 @@
+// `memory::journal`: what was learnt and dropped, by the days of a person's calendar. The days and the texts come from the records, so they go back to before there was
+// a journal. Who did it and why comes from the journal.
+
+const MAX_DAYS = 400
+/// How far apart the writes of a memory and of the one that it replaces can be.
+const RENEWED = 60000
+
+type JournalDay = {
+  /// `YYYY-MM-DD` in the zone.
+  day: String,
+  /// When it begins, epoch ms.
+  start: Int,
+  /// Memories first learnt that day, whatever became of them. One that came in the place of another is new words for it: that is `dropped`.
+  learnt: Int,
+  /// Memories replaced or forgotten that day and not brought back since.
+  dropped: Int,
+}
+type JournalEntry = {
+  /// Epoch ms.
+  at: Int,
+  kind: Kind,
+  bank: String,
+  /// The memory's id.
+  id: String,
+  text: String,
+  /// On `replaced`: the id of the memory that took its place.
+  into: String?,
+  reason: String?,
+  /// Absent on a change made before the worker kept its journal, or over 90 days ago.
+  by: By?,
+}
+type JournalResponse = {
+  /// The zone's clock, from the oldest memory to a month ahead: every instant of a memory reads as a local date with it.
+  clock: Clock,
+  /// In order, today last, the empty ones included.
+  days: JournalDay[],
+  /// Newest first.
+  entries: JournalEntry[],
+  /// How many there are, those past `limit` included.
+  total: Int,
+}
+/// Internal: what memory learnt and dropped since an instant, by day of a timezone's calendar, with the text, who did it (you, a conversation, the nightly tidying) and why. Read only; refused from inside a turn, as it reads every bank.
+export fn journal(
+  /// One bank; omitted: every bank.
+  bank: String?,
+  /// From the day this instant (epoch ms) is in.
+  since: Int,
+  /// Whose days: an IANA name (`America/Sao_Paulo`). Omitted or unknown: UTC, and `clock.timezone` says so.
+  zone: String?,
+  /// Entries at most, the newest: default 500, max 2000. The days always count every one.
+  limit: Int?,
+  /// Entries of these memories alone, at most 500: what a reader that has the others reads again after a change. The days still count every one, and `total` is of these.
+  ids: String[]?,
+  ..
+): JournalResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true, trace_hidden: true }
+{
+  human_only("memory::journal")
+  if ids.map(l => l.len() > 500).or(false) { throw InvalidInput { why: "`ids` takes 500 memories at most" } }
+  bank ?> { Some(b) => need_bank(b), None => {} }
+  const banks = bank.map(b => [b]).or(bank_names())
+  const at = now()
+  const oldest = banks.flat_map(b => Memories.list(b)).map(m => min(m.created_at, m.last_stated())).fold(at, (a, b) => min(a, b))
+  // Twenty years are enough, or a record with a wild date would make the search for changes of the clock long.
+  const from = max(min(min(oldest, since), at), at - 20 * 366 * DAY)
+  const clock = clock_over(zone_named(zone), at, from, at + 31 * DAY)
+  const today = day_of(clock, at)
+  const first = min(max(day_of(clock, since), today - MAX_DAYS + 1), today)
+  const start = day_start(clock, first)
+  const all = banks.flat_map(b => changes_in(b, Memories.list(b), journal_since(folder_of(b), 0))).filter(e => e.at >= start)
+  const by_day = all.group_by(e => day_of(clock, e.at))
+  const days = (first..today + 1).map(d => JournalDay {
+    day: d.date().text(), start: day_start(clock, d), learnt: by_day.get(d).or([]).filter(e => e.kind == Learnt).len(),
+    dropped: by_day.get(d).or([]).filter(e => e.kind == Replaced || e.kind == Forgotten).len(),
+  })
+  const wanted = ids.map(l => l.set())
+  const entries = all.filter(e => wanted.map(w => w.has(e.id)).or(true)).sorted_by(e => e.id).sorted_by(e => 0 - e.at)
+  return { clock, days, entries: entries.take(min(limit.or(500), 2000)), total: entries.len() }
+}
+
+fn apart(a: Int, b: Int): Int = max(a, b) - min(a, b)
+fn revision_key(id: String, revision: Int): String = "${id} ${revision}"
+/// From the records when each was learnt and when it left, and from the journal the changes between.
+fn changes_in(bank: String, records: Memory[], lines: JournalLine[]): JournalEntry[] {
+  let written: Map<String, JournalLine> = map()
+  for l in lines { written.set(revision_key(l.id, l.revision), l) }
+  const by_id = records.key_by(m => m.id)
+  // Those that came to take the place of another one.
+  const renewed = records.map(m => m.superseded_by.then(n => by_id.get(n)).filter(n => m.invalid_at.map(at => apart(n.created_at, at) < RENEWED).or(false)).map(n => n.id)).compact().set()
+  let out: JournalEntry[] = []
+  for m in records {
+    const last = last_change(m, written.get(revision_key(m.id, m.revision)), lines)
+    // A time never repeats, so a record can be a moment ahead of the clock.
+    const left = m.invalid_at.map(at => max(at, m.created_at))
+    const kind = last.filter(_ => left.is_some()).map(l => l.kind)
+    // What made it was taken back, as if it had never been.
+    if kind == Some(Undone) { continue }
+    if kind == Some(Moved) { out.push(journal_entry(bank, m, left.or(0), Moved, last)); continue }
+    // When a person words it anew, the newest words carry the day.
+    const next = m.superseded_by.then(n => by_id.get(n))
+    if !renewed.has(m.id) && !next.map(n => n.created_at == m.created_at).or(false) {
+      const first = written.get(revision_key(m.id, 0))
+      const who = first.map(l => l.by).or(if m.source.is_none() { You } else { Agent })
+      out.push(JournalEntry { ..journal_entry(bank, m, m.created_at, Learnt, first), by: Some(who) })
+    }
+    left ?> { Some(at) => out.push(JournalEntry { ..journal_entry(bank, m, at, if m.superseded_by.is_some() { Replaced } else { Forgotten }, last), into: m.superseded_by }), None => {} }
+  }
+  for l in lines {
+    if ![Said, Changed, Back].contains(l.kind) { continue }
+    const undone = written.get(revision_key(l.id, l.revision + 1)).map(n => n.kind == Undone).or(false)
+    by_id.get(l.id).filter(_ => !undone) ?> { Some(m) => out.push(journal_entry(bank, m, l.at, l.kind, Some(l))), None => {} }
+  }
+  // The newest first among the changes of one memory in the same millisecond.
+  return out.reverse()
+}
+/// What was taken back can be that it was told again. Then it left when it had, and the line of that time says who did it.
+fn last_change(m: Memory, line: JournalLine?, lines: JournalLine[]): JournalLine? {
+  if line.map(l => l.kind != Undone).or(true) { return line }
+  const before = lines.reverse().find(l => l.id == m.id && l.revision < m.revision && [Forgotten, Replaced, Moved].contains(l.kind))
+  return if before.is_some() || m.invalid_at.map(at => at != m.updated_at).or(false) { before } else { line }
+}
+fn journal_entry(bank: String, m: Memory, at: Int, kind: Kind, line: JournalLine?): JournalEntry =
+  { at, kind, bank, id: m.id, text: m.text, into: None, reason: line.then(l => l.reason), by: line.map(l => l.by) }
+
+test "what happened" {
+  ensure_bank("main")
+  const day = 86400000
+  const old = Memory { ..fact("The user lives in Lisbon."), created_at: 2 * day, updated_at: 5 * day, invalid_at: Some(5 * day), revision: 1 }
+  const new = Memory { ..fact("The user lives in Porto."), created_at: 5 * day, updated_at: 5 * day }
+  const gone = Memory { ..old, superseded_by: Some(new.id) }
+  const line: JournalLine = { at: 5 * day, id: old.id, revision: 1, kind: Replaced, by: Nightly, reason: Some("moved") }
+  const all = changes_in("main", [gone, new], [line])
+  expect all.map(e => e.kind) == [Replaced, Learnt] && all[0].into == Some(new.id) && all[0].by == Some(Nightly) && all[1].by == Some(You)
+  expect changes_in("main", [old], [JournalLine { ..line, kind: Undone }]) == []
+  commit_expected("main", Memory { ..new, created_at: now(), updated_at: now() }, None)
+  const r = journal(None, now() - 2 * day, Some("Nowhere"), None, None)
+  expect r.days.len() == 3 && r.days[2].learnt == 1 && r.total == 1 && r.clock.timezone == "UTC"
+}

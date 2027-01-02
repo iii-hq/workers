@@ -1,0 +1,14 @@
+iii: v1
+name: memory-consolidate
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [memory, deduplication, cleanup, schedule, maintenance]
+description: "Scheduled hygiene for the memory worker: deterministic dedup of near-duplicate memories and an opt-in verify tier that checks notes against their source transcript; every write goes through memory's supersede and correct seams, pinned untouchable. Install, stop, or remove it without touching stored memory."
+scripts:
+  build: iiic build .
+  start: ./build/memory-consolidate
+dependencies:
+  memory: "latest"
+  configuration: "latest"
+  state: "latest"

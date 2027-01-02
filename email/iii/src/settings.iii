@@ -1,0 +1,103 @@
+// The accounts, and what one letter may have.
+
+/// Email accounts and sending limits.
+config "Email" metadata { ui_form: "email" } {
+  accounts: Map<String, AccountConfig> = map(),
+  limits: LimitsConfig = LimitsConfig {},
+}
+enum Provider { Smtp "smtp", Imap "imap" }
+type PortNumber = Int where it >= 0 && it <= 65535
+type Natural = Int where it >= 0
+type AccountConfig = { provider: Provider, from: String, smtp: SmtpConfig?, imap: ImapConfig? }
+type SmtpConfig = {
+  host: String,
+  port: PortNumber,
+  /// Default true. With false the letters and the password go in plain text.
+  starttls: Bool?,
+  username: String?,
+  password: String?,
+}
+type ImapConfig = {
+  host: String,
+  port: PortNumber,
+  /// Default true. Without TLS nothing is read.
+  tls: Bool?,
+  /// Default `INBOX`. Each of them is watched for new messages.
+  folders: String[]?,
+  username: String?,
+  password: String?,
+}
+type LimitsConfig = {
+  /// Default 26214400 (25 MiB).
+  max_attachment_bytes: Natural?,
+  /// Of `to`, `cc` and `bcc` together. Default 100.
+  max_recipients: Natural?,
+  /// Default 30000.
+  send_timeout_ms: Natural?,
+  /// Default 15000.
+  imap_connect_timeout_ms: Natural?,
+}
+fn folders_of(i: ImapConfig): String[] = i.folders.or(["INBOX"])
+fn most_bytes(c: Config): Int = int(c.limits.max_attachment_bytes.or(Natural(26214400)))
+fn most_recipients(c: Config): Int = int(c.limits.max_recipients.or(Natural(100)))
+fn send_within(c: Config): Int = int(c.limits.send_timeout_ms.or(Natural(30000)))
+fn connect_within(c: Config): Int = int(c.limits.imap_connect_timeout_ms.or(Natural(15000)))
+
+/// What a function of this worker says when it could not do its work: a code and a text, as JSON.
+enum Failed { Failed "invocation_failed" { why: String } says "handler error: ${why}" }
+fn fault_text(code: String, message: String): String {
+  const why: Json = { code, message }
+  return why.text()
+}
+fn fault(code: String, message: String): Failed = Failed { why: fault_text(code, message) }
+
+/// Why these settings can not be. None when they can.
+fn refused(c: Config): String? {
+  for e in c.accounts.entries() {
+    if e.key.trim() == "" { return Some("account names must not be empty") }
+    if e.value.provider == Smtp && e.value.smtp == None { return Some("account `${e.key}`: provider smtp needs an `smtp` block") }
+    if e.value.provider == Imap && e.value.imap == None { return Some("account `${e.key}`: provider imap needs an `imap` block") }
+  }
+  return if most_recipients(c) == 0 { Some("limits.max_recipients must be at least 1") } else { None }
+}
+/// The last settings that were good. Bad ones do not take their place.
+resource Good = memory<Config>() aside
+fn settings(): Config {
+  const now_: Config = config
+  if refused(now_) == None { Good.set("", now_); return now_ }
+  return Good.get("").or(now_)
+}
+
+enum ReloadOutcome { Applied "applied", Rejected "rejected" }
+type ReloadStatus = { last_outcome: ReloadOutcome, last_error: String?, rejected_reloads: Int }
+resource Reload = memory<ReloadStatus>() aside
+fn reload_status(): ReloadStatus = Reload.get("").or({ last_outcome: Applied, rejected_reloads: 0 })
+/// Report the last configuration hot-reload outcome: last_outcome (applied|rejected), last_error, and rejected_reloads (count since boot). A rejected outcome means a stored config was refused and the live accounts diverged from the central store. Takes no arguments.
+export fn config_status as "config-status"(): ReloadStatus metadata { internal: true, trace_hidden: true } = reload_status()
+
+/// An account with the block that the work needs.
+fn account_of(c: Config, name: String): AccountConfig throws Failed = c.accounts.get(name) ?> { Some(a) => a, None => throw fault("E600", "unknown account `${name}`") }
+fn smtp_of(c: Config, name: String): SmtpConfig throws Failed = account_of(c, name).smtp ?> { Some(s) => s, None => throw fault("E603", "account `${name}` has no smtp transport configured") }
+fn imap_of(c: Config, name: String): ImapConfig throws Failed = account_of(c, name).imap ?> { Some(i) => i, None => throw fault("E603", "account `${name}` has no imap config") }
+
+type AccountInfo = { name: String, provider: Provider, from: String, can_send: Bool, can_read: Bool, folders: String[] }
+/// List configured email accounts. Returns { accounts: [{ name, provider, from, can_send, can_read, folders }] }. Use `name` as the `account` field for email::send, email::list, email::get, email::search, email::flag, email::move, and email::attachment::get.
+export fn accounts_list as "accounts::list"(): { accounts: AccountInfo[] } {
+  const all = settings().accounts.entries().sorted_by(e => e.key)
+  return { accounts: all.map(e => { name: e.key, provider: e.value.provider, from: e.value.from, can_send: e.value.smtp != None, can_read: e.value.imap != None, folders: e.value.imap.map(i => folders_of(i)).or([]) }) }
+}
+
+fn smtp_for_tests(): SmtpConfig = { host: "smtp.example.com", port: PortNumber(587) }
+fn config_with(name: String, a: AccountConfig): Config {
+  let accounts: Map<String, AccountConfig> = map()
+  accounts.set(name, a)
+  return Config { ..config, accounts, limits: LimitsConfig {} }
+}
+test "settings that can not be" {
+  const a = AccountConfig { provider: Smtp, from: "a@example.com", smtp: Some(smtp_for_tests()) }
+  expect refused(config_with("a", a)) == None
+  expect refused(config_with(" ", a)) == Some("account names must not be empty")
+  expect refused(config_with("a", AccountConfig { ..a, provider: Imap })) == Some("account `a`: provider imap needs an `imap` block")
+  expect refused(Config { ..config_with("a", a), limits: LimitsConfig { max_recipients: Some(Natural(0)) } }) != None
+  expect imap_of(config_with("a", a), "a") throws Failed
+}

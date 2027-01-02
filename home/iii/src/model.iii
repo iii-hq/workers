@@ -1,0 +1,129 @@
+// What Home is: its views and the widgets in each. A view and a widget keep the fields that only a newer version of this worker
+// or of the iii app knows, so they go to JSON and back here.
+
+/// The format of the board.
+const VERSION = 1
+
+/// Everything Home shows: its views, in the order of the tabs. `rev` goes up by one with each change.
+type Board = { v: Int, rev: Int, views: View[] }
+/// One tab of Home.
+type View = {
+  id: String,
+  name: String,
+  /// In reading order. The order is the only position there is: each screen packs them in it.
+  items: Item[],
+  /// Where it shows: `computer`, `phone`. None: everywhere.
+  on: String[]?,
+  /// The hours at which it is the view that opens.
+  opens: Opens?,
+  /// A temporary view: only one device shows it, until its time comes.
+  temp: Temp?,
+  made_by: By?,
+  created_at: Int,
+  /// When it or its widgets last changed.
+  updated_at: Int,
+  extra: Map<String, Json>,
+}
+/// One widget of a view.
+type Item = {
+  /// Unique in its view. A built-in's is its kind.
+  id: String,
+  /// A built-in's key (`chat`) or a worker's widget (`system/machine`).
+  kind: String,
+  /// `S`, `M`, `L` or `XL`.
+  size: String,
+  params: Map<String, Json>?,
+  extra: Map<String, Json>,
+}
+/// Hours of the day by the device's clock, `HH:MM`. `from` after `to` crosses midnight.
+type Opens = { from: String, to: String, .. }
+/// `device`: the id of the one that shows it. `until`: milliseconds since 1970, when it goes.
+type Temp = { device: String, until: Int, .. }
+/// Who did something, as the engine says.
+type By = {
+  kind: Who,
+  /// The device it was done on.
+  device: DeviceName?,
+  /// The chat of the agent that did it.
+  session_id: String?,
+  /// The harness that chat runs in.
+  harness: String?,
+  ..
+}
+enum Who {
+  /// One of the person's apps, and nothing else.
+  Person "person",
+  Agent "agent",
+  /// Any other: a worker's own call, a caller nobody knows, or a temporary view whose time came.
+  Worker "worker",
+}
+/// `name`: what the person calls it.
+type DeviceName = { id: String, name: String, .. }
+const A_WORKER = By { kind: Worker }
+
+fn view_of(b: Board, id: String): View? = b.views.find(v => v.id == id)
+fn order_of(b: Board): String[] = b.views.map(v => v.id)
+/// The view a person or an agent means by `named`: its id, its name, or its name without regard to case.
+fn place_of(b: Board, named: String): Int? {
+  const n = named.trim()
+  b.views.find_index(v => v.id == n) ?> { Some(at) => { return Some(at) }, None => {} }
+  b.views.find_index(v => v.name == n) ?> { Some(at) => { return Some(at) }, None => {} }
+  return b.views.find_index(v => v.name.lower() == n.lower())
+}
+/// The first view kept that a device of `form` shows; when it shows none, the first kept. None: nothing is kept but temporary
+/// views.
+fn first_on(b: Board, form: String?): View? {
+  const kept = b.views.filter(v => v.temp == None)
+  return kept.find(v => shows_on(v, form)) ?> { Some(v) => Some(v), None => kept.first() }
+}
+/// Whether every device of `form` shows it: a temporary one is a single device's. A device that does not say its form shows what
+/// all of them do.
+fn shows_on(v: View, form: String?): Bool = v.temp == None && (v.on ?> { None => true, Some(on) => on.any(f => Some(f) == form) })
+fn item_at(v: View, id: String): Int? = v.items.find_index(i => i.id == id)
+
+// To JSON and back.
+
+fn object(j: Json): Map<String, Json> = j ?> { Object(o) => o, _ => map() }
+fn field(j: Json, key: String): String = j.get(key).then(v => v.string()).or("")
+fn string_at(j: Json, key: String): String? = j.get(key).then(v => v.string())
+/// What is there and not null.
+fn there(j: Json, key: String): Json? = j.get(key).filter(v => v != null)
+fn json_text(s: String): Json = s
+fn json_map(m: Map<String, Json>): Json = m
+/// The fields that are not among `known`.
+fn others(j: Json, known: String[]): Map<String, Json> = object(j).filter((k, v) => !known.contains(k))
+
+const OF_AN_ITEM_KEPT = ["id", "kind", "size", "params"]
+const OF_A_VIEW_KEPT = ["id", "name", "items", "on", "opens", "temp", "made_by", "created_at", "updated_at"]
+type ItemFields = { id: String, kind: String, size: String, params: Map<String, Json>?, .. }
+type ViewFields = { id: String, name: String, items: Json[], on: String[]?, opens: Opens?, temp: Temp?, made_by: By?, created_at: Int, updated_at: Int, .. }
+
+fn item_json(i: Item): Json {
+  const own: Json = ItemFields { id: i.id, kind: i.kind, size: i.size, params: i.params }
+  return if i.extra.is_empty() { own } else { own.over(json_map(i.extra)) }
+}
+fn item_from(j: Json): Item? {
+  const f = j.read<ItemFields>()?
+  return Some(Item { id: f.id, kind: f.kind, size: f.size, params: f.params, extra: others(j, OF_AN_ITEM_KEPT) })
+}
+fn view_json(v: View): Json {
+  const own: Json = ViewFields { id: v.id, name: v.name, items: v.items.map(i => item_json(i)), on: v.on, opens: v.opens, temp: v.temp, made_by: v.made_by, created_at: v.created_at, updated_at: v.updated_at }
+  return if v.extra.is_empty() { own } else { own.over(json_map(v.extra)) }
+}
+fn view_from(j: Json): View? {
+  const f = j.read<ViewFields>()?
+  const items = f.items.map(i => item_from(i)).compact()
+  if items.len() < f.items.len() { return None }
+  return Some(View { id: f.id, name: f.name, items, on: f.on, opens: f.opens, temp: f.temp, made_by: f.made_by, created_at: f.created_at, updated_at: f.updated_at, extra: others(j, OF_A_VIEW_KEPT) })
+}
+fn views_from(all: Json[]): View[]? {
+  const views = all.map(v => view_from(v)).compact()
+  return if views.len() == all.len() { Some(views) } else { None }
+}
+fn board_json(b: Board): Json = { v: b.v, rev: b.rev, views: b.views.map(v => view_json(v)) }
+type BoardFields = { v: Int, rev: Int, views: Json[], .. }
+fn board_from(j: Json): Board? {
+  const f = j.read<BoardFields>()?
+  return Some(Board { v: f.v, rev: f.rev, views: views_from(f.views)? })
+}
+fn no_board(rev: Int): Board = { v: VERSION, rev, views: [] }

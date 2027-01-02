@@ -1,0 +1,178 @@
+// The results of functions, which are most of a long conversation. Each pass writes less over some of them. No message and
+// no block ever goes away, so that a result stays with its call. The sizes are measured again with each change.
+
+/// What the model will see, with the tokens of each message.
+type View = { messages: Message[], sizes: Int[] }
+fn view_of(messages: Message[]): View = { messages, sizes: messages.map(m => message_tokens(m)) }
+
+/// A result: a whole message, or a block in one.
+type Found = { message: Int, block: Int?, function_id: String?, content: ContentBlock[] }
+
+/// All of them, the oldest first. A block does not say its function: the last call before it with its id does.
+fn results_in(messages: Message[]): Found[] {
+  let calls: Map<String, String> = map()
+  let all: Found[] = []
+  for m in messages.indexed() {
+    if m.value.role == FunctionResult { all.push({ message: m.index, block: None, function_id: m.value.function_id, content: m.value.content }) }
+    for b in m.value.content.indexed() {
+      b.value ?> {
+        Call { id, function_id } => calls.set(id, function_id)
+        Result { function_call_id, content } if m.value.role != FunctionResult => all.push({ message: m.index, block: Some(b.index), function_id: calls.get(function_call_id), content })
+        _ => {}
+      }
+    }
+  }
+  return all
+}
+fn with_result(m: Message, block: Int?, content: ContentBlock[]): Message = block ?> {
+  None => { ..m, content }
+  Some(i) => { ..m, content: m.content.indexed().map(b => if b.index == i { in_place(b.value, content) } else { b.value }) }
+}
+fn in_place(b: ContentBlock, content: ContentBlock[]): ContentBlock = b ?> {
+  Result { function_call_id, is_error } => Result { function_call_id, content, is_error }
+  _ => b
+}
+fn put(mut v: View, at: Int, m: Message) {
+  v.messages[at] = m
+  v.sizes[at] = message_tokens(m)
+}
+fn text_of(blocks: ContentBlock[]): String = blocks.map(b => b ?> { Text { text } => Some(text), _ => None }).compact().join("\n")
+fn result_tokens(blocks: ContentBlock[]): Int = text_tokens(text_of(blocks)) + images_in(blocks) * IMAGE_TOKENS
+
+// ── old ones
+
+type Pruning = {
+  /// Newest function-output tokens kept verbatim.
+  protect_recent_tokens: Int,
+  /// Prune outputs after this many subsequent user turns; `0` disables decay.
+  decay_user_turns: Int,
+  /// Most recent user turns exempt from pruning; `0` disables this exemption.
+  protected_user_turns: Int,
+  /// Skip the whole pass when it would free less than this.
+  min_free_tokens: Int,
+  /// Larger outputs are immediately eligible outside protection.
+  max_output_chars: Int,
+  protected_functions: String[],
+}
+type Pruned = { tokens: Int, parts: Int, scanned: Int }
+
+/// It names the function and the way back to the output.
+fn placeholder(function_id: String, tokens: Int): String = "[output of ${function_id} pruned: was ~${tokens} tokens; re-call it if still needed]"
+fn is_placeholder(blocks: ContentBlock[], function_id: String): Bool {
+  const text = if blocks.len() == 1 { text_of(blocks) } else { "" }
+  const start = "[output of ${function_id} pruned: was ~"
+  const tokens = if text.starts_with(start) { text.slice(start.len(), text.len()).before(" ").int() } else { None }
+  return tokens.map(n => placeholder(function_id, n) == text).or(false)
+}
+/// Writes a placeholder over what is old or long, from the newest to the oldest, or over nothing when that frees too little.
+fn prune_old(mut v: View, p: Pruning): Pruned {
+  const turns_after = asked_after(v.messages)
+  let scanned = 0
+  let window = 0
+  let chosen: { at: Found, tokens: Int, text: String }[] = []
+  for r in results_in(v.messages).reverse() {
+    const turns = turns_after[r.message]
+    const id = r.function_id.or("")
+    if turns < p.protected_user_turns || r.function_id == None || p.protected_functions.contains(id) { continue }
+    const tokens = result_tokens(r.content)
+    scanned += 1
+    window += tokens
+    const decays = p.decay_user_turns > 0
+    const is_long = text_of(r.content).len() > p.max_output_chars
+    const is_old = decays && turns >= p.decay_user_turns
+    if window <= p.protect_recent_tokens || !is_long && !is_old || decays && is_placeholder(r.content, id) { continue }
+    const text = placeholder(id, tokens)
+    // A short one can cost less than the words that would stand for it.
+    if !is_long && message_tokens(with_result(v.messages[r.message], r.block, [Text { text }])) >= v.sizes[r.message] { continue }
+    chosen.push({ at: r, tokens, text })
+  }
+  const freed = chosen.map(c => less(c.tokens, text_tokens(c.text))).sum()
+  if freed < p.min_free_tokens { return { tokens: 0, parts: 0, scanned } }
+  for c in chosen { put(mut v, c.at.message, with_result(v.messages[c.at.message], c.at.block, [Text { text: c.text }])) }
+  return { tokens: freed, parts: chosen.len(), scanned }
+}
+/// For each message, how many times a person asked something after it.
+fn asked_after(messages: Message[]): Int[] {
+  let counts: Int[] = []
+  let n = 0
+  for m in messages.reverse() {
+    if is_asked(m) { n += 1 }
+    counts.push(n)
+  }
+  return counts.reverse()
+}
+
+// ── too large ones
+
+/// Details above this are only a note once the result is cut. Models never see them, but other workers carry them.
+const MAX_DETAILS_BYTES = 2048
+
+/// Cuts the middle out of each result above `most` tokens, whatever its age. What comes out is below `most`, so a second
+/// time changes nothing, and the same history always gives the same text.
+fn cap_large(mut v: View, most: Int): Pruned {
+  let all = Pruned { tokens: 0, parts: 0, scanned: 0 }
+  for r in results_in(v.messages) {
+    const tokens = result_tokens(r.content)
+    if tokens <= most { continue }
+    const before = v.sizes[r.message]
+    const m = with_result(v.messages[r.message], r.block, [Text { text: without_middle(text_of(r.content), tokens, r.function_id.or("the function"), most) }])
+    put(mut v, r.message, if r.block == None { { ..m, details: short_details(m.details, tokens) } } else { m })
+    all = { ..all, tokens: all.tokens + less(before, v.sizes[r.message]), parts: all.parts + 1 }
+  }
+  return all
+}
+fn short_details(details: Json??, tokens: Int): Json?? {
+  const j = details.or(None).or(null)
+  return if is_denied(details) || j.bytes() <= MAX_DETAILS_BYTES { details } else { Some(Some({ context_capped: { original_estimated_tokens: tokens } })) }
+}
+fn without_middle(text: String, tokens: Int, function_id: String, most: Int): String {
+  const whole = "\n[…result capped: was ~${tokens} tokens; middle omitted; re-call ${function_id} with narrower arguments if the omitted middle is needed]\n"
+  const marker = [whole, "[cap]", "…"].find(m => text_tokens(m) <= most).or("")
+  // Nine tenths of the limit, and the marker is a part of them.
+  const keep = less(text.len() * most * 9 / (tokens * 10), marker.len())
+  const head = text.take(keep * 6 / 10)
+  let from = less(text.len(), keep - keep * 6 / 10)
+  while from < text.len() && text.byte(from) >= 128 && text.byte(from) < 192 { from += 1 }
+  return "${head}${marker}${text.slice(max(from, head.len()), text.len())}"
+}
+
+// ── when nothing else helps
+
+const PREVIEW_CHARS = 160
+const WAY_BACK = "The original result remains in the session transcript; retrieve it by function_call_id."
+
+/// Writes a short reference over the largest results, protected and recent ones too, until `needed` tokens are free.
+fn reduce_largest(mut v: View, needed: Int): Pruned {
+  const all = results_in(v.messages).map(r => { at: r, tokens: if r.block == None { v.sizes[r.message] } else { result_tokens(r.content) } })
+  let done = Pruned { tokens: 0, parts: 0, scanned: all.len() }
+  for r in all.sorted_by(r => 0 - r.tokens) {
+    if done.tokens >= needed { break }
+    const m = v.messages[r.at.message]
+    const smaller = reference_for(m, r.at, r.tokens)
+    const freed = less(v.sizes[r.at.message], message_tokens(smaller))
+    if freed == 0 { continue }
+    put(mut v, r.at.message, smaller)
+    done = { ..done, tokens: done.tokens + freed, parts: done.parts + 1 }
+  }
+  return done
+}
+fn reference_for(m: Message, r: Found, tokens: Int): Message {
+  const original: Json = r.block ?> { Some(i) => m.content[i], None => m }
+  const call_id = r.block ?> { Some(i) => original.get("function_call_id"), None => m.function_call_id.map(id => { const j: Json = id; return j }) }
+  const details = if r.block == None { m.details.or(None).or(null) } else { null }
+  const reference: Json = Reference {
+    function_call_id: call_id.then(id => id.string()).or(""), function_id: r.function_id, kind: "function_result_reference", original_bytes: original.bytes(),
+    original_estimated_tokens: tokens, preview: preview_of(r.content, details), retrieval_hint: WAY_BACK, sha256: original.text().sha256().hex(),
+  }
+  const shown = with_result(m, r.block, [Text { text: "[function result reduced for context budget] ${reference.text()}" }])
+  return if r.block == None { { ..shown, details: Some(Some({ context_reference: reference })) } } else { shown }
+}
+type Reference = { function_call_id: String, function_id: String?, kind: String, original_bytes: Int, original_estimated_tokens: Int, preview: String, retrieval_hint: String, sha256: String }
+fn preview_of(content: ContentBlock[], details: Json): String {
+  const text = text_of(content)
+  const source = if text == "" { details.text() } else { text }
+  const start = first_chars(source, PREVIEW_CHARS)
+  return if start.len() < source.len() { "${start}…" } else { start }
+}
+/// A character has four bytes at most.
+fn first_chars(text: String, n: Int): String = text.take(n * 4).chars().take(n).join("")

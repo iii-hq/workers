@@ -1,0 +1,188 @@
+// From a suggestion to two executions of the E2E, one for the Harness of each commit. Nothing here runs unless a person asks for
+// it, as every execution costs money. The sweep waits for both, and attaches them.
+
+const DEFAULT_RUNS = 5
+const TECHNICAL_RETRIES = 1
+const START_TIMEOUT = 30000
+/// A run that is still `starting` after this has lost its answer.
+const STARTING_STALE = 300000
+/// What keeps a pair from being attached for so long does not pass by itself.
+const ATTACH_GIVE_UP = 1800000
+/// Of the states in `executions-list` the ones that are over.
+const FINISHED = ["completed", "interrupted", "cancelled", "failed"]
+
+/// Explicitly start a baseline and a candidate E2E execution for one suggestion. Both commits (candidate_ref, and baseline_ref or the merge base with origin/main) are resolved with git in the configured code_repository and must be on a remote branch; each stack is an E2E stack (`stack`, default the one on the `harness` template) with the Harness pinned to its commit and each of its kits that kits/ holds installed from that commit, run in Docker (runs 1-20, default 5) under `agent` when given (a kit's profiles run only under an agent that uses them, e.g. stack deepwork-source with agent deepwork-e2e). The criterion is registered before anything starts; the sweep attaches the pair when both finish and computes the evidence. Spends model tokens, and never runs unless called. With dry_run: true it only resolves and checks the refs, scenario and runs and answers with the resolved commits (`baseline`, `candidate`, `warnings`); it registers nothing and calls no E2E function but stacks-list when `stack` is named.
+export fn start_validation as "start-validation"(
+  evaluation_id: String,
+  suggestion_index: U64,
+  /// The harness-e2e scenario to run.
+  scenario_id: String,
+  /// A ref of `code_repository` (a branch, a tag or a commit) that is on a remote branch.
+  candidate_ref: String,
+  /// Defaults to the merge base of the candidate and `origin/main`.
+  baseline_ref: String?,
+  /// Runs of the scenario for each side; defaults to 5 (1-20).
+  runs: Int?,
+  /// The E2E stack both sides start from, by its `e2e::dashboard::stacks-list` id (`deepwork-source` to measure deepwork's prompts); defaults to the one built on the `harness` template. Each Registry kit it installs that `kits/` of the workers repository holds comes from each side's commit.
+  stack: String?,
+  /// The agent profile the scenario runs under (`deepwork-e2e` for the deepwork kit); the E2E's default when absent.
+  agent: String?,
+  /// Required unless `dry_run`.
+  model: String = "",
+  /// Required unless `dry_run`.
+  provider: String = "",
+  /// Registered first, before any execution starts. Required unless `dry_run`, which only checks it against `runs` when present.
+  criterion: CriterionInput?,
+  /// The author: this name wins over the host's user and the caller's identity.
+  by: String?,
+  /// Resolve and check the refs, the scenario and the runs exactly as a start does, and answer with the commits they resolve to. Registers nothing, calls no E2E function but `stacks-list` when `stack` is named, and spends nothing.
+  dry_run: Bool = false,
+): Json throws EvalError execution { in_order } {
+  const count = runs.or(DEFAULT_RUNS)
+  if count < 1 || count > MAX_RUNS { throw invalid("runs must be between 1 and ${MAX_RUNS}") }
+  const scenario = required("scenario_id", Some(scenario_id), 200)
+  const stack_id = short("stack", stack, 200)
+  const profile = short("agent", agent, 200)
+  criterion.filter(c => c.min_runs > count) ?> { Some(c) => throw invalid("the criterion needs ${c.min_runs} completed runs on each side but only ${count} are requested"), None => {} }
+  const named = stored_config().then(c => c.code_repository)
+  const repository = named ?> { Some(r) => r, None => throw invalid("code_repository_required: configure the codebase directory (eval::configure code_repository) so the commits can be resolved") }
+
+  // First all that changes nothing: what can not start never costs anything.
+  suggestion_at(finished(evaluation_id, "start a validation").assets, int(suggestion_index))
+  const commits = resolve_commits(repository, candidate_ref, baseline_ref)
+  const changed = changed_kits(repository, commits.baseline.commit, commits.candidate.commit)
+  if dry_run {
+    // A start reads the stack that is named, so this warns of the same.
+    const installed = if stack_id == None { None } else { Some(pin_stacks(repository, stack_id, commits)) }
+    return { ..commits, warnings: commits.warnings.concat(kit_warnings(stack_id, profile != None, changed, installed)) }
+  }
+  const mine = Wanted {
+    evaluation_id, index: int(suggestion_index), scenario, runs: count, model: required("model", Some(model), 200), provider: required("provider", Some(provider), 200), stack: stack_id, agent: profile,
+  }
+  const judged_by = criterion ?> { Some(c) => c, None => throw invalid("criterion is required") }
+  const author = author_of(by)
+  const pinned = pin_stacks(repository, stack_id, commits)
+  register(mine, judged_by, author, commits, kit_warnings(stack_id, profile != None, changed, Some(pinned)))
+  return start_both(mine, pinned, commits)
+}
+type Wanted = { evaluation_id: String, index: Int, scenario: String, runs: Int, model: String, provider: String, stack: String?, agent: String? }
+
+/// The criterion and the run are written down before there is any execution, so that no result has a say in them.
+fn register(w: Wanted, c: CriterionInput, by: String, commits: ValidationResolution, warnings: String[]) throws EvalError {
+  using t = turn(analysis_lock(w.evaluation_id)) then t.give()
+  const assets = finished(w.evaluation_id, "start a validation").assets
+  const row = row_of(assets, w.evaluation_id, w.index)
+  if row.run.map(r => r.state == Starting || r.state == ValidationRunState::Running || r.state == Finished).or(false) { throw Conflict { why: "a validation run of this suggestion is still in progress" } }
+  const ready = with_criterion(row, c, Some(w.scenario), first_results(row, assets) != None, by)
+  // Somebody may have seen results of the run that this one replaces.
+  const earlier = [row.first_run_at, row.run.filter(r => was_requested(r)).map(r => r.started_at)].compact().min()
+  put_review({ ..ready, first_run_at: earlier, run: Some({
+    baseline_commit: commits.baseline.commit, candidate_commit: commits.candidate.commit, scenario_id: w.scenario, runs: w.runs, model: w.model, provider: w.provider,
+    stack: w.stack, agent: w.agent, warnings: Some(warnings), started_at: now(), state: Starting,
+  }) })
+}
+fn start_both(w: Wanted, p: Pinned, commits: ValidationResolution): SuggestionReview throws EvalError execution { in_order } {
+  const baseline = start_side(w, "baseline", p.baseline.yaml, commits.baseline.commit, None)
+  const candidate = start_side(w, "candidate", p.candidate.yaml, commits.candidate.commit, Some(baseline))
+  const row = settle(w.evaluation_id, w.index, Starting, r => { ..r, baseline_execution_id: Some(baseline), candidate_execution_id: Some(candidate), state: ValidationRunState::Running })
+  return row ?> { Some(r) => r, None => throw Conflict { why: "the validation run changed while it started; the executions ${baseline} and ${candidate} were started" } }
+}
+/// An answer that never came may hide an execution that began. Then the run stays `starting`, so that nobody begins another
+/// one beside it, and the sweep ends it. Only a refusal is final.
+fn start_side(w: Wanted, side: String, yaml: String, commit: String, started: String?): String throws EvalError {
+  const label = "eval ${w.evaluation_id} S${w.index + 1} ${side}"
+  const parameters: Json = {
+    scenarios: [w.scenario], runs: w.runs, technical_retries: TECHNICAL_RETRIES, model: w.model, provider: w.provider, where: "docker",
+    stack: { name: stack_name(w.evaluation_id, w.index, side, commit), yaml }, agent: w.agent,
+  }
+  const why = ask("e2e::dashboard::execution-start", { label, parameters }, START_TIMEOUT) ?> {
+    Ok(j) => {
+      const id = text_at(j, "execution_id").or("")
+      if id != "" { return id }
+      { text: "e2e_unavailable: e2e::dashboard::execution-start returned no execution_id", unconfirmed: false }
+    }
+    Err(Unanswered { why }) => { text: "e2e_start_unconfirmed: the E2E did not answer, so the execution may have started anyway: look for `${label}` in the E2E before starting again (dependency error: ${why})", unconfirmed: true }
+    Err(e) => { text: "${if is_busy(told(e)) { "e2e_busy" } else { "e2e_unavailable" }}: the E2E did not start the execution: ${told(e)}", unconfirmed: false }
+  }
+  const text = started.map(id => "${why.text}; the baseline execution ${id} was already started and keeps running").or(why.text)
+  settle(w.evaluation_id, w.index, Starting, r => if why.unconfirmed { { ..r, baseline_execution_id: started } } else { { ..r, baseline_execution_id: started, state: ValidationRunState::Failed, error: Some(text) } })
+  throw if why.unconfirmed { Unanswered { why: text } } else { Dependency { why: text } }
+}
+fn is_busy(why: String): Bool = ["busy", "already running", "another execution", "in progress"].any(w => why.lower().contains(w))
+fn stack_name(evaluation_id: String, index: Int, side: String, commit: String): String = "eval-${evaluation_id.replace("eval_", "").take(8)}-s${index + 1}-${side}-${commit.take(7)}"
+/// Changes the run of a suggestion, as long as it is still in this state. None when it has moved on.
+fn settle(evaluation_id: String, index: Int, expected: ValidationRunState, change: (ValidationRun) => ValidationRun): SuggestionReview? {
+  using t = turn(analysis_lock(evaluation_id)) then t.give()
+  const row = stored_review(evaluation_id, index)
+  const next = row.filter(r => r.run.map(x => x.state) == Some(expected)).map(r => { ..r, run: r.run.map(x => change(x)) })
+  next ?> { Some(r) => put_review(r), None => {} }
+  return next
+}
+
+// ── the sweep
+
+/// Moves every run that is not done. Trouble with one does not stop the others, and two sweeps never move the same.
+fn advance_runs() {
+  const rows = stored_reviews() ?> {
+    Ok(all) => all
+    Err(e) => {
+      log.warn("sweep could not list the suggestion reviews", { error: told(e) })
+      return
+    }
+  }
+  for row in rows.filter(r => r.run.map(x => x.state != Attached && x.state != ValidationRunState::Failed).or(false)) { advance_once(row) }
+}
+fn advance_once(row: SuggestionReview) {
+  const key = "run:${row.evaluation_id}:${row.suggestion_index}"
+  if !claim(key) { return }
+  using k = key then unmark(k)
+  advance_run(row) ?> { Ok(_) => {}, Err(e) => { log.warn("sweep could not advance the validation run", { evaluation_id: row.evaluation_id, suggestion_index: row.suggestion_index, error: told(e) }) } }
+}
+fn advance_run(row: SuggestionReview) throws EvalError {
+  const run = row.run ?> { Some(r) => r, None => { return } }
+  const id = row.evaluation_id
+  const i = row.suggestion_index
+  if run.baseline_execution_id == None || run.candidate_execution_id == None {
+    if run.state == Starting && now() - run.started_at > STARTING_STALE { broken(id, i, Starting, "e2e_unavailable: the start did not finish (the worker restarted, or the E2E never answered); look for this suggestion's executions in the E2E") }
+    return
+  }
+  const baseline = run.baseline_execution_id.or("")
+  const candidate = run.candidate_execution_id.or("")
+  if run.state == ValidationRunState::Running && !have_ended(id, i, baseline, candidate) { return }
+  const ended = if run.state == ValidationRunState::Running { now() } else { run.finished_at.or(run.started_at) }
+  attach_own(id, i, baseline, candidate) ?> {
+    Ok(_) => {}
+    Err(NotFound { id }) => broken(row.evaluation_id, i, Finished, "evaluation not found: ${id}")
+    Err(InvalidRequest { why }) => broken(id, i, Finished, "invalid request: ${why}")
+    Err(Conflict { why }) => broken(id, i, Finished, "evaluation conflict: ${why}")
+    // The E2E did not answer. The next sweep tries again, for a while.
+    Err(e) => still_open(row, told(e), ended)
+  }
+}
+fn attach_own(id: String, index: Int, baseline: String, candidate: String) throws EvalError { save_pair(id, fetch_pair(index, baseline, candidate), true) }
+fn broken(id: String, index: Int, from: ValidationRunState, why: String) throws EvalError { settle(id, index, from, r => { ..r, state: ValidationRunState::Failed, error: Some(why) }) }
+fn still_open(row: SuggestionReview, why: String, ended: Int) throws EvalError {
+  if now() - ended > ATTACH_GIVE_UP {
+    broken(row.evaluation_id, row.suggestion_index, Finished, "attach_gave_up: both executions ended but the pair could not be attached for ${ATTACH_GIVE_UP / 60000} minutes (last error: ${why}); attach it by hand or start again")
+  } else if row.run.then(r => r.error) != Some(why) { settle(row.evaluation_id, row.suggestion_index, Finished, r => { ..r, error: Some(why) }) }
+}
+/// True once both are over, and then the run says so.
+fn have_ended(id: String, index: Int, baseline: String, candidate: String): Bool throws EvalError {
+  const list = ask("e2e::dashboard::executions-list", { ids: [baseline, candidate] })
+  const states = [{ side: "baseline", id: baseline }, { side: "candidate", id: candidate }].map(x => { side: x.side, id: x.id, state: state_in(list, x.id) })
+  const gone = states.find(s => s.state == None)
+  if gone != None {
+    broken(id, index, ValidationRunState::Running, gone.map(g => "e2e_execution_not_found: the ${g.side} execution ${g.id} is no longer listed by the E2E").or(""))
+    return false
+  }
+  if !states.all(s => FINISHED.contains(s.state.or(""))) { return false }
+  const t = now()
+  return settle(id, index, ValidationRunState::Running, r => { ..r, state: Finished, finished_at: Some(t) }) != None
+}
+fn state_in(list: Json, id: String): String? = items_at(list, "executions").find(e => text_at(e, "id") == Some(id)).map(e => first_text(e, ["state", "plan_execution/state"]).or(""))
+
+test "what an execution is called" {
+  expect stack_name("eval_0123456789", 1, "candidate", "abcdef0123") == "eval-01234567-s2-candidate-abcdef0"
+  expect state_in({ executions: [{ id: "a", plan_execution: { state: "running" } }] }, "a") == Some("running")
+  expect state_in({ executions: [] }, "a") == None
+}

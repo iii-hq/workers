@@ -1,0 +1,55 @@
+// The names that a call may bring. Each becomes an argument of gh or a part of an address, so each is checked first.
+
+const NO_REPO = "repo must be \"owner/name\"; for a repository on another host, a person lists that host in allowed_hosts of the github configuration"
+
+/// A repository that was checked.
+type Repo = { host: String?, owner: String, name: String }
+/// `owner/name`, or `host/owner/name` with a host of `allowed_hosts`.
+fn repo_of(text: String): Repo throws GhError = repo_in(text, settings().allowed_hosts) ?> { Some(r) => r, None => throw unfit(NO_REPO) }
+/// Before the name only a host that is on the list as written there: no pattern, no subdomain, no other port.
+fn repo_in(text: String, hosts: String[]): Repo? {
+  const parts = text.split("/")
+  const host = if parts.len() == 3 { Some(parts[0]) } else { None }
+  if parts.len() != 2 && parts.len() != 3 { return None }
+  if host.map(h => !is_host(h) || !hosts.any(k => k.lower() == h.lower())).or(false) { return None }
+  const repo = Repo { host, owner: parts[parts.len() - 2], name: parts[parts.len() - 1] }
+  return if is_name(repo.owner) && is_name(repo.name) { Some(repo) } else { None }
+}
+/// As the answers write it, with the host of an Enterprise one so that the name can be sent back.
+fn full(r: Repo): String = r.host ?> { Some(h) => "${h}/${r.owner}/${r.name}", None => "${r.owner}/${r.name}" }
+/// The REST path of something in it.
+fn path_in(r: Repo, rest: String): String = "repos/${r.owner}/${r.name}/${rest}"
+
+/// The name of an account or of a repository on GitHub, which is also safe as a part of a REST path.
+fn is_name(text: String): Bool = text != "." && text != ".." && text.matches(r"^[A-Za-z0-9._][A-Za-z0-9._-]*$") && !text.contains("\n")
+/// What `git check-ref-format --branch` takes. No address is among it: a branch has no `:` and no empty part.
+fn is_branch(text: String): Bool =
+  text != "HEAD" && !text.starts_with("-") && !text.ends_with(".") && !text.contains("..") && !text.contains("@{") &&
+  !text.matches(r"[\x00-\x20\x7f~^:?*\[\\]") &&
+  text.split("/").all(p => p != "" && !p.starts_with(".") && !p.ends_with(".lock"))
+/// A host as gh takes it: a name with its dots, and maybe a port.
+fn is_host(text: String): Bool {
+  const m = text.find_match(r"\A[A-Za-z0-9][A-Za-z0-9.-]*(?::(?<port>\+?[0-9]+))?\z") ?> { Some(m) => m, None => { return false } }
+  return m.port ?> { Some(p) => p.replace("+", "").int().map(n => n > 0 && n <= 65535).or(false), None => true }
+}
+
+fn branch_of(text: String): String throws GhError = if is_branch(text) { text } else { throw unfit("a branch must be the name of one, like \"fix/cart\"") }
+/// The branch of a new pull request, `branch` or `owner:branch`.
+fn head_of(text: String): String throws GhError {
+  const good = text.split_once(":") ?> { Some(p) => is_name(p.before) && is_branch(p.after), None => is_branch(text) }
+  return if good { text } else { throw unfit("head must be the name of a branch, or \"owner:branch\" for one of a fork") }
+}
+/// Whose repositories to list: a login, or `@me`.
+fn owner_of(text: String): String throws GhError = if text == "@me" || is_name(text) { text } else { throw unfit("owner must be the login of a user or an organization") }
+/// What stands by itself in gh's arguments, where one that starts with `-` would be read as a flag.
+fn word_of(text: String): String throws GhError = if text.starts_with("-") { throw unfit("a tag or a workflow cannot start with \"-\"") } else { text }
+
+test "names and no addresses" {
+  const hosts = ["ghe.example.com", "ghe.example.com:8443"]
+  for t in ["acme/shop", "a.b/c-d_e", "GHE.example.com/acme/shop", "ghe.example.com:8443/acme/shop"] { expect repo_in(t, hosts) != None }
+  for t in ["", "acme", "acme/", "/shop", "acme/..", "-R/x", "a b/c", "https://github.com/acme/shop", "evil.com/acme/shop", "ghe.example.com:1/acme/shop", "x.ghe.example.com/acme/shop", "a/b/c/d", "acme/shop?x", "acme/shop\n"] {
+    expect repo_in(t, hosts) == None
+  }
+  for t in ["fix/cart", "a", "v1.2"] { expect is_branch(t) }
+  for t in ["", "HEAD", "-x", "a..b", "a.", "a//b", "/a", ".a", "a/.b", "x.lock", "a b", "a:b", "a@{1}", "a~1", "a\\b"] { expect !is_branch(t) }
+}

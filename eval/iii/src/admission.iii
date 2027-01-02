@@ -1,0 +1,168 @@
+// Which turns are analyzed. Nothing here calls a model.
+
+/// Sessions of the monitor's own investigations begin with this, so that it never analyzes itself. It protects nothing else.
+const ANALYST_PREFIX = "eval_monitor_"
+/// One turn of one session. The length keeps the two apart.
+fn observation_key(session_id: String, turn_id: String): String = "${session_id.len()}:${session_id}${turn_id}".sha256().hex()
+fn new_id(kind: String): String = "${kind}_${uuid().replace("-", "")}"
+
+enum Admission {
+  Admitted { record: AnalysisRecord }
+  Existing { record: AnalysisRecord }
+  /// The analysis was deleted. Its turn stays known, and is not analyzed by itself again.
+  Deleted { id: String }
+  Rejected { reason: RejectionReason }
+}
+
+/// A `harness::status` answer. An older Harness sends `observing` as `expects_wake`.
+type HarnessStatus = { turn_id: String?, status: TurnStatus, depth: Int?, observing: Bool?, expects_wake: Bool?, stop_reason: String?, max_turns: Int?, result: Json?, result_error: String? }
+/// A session that observes is not done, although its turn is.
+fn is_done(s: HarnessStatus): Bool = has_ended(s.status) && !s.observing.or(false) && !s.expects_wake.or(false)
+fn status_of(session_id: String, within: Int = BUS_TIMEOUT): HarnessStatus? throws EvalError {
+  const j = ask("harness::status", { session_id, verbose: true }, within)
+  if j == null { return None }
+  return Some(as_told("harness::status", j.read<HarnessStatus>(), j.misread<HarnessStatus>()))
+}
+
+/// Analyze the latest definitive turn of a finished root Harness session. Returns the existing analysis of that turn unless reanalyze is true; reanalysis needs the previous analysis to be terminal. Works while automatic observation is paused.
+export fn analyze_session as "analyze-session"(
+  session_id: String,
+  /// Explicitly create another analysis of an already analyzed turn.
+  reanalyze: Bool = false,
+): AnalyzeSessionResponse throws EvalError {
+  const session = session_id.trim()
+  if session == "" { throw InvalidRequest { why: "session_id is required" } }
+  if session.starts_with(ANALYST_PREFIX) { throw InvalidRequest { why: "monitor investigation sessions are never analyzed" } }
+  const stored = stored_config()
+  const c = stored ?> { Some(c) => c, None => throw InvalidRequest { why: "configure the monitor's model before analyzing" } }
+  const seen = status_of(session)
+  const s = seen ?> { Some(s) => s, None => throw SessionNotFound { id: session } }
+  if s.depth.or(0) > 0 { throw InvalidRequest { why: "choose the root session; descendants are analyzed with their root" } }
+  if !is_done(s) { throw Conflict { why: "the session has not finished; analyze it after its definitive turn" } }
+  const turn_id = s.turn_id ?> { Some(t) => t, None => throw InvalidRequest { why: "the session has no Harness turn" } }
+  const a = admit(session, turn_id, Manual, reanalyze, c)
+  return a ?> {
+    Admitted { record } => { evaluation_id: record.evaluation_id, status: record.status, reused: false }
+    Existing { record } => { evaluation_id: record.evaluation_id, status: record.status, reused: true }
+    Deleted { id } => throw Conflict { why: "the analysis ${id} of this turn was deleted; set reanalyze to create another" }
+    Rejected { reason } => throw Conflict { why: refusal(reason) }
+  }
+}
+fn refusal(r: RejectionReason): String = r ?> {
+  AtCapacity => "${MAX_ACTIVE_ANALYSES} analyses are already running; retry after some finish"
+  CostCap => "the daily cost cap is reached; retry after the next UTC day or raise the cap"
+}
+
+fn admit(session_id: String, turn_id: String, origin: AnalysisOrigin, reanalyze: Bool, c: MonitorConfig): Admission throws EvalError {
+  const key = observation_key(session_id, turn_id)
+  // Only a turn that has just ended ran on the version that is installed now. Asked before the lock, as an engine can be slow.
+  const version = if origin == Automatic { harness_version() } else { None }
+  using t = turn(observation_lock(key)) then t.give()
+  const index = observation(key)
+  const known = index.map(i => i.evaluation_id)
+  if known != None {
+    const previous = record(known.or(""))
+    if !reanalyze { return previous ?> { Some(r) => Existing { record: r }, None => Deleted { id: known.or("") } } }
+    previous ?> { Some(r) => { if !is_over(r.status) { throw Conflict { why: "${r.evaluation_id} is still ${in_title(r.status)}; cancel it or wait before reanalyzing" } } }, None => {} }
+  }
+  // Many at the same time can get a little past this limit. The cost is looked at again where the money is spent.
+  const all = records()
+  if all.count(r => !is_over(r.status)) >= MAX_ACTIVE_ANALYSES { return Rejected { reason: RejectionReason::AtCapacity } }
+  // Who asks for an analysis has chosen to pay for it.
+  if origin == Automatic && cost_now(all, Some(c)).capped { return Rejected { reason: RejectionReason::CostCap } }
+  const r = new_record(session_id, turn_id, origin, c, known, version)
+  // The record first: recovery can always make the index from it.
+  put_record(r)
+  put_observation({ observation_key: key, session_id, turn_id, evaluation_id: r.evaluation_id, admitted_at: r.created_at }) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      delete_analysis(r.evaluation_id) ?> { Ok(_) => {}, Err(_) => {} }
+      throw e
+    }
+  }
+  enqueue(r)
+  return Admitted { record: r }
+}
+fn new_record(session_id: String, turn_id: String, origin: AnalysisOrigin, c: MonitorConfig, supersedes: String?, harness_version: String?): AnalysisRecord {
+  const t = now()
+  return {
+    schema_version: RECORD_SCHEMA_VERSION, evaluation_id: new_id("eval"), observation_key: observation_key(session_id, turn_id), origin, session_id, turn_id,
+    model: c.model, code_root: c.code_repository, config_revision: c.revision, rules_version: RULES_VERSION, criteria_version: criteria_version(),
+    status: Queued, step: 0, created_at: t, updated_at: t, deadline: t + ANALYSIS_BUDGET, observe_since: if c.enabled { c.enabled_since.or(t) } else { t },
+    counters: no_counters(), stages: [{ status: Queued, at: t }], usage: no_usage(), supersedes, harness_version,
+  }
+}
+/// Goes on in the queue. When the queue is not there, the sweep does it.
+fn enqueue(r: AnalysisRecord) {
+  queued(r) ?> { Ok(_) => {}, Err(e) => { log.warn("enqueue failed; the sweep resumes it", { evaluation_id: r.evaluation_id, error: told(e) }) } }
+}
+fn queued(r: AnalysisRecord) throws EvalError {
+  step({ evaluation_id: r.evaluation_id, step: u64(r.step) }) with { queue: "eval-run" } ?> { Ok(_) => {}, Err(e) => throw Dependency { why: "enqueue eval::step: ${in_words(e.code, e.message)}" } }
+}
+/// The version of the Harness beside this worker. Nobody waits for it, and it may stay unknown.
+fn harness_version(): String? {
+  const space = env("III_NAMESPACE").or("default")
+  const j = ask_engine("engine::workers::list", {}) ?> { Ok(j) => j, Err(e) => { return None } }
+  return items_at(j, "workers").find(w => text_at(w, "name") == Some("harness") && text_at(w, "namespace") == Some(space)).then(w => text_at(w, "version"))
+}
+
+/// What the Harness tells when a turn ends.
+type TurnCompleted = { session_id: String?, turn_id: String?, terminal: Bool?, timestamp: Int?, parent: Json?, parent_session_id: String? }
+/// Internal: admits analyses and resumes running ones on harness::on-turn-completed.
+export fn on_turn_completed as "on-turn-completed"(output: TurnCompleted?, ..): TurnCompletedResponse throws EvalError metadata { internal: true, trace_hidden: true } {
+  const e = output ?> { Some(e) => e, None => { return { outcome: Ignored } } }
+  const session = e.session_id.or("")
+  const turn_id = e.turn_id.or("")
+  const over = e.terminal.or(false)
+  if session == "" { return { outcome: Ignored } }
+  if session.starts_with(ANALYST_PREFIX) { return own_turn(session.after(ANALYST_PREFIX), over) }
+  const parent = [e.parent.then(p => text_at(p, "session_id")), e.parent_session_id].compact().first()
+  if parent.map(p => p.starts_with(ANALYST_PREFIX)).or(false) { return { outcome: MonitorSession } }
+  if !over { return { outcome: Progress } }
+  if parent != None || e.parent.or(null) != null { return { outcome: Descendant } }
+  if turn_id == "" { return { outcome: Ignored } }
+  if e.timestamp.map(t => t < now() - RETENTION).or(false) { return { outcome: Stale } }
+  const stored = stored_config().filter(c => c.enabled)
+  const c = stored ?> { Some(c) => c, None => { return { outcome: Disabled } } }
+  if !is_user_chat(session) { return { outcome: NotUserChat } }
+  const a = admit(session, turn_id, Automatic, false, c)
+  return a ?> {
+    Admitted { record } => { outcome: TurnCompletedOutcome::Admitted, evaluation_id: Some(record.evaluation_id) }
+    Existing { record } => { outcome: Reused, evaluation_id: Some(record.evaluation_id) }
+    Deleted { id } => { outcome: Reused, evaluation_id: Some(id) }
+    Rejected { reason } => rejected(session, turn_id, reason)
+  }
+}
+/// A turn of an investigation: its analysis goes on.
+fn own_turn(id: String, over: Bool): TurnCompletedResponse throws EvalError {
+  if over { record(id).filter(r => !is_over(r.status)) ?> { Some(r) => queued(r), None => {} } }
+  return { outcome: MonitorSession, evaluation_id: Some(id) }
+}
+fn rejected(session_id: String, turn_id: String, reason: RejectionReason): TurnCompletedResponse {
+  log.warn("session monitor did not admit the turn", { session_id, turn_id, reason })
+  keep(MONITOR, "last_rejection", CapacityRejection { session_id, turn_id, at: now(), reason: Some(reason) }) ?> { Ok(_) => {}, Err(e) => { log.warn("could not record the rejection", { error: told(e) }) } }
+  return { outcome: if reason == RejectionReason::AtCapacity { TurnCompletedOutcome::AtCapacity } else { TurnCompletedOutcome::CostCap } }
+}
+/// Only what a person wrote in a chat is analyzed by itself. A session that can not be read is left to who asks for it.
+fn is_user_chat(session_id: String): Bool = ask("session::get", { session_id }) ?> {
+  Ok(j) => is_chat(seek(j, "meta"))
+  Err(e) => {
+    log.warn("session record unreadable; not analyzed automatically", { session_id, error: told(e) })
+    false
+  }
+}
+/// The kind alone is not enough, as scripts and sub-agents are `user` too. Nor is the surface, as the console puts it on
+/// whatever it rewrites.
+fn is_chat(meta: Json): Bool =
+  text_at(meta, "kind").or("user") == "user" && ["console", "slack", "telegram"].contains(text_at(meta, "metadata/surface").or("")) &&
+    !fields_of(seek(meta, "metadata")).keys().any(k => k.starts_with("e2e_"))
+
+harness::on-turn-completed ~> on_turn_completed
+
+test "which sessions are a user's chat" {
+  expect is_chat({ metadata: { surface: "console" } }) && is_chat({ kind: "user", metadata: { surface: "slack" } })
+  expect !is_chat({ metadata: {} }) && !is_chat({ kind: "automation", metadata: { surface: "console" } }) && !is_chat({ metadata: { surface: "console", e2e_run: 1 } })
+}
+test "one turn has one key" {
+  expect observation_key("ab", "c") != observation_key("a", "bc")
+}

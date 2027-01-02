@@ -1,0 +1,387 @@
+// `github::pending`: what waits for the signed-in person, by repository.
+
+/// How far back the first page goes, in days.
+const DAYS = 30
+/// Repositories asked for by name at once.
+const MOST_REPOS = 30
+/// A page that lacks what GitHub was still working out is new for so long.
+const UNSETTLED_FOR = 5000
+/// How many times a search is asked for more when what it gave does not say where the page ends.
+const MORE_TIMES = 4
+/// Before GitHub is asked again whether pull requests merge: it mostly knows within seconds of the first time.
+const SETTLES = [1000, 3000]
+const NOT_ANSWERED = "Some checks, or whether a pull request merges, did not come in time."
+
+const TEXT_QUERY = embed("graphql/pending-their-text.graphql")
+const MERGE_QUERY = embed("graphql/pending-how-they-merge.graphql")
+const CHECKS_QUERY = embed("graphql/pending-their-checks.graphql")
+const PULLS_QUERY = embed("graphql/pending-pull-requests.graphql")
+const ISSUES_QUERY = embed("graphql/pending-issues.graphql")
+/// When what a search goes on with was updated, and nothing else of it.
+const DATES_QUERY = embed("graphql/pending-dates.graphql")
+/// Whether pull requests merge, asked again.
+const MERGES_QUERY = embed("graphql/pending-merges.graphql")
+/// Who asks, and the repositories they worked in last.
+const ABOUT_QUERY = embed("graphql/pending-nothing-chosen.graphql")
+/// Who asks.
+const WHO_QUERY = embed("graphql/pending-a-later-page.graphql")
+
+type Search = { name: String, words: String }
+const SEARCHES = [
+  Search { name: "asked", words: "is:pr review-requested:@me" },
+  Search { name: "mine", words: "is:pr author:@me" },
+  Search { name: "given", words: "is:pr assignee:@me -author:@me" },
+  Search { name: "issues", words: "is:issue assignee:@me" },
+  Search { name: "named", words: "is:issue mentions:@me -assignee:@me" },
+]
+
+/// One repository in `github::pending`.
+type RepoPending = {
+  /// What waits, the last updated first.
+  items: Card[],
+  /// Open issues in it.
+  open_issues: Int,
+  /// Open pull requests in it, whoever they wait for.
+  open_prs: Int,
+  /// Only for one that was asked for by name: why GitHub gives nothing of it. `not_found` is one that is not there, or that they cannot see.
+  problem: Problem??,
+  /// `owner/name`.
+  repo: String,
+}
+
+/// `github::pending` response.
+type PendingResponse = {
+  /// The GitHub host that answered, where `viewer` is signed in.
+  host: String,
+  /// Why this is an older answer, when GitHub did not give a new one: `offline`, `rate_limited`, `timeout` or `github_error`.
+  late: Problem??,
+  /// Open items GitHub's search found that are neither here nor in the pages before: not looked at, kept back, read only in part, or not worked out by GitHub yet, so some may not wait.
+  left_out: Int,
+  /// Send it back as `before` for the page after this one. Nothing when this is the last. A page can be empty and still have one after it: what GitHub found there waits for others.
+  next: String??,
+  /// The items of this page in the order that frees the most: what can be merged, what a failed check holds, who waits for an answer, small reviews before large ones, then their own drafts and assigned issues.
+  order: Ref[],
+  /// What GitHub kept back, such as an organization the token is not authorized for. Also `unsettled`: it has not worked out yet whether some pull requests can be merged, and asking again in a moment gives them; and `too_many`: more were updated in one second than one read takes.
+  problems: Problem[],
+  /// What is left of the hour's GraphQL points.
+  rate: Rate??,
+  /// When GitHub was read (RFC 3339).
+  read_at: String,
+  /// Ask again after this many milliseconds: two minutes, more as the hour's points go.
+  refresh_ms: Int,
+  /// The repositories, the ones with something updated last first.
+  repos: RepoPending[],
+  /// Who gh is signed in as.
+  viewer: Person,
+}
+
+/// Read-only. What waits for the signed-in person on GitHub, by repository: their pull requests that can be merged, have a failed check, a conflict, a question or a request for changes, and their own drafts; reviews asked of them; issues assigned to them or naming them. The last updated come first, and only what the last 30 days touched: `next`, sent back as `before`, gives the ones before. Says how many it left out. Kept for 20 seconds, longer when the hour's GraphQL points run low; when GitHub does not answer, the last answer comes back with `late`.
+export fn pending as "pending"(
+  /// The page after another one: its `next`. Only what was last updated then or before is in it, however old. Omitted: the first page, of the last 30 days.
+  before: String?,
+  /// Read GitHub again instead of answering what was read in the last 20 seconds.
+  fresh: Bool?,
+  /// How many items at most, the last updated first (50 by default, 100 at most). `next` goes on from there.
+  limit: U64?,
+  /// Only these repositories ("owner/name", 30 at most), listed even when nothing waits in them. Empty or omitted: every one where something waits, and the ones the person worked in last.
+  repos: String[]?,
+  ..
+): PendingResponse metadata { title: "See what waits for you" } throws GhError {
+  let all: Repo[] = []
+  for text in repos.or([]) { all.push(repo_of(text)) }
+  const asked = all.key_by(r => full(r)).values().sorted_by(r => full(r))
+  if asked.len() > MOST_REPOS { throw TooMany { message: "${MOST_REPOS} repositories at most, got ${asked.len()}" } }
+  // One host at a time: gh signs in to each on its own.
+  const host = asked.first().then(r => r.host)
+  if asked.any(r => r.host != host) { throw TooMany { message: "the repositories of one call live on one host" } }
+  const until = before ?> {
+    Some(b) => b.time() ?> { Some(t) => Some(t - t.mod(1000)), None => throw unfit("before must be a moment like 2026-01-02T03:04:05Z") }
+    None => None
+  }
+  const most = min(max(int(limit.or(50)), 1), 100)
+  return whole_answer(answered(PendingPage { repos: asked, limit: most, before: until }, host, fresh.or(false)))
+}
+
+// ── reading
+
+/// What a search found for one page. `upto`: where the next page starts, when that is all that is known of it. `failed`: why a
+/// part of it did not come.
+type Found = { count: Int, nodes: Json[], cursor: String?, upto: String?, problems: Problem[], failed: Problem? }
+/// A whole page: who asks with their repositories, and what each search found.
+type Gathered = { about: Answer, found: Map<String, Found> }
+
+fn read_pending(repos: Repo[], limit: Int, before: Int?): Reading throws GhError {
+  const at = now()
+  const got = gather(repos, before)
+  const page = Page { limit, since: if before == None { Some(start_of(at)) } else { None }, before }
+  const failed = SEARCHES.map(s => got.found.get(s.name).then(f => f.failed)).compact().last()
+  const answer = pending_in(got, repos.map(r => full(r)), page)
+  if failed != None { return { value: PendingResponse { ..answer, problems: answer.problems.concat([{ code: "not_answered", message: NOT_ANSWERED }]) }, new_for: 0, lacks: failed } }
+  const stands = new_for(answer.rate.then(r => r))
+  return { value: answer, new_for: if stands == LIST_NEW_FOR && answer.problems.any(p => p.code == "unsettled") { UNSETTLED_FOR } else { stands } }
+}
+/// How far back the first page goes: to the start of a day, so that `next` is the same from one reading to the next.
+fn start_of(at: Int): Int = at - at.mod(86400000) - DAYS * 86400000
+fn gather(repos: Repo[], before: Int?): Gathered throws GhError {
+  const host = repos.first().then(r => r.host)
+  const about = spawn graphql(host, about_query(repos.len(), before == None), about_vars(repos))
+  const found = SEARCHES.map(s => spawn find_page(host, s, words_for(s, repos, before), before.map(b => seconds_iso(b))))
+  // One that fails lets the others end: gh is not stopped halfway.
+  const who = about.join()
+  let all: Map<String, Found> = map()
+  for z in SEARCHES.zip(found) { all.set(z.left.name, z.right.join()) }
+  return { about: who, found: settled(host, all) }
+}
+fn words_for(s: Search, repos: Repo[], before: Int?): String =
+  "is:open archived:false ${s.words} sort:updated-desc${before.map(b => " updated:<=${seconds_iso(b)}").or("")}${repos.map(r => " repo:${r.owner}/${r.name}").join("")}"
+/// Who asks, the `named` repositories, and without any the ones they worked in last.
+fn about_query(named: Int, first: Bool): String {
+  if named == 0 { return if first { ABOUT_QUERY } else { WHO_QUERY } }
+  const each = (0..named).map(i => i)
+  const vars = each.map(i => "$o${i}: String!, $n${i}: String!").join(", ")
+  const fields = each.map(i => "  r${i}: repository(owner: $o${i}, name: $n${i}) { ...Counts }\n").join("")
+  return "query(${vars}) {\n  viewer { ...Who url }\n  rateLimit { limit remaining resetAt }\n${fields}}\nfragment${ABOUT_QUERY.after("}\nfragment")}"
+}
+fn about_vars(repos: Repo[]): Json {
+  let vars: Map<String, Json> = map()
+  for r in repos.indexed() {
+    vars.set("o${r.index}", r.value.owner)
+    vars.set("n${r.index}", r.value.name)
+  }
+  return vars
+}
+
+/// Mostly its first ten say where the page ends. It goes on when they don't: past the ones that were all updated in the second
+/// the page starts at, and past the ones GitHub kept back, which have no date. Of what comes after those only the first date is
+/// taken: the next page starts there.
+fn find_page(host: String?, s: Search, words: String, before: String?): Found throws GhError {
+  let all = search_once(host, s, { search: words })
+  let after = all.cursor
+  let blank = dates_in(all.nodes).is_empty()
+  for _ in 0..MORE_TIMES {
+    const ends = dates_in(all.nodes).min().map(d => Some(d) != before).or(false)
+    if all.count <= all.nodes.len() || ends || after == None { break }
+    const more = if blank { found_in(graphql(host, DATES_QUERY, { search: words, after: Some(after) })) } else { search_once(host, s, { search: words, after: Some(after) }) }
+    all.problems = with_problems(all.problems, more.problems)
+    if all.failed == None { all.failed = more.failed }
+    after = more.cursor
+    const first = dates_in(more.nodes).first()
+    if blank && first != None { all.upto = first; break }
+    blank = first == None
+    if more.nodes.is_empty() { break }
+    all.nodes = all.nodes.concat(more.nodes)
+  }
+  return all
+}
+/// The parts of pull requests are read one beside the other: what people wrote, how they merge, and their checks. Whether ten
+/// of them merge takes GitHub as long to work out as their checks do, and in one query it does one after the other.
+fn search_once(host: String?, s: Search, vars: Json): Found throws GhError {
+  if !s.words.starts_with("is:pr") { return found_in(graphql(host, ISSUES_QUERY, vars)) }
+  const parts = [TEXT_QUERY, MERGE_QUERY, CHECKS_QUERY].map(q => spawn graphql(host, q, vars))
+  let whole = found_in(parts[0].join())
+  for p in parts.skip(1) {
+    const part = p.join() ?> {
+      Ok(a) => found_in(a)
+      Err(e) => { if !passes(e.code) { throw e }; whole.failed = Some(problem_of(e.code, e.message)); continue }
+    }
+    joined_nodes(whole.nodes, part.nodes) ?> {
+      Some(nodes) => { whole.nodes = nodes; whole.problems = with_problems(whole.problems, part.problems) }
+      // Somebody pushed, or another one came, between the three.
+      None => { return found_in(graphql(host, PULLS_QUERY, vars)) }
+    }
+  }
+  return whole
+}
+fn found_in(a: Answer): Found = {
+  count: count_at(a.data, "search/issueCount"), nodes: items_at(a.data, "search/nodes"), cursor: text_at(a.data, "search/pageInfo/endCursor"),
+  problems: a.problems, upto: None, failed: None,
+}
+/// What a part says of each, put with what is known of it. None when one is not in it, or there with another commit.
+fn joined_nodes(whole: Json[], part: Json[]): Json[]? {
+  let out: Json[] = []
+  for n in whole {
+    // One that GitHub keeps back is null in each of them.
+    if n == null { out.push(n); continue }
+    out.push(n.over(part.find(p => p != null && same_pull(p, n))?))
+  }
+  return Some(out)
+}
+fn same_pull(a: Json, b: Json): Bool = ["repository/nameWithOwner", "number", "headRefOid"].all(k => inside(a, k) == inside(b, k))
+/// When each was updated; not of the ones GitHub kept back.
+fn dates_in(nodes: Json[]): String[] = nodes.map(n => text_at(n, "updatedAt")).compact()
+fn with_problems(all: Problem[], more: Problem[]): Problem[] = all.concat(more.filter(m => !all.any(p => p.message == m.message)))
+
+/// Asks again for the pull requests, theirs or given to them, that GitHub was still working out whether they merge. What it
+/// does not say in time stays unknown, and the answer says so.
+fn settled(host: String?, found: Map<String, Found>): Map<String, Found> {
+  let all = found
+  for wait in SETTLES {
+    const ids = ["mine", "given"].flat_map(k => all.get(k).map(f => f.nodes).or([])).filter(n => is_unsettled(n)).map(n => text_at(n, "id")).compact().take(100)
+    if ids.is_empty() { return all }
+    sleep(wait)
+    // The page itself is here: it goes without them.
+    const now_ = graphql(host, MERGES_QUERY, { ids }) ?> { Ok(a) => nodes_by_id(items_at(a.data, "nodes")), Err(_) => { return all } }
+    all = all.map_values(f => Found { ..f, nodes: f.nodes.map(n => merged_state(n, now_)) })
+  }
+  return all
+}
+fn nodes_by_id(nodes: Json[]): Map<String, Json> = nodes.filter(n => text_at(n, "id") != None).key_by(n => text_at(n, "id").or(""))
+fn merged_state(n: Json, now_: Map<String, Json>): Json = text_at(n, "id").then(id => now_.get(id)) ?> {
+  Some(new) => { const over: Json = { mergeable: new.get("mergeable").or(null), mergeStateStatus: new.get("mergeStateStatus").or(null) }; over.over(n) }
+  None => n
+}
+
+// ── what waits
+
+/// `since`, of the first page: how far back it goes. `before`, of the others: where the one before ended.
+type Page = { limit: Int, since: Int?, before: Int? }
+type Row = { card: Card, node: Json, asked: Bool }
+
+/// Where a page ends, when there is something after it: only what was updated later than that is in it. A search with more than
+/// it gave has all of its own down to its last one and nothing is known of the rest, so the page goes no further than the
+/// latest of those; and the first page not past `since`. One that gave only what GitHub kept back goes to where it can be read
+/// again.
+fn end_of(found: Map<String, Found>, since: String?): String? {
+  let ends: String[] = []
+  for f in found.values() {
+    const updated = dates_in(f.nodes).concat([f.upto].compact())
+    if f.count > f.nodes.len() { updated.min() ?> { Some(d) => { ends.push(d) }, None => {} } }
+    since ?> { Some(s) if updated.any(d => d <= s) => { ends.push(s) }, _ => {} }
+  }
+  return ends.max()
+}
+fn counts_of(node: Json): RepoPending? = Some({ repo: said_at(node, "nameWithOwner")?, open_prs: count_at(node, "pullRequests/totalCount"), open_issues: count_at(node, "issues/totalCount"), items: [] })
+fn with_repo(all: RepoPending[], node: Json): RepoPending[] = counts_of(node).filter(r => !all.any(a => a.repo == r.repo)) ?> { Some(r) => all.concat([r]), None => all }
+
+/// Everything but when it was read, for the repositories `named`.
+fn pending_in(got: Gathered, named: String[], page: Page): PendingResponse {
+  const data = got.about.data
+  const viewer = person_at(data, "viewer")
+  let repos: RepoPending[] = []
+  for n in named.indexed() {
+    inside(data, "r${n.index}") ?> {
+      Some(node) => { repos = with_repo(repos, node) }
+      None => {
+        const why = got.about.missing.find(m => m.place == n.index).map(m => m.problem).or({ code: "not_found", message: "GitHub says nothing of ${n.value}" })
+        repos.push({ repo: n.value, open_prs: 0, open_issues: 0, items: [], problem: why })
+      }
+    }
+  }
+  let problems = SEARCHES.fold(got.about.problems, (all, s) => with_problems(all, got.found.get(s.name).map(f => f.problems).or([])))
+  // Two searches may find the same one, and a node GitHub kept back is null: it counts as left out.
+  let rows: Map<String, Row> = map()
+  let left_out = got.found.values().map(f => f.count).sum()
+  for s in SEARCHES {
+    for node in got.found.get(s.name).map(f => f.nodes).or([]) {
+      const card = card_of(node) ?> { Some(c) => c, None => continue }
+      const key = "${card.repo}#${card.number}"
+      const before = rows.get(key)
+      if before != None { left_out = max(left_out - 1, 0) }
+      rows.set(key, Row { ..before.or(Row { card, node, asked: false }), asked: s.name == "asked" || before.map(b => b.asked).or(false) })
+    }
+  }
+  let end = end_of(got.found, page.since.map(t => seconds_iso(t)))
+  let next = end
+  page.before ?> {
+    Some(b) if end.map(e => e >= seconds_iso(b)).or(false) => {
+      // More was updated in that one second than a read takes: all that came is in this one, and the next goes on from the
+      // second before.
+      problems.push({ code: "too_many", message: "More was updated in one second (${seconds_iso(b)}) than one read takes: the rest of it is not here." })
+      end = None
+      next = Some(seconds_iso(b - 1000))
+    }
+    _ => {}
+  }
+  let waiting: Row[] = []
+  let unsettled = 0
+  for r in rows.values().filter(r => end.map(e => r.card.updated_at > e).or(true)) {
+    const waits = waits_in(r.node, r.card, viewer.login, r.asked)
+    // These two count as left out.
+    if waits == None && may_wait(r.node, viewer.login) { unsettled += 1; continue }
+    if waits == None && half_read(r.card, viewer.login) { continue }
+    left_out = max(left_out - 1, 0)
+    if waits != None { waiting.push({ ..r, card: { ..r.card, waits: Some(waits) } }) }
+  }
+  if unsettled > 0 {
+    const these = if unsettled == 1 { "a pull request" } else { "${unsettled} pull requests" }
+    problems.push({ code: "unsettled", message: "It has not said yet whether ${these} can be merged: ${if unsettled == 1 { "it is" } else { "they are" }} not here until it does." })
+  }
+  waiting = newest_first(waiting)
+  waiting.get(page.limit) ?> {
+    Some(first_out) => {
+      // The ones of that same second go with it, unless nothing is left then.
+      const at = first_out.card.updated_at
+      const kept = waiting.filter(r => r.card.updated_at > at)
+      if !kept.is_empty() {
+        left_out += waiting.len() - kept.len()
+        waiting = kept
+        next = Some(at)
+      }
+    }
+    None => {}
+  }
+  for r in waiting { repos = with_repo(repos, inside(r.node, "repository").or(null)) }
+  const filled = repos.map(p => RepoPending { ..p, items: waiting.filter(r => r.card.repo == p.repo).map(r => r.card) })
+  // The ones where nothing waits keep the order they came in, at the end.
+  let sorted = filled.sorted_by(p => waiting.find_index(r => r.card.repo == p.repo).or(waiting.len()))
+  for n in nodes_at(data, "viewer/repositoriesContributedTo").filter(n => !flag_at(n, "isArchived")) { sorted = with_repo(sorted, n) }
+  const rate = rate_in(data)
+  return {
+    viewer, host: host_in(data), read_at: "", late: Some(None), refresh_ms: list_refresh_ms(rate, now()), rate: Some(rate), next: Some(next), left_out, repos: sorted,
+    order: newest_first(waiting).sorted_by(r => size_of(r.card)).sorted_by(r => place_of(r.card)).map(r => Ref { repo: r.card.repo, number: r.card.number }), problems,
+  }
+}
+fn newest_first(rows: Row[]): Row[] = rows.sorted_by(r => r.card.number).sorted_by(r => r.card.repo).sorted_by(r => 0 - r.card.updated_at.time().or(0))
+/// The order that frees the most.
+fn place_of(card: Card): Int = card.waits.then(w => w).map(w => w.reason) ?> {
+  None => 9
+  Some(Ready) => 0
+  Some(Checks) => 1
+  Some(Reply) => if card.kind == Pr { 2 } else { 5 }
+  Some(Changes) => if card.kind == Pr { 2 } else { 5 }
+  Some(Conflicts) => 3
+  Some(Review) => 4
+  // Nobody waits for a draft but its author.
+  Some(Draft) => 6
+  Some(Assigned) => if card.closers.is_empty() { 8 } else { 7 }
+}
+/// Small reviews come before large ones.
+fn size_of(card: Card): Int = if card.waits.then(w => w).map(w => w.reason) == Some(Review) { card.pr.then(p => p).map(p => p.additions + p.deletions).or(0) } else { 0 }
+
+fn page_of(nodes: Json[], count: Int = -1): Found = { count: if count < 0 { nodes.len() } else { count }, nodes, cursor: None, upto: None, problems: [], failed: None }
+fn gathered(mine: Json[], count: Int = -1): Gathered {
+  let found: Map<String, Found> = map()
+  for s in SEARCHES { found.set(s.name, page_of([])) }
+  found.set("mine", page_of(mine, count))
+  const data: Json = { viewer: { login: "ana", url: "https://github.com/ana", repositoriesContributedTo: { nodes: [{ nameWithOwner: "acme/other" }] } } }
+  return { about: { data, problems: [], missing: [] }, found }
+}
+test "a page of what waits" {
+  const mine = [
+    pull_node({ number: 1, updatedAt: "2026-12-18T10:00:00Z", author: user_node("ana"), isDraft: true }),
+    pull_node({ number: 2, updatedAt: "2026-12-18T12:00:00Z" }),
+    pull_node({ number: 3, updatedAt: "2026-12-18T11:00:00Z", mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" }),
+    null,
+  ]
+  const p = pending_in(gathered(mine), [], { limit: 50, since: None, before: None })
+  expect p.order.map(r => r.number) == [2, 1]
+  expect p.repos.map(r => r.repo) == ["acme/shop", "acme/other"]
+  expect p.left_out == 2
+  expect p.problems.map(x => x.code) == ["unsettled"]
+  expect p.host == "github.com" && p.next == Some(None)
+}
+test "where a page ends" {
+  const mine = [pull_node({ number: 2, updatedAt: "2026-12-18T12:00:00Z" }), pull_node({ number: 1, updatedAt: "2026-12-18T10:00:00Z" })]
+  const p = pending_in(gathered(mine, 5), [], { limit: 50, since: None, before: None })
+  expect p.next == Some(Some("2026-12-18T10:00:00Z"))
+  expect p.order.map(r => r.number) == [2]
+  expect p.left_out == 4
+  const short = pending_in(gathered(mine), [], { limit: 1, since: None, before: None })
+  expect short.next == Some(Some("2026-12-18T10:00:00Z")) && short.left_out == 1
+  const full_second = pending_in(gathered(mine.take(1), 9), [], { limit: 50, since: None, before: "2026-12-18T12:00:00Z".time() })
+  expect full_second.problems.map(x => x.code) == ["too_many"] && full_second.next == Some(Some("2026-12-18T11:59:59Z"))
+}
+test "the repositories asked for by name" {
+  const q = about_query(2, true)
+  expect q == embed("graphql/pending.graphql")
+}

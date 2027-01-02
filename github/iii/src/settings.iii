@@ -1,0 +1,86 @@
+// How this worker is set up. Settings that are wrong do not take the place of the last good ones.
+
+/// GitHub CLI sign-in and limits.
+config "GitHub" metadata { ui_form: "github" } {
+  /// Persistent PR webhook monitoring. Disabled by default; activation requires restart.
+  webhooks: WebhookConfig = {},
+  /// Where the pictures and videos of pull requests are kept once read.
+  media: MediaConfig = {},
+  /// Path to the `gh` binary. Empty = resolve `gh` on PATH.
+  gh_executable: String = "",
+  /// GitHub token set as GH_TOKEN on every child gh process: a `secret://NAME` or `env://NAME` reference resolved through the secrets worker and re-read when it changes (this worker must be among its consumers), or the token itself. Empty = the child inherits the worker's environment (ambient `gh auth login` state or an already-exported GH_TOKEN).
+  token: String = "",
+  /// Other hosts that a call may name, as in `ghe.example.com/owner/name`: each as gh takes it, with its port when it has one. Empty = a call names `owner/name` only, on the host gh itself uses (github.com, or `GH_HOST` of the worker's environment). gh sends its enterprise token (`GH_ENTERPRISE_TOKEN`) to every host listed here.
+  allowed_hosts: String[] = [],
+  /// Timeout applied when a call does not pass `timeout_ms`, in ms.
+  default_timeout_ms: U64 = 30000,
+  /// Upper clamp for any per-call `timeout_ms`, in ms.
+  max_timeout_ms: U64 = 120000,
+  /// Per-stream (stdout/stderr) capture cap in bytes; output beyond it is dropped and flagged `stdout_truncated` / `stderr_truncated`.
+  max_output_bytes: U64 = 1048576,
+}
+/// The disk cache of `github::pr::artifact-media`.
+type MediaConfig = {
+  /// A folder of its own (./data/github-media by default): the worker keeps it readable by its user alone and deletes files in it.
+  path: String?,
+  /// The most it holds, in MB (200 by default, and at most). The files read longest ago leave first.
+  max_mb: U64?,
+  ..
+}
+type WebhookConfig = {
+  /// Default delivery policy; an observer of github::pr::on-event can override it with its `notifications` arg. Hot-reloaded.
+  notifications: NotificationPolicy?,
+  /// Opt in only after configuring the durable queue and public HTTP listener. False by default.
+  enabled: Bool?,
+  /// Private, persistent directory; not a shared/network filesystem (./data/github-webhooks/store.sqlite3 by default).
+  storage_path: String?,
+  /// `webhooks` by default.
+  tunnel_id: String?,
+  /// `github-webhooks` by default.
+  queue: String?,
+  /// 1048576 by default.
+  max_body_bytes: U64?,
+  /// 10000 by default.
+  max_pending: U64?,
+  /// Longest watch lifetime in days (1..=30, 30 by default); new watches must expire within it. Capped at 30 because every watch holds a tunnel lease and tunnel accepts leases of at most 30 days. Hot-reloaded.
+  max_watch_days: WatchDays?,
+  /// Minutes a watch may stay without any github::pr::on-event observer before it is stopped (0..=1440, 60 by default). One-shot agent observers are disposed right after they fire, and the agent observes again at the end of the turn, so keep this longer than a turn. 0 stops immediately. Hot-reloaded.
+  orphan_grace_minutes: GraceMinutes?,
+}
+type WatchDays = Int where it >= 1 && it <= 30
+type GraceMinutes = Int where it >= 0 && it <= 1440
+
+/// The settings of the webhooks, each with its value.
+type Hooks = {
+  enabled: Bool, storage_path: String, tunnel_id: String, queue: String, max_body_bytes: Int, max_pending: Int,
+  max_watch_days: Int, orphan_grace_minutes: Int, notifications: Policy,
+}
+fn hooks(): Hooks = hooks_of(settings().webhooks)
+fn hooks_of(w: WebhookConfig): Hooks = {
+  enabled: w.enabled.or(false),
+  storage_path: w.storage_path.or("./data/github-webhooks/store.sqlite3"),
+  tunnel_id: w.tunnel_id.or("webhooks"),
+  queue: w.queue.or("github-webhooks"),
+  max_body_bytes: w.max_body_bytes.map(n => int(n)).or(1048576),
+  max_pending: w.max_pending.map(n => int(n)).or(10000),
+  max_watch_days: w.max_watch_days.map(n => int(n)).or(30),
+  orphan_grace_minutes: w.orphan_grace_minutes.map(n => int(n)).or(60),
+  notifications: w.notifications.map(p => policy_of(p)).or(policy_of(NotificationPolicy {})),
+}
+
+/// The last settings that were good.
+resource Good = memory<Config>() aside
+fn settings(): Config {
+  const why = bad_policy(hooks_of(config.webhooks).notifications) ?> { Some(w) => w, None => { Good.set("", config); return config } }
+  return Good.get("") ?> {
+    Some(before) => before
+    None => { log.error("config-change: fetch failed; keeping previous config", { error: why }); Config { ..config, webhooks: {} } }
+  }
+}
+/// Called at the start. An entry that is no host lets nothing in; to refuse the whole configuration for it would run gh with
+/// the defaults, and so maybe with another sign-in.
+fn check_hosts() {
+  if !settings().allowed_hosts.all(h => is_host(h)) {
+    log.warn("allowed_hosts of the configuration has an entry that is not a host, like ghe.example.com or ghe.example.com:8443: that entry allows nothing")
+  }
+}

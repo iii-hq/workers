@@ -1,0 +1,262 @@
+// What others do with a run that is there.
+
+enum Refusal { Refused { why: String } says "${why}" }
+fn refuse(why: String): Refusal = Refused { why }
+
+/// Cancel a workflow run, cascading harness::stop to each live node session.
+export fn stop(run_id: String): { stopping: Bool } {
+  using t = turn("run ${run_id}") then t.give()
+  let r = get_run(run_id)? ?> { Some(r) => r, None => { return { stopping: false } } }
+  if r.status.is_over() { return { stopping: false } }
+  r.abort = true
+  r.updated_at = now()
+  put_run(r)?
+  enqueue(run_id, r.step + 1, false)?
+  stop_sessions(r)
+  return { stopping: true }
+}
+
+/// A run that a person can still change.
+fn open_run(function_id: String, run_id: String): Run throws Trouble | Refusal {
+  const r = get_run(run_id)? ?> { Some(r) => r, None => throw refuse("${function_id}: no run '${run_id}'") }
+  if r.status.is_over() { throw refuse("${function_id}: run '${run_id}' has finished (${name_of(r.status)})") }
+  if r.abort { throw refuse("${function_id}: run '${run_id}' is stopping") }
+  return r
+}
+type Paused = { run_id: String, paused: Bool }
+fn set_paused(function_id: String, run_id: String, paused: Bool): Paused throws Trouble | Refusal {
+  using t = turn("run ${run_id}") then t.give()
+  let r = open_run(function_id, run_id)?
+  if r.paused == paused { return Paused { run_id, paused } }
+  r.paused = paused
+  r.updated_at = now()
+  put_run(r)?
+  if !paused {
+    go_on(r)
+    return Paused { run_id, paused }
+  }
+  // What the sweep wants to start again waits now, so nobody else would stop its old session.
+  for e in r.nodes.entries().filter(e => e.value.state == NodeState.Pending && !r.is_reserved(e.key)) { e.value.session_id ?> { Some(s) => { stop_session(s) }, None => {} } }
+  return Paused { run_id, paused }
+}
+/// Pause a workflow run: no new node starts until workflow::resume; running nodes finish and settle. Returns {run_id, paused}.
+export fn pause(run_id: String): Paused = set_paused("workflow::pause", run_id, true)?
+/// Resume a paused workflow run: its ready nodes start again.
+export fn resume(run_id: String): Paused = set_paused("workflow::resume", run_id, false)?
+
+type Found = { uids: String[], why: String? }
+/// The uids that `name` means in a run, or why none of them can be skipped.
+fn named_uids(g: Graph, r: Run, name: String): Found {
+  const unknown = Found { uids: [], why: "run '${r.run_id}' has no node '${name}'" }
+  const u = uid_of(name)
+  if g.node(name.base_id()) == None || u.id != name.base_id() { return unknown }
+  const bare = name == u.id
+  if !g.is_fanout(u.id) {
+    const uid = if bare { r.last_uid(u.id) } else { pass_uid(u.id, u.pass) }
+    if u.copy != None || u.pass > 0 && !r.nodes.has(uid) { return unknown }
+    return r.unless_ended(uid)
+  }
+  const groups = g.groups_of(r, u.id)
+  const group = if bare { groups.last().or(u.id) } else { pass_uid(u.id, u.pass) }
+  if !groups.contains(group) { return unknown }
+  if u.copy != None {
+    const uid = copy_uid(group, u.copy)
+    return if r.copy_uids(group).contains(uid) { r.unless_ended(uid) } else { unknown }
+  }
+  // It has a checkpoint of its own when it was skipped or could not start.
+  if r.copies(group) == None || r.nodes.has(group) { return r.unless_ended(group) }
+  const open = r.copy_uids(group).filter(uid => !r.state_of(uid).map(s => s.has_ended()).or(false))
+  return if open.is_empty() { Found { uids: [], why: "fanout '${group}' has no unfinished copy" } } else { Found { uids: open } }
+}
+fn unless_ended(r: Run, uid: String): Found = r.state_of(uid).filter(s => s.has_ended()) ?> {
+  Some(s) => Found { uids: [], why: "node '${uid}' has already finished (${name_of(s)})" }
+  None => Found { uids: [uid] }
+}
+type Skipped = {
+  run_id: String,
+  /// The node uids settled as skipped.
+  skipped: String[],
+}
+/// Skip one node of a running workflow run: stops its session and settles it as skipped whatever its on_error, so its readers get null. Skipping a fanout copy also skips that item's copies in the fanouts that follow its fanout. `node` is a node id, a fanout copy '<id>#<i>' (a bare fanout id skips every unfinished copy), a loop pass '<id>#it<k>' (a bare id is the last pass) or a copy in a pass '<id>#it<k>#<i>'. Returns {run_id, skipped}.
+export fn skip(
+  run_id: String,
+  /// A node id (its last loop pass; every unfinished copy of an expanded fanout), a fanout copy `<id>#<i>`, a loop pass `<id>#it<k>`, or a fanout copy in a pass `<id>#it<k>#<i>`. For a fanout in a loop, `<id>#it<k>` is that pass's fanout.
+  node: String,
+): Skipped {
+  using t = turn("run ${run_id}") then t.give()
+  let r = open_run("workflow::skip", run_id)?
+  const g = graph(get_definition(run_id)? ?> { Some(d) => d, None => throw refuse("workflow::skip: run '${run_id}' has no definition") })
+  const found = g.named_uids(r, node)
+  if found.why != None { throw refuse("workflow::skip: ${found.why.or("")}") }
+  const sessions = g.skip_all(mut r, found.uids)
+  r.updated_at = now()
+  // Written first: what the stopped turn still says then finds a node that is over.
+  put_run(r)?
+  for s in sessions { stop_session(s) }
+  go_on(r)
+  return Skipped { run_id, skipped: found.uids }
+}
+/// Gives the sessions to stop. Session and times stay, so that the next writing counts what was used.
+fn skip_all(g: Graph, mut r: Run, uids: String[]): String[] {
+  let sessions: String[] = []
+  for uid in uids {
+    if uid_of(uid).copy == None && g.is_fanout(uid.base_id()) { r.fanout_src.set(uid, []) }
+    r.start_waiting(uid)
+    const c = r.checkpoint(uid).or(pending())
+    if c.is_live() { sessions = sessions.concat(as_list(c.session_id)) }
+    r.nodes.set(uid, Checkpoint { ..c, state: NodeState.Skipped, manual_skip: true, result_ref: None, result_error: None, submitted: false, retry_at: None, send_failed_at: None })
+  }
+  return sessions
+}
+
+/// Raise a limit a person set: the max_total_tokens and/or max_cost_usd of an objective's budget (the `objective` of workflow::start, shared by every run that names it), each at least the current limit and only on a limit the objective has; or its max_parallel, up or down. Returns its budget: limits, used, reserved, remaining. Call it only with their word, when the person asked for more; where the approval worker runs, it holds your call for their approval.
+export fn objective_raise as "objective::raise"(
+  /// The `objective` its runs named in `workflow::start`.
+  objective: String,
+  /// The new token limit, at least the current one.
+  max_total_tokens: Natural?,
+  /// The new US dollar limit, at least the current one.
+  max_cost_usd: Float?,
+  /// The new limit of model calls in flight at once, up or down, at least 1; also on an objective created without one.
+  max_parallel: Workers?,
+): BudgetStatus {
+  const own = "workflow::objective::raise"
+  if !is_objective(objective) { throw refuse("${own}: ${bad_objective(objective)}") }
+  if max_total_tokens == None && max_cost_usd == None && max_parallel == None { throw refuse("${own}: give max_total_tokens, max_cost_usd or max_parallel") }
+  const args: Json = { id: objective_ledger(objective), max_total_tokens: Some(max_total_tokens), max_cost_usd: Some(max_cost_usd), max_parallel }
+  const ledger = harness("harness::budget::raise", args) ?> { Ok(v) => v, Err(e) => throw refuse("${own}: objective `${objective}`: ${e.message}") }
+  if ledger == null { throw refuse("${own}: no objective `${objective}`: the first workflow::start that names it with a limit creates it") }
+  const l = ledger.read<Ledger>() ?> { Some(l) => l, None => throw refuse("${own}: objective `${objective}`: ${ledger.misread<Ledger>().or("")}") }
+  return budget_status(RunBudget { objective }, l)
+}
+type Natural = Int where it >= 0
+
+type ListedRun = {
+  run_id: String,
+  status: RunStatus,
+  /// The run's display title, when it has one.
+  title: String?,
+  created_at: Int,
+  updated_at: Int,
+}
+type RunOrder = { at: Int, id: String }
+type RunList = {
+  /// Newest `created_at` first.
+  runs: ListedRun[],
+}
+/// List the workflow runs started from `caller_session_id` or any session in its tree (sub-agents included), newest first: {runs: [{run_id, status, title?, created_at, updated_at}]}. An agent's call lists its own session's runs. Inspect one with workflow::status.
+export fn list(
+  /// The session whose runs are listed; the stamp hook overwrites it with an agent caller's own session.
+  caller_session_id: String,
+  ..
+): RunList {
+  check_gate("workflow::list")?
+  const sessions = tree_of(caller_session_id).concat([caller_session_id])
+  const found = all_runs()?.filter(r => r.caller_session_id.map(s => sessions.contains(s)).or(false))
+  return RunList { runs: found.sorted_by(r => RunOrder { at: r.created_at, id: r.run_id }).reverse().map(r => ListedRun { run_id: r.run_id, status: r.status, title: r.title, created_at: r.created_at, updated_at: r.updated_at }) }
+}
+
+/// Internal: on a harness::on-turn-completed event, advance the owning run with a tick. Best-effort latency optimization; the cron sweep is the durable backstop. Not called directly.
+export fn advance(session_id: String = "", ..): { advanced: Bool } metadata { internal: true } {
+  const r = run_with(session_id)?.filter(r => !r.status.is_over()) ?> { Some(r) => r, None => { return { advanced: false } } }
+  enqueue(r.run_id, r.step + 1, true)?
+  return { advanced: true }
+}
+fn is_node_session(session_id: String): Bool = session_id.starts_with("wf_")
+fn run_with(session_id: String): Run? throws Trouble {
+  if !is_node_session(session_id) { return None }
+  const run_id = run_of_session(session_id)? ?> { Some(id) => id, None => { return None } }
+  return get_run(run_id)?
+}
+
+/// How long an ended run stays.
+const KEPT_MS = 86400000
+/// Internal cron sweep: reconcile AwaitingNodes runs and time out nodes past their deadline. Not called directly.
+export fn sweep(
+  /// The expression that fired.
+  expression: String?,
+  /// RFC 3339, UTC.
+  scheduled_time: String?,
+  ..
+): { ok: Bool, /// Number of runs touched (reconciled and/or timed out) this sweep.
+  swept: Int } metadata { internal: true } {
+  const all = all_runs()?
+  const at = now()
+  let swept = 0
+  const open = all.filter(r => !r.status.is_over())
+  const holds = if open.any(r => r.nodes.values().any(c => c.state == NodeState.Running)) { all_holds(patience()) } else { None }
+  for r in open {
+    sweep_run(r.run_id, holds) ?> {
+      Ok(touched) => { if touched { swept += 1 } }
+      Err(e) => log.warn("sweep: run failed; skipping", { run_id: r.run_id, error: e.message })
+    }
+  }
+  for r in all.filter(r => r.status.is_over() && r.updated_at < at - KEPT_MS) {
+    collect(r) ?> {
+      Ok(u) => { swept += 1 }
+      Err(e) => log.warn("sweep: GC delete failed", { run_id: r.run_id, error: e.message })
+    }
+  }
+  return { ok: true, swept }
+}
+/// The ledger first: when it can't be deleted, the key stays with its run.
+fn collect(r: Run): Unit throws Trouble {
+  if r.budget != None { delete_ledger(r)? }
+  r.idem_key ?> { Some(key) => { free_key(key, r.run_id)? }, None => {} }
+  delete_run(r)?
+}
+/// Only while it names this run: a later start may have given it to another one.
+fn free_key(key: String, run_id: String): Unit throws Trouble {
+  using t = turn("keys") then t.give()
+  if stored_text(KEYS, key, "idem value")? == Some(run_id) { forget(KEYS, key)? }
+}
+/// False when there is nothing to do with it any more.
+fn sweep_run(run_id: String, holds: Map<String, PendingCall[]>?): Bool throws Trouble {
+  using t = turn("run ${run_id}") then t.give()
+  let r = get_run(run_id)? ?> { Some(r) => r, None => { return false } }
+  if r.status.is_over() { return false }
+  const g = graph(get_definition(run_id)? ?> { Some(d) => d, None => { return false } })
+  g.reconcile(mut r)?
+  // This also fails a node that is done and has no result.
+  done_results(mut r)?
+  const at = now()
+  const ended_before = r.nodes.values().any(c => c.state.has_ended() && c.finished_at == None)
+  const over = g.time_out(mut r, holds, at)
+  r.settle_ended(at)
+  if over.any || ended_before { r.updated_at = max(r.updated_at, at) }
+  put_run(r)?
+  // Written first: a stop cancels the turn, and with it a node that is still stored as running.
+  for s in over.sessions { stop_session(s) }
+  go_on(r)
+  return true
+}
+type TimedOut = { any: Bool, sessions: String[] }
+fn time_out(g: Graph, mut r: Run, holds: Map<String, PendingCall[]>?, at: Int): TimedOut {
+  let any = false
+  let sessions: String[] = []
+  for uid in r.nodes.keys() {
+    const before = r.checkpoint(uid).or(pending())
+    const c = before.with_hold(holds.then(h => before.session_id.then(s => h.earliest(s))), at)
+    const session = as_list(c.session_id)
+    const next = c.at_sweep(time_allowed(g.def, uid), tries_allowed(g.def, uid), at)
+    if next != AtSweep.Wait { any = true }
+    const after = next ?> {
+      Wait => c
+      Again { attempt } => {
+        // The next step stops the old session, but in a paused run that is a while.
+        if r.paused { sessions = sessions.concat(session) }
+        c.to_start_again(attempt)
+      }
+      GiveUp => {
+        for s in session { stop_session(s) }
+        Checkpoint { ..c, state: NodeState.Failed, result_error: "node_timeout" }
+      }
+      Settle => {
+        sessions = sessions.concat(session)
+        Checkpoint { ..c, state: NodeState.Done, result_ref: result_key(r.run_id, uid) }
+      }
+    }
+    r.nodes.set(uid, after)
+  }
+  return TimedOut { any, sessions }
+}

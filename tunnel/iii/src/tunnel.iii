@@ -1,0 +1,135 @@
+// What others call, and what runs by itself.
+
+fn start() {
+  if args().any(a => a == "--config" || a.starts_with("--config=") || a == "--local-config") { throw Unfit { why: "this worker reads no file with settings: set the entry `tunnel` of the configuration worker" } }
+  const c = stored()
+  adopt_legacy(c.state_path)
+  InForce.set("", c)
+  load_leases()
+  for id in targets_of(c).keys() { Tunnels.set(id, new_tunnel(id)) }
+  reconcile()
+  tick() with { wait: false }
+}
+/// The leases stay for the next start.
+fn stop() {
+  using t = turn("tunnels") then t.give()
+  Over.set("", true)
+  for id in Tunnels.keys() { end_session(id); tell(id, Stopped, None) }
+}
+resource Over = memory<Bool>() aside
+fn tick() {
+  while Over.get("") == None {
+    sleep(50)
+    round()
+  }
+}
+fn round() {
+  using t = turn("tunnels") then t.give()
+  if Over.get("") != None { return }
+  expire()
+  reconcile()
+}
+
+/// Acquire or extend an expiring durable lease for an operator-authorized local target; returns immediately, possibly starting
+export fn acquire(
+  /// Stable opaque consumer identity; not a credential.
+  consumer_id: String,
+  tunnel_id: String = "webhooks",
+  /// Absolute lease expiry in RFC3339, strictly in the future.
+  expires_at: Moment,
+): { lease_id: String, tunnel_id: String, status: Status, public_url: String??, generation: String, error: String?? } throws TunnelError {
+  using t = turn("tunnels") then t.give()
+  expire()
+  const lease_id = take_lease(consumer_id, tunnel_id, expires_at) ?> { Ok(id) => id, Err(e) => { reconcile(); throw e } }
+  reconcile()
+  const s = shown(tunnel_id)?
+  return { lease_id, tunnel_id: s.tunnel_id, status: s.status, public_url: s.public_url, generation: s.generation, error: s.error }
+}
+/// Release one lease idempotently; the last lease stops and reaps the tunnel child
+export fn release(lease_id: String): { released: Bool } throws TunnelError {
+  using t = turn("tunnels") then t.give()
+  expire()
+  const released = give_lease(lease_id) ?> { Ok(r) => r, Err(e) => { reconcile(); throw e } }
+  reconcile()
+  return { released }
+}
+/// Read the latest tunnel generation, connection state, public URL and non-secret leases
+export fn status(tunnel_id: String = "webhooks"): {
+  tunnel_id: String, status: Status, public_url: String??, generation: String, error: String??,
+  leases: Lease[],
+  /// Omitted for cloudflared, so its JSON is what older versions sent.
+  provider: Provider?,
+  /// Whether the operator-provided cloudflared is usable, and where to get it.
+  prerequisites: { cloudflared: CloudflaredCheck }?,
+} throws TunnelError {
+  using t = turn("tunnels") then t.give()
+  expire()
+  reconcile()
+  const s = shown(tunnel_id)?
+  const open = provider() == Opentunnel
+  return {
+    tunnel_id: s.tunnel_id, status: s.status, public_url: s.public_url, generation: s.generation, error: s.error,
+    leases: leases().filter(l => l.tunnel_id == tunnel_id), provider: if open { Some(Opentunnel) } else { None },
+    prerequisites: if open { None } else { Some({ cloudflared: check_cloudflared() }) },
+  }
+}
+fn shown(id: String): Snapshot throws TunnelError = Tunnels.get(id) ?> { Some(t) => t.shown, None => throw no("unknown tunnel_id") }
+
+fn test_start(more: Json) {
+  InForce.set("", config_in(more)?)
+  load_leases()
+  Tunnels.set("webhooks", new_tunnel("webhooks"))
+}
+fn in_seconds(n: Int): Moment = Moment(moment(now() + n * 1000))
+test "one lease for a consumer, and never a shorter one" {
+  test_start({ max_leases: 2 })
+  const late = in_seconds(100)
+  const a = acquire("github:o.r", expires_at: late)
+  const b = acquire("github:o.r", expires_at: in_seconds(10))
+  expect a.lease_id == b.lease_id && leases()[0].expires_at.time() == late.time()
+  acquire("other", expires_at: in_seconds(10))
+  expect acquire("third", expires_at: in_seconds(10)) throws NoLease
+  expect acquire("a b", expires_at: in_seconds(10)) throws NoLease
+  expect acquire("a", tunnel_id: "mesh", expires_at: in_seconds(10)) throws NoLease
+  expect acquire("a", expires_at: in_seconds(-1)) throws NoLease
+  expect acquire("a", expires_at: in_seconds(2592001)) throws NoLease
+  // They are there after a start, until they are over.
+  load_leases()
+  expect leases().len() == 2
+  sleep(11000)
+  round()
+  expect leases().map(l => l.consumer_id) == ["github:o.r"]
+  expect release(a.lease_id).released && !release(a.lease_id).released
+  expect status().status == Stopped && status().leases.is_empty()
+}
+test "it tries again, slower each time, and then once in a while" {
+  test_start({ max_retries: 1, retry_initial_ms: 100, retry_max_ms: 1000, failed_cooldown_ms: 5000 })
+  const first = acquire("a", expires_at: in_seconds(1000))
+  expect first.status == Reconnecting
+  sleep(110)
+  const second = status()
+  expect second.status == Failed && second.generation != first.generation
+  sleep(1000)
+  expect status().generation == second.generation
+  sleep(4000)
+  expect status().generation != second.generation
+}
+test "ready needs an address and a connection" {
+  test_start({ startup_timeout_ms: 1000 })
+  acquire("a", expires_at: in_seconds(1000))
+  change("webhooks", t => Tunnel { ..t, open: true, retry_at: None, deadline: Some(uptime() + 1000), attempts: 1 })
+  const g = shown("webhooks")?.generation
+  take_signal("webhooks", g, Url { url: "https://a.trycloudflare.com" })
+  take_signal("webhooks", "older", Connected)
+  expect shown("webhooks")?.status == Reconnecting
+  take_signal("webhooks", g, Connected)
+  expect shown("webhooks")?.public_url == Some(Some("https://a.trycloudflare.com"))
+  take_signal("webhooks", g, Disconnected)
+  expect shown("webhooks")?.public_url == Some(None)
+  // Saying it again does not give it more time.
+  sleep(900)
+  take_signal("webhooks", g, Disconnected)
+  sleep(150)
+  round()
+  expect shown("webhooks")?.error == Some(Some("opentunnel startup/reconnect timeout"))
+}

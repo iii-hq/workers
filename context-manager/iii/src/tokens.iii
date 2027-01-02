@@ -1,0 +1,68 @@
+// What a text or a message costs, without a tokenizer: a quarter of the bytes of its JSON, with an allowance for what is
+// billed otherwise.
+
+const IMAGE_TOKENS = 4096
+/// An encrypted reasoning envelope bills about its reasoning tokens: 18 to 29 bytes a token were measured. 16 overcounts.
+const ENVELOPE_BYTES_PER_TOKEN = 16
+
+fn share_up(n: Int, by: Int): Int = (n + by - 1) / by
+fn less(a: Int, b: Int): Int = max(0, a - b)
+
+fn text_tokens(text: String): Int = text.len() / 4
+fn function_tokens(f: AgentFunction): Int {
+  const j: Json = f
+  return j.bytes() / 4
+}
+fn message_tokens(m: Message): Int {
+  const sealed = m.content.map(b => envelope_bytes(b)).sum()
+  // Providers see no `details`, except that a call was denied.
+  const details: Json?? = if m.role == FunctionResult && !is_denied(m.details) { no_details() } else { m.details }
+  const j: Json = Message { ..m, details, content: m.content.map(b => weighed(b)) }
+  return j.bytes() / 4 + images_in(m.content) * IMAGE_TOKENS + share_up(sealed, ENVELOPE_BYTES_PER_TOKEN)
+}
+fn weighed(b: ContentBlock): ContentBlock throws Never = b ?> {
+  Thinking { text, signature } if is_envelope(signature) => Thinking { text, signature: None }
+  _ => without_data(b)
+}
+fn without_data(b: ContentBlock): ContentBlock throws Never = b ?> {
+  Image { mime, attachment_id } => Image { mime, data: "", attachment_id }
+  Result { function_call_id, content, is_error } => Result { function_call_id, content: content.map(x => without_data(x)), is_error }
+  _ => b
+}
+fn images_in(blocks: ContentBlock[]): Int throws Never = blocks.map(b => b ?> { Image { mime } => 1, Result { content } => images_in(content), _ => 0 }).sum()
+fn is_envelope(signature: String?): Bool = signature.filter(s => s.trim_start().starts_with("{")).then(s => whole_json(s)).then(j => j.get("type")) == Some("reasoning")
+fn envelope_bytes(b: ContentBlock): Int = b ?> { Thinking { signature } if is_envelope(signature) => signature.or("").len(), _ => 0 }
+
+/// Per-role token breakdown of the `messages` array.
+type ByRoleTokens = { user: Int, assistant: Int, function_result: Int, custom: Int }
+fn by_role(messages: Message[], sizes: Int[]): ByRoleTokens {
+  const of = messages.zip(sizes)
+  return {
+    user: of.filter(p => p.left.role == User).map(p => p.right).sum(),
+    assistant: of.filter(p => p.left.role == Assistant).map(p => p.right).sum(),
+    function_result: of.filter(p => p.left.role == FunctionResult).map(p => p.right).sum(),
+    custom: of.filter(p => p.left.role == Custom).map(p => p.right).sum(),
+  }
+}
+/// Which estimator produced the count.
+enum EstimatorName { Tokenizer "tokenizer", Heuristic "heuristic" }
+
+test "what is not text has its own price" {
+  const image = Image { mime: "image/png", data: "A".repeat(100000), attachment_id: None }
+  const seen = message_tokens({ role: User, content: [image, Result { function_call_id: "c", content: [image], is_error: None }], timestamp: 1 })
+  expect seen >= 2 * IMAGE_TOKENS && seen < 2 * IMAGE_TOKENS + 100
+  const plain = says(FunctionResult, "x")
+  const fat = Message { ..plain, details: Some(Some({ big: "y".repeat(5000) })) }
+  const denied = Message { ..plain, details: Some(Some({ status: "denied", why: "y".repeat(400) })) }
+  expect message_tokens(fat) == message_tokens(Message { ..plain, details: no_details() })
+  expect message_tokens(denied) > message_tokens(fat) + 90
+  const envelope = "{\"type\":\"reasoning\",\"x\":\"${"z".repeat(1600)}\"}"
+  const sealed = Message { ..plain, content: [Thinking { text: "", signature: Some(envelope) }] }
+  const other = Message { ..plain, content: [Thinking { text: "", signature: Some("z".repeat(1600)) }] }
+  expect message_tokens(sealed) < 150 && message_tokens(other) > 400
+}
+test "the text that is measured is that of the original" {
+  const sent: Json = { role: "function_result", timestamp: 1, function_id: "a::b", function_call_id: "c", extra: 1, content: [{ type: "function_call", id: "x", function_id: "f" }] }
+  const j: Json = sent.read<AgentMessage>().map(m => read_in(m))
+  expect j.text() == "{\"role\":\"function_result\",\"function_call_id\":\"c\",\"function_id\":\"a::b\",\"content\":[{\"type\":\"function_call\",\"id\":\"x\",\"function_id\":\"f\",\"arguments\":null}],\"details\":null,\"is_error\":false,\"timestamp\":1}"
+}

@@ -1,0 +1,41 @@
+// The search of GitHub.
+
+fn search_args(kind: String, fields: String, query: String, limit: U32?): String[] =
+  // After `--` nothing is a flag: a query may start with a negative qualifier, such as `-label:bug`.
+  ["search", kind, "--json", fields].concat(opt_count("--limit", limit)).concat(["--", query])
+
+/// Search GitHub for repositories matching a query. GitHub search syntax (e.g. "language:rust stars:>100 topic:cli").
+export fn search_repos as "search::repos"(
+  /// Maximum number of results (gh default: 30).
+  limit: U32?,
+  /// Search query (GitHub search syntax, qualifiers included).
+  query: String,
+  ..
+): ValueResponse metadata { title: "Search repositories on GitHub" } throws GhError = value_from("search::repos", search_args("repos", "fullName,description,url,visibility,isArchived,isFork,stargazersCount,forksCount,language,updatedAt", query, limit))
+
+/// Search issues across GitHub repositories. Use qualifiers like "repo:o/r is:open label:bug".
+export fn search_issues as "search::issues"(
+  /// Maximum number of results (gh default: 30).
+  limit: U32?,
+  /// Search query (GitHub search syntax, qualifiers included).
+  query: String,
+  ..
+): ValueResponse metadata { title: "Search issues on GitHub" } throws GhError = value_from("search::issues", search_args("issues", "number,title,state,url,repository,author,labels,commentsCount,createdAt,updatedAt", query, limit))
+
+/// Search pull requests across GitHub repositories. Use qualifiers like "repo:o/r is:open review:required".
+export fn search_prs as "search::prs"(
+  /// Maximum number of results (gh default: 30).
+  limit: U32?,
+  /// Search query (GitHub search syntax, qualifiers included).
+  query: String,
+  ..
+): ValueResponse metadata { title: "Search pull requests on GitHub" } throws GhError = value_from("search::prs", search_args("prs", "number,title,state,url,repository,author,labels,commentsCount,createdAt,updatedAt,isDraft", query, limit))
+
+/// Search code across GitHub repositories for a string or symbol. Use qualifiers like "repo:o/r language:rust symbol".
+export fn search_code as "search::code"(
+  /// Maximum number of results (gh default: 30).
+  limit: U32?,
+  /// Search query (GitHub search syntax, qualifiers included).
+  query: String,
+  ..
+): ValueResponse metadata { title: "Search code on GitHub" } throws GhError = value_from("search::code", search_args("code", "path,repository,sha,url,textMatches", query, limit))

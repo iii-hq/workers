@@ -1,0 +1,21 @@
+// A text from outside as JSON. `json()` of the language also takes what only starts like it, and then the call stops where
+// somebody looks into it.
+
+fn json_of(text: String): Json? = if is_json(text) { text.json() } else { None }
+/// Each text becomes \x01 and each other value \x02, which stand nowhere in JSON, and then each list and object of such marks
+/// becomes one, from the inside out. In the end one mark is left.
+fn is_json(text: String): Bool {
+  if text.matches(r"[\x01\x02]") { return false }
+  const texts = text.replace_match(r"\x22(?:[^\x22\\\x00-\x1f]|\\(?:[\x22\\/bfnrt]|u[0-9a-fA-F]{4}))*\x22", "\u{1}")
+  let t = texts.replace_match(r"[^\x01\x02\[\]{}:,\s]+", w => if w.text.matches(r"^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$") { "\u{2}" } else { w.text }).replace_match(r"[ \t\r\n]+", "")
+  while true {
+    const next = t.replace_match(r"\{(?:\x01:[\x01\x02](?:,\x01:[\x01\x02])*)?\}|\[(?:[\x01\x02](?:,[\x01\x02])*)?\]", "\u{2}")
+    if next == t { return t == "\u{1}" || t == "\u{2}" }
+    t = next
+  }
+}
+
+test "what is JSON" {
+  for t in ["{}", "[]", " {\"a\": [1, -2.5e3, {\"b\\\"\": null}], \"v\": \"\\u00e9 }\"} ", "1", "\"s\"", "true"] { expect is_json(t) }
+  for t in ["", "<html>", "{a:1}", "[1,]", "{\"a\"}", "{\"a\":1 2}", "[1}", "\"a", "{} {}", "01", "v", "s", "tru", "[s]"] { expect !is_json(t) }
+}

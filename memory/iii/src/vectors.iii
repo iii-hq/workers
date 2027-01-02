@@ -1,0 +1,135 @@
+// What the memories mean, as numbers: a file beside the log that can be made again, and the comparison.
+
+const SIDECAR = "vectors.jsonl"
+type Vector = { model: String, v: Float[] }
+resource Vectors = groups<Vector>() aside
+/// A line of the file is of words that no live memory has any more.
+resource Outdated = memory<Bool>() aside
+/// A rewrite is on its way.
+resource Sweeping = memory<Bool>() aside
+
+/// `text` is what was embedded: the vector counts while the memory still has this text.
+type VectorLine = { id: String, model: String, text: String, v: Float[], .. }
+type VectorFile = { lines: VectorLine[], count: Int, outdated: Bool }
+
+fn read_sidecar(bank: String, memories: Map<String, Memory>): VectorFile throws FileError {
+  const text = folder_of(bank).at(SIDECAR).read_text() ?> { Ok(s) => s, Err(NoFile { path }) => "", Err(e) => throw e }
+  let kept: Map<String, VectorLine> = map()
+  let count = 0
+  let outdated = false
+  for line in text.split("\n") {
+    if line.trim() == "" { continue }
+    count += 1
+    const r = json_in(line).then(j => j.read<VectorLine>()).filter(x => memories.get(x.id).map(m => m.is_live() && m.text == x.text).or(false))
+    r ?> { Some(x) => kept.set(x.id, x), None => { outdated = true } }
+  }
+  return { lines: kept.values(), count, outdated }
+}
+fn vector_line(l: VectorLine): String {
+  const j: Json = l
+  return j.text() + "\n"
+}
+fn write_sidecar(bank: String, lines: VectorLine[]) throws FileError { folder_of(bank).at(SIDECAR).write_text(lines.map(l => vector_line(l)).join("")) }
+
+/// For the start of a bank. A file that can not be read costs new embeddings and no memory.
+fn read_vectors(bank: String, memories: Map<String, Memory>): VectorLine[] throws MemoryError {
+  using t = turn("vectors ${bank}") then t.give()
+  const f = read_sidecar(bank, memories) ?> { Ok(x) => x, Err(e) => throw Storage { why: e.message } }
+  // Embeddings of the same text again only take room. They go once they are more than the others.
+  if f.outdated || f.count > 2 * f.lines.len() {
+    write_sidecar(bank, f.lines) ?> { Ok(_) => {}, Err(e) => { log.warn("vector sidecar compaction failed; it is tried again", { bank, error: e.message }); Outdated.set(bank, true) } }
+  }
+  return f.lines
+}
+fn take_vectors(bank: String, lines: VectorLine[]) { for l in lines { Vectors.set(bank, l.id, { model: l.model, v: l.v }) } }
+
+/// Who forgets a memory finds its words in no other file than the log of the bank. A run of changes is one rewrite, three
+/// seconds after the first one, and one that failed is tried again, each time later.
+fn sweep_vectors(bank: String) {
+  if Outdated.get(bank).is_none() || Sweeping.get(bank).is_some() { return }
+  Sweeping.set(bank, true)
+  spawn sweep_bank(bank)
+}
+fn sweep_bank(bank: String) {
+  let wait = 3000
+  while true {
+    let waited = 0
+    // A new change cuts the wait after a failure short.
+    while waited < wait && (waited == 0 || Outdated.get(bank) != Some(true) || wait == 3000) {
+      sleep(3000)
+      waited += 3000
+    }
+    if Banks.get(bank).is_none() || Outdated.get(bank).is_none() { break }
+    Outdated.delete(bank)
+    rewrite(bank) ?> {
+      Ok(_) => { wait = 3000 }
+      Err(e) => {
+        log.warn("vector sidecar compaction failed; it is tried again", { bank, error: e.message })
+        // False: the same failure, and no change since.
+        Outdated.set(bank, false)
+        wait = min(wait * 2, 300000)
+      }
+    }
+  }
+  Sweeping.delete(bank)
+}
+/// By the two files and not by what is in the process.
+fn rewrite(bank: String) throws MemoryError {
+  using t = turn("vectors ${bank}") then t.give()
+  if !folder_of(bank).at(SIDECAR).exists() { return }
+  const memories = replay(bank, false).memories
+  const f = read_sidecar(bank, memories) ?> { Ok(x) => x, Err(e) => throw Storage { why: e.message } }
+  stored(write_sidecar(bank, f.lines) ?> { Ok(_) => None, Err(e) => Some(e.message) })
+}
+
+/// False when the memory went, or got another text, while it was embedded.
+fn set_vector(bank: String, id: String, model: String, text: String, v: Float[]): Bool throws MemoryError {
+  using t = turn("vectors ${bank}") then t.give()
+  if !is_text_of(bank, id, text) { return false }
+  const line = vector_line({ id, model, text, v: v.map(x => x.round(9)) })
+  stored(folder_of(bank).at(SIDECAR).append(line.bytes()) ?> { Ok(_) => None, Err(e) => Some(e.message) })
+  if !is_text_of(bank, id, text) {
+    Outdated.set(bank, true)
+    sweep_vectors(bank)
+    return false
+  }
+  Vectors.set(bank, id, { model, v })
+  return true
+}
+fn is_text_of(bank: String, id: String, text: String): Bool = Banks.get(bank).is_some() && Memories.get(bank, id).map(m => m.is_live() && m.text == text).or(false)
+
+/// The live memories without a vector, or with one of another model than the one that the provider speaks of now. An empty
+/// `model`: it is not known yet, and any counts.
+fn unembedded(bank: String, limit: Int, model: String): Memory[] = live_memories(bank).filter(m => Vectors.get(bank, m.id) ?> { Some(v) => model != "" && v.model != model, None => true }).take(limit)
+type Coverage = { covered: Int, live: Int }
+fn vector_coverage(bank: String, model: String): Coverage = { covered: Vectors.list(bank).filter(v => model == "" || v.model == model).len(), live: live_memories(bank).len() }
+
+fn cosine(a: Float[], b: Float[]): Float {
+  if a.len() != b.len() || a.is_empty() { return 0.0 }
+  let dot = 0.0
+  let aa = 0.0
+  let bb = 0.0
+  for i in 0..a.len() {
+    dot += a[i] * b[i]
+    aa += a[i] * a[i]
+    bb += b[i] * b[i]
+  }
+  return if aa == 0.0 || bb == 0.0 { 0.0 } else { dot / (sqrt(aa) * sqrt(bb)) }
+}
+
+test "the words of a forgotten memory leave the file" {
+  ensure_bank("main")
+  const a = fact("the user likes tea")
+  commit_expected("main", a, None)
+  expect set_vector("main", a.id, "m", a.text, [0.1, 0.2]) && !set_vector("main", a.id, "m", "other", [0.1])
+  expect unembedded("main", 9, "m") == [] && unembedded("main", 9, "n").len() == 1
+  open_store()
+  expect Vectors.get("main", a.id) == Some(Vector { model: "m", v: [0.1, 0.2] })
+  commit_expected("main", Memory { ..a, invalid_at: Some(5), revision: 1 }, Some(a))
+  expect Vectors.len("main") == 0
+  sleep(4000)
+  expect folder_of("main").at(SIDECAR).read_text() == ""
+}
+test "how alike" {
+  expect (cosine([1.0, 0.0], [1.0, 1.0]) - 0.70710678).abs() < 0.000001 && cosine([1.0], [1.0, 2.0]) == 0.0
+}

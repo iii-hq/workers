@@ -1,0 +1,141 @@
+// Why there is no summary, in words that a caller can show.
+
+/// Why a summariser produced no summary, in words a caller can show.
+enum FailureKind {
+  /// The account's usage limit is reached (llm-router's `error_details.usage_limit`): waiting a moment does not help.
+  UsageLimit "usage_limit",
+  /// The provider is busy right now (`rate_limited` without a usage limit).
+  Busy_ "rate_limited",
+  /// The input did not fit: the provider refused it as larger than the model's window, or the history needs more summary calls, or more room than the window leaves. The only kind a larger window would fix.
+  InputTooLarge "input_too_large",
+  /// The summary took longer than its time budget, or the router's stream timed out.
+  Timeout "timeout",
+  /// No summariser: llm-router is absent, or no provider can serve it.
+  Unavailable "unavailable",
+  /// Anything else: an authentication problem, a transient provider error, an empty summary.
+  Other "other",
+}
+/// The usage window an account's limit belongs to (llm-router's `UsageWindow`).
+enum UsageWindow { FiveHour "five_hour", Week "week" }
+/// llm-router's `error_details` (D147), passed through from the router's error: what an error's kind alone does not say.
+type ErrorDetails = {
+  /// The account's usage limit is reached.
+  usage_limit: Bool,
+  /// Which limit was reached, when the provider said so.
+  window: UsageWindow?,
+  /// When that limit resets, in milliseconds since the epoch.
+  resets_at_ms: Whole?,
+}
+/// The cause of a failed summary: `context::compact`'s `overflow`, the assemble's `compaction.failure`, and the tail of a `context/overflow` error that follows a failed inline compaction.
+type Cause = {
+  kind: FailureKind,
+  /// What happened, in a sentence: the router's user-facing message when the router said why, else this worker's own.
+  message: String,
+  /// The router's `error_details`, when it sent them.
+  error_details: ErrorDetails?,
+}
+
+enum NoSummary {
+  /// Nobody serves `router::chat`.
+  NoRouter { why: String } says "summariser unavailable: ${why}"
+  Failed { failure: Cause } says "summariser failed: ${failure.message}"
+  /// The model refused it as larger than its window. Less of the history may still fit.
+  TooLarge { why: String } says "summariser failed: the request exceeds the model's context window: ${why}"
+  Blank says "summariser returned an empty summary"
+}
+fn failed(kind: FailureKind, message: String, error_details: ErrorDetails? = None): NoSummary = Failed { failure: { kind, message, error_details } }
+fn failure_of(e: NoSummary): Cause = e ?> {
+  NoRouter { why } => { kind: Unavailable, message: "the summariser is unavailable: ${why}" }
+  Failed { failure } => failure
+  TooLarge { why: _ } => { kind: InputTooLarge, message: "the conversation is too large for the model to summarise" }
+  Blank => { kind: Other, message: "the summariser returned an empty summary" }
+}
+
+/// Field by field, so that one which can not be read never costs the others.
+fn details_in(j: Json?): ErrorDetails? = j.filter(x => x ?> { Object(_) => true, _ => false }).map(x => {
+  usage_limit: x.get("usage_limit") == Some(true), window: x.get("window").then(w => w.read<UsageWindow>()), resets_at_ms: x.get("resets_at_ms").then(n => n.read<Whole>()),
+})
+fn word(j: Json?, field: String): String? = j.then(x => x.get(field)).then(x => x.string())
+fn filled(text: String?): String? = text.filter(t => t.trim() != "")
+
+const TOO_LARGE = "router/context_overflow"
+
+/// What `router::chat` answers when it refuses: `{ code, kind, message, error_details }`.
+fn refused(error: Json?): NoSummary {
+  const e = error ?> { Some(j) => j, None => { return failed(Other, "unknown router error") } }
+  const code = word(e, "code").or("")
+  const kind = word(e, "kind").or("")
+  if code == TOO_LARGE || kind == "context_overflow" { return TooLarge { why: e.text() } }
+  log.warn("summariser: router::chat refused", { error: e })
+  const details = details_in(e.get("error_details"))
+  const why = if is_used_up(details) { UsageLimit } else if kind == "rate_limited" { Busy_ } else { kind_of_code(code) }
+  return failed(why, filled(word(e, "message")).or("the router refused the summary (${code})"), details)
+}
+fn is_used_up(details: ErrorDetails?): Bool = details.map(d => d.usage_limit).or(false)
+fn kind_of_code(code: String): FailureKind = code ?> {
+  "router/provider_rate_limited" => Busy_
+  "router/stream_timeout" | "router/stream_idle_timeout" => Timeout
+  "router/provider_unavailable" | "router/not_configured" | "router/no_provider_for_model" | "router/unknown_provider" => Unavailable
+  _ => Other
+}
+/// The call itself failed. Its text can be the router's whole error as JSON, and then that counts, so that a used up
+/// account is still told as one.
+fn not_answered(code: String, message: String): NoSummary {
+  const words = in_words(code, message)
+  if is_unroutable(code) { return NoRouter { why: words } }
+  if code.lower().contains("timeout") { return failed(Timeout, "the summary took longer than its time budget") }
+  if code == "engine_lost" || code == "not_connected" { return failed(Other, words) }
+  const whole = whole_json(message).filter(j => j ?> { Object(_) => true, _ => false }).filter(j => ["code", "kind", "error_kind", "message", "error_details"].any(f => j.get(f) != None))
+  whole ?> {
+    Some(j) => {
+      const more: { code: String, kind: Json? } = { code, kind: j.get("error_kind") }
+      const base: Json = more
+      // A code that is no text is none.
+      const named: Json = { code }
+      return refused(if word(j, "code") == None { named.over(j.over(base)) } else { j.over(base) })
+    }
+    None => {}
+  }
+  if words.contains(TOO_LARGE) { return TooLarge { why: words } }
+  return refused(Reply { code, message })
+}
+type Reply = { code: String, message: String }
+
+/// The text of an assistant's message in a frame.
+fn words_in(message: Json?): String = message.then(m => m.get("content")).map(c => c.items()).or([]).filter(b => word(b, "type") == Some("text")).map(b => word(b, "text")).compact().filter(t => t != "").join("\n")
+fn stream_failed(error: Json?): NoSummary {
+  const kind = word(error, "error_kind").or("")
+  const details = details_in(error.then(e => e.get("error_details")))
+  const message = "summariser stream error: ${filled(word(error, "error_message")).or(filled(words_in(error)).or("unknown provider error"))}"
+  if kind == "context_overflow" { return TooLarge { why: message } }
+  return failed(if is_used_up(details) { UsageLimit } else if kind == "rate_limited" { Busy_ } else { Other }, message, details)
+}
+/// The summary in the frames that a model streamed. What the last message says counts before its parts. Providers say a
+/// failed stop before the error itself, and only the error has the details, so the error counts first.
+fn summary_in(frames: Json[]): String throws NoSummary {
+  frames.find(f => word(f, "type") == Some("error")) ?> { Some(f) => throw stream_failed(f.get("error")), None => {} }
+  frames.find(f => word(f, "type") == Some("stop") && word(f, "stop_reason") == Some("error")) ?> { Some(f) => throw stream_failed(f), None => {} }
+  const done = frames.reverse().find(f => word(f, "type") == Some("done")).map(f => words_in(f.get("message")))
+  return done.filter(t => t != "").or_else(() => frames.filter(f => word(f, "type") == Some("text_delta")).map(f => word(f, "delta")).compact().join(""))
+}
+
+fn kind_when(code: String, message: String): FailureKind = failure_of(not_answered(code, message)).kind
+test "each failure has its cause" {
+  expect kind_when("function_not_found", "x") == Unavailable && kind_when("TIMEOUT", "x") == Timeout && kind_when("invocation_failed", "no such model: not found") == Other
+  expect kind_when("invocation_failed", "router/context_overflow: too long") == InputTooLarge && kind_when("router/provider_unavailable", "gone") == Unavailable
+  const used_up = not_answered("invocation_failed", "{\"error_kind\":\"rate_limited\",\"message\":\"full\",\"error_details\":{\"usage_limit\":true,\"window\":\"moon\",\"resets_at_ms\":7}}")
+  expect failure_of(used_up) == { kind: UsageLimit, message: "full", error_details: Some({ usage_limit: true, window: None, resets_at_ms: Some(7) }) }
+  expect failure_of(refused(Some({ code: "router/x", kind: "rate_limited", message: " " }))) == { kind: Busy_, message: "the router refused the summary (router/x)" }
+  const details: ErrorDetails? = details_in(Some("usage"))
+  expect details == None
+}
+test "the summary in a stream" {
+  const delta: Json = { type: "text_delta", delta: "ab" }
+  const done: Json = { type: "done", message: { content: [{ type: "text", text: "x" }, { type: "thinking", text: "no" }, { type: "text", text: "y" }] } }
+  const empty: Json = { type: "done", message: { content: [] } }
+  const stop: Json = { type: "stop", stop_reason: "error", error_message: "bad" }
+  const error: Json = { type: "error", error: { error_kind: "rate_limited", error_details: { usage_limit: true }, error_message: "limit" } }
+  expect summary_in([delta, done]) == "x\ny" && summary_in([delta, empty, delta]) == "abab" && summary_in([]) == ""
+  expect summary_in([delta, stop]) ?> { Err(Failed { failure }) => failure.message == "summariser stream error: bad", _ => false }
+  expect summary_in([stop, error]) ?> { Err(Failed { failure }) => failure.kind == UsageLimit, _ => false }
+}

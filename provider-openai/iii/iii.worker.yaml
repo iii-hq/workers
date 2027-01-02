@@ -1,0 +1,14 @@
+iii: v1
+name: provider-openai
+language: iii
+edition: 1
+functions: provider::openai
+license: Apache-2.0
+tags: [llm, openai, responses, chat-completions, provider]
+description: OpenAI Responses provider worker with Chat Completions compatibility; implements provider::openai::stream and provider::openai::refresh_models behind llm-router.
+scripts:
+  build: sh build.sh
+  start: ./build/provider-openai
+dependencies:
+  state: "latest"
+  llm-router: "latest"

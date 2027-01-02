@@ -1,0 +1,221 @@
+// The investigation by the model that the user chose, as a session of the Harness.
+
+const MONITOR_ORIGIN = "eval_monitor"
+/// An analyst with code reads transcripts that nobody vouches for, so it may only read. `session::messages` is for more of the
+/// observed session. `fp::pipe` is not here: its steps run with the rights of that worker, and not with these.
+const ANALYST_ALLOWED = ["coder::search", "coder::tree", "coder::read-file", "session::messages", "github::pr::list", "engine::functions::info"]
+/// Nothing above reaches these. An execution of the E2E costs money, and a person starts it.
+const ANALYST_DENIED = ["eval::*", "e2e::dashboard::execution-*"]
+/// One page is the most that the E2E gives at once. `total` tells when the list was cut.
+const E2E_SCENARIOS_LIMIT = 100
+const SCENARIO_CACHE = 600000
+const SCENARIO_TEXT_CHARS = 160
+resource Scenarios = memory<{ at: Int, list: Json }>()
+
+fn investigate_stage(r: AnalysisRecord): StepResponse throws EvalError {
+  const assets = assets_of(r.evaluation_id)
+  if assets.investigation != None { return finish_known(r, assets) }
+  return if r.analyst.then(a => a.turn_id) == None { send_analyst(r, assets) } else { read_analyst(r, assets) }
+}
+/// The answer was stored, and then the worker ended.
+fn finish_known(r: AnalysisRecord, assets: AnalysisAssets): StepResponse throws EvalError {
+  using t = turn(analysis_lock(r.evaluation_id)) then t.give()
+  const now_ = current(r)
+  const c = now_ ?> { Some(c) => c, None => { return skipped(EvalStatus::Cancelled) } }
+  return finish(counted(c, assets.investigation.map(i => i.suggestions.len()).or(0), assets.investigation.map(i => i.rejected.len()).or(0)), EvalStatus::Completed)
+}
+fn counted(r: AnalysisRecord, suggestions: Int, rejected: Int): AnalysisRecord = { ..r, counters: { ..r.counters, suggestions, rejected_suggestions: rejected } }
+
+// ── the question
+
+fn analyst_session(r: AnalysisRecord): String = "${ANALYST_PREFIX}${r.evaluation_id}"
+fn send_analyst(r: AnalysisRecord, assets: AnalysisAssets): StepResponse throws EvalError {
+  const key = "${r.evaluation_id}:send"
+  const begun = begin_sending(r, assets, key)
+  const mine = begun ?> { Waits { answer } => { return answer }, Sends { record } => record }
+  using m = key then unmark(m)
+  // Without its scenarios the analyst lacks only their names.
+  const scenarios = e2e_scenarios()
+  const within = max(min(mine.deadline - now(), BUS_TIMEOUT), 1)
+  // The key is the same each time, so a second request gives the first turn and does not begin another one.
+  const reply = ask("harness::send", investigation_request(mine, assets, scenarios), within) ?> { Ok(j) => { j, why: "" }, Err(e) => { j: null, why: told(e) } }
+  return end_sending(mine, reply.j, reply.why)
+}
+enum Sending {
+  Waits { answer: StepResponse }
+  Sends { record: AnalysisRecord }
+}
+fn begin_sending(r: AnalysisRecord, assets: AnalysisAssets, key: String): Sending throws EvalError {
+  using t = turn(analysis_lock(r.evaluation_id)) then t.give()
+  const now_ = current(r)
+  const c = now_ ?> { Some(c) => c, None => { return Waits { answer: skipped(EvalStatus::Cancelled) } } }
+  if is_running(key) { return Waits { answer: running(c.status) } }
+  const paid = if c.analyst == None { within_cap(c) } else { Some(c) }
+  const sent = paid ?> { Some(s) => s, None => { return Waits { answer: over_cap(c) } } }
+  const bytes = assets.snapshot.map(s => s.coverage.context_bytes).or(0)
+  if bytes > MODEL_CONTEXT_BYTES { return Waits { answer: fail(sent, "coverage_insufficient", "the model context is ${bytes} bytes, above the ${MODEL_CONTEXT_BYTES}-byte limit; the LLM was not called") } }
+  if assets.snapshot == None { return Waits { answer: fail(sent, "snapshot_missing", "the captured evidence is missing") } }
+  mark(key)
+  return Sends { record: sent }
+}
+/// Here the money is spent. From looking at the cap to the record that counts for it there is one lock, so that steps that run
+/// side by side see each other begin. None when the day is over its cap.
+fn within_cap(r: AnalysisRecord): AnalysisRecord? throws EvalError {
+  using t = turn(SPEND_LOCK) then t.give()
+  if r.origin == Automatic && cap_reached() != None { return None }
+  const sent = { ..r, analyst: Some({ session_id: analyst_session(r), sent_at: now() }), updated_at: now() }
+  put_record(sent)
+  return Some(sent)
+}
+fn over_cap(r: AnalysisRecord): StepResponse throws EvalError {
+  const cap = stored_config().then(c => c.daily_cost_cap_usd).or(0.0)
+  return fail(r, "cost_cap", "the daily cost cap of $${cap.text(2)} was reached before the investigation started, so the model was not called; a manual analysis is not held back by the cap and investigates if Jev answers needs_investigation again")
+}
+fn end_sending(r: AnalysisRecord, reply: Json, why: String): StepResponse throws EvalError {
+  using t = turn(analysis_lock(r.evaluation_id)) then t.give()
+  const session = text_at(reply, "session_id").or("")
+  const accepted = seek(reply, "accepted") == true
+  const now_ = current(r)
+  const c = now_ ?> { Some(c) => c, None => {
+    // Cancelled while the request was on its way: the stop may have come before the turn.
+    if accepted { stop_session(session) }
+    return skipped(EvalStatus::Cancelled)
+  } }
+  if why != "" || reply == null { return wait(c, "harness::send unanswered, resending with the same key: ${why}") }
+  if !accepted || session != analyst_session(r) { return fail(c, "analyst_rejected", "harness::send answered accepted=${accepted} for session ${session}") }
+  put_record({ ..c, analyst: c.analyst.map(a => { ..a, turn_id: text_at(reply, "turn_id") }), pending_reason: Some("waiting for the investigation turn"), updated_at: now() })
+  return running(c.status)
+}
+fn investigation_request(r: AnalysisRecord, assets: AnalysisAssets, scenarios: Json?): Json {
+  const triage: Json = assets.triage ?> {
+    Some(t) => { provider: t.provider, model: t.model, answers: t.answers, note: "confidence describes the distribution over the triage options, not the chance that a change helps" }
+    None => null
+  }
+  const monitor: Json = { rules_version: r.rules_version, routing: r.routing, triage, e2e_scenarios: scenarios }
+  const message: Json = { monitor, evidence: assets.snapshot.map(s => model_context(s)).or(null) }
+  // With a folder the Harness keeps every call for code inside it. This is what the chat sends when a user chooses one.
+  const metadata: Json = { origin: MONITOR_ORIGIN, evaluation_id: r.evaluation_id, source_session_id: r.session_id, source_turn_id: r.turn_id, fs_scope: r.code_root.map(root => { root }) }
+  const code = r.code_root != None
+  return {
+    session_id: analyst_session(r), message: written(message), model: r.model.model, provider: r.model.provider, idempotency_key: r.evaluation_id,
+    session: { title: "Harness monitor: ${r.session_id}", metadata, kind: "automation" },
+    options: {
+      system_prompt: analyst_prompt(r.code_root, scenarios != None), system_prompt_strategy: "override",
+      max_turns: if code { INVESTIGATION_CODE_MAX_TURNS } else { INVESTIGATION_MAX_TURNS }, max_output_tokens: INVESTIGATION_MAX_OUTPUT_TOKENS,
+      max_total_tokens: if code { INVESTIGATION_CODE_MAX_TOTAL_TOKENS } else { INVESTIGATION_MAX_TOTAL_TOKENS },
+      thinking_level: r.model.thinking_level, provider_options: r.model.provider_options, output: { type: "json", schema: answer_schema(code) },
+      // Without code nothing is allowed at all.
+      functions: { allow: if code { ANALYST_ALLOWED } else { [] }, deny: if code { ANALYST_DENIED } else { [] } }, max_validation_retries: 0, metadata,
+    },
+  }
+}
+/// The scenarios that a plan can name. None when the E2E does not answer.
+fn e2e_scenarios(): Json? {
+  const kept_ = Scenarios.get("list").filter(s => now() - s.at < SCENARIO_CACHE)
+  if kept_ != None { return kept_.map(s => s.list) }
+  const page = ask("e2e::dashboard::tests-list", { limit: E2E_SCENARIOS_LIMIT }) ?> { Ok(j) => j, Err(e) => { return None } }
+  const rows = items_at(page, "rows").filter(r => text_at(r, "test_id") != None)
+  if rows.is_empty() { return None }
+  const scenarios = rows.map(r => { id: text_at(r, "test_id").or(""), title: one_line(text_at(r, "spec/title")), summary: one_line(text_at(r, "spec/summary")) })
+  const list: Json = { total: whole_at(page, "total").or(rows.len()), scenarios }
+  Scenarios.set("list", { at: now(), list })
+  return Some(list)
+}
+fn one_line(text: String?): String = text.or("").words().join(" ").chars().take(SCENARIO_TEXT_CHARS).join("")
+
+// ── the answer
+
+fn read_analyst(r: AnalysisRecord, assets: AnalysisAssets): StepResponse throws EvalError {
+  const seen: { status: HarnessStatus?, why: String } = status_of(analyst_session(r), max(min(r.deadline - now(), BUS_TIMEOUT), 1)) ?> {
+    Ok(s) => { status: s, why: "the investigation session is not visible yet" }
+    Err(e) => { status: None, why: "retrying harness::status: ${told(e)}" }
+  }
+  using t = turn(analysis_lock(r.evaluation_id)) then t.give()
+  const now_ = current(r)
+  const c = now_ ?> { Some(c) => c, None => { return skipped(EvalStatus::Cancelled) } }
+  const s = seen.status ?> { Some(s) => s, None => { return wait(c, seen.why) } }
+  if !is_done(s) { return wait(c, "waiting for the investigation turn") }
+  // A turn that failed was paid for too.
+  const metrics: Json? = ask("harness::metrics", { root_session_id: analyst_session(r) }) ?> { Ok(m) => Some(m), Err(_) => None }
+  const paid = { ..c, usage: metrics.map(m => with_usage(c.usage, m)).or(c.usage) }
+  const trouble = analyst_trouble(s)
+  if trouble != None { return fail(paid, trouble.map(t => t.code).or(""), trouble.map(t => t.why).or("")) }
+  const snapshot = assets.snapshot ?> { Some(x) => x, None => { return fail(paid, "snapshot_missing", "the captured evidence is missing") } }
+  const output = s.result.then(j => j.read<InvestigationOutput>()) ?> { Some(o) => o, None => { return fail(paid, "analyst_output_invalid", "no structured result") } }
+  const checked = check_suggestions(output.suggestions, snapshot, r.code_root)
+  const by = answered_by(r)
+  put_assets({ ..assets, investigation: Some({
+    session_id: analyst_session(r), turn_id: s.turn_id.or(c.analyst.then(a => a.turn_id).or("")), requested_model: r.model.model, requested_provider: r.model.provider,
+    effective_model: by.then(e => text_at(e, "message/model")), effective_provider: by.then(e => text_at(e, "message/provider")),
+    suggestions: checked.kept, rejected: checked.rejected, signal_assessments: check_assessments(output.signal_assessments.or([]), snapshot),
+    code_root: r.code_root, metrics, completed_at: now(),
+  }) })
+  return finish(counted(paid, checked.kept.len(), checked.rejected.len()), EvalStatus::Completed)
+}
+/// Why the turn gives no result. A turn that used all its steps is `completed` too, with a notice in place of an answer.
+fn analyst_trouble(s: HarnessStatus): { code: String, why: String }? {
+  if s.status != TurnStatus::Completed || s.result_error != None { return Some({ code: "analyst_failed", why: "the investigation turn ended ${in_title(s.status)}${s.result_error.map(e => ": ${bounded_text(e)}").or("")}" }) }
+  if s.stop_reason == Some("max_turns") { return Some({ code: "analyst_step_cap", why: "the investigation turn used all its steps${s.max_turns.map(n => " (${n})").or("")} before it delivered a result" }) }
+  const misfit = s.result ?> { Some(j) => j.misread<InvestigationOutput>(), None => Some("no structured result") }
+  return misfit.map(m => { code: "analyst_output_invalid", why: "the investigation result does not match the suggestion schema: ${m}" })
+}
+fn answered_by(r: AnalysisRecord): Json? = entries_of(r, analyst_session(r)) ?> { Ok(all) => all.filter(e => role_of(e) == "assistant").last(), Err(_) => None }
+
+// ── what of it can stand
+
+/// One reading for each signal that there is. It never takes the signal away.
+fn check_assessments(all: SignalAssessment[], s: Snapshot): SignalAssessment[] {
+  const good = all.filter(a => a.explanation.trim() != "" && s.diagnostics.any(d => d.fingerprint == a.fingerprint))
+  return good.map(a => a.fingerprint).unique().map(f => good.find(a => a.fingerprint == f)).compact()
+}
+type Checked = { kept: Suggestion[], rejected: RejectedSuggestion[] }
+/// Only what rests on evidence that the model saw, and on lines that are there, and has a whole plan.
+fn check_suggestions(all: Suggestion[], s: Snapshot, root: String?): Checked {
+  const known = s.diagnostics.flat_map(d => d.evidence).map(e => "${e.session_id}\n${e.entry_id}").concat(s.sessions.flat_map(x => x.preview.map(p => "${x.session_id}\n${id_of(p)}")))
+  const looked = all.indexed().map(x => { index: x.index, s: x.value, reasons: reasons_against(x.index, x.value, known, root) })
+  return {
+    kept: looked.filter(x => x.reasons.is_empty()).map(x => with_scenario(with_good_check(x.s), s.e2e_scenario)),
+    rejected: looked.filter(x => !x.reasons.is_empty()).map(x => RejectedSuggestion { index: x.index, title: x.s.title, reasons: x.reasons }),
+  }
+}
+fn reasons_against(index: Int, s: Suggestion, known: String[], root: String?): String[] {
+  const plan = s.validation
+  const texts = [
+    { name: "title", text: s.title }, { name: "observation", text: s.observation }, { name: "hypothesis", text: s.hypothesis }, { name: "harness_component", text: s.harness_component },
+    { name: "proposed_change", text: s.proposed_change }, { name: "expected_effect", text: s.expected_effect }, { name: "limitations", text: s.limitations },
+    { name: "validation.reproduction", text: plan.reproduction }, { name: "validation.primary_metric", text: plan.primary_metric }, { name: "validation.expectation", text: plan.expectation },
+  ]
+  return [
+    if index >= MAX_SUGGESTIONS { ["exceeds the ${MAX_SUGGESTIONS}-suggestion limit"] } else { [] },
+    texts.filter(t => t.text.trim() == "").map(t => "${t.name} is empty"),
+    if plan.invariants.is_empty() || plan.invariants.any(i => i.trim() == "") { ["validation.invariants needs at least one non-empty invariant"] } else { [] },
+    if named_scenario(plan).map(i => i.trim() == "").or(false) { ["validation.scenario_id must be null when no scenario is identified"] } else { [] },
+    if s.evidence.is_empty() { ["no evidence reference"] } else { [] },
+    s.evidence.filter(e => !known.contains("${e.session_id}\n${e.entry_id}")).map(e => "reference ${e.session_id}/${e.entry_id} is not in the captured evidence"),
+    bad_refs(root, s.code_refs.or([])),
+  ].flat()
+}
+fn named_scenario(p: ValidationPlan): String? = p.scenario_id.or(None)
+/// A check that is none costs the replay, and not the suggestion.
+fn with_good_check(s: Suggestion): Suggestion {
+  const check = s.check ?> { Some(c) => c, None => { return s } }
+  const trouble = check_trouble(check).map(w => "invalid request: ${w}")
+  const why = if trouble != None { trouble.or("") } else if !s.evidence.any(e => e.entry_id == check.decision_point) { "${check.decision_point} is not among the suggestion's evidence" } else { "" }
+  return if why == "" { s } else { { ..s, check: None, limitations: "${s.limitations} (The replay check was dropped: ${why}.)" } }
+}
+/// A session of the E2E already says which scenario it is.
+fn with_scenario(s: Suggestion, scenario: String?): Suggestion = if scenario == None { s } else { { ..s, validation: { ..s.validation, scenario_id: Some(scenario) } } }
+
+fn suggestion_for_test(): Suggestion = {
+  title: "t", observation: "o", hypothesis: "h", harness_component: "c", proposed_change: "p", expected_effect: "e", evidence: [{ session_id: "s", entry_id: "e_t_a_1_assistant" }], limitations: "l",
+  validation: { scenario_id: Some(None), reproduction: "r", invariants: ["i"], primary_metric: "m", expectation: "x", non_regression_controls: [] },
+}
+test "a suggestion needs evidence that the model saw" {
+  const s = suggestion_for_test()
+  const known = ["s\ne_t_a_1_assistant"]
+  expect reasons_against(0, s, known, None) == []
+  expect reasons_against(3, s, known, None) == ["exceeds the 3-suggestion limit"]
+  expect reasons_against(0, { ..s, title: " ", evidence: [{ session_id: "s", entry_id: "other" }] }, known, None) == ["title is empty", "reference s/other is not in the captured evidence"]
+  const check = SuggestionCheck { decision_point: "e_t_a_2_assistant", signal: { question: Some("?") } }
+  expect with_good_check({ ..s, check: Some(check) }).limitations == "l (The replay check was dropped: e_t_a_2_assistant is not among the suggestion's evidence.)"
+}

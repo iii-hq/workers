@@ -1,0 +1,211 @@
+// The summary of a history, by the same model that goes on with the conversation. A history that is larger than the model's
+// window goes in parts, each with the summary of those before it. Nothing is ever left out in silence: it is a summary of
+// everything, or it is none.
+
+const MAX_CALLS = 32
+const FRAME_TOKENS = 64
+const MAX_RECOUNTS = 3
+const MAX_RETRIES = 6
+/// The provider is asked once an estimate passes this part of the window.
+const COUNT_SHARE = 3
+/// How long the last frames may take after the answer.
+const DRAIN = 2000
+const PART_NOTE = "\nThe conversation is supplied in consecutive fragments. This fragment may start or end within a message. Merge it into the anchored summary, preserving relevant facts from earlier fragments; do not treat a fragment as a complete history."
+
+/// `router::chat`'s `provider_options`, namespaced by provider id (e.g. `{"claude-code": {"account": "…"}}`). Forwarded verbatim; the router hands each provider its own slice.
+type ProviderOptions = Map<String, Json>
+type Steering = { previous: String?, instructions: String?, options: ProviderOptions? }
+/// What holds for all parts of one summary.
+type Work = {
+  model: ModelInput,
+  /// The tokens that one request may have.
+  room: Int,
+  options: ProviderOptions?,
+  /// On the clock of `uptime`.
+  until: Int,
+  /// How much history a request can carry, once a provider counted more than the estimate. Only the history: each request
+  /// still measures the summary that it sends.
+  most: Int?,
+  calls: Int,
+  provider_counts: Bool,
+}
+
+/// `most_per_result`: each result as the model saw it, under the same cap. 0 is none.
+fn summary_of(model: ModelInput, head: Message[], room: Int, most_per_result: Int, s: Steering): String throws NoSummary {
+  // All parts share the time, and end before the claim does, so that nobody else does the same work meanwhile.
+  const until = uptime() + min(int(config.summarizer_timeout_ms), less(lease_ttl(), 1000))
+  let v = view_of(head.map(m => without_pictures(m)))
+  if most_per_result > 0 { cap_large(mut v, most_per_result) }
+  let rest = conversation(v.messages)
+  const least = least_parts(rest, room, s.instructions)
+  if least > MAX_CALLS { throw too_large("history needs at least ${least} fragments; maximum is ${MAX_CALLS}") }
+  let w = Work { model, room, options: s.options, until, calls: 0, provider_counts: true }
+  let summary = s.previous
+  for part in 0..MAX_CALLS {
+    const next = summarise_part(mut w, summariser_prompt(summary, s.instructions), rest, part > 0)
+    rest = rest.slice(next.used, rest.len())
+    if rest == "" { return next.summary }
+    summary = Some(next.summary)
+  }
+  throw too_many_calls()
+}
+enum Summarised { Ready { summary: String }, NotReady { cause: Cause } }
+fn try_summary(model: ModelInput, head: Message[], room: Int, most_per_result: Int, s: Steering): Summarised = summary_of(model, head, room, most_per_result, s) ?> {
+  Ok(summary) => Ready { summary }
+  Err(NoRouter { why }) => NotReady { cause: failure_of(NoRouter { why }) }
+  Err(Failed { failure }) => NotReady { cause: failure }
+  Err(TooLarge { why }) => NotReady { cause: failure_of(TooLarge { why }) }
+  Err(Blank) => NotReady { cause: failure_of(Blank) }
+}
+fn too_large(why: String): NoSummary = failed(InputTooLarge, why)
+fn too_many_calls(): NoSummary = too_large("history requires more than ${MAX_CALLS} bounded summary calls")
+fn too_late(): NoSummary = failed(Timeout, "summary pipeline exceeded its time budget")
+
+/// The start of `rest` that one request can carry, and the summary with it.
+fn summarise_part(mut w: Work, anchored: String, rest: String, is_later: Bool): { summary: String, used: Int } throws NoSummary {
+  let recounts = 0
+  let retries = 0
+  while true {
+    if uptime() >= w.until { throw too_late() }
+    const is_part = is_later || request_tokens(anchored, rest) > room_for(w, anchored)
+    const system = if is_part { "${anchored}${PART_NOTE}" } else { anchored }
+    const text = fitting(system, rest, room_for(w, system))
+    if text == "" { throw too_large("summary instructions and anchor leave no room for history within ${w.room} tokens") }
+    const estimate = request_tokens(system, text)
+    const history = less(estimate, request_tokens(system, ""))
+    if recounts < MAX_RECOUNTS && estimate * COUNT_SHARE >= w.room {
+      const n = provider_count(mut w, system, text)
+      if n > w.room {
+        recounts += 1
+        w.most = Some(shrunk(history, less(history, estimate - w.room * estimate / n)))
+        log.info("summarize: the provider counts the fragment over the window; history shrunk", { estimate, counted: n, input_budget: w.room, history_cap: w.most })
+        continue
+      }
+    }
+    if w.calls == MAX_CALLS { throw too_many_calls() }
+    w.calls += 1
+    const summary = ask_summary(w, system, text) ?> {
+      Ok(s) => s
+      Err(TooLarge { why }) if retries < MAX_RETRIES => {
+        retries += 1
+        w.most = Some(shrunk(history, history * 2 / 3))
+        log.warn("summarize: the provider rejected the fragment as too large; retrying with less history", { estimate, history_cap: w.most, detail: why })
+        continue
+      }
+      Err(e) => throw e
+    }
+    if summary.trim() == "" { throw Blank }
+    return { summary, used: text.len() }
+  }
+}
+/// Always less than before, so that another try gets further, and never nothing.
+fn shrunk(history: Int, target: Int): Int = max(min(target, history - 1), 1)
+fn room_for(w: Work, system: String): Int = w.most.map(most => min(w.room, request_tokens(system, "") + most)).or(w.room)
+/// The message as it is sent: quotes and new lines can take twice their place in JSON.
+fn request_tokens(system: String, prompt: String): Int = text_tokens(system) + message_tokens(says(User, prompt, 9223372036854775807)) + FRAME_TOKENS
+/// The longest start of a text that fits, in whole characters.
+fn fitting(system: String, text: String, room: Int): String {
+  if request_tokens(system, text) <= room { return text }
+  let low = 0
+  let high = text.len()
+  while low < high {
+    const middle = low + (high - low + 1) / 2
+    if request_tokens(system, text.take(middle)) <= room { low = middle } else { high = middle - 1 }
+  }
+  return text.take(low)
+}
+/// How many requests it takes at the very least, when no character needs more than its own bytes.
+fn least_parts(prompt: String, room: Int, instructions: String?): Int throws NoSummary {
+  const left = room - request_tokens(summariser_prompt(None, instructions), "")
+  if left <= 0 { throw too_large("summary instructions leave no room for history within ${room} tokens") }
+  return share_up(prompt.len(), left * 4 + 3)
+}
+/// 0 when nobody can count, and then nobody is asked again.
+fn provider_count(mut w: Work, system: String, text: String): Int {
+  if !w.provider_counts { return 0 }
+  return counted(w.model, system, [], [says(User, text, 9223372036854775807)], {}, w.until - uptime()) ?> {
+    Ok(n) => n + FRAME_TOKENS
+    Err(e) => {
+      log.debug("summarize: no provider count; the estimate holds", { error: e.message })
+      w.provider_counts = false
+      0
+    }
+  }
+}
+
+// ── one call of the model
+
+/// What a model streams, by the call that waits for it.
+resource Told = groups<String>() aside
+enum Hearing { Open, Over }
+resource Hearings = memory<Hearing>() aside
+
+type Chat = { writer_ref: Json, model: String, system_prompt: String, messages: Message[], tools: Json, provider: String?, provider_options: ProviderOptions? }
+fn ask_summary(w: Work, system: String, prompt: String): String throws NoSummary {
+  const ends: Json = call("engine::channels::create", {}) with { timeout: 10000 } ?> { Ok(v) => v, Err(e) => throw NoRouter { why: "create_channel failed: ${in_words(e.code, e.message)}" } }
+  const place = uuid()
+  Hearings.set(place, Open)
+  using heard = place then forget(heard)
+  call("context::hear-summary", { from: ends.get("reader").or(null), place, until: w.until + DRAIN }) with { wait: false }
+  const none: Json[] = []
+  const question = Chat { writer_ref: ends.get("writer").or(null), model: w.model.id, system_prompt: system, messages: [says(User, prompt, now())], tools: none, provider: w.model.provider, provider_options: w.options }
+  const answer: Json = call("router::chat", question) with { timeout: max(1, w.until - uptime()) } ?> {
+    Ok(v) => v
+    Err(e) => {
+      end_stream(ends)
+      throw if uptime() >= w.until { too_late() } else { not_answered(e.code, e.message) }
+    }
+  }
+  if answer.get("ok") == Some(false) {
+    end_stream(ends)
+    throw refused(answer.get("error"))
+  }
+  // The last frame comes before the answer, or just after it.
+  const late = uptime() + DRAIN
+  while Hearings.get(place) == Some(Open) && uptime() < late { sleep(5) }
+  const summary = summary_in(frames_in(Told.list(place)))
+  if summary == "" { throw Blank }
+  return summary
+}
+/// Who listens goes away when nobody will write any more.
+fn end_stream(ends: Json) {
+  ends.get("writer").then(w => w.read<Sink<Json>>()).map(w => w.close())
+}
+fn forget(place: String) {
+  Hearings.delete(place)
+  for k in Told.keys(place) { Told.delete(place, k) }
+}
+/// Internal: take in what a model streams for a summary of this worker. It does nothing for anybody else.
+export fn hear_summary as "hear-summary"(
+  from: Stream<String>,
+  /// The summary that waits for it.
+  place: String,
+  /// On the clock of this worker.
+  until: Int,
+) metadata { internal: true, trace_hidden: true } {
+  let n = 0
+  for piece in from {
+    if Hearings.get(place) == None || uptime() > until { break }
+    Told.set(place, "${n}", piece)
+    n += 1
+  }
+  if Hearings.get(place) != None { Hearings.set(place, Over) }
+}
+/// Most providers send a frame as one text. What is no JSON alone is a part of lines.
+fn frames_in(pieces: String[]): Json[] {
+  const split = pieces.partition(p => whole_json(p) != None)
+  return split.yes.concat(split.no.join("").lines()).map(p => whole_json(p)).compact()
+}
+
+test "a text is cut between characters, and counts as JSON" {
+  const text = "é\"\n".repeat(300)
+  const part = fitting("system", text, 200)
+  expect text.starts_with(part) && part != "" && request_tokens("system", part) <= 200 && request_tokens("system", text.take(part.len() + 4)) > 200
+  expect fitting("x".repeat(4000), text, 200) == ""
+  const free = request_tokens(summariser_prompt(None, None), "")
+  expect least_parts("x".repeat(43 * 32), free + 10, None) == 32 && least_parts("x".repeat(43 * 32 + 1), free + 10, None) == 33
+  expect least_parts("x", free, None) throws Failed
+}
+test "frames come as texts or as bytes" {
+  expect frames_in(["{\"a\":1}", "{\"b\"", ":2}\n{\"c\":3}\nno"]).map(f => f.text()) == ["{\"a\":1}", "{\"b\":2}", "{\"c\":3}"]
+}

@@ -1,0 +1,165 @@
+// What a tick adds to a run before it decides: passes of loops, copies of fanouts, and what is skipped.
+
+fn kind(v: Json): String = v ?> {
+  Null => "null"
+  Bool(b) => "boolean"
+  Int(n) => "number"
+  Float(n) => "number"
+  Text(s) => "string"
+  List(l) => "array"
+  Object(o) => "object"
+}
+type Array = { items: Json[], why: String? }
+fn no_array(why: String): Array = { items: [], why }
+/// The array that a fanout goes over, at `node:<id>.<path>` in the result of `source`, or why there is none.
+fn array_at(over: String, source: String, results: Map<String, Json>): Array {
+  if !over.starts_with("node:") { return no_array("path must start with \"node:\"") }
+  const path = over.after("node:").split(".")
+  const id = path[0]
+  let at = results.get(source) ?> { Some(v) => v, None => { return no_array("node '${id}' has no result in scope") } }
+  for part in path.skip(1).filter(p => !p.is_empty()) {
+    const fields = at ?> { Object(all) => all, _ => { return no_array("path segment '${part}' cannot be resolved: parent value is ${at.kind()} (not an object)") } }
+    at = fields.get(part) ?> { Some(v) => v, None => { return no_array("path segment '${part}' missing; node '${id}' produced keys: {${fields.keys().sorted().join(", ")}}") } }
+  }
+  return at ?> { List(items) => Array { items }, _ => no_array("value at path is ${at.kind()} (not an array)") }
+}
+/// The first node that a fanout's `over` names.
+fn over_node(f: Fanout): String? = f.over.filter(o => o.starts_with("node:")).map(o => o.after("node:").before("."))
+
+/// Whether a node whose dependencies are settled does not run at all: its `when` does not hold, its fanout goes over a skipped
+/// node, or it passes on a skip. A function outside a loop always does, as it can't take null.
+fn is_skipped(g: Graph, r: Run, uid: String, results: Map<String, Json>): Bool {
+  const u = uid_of(uid)
+  const n = g.node(u.id) ?> { Some(n) => n, None => { return false } }
+  const when_fails = n.when.map(c => !c.holds(field_at(results.get(g.read_uid(r, u.id, u.pass, c.field_of().node)), c.field_of().path))).or(false)
+  const nothing_to_go_over = n.fanout.then(f => f.over_node()).map(d => r.state_of(g.read_uid(r, u.id, u.pass, d)) == Some(NodeState.Skipped)).or(false)
+  return when_fails || nothing_to_go_over || g.passes_skips_on(u.id) && n.depends_on.any(d => r.state_of(g.read_uid(r, u.id, u.pass, d)) == Some(NodeState.Skipped))
+}
+fn passes_skips_on(g: Graph, id: String): Bool = g.node(id).map(n => n.skip_if_read_skipped == Some(true) || n.call != None && !g.loops.has(id)).or(false)
+fn skipped(): Checkpoint = { ..pending(), state: NodeState.Skipped }
+fn failed(why: String): Checkpoint = { ..pending(), state: NodeState.Failed, result_error: why }
+
+/// Each of these three says whether it added something: a skip can let a fanout start, one without copies can let a node start,
+/// and a copy that is dropped drops the ones that follow it.
+fn materialize(g: Graph, mut r: Run, results: Map<String, Json>): Unit {
+  g.repeat_loops(mut r, results)
+  let again = true
+  while again {
+    const a = g.skip_nodes(mut r, results)
+    const b = g.start_fanouts(mut r, results)
+    const c = g.drop_copies(mut r)
+    again = a || b || c
+  }
+}
+fn skip_nodes(g: Graph, mut r: Run, results: Map<String, Json>): Bool {
+  let changed = false
+  for e in g.def.nodes.entries() {
+    if e.value.when == None && !g.passes_skips_on(e.key) || e.value.fanout != None || r.nodes.has(e.key) { continue }
+    if !g.deps_settled(r, e.key) || !g.is_skipped(r, e.key, results) { continue }
+    r.nodes.set(e.key, skipped())
+    changed = true
+  }
+  return changed
+}
+/// Gives each fanout that can start its copies. What it goes over is kept as it is now.
+fn start_fanouts(g: Graph, mut r: Run, results: Map<String, Json>): Bool {
+  const waiting = g.def.nodes.keys().filter(id => g.is_fanout(id)).flat_map(id => g.groups_of(r, id)).filter(group => !r.fanout_src.has(group))
+  let changed = false
+  for group in waiting {
+    if !g.deps_settled(r, group) { continue }
+    changed = true
+    if g.is_skipped(r, group, results) {
+      r.fanout_src.set(group, [])
+      r.nodes.set(group, skipped())
+      continue
+    }
+    const array = g.array_of(r, group, results)
+    const why = array.why.or_else(() => r.too_many(array.items.len()).or(""))
+    if why != "" {
+      const f = g.node(group.base_id()).then(n => n.fanout)
+      const source = if f.then(x => x.items) != None { "its own array" } else { "'${f.then(x => x.over).or("").replace("node:", "")}'" }
+      r.fanout_src.set(group, [])
+      r.nodes.set(group, failed("fanout '${group.base_id()}' over ${source}: ${why}"))
+      continue
+    }
+    r.fanout_src.set(group, array.items)
+    for i in 0..array.items.len() { r.start_waiting(copy_uid(group, i)) }
+  }
+  return changed
+}
+fn too_many(r: Run, n: Int): String? {
+  if n > MOST_COPIES { return Some("array has ${n} items, exceeds the cap of ${MOST_COPIES}") }
+  if r.nodes.len() + n > MOST_NODES { return Some("expanding ${n} items would exceed the run-wide cap of ${MOST_NODES} materialized nodes") }
+  return None
+}
+/// A follower has a copy for each of the other one; the items stay with the first of the chain.
+fn array_of(g: Graph, r: Run, group: String, results: Map<String, Json>): Array {
+  const u = uid_of(group)
+  const f = g.node(u.id).then(n => n.fanout) ?> { Some(f) => f, None => { return no_array("no fanout") } }
+  if f.items != None { return Array { items: f.items.or([]) } }
+  const followed = g.follows(u.id)
+  if followed != None {
+    const n = r.copies(g.read_uid(r, u.id, u.pass, followed.or(""))).or(0)
+    return Array { items: (0..n).map(i => null) }
+  }
+  return array_at(f.over.or(""), g.read_uid(r, u.id, u.pass, f.over_node().or("")), results)
+}
+/// Skips each waiting copy whose own source ended without a result. A run that was stopped drops nothing.
+fn drop_copies(g: Graph, mut r: Run): Bool {
+  if r.abort { return false }
+  let changed = false
+  for id in g.def.nodes.keys() {
+    const source = g.follows(id) ?> { Some(s) => s, None => { continue } }
+    for group in g.groups_of(r, id) {
+      const from = g.read_uid(r, id, uid_of(group).pass, source)
+      for i in 0..r.copies(group).or(0) {
+        const uid = copy_uid(group, i)
+        const other = copy_uid(from, i)
+        const dropped = r.state_of(other) == Some(NodeState.Skipped) || g.is_tolerant(source) && r.has_gone_wrong(other)
+        if !dropped || r.state_of(uid) != Some(NodeState.Pending) { continue }
+        r.change(uid, c => Checkpoint { ..c, state: NodeState.Skipped })
+        changed = true
+      }
+    }
+  }
+  return changed
+}
+
+/// The result of a node or a pass, or the results of all copies of a fanout in their order. Null for what has none.
+fn result_at(g: Graph, r: Run, uid: String, results: Map<String, Json>): Json {
+  if g.is_fanout(uid.base_id()) && r.state_of(uid) != Some(NodeState.Skipped) { return r.copy_uids(uid).map(c => results.get(c).or(null)) }
+  return results.get(uid).or(null)
+}
+/// What a node is given. Whatever is no `node:` is the input of the run.
+fn input_of(g: Graph, r: Run, uid: String, results: Map<String, Json>): Json {
+  const u = uid_of(uid)
+  const from = g.node(u.id).map(n => n.input.from) ?> { Some(f) => f, None => { return r.input } }
+  if !from.is_several() { return g.source_of(r, u, from.string().or(""), results) }
+  let joined: Map<String, Json> = map()
+  for s in from.texts().filter(s => s.starts_with("node:")) { joined.set(s.after("node:"), g.source_of(r, u, s, results)) }
+  return joined
+}
+fn source_of(g: Graph, r: Run, reader: Uid, from: String, results: Map<String, Json>): Json {
+  if !from.starts_with("node:") { return r.input }
+  const dep = from.after("node:")
+  const whole = g.result_at(r, g.read_uid(r, reader.id, reader.pass, dep.before(".")), results)
+  return if dep.contains(".") { field_at(Some(whole), dep.after(".")).or(null) } else { whole }
+}
+/// The result of the run: that of one node, or an object with that of each.
+fn output_of(g: Graph, r: Run, results: Map<String, Json>): Json {
+  const last = g.def.output.ids().map(id => g.result_at(r, pass_uid(id, g.loop_pass(r, id)), results))
+  if !g.def.output.from.is_several() { return last.first().or(null) }
+  let joined: Map<String, Json> = map()
+  for z in g.def.output.ids().zip(last) { joined.set(z.left, z.right) }
+  return joined
+}
+/// What the loop node, and the node itself, said in the pass before; null in the first one.
+type Previous = { of_loop: Json, own: Json? }
+/// None for a node in no loop. The loop node has no `own`, which would be the same. Copies do not match from one pass to the
+/// next, so a fanout's is null.
+fn previous(g: Graph, uid: String, results: Map<String, Json>): Previous? {
+  const u = uid_of(uid)
+  const l = g.loops.get(u.id)?
+  return Previous { of_loop: results.before_pass(l, u.pass), own: if l == u.id { None } else { Some(results.before_pass(u.id, u.pass)) } }
+}
+fn before_pass(results: Map<String, Json>, id: String, pass: Int): Json = if pass == 0 { null } else { results.get(pass_uid(id, pass - 1)).or(null) }

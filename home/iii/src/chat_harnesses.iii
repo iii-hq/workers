@@ -1,0 +1,90 @@
+// Who can run Home's chat, and how far what the chat may do holds each.
+
+/// The harness that is the harness worker's own loop, chosen until another is.
+const III = "iii"
+/// Characters of a name, and of what is to be done about a harness.
+const MAX_HARNESS_NAME = 48
+const MAX_DETAIL = 200
+
+/// How it learns of Home.
+enum Knows {
+  /// This worker tells it when the chat starts.
+  Told "told",
+  /// It knows of iii, and nothing of Home.
+  Note "note",
+}
+/// How far the four lines hold it.
+enum Holds {
+  /// Every call.
+  HoldsAll "all",
+  /// What it calls on this engine.
+  HoldsCalls "calls",
+  /// It does what the lines let it do by itself, and cannot ask.
+  HoldsPartly "partly",
+  HoldsNone "none",
+}
+type Harness = {
+  id: String,
+  name: String,
+  /// `ready`, `sign_in`, `install` or `soon`: only a ready one starts.
+  state: String,
+  /// What to do about the state.
+  detail: String?,
+  knows: Knows,
+  /// `knows` as a sentence for the screen.
+  knows_words: String,
+  holds: Holds,
+  /// `holds` as a sentence for the screen.
+  words: String,
+}
+/// `lifted`: why nothing holds one that could be held: a rule of the person's in it. Part of `words`.
+type Seen_ = { shown: Harness, lifted: String? }
+/// Whether nothing holds it to the four lines, as the screen says. None: it is only starting, and says nothing of it yet.
+fn is_unheld(h: Harness): Bool? = if h.state == "soon" { None } else { Some(h.holds == HoldsNone) }
+
+/// A harness by its id, for a sentence about one that nobody lists now: "Claude Code" for `claude-code`, "Gemini" for
+/// `acp-gemini`.
+fn harness_name(id: String): String {
+  if id == III { return id }
+  const own = if id.starts_with("acp-") { id.slice(4, id.len()) } else { id }
+  return line(own.split("-").filter(w => w != "").map(w => capital(w)).join(" "), MAX_HARNESS_NAME)
+}
+/// Those of `harness::harnesses::list`, in its order.
+fn harnesses_of(answer: Json): Seen_[] {
+  const entries = answer.get("harnesses").or([]).items()
+  // A harness worker that knows of limits says so of its own loop.
+  const asks = entries.any(e => field(e, "id") == III && can(e, "limits"))
+  return entries.filter(e => string_at(e, "id") != None).map(e => one_harness(e, asks))
+}
+fn can(entry: Json, what: String): Bool = entry.get("capabilities").then(c => c.get(what)) == Some(true)
+fn one_harness(e: Json, asks: Bool): Seen_ {
+  const id = line(field(e, "id"), 64)
+  const said_ = line(field(e, "name"), MAX_HARNESS_NAME)
+  const name = if said_ == "" { harness_name(id) } else { said_ }
+  const why = line(field(e, "limits_detail"), MAX_DETAIL)
+  const lifted = if asks && why != "" { Some(why) } else { None }
+  const knows = if id == III || asks && can(e, "instructions") { Told } else { Note }
+  const holds = if id == III { if asks { HoldsAll } else { HoldsPartly } } else if asks && can(e, "limits") { HoldsCalls } else { HoldsNone }
+  const words = holds ?> {
+    HoldsAll => "The engine checks every call."
+    HoldsPartly => "Update the harness: until then it can't ask, so it only does what it may do by itself."
+    HoldsCalls => "The engine checks what it calls here. Other commands ask by ${name}'s own rules."
+    HoldsNone if !asks => "Update the harness: until then these four lines don't hold ${name}."
+    HoldsNone => lifted ?> { Some(w) => "${w} So these four lines don't hold it.", None => "${name} decides by itself what it runs. These four lines don't hold it." }
+  }
+  const knows_words = knows ?> {
+    Told => "The home worker tells it how Home works when the chat starts."
+    Note if asks => "It isn't told about Home here. An update of ${line(field(e, "worker"), 64)} may change that."
+    Note => "It isn't told about Home yet."
+  }
+  const detail = line(field(e, "detail"), MAX_DETAIL)
+  return { shown: { id, name, state: line(field(e, "state"), 16), detail: if detail == "" { None } else { Some(detail) }, knows, knows_words, holds, words }, lifted }
+}
+
+test "how far the lines go" {
+  const all = harnesses_of({ harnesses: [{ id: "iii", state: "ready", capabilities: { limits: true } }, { id: "claude-code", state: "ready", capabilities: { limits: true, instructions: true } }, { id: "acp-gemini", state: "soon" }, { name: "none" }] })
+  expect all.map(h => h.shown.name) == ["iii", "Claude Code", "Gemini"]
+  expect all.map(h => h.shown.holds) == [HoldsAll, HoldsCalls, HoldsNone]
+  expect all.map(h => is_unheld(h.shown)) == [Some(false), Some(false), None]
+  expect harnesses_of({ harnesses: [{ id: "iii" }] })[0].shown.holds == HoldsPartly
+}

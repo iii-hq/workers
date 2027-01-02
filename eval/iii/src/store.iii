@@ -1,0 +1,74 @@
+// The records, in the `state` worker. The evidence has a scope of its own, so that a list never brings transcripts along.
+
+const MONITOR = "eval_monitor"
+const OBSERVATIONS = "eval_observation"
+const ANALYSES = "eval_analysis"
+const ASSETS = "eval_analysis_assets"
+/// What people decided about each suggestion, at `<evaluation_id>:<index>`. It outlives the analysis.
+const REVIEWS = "eval_suggestion"
+
+/// One turn of a session that was let in. It stays when the analysis is deleted, so that the same event does not bring it back.
+type Observation = { observation_key: String, session_id: String, turn_id: String, evaluation_id: String, admitted_at: Int }
+/// What was spent on the UTC day that starts at `since`. Deleting an analysis does not give it back.
+type DailySpend = {
+  since: Int,
+  /// What analyses spent. The cap looks at nothing else.
+  usd: Float,
+  /// The known cost of the samples of `eval::reproduce`.
+  replay_usd: Float?,
+  /// Samples whose cost nobody told, failed ones included.
+  replay_unknown: Int?,
+}
+
+fn state_call(id: String, scope: String, input: Json): Json throws EvalError =
+  call(id, input) with { timeout: BUS_TIMEOUT } ?> { Ok(v) => v, Err(e) => throw State { why: "${id} ${scope}: ${in_words(e.code, e.message)}" } }
+fn kept(scope: String, key: String): Json throws EvalError = state_call("state::get", scope, { scope, key })
+fn keep(scope: String, key: String, value: Json) throws EvalError { state_call("state::set", scope, { scope, key, value }) }
+fn forget(scope: String, key: String) throws EvalError { state_call("state::delete", scope, { scope, key }) }
+fn listed(scope: String): Json[] throws EvalError {
+  const rows = state_call("state::list", scope, { scope })
+  return rows ?> {
+    List(all) => all
+    Object(all) => all.get("values").or(all.get("items").or(null)) ?> { List(inside) => inside, _ => all.values() }
+    _ => []
+  }
+}
+/// A stored value as its type. Null is none.
+fn read_as<T>(scope: String, key: String, raw: Json, value: T?, misread: String?): T? throws EvalError {
+  if raw == null { return None }
+  if value == None { throw State { why: "parse ${scope}/${key}: ${misread.or("it does not fit")}" } }
+  return value
+}
+/// A row that nobody can read is left out, and does not take the others with it.
+fn readable<T>(scope: String, rows: T?[]): T[] {
+  const good = rows.compact()
+  if good.len() < rows.len() { log.warn("skipping unreadable eval state rows", { scope, rows: rows.len() - good.len() }) }
+  return good
+}
+
+fn stored_config(): MonitorConfig? throws EvalError { const j = kept(MONITOR, "config"); return read_as(MONITOR, "config", j, j.read<MonitorConfig>(), j.misread<MonitorConfig>()) }
+fn last_rejection(): CapacityRejection? throws EvalError { const j = kept(MONITOR, "last_rejection"); return read_as(MONITOR, "last_rejection", j, j.read<CapacityRejection>(), j.misread<CapacityRejection>()) }
+fn stored_spend(): DailySpend? throws EvalError { const j = kept(MONITOR, "daily_spend"); return read_as(MONITOR, "daily_spend", j, j.read<DailySpend>(), j.misread<DailySpend>()) }
+fn observation(key: String): Observation? throws EvalError { const j = kept(OBSERVATIONS, key); return read_as(OBSERVATIONS, key, j, j.read<Observation>(), j.misread<Observation>()) }
+fn observations(): Observation[] throws EvalError = readable(OBSERVATIONS, listed(OBSERVATIONS).map(r => r.read<Observation>()))
+fn put_observation(o: Observation) throws EvalError { keep(OBSERVATIONS, o.observation_key, o) }
+fn record(id: String): AnalysisRecord? throws EvalError { const j = kept(ANALYSES, id); return read_as(ANALYSES, id, j, j.read<AnalysisRecord>(), j.misread<AnalysisRecord>()) }
+fn records(): AnalysisRecord[] throws EvalError = readable(ANALYSES, listed(ANALYSES).map(r => r.read<AnalysisRecord>()))
+fn put_record(r: AnalysisRecord) throws EvalError { keep(ANALYSES, r.evaluation_id, r) }
+fn assets_of(id: String): AnalysisAssets throws EvalError {
+  const j = kept(ASSETS, id)
+  return read_as(ASSETS, id, j, j.read<AnalysisAssets>(), j.misread<AnalysisAssets>()).or(AnalysisAssets { evaluation_id: id, validations: Some([]) })
+}
+fn put_assets(a: AnalysisAssets) throws EvalError { keep(ASSETS, a.evaluation_id, a) }
+fn review_key(id: String, index: Int): String = "${id}:${index}"
+fn stored_review(id: String, index: Int): SuggestionReview? throws EvalError {
+  const j = kept(REVIEWS, review_key(id, index))
+  return read_as(REVIEWS, review_key(id, index), j, j.read<SuggestionReview>(), j.misread<SuggestionReview>())
+}
+fn stored_reviews(): SuggestionReview[] throws EvalError = readable(REVIEWS, listed(REVIEWS).map(r => r.read<SuggestionReview>()))
+fn put_review(r: SuggestionReview) throws EvalError { keep(REVIEWS, review_key(r.evaluation_id, r.suggestion_index), r) }
+/// The evidence goes first, so that no record is listed without it.
+fn delete_analysis(id: String) throws EvalError {
+  forget(ASSETS, id)
+  forget(ANALYSES, id)
+}

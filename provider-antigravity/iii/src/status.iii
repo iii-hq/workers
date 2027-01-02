@@ -1,0 +1,247 @@
+// Being there for the router, and what the settings show of agy.
+
+const PATIENCE = 15000
+const SCOPE = "provider-antigravity"
+const TOKEN_KEY = "registration_token"
+const ICON = embed("icon.svg")
+
+/// How the last listing or turn went, and with which agy: only the one that is used now says something of the sign-in.
+type Outcome = { bin: String, ok: Bool, at: Int, message: String?, kind: ErrorKind? }
+fn good_outcome(at: String): Outcome = { bin: at, ok: true, at: now() }
+fn failed_outcome(at: String, message: String, kind: ErrorKind): Outcome = { bin: at, ok: false, at: now(), message: Some(message), kind: Some(kind) }
+resource LastListing = memory<Outcome>() aside
+resource LastTurn = memory<Outcome>() aside
+/// The families that the router is told. They stay when a listing fails.
+resource Known = memory<Family[]>() aside
+fn known_models(): Family[] = Known.get("").or([])
+
+/// Nobody asks agy: a listing that worked shows that it is signed in, and a listing or a later turn that was refused shows that
+/// it is not. None when nothing shows it.
+fn signed_in(listing: Outcome?, turn_: Outcome?): Bool? {
+  if turn_.map(t => t.kind == Some(AuthExpired) && t.at >= listing.map(l => l.at).or(0)).or(false) { return Some(false) }
+  const l = listing?
+  if l.ok { return Some(true) }
+  return if l.kind == Some(AuthExpired) { Some(false) } else { None }
+}
+/// What this agy has shown.
+fn proof(at: String): Bool? = signed_in(LastListing.get("").filter(o => o.bin == at), LastTurn.get("").filter(o => o.bin == at))
+
+// ── the router
+
+type Declaration = {
+  id: String,
+  display_name: String,
+  defaults: { max_tokens: Int },
+  supports_model_listing: Bool,
+  models: Model[],
+  worker_id: String,
+  icon_svg: String,
+  default_models: String[],
+  /// agy has its own sign-in, and the router keeps no key for it.
+  credential_optional: Bool,
+  locality: String,
+  token: String?,
+}
+fn declaration(): Declaration = {
+  id: PROVIDER,
+  display_name: NAME,
+  defaults: { max_tokens: MOST_TOKENS },
+  supports_model_listing: false,
+  models: catalog(known_models()),
+  worker_id: WORKER,
+  icon_svg: ICON,
+  default_models: ["${PROVIDER}/${DEFAULT}"],
+  credential_optional: true,
+  locality: "remote",
+}
+/// `now`: what the router goes by. `kept`: what is in `state`. `loaded`: it was looked up there.
+type Token = { now: String?, kept: String?, loaded: Bool }
+resource Tokens = memory<Token>() aside
+resource Registered = memory<Bool>() aside
+enum NotDeclared { NoToken says "router::provider::register returned no registration_token" }
+
+fn token(): String? {
+  const t = Tokens.get("").or({ loaded: false })
+  if t.loaded { return t.now }
+  const kept = call("state::get", { scope: SCOPE, key: TOKEN_KEY }).string().filter(v => v != "")
+  Tokens.set("", { now: kept, kept, loaded: true })
+  return kept
+}
+/// Lists the models, tells the router of them, and keeps the token that it gives.
+fn declare() {
+  const at = bin()
+  list_models(at) ?> {
+    Ok(all) => {
+      if all != known_models() {
+        // The router has the old ones until it has answered.
+        Registered.set("", false)
+        Known.set("", all)
+      }
+      LastListing.set("", good_outcome(at))
+    }
+    Err(AgyFailed { message, kind }) => {
+      log.warn("the models could not be listed; those that are known stay", { known: known_models().len(), why: message })
+      LastListing.set("", failed_outcome(at, message, kind))
+    }
+  }
+  const said = call("router::provider::register", Declaration { ..declaration(), token: token() }) with { timeout: PATIENCE }
+  const fresh = said.get("registration_token").then(t => t.string()).filter(t => t != "") ?> { Some(t) => t, None => throw NoToken }
+  // The router goes by it from now on, so it is kept here first: when it can not be written down, it is still known.
+  const kept = Tokens.get("").then(t => t.kept)
+  Tokens.set("", { now: Some(fresh), kept, loaded: true })
+  if kept != Some(fresh) {
+    call("state::set", { scope: SCOPE, key: TOKEN_KEY, value: fresh })
+    Tokens.set("", { now: Some(fresh), kept: Some(fresh), loaded: true })
+  }
+  Registered.set("", true)
+  log.info("registered with llm-router", { models: known_models().len() + 1 })
+}
+
+/// One goes round at a time. Who wants it meanwhile has it go round once more.
+type Round = { wanted: Bool, runs: Bool }
+resource Rounds = memory<Round>() aside
+fn redeclare() {
+  const runs = Rounds.get("").map(r => r.runs).or(false)
+  Rounds.set("", { wanted: true, runs: true })
+  if !runs { go_round() with { wait: false } }
+}
+fn redeclared() {
+  redeclare()
+  while Rounds.get("").map(r => r.runs).or(false) { sleep(50) }
+}
+fn go_round() {
+  while Rounds.get("").map(r => r.wanted).or(false) {
+    Rounds.set("", { wanted: false, runs: true })
+    declare_until_done()
+  }
+  Rounds.set("", { wanted: false, runs: false })
+}
+/// Until the router takes it: it can start after this worker.
+fn declare_until_done() {
+  let wait = 500
+  while true {
+    const why = declare() ?> { Ok(_) => break, Err(e) => e.message }
+    Registered.set("", false)
+    log.warn("the router did not take this provider; trying again", { why, in_ms: wait })
+    sleep(wait)
+    wait = min(wait * 2, 10000)
+  }
+}
+
+/// Re-register Antigravity (CLI) after an llm-router restart.
+export fn on_router_ready as "provider::antigravity::on_router_ready"(): { ok: Bool } metadata { internal: true } {
+  redeclare()
+  return { ok: true }
+}
+router::on-ready ~> on_router_ready
+
+// ── the settings
+
+/// The path to agy counts at once. Another one has other models.
+type Change = { id: String, event_type: String, .. }
+configuration::on-updated ~> (e: Change) if e.event_type == "configuration:updated" => {
+  if e.id == config_id() { on_config_change() }
+}
+resource UsedPath = memory<String>() aside
+/// Internal: reload provider-antigravity settings when they change.
+export fn on_config_change as "provider-antigravity::on-config-change"(): Json metadata { internal: true } {
+  if UsedPath.get("") != Some(config.agy_bin.trim()) {
+    UsedPath.set("", config.agy_bin.trim())
+    log.info("the path to agy is set", { path: if config.agy_bin.trim() == "" { "auto" } else { config.agy_bin.trim() } })
+    redeclare()
+  }
+  return null
+}
+
+/// What the setup screen shows about agy. Presence flags only, never secrets.
+type BinaryProbe = { path: String, source: FoundBy, version: String??, error: String?? }
+/// How agy may be signed in, as the Antigravity docs describe it. Hints only: the keyring is not looked at, and `signed_in` in the status comes from what agy actually did.
+type Credentials = {
+  /// ~/.gemini/antigravity-cli/antigravity-oauth-token exists (never read).
+  token_file: Bool,
+  /// settings.json has `"modelProvider": "gemini"` and GEMINI_API_KEY is set for the worker.
+  api_key: Bool,
+  /// AGY_ADC_AUTH=true: Application Default Credentials.
+  adc: Bool,
+}
+type ModelsStatus = {
+  /// The listed models plus `default`.
+  count: Int,
+  listed_at: Int??,
+  error: String??,
+  error_kind: ErrorKind??,
+}
+type TurnError = { kind: ErrorKind??, message: String??, at: Int }
+/// The interactive sign-in the user runs in a terminal.
+type Login = { command: String, cwd: String }
+
+/// Antigravity (CLI): host, binary, version, sign-in state, model count, last error and quota.
+export fn status as "provider::antigravity::status"(): {
+  /// The machine agy must be installed and signed in on; the ADE may be open elsewhere.
+  host: String,
+  binary: BinaryProbe,
+  /// From the current binary's last model listing or a newer turn's auth failure: `null` when unknown.
+  signed_in: Bool??,
+  credentials: Credentials,
+  models: ModelsStatus,
+  registered: Bool,
+  last_turn_error: TurnError??,
+  login: Login,
+  /// The current binary's last `agy usage` reading: `null` until there is one.
+  quota: QuotaReading??,
+} {
+  read_quota(OLD_AFTER)
+  const a = agy()
+  const v = version_of(a.path)
+  const listing = LastListing.get("")
+  const refused = listing.filter(l => !l.ok)
+  return {
+    host: host(),
+    binary: { path: a.path, source: a.source, version: Some(v.version), error: Some(v.error) },
+    signed_in: Some(if v.error != None { None } else { proof(a.path) }),
+    credentials: credentials(),
+    models: { count: known_models().len() + 1, listed_at: Some(listing.map(l => l.at)), error: Some(refused.then(l => l.message)), error_kind: Some(refused.then(l => l.kind)) },
+    registered: Registered.get("").or(false),
+    last_turn_error: Some(LastTurn.get("").map(t => TurnError { kind: Some(t.kind), message: Some(t.message), at: t.at })),
+    login: { command: login_command(a.path, v.version), cwd: home_path() },
+    quota: Some(last_quota(a.path).map(r => r.told)),
+  }
+}
+fn credentials(): Credentials {
+  // The key alone does nothing: agy uses it only when its settings name this provider.
+  const named = agy_folder().at("settings.json").read_text() ?> { Ok(t) => json_of(t).then(j => j.get("modelProvider")), Err(_) => None }
+  return {
+    // Where agy keeps its sign-in without a keyring. It is only looked whether one is there.
+    token_file: ["antigravity-oauth-token", "antigravity-oauth-token-unified"].any(f => agy_folder().at(f).exists()),
+    api_key: env("GEMINI_API_KEY").or("") != "" && named == Some("gemini"),
+    adc: env("AGY_ADC_AUTH") == Some("true"),
+  }
+}
+
+/// Re-list Antigravity (CLI) models and re-declare them to llm-router.
+export fn refresh_models as "provider::antigravity::refresh_models"(): {
+  /// The models now registered, `default` included.
+  count: Int,
+} {
+  read_quota(AGAIN_AFTER)
+  redeclared()
+  return { count: known_models().len() + 1 }
+}
+
+fn start() {
+  if args().first() == Some("mcp-stub") {
+    serve_stub(args().get(1).or(""))
+    throw StubIsDone
+  }
+  UsedPath.set("", config.agy_bin.trim())
+  redeclare()
+  spawn watch_account()
+}
+enum OnlyAStub { StubIsDone says "the MCP server is done" }
+
+test "who is signed in shows in what agy did last" {
+  const l = Outcome { ..good_outcome("a"), at: 5 }
+  const t = Outcome { ..failed_outcome("a", "m", AuthExpired), at: 6 }
+  expect signed_in(Some(l), None) == Some(true) && signed_in(Some(l), Some(t)) == Some(false) && signed_in(Some(Outcome { ..l, at: 7 }), Some(t)) == Some(true)
+  expect signed_in(None, None) == None && signed_in(Some(failed_outcome("a", "m", Transient)), None) == None
+}

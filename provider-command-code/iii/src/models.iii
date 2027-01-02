@@ -1,0 +1,46 @@
+// The models, as Command Code lists them.
+
+type Model = { id: String, provider: String, display_name: String?, context_window: Int, max_output_tokens: Int }
+fn model_of(row: Json): Model? {
+  const id = dig_text(row, "id")?
+  const window = dig_count(row, "context_length").filter(n => n > 0)?
+  return Some({ id: "${IN_FRONT}${id}", provider: PROVIDER, display_name: dig_text(row, "name"), context_window: window, max_output_tokens: min(MOST_TOKENS, window) })
+}
+fn models_of(list: Json): Model[] = list.get("data").or(null).items().map(model_of).compact()
+
+/// Refresh the namespaced Command Code catalog from its live public model listing.
+export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
+  const r = resolve()
+  const key = r.credential ?> {
+    Some(ApiKey { key }) => key
+    Some(Oauth { access_token }) => access_token
+    None => { return listed([]) }
+  }
+  const address = r.api_url.or(API)
+  const base = base_of(address) ?> { Some(b) => b, None => throw UpstreamUnavailable { why: "provider ${PROVIDER} has an invalid endpoint url: \"${without_slash(address)}\" (must be an absolute http(s) URL)" } }
+  const said = ask({ method: "GET", url: route(base, "models"), headers: [bearer(key.trim())], body: "" }, silence()) ?> { Ok(s) => s, Err(e) => throw UpstreamUnavailable { why: "models fetch failed: ${e.message}" } }
+  const status = said.head.status
+  // Without a good key there are no models. Any other failure passes, and the list stays as it was.
+  if is_about_the_key(status, said.body) { return listed([]) }
+  if status == 401 || status == 403 { throw UpstreamUnavailable { why: "models fetch http ${status}: ${said.body}" } }
+  if !is_good(said.head) { throw UpstreamUnavailable { why: "models fetch http ${status}" } }
+  const models = json_of(said.body).map(models_of) ?> { Some(m) => m, None => throw UpstreamUnavailable { why: "models response not json" } }
+  if models.is_empty() { throw UpstreamUnavailable { why: "models response contained no usable model rows; keeping last-known-good catalog" } }
+  return listed(models)
+}
+fn listed(all: Model[]): { ok: Bool, count: Int } throws Refusal {
+  reconcile(all)
+  return { ok: true, count: all.len() }
+}
+/// A 403 alone can also come from what stands in front of Command Code.
+fn is_about_the_key(status: Int, body: String): Bool {
+  if status != 403 { return status == 401 }
+  const j = json_of(body).or(null)
+  return has_one([dig_text(j, "error.type"), dig_text(j, "error.code")].compact(), ["authentication_error", "invalid_api_key"])
+}
+
+test "only rows with a window are models, and only a clear word empties the list" {
+  const m = models_of({ data: [{ id: "gpt", name: "GPT", context_length: 4000 }, { id: "a/claude-x", context_length: 200000 }, { id: "x" }, { id: "y", context_length: 0 }] })
+  expect m.map(x => x.id) == ["command-code/gpt", "command-code/a/claude-x"] && m.map(x => x.max_output_tokens) == [4000, 8192] && m[1].display_name == None
+  expect is_about_the_key(401, "") && !is_about_the_key(403, "<html>") && is_about_the_key(403, "{\"error\":{\"code\":\"invalid_api_key\"}}")
+}

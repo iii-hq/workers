@@ -1,0 +1,84 @@
+// Starts the worker: what its arguments and the environment say, and the lines of the editor.
+
+enum CanNotStart { CanNotStart { why: String } says "${why}" }
+const WITH_VALUE = ["--engine-url", "--brain-fn", "--brain-stop-fn", "--events-function", "--model", "--provider", "--system-prompt", "--rbac-tag"]
+/// What each option was given, in order.
+type Given = { all: Map<String, String[]>, flags: String[] }
+fn options(args_: String[]): Given throws CanNotStart {
+  let all: Map<String, String[]> = map()
+  let flags: String[] = []
+  let name = ""
+  for a in args_ {
+    if name != "" { all.set(name, all.get(name).or([]).concat([a])); name = ""; continue }
+    const key = if a == "-e" { "--engine-url" } else { a.before("=") }
+    if WITH_VALUE.contains(key) {
+      if a.starts_with("--") && a.contains("=") { all.set(key, all.get(key).or([]).concat([a.after("=")])) } else { name = key }
+    } else if ["--debug", "-d", "--use-canonical-brain"].contains(a) { flags.push(a) } else { throw CanNotStart { why: "unexpected argument '${a}' found" } }
+  }
+  if name != "" { throw CanNotStart { why: "a value is required for '${name}' but none was supplied" } }
+  return { all, flags }
+}
+fn setting_of(g: Given, option: String, outside: String?): String? = g.all.get(option).then(v => v.last()) ?> { Some(v) => Some(v), None => outside }
+
+fn start() {
+  const g = options(args())?
+  g.all.get("--engine-url").then(v => v.last()) ?> { Some(u) if u != Engine.at => throw CanNotStart { why: "iii-acp: set III_URL to ${u}: this worker may only reach the engine that III_URL names" }, _ => {} }
+  const function = setting_of(g, "--brain-fn", env("IIIACP_BRAIN_FN"))
+  if (g.flags.contains("--use-canonical-brain") || env("IIIACP_USE_CANONICAL_BRAIN") == Some("true")) && function == None {
+    throw CanNotStart { why: "--use-canonical-brain was removed with run::start_and_wait: pass --brain-fn <agent>::run (claude::run, pi::run, codex::run, ...)" }
+  }
+  const named = g.all.get("--events-function").or(env("IIIACP_EVENTS_FUNCTION") ?> { Some(f) => [f], None => [] }).flat_map(f => f.split(","))
+  Brains.set("", {
+    function, stop: setting_of(g, "--brain-stop-fn", env("IIIACP_BRAIN_STOP_FN")), model: setting_of(g, "--model", env("IIIACP_MODEL")), provider: setting_of(g, "--provider", env("IIIACP_PROVIDER")),
+    system: setting_of(g, "--system-prompt", env("IIIACP_SYSTEM_PROMPT")), feeds: if function == None { [] } else { feeds_for(named, function) },
+  })
+  g.all.get("--rbac-tag").then(v => v.last()) ?> {
+    Some(t) => {
+      if t.matches("[\\x00-\\x1f\\x7f]") { throw CanNotStart { why: "--rbac-tag is not a valid HTTP header value" } }
+      Tag.set("", t)
+    }
+    None => {}
+  }
+  begin_connection()
+  keep_link() with { wait: false }
+  read_lines()?
+}
+fn begin_connection() {
+  Conn_.set("", uuid())
+  if brain().function != None { offer_own({ type: "registerfunction", id: on_event_id(), description: "ACP <namespace>::on-agent-event -> stdout fan-in", request_format: {}, response_format: {} }) }
+  log.info("acp handler initialized", { conn_id: conn_id() })
+}
+fn stop() {
+  for s in Owned.keys() { release_session(s) }
+  cut_link()
+}
+/// Each line is one message. They are answered in their order, and only prompts run next to the others.
+fn read_lines() throws NoPipe {
+  while true {
+    const line = next_line()? ?> { Some(l) => l.trim(), None => break }
+    if line == "" { continue }
+    const body = json_in(line) ?> { Some(v) => v, None => {
+      log.warn("parse error")
+      write_frame_line({ jsonrpc: "2.0", error: { code: -32700, message: "parse error: the line is no JSON" } })
+      continue
+    } }
+    if text_at(body, "method") == Some("session/prompt") { reply_to(body) with { wait: false } } else { reply_to(body) }
+  }
+  for s in Owned.keys() { release_session(s) }
+  end_program()
+}
+fn reply_to(body: Json) { handle(body) ?> { Some(v) => write_frame_line(v), None => {} } }
+
+enum MeshError { NoFunction "function_not_found" { id: String } says "Function ${id} not found" }
+fn own_function(id: String, data: Json): Json throws MeshError {
+  if id != on_event_id() { throw NoFunction { id } }
+  receive(data)
+  return { ok: true }
+}
+
+test "the arguments" {
+  const g = options(["--brain-fn", "a::run", "--events-function=x::y,z::w", "-d", "-e", "ws://h"])
+  expect setting_of(g, "--brain-fn", None) == Some("a::run") && g.all.get("--events-function") == Some(["x::y,z::w"]) && g.all.get("--engine-url") == Some(["ws://h"]) && g.flags == ["-d"]
+  expect options(["--nope"]) throws CanNotStart
+  expect options(["--model"]) throws CanNotStart
+}

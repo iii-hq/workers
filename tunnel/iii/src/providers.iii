@@ -1,0 +1,61 @@
+// What opens a tunnel. Neither of the two can be written in iii yet: one is a program to run, and the other a library with
+// TLS for visitors. What stands here is what the rest of the worker needs of them, and how the output of cloudflared reads.
+
+enum NoProvider { NotYet { why: String } says "${why}" }
+
+/// Starts it. From then on it says with `take_signal` what happens, and `close_session` ends it.
+fn begin_session(id: String, generation: String) throws NoProvider {
+  log.warn("a tunnel can not be opened", { tunnel_id: id, generation, provider: provider_name() })
+  throw NotYet { why: "${provider_name()} is not there yet in this iii version of tunnel; use the Rust worker" }
+}
+/// Ends it, and waits until it is over.
+fn close_session(id: String) { log.debug("nothing is open", { tunnel_id: id }) }
+
+const INSTALL_URL = "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
+type CloudflaredCheck = {
+  /// True when an executable was found and answered `--version`.
+  found: Bool,
+  /// Absolute path tunnel runs.
+  path: String??,
+  /// First line of `cloudflared --version`.
+  version: String??,
+  /// Why it is not usable, when `found` is false.
+  error: String??,
+  /// Where to install it from; tunnel never installs it.
+  install_url: String,
+}
+/// Whether cloudflared is usable here: not before this worker can run it.
+fn check_cloudflared(): CloudflaredCheck = { found: false, path: Some(None), version: Some(None), error: Some(Some("this iii version of tunnel can not run programs yet, so it did not look for ${in_force().cloudflared}")), install_url: INSTALL_URL }
+
+/// The address of a tunnel, when it is exactly one: a label before `suffix`, and nothing more.
+fn public_url(s: String, suffix: String): String? {
+  const label = s.after("https://").before(".")
+  return if s == "https://${label}${suffix}" && label.matches("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$") { Some(s) } else { None }
+}
+/// A line of the log that cloudflared writes as JSON. The address alone is no tunnel: the edge has to have it too.
+fn cloudflared_signal(line: String): Signal? {
+  const r = json_in(line)?
+  const message = r.get("message")?.string()?
+  const info = r.get("level") == Some("info")
+  if info {
+    const m = message.trim()
+    const inner = if m.len() > 1 && m.starts_with("|") && m.ends_with("|") { m.slice(1, m.len() - 1).trim() } else { m }
+    public_url(inner, ".trycloudflare.com") ?> { Some(url) => { return Some(Url { url }) }, None => {} }
+  }
+  if r.get("connIndex") != Some(0) { return None }
+  const named = r.get("connection").then(c => c.string()).or("").matches("^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+  if info && message == "Registered tunnel connection" && named && (r.get("protocol") == Some("quic") || r.get("protocol") == Some("http2")) { return Some(Connected) }
+  const lost = message.starts_with("Retrying connection in up to ") || message.starts_with("Restarting connection due to reconnect signal") || ["Serve tunnel error", "failed to serve tunnel connection", "Unregistered tunnel connection"].contains(message)
+  return if lost { Some(Disconnected) } else { None }
+}
+
+test "what cloudflared says" {
+  expect cloudflared_signal("{\"level\":\"info\",\"message\":\"|  https://a-b.trycloudflare.com  |\"}") == Some(Url { url: "https://a-b.trycloudflare.com" })
+  for m in ["https://a.b.trycloudflare.com", "https://-a.trycloudflare.com", "http://a.trycloudflare.com", "https://a.trycloudflare.com/x", "see https://a.trycloudflare.com", "https://a.trycloudflare.com.evil.example", "https://u@a.trycloudflare.com"] {
+    expect cloudflared_signal("{\"level\":\"info\",\"message\":\"${m}\"}") == None
+  }
+  const up = "{\"level\":\"info\",\"message\":\"Registered tunnel connection\",\"connIndex\":0,\"connection\":\"0b1f0e60-5d0c-4f0e-8f7c-0d5a1c9f2b11\",\"protocol\":\"quic\"}"
+  expect cloudflared_signal(up) == Some(Connected)
+  expect cloudflared_signal(up.replace("quic", "tcp")) == None && cloudflared_signal(up.replace(":0,", ":1,")) == None && cloudflared_signal("no json") == None
+  expect cloudflared_signal("{\"level\":\"error\",\"message\":\"Serve tunnel error\",\"connIndex\":0}") == Some(Disconnected)
+}

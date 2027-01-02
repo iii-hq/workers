@@ -1,0 +1,269 @@
+// The transforms, as functions of the mesh. As the steps of a pipe they run without a call: see `inline`.
+
+type Out = { value: Json }
+
+/// Extract the single value at a JSON pointer (lodash _.get). A miss names the keys that were available.
+export fn fp_get as "get"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// JSON pointer selecting the value to return (e.g. `/content`).
+  path: String,
+): Out execution { idempotent } = { value: picked_at(value, path) }
+/// Subset an object by top-level keys (lodash _.pick); missing keys are omitted.
+export fn fp_pick as "pick"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// Top-level keys to keep; missing keys are silently omitted.
+  paths: String[],
+): Out execution { idempotent } = { value: picked(value, paths) }
+/// Drop top-level keys from an object (lodash _.omit).
+export fn fp_omit as "omit"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// Top-level keys to drop; missing keys are ignored.
+  paths: String[],
+): Out execution { idempotent } = { value: omitted(value, paths) }
+/// Keep the first n elements of an array or the first n characters of a string (lodash _.take).
+export fn fp_take as "take"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// How many array elements / string characters to keep.
+  n: U32,
+): Out execution { idempotent } = { value: taken(value, int(n)) }
+/// Skip the first n elements of an array or the first n characters of a string (lodash _.drop).
+export fn fp_drop as "drop"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// How many array elements / string characters to skip.
+  n: U32,
+): Out execution { idempotent } = { value: dropped(value, int(n)) }
+/// Pluck the value at a JSON pointer from each array element (lodash _.map with a property iteratee). Sporadic misses become null (fp::compact drops them); a path matching NO element errors.
+export fn fp_map as "map"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// JSON pointer plucked from each element (e.g. `/id`); sporadic misses become null, a path matching no element errors.
+  path: String,
+): Out execution { idempotent } = { value: mapped(value, path) }
+/// Keep array elements whose properties equal a partial object (lodash _.filter with a matches iteratee). `matches` is a partial OBJECT, never a bare string/number; only object elements can match.
+export fn fp_filter as "filter"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// Partial object an element's top-level properties must equal.
+  matches: Map<String, Json>,
+): Out execution { idempotent } = { value: filtered(value, matches) }
+/// Split a string into an array of strings (lodash _.split).
+export fn fp_split as "split"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// Non-empty separator to split on (e.g. `"\n"`).
+  separator: String,
+): Out execution { idempotent } = { value: split_at(value, separator) }
+/// Join array elements into one string (lodash _.join); separator defaults to ",".
+export fn fp_join as "join"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// Separator between elements (default `","`).
+  separator: String = ",",
+): Out execution { idempotent } = { value: joined(value, separator) }
+/// Deduplicate an array, keeping first occurrences (lodash _.uniq).
+export fn fp_uniq as "uniq"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+): Out execution { idempotent } = { value: unique_of(value) }
+/// Deduplicate array elements by the value at a JSON pointer, keeping the first element per key (lodash _.uniqBy); path "" compares the elements themselves. A path that misses an element errors naming its index.
+export fn fp_uniq_by as "uniqBy"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// JSON pointer plucked from each element as its key (e.g. `/id`; `""` = the element itself).
+  path: String,
+  /// Compare a string key trimmed, lowercased and with each run of whitespace made one space; the element itself is kept as it is.
+  fold: Bool = false,
+): Out execution { idempotent } = { value: unique_by(value, path, fold) }
+/// Keep the elements of the first array whose key at a JSON pointer is in none of the other arrays (lodash _.differenceBy): `value` is [array, ...arrays to exclude]; path "" compares the elements themselves. A path that misses an element errors naming it.
+export fn fp_difference_by as "differenceBy"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// JSON pointer plucked from each element as its key (e.g. `/id`; `""` = the element itself).
+  path: String,
+  /// Compare a string key trimmed, lowercased and with each run of whitespace made one space; the element itself is kept as it is.
+  fold: Bool = false,
+): Out execution { idempotent } = { value: difference_by(value, path, fold) }
+/// Reconcile a received list with an expected one by the key at a JSON pointer: `value` is [expected, got]; path "" keys the element itself. Returns the counts, the missing, unknown and duplicate keys, how many got elements are null or have no key, with `ordered` the keys of got at another index than in expected (`misplaced`), and `complete` and `exact`. Keys compare as strings, like fp::groupBy. An expected element with no key or a repeated one errors naming its index.
+export fn fp_coverage as "coverage"(
+  /// `[expected, got]`: the list that should have arrived and the one that did.
+  value: Json,
+  /// JSON pointer plucked from each element as its key (e.g. `/id`; `""` = the element itself).
+  path: String,
+  /// Also list the keys of `got` at another index than in `expected` (`misplaced`).
+  ordered: Bool = false,
+  /// Compare a string key trimmed, lowercased and with each run of whitespace made one space; keys are still reported as written.
+  fold: Bool = false,
+): Out execution { idempotent } = { value: covered(value, path, ordered, fold) }
+/// Count a collection (lodash _.size): array length, string chars, or object key count. Non-collections error instead of returning 0.
+export fn fp_size as "size"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+): Out execution { idempotent } = { value: counted(value) }
+/// Remove null elements from an array (lodash _.compact, null-only: 0, false and "" are KEPT). Pairs with fp::map, whose sporadic misses become null.
+export fn fp_compact as "compact"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+): Out execution { idempotent } = { value: compacted(value) }
+/// Return array element n (negative counts from the end, lodash _.nth). Out of bounds errors naming the length.
+export fn fp_nth as "nth"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// Index to pluck; negative counts from the end (`-1` = last element).
+  n: Int,
+): Out execution { idempotent } = { value: nth_of(value, n) }
+/// Extract the value at a JSON pointer, or `default` when the path misses (lodash fp.getOr). A stored null is a hit, not a miss.
+export fn fp_get_or as "getOr"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// JSON pointer selecting the value to return (e.g. `/content`).
+  path: String,
+  /// Returned when the path matches nothing (a stored null is a hit).
+  default: Json,
+): Out execution { idempotent } = { value: pointed(value, path).or(default) }
+/// Flatten an array one level (lodash _.flatten).
+export fn fp_flatten as "flatten"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+): Out execution { idempotent } = { value: flattened(value) }
+/// Sort array elements ascending by the value at a JSON pointer (lodash _.sortBy, stable); path "" sorts the elements themselves. Keys must all be numbers, strings, or booleans. Pair with fp::reverse for descending.
+export fn fp_sort_by as "sortBy"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// JSON pointer plucked from each element as its sort key (e.g. `/score`; `""` = the element itself).
+  path: String,
+): Out execution { idempotent } = { value: ordered_by(value, path) }
+/// Reverse an array (lodash _.reverse, immutable like lodash/fp).
+export fn fp_reverse as "reverse"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+): Out execution { idempotent } = { value: reversed(value) }
+/// Total an array of numbers (lodash _.sum/_.sumBy); `path` plucks the addend from each element first. An empty array totals 0; a non-numeric element errors rather than being skipped.
+export fn fp_sum as "sum"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// JSON pointer plucked from each element before reducing (the lodash `…By` form).
+  path: String?,
+): Out execution { idempotent } = { value: sum_of(value, path) }
+/// Average an array of numbers (lodash _.mean/_.meanBy); `path` plucks from each element first. Deviates from lodash: an EMPTY array errors instead of yielding NaN.
+export fn fp_mean as "mean"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// JSON pointer plucked from each element before reducing (the lodash `…By` form).
+  path: String?,
+): Out execution { idempotent } = { value: mean_of(value, path) }
+/// Find the smallest number in an array (lodash _.min/_.minBy); `path` plucks from each element first. Returns the NUMBER, not the element. An empty array errors.
+export fn fp_min as "min"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// JSON pointer plucked from each element before reducing (the lodash `…By` form).
+  path: String?,
+): Out execution { idempotent } = { value: extreme("min", value, path) }
+/// Find the largest number in an array (lodash _.max/_.maxBy); `path` plucks from each element first. Returns the NUMBER, not the element. An empty array errors.
+export fn fp_max as "max"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// JSON pointer plucked from each element before reducing (the lodash `…By` form).
+  path: String?,
+): Out execution { idempotent } = { value: extreme("max", value, path) }
+/// Bucket array elements by a plucked key (lodash _.groupBy) into { "<key>": [element, ...] }; path "" groups by the element itself. Keys must be a string, number, or boolean; null or container keys error.
+export fn fp_group_by as "groupBy"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// JSON pointer plucked from each element as the bucket key (`""` = the element itself).
+  path: String,
+): Out execution { idempotent } = { value: grouped(value, path) }
+/// Count array elements per plucked key (lodash _.countBy) into { "<key>": <count> }; path "" counts by the element itself. Same key rules as fp::groupBy.
+export fn fp_count_by as "countBy"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// JSON pointer plucked from each element as the bucket key (`""` = the element itself).
+  path: String,
+): Out execution { idempotent } = { value: counted_by(value, path) }
+/// Guard: test the value at a JSON pointer (`path` defaults to the whole value; a pointer miss FAILS, never errors) and return { passed, value }. As a fp::pipe step a passing guard threads the ORIGINAL value onward and a failing one STOPS the pipe (`short_circuited: true`).
+export fn fp_when as "when"(
+  /// Input value (a pipe lands the previous step's value here).
+  value: Json,
+  /// JSON pointer selecting what to test (default: the whole value).
+  path: String?,
+  /// Comparison to run.
+  op: Op,
+  /// Right-hand side for the comparison ops; rejected for exists / not_empty.
+  to: Json?,
+): {
+  passed: Bool,
+  /// The ORIGINAL input value, untouched — guards test, they never reshape.
+  value: Json,
+} execution { idempotent } = { passed: holds(value, path, op, to), value }
+
+// ── as the steps of a pipe
+
+type Pointed = { value: Json, path: String, .. }
+type Keys = { value: Json, paths: String[], .. }
+type Count = { value: Json, n: U32, .. }
+type Matching = { value: Json, matches: Map<String, Json>, .. }
+type Separated = { value: Json, separator: String, .. }
+type Joining = { value: Json, separator: String?, .. }
+type Alone = { value: Json, .. }
+type Place = { value: Json, n: Int, .. }
+type Otherwise = { value: Json, path: String, default: Json, .. }
+type Keyed = { value: Json, path: String, fold: Bool?, ordered: Bool?, .. }
+type Reduced = { value: Json, path: String?, .. }
+type Guard = { value: Json, path: String?, op: Op, to: Json?, .. }
+
+/// The arguments of a step, or why they are none.
+fn read_as<T>(args: T?, misread: String?): T throws Failed = args ?> { Some(a) => a, None => throw failed("invalid arguments: ${misread.or("they do not fit")}") }
+
+const TRANSFORMS = ["fp::get", "fp::pick", "fp::omit", "fp::take", "fp::drop", "fp::map", "fp::filter", "fp::split", "fp::join", "fp::uniq", "fp::uniqBy", "fp::differenceBy", "fp::coverage", "fp::size", "fp::compact", "fp::nth", "fp::getOr", "fp::flatten", "fp::sortBy", "fp::reverse", "fp::sum", "fp::mean", "fp::min", "fp::max", "fp::groupBy", "fp::countBy", "fp::when"]
+/// What is a transform takes its input at `value`. `fp::when` is one of them, and the pipe itself runs it, as it can stop it.
+fn is_transform(id: String): Bool = TRANSFORMS.contains(id)
+/// Runs a transform here. None when it is none.
+fn inline(id: String, args: Json): Json? throws Failed {
+  return id ?> {
+    "fp::get" => { const a = read_as(args.read<Pointed>(), args.misread<Pointed>()); Some(picked_at(a.value, a.path)) }
+    "fp::pick" => { const a = read_as(args.read<Keys>(), args.misread<Keys>()); Some(picked(a.value, a.paths)) }
+    "fp::omit" => { const a = read_as(args.read<Keys>(), args.misread<Keys>()); Some(omitted(a.value, a.paths)) }
+    "fp::take" => { const a = read_as(args.read<Count>(), args.misread<Count>()); Some(taken(a.value, int(a.n))) }
+    "fp::drop" => { const a = read_as(args.read<Count>(), args.misread<Count>()); Some(dropped(a.value, int(a.n))) }
+    "fp::map" => { const a = read_as(args.read<Pointed>(), args.misread<Pointed>()); Some(mapped(a.value, a.path)) }
+    "fp::filter" => { const a = read_as(args.read<Matching>(), args.misread<Matching>()); Some(filtered(a.value, a.matches)) }
+    "fp::split" => { const a = read_as(args.read<Separated>(), args.misread<Separated>()); Some(split_at(a.value, a.separator)) }
+    "fp::join" => { const a = read_as(args.read<Joining>(), args.misread<Joining>()); Some(joined(a.value, a.separator.or(","))) }
+    "fp::uniq" => { const a = read_as(args.read<Alone>(), args.misread<Alone>()); Some(unique_of(a.value)) }
+    "fp::uniqBy" => { const a = read_as(args.read<Keyed>(), args.misread<Keyed>()); Some(unique_by(a.value, a.path, a.fold.or(false))) }
+    "fp::differenceBy" => { const a = read_as(args.read<Keyed>(), args.misread<Keyed>()); Some(difference_by(a.value, a.path, a.fold.or(false))) }
+    "fp::coverage" => { const a = read_as(args.read<Keyed>(), args.misread<Keyed>()); Some(covered(a.value, a.path, a.ordered.or(false), a.fold.or(false))) }
+    "fp::size" => { const a = read_as(args.read<Alone>(), args.misread<Alone>()); Some(counted(a.value)) }
+    "fp::compact" => { const a = read_as(args.read<Alone>(), args.misread<Alone>()); Some(compacted(a.value)) }
+    "fp::nth" => { const a = read_as(args.read<Place>(), args.misread<Place>()); Some(nth_of(a.value, a.n)) }
+    "fp::getOr" => { const a = read_as(args.read<Otherwise>(), args.misread<Otherwise>()); Some(pointed(a.value, a.path).or(a.default)) }
+    "fp::flatten" => { const a = read_as(args.read<Alone>(), args.misread<Alone>()); Some(flattened(a.value)) }
+    "fp::sortBy" => { const a = read_as(args.read<Pointed>(), args.misread<Pointed>()); Some(ordered_by(a.value, a.path)) }
+    "fp::reverse" => { const a = read_as(args.read<Alone>(), args.misread<Alone>()); Some(reversed(a.value)) }
+    "fp::sum" => { const a = read_as(args.read<Reduced>(), args.misread<Reduced>()); Some(sum_of(a.value, a.path)) }
+    "fp::mean" => { const a = read_as(args.read<Reduced>(), args.misread<Reduced>()); Some(mean_of(a.value, a.path)) }
+    "fp::min" => { const a = read_as(args.read<Reduced>(), args.misread<Reduced>()); Some(extreme("min", a.value, a.path)) }
+    "fp::max" => { const a = read_as(args.read<Reduced>(), args.misread<Reduced>()); Some(extreme("max", a.value, a.path)) }
+    "fp::groupBy" => { const a = read_as(args.read<Pointed>(), args.misread<Pointed>()); Some(grouped(a.value, a.path)) }
+    "fp::countBy" => { const a = read_as(args.read<Pointed>(), args.misread<Pointed>()); Some(counted_by(a.value, a.path)) }
+    _ => None
+  }
+}
+fn guarded(args: Json): { passed: Bool, value: Json } throws Failed {
+  const a = read_as(args.read<Guard>(), args.misread<Guard>())
+  return { passed: holds(a.value, a.path, a.op, a.to), value: a.value }
+}
+test "a step is the same as its function" {
+  const v: Json = { rows: [{ n: 1 }, { n: 2 }, { n: 2 }] }
+  expect inline("fp::get", { value: v, path: "/rows" }) == Some([{ n: 1 }, { n: 2 }, { n: 2 }])
+  expect inline("fp::sum", { value: [1, 2] }) == Some(3)
+  expect inline("fp::join", { value: [1, "a"] }) == Some("1,a")
+  expect inline("fp::get", { value: v }) throws Failed
+  expect inline("state::get", { value: v }) == None
+  expect inline("fp::getOr", { value: null, path: "/a", default: null }) == Some(null)
+  expect TRANSFORMS.len() == 27
+}

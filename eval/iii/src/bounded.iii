@@ -1,0 +1,69 @@
+// What a model may see: long texts are cut, and values with a secret's name are hidden. Secrets in free text are not seen.
+
+const MAX_STRING_CHARS = 512
+const SECRET_KEYS = ["password", "token", "api_key", "apikey", "secret", "auth", "authorization", "access_key", "access_token", "refresh_token", "private_key"]
+
+fn is_secret(name: String): Bool {
+  const n = name.lower()
+  return SECRET_KEYS.any(k => n == k || n.ends_with("_${k}"))
+}
+fn bounded(j: Json): Json = j ?> {
+  Text(t) => cut(t, MAX_STRING_CHARS)
+  List(all) => all.map(x => bounded(x))
+  Object(all) => {
+    let out: Map<String, Json> = map()
+    for e in all.entries() { out.set(e.key, if is_secret(e.key) && e.value != null { "<redacted>" } else { bounded(e.value) }) }
+    out
+  }
+  _ => j
+}
+fn bounded_text(t: String): String = cut(t, MAX_STRING_CHARS)
+
+/// What a model sees of an entry, and whether something of it was cut or hidden. The raw `details` of a result and what
+/// belongs to the provider's reasoning stay out. JSON inside a text is opened first, so that its secrets are found too.
+fn preview_of(entry: Json): { shown: Json, reduced: Bool } {
+  const open = opened(visible(entry))
+  const shown = bounded(open)
+  return { shown, reduced: !is_same(shown, open) }
+}
+fn visible(entry: Json): Json {
+  let out: Map<String, Json> = map()
+  out.set("entry_id", seek(entry, "entry_id"))
+  if is_object(seek(entry, "message")) { out.set("message", visible_message(seek(entry, "message"))) }
+  if is_object(seek(entry, "custom")) {
+    let custom = fields_of(seek(entry, "custom"))
+    // `data.message` says `data.text` again.
+    if is_object(seek(entry, "custom/data")) { custom.set("data", without(seek(entry, "custom/data"), "message")) }
+    out.set("custom", custom)
+  }
+  return out
+}
+fn visible_message(m: Json): Json {
+  let out: Map<String, Json> = map()
+  for e in fields_of(m).entries() {
+    e.key ?> {
+      "timestamp" | "native_stop_reason" => {}
+      "details" => { if seek(m, "is_error") == true && e.value.get("error") != None { out.set("details", { error: seek(e.value, "error") }) } }
+      "content" => { out.set("content", e.value.items().filter(b => text_at(b, "type") != Some("redacted_thinking")).map(b => without(b, "signature"))) }
+      _ => { out.set(e.key, e.value) }
+    }
+  }
+  return out
+}
+fn fields_of(j: Json): Map<String, Json> = j ?> { Object(all) => all, _ => map() }
+fn without(j: Json, name: String): Json = j ?> { Object(all) => all.filter((k, v) => k != name), _ => j }
+fn opened(j: Json): Json = j ?> {
+  Text(t) => if t.trim().starts_with("{") || t.trim().starts_with("[") { json_of(t).map(x => opened(x)).or(j) } else { j }
+  List(all) => all.map(x => opened(x))
+  Object(all) => all.map_values(x => opened(x))
+  _ => j
+}
+
+test "secrets and long texts stay out of sight" {
+  const entry: Json = { entry_id: "e", message: { role: "function_result", timestamp: 1, is_error: true, details: { error: { code: "X" }, raw: 1 }, content: [
+    { type: "text", text: "{\"API_KEY\":\"sk\",\"db_password\":\"x\",\"tokens\":5,\"token\":null}", signature: "s" }, { type: "redacted_thinking", data: "x" }] } }
+  const p = preview_of(entry)
+  expect p.reduced
+  expect is_same(p.shown, { entry_id: "e", message: { role: "function_result", is_error: true, details: { error: { code: "X" } }, content: [{ type: "text", text: { API_KEY: "<redacted>", db_password: "<redacted>", tokens: 5, token: null } }] } })
+  expect bounded_text("z".repeat(600)).char_count() == 513
+}

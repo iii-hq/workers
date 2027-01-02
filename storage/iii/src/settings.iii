@@ -1,0 +1,223 @@
+/// Buckets on S3, GCS, R2, local disk or another worker.
+config "Storage" metadata { ui_form: "storage" } {
+  providers: Providers = {},
+  buckets: Map<String, Bucket> = map(),
+}
+type Providers = { local: LocalProvider?, .. }
+type LocalProvider = {
+  /// The folder with the objects of every local bucket. Default `data/storage`.
+  data_dir: String?,
+  /// Direct-transfer HTTP server used by signed upload/download endpoints. When omitted, the worker still starts one on a free loopback port (`127.0.0.1:0`) so browser transfers work out of the box; set it to choose the listener or publish a LAN/VPN/proxy `public_url`.
+  http: LocalHttp?,
+  ..
+}
+type LocalHttp = {
+  /// Socket the worker listens on. Use `0.0.0.0` to expose it to a LAN/VPN. Default `127.0.0.1:0`.
+  bind_address: String?,
+  /// Browser-facing base URL. This may differ from the listener when a VPN, reverse proxy, or another machine provides access.
+  public_url: String?,
+  ..
+}
+
+/// A bucket, as it is configured.
+enum Bucket by "provider" {
+  AwsBucket "s3" {
+    bucket: String?,
+    region: String,
+    /// A literal, `secret://NAME` or `env://NAME` (resolved through the `secrets` worker). Absent with `secret_access_key` = the AWS default credential chain.
+    access_key_id: String?,
+    /// Sensitive: `secret://NAME` / `env://NAME`, or a literal.
+    secret_access_key: String?,
+    /// Sensitive: `secret://NAME` / `env://NAME`, or a literal.
+    session_token: String?,
+    /// When set, overrides the AWS-default endpoint. Use for self-hosted S3-compatible stores (MinIO, Ceph, SeaweedFS) or local testing.
+    endpoint_url: String?,
+    /// Force path-style addressing (`http://host/bucket/key`) instead of virtual-hosted style (`http://bucket.host/key`). Required for most S3-compatible stores (MinIO, Ceph, SeaweedFS, LocalStack). Defaults to false.
+    force_path_style: Bool?,
+    notifications: { sqs_queue_url: String, .. }?,
+    /// How clients draw the bucket (UI only).
+    display: Display?,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    read_only: Bool?,
+    ..
+  }
+  GoogleBucket "gcs" {
+    bucket: String?,
+    /// A service-account JSON file on the engine host.
+    credentials_file: String?,
+    /// Sensitive: the service-account JSON itself, as `secret://NAME` / `env://NAME` (or a literal). Takes precedence over `credentials_file`; neither = Application Default Credentials.
+    credentials_json: String?,
+    /// When set, overrides the `https://storage.googleapis.com` default.
+    endpoint_url: String?,
+    notifications: { pubsub_subscription: String, .. }?,
+    /// How clients draw the bucket (UI only).
+    display: Display?,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    read_only: Bool?,
+    ..
+  }
+  CloudflareBucket "r2" {
+    bucket: String?,
+    /// A literal, `secret://NAME` or `env://NAME`.
+    account_id: String,
+    /// A literal, `secret://NAME` or `env://NAME`.
+    access_key_id: String,
+    /// Sensitive: `secret://NAME` / `env://NAME`, or a literal.
+    secret_access_key: String,
+    /// When set, overrides the `<account_id>.r2.cloudflarestorage.com` default. For testing against MinIO or a private R2-compatible store.
+    endpoint_url: String?,
+    /// `api_token` is sensitive: `secret://NAME` / `env://NAME`, or a literal.
+    notifications: { queue_id: String, api_token: String, .. }?,
+    /// How clients draw the bucket (UI only).
+    display: Display?,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    read_only: Bool?,
+    ..
+  }
+  FolderBucket "local" {
+    bucket: String?,
+    /// How clients draw the bucket (UI only).
+    display: Display?,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    read_only: Bool?,
+    ..
+  }
+  ServedBucket "worker" {
+    /// The worker that serves the bucket: storage calls `<worker>::storage::putObject` and the rest of the provider contract.
+    worker: String,
+    /// The provider-side bucket, sent as `bucket` in every call (default: the worker-facing name). What it means is up to the serving worker.
+    bucket: String?,
+    /// How long one forwarded call may take, in milliseconds (default 25000, 1000 to 600000).
+    timeout_ms: Int?,
+    /// How clients draw the bucket (UI only).
+    display: Display?,
+    /// Refuse every write through storage (`BUCKET_READ_ONLY`).
+    read_only: Bool?,
+    ..
+  }
+}
+/// How clients draw a bucket. Never read by the worker itself.
+type Display = {
+  /// A Lucide icon name (`hard-drive`, `cloud`, …): `[a-z0-9-]`, at most 64.
+  icon: String?,
+  /// `#RRGGBB`.
+  color: String?,
+  ..
+}
+
+/// The same entry with the fields of every provider in one place.
+type Entry = {
+  provider: String,
+  bucket: String?, region: String?, access_key_id: String?, secret_access_key: String?, session_token: String?, endpoint_url: String?,
+  force_path_style: Bool?, credentials_file: String?, credentials_json: String?, account_id: String?, worker: String?, timeout_ms: Int?,
+  notifications: Notifications?, display: Display?, read_only: Bool?,
+  ..
+}
+type Notifications = { sqs_queue_url: String?, pubsub_subscription: String?, queue_id: String?, api_token: String?, .. }
+
+/// What `storage::getBucket` shows for a stored literal credential, and what a client sends back to keep it.
+const REDACTED = "__redacted__"
+
+fn is_read_only(e: Entry): Bool = e.read_only.or(false)
+/// The provider-side bucket: `bucket`, or else the name that the worker gives it.
+fn underlying(e: Entry, name: String): String = e.bucket.filter(b => b != "").or(name)
+type Field = { name: String, value: String }
+fn named(name: String, value: String?): Field? = value.map(v => Field { name, value: v })
+/// Every field that may hold a `secret://` / `env://` reference.
+fn credential_fields(e: Entry): Field[] = e.provider ?> {
+  "s3" => [named("access_key_id", e.access_key_id), named("secret_access_key", e.secret_access_key), named("session_token", e.session_token)].compact()
+  "r2" => [named("account_id", e.account_id), named("access_key_id", e.access_key_id), named("secret_access_key", e.secret_access_key), named("notifications.api_token", e.notifications.then(n => n.api_token))].compact()
+  "gcs" => [named("credentials_json", e.credentials_json)].compact()
+  _ => []
+}
+fn uses_secrets(e: Entry): Bool = credential_fields(e).any(f => reference_in(f.value) != Literal)
+/// Whether the configuration names where its object events come from. A local bucket tells them itself.
+fn has_source(e: Entry): Bool = e.provider ?> { "s3" | "gcs" | "r2" => e.notifications != None, "local" => true, _ => false }
+
+// What an entry may hold
+
+const ENTRY_KEYS = {
+  s3: ["provider", "bucket", "region", "access_key_id", "secret_access_key", "session_token", "endpoint_url", "force_path_style", "notifications", "display", "read_only"],
+  r2: ["provider", "bucket", "account_id", "access_key_id", "secret_access_key", "endpoint_url", "notifications", "display", "read_only"],
+  gcs: ["provider", "bucket", "credentials_file", "credentials_json", "endpoint_url", "notifications", "display", "read_only"],
+  local: ["provider", "bucket", "display", "read_only"],
+  worker: ["provider", "worker", "bucket", "timeout_ms", "display", "read_only"],
+}
+fn entry_keys(provider: String): String[]? = provider ?> {
+  "s3" => Some(ENTRY_KEYS.s3)
+  "r2" => Some(ENTRY_KEYS.r2)
+  "gcs" => Some(ENTRY_KEYS.gcs)
+  "local" => Some(ENTRY_KEYS.local)
+  "worker" => Some(ENTRY_KEYS.worker)
+  _ => None
+}
+fn notification_keys(provider: String): String[] = provider ?> { "s3" => ["sqs_queue_url"], "r2" => ["queue_id", "api_token"], "gcs" => ["pubsub_subscription"], _ => [] }
+fn fields_of(j: Json): JsonField[] = j ?> { Object(all) => all.entries().map(e => JsonField { key: e.key, value: e.value }), _ => [] }
+type JsonField = { key: String, value: Json }
+fn provider_in(entry: Json): String = text_in(entry, "provider")
+/// Keys that are no fields of its provider, as dotted paths. None are told for a provider that nobody knows: that is the fault.
+fn unknown_keys(entry: Json): String[] {
+  const provider = provider_in(entry)
+  const known = entry_keys(provider) ?> { Some(k) => k, None => { return [] } }
+  return fields_of(entry).flat_map(f => {
+    if !known.contains(f.key) { return [f.key] }
+    const inner = f.key ?> { "display" => ["icon", "color"], "notifications" => notification_keys(provider), _ => { return [] } }
+    return fields_of(f.value).filter(x => !inner.contains(x.key)).map(x => "${f.key}.${x.key}")
+  }).sorted()
+}
+
+fn name_fault(name: String): String? {
+  if name == "" { return Some("bucket name is empty") }
+  if name.len() > 63 { return Some("bucket name `${name}` exceeds 63 characters") }
+  if !name.matches("^[a-z0-9]") { return Some("bucket name `${name}` must start with [a-z0-9]") }
+  return name.chars().skip(1).find(c => !c.matches("^[a-z0-9_-]$")).map(c => "bucket name `${name}` contains invalid character `${c}` (only [a-z0-9_-] allowed)")
+}
+fn icon_fits(icon: String): Bool = icon.matches("^[a-z0-9-]{1,64}$")
+fn color_fits(color: String): Bool = color.matches("^#[0-9a-fA-F]{6}$")
+fn display_fault(d: Display): String? {
+  if d.icon.map(i => !icon_fits(i)).or(false) { return Some("`display.icon` must be a Lucide icon name ([a-z0-9-], at most 64)") }
+  return if d.color.map(c => !color_fits(c)).or(false) { Some("`display.color` must be #RRGGBB") } else { None }
+}
+/// Only what is well formed: an entry that was written by hand can hold anything.
+fn sane_display(d: Display?): Display? {
+  const icon = d.then(x => x.icon).filter(i => icon_fits(i))
+  const color = d.then(x => x.color).filter(c => color_fits(c))
+  return if icon == None && color == None { None } else { Some({ icon, color }) }
+}
+/// It names the bucket and the field, never a value: a misplaced one may be a credential.
+fn entry_fault(name: String, e: Entry): String? {
+  if e.provider == "local" { e.bucket.then(b => name_fault(b)) ?> { Some(why) => { return Some("bucket `${name}` local bucket `${e.bucket.or("")}`: ${why}") }, None => {} } }
+  if e.provider == "worker" {
+    if !e.worker.or("").matches("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$") { return Some("bucket `${name}`: `worker` must be a worker name (letters, digits, `-`, `_`, `.`; at most 128)") }
+    if e.timeout_ms.map(t => t < 1000 || t > 600000).or(false) { return Some("bucket `${name}`: `timeout_ms` must be between 1000 and 600000") }
+  }
+  credential_fields(e).find(f => f.value.trim() == REDACTED) ?> { Some(f) => { return Some("bucket `${name}`: `${f.name}` holds the redaction placeholder \"${REDACTED}\"; store the value or a secret:// reference") }, None => {} }
+  const endpoint = e.endpoint_url ?> { Some(u) => u, None => { return None } }
+  const scheme = endpoint.trim().find_match("^(?<scheme>[a-zA-Z][a-zA-Z0-9+.-]*):") ?> { Some(m) => m.scheme.lower(), None => { return Some("bucket `${name}`: `endpoint_url` is not a valid url") } }
+  if scheme != "http" && scheme != "https" { return Some("bucket `${name}`: `endpoint_url` must use http or https") }
+  return if url_of(endpoint) == None { Some("bucket `${name}`: `endpoint_url` is not a valid url") } else { None }
+}
+enum Parsed { Good { entry: Entry }, Bad { why: String } }
+fn parse_bucket(name: String, value: Json): Parsed {
+  name_fault(name) ?> { Some(why) => { return Bad { why: "bucket `${name}`: ${why}" } }, None => {} }
+  value ?> { Object(_) => {}, _ => { return Bad { why: "bucket `${name}`: the entry must be an object" } } }
+  value.misread<Bucket>() ?> { Some(why) => { return Bad { why: "bucket `${name}`: ${no_values(why)}" } }, None => {} }
+  const e = value.read<Entry>() ?> { Some(e) => e, None => { return Bad { why: "bucket `${name}`: a field has a wrong value" } } }
+  return entry_fault(name, e) ?> { Some(why) => Bad { why }, None => Good { entry: e } }
+}
+/// A reason without what stands in quotes in it: that can be a credential.
+fn no_values(why: String): String = why.replace_match("\"[^\"]*\"", m => "\"…\"")
+
+test "names of buckets" {
+  for good in ["a", "my-app_1", "0x", "a".repeat(63)] { expect name_fault(good) == None }
+  for bad in ["", "A", "-a", "a.b", "a".repeat(64)] { expect name_fault(bad) != None }
+}
+fn why_bad(v: Json): String = parse_bucket("b", v) ?> { Good { entry: _ } => "", Bad { why } => why }
+test "an entry that does not fit says why, and never the value" {
+  expect why_bad({ provider: "s3", region: "eu-west-1" }) == ""
+  expect why_bad({ provider: "worker", worker: "a b" }).contains("must be a worker name")
+  expect why_bad({ provider: "s3", region: "x", endpoint_url: "ftp://h" }).ends_with("must use http or https")
+  expect why_bad({ provider: "s3", region: "x", secret_access_key: REDACTED }).contains("redaction placeholder")
+  expect !why_bad({ provider: "r2", account_id: 5, access_key_id: "hunter2", secret_access_key: "hunter2" }).contains("hunter2")
+  expect unknown_keys({ provider: "s3", Region: "x", display: { icon: "a", size: 1 }, notifications: { api_token: "x" } }) == ["Region", "display.size", "notifications.api_token"]
+}

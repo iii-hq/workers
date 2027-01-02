@@ -1,0 +1,208 @@
+// What of a page is kept: selectors, filters against menus and advertising, links and media.
+
+/// One condition of a selector.
+enum Want { Any, Tag { name: String }, Id { id: String }, Class { name: String }, Has { name: String, how: String, value: String } }
+/// `nav, .ad, main#x[role="doc"]`. Each part is what one element must all be. A selector with other signs, such as the
+/// blank of a descendant, finds nothing, as in the original.
+fn selector_of(text: String): Want[][] = text.split(",").map(part => wants_of(part.trim())).filter(w => w.len() > 0)
+fn wants_of(part: String): Want[] {
+  if !part.matches(r"^(?:\*|[#.]?[\w:+\-]+|\[[\w:+\-]+(?:[~^$*]?=(?:\x22[^\x22]*\x22|'[^']*'|[^\]]*))?\])+$") { return [] }
+  return part.match_all(r"\*|(?<sign>[#.]?)(?<name>[\w:+\-]+)|\[(?<attr>[\w:+\-]+)(?:(?<how>[~^$*]?=)(?:\x22(?<double>[^\x22]*)\x22|'(?<single>[^']*)'|(?<plain>[^\]]*)))?\]").map(m => {
+    const name = m.name.or("")
+    if m.attr != None { return Has { name: m.attr.or("").lower(), how: m.how.or(""), value: m.double.or(m.single.or(m.plain.or(""))) } }
+    return if m.text == "*" { Any } else if m.sign == Some("#") { Id { id: name } } else if m.sign == Some(".") { Class { name } } else { Tag { name: name.lower() } }
+  })
+}
+fn fits(n: Node, selector: Want[][]): Bool = n.name != "" && selector.any(all => all.all(w => fits_one(n, w)))
+fn fits_one(n: Node, w: Want): Bool = w ?> {
+  Any => true
+  Tag { name } => n.name == name
+  Id { id } => attr(n, "id") == Some(id)
+  Class { name } => attr(n, "class").or("").split_match(r"[ \t\n\r\f]+").contains(name)
+  Has { name, how, value } => attr(n, name) ?> {
+    None => false
+    Some(v) => how ?> { "" => true, "=" => v == value, "^=" => v.starts_with(value), "$=" => v.ends_with(value), "*=" => v.contains(value), _ => v.split_match(r"\s+").contains(value) }
+  }
+}
+
+/// A part of the source: `to` is the first place after it.
+type Span = { from: Int, to: Int }
+fn spans_of(source: String, selectors: String[]): Span[] {
+  const all = selectors.map(s => selector_of(s))
+  return page_of(source).nodes.filter(n => n.from >= 0 && n.to > n.from && all.any(s => fits(n, s))).map(n => Span { from: n.from, to: n.to }).sorted_by(s => s.from)
+}
+fn without(source: String, spans: Span[]): String {
+  let out: String[] = []
+  let at = 0
+  for s in spans.sorted_by(s => s.from) {
+    if s.from > at { out.push(source.slice(at, s.from)) }
+    at = max(at, s.to)
+  }
+  out.push(source.slice(at, source.len()))
+  return out.join("")
+}
+/// Only what the selectors name, each in a line of its own. None when they name nothing that is there.
+fn only(source: String, selectors: String[]): String? {
+  let out: String[] = []
+  let at = 0
+  for s in spans_of(source, selectors) {
+    if s.from < at { continue }
+    out.push("${source.slice(s.from, s.to)}\n")
+    at = s.to
+  }
+  return if out.len() == 0 { None } else { Some(out.join("")) }
+}
+
+const CONTENT_BLOCKS = ["p", "div", "article", "section", "main", "li", "blockquote", "pre", "td", "h1", "h2", "h3", "h4", "h5", "h6", "nav", "footer", "header", "aside"]
+/// Whole words in the class or id of what is not the content.
+const BOILERPLATE = ["nav", "navigation", "navbox", "footer", "sidebar", "comment", "comments", "menu", "ad", "ads", "promo", "social", "share", "related", "cookie", "banner", "breadcrumb"]
+/// `links`: how much of its text is in links, from 0 to 1.
+type Block = { from: Int, to: Int, text: String, words: Int, links: Float, tag: String, boilerplate: Bool }
+
+fn blocks_of(source: String): Block[] {
+  const p = page_of(source)
+  const nodes = p.nodes.indexed().filter(n => n.value.from >= 0 && n.value.name != "")
+  const anchors = nodes.filter(n => n.value.name == "a").map(n => { from: n.value.from, to: n.value.to, size: inner_text(p, n.index).char_count() }).sorted_by(a => a.from)
+  const starts = anchors.map(a => a.from)
+  let sizes: Int[] = [0]
+  let ends: Int[] = [0]
+  for a in anchors.indexed() {
+    sizes.push(sizes[a.index] + a.value.size)
+    ends.push(max(ends[a.index], a.value.to))
+  }
+  return nodes.filter(n => CONTENT_BLOCKS.contains(n.value.name)).map(n => {
+    const b = n.value
+    const text = inner_text(p, n.index)
+    const around = below(starts, b.from + 1)
+    const linked = float(sizes[below(starts, b.to)] - sizes[below(starts, b.from)]) / float(max(text.char_count(), 1))
+    const marks = "${attr(b, "id").or("")} ${attr(b, "class").or("")}".lower().split_match(r"[^\p{Alphabetic}\p{N}]+")
+    return Block {
+      from: b.from, to: b.to, text, tag: b.name,
+      words: text.split_match(r"\s+").count(w => w != ""),
+      // A block inside a link is all link.
+      links: if ends[around] >= b.to { 1.0 } else { min(linked, 1.0) },
+      boilerplate: ["nav", "footer", "aside"].contains(b.name) || marks.any(m => BOILERPLATE.contains(m)),
+    }
+  })
+}
+/// How many of these, which are in order, are lower than `x`.
+fn below(list: Int[], x: Int): Int {
+  let low = 0
+  let high = list.len()
+  while low < high {
+    const middle = (low + high) / 2
+    if list[middle] < x { low = middle + 1 } else { high = middle }
+  }
+  return low
+}
+/// Cuts out each block in which there is no good one. `headings`: those of the content are good too.
+fn keep_good(source: String, blocks: Block[], good: Bool[], headings: Bool): String {
+  const bad = blocks.filter(b => b.boilerplate).sorted_by(b => b.from)
+  const bad_from = bad.map(b => b.from)
+  let bad_to: Int[] = [0]
+  for b in bad { bad_to.push(max(bad_to[bad_to.len() - 1], b.to)) }
+  const in_bad = blocks.map(b => bad_to[below(bad_from, b.from + 1)] >= b.to)
+  const starts = blocks.indexed().filter(b => good[b.index] || headings && HEADINGS.contains(b.value.tag) && !b.value.boilerplate && !in_bad[b.index]).map(b => b.value.from).sorted()
+  return without(source, blocks.filter(b => below(starts, b.from) == below(starts, b.to)).map(b => Span { from: b.from, to: b.to }))
+}
+fn weight(tag: String): Float = tag ?> {
+  "article" | "main" | "section" | "p" => 1.0
+  "blockquote" | "pre" | "li" | "td" => 0.8
+  "div" => 0.7
+  "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => 0.6
+  _ => 0.5
+}
+/// From 0 to 1. Fifteen words give half of what many words do.
+fn score(b: Block): Float = weight(b.tag) * (if b.boilerplate { 0.5 } else { 1.0 }) * (1.0 - b.links) * (float(b.words) / (float(b.words) + 15.0))
+/// Without blocks of few words, many links or the marks of a menu. `dynamic` asks less of an `article` than of a `div`.
+fn pruned(source: String, least: Float, dynamic: Bool, words: Int): String {
+  const blocks = blocks_of(source)
+  const good = blocks.map(b => b.words >= words && score(b) >= if dynamic { least * (1.0 - 0.3 * (weight(b.tag) - 0.5)) } else { least })
+  return keep_good(source, blocks, good, true)
+}
+/// Only blocks that say something about the question: BM25 with k1 = 1.2 and b = 0.75.
+fn relevant(source: String, question: String, least: Float): String {
+  const q = stems_in(question)
+  const blocks = blocks_of(source)
+  if q.len() == 0 || blocks.len() == 0 { return source }
+  const texts = blocks.map(b => stems_in(b.text))
+  const count = float(texts.len())
+  const usual = max(float(texts.map(t => t.len()).sum()) / count, 1.0)
+  const counts = texts.map(t => q.map(w => t.count(x => x == w)))
+  const rare = q.indexed().map(w => {
+    const having = float(counts.count(c => c[w.index] > 0))
+    return (1.0 + (count - having + 0.5) / (having + 0.5)).log()
+  })
+  const good = blocks.indexed().map(b => {
+    const size = float(texts[b.index].len())
+    const points = counts[b.index].zip(rare).map(c => c.right * float(c.left) * 2.2 / (float(c.left) + 1.2 * (0.25 + 0.75 * size / usual))).sum()
+    return points >= least && !b.value.boilerplate && b.value.links < 0.5
+  })
+  return keep_good(source, blocks, good, false)
+}
+/// What the page says it is about.
+fn about(p: Page): String {
+  const title = p.nodes.find_index(n => n.name == "title").map(i => inner_text(p, i))
+  const said = p.nodes.filter(n => n.name == "meta" && ["description", "keywords"].contains(attr(n, "name").or("").lower())).map(n => attr(n, "content").or(""))
+  return [title.or("")].concat(said).map(t => t.trim()).filter(t => t != "").join(" ")
+}
+
+type Link = { href: String, text: String, title: String? }
+/// `internal`: on the machine that the page came from.
+type Links = { internal: Link[], external: Link[] }
+type MediaItem = { src: String, alt: String? }
+type Media = { images: MediaItem[], videos: MediaItem[], audios: MediaItem[] }
+
+/// What references in the page start from: its `<base href>`, or its own address.
+fn base_of(p: Page, address: Web?): Web? {
+  const href = p.nodes.filter(n => n.name == "base").map(n => attr(n, "href").or("").trim()).find(h => h != "") ?> { Some(h) => h, None => { return address } }
+  return web_url(href, address) ?> { Some(b) => Some(b), None => address }
+}
+fn resolved(raw: String, base: Web?): { text: String, host: String } = parsed(raw, base) ?> {
+  Http { url } => { text: url_text(url), host: url.host }
+  Other { text } => { text, host: "" }
+  Bad => { text: raw, host: "" }
+}
+fn links_of(p: Page, address: String): Links {
+  const own = web_url(address)
+  const base = base_of(p, own)
+  let out = Links { internal: [], external: [] }
+  for n in p.nodes.indexed() {
+    const href = attr(n.value, "href").or("")
+    if n.value.name != "a" || href.trim() == "" { continue }
+    const to = resolved(href, base)
+    const link = Link { href: to.text, text: inner_text(p, n.index).trim(), title: attr(n.value, "title").map(t => t.trim()) }
+    if to.host != "" && Some(to.host) == own.map(u => u.host) { out.internal.push(link) } else { out.external.push(link) }
+  }
+  return out
+}
+fn media_of(p: Page, address: String): Media {
+  const base = base_of(p, web_url(address))
+  const images = p.nodes.filter(n => n.name == "img" && attr(n, "src").or("").trim() != "").map(n => MediaItem { src: resolved(attr(n, "src").or(""), base).text, alt: attr(n, "alt").map(a => a.trim()) })
+  return { images, videos: played(p, "video", base), audios: played(p, "audio", base) }
+}
+/// The address stands at the element, or at its first `<source>`.
+fn played(p: Page, name: String, base: Web?): MediaItem[] = p.nodes.filter(n => n.name == name).map(n =>
+  [attr(n, "src")].concat(n.kids.filter(k => p.nodes[k].name == "source").map(k => attr(p.nodes[k], "src"))).compact().find(s => s.trim() != "")
+).compact().map(s => MediaItem { src: resolved(s, base).text, alt: None })
+
+test "selectors" {
+  const source = "<nav>a</nav><div class=\"x ad\">b<p id=c>c</p></div><P data-k='v w'>d</P>"
+  expect only(source, ["nav", ".ad", "#c"]) == Some("<nav>a</nav>\n<div class=\"x ad\">b<p id=c>c</p></div>\n")
+  expect only(source, ["p[data-k~=w]"]) == Some("<P data-k='v w'>d</P>\n")
+  expect only(source, ["div p", "aside"]) == None
+  expect without(source, spans_of(source, ["NAV", "#c"])) == "<div class=\"x ad\">b</div><P data-k='v w'>d</P>"
+}
+const ARTICLE = "<html><body><nav class=\"menu\"><a href=\"/a\">Home</a> <a href=\"/b\">Tools and more</a></nav><main><h2>Setup</h2><p>The compiler reads every source file once and then writes one program which has all that it needs to run on the machine.</p><p>Short.</p></main><div class=\"sidebar\"><h3>Related</h3><p><a href=\"/x\">Another article about the compiler</a></p></div></body></html>"
+test "filters keep the content" {
+  const pruned_ = pruned(ARTICLE, 0.48, false, 0)
+  expect pruned_.contains("The compiler reads") && pruned_.contains("Setup") && !pruned_.contains("Short.") && !pruned_.contains("Home") && !pruned_.contains("Related")
+  const found = relevant(ARTICLE, "compilers", 0.1)
+  expect found.contains("The compiler reads") && !found.contains("Setup") && !found.contains("Another article")
+  expect relevant(ARTICLE, " ", 1.0) == ARTICLE
+}
+test "links and media" {
+  const p = page_of("<base href='/docs/'><a href='a?x=1&amp;y=2' title=' t '> A </a><a href='https://other.example'>B</a><a href='mailto:x@y'>C</a><a>D</a><img src=i.png alt=I><video><source src=v.mp4></video>")
+  expect links_of(p, "https://a.example/x") == { internal: [{ href: "https://a.example/docs/a?x=1&y=2", text: "A", title: Some("t") }], external: [{ href: "https://other.example/", text: "B", title: None }, { href: "mailto:x@y", text: "C", title: None }] }
+  expect media_of(p, "https://a.example/x") == { images: [{ src: "https://a.example/docs/i.png", alt: Some("I") }], videos: [{ src: "https://a.example/docs/v.mp4", alt: None }], audios: [] }
+}

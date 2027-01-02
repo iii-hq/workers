@@ -1,0 +1,147 @@
+// What Gemini's Interactions API says while it answers, and how that becomes the router's frames.
+//
+// Each step of an answer has an `index`. Google sends one step after the other; a gateway that mixes them still has each piece
+// land where it belongs.
+
+/// What is there under these names, or null.
+fn inside_of(j: Json, path: String): Json = path.split(".").fold(j, (at, name) => at.get(name).or(null))
+fn text_in(j: Json, path: String): String? = inside_of(j, path).string()
+fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }
+fn count_in(j: Json, name: String): Int? = j.get(name).then(n => n.int()).filter(n => n >= 0)
+
+/// One event, as it stands between two empty lines. `[DONE]` and comments say nothing: `interaction.completed` is the end.
+fn on_event(mut a: Answering, block: String): Frame[] {
+  const lines = block.lines()
+  const data = lines.filter(l => l.starts_with("data: ")).last() ?> { Some(l) => l.slice(6, l.len()), None => { return [] } }
+  const e = json_of(data) ?> { Some(e) => e, None => { return [] } }
+  const named = lines.find(l => l.starts_with("event: ")).map(l => l.slice(7, l.len()).trim()).or("")
+  const type = if e.get("event_type") == None { named } else { text_in(e, "event_type").or("") }
+  return on_named(mut a, type, e)
+}
+fn on_named(mut a: Answering, type: String, e: Json): Frame[] {
+  let out: Frame[] = []
+  const index = count_in(e, "index").or(0)
+  type ?> {
+    "step.start" => {
+      a.begun = true
+      step_starts(mut a, index, inside_of(e, "step"), mut out)
+    }
+    "step.delta" => step_goes_on(mut a, index, inside_of(e, "delta"), mut out)
+    "step.stop" => { if a.open != None && a.open == place_at(a, index) { for f in close_open(mut a) { out.push(f) } } }
+    "interaction.completed" => {
+      const i = inside_of(e, "interaction")
+      count_usage(mut a, inside_of(i, "usage"), mut out)
+      completed(mut a, i, mut out)
+      return out
+    }
+    "error" => {
+      const error = inside_of(e, "error")
+      out.push(failed_with(mut a, kind_of_code(None, error), text_in(error, "message").or("upstream error")))
+      return out
+    }
+    _ => {}
+  }
+  count_usage(mut a, inside_of(e, "usage"), mut out)
+  return out
+}
+fn texts_of(list: Json): String[] = list.items().filter(c => c.get("type") == Some("text")).map(c => text_in(c, "text")).compact()
+fn step_starts(mut a: Answering, index: Int, step: Json, mut out: Frame[]) {
+  text_in(step, "type").or("") ?> {
+    "thought" => {
+      opened(mut a, index, fresh(IsThought, index), mut out)
+      for t in texts_of(inside_of(step, "summary")) { add(mut a, IsThought, index, t, mut out) }
+      text_in(step, "signature") ?> { Some(s) => sign(mut a, index, s, mut out), None => {} }
+    }
+    "model_output" => { for t in texts_of(inside_of(step, "content")) { add_some(mut a, IsText, index, t, mut out) } }
+    "function_call" => {
+      const id = text_in(step, "id").filter(i => i != "").or_else(() => "call_${uuid().replace("-", "")}")
+      opened(mut a, index, fresh(IsCall, index, id, name_inside(text_in(step, "name").or(""))), mut out)
+      // What it is called with comes after this, and only from some gateways with it.
+      inside_of(step, "arguments") ?> { Object(all) if !all.is_empty() => add(mut a, IsCall, index, inside_of(step, "arguments").text(), mut out), _ => {} }
+    }
+    _ => {}
+  }
+}
+fn step_goes_on(mut a: Answering, index: Int, d: Json, mut out: Frame[]) {
+  text_in(d, "type").or("") ?> {
+    "text" => add_some(mut a, IsText, index, text_in(d, "text").or(""), mut out)
+    "thought_summary" => { if text_in(d, "content.type") == Some("text") { text_in(d, "content.text") ?> { Some(t) => add(mut a, IsThought, index, t, mut out), None => {} } } }
+    "thought_signature" => text_in(d, "signature") ?> { Some(s) => sign(mut a, index, s, mut out), None => {} }
+    "arguments_delta" => add_some(mut a, IsCall, index, text_in(d, "arguments").or(""), mut out)
+    _ => {}
+  }
+}
+fn add_some(mut a: Answering, kind: PartKind, index: Int, text: String, mut out: Frame[]) { if text != "" { add(mut a, kind, index, text, mut out) } }
+/// Seen where the thought ends.
+fn sign(mut a: Answering, index: Int, signature: String, mut out: Frame[]) {
+  const k = opened(mut a, index, fresh(IsThought, index), mut out) ?> { Some(k) => k, None => { return } }
+  if a.parts[k].kind == IsThought { a.parts[k].signature = Some(signature) }
+}
+
+/// Each count is the sum so far. What the cache gave is in Google's input, and thinking is not in its output but costs the
+/// same, and the router works out the price from `output` alone.
+fn count_usage(mut a: Answering, u: Json, mut out: Frame[]) {
+  if !is_object(u) { return }
+  let n = a.usage.or({})
+  const cached = count_in(u, "total_cached_tokens")
+  const thought = count_in(u, "total_thought_tokens")
+  if cached != None { n.cache_read = cached }
+  if thought != None { n.reasoning = thought }
+  count_in(u, "total_input_tokens") ?> { Some(i) => { n.input = Some(max(i - cached.or(0), 0)) }, None => {} }
+  count_in(u, "total_output_tokens") ?> { Some(o) => { n.output = Some(o + thought.or(0)) }, None => {} }
+  a.fast.filter(f => f.served).then(f => f.card) ?> { Some(c) => { n.cost_usd = cost_of(n, c) }, None => {} }
+  a.usage = Some(n)
+  out.push(Uses { usage: n })
+}
+fn cost_of(u: Usage, c: Card): Float? {
+  const parts = [{ n: u.input, rate: c.input }, { n: u.output, rate: c.output }, { n: u.cache_read, rate: c.cache_read }, { n: u.cache_write, rate: c.cache_write }].map(p => p.n.then(n => p.rate.map(r => float(n) * r / 1000000.0))).compact()
+  return if parts.is_empty() { None } else { Some(parts.sum()) }
+}
+/// Which speed Google's answer says it ran at. It runs one that it has no room for at the standard speed, for the standard
+/// price. When it does not say, the higher price counts: nothing is reported too low.
+fn served_at(mut a: Answering, tier: String?) {
+  const f = a.fast ?> { Some(f) => f, None => { return } }
+  const t = tier.map(t => t.trim().lower()) ?> { Some(t) => t, None => "priority" }
+  const served = t == "priority" || t == "fast"
+  a.fast = Some(Fast { ..f, served })
+  if !served { a.warnings.push("fast mode was downgraded to standard by the provider (service tier \"${t}\"); billed at standard rates") }
+}
+
+fn failed_with(mut a: Answering, kind: ErrorKind, message: String): Frame {
+  a.stop = Failed
+  a.error = Some(message)
+  return broke(a, kind, message)
+}
+fn completed(mut a: Answering, i: Json, mut out: Frame[]) {
+  a.ended = true
+  for f in close_open(mut a) { out.push(f) }
+  const status = text_in(i, "status").or("")
+  a.native_stop = Some(status)
+  const calls_something = a.parts.any(p => p.kind == IsCall && p.name != "")
+  a.stop = status ?> {
+    "completed" | "requires_action" if calls_something => FunctionCall
+    "requires_action" => {
+      a.warnings.push("gemini ended with requires_action but sent no function call")
+      End
+    }
+    "incomplete" => Length
+    "requires_continuation" => {
+      a.warnings.push("gemini asked for a continuation (requires_continuation); long-decode continuation is not implemented")
+      Length
+    }
+    "failed" => {
+      const error = inside_of(i, "errors").at(0).or(null)
+      const kind = if is_object(error) { kind_of_code(None, error) } else { Transient }
+      out.push(failed_with(mut a, kind, text_in(error, "message").or("gemini interaction failed")))
+      return
+    }
+    "cancelled" => {
+      out.push(failed_with(mut a, Transient, "gemini interaction was cancelled"))
+      return
+    }
+    // One that only thought is over too.
+    _ => End
+  }
+  out.push(Stopped { stop_reason: a.stop })
+  out.push(Done { message: said(a) })
+}

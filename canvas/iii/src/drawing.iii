@@ -1,0 +1,206 @@
+// Drawing screens, changing them and reading them.
+
+/// Lines of a page in one answer, and bytes of it.
+const LINES = 400
+const PART_BYTES = 60000
+
+type Asset = {
+  /// "mug.png" is `assets/mug.png`.
+  name: String,
+  /// Its bytes in base64, or `path`.
+  data: String?,
+  /// A file on the engine's machine, by its full path: CSS, JavaScript, JSON, SVG, a font (WOFF2, WOFF, TTF, OTF) or a picture. From the same folders as `path` of the screen.
+  path: String?,
+}
+/// A screen as it was just drawn.
+type Written = {
+  board: String,
+  title: String,
+  version: String,
+  /// The round it was drawn in.
+  round: Int,
+  w: Int,
+  h: Int,
+  /// Where it is on the engine's machine: other tools can edit it too.
+  file: String,
+  /// Places changed, by canvas::board::edit.
+  changed: Int?,
+  /// What the page asks for and won't get.
+  wont_load: WontLoad[]?,
+  /// The page has more letters than can be shown, and what weighs the most.
+  too_heavy: String?,
+  /// The page is in its place, and not all that goes with it could be written.
+  disk_trouble: String?,
+}
+/// A `data:` address is what many tools have at hand.
+fn base64_of(data: String, what: String): Bytes throws Refusal {
+  const only = data.split_once(";base64,").filter(p => p.before.starts_with("data:")).map(p => p.after).or(data)
+  if only.len() > (MOST_FILE + 2) / 3 * 4 + 4 { throw TooBig { why: "${what} is over 8 MB" } }
+  return only.trim().from_base64() ?> { Some(b) => b, None => throw Bad { why: "${what} isn't base64" } }
+}
+/// Whoever is refused isn't left to wonder what the screen is now. A refusal of the disk says it by itself.
+fn nothing_written(code: String, message: String): Refusal = refusal_with(code, "${message.replace_match(r"\.+$", m => "")}. Nothing was written")
+
+/// Draws a whole screen: a page of HTML that needs nothing from the network, or a picture. Use `assets/<name>` for pictures and Google Fonts for type; other addresses won't load. The person sees it at once. Then look at it with canvas::look. For a small change there is canvas::board::edit.
+export fn write_board as "board::write"(
+  canvas_id: String,
+  /// The screen's id: a new one, or one to draw again from the start.
+  board: String,
+  /// The whole page, one of `html`, `image` and `path`. What it uses is in it, under `assets/`, or a Google font; nothing else is fetched.
+  html: String?,
+  /// A picture in its place, in base64: PNG, JPEG, WebP or GIF.
+  image: String?,
+  /// A page or a picture on the engine's machine, by its full path. It is copied. A conversation reads only what is in the folder it is held to; one that is held to none, only what is in the canvas's own.
+  path: String?,
+  title: String?,
+  section: String?,
+  /// Points. Missing: what was planned, what the page's viewport says, or a phone.
+  w: Int?,
+  h: Int?,
+  /// Files the page uses, by `assets/<name>`. The other screens can use them too.
+  assets: Asset[] = [],
+  /// The version you read. Refused with `changed_meanwhile` if somebody changed the screen since.
+  version: String?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): Written metadata { title: "Draw a screen" } throws Refusal {
+  const who = asking(session_id)?
+  const d = Draw { id: board, bytes: "".bytes(), title, section, w, h, assets: [], over: version }
+  const made = write_screen(who, canvas_id, d, Given { html, image, path, assets }) ?> { Ok(x) => x, Err(NoDisk { why }) => throw NoDisk { why }, Err(e) => throw nothing_written(e.code, e.message) }
+  fonts_soon(canvas_id)
+  return made
+}
+type Given = { html: String?, image: String?, path: String?, assets: Asset[] }
+fn write_screen(who: Asking, id: String, d: Draw, g: Given): Written throws Refusal {
+  const from_disk = g.path != None || g.assets.any(a => a.path != None)
+  const held = if from_disk && who.session != None { held_to(who.session.or(""))? } else { [] }
+  return draw_given(who, id, d, g, held)?
+}
+fn draw_given(who: Asking, id: String, d: Draw, g: Given, held: String[]): Written throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  may_draw(mut c, who.session)?
+  const reach = if !who.agent { Anything } else if held.is_empty() { OwnCanvas { root: root_of(c) } } else { InFolders { folders: held } }
+  const bytes = given_bytes(g, reach)?
+  let assets: AssetBytes[] = []
+  for a in g.assets { assets.push(AssetBytes { place: a.name, bytes: asset_bytes(a, reach)? }) }
+  const b = draw(mut c, Draw { ..d, bytes, assets })?
+  const w = written_board(c, b, None)?
+  keep(mut c)?
+  return Written { ..w, disk_trouble: c.trouble }
+}
+fn given_bytes(g: Given, reach: MayReach): Bytes throws Refusal {
+  if [g.html, g.image, g.path].compact().len() != 1 { throw Bad { why: "give one of `html`, `image` and `path`" } }
+  if g.html != None { return g.html.or("").bytes() }
+  return if g.image != None { base64_of(g.image.or(""), "`image`")? } else { from_path(g.path.or(""), AScreen, reach)? }
+}
+fn asset_bytes(a: Asset, reach: MayReach): Bytes throws Refusal {
+  if [a.data, a.path].compact().len() != 1 { throw Bad { why: "give `data` or `path` for ${a.name}" } }
+  return if a.data != None { base64_of(a.data.or(""), a.name)? } else { from_path(a.path.or(""), AnAsset, reach)? }
+}
+/// What to say of a screen right after it was drawn: also what can be seen to be wrong with it without drawing it.
+fn written_board(c: Canvas, b: Board, changed: Int?): Written throws Refusal {
+  const whole = whole_if_kept(c, b)?
+  return Written {
+    board: b.id, title: b.title, version: short(b.version.or("")), round: drawing(c).map(r => r.n).or(c.file.last_round), w: b.w, h: b.h,
+    file: Data.at(c.home).at("boards/${b.file.or("")}").path, changed,
+    // A font may still be on its way.
+    wont_load: some_of(whole.map(w => w.wont_load).or([]).filter(x => font_style(x.address) == None)),
+    too_heavy: whole.then(w => weighs_too_much(w)), disk_trouble: c.trouble,
+  }
+}
+/// None of a picture, and when it couldn't be written: then there is no more to say of it.
+fn whole_if_kept(c: Canvas, b: Board): Whole? throws Refusal {
+  const v = version_at(c, b.version.or("")) ?> { Ok(v) => v, Err(e) => if c.trouble != None { return None } else { throw e } }
+  return if is_picture(b) { None } else { Some(whole_page(c.home, v)?) }
+}
+
+type EditOne = {
+  /// The piece exactly as it is in the page, white space too. It has to be there once.
+  old: String,
+  new: String,
+  /// Every place where it is.
+  all: Bool?,
+}
+/// Replaces exact pieces of a screen's HTML. A piece that isn't there once is refused with the nearest lines, and then nothing changes. On the engine's machine you may as well edit the file itself.
+export fn edit_board as "board::edit"(
+  canvas_id: String,
+  board: String,
+  /// All of them happen, one after the other, or none.
+  edits: EditOne[],
+  /// The version you read. Refused with `changed_meanwhile` if somebody changed the screen since.
+  version: String?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): Written metadata { title: "Change part of a screen" } throws Refusal {
+  const who = asking(session_id)?
+  if edits.is_empty() || edits.len() > 200 { throw Bad { why: "give from 1 to 200 `edits`" } }
+  const made = edit_screen(who, canvas_id, board, edits.map(e => Edit { old: e.old, new: e.new, all: e.all.or(false) }), version) ?> { Ok(x) => x, Err(NoDisk { why }) => throw NoDisk { why }, Err(e) => throw nothing_written(e.code, e.message) }
+  fonts_soon(canvas_id)
+  return made
+}
+fn edit_screen(who: Asking, id: String, board: String, edits: Edit[], over: String?): Written throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  may_draw(mut c, who.session)?
+  const e = edit_page(mut c, board, edits, over)?
+  const w = written_board(c, e.board, Some(e.changed))?
+  keep(mut c)?
+  return Written { ..w, disk_trouble: c.trouble }
+}
+
+type PagePart = { text: String, to: Int, total: Int, cut: Bool }
+/// Whole lines from `from` on, until there are enough.
+fn part_of(page: String, from: Int, most: Int): PagePart throws Refusal {
+  const lines = page.match_all(r"[^\n]*\n|[^\n]+$").map(m => m.text)
+  const total = lines.len()
+  if from == 0 || from > max(total, 1) { throw Bad { why: "this page has ${total} lines" } }
+  let text: String[] = []
+  let size = 0
+  for l in lines.skip(from - 1).take(most) {
+    if text.is_empty() && l.len() > PART_BYTES { return PagePart { text: first_letters(l, PART_BYTES), to: from, total, cut: true } }
+    size += l.len()
+    if size > PART_BYTES { break }
+    text.push(l)
+  }
+  return PagePart { text: text.join(""), to: from - 1 + text.len(), total, cut: false }
+}
+/// A screen's page by lines, 400 at a time, exactly as it is.
+export fn read_lines as "board::read"(
+  canvas_id: String,
+  board: String,
+  /// The first line: 1.
+  from: U32?,
+  /// How many: 400 at most.
+  lines: U32?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): {
+  board: String,
+  /// For `version` of canvas::board::edit.
+  version: String,
+  from: Int,
+  to: Int,
+  /// Lines in the whole page.
+  total: Int,
+  /// The page as it is, with no line numbers in it.
+  text: String,
+  /// There are lines after `to`.
+  more: Bool,
+  /// A line was too long, and this is only its beginning.
+  cut: Bool?,
+} metadata { title: "Read a screen's HTML" } throws Refusal {
+  const who = asking(session_id)?
+  const first = from.map(n => int(n)).or(1)
+  using t = gate(canvas_id)? then t.give()
+  const c = look_canvas(canvas_id)?
+  const p = part_of(page_text(c, board)?, first, clamped(lines.map(n => int(n)).or(LINES), 1, LINES))?
+  return { board, version: short(board_at(c, board)?.version.or("")), from: first, to: p.to, total: p.total, text: p.text, more: p.to < p.total, cut: only_true(p.cut) }
+}
+
+test "a page by its lines" {
+  expect part_of("a\nb\nc", 2, 1) == PagePart { text: "b\n", to: 2, total: 3, cut: false }
+  expect part_of("a\n", 2, 1) throws Bad
+  expect part_of("", 1, 1) == PagePart { text: "", to: 0, total: 0, cut: false }
+  expect part_of("x".repeat(PART_BYTES + 1), 1, 9).cut
+}

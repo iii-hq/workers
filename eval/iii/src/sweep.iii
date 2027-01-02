@@ -1,0 +1,102 @@
+// What a crash or a lost message left behind is picked up here, and what is old is removed.
+
+const MAINTENANCE_INTERVAL = 3600000
+/// When indexes and retention were last looked at.
+resource Maintenance = memory<Int>()
+
+/// Internal recovery, deadline and retention sweep.
+export fn sweep(scheduled_at: Int?, scheduled_time: String?, ..): SweepResponse throws EvalError metadata { internal: true, trace_hidden: true } execution { in_order } {
+  const response = resume()
+  expire_interrupted()
+  // Last, so that a slow E2E never holds up the monitor's own recovery.
+  advance_runs()
+  return response
+}
+cron::on-tick { expression: "*/15 * * * * *" } ~> () => { sweep({}) }
+
+/// Enqueues what is open, ends what is too late, and once an hour puts the indexes and the store in order.
+fn resume(): SweepResponse throws EvalError {
+  const all = records()
+  const t = now()
+  const open = all.filter(r => !is_over(r.status))
+  const late = open.filter(r => t >= r.deadline)
+  const requeued = open.filter(r => t < r.deadline).map(r => requeue(r))
+  const expired = late.map(r => try_expire(r.evaluation_id))
+  const none = SweepResponse { requeued: requeued.count(x => x), expired: expired.count(x => x), reconciled: 0, retained_deleted: 0 }
+  if t - Maintenance.get("last").or(0) < MAINTENANCE_INTERVAL { return none }
+  Maintenance.set("last", t)
+  const reconciled = reconcile(all)
+  return { ..none, reconciled, retained_deleted: retain(all, t) }
+}
+fn requeue(r: AnalysisRecord): Bool = queued(r) ?> {
+  Ok(_) => true
+  Err(e) => {
+    log.warn("sweep could not enqueue", { evaluation_id: r.evaluation_id, error: told(e) })
+    false
+  }
+}
+/// One that can not be read does not stop the others.
+fn try_expire(id: String): Bool = expire(id) ?> {
+  Ok(done) => done
+  Err(e) => {
+    log.warn("sweep could not expire", { evaluation_id: id, error: told(e) })
+    false
+  }
+}
+/// Makes the index of a record that a crash left without one.
+fn reconcile(all: AnalysisRecord[]): Int throws EvalError {
+  const known = observations().map(o => o.observation_key).set()
+  const newest = all.group_by(r => r.observation_key).values().map(rs => rs.max_by(r => r.created_at)).compact()
+  return newest.filter(r => !known.has(r.observation_key)).map(r => index(r)).count(x => x)
+}
+fn index(r: AnalysisRecord): Bool throws EvalError {
+  const key = r.observation_key
+  using t = turn(observation_lock(key)) then t.give()
+  if observation(key) != None { return false }
+  put_observation({ observation_key: key, session_id: r.session_id, turn_id: r.turn_id, evaluation_id: r.evaluation_id, admitted_at: r.created_at })
+  return true
+}
+/// Only what the monitor itself made, never a session.
+fn retain(all: AnalysisRecord[], t: Int): Int throws EvalError {
+  const over = all.filter(r => is_over(r.status)).sorted_by(r => 0 - ended_at(r))
+  const old = over.indexed().filter(r => r.index >= RETENTION_MAX_TERMINAL || ended_at(r.value) < t - RETENTION).map(r => r.value)
+  for r in old { remove_analysis(r.evaluation_id) }
+  const open = all.filter(r => !is_over(r.status)).map(r => r.observation_key)
+  for o in observations() { if o.admitted_at < t - RETENTION && !open.contains(o.observation_key) { remove_observation(o.observation_key, t) } }
+  return old.len()
+}
+fn ended_at(r: AnalysisRecord): Int = r.completed_at.or(r.updated_at)
+fn remove_analysis(id: String) throws EvalError {
+  using t = turn(analysis_lock(id)) then t.give()
+  delete_analysis(id)
+}
+/// Looked at again under the lock: somebody may have analyzed the turn once more.
+fn remove_observation(key: String, now: Int) throws EvalError {
+  using t = turn(observation_lock(key)) then t.give()
+  if observation(key).map(o => o.admitted_at < now - RETENTION).or(false) { forget(OBSERVATIONS, key) }
+}
+
+// ── the start
+
+const DEFINE_ATTEMPTS = 20
+fn start() throws EvalError {
+  define_queue()
+  recover() ?> { Ok(r) => { log.info("eval startup recovery finished", { recovered: r }) }, Err(e) => { log.warn("eval startup recovery failed; the sweep retries", { error: told(e) }) } }
+  log.info("eval ready")
+}
+/// One step at a time for each analysis. While a model answers, no place in the queue is held.
+fn define_queue() throws EvalError {
+  const definition: Json = { queue: "eval-run", config: { "type": "fifo", message_group_field: "evaluation_id", concurrency: RUN_CONCURRENCY, max_retries: 3, backoff_ms: 1000 } }
+  let why = ""
+  for i in 1..DEFINE_ATTEMPTS + 1 {
+    ask("queue::define", definition, 5000) ?> { Ok(_) => { return }, Err(e) => { why = told(e) } }
+    if i < DEFINE_ATTEMPTS { sleep(250) }
+  }
+  throw Dependency { why: "queue::define failed after ${DEFINE_ATTEMPTS} attempts: ${why}" }
+}
+fn recover(): SweepResponse throws EvalError {
+  const reconciled = reconcile(records())
+  Maintenance.set("last", now())
+  const r = resume()
+  return { ..r, reconciled: r.reconciled + reconciled }
+}

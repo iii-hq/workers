@@ -1,0 +1,180 @@
+// The settings, and the policy that is made of them. What does not fit never lets anybody in: it ends the worker at the
+// start, and later the last policy that was good stays.
+
+/// Who can reach the engine and which functions.
+config "RBAC Proxy" metadata { ui_form: "rbac-proxy" } {
+  /// Host the public RBAC listener binds. Structural (rebind on change).
+  host: String = "0.0.0.0",
+  /// The public RBAC port. Structural (rebind on change).
+  port: PortNumber = 49200,
+  /// The trusted internal engine listener the data plane proxies to. When unset: the engine the worker was started against (`III_URL` / `--url`), else `ws://127.0.0.1:49134`. New connections dial this; existing connections finish on their captured upstream (no forced cutover).
+  engine_url: String?,
+  /// When set, every allowed, non-`engine::` invocation is routed to this function instead of the target; its return value becomes the result.
+  middleware_function_id: String?,
+  /// Strip operational identity (`pid`, `ip_address`, `isolation`, `internal`, `latest_metrics`) from `engine::workers::*` results. `false` (strip) is the multi-tenant-safe default.
+  expose_worker_internals: Bool = false,
+  /// The RBAC contract (auth function, expose filters, the function and observer registration hooks).
+  rbac: RbacConfig = {},
+}
+type PortNumber = Int where it >= 0 && it <= 65535
+/// 0 or at least a second.
+type SessionAge = Int where it == 0 || it >= 1000
+
+type RbacConfig = {
+  /// Engine function id invoked once per upgrade to authenticate the worker (`/`) or telemetry (`/otel`) connection. Unset ⇒ every such upgrade is refused, except a loopback peer's when `loopback_auth` is set.
+  auth_function_id: String?,
+  /// Built-in authentication for local projects, used only when `auth_function_id` is not set. Like the auth function it governs the worker endpoint `/` and telemetry `/otel` only (`/ws/channels/*` sockets are checked by the engine's channel access keys): a connection whose peer address is loopback (exactly 127.0.0.1, ::1 or ::ffff:127.0.0.1) and whose upgrade shows no sign of a non-local client (see `allowed_origins`, `allow_forwarded`) gets these grants, as if an auth function had returned them; any other is refused. Only safe where every local process is trusted: a tunnel, a reverse proxy or a sandbox gateway on the same machine makes remote clients look local. `auth_function_id` wins when both are set.
+  loopback_auth: LoopbackAuth?,
+  /// Filters exposing functions for invocation/discovery; a function is exposed if **any** filter matches. Each is `match("api::*")`, `{ match, namespace }` or `{ metadata, namespace }`: `*` matches any run of characters, anchored at both ends; all metadata keys must match, and a string value may be a `match("…")` wildcard; `namespace` is `default` when omitted.
+  expose_functions: Json[]?,
+  /// Endpoints of the engine's worker port the proxy serves (`/`, `/otel`, `/ws/channels/*`); one is served if **any** rule matches it. Unset serves `/` only, as earlier versions did (minus channels), so an upgrade keeps workers connected; an empty list serves nothing. Each is `match("/otel")` or `{ match: "/otel" }`.
+  expose_endpoints: Json[]?,
+  /// Called before a function is registered, with its `function_id`, `description`, `metadata`, `namespace`, `private`, `observable`, `args_format` (when set) and the session's `context`. An object answer may rewrite `function_id`, `description`, `metadata`, `private`, `observable` and `args_format`; anything else denies (the registration is dropped).
+  on_function_registration_function_id: String?,
+  /// Called before an observer is created, with `observer_id`, `function_id`, `namespace`, `args`, `filters`, `target_function_id`, `target_namespace`, `metadata` and the session's `context`. An object answer may rewrite `function_id`, `target_function_id`, `args`, `filters` and `metadata`; anything else denies (`FORBIDDEN`).
+  on_observer_registration_function_id: String?,
+  /// The longest a worker (`/`) or telemetry (`/otel`) session stays open, in milliseconds from its authentication. Past it the proxy closes the session (close code 4001, reason `session expired`) and its engine connection, and the client reconnects and is authenticated again, so a revoked credential or a narrowed grant reaches every session within this bound. Unset or `0`: no bound, a session lasts until it disconnects. At least 1000 when set. A change applies to sessions opened after it.
+  session_max_age_ms: SessionAge?,
+  /// Ignored: use on_observer_registration_function_id, which gates every observer.
+  on_trigger_registration_function_id: String?,
+  /// Ignored: use on_function_registration_function_id: an event source is a function registered with args_format and private.
+  on_trigger_type_registration_function_id: String?,
+}
+type LoopbackAuth = {
+  /// Grants scoped to one namespace each (`{ orders: ["svc::*"] }`); the keys are then the only namespaces the connection may declare.
+  namespaces: Map<String, String[]>?,
+  /// Function ids the connection may call in the `default` namespace (exact ids; a pattern goes in `namespaces`).
+  allowed_functions: String[]?,
+  /// Function ids the connection may never call, in any namespace; wins over every other rule.
+  forbidden_functions: String[]?,
+  /// Whether the connection may register functions (event sources included). Default `false`, unlike an auth function's result; when `true`, a non-empty `function_registration_prefix` is required.
+  allow_function_registration: Bool?,
+  /// Passed to the middleware and the registration hooks.
+  context: Json?,
+  /// Private prefix for the connection's own registrations and worker names. Non-empty and required when `allow_function_registration` is `true`.
+  function_registration_prefix: String?,
+  /// Worker names the connection may declare unchanged (exact, never an `rbac-proxy:` name; one live session at a time holds each).
+  worker_names: String[]?,
+  /// `Origin` values whose upgrades still get the loopback grant (exact, scheme and host compared case-insensitively, e.g. `http://localhost:3000`). An upgrade carrying any other `Origin`, a browser page's, is refused as a non-loopback peer; one with no `Origin` (SDK workers) is unaffected. Default `[]`: every upgrade that carries an `Origin` is refused.
+  allowed_origins: String[]?,
+  /// Whether an upgrade carrying a proxy's forwarding headers (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP` or `Via`) still gets the loopback grant. Default `false`: such an upgrade came through a proxy, so its client is not known to be local, and it is refused as a non-loopback peer.
+  allow_forwarded: Bool?,
+}
+
+/// What is in force. A connection keeps the one that it was let in under.
+type Policy = {
+  host: String, port: Int,
+  /// The engine behind this proxy, and whether the settings name it.
+  engine_url: String, named: Bool,
+  middleware: String?,
+  internals: Bool,
+  auth: String?,
+  loopback: LoopbackAuth?,
+  functions: Filter[],
+  /// Patterns of paths. None: the settings say nothing.
+  endpoints: String[]?,
+  on_function: String?, on_observer: String?,
+  /// 0: sessions have no end.
+  age: Int,
+}
+resource InForce = memory<Policy>() aside
+
+enum Unfit { Unfit "INVALID_CONFIGURATION" { why: String } says "the stored configuration does not fit: ${why}" }
+
+const ENGINE_URL = "ws://127.0.0.1:49134"
+const REMOVED_KEYS = [
+  { key: "on_trigger_registration_function_id", value: "use on_observer_registration_function_id, which gates every observer" },
+  { key: "on_trigger_type_registration_function_id", value: "use on_function_registration_function_id: an event source is a function registered with args_format and private" },
+]
+
+fn entry_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("rbac-proxy")
+/// The engine that this worker was started against.
+fn start_url(): String = env("III_URL").map(u => u.trim()).filter(u => u != "").or(ENGINE_URL)
+/// What is stored, as it is. `config` alone reads a `null` as the default and passes over a misspelled key, and either would
+/// drop a restriction.
+fn stored(): Json = call("configuration::get", { id: entry_id() }) with { namespace: "default" } ?> {
+  Ok(v) => v.get("value").or(null)
+  Err(e) => if e.code == "NOT_FOUND" { null } else { throw Unfit { why: "it can not be read: ${e.code}" } }
+}
+
+/// Everything that was checked before it counts. What it refuses it names without its value: that can hold a credential.
+fn policy_of(value: Json): Policy throws Unfit {
+  const given: Json = if value == null { {} } else { value }
+  if !is_object(given) { throw Unfit { why: "it is no object" } }
+  const whole = given.over({ host: "0.0.0.0", port: 49200, expose_worker_internals: false, rbac: {} })
+  whole.misread<Config>() ?> {
+    Some(why) => throw Unfit { why: if why.starts_with("unknown field") { why } else if why.starts_with("`") { "${why.before(":")} has a wrong value" } else { "a field has a wrong value" } }
+    None => {}
+  }
+  const c = whole.read<Config>() ?> { Some(c) => c, None => throw Unfit { why: "a field has a wrong value" } }
+  const rbac = whole.get("rbac").or({})
+  refuse_null(rbac, "rbac", ["expose_functions"])?
+  refuse_null(rbac.get("loopback_auth").or({}), "rbac.loopback_auth", ["namespaces", "allowed_functions", "forbidden_functions", "allow_function_registration", "worker_names", "allowed_origins", "allow_forwarded"])?
+  for k in REMOVED_KEYS { if rbac.get(k.key) != None { log.warn("rbac.${k.key} is ignored: ${k.value}", { key: k.key }) } }
+  c.rbac.loopback_auth ?> {
+    Some(l) if l.allow_function_registration.or(false) && l.function_registration_prefix.or("").trim() == "" => throw Unfit { why: "rbac.loopback_auth: allow_function_registration: true requires a non-empty function_registration_prefix" }
+    _ => {}
+  }
+  const named = c.engine_url.filter(u => u.trim() != "")
+  const engine_url = named.or(start_url())
+  if !is_engine_url(engine_url) { throw Unfit { why: "engine_url must be a ws:// or wss:// URL with a host and no fragment" } }
+  return {
+    host: c.host, port: c.port, engine_url, named: named != None, middleware: c.middleware_function_id, internals: c.expose_worker_internals,
+    auth: c.rbac.auth_function_id, loopback: c.rbac.loopback_auth,
+    functions: c.rbac.expose_functions.or([]).map(f => filter_in(f)?), endpoints: c.rbac.expose_endpoints.map(all => all.map(e => endpoint_in(e)?)),
+    on_function: c.rbac.on_function_registration_function_id, on_observer: c.rbac.on_observer_registration_function_id,
+    age: c.rbac.session_max_age_ms.map(a => int(a)).or(0),
+  }
+}
+/// In these a null is no way to say nothing.
+fn refuse_null(v: Json, at: String, keys: String[]) throws Unfit {
+  for k in keys { if v.get(k) == Some(null) { throw Unfit { why: "${at}.${k} has a wrong value" } } }
+}
+fn is_engine_url(u: String): Bool = u.matches(r"^wss?://([^/?#@\s]*@)?(\[[0-9a-fA-F:.]+\]|[^/?#@:\s\[\]]+)(:\d{1,5})?([/?][^#\s]*)?$")
+/// All that is said of a URL outside: the rest of it can hold a credential.
+fn url_shape(u: String): String {
+  const m = u.find_match(r"^(?<scheme>wss?)://([^/?#@]*@)?(\[[^\]]*\]|[^/?#:]*)(:(?<port>\d+))?") ?> { Some(m) => m, None => { return "unparseable url" } }
+  return "${m.scheme}, port ${m.port.or(if m.scheme == "wss" { "443" } else { "80" })}"
+}
+fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
+
+/// Which authentication admits new connections to the worker endpoint `/` and telemetry `/otel`. `/ws/channels/*` sockets are not authenticated by the proxy in any mode: the engine checks their channel access keys.
+enum AuthMode {
+  /// `rbac.auth_function_id` authenticates every worker and telemetry connection.
+  ByFunction "function"
+  /// No auth function; `rbac.loopback_auth` admits loopback peers only to `/` and `/otel`.
+  ByLoopback "loopback"
+  /// Neither: every worker and telemetry connection is refused; channel sockets (`/ws/channels/*`) are not, the engine checks their keys.
+  ByNone "none"
+}
+fn auth_mode(p: Policy): AuthMode = if p.auth != None { ByFunction } else if p.loopback != None { ByLoopback } else { ByNone }
+fn served(p: Policy): String[] = p.endpoints.or(["/"])
+/// The functions that the proxy calls by itself.
+fn called_ids(p: Policy): String[] = [p.middleware, p.auth, p.on_function, p.on_observer].flat_map(id => id ?> { Some(id) => [id], None => [] })
+fn warn_of(p: Policy) {
+  p.endpoints ?> {
+    None => log.warn("rbac.expose_endpoints is not set, so only the worker endpoint is served, as if it were [match(\"/\")]. Set it to serve channels (match(\"/ws/channels/*\")) or telemetry (match(\"/otel\")) as well.")
+    Some(all) if all.is_empty() => log.warn("rbac.expose_endpoints is empty, so every connection is refused. Add match(\"/\") for workers, match(\"/ws/channels/*\") for channels and match(\"/otel\") for telemetry.")
+    Some(_) => {}
+  }
+  if p.auth != None && p.loopback != None { log.warn("rbac.auth_function_id and rbac.loopback_auth are both set; rbac.auth_function_id authenticates worker (/) and telemetry (/otel) connections and rbac.loopback_auth is ignored") }
+}
+
+test "what does not fit lets nobody in" {
+  expect policy_of(null)?.endpoints == None
+  expect policy_of({ host: "127.0.0.1", port: 1 })?.port == 1
+  const wrong: Json[] = [
+    { hots: "x" }, { port: 70000 }, { port: null }, { engine_url: "http://x" }, { engine_url: "ws://" }, { engine_url: "ws://h/#f" },
+    { rbac: { expose_function: [] } }, { rbac: { expose_functions: null } }, { rbac: { expose_functions: ["api::*"] } }, { rbac: { session_max_age_ms: 999 } },
+    { rbac: { loopback_auth: { forbidden: [] } } }, { rbac: { loopback_auth: { forbidden_functions: null } } },
+    { rbac: { loopback_auth: { allow_function_registration: true } } }, { rbac: { loopback_auth: { allow_function_registration: true, function_registration_prefix: " " } } },
+    { rbac: { expose_endpoints: ["/"] } }, { rbac: { expose_endpoints: [{ match: "otel" }] } }, { rbac: { expose_endpoints: [{ match: "/", a: 1 }] } },
+  ]
+  for w in wrong { expect policy_of(w) throws Unfit }
+  expect policy_of({ rbac: { on_trigger_registration_function_id: "a::b", session_max_age_ms: 0, loopback_auth: {} } })?.age == 0
+  expect policy_of({ engine_url: " " })?.named == false
+}
+test "a URL is told without what it hides" {
+  expect url_shape("wss://u:secret@e.example/x?token=1") == "wss, port 443"
+  expect url_shape("ws://[::1]:49134/") == "ws, port 49134"
+}

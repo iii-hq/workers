@@ -1,0 +1,161 @@
+// Redis as the transport: publish and subscribe, as RESP says it. What is published reaches who listens at that moment, and
+// nothing is kept: no retries, no dead letters, no counts.
+
+resource Redis = tcp(setting "adapter.config.redis_url", "redis://localhost:6379")
+/// The connection that publishes, under "", and the ones that listen, by the queue's name.
+resource Wires = memory<Connection>() aside
+
+const REDIS_CONNECT = 5000
+const LONGEST_REPLY = 536870912
+
+/// One answer of Redis.
+enum Reply {
+  Simple(String)
+  Fault(String)
+  Figure(Int)
+  Bulk(Bytes)
+  Many(Reply[])
+  Nothing
+}
+enum RedisError {
+  BadReply "invocation_failed" { why: String } says "Redis answered something that is no RESP: ${why}"
+  Refused "invocation_failed" { why: String } says "${why}"
+}
+/// A command as Redis reads it: how many words, and each with its length.
+fn command(words: Bytes[]): Bytes {
+  let out = "*${words.len()}\r\n".bytes()
+  for w in words { out = out.concat("$${w.len()}\r\n".bytes()).concat(w).concat("\r\n".bytes()) }
+  return out
+}
+fn read_reply(c: Connection, deep: Int, within: Int?): Reply throws NetError | RedisError {
+  if deep > 8 { throw BadReply { why: "it is nested too deep" } }
+  const line = c.read_until("\r\n".bytes(), most: 65536, within: within)
+  const said = line.text().or("").trim_end()
+  const rest = said.slice(1, said.len())
+  const n = rest.int().or(-1)
+  return said.take(1) ?> {
+    "+" => Simple(rest)
+    "-" => Fault(rest)
+    ":" => Figure(n)
+    "_" => Nothing
+    "$" => if n < 0 { Nothing } else if n > LONGEST_REPLY { throw BadReply { why: "a text of ${n} bytes" } } else { Bulk(c.read_exact(n + 2, within: within).slice(0, n)) }
+    "*" | ">" => if n < 0 { Nothing } else { read_many(c, n, deep, within) }
+    _ => throw BadReply { why: "it starts with '${said.take(1)}'" }
+  }
+}
+fn read_many(c: Connection, n: Int, deep: Int, within: Int?): Reply throws NetError | RedisError {
+  if n > 1024 * 1024 { throw BadReply { why: "a list of ${n}" } }
+  let items: Reply[] = []
+  for i in 0..n { items.push(read_reply(c, deep + 1, within)) }
+  return Many(items)
+}
+
+/// What the address says next to the machine. Never in an error or a log: it can hold a password.
+type RedisAddress = { secure: Bool, host: String, port: String, user: String, password: String, database: String }
+fn redis_address(url: String): RedisAddress {
+  const secure = url.starts_with("rediss://")
+  const rest = if url.contains("://") { url.after("://") } else { url }
+  const whole = rest.split("/")[0]
+  const sign = whole.last_index_of("@").or(-1)
+  const who = whole.slice(0, max(sign, 0))
+  const at = whole.slice(sign + 1, whole.len())
+  const database = if rest.contains("/") { rest.after("/").split("?")[0] } else { "" }
+  const colon = at.last_index_of(":").or(at.len())
+  const host = at.slice(0, colon)
+  const port = if colon < at.len() { at.slice(colon + 1, at.len()) } else { "6379" }
+  const named = who.contains(":")
+  return RedisAddress { secure, host, port, user: unescaped(if named { who.before(":") } else { "" }), password: unescaped(if named { who.after(":") } else { who }), database }
+}
+fn unescaped(s: String): String = s.url_decode().or(s)
+fn redis_url(): String = config.adapter.then(a => a.config).then(c => c.redis_url).or("redis://localhost:6379")
+
+fn ask_redis(c: Connection, words: String[]): Reply throws NetError | RedisError {
+  c.write(command(words.map(w => w.bytes())))
+  const reply = read_reply(c, 0, REDIS_CONNECT)
+  return reply ?> { Fault(why) => throw Refused { why }, r => r }
+}
+fn open_redis(): Connection throws NetError | RedisError {
+  const a = redis_address(redis_url())
+  const c = Redis.connect(within: REDIS_CONNECT)
+  if a.secure { c.secure(a.host, within: REDIS_CONNECT) }
+  if a.password != "" { ask_redis(c, if a.user == "" { ["AUTH", a.password] } else { ["AUTH", a.user, a.password] }) }
+  if a.database != "" && a.database != "0" { ask_redis(c, ["SELECT", a.database]) }
+  return c
+}
+fn start_redis(): Unit throws QueueError {
+  const a = redis_address(redis_url())
+  open_redis() ?> {
+    Ok(c) => Wires.set("", c)
+    Err(_) => throw handler_error("Redis connection timed out after 5s. Please ensure Redis is running at: ${a.host}:${a.port}")
+  }
+}
+
+/// Publishes on the one connection, or on a new one when that is gone.
+fn publish_over_redis(topic: String, data: Json): Unit throws QueueError {
+  const message: Json = { __trace: { traceparent: null, baggage: null }, data }
+  using t = turn("redis") then t.give()
+  const words = ["PUBLISH", topic, message.text()]
+  for attempt in [1, 2] {
+    publish_once(words) ?> {
+      Ok(_) => { return }
+      Err(e) => {
+        Wires.delete("")
+        // What was sent may have arrived: only a connection that broke before is tried again.
+        if attempt == 2 || e.code != "DISCONNECTED" { throw handler_error("the message was not published to Redis topic '${topic}': ${e.message}") }
+      }
+    }
+  }
+}
+fn publish_once(words: String[]): Unit throws NetError | RedisError {
+  const c = Wires.get("") ?> { Some(c) => c, None => open_redis() }
+  Wires.set("", c)
+  ask_redis(c, words)
+}
+
+fn listen_over_redis(s: Subscriber) {
+  const queue = queue_of(s.topic, s.key)
+  let wait = 1000
+  while Serving.get(queue) == Some(s) && Ending.get("") == None {
+    hear_redis(queue, s) ?> {
+      Ok(_) => { wait = 1000 }
+      Err(e) => log.error("Failed to subscribe to Redis channel", { topic: s.topic, error: e.message, retry_in_ms: wait })
+    }
+    Wires.delete(queue)
+    sleep(wait)
+    wait = min(wait * 2, 30000)
+  }
+}
+fn hear_redis(queue: String, s: Subscriber): Unit throws NetError | RedisError {
+  const c = open_redis()
+  Wires.set(queue, c)
+  ask_redis(c, ["SUBSCRIBE", s.topic])
+  while Serving.get(queue) == Some(s) {
+    const reply = read_reply(c, 0, None)
+    reply ?> {
+      Many(items) if items.len() == 3 && items[0] == Bulk("message".bytes()) => heard(s, items[2])
+      _ => {}
+    }
+  }
+}
+fn heard(s: Subscriber, body: Reply) {
+  const message = body ?> { Bulk(b) => b.text().then(t => t.json()), _ => None }
+  message ?> {
+    Some(m) => pass_on(s, unwrapped(m)) with { wait: false }
+    None => log.error("Failed to parse message as JSON", { topic: s.topic })
+  }
+}
+/// The data of a message of this worker, or all of what somebody else published.
+fn unwrapped(m: Json): Json = m.get("__trace") ?> { Some(Object(_)) => m.get("data").or(m), _ => m }
+fn pass_on(s: Subscriber, data: Json) {
+  deliver_through(s.id, data) ?> { Ok(_) => {}, Err(e) => log.error("Failed to deliver queue message", { subscriber: s.id, topic: s.topic, error: e.message }) }
+}
+fn stop_listening_over_redis(queue: String) {
+  Wires.get(queue) ?> { Some(c) => { c.close(); Wires.delete(queue) }, None => {} }
+}
+
+test "a command and its answer" {
+  expect command(["GET".bytes(), "é".bytes()]) == "*2\r\n$3\r\nGET\r\n$2\r\né\r\n".bytes()
+  const a = redis_address("rediss://me:p%40ss@db.example.com:6380/3")
+  expect a == RedisAddress { secure: true, host: "db.example.com", port: "6380", user: "me", password: "p@ss", database: "3" }
+  expect redis_address("redis://localhost").port == "6379"
+}

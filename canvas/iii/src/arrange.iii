@@ -1,0 +1,91 @@
+// Which screens a canvas has and where each stands.
+
+/// Where a screen stands.
+type Placed = {
+  board: String,
+  title: String,
+  /// The title of its section, as the person reads it.
+  section: String?,
+  x: Int,
+  y: Int,
+  w: Int,
+  h: Int,
+  drawn: Bool,
+}
+fn placed(c: Canvas, b: Board): Placed = Placed { board: b.id, title: b.title, section: b.section.then(id => c.file.sections.find(s => s.id == id)).map(s => s.title), x: b.x, y: b.y, w: b.w, h: b.h, drawn: b.version != None }
+
+/// Says which screens you are about to draw or to change, so that the person sees what is coming and how far you are: a new one is an outline at its size and in its section, one that is drawn keeps its picture until you draw it again. What you draw without naming it here counts all the same.
+export fn plan_screens as "plan"(
+  canvas_id: String,
+  /// The screens you will draw or change now, in the order you will. One that is drawn already is shown as going to change, and keeps its picture until you draw it again. What you planned before in this round stays.
+  boards: BoardPlan[],
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): { round: Int, boards: Placed[] } metadata { title: "Show which screens are coming" } throws Refusal {
+  const who = asking(session_id)?
+  using t = gate(canvas_id)? then t.give()
+  let c = open_canvas(canvas_id)?
+  may_draw(mut c, who.session)?
+  const round = plan(mut c, boards.map(b => outline_of(b)))?
+  keep(mut c)?
+  return { round, boards: boards.map(p => c.file.boards.find(b => b.id == p.board)).compact().map(b => placed(c, b)) }
+}
+
+type PlaceOne = {
+  board: String,
+  /// Its left and its top, in points: leave 120 between two screens, and 300 over a row, where names stand.
+  x: Int?,
+  y: Int?,
+  w: Int?,
+  h: Int?,
+  title: String?,
+  /// The title of its section, made when there is none. "" takes it out.
+  section: String?,
+}
+type SectionTitle = { section: String, title: String }
+/// Moves, sizes, titles and groups several screens at once, or puts them all in rows with `tidy`. Screens go into rows by themselves until somebody chooses a place.
+export fn place as "board::place"(
+  canvas_id: String,
+  boards: PlaceOne[] = [],
+  /// Sections to call something else.
+  sections: SectionTitle[] = [],
+  /// Puts every screen in rows, section by section. New ones go there by themselves until somebody chooses a place.
+  tidy: Bool = false,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): {
+  boards: Placed[],
+  /// Screens that stand on another one.
+  overlaps: String[]?,
+} metadata { title: "Arrange the screens" } throws Refusal {
+  const who = asking(session_id)?
+  if boards.is_empty() && sections.is_empty() && !tidy { throw Bad { why: "say in `boards` what goes where, or `tidy: true`" } }
+  using t = gate(canvas_id)? then t.give()
+  let c = open_canvas(canvas_id)?
+  may_draw(mut c, who.session)?
+  for s in sections { rename_section(mut c, s.section, s.title)? }
+  place_boards(mut c, boards.map(b => Outline { id: b.board, title: b.title, section: b.section, x: b.x, y: b.y, w: b.w, h: b.h }), tidy)?
+  keep(mut c)?
+  return { boards: c.file.boards.map(b => placed(c, b)), overlaps: some_of(overlaps(c.file.boards)) }
+}
+
+/// Takes screens off the canvas. The rounds before still have them, and canvas::rounds::bring-back brings them back.
+export fn take_off as "board::remove"(
+  canvas_id: String,
+  boards: String[],
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): {
+  removed: String[],
+  /// The round it is told in. Missing: only outlines went.
+  round: Int?,
+} metadata { title: "Take screens off a canvas" } throws Refusal {
+  const who = asking(session_id)?
+  if boards.is_empty() { throw Bad { why: "name in `boards` the screens to take off" } }
+  using t = gate(canvas_id)? then t.give()
+  let c = open_canvas(canvas_id)?
+  may_draw(mut c, who.session)?
+  remove_boards(mut c, boards)?
+  keep(mut c)?
+  return { removed: boards, round: drawing(c).map(r => r.n) }
+}

@@ -1,0 +1,29 @@
+// What this worker promises of who may have the token, and of the accounts on this computer.
+
+resource HomeFolderForTest = folder(env "CODEX_TEST_HOME", "data/provider-openai-codex/nowhere")
+
+test "only one worker may have the token" {
+  expect token_for(Some("harness"), None) throws Stuck
+  expect token_for(None, None) throws Stuck
+}
+test "the list of accounts is read with care" {
+  const l = list_in("{\"default\":\"work\",\"accounts\":[{\"id\":\"work\",\"name\":\"W\",\"color\":\"red\"},{\"id\":\"../up\",\"name\":\"U\",\"color\":\"red\"},{\"id\":\"half\"},{\"id\":\"global\",\"name\":\"G\",\"color\":\"red\"}]}")
+  expect l == Listed { ids: ["default", "work"], default: "work" }
+  expect list_in("{\"default\":\"gone\"}").default == "default"
+  expect list_in("nothing") throws Stuck
+  expect place_for(Some("gone")) throws Stuck
+  expect place_for(Some(" global ")).account == "default"
+}
+test "a file of the CLI is a sign-in, a key, or nothing" {
+  const t = token_with({ chatgpt_account_id: "acc" })
+  const at = HomeFolderForTest.at("auth.json")
+  expect in_file(HomeFolderForTest.at(".")) == NoSignIn
+  at.write("{\"auth_mode\":\"chatgpt\",\"tokens\":{\"access_token\":\"${t}\"}}".bytes())
+  expect in_file(HomeFolderForTest.at(".")) ?> { ChatGpt { cred } => account_of(cred) == Some("acc"), _ => false }
+  at.write("{\"auth_mode\":\"apikey\",\"OPENAI_API_KEY\":\"sk\"}".bytes())
+  expect in_file(HomeFolderForTest.at(".")) == OnApiKey
+  at.write("{\"auth_mode\":null,\"last_refresh\":null}".bytes())
+  expect in_file(HomeFolderForTest.at(".")) == NoSignIn
+  at.write("{\"tokens\":3}".bytes())
+  expect in_file(HomeFolderForTest.at(".")) == Unknown
+}

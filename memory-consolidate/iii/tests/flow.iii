@@ -1,0 +1,90 @@
+// Whole passes, against a memory, a state and a router that only play their parts.
+resource Fake = memory<Json>()
+resource Kept = memory<Json>()
+resource Did = memory<String>()
+
+fn did(what: String): Json {
+  Did.set("${Did.keys().len()}".pad_start(3, "0"), what)
+  return { memory: null, reinforced: true, corrected: true }
+}
+fn done_so_far(): String[] = Did.keys().sorted().map(k => Did.get(k).or(""))
+fn bank_of(rows: Json[]) { for r in rows { Fake.set(text_at(r, "id"), r) } }
+fn rows_now(): Json[] = Fake.keys().sorted().map(k => Fake.get(k).or(null))
+fn says(text: String): Json = { message: { content: [{ type: "thinking", text: "{" }, { type: "text", text }], stop_reason: "stop" }, usage: { input: 10, output: 2, cost_usd: 0.5 } }
+fn kept(key: String): Json = Kept.get(key).or(null)
+fn keep_it(key: String, value: Json): Json { Kept.set(key, value); return null }
+
+test "duplicates and a spelling" {
+  InUse.set("", { ..config, semantic_enabled: false })
+  bank_of([
+    { id: "1", text: "Likes tea.", created_at: 1, updated_at: 1, entities: ["user"] }, { id: "2", text: "likes tea", created_at: 2, updated_at: 2, revision: 3 },
+    { id: "3", text: "Runs KAN-1", created_at: 3, updated_at: 3, entities: ["build cache", "user"] }, { id: "4", text: "Walks", created_at: 4, updated_at: 4, entities: ["build-cache"] },
+    { id: "5", text: "Swims", created_at: 5, updated_at: 5, entities: ["build-cache"] },
+  ])
+  with memory::bank::list = () => { banks: [{ name: "a" }] }
+  with memory::list = (bank, limit, offset) => { memories: rows_now(), total: 5 }
+  with memory::supersede = (bank, id, superseded_by, expected_memory, expected_superseded_by, reinforce, reason) => did("${id.string().or("")} into ${superseded_by.string().or("")}")
+  with memory::update = (bank, id, entities, expected_memory, reason) => did("${id.string().or("")} ${entities.text()} ${reason.string().or("")}")
+  with state::get = (scope, key) => kept(key.string().or(""))
+  with state::set = (scope, key, value) => keep_it(key.string().or(""), value)
+  const plan = run(None, Some(true))
+  expect plan.superseded == 0 && !plan.checkpointed && done_so_far() == []
+  expect plan.banks[0].aliases.or([]).map(a => a.ids) == [Some(["3"])]
+  const r = run(None, None)
+  expect r.superseded == 1 && r.checkpointed && r.banks[0].reinforced == 1 && r.banks[0].ticket_lines == 1
+  expect done_so_far() == ["2 into 1", "3 [\"build-cache\",\"user\"] alias: build cache -> build-cache (same letters, separators aside)"]
+  expect kept("aliases:a").at(0).then(e => e.get("ids")) == Some(["3"])
+  expect kept("last_run").get("ms").is_some()
+}
+test "a fact that was replaced" {
+  InUse.set("", config)
+  const old: Json = { id: "1", text: "Lives in Berlin.", created_at: 1, updated_at: 1 }
+  const new: Json = { id: "2", text: "Moved to Lisbon.", created_at: 2, updated_at: 2 }
+  bank_of([old, new])
+  Kept.set("semantic_cursor:a", { updated_at: 1, id: "1" })
+  with memory::list = (bank, limit, offset) => { memories: rows_now(), total: 2 }
+  with memory::recall = (bank, query, limit, mode) => { retrieval: mode, memories: [{ memory: new }, { memory: old }], vector_coverage: { covered: 2, live: 2 } }
+  with memory::get = (bank, id) => { memory: Fake.get(id.string().or("")) }
+  with memory::supersede = (bank, id, superseded_by, expected_memory, expected_superseded_by, reinforce, reason) => did("${id.string().or("")} into ${superseded_by.string().or("")} ${reinforce.text()}")
+  with router::complete = (model, system_prompt, messages, max_output_tokens) => says("{\"actions\":[{\"type\":\"supersede\",\"old\":\"c1\",\"new\":\"n1\",\"reason\":\"moved\"}]}")
+  with state::get = (scope, key) => kept(key.string().or(""))
+  with state::set = (scope, key, value) => keep_it(key.string().or(""), value)
+  InUse.set("", { ..config, llm_model: "p::m" })
+  const r = run(Some("a"), None).banks[0]
+  expect r.notes == None && r.errors == None
+  expect done_so_far() == ["1 into 2 false"]
+  expect r.semantic.or([]).map(s => s.reason) == ["moved"] && r.llm_calls == Some(1) && r.llm_input_tokens == Some(10) && r.llm_cost_usd == Some(0.5) && r.semantic_pending == Some(1)
+  expect kept("semantic_cursor:a") == { updated_at: 2, id: "2" }
+}
+test "vectors that are not there yet, and a reply that cannot be read" {
+  InUse.set("", { ..config, llm_model: "p::m" })
+  bank_of([{ id: "1", text: "A", created_at: 1, updated_at: 1 }, { id: "2", text: "B", created_at: 2, updated_at: 2 }])
+  with memory::list = (bank, limit, offset) => { memories: rows_now(), total: 2 }
+  with memory::recall = (bank, query, limit, mode) => { retrieval: mode, memories: rows_now().map(m => { memory: m }), vector_coverage: { covered: if Fake.get("3") == None { 1 } else { 2 }, live: 2 } }
+  with router::complete = (model, system_prompt, messages, max_output_tokens) => says("no")
+  with state::get = (scope, key) => kept(key.string().or(""))
+  with state::set = (scope, key, value) => keep_it(key.string().or(""), value)
+  const waits = run(Some("a"), None).banks[0]
+  expect waits.notes.or([]).any(n => n.starts_with("semantic tier deferred: 1 of 2 memories")) && waits.llm_calls == None
+  expect kept("semantic_cursor:a").get("waiting_since").is_some() && kept("semantic_cursor:a").get("id") == Some("")
+  Fake.set("3", { id: "3", text: "C", created_at: 3, updated_at: 3 })
+  const r = run(Some("a"), None).banks[0]
+  expect r.llm_calls == Some(5) && r.notes == Some(["semantic tier stopped: no judge reply parsed; cursor held before `1`"])
+  expect kept("semantic_cursor:a").get("id") == Some("")
+}
+test "a decision moves off its ticket, and a note is corrected" {
+  InUse.set("", { ..config, semantic_enabled: false, promote_decisions_enabled: true, verify_enabled: true, llm_model: "p::m" })
+  const source: Json = { session_id: "s", turn_id: "t" }
+  bank_of([{ id: "1", text: "Decided in KAN-9 to use pnpm", confidence: "extracted", created_at: 1, updated_at: 1, source }])
+  with memory::list = (bank, limit, offset) => { memories: rows_now(), total: 1 }
+  with memory::update = (bank, id, entities, expected_memory, reason) => did("${id.string().or("")} ${entities.text()}")
+  with memory::correct = (bank, id, text, reason, expected_memory) => did("${text.string().or("")}; ${reason.string().or("")}")
+  with memory::transcript = (bank, id) => { lines: [{ role: "user", date: "2026-01-01", text: "We decided to use yarn in KAN-9" }] }
+  with router::complete = (model, system_prompt, messages, max_output_tokens) => if system_prompt.string().or("").starts_with("You sort") { says("{\"lines\":[{\"line\":\"l1\",\"kind\":\"durable\",\"text\":\"Decided to use pnpm\"}]}") } else { says("{\"verdict\":\"contradicted\",\"quote\":\"decided to use yarn\",\"corrected\":\"Decided in KAN-9 to use yarn\"}") }
+  with state::get = (scope, key) => kept(key.string().or(""))
+  with state::set = (scope, key, value) => keep_it(key.string().or(""), value)
+  const r = run(Some("a"), None).banks[0]
+  expect r.errors == None && r.decisions_promoted == Some(1) && r.corrected == Some(1) && r.llm_calls == Some(2)
+  expect done_so_far() == ["1 [\"kan-9\"]", "Decided to use pnpm; promoted off the ticket: kan-9 kept as an entity", "Decided in KAN-9 to use yarn; the source conversation says: \"decided to use yarn\""]
+  expect kept("verify_cursor:a") == { first: { updated_at: 0, id: "" }, rest: { updated_at: 1, id: "1" } }
+}

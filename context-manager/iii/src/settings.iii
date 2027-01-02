@@ -1,0 +1,52 @@
+/// How chat context is sized and trimmed.
+config "Context Manager" metadata { ui_form: "context-manager" } {
+  /// Cap on the default reserve: `min(cap, context_window * pct/100)`.
+  reserved_tokens_cap: Whole = 20000,
+  /// Percentage of the context window reserved by default.
+  reserved_pct: Whole = 10,
+  /// user+assistant turn pairs kept verbatim by compaction when the request omits `options.tail_turns`.
+  tail_turns: Whole = 2,
+  /// Newest function-output tokens kept by normal pruning.
+  protect_recent_tokens: Whole = 40000,
+  /// Prune function outputs after this many subsequent user turns. `0` disables age-based pruning.
+  decay_user_turns: Whole = 0,
+  /// Most recent user turns always exempt from normal pruning. `0` disables only this exemption.
+  protected_user_turns: Whole = 2,
+  /// Skip pruning entirely when it would free fewer tokens than this.
+  min_free_tokens: Whole = 20000,
+  /// Per-output verbosity threshold (chars). Larger outputs are immediately eligible outside protection; smaller outputs may still decay by age.
+  max_output_chars: Whole = 2000,
+  /// Per-result ceiling for `context::assemble`'s unconditional cap pass: any single function result estimating over this many tokens is reduced to head + marker + tail. `0` disables the pass.
+  max_result_tokens: Whole = 20000,
+  /// Compaction lease TTL in seconds.
+  lease_ttl_secs: Whole = 300,
+  /// Fall back to conservative limits (8192/1024) when neither inline limits nor `llm-router` are available. When false the same situation errors with `could not resolve model limits`.
+  allow_fallback_limits: Bool = true,
+  /// Outer budget for one summariser call through `router::chat` (ms).
+  summarizer_timeout_ms: Whole = 320000,
+  /// Directory holding compaction-lease files (`<scope>/<key>.json`). Relative paths resolve against `III_COMPOSE_DIR` when available.
+  lease_dir: String = "data/context-manager",
+}
+
+enum Unfit { Unfit "context/invalid_configuration" { why: String } says "the stored context-manager configuration does not fit: ${why}" }
+
+/// Every field has a default, so only what is stored counts.
+fn misfit(stored: Json): String? {
+  const all: Json = config
+  if stored == null { return None }
+  return stored ?> { Object(_) => stored.over(all).misread<Config>(), _ => Some("it is no object") }
+}
+fn start() {
+  if args().any(a => a == "--config" || a.starts_with("--config=")) { log.warn("this worker reads no seed configuration; relying on the stored configuration entry") }
+  const id = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("context-manager")
+  const stored: Json = call("configuration::get", { id }) with { namespace: "default", timeout: 5000 } ?> { Ok(v) => v.get("value").or(null), Err(e) => throw Unfit { why: "it can not be read: ${e.code}: ${e.message}" } }
+  misfit(stored) ?> { Some(why) => throw Unfit { why }, None => {} }
+  // The place of a folder knows no `~`, and would make a folder with that name.
+  if config.lease_dir.starts_with("~") { throw Unfit { why: "`lease_dir` can not start with `~` here: write the whole path" } }
+  open_leases()
+  log.info("context-manager ready")
+}
+test "what is misspelled does not count as the default" {
+  expect misfit(null) == None && misfit({ tail_turns: 3 }) == None
+  expect misfit({ tail_truns: 3 }) != None && misfit({ tail_turns: 0 - 1 }) != None && misfit([]) != None
+}

@@ -1,0 +1,68 @@
+// The way of an analysis: queued, collecting, judging, investigating, and done. Each step reads the record while it holds the
+// lock, writes down what it is about to do, and lets the lock go before a long call. After it, `step` and the status must still
+// be the same: so a cancel always wins, and a late answer leaves no more than what it cost.
+
+/// Called when a session-monitor analysis reaches a terminal status (completed, failed or cancelled). No args; filter on input.evaluation_id or input.status. Completion describes the monitor, not a validated improvement.
+export event on_completed as "on-completed"(
+  evaluation_id: String,
+  status: EvalStatus,
+  /// Unix milliseconds when the analysis ended.
+  timestamp: Int,
+)
+
+/// Internal durable analysis step.
+export fn step(evaluation_id: String, step: U64): StepResponse throws EvalError metadata { internal: true, trace_hidden: true } {
+  const stored = record(evaluation_id)
+  const r = stored ?> { Some(r) => r, None => { return skipped(EvalStatus::Cancelled) } }
+  if is_over(r.status) || int(step) != r.step { return skipped(r.status) }
+  if now() >= r.deadline {
+    expire(evaluation_id)
+    return running(record(evaluation_id).map(r => r.status).or(EvalStatus::Failed))
+  }
+  return r.status ?> {
+    Queued | Collecting => collect_stage(r)
+    Judging => judge_stage(r)
+    Investigating => investigate_stage(r)
+    s => skipped(s)
+  }
+}
+fn skipped(status: EvalStatus): StepResponse = { skipped: true, status }
+fn running(status: EvalStatus): StepResponse = { skipped: false, status }
+/// The record while it is still at this step. Read it while the lock is held.
+fn current(r: AnalysisRecord): AnalysisRecord? throws EvalError = record(r.evaluation_id).filter(c => !is_over(c.status) && c.step == r.step)
+
+fn entered(r: AnalysisRecord, status: EvalStatus): AnalysisRecord {
+  const t = now()
+  return { ..r, status, updated_at: t, stages: r.stages.concat([{ status, at: t }]) }
+}
+fn advance(r: AnalysisRecord, status: EvalStatus): StepResponse throws EvalError {
+  const next = { ..entered(r, status), step: r.step + 1, pending_reason: None }
+  put_record(next)
+  enqueue(next)
+  return running(status)
+}
+fn finish(r: AnalysisRecord, status: EvalStatus, failure: StageFailure? = None): StepResponse throws EvalError {
+  const last = entered(r, status)
+  put_record({ ..last, step: r.step + 1, failure, pending_reason: None, completed_at: Some(last.updated_at) })
+  on_completed(r.evaluation_id, status, last.updated_at)
+  return running(status)
+}
+fn fail(r: AnalysisRecord, code: String, message: String): StepResponse throws EvalError = finish(r, EvalStatus::Failed, Some({ stage: r.status, code, message }))
+/// Nothing to do yet. The sweep calls again.
+fn wait(r: AnalysisRecord, reason: String): StepResponse throws EvalError {
+  if r.pending_reason != Some(reason) { put_record({ ..r, pending_reason: Some(reason), updated_at: now() }) }
+  return running(r.status)
+}
+
+/// Ends an analysis that took too long. False when it did not.
+fn expire(evaluation_id: String): Bool throws EvalError {
+  const late = expired(evaluation_id)
+  late ?> { Some(r) => interrupt(r), None => {} }
+  return late != None
+}
+fn expired(evaluation_id: String): AnalysisRecord? throws EvalError {
+  using t = turn(analysis_lock(evaluation_id)) then t.give()
+  const r = record(evaluation_id).filter(r => !is_over(r.status) && now() >= r.deadline)
+  r ?> { Some(r) => { fail(r, "deadline", "the analysis exceeded its ${ANALYSIS_BUDGET / 1000} s budget while ${name_of(r.status)}${r.pending_reason.map(p => " (${p})").or("")}") }, None => {} }
+  return r
+}

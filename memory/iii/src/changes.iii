@@ -1,0 +1,101 @@
+// What a save, an edit and a move make of a memory. Nothing here reads or writes.
+
+const DEMOTED_TAG = "demoted-rule"
+
+/// Trimmed, in small letters, eight at most, and `extra` beside them: it neither counts nor is left out.
+fn normalized(labels: String[], extra: String): String[] {
+  let out: String[] = []
+  for l in labels.map(l => l.trim().lower()) { if l != "" && has_room(out, l, extra) { out.push(l) } }
+  return out
+}
+fn has_room(labels: String[], label: String, extra: String): Bool = if label == extra { !labels.contains(extra) } else { labels.filter(l => l != extra).len() < 8 }
+/// `user` is beside the eight, as it says in which banks a memory is read, and `transient`, as it says when one ends.
+fn normal_entities(list: String[]): String[] = normalized(list, "user")
+fn normal_tags(list: String[]): String[] = normalized(list, TRANSIENT_TAG)
+/// The ones of `more` that are new, as far as there is room.
+fn with_labels(labels: String[], more: String[], extra: String): String[] {
+  let out = labels
+  for l in more { if !out.contains(l) && has_room(out, l, extra) { out.push(l) } }
+  return out
+}
+
+/// The length counts after the secrets are gone. A note of an agent is short, and counted in characters, so that no language
+/// is cut short. Everywhere else it is bytes.
+fn check_text(text: String, in_turn: Bool) throws MemoryError {
+  const most = if in_turn { 500 } else { 2000 }
+  const len = if in_turn { text.char_count() } else { text.len() }
+  if len < 3 || len > most { throw InvalidInput { why: "text must be 3..${most} characters" } }
+}
+/// `user` would put a memory in every folder's turns, and `demoted-rule` changes what may become a rule.
+fn refuse_label(labels: String[], label: String, kind: String) throws MemoryError { if labels.any(l => l.trim().lower() == label) { throw not_from_a_turn("adding the `${label}` ${kind}") } }
+/// What a turn may revise or bring back: a note that one saved, and that is read in its bank only.
+fn is_a_turns_note(m: Memory): Bool = m.is_agent_note() && !m.pinned && !m.entities.contains("user") && !m.tags.contains(DEMOTED_TAG)
+fn act_on_live(in_turn: Bool): String = if in_turn { "delete that memory or save a new note instead" } else { "update or delete that memory instead" }
+fn pinned_from_a_turn(id: String): MemoryError = not_from_a_turn("changing or deleting the pinned memory `${id}`")
+fn still_changing(id: String): MemoryError = InvalidInput { why: "memory `${id}` kept changing during the write; retry" }
+
+/// `demoting`: a line of a rule goes back to the memories, which nobody said, and brings its entities along. `corroborates`:
+/// a person says it again.
+type SaveInput = {
+  id: String, text: String, entities: String[], tags: String[], pinned: Bool, source: Provenance?, at: Int, demoting: Bool, corroborates: Bool,
+}
+type Saved = { memory: Memory, event: ItemEvent, created: Bool }
+/// The same text again: it is said once more, and one that was gone is there again with the next revision, as one that
+/// starts at 0 would lose against the older line when the files are read.
+fn saved(old: Memory?, x: SaveInput): Saved {
+  const o = old ?> {
+    Some(m) => m
+    None => {
+      const fresh: Memory = {
+        id: x.id, text: x.text, entities: normal_entities(x.entities), tags: normal_tags(x.tags), confidence: Stated, corroboration: 0, pinned: x.pinned,
+        source: x.source, created_at: x.at, updated_at: x.at, invalid_at: None, superseded_by: None, revision: 0, stated_at: Some(x.at),
+      }
+      return { memory: fresh, event: Created, created: true }
+    }
+  }
+  const back = !o.is_live()
+  let m = Memory {
+    ..o, invalid_at: None, superseded_by: None, tags: with_labels(o.tags, normal_tags(x.tags), TRANSIENT_TAG), pinned: o.pinned || x.pinned, updated_at: x.at,
+    stated_at: Some(x.at), revision: o.revision + 1, corroboration: o.corroboration + if x.corroborates { 1 } else { 0 },
+  }
+  if x.demoting { for e in normal_entities(x.entities) { if !m.entities.contains(e) && m.entities.len() < 8 { m.entities.push(e) } } }
+  if x.corroborates && !x.demoting { make_theirs(mut m) }
+  return { memory: m, event: if back { Created } else { Updated }, created: back }
+}
+
+/// Two records of one memory as one: it goes on from the later one and loses nothing that was set on the other. It runs out
+/// only when both do.
+fn joined_memory(a: Memory, b: Memory): Memory {
+  const last = if b.updated_at > a.updated_at { b } else { a }
+  const other = if b.updated_at > a.updated_at { a } else { b }
+  // The person's, when one of the two is.
+  const whose = if a.is_agent_note() != b.is_agent_note() { if a.is_agent_note() { b } else { a } } else if b.last_stated() > a.last_stated() { b } else { a }
+  const tags = if other.tags.contains(TRANSIENT_TAG) { last.tags } else { last.tags.filter(t => t != TRANSIENT_TAG) }
+  return Memory {
+    ..last, pinned: a.pinned || b.pinned, corroboration: max(a.corroboration, b.corroboration), stated_at: Some(max(a.last_stated(), b.last_stated())),
+    confidence: whose.confidence, source: whose.source, tags: with_labels(tags, other.tags.filter(t => t != TRANSIENT_TAG), TRANSIENT_TAG),
+    entities: with_labels(last.entities, other.entities, "user"),
+  }
+}
+
+/// The reason of a caller as an event carries it.
+fn clamp_reason(reason: String?): String? = reason.map(r => redact(r.trim()).text.trim().chars().take(500).join("")).filter(r => r != "")
+/// The turn that wrote, else the worker that tidies up, which says why, else a person, whose pages give no reason.
+fn writer(in_turn: Bool, reason: String?): By = if in_turn { Agent } else if reason.is_some() { Nightly } else { You }
+
+test "labels" {
+  expect normal_entities([" Rust ", "", "USER", "user"]) == ["rust", "user"]
+  const nine = (1..10).map(i => "t${i}")
+  expect normal_tags(nine.concat([TRANSIENT_TAG])).len() == 9
+}
+test "said again, and back again" {
+  const x: SaveInput = { id: "a", text: "x y z", entities: [], tags: ["b"], pinned: false, source: None, at: 9, demoting: false, corroborates: true }
+  const a = saved(None, x).memory
+  const b = saved(Some(a), SaveInput { ..x, tags: ["c"] })
+  expect b.event == Updated && b.memory.corroboration == 1 && b.memory.tags == ["b", "c"] && !b.created
+  const gone = Memory { ..a, invalid_at: Some(3), superseded_by: Some("q"), revision: 4 }
+  const c = saved(Some(gone), x)
+  expect c.created && c.memory.is_live() && c.memory.revision == 5 && c.event == Created
+  const note = Memory { ..a, source: Some(Provenance { ..no_source(), turn_id: Some("t") }) }
+  expect saved(Some(note), x).memory.confidence == Extracted && saved(Some(note), SaveInput { ..x, corroborates: false }).memory.confidence == Stated
+}

@@ -1,0 +1,192 @@
+// The sign-ins that wait for a browser to come back: one for each server, each taken once, none after its time.
+
+const LOGIN_TTL = 600000
+const CALLBACK_PATH = "/mcp-client/oauth/callback"
+const NONE_WAITING = "no sign-in is waiting for this address; start again"
+const NO_STATE = "this address holds no sign-in state; paste the whole address the browser ended on"
+
+type Login = { server: String, state: String, began: Int, expires_at: Int, managed: Bool, url: String, started: Started }
+resource Logins = memory<Login>() aside
+fn drop_login(server: String): Bool {
+  const mine = Logins.list().filter(l => l.server == server)
+  for l in mine { Logins.delete(l.state) }
+  return !mine.is_empty()
+}
+fn login_until(server: String): Int? {
+  for l in Logins.list() { if uptime() - l.began >= LOGIN_TTL { Logins.delete(l.state) } }
+  return Logins.list().find(l => l.server == server).map(l => l.expires_at)
+}
+/// Takes it when `pass` says so. One that is too old is gone, too.
+fn take_login(state: String, pass: (Login) => Bool): Login? {
+  const l = Logins.get(state)?
+  const live = uptime() - l.began < LOGIN_TTL
+  if live && !pass(l) { return None }
+  Logins.delete(state)
+  return if live { Some(l) } else { None }
+}
+
+resource Public = memory<String>() aside
+/// Where a browser comes back to: at the public address, or at the http worker on this machine.
+fn redirect_uri(): String {
+  Public.get("") ?> { Some(base) => { return "${base}${CALLBACK_PATH}" }, None => {} }
+  const port = call("http::status", {}) with { timeout: 2000 } ?> { Ok(v) => v.get("port").then(p => p.int()).filter(p => p >= 0 && p < 65536), Err(_) => None }
+  return "http://127.0.0.1:${port.or(3111)}${CALLBACK_PATH}"
+}
+fn public_url_in(text: String): String throws CanNotStart {
+  const u = web_of(text.trim()) ?> { Some(u) => u, None => throw CanNotStart { why: "III_MCP_CLIENT_PUBLIC_URL is not a URL: ${text.trim()}" } }
+  if !(u.scheme == "https" || u.scheme == "http" && is_here(u)) { throw CanNotStart { why: "III_MCP_CLIENT_PUBLIC_URL must be https, or http on a loopback host" } }
+  if u.path != "/" || u.query != None || u.fragment != None || u.user { throw CanNotStart { why: "III_MCP_CLIENT_PUBLIC_URL is an origin only, with no path, query, fragment, user or password" } }
+  return origin_of(u)
+}
+
+type LoginStart = { authorize_url: String, redirect_uri: String, expires_at: Int }
+fn login_start(name: String): LoginStart throws Unable {
+  const s = Servers.get(name) ?> { Some(s) => s, None => throw Unable { why: "no server named `${name}`" } }
+  const entry = s.checked.entry.filter(e => signs_in(e)) ?> { Some(e) => e, None => throw Unable { why: "`${name}` does not use sign-in" } }
+  if !is_approved(s.key, s.checked.fingerprint) { throw Unable { why: "approve `${name}` before signing in" } }
+  if auth_kind(entry) == "none" && s.challenge == None { throw Unable { why: "`${name}` did not ask for sign-in" } }
+  const resolved = resolve_all(refs_of(entry)) ?> { Ok(r) => r, Err(NotResolved { error }) => throw Unable { why: error.message } }
+  const way = entry.way ?> { Web_ { url, headers: _, auth } => WebWay { url, auth }, _ => throw Unable { why: "`${name}` does not use sign-in" } }
+  const url = url_in(way.url, resolved) ?> { Ok(u) => u, Err(e) => throw Unable { why: e.message } }
+  const back = redirect_uri()
+  const plain = keeper_for(name, url)
+  const k = if is_managed(s) { for_login(plain) } else { plain }
+  const asks = way.auth ?> {
+    Oauth { scopes, client_id, client_secret, client_metadata_url, authorize_params } => Asks { scopes, client: client_id, secret: client_secret.map(r => resolved.get(r).or("")), document: client_metadata_url, params: authorize_params }
+    _ => Asks { scopes: [], client: None, secret: None, document: None, params: [] }
+  }
+  const l = begun(url, k, s.challenge, back, asks) ?> { Ok(l) => l, Err(e) => throw Unable { why: login_error_text(e.code, e.message) } }
+  const at = web_of(l.url) ?> { Some(u) => if asks.params.is_empty() { u } else { with_params(u, asks.params) }, None => throw Unable { why: "invalid authorization URL" } }
+  if !is_just(at, "redirect_uri", back) || k.ceiling.map(c => !permits_link(c, at)).or(false) { throw Unable { why: "authorization URL differs from the sign-in request" } }
+  const state = first_pair(at, "state") ?> { Some(s) => s, None => throw Unable { why: "sign-in failed" } }
+  drop_login(name)
+  const expires_at = now() + LOGIN_TTL
+  Logins.set(state, { server: name, state, began: uptime(), expires_at, managed: is_managed(s), url, started: l })
+  emit(name, LoginOf)
+  return { authorize_url: web_text(at), redirect_uri: back, expires_at }
+}
+type WebWay = { url: Word, auth: Auth }
+type Asks = { scopes: String[], client: String?, secret: String?, document: String?, params: Pair[] }
+/// Looks up who signs in for this server, and has a client there: the one of the entry, its document, or a new one.
+fn begun(url: String, k: Keeper, challenge: String?, back: String, a: Asks): Started throws OauthError {
+  const s = constrained(found_grounds(new_signer(url, k)?, challenge)?, k.ceiling)?
+  const g = grounds_of(s)?
+  const scopes = if a.scopes.is_empty() { first_scopes(s, g) } else { with_offline(g, a.scopes) }
+  if a.client == None && a.secret != None { throw NoRegistration }
+  const own = a.client ?> {
+    Some(id) => with_client(s, id, a.secret, back)?
+    None => a.document ?> {
+      Some(d) if g.by_document => {
+        if !web_of(d).map(u => u.scheme == "https" && u.path != "/").or(false) { throw NoRegistration }
+        with_client(s, d, None, back)?
+      }
+      _ => register_client(s, back, scopes, back.starts_with("https://"))?
+    }
+  }
+  return started(own, scopes)?
+}
+
+/// `refused`: the provider said no, and sent no code.
+enum LoginFailed { LoginFailed "invocation_failed" { why: String, refused: Bool } says "handler error: ${why}" }
+type LoginDone = { server: String, state: State }
+fn no_login(): LoginFailed = LoginFailed { why: NONE_WAITING, refused: false }
+fn free(t: Turn?) { t ?> { Some(t) => { t.give() }, None => {} } }
+fn session_of(name: String): Turn? = if is_managing() { Some(turn("session ${name}")) } else { None }
+
+/// Finishes the sign-in that the address belongs to, and waits for the connection. `native`: this comes from our own
+/// callback route, and only that may finish a managed one. `refuse_code`: an answer that says no and yes at once.
+fn login_finish(address: String, until: Int?, refuse_code: Bool, native: Bool): LoginDone throws LoginFailed {
+  const u = web_of(address)
+  const state = u.then(u => first_pair(u, "state")) ?> { Some(s) => s, None => throw LoginFailed { why: NO_STATE, refused: false } }
+  const name = Logins.get(state).map(l => l.server) ?> { Some(n) => n, None => throw no_login() }
+  const back = u ?> { Some(u) => u, None => throw no_login() }
+  exchange_login(name, state, back, refuse_code, native)?
+  const limit = min(uptime() + HANDSHAKE_WITHIN + LIST_WITHIN, until.or(uptime() + HANDSHAKE_WITHIN + LIST_WITHIN))
+  while state_now(name) == Connecting && uptime() < limit { pause(20) }
+  return { server: name, state: state_now(name) }
+}
+fn exchange_login(name: String, state: String, back: Web, refuse_code: Bool, native: Bool) throws LoginFailed {
+  using t = session_of(name) then free(t)
+  const issuer = first_pair(back, "iss")
+  if refuse_code {
+    const l = take_login(state, l => (!l.managed || native) && is_from(l, issuer)) ?> { Some(l) => l, None => throw no_login() }
+    emit(l.server, LoginOf)
+    throw LoginFailed { why: login_error_text("AnswerRefused", ""), refused: false }
+  }
+  const l = take_login(state, l => !l.managed || native) ?> { Some(l) => l, None => throw no_login() }
+  emit(l.server, LoginOf)
+  const refused = first_pair(back, "code") == None && is_from(l, issuer)
+  const signer = exchanged(l, back) ?> { Ok(s) => s, Err(e) => throw LoginFailed { why: login_error_text(e.code, e.message), refused } }
+  hand_over(l, signer)?
+}
+fn is_from(l: Login, issuer: String?): Bool = l.started.s.grounds.map(g => accepts(g, issuer)).or(false)
+fn exchanged(l: Login, back: Web): Signer throws OauthError {
+  using t = turn("oauth ${l.started.s.keeper.slot}") then t.give()
+  return finished(l.started, back)?
+}
+fn hand_over(l: Login, signer: Signer) throws LoginFailed {
+  using t = turn("servers") then t.give()
+  const s = Servers.get(l.server) ?> {
+    Some(s) => s
+    None => {
+      sign_out_of(signer.keeper) ?> { Ok(_) => {}, Err(e) => log.warn("clearing the sign-in session of removed `${l.server}` failed: ${e.message}") }
+      throw LoginFailed { why: "no server named `${l.server}`", refused: false }
+    }
+  }
+  Signers.set(signer.id, signer)
+  Servers.set(s.name, Server { ..s, handoff: Some({ url: l.url, signer: signer.id, generation: signer.keeper.generation }) })
+  restart(s.name, None)
+}
+fn login_cancel(name: String) throws Unable {
+  if Servers.get(name) == None { throw Unable { why: "no server named `${name}`" } }
+  if drop_login(name) { emit(name, LoginOf) }
+}
+
+// ── the page that a browser comes back to
+
+const CALLBACK_PAGE = embed("callback_page.html")
+enum Outcome { Connected_, NotConfirmed, Denied_, Failed_ }
+type Texts = { heading: String, next: String }
+fn texts_of(o: Outcome): Texts = o ?> {
+  Connected_ => { heading: "Connected", next: "The server is ready to use. You can close this tab and return to MCP Client." }
+  NotConfirmed => { heading: "Authorization received", next: "The connection is not confirmed yet. Return to MCP Client and check the server. If it is not connected, start the sign-in again." }
+  Denied_ => { heading: "Access denied", next: "The provider did not grant access, so nothing was connected. Return to MCP Client and start the sign-in again." }
+  Failed_ => { heading: "Sign-in could not be completed", next: "This sign-in may be invalid, expired or already used. Return to MCP Client and check the server. If it is not connected, start the sign-in again." }
+}
+/// One of four fixed pages. Nothing of the address is in it.
+fn callback_page(o: Outcome): Json {
+  const t = texts_of(o)
+  return { status_code: 200, headers: { "cache-control": "no-store", "content-type": "text/html; charset=utf-8" }, body: CALLBACK_PAGE.replace("{{heading}}", t.heading).replace("{{next_step}}", t.next) }
+}
+fn callback_address(query: Map<String, String>, back: String): String = "${back}?${form(["code", "state", "iss"].map(k => query.get(k).map(v => pair(k, v))).compact())}"
+fn answer_callback(query: Map<String, String>, native: Bool): Json {
+  const until = uptime() + CALLBACK_WITHIN
+  const denied = query.get("error") == Some("access_denied")
+  return callback_page(login_finish(callback_address(query, redirect_uri()), Some(until), denied && query.has("code"), native) ?> {
+    Ok(d) => if d.state == Ready { Connected_ } else { NotConfirmed }
+    Err(LoginFailed { why: _, refused }) => if denied && refused { Denied_ } else { Failed_ }
+  })
+}
+
+test "a sign-in is taken once" {
+  const g = Grounds { issuer: Some("https://a"), authorize: "https://a/x", token: "https://a/t", register: None, scopes: None, responses: None, challenges: None, by_document: false, names_itself: true, by_post: false }
+  const s = new_signer("https://m/mcp", keeper("x", "https://m/mcp"))?
+  const l = Login { server: "x", state: "s1", began: uptime(), expires_at: now() + LOGIN_TTL, managed: false, url: "https://m/mcp", started: { s: Signer { ..s, grounds: Some(g) }, url: "", state: "s1", verifier: "", scopes: [] } }
+  Logins.set("s1", l)
+  expect login_until("x") == Some(l.expires_at) && take_login("s1", x => false) == None && Logins.get("s1") != None
+  expect is_from(l, Some("https://a")) && !is_from(l, None) && !is_from(l, Some("https://b"))
+  expect take_login("s1", x => true).map(x => x.server) == Some("x") && take_login("s1", x => true) == None
+  Logins.set("s1", Login { ..l, began: uptime() - LOGIN_TTL })
+  expect take_login("s1", x => false) == None && Logins.get("s1") == None
+}
+test "what a browser brings back" {
+  let query: Map<String, String> = map()
+  query.set("state", "s&1")
+  query.set("code", "a b")
+  query.set("error", "x")
+  expect callback_address(query, "http://127.0.0.1:3111/cb") == "http://127.0.0.1:3111/cb?code=a+b&state=s%261"
+  const body = callback_page(Denied_).get("body").then(b => b.string()).or("")
+  expect body.contains("Access denied") && !body.contains("{{")
+  expect public_url_in(" https://x.example ") == "https://x.example" && public_url_in("http://localhost:3111/") == "http://localhost:3111"
+  for bad in ["nope", "http://x.example", "https://x.example/a", "https://u@x.example", "https://x.example?q"] { expect public_url_in(bad) throws CanNotStart }
+}

@@ -1,0 +1,178 @@
+// One row, as a person filled it in: numbers and dates as texts, bytes as base64. The catalog says what each value becomes.
+
+/// What stands in the statement for a value, and the value.
+type Bound = { sql: String, value: Json }
+
+/// Insert one row from a {column: value} map; values are cast to each column's catalog type (numbers and dates as strings, bytea/blob as base64) and the inserted row comes back. Columns left out take their default.
+export fn insert_row as "insertRow"(
+  db: String?,
+  table: String,
+  /// Postgres schema; ignored elsewhere.
+  schema: String?,
+  /// Column → value. Strings are parsed by the column's type (numbers, booleans, uuids, dates, json); bytea/blob columns take base64. Columns left out take their default.
+  values: Map<String, Json> = map(),
+  timeout_ms: Natural = 30000,
+  ..
+): {
+  /// The inserted row as stored (defaults and generated values filled in), or null when it cannot be read back (mysql without a usable key).
+  row: Map<String, Json>??,
+  affected_rows: Int,
+  elapsed_ms: Int,
+} throws DbError {
+  required("table", table)
+  const a = ask_of(db, timeout_ms)
+  const d = describe_one(a, table, schema)
+  if d.kind == View { throw invalid_param(0, "`${table}` is a view; insert into its table") }
+  const s = insert_sql(a.driver, d.schema.else_try(() => schema), d.table, d.columns, values)
+  const done = run_write(a.db, s.sql, s.params)
+  if a.driver != Mysql { return { row: Some(done.returned_rows.first()), affected_rows: done.affected_rows, elapsed_ms: done.elapsed_ms } }
+  const back = if done.affected_rows > 0 { read_back(a, d, values, done.last_insert_id) } else { None }
+  return { row: Some(back.then(q => q.rows.first())), affected_rows: done.affected_rows, elapsed_ms: done.elapsed_ms + back.map(q => q.elapsed_ms).or(0) }
+}
+
+fn insert_sql(driver: Driver, schema: String?, table: String, columns: ColumnDesc[], values: Map<String, Json>): Clause throws DbError {
+  const target = quote_table(driver, schema, table)
+  let names: String[] = []
+  let places: String[] = []
+  let params: Json[] = []
+  for v in values.entries() {
+    const column = columns.find(c => c.name == v.key) ?> { Some(c) => c, None => throw invalid_param(0, "`${table}` has no column `${v.key}`") }
+    const b = bound(driver, column, v.value, params.len() + 1)
+    names.push(quote_name(driver, column.name))
+    places.push(b.sql)
+    params.push(b.value)
+  }
+  const back = if driver == Mysql { "" } else { " RETURNING *" }
+  if names.len() == 0 { return { sql: if driver == Mysql { "INSERT INTO ${target} () VALUES ()" } else { "INSERT INTO ${target} DEFAULT VALUES${back}" }, params } }
+  return { sql: "INSERT INTO ${target} (${names.join(", ")}) VALUES (${places.join(", ")})${back}", params }
+}
+
+fn bound(driver: Driver, c: ColumnDesc, value: Json, n: Int): Bound throws DbError {
+  check_number(driver, c, value)
+  if takes_bytes(driver, c.type) && value != null {
+    const bytes = bytes_given(c.name, value)
+    return driver ?> {
+      Postgres => { sql: "decode($${n}::text, 'base64')", value: bytes.base64() }
+      Mysql => { sql: "FROM_BASE64(?)", value: bytes.base64() }
+      Sqlite => { sql: "unhex(?)", value: bytes.hex().upper() }
+    }
+  }
+  if driver == Postgres {
+    if !can_cast_to(c.type) { throw invalid_param(0, "column type ${as_json(c.type).text()} cannot be used as a cast") }
+    return { sql: "$${n}::text::${c.type}", value: pg_given(c, value) }
+  }
+  if takes_bool(driver, c.type) { return { sql: "?", value: yes_or_no(c.name, value) } }
+  return { sql: "?", value: value ?> {
+    Bool(b) => if b { 1 } else { 0 }
+    List(_) => value.text()
+    Object(_) => value.text()
+    Text(s) => if driver == Mysql { my_moment(c.type, s) } else { value }
+    _ => value
+  } }
+}
+fn takes_bytes(driver: Driver, type: String): Bool {
+  const t = type.lower()
+  return driver ?> { Postgres => t == "bytea", Mysql => t.contains("blob") || t.starts_with("binary") || t.starts_with("varbinary"), Sqlite => t.contains("blob") }
+}
+fn takes_bool(driver: Driver, type: String): Bool {
+  const t = type.lower()
+  return driver ?> { Postgres => t == "boolean", Mysql => ["tinyint(1)", "bool", "boolean"].contains(t), Sqlite => t.contains("bool") }
+}
+fn takes_integer(driver: Driver, type: String): Bool {
+  if takes_bool(driver, type) { return false }
+  const t = type.lower()
+  return if driver == Sqlite { t.contains("int") } else { ["smallint", "integer", "int", "bigint", "int2", "int4", "int8", "tinyint", "mediumint", "serial", "bigserial", "smallserial"].contains(t.before("(").before(" ")) }
+}
+/// A number that lost digits before it came here, and a text that each server would read as another number.
+fn check_number(driver: Driver, c: ColumnDesc, value: Json) throws DbError {
+  const integer = takes_integer(driver, c.type)
+  const exact = integer || c.type.lower().starts_with("numeric") || c.type.lower().starts_with("decimal")
+  value ?> {
+    Float(f) => { if exact && f.abs() >= 9007199254740992.0 { throw invalid_param(0, "column `${c.name}`: ${value.text()} is too large to be exact as a JSON number; send it as a string (\"…\")") } }
+    Text(s) => { if integer && !s.matches("^[+-]?[0-9]+$") { throw invalid_param(0, "column `${c.name}` takes a decimal integer (digits, optional sign)") } }
+    _ => {}
+  }
+}
+fn pg_given(c: ColumnDesc, value: Json): Json throws DbError = value ?> {
+  List(all) => if c.type.ends_with("[]") { pg_list(c.name, all) } else { value.text() }
+  Text(_) => value
+  _ => if value == null { null } else { value.text() }
+}
+/// `{"a","b \" c",NULL}`, one level of it.
+fn pg_list(column: String, items: Json[]): Json throws DbError {
+  let out: String[] = []
+  for i in items {
+    i ?> {
+      List(_) => throw invalid_param(0, "column `${column}`: nested arrays/objects are not supported in an array value")
+      Object(_) => throw invalid_param(0, "column `${column}`: nested arrays/objects are not supported in an array value")
+      Text(s) => out.push("\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+      _ => out.push(if i == null { "NULL" } else { "\"${i.text()}\"" })
+    }
+  }
+  return "{${out.join(",")}}"
+}
+fn bytes_given(column: String, value: Json): Bytes throws DbError {
+  const text = value ?> { Text(s) => s.words().join(""), _ => throw invalid_param(0, "column `${column}` takes bytes as a base64 string") }
+  const bare = text.replace_match("=+$", m => "").replace("-", "+").replace("_", "/")
+  const mixed = text.matches("[-_]") && text.matches("[+/]")
+  const padded = "${bare}${["", "", "==", "="][bare.len().mod(4)]}"
+  return if mixed { throw not_base64(column) } else { padded.from_base64() ?> { Some(b) => b, None => throw not_base64(column) } }
+}
+fn not_base64(column: String): DbError = invalid_param(0, "column `${column}` takes bytes as base64; this is not base64")
+fn yes_or_no(column: String, value: Json): Json throws DbError = value ?> {
+  Bool(b) => if b { 1 } else { 0 }
+  Text(s) => if ["true", "t", "yes", "y", "on", "1"].contains(s.trim().lower()) { 1 } else if ["false", "f", "no", "n", "off", "0"].contains(s.trim().lower()) { 0 } else { throw invalid_param(0, "column `${column}` takes a boolean") }
+  List(_) => throw invalid_param(0, "column `${column}` takes a boolean")
+  Object(_) => throw invalid_param(0, "column `${column}` takes a boolean")
+  _ => value
+}
+/// MySQL writes a moment with a space and without a zone. One with a zone becomes UTC, in which this worker reads it back.
+fn my_moment(type: String, given: String): Json {
+  const t = type.lower()
+  if !(t.starts_with("datetime") || t.starts_with("timestamp") || t == "date") { return given }
+  const s = given.trim()
+  if s.matches(r"^\d{4}-\d\d-\d\d[Tt ]\d\d:\d\d:\d\d(\.\d+)?([Zz]|[+-]\d\d:\d\d)$") {
+    const at = s.replace(" ", "T").time()
+    at ?> {
+      Some(ms) => {
+        const utc = ms.iso()
+        if t == "date" { return utc.slice(0, 10) }
+        // The digits after the point stay as they were written: an offset has no part of a second.
+        const part = s.find_match(r"\.\d+").map(m => m.text).or("")
+        return "${utc.slice(0, 10)} ${utc.slice(11, 19)}${part}"
+      }
+      None => {}
+    }
+  }
+  if s.len() > 10 && s.slice(10, 11) == "T" { return "${s.slice(0, 10)} ${s.slice(11, s.len()).replace_match("Z+$", m => "")}" }
+  return given
+}
+
+/// MySQL keeps 1 and 0.
+fn without_bool(v: Json): Json = v ?> { Bool(b) => if b { 1 } else { 0 }, _ => v }
+/// MySQL gives no row back, so it is read by its key: the one the server made, or the one in the values.
+fn read_back(a: Ask, d: TableDescription, values: Map<String, Json>, last_id: String?): Query? {
+  const keys = d.columns.filter(c => c.primary_key).map(c => c.name)
+  if keys.len() == 0 { return None }
+  const made = last_id.filter(id => id != "0" && keys.len() == 1 && values.get(keys[0]) == None)
+  const params: Json[] = made ?> { Some(id) => [as_json(id)], None => keys.map(k => values.get(k)).compact().map(v => without_bool(v)) }
+  if params.len() != keys.len() { return None }
+  const where_it_is = keys.map(k => "${quote_name(a.driver, k)} = ?").join(" AND ")
+  return read_rows(a.db, "SELECT * FROM ${quote_table(a.driver, None, d.table)} WHERE ${where_it_is} LIMIT 1", params, a.within) ?> { Ok(q) => Some(q), Err(_) => None }
+}
+
+fn sample_column(name: String, type: String): ColumnDesc = { name, type, nullable: true, primary_key: false, position: 1, auto_increment: false, generated: false }
+test "the statement of a row, and its values" {
+  const columns = [sample_column("id", "integer"), sample_column("tags", "text[]"), sample_column("b", "bytea")]
+  let values: Map<String, Json> = map()
+  values.set("id", "12")
+  values.set("tags", ["a", "b\"c", null])
+  values.set("b", "aGk")
+  const s = insert_sql(Postgres, Some("s"), "t", columns, values)
+  expect s.sql == "INSERT INTO \"s\".\"t\" (\"b\", \"id\", \"tags\") VALUES (decode($1::text, 'base64'), $2::text::integer, $3::text::text[]) RETURNING *"
+  expect s.params == ["aGk=", "12", "{\"a\",\"b\\\"c\",NULL}"]
+  expect insert_sql(Mysql, None, "t", columns, map()).sql == "INSERT INTO `t` () VALUES ()"
+  expect my_moment("datetime", "2024-01-02T03:04:05.25+01:00") == as_json("2024-01-02 02:04:05.25")
+  expect my_moment("date", "2024-01-02T00:30:00+01:00") == as_json("2024-01-01")
+  expect check_number(Mysql, sample_column("n", "int(11)"), "0x10") ?> { Ok(_) => false, Err(_) => true }
+}

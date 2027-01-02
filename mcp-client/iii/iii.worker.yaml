@@ -1,0 +1,16 @@
+iii: v1
+name: mcp-client
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [mcp, tools, linear, oauth, integration]
+description: MCP client. Connects to Streamable HTTP and stdio MCP servers and registers their tools, resources and prompts as iii functions (mcp::<server>::<tool>). Authenticates with an API key, client credentials or a browser sign-in, reads credentials from the secrets worker, and adds an MCP client page to the console.
+scripts:
+  build: iiic build .
+  start: ./build/mcp-client
+dependencies:
+  configuration: "latest"
+  # Credentials are secret://NAME and env://NAME references.
+  secrets: "latest"
+  # Serves the OAuth sign-in redirect.
+  http: "latest"

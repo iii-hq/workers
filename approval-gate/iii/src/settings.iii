@@ -1,0 +1,146 @@
+// The deployment's settings. What does not fit is never run on: it ends the worker at the start, and later the last good
+// ones stay.
+
+/// When agents must ask before running functions.
+config "Approval Gate" metadata { ui_form: "approval-gate" } {
+  /// Effective permission mode for sessions with no stored approval settings record.
+  default_mode: Mode = Manual,
+  /// Permission rules for the gate hook (first match wins). Each entry is a string or object.
+  ///
+  /// String shorthands: bare id/glob → allow; prefix ! → deny; no match → hold.
+  ///
+  /// Prefix `<namespace>/` to match one engine namespace (`laptop/shell::*`); a bare pattern matches every namespace.
+  ///
+  /// Structured objects: { "function": "shell::*", "action": "allow" | "deny", "modes": ["auto"] } — optional modes scope the rule to manual, auto, or full (omit for all modes). Use modes: ["auto"] on allow rules to seed the auto-mode trust list. `args` constrains the payload's fields: { "host": { "equals": "a" } } or { "host": { "matches": "^a" } }.
+  ///
+  /// Examples:
+  /// • "state::get" — allow reads
+  /// • "shell::*" — allow any shell worker call
+  /// • "!approval::*" — deny the approval decision plane (shipped default)
+  /// • { "function": "web::fetch", "action": "allow", "modes": ["auto"] } — auto-mode trust
+  rules: Json[] = ["!approval::*"],
+  /// Cap on how many times `approval::filesystem-access-watch` will re-ask (hold a call again) for jail-scope `filesystem_access_request` rejections on the SAME function call before standing down and letting the error reach the model. Default 3.
+  grant_reask_limit: Count = 3,
+  /// Optional policy function the gate asks about a call no inline rule matched (the spec's policy step). Inline `rules` are the operator's explicit lines and still win; the policy decides the rest.
+  ///
+  /// The gate calls `function_id` with { function_id, namespace?, session_id, args } (args whole, credentials replaced: values under credential-named keys and properties the called function's schema marks writeOnly; every value, with args_withheld: true, when that schema cannot be read or walked through, and an allow then holds the call) and expects { decision: "allow" | "deny" | "needs_approval", reason?, rule_id?, matched_constraint? }. A reply without a valid `decision` holds the call; a failed or timed-out call denies it (gate_unavailable). Absent or null: no match holds, as before.
+  policy: Policy?,
+  /// Let calls run by what they can touch instead of by name. A call that no inline rule matched runs unasked when the engine finds that everything it can read, change, delete or reach, itself and through every function it calls, is within these effect sets, at their grade or better. Same shape as `fx.allowed_effects` in a compose file. A function whose effects nobody knows is never within them, nor is one that the engine serves itself. `never`, `always_ask` and deny rules still win. Empty: off.
+  ///
+  /// Example: [{ "name": "reads", "grade": "confirmed", "effects": { "read": "all" } }]
+  allowed_effects: EffectSet[] = [],
+  /// Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list or `always_ask` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent rewrites this entry through them; keep anything else that can change the stored entry (its files, a shell) away from agents.
+  ///
+  /// A list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.
+  never: FloorPattern[] = [],
+  /// Functions a person must approve every time: held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks "approve always" on a prompt).
+  ///
+  /// A list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.
+  always_ask: FloorPattern[] = [],
+}
+
+enum Mode { Manual "manual", Auto "auto", Full "full" }
+type Count = Int where it >= 0
+/// A function id or glob, as in `rules` but without `!`. No blank anywhere, as `shell::exec ` would match nothing; and no
+/// `!`, no glob in the namespace, no leading or doubled `/`, no id that is empty, and no old `hub::` or `peer::` in front.
+type FloorPattern = String where it.matches(r"^[^\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+$") && !it.matches(r"^(!|/|[^/:]*[*?\[{][^/:]*/|[^/:]+//|[^/:]+/$|([^/:]+/)?(hub|peer)::)")
+/// It is called as it is written. The gate's own functions would ask the policy again, or are for people.
+type PolicyFunction = String where it.matches(r"^\S(.*\S)?$") && !it.starts_with("approval::")
+/// The hook itself has 5000 ms, and a hold still needs time to write its record.
+type PolicyBudget = Int where it >= 1 && it <= 3999
+type Policy = {
+  /// Function id of the policy, called in the gate's own namespace (e.g. `policy::check_permissions`). Not an `approval::*` function.
+  function_id: PolicyFunction,
+  /// Budget for one policy call in milliseconds; a slower answer denies the call. Default 2000. Below 4000: the gate hook itself has 5000 ms, and a hold still needs time to write its record.
+  timeout_ms: PolicyBudget?,
+}
+type Named = String where it != ""
+enum Grade { SelfDeclared "self-declared", Declared "declared", Confirmed "confirmed", Enforced "enforced", Proven "proven" }
+type EffectSet = {
+  name: Named,
+  /// The least proof a function's effects need. `self-declared` believes what a worker says about itself.
+  grade: Grade,
+  /// Each is "all" or a list of names, and `io` is true.
+  effects: { read: Json?, write: Json?, delete: Json?, connects: Json?, io: Bool? },
+}
+
+enum Unfit {
+  Unfit "approval/invalid_configuration" { why: String } says "the stored approval-gate configuration does not fit: ${why}"
+  NoSeed "approval/no_seed" says "this worker reads no --config file: set the `approval-gate` configuration entry, and start without --config"
+}
+
+/// The entry this worker owns: the one a supervisor names, so that two instances don't share one.
+fn config_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("approval-gate")
+fn configuration_id(): { id: String } = { id: config_id() }
+
+/// The last good settings. `config` alone takes a `null` for the defaults and a misspelled `nevr` for nothing, and either
+/// would lift the floor.
+resource InUse = memory<Config>() aside
+/// One snapshot for a whole decision.
+fn in_use(): Config = InUse.get("").or(config)
+
+fn is_grant(j: Json?): Bool = j ?> { None => true, Some(v) => is_all_or_names(v) }
+fn is_all_or_names(j: Json): Bool = j ?> { Text(t) => t == "all", List(all) => all.all(n => n.string() != None), _ => false }
+/// What a field that is not stored has: as in `config` above.
+fn defaults(): Json = { default_mode: "manual", rules: ["!approval::*"], grant_reask_limit: 3, allowed_effects: [], never: [], always_ask: [] }
+/// Why this is no configuration. It never says a value: one can hold a secret that was filled in.
+fn misfit(value: Json): String? {
+  value ?> { Object(_) => {}, _ => { return Some("it is no object") } }
+  const whole = value.over(defaults())
+  whole.misread<Config>() ?> {
+    Some(why) => { return Some(if why.starts_with("unknown field") { why } else if why.starts_with("`") { "${why.before(":")} has a wrong value" } else { "a field has a wrong value" }) }
+    None => {}
+  }
+  const sets = whole.read<Config>()?.allowed_effects
+  return sets.find_index(s => !([s.effects.read, s.effects.write, s.effects.delete, s.effects.connects].all(g => is_grant(g)) && s.effects.io.or(true)))
+    .map(i => "`allowed_effects[${i}]`: each effect is \"all\" or a list of names, and `io` is true")
+}
+fn stored_config(): Json = call("configuration::get", { id: config_id() }) with { namespace: "default" } ?> { Ok(v) => v.get("value").or(null), Err(e) => throw Unfit { why: "it can not be read: ${e}" } }
+fn take_in(value: Json) {
+  const c: Config? = value.over(defaults()).read()
+  c ?> { Some(c) => { InUse.set("", c); warn_of_rules(c) }, None => throw Unfit { why: "a field has a wrong value" } }
+}
+fn warn_of_rules(c: Config) {
+  const bad = c.rules.find_index(r => rule_of(r) == None)
+  bad ?> { Some(i) => log.warn("approval-gate rules are not valid as a whole: only their readable deny lines run, and the list allows nothing until they are fixed", { rule: i }), None => {} }
+}
+
+fn start() {
+  if args().any(a => a == "--config" || a.starts_with("--config=")) { throw NoSeed }
+  const value = stored_config()
+  // Nothing is stored only at a first start, and then the defaults are what it has.
+  const given: Json = if value == null { {} } else { value }
+  misfit(given) ?> { Some(why) => throw Unfit { why }, None => {} }
+  take_in(given)
+  offer(configuration_id, "approval-gate::configuration-id", about: "Returns this approval-gate instance's configuration entry ID, without its value.", metadata: { internal: true })
+  log.info("approval-gate ready")
+}
+type Updated = { id: String, event_type: String, .. }
+configuration::on-updated ~> (e: Updated) if e.event_type == "configuration:updated" => { if e.id == config_id() { reload() } }
+/// What the event says counts for nothing: anybody could send one. What is stored does.
+fn reload() {
+  const value = stored_config() ?> { Ok(v) => v, Err(e) => { log.error("the configuration can not be read, so the last one stays", { error: "${e}" }); return } }
+  misfit(value) ?> {
+    Some(why) => log.error("the configuration does not fit, so the last one stays", { why })
+    None => { take_in(value); log.info("approval-gate configuration reloaded") }
+  }
+}
+
+fn wrong_floor(p: String): Bool = misfit({ never: [p] }) != None
+test "a floor pattern that would match nothing is refused" {
+  for p in ["", "!shell::*", "/x", "*/shell::exec", "laptop//x", "laptop/", "hub::x", "laptop/peer::x", "shell::exec ", "a b", "a\u{FEFF}"] { expect wrong_floor(p) }
+  for p in ["shell::*", "laptop/shell::exec", "*", "openai-codex::codex/gpt", "x::peer::y"] { expect !wrong_floor(p) }
+}
+test "what does not fit is named by its place" {
+  expect misfit({ nevr: ["shell::*"] })?.contains("nevr")
+  expect !misfit({ never: ["sk live"] })?.contains("sk live")
+  expect misfit({ policy: { function_id: "approval::evaluate" } }) != None
+  expect misfit({ policy: { function_id: " p::c" } }) != None
+  expect misfit({ policy: { function_id: "p::c", timeout_ms: 4000 } }) != None
+  const empty: Json = {}
+  expect misfit(null) != None && misfit("x") != None && misfit(empty) == None
+  expect misfit({ policy: null, never: [] }) == None
+  expect misfit({ allowed_effects: [{ name: "r", grade: "confirmed", effects: { read: "all", io: true } }] }) == None
+  expect misfit({ allowed_effects: [{ name: "r", grade: "confirmed", effects: { read: 5 } }] }) != None
+  expect misfit({ allowed_effects: [{ name: "r", grade: "confirmed", effects: {}, unknown: "all" }] }) != None
+}

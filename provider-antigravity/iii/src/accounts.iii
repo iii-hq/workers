@@ -1,0 +1,458 @@
+// The account that agy is signed in with, for whoever shows the accounts of all harnesses (`harness::accounts::*`).
+//
+// There is one on this computer, `default`, and agy keeps it. So it can be looked at and signed out here, and signing in needs a
+// terminal that iii does not have yet: `sign_in` is empty, as on any computer where that can not be done.
+
+const ONLY = "default"
+const ACCOUNT_NAME = "Antigravity"
+/// The usage is read again when it is this old, and for a person who asks when it is a minute old.
+const USAGE_EVERY = 300000
+const REFRESH_AFTER = 60000
+
+enum SignInShape { PasteCode "paste_code", DeviceCode "device_code", PageAddress "page_address", AKeyOfIts "api_key", ATerminal "terminal" }
+enum SignInState { Starting "starting", Choosing "choosing", Waiting "waiting", Checking "checking", IsDone "done", DidFail "failed", Expired "expired", Cancelled "cancelled" }
+enum PinKind { Conversation "conversation", Project "project", AWindow "window" }
+/// What a family can do: clients draw from it, never probe functions.
+type Can = { add: Bool, set_default: Bool, update: Bool, remove: Bool, sign_out: Bool, rules: Bool, usage: Bool, pin: PinKind[] }
+fn can(): Can = { add: false, set_default: false, update: false, remove: false, sign_out: true, rules: false, usage: true, pin: [] }
+/// acp-client's `agy acp` uses the same sign-in.
+fn runs_on_it(): String[] = ["antigravity", "acp-antigravity"]
+
+enum AccountError {
+  /// The text is one JSON object, which a client reads.
+  Refuses "invocation_failed" { code: String, message: String } says "handler error: ${refusal_json(code, message)}"
+  Misread "invocation_failed" { why: String } says "serialization error: ${why}"
+}
+fn refusal_json(code: String, message: String): String {
+  const j: Json = { code, message }
+  return j.text()
+}
+fn check_family(harness: String?) throws AccountError {
+  const id = harness.map(h => h.trim()).or(PROVIDER)
+  if id != PROVIDER { throw Refuses { code: "unknown_harness", message: "${WORKER} holds no ${in_quotes(id)} accounts." } }
+}
+fn only_one(what: String): AccountError = Refuses { code: "not_supported", message: "${ACCOUNT_NAME} has one account on this computer: it can't ${what}." }
+fn unknown_account(id: String): AccountError = Refuses { code: "unknown_account", message: "There is no account ${in_quotes(id)}: it may have been removed." }
+
+// ── what there is
+
+/// One family as `describe` names it.
+type FamilyInfo = {
+  id: String,
+  name: String,
+  multi: Bool,
+  /// How to sign in; the first is the default. Empty: not from here.
+  sign_in: SignInShape[],
+  can: Can,
+  /// The Chat harness ids that run on these accounts, as the owner knows them.
+  runs: String[],
+}
+/// Which account families this worker holds and what can be done with them: {contract: 1, families: [{id, name, multi, sign_in, can, runs}], owner, can_own, via?}. The harness worker finds the owners of harness::accounts::* by this function.
+export fn describe as "provider::antigravity::accounts::describe"(): {
+  /// `1`.
+  contract: Int,
+  families: FamilyInfo[],
+  /// It holds the accounts now.
+  owner: Bool,
+  /// It would take them (contract §3.4).
+  can_own: Bool,
+  /// Who holds them while it doesn't.
+  via: String?,
+} metadata { internal: true } = { contract: 1, families: [{ id: PROVIDER, name: ACCOUNT_NAME, multi: false, sign_in: [], can: can(), runs: runs_on_it() }], owner: true, can_own: true }
+
+/// Whether a family can run now (contract §2.1).
+enum FamilyState { Ready "ready", NeedsOne "sign_in", Install "install", Unavailable "unavailable" }
+/// An account's state, the first that applies.
+enum AccountState { IsOk "ok", SignedOut "signed_out", NeedsSignIn "needs_sign_in", AtLimit "at_limit" }
+type Account = {
+  id: String,
+  name: String,
+  /// `blue`, `green`, `violet`, `orange` or `pink`.
+  color: String,
+  builtin: Bool,
+  email: String?,
+  organization: String?,
+  plan: String?,
+  tier: String?,
+  state: AccountState,
+  /// Its access token expired; renewed on next use, nothing to act on.
+  token_expired: Bool?,
+  usage: AccountUsage??,
+  used_by: { conversations: Int, windows: Int },
+  /// Its folder, `~` for the home folder.
+  folder: String?,
+}
+/// A sign-in as `list` shows it: no link, no code.
+type SignInSummary = { login_id: String, account: String, shape: SignInShape, state: SignInState, expires_at_ms: Int }
+/// One account family: the accounts one or more harnesses run on.
+type AccountFamily = {
+  id: String,
+  name: String,
+  /// The worker holding the accounts now.
+  owner: String,
+  state: FamilyState,
+  /// Why it is not ready, in the owner's words.
+  detail: String?,
+  /// The Chat harness ids that run on these accounts.
+  runs: String[],
+  /// More than one account.
+  multi: Bool,
+  /// How to sign in; the first is the default.
+  sign_in: SignInShape[],
+  can: Can,
+  /// The default account's id; `null` when there is none.
+  default: String??,
+  /// The family's change counter: compare for inequality only.
+  revision: Int,
+  accounts: Account[],
+  /// Sign-ins under way, and those that ended in the last minute.
+  sign_ins: SignInSummary[],
+}
+
+/// The family's accounts as harness::accounts::list answers them: who each is signed in as, its state (ok | signed_out | needs_sign_in | at_limit), its usage, the default one and the sign-ins under way (never their links or codes). Marks the accounts watched for 10 minutes, in which usage goes on being read.
+export fn list as "provider::antigravity::accounts::list"(harness: String?, ..): {
+  /// `1`.
+  contract: Int,
+  harnesses: AccountFamily[],
+} metadata { internal: true } throws AccountError misread (why) => Misread { why } {
+  check_family(harness)
+  Watched.set("", uptime())
+  const f = family()
+  // What changes from here on is told.
+  if Seen.get("") == None { Seen.set("", seen_of(f)) }
+  return { contract: 1, harnesses: [f] }
+}
+fn family(): AccountFamily {
+  const at = bin()
+  const missing = find_program(at) ?> { Ok(_) => None, Err(e) => Some(setup_error(e, host())) }
+  const a = account()
+  return {
+    id: PROVIDER,
+    name: ACCOUNT_NAME,
+    owner: WORKER,
+    state: if missing != None { Install } else if a.state == SignedOut { NeedsOne } else { Ready },
+    detail: missing,
+    runs: runs_on_it(),
+    multi: false,
+    sign_in: [],
+    can: can(),
+    default: Some(Some(ONLY)),
+    revision: revision(),
+    accounts: [a],
+    sign_ins: [],
+  }
+}
+/// Who it was when somebody could tell last: likelier than nothing.
+resource LastIdentity = memory<Identity>() aside
+fn known_identity(): Identity {
+  const i = identity()
+  if i.held == NobodyKnows { return LastIdentity.get("").or(i) }
+  const before = LastIdentity.get("")
+  LastIdentity.set("", i)
+  // A refused one that names nobody is still the same person's.
+  const same = i.held == IsRefused && i.email == None && i.plan == None || before.map(b => b.email == i.email && b.plan == i.plan).or(true)
+  if !same { UsageRead.delete("") }
+  return i
+}
+fn account(): Account {
+  const i = known_identity()
+  const usage = if i.held == HasNone { None } else { usage(false) }
+  return {
+    id: ONLY,
+    name: ACCOUNT_NAME,
+    color: "blue",
+    builtin: true,
+    email: i.email,
+    plan: i.plan,
+    state: account_state(i.held, usage, now()),
+    usage: Some(usage),
+    used_by: { conversations: 0, windows: 0 },
+    folder: Some("~/.gemini/antigravity-cli"),
+  }
+}
+fn account_state(held: Held, usage: AccountUsage?, at: Int): AccountState = held ?> {
+  HasNone => SignedOut
+  IsRefused => NeedsSignIn
+  // One that nobody knows too: to sign in over a sign-in that works would lose it.
+  _ => if usage.map(u => at_limit(u, at)).or(false) { AtLimit } else { IsOk }
+}
+/// Each group of models has a window that is full and not over yet. With one that has none, something still runs.
+fn at_limit(u: AccountUsage, at: Int): Bool {
+  let full: Map<String, Bool> = map()
+  for w in u.windows { full.update(w.group.map(g => g.id).or(""), false, was => was || w.used_percent >= 100.0 && w.resets_at_ms.or(None).map(t => t > at).or(false)) }
+  return !full.is_empty() && full.values().all(x => x)
+}
+
+// ── its usage
+
+type ReadUsage = { at: Int?, usage: AccountUsage?, reads: Bool }
+resource UsageRead = memory<ReadUsage>() aside
+/// The last one, read again when it is old. One that takes long goes on, and the one before is answered.
+fn usage(refresh: Bool): AccountUsage? {
+  const r = UsageRead.get("").or({ at: None, usage: None, reads: false })
+  const old = r.at.map(at => uptime() - at >= (if refresh { REFRESH_AFTER } else { USAGE_EVERY })).or(true)
+  if old && !r.reads {
+    UsageRead.set("", ReadUsage { ..r, reads: true })
+    update_usage() with { wait: false }
+  }
+  const until = uptime() + (if refresh { 20000 } else { 3000 })
+  while UsageRead.get("").map(x => x.reads).or(false) && uptime() < until { sleep(50) }
+  return UsageRead.get("").then(x => x.usage)
+}
+fn update_usage() {
+  const usage = read_usage()
+  UsageRead.set("", { at: Some(uptime()), usage, reads: false })
+}
+
+type AccountUsageRow = { id: String, usage: AccountUsage?? }
+/// The usage of the family's accounts, or of one. With refresh it is read now, at most once a minute for each account (or as often as this family is read anyway); one that takes too long is answered as it was read last.
+export fn usage_read as "provider::antigravity::accounts::usage::read"(
+  harness: String?,
+  account: String?,
+  /// Read now: at most once a minute per account (or as often as this family is read anyway, where that is more), never inside a rate-limit back-off.
+  refresh: Bool?,
+  ..
+): { harnesses: { id: String, accounts: AccountUsageRow[] }[] } metadata { internal: true } throws AccountError misread (why) => Misread { why } {
+  check_family(harness)
+  Watched.set("", uptime())
+  const wanted = account.map(a => a.trim()).filter(a => a != "").or(ONLY)
+  if wanted != ONLY { throw unknown_account(wanted) }
+  const u = if known_identity_held() == HasNone { None } else { usage(refresh.or(false)) }
+  return { harnesses: [{ id: PROVIDER, accounts: [{ id: ONLY, usage: Some(u) }] }] }
+}
+/// What this look says, and not what was known before.
+fn known_identity_held(): Held {
+  known_identity()
+  return eyes().last.map(l => l.who.held).or(NobodyKnows)
+}
+
+// ── signing in and out
+
+/// One sign-in, for the client that started it. It carries the page's link: never logged, never in `list` or the event.
+type SignIn = {
+  login_id: String,
+  harness: String,
+  /// The account signing in (a new one's id from the start).
+  account: String,
+  /// Made for this sign-in; removed when it ends without `done`.
+  new: Bool,
+  shape: SignInShape,
+  state: SignInState,
+  /// Grows with every change.
+  version: Int,
+  /// When the link or code stops working.
+  expires_at_ms: Int,
+  /// The page to open.
+  url: String?,
+  /// device_code: what to type on that page.
+  user_code: String?,
+  /// device_code: how often the owner asks.
+  interval_s: Int?,
+  browser: OpensIn?,
+  /// The link opened on the engine's computer (`browser: host`): only in `sign_in::start`'s answer.
+  browser_url: String?,
+  /// The email the page is filled with (signing in again).
+  email: String?,
+  choices: { id: String, name: String, description: String }[]?,
+  terminal: { output: String, output_start: Int, cols: Int?, rows: Int? }?,
+  problem: { code: String, message: String, retry: GoOn }?,
+  /// State `done`: the account signed in.
+  result: { account: String, created: Bool, default: Bool, name: String, email: String?, organization: String?, plan: String? }?,
+}
+/// Who may open the sign-in page on the engine's computer.
+enum OpensIn { NoBrowser "none", OnHost "host" }
+/// How a client offers to go on after a problem.
+enum GoOn { AnotherInput "input", NewLink "new_link", NoWay "none" }
+/// What a value passed to a sign-in is.
+enum InputAs { ACode "code", AnAddress "page_address", AKey "key", AChoice "choice", TerminalKeys "terminal" }
+/// No sign-in can be under way, so each one that somebody asks for is over.
+const IS_OVER = Refuses { code: "gone", message: "This sign-in is over: start it again." }
+
+/// Sign an account in with the harness's own CLI, run in a hidden terminal: answers a SignIn with the page to open (and the code to type on it) once the CLI shows it, within 45 s. Without account it makes a new one, for which client_ref is required; that account goes again when the sign-in ends without done. For an account signing in already it replaces that sign-in; with the client_ref of one under way it answers that one. Errors: not_supported, not_installed, unknown_account, shape_unavailable (with next, the shape to offer), busy, failed.
+export fn sign_in_start as "provider::antigravity::accounts::sign_in::start"(
+  harness: String,
+  /// Sign this account in again. Absent: a new account, made now.
+  account: String?,
+  /// A new account's name (default `Account <n>`).
+  name: String?,
+  /// A new account's colour (default the next free one).
+  color: String?,
+  shape: SignInShape?,
+  browser: OpensIn?,
+  /// Make the account the default once signed in.
+  make_default: Bool?,
+  /// Required for a new account, and new for each sign-in a person asks for: a start with the `client_ref` of a sign-in still told (under way, or ended a moment ago) answers that one, so a call sent twice makes one account. With another account or shape it is refused. To try again on the same account, name it.
+  client_ref: String?,
+  ..
+): SignIn metadata { internal: true } throws AccountError misread (why) => Misread { why } {
+  check_family(Some(harness))
+  throw Refuses { code: "not_supported", message: "${ACCOUNT_NAME} can't be signed in this way." }
+}
+/// A sign-in now, or with version as soon as it is past that one, waiting at most wait_ms (up to 25000). One that ended is kept for 60 s, then the error is gone.
+export fn sign_in_status as "provider::antigravity::accounts::sign_in::status"(
+  harness: String,
+  login_id: String,
+  /// Answer once the sign-in's version is above this one.
+  version: Int?,
+  /// How long to wait for that, at most 25,000 ms.
+  wait_ms: Int?,
+  ..
+): SignIn metadata { internal: true } throws AccountError misread (why) => Misread { why } {
+  check_family(Some(harness))
+  throw IS_OVER
+}
+/// Give a sign-in the code its page shows, or the key, and answer once the CLI checked it (up to 60 s). Never logged, kept or sent back. Errors: invalid_code and invalid_key (retry: input, it still waits), rejected and expired (retry: new_link), gone, failed.
+export fn sign_in_input as "provider::antigravity::accounts::sign_in::input"(
+  harness: String,
+  login_id: String,
+  secret_value: String,
+  /// Defaults from the sign-in's shape.
+  as: InputAs?,
+  ..
+): SignIn metadata { internal: true } throws AccountError misread (why) => Misread { why } {
+  check_family(Some(harness))
+  throw IS_OVER
+}
+/// Stop a sign-in, its CLI and every process of its group, and remove the account made for it. Answers how it ended: done when it finished all the same.
+export fn sign_in_cancel as "provider::antigravity::accounts::sign_in::cancel"(harness: String, login_id: String, ..): {
+  /// How the sign-in ended.
+  state: SignInState,
+} metadata { internal: true } throws AccountError misread (why) => Misread { why } {
+  check_family(Some(harness))
+  throw IS_OVER
+}
+
+enum SwitchState { Switched "switched", WaitsFor "waiting", Unchanged "unchanged" }
+/// Make an account the one new runs use. Nothing that runs moves. state: switched | unchanged. Errors: not_signed_in (never for the built-in one), unknown_account, not_supported.
+export fn set_default as "provider::antigravity::accounts::set_default"(harness: String, account: String, ..): {
+  state: SwitchState,
+  /// The default account now (the old one while the switch waits).
+  default: String,
+  following: Int,
+  restarted: String[],
+  after_turn: String[],
+  waiting_for: String[],
+  waiting_for_sessions: Map<String, Json>[],
+  sessions_error: String?,
+} metadata { internal: true } throws AccountError misread (why) => Misread { why } {
+  check_family(Some(harness))
+  throw only_one("change its default account")
+}
+/// Add an account, with a folder of its own, without signing it in.
+export fn add as "provider::antigravity::accounts::add"(
+  harness: String,
+  /// Default `Account <n>`.
+  name: String?,
+  /// Default the next free one.
+  color: String?,
+  ..
+): Account metadata { internal: true } throws AccountError misread (why) => Misread { why } {
+  check_family(Some(harness))
+  throw only_one("have another account")
+}
+/// Rename or recolour an account. Its id and folder stay.
+export fn update as "provider::antigravity::accounts::update"(
+  harness: String,
+  account: String,
+  name: String?,
+  color: String?,
+  /// claude-code: what its folder shares with `~/.claude` from now on.
+  shared: String[]?,
+  ..
+): Account metadata { internal: true } throws AccountError misread (why) => Misread { why } {
+  check_family(Some(harness))
+  throw only_one("be changed")
+}
+/// Take an account off the list, with delete_files its folder too; where there is only one account, sign it out if the harness can. removed is false when it was gone already. Errors: is_builtin, is_default, signing_in, in_use (something runs on its folder), not_supported.
+export fn remove as "provider::antigravity::accounts::remove"(
+  harness: String,
+  account: String,
+  /// Delete its folder too.
+  delete_files: Bool?,
+  ..
+): {
+  /// `false`: it was already gone.
+  removed: Bool,
+} metadata { internal: true } throws AccountError misread (why) => Misread { why } {
+  check_family(Some(harness))
+  if account.trim() != ONLY { return { removed: false } }
+  using t = turn("sign out") then t.give()
+  if identity().held == HasNone { return { removed: false } }
+  const why = sign_out()
+  UsageRead.delete("")
+  LastIdentity.delete("")
+  tell_change(Accounts)
+  why ?> { Some(message) => throw Refuses { code: "failed", message }, None => {} }
+  return { removed: true }
+}
+
+// ── telling what changed
+
+enum ChangeKind { Accounts "accounts", DefaultOne "default", ASignIn "sign_in", Pins "pins", Rules "rules", ItsUsage "usage" }
+resource Observers = memory<Bool>() aside
+/// Event: something about the family's accounts changed, read list again: {family, change: accounts | default | usage | sign_in, account?, login_id?, state?}. Never a link, a code or a key.
+export event on_changed as "provider::antigravity::accounts::on-changed"(
+  family: String,
+  change: ChangeKind,
+  account: String?,
+  login_id: String?,
+  /// A sign-in's state, with `change: sign_in`. Events may arrive out of order: `sign_in::status` says how it stands.
+  state: SignInState?,
+) for ()
+joins (id, asked) => { Observers.set(id, true) }
+leaves (id, asked) => { Observers.delete(id) } metadata { internal: true }
+
+/// It starts from the clock, so that it is never an old one after a restart.
+resource Revision = memory<Int>() aside
+fn revision(): Int {
+  const r = Revision.get("").or(now())
+  Revision.set("", r)
+  return r
+}
+fn tell_change(change: ChangeKind) {
+  Revision.set("", revision() + 1)
+  on_changed(PROVIDER, change, Some(ONLY), None, None)
+  // Another account has other models, and none has none.
+  if change == Accounts { redeclare() }
+}
+
+/// When somebody read the accounts last, and how they looked then, without what a clock changes.
+resource Watched = memory<Int>() aside
+type Look = { account: Account, windows: UsageWindow[]?, trouble: String? }
+resource Seen = memory<Look>() aside
+fn seen_of(f: AccountFamily): Look {
+  const u = f.accounts[0].usage.or(None)
+  return { account: Account { ..f.accounts[0], usage: None }, windows: u.map(x => x.windows), trouble: u.then(x => x.error).map(e => e.message) }
+}
+/// Looks at the account while somebody does, and tells what changed outside of this worker: a sign-in at a terminal, or its usage.
+fn watch_account() {
+  while true {
+    sleep(30000)
+    const watched = Watched.get("").map(at => uptime() - at < 600000).or(false)
+    if !watched && Observers.len() == 0 { Seen.delete(""); continue }
+    const is_now = seen_of(family())
+    const before = Seen.get("")
+    Seen.set("", is_now)
+    before ?> {
+      Some(b) => {
+        if b.account != is_now.account { tell_change(Accounts) }
+        if b.windows != is_now.windows || b.trouble != is_now.trouble { tell_change(ItsUsage) }
+      }
+      None => {}
+    }
+  }
+}
+
+fn used(g: String, percent: Float): UsageWindow = { kind: FiveHour, group: Some({ id: g, name: g }), used_percent: percent, resets_at_ms: Some(Some(10)) }
+test "an account is at its limit when no group of models is left" {
+  const one = AccountUsage { as_of_ms: 1, windows: [used("a", 100.0), used("b", 50.0)] }
+  const both = AccountUsage { as_of_ms: 1, windows: [used("a", 100.0), used("b", 100.0), used("b", 1.0)] }
+  expect !at_limit(one, 5) && at_limit(both, 5) && !at_limit(both, 10) && account_state(HasSignIn, Some(both), 5) == AtLimit && account_state(IsRefused, Some(both), 5) == NeedsSignIn
+}
+test "a family that is not this one, and what one account can not" {
+  expect refusal_json("a", "b\"c") == "{\"code\":\"a\",\"message\":\"b\\\"c\"}"
+  expect sign_in_status("antigravity", "x") throws Refuses
+  expect add("codex") throws Refuses
+  expect remove("antigravity", "other").removed == false
+  expect describe().families[0].can.sign_out
+}

@@ -1,0 +1,32 @@
+// How many tokens a prompt has, as Moonshot counts it. No model runs for it, and it costs nothing.
+
+/// As a call, without what only an answer needs.
+type CountBody = { model: String, messages: Row[], tools: Tool[]? }
+
+/// Count prompt tokens for {model, system_prompt?, tools?, messages} through Moonshot's own estimator endpoint; never runs the model and costs nothing.
+export fn count_tokens(
+  /// Model id the prompt targets (required by the upstream estimator).
+  model: String,
+  /// System prompt counted as the leading wire message when present.
+  system_prompt: String?,
+  /// Function invocation schemas; mapped to the wire `tools` array.
+  tools: Callable[]?,
+  /// Wire agent messages, the same shape `provider::kimi::stream` accepts. Must be non-empty.
+  messages: Message[],
+  ..
+): {
+  model: String,
+  /// Prompt tokens the upstream estimator counted for the assembled request.
+  tokens: Int,
+  /// Always `metered`: the count came from the upstream itself.
+  estimator: String,
+} metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad CountTokensRequest: ${why}" }, None => {} }
+  if messages.is_empty() { throw NotDone { why: "invalid_input: messages must not be empty" } }
+  const r = resolve() ?> { Ok(r) => r, Err(e) => throw NotDone { why: "router::provider::resolve failed: remote error (${e.code}): ${e.message}" } }
+  const a = access(r, None) ?> { Ok(a) => a, Err(NotConfigured) => throw NotDone { why: "provider/not_configured: no usable credential" }, Err(e) => throw NotDone { why: "provider/upstream: ${e.message}" } }
+  const body: Json = CountBody { model, messages: rows_in_turn(messages, system_prompt.or("")), tools: tools_of(tools.or([])) }
+  const reply = posted(beside(a.url, ["/chat/completions"], "tokenizers/estimate-token-count"), headers_for(a), body, 20000)
+  const tokens = dig_count(reply, "data.total_tokens") ?> { Some(n) => n, None => throw no_count_in(reply) }
+  return { model, tokens, estimator: "metered" }
+}

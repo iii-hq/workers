@@ -1,0 +1,94 @@
+// The tailnet admin API: one request with a token, renewed once when it is refused, and its answer without credentials.
+
+type ApiCall = { method: String, path: String, query: Header[], body: Json?, status_is_enough: Bool }
+fn reading(path: String): ApiCall = { method: "GET", path, query: [], body: None, status_is_enough: false }
+fn posting(path: String, body: Json): ApiCall = { method: "POST", path, query: [], body: Some(body), status_is_enough: false }
+
+fn api(r: ApiCall): Json throws Failed {
+  const s = api_settings(settings())
+  const token = token_for(s)
+  const a = api_once(s, r, token)
+  if a.status != 401 { return good_answer(a, token) }
+  Tokens.delete("")
+  const next = token_for(s)
+  return good_answer(api_once(s, r, next), next)
+}
+type ApiAnswer = { status: Int, body: Json }
+/// It follows no redirect: a token never goes to another machine.
+fn api_once(s: ApiSettings, r: ApiCall, token: String): ApiAnswer throws Failed {
+  const url = api_url(s.root, r.path, r.query)
+  let headers = [Header { name: "authorization", value: "Bearer ${token}" }]
+  if r.body != None { headers.push({ name: "content-type", value: "application/json" }) }
+  const until = uptime() + s.timeout
+  let a = opened({ method: r.method, url, headers, body: r.body.map(b => b.text()).or("").bytes() }, until) ?> {
+    Ok(a) => a
+    Err(e) => throw Failed { why: "unavailable: the Tailscale admin API did not answer: ${e.message}" }
+  }
+  const code = a.head.status
+  // A change that applied must not look as if it failed because of what comes after its status.
+  if r.status_is_enough && is_good(a.head) {
+    a.c.close()
+    return { status: code, body: null }
+  }
+  const says_json = header(a.head, "content-type").map(t => t.contains("json") && !t.contains("hujson")).or(false)
+  const good = is_good(a.head)
+  const text = read_all(mut a, until, MOST_ANSWER) ?> {
+    Ok(b) => lossy(b)
+    // The status alone refuses a token.
+    Err(_) if code == 401 => ""
+    Err(e) => throw Failed { why: "unavailable: reading the admin API's answer failed: ${e.message}" }
+  }
+  if text.trim() == "" { return { status: code, body: null } }
+  return json_of(text) ?> {
+    Some(body) => { status: code, body }
+    None if says_json && good => throw Failed { why: "api_error: the admin API answered ${code} with malformed JSON" }
+    None => { status: code, body: text }
+  }
+}
+fn good_answer(a: ApiAnswer, token: String): Json throws Failed {
+  if a.status >= 200 && a.status < 300 { return a.body }
+  const code = a.status ?> {
+    400 => "invalid_request"
+    401 => "unauthorized"
+    403 => "forbidden"
+    404 => "not_found"
+    409 | 412 => "conflict"
+    429 => "rate_limited"
+    n if n >= 500 && n < 600 => "unavailable"
+    _ => "api_error"
+  }
+  const body = withheld(a.body)
+  const whole = text_at(body, "message")
+  const said = whole.or(body ?> { Text(t) => t, Null => "", _ => body.text() })
+  // Before it is cut: half a token would not be found any more.
+  const safe = scrubbed(said.replace(token, WITHHELD))
+  const detail = if whole != None { safe } else { safe.chars().take(300).join("") }
+  throw Failed { why: "${code}: the Tailscale admin API answered ${a.status}${if detail == "" { "" } else { ": ${detail}" }}" }
+}
+
+/// The URL of a path below `/api/v2`. A path that could lead elsewhere is refused.
+fn api_url(root: String, path: String, query: Header[]): Url throws Failed {
+  const why = if !path.starts_with("/") || path.starts_with("//") { "must start with a single `/` (relative to /api/v2)" } else if path.matches(r"[?#\\%\s]") { "must not contain a query, fragment, escape or whitespace" } else if path.split("/").any(s => s == "." || s == "..") { "must not contain `.` or `..` segments" } else { "" }
+  if why != "" { throw Failed { why: "invalid_request: API path `${path}` ${why}" } }
+  const base = url_of(root) ?> { Some(u) => u, None => throw Failed { why: "invalid_config: ${root} is no URL" } }
+  const asked = query.map(q => "${q.name.url_encode()}=${q.value.url_encode()}").join("&")
+  return { ..base, path: "/api/v2${path}${if asked == "" { "" } else { "?${asked}" }}" }
+}
+/// Whether it can stand between two slashes of a path as it is.
+fn is_segment(s: String): Bool = s.matches(r"^[a-zA-Z0-9_.@:-]{1,256}$") && s != "." && s != ".."
+fn segment(what: String, raw: String): String throws Failed {
+  const s = raw.trim()
+  if !is_segment(s) { throw Failed { why: "invalid_request: ${what} `${s}` must be letters, digits and `-_.@:` only" } }
+  return s
+}
+
+test "a path stays in the admin API" {
+  expect text(api_url("https://api.tailscale.com", "/device/n1", [{ name: "fields", value: "all" }])?) == "https://api.tailscale.com/api/v2/device/n1?fields=all"
+  for p in ["device", "//evil.example", "/a/../b", "/a?b", "/a%2e", "/a b", "/a\\b"] { expect api_url("https://api.tailscale.com", p, []) throws Failed }
+  for s in ["a/b", "..", "", "a%2f", "é"] { expect segment("device", s) throws Failed }
+}
+test "an error says what was wrong and shows no token" {
+  expect good_answer({ status: 404, body: { message: "no such device for tok-1, tskey-api-x" } }, "tok-1") ?> { Ok(_) => "", Err(Failed { why }) => why } == "not_found: the Tailscale admin API answered 404: no such device for [withheld], [withheld]"
+  expect good_answer({ status: 418, body: { key: "abc" } }, "tok-1") ?> { Ok(_) => "", Err(Failed { why }) => why } == "api_error: the Tailscale admin API answered 418: {\"key\":\"[withheld]\"}"
+  expect good_answer({ status: 204, body: null }, "t")? == null
+}

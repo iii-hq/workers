@@ -1,0 +1,147 @@
+// What is between a failure that was seen and the durable queue. A job that the queue does not take is an error that nobody would ever see:
+// what told of it does not come twice. So it is kept here and handed over again. What does not fit is counted as lost, the oldest first.
+
+const INGEST_QUEUE = "sentinel-ingest"
+const KEPT_JOBS = 5000
+const KEPT_JOB_BYTES = 16777216
+const HANDOVER_EVERY = 5000
+/// How often a queue that answers is asked what it holds, in rounds.
+const LOOK_EVERY = 6
+
+/// One piece of work. The queue goes by `trace_id`: what belongs to one trace is done in its order.
+enum Job by "kind" {
+  /// A trace ticked: read it, and record what failed.
+  TraceJob "trace" { trace_id: String }
+  /// An ERROR log arrived.
+  LogJob "log" { trace_id: String, log: Json }
+  /// A trace is read once more, for the callers that were still open.
+  SettleJob "settle" { trace_id: String }
+  /// The wait of a parked log is over.
+  PromoteJob "promote" { trace_id: String, occurrence_id: String }
+}
+/// What two jobs that do the same have in common: a trace ticks again, and each sweep finds the same log. Two logs are never the same.
+fn job_name(j: Job): String = j ?> {
+  TraceJob { trace_id } => "trace ${trace_id}"
+  SettleJob { trace_id } => "settle ${trace_id}"
+  PromoteJob { occurrence_id } => "promote ${occurrence_id}"
+  LogJob => "log ${uuid()}"
+}
+fn job_bytes(j: Job): Int { const all: Json = j; return all.text().len() }
+
+/// In the order they came. `First` is the one that the queue refused last, and is tried before them.
+resource KeptJobs = memory<Job>() aside
+resource First = memory<Job>() aside
+fn count_kept() { Counts.set("kept", KeptJobs.len() + First.len()) }
+fn keep_job(j: Job) {
+  const name = job_name(j)
+  if KeptJobs.get(name).is_some() { return }
+  KeptJobs.set(name, j)
+  add_up("kept_bytes", job_bytes(j))
+  let dropped = 0
+  for oldest in KeptJobs.keys() {
+    if KeptJobs.len() <= KEPT_JOBS && counted("kept_bytes") <= KEPT_JOB_BYTES { break }
+    take_kept(oldest)
+    dropped = dropped + 1
+  }
+  count_kept()
+  if dropped > 0 { lose("dropped_unqueued", dropped); log.warn("gave up jobs the queue has not taken: there is no more room", { dropped }) }
+}
+fn take_kept(name: String): Job? {
+  const j = KeptJobs.get(name)?
+  KeptJobs.delete(name)
+  add_up("kept_bytes", 0 - job_bytes(j))
+  return Some(j)
+}
+fn next_kept(): Job? {
+  const first = First.get("")
+  if first.is_some() { First.delete(""); return first }
+  return KeptJobs.keys().first().then(k => take_kept(k))
+}
+
+fn enqueue(j: Job) throws Refusal {
+  const payload: Json = j
+  call("sentinel::ingest", payload) with { queue: INGEST_QUEUE, trace: own_trace() } ?> { Ok(_) => {}, Err(e) => throw Down { why: "enqueue: ${e.code}: ${e.message}" } }
+}
+fn queue_is_away(why: String) {
+  if !queue_is_down() { log.warn("the queue does not take jobs; keeping them until it does", { error: why }) }
+  queue_down()
+}
+/// Gives a job to the queue, or keeps it. True when the queue has it. A queue that is away is tried by the loop alone: each try may take
+/// long, and who calls this has more to do.
+fn hand(j: Job): Bool {
+  if !queue_is_down() {
+    enqueue(j) ?> { Ok(_) => { add_up("queued"); return true }, Err(e) => queue_is_away(e.message) }
+  }
+  keep_job(j)
+  return false
+}
+fn hand_over_kept() {
+  while true {
+    const j = next_kept() ?> { Some(j) => j, None => { break } }
+    enqueue(j) ?> {
+      Ok(_) => { add_up("queued"); queue_up() }
+      Err(e) => {
+        queue_is_away(e.message)
+        // It may have ticked again meanwhile, and wait already.
+        if KeptJobs.get(job_name(j)).is_none() { First.set("", j) }
+        break
+      }
+    }
+  }
+  count_kept()
+}
+
+/// One trace at a time and in order, so that a log's wait for its span is a wait and no race.
+fn define_queue() throws Refusal {
+  const full: Json = { type: "fifo", message_group_field: "trace_id", concurrency: 4, max_retries: 3, backoff_ms: 1000, redeliver_on_engine_restart: true }
+  const why = define_as(full) ?> { Some(w) => w, None => { return } }
+  // An older queue refuses the last of these. Without it, it is still right, and loses more when the engine starts again.
+  if why.contains("redeliver_on_engine_restart") && define_as({ type: "fifo", message_group_field: "trace_id", concurrency: 4, max_retries: 3, backoff_ms: 1000 }) == None {
+    log.warn("the queue worker does not support redelivery on engine restart")
+    return
+  }
+  throw Down { why: "could not define the ${INGEST_QUEUE} queue: ${why}" }
+}
+fn define_as(rules: Json): String? =
+  call("queue::define", { queue: INGEST_QUEUE, config: rules }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(_) => None, Err(e) => Some("sentinel/dependency: queue::define: ${e.code}: ${e.message}") }
+
+/// Asks the queue what it holds: whether it is there, how far behind this worker is, and what it gave up.
+fn look_at_queue() {
+  const stats = depth() ?> { Ok(s) => s, Err(e) => { queue_is_away(e.message); return } }
+  stats ?> { Some(s) => queue_holds(s.waiting, s.failed), None => queue_up() }
+}
+type Depth = { waiting: Int, failed: Int }
+/// None when it answers and does not say, as an older one.
+fn depth(): Depth? throws Refusal {
+  const STATS = "engine::queue::topic_stats"
+  if is_there(STATS) ?> { Ok(yes) => yes, Err(_) => false } {
+    call(STATS, { queue: INGEST_QUEUE }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> {
+      Ok(s) => { const j: Json = s; return j.get("depth").then(d => d.int()).map(waiting => Depth { waiting, failed: whole(j, "dlq_depth") }) }
+      Err(_) => {}
+    }
+  }
+  // No queue worker, or one that does not count: to define the queue again tells them apart, and changes nothing where it is.
+  if !is_there("queue::define")? { throw Down { why: "no queue worker runs" } }
+  define_queue()?
+  return None
+}
+fn keep_handing_over() {
+  let round = 0
+  while true {
+    if is_ready() {
+      if queue_is_down() || round % LOOK_EVERY == 0 { look_at_queue() }
+      if !queue_is_down() { hand_over_kept() }
+      round = round + 1
+    }
+    sleep(HANDOVER_EVERY)
+  }
+}
+
+test "a job that waits is kept once, and in order" {
+  keep_job(TraceJob { trace_id: "b" })
+  keep_job(TraceJob { trace_id: "a" })
+  keep_job(TraceJob { trace_id: "b" })
+  First.set("", SettleJob { trace_id: "z" })
+  expect [next_kept(), next_kept(), next_kept(), next_kept()] == [Some(Job.SettleJob { trace_id: "z" }), Some(Job.TraceJob { trace_id: "b" }), Some(Job.TraceJob { trace_id: "a" }), None]
+  expect counted("kept_bytes") == 0
+}

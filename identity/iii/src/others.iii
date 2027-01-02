@@ -1,0 +1,104 @@
+// What this worker asks of others: the provider of accounts, the secrets worker, which keeps this machine's tokens, and the
+// identity worker of a team's engine. What an answer of theirs could quote is never passed on.
+const ASK_MS = 15000
+const SECRET_MS = 10000
+
+// ── the provider: `identity-<provider>::token { audience }` on a member's machine, `verify { token, audience }` on the server
+
+fn ask_provider(provider: String, function: String, what: Json): Json throws IdentityError {
+  const id = "identity-${provider}::${function}"
+  const said: Json = call(id, what) with { timeout: ASK_MS } ?> {
+    Ok(v) => v
+    Err(e) => {
+      if e.code == "NOT_A_MEMBER" { throw NotAMember { why: e.message } }
+      if e.code == "SIGN_IN_REQUIRED" { throw SignInRequired { why: e.message } }
+      if e.code.lower() == "function_not_found" { throw Unavailable { why: "no worker here answers ${id}; add or start the one that vouches for ${provider} accounts" } }
+      if ["TIMEOUT", "engine_lost"].contains(e.code) { throw Unavailable { why: "${id} did not answer" } }
+      throw Unavailable { why: "${id} failed (${e.code})" }
+    }
+  }
+  return said
+}
+fn provider_token(provider: String, audience: String): Token throws IdentityError {
+  const t = ask_provider(provider, "token", { audience }).read<Token>()
+  return t ?> { Some(t) => { token: t.token, expires_at: nullable(t.expires_at.or(None)) }, None => throw Unavailable { why: "identity-${provider}::token gave an unknown answer" } }
+}
+fn provider_account(provider: String, token: String, audience: String): Account throws IdentityError {
+  const a = ask_provider(provider, "verify", { token, audience }).read<Account>()
+  return a ?> { Some(a) => a, None => throw Unavailable { why: "identity-${provider}::verify gave an unknown answer" } }
+}
+
+// ── this machine's token, in the secrets worker
+
+/// The name the secrets worker knows this worker by.
+fn me(): String = env("III_WORKER_NAME").filter(n => n.trim() != "").or("identity")
+/// Whether the secrets worker can take a token now. A vault that never held anything can: its first value makes the key.
+fn can_keep_tokens() throws IdentityError {
+  const said: Json = call("secrets::status", {}) with { timeout: SECRET_MS } ?> {
+    Ok(v) => v
+    Err(_) => throw CannotKeep { why: "the secrets worker keeps this machine's token, and does not answer; add it (`iii call compose::add worker=secrets`) and join again" }
+  }
+  cannot_open(said.get("key").or(null)) ?> { Some(why) => throw CannotKeep { why }, None => {} }
+}
+/// What the person has to do about the vault's key.
+fn cannot_open(key: Json): String? {
+  const reason = key.get("reason").then(r => r.string())
+  // A secrets worker that says nothing of its key says no when it is asked to store.
+  if key.get("ok").then(o => o.bool()) != Some(false) || reason == Some("no_master_key") { return None }
+  const fix = key.get("fix").then(f => f.string()).map(f => "; run this where the engine runs: ${f}").or("")
+  return Some("the secrets worker cannot keep this machine's token (${reason.or("the key does not open the vault")}); see `iii call secrets::status` and join again${fix}")
+}
+/// Keeps a token in the vault, readable by this worker alone. Gives the secret's name.
+fn keep_token(server: String, token: String): String throws IdentityError {
+  const host = server.replace_match("[^A-Za-z0-9]", "_").upper().slice(0, 60)
+  const name = "IDENTITY_${host}_${uuid().slice(0, 8).upper()}"
+  const said: Json = call("secrets::compare-and-set", { name, expected: null, value: token, consumers: [me()] }) with { timeout: SECRET_MS } ?> {
+    Ok(v) => v
+    Err(e) => throw CannotKeep { why: "cannot keep this machine's token: ${reason_of(e.code)}" }
+  }
+  if said.get("swapped").then(s => s.bool()) != Some(true) { throw CannotKeep { why: "the secrets worker did not keep this machine's token" } }
+  return name
+}
+fn forget_token(name: String) {
+  const said: Json = call("secrets::delete", { name }) with { timeout: SECRET_MS } ?> {
+    Ok(v) => v
+    Err(e) => { log.warn("identity did not delete the token of a team it left", { name, error: reason_of(e.code) }); return }
+  }
+}
+fn reason_of(code: String): String = code ?> { "TIMEOUT" => "it did not answer", "engine_lost" => "the engine did not answer", _ => code }
+/// This machine's token for a server, for the workers that connect to it.
+fn token_for(s: Joined): Token throws IdentityError {
+  const name = s.secret ?> { Some(n) => n, None => { return provider_token(s.provider, s.server) } }
+  const said: Json = call("secrets::resolve", { ref: "secret://${name}" }) with { timeout: SECRET_MS } ?> {
+    Ok(v) => v
+    Err(e) => {
+      if e.code == "SECRET_NOT_FOUND" { throw NotJoined { why: "the secret ${name}, this machine's token, is gone; leave the team and join it with a new invite" } }
+      throw Unavailable { why: "cannot read this machine's token: ${reason_of(e.code)}" }
+    }
+  }
+  const v = said.get("value").then(v => v.string()).filter(v => v != "")
+  return v ?> { Some(token) => { token, expires_at: Some(None) }, None => throw Unavailable { why: "the secret ${name} has no value" } }
+}
+
+// ── one call to a server
+
+/// Connects to another engine, makes one call and disconnects. `bearer` opens the door in front of the engine, if there is one.
+/// A worker in iii has a connection to its own engine only, so this stands for the second one. What it has to do is in
+/// `/home/user/gaps/identity.md`.
+fn call_server(url: String, bearer: String, id: String, what: Json): Json throws IdentityError {
+  throw Failed { why: "the identity worker written in iii cannot reach another engine yet, so it did not ask ${host_of(url)}" }
+}
+/// Asks a server this machine joined, as the person of this machine.
+fn ask_server(s: Joined, id: String, what: Json): Json throws IdentityError {
+  const token = token_for(s).token
+  return call_server(s.url, token, "identity::team::call", { token, function_id: id, payload: what })
+}
+fn unknown(host: String): IdentityError = Unavailable { why: "the identity worker on ${host} gave an answer this one does not know; update the older one" }
+
+test "a vault that cannot take a token says what to do" {
+  const fine: Json[] = [{ ok: true }, { ok: false, reason: "no_master_key" }, null]
+  for good in fine { expect cannot_open(good) == None }
+  const why = cannot_open({ ok: false, reason: "inside_project", fix: "mkdir k" })?
+  expect why.contains("inside_project") && why.ends_with("mkdir k")
+  expect cannot_open({ ok: false }).is_some()
+}

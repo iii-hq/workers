@@ -1,0 +1,245 @@
+// Runs gh, and says what became of it.
+
+/// A completed `gh` invocation. This is also the `github::exec` response: a non-zero exit or a timeout is DATA here — only failure to run the process at all is a `GhError`.
+type GhOutcome = {
+  /// Captured stdout (UTF-8 lossy), capped at `max_output_bytes`.
+  stdout: String,
+  /// Captured stderr (UTF-8 lossy), capped at `max_output_bytes`.
+  stderr: String,
+  /// Process exit code; null when the process was killed (timeout).
+  exit_code: Int??,
+  /// Wall-clock duration of the invocation, in ms.
+  duration_ms: Int,
+  /// True when the timeout expired and the process group was killed.
+  timed_out: Bool,
+  /// True when stdout exceeded `max_output_bytes` and was truncated.
+  stdout_truncated: Bool,
+  /// True when stderr exceeded `max_output_bytes` and was truncated.
+  stderr_truncated: Bool,
+}
+
+/// What a program wrote, and how it ended. `code`: None when it was killed, by a signal or since its time was over (`late`).
+type Ended = { code: Int?, late: Bool, out: Bytes, err: Bytes, out_cut: Bool, err_cut: Bool }
+/// Runs a program without a shell, in a process group of its own: each argument as it is, `env` on top of the worker's own
+/// environment, `input` to its stdin, which is closed then (without one it is empty). Its two outputs are read side by side
+/// to their end, and the first `most` bytes of each are kept. When its time is over, the whole group is killed.
+/// Stands for what iii does not have yet.
+fn program(name: String, args: String[], env: Map<String, String>, input: String?, within: Int, most: Int): Ended throws GhError {
+  throw SpawnFailed { message: "spawn ${name}: the iii language can not run another program yet" }
+}
+
+/// Whom gh runs as, when it is not for the configuration to say. `named`: the token is the one gh has for the host a call
+/// goes to, an enterprise host too.
+type Signed = { token: String, named: Bool }
+
+/// Runs gh. A time that is over is no failure here. A token that can not be resolved fails the call before gh starts.
+fn gh(args: String[], input: String? = None, signed: Signed? = None, timeout_ms: U64? = None, least: Int = 0): GhOutcome throws GhError {
+  const c = settings()
+  const token = token_for(signed.map(s => s.token).or(c.token))
+  // Never let gh block on an interactive prompt or chat about updates.
+  let env: Map<String, String> = map()
+  env.set("GH_PROMPT_DISABLED", "1")
+  env.set("GH_NO_UPDATE_NOTIFIER", "1")
+  token ?> {
+    Some(t) => {
+      env.set("GH_TOKEN", t)
+      // gh takes GH_TOKEN for github.com and its subdomains of ghe.com alone.
+      if signed.map(s => s.named).or(false) { env.set("GH_ENTERPRISE_TOKEN", t) }
+    }
+    None => {}
+  }
+  const started = uptime()
+  const within = min(int(timeout_ms.or(c.default_timeout_ms)), int(c.max_timeout_ms))
+  const e = program(gh_bin(), args, env, input, within, max(int(c.max_output_bytes), least))
+  return {
+    stdout: lossy(e.out), stderr: lossy(e.err), exit_code: Some(e.code), duration_ms: uptime() - started,
+    timed_out: e.late, stdout_truncated: e.out_cut, stderr_truncated: e.err_cut,
+  }
+}
+fn gh_bin(): String = if config.gh_executable == "" { "gh" } else { settings().gh_executable }
+fn exit_of(o: GhOutcome): Int? = o.exit_code.then(c => c)
+fn timeout_of(o: GhOutcome): GhError = TimedOut { message: "gh timed out after ${o.duration_ms} ms" }
+/// Text, with a mark in place of each byte that belongs to none.
+fn lossy(b: Bytes): String {
+  b.text() ?> { Some(t) => { return t }, None => {} }
+  let out: String[] = []
+  let i = 0
+  while i < b.len() {
+    // A character has four bytes at most. Most of what is around the bad byte is good, and goes in larger steps.
+    let step = 0
+    for n in [64, 16, 4, 3, 2, 1] {
+      if step == 0 && i + n <= b.len() { b.slice(i, i + n).text() ?> { Some(t) => { out.push(t); step = n }, None => {} } }
+    }
+    if step == 0 { out.push("\u{FFFD}"); step = 1 }
+    i += step
+  }
+  return out.join("")
+}
+
+// ── arguments
+
+/// `flag value`, when there is a value.
+fn opt(flag: String, value: String?): String[] = value ?> { Some(v) => [flag, v], None => [] }
+fn opt_count(flag: String, n: U32?): String[] = opt(flag, n.map(n => "${n}"))
+fn on(flag: String, value: Bool?): String[] = if value == Some(true) { [flag] } else { [] }
+/// `flag value` for each: gh reads each value as a row of a CSV file, where a comma ends a name.
+fn each(flag: String, values: String[]?): String[] = values.or([]).flat_map(v => [flag, if v.matches(r"[,\x22\n\r]") { "\"${v.replace("\"", "\"\"")}\"" } else { v }])
+fn on_host(r: Repo): String[] = opt("--hostname", r.host)
+
+// ── one read or one write
+
+/// gh's stdout for the reads, whatever `max_output_bytes` says: a pull request's files with their patches pass the 1 MiB
+/// of the default.
+const READ_BYTES = 25165824
+/// The same for a read: a wider capture, and a time that is over is a failure.
+fn ask(args: String[], input: String? = None, signed: Signed? = None): GhOutcome throws GhError {
+  const o = gh(args, input, signed, least: READ_BYTES)
+  if o.timed_out { throw timeout_of(o) }
+  if o.stdout_truncated { throw TooBig { message: "GitHub's answer is over 24 MB" } }
+  return o
+}
+/// What gh printed, when it ended well.
+fn printed(args: String[], input: String? = None, signed: Signed? = None): String throws GhError {
+  const o = ask(args, input, signed)
+  if exit_of(o) != Some(0) { throw classified(o) }
+  return o.stdout.trim()
+}
+/// `gh api <path>`.
+fn rest(host: String?, path: String): Json throws GhError {
+  const text = printed(["api", path].concat(opt("--hostname", host)))
+  return json_of(text) ?> { Some(j) => j, None => throw GithubError { message: "GitHub sent no JSON: ${text.take(100)}" } }
+}
+
+/// Something one of several repositories that were asked for by name (the fields `r0`, `r1`…) was kept back for, by its place.
+type Missing = { place: Int, problem: Problem }
+/// `problems`: what was kept from `data`, which has a null in that place.
+type Answer = { data: Json, problems: Problem[], missing: Missing[] }
+/// Before a read that GitHub gave up on is asked again.
+const AGAIN_AFTER = 500
+/// The query and its variables go on stdin, so that no value is read as a flag, a file or a number.
+fn graphql(host: String?, query: String, variables: Json): Answer throws GhError {
+  const args = ["api", "graphql", "--input", "-"].concat(opt("--hostname", host))
+  const question: Json = { query, variables }
+  let o = ask(args, Some(question.text()))
+  // What only reads can be asked twice; what writes may have written.
+  if gave_up(o) && !query.trim_start().starts_with("mutation") {
+    sleep(AGAIN_AFTER)
+    o = ask(args, Some(question.text()))
+  }
+  // gh exits 1 when the answer carries `errors`; the body is on stdout.
+  return json_of(o.stdout.trim()) ?> { Some(body) => answer_in(body), None => throw classified(o) }
+}
+/// GitHub's own side failed, or took more than the ten seconds it gives a query: it goes through as often as not when asked
+/// again.
+fn gave_up(o: GhOutcome): Bool = exit_of(o) != Some(0) && o.stderr.matches("HTTP 50[234]")
+/// An answer with `errors` is still one when every error only keeps a part of it back.
+fn answer_in(body: Json): Answer throws GhError {
+  const data = body.get("data").or(null)
+  let problems: Problem[] = []
+  let missing: Missing[] = []
+  for e in items_at(body, "errors") {
+    const message = text_at(e, "message").or("GitHub refused the query")
+    const code = graphql_code(text_at(e, "type").or(""), message)
+    const kept_back = ["missing_scope", "saml", "forbidden"].contains(code)
+    const place = e.get("path").then(p => p.at(0)).then(p => p.string()).then(f => f.find_match(r"\Ar(?<n>[0-9]+)\z")).then(m => m.n.int())
+    const mine = place.filter(n => (kept_back || code == "not_found") && data.get("r${n}") == Some(null))
+    mine ?> {
+      Some(n) => { missing.push({ place: n, problem: { code, message } }) }
+      None => {
+        if !kept_back || data == null { throw failure(code, message) }
+        if !problems.any(p => p.message == message) { problems.push({ code, message }) }
+      }
+    }
+  }
+  if data == null {
+    const message = text_at(body, "message").or("GitHub sent no data")
+    throw failure(code_in(message), message)
+  }
+  return { data, problems, missing }
+}
+fn graphql_code(kind: String, message: String): String = kind ?> {
+  "INSUFFICIENT_SCOPES" => "missing_scope"
+  "NOT_FOUND" => "not_found"
+  "RATE_LIMITED" => "rate_limited"
+  "FORBIDDEN" => if message.contains("SAML") { "saml" } else { "forbidden" }
+  _ => code_in(message)
+}
+
+// ── why it failed
+
+/// Why GitHub refused a `gh api` call. gh prints GitHub's body on stdout, and on stderr only its `message`: "Unprocessable
+/// Entity" for an approval of one's own pull request. The reason is in `errors`: texts, or objects.
+fn reason(o: GhOutcome): String? {
+  const body = json_of(o.stdout.trim())?
+  const said = (body.get("errors") ?> { Some(List(all)) => all, Some(one) => [one], None => [] }).map(e => said_by(e)).compact()
+  return if said.is_empty() { None } else { Some(chars_of(said.join(". "), 600)) }
+}
+fn said_by(e: Json): String? {
+  const text = e.string().or_else(() => text_at(e, "message").or("\u{0}"))
+  if text != "\u{0}" { return Some(text.trim()).filter(t => t != "") }
+  const about = [text_at(e, "resource"), text_at(e, "field")].compact().join(" ")
+  return text_at(e, "code").map(c => "${about}: ${c.replace("_", " ")}")
+}
+/// What a failed run was, with GitHub's reason, or gh's words.
+fn classified(o: GhOutcome): GhError {
+  const words = chars_of([o.stderr.trim(), o.stdout.trim(), "gh failed without saying why"].find(s => s != "").or(""), 600)
+  const why = reason(o)
+  // gh keeps exit code 4 for "sign in first".
+  if exit_of(o) == Some(4) { return NotSignedIn { message: why.or(words) } }
+  const code = code_in(words)
+  return failure(if code == "github_error" { why.map(w => code_in(w)).or(code) } else { code }, why.or(words))
+}
+fn code_in(message: String): String {
+  const m = message.lower()
+  for known in KNOWN { if known.words.any(w => m.contains(w)) { return known.code } }
+  return "github_error"
+}
+type Known = { code: String, words: String[] }
+/// In this order.
+const KNOWN = [
+  Known { code: "not_signed_in", words: ["gh auth login", "not logged in"] },
+  Known { code: "bad_token", words: ["bad credentials", "http 401"] },
+  Known { code: "rate_limited", words: ["rate limit", "http 429"] },
+  Known { code: "missing_scope", words: ["required scopes", "this api operation needs the"] },
+  Known { code: "saml", words: ["saml"] },
+  Known { code: "not_found", words: ["could not resolve to", "http 404", "not found"] },
+  Known { code: "forbidden", words: ["not accessible by", "http 403", "must have admin", "write access"] },
+  Known { code: "offline", words: ["error connecting to", "could not resolve host", "no such host", "dial tcp"] },
+]
+
+// ── what stands somewhere in an answer
+
+/// What is at `a/b/c`. Null and nothing are the same.
+fn inside(j: Json, path: String): Json? {
+  let at = j
+  for name in path.split("/") { at = at.get(name)? }
+  return if at == null { None } else { Some(at) }
+}
+fn text_at(j: Json, path: String): String? = inside(j, path).then(v => v.string())
+fn int_at(j: Json, path: String): Int? = inside(j, path).then(v => v.int()).filter(n => n >= 0)
+fn flag_at(j: Json, path: String): Bool = inside(j, path) == Some(true)
+fn items_at(j: Json, path: String): Json[] = inside(j, path) ?> { Some(List(l)) => l, _ => [] }
+/// The ones of a list of GraphQL that are there.
+fn nodes_at(j: Json, path: String): Json[] = items_at(j, "${path}/nodes").filter(n => n != null)
+/// The first `n` characters.
+fn chars_of(s: String, n: Int): String = if s.len() <= n { s } else { s.chars().take(n).join("") }
+/// The same, with a mark at the end of what was cut: `n` characters with it.
+fn shortened(s: String, n: Int): String = if s.char_count() <= n { s } else { "${chars_of(s, n - 1)}…" }
+
+fn ended_with(code: Int, out: String, err: String): GhOutcome = { stdout: out, stderr: err, exit_code: Some(Some(code)), duration_ms: 1, timed_out: false, stdout_truncated: false, stderr_truncated: false }
+test "why GitHub refused" {
+  const own = ended_with(1, "{\"message\":\"Unprocessable Entity\",\"errors\":[\"Can not approve your own pull request\"]}", "gh: Unprocessable Entity (HTTP 422)")
+  expect reason(own) == Some("Can not approve your own pull request")
+  expect classified(own) == GithubError { message: "Can not approve your own pull request" }
+  expect reason(ended_with(1, "{\"errors\":[{\"resource\":\"PullRequest\",\"field\":\"head\",\"code\":\"missing_field\"}]}", "")) == Some("PullRequest head: missing field")
+  expect (classified(ended_with(4, "", "To get started with GitHub CLI, please run:  gh auth login")) ?> { NotSignedIn { message: _ } => true, _ => false })
+  expect (classified(ended_with(1, "", "error connecting to api.github.com")) ?> { Offline { message: _ } => true, _ => false })
+  expect (classified(ended_with(1, "", "gh: Not Found (HTTP 404)")) ?> { NotFound { message: _ } => true, _ => false })
+}
+test "an answer that keeps a part back" {
+  const a = answer_in("{\"data\":{\"r0\":null,\"r1\":{\"id\":1}},\"errors\":[{\"type\":\"NOT_FOUND\",\"path\":[\"r0\"],\"message\":\"no r0\"},{\"type\":\"FORBIDDEN\",\"path\":[\"r1\",\"x\"],\"message\":\"SAML please\"}]}".json()?)
+  expect a.missing == [Missing { place: 0, problem: { code: "not_found", message: "no r0" } }]
+  expect a.problems == [Problem { code: "saml", message: "SAML please" }]
+  expect answer_in({ errors: [{ type: "NOT_FOUND", message: "x" }], data: { repository: null } }) throws GhError.NotFound
+  expect answer_in({ message: "Bad credentials" }) throws GhError.BadToken
+}

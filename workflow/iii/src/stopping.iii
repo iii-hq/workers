@@ -1,0 +1,45 @@
+// Ending the session of a node. What goes wrong here is only in the log: nobody waits for it.
+
+/// Stops the session with all below it, and then takes their observers away: a stopped session that still observes would get a
+/// new turn when something comes.
+fn stop_session(session_id: String): Unit {
+  // The tree first: what a last spawn adds after it is not stopped, and taking its observer away would start a turn.
+  const sessions = tree_of(session_id)
+  if !ask_to_stop(session_id, "harness::stop failed; keeping its observers") { return }
+  forget_observers(session_id, sessions) with { wait: false }
+}
+fn ask_to_stop(session_id: String, otherwise: String): Bool = call("harness::stop", { session_id, quiet_deadlines: true }) with { timeout: patience() } ?> {
+  Ok(v) => true
+  Err(e) => {
+    log.warn(otherwise, { session_id, error: e.message })
+    return false
+  }
+}
+fn tree_of(session_id: String): String[] = call("harness::session-tree", { root_session_id: session_id }) with { timeout: patience() } ?> {
+  Ok(v) => ids_in(v, "sessions", "session_id")
+  Err(e) => {
+    log.warn("harness::session-tree failed; root only", { session_id, error: e.message })
+    return [session_id]
+  }
+}
+fn ids_in(answer: Json, list: String, field: String): String[] = answer.get(list).map(l => l.items()).or([]).map(row => row.get(field).then(x => x.string())).compact()
+fn forget_observers(root: String, sessions: String[]): Unit {
+  for session_id in sessions {
+    const observers = call("harness::observers::list", { session_id }) with { timeout: patience() } ?> {
+      Ok(v) => ids_in(v, "observers", "observer_id")
+      Err(e) => {
+        log.warn("harness::observers::list failed", { session_id, error: e.message })
+        continue
+      }
+    }
+    for observer_id in observers {
+      call("harness::observers::dispose", { session_id, observer_id }) with { timeout: patience() } ?> { Ok(v) => {}, Err(e) => log.warn("observer dispose failed", { session_id, observer_id, error: e.message }) }
+    }
+  }
+  // Something that came between the stop and now has started a turn that nobody stopped.
+  ask_to_stop(root, "second harness::stop failed")
+}
+/// Stops what is still at work in a run: the sessions of its nodes are its own, and nobody will read what they say.
+fn stop_sessions(r: Run): Unit {
+  for c in r.nodes.values().filter(c => c.is_live()) { c.session_id ?> { Some(s) => { stop_session(s) }, None => {} } }
+}

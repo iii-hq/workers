@@ -1,0 +1,240 @@
+// Seeing the screens, and what looks wrong with them.
+
+/// Screens in one look: each is a picture a model has to read. And screens in one check.
+const AT_ONCE = 6
+const MOST_CHECKED = 40
+/// How long an answer waits for its drawings: whoever asked waits too, and gives up at some point.
+const PATIENCE = 20000
+
+enum BlockKind { TextBlock "text", ImageBlock "image" }
+/// A piece of what a model is given.
+type Block = {
+  /// "text" or "image".
+  type: BlockKind,
+  text: String?,
+  mime: String?,
+  /// base64.
+  data: String?,
+}
+fn text_block(text: String): Block = Block { type: TextBlock, text }
+fn image_block(mime: String, b: Bytes): Block = Block { type: ImageBlock, mime, data: b.base64() }
+
+/// A screen somebody looks at.
+type Sight = { board: Board, screen: Screen }
+fn sight_of(c: Canvas, b: Board): Sight throws Refusal {
+  const version_id = b.version ?> { Some(v) => v, None => throw Bad { why: "${b.id}: ${b.trouble.or("it isn't drawn yet")}" } }
+  return Sight { board: b, screen: Screen { canvas_id: c.home, version_id, version: version_at(c, version_id)? } }
+}
+/// A screen as a model can read it.
+type SeenNow = {
+  bytes: Bytes,
+  mime: String,
+  /// Missing: it couldn't be written.
+  path: String?,
+  measured: Measured?,
+  under: Under?[],
+}
+fn picture_now(s: Sight, width: Int?, points: Point[]): SeenNow throws Refusal {
+  const still = s.screen.version.source.picture
+  if still != None {
+    const b = bytes_kept(s.screen.canvas_id, still.or(""))?
+    return SeenNow { bytes: b, mime: mime_of("", b), path: full_path(s.screen.canvas_id, "boards/${s.board.file.or("")}"), under: [] }
+  }
+  const d = shot_seen(s.screen, width.or(legible(s.board.w, s.board.h)), points)?
+  return SeenNow { bytes: d.bytes, mime: "image/png", path: d.path, measured: d.measured, under: d.under }
+}
+fn bytes_kept(id: String, sha: String): Bytes throws Refusal {
+  using t = gate(id)? then t.give()
+  return kept_bytes(look_canvas(id)?, sha)?
+}
+/// Wide enough to read, and not so wide that a model gets it made smaller.
+fn legible(w: Int, h: Int): Int {
+  const points = max(w, 1)
+  const wide = if points <= 800 { points * 2 } else { min(points, 1600) }
+  return min(max(wide, (points + 3) / 4), widths(w, h).last().or(wide))
+}
+
+/// A drawing that came, or why it didn't.
+type Arrival = { seen: SeenNow?, code: String?, why: String?, late: Bool? }
+type Wish = { sight: Sight, width: Int?, points: Point[] }
+fn arrived(a: Arrival): Bool = a.seen != None || a.code != None
+/// What somebody waits for, by a key of its own, and what came.
+resource Awaited = memory<Arrival>() aside
+/// Does all of them at once, and answers with what is done in time. The rest goes on: it is there when it is asked for again.
+fn in_time(all: Wish[]): Arrival[] {
+  const ends = uptime() + PATIENCE
+  const keys = all.map(w => uuid())
+  for e in all.indexed() {
+    Awaited.set(keys[e.index], Arrival {})
+    fetch_picture(keys[e.index], e.value) with { wait: false }
+  }
+  while uptime() < ends && keys.any(k => !Awaited.get(k).map(a => arrived(a)).or(true)) { sleep(40) }
+  return keys.map(k => {
+    const a = Awaited.get(k).filter(a => arrived(a)).or(Arrival { code: "busy", why: "it is still being drawn: ask for it again in a moment", late: true })
+    const gone = Awaited.delete(k)
+    return a
+  })
+}
+fn fetch_picture(key: String, w: Wish): Unit {
+  const a = picture_now(w.sight, w.width, w.points) ?> { Ok(p) => Arrival { seen: p }, Err(e) => Arrival { code: e.code, why: e.message } }
+  // Nobody waits any more for what comes late.
+  if Awaited.get(key) != None { Awaited.set(key, a) }
+}
+
+/// The screens somebody named, or all of them, up to `most`; and the ones left for another call.
+type Picked = { boards: Board[], more: String[], trouble: String? }
+fn pick(c: Canvas, names: String[], most: Int): Picked throws Refusal {
+  let all: Board[] = []
+  if names.is_empty() { all = c.file.boards.filter(b => b.version != None || b.trouble != None) }
+  for id in names { all.push(board_at(c, id)?) }
+  return Picked { boards: all.take(most), more: all.skip(most).map(b => b.id), trouble: c.trouble }
+}
+
+type Looked = {
+  board: String,
+  title: String,
+  version: String,
+  /// The size of the screen, in points.
+  w: Int,
+  h: Int,
+  /// The picture on the engine's machine. Missing: there is none, and `why_not` says why.
+  path: String?,
+  why_not: String?,
+  findings: Finding[],
+  /// What nobody can tell without looking: colours over a picture.
+  cant_tell: String[]?,
+  /// What is as it should be if you meant it: a page that goes on below the screen, a lower half with nothing in it.
+  remarks: String[]?,
+}
+type LookDetails = {
+  boards: Looked[],
+  /// Nothing can be written to the engine's disk, and why: these are the screens as they were the last time something could.
+  disk_trouble: String?,
+  /// Screens left out: name them in another call.
+  more: String[]?,
+}
+type ToLook = { sight: Sight, told: Finding[] }
+type AllToLook = { sights: ToLook[], more: String[], trouble: String? }
+fn to_look(id: String, names: String[]): AllToLook throws Refusal {
+  using t = gate(id)? then t.give()
+  const c = look_canvas(id)?
+  const p = pick(c, names, AT_ONCE)?
+  let all: ToLook[] = []
+  for b in p.boards {
+    const told = findings_of(c, b)?
+    all.push(ToLook { sight: sight_of(c, b)?, told })
+  }
+  return AllToLook { sights: all, more: p.more, trouble: p.trouble }
+}
+/// Pictures of the screens as the person sees them, with what looks wrong in each. Look at every screen after you draw it, and fix what you see before you go on. Each picture is a file on the engine's machine (`path`): open it.
+export fn look(
+  canvas_id: String,
+  /// The screens to look at, 6 in one call. Missing: the first ones.
+  boards: String[] = [],
+  /// How many pixels wide each picture is. Missing: large enough to read.
+  width: U32?,
+  /// The pictures in the answer itself, in base64: only if you can't open files of the engine's machine. An agent of the harness gets them so by itself.
+  bytes: Bool = false,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): {
+  /// For each screen its name with what looks wrong, then where its picture is, or the picture itself.
+  content: Block[],
+  details: LookDetails,
+} metadata { title: "Look at the screens" } throws Refusal {
+  const inside = asking(session_id)?.sees || bytes
+  // A picture with the wrong letters would be judged for them.
+  fonts_now(canvas_id)?
+  const all = to_look(canvas_id, boards)?
+  if all.sights.is_empty() { throw Bad { why: "nothing is drawn yet: canvas::board::write draws a screen" } }
+  const shots = in_time(all.sights.map(s => Wish { sight: s.sight, width: width.map(n => int(n)), points: [] }))
+  if shots.all(a => a.seen == None) { throw refusal_with(shots[0].code.or(""), shots[0].why.or("")) }
+  const pairs = all.sights.zip(shots)
+  remember_look(canvas_id, pairs.filter(p => p.right.seen != None).map(p => p.left.sight.board))
+  const told = pairs.map(p => told_of(p.left, p.right, inside))
+  const left = some_of(all.more).map(m => text_block("Not shown: ${m.join(", ")}"))
+  return {
+    content: [all.trouble.map(t => text_block(t))].compact().concat(told.flat_map(t => t.blocks)).concat([left].compact()),
+    details: LookDetails { boards: told.map(t => t.looked), disk_trouble: all.trouble, more: some_of(all.more) },
+  }
+}
+type Told = { looked: Looked, blocks: Block[] }
+fn told_of(one: ToLook, a: Arrival, inside: Bool): Told {
+  const b = one.sight.board
+  const measured = a.seen.then(s => s.measured)
+  const checked = checked_with(b, one.told, measured, a.why)
+  const unmeasured = if !is_picture(b) && a.seen != None && measured == None { ["all of it: this page doesn't let itself be measured"] } else { [] }
+  const cant_tell = checked.cant_tell.or([]).concat(unmeasured)
+  const said = ["${b.id} (${named(b.title)}), ${b.w} by ${b.h}"]
+    .concat(checked.findings.map(f => "- ${f.detail}${f.selector.map(s => " [${s}]").or("")}"))
+    .concat(cant_tell.map(u => "- look for yourself at ${u}")).concat(checked.remarks.or([]).map(r => "- no fault: ${r}")).join("\n")
+  const path = a.seen.then(s => s.path)
+  const blocks = a.seen ?> {
+    Some(s) => if path != None && !inside { [text_block("${said}\nPicture: ${path.or("")}")] } else { [text_block(said), image_block(s.mime, s.bytes)] }
+    None => [text_block("${said}\nNo picture: ${a.why.or("")}")]
+  }
+  const looked = Looked { board: b.id, title: b.title, version: short(one.sight.screen.version_id), w: b.w, h: b.h, path, why_not: a.why, findings: checked.findings, cant_tell: some_of(cant_tell), remarks: checked.remarks }
+  return Told { looked, blocks }
+}
+/// Writes down which screens were looked at: a round that ends says which ones weren't. An answer never depends on it.
+fn remember_look(id: String, all: Board[]): Unit {
+  const seen = all.filter(b => is_unseen(b)).map(b => drawn_as(b).map(ink => LookedAt { id: b.id, ink })).compact()
+  if seen.is_empty() { return }
+  mark_looked(id, seen) ?> { Ok(u) => {}, Err(e) => { log.debug("that it was looked at isn't kept", { canvas: id, why: e.message }) } }
+}
+fn mark_looked(id: String, seen: LookedAt[]): Unit throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  looked_at(mut c, seen)
+  keep(mut c)?
+}
+
+type ToCheck = { board: Board, told: Finding[], sight: Sight? }
+type AllToCheck = { boards: ToCheck[], more: String[] }
+fn to_check(id: String, names: String[]): AllToCheck throws Refusal {
+  using t = gate(id)? then t.give()
+  const c = look_canvas(id)?
+  const p = pick(c, names, MOST_CHECKED)?
+  let all: ToCheck[] = []
+  for b in p.boards {
+    // A picture is what it is, and what has a trouble says it.
+    const sight = sight_of(c, b) ?> { Ok(s) => Some(s), Err(e) => None }
+    all.push(ToCheck { board: b, told: findings_of(c, b)?, sight: sight.filter(s => !is_picture(b)) })
+  }
+  return AllToCheck { boards: all, more: p.more }
+}
+/// What is wrong with the screens, without their pictures: what goes past the frame, words cut or too small, low contrast, things too small to press, links that lead nowhere, what won't load, script errors.
+export fn check(
+  canvas_id: String,
+  /// Missing: all of them, 40 in one call.
+  boards: String[] = [],
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): {
+  boards: Checked[],
+  /// The screens were drawn and measured. false: of one of them at least only what the page itself tells was looked at, and its `why_not` says why.
+  measured: Bool,
+  why_not: String?,
+  /// Screens left out, or still being drawn: name them in another call.
+  more: String[]?,
+} metadata { title: "Check screens for what looks wrong" } throws Refusal {
+  const who = asking(session_id)?
+  fonts_now(canvas_id)?
+  const all = to_check(canvas_id, boards)?
+  const pages = all.boards.filter(b => b.sight != None)
+  // The small pictures: the table of the canvas shows them anyway.
+  const arrivals = in_time(pages.map(b => b.sight).compact().map(s => Wish { sight: s, width: widths(s.screen.version.w, s.screen.version.h)[0], points: [] }))
+  let checked: Checked[] = []
+  let late: String[] = []
+  for one in all.boards {
+    const a = pages.find_index(p => p.board.id == one.board.id).map(i => arrivals[i]).or(Arrival {})
+    if a.late == Some(true) { late.push(one.board.id); continue }
+    const unmeasured = a.seen.filter(s => s.measured == None).map(s => "this page doesn't let itself be measured")
+    checked.push(checked_with(one.board, one.told, a.seen.then(s => s.measured), [a.why, unmeasured].compact().first()))
+  }
+  const why_not = checked.map(c => c.why_not).compact().first()
+  return { boards: checked, measured: why_not == None, why_not, more: some_of(late.concat(all.more)) }
+}
+test "how wide a picture to read is" {
+  expect legible(390, 844) == 780 && legible(1440, 900) == 1440 && legible(2000, 1000) == 1600
+}

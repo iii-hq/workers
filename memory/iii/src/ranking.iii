@@ -1,0 +1,262 @@
+// What a question finds in a bank, in which order, and why.
+
+/// English words that a question is rid of before its words are counted; the index keeps every word. Without this "the/do/my"
+/// would find each memory, and that outweighs what only means the same. "us" stays, for US.
+const STOPWORDS = [
+  "a", "about", "again", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "been", "being", "but", "by", "can", "could", "d", "did", "do",
+  "does", "doing", "for", "from", "had", "has", "have", "having", "he", "her", "here", "hers", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its",
+  "just", "ll", "m", "me", "mine", "more", "most", "my", "myself", "no", "not", "now", "of", "off", "on", "only", "or", "other", "our", "out", "over", "own",
+  "re", "s", "same", "she", "should", "so", "some", "still", "such", "t", "than", "that", "the", "their", "them", "then", "there", "these", "they", "this",
+  "those", "to", "too", "under", "up", "ve", "very", "was", "we", "were", "what", "when", "where", "which", "who", "whom", "whose", "why", "will", "with",
+  "would", "you", "your", "yours",
+]
+fn is_stopword(w: String): Bool = STOPWORDS.contains(w)
+/// "what do you remember about me". Not "tell": its "me" is who is told.
+fn is_memory_verb(w: String): Bool = ["remember", "know", "recall"].contains(w)
+
+const QUERY_BYTES = 800
+/// The start of a character at this place or before it.
+fn boundary(s: String, most: Int): Int {
+  let cut = min(most, s.len())
+  const b = s.bytes()
+  while cut > 0 && cut < s.len() && b.at(cut) / 64 == 2 { cut -= 1 }
+  return cut
+}
+fn boundary_after(s: String, least: Int): Int {
+  let cut = least
+  const b = s.bytes()
+  while cut < s.len() && b.at(cut) / 64 == 2 { cut += 1 }
+  return cut
+}
+fn clamp(s: String, most: Int): String = s.slice(0, boundary(s, most))
+/// Of a long question its head and its tail, where a request stands around what was pasted.
+fn cap_query(query: String): String {
+  if query.len() <= QUERY_BYTES { return query }
+  const tail = boundary_after(query, query.len() - QUERY_BYTES / 2)
+  return "${clamp(query, QUERY_BYTES / 2)}\n${query.slice(tail, query.len())}"
+}
+
+/// The words of a question, each once, without the ones that say nothing unless there are no others. "I" and "my" ask about
+/// the user, and `expanded` says that this added the word.
+type QueryWords = { words: String[], expanded: Bool }
+fn query_words(query: String): QueryWords {
+  const all = tokenize(query).unique()
+  const first_person = all.any(t => ["i", "me", "my", "mine", "myself"].contains(t))
+  const telling = all.filter(t => !is_stopword(t))
+  const words = if telling.is_empty() { all } else { telling }
+  const expanded = first_person && !words.contains("user")
+  return { words: if expanded { words.concat(["user"]) } else { words }, expanded }
+}
+
+/// The place of what is asked for in the words of a question: "in which city" in "In which city do I live?". It reads two
+/// forms, in English, and says None for all others.
+type Slot = { from: Int, to: Int }
+fn has_prefix(w: String[]): Bool = w.len() >= 2 && ["in", "at", "during"].contains(w[0]) && ["what", "which"].contains(w[1])
+fn is_subject(w: String): Bool = ["i", "we", "you", "he", "she", "they", "it"].contains(w)
+fn is_auxiliary(w: String): Bool = ["do", "does", "did", "am", "are", "is", "can", "could", "will", "would", "should", "have", "has"].contains(w)
+fn is_nominal(w: String[]): Bool = !w.is_empty() && !is_stopword(w[0]) && !is_stopword(w[w.len() - 1]) && w.all(x => !is_stopword(x) || ["of", "the", "a", "an"].contains(x))
+/// "did I move".
+fn has_clause(w: String[]): Bool = (0..max(w.len() - 2, 0)).any(i => is_auxiliary(w[i]) && is_subject(w[i + 1]) && !is_stopword(w[i + 2]))
+fn requested_slot(query: String, words: String[]): Slot? {
+  const body = query.trim().replace_match(r"\?\z", m => "")
+  if body.matches(r"[?.!;:\n\r\x22'“”()]") { return None }
+  body.last_index_of(",") ?> { Some(i) => { return slot_after_comma(tokenize(body.slice(0, i)), tokenize(body.slice(i + 1, body.len())), body.slice(0, i).contains(","), words) }, None => {} }
+  if !has_prefix(words) { return None }
+  const end = (2..max(words.len() - 1, 2)).find(i => is_auxiliary(words[i]) && is_subject(words[i + 1]))?
+  if !is_nominal(words.slice(2, end)) || words.skip(end + 2).all(w => is_stopword(w)) { return None }
+  return Some({ from: 0, to: end })
+}
+/// "Did I move last year, and in which city?"
+fn slot_after_comma(left: String[], right: String[], more: Bool, words: String[]): Slot? {
+  if more || !has_clause(left) || right.first() != Some("and") || !has_prefix(right.skip(1)) || !is_nominal(right.skip(3)) || left.len() + right.len() != words.len() { return None }
+  return Some({ from: left.len() + 1, to: words.len() })
+}
+
+/// Why a memory was found, so that a hit can be told from a coincidence. The order never reads it.
+type Evidence = {
+  /// The telling words of the question that it holds. `user` from a pronoun only for a question of pronouns alone.
+  matched: String[],
+  /// Those that the question uses outside of what it asks for, and how many such words there are.
+  relation_matched: String[], relation_terms: Int,
+  slot: Slot?,
+  /// How many telling words the question has.
+  terms: Int,
+  /// It asks what memory holds of the user.
+  of_me: Bool,
+  /// The words' part of `relevance`, which is both parts before entities, pins and age.
+  lexical: Float, relevance: Float,
+  cosine: Float?,
+  /// How far it stands out from the others, when there are enough of them to say so.
+  z: Float?,
+  /// There is a vector of the model of the question.
+  vector: Bool,
+}
+fn relation_words(e: Evidence): String[] = if e.slot.is_some() { e.relation_matched } else { e.matched }
+fn relation_count(e: Evidence): Int = if e.slot.is_some() { e.relation_terms } else { e.terms }
+
+const MIN_Z_POOL = 20
+/// From which cosine on a memory counts, from where it is measured, and how much. The anchor lies below the floor: at the
+/// floor the small gap between an old fact and its update would become a ratio that the age can not turn. The numbers were
+/// measured, for each of the two families of models.
+type Scale = { floor: Float, anchor: Float, weight: Float }
+fn semantic_scale(model: String): Scale = if model.before("@") == "sentence-transformers/all-MiniLM-L6-v2" { { floor: 0.2, anchor: 0.0, weight: 5.0 } } else { { floor: 0.25, anchor: 0.2, weight: 16.0 } }
+
+type Asked = {
+  query: String,
+  vec: Float[]?,
+  /// The model that the provider named for `vec`. Vectors of another one are in another space. Empty: any.
+  model: String,
+  limit: Int, half_life: Int, superseded: Bool,
+  /// The best score of words over all banks that are read together, or 0 for the one of this bank.
+  best: Float,
+}
+type Scored = { memory: Memory, score: Float }
+type Ranking = { hits: Scored[], evidence: Map<String, Evidence> }
+fn best_first(list: Scored[], limit: Int): Scored[] = list.sorted_by(s => s.memory.id).sorted_by(s => 0.0 - s.score).take(limit)
+
+/// What a replaced record finds counts for the live one that took its place, when the reader may read both.
+type Via = { memory: Memory, score: Float }
+fn via_retired(bank: String, words: String[], keep: (Memory) => Bool): Map<String, Via[]> {
+  let out: Map<String, Via[]> = map()
+  for e in scores_of(live_index(bank), retired_index(bank), words).entries() {
+    const old = Memories.get(bank, e.key).filter(m => keep(m)) ?> { Some(m) => m, None => { continue } }
+    const live = live_successor(bank, e.key).filter(m => keep(m)) ?> { Some(m) => m, None => { continue } }
+    out.set(live.id, out.get(live.id).or([]).concat([Via { memory: old, score: e.value }]))
+  }
+  return out
+}
+/// The best score of words of what `keep` lets through. Several banks that are read into one order all divide by the same.
+fn bm25_best(bank: String, query: String, keep: (Memory) => Bool): Float {
+  const words = query_words(query).words
+  const live = scores(live_index(bank), words).entries().filter(e => Memories.get(bank, e.key).map(m => m.is_live() && keep(m)).or(false)).map(e => e.value)
+  const old = via_retired(bank, words, keep).values().flat().map(v => v.score)
+  return live.concat(old).fold(0.0, (a, b) => max(a, b))
+}
+
+/// The telling words of a question, and whether it asks for what memory holds of the user.
+type Reading = { words: QueryWords, content: String[], relation: String[], slot: Slot?, of_me: Bool }
+fn reading_of(query: String): Reading {
+  const q = query_words(query)
+  const all = tokenize(query)
+  const telling = q.words.filter(t => !is_stopword(t) && !(q.expanded && t == "user"))
+  const verb = telling.any(t => is_memory_verb(t))
+  // "tell" asks for it only beside such a verb or "myself".
+  const tell = verb || all.contains("myself")
+  const of_me = telling.all(t => is_memory_verb(t) || t == "anything" || (t == "tell" && tell)) && (all.contains("me") || all.contains("myself") || (all.contains("you") && verb && all.contains("i")))
+  const content = if q.expanded && (telling.is_empty() || of_me) { ["user"] } else { telling }
+  const slot = requested_slot(query, all)
+  const relation = slot ?> { Some(s) => content.filter(t => all.indexed().any(w => w.value == t && (w.index < s.from || w.index >= s.to))), None => [] }
+  return { words: q, content, relation, slot, of_me: q.expanded && of_me }
+}
+
+/// Words, entities, pins and age, with what means the same. Nothing is written, and no model is asked. `keep`: what the reader
+/// may read, also of what was replaced. The evidence speaks of every candidate, those that `limit` cut off too.
+fn recall_ranked(bank: String, a: Asked, keep: (Memory) => Bool): Ranking {
+  const r = reading_of(a.query)
+  const words = r.words.words
+  if words.is_empty() && a.vec.is_none() { return { hits: [], evidence: map() } }
+  const via = via_retired(bank, words, keep)
+  let pool = scores(live_index(bank), words)
+  for id in via.keys() { pool.set(id, pool.get(id).or(0.0)) }
+  if a.superseded { for m in Memories.list(bank) { if !m.is_live() { pool.set(m.id, pool.get(m.id).or(0.0)) } } }
+  const scale = semantic_scale(a.model)
+  const near = cosines(bank, a)
+  for e in near.entries() { if e.value > scale.floor { pool.set(e.key, pool.get(e.key).or(0.0)) } }
+  const found = pool.entries().map(e => candidate(bank, e.key, e.value)).compact().filter(c => (a.superseded || c.memory.is_live()) && keep(c.memory))
+  const own_best = found.map(c => c.score).concat(via.values().flat().map(v => v.score)).fold(0.00000011920929, (x, y) => max(x, y))
+  const best = if a.best > 0.0 { a.best } else { own_best }
+  const spread = spread_of(near.values())
+  const at = now()
+  let hits: Scored[] = []
+  let evidence: Map<String, Evidence> = map()
+  for c in found {
+    const m = c.memory
+    const cos = near.get(m.id).filter(x => x > scale.floor)
+    const semantic = max((cos.or(0.0) - scale.anchor) / (1.0 - scale.anchor), 0.0)
+    let lexical = c.score / best
+    let relevance = lexical + scale.weight * semantic
+    let score = fused(relevance, m, words, at, a.half_life)
+    const old = via.get(m.id).or([])
+    // Found by the words of the one before it, it stands where that line stood and never higher.
+    for v in old {
+      const part = v.score / best
+      score = max(score, fused(part, v.memory, words, at, a.half_life))
+      lexical = max(lexical, part)
+      relevance = max(relevance, part)
+    }
+    evidence.set(m.id, {
+      matched: r.content.filter(t => holds_word(bank, m.id, old, t)), relation_matched: r.relation.filter(t => holds_word(bank, m.id, old, t)),
+      relation_terms: r.relation.len(), slot: r.slot, terms: r.content.len(), of_me: r.of_me, lexical, relevance, cosine: cos,
+      z: cos.then(x => z_of(spread, x)), vector: a.vec.is_some() && near.has(m.id),
+    })
+    hits.push({ memory: m, score })
+  }
+  return { hits: best_first(hits, a.limit), evidence }
+}
+fn candidate(bank: String, id: String, score: Float): Scored? = Memories.get(bank, id).map(memory => Scored { memory, score })
+fn holds_word(bank: String, id: String, old: Via[], word: String): Bool = index_has(live_index(bank), word, id) || old.any(v => index_has(retired_index(bank), word, v.memory.id))
+/// How near each vector of the same model is.
+fn cosines(bank: String, a: Asked): Map<String, Float> {
+  let out: Map<String, Float> = map()
+  const q = a.vec ?> { Some(v) => v, None => { return out } }
+  for id in Vectors.keys(bank) { Vectors.get(bank, id).filter(v => a.model == "" || v.model == a.model) ?> { Some(v) => out.set(id, cosine(q, v.v)), None => {} } }
+  return out
+}
+type Spread = { count: Int, mean: Float, sd: Float }
+fn spread_of(all: Float[]): Spread {
+  const n = float(max(all.len(), 1))
+  const mean = all.fold(0.0, (a, b) => a + b) / n
+  return { count: all.len(), mean, sd: sqrt(max(all.fold(0.0, (a, b) => a + b * b) / n - mean * mean, 0.0)) }
+}
+fn z_of(s: Spread, cos: Float): Float? = if s.count >= MIN_Z_POOL && s.sd > 0.0 { Some((cos - s.mean) / s.sd) } else { None }
+
+/// By words alone, without age, pin or how often it was seen: an old twin must not sink below what is new and weak. The
+/// consolidation reads this beside `semantic_hits`.
+fn lexical_hits(bank: String, query: String, limit: Int, superseded: Bool): Scored[] {
+  let pool = scores(live_index(bank), query_words(query).words)
+  if superseded { for m in Memories.list(bank) { if !m.is_live() { pool.set(m.id, pool.get(m.id).or(0.0)) } } }
+  return best_first(pool.entries().map(e => candidate(bank, e.key, e.value)).compact(), limit)
+}
+/// By meaning alone: the score is the cosine.
+fn semantic_hits(bank: String, vec: Float[], model: String, limit: Int, superseded: Bool): Scored[] {
+  const near = cosines(bank, { query: "", vec: Some(vec), model, limit, half_life: 1, superseded, best: 0.0 })
+  return best_first(near.entries().filter(e => e.value > 0.25).map(e => candidate(bank, e.key, e.value)).compact().filter(s => superseded || s.memory.is_live()), limit)
+}
+
+fn asked(query: String): Asked = { query, vec: None, model: "", limit: 9, half_life: 60, superseded: false, best: 0.0 }
+fn slot_in(q: String): String = requested_slot(q, tokenize(q)) ?> { Some(s) => "${s.from}-${s.to}", None => "" }
+test "what is asked for" {
+  expect slot_in("In which city do I live?") == "0-3" && slot_in("Did I move last year, and in which city?") == "6-9"
+  expect slot_in("Where do I live?") == "" && slot_in("In which city do I?") == "" && slot_in("In which city? Do I live") == ""
+  const r = reading_of("In which city do I live?")
+  expect r.content == ["city", "live"] && r.relation == ["live"] && !r.of_me
+  expect reading_of("what do you remember about me?").of_me && reading_of("who am I").content == ["user"] && !reading_of("tell me more").of_me
+}
+test "a long question keeps its ends" {
+  const q = cap_query("é".repeat(1000))
+  expect q.len() <= 802 && q.contains("\n")
+}
+test "what is found, and why" {
+  ensure_bank("main")
+  const old = fact("the billing port is 3000")
+  const new = fact("billing listens on 4000")
+  commit_all("main", [{ to: old, from: None }, { to: new, from: None }, { to: fact("the user likes tea"), from: None }])
+  supersede_now("main", old.id, new.id, false, None, None)
+  const r = recall_ranked("main", asked("which port is billing on?"), m => true)
+  expect r.hits.len() == 1 && r.hits[0].memory.id == new.id
+  expect r.evidence.get(new.id)?.matched == ["port", "billing"]
+  expect recall_ranked("main", asked("port"), m => m.id == new.id).hits == []
+  expect recall_ranked("main", Asked { ..asked("port"), superseded: true }, m => true).hits.len() == 2
+  expect bm25_best("main", "zebra", m => true) == 0.0
+}
+test "what means the same" {
+  ensure_bank("main")
+  const a = fact("the user drinks tea")
+  const b = fact("the office is in Lisbon")
+  commit_all("main", [{ to: a, from: None }, { to: b, from: None }])
+  set_vector("main", a.id, "m", a.text, [1.0, 0.0])
+  set_vector("main", b.id, "m", b.text, [0.0, 1.0])
+  const r = recall_ranked("main", Asked { ..asked("beverages"), vec: Some([0.9, 0.1]), model: "m" }, m => true)
+  expect r.hits.map(h => h.memory.id) == [a.id] && r.evidence.get(a.id)?.cosine.or(0.0) > 0.9
+  expect recall_ranked("main", Asked { ..asked("beverages"), vec: Some([0.9, 0.1]), model: "other" }, m => true).hits == []
+}

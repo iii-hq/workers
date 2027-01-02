@@ -1,0 +1,13 @@
+iii: v1
+name: session-manager
+language: iii
+edition: 1
+functions: session
+license: Apache-2.0
+tags: [session, conversation, chat, history]
+description: Durable, reactive, branching store of typed conversation entries with six observable session event functions.
+scripts:
+  build: iiic build .
+  start: ./build/session-manager
+dependencies:
+  configuration: "latest"

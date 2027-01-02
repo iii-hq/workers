@@ -1,0 +1,220 @@
+// Projects and releases. A ticket has at most one of each, independent of each other and of its parent. Counts and status
+// are worked out from the live tickets.
+
+const PROJECT_COLORS = ["blue", "purple", "teal", "green", "amber", "rose"]
+enum ProjectStatus { Active "active", Archived "archived" }
+enum ReleaseStatus { Planned "planned", Active "active", Released "released" }
+
+type Tally = { total: Int, done: Int, open_questions: Int, counts: Map<String, Int> }
+/// Every column has a count, zero included. A canceled ticket stays in its column's count and is in no total.
+fn tally(tickets: Ticket[], s: Settings): Tally {
+  let counts: Map<String, Int> = map()
+  for c in s.columns { counts.set(c.id, 0) }
+  for t in tickets { counts.set(t.status, counts.get(t.status).or(0) + 1) }
+  return Tally { total: tickets.count(t => !s.is_canceled(t.status)), done: tickets.count(t => t.status == s.done_status), open_questions: tickets.map(t => t.open_questions()).sum(), counts }
+}
+type ProjectView = {
+  id: String,
+  /// Unique among projects (trimmed, ASCII case ignored).
+  name: String,
+  description: String,
+  /// Agent profile id, or `user`.
+  lead: String??,
+  /// blue | purple | teal | green | amber | rose.
+  color: String??,
+  /// GitHub repositories, each written as `owner/name`.
+  repos: String[]?,
+  /// The label this project was converted from, if any.
+  source_label: String??,
+  created_at: String,
+  updated_at: String,
+  /// Set when archived; an archived project refuses new tickets.
+  archived_at: String??,
+  status: ProjectStatus,
+  /// Live tickets in the project.
+  total: Int,
+  /// Of those, the ones in the done column.
+  done: Int,
+  open_questions: Int,
+  /// Live tickets per column id (every configured column, zero included).
+  counts: Map<String, Int>,
+}
+fn project_view(b: Board, p: Project, s: Settings): ProjectView {
+  const t = tally(b.tickets.values().filter(t => t.is_live() && t.project_id == Some(p.id)), s)
+  return ProjectView {
+    id: p.id,
+    name: p.name,
+    description: p.description,
+    lead: Some(p.lead),
+    color: Some(p.color),
+    repos: p.repos,
+    source_label: Some(p.source_label),
+    created_at: p.created_at,
+    updated_at: p.updated_at,
+    archived_at: Some(p.archived_at),
+    status: if p.archived_at != None { ProjectStatus.Archived } else { ProjectStatus.Active },
+    total: t.total,
+    done: t.done,
+    open_questions: t.open_questions,
+    counts: t.counts,
+  }
+}
+/// Projects by name; archived ones only when asked for.
+fn project_views(b: Board, s: Settings, archived: Bool): ProjectView[] = b.projects.values().filter(p => archived || p.archived_at == None).sorted_by(p => natural(p.name)).map(p => b.project_view(p, s))
+
+type ReleaseProjectCount = {
+  /// `null` for tickets in no project.
+  project_id: String??,
+  total: Int,
+  done: Int,
+  open_questions: Int,
+}
+type ReleaseView = {
+  id: String,
+  /// Unique among releases (trimmed, ASCII case ignored).
+  name: String,
+  description: String,
+  /// `YYYY-MM-DD`.
+  target_at: String??,
+  released_at: String??,
+  /// The label this release was converted from, if any.
+  source_label: String??,
+  created_at: String,
+  updated_at: String,
+  /// released: `released_at` is set. active: some live ticket is outside the first column. planned: otherwise.
+  status: ReleaseStatus,
+  total: Int,
+  done: Int,
+  open_questions: Int,
+  /// Live tickets per column id (every configured column, zero included).
+  counts: Map<String, Int>,
+  /// Not-done live tickets of a released release (0 while it is not released).
+  reopened: Int,
+  /// Per-project breakdown, biggest first; `project_id: null` is "no project".
+  projects: ReleaseProjectCount[],
+}
+/// The parts of a release by project, the biggest first, then by name, and "no project" after the named ones.
+fn by_project(b: Board, tickets: Ticket[], s: Settings): ReleaseProjectCount[] {
+  const names = tickets.map(t => t.project_id.or("")).unique().sorted_by(id => b.projects.get(id).map(p => "0${p.name.ascii_lower()}").or("1"))
+  const parts = names.map(id => { id, t: tally(tickets.filter(t => t.project_id.or("") == id), s) })
+  return parts.sorted_by(p => 0 - p.t.total).map(p => ReleaseProjectCount { project_id: Some(trimmed(Some(p.id))), total: p.t.total, done: p.t.done, open_questions: p.t.open_questions })
+}
+fn release_view(b: Board, r: Release, s: Settings): ReleaseView {
+  const tickets = b.tickets.values().filter(t => t.is_live() && t.release_id == Some(r.id))
+  const t = tally(tickets, s)
+  const begun = tickets.any(t => t.status != s.columns[0].id)
+  return ReleaseView {
+    ..r,
+    target_at: Some(r.target_at),
+    released_at: Some(r.released_at),
+    source_label: Some(r.source_label),
+    status: if r.released_at != None { ReleaseStatus.Released } else if begun { ReleaseStatus.Active } else { ReleaseStatus.Planned },
+    total: t.total,
+    done: t.done,
+    open_questions: t.open_questions,
+    counts: t.counts,
+    reopened: if r.released_at != None { t.total - t.done } else { 0 },
+    projects: b.by_project(tickets, s),
+  }
+}
+/// Releases by target date (none last), then by name.
+fn release_views(b: Board, s: Settings): ReleaseView[] = b.releases.values().sorted_by(r => r.id).sorted_by(r => natural(r.name)).sorted_by(r => r.target_at.or("~")).map(r => b.release_view(r, s))
+
+// What a caller may set.
+
+type Named = { id: String, name: String }
+/// A name must differ from every other name of its kind, and from every other id: a reference is an id or a name, so a name
+/// that spells another one's id would stand in front of it.
+fn free_name(raw: String, kind: String, others: Named[]): String throws Refusal {
+  const name = name_line(raw)
+  if name.is_empty() { throw refuse("${kind} name is required") }
+  for o in others {
+    if o.name.is_same_name(name) { throw refuse("a ${kind} named ${name} already exists") }
+    if o.id.is_like(name) { throw refuse("${name} is the id of another ${kind}; choose a different name") }
+  }
+  return name
+}
+fn other_projects(b: Board, except: String): Named[] = b.projects.values().filter(p => p.id != except).map(p => Named { id: p.id, name: p.name })
+fn other_releases(b: Board, except: String): Named[] = b.releases.values().filter(r => r.id != except).map(r => Named { id: r.id, name: r.name })
+fn clean_color(raw: String): String? throws Refusal {
+  const color = trimmed(Some(raw))?
+  if !PROJECT_COLORS.contains(color) { throw refuse("unknown color: ${color} (use one of ${PROJECT_COLORS.join(", ")})") }
+  return Some(color)
+}
+fn clean_repos(repos: String[]): String[] throws Refusal {
+  for r in repos {
+    const parts = r.split("/")
+    if !r.matches("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$") || parts.any(p => p == "." || p == "..") { throw refuse("repository must be owner/name, got ${r}") }
+  }
+  return repos
+}
+/// None leaves a field alone, `Some(None)` clears it.
+type ProjectFields = { name: String?, description: String?, lead: String??, color: String??, repos: String[]?? }
+/// The project with the fields that a caller gives. Nothing is written when nothing differs.
+fn with_fields(p: Project, b: Board, f: ProjectFields, at: String): Project throws Refusal {
+  let next = p
+  f.name ?> { Some(n) => { next.name = free_name(n, "project", b.other_projects(p.id))? }, None => {} }
+  f.description ?> { Some(d) => { next.description = d.trim() }, None => {} }
+  f.lead ?> { Some(l) => { next.lead = trimmed(l) }, None => {} }
+  f.color ?> { Some(Some(c)) => { next.color = clean_color(c)? }, Some(None) => { next.color = None }, None => {} }
+  f.repos ?> { Some(Some(r)) => { next.repos = clean_repos(r)? }, Some(None) => { next.repos = None }, None => {} }
+  return if next == p { p } else { Project { ..next, updated_at: at } }
+}
+fn create_project(mut b: Board, f: ProjectFields, at: String): String throws Refusal {
+  const p = Project { id: uuid(), name: "", description: "", created_at: at, updated_at: at }.with_fields(b, ProjectFields { ..f, name: f.name.or("") }, at)?
+  b.projects.set(p.id, p)
+  return p.id
+}
+fn project_named(b: Board, reference: String): Project throws Refusal = b.find_project(reference) ?> { Some(p) => p, None => throw refuse("project not found: ${reference}") }
+fn release_named(b: Board, reference: String): Release throws Refusal = b.find_release(reference) ?> { Some(r) => r, None => throw refuse("release not found: ${reference}") }
+fn project_now(b: Board, id: String, s: Settings): ProjectView throws Refusal = b.project_view(b.project_named(id)?, s)
+fn release_now(b: Board, id: String, s: Settings): ReleaseView throws Refusal = b.release_view(b.release_named(id)?, s)
+
+type ReleaseFields = { name: String?, description: String?, target_at: String?? }
+fn with_release_fields(r: Release, b: Board, f: ReleaseFields, at: String): Release throws Refusal {
+  let next = r
+  f.name ?> { Some(n) => { next.name = free_name(n, "release", b.other_releases(r.id))? }, None => {} }
+  f.description ?> { Some(d) => { next.description = d.trim() }, None => {} }
+  wanted_day("target_at", f.target_at)? ?> { Some(d) => { next.target_at = d }, None => {} }
+  return if next == r { r } else { Release { ..next, updated_at: at } }
+}
+fn create_release(mut b: Board, f: ReleaseFields, at: String): String throws Refusal {
+  const r = Release { id: uuid(), name: "", description: "", created_at: at, updated_at: at }.with_release_fields(b, ReleaseFields { ..f, name: f.name.or("") }, at)?
+  b.releases.set(r.id, r)
+  return r.id
+}
+/// The release that the open tickets of one that ships go to, or None for none.
+fn next_home(b: Board, r: Release, open: Int, move_open_to: String??): Release? throws Refusal {
+  // Where they go matters only when there are some.
+  if open == 0 { return None }
+  const wanted = move_open_to ?> {
+    None => throw refuse("${open} tickets are not done; choose where they go (move_open_to)")
+    Some(None) => { return None }
+    Some(Some(w)) => w
+  }
+  const target = b.release_named(wanted)?
+  if target.id == r.id { throw refuse("cannot move the open tickets into ${r.name} itself") }
+  if target.released_at != None { throw refuse("release ${target.name} is already released") }
+  return Some(target)
+}
+/// Marks a release as released, and gives the tickets that were moved out of it.
+fn ship_release(mut b: Board, reference: String, move_open_to: String??, s: Settings, at: String): String[] throws Refusal {
+  const r = b.release_named(reference)?
+  if r.released_at != None { throw refuse("release ${r.name} is already released") }
+  const open = b.tickets.values().filter(t => t.is_live() && t.release_id == Some(r.id) && t.status != s.done_status && !s.is_canceled(t.status)).sorted_by(t => key_number(t.key))
+  const to = next_home(b, r, open.len(), move_open_to)?
+  for t in open {
+    b.tickets.set(t.id, Ticket { ..t, release_id: to.map(x => x.id) })
+    record_on(mut b, t.id, "ticket.updated", "user", at, [changed("release", r.name, or_null(to.map(x => x.name)))])
+  }
+  b.releases.set(r.id, Release { ..r, released_at: at, updated_at: at })
+  return open.map(t => t.id)
+}
+/// Deletes a release that nothing references. Deleted tickets count: restoring one must not leave it pointing at a release
+/// that is gone.
+fn delete_release(mut b: Board, reference: String): Unit throws Refusal {
+  const r = b.release_named(reference)?
+  const used = b.tickets.values().count(t => t.release_id == Some(r.id))
+  if used > 0 { throw refuse("release ${r.name} still has ${used} tickets (deleted ones included); move them to another release first") }
+  b.releases.delete(r.id)
+}

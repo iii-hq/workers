@@ -1,0 +1,109 @@
+// The two commits of a validation, and the stacks that are built from them. What git says can not be asked in iii yet, and a
+// stack in YAML can not be read or written: `git` and `stack_yaml` stand for that, and everything around them is here.
+
+const BASELINE_BRANCH = "origin/main"
+
+/// What git prints, run in the folder without asking anybody. None when it ends with an error.
+fn git(repository: String, args: String[]): String? throws EvalError { throw Dependency { why: "git_unavailable: could not run git: iii has no way to run a program yet" } }
+type Stack = { yaml: String, kits: String[] }
+/// The stack with its `harness` container built from this commit, and every kit that `kits` names installed from it.
+fn stack_yaml(yaml: String, commit: String, kits: Map<String, String>): Stack throws EvalError { throw Dependency { why: "e2e_unavailable: the E2E stack cannot be pinned: iii can not read YAML yet" } }
+fn kit_name(manifest: String): String? = manifest.lines().map(l => l.find_match(r"^name:\s*['\x22]?([^'\x22#\s]+)")).compact().first().then(m => m.groups.get(0)).then(g => g)
+
+fn is_commit(text: String): Bool = text.matches(r"^[0-9a-fA-F]{40}$")
+/// Only plain names: what begins with a dash would be an option of git.
+fn resolve_commit(repository: String, ref: String, role: String): String throws EvalError {
+  const name = ref.trim()
+  if !name.matches(r"^[A-Za-z0-9._/@~^][A-Za-z0-9._/@~^-]{0,199}$") { throw invalid("git_ref_invalid: the ${role} ref `${name}` is not a plain branch, tag or commit name") }
+  const sha = git(repository, ["rev-parse", "--verify", "--quiet", "${name}^{commit}"]).filter(s => is_commit(s))
+  return sha ?> { Some(s) => s, None => throw invalid("git_ref_invalid: the ${role} ref `${name}` is not a commit of ${repository}") }
+}
+/// Both must be on a remote branch, as the E2E builds from there. Nothing is fetched.
+fn resolve_commits(repository: String, candidate_ref: String, baseline_ref: String?): ValidationResolution throws EvalError execution { in_order } {
+  const candidate = resolve_commit(repository, candidate_ref, "candidate")
+  const named = baseline_ref.map(r => r.trim()).filter(r => r != "")
+  const baseline = if named != None { resolve_commit(repository, named.or(""), "baseline") } else { merge_base(repository, candidate) }
+  if baseline == candidate { throw invalid("git_ref_invalid: baseline and candidate are the same commit ${candidate.take(7)}; a candidate already in ${BASELINE_BRANCH} needs an explicit baseline_ref") }
+  const a = pushed(repository, "baseline", baseline, named.or(BASELINE_BRANCH))
+  const b = pushed(repository, "candidate", candidate, candidate_ref.trim())
+  // A merge base is an ancestor anyway.
+  const apart = if named == None { false } else { git(repository, ["merge-base", "--is-ancestor", baseline, candidate]) == None }
+  return { baseline: a, candidate: b, warnings: if apart { ["the baseline ${a.short} is not an ancestor of the candidate ${b.short}: the comparison also carries changes that are not the candidate's"] } else { [] } }
+}
+fn merge_base(repository: String, candidate: String): String throws EvalError {
+  const sha = git(repository, ["merge-base", candidate, BASELINE_BRANCH]).filter(s => is_commit(s))
+  return sha ?> { Some(s) => s, None => throw invalid("git_ref_invalid: ${repository} has no merge base of the candidate and ${BASELINE_BRANCH}; pass baseline_ref") }
+}
+fn pushed(repository: String, role: String, commit: String, named: String): ResolvedCommit throws EvalError {
+  const listing = git(repository, ["branch", "-r", "--contains", commit]).or("")
+  return branch_in(listing, named) ?> {
+    Some(branch) => { commit, short: commit.take(12), branch }
+    None => throw invalid("commit_not_pushed: the ${role} commit ${commit} is on no remote branch of ${repository}; push it (and git fetch) so the E2E can build it")
+  }
+}
+/// The one with this name, with its remote or without, or else the first.
+fn branch_in(listing: String, named: String): String? {
+  const all = listing.lines().map(l => l.trim()).filter(l => l != "" && !l.contains("->"))
+  return [all.find(b => b == named || (b.contains("/") && b.after("/") == named)), all.first()].compact().first()
+}
+
+/// The folders of `kits/` at a commit, by the name in their `iii.kit.yaml`.
+fn repository_kits(repository: String, commit: String): Map<String, String> throws EvalError {
+  const folders = git(repository, ["ls-tree", "-d", "--name-only", "--full-tree", commit, "kits/"]).or("")
+  let kits: Map<String, String> = map()
+  for folder in folders.lines().map(l => l.trim()).filter(l => l != "") {
+    const manifest = git(repository, ["show", "${commit}:${folder}/iii.kit.yaml"])
+    manifest.then(m => kit_name(m)) ?> { Some(name) => { kits.set(name, folder) }, None => {} }
+  }
+  return kits
+}
+fn changed_kits(repository: String, baseline: String, candidate: String): String[] throws EvalError =
+  kits_in(git(repository, ["diff", "--name-only", baseline, candidate, "--", ":(top)kits/"]).or(""))
+/// A file that lies in `kits/` itself belongs to no kit.
+fn kits_in(changed: String): String[] = changed.lines().map(p => p.split("/")).filter(p => p.len() >= 3).map(p => "kits/${p[1]}").unique()
+
+type Pinned = { baseline: Stack, candidate: Stack }
+/// The kits come from each commit too, so that a change of a prompt is measured like one of code.
+fn pin_stacks(repository: String, id: String?, c: ValidationResolution): Pinned throws EvalError {
+  const base = base_stack(id)
+  return {
+    baseline: stack_yaml(base, c.baseline.commit, repository_kits(repository, c.baseline.commit)),
+    candidate: stack_yaml(base, c.candidate.commit, repository_kits(repository, c.candidate.commit)),
+  }
+}
+fn base_stack(id: String?): String throws EvalError {
+  const list = ask("e2e::dashboard::stacks-list", {}) ?> { Ok(j) => j, Err(e) => throw Dependency { why: "e2e_unavailable: the E2E service could not list its stacks: ${told(e)}" } }
+  const all = items_at(list, "stacks")
+  const found_ = if id == None { all.find(s => text_at(s, "template") == Some("harness")) } else { all.find(s => text_at(s, "id") == id) }
+  return found_.then(s => text_at(s, "yaml")) ?> {
+    Some(yaml) => yaml
+    None => throw if id == None { Dependency { why: "e2e_unavailable: no E2E stack is built on the `harness` template" } } else { invalid("stack_not_found: the E2E has no stack `${id.or("")}`") }
+  }
+}
+/// What of the kits the validation would not measure. `p` is none when no stack was read.
+fn kit_warnings(stack: String?, has_agent: Bool, changed: String[], p: Pinned?): String[] {
+  const baseline = p.map(p => p.baseline.kits).or([])
+  const candidate = p.map(p => p.candidate.kits).or([])
+  const named = stack.map(s => "stack `${s}`").or("the default stack")
+  const parts = changed.partition(k => candidate.contains(k))
+  const one_sided = baseline.filter(k => !candidate.contains(k)).concat(candidate.filter(k => !baseline.contains(k)))
+  return [
+    if parts.no.is_empty() { None } else { Some("the candidate changes ${parts.no.join(", ")}, which ${named} does not install from the commits, so that change is not measured: name a `stack` that installs it (such as `deepwork-source`) and the `agent` that runs it") },
+    if parts.yes.is_empty() || has_agent { None } else { Some("${parts.yes.join(", ")} come from each side's commit, but no `agent` is set: the scenario runs under the E2E's default profile, which may never load them (deepwork's is `deepwork-e2e`)") },
+    if one_sided.is_empty() { None } else { Some("${one_sided.join(", ")} is in kits/ at only one of the two commits: the other side installs the stack's published kit") },
+  ].compact()
+}
+
+test "what git lists" {
+  expect branch_in("  origin/HEAD -> origin/main\n  origin/a\n  origin/feat/x\n", "feat/x") == Some("origin/feat/x")
+  expect branch_in("  origin/a\n", "nothing") == Some("origin/a") && branch_in("", "a") == None
+  expect kits_in("kits/deep/a.md\nkits/README.md\nkits/deep/b/c.md\nkits/other/x") == ["kits/deep", "kits/other"]
+  expect kit_name("iii: v1\nname: iii/deepwork\n") == Some("iii/deepwork")
+}
+fn s(kits: String[]): Stack = { yaml: "", kits }
+test "what a validation would not measure" {
+  expect kit_warnings(None, false, [], None) == []
+  expect kit_warnings(None, false, ["kits/a"], None)[0].contains("the default stack")
+  expect kit_warnings(Some("x"), false, ["kits/a"], Some({ baseline: s(["kits/a"]), candidate: s(["kits/a"]) }))[0].contains("no `agent` is set")
+  expect kit_warnings(Some("x"), true, [], Some({ baseline: s([]), candidate: s(["kits/a"]) }))[0].starts_with("kits/a is in kits/ at only one")
+}

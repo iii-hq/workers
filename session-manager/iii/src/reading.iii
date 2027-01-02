@@ -1,0 +1,298 @@
+// How an agent reads an attached file: text in windows of characters, and for everything else the exact calls that
+// convert it or save a copy. These start from `session::get-attachment`, so the bytes never go through the model.
+const MARKUP = "|svg|html|htm|xml|"
+const TEXTS = "|txt|md|markdown|mdx|rst|log|json|jsonl|yaml|yml|toml|ini|env|xml|svg|html|htm|css|scss|sql|sh|bash|zsh|fish|ps1|js|jsx|mjs|cjs|ts|tsx|rs|go|py|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|php|lua|r|dockerfile|gitignore|diff|patch|"
+const DOCUMENTS = "|doc|docx|docm|ppt|pps|pot|pptx|pptm|ppsx|ppsm|xls|xlsx|xlsm|xlsb|odt|ods|odp|rtf|epub|csv|"
+const IMAGES = "|png|jpg|jpeg|gif|webp|heic|heif|bmp|tif|tiff|avif|"
+const MARKUP_MIMES = ["image/svg+xml", "text/html", "application/xml", "text/xml"]
+const TEXT_MIMES = ["application/json", "application/xml", "application/x-yaml"]
+const PREVIEW = 8000
+
+/// What `session::read-attachment` makes of a stored file.
+enum AttachmentKind {
+  /// UTF-8 text, returned in character windows.
+  PlainText "text",
+  /// A picture.
+  Picture "image",
+  /// A PDF, read through `pdf::to-markdown`.
+  Pdf "pdf",
+  /// An office document (Word, Excel, PowerPoint, OpenDocument, RTF, EPUB, CSV), converted by `document::to-markdown` and returned in character windows.
+  Document "document",
+  /// Anything else: saved in a temporary folder and opened with the agent's own tools.
+  Binary "binary",
+}
+fn extension_of(name: String): String {
+  const at = name.last_index_of(".").or(0)
+  return if at > 0 && at + 1 < name.len() { name.slice(at + 1, name.len()).lower() } else { "" }
+}
+fn attachment_kind(name: String, declared: String): AttachmentKind {
+  const e = "|${extension_of(name)}|"
+  const mime = declared.before(";").trim().lower()
+  if mime == "application/pdf" || e == "|pdf|" { return Pdf }
+  // The bars keep `|` out of a name's end, so a name without one is in no list.
+  const named = (e != "||") && !e.slice(1, e.len() - 1).contains("|")
+  if named && DOCUMENTS.contains(e) { return Document }
+  if named && MARKUP.contains(e) || MARKUP_MIMES.contains(mime) { return PlainText }
+  if mime.starts_with("image/") || named && IMAGES.contains(e) { return Picture }
+  if named && TEXTS.contains(e) || mime.starts_with("text/") || TEXT_MIMES.contains(mime) { return PlainText }
+  return Binary
+}
+fn kind_word(k: AttachmentKind): String = k ?> { PlainText => "Text", Picture => "Image", Pdf => "PDF", Document => "Document", Binary => "File" }
+
+/// A size for people: `512 B`, `1.2 MB`, `338 KB`.
+fn human_size(bytes: Int): String {
+  if bytes < 1024 { return "${bytes} B" }
+  let size = float(bytes) / 1024.0
+  let unit = 0
+  while size >= 1024.0 && unit < 3 {
+    size = size / 1024.0
+    unit += 1
+  }
+  const name = ["KB", "MB", "GB", "TB"][unit]
+  if size >= 10.0 { return "${size.text(0)} ${name}" }
+  const said = size.text(1)
+  return "${if said.ends_with(".0") { said.slice(0, said.len() - 2) } else { said }} ${name}"
+}
+
+type Window = { text: String, offset: Int, next_offset: Int?, total: Int }
+fn window_of(text: String, offset: Whole?, max_chars: Whole?): Window {
+  const all = text.chars()
+  const from = min(offset.map(n => int(n)).or(0), all.len())
+  const to = min(all.len(), from + min(100000, max(1, max_chars.map(n => int(n)).or(20000))))
+  return { text: all.slice(from, to).join(""), offset: from, next_offset: if to < all.len() { Some(to) } else { None }, total: all.len() }
+}
+/// The window of a file that goes by in pieces, of which no more than the window is kept. None when it is not UTF-8.
+fn window_in(a: AttachmentMeta, offset: Whole?, max_chars: Whole?): Window? throws SessionError {
+  const from = offset.map(n => int(n)).or(0)
+  const most = min(100000, max(1, max_chars.map(n => int(n)).or(20000)))
+  let kept_text: String[] = []
+  let count = 0
+  let cut = "".bytes()
+  let at = 0
+  while at < a.size {
+    const piece = read_some(bin_file(a.session_id, a.attachment_id), at, min(PIECE, a.size - at))
+    if piece.len() == 0 { break }
+    at += piece.len()
+    const b = cut.concat(piece)
+    const whole_to = last_char_end(b)
+    const text = b.slice(0, whole_to).text() ?> { Some(t) => t, None => { return None } }
+    cut = b.slice(whole_to, b.len())
+    const n = text.char_count()
+    const first = max(0, from - count)
+    const last = min(n, from + most - count)
+    if first < last { kept_text.push(text.chars().slice(first, last).join("")) }
+    count += n
+  }
+  if cut.len() > 0 { return None }
+  const start = min(from, count)
+  const end = min(count, start + most)
+  return Some({ text: kept_text.join(""), offset: start, next_offset: if end < count { Some(end) } else { None }, total: count })
+}
+/// Where the last character that is there in full ends: a piece can cut one.
+fn last_char_end(b: Bytes): Int {
+  for back in 1..4 {
+    const i = b.len() - back
+    if i < 0 { return b.len() }
+    const x = b.at(i)
+    if x < 128 { return b.len() }
+    if x >= 192 { return if back < (if x >= 240 { 4 } else if x >= 224 { 3 } else { 2 }) { i } else { b.len() } }
+  }
+  return b.len()
+}
+
+// ── the calls that read what is not text
+
+type Present = { pipe: Bool, pdf: Bool, shell: Bool }
+fn registered(id: String): Bool {
+  const info: Json?? = call("engine::functions::info", { function_id: id }) with { timeout: 3000 } ?> { Ok(v) => Some(v), Err(_) => None }
+  return info.or(None).is_some()
+}
+fn present(): Present = { pipe: registered("fp::pipe"), pdf: registered("pdf::to-markdown"), shell: registered("shell::exec") }
+fn quoted(s: String): String {
+  const j: Json = s
+  return j.text()
+}
+/// The name that a saved copy gets.
+fn saved_name(name: String): String {
+  const clean = name.trim().replace_match(r"[/\\\p{Cc}]", "_")
+  return if ["", ".", ".."].contains(clean) { "attachment" } else { clean }
+}
+fn fetch_steps(a: AttachmentMeta, piece: String): String =
+  "{\"function\":\"session::get-attachment\",\"payload\":{\"session_id\":${quoted(a.session_id)},\"attachment_id\":${quoted(a.attachment_id)}${piece}}},{\"function\":\"fp::get\",\"payload\":{\"path\":\"/data\"}}"
+fn markdown_call(a: AttachmentMeta): String =
+  "fp::pipe {\"through\":[${fetch_steps(a, "")},{\"function\":\"pdf::to-markdown\",\"payload\":{\"max_chars\":0},\"into\":\"/bytes_base64\"},{\"function\":\"fp::get\",\"payload\":{\"path\":\"/body/text\"}}],\"preview_chars\":${PREVIEW}}"
+/// Saves what comes in as `$0` in a new folder. A failed `shell::exec` is no failed step, so errors go to stdout too.
+const SAVE = "exec 2>&1; d=$(mktemp -d) && base64 -d > \"$d/$0\" && printf \"%s\\n\" \"$d/$0\""
+fn save_call(a: AttachmentMeta): String =
+  "fp::pipe {\"through\":[${fetch_steps(a, "")},{\"function\":\"shell::exec\",\"payload\":{\"command\":\"sh\",\"args\":[\"-c\",${quoted(SAVE)},${quoted(saved_name(a.name))}]},\"into\":\"/stdin\"},{\"function\":\"fp::get\",\"payload\":{\"path\":\"/stdout\"}}]}"
+/// Adds one part to the copy. The first makes the folder, the last looks at the whole copy and prints its path.
+fn part_script(a: AttachmentMeta, first: Bool, last: Bool): String {
+  const head = if first { "mkdir -p -m 700 \"\${0%/*}\"; " } else { "" }
+  const tail = if last { "; case $( (sha256sum || shasum -a 256) < \"$0\") in ${a.sha256}*) echo \"$0\";; *) echo \"the copy is not the file: make every call again\";; esac" } else { "" }
+  return "${head}base64 -d | dd of=\"$0\" bs=${PIECE} seek=$1 conv=notrunc${tail}"
+}
+/// The calls that save a file part by part, four parts in each; None when there would be more than eight.
+fn part_calls(a: AttachmentMeta): String[]? {
+  const parts = max(1, (a.size + PIECE - 1) / PIECE)
+  if parts > 32 { return None }
+  const copy = "/tmp/iii-${a.attachment_id}/${saved_name(a.name)}"
+  let steps: String[] = []
+  for p in 0..parts {
+    const script = part_script(a, p == 0, p + 1 == parts)
+    steps.push("${fetch_steps(a, ",\"offset\":${p * PIECE},\"length\":${PIECE}")},{\"function\":\"shell::exec\",\"payload\":{\"command\":\"sh\",\"args\":[\"-c\",${quoted(script)},${quoted(copy)},\"${p}\"]},\"into\":\"/stdin\"}")
+  }
+  return Some(steps.chunks(4).map(c => "fp::pipe {\"through\":[${c.join(",")}],\"preview_chars\":2000}"))
+}
+fn too_large(a: AttachmentMeta): String = "it is ${human_size(a.size)}, and one message carries at most ${human_size(WHOLE)}"
+fn markdown_sentence(a: AttachmentMeta, p: Present): String {
+  if a.size > WHOLE { return "pdf::to-markdown cannot take it: ${too_large(a)}." }
+  if !p.pdf { return "Converting it needs pdf::to-markdown, which this engine does not have: install the pdf worker." }
+  return "Read it as markdown with ${markdown_call(a)}: the receipt's value_preview holds the first ${PREVIEW} characters; for the next ones add {\"function\":\"fp::drop\",\"payload\":{\"n\":${PREVIEW}}} as the last step (n ${PREVIEW * 2} after that, and so on)."
+}
+const SAVE_LEAD = "To open it with your own tools, save a copy in a temporary folder outside your working folder:"
+fn save_sentence(a: AttachmentMeta, lead: String, p: Present): String {
+  if !p.pipe { return "Saving a copy needs fp::pipe, which this engine does not have: install the fp worker." }
+  if !p.shell { return "Saving a copy needs shell::exec, which this engine does not have: install the ide worker." }
+  if a.size <= WHOLE { return "${lead} ${save_call(a)} prints the copy's path (or its error) as value_preview; open that path with commands run through shell::exec." }
+  return part_calls(a) ?> {
+    Some(calls) => "${lead} it is too large for one message, so make these ${calls.len()} calls in order, one at a time: ${calls.join(" then ")} The last one's value_preview has the copy's path in stdout (or that the copy is not the file); open that path with commands run through shell::exec."
+    None => "No call saves a copy of it: it is ${human_size(a.size)}, too large even in parts."
+  }
+}
+fn how_to_read(kind: AttachmentKind, a: AttachmentMeta, p: Present): String? {
+  const name = quoted(a.name)
+  const opening = kind ?> {
+    Pdf => "${name} is a PDF."
+    Picture => "${name} is an image: when you read images, it is in the user message as an image."
+    Binary => "${name} is not text (${a.mime})."
+    _ => { return None }
+  }
+  if !p.pipe { return Some("${opening} Every way to read it goes through fp::pipe, which this engine does not have: install the fp worker.") }
+  return Some(kind ?> {
+    Pdf => "${opening} ${markdown_sentence(a, p)} ${save_sentence(a, SAVE_LEAD, p)}"
+    Picture => "${opening} ${save_sentence(a, SAVE_LEAD, p)}"
+    _ => "${opening} ${save_sentence(a, "Save a copy in a temporary folder outside your working folder and open it with your own tools (unzip an archive, run a script over data):", p)}"
+  })
+}
+/// What the text of a converted document does not say.
+fn document_note(a: AttachmentMeta, text: String, images: Int): String? {
+  const no_text = text.trim() == ""
+  const many = if images == 1 { "1 embedded image" } else { "${images} embedded images" }
+  if !no_text { return if images == 0 { None } else { Some("${many} ${if images == 1 { "is" } else { "are" }} not in this text.") } }
+  return Some("${quoted(a.name)} holds no text${if images == 0 { "" } else { ", only ${many}" }}.")
+}
+fn unconverted(a: AttachmentMeta, reason: String?, p: Present): String {
+  const why = reason ?> {
+    Some(r) => "document::to-markdown could not convert it: ${r.replace_match(r"\.+$", "")}."
+    None => "Reading it needs document::to-markdown, which this engine does not have: install the document worker with compose::add {\"worker\":\"document\"}, then make this same call again."
+  }
+  return "${quoted(a.name)} is an office document. ${why} ${save_sentence(a, SAVE_LEAD, p)}"
+}
+
+// ── session::read-attachment
+
+type ReadAnswer = {
+  attachment: AttachmentMeta,
+  /// From the mime type and the extension; a text file that is not UTF-8 is `binary`.
+  kind: AttachmentKind,
+  /// The characters `[offset, offset + max_chars)` of a text file or of an office document's markdown; `null` for the other kinds and for a document without text or that could not be converted.
+  text: String??,
+  /// Where `text` starts (0 without `text`).
+  offset: Int,
+  /// The `offset` of the next window; `null` at the end of the text and without `text`.
+  next_offset: Int??,
+  /// Characters in the whole text; `null` without `text`.
+  total_chars: Int??,
+  /// Text remains after this window.
+  truncated: Bool,
+  /// Without `text`: the exact calls that read or save the file on this engine (or the worker to install) and, for a document, why it has no text. With a document's text: the embedded images it leaves out, if any.
+  how_to_read: String??,
+}
+fn windowed(a: AttachmentMeta, kind: AttachmentKind, w: Window, how: String?): ReadAnswer = {
+  attachment: a, kind, text: Some(Some(w.text)), offset: w.offset, next_offset: Some(w.next_offset), total_chars: Some(Some(w.total)),
+  truncated: w.next_offset.is_some(), how_to_read: Some(how),
+}
+fn textless(a: AttachmentMeta, kind: AttachmentKind, how: String?): ReadAnswer = {
+  attachment: a, kind, text: Some(None), offset: 0, next_offset: Some(None), total_chars: Some(None), truncated: false, how_to_read: Some(how),
+}
+
+/// One attachment by its id alone. Of a fork's copies, which are the same, the one of the session that is named.
+fn find_attachment(id: String, session: String?): AttachmentMeta? throws SessionError {
+  const owners = owners_of(id)
+  const owner = session.filter(s => owners.contains(s)) ?> { Some(s) => Some(s), None => owners.first() }
+  return owner ?> { Some(o) => attachment_meta(o, id), None => None }
+}
+
+/// Read a file attached to a chat by its attachment id (a_…; session_id optional): a text file, or an office document as markdown, as characters in windows (offset, max_chars, next_offset), and for a PDF, image or any other file `how_to_read`, the exact calls that convert it to markdown or save a copy in a temporary folder outside your working folder on this engine. Null when unknown.
+export fn read_attachment as "read-attachment"(
+  /// The attachment's id (`a_…`), from an `@attachment(id="a_…")` mention or an `<attachment id="a_…">` block.
+  attachment_id: String,
+  /// The session holding it. Optional: the id alone finds it.
+  session_id: String?,
+  /// First character of the text window (text files and office documents only). Default 0.
+  offset: Whole?,
+  /// Characters in the text window: default 20000, at most 100000.
+  max_chars: Whole?,
+  ..
+): ReadAnswer? metadata { trace_hidden: true } throws SessionError {
+  const found = find_attachment(attachment_id, session_id)
+  const a = found ?> { Some(a) => a, None => { return None } }
+  const kind = attachment_kind(a.name, a.mime)
+  if kind == PlainText {
+    const w = window_in(a, offset, max_chars)
+    return Some(w ?> { Some(w) => windowed(a, PlainText, w, None), None => textless(a, Binary, how_to_read(Binary, a, present())) })
+  }
+  if kind != Document { return Some(textless(a, kind, how_to_read(kind, a, present()))) }
+  if a.size > WHOLE { return Some(textless(a, Document, Some(unconverted(a, Some(too_large(a)), present())))) }
+  return Some(read_document(a, offset, max_chars))
+}
+type Converted = { body: { text: String?, .. }?, asset_count: Int?, .. }
+/// An office document as the markdown that `document::to-markdown` makes of it.
+fn read_document(a: AttachmentMeta, offset: Whole?, max_chars: Whole?): ReadAnswer throws SessionError {
+  const data = read_whole(a.session_id, a).base64()
+  const said: Json = call("document::to-markdown", { bytes_base64: data, file_name: a.name, max_chars: 0 }) with { timeout: 60000 } ?> {
+    Ok(v) => v
+    Err(e) => {
+      const reason = if registered("document::to-markdown") { Some(e.message) } else { None }
+      return textless(a, Document, Some(unconverted(a, reason, present())))
+    }
+  }
+  const answer = said.read<Converted>()
+  const text = answer.then(c => c.body).then(b => b.text) ?> {
+    Some(t) => t
+    None => {
+      const reason = if registered("document::to-markdown") { Some("its answer has no body.text") } else { None }
+      return textless(a, Document, Some(unconverted(a, reason, present())))
+    }
+  }
+  const note = document_note(a, text, answer.then(c => c.asset_count).or(0))
+  if text.trim() == "" { return textless(a, Document, note.map(n => "${n} ${save_sentence(a, SAVE_LEAD, present())}")) }
+  return windowed(a, Document, window_of(text, offset, max_chars), note)
+}
+
+fn attachment_for_test(name: String, mime: String, size: Int): AttachmentMeta = {
+  attachment_id: "a_1", session_id: "s_1", name, mime, size, sha256: "ab", created_at: 0,
+}
+test "what a file is, and how large" {
+  expect attachment_kind("a.PDF", "x/y") == Pdf
+  expect attachment_kind("table.csv", "text/csv") == Document
+  expect attachment_kind("logo.svg", "image/svg+xml") == PlainText
+  expect attachment_kind("photo", "image/heic") == Picture
+  expect attachment_kind(".env", "application/octet-stream") == Binary
+  expect attachment_kind("notes", "text/plain; charset=utf-8") == PlainText
+  expect human_size(512) == "512 B"
+  expect human_size(1258291) == "1.2 MB"
+  expect human_size(346112) == "338 KB"
+  expect human_size(2097152) == "2 MB"
+  expect last_char_end("aé".bytes().slice(0, 2)) == 1
+  expect last_char_end("aé".bytes()) == 3
+}
+test "the calls that save a file" {
+  const all = { pipe: true, pdf: true, shell: true }
+  const how = how_to_read(Binary, attachment_for_test("a b.zip", "application/zip", 10), all).or("")
+  expect how.contains("\"a b.zip\" is not text (application/zip). Save a copy")
+  expect how.contains("\"args\":[\"-c\",\"exec 2>&1; d=$(mktemp -d) && base64 -d > \\\"$d/$0\\\" && printf \\\"%s\\\\n\\\" \\\"$d/$0\\\"\",\"a b.zip\"]")
+  const calls = part_calls(attachment_for_test("big.bin", "x/y", 6 * 8388608)).or([])
+  expect calls.len() == 2
+  expect calls[0].contains("mkdir -p -m 700 \\\"\${0%/*}\\\"; base64 -d | dd of=\\\"$0\\\" bs=8388608 seek=$1 conv=notrunc")
+}

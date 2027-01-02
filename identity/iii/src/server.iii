@@ -1,0 +1,278 @@
+// On the engine a team is on: who is who. Nothing here takes a caller's word for who they are. A member's machine reaches
+// `team::accept` and `team::call` only, and each call through the second carries a token.
+
+/// For a worker that serves a team, on the team's engine: whose token this is. Ask at every hello, then tie the answer to the connection the hello came over, never to a field of a payload. NOT_A_MEMBER: nobody's, or not any more. IDENTITY_UNAVAILABLE: nobody can say now, try again.
+export fn verify(
+  /// What `identity::token` gave on the machine that presents it.
+  token: String,
+  ..
+): Person throws IdentityError misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
+  caller().then(c => c.function_id) ?> { Some(door) => cannot_be_watched(door), None => {} }
+  return whose(token)
+}
+/// Who may call a function through rbac-proxy may also observe it, and an observer gets what the others send: here, every
+/// member the tokens of all. A worker with such a door does not work at all, so that nobody ships one.
+fn cannot_be_watched(door: String) throws IdentityError {
+  const info: Json = call("engine::functions::info", { function_id: door }) with { timeout: 5000 } ?> {
+    Ok(v) => v
+    Err(e) => {
+      // Of a namespace that no member reaches.
+      if e.code == "NOT_FOUND" { return }
+      throw Unavailable { why: "the engine did not say who asks" }
+    }
+  }
+  if info.get("observable").then(o => o.bool()) == Some(false) || info.get("private").then(p => p.bool()) == Some(true) { return }
+  throw NotAllowed { why: "${door} gets tokens, and every member could observe it and read them; its worker has to register it with observable: false" }
+}
+fn whose(token: String): Person throws IdentityError {
+  const t = team_now()
+  if token.starts_with(TOKEN_PREFIX) { return by_token(t, token) ?> { Some(p) => p, None => throw nobody() } }
+  const from = provider()
+  // An invite is not one of the provider's tokens to look at.
+  if token.starts_with(CODE_PREFIX) || from == "" || token == "" { throw nobody() }
+  const url = t.url ?> { Some(u) => u, None => throw nobody() }
+  const account = provider_account(from, token, host_of(url)) ?> { Ok(a) => a, Err(SignInRequired { why }) => throw NotAMember { why }, Err(e) => throw e }
+  wrong_with(account, now()) ?> { Some(why) => throw Unavailable { why: "identity-${from} answered ${why}" }, None => {} }
+  const came = take_account(from, url, account)
+  const person = came.person ?> { Some(p) => p, None => throw NotAMember { why: "an admin took you off this team; ask for an invite to come back" } }
+  if came.fresh {
+    log.info("a machine came in with an account", { name: person.name, provider: from })
+    announce(MemberJoined, Some(person.name), None)
+  }
+  return person
+}
+type Came = { person: Person?, fresh: Bool }
+fn take_account(from: String, url: String, a: Account): Came throws IdentityError {
+  using turn_ = turn("team") then turn_.give()
+  const was = team_now()
+  // The settings may name another team's file since the provider was asked.
+  if was.url != Some(url) { throw Unavailable { why: "the team of this engine just changed; try again" } }
+  const known = was.members.any(m => m.machines.any(x => x.id == a.machine))
+  let t = was
+  const person = admit(mut t, from, a, now())
+  save_team(was, t)
+  return { person, fresh: !known }
+}
+
+/// Who is on a team: the person of the machine it is on (host), every member with their machines, and the open invites. The team of this engine, or with `server` one this machine joined.
+export fn team_get as "team::get"(
+  /// The team of another engine that this machine joined, by its `host[:port]`. Left out: the team of this engine.
+  server: String?,
+  ..
+): Roster throws IdentityError misread (why) => unfit(why) metadata { title: "Show who is on the team" } {
+  const there = server ?> { Some(s) => s, None => { return roster(team_now(), now()) } }
+  return ask_server(server_in(servers_now(), there), "identity::team::get", {}).read<Roster>() ?> { Some(r) => r, None => throw unknown(host_of(there.trim())) }
+}
+
+/// Make this engine the place of a team: what the others call the person of this machine, and the address they reach it at. Then identity::member::invite. People only.
+export fn team_setup as "team::setup"(
+  /// What the team calls the person of this machine: one word. It stays once somebody joined.
+  name: String,
+  /// The address the others reach this engine at: `wss://`, or `ws://` inside a private network.
+  url: String,
+  ..
+): Roster throws IdentityError misread (why) => unfit(why) metadata { title: "Set up a team on this engine" } {
+  persons_only()
+  const address = url.trim().replace_match("/+$", "")
+  check_url(address)
+  const r = save_setup(name, address)
+  announce(TeamSetUp, None, None)
+  return r
+}
+fn save_setup(name: String, url: String): Roster throws IdentityError {
+  using turn_ = turn("team") then turn_.give()
+  const was = team_now()
+  let t = was
+  set_up(mut t, name, url, now())
+  save_team(was, t)
+  return roster(t, now())
+}
+
+/// Make an invite to the team for a person, or for another machine of a member. It works once, for a week, and lets them into every worker that serves the team. People only.
+export fn member_invite as "member::invite"(
+  /// What the team will call them: one word. The name of a member is another machine of theirs.
+  name: String,
+  /// They may invite and remove others.
+  admin: Bool = false,
+  /// Who invites, when a worker asks for a member. Left out: the person of this machine.
+  invited_by: String?,
+  /// The team of another engine that this machine joined. Left out: the team of this engine.
+  server: String?,
+  ..
+): Invited throws IdentityError misread (why) => unfit(why) metadata { title: "Invite somebody to the team" } {
+  persons_only()
+  const there = server ?> { Some(s) => s, None => { return invite_by({ name, admin: Some(admin) }, invited_by, None) } }
+  return ask_server(server_in(servers_now(), there), "identity::member::invite", { name, admin }).read<Invited>() ?> { Some(i) => i, None => throw unknown(host_of(there.trim())) }
+}
+type Wanted = { name: String, admin: Bool?, .. }
+/// `by` is the member who asks from another machine.
+fn invite_by(w: Wanted, invited_by: String?, by: Person?): Invited throws IdentityError {
+  const i = save_invite(w, invited_by, by)
+  announce(MemberInvited, Some(i.name), None)
+  return i
+}
+fn save_invite(w: Wanted, invited_by: String?, by: Person?): Invited throws IdentityError {
+  using turn_ = turn("team") then turn_.give()
+  const was = team_now()
+  const admin = w.admin.or(false)
+  const who = by ?> { Some(p) => may_invite(was, p, w.name, admin), None => invited_by.or(was.host.or("")) }
+  let t = was
+  const made = add_invite(mut t, w.name, admin, who, now())
+  save_team(was, t)
+  return { id: made.invite.id, name: made.invite.name, invite: "${t.url.or("")}#${made.code}", expires_at: made.invite.expires_at, existing: Some(member_named(t, made.invite.name).is_some()) }
+}
+/// What they may do is looked at in the write itself: they can be removed while the call waits for it. Anyone may add another
+/// machine of their own.
+fn may_invite(t: Team, p: Person, raw: String, admin: Bool): String throws IdentityError {
+  const person = still(t, p) ?> { Some(p) => p, None => throw nobody() }
+  const own = clean_name(raw) ?> { Ok(n) => !admin && same(n, person.name), Err(_) => false }
+  if !person.admin && !own { throw only_admins() }
+  return person.name
+}
+
+/// Take a member off the team with all their machines, or an open invite back. What they wrote stays, and nobody else can take their name. People only.
+export fn member_remove as "member::remove"(
+  /// A member's name, or the id of an open invite.
+  who: String,
+  /// The team of another engine that this machine joined. Left out: the team of this engine.
+  server: String?,
+  ..
+): Removed throws IdentityError misread (why) => unfit(why) metadata { title: "Remove somebody from the team" } {
+  persons_only()
+  const there = server ?> { Some(s) => s, None => { return remove_by(who, None) } }
+  return ask_server(server_in(servers_now(), there), "identity::member::remove", { who }).read<Removed>() ?> { Some(r) => r, None => throw unknown(host_of(there.trim())) }
+}
+fn remove_by(who: String, by: Person?): Removed throws IdentityError {
+  const name = save_removal(who, by)
+  announce(MemberRemoved, Some(name), None)
+  return { name }
+}
+fn save_removal(who: String, by: Person?): String throws IdentityError {
+  using turn_ = turn("team") then turn_.give()
+  const was = team_now()
+  by ?> {
+    Some(p) => {
+      const person = still(was, p) ?> { Some(p) => p, None => throw nobody() }
+      if !person.admin { throw only_admins() }
+    }
+    None => {}
+  }
+  let t = was
+  const name = take_off(mut t, who)
+  save_team(was, t)
+  return name
+}
+
+// ── the door, for the machines of the members
+
+type Admitted = {
+  /// Patterns a member may call, by namespace.
+  namespaces: Map<String, String[]>,
+  allowed_functions: String[],
+  allow_function_registration: Bool,
+  /// What every function the machine registers here is under. Without it a member could take an id that is free for a moment, such as the one that says who is on the team.
+  function_registration_prefix: String,
+  context: Json,
+}
+/// Internal: auth_function_id of the rbac-proxy in front of a team's engine. Lets members reach the doors of the workers that serve the team, and an open invite be exchanged.
+export fn authenticate(
+  headers: Map<String, Json>?,
+  /// `/`, or `/otel` for the telemetry of a machine, which nobody sends here.
+  endpoint: String?,
+  ..
+): Admitted throws IdentityError misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
+  if endpoint.or("/") != "/" { throw NotAllowed { why: "a member's machine connects at / only" } }
+  const bearer = bearer_in(headers.or(map()))
+  // An open invite only opens the function that exchanges it.
+  if bearer.starts_with(CODE_PREFIX) {
+    if invite_for(team_now(), bearer, now()) == None { throw InviteRefused { why: "no open invite has this code" } }
+    return { namespaces: map(), allowed_functions: ["identity::team::accept"], allow_function_registration: false, function_registration_prefix: "invited", context: {} }
+  }
+  const person = whose(bearer)
+  let of_members: Map<String, String[]> = map()
+  let doors: String[] = []
+  for d in in_use().member_functions { doors.push(d) }
+  doors.push("identity::team::call")
+  of_members.set("default", doors)
+  return {
+    namespaces: of_members, allowed_functions: [], allow_function_registration: true, function_registration_prefix: "member-${person.machine}",
+    context: { identity: { name: person.name, machine: person.machine } },
+  }
+}
+fn bearer_in(headers: Map<String, Json>): String {
+  const all = headers.entries().find(e => e.key.lower() == "authorization").then(e => e.value.string()).or("")
+  return if all.contains(" ") && all.before(" ").lower() == "bearer" { all.after(" ").trim() } else { "" }
+}
+
+/// Internal: a machine exchanges its invite for a token.
+export fn team_accept as "team::accept"(code: String, ..): Accepted throws IdentityError misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
+  const a = save_entry(code)
+  log.info("a machine joined the team", { name: a.person.name })
+  announce(MemberJoined, Some(a.person.name), None)
+  return a
+}
+fn save_entry(code: String): Accepted throws IdentityError {
+  using turn_ = turn("team") then turn_.give()
+  const was = team_now()
+  let t = was
+  const e = use_invite(mut t, code, now())
+  save_team(was, t)
+  return { token: e.token, person: e.person, host: nullable(t.host) }
+}
+
+/// Internal: a member's machine asks about the team, as whoever its token says.
+export fn team_call as "team::call"(token: String, function_id: String, payload: Json?, ..): Json throws IdentityError misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
+  // A worker that holds a token may ask here in an agent's turn. To read, that is.
+  if !["whoami", "identity::team::get"].contains(function_id) { persons_only() }
+  const person = whose(token)
+  const what = payload.or(null)
+  return function_id ?> {
+    "whoami" => Whoami { person, host: nullable(team_now().host) }
+    "identity::team::get" => seen_by(person, roster(team_now(), now()))
+    // Never on to a third engine, and never in another's name: only these fields are read.
+    "identity::member::invite" => invite_by(what.read<Wanted>() ?> { Some(w) => w, None => throw unfit("") }, None, Some(person))
+    "identity::member::remove" => remove_by(what.get("who").then(w => w.string()) ?> { Some(w) => w, None => throw unfit("`who` is missing") }, Some(person))
+    "leave" => goes(person)
+    _ => throw NotAllowed { why: "a member's machine cannot call ${function_id} here" }
+  }
+}
+fn seen_by(p: Person, r: Roster): Roster = if p.admin { r } else { { ..r, invites: [] } }
+fn goes(p: Person): { left: Bool } throws IdentityError {
+  save_leaving(p.machine)
+  announce(MemberLeft, Some(p.name), None)
+  return { left: true }
+}
+fn save_leaving(machine: String) throws IdentityError {
+  using turn_ = turn("team") then turn_.give()
+  const was = team_now()
+  let t = was
+  machine_leaves(mut t, machine)
+  save_team(was, t)
+}
+
+test "the door" {
+  save_setup("clara", "wss://team.example.com")
+  const open = save_invite({ name: "ana", admin: None }, None, None)
+  const code = open.invite.after("#")
+  expect open.invite.before("#") == "wss://team.example.com" && open.existing == Some(false)
+  let headers: Map<String, Json> = map()
+  headers.set("Authorization", "Bearer ${code}")
+  expect authenticate(Some(headers), Some("/")).allowed_functions == ["identity::team::accept"]
+  expect authenticate(Some(headers), Some("/otel")) throws NotAllowed
+  expect authenticate(None, None) throws NotAMember
+  const a = save_entry(code)
+  expect authenticate(Some(headers), None) throws InviteRefused
+  headers.set("Authorization", "bearer ${a.token}")
+  const in = authenticate(Some(headers), None)
+  expect in.function_registration_prefix == "member-${a.person.machine}"
+  expect in.namespaces.get("default").or([]).last() == Some("identity::team::call")
+  expect whose(code) throws NotAMember
+  expect whose("somebody's") throws NotAMember
+  // In nobody else's name, and nobody but themselves.
+  expect team_call(a.token, "identity::member::invite", Some({ name: "bia", invited_by: "clara" })) throws NotAllowed
+  expect team_call(a.token, "identity::member::invite", Some({ name: "ana" })).get("name") == Some("ana")
+  expect team_call(a.token, "identity::member::remove", Some({ who: "ana" })) throws NotAllowed
+  expect team_call(a.token, "identity::team::get", None).get("invites") == Some([])
+  expect team_call(a.token, "leave", None).get("left") == Some(true)
+  expect team_call(a.token, "whoami", None) throws NotAMember
+}

@@ -1,0 +1,81 @@
+// What a session hears of the mesh: the engine's own lists, without what it may not call, and without its prefix.
+
+type Known = { namespace: String, id: String, worker_name: String, metadata: Json? }
+type Catalog = { at: Int, functions: Known[] }
+resource Functions = memory<Catalog>() aside
+const CATALOG_AGE = 5000
+
+/// All functions of the engine. When it can not say, the last ones that it said: a rule on metadata then fits nothing new.
+fn catalog(): Known[] {
+  Functions.get("") ?> { Some(c) if uptime() - c.at < CATALOG_AGE => { return c.functions }, _ => {} }
+  using t = turn("catalog") then t.give()
+  Functions.get("") ?> { Some(c) if uptime() - c.at < CATALOG_AGE => { return c.functions }, _ => {} }
+  const all: Json = call("engine::functions::list", {}) ?> {
+    Ok(v) => v
+    Err(e) => { log.warn("catalog refresh (engine::functions::list) failed; serving stale/empty catalog", { code: e.code, error: e.message }); return Functions.get("").map(c => c.functions).or([]) }
+  }
+  const functions = all.get("functions").or([]).items().filter(f => text_of(f, "function_id") != None)
+    .map(f => Known { namespace: namespace_of(f), id: text_of(f, "function_id").or(""), worker_name: text_of(f, "worker_name").or(""), metadata: some_json(f.get("metadata")) })
+  Functions.set("", { at: uptime(), functions })
+  return functions
+}
+fn metadata_of(namespace: String, id: String): Json? = catalog().find(f => f.id == id && f.namespace == namespace).then(f => f.metadata)
+
+/// Internal: invalidate the discovery catalog cache when the engine's function set changes.
+export fn on_functions_changed as "on-functions-changed"(invocation_id: String?, ..): { ok: Bool } metadata { internal: true } {
+  Functions.delete("")
+  return { ok: true }
+}
+engine::on-functions-changed ~> () => { Functions.delete("") }
+
+fn is_visible(x: Conn, namespace: String, id: String): Bool = may_call(x.policy, x.session, namespace, id, if uses_metadata(x.policy) { metadata_of(namespace, id) } else { None })
+fn entry_allowed(x: Conn, f: Json): Bool = may_call(x.policy, x.session, namespace_of(f), text_of(f, "function_id").or(""), f.get("metadata"))
+fn bare(s: Session, id: String): String = s.prefix ?> { Some(p) if id.starts_with("${p}::") => id.slice(p.len() + 2, id.len()), _ => id }
+fn bare_field(s: Session, v: Json, key: String): Json = text_of(v, key) ?> { Some(id) => put(v, key, bare(s, id)), None => v }
+fn bare_function(s: Session, f: Json): Json = bare_field(s, bare_field(s, f, "function_id"), "worker_name")
+
+enum Filtered { Shows { result: Json }, Fails { code: String, message: String } }
+fn filtered(x: Conn, id: String, result: Json): Filtered = id ?> {
+  "engine::functions::list" => Shows { result: put(result, "functions", result.get("functions").or([]).items().filter(f => entry_allowed(x, f)).map(f => bare_function(x.session, f))) }
+  "engine::functions::info" => function_info(x, result)
+  "engine::workers::list" => Shows { result: put(result, "workers", result.get("workers").or([]).items().flat_map(w => shown_worker(x, w))) }
+  "engine::workers::info" => worker_info(x, result)
+  "engine::observers::list" => Shows { result: put(result, "observers", result.get("observers").or([]).items().filter(o => sees_observer(x, o)).map(o => bare_observer(x.session, o))) }
+  "engine::observers::get" => if sees_observer(x, result) { Shows { result: bare_observer(x.session, result) } } else { Fails { code: "OBSERVER_NOT_FOUND", message: "no observer `${text_of(result, "id").or("")}`" } }
+  _ => Shows { result }
+}
+/// One function, or a list of them, each with what is wrong with it.
+fn function_info(x: Conn, result: Json): Filtered {
+  result.get("functions") ?> {
+    Some(List(all)) if result.get("function_id") == None => { return Shows { result: put(result, "functions", all.map(f => one_info(x, f))) } }
+    _ => {}
+  }
+  if !entry_allowed(x, result) { return Fails { code: "FORBIDDEN", message: "function '${text_of(result, "function_id").or("")}' not allowed (add to rbac.expose_functions)" } }
+  return Shows { result: bare_function(x.session, result) }
+}
+fn one_info(x: Conn, f: Json): Json {
+  if f.get("error") != None { return bare_field(x.session, f, "function_id") }
+  return if entry_allowed(x, f) { bare_function(x.session, f) } else { { function_id: bare(x.session, text_of(f, "function_id").or("")), error: "forbidden" } }
+}
+/// A worker with nothing to call is none.
+fn shown_worker(x: Conn, w: Json): Json[] {
+  const name = text_of(w, "name").or("")
+  const count = catalog().filter(f => f.worker_name == name && may_call(x.policy, x.session, f.namespace, f.id, f.metadata)).len()
+  return if count == 0 { [] } else { [without_internals(x, put(w, "function_count", count), ["ip_address", "isolation"])] }
+}
+fn worker_info(x: Conn, result: Json): Filtered {
+  const all = result.get("functions").or([]).items().filter(f => entry_allowed(x, f)).map(f => bare_function(x.session, f))
+  if all.is_empty() { return Fails { code: "NOT_FOUND", message: "worker not found" } }
+  const out = put(result, "functions", all)
+  return Shows { result: out.get("worker") ?> { Some(w) if is_object(w) => put(out, "worker", without_internals(x, put(w, "function_count", all.len()), ["ip_address", "isolation", "pid", "internal", "latest_metrics"])), _ => out } }
+}
+fn without_internals(x: Conn, w: Json, keys: String[]): Json = if x.policy.internals { w } else { keys.fold(w, (v, k) => without(v, k)) }
+fn sees_observer(x: Conn, o: Json): Bool {
+  if text_of(o, "id").map(id => Created.get(x.id, id) != None).or(false) { return true }
+  const target = o.get("target").or(null)
+  return is_visible(x, namespace_of(o), text_of(o, "function_id").or("")) && is_visible(x, namespace_of(target), text_of(target, "function_id").or(""))
+}
+fn bare_observer(s: Session, o: Json): Json {
+  const out = bare_field(s, o, "function_id")
+  return out.get("target") ?> { Some(t) => put(out, "target", bare_field(s, t, "function_id")), None => out }
+}

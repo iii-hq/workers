@@ -1,0 +1,144 @@
+// New letters: a connection for each folder that an account lists, on which the server says at once when one came.
+
+/// Called once per message IMAP IDLE pushes to a configured (account, folder); returns the event: { account, folder, uid, message_id, from, subject, snippet, ts }. Observe it with filters on input.account and input.folder. Only the email worker calls it. If the IMAP server lacks the IDLE capability, the account fails at startup (E610).
+export event on_new_mail as "on-new-mail"(
+  /// Configured account name.
+  account: String,
+  /// IMAP folder the message landed in.
+  folder: String,
+  /// IMAP UID of the message in `folder`.
+  uid: U32,
+  message_id: String?,
+  from: String?,
+  subject: String?,
+  /// First ~200 characters of the body.
+  snippet: String?,
+  /// RFC 3339 `Date` header, when the message carries one.
+  ts: String?,
+)
+
+/// The connections that wait, by their folder, so that they can be closed when the settings change.
+resource Waiting = memory<Connection>() aside
+/// Which accounts are watched now. A watcher of others ends.
+resource Watched = memory<String>() aside
+
+fn start() throws Failed {
+  refused(config) ?> { Some(why) => throw Failed { why: "configuration `email`: ${why}" }, None => {} }
+  Reload.set("", reload_status())
+  spawn keep_watching()
+}
+fn stop() {
+  Watched.set("", "")
+  for key in Waiting.keys() { Waiting.get(key) ?> { Some(c) => { c.close() }, None => {} } }
+}
+/// Follows the settings: other accounts get other watchers, and settings that can not be are counted.
+fn keep_watching() {
+  let seen = settings_text()
+  while true {
+    const now_ = settings_text()
+    if now_ != seen { seen = now_; note_reload() }
+    const c = settings()
+    const accounts: Json = c.accounts
+    if Watched.get("") != Some(accounts.text()) { watch_all(c, accounts.text()) }
+    sleep(1000)
+  }
+}
+fn settings_text(): String {
+  const all: Json = config
+  return all.text()
+}
+fn note_reload() {
+  const before = reload_status()
+  refused(config) ?> {
+    Some(why) => {
+      log.error("rejected configuration change; keeping previous runtime (config could not be applied)", { why })
+      Reload.set("", { last_outcome: Rejected, last_error: Some(why), rejected_reloads: before.rejected_reloads + 1 })
+    }
+    None => Reload.set("", { last_outcome: Applied, rejected_reloads: before.rejected_reloads })
+  }
+}
+fn watch_all(c: Config, of: String) {
+  Watched.set("", of)
+  for key in Waiting.keys() { Waiting.get(key) ?> { Some(w) => { w.close() }, None => {} }; Waiting.delete(key) }
+  let count = 0
+  for e in c.accounts.entries().filter(e => e.value.provider == Imap) {
+    for folder in e.value.imap.map(i => folders_of(i)).or([]) {
+      watch(e.key, folder, of) with { wait: false }
+      count += 1
+    }
+  }
+  log.info("email accounts loaded", { imap_connections: count })
+}
+fn is_watched(of: String): Bool = Watched.get("") == Some(of)
+/// Keeps one folder watched, and opens its connection again when it broke.
+fn watch(account: String, folder: String, of: String) {
+  let failures = 0
+  while true {
+    if failures > 0 { sleep(pause_after(failures)) }
+    if !is_watched(of) { return }
+    const c = settings()
+    const i = c.accounts.get(account).then(a => a.imap) ?> { Some(i) => i, None => { return } }
+    const o = open_folder(account, folder, i, connect_within(c)) ?> {
+      Ok(o) => o
+      Err(e) => {
+        log.warn("imap connect failed; will retry on reconnect event", { account, folder, attempt: failures, why: e.message })
+        failures += 1
+        continue
+      }
+    }
+    if is_watched(of) {
+      Waiting.set(place(account, folder), o.s.c)
+      wait_for_letters(o.s, account, folder) ?> { Ok(_) => {}, Err(e) => { if is_watched(of) { log.warn("imap IDLE loop exited", { account, folder, why: e.message }) } } }
+    }
+    o.s.c.close()
+    failures = 1
+  }
+}
+/// From one second up, twice as long each time, and a little by chance so that not all come at once.
+fn pause_after(failures: Int): Int = 2.pow(min(failures, 6) - 1) * 1000 + random_int(0, 249)
+
+/// The server closes what is silent for half an hour, so the question goes out again before.
+const IDLE_FOR = 1740000
+/// Waits, and tells each new letter. It ends only with its connection.
+fn wait_for_letters(s: Imap, account: String, folder: String) throws ImapError {
+  let last = next_uid(s, folder) - 1
+  while true {
+    if !is_something_new(s) { log.info("imap IDLE: 29min refresh", { account, folder }); continue }
+    const uids = uids_for(s, "UID ${last + 1}:*").filter(u => u > last).sorted()
+    for uid in uids {
+      summary_of(s, uid) ?> {
+        Ok(h) => {
+          last = max(last, uid)
+          log.info("imap IDLE: new message; dispatching email::on-new-mail", { account, folder, uid })
+          on_new_mail(account, folder, h.uid, h.message_id, h.from, h.subject, h.snippet, h.ts.map(t => t.replace("Z", "+00:00")))
+        }
+        Err(e) => log.warn("header_summary failed; skipping event for this uid", { account, folder, uid, why: e.message })
+      }
+    }
+  }
+}
+/// Waits until the server says that something happened in the folder. False when it said nothing for the whole time.
+fn is_something_new(s: Imap): Bool throws ImapError {
+  const tag = new_tag()
+  say_line(s, "${tag} IDLE")
+  while true {
+    const a = read_said(s, s.within)
+    if a.line.starts_with("+") { break }
+    if is_end(a, tag) { throw Lost { why: "the server does not wait" } }
+  }
+  const until = uptime() + IDLE_FOR
+  let is_new = false
+  while !is_new {
+    const a = read_said(s, max(until - uptime(), 0)) ?> { Ok(a) => a, Err(Quiet) => break, Err(e) => throw e }
+    // `* OK` only says that the line is still there.
+    is_new = a.line.starts_with("* ") && !a.line.upper().starts_with("* OK")
+  }
+  say_line(s, "DONE")
+  until_done(s, tag)
+  return is_new
+}
+
+test "a longer pause after each failure" {
+  expect pause_after(1) >= 1000 && pause_after(1) < 1250
+  expect pause_after(4) >= 8000 && pause_after(50) < 32250
+}

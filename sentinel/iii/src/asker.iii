@@ -1,0 +1,37 @@
+// Who asks, when it matters: a person decides, and an agent proposes. The harness marks the calls that it makes for an agent with the
+// agent's chat, in the call's metadata, which an agent can't write. One without the mark is a person's (an app, the console, the command
+// line) or a worker's.
+
+const CHAT_MARK = "__harness_session"
+/// Investigations of agents that run at once, all their chats together, and those begun within an hour.
+const AGENTS_AT_ONCE = 3
+const AGENTS_PER_HOUR = 12
+
+/// The chat of the agent whose call this is; empty when the mark names none, and None when no agent calls.
+fn asking_agent(): String? = agent_in(metadata())
+fn agent_in(m: Json?): String? = m.then(m => m.get(CHAT_MARK)).filter(s => s != null).map(s => s.string().or(""))
+/// Whoever is calling, for what silences nothing: no person is asked first.
+fn whoever(): Actor = asking_agent() ?> { Some(s) => Asked { session_id: s, by_person: false }, None => Console }
+
+/// Whether this call may take a decision that is a person's, and as whom the history has it. An agent may once the person had the say:
+/// approval-gate holds its call until they answer, so one that gets here was approved, or is one that they need not be asked about.
+fn who_decides(function_id: String, arguments: Json): Actor throws Refusal {
+  const session_id = asking_agent() ?> { Some(s) => s, None => { return Console } }
+  const gate = "approval::evaluate"
+  const there = is_there(gate) ?> { Ok(yes) => yes, Err(e) => { log.warn("could not ask approval-gate about an agent's decision", { error: e.message }); throw not_an_agents("approval-gate did not answer") } }
+  if !there { throw not_an_agents("no approval-gate runs on this engine, so nobody could be asked") }
+  const answer = ask_mesh(gate, { session_id, function_id, arguments }) ?> { Ok(a) => a, Err(e) => { log.warn("could not ask approval-gate about an agent's decision", { error: e.message }); throw not_an_agents("approval-gate did not answer") } }
+  return word_of(answer, "verdict") ?> {
+    Some("allow") => Asked { session_id, by_person: false }
+    Some("needs_approval") => Asked { session_id, by_person: true }
+    Some(_) => throw not_an_agents("this engine's rules keep it from agents")
+    None => { log.warn("could not ask approval-gate about an agent's decision", { error: "approval::evaluate: no verdict" }); throw not_an_agents("approval-gate did not answer") }
+  }
+}
+fn not_an_agents(why: String): Refusal =
+  Forbidden { why: "closing or silencing a problem is a person's decision, and ${why}. Nothing was changed: ask the person to do it in Sentinel" }
+
+test "an agent is who the harness says" {
+  expect agent_in(Some({ __harness_session: "s1" })) == Some("s1") && agent_in(Some({ __harness_session: 3 })) == Some("")
+  expect agent_in(Some({ __harness_session: null })) == None && agent_in(Some({ other: 1 })) == None && agent_in(None) == None
+}

@@ -1,0 +1,311 @@
+// The port, and the connections through it. Each has one of its own to the engine.
+
+/// For others too, and on this machine at the port that the settings say. Where that is has to be known when the worker is
+/// added, so the environment says it, and it has to say the same as the settings.
+resource Far = port(env "RBAC_PROXY_LISTEN", "0.0.0.0:49200")
+resource Near = port(setting "port", "49200")
+/// The engine that this worker was started against, and the one that the settings name.
+resource Engine = tcp(env "III_URL", "ws://127.0.0.1:49134")
+resource Named = tcp(setting "engine_url", "ws://127.0.0.1:49134")
+
+/// How long a head may take, so that nobody holds a connection by saying nothing.
+const HEAD_WITHIN = 10000
+const PIN_WITHIN = 10000
+const CLOSE_WITHIN = 2000
+
+enum DoorError {
+  NotHere "LISTEN_FAILED" { why: String } says "${why}"
+  NoEngine { why: String } says "${why}"
+}
+type Open = { l: Listener, host: String, port: Int }
+resource Door = memory<Open>() aside
+/// A connection with the engine behind it. `called`: for one that is pinned to a namespace, what the proxy called by itself
+/// when it came.
+type Relay = { path: String, worker: Socket, engine: Socket, called: String[]? }
+resource Live = memory<Relay>() aside
+/// Those that the proxy ends itself, and how.
+resource Ending = memory<Bool>() aside
+
+fn start() {
+  if args().any(a => a == "--config" || a.starts_with("--config=")) { throw Unfit { why: "this worker reads no --config file: set the entry `${entry_id()}`" } }
+  if env("RBAC_PROXY_INSTANCE").or("").trim() != "" || args().any(a => a.starts_with("--instance")) { throw Unfit { why: "this worker can not take an instance name yet, so it can not stand beside another proxy on one engine" } }
+  const p = policy_of(stored())
+  if p.named && p.engine_url != start_url() { log.warn("the stored engine_url differs from the URL this worker was started with and wins; if you did not set engine_url yourself, remove it from the configuration to follow the start URL") }
+  log.info("upstream engine from ${if p.named { "config" } else if env("III_URL").or("").trim() != "" { "III_URL" } else { "default" }} (${url_shape(p.engine_url)})")
+  warn_of(p)
+  InForce.set("", p)
+  const o = open_door(p.host, p.port)
+  Door.set("", o)
+  let_in(o.l) with { wait: false }
+  log.info("rbac-proxy ready", { host: p.host, port: o.l.port(), auth: auth_mode(p) })
+}
+fn stop() { Door.get("") ?> { Some(o) => { Door.delete(""); o.l.close() }, None => {} } }
+
+/// Opens the place that the settings ask for, and never another one.
+fn open_door(host: String, number: Int): Open throws DoorError {
+  const there = "${if host.contains(":") && !host.starts_with("[") { "[${host}]" } else { host }}:${number}"
+  const near = (host == "127.0.0.1" || host == "localhost") && Near.at == "${number}"
+  if !near && Far.at != there { throw NotHere { why: "the settings ask for ${there}, and this worker may listen on ${Far.at} and on 127.0.0.1:${Near.at}. Set RBAC_PROXY_LISTEN=${there} in its environment and add it again" } }
+  const at = if near { Near } else { Far }
+  const l = at.listen() ?> { Ok(l) => l, Err(Unreachable { address: _, why }) => throw NotHere { why: "binding ${there}: ${why}" }, Err(e) => throw NotHere { why: "binding ${there}: ${e.message}" } }
+  return { l, host, port: number }
+}
+
+type Change = { id: String, event_type: String, .. }
+configuration::on-updated ~> (e: Change) if e.event_type == "configuration:updated" => { if e.id == entry_id() { reload() } }
+/// What the event says counts for nothing: what is stored does. What does not fit leaves everything as it was.
+fn reload() {
+  using t = turn("reload") then t.give()
+  const p = next_policy() ?> { Ok(p) => p, Err(e) => { log.error("config-change: retaining previous applied config", { error: e.message }); return } }
+  warn_of(p)
+  InForce.set("", p)
+  for k in ["/", "/otel", "channel"] { Warned.delete(k) }
+  for id in Live.keys() { end_unfit(id, p) }
+}
+fn next_policy(): Policy throws Unfit | DoorError {
+  const p = policy_of(stored()?)?
+  const was = Door.get("") ?> { Some(o) => o, None => throw NotHere { why: "proxy server is shut down" } }
+  if was.host != p.host || was.port != p.port {
+    const o = open_door(p.host, p.port)?
+    Door.set("", o)
+    was.l.close()
+    let_in(o.l) with { wait: false }
+  }
+  return p
+}
+/// Ends what may not go on under this policy: an endpoint that is not served any more, and a pinned session that may hold
+/// an id which the proxy calls from now on.
+fn end_unfit(id: String, p: Policy) {
+  const r = Live.get(id) ?> { Some(r) => r, None => { return } }
+  if r.path != "/" && !is_served(p, r.path) { log.info("endpoint no longer exposed; closing its relay", { path: r.path }); end_relay(id, 1008, "endpoint no longer exposed"); return }
+  r.called ?> { Some(was) if called_ids(p).any(c => !was.contains(c)) => { log.info("a reload changed an id the proxy calls; closing the pinned session"); end_relay(id, 1012, "configuration changed") }, _ => {} }
+}
+/// The engine's side goes first: nothing more of the client reaches it. The client hears why, if it still listens.
+fn end_relay(id: String, code: Int, why: String) {
+  const r = Live.get(id) ?> { Some(r) => r, None => { return } }
+  if Ending.get(id) != None { return }
+  Ending.set(id, true)
+  r.engine.c.close()
+  end_socket(r.worker, code, why) with { wait: false }
+  close_later(r.worker.c) with { wait: false }
+}
+fn close_later(c: Connection) { sleep(CLOSE_WITHIN); c.close() }
+fn end_when_old(id: String, until: Int) {
+  while Live.get(id) != None {
+    if uptime() >= until { log.info("the session reached rbac.session_max_age_ms; closing it"); end_relay(id, 4001, "session expired"); return }
+    sleep(min(1000, until - uptime()))
+  }
+}
+
+/// Check proxy health: bound host/port, the upstream engine scheme and port, which authentication admits worker and telemetry connections (auth function, loopback grant, or none; channel sockets are checked by the engine), which endpoints are exposed, and the live downstream connection count.
+export fn status(): {
+  /// Bound public host.
+  host: String,
+  /// Bound public RBAC port.
+  port: Int,
+  /// Upstream engine scheme and port, e.g. `ws, port 49134`: the URL itself can carry a credential, so nothing else is reported.
+  engine_url: String,
+  /// Whether an `auth_function_id` is configured.
+  rbac_enabled: Bool,
+  /// The authentication in force for new worker (`/`) and telemetry (`/otel`) connections: `function` (the `auth_function_id`), `loopback` (no auth function; `loopback_auth` admits loopback peers) or `none` (every worker and telemetry connection is refused). `/ws/channels/*` sockets are not authenticated by the proxy in any mode: the engine checks their channel access keys.
+  auth: AuthMode,
+  /// The `rbac.expose_endpoints` patterns: the paths the proxy serves. Empty: every connection is refused.
+  expose_endpoints: String[],
+  /// Live downstream connections.
+  active_connections: Int,
+  /// Worker version (matches `Cargo.toml`).
+  version: String,
+} {
+  const p = in_force()
+  const o = Door.get("")
+  return { host: o.map(o => o.host).or(""), port: o.map(o => o.l.port()).or(0), engine_url: url_shape(p.engine_url), rbac_enabled: p.auth != None, auth: auth_mode(p), expose_endpoints: served(p), active_connections: Live.len(), version: VERSION }
+}
+/// Before the first policy is there nobody is let in, so this is never the empty one while the door is open.
+fn in_force(): Policy = InForce.get("") ?> { Some(p) => p, None => policy_of({ rbac: { expose_endpoints: [] } }) }
+
+// ── connections
+
+fn let_in(l: Listener) {
+  while true {
+    const c = l.accept() ?> {
+      Ok(c) => c
+      Err(e) => { if Door.get("").map(o => o.l) != Some(l) { return }; log.error("rbac-proxy accept failed", { code: e.code }); sleep(1000); continue }
+    }
+    serve_connection(c) with { wait: false }
+  }
+}
+fn serve_connection(c: Connection) {
+  using open = c then open.close()
+  while true {
+    const a = next_request(c, HEAD_WITHIN, within: HEAD_WITHIN) ?> {
+      Ok(a) => a
+      Err(e) => { if e.code == "NoRequest" || e.code == "HeadTooLarge" { refuse(c, if e.code == "HeadTooLarge" { HeadTooLarge } else { NoRequest { why: e.message } }) }; return }
+    }
+    if !serve(c, a) || !a.keep || a.length != 0 || Door.len() == 0 { return }
+  }
+}
+/// False when the connection was a socket, or is of no more use.
+fn serve(c: Connection, a: Asked): Bool {
+  const kind = endpoint_of(a.path) ?> { Some(k) => k, None => { return says(c, a, 404, "not found") } }
+  const p = in_force()
+  if !is_served(p, a.path) {
+    tell_hint(kind, a.path)
+    return says(c, a, 404, "not found")
+  }
+  if no_upgrade(a) != None { return says(c, a, 426, "this endpoint takes a WebSocket upgrade") }
+  kind ?> {
+    Worker => serve_worker(c, a, p)
+    Channel => serve_relay(c, a, upstream(p.engine_url, a.path, a.query), p, None, "engine channel dial failed")
+    Telemetry => {
+      authenticate(p, a, c.peer()) ?> {
+        Ok(_) => serve_relay(c, a, upstream(p.engine_url, a.path, None), p, if p.age == 0 { None } else { Some(uptime() + p.age) }, "engine dial failed")
+        Err(e) => { log.info("refused /otel", { code: e.code, reason: e.message }); return says(c, a, 401, "unauthorized") }
+      }
+    }
+  }
+  return false
+}
+fn says(c: Connection, a: Asked, status: Int, text: String): Bool = answer(c, a, status, [{ name: "content-type", value: "text/plain; charset=utf-8" }], text.bytes())
+/// Which rule would serve it is for the operator, and not for who asked.
+fn tell_hint(kind: Endpoint, path: String) {
+  const key = kind ?> { Worker => "/", Telemetry => "/otel", Channel => "channel" }
+  const hint = "endpoint ${path} is not exposed; add match(\"${if key == "channel" { "/ws/channels/*" } else { path }}\") to rbac.expose_endpoints to serve it"
+  if Warned.get(key) != None { log.debug("refused an unexposed endpoint", { hint }); return }
+  Warned.set(key, true)
+  log.info("refused an unexposed endpoint (logged once per endpoint kind until the next reload)", { hint })
+}
+
+/// A socket at the engine. What is wrong is told without the URL, which can hold a credential.
+fn dial(p: Policy, url: String): Socket throws DoorError {
+  const at = if !p.named { Engine } else if Named.at == p.engine_url { Named } else if Engine.at == p.engine_url { Engine } else { throw NoEngine { why: "engine_url changed: this worker reaches the new one after a restart" } }
+  const m = url.find_match(r"^(?<scheme>wss?)://([^/?#@]*@)?(?<host>[^/?#]+)(?<target>.*)$") ?> { Some(m) => m, None => throw NoEngine { why: "url" } }
+  const c = at.connect() ?> { Ok(c) => c, Err(e) => throw NoEngine { why: "io: ${e.code}" } }
+  if m.scheme == "wss" { c.secure(name_of(m.host)) ?> { Ok(_) => {}, Err(_) => { c.close(); throw NoEngine { why: "tls" } } } }
+  return ask_socket(c, m.host, if m.target.starts_with("/") { m.target } else { "/${m.target}" }, []) ?> { Ok(s) => s, Err(Broken { why }) => { c.close(); throw NoEngine { why } }, Err(e) => { c.close(); throw NoEngine { why: e.code } } }
+}
+/// A host without its port.
+fn name_of(host: String): String = if host.starts_with("[") { host.after("[").before("]") } else { host.before(":") }
+
+fn serve_worker(c: Connection, a: Asked, p: Policy) {
+  const s = open_socket(c, a) ?> { Ok(s) => s, Err(_) => { return } }
+  const session = authenticate(p, a, c.peer()) ?> {
+    Ok(x) => x
+    Err(e) => { say_json(s, { type: "error", error: { code: "AUTH_ERROR", message: e.message } }); end_socket(s, 1005, ""); return }
+  }
+  // What it was granted is as old as the answer of the auth function.
+  const since = uptime()
+  const engine = dial(p, p.engine_url) ?> { Ok(e) => e, Err(e) => { no_engine(s, p, e.message, "engine WS dial failed"); return } }
+  const x = Conn { id: session.id, worker: s, engine, session, policy: p }
+  const early = session.pin ?> {
+    Some(pin) => pinned(engine, pin) ?> { Ok(all) => all, Err(e) => { log.warn("the engine did not take the session's namespace; closing downstream", { error: e.message }); engine.c.close(); end_socket(s, 1011, "engine did not take the namespace"); return } }
+    None => []
+  }
+  Live.set(x.id, { path: a.path, worker: s, engine, called: if session.pin == None { None } else { Some(called_ids(p)) } })
+  if p.age > 0 { end_when_old(x.id, since + p.age) with { wait: false } }
+  // The settings may have changed while it came in.
+  end_unfit(x.id, in_force())
+  const up = spawn worker_speaks(x)
+  engine_speaks(x, early)
+  up.join()
+  forget(x.id, s, engine)
+  drop_books(x.id)
+}
+fn no_engine(s: Socket, p: Policy, error: String, why: String) {
+  log.warn("failed to dial the engine; closing downstream (1011)", { error, engine_url: url_shape(p.engine_url) })
+  end_socket(s, 1011, why)
+}
+fn forget(id: String, worker: Socket, engine: Socket) {
+  Live.delete(id)
+  engine.c.close()
+  // One that the proxy ends itself still hears why, and is closed then.
+  if Ending.get(id) == None { worker.c.close() }
+  Ending.delete(id)
+}
+/// Says the namespace of a session to the engine before anything of the worker reaches it, and waits for its yes. The
+/// engine keeps the first one that a connection says. What it said in the meantime is for the worker.
+fn pinned(engine: Socket, pin: String): Message[] throws DoorError {
+  const id = uuid()
+  const until = uptime() + PIN_WITHIN
+  const ask: Json = { type: "invokefunction", invocation_id: id, function_id: "engine::workers::register", data: { namespace: pin } }
+  if !say_json(engine, ask) { throw NoEngine { why: "the engine closed the connection" } }
+  let early: Message[] = []
+  while uptime() < until {
+    const m = next_message(engine, within: until - uptime()) ?> { Ok(m) => m, Err(Quiet) => break, Err(e) => throw NoEngine { why: e.message } }
+    m ?> {
+      Words { text } => {
+        const v = json_in(text).or(null)
+        if text_of(v, "type") == Some("invocationresult") && call_id(v) == Some(id) {
+          if v.get("result").then(r => r.get("success")) != Some(true) { throw NoEngine { why: v.text() } }
+          return early
+        }
+      }
+      Ended { code: _, why: _ } => throw NoEngine { why: "the engine closed the connection" }
+      _ => {}
+    }
+    early.push(m)
+  }
+  throw NoEngine { why: "no answer in 10s" }
+}
+
+/// From the worker to the engine, until one of them is done.
+fn worker_speaks(x: Conn) execution { in_order } {
+  while true {
+    const m = next_message(x.worker) ?> { Ok(m) => m, Err(_) => break }
+    if Ending.get(x.id) != None { break }
+    const ok = m ?> {
+      Words { text } => carry(x, from_worker(x, text))
+      // The engine would read bytes as a message that nobody checked.
+      Raw { data: _ } => { log.warn("dropping a binary frame from the downstream worker"); true }
+      _ => hand_on(x.engine, m)
+    }
+    if !ok { break }
+  }
+  x.engine.c.close()
+}
+fn engine_speaks(x: Conn, early: Message[]) execution { in_order } {
+  let first = early
+  while true {
+    const m = if !first.is_empty() { first.remove(0) } else { next_message(x.engine) ?> { Ok(m) => m, Err(_) => break } }
+    const ok = m ?> { Words { text } => carry(x, from_engine(x, text)), _ => hand_on(x.worker, m) }
+    if !ok { break }
+  }
+  if Ending.get(x.id) == None { x.worker.c.close() }
+}
+fn say_json(s: Socket, v: Json): Bool = say(s, v.text())
+/// False when this was the last of it.
+fn carry(x: Conn, out: Out): Bool {
+  for v in out.engine { if !say_json(x.engine, v) { return false } }
+  for v in out.worker { if !say_json(x.worker, v) { return false } }
+  if out.ends { end_relay(x.id, 1005, "") }
+  return !out.ends
+}
+/// What is no text goes on as it is. Its end is the end of this side too.
+fn hand_on(to: Socket, m: Message): Bool = m ?> {
+  Words { text } => say(to, text)
+  Raw { data } => say_raw(to, data)
+  Ping { data } => ping(to, data)
+  Pong { data } => pong(to, data)
+  Ended { code, why } => { end_socket(to, code, why); false }
+}
+
+/// A socket that goes to the engine as it is: channels, whose keys the engine checks, and telemetry.
+fn serve_relay(c: Connection, a: Asked, url: String, p: Policy, until: Int?, no: String) {
+  const s = open_socket(c, a) ?> { Ok(s) => s, Err(_) => { return } }
+  const engine = dial(p, url) ?> { Ok(e) => e, Err(e) => { no_engine(s, p, e.message, no); return } }
+  const id = uuid()
+  Live.set(id, { path: a.path, worker: s, engine, called: None })
+  until ?> { Some(u) => { end_when_old(id, u) with { wait: false } }, None => {} }
+  end_unfit(id, in_force())
+  const up = spawn pass(id, s, engine)
+  pass(id, engine, s)
+  up.join()
+  forget(id, s, engine)
+}
+fn pass(id: String, from: Socket, to: Socket) execution { in_order } {
+  while true {
+    const m = next_message(from) ?> { Ok(m) => m, Err(_) => break }
+    if Ending.get(id) != None { return }
+    if !hand_on(to, m) { break }
+  }
+  if Ending.get(id) == None { end_socket(to, 1005, "") }
+}

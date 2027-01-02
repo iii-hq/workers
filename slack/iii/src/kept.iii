@@ -1,0 +1,92 @@
+// What is kept in the `state` worker, in the scope `slack`: which session answers in which thread, what was said there since,
+// and the cards of calls that wait.
+
+const SCOPE = "slack"
+fn state_within(): Int = int(settings().timeout_ms)
+fn state_get(key: String): Json throws Failed {
+  const v: Json = call("state::get", { scope: SCOPE, key }) with { timeout: state_within() } ?> { Ok(v) => v, Err(e) => throw Failed { why: shown(e.code, e.message) } }
+  return v
+}
+fn state_set(key: String, value: Json) throws Failed {
+  const done: Json = call("state::set", { scope: SCOPE, key, value }) with { timeout: state_within() } ?> { Ok(v) => v, Err(e) => throw Failed { why: shown(e.code, e.message) } }
+}
+fn state_delete(key: String) {
+  const done: Json = call("state::delete", { scope: SCOPE, key }) with { timeout: state_within() } ?> { Ok(v) => v, Err(_) => null }
+}
+/// What is there, or None: also when it could not be read.
+fn state_found(key: String): Json? = state_get(key) ?> { Ok(v) if v != null => Some(v), _ => None }
+
+/// Where the answers of a session go. `recipient_user_id`: who spoke to the bot, without whom nothing streams into a channel.
+type Target = { team: String?, channel: String, thread_ts: String, recipient_user_id: String?, .. }
+/// Something that was said in a thread and not to the bot.
+type Aside = { user: String?, text: String, .. }
+
+fn thread_key(team: String?, channel: String, thread: String): String = "${team.or("-")}:${channel}:${thread}"
+/// It is known before the first turn, so that the first system prompt names it and every later one is the same. A message that
+/// Slack sends again lands in the same session.
+fn new_session_id(team: String?, channel: String, thread: String): String = "slack-${team.or("none")}-${channel}-${thread}"
+fn thread_session(team: String?, channel: String, thread: String): String? = state_found("thread:${thread_key(team, channel, thread)}:session").then(v => v.string())
+fn keep_session(t: Target, session_id: String) throws Failed {
+  state_set("thread:${thread_key(t.team, t.channel, t.thread_ts)}:session", session_id)
+  // `team` and the user are there as `null` too, as older versions wrote them.
+  state_set("session:${session_id}:target", { team: t.team.map(x => text_json(x)).or(null), channel: t.channel, thread_ts: t.thread_ts, recipient_user_id: t.recipient_user_id.map(x => text_json(x)).or(null) })
+}
+fn text_json(s: String): Json = s
+fn session_target(session_id: String): Target? = state_found("session:${session_id}:target").then(v => v.read<Target>())
+type Root = { session_id: String, target: Target }
+/// The thread that a session answers in. For a sub-agent's, the one of the session that it works for.
+fn root_target(session_id: String): Root? {
+  let id = session_id
+  // More than the harness nests, and an end to a loop.
+  for i in 0..64 {
+    session_target(id) ?> { Some(target) => { return Some(Root { session_id: id, target }) }, None => {} }
+    const s: Json = call("session::get", { session_id: id }) with { timeout: state_within() } ?> { Ok(v) => v, Err(_) => { return None } }
+    id = s.get("meta").then(m => m.get("metadata")).then(m => text_in(m, "parent_session_id"))?
+  }
+  return None
+}
+
+fn asides_key(team: String?, channel: String, thread: String): String = "thread:${thread_key(team, channel, thread)}:pending"
+fn asides(key: String): Aside[] = state_found(key).then(v => v.read<Aside[]>()).or([])
+fn keep_aside(team: String?, channel: String, thread: String, a: Aside, most: Int) {
+  const key = asides_key(team, channel, thread)
+  // One after the other: two messages of a thread at once would lose one.
+  using t = turn(key) then t.give()
+  const all = asides(key).concat([a])
+  const kept: Json = all.skip(max(all.len() - max(most, 1), 0)).map(x => aside_json(x))
+  state_set(key, kept) ?> { Ok(_) => {}, Err(_) => {} }
+}
+fn aside_json(a: Aside): Json = { user: a.user.map(u => text_json(u)).or(null), text: a.text }
+fn take_asides(team: String?, channel: String, thread: String): Aside[] {
+  const key = asides_key(team, channel, thread)
+  using t = turn(key) then t.give()
+  const all = asides(key)
+  if all.len() > 0 { state_delete(key) }
+  return all
+}
+
+/// A card in a thread whose call waits for somebody to decide.
+type Card = {
+  session_id: String,
+  function_call_id: String,
+  function_id: String,
+  channel: String,
+  message_ts: String,
+  namespace: String?,
+  /// The question and the arguments, to write the outcome under them.
+  head: String?,
+  detail: String?,
+  ..
+}
+fn keep_card(token: String, c: Card) throws Failed { state_set("cb:${token}", c) }
+fn card_of(token: String): Card? = state_found("cb:${token}").then(v => v.read<Card>())
+/// Forgets it, but not the card of a later hold of the same call.
+fn forget_card(token: String, c: Card) {
+  if card_of(token) ?> { Some(k) => k.message_ts == c.message_ts, None => true } { state_delete("cb:${token}") }
+}
+
+test "a thread keeps its session" {
+  expect new_session_id(Some("T1"), "C1", "1712345678.000100") == "slack-T1-C1-1712345678.000100"
+  expect new_session_id(None, "C1", "1") == "slack-none-C1-1"
+  expect thread_key(None, "C1", "1.2") == "-:C1:1.2"
+}

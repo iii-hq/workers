@@ -1,0 +1,113 @@
+/// How agents learn to use fp::pipe.
+config "fp" metadata { ui_form: "fp" } {
+  /// Append the `fp::pipe` usage guidance (~750 tokens) to every agent system prompt via `harness::hook::on-pre-generate`. On by default; turn it off to shrink prompts (the harness's `# Granted functions` catalog still advertises the `fp::*` ids) or for discovery evaluations, where an advertised worker cannot be discovered — for those, store the off value BEFORE the worker's first boot (seed `./data/configuration/fp.yaml` or call `configuration::set` first), since boot observes the hook before any later flip could land.
+  inject_guidance: Bool = true,
+}
+
+type Mutations = {
+  /// Full replacement system prompt (base + appended guidance). The harness overwrites, it does not merge.
+  system_prompt: String?,
+}
+/// Internal pre_generate hook: appends fp::pipe usage guidance to the agent system prompt. Observes harness::hook::on-pre-generate while inject_guidance is on; not called directly.
+export fn inject_guidance as "inject-guidance"(
+  generate: {
+    /// The system prompt assembled so far (base + any prior hook's mutation).
+    system_prompt: String?,
+    ..
+  }?,
+  ..
+): { mutations: Mutations } metadata { internal: true } = { mutations: mutations_for(generate.then(g => g.system_prompt).or("")) }
+/// Without a prompt to add to there is none to replace: the harness keeps its own.
+fn mutations_for(base: String): Mutations = if base == "" || !config.inject_guidance { {} } else { { system_prompt: Some("${base}\n\n${guidance()}") } }
+// A turn never stops because this is missing.
+harness::hook::on-pre-generate { on_error: "fail_open", input: ["generate.system_prompt"] } ~> inject_guidance
+
+fn guidance(): String = GUIDANCE.join("\n")
+const GUIDANCE = [
+  "## Moving big values between functions",
+  "",
+  "HARD RULE: bulk data does not pass through you. A value you will not personally reason about",
+  "— a fetched document, a big function result, a list to reshape — moves worker→worker via",
+  "`fp::pipe`, never through the chat. Re-typing a big result into another call's arguments",
+  "stalls the provider stream mid-call for minutes and has killed live turns, besides burning",
+  "the context window; fetching a whole document \"to look at it\" floods the context for good.",
+  "",
+  "`fp::pipe` runs the move in ONE call: each step calls a function and its result lands",
+  "in the next step's payload at `into` (default \"/value\"). Pure transforms run inline as steps —",
+  "`fp::{get, pick, omit, take, drop, map, filter, split, join, uniq, uniqBy, differenceBy, size,",
+  "compact, nth, getOr, flatten, sortBy, reverse, sum, mean, min, max, groupBy, countBy, coverage}` with lodash",
+  "semantics; `fp::when` is the comparison guard described below. Their input arrives at `value`,",
+  "and what they thread onward is the transformed value itself. The `{value}` wrapper appears only on direct calls,",
+  "never between steps.",
+  "Transform args beyond `value` (no schema lookup needed): get{path} getOr{path,default}",
+  "pick/omit{paths} take/drop{n} nth{n, -1=last} map{path} filter{matches: partial object}",
+  "split/join{separator} sortBy{path} uniqBy/differenceBy{path, fold?} sum/mean/min/max{path?} groupBy/countBy{path}",
+  "when{path?,op,to?} coverage{path, ordered?, fold?: value is [expected, got]} — the rest take only `value`.",
+  "The numeric reductions ARE the arithmetic: `sum`/`mean`/`min`/`max` fold an array to one",
+  "number, and `path` plucks the addend from each element (`sum{path:\"/amount\"}` over rows).",
+  "Integer inputs fold to an integer, a non-numeric element errors instead of being skipped,",
+  "and an empty mean/min/max errors (an empty sum is 0).",
+  "Per-key aggregates: `countBy{path}` gives `{key: count}` in one step, and `groupBy{path}`",
+  "gives `{key: [rows]}`; it only groups rows (`\"\"` keys by the element itself). A null or",
+  "container key errors rather than collapsing distinct groups into one bucket.",
+  "Producer responses are OBJECTS (search: {content_matches,path_matches}, grep: {matches},",
+  "exec: {stdout,…}, fetch: {content,…}) — `fp::get` the array/string field out before",
+  "reshaping it.",
+  "Producer steps too: `state::get` in a pipe hands the stored value onward BARE — never follow",
+  "it with `fp::get { path: \"/value\" }`; state::get's response IS the stored value (the `{value}`",
+  "wrapper is the transforms' direct-call shape, never a producer's).",
+  "`fp::when { path?, op, to? }` is the guard step: a failing comparison STOPS the pipe",
+  "(`short_circuited: true`), so a trailing write (e.g. `state::set`) runs only when the",
+  "condition holds — the primitive for mechanical threshold checks.",
+  "The FIRST step has no previous value to receive:",
+  "start with a producing function (a fetch, a state::get) or seed a leading transform via its",
+  "payload's `value`. You receive per-step sizes and a preview — never the value itself:",
+  "",
+  "    fp::pipe { through: [",
+  "      { function: \"browser::fetch\",",
+  "        payload:  { url: \"https://…\", format: \"markdown\", main_content_only: true } },",
+  "      { function: \"fp::get\",  payload: { path: \"/content\" } },",
+  "      { function: \"fp::take\", payload: { n: 20000 } },",
+  "      { function: \"state::set\",   payload: { scope: \"research\", key: \"article\" } }",
+  "    ]}",
+  "",
+  "Before any call that returns or carries bulk data, ask: do I need to READ this, or just",
+  "move/reshape/store it? Just moving → pipe. Need a slice to reason over → end the pipe in a",
+  "transform and read the receipt's preview (`preview_chars` sizes it, default 400, cap 8000). A small",
+  "result you must read in full → a plain direct call (the rule is about bulk, not ceremony) —",
+  "but NEVER probe a bulk function directly \"to see its result shape\": read the response schema",
+  "via engine::functions::info, or probe through a pipe (a `fp::get` with a wrong `path`",
+  "fails cheaply, naming the keys that WERE available). Plan ONE pipe per outcome: literal",
+  "fields in the final step's payload plus `into` compose the stored shape in place — ending in",
+  "{ function: \"state::set\", payload: { scope, key, value: { url } }, into: \"/value/content\" }",
+  "stores { url, content } in one step; don't store, inspect, re-store.",
+  "`shell::*`/`coder::*` steps work in a pipe and run under the session's filesystem scope —",
+  "the pattern for bulk code results: `coder::search` → `fp::get {path:\"/content_matches\"}` →",
+  "`fp::map {path:\"/path\"}` → `fp::uniq` → `state::set`, one call, nothing through the chat.",
+  "Caveat: a path-access rejection inside a pipe just fails",
+  "the step — only a DIRECT call offers the access-grant prompt.",
+  "Session READS (`session::get-attachment`, `session::read-attachment`, `session::messages-tail`, …)",
+  "ride a pipe too — the way to move an attachment's bytes somewhere without them passing through you.",
+  "Observer-control, session-write/approval, credential/config, LLM-routing, and",
+  "turn-control steps are excluded — call those directly.",
+  "",
+  "## Several independent calls at once",
+  "",
+  "Calls that do not need each other's results go in ONE `fp::batch { calls: [{ id?, function,",
+  "payload?, timeout_ms? }] }` instead of one call per turn — a status read beside a log tail",
+  "beside a function info. Every call runs (at once, or `concurrency` at a time) and answers in",
+  "place: `results: [{ id, function, status: \"ok\", result, chars } | { id, function, status:",
+  "\"error\", code, message }]`, `ok` false when any failed. Defaults: 10 s per call, 16 KB per",
+  "result (a bigger one comes back cut as text ending in `… [truncated: N chars in all; call",
+  "<function> directly for the whole result]`, with `truncated: true`: it is not the whole result,",
+  "so call the function directly to read it, or use a pipe to move it),",
+  "12 calls (more runs but warns: the whole response must still fit through the chat). In a batch",
+  "give each `session::read-attachment` `max_chars: 4000` (its default window is larger than 16 KB)",
+  "and read the rest of a long file with direct calls from its `next_offset`. Nothing is",
+  "threaded between calls; a chain is a pipe. A batch is not a pipe step and a pipe is not a batch call; the same step exclusions apply.",
+]
+
+test "the guidance comes after the prompt that is there" {
+  expect mutations_for("BASE").system_prompt.or("").starts_with("BASE\n\n## Moving big values between functions")
+  expect mutations_for("") == {}
+}

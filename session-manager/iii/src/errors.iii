@@ -1,0 +1,35 @@
+/// Why a call was refused. On the wire each has the code `invocation_failed`, and callers tell them apart by the start of the text.
+enum SessionError {
+  /// The session id is unknown.
+  NotFound "invocation_failed" { why: String } says "session/not_found: ${why}"
+  /// The entry id is unknown within the session.
+  EntryNotFound "invocation_failed" { why: String } says "session/entry_not_found: ${why}"
+  /// An explicit `parent_id` does not exist within the session.
+  ParentNotFound "invocation_failed" { why: String } says "session/parent_not_found: ${why}"
+  /// The operation only applies to `kind: "message"` entries.
+  InvalidEntryKind "invocation_failed" { why: String } says "session/invalid_entry_kind: ${why}"
+  /// `details` was supplied for a message role that has no `details`.
+  DetailsNotSupported "invocation_failed" { why: String } says "session/details_not_supported: ${why}"
+  /// `session::append-many` requires at least one message.
+  EmptyBatch "invocation_failed" { why: String } says "session/empty_batch: ${why}"
+  /// The pagination cursor is malformed or inconsistent with the request.
+  InvalidCursor "invocation_failed" { why: String } says "session/invalid_cursor: ${why}"
+  /// The request is invalid beyond what its types refuse.
+  InvalidRequest "invocation_failed" { why: String } says "session/invalid_request: ${why}"
+  /// An attachment is larger than the settings allow, or too large to be read whole.
+  AttachmentTooLarge "invocation_failed" { why: String } says "session/attachment_too_large: ${why}"
+  /// The attachment is referenced by a transcript entry and cannot be deleted on its own.
+  AttachmentInUse "invocation_failed" { why: String } says "session/attachment_in_use: ${why}"
+  /// The session has no such upload open.
+  UploadNotFound "invocation_failed" { why: String } says "session/upload_not_found: ${why}"
+  /// A chunk does not start where the upload stands; the text says where that is.
+  UploadOffsetMismatch "invocation_failed" { why: String } says "session/upload_offset_mismatch: ${why}"
+  /// The upload was finished before all of its bytes arrived.
+  UploadIncomplete "invocation_failed" { why: String } says "session/upload_incomplete: ${why}"
+  /// The bytes received are not the file the client hashed.
+  UploadChecksumMismatch "invocation_failed" { why: String } says "session/upload_checksum_mismatch: ${why}"
+  /// The session, or the worker, has as many open uploads as it takes.
+  TooManyUploads "invocation_failed" { why: String } says "session/too_many_uploads: ${why}"
+  /// A storage call failed.
+  Storage "invocation_failed" { why: String } says "session/storage: ${why}"
+}

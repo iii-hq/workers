@@ -1,0 +1,89 @@
+// A project over its days: which day each milestone starts, is due and lands. The rule is in `pace.iii`; this reads what it
+// needs from the board.
+
+/// The days of a milestone, as an answer tells them.
+type Dates = {
+  /// When it starts, epoch ms: the day it was given, else the day its first ticket started (a canceled one doesn't count), else the day after the milestone before is due.
+  start: Int,
+  /// The end of the day it is due, epoch ms; null without a date.
+  due: Int??,
+  /// The end of the day its last open ticket is done at the project's pace with the agents there are now, epoch ms; with every ticket done, of the day the last one was. Null for open tickets with no pace or in a project nothing moves in, for one without tickets, and for a completed one.
+  lands: Int??,
+  /// Days between due and landing: above 0 it is late, below 0 early. Of a completed one, the day it was completed counts.
+  off_days: Int??,
+}
+type Entry = {
+  milestone: Milestone,
+  /// Its live tickets, canceled ones too.
+  tickets: Ticket[],
+  counts: StageCounts,
+  starts: Date,
+  due: Date?,
+  lands: Date?,
+  completed: Date?,
+}
+fn dates(e: Entry, c: Calendar): Dates {
+  const ended = if e.completed != None { e.completed } else { e.lands }
+  return Dates { start: c.start_instant(e.starts), due: Some(e.due.map(d => c.end_instant(d))), lands: Some(e.lands.map(d => c.end_instant(d))), off_days: Some(e.due.then(due => ended.map(d => due.until(d)))) }
+}
+type Schedule = {
+  forecast: Forecast,
+  /// Its milestones, in order.
+  entries: Entry[],
+  /// The day that each done ticket was done.
+  done: Date[],
+  /// The agents it may have at once now; None when no rule names it.
+  limit: Int?,
+  /// What its pace is multiplied by for the landings.
+  speed: Float,
+}
+/// When a done ticket last came into a column that is done now. Another column may have been done when it was written, so its
+/// moves say it before the `done_at` that was kept then; a ticket with neither takes its last write.
+fn done_time(t: Ticket, stages: Stages): String = worked(t, stages).done.or(t.done_at.or(t.updated_at))
+fn day_done(t: Ticket, stages: Stages, c: Calendar): Date? = c.day_of(t.done_time(stages))
+fn days_done(tickets: Ticket[], stages: Stages, c: Calendar): Date[] = tickets.filter(t => stages.stage(t.status) == Stage.Done).map(t => t.day_done(stages, c)).compact()
+fn stored_day(s: String?): Date? = s.then(x => x.date())
+fn first_some(a: Date?, b: Date?): Date? = if a != None { a } else { b }
+
+/// Its given day, else the day its first ticket started, else the day after the one before, and never after it is due.
+fn start_of(m: Milestone, tickets: Ticket[], after: Date?, stages: Stages, c: Calendar): Date {
+  const first = tickets.filter(t => stages.stage(t.status) != Stage.Canceled).map(t => t.started_at.then(at => c.day_of(at))).compact().min_by(d => d.number())
+  const day = first_some(first_some(stored_day(m.start_at), first), first_some(after, c.day_of(m.created_at))).or(c.today_of())
+  return stored_day(m.target_at).map(due => min_day(day, due)).or(day)
+}
+/// `tickets` are the live ones of the project. It lands with the agents that the rules give it, or with as many as are `tried`.
+fn schedule(b: Board, project_id: String, tickets: Ticket[], s: Settings, c: Calendar, tried: Int? = None): Schedule {
+  const stages = s.stages
+  const today = c.today_of()
+  const done = days_done(tickets, stages, c)
+  let entries: Entry[] = []
+  let steps: Step[] = []
+  let waited: Set<String> = set()
+  let after: Date? = None
+  for m in b.milestones_of(project_id) {
+    const inside = tickets.filter(t => t.milestone_ids.contains(m.id))
+    const counts = stage_counts(inside, stages)
+    const completed = m.completed_at.map(at => c.day_of(at).or(today))
+    const due = stored_day(m.target_at)
+    const starts = start_of(m, inside, after, stages, c)
+    after = first_some(first_some(due, completed).map(d => d.plus_days(1)), after)
+    let first_here = 0
+    if completed == None {
+      for t in inside.filter(t => stages.stage(t.status).is_open() && !waited.has(t.id)) {
+        waited.add(t.id)
+        first_here += 1
+      }
+    }
+    steps.push(Step { due, completed, open: counts.still_open(), total: counts.total, first_here, last_done: days_done(inside, stages, c).max_by(d => d.number()) })
+    entries.push(Entry { milestone: m, tickets: inside, counts, starts, due, completed })
+  }
+  const all = stage_counts(tickets, stages)
+  const work = Work { steps, open: all.still_open(), total: all.total, moved: tickets.map(t => b.changed_at(t)).max().then(at => c.day_of(at)), done }
+  const limit = limit_of(b, s.dispatch, project_id)
+  const changes = b.projects.get(project_id).then(p => p.agents_changes).or([])
+  // The days of the pace but today, which is not over: all day long the same agents made it, whatever is changed meanwhile.
+  const first = c.start_instant(today.plus_days(1 - measured(done, today).or(WINDOW)))
+  const fast = speed(changes, limit, tried, first, c.start_instant(today))
+  const f = forecast(work, today, fast)
+  return Schedule { forecast: f, entries: entries.indexed().map(e => Entry { ..e.value, lands: f.steps[e.index] }), done, limit, speed: fast }
+}

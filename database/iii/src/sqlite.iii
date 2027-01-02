@@ -1,0 +1,119 @@
+// What this worker does with a SQLite file: its rules for a statement, and what it adds to an error so that the next
+// statement is right.
+
+const KEEP_ALL = 1000000000000
+
+fn lite_path(e: Entry): String {
+  const url = e.url.or("sqlite:${e.database.or("./data/iii.db")}")
+  return url.slice(7, url.len())
+}
+fn lite_start(path: String, journal: Bool): LiteLink throws DbError {
+  const l = lite_open(path, if journal { WritingWithJournal } else { Writing })
+  if journal { keep_journal(l) }
+  return l
+}
+/// The file of the journal stays between two writes: a sealed run may write it and not delete it.
+fn keep_journal(l: LiteLink) throws DbError {
+  const mode = lite_run(l, "PRAGMA journal_mode", [], 1).rows.first().then(r => r.first()).then(c => c.string()).or("")
+  if mode.lower() == "delete" { lite_run(l, "PRAGMA journal_mode = PERSIST", [], 1) }
+  lite_run(l, "SELECT count(*) FROM sqlite_master", [], 1)
+}
+
+fn lite_read(l: LiteLink, journal: Bool, sql: String, params: Json[], most: Int): LiteAnswer throws DbError {
+  if has_second_statement(sql) { throw driver_error("sqlite", "MULTI_STATEMENT", "database::query runs one statement; send each statement separately") }
+  lite_run(l, "PRAGMA query_only = 1", [], 0)
+  lite_rules(l, Reading)
+  const out = lite_read_guarded(l, sql, params, most)
+  // Whatever it gave: the next one on this connection may write again.
+  lite_rules(l, if journal { WritingWithJournal } else { Writing })
+  lite_run(l, "PRAGMA query_only = 0", [], 0)
+  return out ?> { Good { answer } => answer, Bad { body } => throw Failed { body } }
+}
+enum LiteOutcome { Good { answer: LiteAnswer }, Bad { body: Json } }
+fn lite_read_guarded(l: LiteLink, sql: String, params: Json[], most: Int): LiteOutcome {
+  const plan = lite_run(l, sql, [], 0 - 1) ?> {
+    Ok(p) => p
+    Err(Failed { body }) => {
+      if words_of(body, "inner_code") == "AuthorizationForStatementDenied" { return Bad { body: body_of(refused_read(Sqlite, "this pragma changes the database or the connection — use database::execute")) } }
+      return Bad { body: with_schema_hint(l, sql, body) }
+    }
+  }
+  if !plan.reads_only { return Bad { body: body_of(driver_error("sqlite", "READ_ONLY", "database::query only runs read-only SQL; this statement writes — use database::execute")) } }
+  return lite_run(l, sql, params, most) ?> { Ok(a) => Good { answer: with_json_cells(a) }, Err(Failed { body }) => Bad { body } }
+}
+
+fn refuse_many(sql: String, why: String) throws DbError {
+  if sql.replace_match("[\\s;]+$", m => "").contains(";") { throw driver_error("sqlite", "MULTI_STATEMENT", why) }
+}
+/// A write, or a read whose rows are wanted. `as_json`: a cell of a JSON column as what it is.
+fn lite_write(l: LiteLink, sql: String, params: Json[], returning: String[], as_json: Bool): Written throws DbError {
+  const plan = lite_run(l, sql, [], 0 - 1) ?> { Ok(p) => p, Err(Failed { body }) => throw Failed { body: with_schema_hint(l, sql, body) } }
+  if returning.len() > 0 && plan.columns.len() == 0 { throw driver_error("sqlite", "RETURNING_MISMATCH", "`returning` was requested but the statement returns no rows — write the clause into the SQL itself: ... RETURNING ${returning.join(", ")}") }
+  const a = lite_run(l, sql, params, KEEP_ALL)
+  const id = if is_insert(sql) { lite_last_id(l) } else { 0 }
+  const shown = if as_json { with_json_cells(a) } else { a }
+  const gives = plan.columns.len() > 0
+  return {
+    affected_rows: if gives { a.rows.len() } else { a.changed }, last_insert_id: if id != 0 { Some("${id}") } else { None },
+    columns: if gives { a.columns } else { [] }, rows: shown.rows, elapsed_ms: 0,
+  }
+}
+/// sqlite keeps JSON as text, and the type of the column says that it is some. Only objects and lists: `1` may be a text.
+fn with_json_cells(a: LiteAnswer): LiteAnswer {
+  const which = a.columns.indexed().filter(c => ["JSON", "JSONB"].contains(c.value.type.upper())).map(c => c.index)
+  if which.len() == 0 { return a }
+  return { ..a, rows: a.rows.map(r => r.indexed().map(c => if which.contains(c.index) { whole_json(c.value) } else { c.value })) }
+}
+fn whole_json(v: Json): Json {
+  const s = v.string().or("").trim_start()
+  return if s.starts_with("{") || s.starts_with("[") { s.json().or(v) } else { v }
+}
+
+/// Whether something follows the first statement, outside of its texts and comments.
+fn has_second_statement(sql: String): Bool {
+  let ended = false
+  for p in cut_sql(sql, Sqlite, "") {
+    if p.kind == Space || p.kind == LineComment || p.kind == BlockComment { continue }
+    if p.text == ";" { ended = true } else if ended { return true }
+  }
+  return false
+}
+
+fn with_schema_hint(l: LiteLink, sql: String, body: Json): Json {
+  const message = words_of(body, "message")
+  return schema_hint(l, sql, message) ?> { Some(hint) => body.and("message", "${message}; ${hint}"), None => body }
+}
+fn schema_hint(l: LiteLink, sql: String, message: String): String? {
+  const no_column = message.find_match("^table (?<table>.+?) has no column named ")
+  if no_column != None { return columns_hint(l, no_column.map(m => m.table).or("")) }
+  if message.contains("no such column") {
+    const missing = message.after("no such column: ").words().first().or("")
+    const parts = missing.split(".")
+    const table = if parts.len() > 1 { Some(parts[parts.len() - 2]) } else { classify(sql).then(c => c.table).else_try(() => table_after_from(sql)) }
+    return columns_hint(l, table?)
+  }
+  if message.starts_with("no such table: ") {
+    const missing = message.after("no such table: ").before(" in ").trim()
+    const names = existing_tables(l)?
+    return Some(if names.len() == 0 { "`${missing}` not found and no tables exist yet" } else { "existing tables: (${names.join(", ")})" })
+  }
+  if message.contains("syntax error") && writes_in_with(sql) { return Some("SQLite does not support data-modifying CTEs (INSERT/UPDATE/DELETE inside `WITH`) — that is PostgreSQL syntax. Use one statement per call (a plain `INSERT … ON CONFLICT … RETURNING` reports what it wrote), or database::transaction for a multi-step atomic sequence") }
+  return None
+}
+fn writes_in_with(sql: String): Bool = sql.matches(r"^(?i)\s*WITH[^(]*\(\s*(INSERT|UPDATE|DELETE|REPLACE|MERGE)")
+fn columns_hint(l: LiteLink, table: String): String? {
+  const rows = lite_run(l, "SELECT name, type FROM pragma_table_info(?1)", [table], KEEP_ALL) ?> { Ok(a) => a.rows, Err(_) => { return None } }
+  const columns = rows.map(r => "${r[0].string().or("")} ${r[1].string().or("")}".trim())
+  return if columns.len() == 0 { None } else { Some("table ${table} columns: (${columns.join(", ")})") }
+}
+fn existing_tables(l: LiteLink): String[]? {
+  const rows = lite_run(l, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name", [], KEEP_ALL) ?> { Ok(a) => a.rows, Err(_) => { return None } }
+  const names = rows.map(r => r[0].string().or(""))
+  return Some(if names.len() > 20 { names.take(20).concat(["…"]) } else { names })
+}
+
+test "one statement or two" {
+  for one in ["select 1", "select 1;", "select 1 ; -- two; three", "select ';' /* ; x */", "select [a;b];;"] { expect has_second_statement(one) == false }
+  for two in ["select 1; select 2", "select 1;;drop table t"] { expect has_second_statement(two) }
+  expect writes_in_with("with x as (insert into t values (1) returning id) select * from x")
+}

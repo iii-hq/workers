@@ -1,0 +1,76 @@
+// The models: what `GET /v1/models` lists, which is only names, with what is known of them here. Windows and prices are as good
+// as known: check them at https://platform.moonshot.ai before a release.
+
+type Pricing = { input: Float, output: Float, cache_read: Float }
+type Model = {
+  id: String,
+  provider: String,
+  display_name: String,
+  context_window: Int,
+  max_output_tokens: Int,
+  supports_thinking: Bool?,
+  supports_tools: Bool,
+  supports_vision: Bool?,
+  supports_cache: Bool,
+  supports_structured_output: Bool?,
+  pricing: Pricing?,
+}
+/// What starts with `name`. What `thinks` or `sees` is None for, the rest of the name says.
+type Family = { name: String, window: Int, most: Int, thinks: Bool?, sees: Bool?, input: Float, output: Float }
+fn families(): Family[] = [
+  { name: "kimi-thinking", window: 131072, most: 32768, thinks: Some(true), sees: Some(true), input: 0.50, output: 2.50 },
+  { name: "kimi-k2", window: 262144, most: 32768, input: 0.60, output: 2.50 },
+  { name: "kimi-latest", window: 131072, most: 32768, thinks: Some(false), sees: Some(true), input: 0.60, output: 2.50 },
+  { name: "moonshot-v1-8k", window: 8192, most: 4096, thinks: Some(false), input: 0.20, output: 2.00 },
+  { name: "moonshot-v1-32k", window: 32768, most: 4096, thinks: Some(false), input: 0.40, output: 2.50 },
+  { name: "moonshot-v1-128k", window: 131072, most: 4096, thinks: Some(false), input: 0.60, output: 3.00 },
+]
+fn model_of(id: String): Model {
+  const name = id.lower()
+  const some = Model { id, provider: PROVIDER, display_name: shown_name(id), context_window: 131072, max_output_tokens: 16384, supports_tools: true, supports_cache: true }
+  const f = families().find(f => name.starts_with(f.name)) ?> { Some(f) => f, None => { return some } }
+  return {
+    ..some,
+    context_window: f.window,
+    max_output_tokens: f.most,
+    supports_thinking: Some(f.thinks.or(name.contains("thinking"))),
+    supports_vision: Some(f.sees.or(name.contains("vision"))),
+    supports_structured_output: Some(true),
+    // What comes from the cache costs a tenth.
+    pricing: Some({ input: f.input, output: f.output, cache_read: f.input * 0.1 }),
+  }
+}
+/// `moonshot-v1-128k-vision-preview` is `Moonshot v1 128K Vision`.
+fn shown_name(id: String): String = id.split("-").filter(s => s != "" && s.lower() != "preview").map(shown_part).join(" ")
+fn shown_part(part: String): String {
+  const s = part.lower()
+  if s.matches(r"^v\d") { return s }
+  return if s.matches(r"^[\d.]+k$") { s.upper() } else { "${s.take(1).upper()}${s.slice(s.take(1).len(), s.len())}" }
+}
+fn may_chat(id: String): Bool = id.lower().matches(r"^(kimi|moonshot)") && !says_one_of(id, ["embed", "rerank"])
+fn models_of(list: Json): Model[] = list.get("data").or(null).items().map(r => dig_text(r, "id")).compact().filter(may_chat).map(model_of)
+
+/// Refresh the Kimi catalog slice from GET /v1/models and reconcile it through the router; returns the model count written.
+export fn refresh_models(): { ok: Bool, count: Int } throws Refusal {
+  const r = resolve()
+  const key = r.credential ?> {
+    Some(ApiKey { key }) => key
+    Some(Oauth { access_token }) => access_token
+    // Somebody took the key away, and its models go with it.
+    None => { reconcile([]); return { ok: true, count: 0 } }
+  }
+  const said = r.api_url.map(u => u.trim()).filter(u => u != "").or(API)
+  const url = url_of(said).then(u => sibling(u, ["/chat/completions"], "models")) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "no models endpoint for the configured api_url: it must end in /chat/completions" } }
+  const models = models_at(url, key).map(models_of).or([])
+  reconcile(models)
+  return { ok: true, count: models.len() }
+}
+
+test "a name is shown as a person writes it" {
+  expect ["kimi-k2.5", "moonshot-v1-128k-vision-preview", "kimi-k2-0905-preview", "kimi-k2.7-code"].map(shown_name) == ["Kimi K2.5", "Moonshot v1 128K Vision", "Kimi K2 0905", "Kimi K2.7 Code"]
+}
+test "the list has what chats, as far as it is known" {
+  const all = models_of({ data: [{ id: "kimi-k2-thinking" }, { id: "kimi-embedding" }, { id: "gpt-4" }, { id: "kimi-k3" }] })
+  expect all.map(m => m.id) == ["kimi-k2-thinking", "kimi-k3"]
+  expect all[0].supports_thinking == Some(true) && all[0].supports_vision == Some(false) && all[1].pricing == None
+}

@@ -1,0 +1,187 @@
+// The tools. What fails is an answer with `isError`, so that the model reads it.
+
+const INTERNAL = "mcp-server::"
+const MAX_CHARS = 100000
+const MIN_CHARS = 80
+
+fn told(body: String): Json = { content: [{ type: "text", text: body }] }
+fn refused(why: String): Json = { content: [{ type: "text", text: why }], isError: true }
+fn shown(v: Json): Json = told(v ?> { Text(s) => s, _ => pretty(v, "") })
+/// As a person reads it: each field on its own line.
+fn pretty(v: Json, at: String): String throws Never = v ?> {
+  List(all) => if all.is_empty() { "[]" } else { "[\n${all.map(x => "${at}  ${pretty(x, at + "  ")}").join(",\n")}\n${at}]" }
+  Object(all) => if all.is_empty() { "{}" } else { "{\n${all.entries().map(e => "${at}  ${quoted(e.key)}: ${pretty(e.value, at + "  ")}").join(",\n")}\n${at}}" }
+  _ => v.text()
+}
+fn quoted(s: String): String {
+  const j: Json = s
+  return j.text()
+}
+/// The answer as JSON of at most `most` characters. When it is longer, the text of the result is cut so that all of it fits.
+fn bounded(result: Json, most: Int): String {
+  const whole: Json = { result: Some(result) }
+  const text = whole.text()
+  if text.char_count() <= most { return text }
+  const long = result.text()
+  const total = long.char_count()
+  let low = 0
+  let high = min(total, most)
+  while low < high {
+    const mid = (low + high + 1) / 2
+    if cut_reply(long, mid, total).char_count() <= most { low = mid } else { high = mid - 1 }
+  }
+  return cut_reply(long, low, total)
+}
+fn cut_reply(long: String, n: Int, total: Int): String {
+  const all: Json = { result: long.take(n), truncated: true, total_chars: total }
+  return all.text()
+}
+/// A text that says something, without the spaces around it.
+fn text_arg(args: Json, key: String): String? = args.get(key).then(v => v.string()).map(s => s.trim()).filter(s => s != "")
+fn is_given(args: Json, key: String): Bool = some_json(args.get(key)) != None
+
+/// What a tool answers, or None for one that is not there.
+fn call_tool(sid: String?, name: String, args: Json): Json? {
+  if !allows(name) { return None }
+  const out: Json = name ?> {
+    "iii_call" => if !settings().allow_void && args.get("void") != None { refused("the void argument is disabled on this server") } else { tool_call(args) }
+    "iii_secret_store" => tool_secret(args)
+    "iii_status" => tool_status(sid)
+    "iii_get_agent" => tool_agent(sid, args)
+    _ => sid ?> { Some(s) => session_tool(s, name, args), None => refused(NO_SESSION) }
+  }
+  return Some(out)
+}
+const NO_SESSION = "this tool needs an MCP session: initialize first and send the Mcp-Session-Id header the server returned"
+fn session_tool(sid: String, name: String, args: Json): Json = session_answer(sid, name, args) ?> { Ok(v) => shown(v), Err(e) => refused(e.message) }
+fn session_answer(sid: String, name: String, args: Json): Json throws SessionError = name ?> {
+  "iii_observe" => tool_observe(sid, args, wanted_delivery(args)?)?
+  "iii_observations_sse" => {
+    if is_given(args, "target_function_id") { throw Says { why: if allows("iii_observe") { "To run a function with each observation, use iii_observe with target_function_id" } else { "target_function_id is not supported for streaming observations" } } }
+    tool_observe(sid, args, Sse)?
+  }
+  "iii_observations_poll" => poll(sid, text_arg(args, "observer_id"), args.get("max").then(m => m.int()).filter(m => m >= 0).or(50))?
+  "iii_observers" => list_observers(sid)?
+  _ => text_arg(args, "observer_id") ?> { Some(id) => remove_observer(sid, id)?, None => throw Says { why: "observer_id is required" } }
+}
+fn wanted_delivery(args: Json): Delivery throws SessionError = some_json(args.get("target_function_id")) ?> {
+  None => Poll
+  Some(Text(t)) => Target { function_id: t }
+  Some(_) => throw Says { why: "target_function_id must be a function id (a string)" }
+}
+
+fn tool_call(args: Json): Json {
+  const id = text_arg(args, "function_id") ?> { Some(id) => id, None => { return refused("function_id is required") } }
+  if id.starts_with(INTERNAL) { return refused("`${id}`: `${INTERNAL}` functions are this bridge's internals and cannot be called through it") }
+  const payload = some_json(args.get("payload")).or(nothing())
+  if !is_object(payload) { return refused("payload must be a JSON object") }
+  const most = some_json(args.get("max_chars")) ?> { None => MAX_CHARS, Some(m) => m.int().or(0) }
+  if most < MIN_CHARS { return refused("max_chars must be a whole number of at least ${MIN_CHARS}: a truncated reply needs that much") }
+  if args.get("void") == Some(true) { return tell(id, payload) ?> { None => shown({ result: null, void: true }), Some(e) => refused(said_by(e)) } }
+  return ask(id, payload, args.get("timeout_ms").then(t => t.int()).filter(t => t >= 0).or(ASK_WITHIN)) ?> { Said { value } => told(bounded(value, most)), Refused { why } => refused(said_by(why)) }
+}
+fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
+
+/// Where the secrets worker keeps the token of who manages it, unless the environment has it.
+resource Vault = folder(env "SECRETS_DATA_DIR", "data/secrets") read
+fn tool_secret(args: Json): Json {
+  const name = args.get("name").then(n => n.string()) ?> { Some(n) => n, None => { return refused("name is required") } }
+  if !name.matches("^[A-Za-z_][A-Za-z0-9_.-]{0,127}$") { return refused("name must match ^[A-Za-z_][A-Za-z0-9_.-]{0,127}$") }
+  if name == "III_SECRETS_KEY" { return refused("name III_SECRETS_KEY is reserved") }
+  const value = args.get("value").then(v => v.string()).or("")
+  if value == "" { return refused("value is required and must be a non-empty string") }
+  const consumers = args.get("consumers").or(null).items().map(c => c.string().or("").trim())
+  if consumers.is_empty() || consumers.contains("") { return refused("consumers must list at least one worker name that may resolve the secret") }
+  const about = some_json(args.get("description"))
+  if about != None && about.then(d => d.string()) == None { return refused("description must be a string") }
+  const token = ask("secrets::status", nothing()) ?> { Said { value } => manager_token(value), Refused { why: _ } => None }
+  return ask("secrets::set", { name, value, consumers, description: about, manager_token: token }) ?> {
+    // Never the value.
+    Said { value } => { const all: Json = { ref: value.get("ref"), hint: value.get("hint"), fingerprint: value.get("fingerprint"), consumers: value.get("consumers") }; shown(all) }
+    Refused { why } if is_missing(why) => refused("the secrets worker is not running: add it with compose::add worker=secrets, then try again")
+    Refused { why } => refused(said_by(why))
+  }
+}
+/// What `secrets::status` says decides where the token is from, and no other file is ever read for it.
+fn manager_token(status: Json): String? {
+  const m = status.get("manager")?
+  const text = word_of(m, "token_source") ?> {
+    "env" => env("III_SECRETS_MANAGER_TOKEN")?
+    "file" => {
+      const path = word_of(m, "token_file")
+      const f = Vault.at("manager.token")
+      if !path.starts_with("/") || !path.ends_with("/manager.token") { return None }
+      const own = f.real() ?> { Ok(r) => r.path, Err(_) => "" }
+      if own != path && f.path != path { log.warn("the token of the secrets manager is in another folder than this worker may read", { token_file: path, may_read: f.path }); return None }
+      const size = f.info() ?> { Ok(Some(i)) => i.size, _ => { return None } }
+      if size > 4096 { return None }
+      f.read_text() ?> { Ok(t) => t, Err(_) => { return None } }
+    }
+    _ => { return None }
+  }
+  const token = text.trim()
+  return if token.len() >= 32 && !token.matches(r"\s") { Some(token) } else { None }
+}
+
+fn tool_observe(sid: String, args: Json, delivery: Delivery): Json throws SessionError {
+  if [text_arg(args, "function_id"), text_arg(args, "target_function_id")].any(f => f.or("").starts_with(INTERNAL)) { throw Says { why: "`${INTERNAL}` functions are this bridge's internals and cannot be observed or targeted through it" } }
+  args.misread<Request>() ?> { Some(why) => throw Says { why: "invalid observe arguments: ${why}" }, None => {} }
+  const r = args.read<Request>() ?> { Some(r) => r, None => throw Says { why: "invalid observe arguments" } }
+  return add_observer(sid, r, delivery)
+}
+
+fn tool_status(sid: String?): Json {
+  const s = sid.then(id => Sessions.get(id))
+  const base: Json = { server: "mcp-server", version: VERSION, session_id: Some(sid), active_profile: sid.map(id => s.then(s => s.active_profile).or("default")) }
+  const more: Json = mode() ?> {
+    Proxied { policy } => { access_control: "rbac-proxy", policy: Some(policy), warning: None }
+    Dangerous => { access_control: "disabled", policy: None, warning: Some(WITHOUT_RBAC) }
+    InterfaceOnly => { access_control: "interface-only", policy: None, warning: None }
+  }
+  return shown(more.over(base))
+}
+fn tool_agent(sid: String?, args: Json): Json {
+  const given = some_json(args.get("id"))
+  if given != None && given.then(i => i.string()) == None { return refused("id must be a profile id (a string)") }
+  const active = some_json(args.get("activate")).or(false).bool() ?> { Some(b) => b, None => { return refused("activate must be true or false") } }
+  if active && sid == None { return refused(NO_SESSION) }
+  const id = text_arg(args, "id").or("default")
+  return ask("directory::agents::get", { id }) ?> {
+    Said { value } => { if active { set_profile(sid.or(""), value.get("id").then(i => i.string()).or(id)) }; shown(value) }
+    Refused { why } => refused(said_by(why))
+  }
+}
+
+test "an answer is never longer than asked" {
+  expect bounded({ a: 1 }, 80) == "{\"result\":{\"a\":1}}"
+  const long: Json = "é\"".repeat(200)
+  const cut = bounded(long, 100)
+  expect cut.char_count() <= 100 && cut.char_count() > 95
+  const j = cut.json()?
+  expect j.get("truncated") == Some(true) && j.get("total_chars") == Some(602)
+}
+test "what the tools refuse" {
+  expect test_why(None, "iii_call", {}) == "function_id is required"
+  expect test_why(None, "iii_call", { function_id: " mcp-server::handler" }).contains("internals")
+  expect test_why(None, "iii_call", { function_id: "a::b", payload: [] }) == "payload must be a JSON object"
+  for m in [{ max: 79 }, { max: -1 }] { expect test_why(None, "iii_call", { function_id: "a::b", max_chars: m.max }).starts_with("max_chars must be") }
+  expect test_why(None, "iii_observe", { function_id: "a::b" }) == NO_SESSION
+  expect test_why(None, "iii_secret_store", { name: "1a", value: "x", consumers: ["a"] }).starts_with("name must match")
+  expect test_why(None, "iii_secret_store", { name: "III_SECRETS_KEY", value: "x", consumers: ["a"] }).contains("reserved")
+  expect test_why(None, "iii_secret_store", { name: "A", value: "x", consumers: [" "] }).starts_with("consumers must")
+  expect test_why(None, "iii_get_agent", { activate: true }) == NO_SESSION
+  expect call_tool(None, "nope", {}) == None
+  InForce.set("", Settings { ..DEFAULTS, tools: ["iii_call"], allow_void: false })
+  expect call_tool(None, "iii_status", {}) == None
+  expect test_why(None, "iii_call", { function_id: "a::b", void: false }) == "the void argument is disabled on this server"
+  expect tools_list().get("tools").then(t => t.at(0)).then(t => t.get("inputSchema")).then(s => s.get("properties")).map(p => p.get("void") == None && p.get("payload") != None) == Some(true)
+}
+test "nobody observes or targets the inside of this worker" {
+  const sid = test_session()
+  expect test_why(Some(sid), "iii_observe", { function_id: "mcp-server::handler" }).contains("internals")
+  expect test_why(Some(sid), "iii_observe", { function_id: "a::b", target_function_id: " mcp-server::observed" }).contains("internals")
+  expect test_why(Some(sid), "iii_observe", { function_id: "a::b", target_function_id: 1 }) == "target_function_id must be a function id (a string)"
+  expect test_why(Some(sid), "iii_observe", { function_id: "a::b", capture: ["inputs"] }) == "observe refused: INVALID_ARGS: unknown capture `inputs`; use input, output, error, caller, metadata"
+  expect test_why(Some(sid), "iii_observe", { function_id: "a::b", max_observations: "many" }).starts_with("invalid observe arguments")
+}
+fn test_why(sid: String?, name: String, args: Json): String = call_tool(sid, name, args).then(r => r.get("content")).then(c => c.at(0)).then(c => c.get("text")).then(t => t.string()).or("")

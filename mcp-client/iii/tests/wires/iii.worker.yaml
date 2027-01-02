@@ -1,0 +1,5 @@
+iii: v1
+name: mcp-client
+language: iii
+edition: 1
+description: The MCP client, with tests that connect to a server that is none.

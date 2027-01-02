@@ -1,0 +1,146 @@
+// The models: what `GET /v1/models` lists, which is only names, with what is known of them here.
+//
+// Check prices and limits against https://developers.openai.com/api/docs/models before a release.
+
+type Pricing = { input: Float, output: Float, cache_read: Float }
+type SpeedCard = { speed: String, description: String, pricing: Pricing? }
+type Model = {
+  id: String,
+  provider: String,
+  display_name: String?,
+  context_window: Int,
+  max_output_tokens: Int,
+  input_limit: Int?,
+  supports_thinking: Bool?,
+  supports_xhigh: Bool?,
+  supports_thinking_off: Bool?,
+  supports_tools: Bool,
+  supports_vision: Bool?,
+  supports_cache: Bool,
+  supports_structured_output: Bool?,
+  pricing: Pricing?,
+  speeds: SpeedCard[]?,
+}
+/// What is read from the cache costs a tenth, and what is written to it nothing more.
+fn price(input: Float, output: Float): Pricing = { input, output, cache_read: input * 0.1 }
+
+/// A family that is described. Without `pricing` its price depends on the length of the prompt, and one number would be wrong.
+type Family = { name: String, window: Int, xhigh: Bool?, pricing: Pricing? }
+fn long(name: String, xhigh: Bool?): Family? = Some({ name, window: 1050000, xhigh })
+fn short(name: String, xhigh: Bool, pricing: Pricing): Family? = Some({ name, window: 400000, xhigh: Some(xhigh), pricing: Some(pricing) })
+fn family(base: String): Family? = base ?> {
+  "gpt-6.3-astra" => long("GPT-6.3 Astra", Some(true))
+  "gpt-6.2-astra" => long("GPT-6.2 Astra", None)
+  "gpt-6.1-terra" => long("GPT-6.1 Terra", Some(true))
+  "gpt-6-astra" => long("GPT-6 Astra", Some(true))
+  "gpt-6.2-sol" => long("GPT-6.2 Sol", None)
+  "gpt-6.1-sol" => long("GPT-6.1 Sol", Some(true))
+  "gpt-6-sol" => long("GPT-6 Sol", Some(true))
+  "gpt-6-luna" => long("GPT-6 Luna", Some(true))
+  "gpt-5.2" => short("GPT-5.2", true, price(1.75, 14.0))
+  "gpt-5.1" => short("GPT-5.1", false, price(1.25, 10.0))
+  "gpt-5-mini" => short("GPT-5 Mini", false, price(0.25, 2.0))
+  "gpt-5-nano" => short("GPT-5 Nano", false, price(0.05, 0.40))
+  "gpt-5.6" | "gpt-5.6-sol" => long("GPT-5.6 Sol", Some(true))
+  "gpt-5.6-terra" => long("GPT-5.6 Terra", Some(true))
+  "gpt-5.6-luna" => long("GPT-5.6 Luna", Some(true))
+  _ => None
+}
+/// What is documented of the limits of the others. The rest get what every model of this kind has.
+fn limits(base: String): { window: Int, most: Int } = base ?> {
+  "gpt-5.5" | "gpt-5.5-pro" | "gpt-5.4" | "gpt-5.4-pro" => { window: 1050000, most: 128000 }
+  "gpt-5.2-pro" | "gpt-5.3-codex" | "gpt-5.4-mini" | "gpt-5.4-nano" => { window: 400000, most: 128000 }
+  _ => { window: 128000, most: 16384 }
+}
+/// Those that can run with priority.
+const FAST = [
+  "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-sol", "gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5",
+  "gpt-6.2-astra-pro", "gpt-6.2-sol-pro", "gpt-6-astra-pro", "gpt-6.1-sol-pro", "gpt-6.1-terra-pro", "gpt-6-luna-pro", "gpt-6-sol-pro", "gpt-5.6-sol-pro", "gpt-5.6-terra-pro", "gpt-5.6-luna-pro",
+  "gpt-6.3-astra-healthcare", "gpt-6.2-astra-healthcare", "gpt-6.2-sol-healthcare", "gpt-6-astra-healthcare", "gpt-6.1-sol-healthcare",
+  "gpt-5.2", "gpt-5.3-codex", "gpt-5.1", "gpt-5-mini",
+]
+fn has_fast(model: String): Bool = FAST.contains(base_of(model))
+/// What one of them costs then, where it is one number.
+fn fast_pricing(base: String): Pricing? = base ?> {
+  "gpt-5.2" | "gpt-5.3-codex" => Some(price(3.50, 28.0))
+  "gpt-5.1" => Some(price(2.50, 20.0))
+  "gpt-5-mini" => Some(price(0.45, 3.60))
+  _ => None
+}
+fn fast_card(base: String): Rates? = fast_pricing(base).map(p => Rates { input: Some(p.input), output: Some(p.output), cache_read: Some(p.cache_read) })
+fn speeds_of(model: String): SpeedCard[]? = if has_fast(model) { Some([SpeedCard { speed: "fast", description: "Priority processing: faster responses at about 2x the token price", pricing: fast_pricing(base_of(model)) }]) } else { None }
+
+fn model_of(id: String): Model {
+  const healthcare = base_of(id).ends_with("-healthcare")
+  const base = base_of(id).replace_match(r"-healthcare$", "")
+  const f = family(base) ?> {
+    Some(f) => f
+    None => {
+      const l = limits(base)
+      return { id, provider: PROVIDER, context_window: l.window, max_output_tokens: l.most, supports_tools: true, supports_cache: true, speeds: speeds_of(id) }
+    }
+  }
+  return {
+    id,
+    provider: PROVIDER,
+    display_name: Some(if healthcare { "${f.name} (Healthcare)" } else { f.name }),
+    context_window: f.window,
+    max_output_tokens: 128000,
+    input_limit: if ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"].contains(base) { Some(922000) } else { None },
+    supports_thinking: Some(true),
+    supports_xhigh: f.xhigh,
+    supports_thinking_off: Some(efforts_of(id).contains("none")),
+    supports_tools: true,
+    supports_vision: Some(true),
+    supports_cache: true,
+    supports_structured_output: Some(true),
+    pricing: if healthcare { None } else { f.pricing },
+    speeds: speeds_of(id),
+  }
+}
+
+/// What the name of a model has that does not chat.
+const OTHER_KINDS = ["embed", "whisper", "tts", "audio", "dall-e", "image", "moderation", "realtime", "gpt-live", "transcribe", "search", "babbage", "davinci", "ada", "curie"]
+fn may_chat(id: String): Bool = !says_one_of(id, OTHER_KINDS)
+fn is_current(id: String): Bool = id.lower().matches(r"^(gpt-|chatgpt|o\d)") && !starts_like(base_of(id).lower(), ["gpt-3", "gpt-4", "chatgpt", "o1", "o3", "o4"])
+/// The models that chat, of this generation. Other servers that speak the same have names of their own: when none looks like
+/// OpenAI's, all count. Where a model is there without a day too, the ones with a day go.
+fn models_of(list: Json): Model[] {
+  const all = list.get("data").or(null).items().map(r => dig_text(r, "id")).compact()
+  const own = all.filter(id => is_current(id) && may_chat(id))
+  const ids = if own.is_empty() { all.filter(may_chat) } else { own }
+  return ids.filter(id => base_of(id) == id || !ids.contains(base_of(id))).map(model_of)
+}
+
+/// Refresh the OpenAI catalog slice from GET /v1/models and reconcile it through the router; returns the model count written.
+export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
+  const a = access(resolve(), None) ?> {
+    Ok(a) => a
+    // Somebody took the key away, and its models go with it.
+    Err(NotConfigured) => { reconcile([]); return { ok: true, count: 0 } }
+    Err(e) => throw UpstreamUnavailable { why: NO_LIST }
+  }
+  const url = sibling(a.url, ["/chat/completions", "/responses"], "models") ?> { Some(u) => u, None => throw UpstreamUnavailable { why: NO_LIST } }
+  const all = models_at(url, a.secret).map(models_of).or([])
+  const models = if is_official(a.url) { all } else { all.map(m => Model { ..m, speeds: None }) }
+  reconcile(models)
+  return { ok: true, count: models.len() }
+}
+const NO_LIST = "no models endpoint for the configured api_url: it must end in /responses or /chat/completions"
+
+fn listed(ids: String[]): String[] {
+  const data: Json = { data: ids.map(id => ({ id })) }
+  return models_of(data).map(m => m.id)
+}
+test "the list has what chats, once, and of this generation" {
+  expect listed(["gpt-5.1", "gpt-5.1-2025-11-13", "gpt-5.2-2026-01-01", "gpt-4o", "o3", "text-embedding-3-small", "gpt-live-1", "gpt-image-2.5-flare"]) == ["gpt-5.1", "gpt-5.2-2026-01-01"]
+  // A server of somebody's own has names of its own.
+  expect listed(["qwen3-8b", "nomic-embed-text"]) == ["qwen3-8b"]
+}
+test "a model is described as far as it is known" {
+  const m = model_of("gpt-5.1-2025-11-13")
+  expect m.display_name == Some("GPT-5.1") && m.pricing?.input == 1.25 && m.supports_thinking_off == Some(true)
+  const h = model_of("gpt-6.2-sol-healthcare")
+  expect h.display_name == Some("GPT-6.2 Sol (Healthcare)") && h.input_limit == Some(922000) && h.speeds != None
+  expect model_of("qwen3-8b").context_window == 128000
+}

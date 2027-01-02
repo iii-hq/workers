@@ -1,0 +1,150 @@
+// Which functions and endpoints are for whom. These are the engine's own rules, in the same order: forbidden, a grant for the
+// namespace, allowed, what every worker needs, `expose_functions`, and no.
+
+/// `pattern` or `metadata`. `namespace`: None is `default`.
+type Filter = { pattern: String?, metadata: Map<String, Json>, namespace: String? }
+
+const DEFAULT = "default"
+const INFRASTRUCTURE = ["engine::channels::create", "engine::workers::register", "engine::log::info", "engine::log::warn", "engine::log::error", "engine::log::debug", "engine::log::trace", "engine::baggage::get", "engine::baggage::set", "engine::baggage::get_all"]
+
+/// `*` is any run of characters. Without one it is the text itself.
+fn fits(pattern: String, value: String): Bool {
+  if pattern == "*" { return true }
+  const parts = pattern.split("*")
+  if parts.len() == 1 { return pattern == value }
+  if !value.starts_with(parts[0]) || !value.ends_with(parts[parts.len() - 1]) { return false }
+  let rest = value
+  for part in parts.filter(p => p != "") {
+    if !rest.contains(part) { return false }
+    rest = rest.after(part)
+  }
+  return true
+}
+/// What is in `match("..")`, or `match('..')`.
+fn matched(s: String): String? {
+  const t = s.trim()
+  for q in ["\"", "'"] {
+    const start = "match(${q}"
+    if t.starts_with(start) && t.ends_with("${q})") && t.len() >= start.len() + 2 { return Some(t.slice(start.len(), t.len() - 2)) }
+  }
+  return None
+}
+fn filter_in(v: Json): Filter throws Unfit {
+  v.string() ?> {
+    Some(s) => { return { pattern: Some(matched(s) ?> { Some(p) => p, None => throw Unfit { why: "rbac.expose_functions: expected match(\"pattern\"), got: ${s} — exact ids need it too: match(\"${s}\")" } }), metadata: map(), namespace: None } }
+    None => {}
+  }
+  const fields = v ?> { Object(all) => all, _ => throw Unfit { why: "rbac.expose_functions: expected a match(\"pattern\") string or a map with a 'match' or 'metadata' key" } }
+  for k in fields.keys() { if !["match", "metadata", "namespace"].contains(k) { throw Unfit { why: "unknown key '${k}' in expose_functions filter; expected 'match', 'metadata', or 'namespace'" } } }
+  const pattern = text_in(v, "match")?
+  const namespace = text_in(v, "namespace")?
+  const metadata = v.get("metadata") ?> { Some(Object(all)) => all, None => map(), _ => throw Unfit { why: "rbac.expose_functions: 'metadata' is a map" } }
+  if pattern != None && !metadata.is_empty() { throw Unfit { why: "a filter has either a 'match' or a 'metadata' key, not both" } }
+  if pattern == None && metadata.is_empty() { throw Unfit { why: "expected a 'match' or 'metadata' key with filter conditions" } }
+  return { pattern, metadata, namespace }
+}
+fn text_in(v: Json, key: String): String? throws Unfit = v.get(key) ?> { Some(Text(s)) => Some(s), None => None, _ => throw Unfit { why: "the '${key}' of a rule is a string" } }
+/// The rule as somebody writes it.
+fn filter_out(f: Filter): Json {
+  if f.pattern != None && f.namespace == None { return "match(\"${f.pattern.or("")}\")" }
+  const what: Json = f.pattern ?> { Some(p) => { match: p }, None => { metadata: f.metadata.map_values(v => shown_value(v)) } }
+  return f.namespace ?> { Some(n) => put(what, "namespace", n), None => what }
+}
+fn shown_value(v: Json): Json = v.string().then(s => matched(s)) ?> { Some(p) => "match(\"${p}\")", None => v }
+fn takes_function(f: Filter, namespace: String, id: String, metadata: Json?): Bool {
+  if f.namespace.or(DEFAULT) != namespace { return false }
+  f.pattern ?> { Some(p) => { return fits(p, id) }, None => {} }
+  const has = metadata ?> { Some(Object(all)) => all, _ => { return false } }
+  return f.metadata.entries().all(want => has.get(want.key) ?> { Some(v) => takes_value(want.value, v), None => false })
+}
+fn takes_value(want: Json, v: Json): Bool = want.string().then(s => matched(s)) ?> { Some(p) => v.string().map(s => fits(p, s)).or(false), None => v == want }
+fn endpoint_in(v: Json): String throws Unfit {
+  const p = v ?> {
+    Text(s) => matched(s) ?> { Some(p) => p, None => throw Unfit { why: "rbac.expose_endpoints: expected match(\"pattern\"), got: ${s}; write match(\"${s}\")" } }
+    Object(all) => {
+      for k in all.keys() { if k != "match" { throw Unfit { why: "unknown key '${k}' in an expose_endpoints rule; expected 'match'" } } }
+      text_in(v, "match")? ?> { Some(p) => p, None => throw Unfit { why: "an expose_endpoints rule needs 'match'" } }
+    }
+    _ => throw Unfit { why: "rbac.expose_endpoints: expected a match(\"/path\") string or a map with a 'match' key" }
+  }
+  if p != "*" && !p.starts_with("/") { throw Unfit { why: "an expose_endpoints pattern is a path starting with '/' (or *), got: \"${p}\"" } }
+  return p
+}
+
+/// What a session may do, as its authentication said.
+type Session = {
+  id: String,
+  namespaces: Map<String, String[]>,
+  allowed_functions: String[],
+  forbidden_functions: String[],
+  allow_function_registration: Bool,
+  context: Json,
+  prefix: String?,
+  worker_names: String[],
+  /// The one namespace in which it registers. It is never with a prefix.
+  pin: String?,
+}
+fn may_call(p: Policy, s: Session, namespace: String, id: String, metadata: Json?): Bool {
+  if s.forbidden_functions.contains(id) {
+    if INFRASTRUCTURE.contains(id) { log.warn("auth function forbids infrastructure function '${id}' — worker may behave unpredictably (connection setup, logging, or context propagation may be blocked)", { function_id: id }) }
+    return false
+  }
+  if s.namespaces.get(namespace).or([]).any(g => is_granted(g, id)) { return true }
+  if namespace == DEFAULT && s.allowed_functions.contains(id) { return true }
+  return INFRASTRUCTURE.contains(id) || p.functions.any(f => takes_function(f, namespace, id, metadata))
+}
+fn is_granted(grant: String, id: String): Bool {
+  const raw = matched(grant).or(grant)
+  return raw == id || raw.contains("*") && fits(raw, id)
+}
+fn uses_metadata(p: Policy): Bool = p.functions.any(f => f.pattern == None)
+fn not_allowed(s: Session, id: String): String = "function '${id}' not allowed (${if s.forbidden_functions.contains(id) { "remove from rbac.forbidden_functions" } else { "add to rbac.expose_functions" }})"
+
+enum Endpoint { Worker, Telemetry, Channel }
+/// None: no endpoint that this proxy knows, whatever the rules say.
+fn endpoint_of(path: String): Endpoint? {
+  if path == "/" { return Some(Worker) }
+  if path == "/otel" { return Some(Telemetry) }
+  const id = if path.starts_with("/ws/channels/") { path.after("/ws/channels/") } else { "" }
+  return if id == "" || id.contains("/") || id == "." || id == ".." { None } else { Some(Channel) }
+}
+fn is_served(p: Policy, path: String): Bool = served(p).any(r => fits(r, path))
+/// Where a path is at the engine: what its URL has in front of it stays, and its own query too.
+fn upstream(engine_url: String, path: String, query: String?): String {
+  const all = [engine_url.after("?"), query.or("")].filter(q => q != "")
+  return "${engine_url.before("?").trim_end_of("/")}${path}${if all.is_empty() { "" } else { "?${all.join("&")}" }}"
+}
+fn trim_end_of(s: String, last: String): String {
+  let t = s
+  while t.ends_with(last) { t = t.slice(0, t.len() - last.len()) }
+  return t
+}
+
+test "a pattern is anchored at both of its ends" {
+  expect fits("api::*", "api::x") && fits("*::public", "a::public") && fits("a*b*c", "a1b2c") && fits("*", "") && fits("a*a", "aa")
+  expect !fits("api::*", "xapi::x") && !fits("*::public", "a::public::b") && !fits("a*a", "a") && !fits("a*b*c", "a1c2b") && !fits("api", "apis") && !fits("*ab*b", "ab")
+}
+fn with_rules(all: Json): Policy = policy_of({ rbac: { expose_functions: all } })
+fn session_with(more: Json): Session throws Refused = session_in(more, "default")?
+test "the order of the rules" {
+  const p = with_rules(["match(\"api::*\")", { match: "orders::*", namespace: "orders" }, { metadata: { public: true, team: "match(\"a*\")" } }])
+  const s = session_with({ namespaces: { shop: ["svc::*", "match('x::y')"] }, allowed_functions: ["own::f"], forbidden_functions: ["api::bad", "engine::log::info"] })?
+  expect may_call(p, s, "default", "api::x", None) && !may_call(p, s, "default", "api::bad", None) && !may_call(p, s, "orders", "api::x", None)
+  expect may_call(p, s, "orders", "orders::x", None) && !may_call(p, s, "default", "orders::x", None)
+  expect may_call(p, s, "shop", "svc::z", None) && may_call(p, s, "shop", "x::y", None) && !may_call(p, s, "default", "svc::z", None)
+  expect may_call(p, s, "default", "own::f", None) && !may_call(p, s, "shop", "own::f", None)
+  expect may_call(p, s, "default", "engine::log::warn", None) && !may_call(p, s, "default", "engine::log::info", None)
+  expect may_call(p, s, "default", "q::r", Some({ public: true, team: "abc" })) && !may_call(p, s, "default", "q::r", Some({ public: true })) && !may_call(p, s, "default", "q::r", Some({ public: "true", team: "a" }))
+}
+test "a rule is shown as it is written" {
+  const all: Json[] = ["match(\"api::*\")", { match: "orders::*", namespace: "orders" }, { metadata: { public: true, team: "match(\"a*\")" } }]
+  expect all.map(r => filter_out(filter_in(r)?)) == all
+  const wrong: Json[] = ["api::*", 1, {}, { match: "a", metadata: { a: 1 } }, { match: "a", x: 1 }, { metadata: {} }]
+  for w in wrong { expect filter_in(w) throws Unfit }
+}
+test "only the three endpoints" {
+  expect endpoint_of("/") == Some(Worker) && endpoint_of("/otel") == Some(Telemetry) && endpoint_of("/ws/channels/a-1") == Some(Channel)
+  for p in ["/ws/channels/", "/ws/channels/a/b", "/ws/channels/..", "/otel/", "/otel/v2", "/admin", "", "*"] { expect endpoint_of(p) == None }
+  expect upstream("ws://e:1/base/?ns=a", "/ws/channels/x", Some("key=k")) == "ws://e:1/base/ws/channels/x?ns=a&key=k"
+  expect upstream("ws://e:1", "/otel", None) == "ws://e:1/otel"
+}

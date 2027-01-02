@@ -1,0 +1,30 @@
+// Tells who looks at the page that something about a server is another one now. What changes a lot at once is told once.
+
+enum EventKind { StateOf "state", ToolsOf "tools", ProcessOf "process", LoginOf "login", StderrOf "stderr" }
+const TOGETHER = 100
+
+/// Private: called by this worker when a server's state, tools, process, sign-in or stderr changes. Observe it to follow the MCP client page.
+export event on_servers_changed as "on-servers-changed"(server: String, kind: EventKind) metadata { internal: true }
+
+/// What was told a moment ago, and whether it came again since.
+resource Told = memory<Bool>() aside
+fn emit(server: String, kind: EventKind) {
+  const key = "${kind_word(kind)} ${server}"
+  if Told.get(key) != None { Told.set(key, true); return }
+  Told.set(key, false)
+  tell_now(server, kind)
+  tell_rest(key, server, kind) with { wait: false }
+}
+fn tell_rest(key: String, server: String, kind: EventKind) {
+  while true {
+    pause(TOGETHER)
+    if Told.get(key) != Some(true) { Told.delete(key); return }
+    Told.set(key, false)
+    tell_now(server, kind)
+  }
+}
+fn tell_now(server: String, kind: EventKind) { if connected() { on_servers_changed(server, kind) } }
+fn kind_word(k: EventKind): String {
+  const j: Json = k
+  return j.string().or("")
+}

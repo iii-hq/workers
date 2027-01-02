@@ -1,0 +1,14 @@
+iii: v1
+name: provider-openrouter
+language: iii
+edition: 1
+functions: provider::openrouter
+license: Apache-2.0
+tags: [llm, openrouter, aggregator, chat-completions, provider]
+description: OpenRouter Chat Completions provider worker; one API key in front of every major vendor. Implements provider::openrouter::stream and provider::openrouter::refresh_models behind llm-router.
+scripts:
+  build: iiic build .
+  start: ./build/provider-openrouter
+dependencies:
+  state: "latest"
+  llm-router: "latest"

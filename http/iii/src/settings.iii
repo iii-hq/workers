@@ -1,0 +1,53 @@
+/// How the HTTP server listens and responds.
+config "HTTP" metadata { ui_form: "http" } {
+  /// TCP port the HTTP server binds to. Defaults to 3111. Use 0 to bind an OS-assigned ephemeral port (handy in tests).
+  port: PortNumber = 3111,
+  /// Highest port tried when `port` is already in use: the server binds the first free port in `port..=port_up_to`, in order. Defaults to 3999. Ignored for port 0 or when `port` is already at/above this bound.
+  port_up_to: PortNumber = 3999,
+  /// Host/interface to bind. Defaults to "0.0.0.0" (all interfaces). Supports `${VAR:default}` env expansion since it is a string field.
+  host: String = "0.0.0.0",
+  /// Optional restricted listener. Disabled when omitted/null; only routes explicitly registered with `public_webhook: true` are reachable here.
+  webhook_listener: WebhookListenerConfig?,
+  /// Per-request timeout in milliseconds; on expiry the server returns 504 Gateway Timeout. Defaults to 30000 (30s).
+  default_timeout: Whole = 30000,
+  /// CORS policy. When omitted, a permissive layer (any origin/method) is used. Set this to restrict allowed origins and methods.
+  cors: CorsConfig?,
+  /// Maximum number of in-flight requests; requests over the limit wait for a slot. Must be at least 1 — a zero-permit limit would hang every request, so the schema rejects 0 at `configuration::set` time and any 0 loaded from a file (bypassing the schema) is clamped to 1. Defaults to 1024.
+  concurrency_request_limit: AtLeastOne = 1024,
+  /// Global middleware run on every route before the handler, in ascending `priority` order. A route adds its own in its observer args (`middleware_function_ids`).
+  middleware: MiddlewareConfig[] = [],
+}
+
+type PortNumber = Int where it >= 0 && it <= 65535
+type Whole = Int where it >= 0
+type AtLeastOne = Int where it >= 1
+
+/// Binding for the opt-in-only HTTP listener. Never inherits the normal host.
+type WebhookListenerConfig = {
+  /// Loopback by default; expose only this listener through a reverse proxy.
+  host: String?,
+  /// Restricted port, separate from the normal listener (3111).
+  port: PortNumber?,
+}
+type MiddlewareConfig = {
+  /// ID of the function to invoke as middleware (e.g. `middleware::auth`).
+  function_id: String,
+  /// Lifecycle phase. Currently only "preHandler" (runs before the handler) is supported. Defaults to "preHandler".
+  phase: String?,
+  /// Execution order among global middleware; lower runs first. Defaults to 0.
+  priority: Int?,
+}
+type CorsConfig = {
+  /// Allowed CORS origins (e.g. "https://app.example.com"). Use "*" to allow any origin. An EMPTY list also allows any origin (permissive fallback) — to restrict origins, list them explicitly.
+  allowed_origins: String[]?,
+  /// Allowed CORS methods (e.g. "GET", "POST"). An EMPTY list allows any method (permissive fallback) — to restrict methods, list them explicitly.
+  allowed_methods: String[]?,
+}
+
+/// The global middleware that runs before a target, in its order.
+fn global_middleware(): String[] = config.middleware.filter(m => m.phase.or("preHandler") == "preHandler").sorted_by(m => m.priority.or(0)).map(m => m.function_id)
+
+test "the middleware in its order" {
+  with config = { ..config, middleware: [{ function_id: "c", priority: 30 }, { function_id: "a", priority: -1 }, { function_id: "x", phase: "later" }, { function_id: "b" }] }
+  expect global_middleware() == ["a", "b", "c"]
+}

@@ -1,0 +1,105 @@
+// The stem of an English word, so that `connected` is found by `connection`: the Snowball English algorithm (Porter 2).
+
+const KEPT = ["inning", "outing", "canning", "herring", "earring", "proceed", "exceed", "succeed"]
+
+/// The words of a text in small letters, as their stems.
+fn stems_in(text: String): String[] = text.lower().split_match(r"[^\p{Alphabetic}\p{N}]+").filter(w => w.len() > 1).map(w => stem(w))
+
+fn stem(word: String): String {
+  if word.char_count() < 3 { return word }
+  odd(word) ?> { Some(s) => { return s }, None => {} }
+  let w = word.replace_match(r"^y|(?<v>[aeiouy])y", m => "${m.v.or("")}Y")
+  const r1 = first_part(w)
+  const r2 = after_part(w, r1)
+  w = plural(w)
+  if KEPT.contains(w) { return w }
+  w = past(w, r1)
+  w = w.replace_match(r"(?<before>.[^aeiouy])[yY]$", m => "${m.before}i")
+  w = second(w, r1)
+  w = third(w, r1, r2)
+  w = fourth(w, r2)
+  if w.ends_with("e") && (w.len() - 1 >= r2 || w.len() - 1 >= r1 && !ends_short(w.slice(0, w.len() - 1))) {
+    w = w.slice(0, w.len() - 1)
+  } else if w.ends_with("ll") && w.len() - 1 >= r2 { w = w.slice(0, w.len() - 1) }
+  return w.replace("Y", "y")
+}
+fn odd(w: String): String? = w ?> {
+  "skis" => Some("ski")
+  "skies" => Some("sky")
+  "dying" => Some("die")
+  "lying" => Some("lie")
+  "tying" => Some("tie")
+  "idly" => Some("idl")
+  "gently" => Some("gentl")
+  "ugly" => Some("ugli")
+  "early" => Some("earli")
+  "only" => Some("onli")
+  "singly" => Some("singl")
+  "sky" | "news" | "howe" | "atlas" | "cosmos" | "bias" | "andes" => Some(w)
+  _ => None
+}
+/// Where the part after the first vowel and its consonant starts.
+fn first_part(w: String): Int = w.find_match(r"^(?:gener|commun|arsen)") ?> { Some(m) => m.end, None => after_part(w, 0) }
+fn after_part(w: String, from: Int): Int = w.slice(from, w.len()).find_match(r"^[^aeiouy]*[aeiouy]+[^aeiouy]").map(m => from + m.end).or(w.len())
+/// Whether it ends in a short syllable.
+fn ends_short(w: String): Bool = w.matches(r"[^aeiouy][aeiouy][^aeiouywxY]$|^[aeiouy][^aeiouy]$")
+
+fn plural(w: String): String {
+  if w.ends_with("sses") { return w.slice(0, w.len() - 2) }
+  if w.ends_with("ied") || w.ends_with("ies") { return w.slice(0, w.len() - if w.len() > 4 { 2 } else { 1 }) }
+  if w.ends_with("us") || w.ends_with("ss") || !w.ends_with("s") { return w }
+  return if w.matches(r"[aeiouy].+s$") { w.slice(0, w.len() - 1) } else { w }
+}
+fn past(w: String, r1: Int): String {
+  const m = w.find_match(r"(?:eedly|eed|ingly|edly|ing|ed)$") ?> { Some(m) => m, None => { return w } }
+  const before = w.slice(0, m.start)
+  if m.text.starts_with("eed") { return if m.start >= r1 { "${before}ee" } else { w } }
+  if !before.matches(r"[aeiouy]") { return w }
+  if before.matches(r"(?:at|bl|iz)$") { return "${before}e" }
+  if before.matches(r"(?:bb|dd|ff|gg|mm|nn|pp|rr|tt)$") { return before.slice(0, before.len() - 1) }
+  return if r1 >= before.len() && ends_short(before) { "${before}e" } else { before }
+}
+fn second(w: String, r1: Int): String {
+  const m = w.find_match(r"(?:ational|ization|fulness|ousness|iveness|tional|biliti|lessli|entli|ation|alism|aliti|ousli|iviti|fulli|enci|anci|abli|izer|ator|alli|bli|ogi|li)$") ?> { Some(m) => m, None => { return w } }
+  if m.start < r1 { return w }
+  const before = w.slice(0, m.start)
+  const by = m.text ?> {
+    "tional" => "tion"
+    "enci" => "ence"
+    "anci" => "ance"
+    "abli" => "able"
+    "entli" => "ent"
+    "izer" | "ization" => "ize"
+    "ational" | "ation" | "ator" => "ate"
+    "alism" | "aliti" | "alli" => "al"
+    "fulness" | "fulli" => "ful"
+    "ousli" | "ousness" => "ous"
+    "iveness" | "iviti" => "ive"
+    "biliti" | "bli" => "ble"
+    "lessli" => "less"
+    "ogi" => if before.ends_with("l") { "og" } else { "ogi" }
+    _ => if before.matches("[cdeghkmnrt]$") { "" } else { "li" }
+  }
+  return "${before}${by}"
+}
+fn third(w: String, r1: Int, r2: Int): String {
+  const m = w.find_match(r"(?:ational|tional|alize|icate|iciti|ative|ical|ness|ful)$") ?> { Some(m) => m, None => { return w } }
+  if m.start < r1 || m.text == "ative" && m.start < r2 { return w }
+  const by = m.text ?> { "ational" => "ate", "tional" => "tion", "alize" => "al", "icate" | "iciti" | "ical" => "ic", _ => "" }
+  return "${w.slice(0, m.start)}${by}"
+}
+fn fourth(w: String, r2: Int): String {
+  const m = w.find_match(r"(?:ement|ance|ence|able|ible|ment|ant|ent|ism|ate|iti|ous|ive|ize|ion|al|er|ic)$") ?> { Some(m) => m, None => { return w } }
+  if m.start < r2 || m.text == "ion" && !w.slice(0, m.start).matches("[st]$") { return w }
+  return w.slice(0, m.start)
+}
+
+test "stems" {
+  for c in [
+    { word: "connection", want: "connect" }, { word: "connected", want: "connect" }, { word: "running", want: "run" }, { word: "happy", want: "happi" }, { word: "say", want: "say" }, { word: "cry", want: "cri" },
+    { word: "generously", want: "generous" }, { word: "hopping", want: "hop" }, { word: "hoping", want: "hope" }, { word: "caresses", want: "caress" }, { word: "ties", want: "tie" }, { word: "gas", want: "gas" }, { word: "kiwis", want: "kiwi" },
+    { word: "nationalization", want: "nation" }, { word: "organization", want: "organ" }, { word: "falling", want: "fall" }, { word: "controlling", want: "control" }, { word: "consistency", want: "consist" }, { word: "agreed", want: "agre" },
+    { word: "feed", want: "feed" }, { word: "knightly", want: "knight" }, { word: "proceeding", want: "proceed" }, { word: "news", want: "news" }, { word: "replacement", want: "replac" }, { word: "adoption", want: "adopt" }, { word: "yellow", want: "yellow" }, { word: "flying", want: "fli" }, { word: "über", want: "über" },
+  ] { expect "${c.word} ${stem(c.word)}" == "${c.word} ${c.want}" }
+  expect stems_in("The Tools, and a tool-box!") == ["the", "tool", "and", "tool", "box"]
+}

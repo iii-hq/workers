@@ -1,0 +1,200 @@
+// The functions, and when a pass runs: each hour something asks whether one is due, and that is so when `interval_hours` have
+// gone by since the last clean one, which the state worker keeps. So a pass that was missed runs soon after the start.
+const HOUR = 3600000
+const REPORTS_KEPT = 30
+const AFTER_START = 45000
+const LOOK_AGAIN = 1800000
+
+type RunResult = {
+  dry_run: Bool,
+  banks: BankReport[],
+  /// Total supersedes applied across banks this pass.
+  superseded: Int,
+  /// The pass completed cleanly AND its last-run checkpoint persisted. False = the schedule will retry the pass next check.
+  checkpointed: Bool,
+}
+/// Run one consolidation pass now (all configured banks, or one bank). Deterministic near-duplicate dedup, entity-handle alias merge (a spelling variant retagged through memory::update, a near spelling only once a judge confirms it), plus the optional LLM tiers when enabled (reorder judge; semantic merge/supersede of new memories, each with a reason; promotion of a decision written with a ticket key, rewritten without the key, which moves to its entities; verify of notes against their source transcript, replacing a contradicted one), applied strictly through memory::supersede, memory::update and memory::correct; pinned memories are untouchable. dry_run plans without writing.
+export fn run(
+  /// Consolidate only this bank (must be in the configured allowlist, when one is set).
+  bank: String?,
+  /// Override the configured dry_run for this call.
+  dry_run: Bool?,
+  ..
+): RunResult throws Refused {
+  using t = turn("pass") then t.give()
+  return whole_pass(bank, dry_run)
+}
+/// Who calls this has the turn `pass`.
+fn whole_pass(bank: String?, given: Bool?): RunResult throws Refused {
+  const c = in_use()
+  const dry_run = given.or(c.dry_run)
+  if bank.map(b => !c.banks.is_empty() && !c.banks.contains(b)).or(false) { throw Refused { why: "bank `${bank.or("")}` is outside the configured allowlist" } }
+  const banks = bank ?> { Some(b) => [b], None => list_banks(c.banks) }
+  let budget: Int = c.max_supersedes_per_run
+  let calls: Int = c.max_llm_calls_per_run
+  let reports: BankReport[] = []
+  for b in banks {
+    let w = new_work(b, dry_run, c.llm_model, budget, calls)
+    clean_bank(mut w, c)
+    budget = w.budget
+    calls = max(0, calls - w.llm_calls)
+    reports.push(report_of(w))
+  }
+  const superseded = reports.map(r => r.superseded).sum()
+  // Who asks for a dry run gets the plan as the answer, and nothing is kept of it. One from the settings counts as a pass.
+  if given == Some(true) { return { dry_run, banks: reports, superseded, checkpointed: false } }
+  keep_report({ ms: now(), dry_run, banks: reports })
+  const checkpointed = checkpoint(reports)
+  log.info("consolidation pass complete", { banks: banks.len(), superseded, dry_run, checkpointed })
+  return { dry_run, banks: reports, superseded, checkpointed }
+}
+fn clean_bank(mut w: Work, c: Config) {
+  let rows = drop_duplicates(mut w)
+  // Before the judge, so that what it merges is guarded with the record as it is then.
+  if c.alias_merge_enabled { merge_aliases(mut w, mut rows) }
+  if w.dry_run {
+    if c.semantic_enabled || c.llm_assist_enabled || c.verify_enabled { w.notes.push("dry-run: optional judge and semantic tiers unevaluated; no recall, embedding, model or rule calls") }
+    if c.promote_decisions_enabled { w.notes.push("dry-run: promote tier unevaluated; ${rows.count(r => is_candidate(r))} candidate lines name a ticket key") }
+    return
+  }
+  if c.llm_assist_enabled { ask_about_order(mut w, rows, c.promote_corroboration_threshold) }
+  // These read the bank anew, so they never see what was retired before them.
+  if c.semantic_enabled { compare_meanings(mut w, c.semantic_batch, c.semantic_candidates, c.semantic_max_per_run) }
+  if c.promote_decisions_enabled { promote_lines(mut w) }
+  if c.verify_enabled { check_notes(mut w, c.verify_max_per_run) }
+}
+/// A read that fails stops the write, which would erase the older reports.
+fn keep_report(report: Json) {
+  const ring = state_get("reports") ?> { Ok(r) => r, Err(e) => { log.warn("pass reports unreadable; this report not kept", { error: e.message }); return } }
+  state_set("reports", with_report(ring.map(r => r.items()).or([]), report)) ?> { Ok(_) => {}, Err(e) => log.warn("pass report write failed", { error: e.message }) }
+}
+/// Only the newest keeps the lists with texts and ids, so thirty stay about as large as one.
+fn with_report(older: Json[], report: Json): Json[] = [report].concat(older.take(REPORTS_KEPT - 1).map(r => shortened(r)))
+fn shortened(r: Json): Json = r.get("banks") ?> { Some(List(banks)) => { banks: banks.map(b => without_lists(b)) }.over_json(r), _ => r }
+fn over_json(new: Json, old: Json): Json = new.over(old)
+fn without_lists(b: Json): Json {
+  const all: Map<String, Json> = b.read<Map<String, Json>>() ?> { Some(m) => m, None => { return b } }
+  return all.filter((k, v) => !["groups", "aliases", "semantic"].contains(k))
+}
+/// A pass with an error in a bank stays due, and so does one that could not be noted.
+fn checkpoint(reports: BankReport[]): Bool {
+  if reports.any(r => r.errors.is_some()) { log.warn("pass finished with bank errors; not checkpointed, stays due"); return false }
+  return state_set("last_run", { ms: now() }) ?> { Ok(_) => true, Err(e) => { log.warn("last-run checkpoint failed; pass stays due", { error: e.message }); return false } }
+}
+fn last_run(): Int = state_get("last_run") ?> { Ok(Some(v)) => count_at(v, "ms"), _ => 0 }
+/// A little early counts too, or a heartbeat that comes some minutes before its time would put the pass off by an hour.
+fn is_due(at: Int, last: Int, hours: Int): Bool = max(0, at - last) + min(300000, hours * HOUR / 10) >= hours * HOUR
+
+/// Check the consolidation schedule and last pass: enabled, interval, last run, due, and the reports of the last 30 passes (newest first), each with per-bank results and LLM calls, tokens and cost; only the newest lists its groups, alias pairs and semantic actions.
+export fn status(): {
+  enabled: Bool,
+  interval_hours: Int,
+  dry_run: Bool,
+  /// Milliseconds since epoch of the last completed pass; 0 = never.
+  last_run: Int,
+  /// A scheduled pass is overdue right now.
+  due: Bool,
+  /// The last 30 passes, newest first: `{ ms, dry_run, banks }`. Older passes' banks leave out `groups`, `aliases` and `semantic`.
+  reports: Json[],
+} {
+  const c = in_use()
+  const last = last_run()
+  const reports = state_get("reports") ?> { Ok(Some(r)) => r.items(), _ => [] }
+  return { enabled: c.enabled, interval_hours: c.interval_hours, dry_run: c.dry_run, last_run: last, due: c.enabled && max(0, now() - last) >= c.interval_hours * HOUR, reports }
+}
+
+/// Undo an entity-handle alias merge: every memory the merge retagged that is live, unpinned, still carries the canonical handle and does not already carry `from` gets it back through memory::update, and the pair is recorded as distinct so no pass merges it again.
+export fn alias_undo as "alias-undo"(
+  /// Bank of the merge.
+  bank: String,
+  /// The handle the merge retagged away.
+  from: String,
+  ..
+): Undone throws Refused {
+  using t = turn("pass") then t.give()
+  return undo_alias(bank, from)
+}
+
+// ── the schedule
+
+/// Internal: schedule heartbeat (observer of cron::on-tick + boot catch-up backstop). Runs a pass only when interval_hours have elapsed since the last one.
+export fn on_tick as "on-tick"(expression: String?, scheduled_time: String?, actual_time: String?, ..): {
+  /// A pass actually ran (false = not due yet or disabled).
+  ran: Bool,
+} throws Refused metadata { internal: true, trace_hidden: true } { return { ran: run_when_due() } }
+cron::on-tick { expression: "0 0 * * * *" } ~> (t: Tick) => { on_tick(t.expression, t.scheduled_time, t.actual_time) }
+type Tick = { expression: String?, scheduled_time: String?, actual_time: String?, .. }
+
+fn run_when_due(): Bool throws Refused {
+  using t = turn("pass") then t.give()
+  const c = in_use()
+  const last = last_run()
+  if !c.enabled || !is_due(now(), last, c.interval_hours) { return false }
+  log.info("scheduled consolidation pass due", { last_run_ms: last, interval_hours: c.interval_hours })
+  const r = whole_pass(None, None)
+  log.info("scheduled pass complete", { superseded: r.superseded, dry_run: r.dry_run })
+  return true
+}
+/// For a pass that was missed while this worker was away, and for a mesh without the cron worker.
+fn look_each_half_hour() {
+  sleep(AFTER_START)
+  while true {
+    run_when_due() ?> { Ok(_) => {}, Err(e) => log.warn("scheduled pass failed; retrying next check", { error: e.message }) }
+    sleep(LOOK_AGAIN)
+  }
+}
+/// Settings that do not read leave the schedule off, and a call by hand still works.
+fn start() {
+  read_settings() ?> { Ok(_) => {}, Err(e) => log.warn("failed to load configuration; registering inert (schedule disabled)", { error: e.message }) }
+  spawn look_each_half_hour()
+}
+
+// ── over HTTP
+
+type Asked = { path: String, body: Json?, .. }
+type RunBody = { bank: String?, dry_run: Bool?, .. }
+type UndoBody = { bank: String, from: String, .. }
+/// Internal: target of the memory-consolidate REST routes, the http::on-request observers with args { method: POST, path: /memory-consolidate/run | /memory-consolidate/status | /memory-consolidate/alias-undo }. Receives the HttpRequest, runs the function the route's path names with the request's JSON body, and returns the HttpResponse { status_code, body }: 200 with the function's result, or 400/404/500 with { error }.
+export fn rest(
+  /// The matched route's path: `/memory-consolidate/run`, `/memory-consolidate/status` or `/memory-consolidate/alias-undo`.
+  path: String,
+  /// The request body parsed as JSON; `null` when it is empty or not JSON.
+  body: Json?,
+  ..
+): { status_code: Int, body: Json } metadata { internal: true } {
+  const empty: Json = {}
+  const given = body.filter(b => b != null).or(empty)
+  const unfit = path ?> { "/memory-consolidate/run" => given.misread<RunBody>(), "/memory-consolidate/alias-undo" => given.misread<UndoBody>(), _ => None }
+  if unfit.is_some() { return { status_code: 400, body: { error: unfit.or("") } } }
+  return served(path, given) ?> {
+    Ok(Some(v)) => { status_code: 200, body: v }
+    Ok(None) => { status_code: 404, body: { error: "no memory-consolidate function at ${path}" } }
+    Err(e) => { status_code: 500, body: { error: "handler error: ${e.message}" } }
+  }
+}
+fn served(path: String, body: Json): Json? throws Refused {
+  if path == "/memory-consolidate/status" { return Some(status()) }
+  if path == "/memory-consolidate/run" {
+    const b = body.read<RunBody>().or({ bank: None, dry_run: None })
+    return Some(run(b.bank, b.dry_run))
+  }
+  if path == "/memory-consolidate/alias-undo" {
+    const b = body.read<UndoBody>().or({ bank: "", from: "" })
+    return Some(alias_undo(b.bank, b.from))
+  }
+  return None
+}
+http::on-request { method: "POST", path: "/memory-consolidate/run" } ~> (r: Asked) => { return rest(r.path, r.body) }
+http::on-request { method: "POST", path: "/memory-consolidate/status" } ~> (r: Asked) => { return rest(r.path, r.body) }
+http::on-request { method: "POST", path: "/memory-consolidate/alias-undo" } ~> (r: Asked) => { return rest(r.path, r.body) }
+
+test "when a pass is due" {
+  expect is_due(24 * HOUR, 0, 24) && is_due(24 * HOUR - 300000, 0, 24) && !is_due(24 * HOUR - 300001, 0, 24)
+  expect is_due(5, 5, 0) && !is_due(1, 9, 1)
+}
+test "only the newest report keeps its lists" {
+  const old: Json = { ms: 1, banks: [{ bank: "a", groups: [1], scanned: 2 }] }
+  const all = with_report([old], { ms: 2, banks: [{ bank: "a", groups: [1] }] })
+  expect all == [{ ms: 2, banks: [{ bank: "a", groups: [1] }] }, { ms: 1, banks: [{ bank: "a", scanned: 2 }] }]
+  expect with_report((0..40).map(i => old), old).len() == 30
+}

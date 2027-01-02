@@ -1,0 +1,124 @@
+// GitHub's REST API for the webhooks, through gh. What it answers is never kept: the settings of a webhook hold its secret.
+
+const CALL_WITHIN = 8000
+/// gh is asked for the headers each time, to tell an answer of GitHub's that refuses from a failure on this machine.
+fn api_answer(method: String, endpoint: String, body: Json?): GhOutcome throws HookFailure {
+  const args = ["api", "--method", method, endpoint, "--include"].concat(if body == None { [] } else { ["--input", "-"] })
+  return gh(args, body.map(b => b.text()), timeout_ms: Some(CALL_WITHIN)) ?> { Ok(o) => o, Err(e) => throw ApiFailed { why: e.code } }
+}
+fn hub(method: String, endpoint: String, body: Json? = None): Json throws HookFailure {
+  const text = said_by_api(api_answer(method, endpoint, body), false).trim()
+  if text == "" { return null }
+  return json_of(text) ?> { Some(j) => j, None => throw BadJson { why: "GitHub sent no JSON" } }
+}
+type HeadAndBody = { head: String, body: String }
+fn head_and_body(text: String): HeadAndBody? = text.split_once("\r\n\r\n") ?> {
+  Some(p) => Some({ head: p.before, body: p.after })
+  None => text.split_once("\n\n").map(p => HeadAndBody { head: p.before, body: p.after })
+}
+fn said_by_api(o: GhOutcome, with_head: Bool): String throws HookFailure {
+  const parts = if o.stdout.starts_with("HTTP/") { head_and_body(o.stdout) } else { None }
+  if !o.timed_out && !o.stdout_truncated {
+    if exit_of(o) == Some(0) { return if with_head { o.stdout } else { parts.map(p => p.body).or(o.stdout) } }
+    const refused = if exit_of(o) == Some(1) { parts.then(p => refusal(p)) } else { None }
+    refused ?> { Some(status) => throw NoAccess { status }, None => {} }
+  }
+  // Never what it answered or wrote: the payload of a webhook can hold secrets.
+  throw ApiFailed { why: "exit ${exit_of(o) ?> { Some(c) => "Some(${c})", None => "None" }}, timeout ${o.timed_out}" }
+}
+const REFUSALS = ["resource not accessible by", "must have admin rights", "requires admin access", "you do not have permission"]
+/// The status when GitHub says that this account may not, or that it is not there. It also uses 403 for its limits: what is not
+/// known is tried again.
+fn refusal(p: HeadAndBody): Int? {
+  const lines = p.head.lines()
+  const status = lines.first()?.words().get(1).then(w => w.int())?
+  if status == 401 || status == 404 { return Some(status) }
+  if status != 403 { return None }
+  const headers = lines.skip(1).map(l => l.split_once(":")).compact().map(h => Header_ { name: h.before.lower(), value: h.after.trim() })
+  const said = json_of(p.body).then(j => text_at(j, "message")).or("").lower()
+  if headers.any(h => h.name == "retry-after" || h.name == "x-ratelimit-remaining" && h.value == "0") || said.contains("rate limit") || said.contains("abuse") { return None }
+  return if headers.any(h => h.name == "x-github-sso") || REFUSALS.any(r => said.starts_with(r)) { Some(status) } else { None }
+}
+type Header_ = { name: String, value: String }
+
+// ── lists with pages
+
+type ApiPage = { rows: Json[], next: String? }
+enum PageKind {
+  /// Numbered pages of the webhooks of a repository.
+  OfHooks
+  /// The deliveries of a webhook, with a cursor that says nothing.
+  OfDeliveries
+}
+fn api_page(endpoint: String, base: String, kind: PageKind): ApiPage throws HookFailure = page_in(said_by_api(api_answer("GET", endpoint, None), true), base, kind)
+fn bad_page(kind: PageKind, why: String): HookFailure = kind ?> { OfHooks => HookUnclear, OfDeliveries => Invalid { why } }
+fn page_in(text: String, base: String, kind: PageKind): ApiPage throws HookFailure {
+  const p = head_and_body(text) ?> { Some(p) => p, None => throw bad_page(kind, "delivery response lacks headers") }
+  const links = p.head.lines().map(l => l.split_once(":")).compact().filter(h => h.before.lower() == "link").flat_map(h => h.after.split(","))
+    .filter(l => l.split(";").skip(1).any(part => part.trim() == "rel=\"next\""))
+  if links.len() > 1 { throw bad_page(kind, "unsafe delivery pagination link") }
+  const next = links.first() ?> { Some(l) => Some(next_endpoint(l.before(";").trim(), base, kind)), None => None }
+  const body = json_of(p.body) ?> { Some(j) => j, None => throw BadJson { why: "GitHub sent no JSON" } }
+  return body ?> { List(rows) => { rows, next }, _ => throw bad_page(kind, "invalid delivery list") }
+}
+/// Where the next page is. The token goes along, so a link that leads out of this very list is not followed: of a link only the
+/// query is taken.
+fn next_endpoint(link: String, base: String, kind: PageKind): String throws HookFailure {
+  const m = link.find_match(r"\A<https://api\.github\.com/(?<path>[^?]*)(?<rest>\?.*)?>\z") ?> { Some(m) => m, None => throw bad_page(kind, "unsafe delivery pagination link") }
+  const query = m.rest ?> { Some(q) => q.slice(1, q.len()), None => throw bad_page(kind, "delivery pagination lacks cursor") }
+  if !(is_this_list(m.path, base, kind) && is_page_query(query, kind)) { throw bad_page(kind, "unsafe delivery pagination link") }
+  return "${base}?${query}"
+}
+/// GitHub writes the number of a repository in place of its name for the deliveries.
+fn is_this_list(path: String, base: String, kind: PageKind): Bool {
+  if path == base { return true }
+  const hook = base.last_index_of("/hooks/").map(i => base.slice(i + 1, base.len()))
+  return kind == OfDeliveries && path.find_match(r"\Arepositories/(?<id>[0-9]{1,19})/(?<rest>.*)\z").map(m => m.id.int().or(0) > 0 && Some(m.rest) == hook).or(false)
+}
+fn is_page_query(query: String, kind: PageKind): Bool {
+  const fields = query.split("&").map(f => f.split_once("=").or({ before: "", after: "" }))
+  const where_ = if kind == OfHooks { "page" } else { "cursor" }
+  return fields.map(f => f.before).unique().len() == fields.len() && fields.any(f => f.before == where_) && fields.all(f => f.before ?> {
+    "per_page" => f.after == "100"
+    "page" => kind == OfHooks && f.after.matches(r"\A[0-9]{1,18}\z") && f.after.int().or(0) > 1
+    "cursor" => kind == OfDeliveries && f.after.matches(r"\A[A-Za-z0-9._~%=+-]+\z")
+    _ => false
+  })
+}
+
+// ── other workers
+
+enum Called { Said { answer: Json }, NotSaid { code: String, message: String } }
+fn ask_worker(id: String, input: Json, namespace: String? = None): Called = namespace ?> {
+  Some(n) => call(id, input) with { timeout: CALL_WITHIN, namespace: n } ?> { Ok(v) => Said { answer: v }, Err(e) => NotSaid { code: e.code, message: e.message } }
+  None => call(id, input) with { timeout: CALL_WITHIN } ?> { Ok(v) => Said { answer: v }, Err(e) => NotSaid { code: e.code, message: e.message } }
+}
+fn from_worker(id: String, input: Json, namespace: String? = None): Json throws HookFailure = ask_worker(id, input, namespace) ?> { Said { answer } => answer, NotSaid { code: _, message } => throw EngineFailed { why: message } }
+
+fn next_of(url: String, base: String, kind: PageKind): String = page_in("HTTP/2.0 200 OK\r\nLink: <${url}>; rel=\"next\"\r\n\r\n[]", base, kind) ?> { Ok(p) => p.next.or("none"), Err(_) => "refused" }
+test "the next page of the deliveries" {
+  const base = "repos/owner/repo/hooks/42/deliveries"
+  const api_ = "https://api.github.com"
+  expect next_of("${api_}/${base}?per_page=100&cursor=opaque%3D", base, OfDeliveries) == "${base}?per_page=100&cursor=opaque%3D"
+  expect next_of("${api_}/repositories/123/hooks/42/deliveries?cursor=v1_3%3D", base, OfDeliveries) == "${base}?cursor=v1_3%3D"
+  expect next_of("${api_}/repositories/123/hooks/42/deliveries?cursor=a", "repos/github/hooks/hooks/42/deliveries", OfDeliveries) == "repos/github/hooks/hooks/42/deliveries?cursor=a"
+  expect page_in("HTTP/2.0 200 OK\n\n[]", base, OfDeliveries).next == None
+  for url in [
+    "https://evil.example/${base}?cursor=a", "${api_}/repositories/123/hooks/99/deliveries?cursor=a", "${api_}/repositories/123/hooks/42/deliveries/7?cursor=a", "${api_}/repositories/123/hooks/42/../deliveries?cursor=a",
+    "${api_}/${base}?cursor=a&other=b", "${api_}/${base}?cursor=a&cursor=b", "${api_}/repositories/0/hooks/42/deliveries?cursor=a", "${api_}/repositories/+123/hooks/42/deliveries?cursor=a",
+    "${api_}/repos/other/repo/hooks/42/deliveries?cursor=a", "${api_}/${base}?page=2", "${api_}/${base}?cursor=", "${api_}/${base}?cursor=a&per_page=1000", "${api_}/${base}",
+  ] { expect next_of(url, base, OfDeliveries) == "refused" }
+}
+test "the next page of the webhooks" {
+  expect next_of("https://api.github.com/repos/a/b/hooks?per_page=100&page=2", "repos/a/b/hooks", OfHooks) == "repos/a/b/hooks?per_page=100&page=2"
+  for url in ["https://api.github.com/repositories/1/hooks?page=2", "https://api.github.com/repos/a/b/hooks?page=1", "https://api.github.com/repos/a/b/hooks?cursor=a"] { expect next_of(url, "repos/a/b/hooks", OfHooks) == "refused" }
+}
+test "who may not, and who has to wait" {
+  const says = HeadAndBody { head: "HTTP/2.0 403 Forbidden\r\nx-ratelimit-remaining: 12", body: "{\"message\":\"Must have admin rights to Repository.\"}" }
+  expect refusal(says) == Some(403)
+  expect refusal({ ..says, head: "HTTP/2.0 403 Forbidden\nRetry-After: 60" }) == None
+  expect refusal({ ..says, body: "{\"message\":\"API rate limit exceeded\"}" }) == None
+  expect refusal({ ..says, body: "?" }) == None
+  expect refusal({ head: "HTTP/2.0 403 x\nX-GitHub-SSO: required", body: "" }) == Some(403)
+  expect refusal({ head: "HTTP/2.0 404 Not Found", body: "" }) == Some(404)
+}

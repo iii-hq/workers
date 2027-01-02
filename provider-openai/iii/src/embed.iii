@@ -1,0 +1,54 @@
+// Texts as vectors, for who searches by meaning.
+
+const EMBED_MODEL = "text-embedding-3-small"
+const ENDPOINTS = ["/chat/completions", "/responses"]
+type Embedded = { index: Int, embedding: Float[], .. }
+type EmbedReply = { data: Embedded[], model: String, .. }
+
+/// Batch text embeddings via the OpenAI embeddings endpoint, using the router-resolved credential. One vector per input, order preserved. Default model text-embedding-3-small.
+export fn embed_texts as "embed"(
+  /// Embedding model id; the provider default when omitted.
+  model: String?,
+  /// Texts to embed, one vector returned per input, order preserved.
+  input: String[],
+  /// Refuse the call when the endpoint is not on this machine.
+  local_only: Bool?,
+  ..
+): {
+  model: String,
+  /// One embedding per input, in input order.
+  embeddings: Float[][],
+} metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+  if input.is_empty() || input.len() > 512 { throw NotDone { why: "invalid_input: input must contain 1..=512 texts" } }
+  const a = key_for_work()
+  if local_only.or(false) && !is_here(a.url) { throw NotDone { why: NOT_HERE } }
+  const body: Json = { model: model.filter(m => m.trim() != "").or(EMBED_MODEL), input }
+  const reply = posted(at_side(a.url, "embeddings"), [bearer(a.secret), AS_JSON], body, 20000)
+  const r = reply.read<EmbedReply>() ?> { Some(r) => r, None => throw NotDone { why: "provider/bad_response: ${reply.misread<EmbedReply>().or("")}" } }
+  return { model: r.model, embeddings: in_order(r.data, input.len()) }
+}
+/// One for each text. A gap that nobody sees would give a text the vector of another one.
+fn in_order(all: Embedded[], expected: Int): Float[][] throws Refusal {
+  if all.len() != expected { throw NotDone { why: "provider/bad_response: ${all.len()} embeddings for ${expected} inputs" } }
+  const sorted = all.sorted_by(d => d.index)
+  if sorted.indexed().any(d => d.value.index != d.index) { throw NotDone { why: "provider/bad_response: duplicate or out-of-range embedding indices" } }
+  return sorted.map(d => d.embedding)
+}
+/// The key and the address, for what is no answer of a model.
+fn key_for_work(): Access throws Refusal = access(resolved()?, None) ?> {
+  Ok(a) => a
+  Err(NotConfigured) => throw NotDone { why: "provider/not_configured: no api_key in the llm-router entry for openai" }
+  Err(e) => throw NotDone { why: "provider/config: ${e.message}" }
+}
+/// Another route of the same machine, without what is asked of the first one.
+fn at_side(u: Url, route: String): Url = beside(u, ENDPOINTS, route)
+
+test "embeddings are beside the endpoint that is configured" {
+  expect text(at_side(url_of(API)?, "embeddings")) == "https://api.openai.com/v1/embeddings"
+  expect text(at_side(url_of("http://localhost:11434/v1/chat/completions")?, "embeddings")) == "http://localhost:11434/v1/embeddings"
+}
+test "each text has its own vector" {
+  expect in_order([{ index: 1, embedding: [0.3] }, { index: 0, embedding: [0.1] }], 2) == [[0.1], [0.3]]
+  expect in_order([{ index: 0, embedding: [] }, { index: 0, embedding: [] }], 2) throws NotDone
+  expect in_order([{ index: 0, embedding: [] }, { index: 2, embedding: [] }], 2) throws NotDone
+}

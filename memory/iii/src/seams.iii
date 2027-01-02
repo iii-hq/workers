@@ -1,0 +1,75 @@
+// What only the observers of this worker may deliver. A direct call could read a session into any bank, or hide the lines of a ticket.
+
+/// Whether an observer of this worker made the call that runs now. The language has no way to know it, so the answer is no, and
+/// every seam below is closed. Tests open it.
+resource Delivered = memory<Bool>() aside
+fn delivered(): Bool = Delivered.get("").or(false)
+fn need_delivery(id: String) throws MemoryError {
+  if delivered() { return }
+  log.warn("seam call refused: not its own delivery", { function_id: id })
+  throw Forbidden { why: "`${id}` runs only on its own delivery (this worker's observer), never on a direct call" }
+}
+fn own_space(): String = env("III_NAMESPACE").filter(n => n != "").or("default")
+
+/// This worker is connected and has this function, as the engine says at this moment.
+fn hosts(worker: String, id: String): Bool {
+  const info: Json = call("engine::functions::info", { function_id: id, namespace: own_space() }) with { timeout: 400 } ?> { Ok(v) => v, Err(_) => { return false } }
+  const name = text_field(Some(info), "worker_name") ?> { Some(n) => n, None => { return false } }
+  if info.get("function_id") != Some(id) || info.get("namespace") != Some(own_space()) { return false }
+  const host: Json = call("engine::workers::info", { name, namespace: own_space() }) with { timeout: 400 } ?> { Ok(v) => v, Err(_) => { return false } }
+  const about = host.get("worker").or(null)
+  const has = host.get("functions").or(null).items().any(f => f.get("function_id") == Some(id) && f.get("namespace") == Some(own_space()))
+  return about.get("id") == Some(worker) && about.get("status") == Some("connected") && about.get("namespace") == Some(own_space()) && has
+}
+
+type AckResponse = {
+  ok: Bool,
+}
+/// Internal: target of the kanban::on-change observer — keeps the board's closed (done or canceled) ticket keys, whose memory lines turns are no longer given. A direct call is refused.
+export fn ticket_changed as "on-ticket-changed"(
+  event: String = "",
+  ticket_key: String?,
+  ticket: TicketState?,
+  at: String?,
+  ..
+): AckResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true, trace_hidden: true }
+{
+  need_delivery("memory::on-ticket-changed")
+  if event == "config.updated" {
+    read_board() ?> { Ok(_) => {}, Err(e) => log.warn("closed kanban tickets not read again after a config change", { error: e.message }) }
+  } else {
+    apply_change({ event, ticket_key, ticket: ticket.map(t => state_json(t)), at })
+  }
+  return { ok: true }
+}
+/// The ticket's column, the only field of it memory reads.
+type TicketState = {
+  status: String??,
+}
+fn state_json(t: TicketState): Json = { status: t.status }
+kanban::on-change { ticket: "summary" } ~> memory::on-ticket-changed
+
+/// Internal: target of the session::on-deleted observer — drops the session's extraction cursor and state. A direct call is refused.
+export fn session_deleted as "on-session-deleted"(
+  output: Gone?,
+  ..
+): AckResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true, trace_hidden: true }
+{
+  need_delivery("memory::on-session-deleted")
+  output.then(o => o.session_id).filter(s => s != "") ?> { Some(s) => forget_session(s), None => {} }
+  return { ok: true }
+}
+session::on-deleted ~> memory::on-session-deleted
+type Gone = { session_id: String?, .. }
+/// After a pass that runs, or that would write its state back.
+fn forget_session(id: String) {
+  using t = turn("pass ${id}") then t.give()
+  delete_cursor(id)
+  purge_session(id) ?> { Ok(_) => {}, Err(e) => log.warn("extraction state purge failed", { session_id: id, error: e.message }) }
+  FrozenRules.delete(id)
+  SessionCapture.delete(id)
+}

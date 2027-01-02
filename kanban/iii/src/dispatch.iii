@@ -1,0 +1,211 @@
+// Board dispatch: starts the agent assigned to a To do card, without a chat. Off without rules, which only a person edits.
+//
+// A card is claimed (moved to In progress with the `starting` pill) and started with `harness::send`. When its session ends
+// for good while the card is still In progress and no question is open, it goes to Backlog with the `unfinished` label:
+// nothing resumes by itself. What a restart or a harness that was down made it miss, the sweep finds.
+
+const SWEEP_EVERY = 300000
+/// `asked` while a write waits for a pass that looks at the board once more.
+resource Dispatching = memory<Bool>() aside
+
+fn poke_dispatch(): Unit {
+  if settings().dispatch.is_empty() { return }
+  Dispatching.set("asked", true)
+  dispatch_cards() with { wait: false }
+}
+/// One pass at a time. A write during a pass asks for one more.
+fn dispatch_cards(): Unit {
+  using mine = free_turn("dispatch") ?> { Some(t) => t, None => { return } } then mine.give()
+  while Dispatching.delete("asked") { dispatch_once() }
+}
+fn dispatch_once(): Unit {
+  const b = board() ?> { Ok(b) => b, Err(e) => { 
+    log.warn("dispatch: board read failed", { error: e.message })
+    return
+  } }
+  for m in moves(b, settings().dispatch) {
+    m ?> {
+      Queue { id } => { edit_card(id, t => t.is_live() && t.status == "todo", Patch { pills: [queued()] }) }
+      Unqueue { id } => { edit_card(id, t => t.is_live() && t.status == "todo", Patch { pills: [] }) }
+      Start { id, rule, project_id, root, resume } => start_card(id, rule, project_id, root, resume)
+    }
+  }
+}
+/// One change of a card, only while `holds` is true of it as it is then: what was planned is of an earlier moment, and a send
+/// can take seconds. None when nothing was written.
+fn edit_card(id: String, holds: (Ticket) => Bool, p: Patch): Ticket? {
+  using t = turn("board") then t.give()
+  return write_card(id, holds, p) ?> { Ok(t) => t, Err(e) => {
+    log.warn("dispatch: ticket update failed", { ticket: id, error: e.message })
+    return None
+  } }
+}
+fn write_card(id: String, holds: (Ticket) => Bool, p: Patch): Ticket? {
+  let e = begin()?
+  e.by = None
+  const now = e.board.tickets.get(id).filter(t => holds(t)) ?> { Some(t) => t, None => { return None } }
+  const u = update_ticket(mut e.board, now.id, p, DISPATCHER, e.s, e.at)?
+  return finish(e, "ticket.updated", Touched { own: u.id, related: u.related })?.tickets.get(u.id)
+}
+fn say_on_card(id: String, body: String): Unit {
+  using t = turn("board") then t.give()
+  write_comment(id, body, None, DISPATCHER, None) ?> { Ok(c) => {}, Err(e) => log.warn("dispatch: comment failed", { ticket: id, error: e.message }) }
+}
+type Commented = { comment: Comment, ticket: TicketView }
+/// Whoever calls it has the turn `board`.
+fn write_comment(ticket: String, body: String, parent: String?, author: String?, said: String?): Commented throws Refusal {
+  let e = begin(said)?
+  const c = add_comment(mut e.board, ticket, body, parent, author, e.at)?
+  const b = finish(e, "comment.created", Touched { own: c.ticket_id, related: [], comment: c })?
+  return Commented { comment: c, ticket: view_of(b, c.ticket_id, e.s)? }
+}
+
+/// The labels with which the dispatcher parks a card go when it starts again. The card must still be what was planned.
+fn start_card(id: String, r: DispatchRule, project_id: String, root: String, resume: Bool): Unit {
+  const claim = Patch { status: "in_progress", pills: [starting()], remove_labels: ["blocked", "unfinished"] }
+  edit_card(id, t => t.is_top() && t.status == "todo" && t.is_of(r) && t.project_id == Some(project_id), claim) ?> {
+    Some(t) => send_card(t, r, project_id, root, resume)
+    None => {}
+  }
+}
+fn harness_status(session: String): Json throws Never = call("harness::status", { session_id: session }) with { timeout: 10000 }
+fn send_request(t: Ticket, r: DispatchRule, project_id: String, root: String, resume: Bool, session: String): Json = {
+  session_id: session,
+  idempotency_key: session,
+  message: first_message(t.key, project_id, resume, r.args.or("")),
+  model: r.model,
+  session: { title: "${t.key} · ${t.title}".chars().take(80).join(""), kind: "automation", metadata: { kanban_ticket: t.key } },
+  options: { agent: r.agent_of(), functions: { allow: ["*"] }, metadata: { fs_scope: { root } }, max_total_tokens: r.max_total_tokens },
+}
+/// Sends the first message of a claimed card. A send that failed is looked up first: one that took too long may still have
+/// started the session, and a second one must not start on the card.
+fn send_card(t: Ticket, r: DispatchRule, project_id: String, root: String, resume: Bool): Unit {
+  const seq = t.claim_seq() ?> { Some(n) => n, None => { return } }
+  const session = session_of(t.key, seq)
+  call("harness::send", send_request(t, r, project_id, root, resume, session)) with { timeout: 30000 } ?> {
+    Ok(v) => {}
+    Err(e) => {
+      const why = e.message
+      const known = call("harness::status", { session_id: session }) with { timeout: 10000 } ?> {
+        Ok(status) => status != null
+        Err(x) => {
+          log.warn("dispatch: send unconfirmed, retried by the sweep", { key: t.key, error: why })
+          return
+        }
+      }
+      if !known {
+        block_card(t, r, session, seq, why)
+        return
+      }
+    }
+  }
+  // The run may have set pills of its own already.
+  edit_card(t.id, x => x.runs_card(session, seq) && x.pills == [starting()], Patch { pills: [] })
+  say_on_card(t.id, "▶ ${if resume { "Resumed" } else { "Started" }} ${r.agent_of()} — session ${session} in ${root}.")
+}
+fn block_card(t: Ticket, r: DispatchRule, session: String, seq: Int, why: String): Unit {
+  const parked = edit_card(t.id, x => x.runs_card(session, seq), Patch { status: "backlog", add_labels: ["blocked"], pills: [pill("ban", "blocked")] })
+  if parked != None { say_on_card(t.id, "⛔ Blocked — couldn't start ${r.agent_of()}: ${why}. Fix the cause, then move this card to To do.") }
+}
+
+/// The last turn of a session, or what the harness says of it, as far as it is read here.
+type EndedTurn = {
+  session_id: String,
+  status: String?,
+  terminal: Bool?,
+  open_asks: Int?,
+  result_error: Json?,
+  reason: Json?,
+  ..
+}
+type Ack = { ok: Bool }
+fn in_text(j: Json?): String? {
+  const said = j.or(null)
+  return if said == null { None } else { Some(said.string().or(said.text())) }
+}
+/// Why a session stopped, in words. None while a question of it is open: then it goes on when that is answered.
+fn stop_reason(e: EndedTurn): String? {
+  const status = e.status.or("ended")
+  if e.terminal != Some(true) || (status != "cancelled" && e.open_asks.or(0) > 0) { return None }
+  const error = in_text(e.result_error)
+  const detail = if error != None { error } else { in_text(e.reason) }
+  return Some(detail ?> {
+    Some(d) => "${status}: ${d.chars().take(300).join("")}"
+    None => if status == "completed" { "ended its run" } else { status }
+  })
+}
+/// Parks the card of a session that ended. The claim and the session must still be the ones that ended.
+fn park_card(e: EndedTurn): Unit {
+  const claim = claim_of(e.session_id) ?> { Some(c) => c, None => { return } }
+  const why = stop_reason(e) ?> { Some(w) => w, None => { return } }
+  const b = board() ?> { Ok(b) => b, Err(x) => {
+    log.warn("dispatch: board read failed; the sweep checks this session again", { error: x.message })
+    return
+  } }
+  const t = b.find_ticket(claim.key) ?> { Some(t) => t, None => { return } }
+  const parked = edit_card(t.id, x => x.runs_card(e.session_id, claim.seq), Patch { status: "backlog", add_labels: ["unfinished"], pills: [unfinished()] })
+  if parked != None { say_on_card(t.id, "⛔ Unfinished — session ${e.session_id} ${why}, with this card still In progress. Move it to To do to resume.") }
+}
+/// Internal: park a dispatched card whose session ended while the card was In progress.
+export fn dispatch_turn_ended as "dispatch::on-turn-completed"(input: EndedTurn?): Ack metadata { internal: true } {
+  input ?> { Some(e) => park_card(e), None => {} }
+  return Ack { ok: true }
+}
+harness::on-turn-completed ~> (e: EndedTurn) if e.session_id.starts_with(SESSION_PREFIX) && e.terminal == Some(true) => { dispatch_turn_ended(e) }
+
+/// Whether the harness says that a session still works or waits. `expects_wake` is what an older harness calls `observing`.
+fn is_alive(status: Json): Bool {
+  const state = status.get("status").then(s => s.string()).or("")
+  if state == "cancelled" { return false }
+  const observes = ["observing", "expects_wake"].any(f => status.get(f).then(x => x.bool()) == Some(true))
+  return ["running", "awaiting_functions"].contains(state) || observes || status.get("open_asks").then(n => n.int()).or(0) > 0
+}
+/// Looks at each card that the dispatcher still claims. A claim whose session the harness never saw is sent again: with the
+/// same session id and idempotency key, a repeat does no harm.
+fn sweep_cards(): Unit {
+  const s = settings()
+  if s.dispatch.is_empty() { return }
+  const b = board() ?> { Ok(b) => b, Err(e) => { return } }
+  for t in b.tickets.values() {
+    const seq = t.claim_seq() ?> { Some(n) => n, None => { continue } }
+    const session = session_of(t.key, seq)
+    if t.runs_card(session, seq) { check_card(b, s, t, session, seq) }
+  }
+  poke_dispatch()
+}
+fn check_card(b: Board, s: Settings, t: Ticket, session: String, seq: Int): Unit {
+  const status: Json = call("harness::status", { session_id: session }) with { timeout: 10000 } ?> { Ok(v) => v, Err(e) => { return } }
+  if status == null {
+    if t.pills.contains(starting()) { send_again(b, s, t) } else { park_card(EndedTurn { session_id: session, terminal: true, status: "unknown to the harness" }) }
+  } else if !is_alive(status) {
+    park_card(EndedTurn { session_id: session, terminal: true, status: status.get("status").then(x => x.string()), open_asks: status.get("open_asks").then(n => n.int()), result_error: status.get("result_error"), reason: status.get("reason") })
+  } else if t.pills == [starting()] {
+    edit_card(t.id, x => x.runs_card(session, seq) && x.pills == [starting()], Patch { pills: [] })
+  }
+}
+fn send_again(b: Board, s: Settings, t: Ticket): Unit {
+  for r in s.dispatch.filter(r => t.is_of(r)) {
+    entry_for(mapped(b, r), t.project_id) ?> {
+      Some(p) => {
+        send_card(t, r, t.project_id.or(""), p.root, t.is_run())
+        return
+      }
+      None => {}
+    }
+  }
+}
+fn keep_sweeping(): Unit {
+  while true {
+    sweep_cards()
+    sleep(SWEEP_EVERY)
+  }
+}
+
+test "a session that ends for good says why, and one with an open question does not stop" {
+  expect stop_reason({ session_id: "dispatch-kan-1-2", terminal: true, status: "completed" }) == Some("ended its run")
+  expect stop_reason({ session_id: "dispatch-kan-1-2", terminal: true, status: "failed", reason: "no money" }) == Some("failed: no money")
+  expect stop_reason({ session_id: "dispatch-kan-1-2", terminal: true, status: "completed", open_asks: 1 }) == None
+  expect stop_reason({ session_id: "dispatch-kan-1-2", terminal: true, status: "cancelled", open_asks: 1 }) == Some("cancelled")
+  expect is_alive({ status: "done", observing: true })
+  expect !is_alive({ status: "cancelled", observing: true })
+}

@@ -1,0 +1,237 @@
+// A tick or a log becomes a group. All of it runs on the durable queue, one trace at a time. Most of it decides what not to record: this
+// worker's own traces, investigations, what is there already, and logs that belong to a failure that is.
+
+type Change = { group_id: String, status: GroupStatus, reason: GroupChangeReason?, created: Bool }
+/// What one job did. The caller tells it, and queues what is to follow.
+type Report = { recorded: Int, deduped: Int, changes: Change[], follow_up: Job[] }
+const NOTHING_DONE = Report { recorded: 0, deduped: 0, changes: [], follow_up: [] }
+
+/// A job as the queue hands it over. Until the groups that are stored were read again it waits here and is not refused: the queue tries a
+/// refused one three more times within seconds, and gives one that waits half an hour.
+fn take_job(j: Job): Report throws Refusal {
+  if !is_ready() { add_up("dropped_not_ready"); throw NotReady { why: "the store and queue are not claimed yet" } }
+  wait_for_jobs_to_go()
+  const c = settings()
+  return j ?> {
+    TraceJob { trace_id } => take_trace(trace_id, c)?
+    LogJob { log } => take_log(log_record(log), c)?
+    SettleJob { trace_id } => settle(trace_id, c)?
+    PromoteJob { occurrence_id } => promote(occurrence_id, c)?
+  }
+}
+
+fn summary(trace_id: String): TraceSummary? throws Refusal =
+  traces_patiently(trace_id) ?> {
+    Ok(all) => { trace_store_is(Memory); all.first() }
+    Err(e) => { if !is_store_off(e.message) { throw e }; trace_store_is(Disabled); None }
+  }
+fn count_exclusion(x: Exclusion) { add_up(wire_name(x)) }
+
+type Broken = { span: SpanNode, event: ErrorEvent, identity: Identity }
+fn take_trace(trace_id: String, c: Config): Report throws Refusal {
+  // Gone before the job ran. A number that climbs says that the engine keeps too few spans.
+  const s = summary(trace_id)? ?> { Some(s) => s, None => { lose("lost_before_capture", 1); return NOTHING_DONE } }
+  if !holds_error(s) { return NOTHING_DONE }
+  const spans = flat(tree_of(trace_id)?)
+  if spans.is_empty() { lose("lost_before_capture", 1); return NOTHING_DONE }
+  exclusion(spans, s.trace_tags, c) ?> { Some(x) => { count_exclusion(x); return NOTHING_DONE }, None => {} }
+  const logs = trace_logs(trace_id)
+  let t = taking(c)
+  let failures: Broken[] = []
+  for leaf in leaf_errors(spans) {
+    const f = failure_from(mut t, leaf, spans, trace_id, s.trace_tags, c) ?> { Some(f) => f, None => { continue } }
+    // Two that an ignored worker failed lead to the same caller.
+    if !failures.any(k => k.span.span_id == f.span.span_id) { failures.push(f) }
+  }
+  count_cut(trace_id, s, spans)
+  let report = NOTHING_DONE
+  let to_settle = false
+  for i in 0..failures.len() {
+    const f = failures[i]
+    const text = if keeps_evidence(failures, i) { Some(frozen_text(mut t, f, spans, logs, s, c)) } else { None }
+    const done = record(f.event, f.identity, text, None, c)?
+    to_settle = to_settle || done.kept
+    report = tally(report, done.outcome)
+  }
+  add_up("redactions", t.hits)
+  return if to_settle { { ..report, follow_up: [SettleJob { trace_id }] } } else { report }
+}
+/// The spans and logs around are the same for all failures of a trace: a group keeps them once, with its last one, which is shown.
+fn keeps_evidence(all: Broken[], at: Int): Bool {
+  let kept = at
+  for i in 0..all.len() {
+    if all[i].identity.fingerprint == all[at].identity.fingerprint && (i < at && all[i].event.at_ms > all[kept].event.at_ms || i > at && all[i].event.at_ms >= all[kept].event.at_ms) { kept = i }
+  }
+  return kept == at
+}
+fn frozen_text(mut t: Taking, f: Broken, spans: SpanNode[], logs: Json[], s: TraceSummary, c: Config): String =
+  bundle_text(fitted(with_left_out({ ..freeze(mut t, f.span, spans, logs, s.trace_id, s.trace_tags, c), worker: worker_of(f.event) }, s, spans), c.evidence.max_bytes))
+/// A trace too large to read whole comes as its errors alone, and that is said.
+fn with_left_out(b: EvidenceBundle, s: TraceSummary, spans: SpanNode[]): EvidenceBundle = { ..b, truncated: { ..b.truncated, spans: b.truncated.spans + max(s.span_count - spans.len(), 0) } }
+fn worker_of(e: ErrorEvent): EvidenceWorker = { service_name: e.service_name, version: e.worker_version }
+
+/// Whose failure a span is. What failed inside this worker is the monitor's own, also in somebody else's trace. What failed in an ignored
+/// worker is nobody's, but a caller that went on and then broke for a reason of its own is not that worker's.
+fn failure_from(mut t: Taking, leaf: SpanNode, spans: SpanNode[], trace_id: String, tags: Map<String, String>, c: Config): Broken? {
+  let waiting = [leaf]
+  let ignored = false
+  while true {
+    const span = waiting.first() ?> { Some(s) => s, None => { return None } }
+    waiting = waiting.skip(1)
+    if function_of(span).map(f => is_own_function(f)).or(false) { add_up("dropped_own_trace"); return None }
+    const event = attributed(failure_of(mut t, span, trace_id, tags, c), c)
+    if !c.ignore_services.contains(event.service_name) { return Some({ span, event, identity: identity_of(event, c) }) }
+    if !ignored { count_exclusion(IgnoredService); waiting = own_failures_above(spans, leaf) }
+    ignored = true
+  }
+}
+/// A failure belongs to the worker whose code is wrong, and not to the one whose span carried it. A worker without a version of its own
+/// gets the commit of its checkout, or "fixed until the next version" could never end.
+fn attributed(e: ErrorEvent, c: Config): ErrorEvent {
+  const o = owner_of(e.function_id, alias_of(c, e.service_name))
+  const commit = if says_nothing_new(o.version) { running_commit(c, o.worker, connected_since(o.namespace, o.worker), e.at_ms) } else { None }
+  const version = first_of(commit, o.version)
+  return { ..e, never_versioned: o.unversioned && version.is_none(), service_name: o.worker, namespace: o.namespace, namespace_ambiguous: o.ambiguous, worker_version: version }
+}
+
+type Identity = { normalized: String, fingerprint: String }
+/// What makes two failures the same problem.
+fn identity_of(e: ErrorEvent, c: Config): Identity {
+  const normalized = normal(e.message, c.fingerprint.identity_numbers)
+  const place = first_of(e.function_id, e.span_name).or("")
+  return { normalized, fingerprint: if e.source == ErrorSource.Log { log_fingerprint(e.namespace, e.service_name, place, normalized) } else { trace_fingerprint(e.namespace, e.service_name, place, e.exception_type, normalized) } }
+}
+
+/// Errors already counted as cut from a trace: it is read again each time it ticks.
+const CUT_TRACES = 256
+resource Cut = memory<Int>() aside
+fn count_cut(trace_id: String, s: TraceSummary, spans: SpanNode[]) {
+  if s.span_count <= spans.len() { return }
+  const missing = max(s.error_count - spans.filter(x => is_error(x)).len(), 0)
+  const before = Cut.get(trace_id).or(0)
+  Cut.delete(trace_id)
+  Cut.set(trace_id, max(missing, before))
+  if Cut.len() > CUT_TRACES { for oldest in Cut.keys().take(1) { Cut.delete(oldest) } }
+  lose("cut_from_traces", missing - before)
+}
+
+type Done = { outcome: Recorded, kept: Bool }
+/// Writes one failure, and says whether its evidence was kept with it.
+fn record(e: ErrorEvent, identity: Identity, evidence: String?, pending: String?, c: Config): Done throws Refusal {
+  // A problem that nobody has seen yet is worth its room, also on a full day.
+  const left_out = evidence.is_some() && !has_room(c, now())? && group_with(identity.fingerprint)?.is_some()
+  if left_out { add_up("evidence_left_out") }
+  const kept = if left_out { None } else { evidence }
+  const bytes = kept.map(k => k.len()).or(0)
+  const outcome = record_occurrence({
+    fingerprint: identity.fingerprint, source: e.source, dedupe_key: e.dedupe_key, at_ms: e.at_ms, namespace: e.namespace, service_name: e.service_name, function_id: e.function_id,
+    exception_type: e.exception_type, title: title_of(e.exception_type, e.function_id, identity.normalized), message: e.message, trace_id: e.trace_id, span_id: e.span_id, session_id: e.session_id,
+    turn_id: e.turn_id, worker_version: e.worker_version, never_versioned: e.never_versioned, evidence: kept, namespace_ambiguous: e.namespace_ambiguous, pending_occurrence_id: pending,
+  })?
+  outcome ?> {
+    Created => grew(bytes)
+    // The error is on record; the next one of the group tries again.
+    Counted { group_id } => wrote(c, group_id, bytes) ?> { Ok(_) => {}, Err(err) => log.warn("could not prune a group", { group_id, error: err.message }) }
+    Known => {}
+  }
+  return { outcome, kept: bytes > 0 && outcome != Recorded.Known }
+}
+fn tally(r: Report, outcome: Recorded): Report = outcome ?> {
+  Created { group_id } => recorded(r, { group_id, status: New, created: true })
+  Counted { group_id, status, changed } => recorded(r, { group_id, status, reason: if changed { Some(reason_for(status)) } else { None }, created: false })
+  Known => { add_up("deduped"); { ..r, deduped: r.deduped + 1 } }
+}
+fn recorded(r: Report, change: Change): Report { add_up("processed_total"); return { ..r, recorded: r.recorded + 1, changes: r.changes.concat([change]) } }
+fn reason_for(status: GroupStatus): GroupChangeReason = status ?> {
+  Regressed => Regression
+  New => IgnoreExpired
+  Diagnosed => Diagnosed
+  Resolved => Resolved
+  Ignored => Ignored
+  Investigating => Investigating
+}
+
+fn take_log(l: LogRecord, c: Config): Report throws Refusal {
+  if !same_word(l.severity_text, "error") { return NOTHING_DONE }
+  // Before its trace is looked up: what the engine says of a closed tab has none at all.
+  if is_own_log(l, c) { add_up("dropped_own_trace"); return NOTHING_DONE }
+  let t = taking(c)
+  // A log has no session, so its trace says whether it belongs to one of this worker's investigations.
+  const s = l.trace_id ?> { Some(id) => summary(id)?, None => None }
+  s.then(s => exclusion_of_summary(s, c)) ?> { Some(x) => { count_exclusion(x); return NOTHING_DONE }, None => {} }
+  const session_unknown = l.trace_id.is_some() && s.is_none()
+  if session_unknown { add_up("logs_unattributed") }
+  const explained = l.trace_id ?> { Some(id) => occurrence_of_trace(id)?, None => None }
+  explained ?> { Some(o) => { fold_into(o, l, c)?; return NOTHING_DONE }, None => {} }
+  const session_id = s.then(s => session_of_trace(s.trace_tags))
+  const event = log_failure(mut t, l, session_id)
+  // By whose error it is, as for a span: who wrote the log may be another one, or have an alias.
+  if !c.ignore_services.is_empty() && c.ignore_services.contains(owner_of(event.function_id, alias_of(c, event.service_name)).worker) { count_exclusion(IgnoredService); return NOTHING_DONE }
+  const evidence = bundle_text(fitted(freeze_log(mut t, l, now()), c.evidence.max_bytes))
+  add_up("redactions", t.hits)
+  // From when it came: `at_ms` is the clock of whoever wrote it. Only the sweep ends this wait: queued from here it would run ahead of the
+  // job for the span that it waits for.
+  const parked = park_log({ id: "", dedupe_key: event.dedupe_key, at_ms: event.at_ms, trace_id: l.trace_id, span_id: l.span_id, session_id, message: event.message, evidence: Some(evidence), session_unknown }, now() + c.sources.log.join_window_ms)?
+  if !parked { add_up("deduped") }
+  count_parked()
+  return if parked { NOTHING_DONE } else { { ..NOTHING_DONE, deduped: 1 } }
+}
+fn count_parked() { parked_logs() ?> { Ok(n) => Counts.set("logs_pending_join", n), Err(_) => {} } }
+
+/// A late log goes to the evidence of the failure that it belongs to.
+fn fold_into(o: Explained, l: LogRecord, c: Config) throws Refusal {
+  const before = o.evidence ?> { Some(e) => e, None => { return } }
+  const b = read_bundle(before) ?> { Some(b) => b, None => { return } }
+  let t = taking(c)
+  const late = freeze_log(mut t, l, b.captured_at_ms).logs.last()
+  add_up("redactions", t.hits)
+  late ?> {
+    Some(e) if !b.logs.any(x => x.timestamp_unix_nano == e.timestamp_unix_nano && x.body == e.body) => write_evidence(o.id, before, fitted({ ..b, logs: b.logs.concat([e]) }, c.evidence.max_bytes))?
+    _ => {}
+  }
+}
+/// More of an occurrence's evidence over what is there. The day pays for what it grew by.
+fn write_evidence(id: String, before: String, b: EvidenceBundle) throws Refusal {
+  const text = bundle_text(b)
+  if replace_evidence(id, text, b.settled)? { grew(text.len() - before.len()) }
+}
+
+/// The wait is over: the log becomes a group of its own.
+fn promote(occurrence_id: String, c: Config): Report throws Refusal {
+  // The span came first and took it in.
+  const p = parked_log(occurrence_id)? ?> { Some(p) => p, None => { return NOTHING_DONE } }
+  const kept = p.evidence.then(e => read_bundle(e))
+  const b = kept.or(EvidenceBundle {
+    version: EVIDENCE_VERSION, captured_at_ms: p.at_ms, settled: true, trace_id: p.trace_id.or(""), origin_span_id: p.span_id.or(""), propagated_through: [], trace_tags: map(), spans: [], logs: [],
+    worker: { service_name: "" }, truncated: { spans: 0, logs: 0, attributes: 0 },
+  })
+  const said = b.logs.first().map(l => l.attributes)
+  const site = ["code.function", "target", "function_id"].map(k => said.then(a => a.entries().find(x => x.key == k).map(x => x.value))).compact().first()
+  const e = attributed({
+    source: Log, dedupe_key: p.dedupe_key, at_ms: p.at_ms, service_name: b.worker.service_name, namespace: "", function_id: site, message: p.message, trace_id: p.trace_id, span_id: p.span_id,
+    session_id: p.session_id, worker_version: p.worker_version, never_versioned: false, namespace_ambiguous: false,
+  }, c)
+  const done = record(e, identity_of(e, c), Some(bundle_text({ ..b, worker: worker_of(e) })), Some(occurrence_id), c)?
+  const report = tally(NOTHING_DONE, done.outcome)
+  count_parked()
+  return report
+}
+
+/// A trace is read once more, over what was taken while its callers were open.
+fn settle(trace_id: String, c: Config): Report throws Refusal {
+  const o = evidence_of_trace(trace_id)? ?> { Some(o) => o, None => { return NOTHING_DONE } }
+  // Gone already: what was taken is what this group will ever have, and it says so.
+  const s = summary(trace_id)? ?> { Some(s) => s, None => { return NOTHING_DONE } }
+  const spans = flat(tree_of(trace_id)?)
+  // Mostly the span that broke; above one of an ignored worker it is a caller.
+  const at = o.span_id ?> { Some(id) => spans.find(x => x.span_id == id), None => leaf_errors(spans).first() }
+  const leaf = at ?> { Some(l) => l, None => { return NOTHING_DONE } }
+  let t = taking(c)
+  const fresh = freeze(mut t, leaf, spans, trace_logs(trace_id), trace_id, s.trace_tags, c)
+  const before = o.evidence.or("")
+  // A span names the process that sent it, and not whose function it is: that was found out at the capture.
+  const worker = read_bundle(before).map(b => b.worker).or(fresh.worker)
+  add_up("redactions", t.hits)
+  write_evidence(o.id, before, fitted(with_left_out({ ..fresh, settled: true, worker }, s, spans), c.evidence.max_bytes))?
+  return NOTHING_DONE
+}

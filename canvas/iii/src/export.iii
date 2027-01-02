@@ -1,0 +1,242 @@
+// Taking screens somewhere else: in a folder that a person chose, such as a repository, or in one archive.
+
+/// Pictures made in one call.
+const MOST_SHOTS = 40
+/// What an export wrote, so that the next one knows its own files from a person's.
+const MARK = ".canvas-export.json"
+
+enum ExportAs {
+  /// A picture of each screen, at twice its size.
+  AsPng "png"
+  /// Each screen as one file, with everything it uses in it.
+  AsHtml "html"
+  /// `boards/` and `assets/` as the canvas has them, for a repository.
+  AsFolder "folder"
+  /// Every screen as one file each, with agreed.md, in one archive.
+  AsZip "zip"
+}
+type Exported = {
+  /// What to call it: "payment.png".
+  name: String,
+  board: String?,
+  /// For `iii.clipboard.writeFile`, `iii.share` and `iii.saveFile`.
+  file: FileRef?,
+  mime: String?,
+}
+/// Screens as pictures, as pages of one file each, as a folder for a repository, or in one archive. With `to` they are written on the engine's machine; a file somebody changed there is never written over unless `replace`.
+export fn export_screens as "export"(
+  canvas_id: String,
+  as: ExportAs,
+  /// Missing: every screen that is drawn.
+  boards: String[] = [],
+  /// A folder on the engine's machine, by its full path, with no link on the way; made if it isn't there. Missing: the one of the settings for `folder`; for the others nothing is written, and each `file` is there to fetch.
+  to: String?,
+  /// Writes over files that somebody else wrote or changed there.
+  replace: Bool = false,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): {
+  /// Where they were written.
+  folder: String?,
+  files: Exported[],
+} metadata { title: "Save screens as files" } throws Refusal {
+  const who = asking(session_id)?
+  fonts_now(canvas_id)?
+  const chosen = chosen_screens(canvas_id, boards)?
+  const folder = to ?> {
+    Some(said) => Some(allowed_folder(who, export_folder(said)?)?)
+    None => if as == AsFolder { Some("${settings_folder()?}/${slug(chosen.title, "canvas", 48)}") } else { None }
+  }
+  const made = as ?> {
+    AsPng | AsHtml => Made { files: chosen.boards.map(b => refer(canvas_id, b, as)), items: if folder == None { [] } else { screens_as_files(canvas_id, chosen.boards, as)? } }
+    AsFolder => folder_files(canvas_id, chosen.boards)?
+    AsZip => in_one_archive(canvas_id, chosen, folder != None)?
+  }
+  if folder != None { write_out(folder.or(""), canvas_id, made.items, replace)? }
+  return { folder, files: made.files }
+}
+type Made = { files: Exported[], items: Item[] }
+type Chosen = { title: String, boards: Board[] }
+fn chosen_screens(id: String, names: String[]): Chosen throws Refusal {
+  using t = gate(id)? then t.give()
+  const c = look_canvas(id)?
+  let all: Board[] = []
+  if names.is_empty() { all = c.file.boards.filter(b => b.version != None) }
+  for n in names { all.push(board_at(c, n)?) }
+  all.find(b => b.version == None) ?> { Some(b) => throw Bad { why: "${b.id} isn't drawn yet" }, None => {} }
+  if all.is_empty() { throw Bad { why: "nothing is drawn yet: canvas::board::write draws a screen" } }
+  return Chosen { title: c.file.title, boards: all }
+}
+/// How the iii app fetches one.
+fn refer(id: String, b: Board, as: ExportAs): Exported {
+  const largest = pictures(id, shown(b)).last().map(p => FileRef { fn: p.fn, payload: p.payload, key: p.key })
+  if is_picture(b) {
+    const ext = [named_as(b.file.or("")).ext.lower()].filter(e => e != "").first().or("png")
+    return Exported { name: "${b.id}.${ext}", board: b.id, file: largest, mime: if ext == "jpg" { "image/jpeg" } else { "image/${ext}" } }
+  }
+  return if as == AsPng { Exported { name: "${b.id}.png", board: b.id, file: largest, mime: "image/png" } } else { Exported { name: "${b.id}.html", board: b.id, file: page_ref(id, shown(b)), mime: "text/html" } }
+}
+
+fn agreed_item(c: Canvas): Item[] throws Refusal {
+  const text = agreed_of(c)?
+  return if text == "" { [] } else { [Item { name: "agreed.md", bytes: text.bytes() }] }
+}
+fn folder_files(id: String, all: Board[]): Made throws Refusal {
+  using t = gate(id)? then t.give()
+  const c = look_canvas(id)?
+  let items: Item[] = []
+  // Several screens use the same picture.
+  for b in all { for i in as_files(c, board_at(c, b.id)?)? { if !items.any(k => k.name == i.name) { items.push(i) } } }
+  items = items.concat(agreed_item(c)?)
+  return Made { files: items.map(i => Exported { name: i.name }), items }
+}
+/// A screen as it is in the canvas: its page beside the files it uses.
+fn as_files(c: Canvas, b: Board): Item[] throws Refusal {
+  const v = version_at(c, b.version.or(""))?
+  const bytes = kept_bytes(c, v.source.sha())?
+  if is_picture(b) { return [Item { name: "boards/${b.file.or(b.id)}", bytes }] }
+  let job = new_job(OneDown)
+  let items = [Item { name: "boards/${b.id}.html", bytes: walk_page(mut job, lossy(bytes)).html.bytes() }]
+  // Google still serves its own.
+  for a in v.assets.or(map()).entries().filter(a => !a.key.starts_with("${FONTS}/")) { items.push(Item { name: a.key, bytes: kept_bytes(c, a.value)? }) }
+  return items
+}
+/// A screen as one file that needs no other.
+fn as_one_file(c: Canvas, b: Board): Item throws Refusal {
+  const v = version_at(c, b.version.or(""))?
+  if is_picture(b) { return Item { name: "${b.id}.${[named_as(b.file.or("")).ext].filter(e => e != "").first().or("png")}", bytes: kept_bytes(c, v.source.sha())? } }
+  return Item { name: "${b.id}.html", bytes: whole_page(c.home, v)?.html.bytes() }
+}
+fn in_one_archive(id: String, chosen: Chosen, written: Bool): Made throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = open_canvas(id)?
+  let items: Item[] = []
+  for b in chosen.boards { items.push(as_one_file(c, board_at(c, b.id)?)?) }
+  const bytes = zip_of(items.concat(agreed_item(c)?))?
+  const kept = if written { None } else { Some(keep_export(c, bytes)?) }
+  keep(mut c)?
+  const name = "${slug(chosen.title, "canvas", 48)}.zip"
+  const file = kept.map(k => FileRef { fn: FILE_FUNCTION, payload: FileOf { canvas_id: id, export: k }, key: k.before(".zip") })
+  return Made { files: [Exported { name, file, mime: "application/zip" }], items: if written { [Item { name, bytes }] } else { [] } }
+}
+/// Keeps an archive for the iii app to fetch. Its name is its content.
+fn keep_export(c: Canvas, b: Bytes): String throws Refusal {
+  const name = "${sha_of(b).slice(0, 16)}.zip"
+  put_file(c.home, "exports/${name}", b)?
+  return name
+}
+fn exported(id: String, name: String): Bytes throws Refusal {
+  const b = if name.matches(r"^[0-9a-fA-F]{16}\.zip$") && !name.contains("\n") { bytes_of(id, "exports/${name}", MOST_ARCHIVE)? } else { None }
+  return b ?> { Some(b) => b, None => throw NotFound { why: "this export isn't kept any more: export it again" } }
+}
+/// Each screen as one file.
+fn screens_as_files(id: String, all: Board[], as: ExportAs): Item[] throws Refusal {
+  if as == AsPng && all.len() > MOST_SHOTS { throw TooBig { why: "at most ${MOST_SHOTS} pictures are written at once: name the screens in `boards`" } }
+  let items: Item[] = []
+  for b in all {
+    if as == AsHtml || is_picture(b) { items.push(one_file(id, b)?); continue }
+    const s = screen_now(id, b)?
+    items.push(Item { name: "${b.id}.png", bytes: shot(s, widths(s.version.w, s.version.h).last().or(780))? })
+  }
+  return items
+}
+fn one_file(id: String, b: Board): Item throws Refusal {
+  using t = gate(id)? then t.give()
+  const c = look_canvas(id)?
+  return as_one_file(c, board_at(c, b.id)?)?
+}
+fn screen_now(id: String, b: Board): Screen throws Refusal {
+  using t = gate(id)? then t.give()
+  const version_id = b.version.or("")
+  return Screen { canvas_id: id, version_id, version: version_at(look_canvas(id)?, version_id)? }
+}
+
+// Where they go.
+
+fn home_folder(): String = env("HOME").or("/")
+/// The folder of the settings: a person chose it, and it may be behind a link. What isn't there yet is made in what is.
+fn settings_folder(): String throws Refusal {
+  const said = config.exports_folder.map(f => f.trim()).filter(f => f != "") ?> { Some(f) => f, None => throw Bad { why: "say in `to` which folder, or choose one in the settings" } }
+  const path = if said.starts_with("~/") { "${home_folder()}/${said.slice(2, said.len())}" } else { said }
+  const ways = on_the_way(path).reverse()
+  const there = ways.find(w => real_path(w) != None).or("/")
+  return "${real_path(there).or("")}/${parts_of(path).skip(parts_of(there).len()).join("/")}".replace_match(r"/+$", m => "")
+}
+/// The folder somebody named in a call. `~/` is the home of who runs the engine. A link on the way is refused: who says yes to an
+/// export reads where it goes.
+fn export_folder(said: String): String throws Refusal {
+  const t = said.trim()
+  const home = real_path(home_folder()).or(home_folder())
+  const path = if t.starts_with("~/") { "${home}/${t.slice(2, t.len())}" } else { t }
+  if !path.starts_with("/") { throw Bad { why: "`to` is a full path, such as /home/ana/shop/screens" } }
+  if climbs(path) { throw Bad { why: "`to` can't have .. in it" } }
+  on_the_way(path).find(w => is_link(w)) ?> { Some(l) => throw a_link(l), None => {} }
+  return "/${parts_of(path).join("/")}"
+}
+fn a_link(l: String): Refusal = Forbidden { why: "${l} is a link that leads ${real_path(l).map(r => "to ${r}").or("nowhere")}, and an export follows none: say the real place" }
+/// An agent that is held to folders writes in them, and nowhere else.
+fn allowed_folder(who: Asking, to: String): String throws Refusal {
+  if who.session == None { return to }
+  for f in held_to(who.session.or(""))? { if !real_path(f).map(r => is_under(to, r)).or(false) { throw outside(to, f, "choose one in it, or let the person export") } }
+  return to
+}
+
+type ExportMark = { canvas_id: String, files: Map<String, String>, .. }
+fn mark_of(to: String): ExportMark {
+  const text = bytes_out(to, MARK) ?> { Ok(b) => b.then(x => x.text()).or(""), Err(e) => "" }
+  return json_of(text).then(j => j.over({ canvas_id: "", files: nothing_in() }).read<ExportMark>()).or(ExportMark { canvas_id: "", files: map() })
+}
+/// A file there, none through a link. None when nothing is there; no bytes when it is no plain file.
+fn bytes_out(to: String, name: String): Bytes? throws Refusal {
+  on_the_way("${to}/${folder_of(name)}").find(w => is_link(w)) ?> { Some(l) => throw a_link(l), None => {} }
+  const f = on_disk("${to}/${name}")
+  const info = f.info() ?> { Ok(i) => i, Err(NoFile) => None, Err(e) => throw no_disk(name, e.message) }
+  if info == None { return None }
+  if info.map(i => i.kind != Plain).or(true) { return Some("".bytes()) }
+  return f.read_part(0, 2 * MOST_FILE) ?> { Ok(b) => Some(b), Err(e) => throw no_disk(name, e.message) }
+}
+/// Writes the files. One that is there and isn't as an export left it stops everything before it begins, unless `replace`.
+fn write_out(to: String, canvas_id: String, items: Item[], replace: Bool): Unit throws Refusal {
+  const canvases = real_path(Data.path).or(Data.path)
+  if is_under(to, canvases) || is_under(to, path_of(Data)) { throw Forbidden { why: "the canvases are there: choose another folder" } }
+  const old = mark_of(to)
+  let theirs: String[] = []
+  for i in items {
+    const b = bytes_out(to, i.name)? ?> { Some(b) => b, None => { continue } }
+    const sha = sha_of(b)
+    if old.files.get(i.name) != Some(sha) && sha != sha_of(i.bytes) { theirs.push(i.name) }
+  }
+  if !theirs.is_empty() && !replace { throw ChangedMeanwhile { why: "${to}: somebody wrote or changed ${theirs.take(5).join(", ")}${if theirs.len() > 5 { ", …" } else { "" }} there. `replace: true` writes over them" } }
+  let files = if old.canvas_id == canvas_id { old.files } else { map() }
+  for i in items {
+    put_out(to, i.name, i.bytes)?
+    files.set(i.name, sha_of(i.bytes))
+  }
+  const sorted: Map<String, String> = in_order(files).or(files)
+  const mark: Json = ExportMark { canvas_id, files: sorted }
+  put_out(to, MARK, pretty(mark).bytes())?
+}
+fn put_out(to: String, name: String, b: Bytes): Unit throws Refusal {
+  const folder = "${to}/${folder_of(name)}"
+  on_the_way(folder).find(w => is_link(w)) ?> { Some(l) => throw a_link(l), None => {} }
+  on_disk(folder).make_folder() ?> { Ok(u) => {}, Err(e) => throw no_disk(to, e.message) }
+  on_disk("${to}/${name}").write(b) ?> { Ok(u) => {}, Err(e) => throw no_disk("${to}/${name}", e.message) }
+}
+
+test "an export never writes over what a person wrote" {
+  const a = Item { name: "boards/cart.html", bytes: "1".bytes() }
+  write_out("/w/out", "c", [a], false)
+  write_out("/w/out", "c", [Item { ..a, bytes: "2".bytes() }], false)
+  on_disk("/w/out/boards/cart.html").write_text("mine")
+  expect write_out("/w/out", "c", [Item { ..a, bytes: "3".bytes() }], false) throws ChangedMeanwhile
+  write_out("/w/out", "c", [Item { ..a, bytes: "3".bytes() }], true)
+  expect on_disk("/w/out/boards/cart.html").read_text() == "3"
+  on_disk("/w/l").link(on_disk("/w/out"))
+  expect export_folder("/w/l/x") throws Forbidden
+  expect export_folder("/w/../x") throws Bad
+  expect export_folder("x") throws Bad
+}
+test "a screen beside its files is one folder down from them" {
+  let job = new_job(OneDown)
+  expect walk_page(mut job, "<img src=assets/a.png><img src='./assets/b.png'><a href=pay.html>x</a>").html.contains("../assets/a.png")
+}

@@ -1,0 +1,303 @@
+// How long a sound plays, from the headers of its file and without decoding it. Nothing for a file that is not known or does not
+// add up: no length is better than a wrong one. The same rules as in the router, for the files that `speak` can get.
+
+fn duration_of(b: Bytes, mime: String): Float? {
+  const secs = if begins(b, "RIFF") {
+    wav_length(b)
+  } else if begins(b, "OggS") {
+    ogg_length(b)
+  } else if begins(b, "ID3") || mp3_frame(b, 0) != None || mime == "audio/mpeg" {
+    mp3_length(b)
+  } else {
+    None
+  }
+  return secs.filter(s => s.is_finite() && s >= 0.0)
+}
+fn is_there(b: Bytes, at: Int, text: String): Bool = at >= 0 && at + text.len() <= b.len() && b.slice(at, at + text.len()) == text.bytes()
+fn begins(b: Bytes, text: String): Bool = is_there(b, 0, text)
+/// A number of some bytes, of which the last one counts most; None when they are not all there.
+fn low_first(b: Bytes, at: Int, count: Int): Int? {
+  if at < 0 || at + count > b.len() { return None }
+  let n = 0
+  for i in 0..count { n = n * 256 + b.at(at + count - 1 - i) }
+  return Some(n)
+}
+fn high_first(b: Bytes, at: Int, count: Int): Int? {
+  if at < 0 || at + count > b.len() { return None }
+  let n = 0
+  for i in 0..count { n = n * 256 + b.at(at + i) }
+  return Some(n)
+}
+
+// ── WAV
+
+/// Bytes a second, for samples of a fixed width: with any other, a block can be a whole frame of a codec.
+fn wav_rate(fmt: Bytes): Int? {
+  const kind = low_first(fmt, 0, 2)?
+  const samples = if kind == 65534 {
+    const known = low_first(fmt, 16, 2).or(0) >= 22 && fmt.len() >= 40 && fmt.slice(28, 40).hex() == "000010008000" + "00aa00389b71"
+    if known { low_first(fmt, 24, 4)? } else { return None }
+  } else {
+    kind
+  }
+  const channels = low_first(fmt, 2, 2)?
+  const block = low_first(fmt, 12, 2)?
+  const bits = low_first(fmt, 14, 2)?
+  if samples != 1 && samples != 3 || block == 0 || channels * ((bits + 7) / 8) != block { return None }
+  return Some(low_first(fmt, 4, 4)? * block).filter(r => r > 0 && r < 4294967296)
+}
+fn wav_length(b: Bytes): Float? {
+  if !is_there(b, 8, "WAVE") { return None }
+  let at = 12
+  let rate: Int? = None
+  while at + 8 <= b.len() {
+    const size = low_first(b, at + 4, 4)?
+    const body = at + 8
+    if is_there(b, at, "fmt ") {
+      if body + size > b.len() { return None }
+      rate = Some(wav_rate(b.slice(body, body + size))?)
+    } else if is_there(b, at, "data") {
+      const whole = low_first(b, 4, 4)?
+      // A file that was written while it was made has no length. One with an empty `data` and a length is empty.
+      const len = if size == 0 && (whole == 0 || whole == 4294967295) { b.len() - body } else { min(size, b.len() - body) }
+      return Some(float(len) / float(rate?))
+    }
+    at = body + size + size % 2
+    if at > b.len() { return None }
+  }
+  return None
+}
+
+// ── MP3
+
+/// `index_at`: where an Xing or Info tag would be, from the start of the frame (Layer III only).
+type Mp3Frame = { len: Int, samples: Int, rate: Int, index_at: Int? }
+fn mp3_bitrate(mpeg1: Bool, layer: Int, index: Int): Int {
+  const row = if mpeg1 {
+    layer ?> {
+      3 => [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448]
+      2 => [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384]
+      _ => [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+    }
+  } else if layer == 3 {
+    [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256]
+  } else {
+    [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+  }
+  return row[index] * 1000
+}
+fn mp3_frame(b: Bytes, at: Int): Mp3Frame? {
+  if at + 4 > b.len() || b.at(at) != 255 || b.at(at + 1) & 224 != 224 { return None }
+  const h1 = b.at(at + 1)
+  const h2 = b.at(at + 2)
+  // 0 is 2.5, 2 is 2 and 3 is 1. Of the layers, 1 is III, 2 is II and 3 is I.
+  const version = h1 >> 3 & 3
+  const layer = h1 >> 1 & 3
+  const bits = h2 >> 4
+  const rate_index = h2 >> 2 & 3
+  if version == 1 || layer == 0 || bits == 0 || bits == 15 || rate_index == 3 { return None }
+  const mpeg1 = version == 3
+  const rate = [44100, 48000, 32000][rate_index] / (version ?> { 3 => 1, 2 => 2, _ => 4 })
+  const more = h2 >> 1 & 1
+  const bps = mp3_bitrate(mpeg1, layer, bits)
+  const mono = b.at(at + 3) >> 6 == 3
+  if layer == 3 { return Some({ len: (12 * bps / rate + more) * 4, samples: 384, rate }) }
+  if layer == 2 { return Some({ len: 144 * bps / rate + more, samples: 1152, rate }) }
+  const index_at = 4 + if mpeg1 && !mono { 32 } else if mpeg1 != mono { 9 + 0 } else { 17 }
+  return Some({ len: (if mpeg1 { 144 } else { 72 }) * bps / rate + more, samples: if mpeg1 { 1152 } else { 576 }, rate, index_at: Some(index_at) })
+}
+/// Where a frame starts that the end of the file or another frame follows: what only looks like one in a tag is none.
+fn first_frame(b: Bytes, from: Int): Int? {
+  for at in from..max(b.len() - 3, from) {
+    if b.at(at) != 255 { continue }
+    const f = mp3_frame(b, at) ?> { Some(f) => f, None => continue }
+    if at + f.len == b.len() || mp3_frame(b, at + f.len) != None { return Some(at) }
+  }
+  return None
+}
+/// What the encoder added in front and behind, in samples. `frames`: how many it says there are.
+type Mp3Index = { frames: Int?, delay: Int, padding: Int }
+/// Such a frame holds no sound. It is read only within itself, so that a short one borrows nothing from the next.
+fn mp3_index(b: Bytes, f: Mp3Frame): Mp3Index? {
+  const at = f.index_at.filter(i => is_there(b, i, "Xing") || is_there(b, i, "Info")) ?> { Some(i) => i, None => { return if is_there(b, 36, "VBRI") { Some({ frames: None, delay: 0, padding: 0 }) } else { None } } }
+  const flags = high_first(b, at + 4, 4).or(0)
+  const frames = if flags & 1 != 0 { high_first(b, at + 8, 4).filter(n => n > 0) } else { None }
+  // The count of frames, of bytes, a table and the quality come before what the encoder says of itself.
+  const own = at + 8 + (flags & 1) * 4 + (flags >> 1 & 1) * 4 + (flags >> 2 & 1) * 100 + (flags >> 3 & 1) * 4
+  const named = own + 24 <= b.len() && b.slice(own, own + 4).text().or("").matches(r"^[A-Za-z0-9]{4}$")
+  const d = if named { high_first(b, own + 21, 3).or(0) } else { 0 }
+  return Some({ frames, delay: d >> 12, padding: d & 4095 })
+}
+/// The samples that do not belong to the sound. One that was cut short still has those of the start, of which 529 are usually
+/// made up for at the end.
+fn not_sound(i: Mp3Index, frames: Int): Int = i.delay + if i.frames.or(0) > frames { min(i.padding, 529) } else { i.padding }
+fn tag_length(b: Bytes): Int {
+  if !begins(b, "ID3") || b.len() < 10 { return 0 }
+  const size = (6..10).fold(0, (n, i) => n << 7 | b.at(i) & 127)
+  return 10 + size + if b.at(5) & 16 != 0 { 10 } else { 0 }
+}
+/// Each whole frame counts, so a file that was cut, or says a wrong length, has the length of what is there.
+fn mp3_length(all: Bytes): Float? {
+  const b = if is_there(all, all.len() - 128, "TAG") { all.slice(0, all.len() - 128) } else { all }
+  const from = tag_length(b)
+  const start = first_frame(b, from)?
+  const rate = mp3_frame(b, start)?.rate
+  let index = Mp3Index { frames: None, delay: 0, padding: 0 }
+  let at = start
+  let samples = 0
+  let covered = 0
+  let frames = 0
+  while at < b.len() {
+    // At another rate it only looks like one.
+    const f = mp3_frame(b, at).filter(f => f.rate == rate && at + f.len <= b.len()) ?> {
+      Some(f) => f
+      None => {
+        at = first_frame(b, at + 1) ?> { Some(next) => next, None => break }
+        continue
+      }
+    }
+    mp3_index(b.slice(at, at + f.len), f) ?> {
+      // Of several files one after the other, only the start of the first is left out by who plays it.
+      Some(i) => { if at == start { index = i } }
+      None => { samples += f.samples; frames += 1 }
+    }
+    covered += f.len
+    at += f.len
+  }
+  // Other data can hold a few places that look like frames.
+  if samples == 0 || covered * 10 < max(b.len() - from, 0) * 9 { return None }
+  return Some(float(max(samples - not_sound(index, frames), 0)) / float(rate))
+}
+
+// ── Ogg with Opus
+
+/// `granule`: how many samples are there by its end, -1 when none ends in it.
+type OggPage = { body: Int, end: Int, serial: Int, granule: Int, goes_on: Bool, first: Bool, last: Bool }
+fn ogg_page(b: Bytes, at: Int): OggPage? {
+  if !is_there(b, at, "OggS") || low_first(b, at + 4, 1)? != 0 { return None }
+  const body = at + 27 + low_first(b, at + 26, 1)?
+  if body > b.len() { return None }
+  const high = low_first(b, at + 10, 4)?
+  const flags = b.at(at + 5)
+  return Some({ body, end: body + (at + 27..body).fold(0, (n, i) => n + b.at(i)), serial: low_first(b, at + 14, 4)?, granule: (if high >= 2147483648 { high - 4294967296 } else { high }) * 4294967296 + low_first(b, at + 6, 4)?, goes_on: flags & 1 != 0, first: flags & 2 != 0, last: flags & 4 != 0 })
+}
+/// One sound of a file that can have several. `starting`: no packet with sound has ended yet. `tagged`: its comments are over.
+/// `pending`: samples of a packet that goes on in the next page.
+type OggSound = { serial: Int, skip: Int, until: Int?, origin: Int, starting: Bool, tagged: Bool, pending: Int? }
+fn ogg_seconds(s: OggSound): Float? = s.until.map(u => float(max(u - s.origin - s.skip, 0)) / 48000.0)
+/// The samples of an Opus packet, from its first bytes (RFC 6716, 3.1 and 3.2).
+fn opus_samples(b: Bytes, at: Int, end: Int): Int? {
+  if at >= end { return None }
+  const toc = b.at(at)
+  const config = toc >> 3
+  const each = if config < 12 { [480, 960, 1920, 2880][config % 4] } else if config < 16 { [480, 960][config % 2] } else { [120, 240, 480, 960][config % 4] }
+  const count = toc & 3 ?> { 0 => 1, 1 | 2 => 2, _ => if at + 1 < end { b.at(at + 1) & 63 } else { return None } }
+  return Some(count * each).filter(n => n >= 1 && n <= 5760)
+}
+/// Takes the next page. False when it does not fit. A piece of a longer recording can keep the numbers of that one, so the start
+/// is worked out from the first packet that ends (RFC 7845, 4.5).
+fn next_page(mut s: OggSound, b: Bytes, at: Int, p: OggPage): Bool {
+  if s.starting && !s.tagged {
+    s.tagged = p.granule == 0
+    return p.granule == 0 || p.granule == -1
+  }
+  if s.starting {
+    const orphan = p.goes_on && s.pending == None
+    let skipping = orphan
+    let decoded = 0
+    let pos = p.body
+    for i in at + 27..p.body {
+      const len = b.at(i)
+      if skipping {
+        skipping = len == 255
+      } else {
+        if s.pending == None { s.pending = Some(opus_samples(b, pos, pos + len) ?> { Some(n) => n, None => { return false } }) }
+        if len < 255 {
+          decoded += s.pending.or(0)
+          s.pending = None
+        }
+      }
+      pos += len
+    }
+    if decoded == 0 {
+      if orphan && !skipping && p.granule >= s.origin && !p.last {
+        s.origin = p.granule
+        return true
+      }
+      return p.granule == -1
+    }
+    // Only the last page can have fewer samples than its packets.
+    const there = p.granule - s.origin
+    if there < decoded && (!p.last || there < s.skip) { return false }
+    s.origin = max(p.granule - decoded, s.origin)
+    s.starting = false
+  }
+  if p.granule >= 0 {
+    if p.granule < s.until.or(0) { return false }
+    s.until = Some(p.granule)
+  }
+  return true
+}
+/// Whether the file ends in the middle of a good page, as one does that was cut off.
+fn is_cut(b: Bytes): Bool {
+  if b.len() < 4 { return "OggS".bytes().slice(0, b.len()) == b }
+  if !begins(b, "OggS") || b.len() > 4 && b.at(4) != 0 { return false }
+  if b.len() <= 26 { return true }
+  const body = 27 + b.at(26)
+  return body > b.len() || body + (27..body).fold(0, (n, i) => n + b.at(i)) > b.len()
+}
+/// Only sounds that follow each other: for several at once somebody has to choose.
+fn ogg_length(b: Bytes): Float? {
+  let now_: OggSound? = None
+  let secs = 0.0
+  let at = 0
+  while true {
+    const p = ogg_page(b, at) ?> { Some(p) if p.end <= b.len() => p, _ => break }
+    if p.first {
+      if now_ != None || !is_there(b.slice(p.body, p.end), 0, "OpusHead") { return None }
+      now_ = Some({ serial: p.serial, skip: low_first(b.slice(p.body, p.end), 10, 2)?, until: None, origin: 0, starting: true, tagged: false, pending: None })
+    } else {
+      let s = now_?
+      if s.serial != p.serial || !next_page(mut s, b, at, p) { return None }
+      now_ = Some(s)
+    }
+    if p.last {
+      secs += ogg_seconds(now_?)?
+      now_ = None
+    }
+    at = p.end
+  }
+  if at < b.len() && !is_cut(b.slice(at, b.len())) { return None }
+  now_ ?> { Some(s) => { secs += ogg_seconds(s)? }, None => {} }
+  return Some(secs).filter(s => s > 0.0 && s <= float(b.len()))
+}
+
+/// MPEG-1 Layer III, 128 kbps, 44.1 kHz, stereo: 417 bytes.
+fn a_frame(): Bytes = "fffb9000".from_hex().or("".bytes()).concat("00".repeat(413).from_hex().or("".bytes()))
+fn near(a: Float?, b: Float): Bool = a.map(x => abs(x - b) < 0.000001).or(false)
+test "an MP3 is as long as its frames" {
+  const ten = joined((0..10).map(_ => a_frame()))
+  const frame = 1152.0 / 44100.0
+  expect near(duration_of("ID3".bytes().concat("04000000000005".from_hex()?).concat("hello".bytes()).concat(ten), "audio/mpeg"), 10.0 * frame)
+  expect near(duration_of(ten.concat("TAG".bytes()).concat("00".repeat(125).from_hex()?), "audio/mpeg"), 10.0 * frame)
+  // The index says how much the encoder added: 576 in front, 1000 behind.
+  const index = joined([a_frame().slice(0, 36), "Info".bytes(), "000000010000000a".from_hex()?, "LAME3.100".bytes(), "00".repeat(12).from_hex()?, "2403e8".from_hex()?])
+  const first = index.concat("00".repeat(417 - index.len()).from_hex()?)
+  expect near(duration_of(first.concat(ten), "audio/mpeg"), (11520.0 - 1576.0) / 44100.0)
+  // Cut short, it has lost less at its end.
+  expect near(duration_of(first.concat(a_frame()).concat(a_frame()), "audio/mpeg"), (2304.0 - 576.0 - 529.0) / 44100.0)
+  expect duration_of("just a page of text".bytes(), "audio/mpeg") == None
+}
+fn a_page(flags: Int, granule: Int, packet: Bytes): Bytes = joined(["OggS".bytes(), little(0, 1), little(flags, 1), little(granule, 8), little(7, 4), little(0, 8), little(1, 1), little(packet.len(), 1), packet])
+test "an Opus sound is as long as its last page says" {
+  const head = a_page(2, 0, joined(["OpusHead".bytes(), little(1, 1), little(1, 1), little(312, 2), little(48000, 4), little(0, 3)]))
+  const tags = a_page(0, 0, "OpusTags".bytes())
+  // 20 ms in one packet.
+  const packet = little(8, 1).concat("x".bytes())
+  const file = joined([head, tags, a_page(0, 960, packet), a_page(4, 1920, packet)])
+  expect near(duration_of(file, "audio/ogg"), (1920.0 - 312.0) / 48000.0)
+  // A piece of a longer one, and two after another.
+  expect near(duration_of(joined([head, tags, a_page(0, 480960, packet), a_page(4, 481920, packet)]), "audio/ogg"), (1920.0 - 312.0) / 48000.0)
+  expect near(duration_of(file.concat(file), "audio/ogg"), 2.0 * (1920.0 - 312.0) / 48000.0)
+  expect duration_of(file.concat("junk".bytes()), "audio/ogg") == None
+}

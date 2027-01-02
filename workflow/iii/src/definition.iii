@@ -1,0 +1,79 @@
+// The definition that a request becomes.
+
+const MOST_TITLE_CHARS = 80
+fn node_ref(id: String): String = "node:${id}"
+fn some_text(s: String?): String? = s.filter(x => x.trim() != "")
+fn cut_title(t: String): String? = Some(t.trim().chars().take(MOST_TITLE_CHARS).join("").trim_end()).filter(x => x != "")
+
+/// The ids that a node names: what it reads, goes over and waits for.
+fn named_by(n: NodeRequest): String[] = n.reads.or(null).texts().concat(n.fanout.then(f => f.string()).map(f => [f]).or([])).concat(n.when.map(c => [c.field]).or([])).map(x => x.before("."))
+/// What the run returns when the request does not say it: every node that no other one reads.
+fn usual_output(nodes: Map<String, NodeRequest>): Json {
+  const read = nodes.entries().flat_map(e => e.value.named_by().filter(x => x != e.key)).set()
+  const ids = nodes.keys().sorted()
+  let out = ids.filter(id => !read.has(id))
+  if out.is_empty() {
+    // Each one is read, so there is a circle, which is refused later. Until then, name what is in no loop.
+    const in_body = nodes.values().flat_map(n => n.loop.map(l => l.body).or([])).set()
+    out = ids.filter(id => !in_body.has(id))
+  }
+  if out.is_empty() { out = ids }
+  return if out.len() == 1 { node_ref(out[0]) } else { out.map(id => node_ref(id)) }
+}
+fn refs(v: Json): Json = v.string() ?> { Some(id) => node_ref(id), None => v.texts().map(id => node_ref(id)) }
+/// The fanouts that follow another or are followed: there a copy that fails drops its item, unless the request says `fail`.
+fn stages(nodes: Map<String, NodeRequest>): Set<String> = nodes.entries().flat_map(e => {
+  const source = e.value.fanout.then(f => f.string()).or("")
+  return if source != "" && nodes.get(source).then(s => s.fanout) != None { [e.key, source] } else { [] }
+}).set()
+
+fn lowered(n: NodeRequest, is_stage: Bool): Node {
+  const from: Json = n.reads ?> { Some(r) => refs(r), None => if n.fanout != None { "fanout_item" } else { "run_input" } }
+  // What a function gives is JSON, so paths, fanouts and loops can read it.
+  const output: Json? = n.schema ?> {
+    Some(s) => Some({ type: "json", schema: s })
+    None => if n.call != None { Some({ type: "json" }) } else { None }
+  }
+  const agent = Agent {
+    model: n.model.some_text().or(""),
+    profile: n.profile,
+    provider: n.provider.some_text(),
+    system_prompt: n.system_prompt,
+    functions: n.functions,
+    output,
+    filesystem_root: n.filesystem_root,
+    effort: n.effort.map(e => e.trim()).filter(e => e.lower() != "default"),
+  }
+  const reads = from.texts().filter(s => s.starts_with("node:")).map(s => s.after("node:"))
+  const over = n.fanout.then(f => f.string()).map(f => [f]).or([])
+  const gate = n.when.map(c => [c.field]).or([])
+  return Node {
+    agent,
+    input: Input { from, template: if n.call == None { n.task.or("") } else { None } },
+    depends_on: reads.concat(over).concat(gate).map(x => x.before(".")).unique(),
+    fanout: n.fanout.map(f => f.string() ?> { Some(path) => Fanout { over: node_ref(path) }, None => Fanout { over: "", items: f.items() } }),
+    timeout_ms: n.timeout_ms,
+    retries: n.retries,
+    read_only: n.read_only.or(false),
+    on_error: n.on_error.or(if is_stage { OnError.Continue } else { OnError.Fail }),
+    label: n.label,
+    phase: n.phase,
+    loop: n.loop,
+    when: n.when,
+    skip_if_read_skipped: n.skip_if_read_skipped.or(false),
+    call: n.call,
+  }
+}
+fn definition_of(q: RunRequest): Definition {
+  const staged = stages(q.nodes)
+  let nodes: Map<String, Node> = map()
+  for id in q.nodes.keys().sorted() { q.nodes.get(id) ?> { Some(n) => { nodes.set(id, lowered(n, staged.has(id))) }, None => {} } }
+  return Definition {
+    version: 1,
+    nodes,
+    output: Output { from: q.output ?> { Some(o) => refs(o), None => usual_output(q.nodes) } },
+    default_functions: q.default_functions,
+    max_concurrency: q.max_concurrency,
+    accept: q.accept,
+  }
+}

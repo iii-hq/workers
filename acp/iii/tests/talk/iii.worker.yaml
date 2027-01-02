@@ -1,0 +1,5 @@
+iii: v1
+name: acp
+language: iii
+edition: 1
+description: The ACP agent, with tests that talk to it as an editor does, and an engine that is none.

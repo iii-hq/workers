@@ -1,0 +1,46 @@
+// What iii can not do yet: run another program. Each function here stands for what is missing, and says so. What they are
+// for, and what exactly they have to do, each one says. The rest of the worker is written as if they were there.
+
+type Program = {
+  bin: String,
+  args: String[],
+  /// All that it sees of the environment.
+  env: Map<String, String>,
+  folder: String,
+}
+/// One that runs, in a process group of its own and without a terminal.
+type Running = { pid: Int }
+type Output = { ok: Bool, code: Int?, out: String, err: String }
+
+enum ProgramError {
+  /// There is no such file.
+  NoProgram "no_program" { bin: String } says "agy binary not found (${bin})"
+  /// It is there and does not start: `why` is `EACCES` or what else the system says.
+  NotUsable { bin: String, why: String } says "agy binary not usable: ${why} (${bin})"
+  /// It was killed, because it took too long.
+  TookTooLong { ms: Int } says "it took longer than ${ms / 1000} seconds"
+  CanNotRun "can_not_run" says "provider-antigravity in iii can not run the Antigravity CLI yet"
+}
+
+/// Runs it to its end, without input, and kills its group after this time.
+fn output_of(p: Program, within: Int): Output throws ProgramError { throw CanNotRun }
+/// Starts it, with pipes for its input, its output and its errors.
+fn start_program(p: Program): Running throws ProgramError { throw CanNotRun }
+fn write_line(r: Running, line: String) throws ProgramError { throw CanNotRun }
+/// The next line of its output. None when it closed that, and `Silence` when none came in this time.
+fn next_line(r: Running, within: Int): Line throws ProgramError { throw CanNotRun }
+enum Line { Came { line: String }, Silence, Closed }
+/// How it ended, `SIGKILL` or its code, and None when it still runs after this time.
+fn end_of(r: Running, within: Int): String? throws ProgramError { throw CanNotRun }
+/// The last 4096 bytes of what it wrote to its errors.
+fn errors_of(r: Running): String throws ProgramError { throw CanNotRun }
+/// Closes its input, and ends its group: SIGTERM, and SIGKILL after 3 seconds for what is left. It waits until all are gone.
+fn end_program(r: Running) throws ProgramError { throw CanNotRun }
+/// Where the file of this worker itself is: agy starts it again as `mcp-stub`.
+fn own_program(): String throws ProgramError { throw CanNotRun }
+/// One line of this program's own input, None at its end, and one line to its output.
+fn read_input(): String? throws ProgramError { throw CanNotRun }
+fn write_output(line: String) throws ProgramError { throw CanNotRun }
+/// The file that this name stands for, looked for on PATH when it is a name alone, and when it was changed. An error when it is
+/// not there or nobody may run it.
+fn find_program(bin: String): { file: String, changed: Int } throws ProgramError { throw CanNotRun }

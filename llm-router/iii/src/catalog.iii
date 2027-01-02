@@ -1,0 +1,212 @@
+// Which models there are. Each provider says its own, and replaces them as a whole.
+
+/// As the provider said them.
+resource Slices = memory<Model[]>() aside
+
+fn load_catalog() throws RouterError {
+  const all = kept("catalog").read<Map<String, Model[]>>().or(map())
+  for e in all.entries() { Slices.set(e.key, e.value.map(readable)) }
+}
+/// All of it, with these in the place of one provider's.
+fn catalog_with(provider: String, models: Model[]): Json {
+  let all: Map<String, Json> = map()
+  for p in Slices.keys() { all.set(p, Slices.get(p).or([])) }
+  all.set(provider, models)
+  return all
+}
+fn catalog_now(): Json {
+  let all: Map<String, Json> = map()
+  for p in Slices.keys() { all.set(p, Slices.get(p).or([])) }
+  return all
+}
+
+// ── as others see it
+
+/// A provider's models, with what it left open filled in from the model file.
+fn models_of(provider: String): Model[] = Slices.get(provider).or([]).map(filled)
+fn all_models(): Model[] = Slices.keys().sorted().flat_map(p => models_of(p))
+fn model_of(provider: String, id: String): Model? = Slices.get(provider).or([]).find(m => m.id == id).map(filled)
+/// Each provider with the ids of its models.
+fn model_ids(): { provider: String, ids: String[] }[] = Slices.keys().sorted().map(p => ({ provider: p, ids: Slices.get(p).or([]).map(m => m.id) }))
+
+/// The two halves of `provider::model`, as the console shows a model. None when one of them is empty, or when the caller names
+/// another provider: that is a mistake, and nobody guesses which half is right.
+fn halves(provider: String?, id: String): { provider: String, model: String }? {
+  const h = id.split_once("::")?
+  if h.before == "" || h.after == "" || provider.map(p => p != h.before).or(false) { return None }
+  return Some({ provider: h.before, model: h.after })
+}
+type Wanted = { provider: String?, model: String }
+/// What a caller means by a model: `provider::model` is both when there is such a provider. Any other id can have a `::` in it.
+fn meant(provider: String?, model: String): Wanted = halves(provider, model).filter(h => Records.get(h.provider) != None || Slices.get(h.provider) != None) ?> {
+  Some(h) => { provider: Some(h.provider), model: h.model }
+  None => { provider, model }
+}
+/// A model by its id, and without a provider only when one alone has it. The whole id comes first, so that one with a `::` is found.
+fn known_model(provider: String?, id: String): Model? {
+  const found = exact(provider, id)
+  if found != None { return found }
+  const h = halves(provider, id)?
+  return model_of(h.provider, h.model)
+}
+fn exact(provider: String?, id: String): Model? {
+  provider ?> { Some(p) => { return model_of(p, id) }, None => {} }
+  const all = all_models().filter(m => m.id == id)
+  return if all.len() == 1 { all.first() } else { None }
+}
+fn given(s: String): String? = if s == "" { None } else { Some(s) }
+
+/// List catalog models, optionally filtered by provider, a capability flag, and modality (chat by default; stt, tts, or any).
+export fn models_list as "models::list"(
+  /// Filter to a single provider id (optional).
+  provider: String?,
+  /// Keep only models that support this capability flag (optional).
+  capability: String?,
+  /// Model family: `chat` (default), `stt`, `tts`, or `any`.
+  modality: Modality?,
+  ..
+): { models: Model[] } {
+  const all = provider ?> {
+    Some(p) => {
+      const own = models_of(p)
+      if own.is_empty() { halves(None, p).map(h => models_of(h.provider)).or([]) } else { own }
+    }
+    None => all_models()
+  }
+  return { models: all.filter(m => capability.map(c => can(m, c)).or(true) && is_of(m, modality.or(Chat))) }
+}
+/// Read one catalog model by {provider, id}; null when the model is not registered.
+export fn models_get as "models::get"(
+  /// Provider id that owns the model.
+  provider: String = "",
+  /// Model id to look up.
+  id: String = "",
+  ..
+): { model: Model }? = known_model(given(provider), id).map(model => ({ model }))
+
+/// Resolve the effective model output budget using the same precedence as router::chat.
+export fn models_budget as "models::budget"(
+  /// Provider id that owns the model. Empty resolves an unambiguous model id.
+  provider: String = "",
+  /// Model id to budget.
+  id: String = "",
+  /// Optional caller-requested output budget. When absent, the same provider and router defaults used by `router::chat` apply.
+  max_output_tokens: Count?,
+  ..
+): { model: Model, effective_max_output_tokens: Count }? metadata { internal: true } {
+  const model = known_model(given(provider), id)?
+  const r = Records.get(model.provider)?
+  const most = most_tokens(max_output_tokens, current(), r.declaration, Some(model)).or(model.max_output_tokens)
+  return Some({ model, effective_max_output_tokens: Count(most) })
+}
+/// Check whether a model supports a capability flag (fails open for unknown models).
+export fn models_supports as "models::supports"(
+  /// Provider id that owns the model.
+  provider: String = "",
+  /// Model id to check.
+  id: String = "",
+  /// Capability flag to check (e.g. `structured_output`, `vision`).
+  capability: String = "",
+  ..
+): { supported: Bool } = { supported: known_model(given(provider), id).map(m => can(m, capability)).or(false) }
+
+/// How many tokens an answer may have. What the caller or the settings say counts, up to what the model can. Otherwise it is all
+/// that the model can, or less when the router has an own limit. None: nobody knows, and the provider decides.
+fn most_tokens(asked: Int?, e: Entry, d: Declaration, m: Model?): Int? {
+  const ceiling: Int? = m.map(m => int(m.max_output_tokens))
+  const set = if asked != None { asked } else { natural(slice_of(e, d.id).then(s => s.get("max_tokens"))) }
+  set ?> { Some(n) => { return Some(min(n, ceiling.or(n))) }, None => {} }
+  return e.settings.most_tokens ?> {
+    Some(cap) => Some(ceiling.map(c => min(c, cap)).or(default_most(d).or(8192)))
+    None => ceiling
+  }
+}
+
+// ── the model file: which efforts a model takes, for providers whose own list does not say. What a provider says always counts.
+
+type Manifest = { version: Int, providers: Map<String, { models: ManifestModel[], .. }>, .. }
+/// `id`: without the date of a snapshot. `efforts`: the least first, and none when it takes none. `thinking`: whether the provider
+/// worker can ask it to think. `thinking_off`: whether that can be switched off.
+type ManifestModel = { id: String, efforts: String[], thinking: Bool, thinking_off: Bool?, .. }
+const MANIFEST = embed("model-manifest.json")
+resource Listed = memory<ManifestModel[]>() aside
+fn load_manifest() {
+  const m = MANIFEST.json().then(j => j.read<Manifest>()).filter(m => m.version == 1) ?> { Some(m) => m, None => { log.error("the model file can not be read"); return } }
+  for e in m.providers.entries() { Listed.set(e.key, e.value.models) }
+}
+fn listed(provider: String, id: String): ManifestModel? {
+  const all = Listed.get(provider)?
+  const same = all.find(m => m.id == id)
+  return if same != None { same } else { all.find(m => is_form_of(id, m.id)) }
+}
+/// Whether this is a gateway's or a snapshot's way to write a name: with something in front (`anthropic/`, `us.anthropic.`), something
+/// behind (`-20260115`, `-latest`, `:0`), or points in its version. Another version is another model.
+fn is_form_of(id: String, name: String): Bool {
+  const plain = id.lower().replace_match(r"(-(latest|v\d+|\d{8}|\d{4}-\d{2}-\d{2}))*([@:][^/]*)?$", "")
+  if plain.len() < name.len() { return false }
+  const at = plain.len() - name.len()
+  const before = plain.slice(0, at)
+  return (before == "" || before.ends_with("/") || before.ends_with(".")) && plain.slice(at, plain.len()).replace(".", "-") == name.lower().replace(".", "-")
+}
+fn filled(m: Model): Model {
+  const k = listed(m.provider, m.id) ?> { Some(k) => k, None => { return m } }
+  // One that cannot think takes no efforts either, unless the file knows that it takes them without.
+  const efforts = if m.reasoning_efforts == None && (m.supports_thinking != Some(false) || !k.thinking) {
+    Some(k.efforts.filter(e => e != "xhigh" || m.supports_xhigh != Some(false)).map(effort => ReasoningEffort { effort }))
+  } else { m.reasoning_efforts }
+  return {
+    ..m,
+    reasoning_efforts: efforts,
+    supports_xhigh: if m.supports_xhigh != None { m.supports_xhigh } else { efforts.map(all => all.any(e => e.effort == "xhigh")) },
+    supports_thinking_off: if m.supports_thinking_off == None && m.supports_thinking != Some(false) { k.thinking_off } else { m.supports_thinking_off },
+    // Only a no. With a yes, a provider would ask for thinking where nobody named a level.
+    supports_thinking: if !k.thinking && m.supports_thinking == None { Some(false) } else { m.supports_thinking },
+  }
+}
+
+test "a model is known by the names that gateways give it" {
+  for id in ["claude-opus-5", "anthropic/claude-opus-5", "us.anthropic.claude-opus-5-20260115-v1:0", "claude-opus-5-latest", "claude-opus-5@20260115"] { expect is_form_of(id, "claude-opus-5") }
+  expect is_form_of("claude-opus-5.6", "claude-opus-5-6")
+  expect !is_form_of("claude-opus-5-7", "claude-opus-5")
+  expect !is_form_of("gpt-5-mini", "gpt-5")
+  expect !is_form_of("myclaude-opus-5", "claude-opus-5")
+}
+test "the file fills only what is open" {
+  Listed.set("p", [{ id: "m", efforts: ["low", "xhigh"], thinking: true, thinking_off: true }, { id: "n", efforts: [], thinking: false }])
+  const m = filled(plain_model("p", "m"))
+  expect m.reasoning_efforts?.map(e => e.effort) == ["low", "xhigh"]
+  expect m.supports_xhigh == Some(true)
+  expect m.supports_thinking_off == Some(true)
+  expect m.supports_thinking == None
+  expect filled(Model { ..plain_model("p", "m"), supports_xhigh: false }).reasoning_efforts?.len() == 1
+  expect filled(Model { ..plain_model("p", "m"), supports_thinking: false }).reasoning_efforts == None
+  expect filled(plain_model("p", "n")).supports_thinking == Some(false)
+}
+test "the file is there" {
+  load_manifest()
+  expect !Listed.keys().is_empty()
+}
+test "a model is found by what the console calls it" {
+  Slices.set("a", [plain_model("a", "x"), plain_model("a", "both")])
+  Slices.set("b", [plain_model("b", "both"), plain_model("b", "odd::id")])
+  expect known_model(None, "x")?.provider == "a"
+  expect known_model(None, "both") == None
+  expect known_model(None, "b::both")?.provider == "b"
+  expect known_model(Some("a"), "b::both") == None
+  expect known_model(Some("b"), "odd::id")?.id == "odd::id"
+  expect meant(None, "a::x") == Wanted { provider: "a", model: "x" }
+  expect meant(None, "c::x") == Wanted { model: "c::x" }
+  expect models_list(Some("a::x"), None, None).models.len() == 2
+}
+test "the most that an answer may have" {
+  const m = Some(plain_model("p", "m"))
+  const d = plain_declaration("p")
+  const open = entry_of(null)
+  const capped = entry_of({ settings: { output_token_max: 60 }, providers: { q: { max_tokens: 70 } } })
+  expect most_tokens(Some(500), open, d, m) == Some(100)
+  expect most_tokens(None, open, d, m) == Some(100)
+  expect most_tokens(None, open, d, None) == None
+  expect most_tokens(None, capped, d, m) == Some(60)
+  expect most_tokens(None, capped, d, None) == Some(8192)
+  expect most_tokens(None, capped, plain_declaration("q"), m) == Some(70)
+}

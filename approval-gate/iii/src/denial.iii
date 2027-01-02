@@ -1,0 +1,67 @@
+// What a denied call hears. It is written for the model as much as for a person: it can do something else then.
+
+enum DeniedBy { Permissions "permissions", AUser "user", GateUnavailable "gate_unavailable" }
+type DenialEnvelope = {
+  schema_version: Int,
+  status: String,
+  denied_by: DeniedBy,
+  function_id: String,
+  rule_id: String?,
+  rule_action: String?,
+  matched_constraint: MatchedConstraint?,
+  /// Redacted.
+  args_excerpt: Json?,
+  reason: String,
+}
+
+const FLOOR_RULE = "floor_protects_itself"
+fn told(why: Denial, id: String): String = why ?> {
+  HumanOnly => told_rule(id, "human_only_function", None)
+  ByRule { rule_id, matched } => told_rule(id, rule_id, matched)
+  ByPolicy { rule_id, reason: Some(reason), matched: _ } => "Permission denied: ${id} matched rule ${rule_id}: ${reason}. Try different arguments or use a different function."
+  ByPolicy { rule_id, reason: None, matched } => told_rule(id, rule_id, matched)
+  PolicyAway { policy } => "The policy ${policy} did not answer, so ${id} is denied. Try again later."
+  NeverCallable { pattern } => "Permission denied: ${id} matched ${pattern} in `never`: it is never callable by an agent on this deployment, in any mode. Use a different function."
+  FloorGuard => "Permission denied: ${id} matched rule ${FLOOR_RULE}: this deployment keeps a never / always_ask floor, and no agent may write configuration while it does, in any mode. Ask a person to change the configuration."
+}
+fn told_rule(id: String, rule_id: String, matched: MatchedConstraint?): String = matched ?> {
+  Some(m) => "Permission denied: ${id} matched rule ${rule_id} on ${m.field} ${m.operator} ${m.value.text()}. Try different arguments or use a different function."
+  None => "Permission denied: ${id} matched rule ${rule_id}. This function is blocked by policy; try a different function."
+}
+
+/// For a call that a person allowed and that the floor covers by now.
+fn floor_envelope(why: Denial, r: PendingApprovalRecord): DenialEnvelope = {
+  schema_version: 1, status: "denied", denied_by: Permissions, function_id: r.function_id,
+  rule_id: Some(why ?> { NeverCallable { pattern } => pattern, FloorGuard => FLOOR_RULE, _ => "human_only_function" }), rule_action: Some("deny"), matched_constraint: None,
+  args_excerpt: Some(redact(r.arguments_excerpt)), reason: told(why, r.function_id),
+}
+/// For a call that a person denied. The record's arguments are redacted already.
+fn user_envelope(reason: String?, r: PendingApprovalRecord): DenialEnvelope = {
+  schema_version: 1, status: "denied", denied_by: AUser, function_id: r.function_id, rule_id: None, rule_action: None, matched_constraint: None,
+  args_excerpt: Some(r.arguments_excerpt), reason: reason.filter(x => x != "").or("Rejected by operator."),
+}
+
+/// The same for `approval::evaluate`.
+fn told_probe(why: Denial, id: String): String = why ?> {
+  HumanOnly => "${id} is human-only and can never be called by an agent"
+  ByRule { rule_id, matched: _ } => "${id} is denied by permission rule ${rule_id}"
+  ByPolicy { rule_id, reason, matched: _ } => "${id} is denied by policy rule ${rule_id}${reason.map(r => ": ${r}").or("")}"
+  PolicyAway { policy } => "the policy ${policy} did not answer, so ${id} is denied"
+  NeverCallable { pattern } => "${id} is never callable by an agent on this deployment (never: ${pattern})"
+  FloorGuard => "${id} writes configuration, which no agent may do while this deployment keeps a never / always_ask floor"
+}
+fn told_wait(cause: HoldCause, id: String): String = cause ?> {
+  NoRule => "${id} requires human approval per this deployment's permission rules"
+  PolicyAsks { reason } => "${id} requires human approval per this deployment's policy${reason.map(r => ": ${r}").or("")}"
+  PolicyUnreadable { policy } => "${id} requires human approval: the policy function ${policy} gave no readable answer"
+  AlwaysAsk { pattern } => "${id} requires human approval every time on this deployment (always_ask: ${pattern})"
+  OnlyAProbe => "${id} is allowed by this deployment's policy only for the arguments it judges, and a probe's are not the call's, so it requires human approval"
+  PersonAllowed => "${id} requires human approval for each call"
+  ForeignSpawn => "${id} into another harness requires human approval every time: its agent runs with the person's own permissions there"
+}
+
+test "what the model reads" {
+  const m = MatchedConstraint { field: "cmd", operator: "matches", value: "rm" }
+  expect told(ByRule { rule_id: "no_shell", matched: Some(m) }, "shell::run").contains("matched rule no_shell on cmd matches \"rm\". Try different arguments")
+  expect told(ByPolicy { rule_id: "no_send", reason: Some("not from here"), matched: None }, "mail::send").contains("matched rule no_send: not from here.")
+}

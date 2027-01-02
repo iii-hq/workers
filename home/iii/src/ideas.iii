@@ -1,0 +1,86 @@
+// What to ask Home's chat first: of what the view in front of the person shows.
+
+/// Those that ask, before the one that changes Home.
+const ASK_IDEAS = 2
+/// Characters of a setting in a sentence.
+const MAX_VALUE = 40
+/// When the widgets have none.
+const ANYWHERE = ["What is waiting for me?", "What has happened since yesterday?"]
+const MAKE = "Make a view for what I'm working on"
+
+/// Something to ask, whole: a tap writes it, and the person sends it.
+type Idea = { text: String }
+/// What the table has for a kind. The last of `ideas` names nothing, so the kinds with the same last one are about the same.
+type Topical = { asks: String[], ideas: String[], make: String? }
+/// What some widgets of a view are about. `room`: how much of the view they take. `question`: what the largest of them makes one
+/// ask, and its own room.
+type Topic = { about: String, room: Int, question: String, largest: Int, make: String? }
+
+/// Three, about what `open`, one of `views`, shows: of what takes the most of it first. The last changes Home.
+fn ideas_of(views: View[], open: View?, kinds: Kinds): Idea[] {
+  const topics = topics_of(open.map(v => v.items).or([]), kinds)
+  const asks = topics.take(ASK_IDEAS)
+  let texts = asks.map(t => t.question)
+  for t in ANYWHERE { if texts.len() < ASK_IDEAS && !texts.contains(t) { texts.push(t) } }
+  // Nothing that is there, a view that passes on another device aside, and nothing that says what is asked already.
+  const staying = views.filter(v => v.temp == None || open.map(o => o.id) == Some(v.id))
+  const make = topics.skip(ASK_IDEAS).map(t => t.make).compact().find(m => !asks.any(t => t.make == Some(m)) && !staying.any(v => is_it(v, m)))
+  texts.push(make.or(MAKE))
+  return texts.map(t => { text: t })
+}
+/// What `items` are about, what takes the most room first and then in their order.
+fn topics_of(items: Item[], kinds: Kinds): Topic[] {
+  let topics: Topic[] = []
+  // Those whose worker is here.
+  for item in items.filter(i => kinds.has(i.kind)) {
+    const known = topical(item.kind)
+    const about = known.then(k => k.ideas.last()).or("")
+    const question = known.then(k => asked_first(item, k.ideas, kinds)).or("")
+    if about != "" && question != "" {
+      const size = cells(item)
+      topics.find_index(t => t.about == about) ?> {
+        Some(at) => {
+          topics[at].room += size
+          if size > topics[at].largest {
+            topics[at].question = question
+            topics[at].largest = size
+          }
+        }
+        None => topics.push({ about, room: size, question, largest: size, make: known.then(k => k.make) })
+      }
+    }
+  }
+  return topics.sorted_by(t => 0 - t.room)
+}
+/// How many of the smallest widgets fit in it.
+fn cells(i: Item): Int = i.size ?> { "M" => 2, "L" => 4, "XL" => 8, _ => 1 }
+/// Whether `view` is what `make` would make: it has a widget that makes one want it, and most of its room is for what answers the
+/// same question first.
+fn is_it(view: View, make: String): Bool {
+  const question = view.items.map(i => topical(i.kind)).compact().find(k => k.make == Some(make)).then(k => k.asks.first())
+  if question == None { return false }
+  const of_it = view.items.filter(i => topical(i.kind).then(k => k.asks.first()) == question).map(i => cells(i)).sum()
+  return of_it * 2 > view.items.map(i => cells(i)).sum()
+}
+fn topical(kind: String): Topical? = TABLE.declared.get(kind) ?> {
+  Some(k) => Some(Topical { asks: k.asks, ideas: k.ideas.or([]), make: k.make })
+  None => built_in(kind).map(w => Topical { asks: w.asks, ideas: w.ideas.or([]), make: w.make })
+}
+/// The first of `ideas`, those of its kind, whose settings it has.
+fn asked_first(item: Item, ideas: String[], kinds: Kinds): String? = ideas.map(i => filled(item, i, kinds)).compact().first()
+fn filled(item: Item, idea: String, kinds: Kinds): String? {
+  const open = idea.split_once("{") ?> { Some(p) => p, None => { return Some(idea) } }
+  const rest = open.after.split_once("}")?
+  const set_ = item.params.then(p => p.get(rest.before)).then(v => v.string())?
+  // What it has by itself names nothing: "any".
+  const param = kinds.get(item.kind).then(s => s.params.find(p => field(p, "key") == rest.before))?
+  const value = line(set_, MAX_VALUE)
+  return if value != "" && string_at(param, "default") != Some(set_) { Some("${open.before}${value}${rest.after}") } else { None }
+}
+
+test "three to ask" {
+  const items = [Item { id: "engine", kind: "engine", size: "S", extra: map() }, Item { id: "chat", kind: "chat", size: "L", extra: map() }]
+  const v = View { id: "a", name: "A", items, created_at: 0, updated_at: 0, extra: map() }
+  expect ideas_of([v], Some(v), BUILT_INS).map(i => i.text) == ["What is waiting for me?", "Is this engine healthy?", MAKE]
+  expect ideas_of([], None, BUILT_INS).map(i => i.text) == ANYWHERE.concat([MAKE])
+}

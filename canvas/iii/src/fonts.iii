@@ -1,0 +1,116 @@
+// Google's fonts, the only addresses that this worker ever fetches. A style is kept in `assets/fonts/` as it came, and of the files
+// that it names only those whose letters the page has.
+
+const FONTS = "assets/fonts"
+const MOST_STYLE = 1048576
+const MOST_FONT = 5242880
+/// Google answers by the browser that asks: this one is given woff2.
+const BROWSER = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+resource Google = tls("fonts.googleapis.com:443, fonts.gstatic.com:443")
+
+/// The path of an address on one host, without what is behind `#`. Written with another port or a name in it, it is another place.
+fn path_on(host: String, address: String): String? {
+  const a = address.trim()
+  const whole = if a.starts_with("//") { "https:${a}" } else if a.starts_with("http://") { "https://${a.slice(7, a.len())}" } else { a }
+  const start = "https://${host}/"
+  if whole.len() > 4000 || !whole.lower().starts_with(start) || whole.matches(r"[\x00-\x20\x22<>\\^`{}\x7f]") { return None }
+  const path = whole.slice(start.len() - 1, whole.len()).before("#")
+  return if path.split("?")[0].split("/").any(p => p == ".." || p == ".") { None } else { Some(escaped(path)) }
+}
+/// Letters past the plain ones as an address writes them.
+fn escaped(path: String): String = path.replace_match(r"[^\x00-\x7f]+", m => m.text.url_encode())
+/// The address of a style of fonts, written one way however the page writes it. None for any other address.
+fn font_style(address: String): String? = path_on("fonts.googleapis.com", address).filter(p => p.starts_with("/css2?") || p.starts_with("/css?")).map(p => "https://fonts.googleapis.com${p}")
+fn font_file(address: String): String? = path_on("fonts.gstatic.com", address).map(p => "https://fonts.gstatic.com${p}")
+/// Where a style is kept: `assets/fonts/inter-1f0c9a2b.css`.
+fn style_place(address: String): String {
+  const family = address.after("?").split("&").find(p => p.starts_with("family=")).map(p => p.slice(7, p.len()).replace("+", " ")).or("")
+  const name = family.url_decode().or(family).split_match(r"[:|]")[0]
+  return "${FONTS}/${slug(name, "font", 40)}-${address.sha256().hex().slice(0, 8)}.css"
+}
+fn file_place(address: String): String {
+  const path = address.slice("https://fonts.gstatic.com".len(), address.len()).before("?")
+  const family = if path.starts_with("/s/") { path.split("/").get(2).or("") } else { "" }
+  const kind = path.last_index_of(".").map(i => path.slice(i + 1, path.len())).filter(k => ["woff2", "woff", "ttf", "otf"].contains(k)).or("woff2")
+  return "${FONTS}/${slug(family, "font", 40)}-${address.sha256().hex().slice(0, 16)}.${kind}"
+}
+
+type Range = { from: Int, to: Int }
+/// One `@font-face` of a style that Google wrote: as it is written, the addresses of its files, and the letters that it has, none for
+/// all of them.
+type Face = { rule: String, files: String[], letters: Range[] }
+fn faces(style: String): Face[] = style.match_all(r"@font-face[^}]*\}").map(m => {
+  const files = m.text.match_all(r"(?i)url\(\s*(\x22[^\x22]*\x22|'[^']*'|[^\s\x22'()]*)\s*\)").map(u => font_file(css_text(u.text.slice(4, u.text.len() - 1).trim()))).compact()
+  return Face { rule: m.text, files, letters: ranges(m.text) }
+}).filter(f => !f.files.is_empty())
+fn ranges(rule: String): Range[] {
+  const said = rule.lower().after("unicode-range:").split_match(r"[;}]")[0]
+  return said.split(",").map(r => r.trim()).filter(r => r.starts_with("u+")).map(r => {
+    const both = r.slice(2, r.len()).split("-")
+    const from = both[0].replace("?", "0").int_of(16)
+    const to = both.get(1).or(both[0]).replace("?", "f").int_of(16)
+    return from.then(a => to.map(b => Range { from: a, to: b }))
+  }).compact().filter(r => r.from <= r.to)
+}
+/// Whether a page with these letters draws with a face. Every page may write the plain ones, in what a script or a person adds.
+fn serves(f: Face, letters: Int[]): Bool = f.letters.is_empty() || f.letters.any(r => r.from <= 126 && r.to >= 32 || letters.any(l => l >= r.from && l <= r.to))
+
+/// The bytes at an address of Google's, so many at most.
+fn fetch_font(address: String, most: Int): Bytes throws Refusal {
+  const known = [font_style(address), font_file(address)].compact().first() ?> { Some(a) => a, None => throw Bad { why: "${address} is not one of Google's fonts" } }
+  const path = known.slice(8, known.len())
+  const host = path.before("/")
+  return fetched(host, path.slice(host.len(), path.len()), address, most) ?> {
+    Ok(b) => b
+    Err(NoAnswer) => throw Offline { why: "${host} did not answer in time" }
+    Err(Unreachable { address, why }) => throw Offline { why: "${address} can't be reached: ${why}" }
+    Err(NotFound { why }) => throw NotFound { why }
+    Err(TooBig { why }) => throw TooBig { why }
+    Err(e) => throw Offline { why: e.message }
+  }
+}
+/// As HTTP/1.0, so the answer comes whole and then ends.
+fn fetched(host: String, path: String, address: String, most: Int): Bytes throws Refusal | NetError {
+  const until = uptime() + 15000
+  using c = Google.connect("${host}:443", within: 5000) then c.close()
+  c.write_text("GET ${path} HTTP/1.0\r\nhost: ${host}\r\nuser-agent: ${BROWSER}\r\naccept: */*\r\nconnection: close\r\n\r\n")
+  const head = c.read_until("\r\n\r\n".bytes(), most: 65536, within: 10000).text().or("")
+  const status = head.find_match(r"^HTTP/1\.[01] [0-9]{3}").then(m => m.text.slice(9, 12).int()).or(0)
+  if status == 400 || status == 404 { throw NotFound { why: "Google has no such font" } }
+  if status < 200 || status > 299 { throw Offline { why: "Google answered ${status}" } }
+  const length = head.lower().find_match(r"\ncontent-length:\s*[0-9]+").then(m => m.text.after(":").trim().int())
+  let all: Bytes[] = []
+  let size = 0
+  while true {
+    const b = c.read(65536, within: max(until - uptime(), 0))
+    if b.len() == 0 { break }
+    size += b.len()
+    if size > most { throw TooBig { why: "${address} is over ${most} bytes" } }
+    all.push(b)
+  }
+  if length != None && length != Some(size) { throw Offline { why: "Google's answer broke off" } }
+  return joined(all)
+}
+/// Two by two, so many pieces don't cost their square.
+fn joined(pieces: Bytes[]): Bytes {
+  let all = pieces
+  while all.len() > 1 { all = all.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
+  return all.first().or("".bytes())
+}
+
+const INTER = "/* cyrillic */\n@font-face {\n  font-family: 'Inter';\n  src: url(https://fonts.gstatic.com/s/inter/v20/cyr.woff2) format('woff2');\n  unicode-range: U+0301, U+0400-045F, U+2116;\n}\n@font-face {\n  font-family: 'Inter';\n  src: url(https://fonts.gstatic.com/s/inter/v20/lat.woff2) format('woff2');\n  unicode-range: U+0000-00FF, U+20AC;\n}"
+const INTER_ADDRESS = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500&display=swap"
+test "only Google's fonts are fonts" {
+  expect font_style("//fonts.googleapis.com/css2?family=Inter:wght@400;500&display=swap#x") == Some(INTER_ADDRESS)
+  for bad in ["https://fonts.googleapis.com.evil.test/css2?family=A", "https://fonts.googleapis.com@evil.test/css2?family=A", "https://fonts.googleapis.com:8443/css2?family=A", "https://me@fonts.googleapis.com/css2?family=A", "https://fonts.googleapis.com/css2", "https://fonts.googleapis.com/other?family=A", "ftp://fonts.googleapis.com/css2?family=A", "assets/fonts.css", ""] { expect font_style(bad) == None }
+  expect font_file("http://169.254.169.254/latest") == None
+  expect place_in(file_place("https://fonts.gstatic.com/l/font?kit=../../x")) != None
+  expect style_place(INTER_ADDRESS).starts_with("assets/fonts/inter-")
+}
+test "a page takes only the letters it has" {
+  const all = faces(INTER)
+  expect all.map(f => f.serves([])) == [false, true]
+  expect all.map(f => f.serves([0x41f])) == [true, true]
+  expect ranges("a{unicode-range: u+4??, U+26, junk, U+9-1}") == [Range { from: 0x400, to: 0x4ff }, Range { from: 0x26, to: 0x26 }]
+  expect faces("@font-face{src:url(https://evil.test/a.woff2)}") == []
+}

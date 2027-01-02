@@ -1,0 +1,61 @@
+// What others can observe: that a canvas changed, and that notes were sent.
+
+/// One call each time something of a canvas changes. Observe it and filter on input.canvas_id or input.what; canvas::get says how the canvas is now. Private: only the canvas worker calls it.
+export event on_change as "on-change"(
+  canvas_id: String,
+  /// The round being drawn, if one is.
+  round: Int?,
+  what: What,
+) metadata { title: "A canvas changed" }
+
+type ReadPayload = { canvas_id: String, round: Int }
+type ReadCall = { function_id: String, payload: ReadPayload }
+/// One call when a person sends notes on a canvas. While its agent draws, the call comes when its turn ends, unless it read them before. `read` is the call that reads them. Observe it and filter on input.canvas_id. Private: only the canvas worker calls it.
+export event on_notes as "on-notes"(
+  canvas_id: String,
+  round: Int,
+  /// How many notes.
+  count: Int,
+  /// What people call the canvas: a name, which asks nothing of anybody.
+  title: String,
+  /// What to do, in a line, for the agent.
+  text: String,
+  /// The call that reads them, ready to make.
+  read: ReadCall,
+) metadata { title: "Notes were sent" }
+
+/// How often something was told of each canvas: who waits for notes looks at it.
+resource Stirred = memory<Int>() aside
+fn stir(id: String): Unit { Stirred.set(id, Stirred.get(id).or(0) + 1) }
+/// Tells each thing once.
+fn tell(all: Happened[]): Unit {
+  let told: Happened[] = []
+  for h in all {
+    if told.contains(h) { continue }
+    told.push(h)
+    h ?> {
+      Altered { canvas_id, round, what } => {
+        stir(canvas_id)
+        if what == OfRound { pictures_ahead(canvas_id) with { wait: false } }
+        on_change(canvas_id, round, what)
+      }
+      NotesWaiting { canvas_id, title, round, count } => {
+        stir(canvas_id)
+        on_notes(canvas_id, round, count, one_line(title, 80), notes_wait(canvas_id, round, count), ReadCall { function_id: "canvas::notes::read", payload: ReadPayload { canvas_id, round } })
+      }
+    }
+  }
+}
+/// Says that a round looks different, though nothing was written.
+fn round_looks_different(id: String, round: Int?): Unit {
+  stir(id)
+  on_change(id, round, OfRound)
+}
+/// Says of every canvas something that isn't on the disk.
+fn tell_all(what: What): Unit throws Refusal {
+  for id in canvas_ids()? {
+    stir(id)
+    if what == OfPictures && WithoutPictures.delete(id) { pictures_ahead(id) with { wait: false } }
+    on_change(id, None, what)
+  }
+}

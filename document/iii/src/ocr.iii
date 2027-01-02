@@ -1,0 +1,201 @@
+// Reading pictures of text with a model that sees. Each page costs money, so nothing here runs unasked, and nothing is drawn
+// before it is sure that the model can see.
+
+const TRANSCRIBE_PROMPT = "Transcribe every word of text in this image, in reading order, as markdown. Preserve headings, lists and tables. Do not describe the image, do not summarise, and do not add commentary: output only the transcription. If the image holds no legible text at all, output nothing."
+
+/// Transcribe a scanned document with no readable text: a scanned PDF, a photographed page, a picture-only deck. Renders the pages and reads them with a vision model. Costs money per page: pass `pages` (pdf::classify) to narrow it.
+export fn ocr(
+  /// Filesystem path to the document. Mutually exclusive with `bytes_base64`.
+  path: String?,
+  /// Base64-encoded document bytes, for a document with no path — an attachment held in memory. Mutually exclusive with `path`.
+  bytes_base64: String?,
+  /// Original file name for `bytes_base64`, used only to recognise a format the content cannot name (`.csv`). Ignored when `path` is set.
+  file_name: String?,
+  /// Filesystem jail for this call. Stamped by the harness on an agent's call; absent on an operator or console call.
+  fs_scope: FsScope?,
+  /// 1-indexed PDF pages to transcribe; omit for every page up to the configured ceiling. Pass the scan pages `pdf::classify` reports.
+  pages: U32[]?,
+  /// Vision model to read with. Omit for the configured default. The model is checked for vision support before anything is rendered.
+  model: String?,
+  /// Characters to return before truncating. Omit for the configured default; `0` returns everything transcribed.
+  max_chars: U64?,
+  ..
+): Transcribed throws DocumentError execution { in_order } {
+  const source = Source { path, bytes_base64, file_name, fs_scope }
+  const bytes = load(source)
+  const started = uptime()
+  const reader = (if model != None { model } else { config.ocr_model }) ?> {
+    Some(m) => m
+    None => throw refused("no vision model chosen: pass `model`, or set `ocr_model` in this worker's configuration. `router::models::list` reports which models support vision.")
+  }
+  check_vision(reader)
+  const route = route_for(bytes, source)
+  const images = route ?> {
+    Picture(mime) => [PageImage { page: 1, mime, data: bytes.base64() }]
+    Drawn => render(bytes, source, pages.map(all => all.map(p => int(p))))
+    Inside(f) => inner_images(bytes, f)
+  }
+  if images.is_empty() { throw refused("${source.label()} gave nothing to transcribe: no page was rendered and it carries no embedded image") }
+  let read: PageText[] = []
+  for image in images { read.push(read_page(image, reader)) }
+  return {
+    via: route ?> { Picture(_) => "image", Drawn => "pdf-render", Inside(_) => "document-assets" },
+    body: body_of(read.map(p => p.text.trim()).filter(t => t != "").join("\n\n"), max_chars),
+    pages: read,
+    pages_transcribed: read.filter(p => !p.cached).len(),
+    pages_cached: read.filter(p => p.cached).len(),
+    model: reader,
+    source: source.label(),
+    elapsed_ms: uptime() - started,
+  }
+}
+/// What one page turned into.
+type PageText = {
+  /// 1-indexed page number, or the asset's index for an office document.
+  page: Int,
+  /// The transcription. Empty when the page held no legible text.
+  text: String,
+  chars: Int,
+  /// `true` when this page came from the cache rather than the model.
+  cached: Bool,
+}
+type Transcribed = {
+  /// How the pixels were obtained: `image`, `pdf-render` or `document-assets`.
+  via: String,
+  /// The joined transcription, capped per `max_chars`.
+  body: Body,
+  /// Per-page transcriptions, in order.
+  pages: PageText[],
+  /// Pages actually read by the model this call. Excludes cache hits, so this is what was paid for.
+  pages_transcribed: Int,
+  /// Pages served from the cache, costing nothing.
+  pages_cached: Int,
+  /// The model that read them.
+  model: String,
+  /// Source label: the file name, or `<inline>` for an in-memory document.
+  source: String,
+  /// Wall-clock time, rendering included.
+  elapsed_ms: Int,
+}
+type PageImage = { page: Int, mime: String, data: String }
+
+// ── where the pictures come from
+
+enum Route {
+  /// The file is the picture.
+  Picture(String)
+  /// A PDF, which the browser draws.
+  Drawn
+  /// What is in an office document.
+  Inside(Format)
+}
+fn route_for(b: Bytes, s: Source): Route throws DocumentError {
+  const mime = image_mime(b, s.hint())
+  if mime != None { return Picture(mime.or("")) }
+  return resolve(None, b, s.hint()).map(f => f.format) ?> {
+    Some(Pdf) => Drawn
+    Some(f) => Inside(f)
+    None => throw refused("${s.label()} is neither an image nor a document this worker reads, so there is nothing to transcribe")
+  }
+}
+/// From the bytes first: a picture out of the clipboard is often called `image.png`, whatever it is.
+fn image_mime(b: Bytes, name: String?): String? {
+  const start = b.slice(0, min(b.len(), 12)).hex()
+  if start.starts_with("89504e470d0a1a0a") { return Some("image/png") }
+  if start.starts_with("ffd8ff") { return Some("image/jpeg") }
+  if start.starts_with("474946383761") || start.starts_with("474946383961") { return Some("image/gif") }
+  if b.len() > 12 && start.starts_with("52494646") && start.ends_with("57454250") { return Some("image/webp") }
+  return name.then(n => extension(n)).then(e => e ?> {
+    "png" => Some("image/png")
+    "jpg" | "jpeg" => Some("image/jpeg")
+    "gif" => Some("image/gif")
+    "webp" => Some("image/webp")
+    _ => None
+  })
+}
+fn inner_images(b: Bytes, f: Format): PageImage[] throws DocumentError {
+  const images = embedded_in(b, f, "reading embedded images").filter(a => a.media_type.starts_with("image/")).take(config.max_ocr_pages)
+  let out: PageImage[] = []
+  for a in images { out.push(PageImage { page: out.len() + 1, mime: a.media_type, data: a.bytes.base64() }) }
+  return out
+}
+
+// ── the model
+
+/// One that the router does not know may well be newer than its list, so it is not refused.
+fn check_vision(model: String) throws DocumentError {
+  if is_listed(need("router::models::list", { capability: "vision" }), model) { return }
+  if is_listed(need("router::models::list", {}), model) {
+    throw refused("${model} cannot read images, so it cannot transcribe anything. Pick a model whose `supports_vision` is true in router::models::list.")
+  }
+}
+/// A name can have its provider in front: `anthropic::claude-haiku-4-5`.
+fn is_listed(answer: Json, model: String): Bool =
+  answer.get("models").or(null).items().any(m => m.get("id").then(i => i.string()).map(id => bare(id)) == Some(bare(model)))
+fn bare(model: String): String = model.split("::").last().or(model)
+
+fn read_page(image: PageImage, model: String): PageText throws DocumentError {
+  const key = cache_key(image, model)
+  const known = cached(key)
+  if known != None { return page_text(image, known.or(""), true) }
+  const text = text_of(need("router::complete", {
+    model,
+    messages: [{
+      role: "user",
+      content: [{ type: "text", text: TRANSCRIBE_PROMPT }, { type: "image", mime: image.mime, data: image.data }],
+      timestamp: 0,
+    }],
+  }))
+  keep(key, text)
+  return page_text(image, text, false)
+}
+fn page_text(image: PageImage, text: String, cached: Bool): PageText = PageText { page: image.page, text, chars: text.char_count(), cached }
+fn text_of(answer: Json): String = answer.get("message").then(m => m.get("content")).or(null).items()
+  .filter(b => b.get("type") == Some("text")).map(b => b.get("text").then(t => t.string()).or("")).join("").trim()
+
+// ── what was read before
+
+const OCR_SCOPE = "document-ocr"
+
+/// Of the picture and not of the document: a page that was drawn badly once is another picture when it is drawn well.
+fn cache_key(image: PageImage, model: String): String = "${fnv(image.data)}/${image.page}/${model}"
+/// FNV-1a with 64 bits, in two halves, because a number here has 63.
+fn fnv(text: String): String {
+  let high = 3421674724
+  let low = 2216829733
+  for i in 0..text.len() {
+    const mixed = low - low % 256 + xor(low % 256, text.byte(i))
+    const product = mixed * 435
+    high = (high * 435 + product / 4294967296 + mixed * 256) % 4294967296
+    low = product % 4294967296
+  }
+  return "${high.text(16).pad_start(8, "0")}${low.text(16).pad_start(8, "0")}"
+}
+fn xor(a: Int, b: Int): Int = a ^ b
+/// A cache that is not there makes it slower, and breaks nothing.
+fn cached(key: String): String? {
+  if !config.ocr_cache { return None }
+  const answer = ask("state::get", { scope: OCR_SCOPE, key }) ?> { Ok(v) => v, Err(_) => { return None } }
+  const text = if answer.string() != None { answer.string() } else { answer.get("value").then(v => v.string()) }
+  return text.filter(t => t != "")
+}
+fn keep(key: String, text: String) {
+  if !config.ocr_cache || text.trim() == "" { return }
+  ask("state::set", { scope: OCR_SCOPE, key, value: text }) ?> { Ok(_) => {}, Err(_) => {} }
+}
+
+test "the key of a page stays as it was stored" {
+  expect fnv("") == "cbf29ce484222325"
+  expect fnv("a") == "af63dc4c8601ec8c"
+  expect fnv("foobar") == "85944171f73967e8"
+}
+test "what is a picture, and what is in an answer" {
+  const png = "89504e470d0a1a0a0001".from_hex()?
+  expect route_for(png, Source { file_name: "a.pdf" }) == Picture("image/png")
+  expect route_for("%PDF-1.7".bytes(), Source {}) == Drawn
+  expect route_for("x".bytes(), Source { file_name: "photo.JPG" }) == Picture("image/jpeg")
+  expect route_for("x".bytes(), Source { file_name: "x.bin" }) throws Refused
+  expect text_of({ message: { content: [{ type: "text", text: " a" }, { type: "thinking", text: "no" }, { type: "text", text: "b " }] } }) == "ab"
+  expect text_of(null) == ""
+  expect is_listed({ models: [{ id: "x::m" }] }, "m") && !is_listed(null, "m")
+}

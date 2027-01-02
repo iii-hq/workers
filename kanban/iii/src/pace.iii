@@ -1,0 +1,173 @@
+// How fast a project goes and when it lands: one simple rule, here only, so that no two screens disagree.
+//
+// - The pace is the tickets done in the last 28 days, a week.
+// - The open tickets are done one after the other, milestone after milestone, at that pace from today, times the agents
+//   there are now over the ones that made it.
+
+/// Days that a pace is measured over.
+const WINDOW = 28
+/// Days that a young project's pace is measured over at least.
+const LEAST = 7
+/// Days without a change after which a project is quiet.
+const QUIET_AFTER = 5
+/// A landing further than this is told as this far: ten years.
+const FAR = 3650.0
+/// Of the pace, for the latest and the earliest that a landing may be.
+const LOW = 0.8
+const HIGH = 1.25
+
+/// A milestone as the forecast sees it.
+type Step = {
+  due: Date?,
+  completed: Date?,
+  /// Its open tickets, and its tickets in all (canceled ones out).
+  open: Int,
+  total: Int,
+  /// Of the open ones, those in no earlier open milestone: a ticket in two is done once.
+  first_here: Int,
+  /// When its last ticket was done.
+  last_done: Date?,
+}
+/// A project as the forecast sees it.
+type Work = {
+  /// The day each done ticket was done.
+  done: Date[],
+  steps: Step[],
+  open: Int,
+  total: Int,
+  /// The last day anything in it changed.
+  moved: Date?,
+}
+enum StateCode { Done "done", Quiet "quiet", Nothing "none", Late "late", Early "early", OnTime "on_time" }
+enum Why {
+  /// The project has no milestones.
+  NoMilestones "no_milestones"
+  /// All of its milestones are completed.
+  NoOpenMilestone "no_open_milestone"
+  /// Every ticket is done, and an open milestone has none yet.
+  EmptyMilestone "empty_milestone"
+  /// Nothing was done yet, or nothing in the last 28 days.
+  NoPace "no_pace"
+  /// No open milestone with tickets has a due date.
+  NoDue "no_due"
+}
+type State = {
+  /// done, quiet (nothing changed for five days or more), none (nothing to compare, see why), late, early or on_time.
+  code: StateCode,
+  /// How many days late or early; 0 on time; null for the others.
+  days: Int?,
+  /// How many days nothing changed for; null unless quiet.
+  quiet_days: Int?,
+  /// What is missing; null unless the code is none.
+  why: Why?,
+}
+/// When something lands, and how far off that may be: at 0.8 of the pace (`low`, the later day) and at 1.25 of it (`high`).
+type Landing = { at: Date, low: Date, high: Date }
+type Forecast = {
+  /// Tickets a week; None before any was done.
+  pace: Float?,
+  /// The same four weeks before.
+  before: Float?,
+  state: State,
+  /// When the milestone that the project goes by is due.
+  due: Date?,
+  /// When that milestone lands, or all of its tickets when no milestone is open.
+  lands: Landing?,
+  /// When each milestone lands, in the order of the steps of the work.
+  steps: Date?[],
+}
+
+/// How many days a pace is measured over, `until` the last of them.
+fn measured(done: Date[], until: Date): Int? = done.filter(d => d <= until).min_by(d => d.number()).map(first => max(LEAST, min(WINDOW, first.until(until) + 1)))
+/// Tickets done a week, up to `until`. None before any was done.
+fn rate(done: Date[], until: Date): Float? = measured(done, until).map(days => float(done.count(d => d <= until && d.until(until) < WINDOW)) / (float(days) / 7.0))
+/// The day `left` tickets are all done at `pace` a week, from `today`; None with no pace.
+fn landing(left: Int, pace: Float, today: Date): Date? {
+  if !(pace > 0.0) { return None }
+  const days = float(left) / pace * 7.0
+  return Some(today.plus_days(if days >= FAR { 3650 } else { int(days + 0.5) }))
+}
+fn missing(why: Why): State = { code: StateCode.Nothing, why }
+/// Of something due on a day that lands on another.
+fn compared(due: Date, lands: Date): State {
+  const off = due.until(lands)
+  return State { code: if off == 0 { StateCode.OnTime } else if off > 0 { StateCode.Late } else { StateCode.Early }, days: off.abs() }
+}
+fn range(left: Int, pace: Float, today: Date): Landing? = Landing { at: landing(left, pace, today)?, low: landing(left, pace * LOW, today)?, high: landing(left, pace * HIGH, today)? }
+/// The open tickets up to and with each milestone that has some left.
+fn queue(steps: Step[]): Int?[] {
+  let left = 0
+  let queued: Int?[] = []
+  for s in steps {
+    const counts = s.completed == None
+    if counts { left += s.first_here }
+    queued.push(if counts && s.open > 0 { Some(left) } else { None })
+  }
+  return queued
+}
+/// The milestone a project goes by: of the open ones, one with tickets left before one whose tickets are all done, one
+/// with a date before one without, the last.
+fn goal(steps: Step[]): Int? = steps.indexed().filter(s => s.value.completed == None && s.value.total > 0).sorted_by(s => { left: if s.value.open > 0 { 1 } else { 0 }, due: if s.value.due != None { 1 } else { 0 }, place: s.index }).last().map(s => s.index)
+
+/// `speed` multiplies the pace that the landings go by: 1 with the agents that made it, 2 with twice as many.
+fn forecast(work: Work, today: Date, speed: Float): Forecast {
+  const pace = rate(work.done, today)
+  const open_steps = work.steps.filter(s => s.completed == None)
+  const quiet = work.moved.map(m => m.until(today)).filter(days => days >= QUIET_AFTER && work.open > 0)
+  // Every ticket is done; the project is, unless a milestone waits for its own.
+  const over = work.total > 0 && work.open == 0
+  const going = pace.map(p => p * speed).filter(p => p > 0.0 && quiet == None)
+  const queued = queue(work.steps)
+  const steps = work.steps.zip(queued).map(s => s.right ?> {
+    Some(left) => going.then(p => landing(left, p, today))
+    None => if s.left.completed == None && s.left.total > 0 { s.left.last_done } else { None }
+  })
+  const by = goal(work.steps)
+  const due = by.then(i => work.steps[i].due)
+  const lands = project_lands(work, by, queued, steps, going, over, today)
+  const state = if over && open_steps.all(s => s.total > 0) {
+    State { code: StateCode.Done }
+  } else if quiet != None {
+    State { code: StateCode.Quiet, quiet_days: quiet }
+  } else if work.steps.is_empty() {
+    missing(NoMilestones)
+  } else if open_steps.is_empty() {
+    missing(NoOpenMilestone)
+  } else if over {
+    missing(EmptyMilestone)
+  } else {
+    due_state(due, lands, going)
+  }
+  return Forecast { pace, before: rate(work.done, today.plus_days(0 - WINDOW)), state, due, lands, steps }
+}
+fn due_state(due: Date?, lands: Landing?, going: Float?): State {
+  if lands == None && going == None { return missing(NoPace) }
+  return due.then(d => lands.map(l => compared(d, l.at))).or(missing(NoDue))
+}
+fn project_lands(work: Work, by: Int?, queued: Int?[], steps: Date?[], going: Float?, over: Bool, today: Date): Landing? {
+  if over || (work.open > 0 && going == None) { return None }
+  const i = by ?> {
+    Some(i) => i
+    None => { return if work.open > 0 { going.then(p => range(work.open, p, today)) } else { None } }
+  }
+  return queued[i] ?> {
+    Some(left) => going.then(p => range(left, p, today))
+    None => steps[i].map(at => Landing { at, low: at, high: at })
+  }
+}
+
+fn a_step(due: String?, open: Int, total: Int): Step = { due: due.then(d => d.date()), open, total, first_here: open }
+test "a pace, a landing and what it is late by" {
+  const today = "2026-03-28".date()?
+  const done = [1, 1, 2, 2].map(n => today.plus_days(0 - 7 * n))
+  // Four tickets in fifteen days.
+  expect measured(done, today) == Some(15)
+  const work = Work { done, steps: [a_step(Some("2026-04-01"), 2, 6)], open: 2, total: 6, moved: today }
+  const f = forecast(work, today, 1.0)
+  expect f.lands?.at == today.plus_days(8)
+  expect f.state == State { code: StateCode.Late, days: 4 }
+  expect forecast(work, today, 2.0).lands?.at == today.plus_days(4)
+  expect forecast(Work { ..work, moved: today.plus_days(-5) }, today, 1.0).state == State { code: StateCode.Quiet, quiet_days: 5 }
+  expect forecast(Work { ..work, done: [] }, today, 1.0).state.why == Some(NoPace)
+  expect forecast(Work { ..work, steps: [] }, today, 1.0).state.why == Some(NoMilestones)
+}

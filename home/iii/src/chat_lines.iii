@@ -1,0 +1,198 @@
+// What Home's chat may do by itself, asks about and never does: four lines for the person, one policy for the harness.
+
+enum May {
+  /// By itself.
+  Itself "self",
+  /// The person says yes first.
+  Ask "ask",
+  Not "never",
+}
+/// What the chat may do, line by line.
+type Lines = {
+  /// Arrange Home.
+  arrange: May,
+  /// Read the engine.
+  read: May,
+  /// Act on the engine.
+  act: May,
+  /// Spend, delete, send out, and run what it writes: never "self".
+  spend: May,
+  ..
+}
+const FIRST_LINES = Lines { arrange: Itself, read: Itself, act: Ask, spend: Ask }
+
+const ARRANGE = ["home::apply", "home::undo", "home::show"]
+/// Says what there is and changes nothing. Not here, and so asked about: what is written in other chats and what the person has
+/// not sent there yet (`session::list` and `session::get` give the draft), what a queue's messages carry, logs, traces and what
+/// Sentinel keeps of one error (they hold what every call was given; its list has each problem's title with the values taken out,
+/// how often it came and its state, as its widgets do), any file or address of its choosing.
+const READ = [
+  "home::get", "home::look", "home::widgets",
+  // The engine, its workers and what they can do.
+  "engine::functions::list", "engine::functions::info", "engine::workers::list", "engine::workers::info",
+  "engine::observers::list", "engine::observers::get", "directory::search_functions", "directory::skills::list",
+  "directory::skills::get", "directory::registry::workers::list", "directory::registry::workers::info",
+  "configuration::list", "configuration::schema", "http::status", "ade::status", "tunnel::status", "compose::list",
+  "compose::status", "compose::operation", "mesh::status", "mesh::nodes::list", "mesh::nodes::get",
+  // What the chats are doing, not what they say.
+  "session::mention::search", "session::mention::get", "session::sizes", "harness::status", "harness::projects::list",
+  "harness::observers::list", "harness::accounts::list", "harness::accounts::usage::read", "harness::accounts::pins",
+  "router::provider::list", "router::models::list", "router::models::get", "router::models::budget",
+  "router::models::supports", "tmux::status", "tmux::sessions::list", "tmux::ports::list", "worktree::list",
+  "worktree::get", "worktree::status", "vscode::instances::list",
+  // Data.
+  "state::get", "state::list", "state::list_keys", "state::entries", "state::scopes", "state::watchers",
+  "queue::overview", "queue::topics", "queue::stats", "engine::queue::list_topics", "engine::queue::topic_stats",
+  "engine::queue::dlq_topics", "storage::listBuckets", "storage::listObjects", "storage::headObject",
+  "database::listDatabases", "database::listTables", "database::describeTable", "database::describeSchema",
+  "database::health",
+  // Problems.
+  "sentinel::status", "sentinel::groups::list",
+  // Time.
+  "cron::schedules::list", "cron::schedules::get", "cron::schedules::fires", "cron::schedules::preview",
+  "cron::runs::list", "workflow::list", "workflow::status", "eval::status", "eval::result",
+  // Work.
+  "github::info", "github::pending", "github::item", "github::pr::list", "github::pr::view", "github::pr::diff",
+  "github::pr::files", "github::pr::checks", "github::pr::attention", "github::pr::watch-status",
+  "github::pr::artifacts", "github::pr::artifact", "github::issue::list", "github::issue::view", "github::repo::list",
+  "github::repo::view", "github::repo::recent", "github::repo::overview", "github::repo::choices", "github::run::list",
+  "github::run::view", "github::run::failed-log", "github::workflow::list", "github::release::list",
+  "github::release::view", "github::search::repos", "github::search::issues", "github::search::prs",
+  "github::search::code", "github::setup::webhooks-status", "kanban::config::info", "kanban::board::get",
+  "kanban::overview::get", "kanban::ticket::list", "kanban::ticket::get", "kanban::ticket::links",
+  "kanban::project::list", "kanban::milestone::list", "kanban::milestone::get", "kanban::release::list",
+  "kanban::comment::list", "kanban::activity::list", "kanban::agent::list", "canvas::list", "canvas::get",
+  "canvas::find", "canvas::rounds::list", "canvas::rounds::get", "canvas::notes::list", "canvas::notes::read",
+  "iii-cloud::status", "iii-cloud::alerts", "iii-cloud::handoffs", "iii-cloud::check::get",
+  "iii-cloud::environments::options", "iii-cloud::version::changes",
+  // Machines.
+  "system::snapshot", "system::history", "system::volumes", "system::disks", "system::gpus", "system::interfaces",
+  "system::sensors", "tailscale::status", "tailscale::version", "tailscale::ip", "tailscale::peers::list",
+  "tailscale::dns::status", "tailscale::serve::list", "tailscale::exit-node::list", "tailscale::accounts::list",
+  // Values in, values out.
+  "fp::get", "fp::pick", "fp::omit", "fp::take", "fp::drop", "fp::map", "fp::filter", "fp::split", "fp::join",
+  "fp::uniq", "fp::uniqBy", "fp::size", "fp::compact", "fp::nth", "fp::getOr", "fp::flatten", "fp::sortBy",
+  "fp::reverse", "fp::sum", "fp::mean", "fp::min", "fp::max", "fp::groupBy", "fp::countBy",
+]
+/// Changes something on this engine that a person would not mind finding done while they made coffee: it stops or puts off what
+/// goes on, or keeps what is the person's own in order. What leaves the machine, is seen by others, costs money, runs later or
+/// runs what somebody else wrote is in `EACH_TIME`, whatever its name.
+const ACT = [
+  "cron::schedules::pause", "cron::schedules::skip", "harness::unobserve", "github::run::cancel", "github::pr::viewed",
+]
+/// Asked about at every call, with no "always".
+const EACH_TIME = [
+  // Takes something away.
+  "*delete*", "*Delete*", "*remove*", "*purge*", "*prune*", "*discard*", "*erase*", "*destroy*", "*clear*", "*::kill*",
+  "*::rm", "*::reset", "compose::down",
+  // Spends: a model, a service, a download.
+  "router::chat", "router::complete", "router::talk", "router::speak", "router::embed", "router::transcribe*",
+  "provider::*", "harness::spawn", "harness::run", "claude::run", "codex::run", "codex::start", "cursor::run",
+  "devin::run", "devin::start", "devin::session::*", "devin::pr-review::trigger", "grok::run", "grok::start",
+  "hermes::run", "hermes::start", "hermes::send", "opencode::run", "pi::run", "eval::configure", "eval::start*",
+  "eval::analyze-session", "eval::reproduce", "judge*::evaluate", "harness::compact", "harness::retry",
+  "harness::turn*", "harness::side-chat::*", "harness::budget::raise", "a2ui::generate", "document::ocr",
+  "memory-consolidate::run", "openwiki::ask*", "openwiki::diagram", "openwiki::generate", "openwiki::refresh",
+  "openwiki::set-schedule", "shell::scm::*", "voice::speak", "voice::speech::summarize", "voice::transcribe",
+  "sentinel::investigate*", "security-scan::request", "canvas::pictures", "voice::models::download", "voice::call::*",
+  "iii-cloud::agent::*", "iii-cloud::api::write", "iii-cloud::auto::*", "iii-cloud::config::import",
+  "iii-cloud::connect", "iii-cloud::deploy", "iii-cloud::disconnect", "iii-cloud::handoff",
+  "iii-cloud::project::create*", "iii-cloud::promote", "iii-cloud::secret*", "iii-cloud::values::save",
+  "github::run::rerun",
+  // A card moved to To do starts the agent it is for, whoever the call says
+  // moved it; a comment wakes who works on it. What a card says of its work,
+  // and a milestone, are seen by whoever has the board open.
+  "kanban::ticket::create", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::plan",
+  "kanban::ticket::criterion", "kanban::milestone::create", "kanban::milestone::update", "kanban::ticket::restore",
+  "kanban::comment::create", "kanban::question::answer",
+  // Written as the person, for an agent to act on, or for them to send.
+  "a2ui::action", "session::set-draft", "canvas::notes::add", "canvas::notes::send", "canvas::hand",
+  // Goes out, is seen by others, or cannot be taken back. To watch a pull
+  // request can make a webhook on its repository, and to stop deletes it.
+  "github::branch::create", "github::commit::create", "github::pr::watch", "github::pr::unwatch",
+  "github::setup::enable-*", "github::pr::create", "github::pr::edit", "github::pr::ready", "github::pr::review",
+  "github::pr::dismiss-review", "github::pr::reply", "github::pr::comment", "github::pr::merge",
+  "github::pr::disable-auto-merge", "github::pr::revert", "github::issue::create", "github::issue::edit",
+  "github::issue::comment", "github::issue::close", "github::issue::reopen", "email::send", "slack::assistant::*",
+  "slack::bookmarks::add", "slack::call", "slack::chat::*", "slack::conversations::archive",
+  "slack::conversations::create", "slack::conversations::invite", "slack::conversations::join",
+  "slack::conversations::open", "slack::conversations::set-*", "slack::files::upload", "slack::notify",
+  "slack::pins::add", "slack::reactions::add", "slack::views::*", "telegram-bot::notify", "telegram-bot::set-webhook",
+  "whatsapp::*", "devin::api", "github::release::create", "security-scan::action*", "security-scan::execute",
+  "storage::completeMultipartUpload", "storage::copyObject", "storage::moveObject", "storage::presign*",
+  "storage::putObject", "storage::saveBucket", "storage::upload*", "tunnel::acquire",
+  // Who reaches this machine, and what goes through it.
+  "mesh::join::*", "mesh::leave", "tailscale::accounts::switch", "tailscale::bugreport", "tailscale::cert",
+  "tailscale::connect", "tailscale::devices::authorize", "tailscale::devices::expire", "tailscale::devices::*::set",
+  "tailscale::devices::rename", "tailscale::disconnect", "tailscale::drive::share", "tailscale::exit-node::set",
+  "tailscale::file::send", "tailscale::log*", "tailscale::prefs::set", "tailscale::serve::add", "tailscale::share",
+  "tailscale::update",
+  // Runs what it is given, now or later: the card shows what that is. An
+  // observer calls or wakes this chat at every event from then on, and a
+  // redrive runs what the dead jobs name.
+  "harness::observe", "queue::redrive*", "iii::queue::redrive*", "coder::create-file", "coder::move*",
+  "coder::scaffold-worker", "coder::update-file", "shell::exec*", "shell::run", "shell::pty::*", "shell::fs::write",
+  "shell::fs::sed", "shell::fs::chmod", "shell::fs::mv", "shell::turns::revert", "stories::builds::create",
+  "worktree::land*", "code-runner::*", "sandbox-code-runner::*", "sandbox::*", "computer::*", "browser::*",
+  "codex::shell", "tmux::install", "tmux::accounts::*", "tmux::sessions::create", "tmux::windows::*", "tmux::panes::*",
+  "tmux::terminal::*", "voice::dictation::start", "fp::pipe", "fp::batch", "bridge.*", "cron::schedules::create",
+  "cron::schedules::update", "cron::schedules::run", "cron::schedules::resume", "workflow::start", "workflow::resume",
+  "queue::publish", "queue::enqueue", "queue::replace", "queue::define", "engine::queue::enqueue",
+  "iii::durable::publish", "mesh::call", "mcp-client::*", "github::api", "github::exec", "github::workflow::run",
+  "iii-cloud::check", "iii-cloud::clone", "compose::add", "compose::*update", "compose::register", "ade::compose::*",
+  // What other agents are told, or what a worker keeps there.
+  "ade::context::save", "directory::agents::create", "directory::agents::functions::add", "directory::agents::update",
+  "directory::download-kit", "directory::kits::apply", "directory::skills::create", "directory::skills::download*",
+  "directory::skills::update", "directory::system-prompts::create", "directory::system-prompts::update",
+  "memory::rule::set", "state::barrier", "state::compare-and-set", "state::set", "state::update", "stream::set",
+  // Whose account pays, and who answers.
+  "harness::accounts::pin", "harness::accounts::set_default", "harness::accounts::sign_in::*",
+  "harness::accounts::switch_now", "harness::accounts::update",
+  // Shows secrets, or runs a query of its own: to explain one can run it.
+  "router::provider::check", "router::provider::register", "router::provider::resolve",
+  "router::provider::update_credential", "configuration::get", "secrets::*", "database::query", "database::execute*",
+  "database::explain", "database::insertRow", "database::saveConnection", "database::testConnection",
+  "database::*Transaction", "database::transaction*", "database::prepareStatement", "database::runStatement",
+  "database::terminateQuery",
+]
+/// Never, whatever the lines say: what would change the lines, the chat or who is asked, what the iii app itself keeps from a
+/// chat, and what a worker refuses to every agent, so that a yes would do nothing.
+const DENIED = [
+  "home::chat::*", "home::state::*", "home::import", "home::here", "home::on-*", "approval::*", "configuration::set",
+  "configuration::register", "configuration::ensure", "configuration::migrate",
+  // Another chat, or this one, with a policy of the caller's own.
+  "harness::send", "harness::chat-settings::set",
+  // The chats as they are written down.
+  "session::store::*", "session::append*", "session::update-message", "session::set-meta", "session::patch-meta",
+  // The microphone, and the person's account by the minute.
+  "voice::talk::*", "shell::workspace::*",
+  // The person's own on the board, where they do it.
+  "kanban::project::agents", "kanban::milestone::complete", "kanban::milestone::reopen", "kanban::milestone::delete",
+]
+
+/// The policy for the harness (`options.functions`). It says `ask` even when nothing does: by it the policy stays with the chat,
+/// wherever the next message is sent from.
+///
+/// `rev` is the choice's: a message sent under an earlier one, as each of a call is, does not bring that one back.
+fn policy(may: Lines, rev: Int): Map<String, Json> {
+  const exact = [{ may: may.arrange, ids: ARRANGE }, { may: may.read, ids: READ }, { may: may.act, ids: ACT }]
+  let p: Map<String, Json> = map()
+  p.set("allow", ids_that(exact, Itself))
+  // What nobody classified cannot be told from an act. What is asked each time is granted nothing by itself: `ask` has to reach
+  // it too.
+  p.set("ask", if may.act != Not { ["*"] } else { ids_that(exact, Ask).concat(if may.spend == Not { [] } else { EACH_TIME }) })
+  p.set("ask_each", if may.spend == Not { [] } else { EACH_TIME })
+  p.set("deny", DENIED.concat(ids_that(exact, Not)).concat(if may.spend == Not { EACH_TIME } else { [] }))
+  p.set("rev", rev)
+  return p
+}
+fn ids_that(lines: { may: May, ids: String[] }[], may: May): String[] = lines.filter(l => l.may == may).flat_map(l => l.ids)
+
+test "what nobody classified asks, and never does when it may not act" {
+  const p = policy(FIRST_LINES, 3)
+  expect p.get("ask") == Some(["*"]) && p.get("rev") == Some(3)
+  expect p.get("allow").or([]).items().len() == ARRANGE.len() + READ.len()
+  const none = policy({ arrange: Not, read: Ask, act: Not, spend: Not }, 1)
+  expect none.get("ask").or([]).items().len() == READ.len()
+  expect none.get("deny").or([]).items().len() == DENIED.len() + ARRANGE.len() + ACT.len() + EACH_TIME.len()
+}

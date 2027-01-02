@@ -1,0 +1,62 @@
+// `internal_only`: who may speak to the bot, and where. What Slack does not say counts as no.
+
+enum NotAllowed {
+  /// A guest, somebody of another workspace, an account that was closed, or a bot.
+  ByPerson
+  /// A conversation that another organization is in, or was invited to.
+  ByPlace
+  /// Slack did not say.
+  Unsure
+}
+fn told(n: NotAllowed): String = n ?> {
+  ByPerson => "Only full members of this workspace can use this app."
+  ByPlace => "I don't answer in conversations shared with another organization. Ask me in an internal channel or in a direct message."
+  Unsure => "I could not check who is asking, so I did nothing. Try again in a moment."
+}
+/// Why this person may not speak to the bot here. None when they may.
+fn not_allowed(user: String?, channel: String): NotAllowed? {
+  const id = user ?> { Some(u) => u, None => { return Some(Unsure) } }
+  const person = spawn asked_slack("users.info", { user: id }, "user")
+  const home = spawn asked_slack("auth.test", {}, "team_id")
+  const place = spawn asked_slack("conversations.info", { channel }, "channel")
+  const p = person.join()
+  const h = home.join().then(t => t.string())
+  const c = place.join()
+  if h == None || !is_object(p) { return Some(Unsure) }
+  if !is_member(p.or(null), h.or("")) { return Some(ByPerson) }
+  if !is_object(c) { return Some(Unsure) }
+  return if is_shared(c.or(null)) { Some(ByPlace) } else { None }
+}
+fn is_object(j: Json?): Bool = j ?> { Some(Object(_)) => true, _ => false }
+fn asked_slack(method: String, params: Json, field: String): Json? {
+  const said = as_bot(method, params) ?> { Ok(v) => v.get(field), Err(e) => { log.warn("internal_only: cannot check the person; refused", { method, why: e.message }); return None } }
+  if said == None { log.warn("internal_only: cannot check the person; refused", { method, why: "no `${field}` in the answer" }) }
+  return said
+}
+/// A full member of the bot's own workspace. In an Enterprise organization a person has several, of which `team_id` names one.
+fn is_member(person: Json, home: String): Bool {
+  // Slack leaves these out for people whom it does not describe in full.
+  if person.get("is_restricted") != Some(false) || person.get("is_bot") != Some(false) { return false }
+  if ["is_ultra_restricted", "is_stranger", "deleted"].any(n => person.get(n) == Some(true)) { return false }
+  const teams = person.get("enterprise_user").then(e => e.get("teams")).or(null).items()
+  return text_in(person, "team_id") == Some(home) || teams.any(t => t.string() == Some(home))
+}
+fn is_shared(channel: Json): Bool = ["is_ext_shared", "is_pending_ext_shared"].any(n => channel.get(n) == Some(true))
+/// Tells the person, and only them: in a direct message as an answer, elsewhere as a message that nobody else sees. That one
+/// names no thread, because Slack shows it in a thread only when there is an answer in it already.
+fn tell_refused(n: NotAllowed, user: String?, channel: String, thread: String) {
+  const direct = channel.starts_with("D")
+  if !direct && user == None { return }
+  const message: Json = if direct { { channel, text: told(n), thread_ts: thread } } else { { channel, text: told(n), user } }
+  as_bot(if direct { "chat.postMessage" } else { "chat.postEphemeral" }, message) ?> { Ok(_) => {}, Err(e) => log.warn("internal_only: could not tell the person", { why: e.message }) }
+}
+
+test "who is a member" {
+  const full: Json = { is_restricted: false, is_bot: false, team_id: "T1" }
+  expect is_member(full, "T1") && !is_member(full, "T2")
+  expect is_member({ is_restricted: false, is_bot: false, team_id: "E1", enterprise_user: { teams: ["T0", "T1"] } }, "T1")
+  const odd: Json[] = [{ is_restricted: true }, { is_bot: true }, { deleted: true }, { is_stranger: true }, { is_ultra_restricted: true }]
+  for o in odd { expect !is_member(o.over(full), "T1") }
+  expect !is_member({ is_bot: false, team_id: "T1" }, "T1")
+  expect is_shared({ is_pending_ext_shared: true }) && !is_shared({ is_ext_shared: false })
+}

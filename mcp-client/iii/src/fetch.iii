@@ -1,0 +1,158 @@
+// HTTP/1.1 to a server or to who signs in for it. Each request has a connection of its own, as in the original. What comes
+// back is from outside, so all of it has an end.
+
+/// Every machine, unless the environment names some: `mcp.linear.app:443, *.example.com:443`. The entries say where a call
+/// goes, so it is not known here. A proxy of this machine's environment has to be among them too.
+resource Machines = tcp(env "III_MCP_CLIENT_HOSTS", "*")
+const CONNECT = 10000
+const LOOK_EVERY = 500
+const HEAD_LIMIT = 262144
+
+/// `of`: the connection to a server that it belongs to, whose end is its end too. `only`: what the address may be.
+type Going = { method: String, url: Web, headers: Header[], body: String, of: String, only: Reach[]? }
+/// `left`: how much is still to come. `chunked`: of this piece, and another one follows. `-1`: until the other side ends it.
+type Coming = { c: Connection, status: Int, headers: Header[], left: Int, chunked: Bool, over: Bool }
+enum FetchError {
+  NoWay { why: String } says "${why}"
+  /// Its address is one that this answer has no business to name.
+  Kept { host: String } says "the address of ${host} is not allowed here"
+  TooSlow says "operation timed out"
+  TooLong { most: Int } says "HTTP response body exceeded the maximum size of ${most} bytes"
+  CutOff says "the session was closed"
+}
+/// Connections to servers that are over, for what still waits at one.
+resource Closed = memory<Bool>() aside
+fn is_closed(id: String): Bool = id != "" && Closed.get(id) != None
+
+/// The proxy for it, as the environment says.
+fn proxy_for(u: Web): Web? {
+  if is_here(u) { return None }
+  const direct = first_of(env("NO_PROXY"), env("no_proxy")).or("")
+  if direct.split(",").map(d => d.trim().lower()).any(d => is_under(u.host, d)) { return None }
+  // In a CGI program `HTTP_PROXY` is a header of whoever asks.
+  const own = if u.scheme == "https" { first_of(env("HTTPS_PROXY"), env("https_proxy")) } else if env("REQUEST_METHOD") == None { first_of(env("HTTP_PROXY"), env("http_proxy")) } else { None }
+  const said_ = first_of(own, first_of(env("ALL_PROXY"), env("all_proxy")))?
+  return web_of(if said_.contains("://") { said_ } else { "http://${said_}" })
+}
+fn first_of(a: String?, b: String?): String? = a.filter(x => x != "") ?> { Some(x) => Some(x), None => b.filter(x => x != "") }
+fn is_under(host: String, of: String): Bool {
+  const name = if of.starts_with(".") { of.after(".") } else { of }
+  return name == "*" || name != "" && (host == name || host.ends_with(".${name}"))
+}
+fn bare_host(u: Web): String = u.host.replace("[", "").replace("]", "")
+/// A connection there, which hides what goes over it if the URL says so. An address is looked at before anything is sent.
+fn way_to(u: Web, only: Reach[]?, within: Int): Connection throws FetchError {
+  only ?> { Some(all) => { if reach_of(u.host).map(r => !all.contains(r)).or(false) { throw Kept { host: u.host } } }, None => {} }
+  const there = "${u.host}:${u.port}"
+  const first = proxy_for(u)
+  const to = first.map(p => "${p.host}:${p.port}").or(there)
+  const c = Machines.connect(to, within) ?> { Ok(c) => c, Err(NoAnswer) => throw TooSlow, Err(e) => throw NoWay { why: e.message } }
+  secured(c, u, first, only, within) ?> { Ok(_) => {}, Err(e) => { c.close(); throw e } }
+  return c
+}
+fn secured(c: Connection, u: Web, first: Web?, only: Reach[]?, within: Int) throws FetchError {
+  first ?> {
+    Some(p) => {
+      if p.scheme == "https" { hidden(c, bare_host(p), within) }
+      if u.scheme == "https" { through(c, "${u.host}:${u.port}", within) }
+    }
+    // A name can lead anywhere, so the address counts that it led to.
+    None => only ?> { Some(all) => { if !all.contains(reach_of_peer(c.peer())) { throw Kept { host: u.host } } }, None => {} }
+  }
+  if u.scheme == "https" { hidden(c, bare_host(u), within) }
+}
+fn hidden(c: Connection, host: String, within: Int) throws FetchError { c.secure(host, within) ?> { Ok(_) => {}, Err(e) => throw NoWay { why: e.message } } }
+/// Through a proxy to the machine itself, which the proxy cannot listen to.
+fn through(c: Connection, there: String, within: Int) throws FetchError {
+  c.write_text("CONNECT ${there} HTTP/1.1\r\nhost: ${there}\r\n\r\n", within) ?> { Ok(_) => {}, Err(e) => throw NoWay { why: e.message } }
+  const answer_ = c.read_until("\r\n\r\n".bytes(), most: HEAD_LIMIT, within) ?> { Ok(b) => readable(b), Err(e) => throw NoWay { why: e.message } }
+  if !answer_.matches(r"^HTTP/1\.[01] 2\d\d") { throw NoWay { why: "the proxy says: ${answer_.before("\r\n")}" } }
+}
+
+/// Asks, and gives how the answer starts. `until`: on the clock of `uptime`.
+fn fetch(g: Going, until: Int): Coming throws FetchError {
+  const c = way_to(g.url, g.only, max(min(until - uptime(), CONNECT), 0))
+  return fetch_on(c, g, until) ?> { Ok(r) => r, Err(e) => { c.close(); throw e } }
+}
+fn fetch_on(c: Connection, g: Going, until: Int): Coming throws FetchError {
+  const whole = proxy_for(g.url) != None && g.url.scheme == "http"
+  const path = "${g.url.path}${g.url.query.map(q => "?${q}").or("")}"
+  let out: String[] = ["${g.method} ${if whole { "${origin_of(g.url)}${path}" } else { path }} HTTP/1.1\r\nhost: ${authority(g.url)}\r\nconnection: close\r\n"]
+  for h in g.headers {
+    if !is_header_name(h.name) || h.value.matches("[\\x00-\\x08\\x0a-\\x1f\\x7f]") { throw NoWay { why: "the header ${h.name} holds a character that no header can hold" } }
+    out.push("${h.name}: ${h.value}\r\n")
+  }
+  if g.method == "POST" { out.push("content-length: ${g.body.len()}\r\n") }
+  c.write_text("${out.join("")}\r\n${g.body}", within: max(until - uptime(), 0)) ?> { Ok(_) => {}, Err(NoAnswer) => throw TooSlow, Err(e) => throw NoWay { why: e.message } }
+  while true {
+    const r = coming_in(c, readable(head_bytes(c, g.of, until)))
+    if r.status >= 200 { return r }
+  }
+}
+fn head_bytes(c: Connection, of: String, until: Int): Bytes throws FetchError {
+  while true {
+    if is_closed(of) { throw CutOff }
+    const left = until - uptime()
+    if left <= 0 { throw TooSlow }
+    c.read_until("\r\n\r\n".bytes(), most: HEAD_LIMIT, within: min(left, LOOK_EVERY)) ?> { Ok(b) => { return b }, Err(NoAnswer) => {}, Err(e) => throw NoWay { why: e.message } }
+  }
+}
+fn coming_in(c: Connection, head: String): Coming throws FetchError {
+  const lines = head.split("\r\n")
+  const status = lines[0].find_match(r"^HTTP/1\.[01] (?<status>\d{3})( .*)?$").then(m => m.status.int()) ?> { Some(s) => s, None => throw NoWay { why: "the answer is no HTTP/1.1" } }
+  const headers = lines.skip(1).filter(l => l.contains(":")).map(l => Header { name: l.before(":").trim().lower(), value: l.after(":").trim() })
+  const chunked = headers.any(h => h.name == "transfer-encoding" && h.value.lower().contains("chunked"))
+  const length = header_in(headers, "content-length").then(n => if n.matches("^[0-9]{1,15}$") { n.int() } else { None })
+  const left = if status == 204 || status == 304 || chunked { 0 } else { length.or(-1) }
+  return { c, status, headers, left, chunked, over: left == 0 && !chunked }
+}
+fn header_in(all: Header[], name: String): String? = all.find(h => h.name == name).map(h => h.value)
+fn is_ok(r: Coming): Bool = r.status >= 200 && r.status < 300
+/// `text/event-stream` of `text/event-stream; charset=utf-8`.
+fn kind_of(r: Coming): String = header_in(r.headers, "content-type").or("").before(";").trim().lower()
+
+/// The next piece of what it says: None after the last one, and an empty one when nothing came for a moment.
+fn next_part(mut r: Coming, of: String, until: Int): Bytes? throws FetchError {
+  if r.over { return None }
+  if is_closed(of) { throw CutOff }
+  const left = until - uptime()
+  if left <= 0 { throw TooSlow }
+  const within = min(left, LOOK_EVERY)
+  if r.chunked && r.left == 0 {
+    const line = r.c.read_until("\r\n".bytes(), most: 4096, within) ?> { Ok(b) => readable(b).before(";").trim(), Err(NoAnswer) => { return Some("".bytes()) }, Err(e) => throw NoWay { why: e.message } }
+    if !line.matches("^[0-9a-fA-F]{1,12}$") { throw NoWay { why: "a piece of the answer has no length" } }
+    const size = line.int_of(16).or(0)
+    if size == 0 { r.over = true; return None }
+    // The end of its line belongs to the piece.
+    r.left = size + 2
+  }
+  const b = r.c.read(if r.left < 0 { 65536 } else { min(r.left, 65536) }, within) ?> { Ok(b) => b, Err(NoAnswer) => { return Some("".bytes()) }, Err(e) => throw NoWay { why: e.message } }
+  if b.len() == 0 {
+    if r.left >= 0 { throw NoWay { why: "it ended in the middle of its answer" } }
+    r.over = true
+    return None
+  }
+  if r.left < 0 { return Some(b) }
+  r.left -= b.len()
+  if !r.chunked { r.over = r.left == 0; return Some(b) }
+  return Some(b.slice(0, if r.left >= 2 { b.len() } else { max(b.len() + r.left - 2, 0) }))
+}
+/// All that is still to come, and its connection is closed then. `cut`: what is more than `most` is left out.
+fn all_of(given: Coming, of: String, most: Int, cut: Bool, until: Int): Bytes throws FetchError {
+  let r = given
+  using c = r.c then c.close()
+  if !cut && header_in(r.headers, "content-length").then(n => n.int()).or(0) > most { throw TooLong { most } }
+  let all: Bytes[] = []
+  let size = 0
+  while true {
+    const b = next_part(mut r, of, until) ?> { Ok(Some(b)) => b, Ok(None) => break, Err(e) => throw e }
+    if size + b.len() > most {
+      if !cut { throw TooLong { most } }
+      all.push(b.slice(0, most - size))
+      break
+    }
+    size += b.len()
+    all.push(b)
+  }
+  return joined(all)
+}

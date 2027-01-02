@@ -1,0 +1,102 @@
+// What a provider is asked to do when something changed, a little later, so that several changes make one call.
+
+/// The later one counts more: a provider that says itself again also lists its models again.
+enum Refresh {
+  /// Its settings changed.
+  List_models
+  /// Its key changed. It drops the one that it holds.
+  Declare_again
+}
+resource Due = memory<Refresh>() aside
+resource Asked = memory<Int>() aside
+const QUIET = 2000
+const NUDGE_PATIENCE = 10000
+
+fn ask_later(providers: String[], r: Refresh) {
+  for p in providers { if Due.get(p) != Some(Declare_again) { Due.set(p, r) } }
+  if Due.keys().is_empty() { return }
+  const mine = Asked.get("").or(0) + 1
+  Asked.set("", mine)
+  ask_now(mine) with { wait: false }
+}
+fn ask_now(mine: Int) {
+  sleep(QUIET)
+  // Somebody added to it since, and asks for all.
+  if Asked.get("") != Some(mine) { return }
+  const all = Due.keys().sorted().map(p => ({ p, r: Due.get(p).or(List_models) }))
+  for x in all { Due.delete(x.p) }
+  for x in all {
+    x.r ?> {
+      List_models => { call("provider::${x.p}::refresh_models", {}) ?> { Ok(_) => {}, Err(_) => {} } }
+      Declare_again => nudge(x.p)
+    }
+  }
+}
+/// Has a provider say itself again. One that is not there says nothing, which is an answer too.
+fn nudge(provider: String) { call("provider::${provider}::on_router_ready", {}) with { timeout: NUDGE_PATIENCE } ?> { Ok(_) => {}, Err(_) => {} } }
+
+// ── providers that come back. One whose observer of the ready event was forgotten while it was away hears nothing of the router, and
+// says itself again only minutes later. So the router looks who is there, in the one list that is always right.
+
+/// The ids of the providers that were there when it looked last.
+resource Live = memory<Bool>() aside
+/// When something in the list of functions changed last, and whether somebody waits for it to be quiet.
+resource Changed = memory<Int>() aside
+resource Waiting = memory<Bool>() aside
+const SWEEP_QUIET = 3000
+const RETRY_QUIET = 1000
+
+/// Internal: a worker's function registrations changed — re-discover live providers and nudge them to re-declare, so a provider that reconnected is resolvable again without waiting for its own catalog timer.
+export fn on_functions_changed(
+  /// Engine event tag, `"functions_changed"` (advisory).
+  event: String?,
+  ..
+): Ack metadata { internal: true, trace_hidden: true } {
+  Changed.set("", uptime())
+  if Waiting.get("sweep") == None { sweep_when_quiet() with { wait: false } }
+  if !away().is_empty() && Waiting.get("secrets") == None { secrets_when_quiet() with { wait: false } }
+  return { ok: true }
+}
+engine::on-functions-changed ~> () => { on_functions_changed(None) }
+
+fn wait_for_quiet(ms: Int) {
+  let left = ms
+  while left > 0 {
+    sleep(left)
+    left = Changed.get("").or(0) + ms - uptime()
+  }
+}
+fn sweep_when_quiet() {
+  if Waiting.get("sweep") != None { return }
+  Waiting.set("sweep", true)
+  wait_for_quiet(SWEEP_QUIET)
+  Waiting.delete("sweep")
+  using t = turn("sweep") then t.give()
+  const there = live_providers()
+  const fresh = there.filter(p => Live.get(p) == None)
+  for p in Live.keys() { Live.delete(p) }
+  for p in there { Live.set(p, true) }
+  for p in fresh { nudge(p) }
+  log.debug("registration change: nudged newly live providers to re-declare", { providers: fresh.len() })
+}
+/// The secrets worker may have just come.
+fn secrets_when_quiet() {
+  if Waiting.get("secrets") != None { return }
+  Waiting.set("secrets", true)
+  wait_for_quiet(RETRY_QUIET)
+  Waiting.delete("secrets")
+  read_secrets(away(), false)
+}
+/// Most providers mark that function as internal, and the list leaves those out unless somebody asks for them.
+fn live_providers(): String[] {
+  const said = call("engine::functions::list", { prefix: "provider::", include_internal: true }) with { timeout: NUDGE_PATIENCE } ?> { Ok(v) => v, Err(_) => null }
+  return said.get("functions").or(null).items().map(f => f.get("function_id").then(i => i.string()).then(ready_id)).compact().unique().sorted()
+}
+fn ready_id(function: String): String? = function.find_match(r"^provider::(?<id>[^:]+(:[^:]+)*)::on_router_ready$").map(m => m.id)
+
+test "a provider is known by its ready function" {
+  expect ready_id("provider::openai::on_router_ready") == Some("openai")
+  expect ready_id("provider::openai::on_router_ready_2") == None
+  expect ready_id("provider::a::b::on_router_ready") == None
+  expect ready_id("provider::::on_router_ready") == None
+}

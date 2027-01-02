@@ -1,0 +1,144 @@
+// The folder of each canvas, read and written so that nothing in it leads outside: no link is followed, and only plain files are
+// opened. Below `objects/` are the bytes of every version, each under its own sha256. What is there is never written again, and is
+// checked when it is read.
+
+resource Data = folder(setting "data_dir", "data/canvas")
+
+/// The largest file that a canvas keeps: what the iii app shows of a picture.
+const MOST_FILE = 8388608
+/// `canvas.json` and a round. Far past what three hundred screens take.
+const MOST_JSON = 16777216
+/// The name in front of what the version of this worker in Rust had in hand when it was stopped.
+const HALF = ".half-"
+const NANOS = 1000000
+
+/// How a file looked: enough to know that it wasn't touched. The time is in nanoseconds, as older versions kept it, and is exact to
+/// the millisecond.
+type Stat = { size: Int, time: Int }
+type Listed = { name: String, stat: Stat }
+
+fn no_disk(place: String, e: String): Refusal = NoDisk { why: "${place}: ${e}" }
+/// A folder of a canvas, `""` for the canvas itself. None when it is not there, or is a link.
+fn way(home: String, folder: String): File? throws Refusal {
+  let at = Data.at(home)
+  for part in folder.split("/").filter(p => p != "") {
+    if !is_folder(at)? { return None }
+    at = at.at(part)
+  }
+  return if is_folder(at)? { Some(at) } else { None }
+}
+fn is_folder(f: File): Bool throws Refusal = look_at(f)?.map(i => i.kind == Folder).or(false)
+fn look_at(f: File): FileInfo? throws Refusal = f.info() ?> { Ok(i) => i, Err(NoFile) => None, Err(e) => throw no_disk(f.name(), e.message) }
+/// None when there is no plain file there.
+fn stat(home: String, place: String): Stat? throws Refusal {
+  const folder = way(home, folder_of(place))?
+  const info = folder ?> { Some(f) => look_at(f.at(name_of(place)))?, None => None }
+  return info.filter(i => i.kind == Plain).map(i => Stat { size: i.size, time: i.changed * NANOS })
+}
+/// The bytes, none when there is no plain file there.
+fn bytes_of(home: String, place: String, most: Int = MOST_FILE): Bytes? throws Refusal {
+  const s = stat(home, place)? ?> { Some(s) => s, None => { return None } }
+  const big = TooBig { why: "${place} is over ${most} bytes, the most it may have" }
+  if s.size > most { throw big }
+  const b = Data.at(home).at(place).read_part(0, most + 1) ?> { Ok(b) => b, Err(NoFile) => { return None }, Err(e) => throw no_disk(place, e.message) }
+  if b.len() > most { throw big }
+  return Some(b)
+}
+/// Writes the file whole, and the folders on its way.
+fn put_file(home: String, place: String, b: Bytes): Unit throws Refusal {
+  let at = Data.at(home)
+  for part in [""].concat(folder_of(place).split("/").filter(p => p != "")) {
+    at = if part == "" { at } else { at.at(part) }
+    look_at(at)? ?> {
+      Some(i) if i.kind == Folder => {}
+      Some(i) => throw Forbidden { why: "${at.name()} leads out of the canvas: a link is not followed" }
+      None => { at.make_folder() ?> { Ok(u) => {}, Err(e) => throw no_disk(place, e.message) } }
+    }
+  }
+  at.at(name_of(place)).write(b) ?> { Ok(u) => {}, Err(e) => throw no_disk(place, e.message) }
+}
+/// Whether it was there.
+fn remove_file(home: String, place: String): Bool throws Refusal {
+  const folder = way(home, folder_of(place))? ?> { Some(f) => f, None => { return false } }
+  const f = folder.at(name_of(place))
+  if look_at(f)?.map(i => i.kind == Folder).or(true) { return false }
+  return f.remove() ?> { Ok(was) => was, Err(NoFile) => false, Err(e) => throw no_disk(place, e.message) }
+}
+/// What is in a folder of a canvas, by name.
+fn entries_of(home: String, folder: String): File[] throws Refusal {
+  const at = way(home, folder)? ?> { Some(f) => f, None => { return [] } }
+  return at.list() ?> { Ok(all) => all.sorted_by(f => f.name()), Err(NoFile) => [], Err(e) => throw no_disk(folder, e.message) }
+}
+/// The plain files of a folder. One with a name that no caller could ask for isn't listed.
+fn files_in(home: String, folder: String): Listed[] throws Refusal {
+  let all: Listed[] = []
+  for f in entries_of(home, folder)? {
+    if !is_file_name(f.name()) { continue }
+    look_at(f)?.filter(i => i.kind == Plain) ?> { Some(i) => { all.push(Listed { name: f.name(), stat: Stat { size: i.size, time: i.changed * NANOS } }) }, None => {} }
+  }
+  return all
+}
+fn folders_in(home: String, folder: String): String[] throws Refusal {
+  let all: String[] = []
+  for f in entries_of(home, folder)? { if is_file_name(f.name()) && is_folder(f)? { all.push(f.name()) } }
+  return all
+}
+
+fn is_sha(s: String): Bool = s.len() == 64 && s.matches(r"^[0-9a-f]{64}$")
+fn sha_of(b: Bytes): String = b.sha256().hex()
+fn object_place(sha: String): String = "objects/${sha.slice(0, 2)}/${sha.slice(2, 64)}"
+/// Keeps bytes and says their sha256.
+fn keep_object(home: String, b: Bytes): String throws Refusal {
+  const sha = sha_of(b)
+  if stat(home, object_place(sha))?.map(s => s.size) != Some(b.len()) { put_file(home, object_place(sha), b) }
+  return sha
+}
+/// None when they were dropped, or are no longer what their name says: then they are taken away, so that they are written again.
+fn object(home: String, sha: String): Bytes? throws Refusal {
+  if !is_sha(sha) { return None }
+  const b = bytes_of(home, object_place(sha))?
+  if b.map(x => sha_of(x) == sha).or(true) { return b }
+  const gone = remove_file(home, object_place(sha))?
+  return None
+}
+fn has_object(home: String, sha: String): Bool throws Refusal = is_sha(sha) && stat(home, object_place(sha))? != None
+/// The one whose sha256 begins with `start`, at least eight letters of it.
+fn find_object(home: String, start: String): String? throws Refusal {
+  if !start.matches(r"^[0-9a-f]{8,64}$") || start.ends_with("\n") { return None }
+  const shelf = start.slice(0, 2)
+  const all = files_in(home, "objects/${shelf}")?.filter(f => f.name.starts_with(start.slice(2, start.len())))
+  return if all.len() == 1 { Some("${shelf}${all[0].name}") } else { None }
+}
+fn all_objects(home: String): Listed[] throws Refusal {
+  let all: Listed[] = []
+  for shelf in folders_in(home, "objects")? { for f in files_in(home, "objects/${shelf}")? { if is_sha("${shelf}${f.name}") { all.push(Listed { ..f, name: "${shelf}${f.name}" }) } } }
+  return all
+}
+
+/// The folders that hold a canvas, by name.
+fn canvas_ids(): String[] throws Refusal {
+  const all = Data.list() ?> { Ok(l) => l, Err(NoFile) => [], Err(e) => throw no_disk("the folder of the canvases", e.message) }
+  let ids: String[] = []
+  for f in all { if is_slug(f.name()) && stat(f.name(), "canvas.json")? != None { ids.push(f.name()) } }
+  return ids.sorted()
+}
+/// A folder with all that is in it. Links in it go, and not what they lead to.
+fn remove_tree(f: File): Unit throws FileError {
+  for x in f.list() { if x.info().map(i => i.kind == Folder).or(false) { remove_tree(x) } else { const gone = x.remove() } }
+  const gone = f.remove()
+}
+
+test "objects are checked when they are read" {
+  const sha = keep_object("c", "<p>1".bytes())
+  expect object("c", sha) == Some("<p>1".bytes())
+  expect find_object("c", sha.slice(0, 8)) == Some(sha)
+  Data.at("c").at(object_place(sha)).write_text("other")
+  expect object("c", sha) == None
+  expect !has_object("c", sha) && object("c", "../../etc") == None
+}
+test "no link is followed" {
+  put_file("c", "boards/a.html", "x".bytes())
+  Data.at("c/out").link(Data.at("c/boards"))
+  expect bytes_of("c", "out/a.html") == None
+  expect put_file("c", "out/b.html", "x".bytes()) throws Forbidden
+}

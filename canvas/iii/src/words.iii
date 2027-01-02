@@ -1,0 +1,26 @@
+// What people and agents wrote, in a text that this worker gives an agent. It can't pass for the worker's own words: a name is one
+// short line in quotes that it can't close, and what is longer is quoted line by line.
+
+const MOST_NAME = 80
+const UNSEEN = r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x{9f}\x{ad}\x{61c}\x{180e}\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2060}-\x{206f}\x{feff}\x{e0000}-\x{e007f}]"
+/// One line of at most so many letters.
+fn one_line(words: String, most: Int): String {
+  const line = words.replace_match(r"[\n\r\x0b\x0c\x1c-\x1e\x{85}\x{2028}\x{2029}\t]", m => " ").replace_match(UNSEEN, m => "").words().join(" ")
+  return if line.char_count() <= most { line } else { "${line.chars().take(most - 1).join("").trim_end()}…" }
+}
+/// A name in quotes: of a canvas, a screen, a round, a conversation, a person.
+fn named(name: String): String = "\"${one_line(name, MOST_NAME).replace_match(r"[\x22\x{201c}-\x{201f}\x{ab}\x{bb}\x{2033}\x{2036}\x{300c}-\x{300f}\x{301d}-\x{301f}\x{ff02}]", m => "'")}\""
+/// Each line behind a mark of its own.
+fn quoted(words: String): String = words.replace("\r\n", "\n").replace_match(r"[\n\r\x0b\x0c\x1c-\x1e\x{85}\x{2028}\x{2029}]+$", m => "").split_match(r"[\n\r\x0b\x0c\x1c-\x1e\x{85}\x{2028}\x{2029}]").map(l => "> ${l.replace_match(UNSEEN, m => "")}").join("\n")
+/// One line that somebody wrote, up to so many letters.
+fn line(words: String, most: Int, what: String): String throws Refusal {
+  const all = words.words().map(w => w.replace_match(r"[\x00-\x1f\x7f-\x{9f}]", m => "")).filter(w => w != "").join(" ")
+  if all.char_count() > most { throw TooBig { why: "${what} has more than ${most} letters" } }
+  return all
+}
+
+test "a name can't close its quotes" {
+  expect named("a\"b\u{201d}\n\u{202e}c") == "\"a'b' c\""
+  expect quoted("one\r\n> two\u{2028}three\n\n") == "> one\n> > two\n> three"
+  expect one_line("one two three", 8) == "one two…"
+}

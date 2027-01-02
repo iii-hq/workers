@@ -1,0 +1,97 @@
+// What is sent: a Responses request, or a chat completion for a gateway that has not learned Responses. The end of the address
+// says which.
+
+fn is_responses(u: Url): Bool = bare_path(u).ends_with("/responses")
+/// OpenAI's own machine. What only it knows a gateway may refuse.
+fn is_official(u: Url): Bool = u.host == "api.openai.com"
+
+/// Keeps what is in the cache for a day, where a model can. `in_memory` is the short way, and `off` says nothing of it.
+fn retention(): String? = env("PROVIDER_OPENAI_CACHE_RETENTION") ?> { Some("off") => None, Some("in_memory") => Some("in_memory"), _ => Some("24h") }
+const KEEPS_A_DAY = ["gpt-5.5", "gpt-5.5-pro", "gpt-5.4", "gpt-5.2", "gpt-5.1-codex-max", "gpt-5.1", "gpt-5.1-codex", "gpt-5.1-codex-mini", "gpt-5.1-chat-latest", "gpt-5", "gpt-5-codex", "gpt-4.1"]
+fn keeps_a_day(model: String, u: Url): Bool = is_official(u) && KEEPS_A_DAY.contains(base_of(model))
+/// The name without its day: `gpt-5.1-2025-11-13` is `gpt-5.1`.
+fn base_of(model: String): String = model.replace_match(r"^(.+)-\d{4}-\d{2}-\d{2}$", m => m.text.slice(0, m.text.len() - 11))
+/// Marks in the prompt came with GPT-5.6.
+fn takes_marks(model: String, u: Url): Bool {
+  const m = model.find_match(r"^gpt-(?<major>\d+)(\.(?<minor>\d+))?(\.[^-]*)?(-.*)?$") ?> { Some(m) => m, None => { return false } }
+  const major = m.major.int().or(0)
+  return is_official(u) && (major > 5 || major == 5 && m.minor.then(n => n.int()).or(0) >= 6)
+}
+
+type ChatBody = {
+  model: String,
+  messages: Row[],
+  stream: Bool,
+  stream_options: { include_usage: Bool },
+  max_completion_tokens: Int?,
+  tools: Tool[]?,
+  reasoning_effort: String?,
+  response_format: Json?,
+  prompt_cache_key: String?,
+  prompt_cache_retention: String?,
+  service_tier: String?,
+}
+type ResponsesTool = { type: String, name: String, description: String, parameters: Json, strict: Bool }
+type ResponsesBody = {
+  model: String,
+  input: Json[],
+  stream: Bool?,
+  store: Bool?,
+  max_output_tokens: Int?,
+  tools: ResponsesTool[]?,
+  reasoning: { effort: String }?,
+  text: Json?,
+  prompt_cache_key: String?,
+  prompt_cache_retention: String?,
+  service_tier: String?,
+}
+/// The functions take ordinary JSON Schema, with arguments that can be left out, which `strict` forbids.
+fn responses_tools(all: Callable[]): ResponsesTool[]? = if all.is_empty() { None } else { Some(all.map(f => ResponsesTool { type: "function", name: outside(f.name), description: f.description, parameters: f.parameters, strict: false })) }
+/// A schema is kept to the letter. Without one it is some object, and the caller's messages have to say `JSON`.
+fn chat_format(r: ReplyAs): Json = r.schema ?> { Some(schema) => { type: "json_schema", json_schema: { name: "response", strict: true, schema } }, None => { type: "json_object" } }
+fn responses_format(r: ReplyAs): Json = { format: r.schema ?> { Some(schema) => named_schema(schema), None => plain_object() } }
+fn named_schema(schema: Json): Json = { type: "json_schema", name: "response", strict: true, schema }
+fn plain_object(): Json = { type: "json_object" }
+
+fn body_of(x: Asked, a: Access, effort: String?, fast: Bool): Json {
+  const key = cache_key(x.options, x.intent, x.session_id)
+  const keep = if keeps_a_day(x.model, a.url) { retention() } else { None }
+  const tier = if fast { Some("priority") } else { None }
+  if !is_responses(a.url) {
+    return ChatBody {
+      model: x.model,
+      messages: rows_of(x.messages, x.system_prompt, as_it_is()),
+      stream: true,
+      stream_options: { include_usage: true },
+      max_completion_tokens: a.max_tokens,
+      tools: tools_of(x.tools),
+      reasoning_effort: effort,
+      response_format: x.response_format.map(chat_format),
+      prompt_cache_key: key,
+      prompt_cache_retention: keep,
+      service_tier: tier,
+    }
+  }
+  return ResponsesBody {
+    model: x.model,
+    input: if x.sections.is_empty() || !takes_marks(x.model, a.url) { input_of(x.messages, x.system_prompt) } else { input_in_sections(x.messages, x.sections) },
+    stream: Some(true),
+    store: Some(false),
+    max_output_tokens: a.max_tokens,
+    tools: responses_tools(x.tools),
+    reasoning: effort.map(effort => ({ effort })),
+    text: x.response_format.map(responses_format),
+    prompt_cache_key: key,
+    prompt_cache_retention: keep,
+    service_tier: tier,
+  }
+}
+
+test "only what the model and the machine know is sent" {
+  const own = url_of(API)?
+  const other = url_of("https://gateway.example.com/v1/chat/completions")?
+  expect is_responses(own) && !is_responses(other)
+  expect takes_marks("gpt-5.6-sol", own) && takes_marks("gpt-6-astra", own) && takes_marks("gpt-5.10", own)
+  expect !takes_marks("gpt-5.5", own) && !takes_marks("gpt-4o", own) && !takes_marks("gpt-6-astra", other)
+  expect keeps_a_day("gpt-5.1-2025-11-13", own) && !keeps_a_day("gpt-5.6", own) && !keeps_a_day("gpt-5.1", other)
+}

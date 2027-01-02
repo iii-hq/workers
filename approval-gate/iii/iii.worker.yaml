@@ -1,0 +1,16 @@
+iii: v1
+name: approval-gate
+language: iii
+edition: 1
+functions: approval
+license: Apache-2.0
+tags: [approval, human-in-the-loop, permissions, policy, security]
+description: Policy and decision surface for human-held function calls — pre_call gate, pending inbox, per-session permission settings, and two notification event functions.
+scripts:
+  build: iiic build .
+  start: ./build/approval-gate
+dependencies:
+  state: "latest"
+  configuration: "latest"
+  iii-directory: "latest"
+  session-manager: "latest"

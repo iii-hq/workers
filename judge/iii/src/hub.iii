@@ -1,0 +1,112 @@
+// Hands each call on to the `judge-<provider>` worker that it is for. This worker has no key, no limit and no cancellation of
+// its own: it looks at who the call is for and from whom it comes, and at whether the answer is one.
+
+/// What the caller's deadline gets on top, for the way: the provider keeps the deadline itself.
+const SLACK = 5000
+const LISTING = 30000
+const CANCELLING = 10000
+/// The longest `request_id` of a caller, and the longest that a provider takes: this worker puts the caller in front.
+const ID_BYTES = 128
+const SCOPED_ID_BYTES = 512
+/// A session that turned its judge off. It is answered as if there were none, and nobody is asked.
+const OFF = "off"
+
+enum Route { To { provider: String, request_id: String? }, Nowhere { code: ErrorCode } }
+
+/// Where a call goes, and its `request_id` for there.
+fn route(provider: Provider?, request_id: String?): Route {
+  const to = provider.map(p => "${p}").or_else(() => session_provider().or("${config.provider}"))
+  if to == OFF { return Nowhere { code: ProviderUnavailable } }
+  const id = request_id ?> { Some(id) => id, None => { return To { provider: to } } }
+  return scoped(caller().then(c => c.worker_id), id) ?> { Some(s) => To { provider: to, request_id: Some(s) }, None => Nowhere { code: InvalidRequest } }
+}
+/// Providers keep a call by who called them and its id, and that is always this worker. So the caller becomes a part of the
+/// id, with its length in front: `a/b` with `c` is not `a` with `b/c`. None when nobody says who calls.
+fn scoped(caller: String?, id: String): String? {
+  const who = caller.filter(c => c.trim() != "")?
+  const all = "${who.len()}:${who}/${id}"
+  return if id.len() > ID_BYTES || all.len() > SCOPED_ID_BYTES { None } else { Some(all) }
+}
+/// The provider of the calling session, which the harness puts in the OpenTelemetry baggage `iii.judge.provider` of each
+/// turn. A program in iii can not read its baggage yet: see the README.
+fn session_provider(): String? = None
+
+enum Forwarded { Reply(Json), Refused(ErrorCode) }
+/// What the provider says. A failure on the way there stays one, and is no answer of a judge.
+fn forward(provider: String, surface: String, payload: Json, timeout: Int): Forwarded = call("judge-${provider}::${surface}", payload) with { timeout } ?> {
+  Ok(reply) => Reply(reply)
+  Err(e) => {
+    if e.code.lower() == "function_not_found" { return Refused(ProviderUnavailable) }
+    throw e
+  }
+}
+fn plus_slack(ms: Int): Int = if ms > 9000000000000000 { ms } else { ms + SLACK }
+
+/// Evaluate Noul, Choice and Score questions against arbitrary JSON state through the selected judge-<provider> worker. Results are atomic; stats retain known accepted usage. No credentials are accepted in the request.
+export fn evaluate(
+  options: RequestOptions?,
+  /// Names this call for `judge::cancel`: 1 to 128 bytes.
+  request_id: String?,
+  model: String?,
+  timeout_ms: Positive,
+  expires_at_unix_ms: U64?,
+  /// 1 to 512 of them, each with an id of its own.
+  evaluations: Evaluation[],
+  /// Provider worker suffix (judge-<provider>). Defaults to the calling session's provider (OTel baggage iii.judge.provider), then the hub's JUDGE_PROVIDER.
+  provider: Provider?,
+): EvaluateReply misread (_) => (Unreadable) {
+  return route(provider, request_id) ?> {
+    Nowhere { code } => not_judged(code)
+    To { provider: to, request_id: id } => forward(to, "evaluate", { options, request_id: id, model, timeout_ms, expires_at_unix_ms, evaluations }, plus_slack(int(timeout_ms))) ?> {
+      Refused(code) => not_judged(code)
+      Reply(r) => if r.misread<EvaluateReply>() == None { r.read<EvaluateReply>().or(not_judged(InvalidResponse)) } else { not_judged(InvalidResponse) }
+    }
+  }
+}
+
+/// List the selected provider's available model names, descriptions and release dates; performs no inference.
+export fn list_models as "models::list"(
+  options: RequestOptions?,
+  request_id: String?,
+  timeout_ms: Positive?,
+  expires_at_unix_ms: U64?,
+  /// Provider worker suffix (judge-<provider>). Defaults to the calling session's provider (OTel baggage iii.judge.provider), then the hub's JUDGE_PROVIDER.
+  provider: Provider?,
+): ModelsReply metadata { internal: true } misread (_) => (Unreadable) {
+  return route(provider, request_id) ?> {
+    Nowhere { code } => not_listed(code)
+    To { provider: to, request_id: id } => forward(to, "models::list", { options, request_id: id, timeout_ms, expires_at_unix_ms }, plus_slack(timeout_ms.map(t => int(t)).or(LISTING))) ?> {
+      Refused(code) => not_listed(code)
+      Reply(r) => if r.misread<ModelsReply>() == None { r.read<ModelsReply>().or(not_listed(InvalidResponse)) } else { not_listed(InvalidResponse) }
+    }
+  }
+}
+
+/// Signal cancellation of an active evaluation or model listing started by the calling worker through the same provider. Returns whether a signal was accepted; does not roll back provider work.
+export fn cancel(
+  request_id: String,
+  /// Provider worker suffix (judge-<provider>). Defaults to the calling session's provider (OTel baggage iii.judge.provider), then the hub's JUDGE_PROVIDER.
+  provider: Provider?,
+): CancelReply misread (_) => (Unreadable) {
+  return route(provider, Some(request_id)) ?> {
+    Nowhere { code } => NotSignalled { code }
+    To { provider: to, request_id: id } => forward(to, "cancel", { request_id: id }, CANCELLING) ?> {
+      Refused(code) => NotSignalled { code }
+      Reply(r) => if r.misread<CancelReply>() == None { r.read<CancelReply>().or(NotSignalled { code: InvalidResponse }) } else { NotSignalled { code: InvalidResponse } }
+    }
+  }
+}
+
+test "a caller and its id never run into another's" {
+  expect scoped(Some("engine-worker"), "run-1") == Some("13:engine-worker/run-1")
+  expect scoped(Some("a/b"), "c") == Some("3:a/b/c")
+  expect scoped(Some("a"), "b/c") == Some("1:a/b/c")
+  expect scoped(None, "a") == None
+  expect scoped(Some(" "), "a") == None
+  expect scoped(Some("w"), "x".repeat(129)) == None
+}
+test "off asks nobody" {
+  expect route(Some(Provider("off")), None) == Nowhere { code: ProviderUnavailable }
+  expect route(Some(Provider("off-grid")), None) == To { provider: "off-grid" }
+  expect route(None, None) == To { provider: "typesafe" }
+}

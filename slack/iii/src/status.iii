@@ -1,0 +1,148 @@
+// Who the bot is, and how the tokens are.
+
+/// Of the bot that `key` names, or that it could not be asked.
+type Bot = { key: String, identity: Identity? }
+resource Me = memory<Bot>() aside
+
+/// Which bot the settings mean: the default workspace, its API and its token as it is written there.
+fn bot_key(c: Config): String {
+  const w = default_of(c)
+  return "${w.name}\n${root_key(w)}\n${w.bot_token.or("").trim()}".sha256().hex()
+}
+/// Two spellings of one root are one.
+fn root_key(w: Workspace): String = root_of(w) ?> { Ok(r) => r, Err(_) => w.api_base_url.trim().replace_match("/+$", "") }
+/// By it the bridge knows a mention, and what it wrote itself.
+fn bot_user_id(): String? = Me.get("").then(b => b.identity).then(i => i.user_id)
+/// Asks Slack who the bot is. A failure keeps what is known of the same bot, and never what is known of another one.
+fn refresh_bot() {
+  using t = turn("identity") then t.give()
+  const c = settings()
+  if !has_bot(default_of(c)) { Me.delete(""); return }
+  const key = bot_key(c)
+  const said = who_is(c, None, BotToken) ?> {
+    Ok(i) => Some(i)
+    Err(e) => { log.warn("could not read the bot's Slack identity", { why: e.message }); None }
+  }
+  // Another bot by now: its own question follows.
+  if bot_key(settings()) != key { Me.delete(""); return }
+  if said != None || Me.get("").map(b => b.key) != Some(key) { Me.set("", { key, identity: said }) }
+}
+
+/// What `auth.test` says about one configured token.
+type TokenStatus = {
+  /// True when the token authenticates against Slack.
+  ok: Bool,
+  team: String?,
+  team_id: String?,
+  /// The bot user (bot token) or the person (user token) the token acts as.
+  user_id: String?,
+  bot_id: String?,
+  url: String?,
+  enterprise_id: String?,
+  error: String?,
+}
+/// One workspace in `ConfigStatus`.
+type WorkspaceStatus = {
+  /// The name a call passes as `workspace`; `default` for the top-level tokens.
+  name: String,
+  /// True for the workspace calls without `workspace` use (and the bridge).
+  default: Bool,
+  /// The token fields this workspace sets (`bot_token`, `user_token`); never their values.
+  configured_tokens: String[],
+  /// The Slack Web API root it calls.
+  api_base_url: String,
+  /// `auth.test` of its bot token, when one is configured.
+  bot: TokenStatus?,
+  /// `auth.test` of its user token, when one is configured.
+  user: TokenStatus?,
+}
+type ConfigStatus = {
+  /// True when every configured Slack token (bot and user, in every workspace) authenticates.
+  ok: Bool,
+  /// Bot identity (from the bot token), kept for existing consumers.
+  team: String?,
+  team_id: String?,
+  bot_user_id: String?,
+  bot_id: String?,
+  url: String?,
+  enterprise_id: String?,
+  /// The default workspace's token fields that are set (`bot_token`, `user_token`), and `app_token` / `signing_secret`; never their values.
+  configured_tokens: String[],
+  /// `auth.test` of the default workspace's bot token, when one is configured.
+  bot: TokenStatus?,
+  /// `auth.test` of the default workspace's user token, when one is configured.
+  user: TokenStatus?,
+  /// Every configured workspace, the default first, with its tokens and the identity of each.
+  workspaces: WorkspaceStatus[],
+  /// Whether the inbound bridge is enabled (socket or http transport configured).
+  bridge_enabled: Bool,
+  /// Why a configured bridge transport stays off (no bot token).
+  bridge_disabled_reason: String?,
+  /// The first failure among the configured tokens.
+  error: String?,
+  /// One actionable reason per configured `secret://` token field that does not resolve (names the field and the secret, never a value).
+  secret_errors: String[]?,
+}
+/// Validate the configured Slack credentials and report each workspace, which tokens are set, the identity of each, and health (for the console badge).
+export fn config_status as "config-status"(): ConfigStatus {
+  const c = settings()
+  const errors = spawn secret_errors(c)
+  const all = all_workspaces(c).at_once(w => workspace_status(c, w))
+  const wrong = errors.join()
+  const first = all.find(w => w.default).or(all[0])
+  const bot = first.bot.filter(b => b.ok)
+  // The one who listens to the events has the same news.
+  if bot_key(settings()) == bot_key(c) {
+    Me.set("", { key: bot_key(c), identity: bot.map(b => Identity { team: b.team, team_id: b.team_id, user_id: b.user_id, bot_id: b.bot_id, url: b.url, enterprise_id: b.enterprise_id }) })
+  }
+  const tokens = all.flat_map(w => [w.bot, w.user].compact())
+  const ways = [if is_set(c.app_token) { ["app_token"] } else { [] }, if is_set(c.signing_secret) { ["signing_secret"] } else { [] }].flat()
+  return {
+    ok: tokens.all(t => t.ok),
+    team: bot.then(b => b.team), team_id: bot.then(b => b.team_id), bot_user_id: bot.then(b => b.user_id), bot_id: bot.then(b => b.bot_id),
+    url: bot.then(b => b.url), enterprise_id: bot.then(b => b.enterprise_id),
+    configured_tokens: first.configured_tokens.concat(ways),
+    bot: first.bot, user: first.user, workspaces: all,
+    bridge_enabled: by_socket(c) || by_http(c),
+    bridge_disabled_reason: way_in_blocked(c),
+    error: tokens.find(t => t.error != None).then(t => t.error),
+    secret_errors: if wrong.is_empty() { None } else { Some(wrong) },
+  }
+}
+fn workspace_status(c: Config, w: Workspace): WorkspaceStatus {
+  const bot = spawn token_status(c, w.name, BotToken, has_bot(w))
+  const user = spawn token_status(c, w.name, UserToken, has_user(w))
+  const tokens = [if has_bot(w) { ["bot_token"] } else { [] }, if has_user(w) { ["user_token"] } else { [] }].flat()
+  return { name: w.name, default: w.is_default, configured_tokens: tokens, api_base_url: w.api_base_url, bot: bot.join(), user: user.join() }
+}
+fn token_status(c: Config, name: String, kind: TokenKind, is_there: Bool): TokenStatus? {
+  if !is_there { return None }
+  return who_is(c, Some(name), kind) ?> {
+    Ok(i) => Some(TokenStatus { ok: true, team: i.team, team_id: i.team_id, user_id: i.user_id, bot_id: i.bot_id, url: i.url, enterprise_id: i.enterprise_id })
+    Err(e) => Some(TokenStatus { ok: false, error: Some(e.message) })
+  }
+}
+type Field = { name: String, value: String? }
+fn secret_errors(c: Config): String[] {
+  const ways = [Field { name: "app_token", value: c.app_token }, Field { name: "signing_secret", value: c.signing_secret }]
+  const tokens = all_workspaces(c).flat_map(w => [Field { name: field(w, "bot_token"), value: w.bot_token }, Field { name: field(w, "user_token"), value: w.user_token }])
+  return ways.concat(tokens).at_once(f => secret(f.name, f.value) ?> { Ok(_) => None, Err(Failed { why }) => Some(why) }).compact()
+}
+
+/// Send a message to the Slack thread bound to a session (out-of-band, e.g. a reminder).
+export fn notify(
+  /// A session this bot created (its replies are bound to a Slack thread).
+  session_id: String,
+  /// Message text (markdown). Used unless `blocks` is provided.
+  text: String?,
+  /// Optional Block Kit blocks.
+  blocks: Json?,
+  ..
+): { delivered: Bool, channel: String, ts: String? } throws Failed {
+  if !has_bot(default_of(settings())) { throw Failed { why: "notify: no bot token configured; slack::notify posts as the bot into a bridge thread, and the bridge needs a bot_token" } }
+  const t = session_target(session_id) ?> { Some(t) => t, None => throw Failed { why: "notify: no Slack thread is bound to session ${session_id}" } }
+  if blocks == None && text == None { throw Failed { why: "notify: text or blocks required" } }
+  const what: Json = if blocks != None { { blocks, text } } else { { markdown_text: text } }
+  const said = as_bot("chat.postMessage", what.over({ channel: t.channel, thread_ts: t.thread_ts }))
+  return { delivered: true, channel: t.channel, ts: text_in(said, "ts") }
+}

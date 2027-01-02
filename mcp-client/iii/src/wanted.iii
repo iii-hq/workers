@@ -1,0 +1,263 @@
+// The functions that a server gets in the mesh, from what it lists.
+
+type FunctionDef = { id: String, description: String, request_format: Json, response_format: Json, metadata: Json }
+enum Target {
+  /// `app`: it has a view. `typed`: it says what its data looks like.
+  ToolOf { name: String, app: Bool, typed: Bool }
+  Instructions
+  ResourceList
+  ResourceRead
+  ResourceTemplates
+  PromptOf { name: String }
+  ViewRead
+}
+type Wanted = { server: String, def: FunctionDef, target: Target }
+enum SkipKind { SkippedTool "tool", SkippedPrompt "prompt" }
+type Skipped = { kind: SkipKind, name: String, reason: String }
+type Offer = { wanted: Wanted[], skipped: Skipped[] }
+
+fn content_format(): Json = { type: "object", properties: { content: { type: "array" } }, required: ["content"] }
+/// The server's own schema for the data. One that points at its own root would point at ours, so it is left out.
+fn answer_format(output: Json?): Json {
+  const s = output.then(o => fields(o)) ?> { Some(s) => s, None => { return content_format() } }
+  if !local_refs(output.or(null)).all(r => r.starts_with("#/$" + "defs/") || r.starts_with("#/definitions/")) { return content_format() }
+  const inner: Json = s.filter((k, _) => !["$" + "schema", "$" + "defs", "definitions"].contains(k))
+  const shared: Json = s.filter((k, _) => ["$" + "defs", "definitions"].contains(k))
+  const whole: Json = { type: "object", properties: { content: { type: "array" }, structuredContent: inner }, required: ["content"] }
+  return shared.over(whole)
+}
+fn local_refs(v: Json): String[] throws Never = v ?> {
+  Object(all) => all.entries().flat_map(e => if e.key == "$" + "ref" && e.value.string().or("").starts_with("#") { [e.value.string().or("")] } else { local_refs(e.value) })
+  List(all) => all.flat_map(x => local_refs(x))
+  _ => []
+}
+fn view_reader(server: String): String = "mcp::${server}::ui::read"
+/// What a tool says about its view, in the old way or the new one.
+fn view_of(meta: Json?): Json? {
+  const m = meta.then(m => fields(m))?
+  let ui = m.get("ui").then(u => fields(u)).or(map())
+  if !ui.has("resourceUri") { m.get("ui/resourceUri") ?> { Some(u) => ui.set("resourceUri", u), None => {} } }
+  if !ui.get("resourceUri").then(u => u.string()).or("").starts_with("ui://") { ui.delete("resourceUri") }
+  if ui.len() == 0 { return None }
+  return Some(ui)
+}
+/// A model sees `mcp__server__name`, which has an end and few characters.
+fn wrong_name(front: String, name: String): String? {
+  if name == "" { return Some("name is empty") }
+  if !name.matches("^[A-Za-z0-9_-]+$") { return Some("name has characters outside `[A-Za-z0-9_-]`") }
+  if name.contains("__") { return Some("name contains `__`") }
+  return if front.len() + name.len() > 64 { Some("encoded name is longer than 64 characters") } else { None }
+}
+fn with_some(base: Json, key: String, v: Json?): Json {
+  const x = v ?> { Some(x) => x, None => { return base } }
+  let one: Map<String, Json> = map()
+  one.set(key, x)
+  const j: Json = one
+  return j.over(base)
+}
+fn text_or_none(v: Json, key: String): Json? = text_at(v, key).map(t => json_of_text(t))
+
+fn tools_wanted(server: String, tools: Json[], instructions: Bool): Offer {
+  let out: Wanted[] = []
+  let skipped: Skipped[] = []
+  let views = false
+  for t in tools {
+    const name = text_at(t, "name").or("")
+    const id = "mcp::${server}::${name}"
+    const wrong = wrong_name("mcp__${server}__", name) ?> { Some(w) => Some(w), None => if out.any(w => w.def.id == id) { Some("duplicate name") } else { None } }
+    wrong ?> { Some(reason) => { skipped.push({ kind: SkippedTool, name, reason }); continue }, None => {} }
+    const ui = view_of(t.get("_meta"))
+    const view = ui.map(u => u.get("resourceUri") != None).or(false)
+    views = views || view
+    const output = present(t, "outputSchema")
+    out.push({
+      server, target: ToolOf { name, app: ui != None, typed: output.map(o => is_object(o)).or(false) },
+      def: {
+        id, description: text_at(t, "description").or(""), request_format: without(t.get("inputSchema").or({}), "$" + "schema"),
+        response_format: answer_format(output), metadata: tool_metadata(server, t, name, ui, view),
+      },
+    })
+  }
+  const own = "mcp::${server}::instructions"
+  if instructions && !out.any(w => w.def.id == own) {
+    out.push({ server, target: Instructions, def: {
+      id: own, description: "Usage instructions from the `${server}` MCP server. Read them before calling its tools.",
+      request_format: { type: "object", properties: {}, additionalProperties: false }, response_format: content_format(), metadata: { mcp: { server, instructions: true } },
+    } })
+  }
+  if views { out = out.filter(w => w.def.id != view_reader(server)).concat([reader_wanted(server)]) }
+  return { wanted: out, skipped }
+}
+fn without(v: Json, key: String): Json = fields(v) ?> { Some(f) => { const rest: Json = f.filter((k, _) => k != key); rest }, None => v }
+fn tool_metadata(server: String, t: Json, name: String, ui: Json?, view: Bool): Json {
+  const mcp = with_some(with_some({ server, tool: name }, "title", text_or_none(t, "title")), "annotations", present(t, "annotations"))
+  const base: Json = { mcp }
+  const u = ui ?> { Some(u) => u, None => { return base } }
+  const own: Json = with_some(base, "ui", Some(u))
+  const read = if view { with_some(own, "ui_read", Some(view_reader(server))) } else { own }
+  // A tool that is for its view only is none for the model.
+  const hidden = u.get("visibility").map(w => w ?> { List(who) => !who.contains("model"), _ => false }).or(false)
+  return if hidden { with_some(read, "internal", Some(true)) } else { read }
+}
+fn reader_wanted(server: String): Wanted = { server, target: ViewRead, def: {
+  id: view_reader(server), description: "The HTML of one of the `${server}` MCP server's views (MCP Apps), by its ui:// address, for a door or page that shows it.",
+  request_format: { type: "object", properties: { uri: { type: "string", description: "The view's ui:// address" } }, required: ["uri"], additionalProperties: false },
+  response_format: { type: "object", properties: { uri: { type: "string" }, mimeType: { type: "string" }, text: { type: "string" }, _meta: { type: "object" } }, required: ["uri", "mimeType", "text"] },
+  metadata: { mcp: { server, views: true }, internal: true },
+} }
+
+// ── prompts
+
+type PromptView = { name: String, function_id: String, registered: Bool, title: String??, arguments: Int, required: Int }
+type PromptOffer = { offer: Offer, views: PromptView[] }
+fn prompts_wanted(server: String, prompts: Json[]): PromptOffer {
+  let out: Wanted[] = []
+  let skipped: Skipped[] = []
+  let views: PromptView[] = []
+  for p in prompts {
+    const name = text_at(p, "name").or("")
+    const id = "mcp::${server}::prompts::${name}"
+    const wrong = wrong_name("mcp__${server}__prompts__", name) ?> { Some(w) => Some(w), None => if out.any(w => w.def.id == id) { Some("duplicate name") } else { None } }
+    wrong ?> { Some(reason) => { skipped.push({ kind: SkippedPrompt, name, reason }); continue }, None => {} }
+    const all = rows_at(p, "arguments")
+    const title = text_at(p, "title")
+    out.push({ server, target: PromptOf { name }, def: {
+      id, description: first_said(text_at(p, "description"), title).or("Prompt `${name}` from the `${server}` MCP server."), request_format: prompt_format(all), response_format: message_format(),
+      metadata: { mcp: with_some({ server, prompt: name, arguments: all.map(a => text_at(a, "name").or("")) }, "title", title.map(t => json_of_text(t))) },
+    } })
+    views.push({ name, function_id: id, registered: false, title: Some(title), arguments: all.len(), required: all.filter(a => a.get("required") == Some(true)).len() })
+  }
+  return { offer: { wanted: out, skipped }, views }
+}
+fn first_said(a: String?, b: String?): String? = a ?> { Some(x) => Some(x), None => b }
+fn prompt_format(all: Json[]): Json {
+  let props: Map<String, Json> = map()
+  for a in all { props.set(text_at(a, "name").or(""), with_some(with_some({ type: "string" }, "title", text_or_none(a, "title")), "description", text_or_none(a, "description"))) }
+  const required = all.filter(a => a.get("required") == Some(true)).map(a => text_at(a, "name").or(""))
+  const base: Json = { type: "object", properties: props, additionalProperties: false }
+  return if required.is_empty() { base } else { base.over({ required }) }
+}
+fn message_format(): Json = {
+  type: "object", required: ["messages"],
+  properties: {
+    description: { type: "string" },
+    messages: { type: "array", items: { type: "object", properties: { role: { type: "string", enum: ["user", "assistant"] }, content: { type: "array" } }, required: ["role", "content"] } },
+  },
+}
+enum BadArgument { BadArgument { why: String } says "invalid_argument: ${why}" }
+/// The arguments of a prompt are texts: a number or a yes is written as one.
+fn prompt_args(all: Map<String, Json>): Map<String, String> throws BadArgument {
+  let out: Map<String, String> = map()
+  for e in all.entries() {
+    e.value ?> {
+      Text(s) => out.set(e.key, s)
+      Null => {}
+      Object(_) | List(_) => throw BadArgument { why: "${e.key} must be a string" }
+      _ => out.set(e.key, e.value.text())
+    }
+  }
+  return out
+}
+
+// ── resources
+
+fn resource_id(server: String, what: String): String = "mcp::${server}::resources::${what}"
+fn page_format(key: String, uri: String, size: Bool): Json {
+  let row: Map<String, Json> = map()
+  for k in [uri, "name", "title", "description", "mime_type"] { row.set(k, { type: "string" }) }
+  if size { row.set("size", { type: "integer" }) }
+  const rows: Json = { type: "array", items: { type: "object", properties: row, required: [uri, "name"] } }
+  return { type: "object", properties: with_some({ next_cursor: { type: "string" }, truncated: { type: "boolean" } }, key, Some(rows)), required: [key] }
+}
+fn resources_wanted(server: String, templates: Bool): Wanted[] {
+  const cursor: Json = { type: "object", properties: { cursor: { type: "string" } }, additionalProperties: false }
+  const uri: Json = { type: "object", properties: { uri: { type: "string" } }, required: ["uri"], additionalProperties: false }
+  const read = resource_id(server, "read")
+  const list = Wanted { server, target: ResourceList, def: {
+    id: resource_id(server, "list"), description: "List the resources of the `${server}` MCP server: uri, name, description and MIME type. Pass `cursor` from `next_cursor` for the next page. Read one with `${read}`.",
+    request_format: cursor, response_format: page_format("resources", "uri", true), metadata: { mcp: { server, resource: "list" } },
+  } }
+  const one = Wanted { server, target: ResourceRead, def: {
+    id: read, description: "Read one resource of the `${server}` MCP server by `uri`. Find uris with `mcp::${server}::resources::list`, or fill in a template from `mcp::${server}::resources::templates` when the server has that function.",
+    request_format: uri, response_format: content_format(), metadata: { mcp: { server, resource: "read" } },
+  } }
+  if !templates { return [list, one] }
+  return [list, one, { server, target: ResourceTemplates, def: {
+    id: resource_id(server, "templates"), description: "List the resource URI templates (RFC 6570) of the `${server}` MCP server. Fill in a template's variables yourself, then read the uri with `${read}`.",
+    request_format: cursor, response_format: page_format("templates", "uri_template", false), metadata: { mcp: { server, resource: "templates" } },
+  } }]
+}
+/// A page as callers read it. The names of the fields are those of iii.
+fn page_in(result: Json, from: String, key: String): Json {
+  const rows = rows_at(result, from).map(r => renamed(r, key == "templates"))
+  return cap_page(rows, key, text_at(result, "nextCursor"))
+}
+fn renamed(row: Json, template: Bool): Json {
+  let out: Map<String, Json> = map()
+  row.get(if template { "uriTemplate" } else { "uri" }) ?> { Some(u) => out.set(if template { "uri_template" } else { "uri" }, u), None => {} }
+  for k in ["name", "title", "description"] { row.get(k) ?> { Some(v) => out.set(k, v), None => {} } }
+  row.get("mimeType") ?> { Some(v) => out.set("mime_type", v), None => {} }
+  if !template { row.get("size") ?> { Some(v) => out.set("size", v), None => {} } }
+  return out
+}
+
+// ── what changes
+
+type Plan = { remove: String[], change: String[], add: String[], no_longer_read_only: String[] }
+fn plan_of(old: FunctionDef[], new: FunctionDef[]): Plan {
+  const changed = old.filter(o => new.find(n => n.id == o.id).map(n => n != o).or(false))
+  return {
+    remove: old.filter(o => !new.any(n => n.id == o.id)).map(o => o.id), change: changed.map(o => o.id),
+    add: new.filter(n => !old.any(o => o.id == n.id)).map(n => n.id), no_longer_read_only: changed.filter(o => is_read_only(o) && !new.any(n => n.id == o.id && is_read_only(n))).map(o => o.id),
+  }
+}
+fn annotations_of(d: FunctionDef): Json? = d.metadata.get("mcp").then(m => m.get("annotations"))
+fn is_read_only(d: FunctionDef): Bool = annotations_of(d).then(a => a.get("readOnlyHint")) == Some(true)
+
+test "a tool becomes a function" {
+  const o = tools_wanted("linear", [
+    { name: "save_issue", title: "Save issue", description: "Create.", inputSchema: { "$schema": "x", type: "object", properties: { a: { type: "string" } } }, annotations: { readOnlyHint: false }, outputSchema: { type: "object", "$defs": { I: { type: "string" } } } },
+    { name: "bad.name", inputSchema: { type: "object" } }, { name: "save_issue", inputSchema: { type: "object" } }
+  ], true)
+  expect o.wanted.map(w => w.def.id) == ["mcp::linear::save_issue", "mcp::linear::instructions"]
+  const d = o.wanted[0].def
+  expect d.request_format == { type: "object", properties: { a: { type: "string" } } } && d.metadata == { mcp: { server: "linear", tool: "save_issue", title: "Save issue", annotations: { readOnlyHint: false } } }
+  expect d.response_format == { type: "object", properties: { content: { type: "array" }, structuredContent: { type: "object" } }, required: ["content"], "$defs": { I: { type: "string" } } }
+  expect o.skipped.map(s => s.reason) == ["name has characters outside `[A-Za-z0-9_-]`", "duplicate name"]
+}
+test "a schema whose references would break is left out" {
+  expect answer_format(Some({ type: "object", properties: { c: { "$ref": "#" } } })) == content_format() && answer_format(Some({ properties: { b: { "$ref": "#/properties/a" } } })) == content_format()
+  const d: Json = { properties: { i: { "$ref": "#/definitions/I" } }, definitions: { I: { type: "string" } } }
+  expect answer_format(Some(d)).get("definitions") == d.get("definitions")
+}
+test "a tool with a view brings the reader of views" {
+  const o = tools_wanted("x", [
+    { name: "draw", inputSchema: { type: "object" }, _meta: { ui: { resourceUri: "ui://x/a.html" } } }, { name: "save", inputSchema: { type: "object" }, _meta: { ui: { visibility: ["app"] } } },
+    { name: "old", inputSchema: { type: "object" }, _meta: { "ui/resourceUri": "ui://x/b.html" } }, { name: "no", inputSchema: { type: "object" }, _meta: { ui: { resourceUri: "https://a/x" } } }
+  ], false)
+  expect o.wanted.map(w => w.def.metadata) == [
+    { mcp: { server: "x", tool: "draw" }, ui: { resourceUri: "ui://x/a.html" }, ui_read: "mcp::x::ui::read" }, { mcp: { server: "x", tool: "save" }, ui: { visibility: ["app"] }, internal: true },
+    { mcp: { server: "x", tool: "old" }, ui: { resourceUri: "ui://x/b.html" }, ui_read: "mcp::x::ui::read" }, { mcp: { server: "x", tool: "no" } }, { mcp: { server: "x", views: true }, internal: true }
+  ]
+}
+test "which names a model can call" {
+  const p = "mcp__${"s".repeat(24)}__"
+  expect wrong_name(p, "t".repeat(33)) == None && wrong_name(p, "t".repeat(34)) == Some("encoded name is longer than 64 characters")
+  expect wrong_name(p, "a.__b") == Some("name has characters outside `[A-Za-z0-9_-]`") && wrong_name(p, "a__b") == Some("name contains `__`") && wrong_name(p, "") == Some("name is empty")
+}
+test "a prompt takes texts" {
+  const o = prompts_wanted("s", [{ name: "p", title: "T", arguments: [{ name: "q", description: "D", required: true }, { name: "r" }] }])
+  const d = o.offer.wanted[0].def
+  expect d.description == "T" && d.metadata == { mcp: { server: "s", prompt: "p", arguments: ["q", "r"], title: "T" } } && o.views[0].required == 1
+  expect d.request_format == { type: "object", properties: { q: { type: "string", description: "D" }, r: { type: "string" } }, additionalProperties: false, required: ["q"] }
+  const given: Json = { a: "x", b: 5, c: true, d: null }
+  expect prompt_args(fields(given)?)?.entries().map(e => e.value) == ["x", "5", "true"]
+  const bad: Json = { a: [] }
+  expect prompt_args(fields(bad)?) throws BadArgument
+}
+test "only what is different changes" {
+  const a = FunctionDef { id: "a", description: "", request_format: {}, response_format: {}, metadata: { mcp: { annotations: { readOnlyHint: true } } } }
+  const b = FunctionDef { ..a, id: "b" }
+  const now_ = FunctionDef { ..b, metadata: {} }
+  expect plan_of([a, b], [now_, FunctionDef { ..a, id: "c" }]) == { remove: ["a"], change: ["b"], add: ["c"], no_longer_read_only: ["b"] } && plan_of([a], [a]).change.is_empty()
+}

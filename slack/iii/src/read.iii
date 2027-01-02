@@ -1,0 +1,136 @@
+// What is in a file, as a model takes it: text, or a picture.
+
+/// Bytes of text, and of a picture, in one answer. The harness drops a result of more than 256 KB, in which the content counts
+/// twice, and a model gets no more than 80 KB of a text.
+const RESULT_TEXT = 60000
+const RESULT_PICTURE = 95000
+/// The largest picture that goes with a message. All pictures of a conversation go out again with each turn, and a provider
+/// refuses the turn when they pass 32 MB together, or one of them this many pixels on a side.
+const MESSAGE_PICTURE = 1000000
+const PICTURE_EDGE = 8000
+/// Slack's previews of a picture, the largest first.
+const PREVIEWS = ["thumb_1024", "thumb_960", "thumb_720", "thumb_480", "thumb_360", "thumb_160"]
+const PDF_WITHIN = 30000
+
+/// A piece of a message to the model, as the harness takes it.
+enum Block by "type" {
+  TextBlock "text" { text: String }
+  ImageBlock "image" {
+    mime: String,
+    /// Base64.
+    data: String,
+  }
+}
+type Content = { text: String, picture: Block? }
+fn unread(why: String): Failed = Failed { why: "files.read: ${why}" }
+
+/// Read a Slack file by its id: the text of a text file or a PDF, or a small version of a picture. A picture sent with the message itself arrives larger.
+export fn files_read as "files::read"(
+  /// File id, e.g. `F0123ABC`.
+  file: String,
+  /// The configured Slack workspace the file is in (a name from `workspaces`, or `default`). Absent means the default workspace.
+  workspace: String?,
+  /// Character of the text to start at: a long text says where it goes on.
+  offset: Natural = 0,
+  ..
+): { content: Block[] } throws Failed {
+  const c = content_of(file, workspace, RESULT_PICTURE)
+  const text = if c.text != "" || c.picture == None { [TextBlock { text: window(c.text, int(offset), RESULT_TEXT, true) }] } else { [] }
+  return { content: text.concat([c.picture].compact()) }
+}
+/// The text from a character on, `bytes` of it at most, and where the rest starts. `in_json`: counted as JSON writes it.
+fn window(text: String, offset: Int, bytes: Int, in_json: Bool): String {
+  let from = 0
+  let n = 0
+  while n < offset && from < text.len() {
+    from += width(text.byte(from))
+    n += 1
+  }
+  let to = from
+  let left = bytes
+  while to < text.len() {
+    const b = text.byte(to)
+    const cost = if !in_json || b >= 128 { width(b) } else if [34, 92, 10, 13, 9].contains(b) { 2 } else if b < 32 || b == 127 { 6 } else { 1 }
+    if cost > left { break }
+    left -= cost
+    to += width(b)
+    n += 1
+  }
+  const part = text.slice(from, to)
+  return if to < text.len() { "${part}\n[cut at character ${n} of ${text.char_count()}: slack::files::read goes on from offset ${n}]" } else { part }
+}
+/// How many bytes the character has that starts with this one.
+fn width(b: Int): Int = if b < 128 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 }
+
+fn is_picture(mime: String): Bool = mime.starts_with("image/") && !mime.ends_with("+xml")
+fn is_pdf(mime: String): Bool = mime == "application/pdf"
+/// What a file holds, with a picture of `most` bytes at most.
+fn content_of(file: String, workspace: String?, most: Int): Content throws Failed {
+  const f = find_file(file, { workspace, use_user_token: false })
+  const mime = says(f, "mimetype").or("")
+  if is_picture(mime) { return picture_of(f, most) }
+  const b = original(f, int(settings().max_download_bytes))
+  if is_pdf(mime) { return pdf_of(f, b, most) }
+  return b.text() ?> { Some(text) => Content { text }, None => throw unread("it is not text, a PDF or a picture; slack::files::download returns its bytes") }
+}
+/// The picture itself, or the largest preview that fits of one that is too large, or of a format that models do not take
+/// (HEIC). Slack says the size of each picture that it could open: one without a size may be broken, and a provider would
+/// refuse it on every later turn.
+fn picture_of(f: Found, most: Int): Content throws Failed {
+  const w = f.file.get("original_w").then(n => n.int())
+  const h = f.file.get("original_h").then(n => n.int())
+  const sized = w != None && h != None
+  let why = "handler error: files.read: Slack has no preview of this picture"
+  if sized && max(w.or(0), h.or(0)) <= PICTURE_EDGE {
+    original(f, most) ?> {
+      Ok(b) => { const p = picture(b); if p != None { return Content { text: "", picture: p } } }
+      Err(e) => { why = e.message }
+    }
+  }
+  for key in PREVIEWS {
+    if says(f, key) == None { continue }
+    file_at(f, key, most) ?> {
+      Ok(b) => { const p = picture(b); if p != None { return Content { text: "[A smaller preview of the picture${if sized { " of ${w.or(0)}x${h.or(0)} pixels" } else { "" }}.]", picture: p } } }
+      Err(e) => { why = e.message }
+    }
+  }
+  throw Failed { why: why.after("handler error: ") }
+}
+/// By what the bytes are, and not by what the file says: a provider refuses a picture under the wrong type.
+fn picture(b: Bytes): Block? {
+  const start = b.slice(0, min(12, b.len())).hex()
+  const mime = if start.starts_with("89504e47") { "image/png" } else if start.starts_with("ffd8ff") { "image/jpeg" } else if start.starts_with("47494638") { "image/gif" } else if start.matches("^52494646.{8}57454250") { "image/webp" } else { return None }
+  return Some(ImageBlock { mime, data: b.base64() })
+}
+fn pdf_of(f: Found, b: Bytes, most: Int): Content throws Failed {
+  const a: Json = call("pdf::to-markdown", { bytes_base64: b.base64(), max_chars: 0 }) with { timeout: PDF_WITHIN } ?> {
+    Ok(v) => v
+    Err(e) if e.code.lower() == "function_not_found" => throw unread("reading a PDF needs the `pdf` worker on this engine")
+    Err(e) => throw unread(shown(e.code, e.message))
+  }
+  const text = a.get("body").then(t => t.get("text")).then(t => t.string()).or("").trim()
+  if text == "" {
+    const first = file_at(f, "thumb_pdf", most) ?> { Ok(p) => picture(p), Err(_) => None }
+    return Content { text: "[A PDF of ${a.get("page_count").or(null)} page(s) with no text in it, such as a scan. The picture is its first page.]", picture: first }
+  }
+  const scanned = a.get("pages_needing_ocr").or(null)
+  return Content { text: if scanned.items().len() > 0 { "${text}\n[Pages ${scanned} are pictures without text.]" } else { text } }
+}
+/// A failed call to another worker, as people read it.
+fn shown(code: String, message: String): String = code ?> {
+  "TIMEOUT" => "invocation timed out"
+  "engine_lost" => "iii is not connected"
+  _ => "remote error (${code}): ${message}"
+}
+
+test "a long text says where it goes on" {
+  expect window("héllo", 0, 100, false) == "héllo"
+  expect window("héllo", 1, 2, false) == "é\n[cut at character 2 of 5: slack::files::read goes on from offset 2]"
+  expect window("a\"b", 0, 2, true) == "a\n[cut at character 1 of 3: slack::files::read goes on from offset 1]"
+  expect window("abc", 9, 2, true) == ""
+}
+test "a picture is what its bytes are" {
+  expect picture("GIF89a".bytes()) == Some(ImageBlock { mime: "image/gif", data: "GIF89a".bytes().base64() })
+  expect picture("RIFF0000WEBPx".bytes()).is_some()
+  expect picture("<svg>".bytes()) == None
+}

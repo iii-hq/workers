@@ -1,0 +1,205 @@
+// The connections themselves: which there are, and reading, writing and removing one. A write takes the whole configuration as it is
+// stored, with its references and templates, changes one entry and puts it back.
+
+/// Pool settings echoed back from config (no live stats).
+type PoolInfo = { max: Int, idle_timeout_ms: Int, acquire_timeout_ms: Int }
+/// TLS settings. Certificates and keys are reported as presence booleans only — never the path, which would leak filesystem layout.
+type TlsInfo = {
+  mode: TlsMode,
+  ca_cert_present: Bool,
+  /// `client_cert` + `client_key` set (mutual TLS).
+  client_cert_present: Bool,
+  trust_native: Bool,
+}
+/// The SSH tunnel's server (no credentials).
+type SshInfo = {
+  host: String,
+  port: Int,
+  user: String,
+  /// Whether `host_key` pins the server's key.
+  host_key_pinned: Bool,
+}
+type DatabaseInfo = {
+  /// Logical key (e.g. "primary").
+  name: String,
+  /// "postgres" | "mysql" | "sqlite".
+  driver: String,
+  /// Connection URL with credentials redacted (assembled from the fields for the structured form).
+  url: String,
+  /// Server host (postgres/mysql), from either form.
+  host: String?,
+  port: Int?,
+  /// User name (postgres/mysql), when configured.
+  user: String?,
+  /// Database (schema) name; the file path for sqlite.
+  database: String?,
+  display: Display?,
+  /// Folder of `.sql` query files on the engine host.
+  folder: String?,
+  ssh: SshInfo?,
+  pool: PoolInfo,
+  tls: TlsInfo,
+  /// Whether any value is a `secret://` / `env://` reference.
+  uses_secrets: Bool,
+  /// Why the connection has no pool (an unresolvable reference, an SSH failure, an unreadable certificate…). Absent when it is usable.
+  error: String?,
+  /// The step `error` happened at: `config`, `secrets`, `ssh`, `tcp`, `tls`.
+  error_stage: Stage?,
+}
+
+/// List all configured databases with connection details (driver, credential-redacted URL, pool settings, TLS mode). Config only — no health checks or live pool statistics.
+export fn list_databases as "listDatabases"(): {
+  databases: DatabaseInfo[],
+  count: Int,
+  /// The configuration entry this worker reads its connections from — `database`, or `<namespace>-<container>` under compose (`III_CONFIG_NAME`). Filter `configuration::on-updated` on it.
+  config_id: String,
+} {
+  const now = in_use()
+  const good = now.entries.entries().map(e => info_of(e.key, e.value))
+  const bad = now.invalid.entries().map(e => DatabaseInfo { ..info_of(e.key, {}), driver: "unknown", url: "", database: None, error: Some(e.value), error_stage: Some(AtConfig) })
+  const databases = good.concat(bad).sorted_by(d => d.name)
+  return { databases, count: databases.len(), config_id: config_id() }
+}
+fn info_of(name: String, e: Entry): DatabaseInfo {
+  const at = endpoint(e)
+  const broken = Broken.get(name)
+  return {
+    name, driver: "${driver_of(e)}", url: display_url(e), host: at.map(a => a.host), port: at.map(a => a.port),
+    user: if e.url == None { e.user } else { e.url.then(u => address_of(u)).map(a => a.user).filter(u => u != "") },
+    database: database_name(e).else_try(() => if driver_of(e) == Sqlite { e.url.map(u => u.after("sqlite:")) } else { None }),
+    display: e.display, folder: e.folder, ssh: e.ssh.map(s => SshInfo { host: s.host, port: s.port.or(22), user: s.user, host_key_pinned: s.host_key != None }),
+    pool: { max: pool_max(e), idle_timeout_ms: idle_timeout(e), acquire_timeout_ms: acquire_timeout(e) },
+    tls: { mode: tls_mode(e), ca_cert_present: e.tls.then(t => t.ca_cert) != None, client_cert_present: e.tls.then(t => t.client_cert) != None && e.tls.then(t => t.client_key) != None, trust_native: trusts_native(e) },
+    uses_secrets: references(e).len() > 0, error: broken.map(b => b.message), error_stage: broken.map(b => b.stage),
+  }
+}
+
+// What is stored
+
+fn stored_value(): Json throws DbError = stored_raw() ?> { Ok(v) => v, Err(e) => throw config_error("reading the stored configuration failed: ${e.message}") }
+fn stored_entries(whole: Json): Map<String, Json> = whole.get("databases") ?> { Some(Object(all)) => all, _ => map() }
+fn store(whole: Json, entries: Map<String, Json>) throws DbError {
+  const value = whole ?> { Object(_) => whole.and("databases", entries), _ => throw config_error("the stored configuration is not an object") }
+  call("configuration::set", { id: config_id(), value }) with { timeout: CONFIG_WITHIN, namespace: "default" } ?> {
+    Ok(_) => {}
+    Err(e) => throw config_error("configuration::set refused the value: ${e.code}: ${e.message}")
+  }
+}
+
+/// Read one stored connection entry for editing: references and templates intact, literal passwords, passphrases and keys as "__redacted__".
+export fn get_connection as "getConnection"(
+  /// Connection name (the key under `databases`).
+  name: String,
+  ..
+): {
+  name: String,
+  /// The entry as stored: references and `${VAR}` templates intact, literal passwords / passphrases / private keys / url passwords as `"__redacted__"`.
+  connection: Json,
+} throws DbError execution { idempotent } {
+  const whole = stored_value()
+  return stored_entries(whole).get(name) ?> { Some(e) => { name, connection: redacted(e) }, None => throw unknown_db(name, in_use().entries.keys().sorted()) }
+}
+
+/// Create, update (previous_name = name) or rename (previous_name = old) a connection in the database configuration; "__redacted__" keeps a stored value. Returns after the pools reloaded, with the connection's error if any.
+export fn save_connection as "saveConnection"(
+  /// The name to save under.
+  name: String,
+  /// The connection's current name when editing an existing one (equal to `name` to update in place, different to rename). Absent creates a new connection, refused when `name` is taken.
+  previous_name: String?,
+  /// The entry (url or structured form). `"__redacted__"` keeps the stored value of that field.
+  connection: Json,
+  /// Sensitive values sent apart from `connection`, in the same shape (`password`, `url`, `tls.client_key`, `ssh.password`, `ssh.private_key`, `ssh.passphrase`) and merged over it. Traces record a call's payload with keys like `password` redacted but not `passphrase`, `client_key` or a url's password; a key named `credentials` is redacted whole, so literals sent here stay out of them. Prefer `secret://` references, which are safe anywhere.
+  credentials: Json?,
+  ..
+): {
+  name: String,
+  saved: Bool,
+  /// Why the saved connection has no pool after the reload (it is saved regardless). Absent when it is usable.
+  error: String?,
+  error_stage: Stage?,
+} throws DbError {
+  name_fault(name) ?> { Some(why) => throw config_error(why), None => {} }
+  using t = turn("save") then t.give()
+  const found = stored_value()
+  const none: Json = {}
+  const whole = if found == null { none } else { found }
+  let all = stored_entries(whole)
+  const before = previous_name ?> {
+    Some(previous) => {
+      const stored = all.get(previous) ?> { Some(e) => e, None => throw config_error("no connection named `${previous}` to update; omit previous_name to create one") }
+      if previous != name && all.get(name) != None { throw config_error("a connection named `${name}` already exists; pick another name") }
+      Some(stored)
+    }
+    None => if all.get(name) != None { throw config_error("a connection named `${name}` already exists; pass previous_name: \"${name}\" to update it") } else { None }
+  }
+  const given = entry_given(connection, credentials) ?> { Ok(e) => e, Err(Wrong { why }) => throw config_error(why) }
+  const entry = restored(given, before) ?> { Ok(r) => r.entry, Err(Wrong { why }) => throw config_error(why) }
+  const read = parse_entry(name, entry) ?> { Good { entry: e } => e, Bad { why } => throw config_error(why) }
+  previous_name.filter(p => p != name) ?> { Some(p) => { all.delete(p) }, None => {} }
+  all.set(name, entry)
+  store(whole, all)
+  for key in references(read) { renew_secret(key) }
+  return stored_now() ?> {
+    Ok(next) => { apply(next); const b = Broken.get(name); { name, saved: true, error: b.map(x => x.message), error_stage: b.map(x => x.stage) } }
+    Err(e) => { name, saved: true, error: Some("saved, but the configuration could not be reloaded: ${e.message}"), error_stage: Some(AtConfig) }
+  }
+}
+
+/// Remove a connection from the database configuration and close its pool. The last connection cannot be removed.
+export fn delete_connection as "deleteConnection"(name: String, ..): { deleted: Bool } throws DbError {
+  using t = turn("save") then t.give()
+  const whole = stored_value()
+  let all = stored_entries(whole)
+  if all.get(name) == None { return { deleted: false } }
+  all.delete(name)
+  if all.len() == 0 { throw config_error("`${name}` is the only connection; the configuration must declare at least one") }
+  store(whole, all)
+  reload()
+  return { deleted: true }
+}
+
+// What a caller sends
+
+/// An entry without unknown fields and without a secret in the open, with `credentials` put in.
+fn entry_given(connection: Json, credentials: Json?): Json throws Unfit {
+  check_open_fields(connection)
+  return merged(connection, credentials.or(null))
+}
+fn check_open_fields(connection: Json) throws Unfit {
+  const unknown = unknown_keys(connection)
+  if unknown.len() > 0 { throw Wrong { why: "`connection.${unknown.join("`, `connection.")}` is not a connection field (fields are case-sensitive; see the database configuration schema)" } }
+  literal_fields(connection).first() ?> { Some(f) => throw Wrong { why: no_literal(f) }, None => {} }
+}
+fn no_literal(field: String): String {
+  const example = if field == "url" { "\"credentials\": {\"url\": \"…\"}" } else { "\"credentials\": { \"${field}\": \"…\" }" }
+  return "`connection.${field}` holds a literal credential; send it as a secret:// or env:// reference, or in the request's `credentials` (${example}) so traces do not record it"
+}
+const CREDENTIALS = ["password", "url", "tls.client_key", "ssh.password", "ssh.private_key", "ssh.passphrase"]
+fn merged(connection: Json, credentials: Json): Json throws Unfit {
+  if credentials == null { return connection }
+  credentials ?> { Object(_) => {}, _ => throw Wrong { why: "`credentials` must be an object" } }
+  let out = connection
+  for leaf in fields_sent("", credentials) {
+    if !CREDENTIALS.contains(leaf.key) { throw Wrong { why: "`credentials.${leaf.key}` is not a credential field (password, url, tls.client_key, ssh.password, ssh.private_key, ssh.passphrase)" } }
+    leaf.value ?> { Text(_) => {}, _ => throw Wrong { why: "`credentials.${leaf.key}` must be a string" } }
+    out ?> { Object(_) => {}, _ => throw Wrong { why: "`connection` must be an object" } }
+    const parent = leaf.key.before(".")
+    if leaf.key.contains(".") { out.get(parent) ?> { Some(Object(_)) => {}, None => {}, _ => throw Wrong { why: "`connection.${parent}` must be an object" } } }
+    out = with_path(out, leaf.key, leaf.value)
+  }
+  return out
+}
+fn fields_sent(path: String, j: Json): JsonField[] throws Never = j ?> {
+  Object(all) => all.entries().flat_map(e => fields_sent(if path == "" { e.key } else { "${path}.${e.key}" }, e.value))
+  _ => [JsonField { key: path, value: j }]
+}
+
+test "credentials go where they belong and nowhere else" {
+  const entry: Json = { driver: "postgres", host: "h" }
+  const with_password = entry_given(entry, Some({ password: "x", ssh: { passphrase: "y" } })) ?> { Ok(e) => "${text_in(e, "password")} ${text_in(e, "ssh.passphrase")}", Err(Wrong { why }) => why }
+  expect with_password == "x y"
+  const other = entry_given(entry, Some({ host: "evil" })) ?> { Ok(_) => "", Err(Wrong { why }) => why }
+  expect other.starts_with("`credentials.host` is not a credential field")
+  const open = entry_given({ driver: "postgres", password: "x" }, None) ?> { Ok(_) => "", Err(Wrong { why }) => why }
+  expect open.starts_with("`connection.password` holds a literal credential")
+}

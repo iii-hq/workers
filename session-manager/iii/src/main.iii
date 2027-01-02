@@ -1,0 +1,58 @@
+// The start of the worker, and what became of a change of its settings.
+enum Outcome { Applied "applied", Rejected "rejected" }
+type Reloads = { last_outcome: Outcome, last_error: String?, rejected_reloads: Int }
+resource Booted = memory<{ place: String }>() aside
+resource Reloaded = memory<Reloads>() aside
+
+/// Everything of the adapter that decides where the chats are. The memory for the index is not part of it.
+fn place_in_settings(): String = config.adapter ?> {
+  Fs { config: fs } => "fs ${fs.then(c => c.data_dir).or("data/session-manager")}"
+  Bridge { config: b } => "bridge ${b.url}"
+}
+fn start() throws SessionError {
+  config.adapter ?> {
+    Bridge => throw Storage { why: "the adapter `bridge` is not there yet in the session-manager written in iii: it needs a second connection to an engine. Use `fs`, or the session-manager written in Rust." }
+    _ => {}
+  }
+  Booted.set("", { place: place_in_settings() })
+  new_folder(attachments_folder())
+  spawn sweep_uploads()
+}
+/// Removes the uploads that no byte reached for a day, now and every 15 minutes.
+fn sweep_uploads() {
+  while true {
+    remove_idle(now() - IDLE) ?> {
+      Ok(0) => {}
+      Ok(n) => log.info("removed idle attachment uploads", { uploads: n })
+      Err(e) => log.warn("could not sweep idle attachment uploads", { error: e.message })
+    }
+    sleep(15.minutes())
+  }
+}
+
+type Change = { id: String, event_type: String, .. }
+configuration::on-updated ~> (e: Change) if e.event_type == "configuration:updated" => {
+  if e.id != env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("session-manager") { return }
+  // The language's own observer reads the settings, and may not have run yet.
+  call("session::on-config-change", { id: e.id }) ?> { Ok(_) => {}, Err(f) => log.warn("the settings were not read", { code: f.code }) }
+  const was = Reloaded.get("").or(Reloads { last_outcome: Applied, last_error: None, rejected_reloads: 0 })
+  if Booted.get("").map(b => b.place == place_in_settings()).or(true) {
+    Reloaded.set("", { ..was, last_outcome: Applied, last_error: None })
+    return
+  }
+  const why = "a change of the adapter takes effect at the next start of the worker; it still uses the one that it started with"
+  log.error("configuration rejected; keeping the previous adapter", { error: why })
+  Reloaded.set("", { last_outcome: Rejected, last_error: Some(why), rejected_reloads: was.rejected_reloads + 1 })
+}
+
+/// Report the last configuration hot-reload outcome: last_outcome (applied|rejected), last_error, and rejected_reloads (count since boot). A rejected outcome or non-zero count means a stored config was refused and the active storage adapter diverged from the central store. Takes no arguments.
+export fn config_status as "config-status"(): {
+  last_outcome: Outcome,
+  /// Build error from the most recent rejected reload (why it was refused).
+  last_error: String??,
+  /// Cumulative count of rejected reloads since boot (never reset).
+  rejected_reloads: Int,
+} metadata { internal: true, trace_hidden: true } {
+  const r = Reloaded.get("").or(Reloads { last_outcome: Applied, last_error: None, rejected_reloads: 0 })
+  return { last_outcome: r.last_outcome, last_error: nullable(r.last_error), rejected_reloads: r.rejected_reloads }
+}

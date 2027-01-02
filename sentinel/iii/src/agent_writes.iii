@@ -1,0 +1,60 @@
+// What an investigation writes: a diagnosis, and notes along the way. Who calls comes from the mark that the harness puts on the call, which
+// an agent can't write, and never from what the call says. Without it there is no way in.
+
+const NOTES_MOST = 20
+const NOTE_CHARS = 300
+/// The investigation that this call comes from.
+fn calling_investigation(): InvestigationSummary throws Refusal {
+  const session_id = filled(asking_agent()) ?> { Some(s) => s, None => throw NoInvestigation { why: "this call carries no session; a diagnosis can only be recorded from inside an investigation" } }
+  if !is_investigation_session(session_id) { throw NoInvestigation { why: "session ${session_id} is not a sentinel investigation" } }
+  return investigation_of_chat(session_id)? ?> { Some(i) => i, None => throw NoInvestigation { why: "session ${session_id} names no investigation this worker opened" } }
+}
+
+type Noted = { left: Int, news: News[] }
+/// One line for whoever waits. It loses its secrets as a capture does: the agent reads code, traces and logs, and may quote them.
+fn write_note(said: String): Noted throws Refusal {
+  const i = calling_investigation()?
+  if !is_running(i) { throw NoInvestigation { why: "notes are taken while the first pass runs, and this one ended" } }
+  const line = said.split_match(r"\s+").filter(w => w != "").join(" ")
+  if line == "" || line.char_count() > NOTE_CHARS { throw InvalidRequest { why: "a note is one short sentence of at most ${NOTE_CHARS} characters" } }
+  const written = add_note(i.id, redact(redactor_of(settings()), line).text, NOTES_MOST)? ?> { Some(n) => n, None => throw InvalidRequest { why: "this investigation has its ${NOTES_MOST} notes; go on without more" } }
+  return { left: max(NOTES_MOST - written, 0), news: [news_of(Noted, i, i.status)] }
+}
+
+type RecordedNow = { answer: DiagnosisRecordResponse, news: News[] }
+fn record_finding(group_id: String, diagnosis: Diagnosis): RecordedNow throws Refusal {
+  const i = calling_investigation()?
+  const members = members_of(i.id)?
+  if i.group_id != group_id && !members.contains(group_id) { throw NotThisGroup { why: "this session investigates ${i.group_id}, not ${group_id}" } }
+  // While the first pass runs it is that pass's, on whichever turn its chat is. What comes later is of the conversation.
+  const source: DiagnosisSource = if is_running(i) { FirstPass } else { Conversation }
+  const w = if members.len() > 1 { write_joint_diagnosis(i, group_id, calling_turn(), source, diagnosis)? } else { write_diagnosis(i, calling_turn(), source, diagnosis)? }
+  log.info("a diagnosis was recorded", { investigation_id: i.id, group_id: i.group_id, version: w.version, source, status: w.group_status })
+  const moved = if w.group_moved { Some(GroupStateResponse { group_id, status: w.group_status, reason: Some(Diagnosed) }) } else { None }
+  return { answer: { diagnosis_id: w.diagnosis_id, version: w.version, group_status: w.group_status }, news: [news_of(Recorded, { ..i, group_id }, i.status)].concat(moved_news(moved)) }
+}
+/// Stands for the turn that calls, which the harness says in the baggage `iii.message.id`. The language can't read baggage, so a diagnosis
+/// has no turn. See gaps/sentinel.md.
+fn calling_turn(): String? = None
+
+// What an investigation reads of the live engine. Everything goes through the same redactor as a capture: a token in another span of the
+// same trace never gets to a model.
+
+const WINDOW_LOGS = 500
+fn live_trace(trace_id: String, include_spans: Bool): TraceGetResponse throws Refusal {
+  if trace_id.trim() == "" { throw InvalidRequest { why: "trace_id is required" } }
+  const roots = tree_of(trace_id)?
+  // Gone: that is an answer, and the agent goes on with what is frozen.
+  if roots.is_empty() { return { trace: null, redactions: 0 } }
+  const flat_ones = if include_spans { patiently(Flat { trace_id }) ?> { Ok(s) => s.get("spans"), Err(_) => None } } else { None }
+  const tree: Json = flat_ones ?> { Some(spans) => { trace_id, roots, spans }, None => { trace_id, roots } }
+  const clean_one = redact_json(redactor_of(settings()), tree)
+  return { trace: clean_one.value, redactions: clean_one.hits }
+}
+type LogsWanted = { trace_id: String?, service_name: String?, level: String?, since_ms: Int?, limit: Int? }
+fn live_logs(w: LogsWanted): LogsListResponse throws Refusal {
+  const wanted: Json = { limit: min(w.limit.or(200), WINDOW_LOGS), trace_id: filled(w.trace_id), service_name: filled(w.service_name), level: filled(w.level), since_ms: w.since_ms }
+  const found: Json = items_of(ask_mesh("engine::logs::list", wanted)?, "logs")
+  const clean_ones = redact_json(redactor_of(settings()), found)
+  return { logs: clean_ones.value.items(), redactions: clean_ones.hits }
+}

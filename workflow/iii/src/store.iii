@@ -1,0 +1,93 @@
+// What a run keeps in the `state` worker: its record, its definition, the results of its nodes, which run a session belongs
+// to, and the keys that start a run only once.
+//
+// All who change a record hold `turn("run <id>")` from reading it to writing it.
+
+const RUNS = "workflow_run"
+const DEFINITIONS = "workflow_def"
+const RESULTS = "workflow_node_result"
+const SESSIONS = "workflow_session_index"
+const KEYS = "workflow_idem"
+
+enum Trouble {
+  Invalid { why: String } says "invalid workflow: ${why}"
+  StateDown { why: String } says "state error: ${why}"
+  CallFailed { why: String } says "call error: ${why}"
+  Unreadable { why: String } says "serde error: ${why}"
+}
+fn patience(): Int = config.dispatch_timeout_ms
+
+fn stored(scope: String, key: String): Json? throws Trouble = call("state::get", { scope, key }) with { timeout: patience() } ?> {
+  Ok(v) => Some(v).filter(x => x != null)
+  Err(e) => throw StateDown { why: "state::get ${scope}/${key}: ${e.message}" }
+}
+fn store(scope: String, key: String, value: Json): Unit throws Trouble = call("state::set", { scope, key, value }) with { timeout: patience() } ?> {
+  Ok(v) => {}
+  Err(e) => throw StateDown { why: "state::set ${scope}/${key}: ${e.message}" }
+}
+fn forget(scope: String, key: String): Unit throws Trouble = call("state::delete", { scope, key }) with { timeout: patience() } ?> {
+  Ok(v) => {}
+  Err(e) => throw StateDown { why: "state::delete ${scope}/${key}: ${e.message}" }
+}
+fn stored_text(scope: String, key: String, what: String): String? throws Trouble {
+  const v = stored(scope, key)? ?> { Some(v) => v, None => { return None } }
+  if v.string() == None { throw StateDown { why: "${what} not a string: ${v.text()}" } }
+  return v.string()
+}
+
+fn get_run(run_id: String): Run? throws Trouble {
+  const v = stored(RUNS, run_id)? ?> { Some(v) => v, None => { return None } }
+  return run_in(v) ?> { Some(r) => Some(r), None => throw Unreadable { why: v.misread<Run>().or("no run record") } }
+}
+/// A record with a field that is empty by default, as the original leaves it out.
+fn put_run(r: Run): Unit throws Trouble = store(RUNS, r.run_id, r)?
+/// Without those that are no record.
+fn all_runs(): Run[] throws Trouble = call("state::list", { scope: RUNS }) with { timeout: patience() } ?> {
+  Ok(v) => listed(v).map(r => run_in(r)).compact()
+  Err(e) => throw StateDown { why: "state::list ${RUNS}: ${e.message}" }
+}
+/// The values come as a list, in `values` or `items`, or by their keys.
+fn listed(v: Json): Json[] = v ?> {
+  List(all) => all
+  Object(fields) => [v.get("values"), v.get("items")].compact().find(x => x.is_several()).map(x => x.items()).or(fields.values())
+  _ => []
+}
+/// The record goes last: it knows the keys of the rest, and when one can't be deleted, the next sweep does it again.
+fn delete_run(r: Run): Unit throws Trouble {
+  for e in r.nodes.entries() {
+    // Also where nothing says that there is a result: one was delivered, and then the node did not settle.
+    forget(RESULTS, result_key(r.run_id, e.key))?
+    if e.value.session_id == None { continue }
+    for session in attempt_sessions(r.run_id, e.key, e.value.retries) { forget(SESSIONS, session)? }
+  }
+  forget(DEFINITIONS, r.run_id)?
+  forget(RUNS, r.run_id)?
+}
+fn get_definition(run_id: String): Definition? throws Trouble {
+  const v = stored(DEFINITIONS, run_id)? ?> { Some(v) => v, None => { return None } }
+  return definition_in(v) ?> { Some(d) => Some(d), None => throw Unreadable { why: v.misread<Definition>().or("no definition") } }
+}
+fn get_result(run_id: String, uid: String): Json? throws Trouble = stored(RESULTS, result_key(run_id, uid))?
+fn put_result(run_id: String, uid: String, result: Json): Unit throws Trouble = store(RESULTS, result_key(run_id, uid), result)?
+fn run_of_session(session_id: String): String? throws Trouble = stored_text(SESSIONS, session_id, "session index")?
+
+/// The results of the nodes that are done, by their uid. A node that is done and has none fails: with an error here each tick
+/// of the run would die, and with null its readers would go on with nothing.
+fn done_results(mut r: Run): Map<String, Json> throws Trouble {
+  const done = r.nodes.entries().filter(e => e.value.state == NodeState.Done && e.value.result_ref != None).map(e => e.key)
+  let found: Map<String, Json> = map()
+  for some in done.chunks(32) {
+    const results = some.map(uid => get_result(r.run_id, uid)?)
+    for z in some.zip(results) {
+      const uid = z.left
+      z.right ?> {
+        Some(v) => { found.set(uid, v) }
+        None => { r.change(uid, c => Checkpoint { ..c, state: NodeState.Failed, result_error: "Done checkpoint has a result_ref but the stored result is missing (state corruption)" }) }
+      }
+    }
+  }
+  return found
+}
+fn change(mut r: Run, uid: String, how: (Checkpoint) => Checkpoint): Unit {
+  r.nodes.get(uid) ?> { Some(c) => { r.nodes.set(uid, how(c)) }, None => {} }
+}

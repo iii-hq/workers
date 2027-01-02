@@ -1,0 +1,104 @@
+// Where a stored credential may go: only where the bucket that holds it sends it already. Otherwise whoever may edit or test a
+// bucket could point it at a server of his own and read the key there.
+
+const CREDENTIAL_PATHS = ["access_key_id", "secret_access_key", "session_token", "account_id", "credentials_json", "credentials_file", "notifications.api_token"]
+/// What an entry without credentials of its own uses: those of the engine's machine.
+const AMBIENT = "(default credentials)"
+/// These follow their own bucket elsewhere. With them only a name and a signature leave, never the value.
+const MAY_FOLLOW = ["access_key_id", "secret_access_key", "account_id"]
+
+fn filled(entry: Json, path: String): String? {
+  const v = text_in(entry, path).trim()
+  return if v == "" { None } else { Some(v) }
+}
+/// Scheme, host and port. What is no URL stands for itself.
+fn same_place(endpoint: String): String = url_of(endpoint.trim()) ?> { Some(u) => "${if u.tls { "https" } else { "http" }}://${u.host}:${u.port}", None => "unparsed:${endpoint.trim().lower()}" }
+fn destination(entry: Json, field: String): String {
+  if field == "notifications.api_token" { return "cloudflare-api" }
+  filled(entry, "endpoint_url") ?> { Some(e) => { return same_place(e) }, None => {} }
+  return provider_in(entry).trim() ?> {
+    "s3" => "aws"
+    "gcs" => "google"
+    "r2" => "r2-account:${filled(entry, "account_id").or("").lower()}"
+    other => "${other}:default"
+  }
+}
+/// The reference, or the file that it names, however it is spelled. A literal value is bound to nothing.
+fn bound_to(field: String, value: String): String? = if field == "credentials_file" { Some("file:${same_file(value.trim())}") } else { key_in(value) }
+fn same_file(path: String): String = KeyFiles.at(path).real() ?> { Ok(f) => f.path, Err(_) => tidy_path(path) }
+/// `a/./b/../c` is `a/c`, also when there is no such file yet.
+fn tidy_path(path: String): String {
+  let out: String[] = []
+  for p in path.split("/") {
+    if p == "." || p == "" && out.len() > 0 { continue }
+    if p == ".." { out.pop() } else { out.push(p) }
+  }
+  return out.join("/")
+}
+fn ambient_of(entry: Json): String? = provider_in(entry) ?> {
+  "s3" if filled(entry, "access_key_id") == None || filled(entry, "secret_access_key") == None => Some("ambient:aws")
+  "gcs" if filled(entry, "credentials_json") == None && filled(entry, "credentials_file") == None => Some("ambient:gcp")
+  _ => None
+}
+
+/// One stored bucket that uses a credential.
+type Use = { key: String, bucket: String, field: String, destination: String }
+fn uses_in(buckets: Map<String, Json>): Use[] = buckets.entries().flat_map(b => {
+  const own = CREDENTIAL_PATHS.map(f => filled(b.value, f).then(v => bound_to(f, v)).map(key => Use { key, bucket: b.key, field: f, destination: destination(b.value, f) })).compact()
+  return own.concat([ambient_of(b.value).map(key => Use { key, bucket: b.key, field: AMBIENT, destination: destination(b.value, AMBIENT) })].compact())
+})
+fn buckets_of(uses: Use[]): String = uses.map(u => u.bucket).unique().sorted().join("`, `")
+
+/// `own`: the bucket that is saved. None for a test, which moves nothing.
+fn check_bound(entry: Json, uses: Use[], own: String?) throws Unfit {
+  for field in CREDENTIAL_PATHS {
+    const key = filled(entry, field).then(v => bound_to(field, v)) ?> { Some(k) => k, None => continue }
+    binding_fault(field, key, destination(entry, field), uses.filter(u => u.key == key), own) ?> { Some(why) => throw Wrong { why: "`${field}`: ${why}" }, None => {} }
+  }
+  const key = ambient_of(entry) ?> { Some(k) => k, None => { return } }
+  const target = destination(entry, AMBIENT)
+  const aws = key == "ambient:aws"
+  if target == (if aws { "aws" } else { "google" }) || uses.any(u => u.key == key && u.destination == target) { return }
+  throw Wrong { why: "no credentials given: the engine host's own ${if aws { "AWS credentials" } else { "Google credentials" }} are only sent to the provider itself or to an endpoint a configured bucket already uses them with; set ${if aws { "access_key_id and secret_access_key" } else { "credentials_json or credentials_file" }}" }
+}
+fn binding_fault(field: String, key: String, target: String, stored: Use[], own: String?): String? {
+  if stored.len() == 0 {
+    if field != "credentials_file" || target == "google" { return None }
+    return Some("a credentials file from the engine host only goes to Google, or where a configured bucket already sends it; for a custom endpoint put the JSON itself in credentials_json (as a secret:// reference)")
+  }
+  if stored.any(u => u.field == field && u.destination == target) { return None }
+  const what = if key.starts_with("file:") { "this credentials file" } else { key }
+  const is_own = stored.any(u => Some(u.bucket) == own && u.field == field)
+  const others = stored.filter(u => Some(u.bucket) != own)
+  if !is_own { return Some("${what} belongs to bucket `${buckets_of(stored)}` and is only sent where that bucket sends it, in the same field; enter the value itself to use it elsewhere") }
+  if others.len() > 0 { return Some("${what} is shared with bucket `${buckets_of(others)}`, which still sends it where it points; enter a new value (a new secret) for this bucket's new destination") }
+  if MAY_FOLLOW.contains(field) { return None }
+  return Some("${what} is sent in clear (or as a bearer credential) to where this bucket points; it cannot follow the bucket to another provider, endpoint or account. Enter the value again (as a new secret) for the new destination")
+}
+/// What a caller kept without seeing it goes only where the stored entry sends it.
+fn check_kept(entry: Json, stored: Json, name: String, kept: String[]) throws Unfit {
+  for field in kept.filter(f => CREDENTIAL_PATHS.contains(f)) {
+    if provider_in(entry) != provider_in(stored) || destination(entry, field) != destination(stored, field) {
+      throw Wrong { why: "`${field}` keeps bucket `${name}`'s stored value (\"${REDACTED}\" or its \${VAR} template), but this sends it to a different provider, endpoint or account; re-enter the value to use it there" }
+    }
+  }
+}
+fn entry_at(endpoint: String, field: String): Json {
+  const e: Json = { provider: "s3", region: "x", access_key_id: "AK", secret_access_key: "literal", endpoint_url: endpoint }
+  return e.and(field, if field == "session_token" { "secret://ST" } else { "secret://SK" })
+}
+fn is_bound(e: Json, uses: Use[], own: String?): Bool = check_bound(e, uses, own) ?> { Ok(_) => true, Err(_) => false }
+test "a credential only goes where its bucket sends it" {
+  let stored: Map<String, Json> = map()
+  stored.set("one", { provider: "s3", region: "x", access_key_id: "secret://AK", secret_access_key: "secret://SK", session_token: "secret://ST", endpoint_url: "https://minio.example:9000/" })
+  const uses = uses_in(stored)
+  expect is_bound(entry_at("https://MINIO.example:9000", "secret_access_key"), uses, None)
+  expect !is_bound(entry_at("https://evil.example", "secret_access_key"), uses, None)
+  expect !is_bound(entry_at("https://minio.example:9000", "access_key_id"), uses, None)
+  expect is_bound(entry_at("https://new.example", "secret_access_key"), uses, Some("one"))
+  expect !is_bound(entry_at("https://new.example", "session_token"), uses, Some("one"))
+  expect !is_bound({ provider: "s3", region: "x", endpoint_url: "https://evil.example" }, uses, None)
+  expect is_bound({ provider: "s3", region: "x" }, uses, None)
+  expect check_kept(entry_at("https://evil.example", "secret_access_key"), stored.get("one").or(null), "one", ["secret_access_key"]) ?> { Ok(_) => false, Err(_) => true }
+  expect tidy_path("/a/./b//../c") == "/a/c"
+}

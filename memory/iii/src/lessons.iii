@@ -1,0 +1,137 @@
+// Standing instructions of the user go as lines into the rule `learned`, where each turn reads them and a person can edit them.
+
+/// `old`: the line that it takes the place of. `only_moved`: no line of the user says it. It is a listed line that came back, so it may only become
+/// the newest.
+type Lesson = { bank: String, text: String, old: String?, only_moved: Bool }
+/// The listed line that a rule corrects. Its number comes after those of the memories.
+fn learned_target(p: Plan, i: Item): LearnedLine? = i.replaces.filter(n => n > p.known.len()).then(n => p.learned.get(n - p.known.len() - 1))
+/// They share a word that tells something, so that a wrong number does not write over another line for good.
+fn may_correct(old: String, text: String): Bool {
+  const held = content_words(old).list()
+  return content_words(text).list().filter(w => !NEGATIONS.contains(w)).any(w => held.any(o => same_word(w, o)))
+}
+fn lesson_of(w: Writing, i: Item): Lesson? {
+  const text = redact(i.text.trim()).text
+  const named = learned_target(w.plan, i)
+  const target = named.filter(l => may_correct(l.text, text))
+  const landing = lands(i, w.plan.agents, w.places.layer.is_some(), target.map(l => l.up))
+  const bank = landing.agent ?> { Some(a) => agent_bank(a), None => if landing.up { w.places.layer.or(w.places.own) } else { w.places.own } }
+  if !fits_length(text) { return None }
+  if reads_as_order("learned rule", text) { log.warn("dropped a learned rule: content rejected"); return None }
+  const restated = !i.is_agent_item() && named.map(l => fingerprint(l.text) == fingerprint(text)).or(false)
+  const stated = stated_by_user(text, w.said)
+  if !stated && !restated { log.info("dropped a learned rule no user line states", { session_id: w.r.session, bank: w.r.scope.bank }); return None }
+  return Some({ bank, text, old: target.filter(_ => landing.retires).map(l => l.text), only_moved: !stated })
+}
+fn lessons_of(w: Writing, rules: Item[]): Lesson[] {
+  const listed = w.plan.learned.map(l => fingerprint(l.text))
+  let fresh = 0
+  let out: Lesson[] = []
+  for l in rules.map(i => lesson_of(w, i)).compact() {
+    const is_listed = listed.contains(fingerprint(l.text))
+    if !is_listed { fresh += 1 }
+    if is_listed || fresh <= MAX_RULES { out.push(l) }
+  }
+  return out
+}
+
+fn learn_rules(w: Writing, rules: Item[]) throws PassStop | MemoryError {
+  if rules.is_empty() { return }
+  const grew = merge_lessons(w, lessons_of(w, rules))
+  // After the receipts. It neither holds the pass up nor fails it.
+  for bank in grew { demote_over_cap(bank) ?> { Ok(_) => {}, Err(e) => log.warn("learned rule demotion failed", { session_id: w.r.session, bank, error: e.message }) } }
+}
+/// A rule as it stands at this moment, and as it will be.
+type Merge = { bank: String, now: String, merged: String, changed: Int }
+/// No other write of a learned rule comes between the reading and the receipts. Each bank has one receipt: another try never brings back a line that a person took
+/// out since.
+fn merge_lessons(w: Writing, all: Lesson[]): String[] throws PassStop | MemoryError {
+  using t = turn("learned") then t.give()
+  const own_now = learned_of(w.places.own)
+  const up_now = w.r.layer_in().map(l => learned_of(l)).or("")
+  const own = merge_learned(own_now, up_now, true, lines_for(all, w.places.own, own_now))
+  let merges: Merge[] = [{ bank: w.places.own, now: own_now, merged: own.text, changed: own.changed }]
+  w.places.layer ?> { Some(l) => merges.push(merge_into(l, up_now, own.text, false, all)), None => {} }
+  for a in w.places.agents { merges.push(merge_into(a, learned_of(a), "", true, all)) }
+  const settled = rule_receipts(w.source)
+  let grew: String[] = []
+  for m in merges {
+    if settled.contains(m.bank) { continue }
+    const done = set_rule_expected(m.bank, LEARNED, m.now, m.merged) ?> { Ok(x) => x, Err(e) => throw Stop { why: "learned rule write failed: ${e.message}" } }
+    if done == Written {
+      tell_bank(RulesChanged, m.bank)
+      log.info("extraction pass learned rules", { session_id: w.r.session, bank: m.bank, changed: m.changed })
+      grew.push(m.bank)
+    }
+    if done == Stale { log.warn("learned rule changed during extraction; merge skipped", { session_id: w.r.session, bank: m.bank }) }
+    save_rule_receipt(w.source, m.bank)
+  }
+  return grew
+}
+fn merge_into(bank: String, held_now: String, held: String, everywhere: Bool, all: Lesson[]): Merge {
+  const m = merge_learned(held_now, held, everywhere, lines_for(all, bank, held_now))
+  return { bank, now: held_now, merged: m.text, changed: m.changed }
+}
+type Addition = { text: String, old: String? }
+fn lines_for(all: Lesson[], bank: String, held_now: String): Addition[] {
+  const held = bullets(held_now).map(l => fingerprint(l))
+  return all.filter(l => l.bank == bank && (!l.only_moved || held.contains(fingerprint(l.text)))).map(l => Addition { text: l.text, old: l.old })
+}
+
+type Merged = { text: String, changed: Int }
+/// Each line takes the place of the one that it corrects, as the newest, or is added. One that is there already only becomes the newest. `held`: the other learned
+/// rule that the turn reads, whose lines are not learned again. `everywhere`: each turn that reads this rule reads that one too, so a correction that it holds already
+/// only takes the old line away. Lines go by their text, as a person may have edited them since.
+fn merge_learned(existing: String, held: String, everywhere: Bool, additions: Addition[]): Merged {
+  let seen = bullets(existing).concat(bullets(held)).map(l => fingerprint(l)).set()
+  let lines = if existing.trim() == "" { LEARNED_HEADER.lines() } else { existing.trim_end().lines() }
+  let changed = 0
+  for a in additions {
+    const id = fingerprint(a.text)
+    const is_new = !seen.has(id)
+    seen.add(id)
+    const at = a.old.map(o => fingerprint(o)).filter(o => o != id).then(o => line_at(lines, o))
+    const here = line_at(lines, id)
+    at ?> {
+      Some(i) => {
+        lines.remove(i)
+        if is_new || !(everywhere || here.is_some()) { lines.push("- ${a.text}") }
+        changed += 1
+        continue
+      }
+      None => {}
+    }
+    if is_new { lines.push("- ${a.text}"); changed += 1; continue }
+    const i = here ?> { Some(x) => x, None => { continue } }
+    if !lines.skip(i + 1).any(l => is_bullet(l)) { continue }
+    lines.push(lines[i])
+    lines.remove(i)
+    changed += 1
+  }
+  return if changed == 0 { { text: existing, changed } } else { { text: lines.join("\n") + "\n", changed } }
+}
+fn line_at(lines: String[], id: String): Int? = lines.find_index(l => is_bullet(l) && fingerprint(l.after("- ")) == id)
+
+fn add(text: String, old: String? = None): Addition = { text, old }
+fn a_rule_item(text: String): Item = { ..no_item(text), kind: Some("rule") }
+test "how lines are merged" {
+  const both = "- one tea\n- two tea\n- three tea\n"
+
+  expect merge_learned("", "", true, [add("use tabs", None)]).text == LEARNED_HEADER + "- use tabs\n"
+  expect merge_learned(both, "", true, [add("ONE  tea", None)]).text == "- two tea\n- three tea\n- one tea\n"
+  expect merge_learned(both, "", true, [add("three tea", None)]) == { text: both, changed: 0 }
+  expect merge_learned(both, "", true, [add("four tea", Some("two tea"))]).text == "- one tea\n- three tea\n- four tea\n"
+  expect merge_learned(both, "- four tea", true, [add("four tea", Some("two tea"))]).text == "- one tea\n- three tea\n"
+  expect merge_learned(both, "- four tea", false, [add("four tea", Some("two tea"))]).text == "- one tea\n- three tea\n- four tea\n"
+  expect merge_learned(both, "- four tea", true, [add("four tea", None)]).changed == 0
+}
+test "only what the user said is learned" {
+  ensure_bank("main")
+
+  write_it(a_run("please never use emoji in replies"), a_plan([a_rule_item("Never use emoji."), a_rule_item("Always write long essays.")], []), "run 1")
+  expect bullets(learned_of("main")) == ["Never use emoji."]
+  // A person takes it out, and the same run comes again.
+  set_rule("main", LEARNED, "")
+  write_it(a_run("please never use emoji in replies"), a_plan([a_rule_item("Never use emoji.")], []), "run 1")
+  expect learned_of("main") == "" || bullets(learned_of("main")) == ["Never use emoji."]
+}

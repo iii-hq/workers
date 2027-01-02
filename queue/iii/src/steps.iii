@@ -1,0 +1,222 @@
+// Whether a call is a step of `fp::pipe` or `fp::batch`.
+//
+// fp makes the calls of a step as itself, past what the rules say of the agent that wrote it. It refuses the functions it
+// knows of, and one that is older than a function doesn't: so a worker refuses its own.
+//
+// A worker's name says nothing: a step can register its worker under another one. The engine stamps each call with the
+// connection it came through, which keeps its id. A connection has its name and its functions only for a part of its life,
+// and its call can come at any moment of it, so a call waits for what is missing:
+//
+// | Heard of its connection            | The call                                                  |
+// |------------------------------------|-----------------------------------------------------------|
+// | no name, with functions or without | waits for the name up to NAMED_BY, then refused           |
+// | a name and no functions            | waits for them up to SETTLE, then answered: a phone       |
+// | both, whichever came first         | refused if they run steps, else answered after SETTLE     |
+// | that it left                       | refused, unless a call before it was told                 |
+
+resource Callers = memory<Heard>() aside
+resource Lookups = memory<Lookup>() aside
+
+const STEPS_WORKER = "fp"
+const RUN_STEPS = ["fp::batch", "fp::pipe"]
+/// So long the engine may take to give a connection that has a name its functions, and to say that one has left.
+const SETTLE = 60
+/// An engine that is slow to answer is as slow with that: it gets this many times what the answer took, up to LONGEST.
+const SLOWER = 20
+const LONGEST = 2000
+const NAMED_BY = 5000
+const PAUSE = 20
+const LOOKS = 5
+const AT_ONCE = 16
+const LOOKUP_TIMEOUT = 5000
+const MANY = 1000
+
+/// What was heard of one connection.
+type Heard = {
+  /// When it said its name or first called, whichever was later.
+  since: Int,
+  came: Bool,
+  called: Bool,
+  /// Whether it runs steps, once it has functions.
+  told: Bool?,
+  left: Int?,
+}
+/// Whether a connection runs steps, and whether it has functions.
+type Told = { step: Bool, has_functions: Bool }
+/// The last look for a connection, which the calls that waited for it share.
+type Lookup = { name: String?, ended: Int, told: Told? }
+
+/// What the engine says of a connection at one moment.
+enum Seen {
+  Runs
+  /// It has functions, and none that runs steps.
+  Others
+  /// It has no functions: a phone, a browser, an `iii call`.
+  Bare
+  /// It isn't where its name says.
+  Gone
+  /// It called before it said its name and has no process, so the engine only tells that it doesn't run steps.
+  Unnamed
+  /// It is going away, has another name by now, or the engine doesn't answer.
+  Unclear
+}
+
+/// Ends the call that is answered when it is a step, and also when that can't be told: a person can press again, and a step
+/// must not get through.
+fn refuse_steps(id: String): Unit throws QueueError {
+  is_step() ?> {
+    Some(false) => {}
+    Some(true) => throw handler_error("${id} is not supported as a step: it would run as ${STEPS_WORKER}, past the rule that says who may call it. Call it directly")
+    None => {
+      log.warn("refused: the engine didn't say who calls", { function_id: id })
+      throw handler_error("${id} did nothing: the engine didn't say who calls it, and a step of fp::pipe or fp::batch may not. Try again")
+    }
+  }
+}
+/// None when it can't be told: the caller is gone, or the engine doesn't answer.
+fn is_step(): Bool? {
+  const c = caller()?
+  if c.worker_name == Some(STEPS_WORKER) { return Some(true) }
+  c.function_id ?> { Some(from) => { return Some(from.split("::")[0] == STEPS_WORKER) }, None => {} }
+  const connection = c.worker_id?
+  const before = Callers.get(connection)
+  if before.map(h => h.called) != Some(true) { note_caller(connection, h => Heard { ..h, since: uptime(), called: true }) }
+  const told = before.then(h => h.told)
+  return if told != None { told } else { ask_who(connection, c.worker_name) }
+}
+fn ask_who(connection: String, name: String?): Bool? {
+  const came = uptime()
+  using t = turn("who is ${connection}") then t.give()
+  // One that was going on while this waited counts for both.
+  Lookups.get(connection) ?> { Some(l) if l.ended >= came && l.name == name => { return l.told.map(x => x.step) }, _ => {} }
+  const told = look_until_told(connection, name)
+  Lookups.set(connection, Lookup { name, ended: uptime(), told })
+  // The next call of one without functions asks again: it may still get them.
+  told ?> { Some(Told { step, has_functions: true }) => note_caller(connection, h => Heard { ..h, told: Some(step) }), _ => {} }
+  return told.map(x => x.step)
+}
+fn heard_of(connection: String): Heard = Callers.get(connection).or(Heard { since: uptime(), came: false, called: false, told: None, left: None })
+fn note_caller(connection: String, change: (Heard) => Heard) {
+  if Callers.len() >= MANY && Callers.get(connection) == None { forget_callers() }
+  Callers.set(connection, change(heard_of(connection)))
+}
+/// One of who has just left may still come, so those stay a while. What was told stays as long as the connection is there.
+fn forget_callers() {
+  const now = uptime()
+  for id in Callers.keys() {
+    const h = heard_of(id)
+    if h.left.map(at => now - at >= LOOKUP_TIMEOUT).or(false) { Callers.delete(id); Lookups.delete(id) }
+  }
+  if Callers.len() < MANY { return }
+  for id in Callers.keys() {
+    const h = heard_of(id)
+    if h.told == None && now - h.since >= LOOKUP_TIMEOUT { Callers.delete(id); Lookups.delete(id) }
+  }
+}
+/// It said its name, and has its functions. One that says another name later has them already.
+fn caller_came(connection: String) {
+  if !heard_of(connection).came { note_caller(connection, h => Heard { ..h, since: uptime(), came: true }) }
+}
+fn caller_left(connection: String) { note_caller(connection, h => Heard { ..h, left: Some(uptime()) }) }
+
+type Looked = { seen: Seen, settle: Int }
+fn look_until_told(connection: String, name: String?): Told? {
+  if !wait_for_name(connection, name) { return None }
+  sleep_until(heard_of(connection).since + SETTLE)
+  let looks = 0
+  while true {
+    const l = look_once(connection, name)?
+    if l.seen == Runs { return Some(Told { step: true, has_functions: true }) }
+    if l.seen == Unclear || l.seen == Gone {
+      looks += 1
+      if looks == LOOKS { return None }
+      sleep(PAUSE * [1, 2, 4, 8, 16][looks - 1])
+      continue
+    }
+    // What runs steps has its functions by then.
+    const settled = heard_of(connection).since + l.settle
+    if uptime() < settled { sleep_until(settled); continue }
+    if l.seen == Unnamed {
+      // If it has left, that is heard by then.
+      sleep(l.settle)
+      if heard_of(connection).left != None { return None }
+    }
+    return Some(Told { step: false, has_functions: l.seen == Others })
+  }
+}
+fn wait_for_name(connection: String, name: String?): Bool {
+  const called = uptime()
+  let again = SETTLE
+  while name == None && !heard_of(connection).came {
+    if heard_of(connection).left != None || uptime() - called >= NAMED_BY { return false }
+    if uptime() - called < again { sleep(PAUSE); continue }
+    again = again * 3
+    const l = look_once(connection, name) ?> { Some(l) => l, None => { return false } }
+    // The engine lists it, so it has said its name.
+    if [Runs, Others, Bare].contains(l.seen) { caller_came(connection) }
+  }
+  return true
+}
+fn sleep_until(at: Int) { sleep(max(at - uptime(), 0)) }
+
+/// One look, when it is its turn. None when nobody waits for the answer any more, or the engine is too slow.
+fn look_once(connection: String, name: String?): Looked? {
+  using t = turn("lookup ${random_int(1, AT_ONCE)}") then t.give()
+  if heard_of(connection).left != None { return None }
+  const asked = uptime()
+  const seen = look(connection, name)
+  const took = uptime() - asked
+  if took >= LOOKUP_TIMEOUT { return None }
+  return Some(Looked { seen, settle: min(max(took * SLOWER, SETTLE), LONGEST) })
+}
+
+type WorkerRow = { id: String?, name: String?, namespace: String?, function_count: Int?, .. }
+type FunctionRow = { function_id: String?, worker_name: String?, namespace: String?, metadata: Json?, .. }
+type WorkersAnswer = { workers: WorkerRow[], .. }
+type FunctionsAnswer = { functions: FunctionRow[], .. }
+type WorkerAnswer = { worker: WorkerRow, functions: FunctionRow[]?, .. }
+
+fn ask_engine(id: String, input: Json): Json? = call(id, input) with { timeout: LOOKUP_TIMEOUT } ?> { Ok(a) => Some(a), Err(_) => None }
+fn runs_steps(f: FunctionRow): Bool = f.function_id.map(id => RUN_STEPS.contains(id)).or(false)
+
+fn look(connection: String, name: String?): Seen {
+  name ?> { Some(n) => { under(connection, { name: n }) ?> { Some(s) => { return s }, None => {} } }, None => {} }
+  // It has another name by now, or the name is also somebody else's.
+  const listed = ask_engine("engine::workers::list", {}).then(x => x.read<WorkersAnswer>()) ?> { Some(l) => l.workers, None => { return Unclear } }
+  listed.find(w => w.id == Some(connection)) ?> {
+    Some(w) => {
+      if w.name == Some(STEPS_WORKER) { return Runs }
+      if w.function_count == Some(0) { return Bare }
+      if w.name == None { return among_steps(connection, Others) }
+      return under(connection, { name: w.name, namespace: w.namespace }).or(Unclear)
+    }
+    None => {}
+  }
+  // A connection without a process isn't listed.
+  const n = name ?> { Some(n) => n, None => { return among_steps(connection, Unnamed) } }
+  for namespace in listed.map(w => w.namespace).compact().unique().sorted() {
+    under(connection, { name: n, namespace }) ?> { Some(s) => { return s }, None => {} }
+  }
+  return Gone
+}
+/// Looks for it among those that run steps, when the engine doesn't tell its functions. `other` is what it is when it is none
+/// of them.
+fn among_steps(connection: String, other: Seen): Seen {
+  const listed = ask_engine("engine::functions::list", { prefix: "${STEPS_WORKER}::", include_internal: true }).then(x => x.read<FunctionsAnswer>()) ?> { Some(l) => l.functions, None => { return Unclear } }
+  for f in listed.filter(f => runs_steps(f)) {
+    const found = ask_engine("engine::workers::info", { name: f.worker_name, namespace: f.namespace }).then(x => x.read<WorkerAnswer>()).then(a => a.worker.id)
+    if found == Some(connection) { return Runs }
+    if found == None { return Unclear }
+  }
+  return other
+}
+/// What the engine has under a name, if that is this connection.
+fn under(connection: String, who: Json): Seen? {
+  const a = ask_engine("engine::workers::info", who).then(x => x.read<WorkerAnswer>())?
+  if a.worker.id != Some(connection) { return None }
+  const functions = a.functions ?> { Some(f) => f, None => { return Some(Unclear) } }
+  if functions.any(f => runs_steps(f)) { return Some(Runs) }
+  // It is going away: its functions are gone already, and still counted.
+  if a.worker.function_count != Some(functions.len()) { return Some(Unclear) }
+  return Some(if functions.is_empty() { Bare } else { Others })
+}

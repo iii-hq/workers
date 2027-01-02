@@ -1,0 +1,76 @@
+// Kimi, which is Moonshot: where it is, how it speaks, and what its errors mean. The files from `provider-openai/iii` take all of that from here.
+
+/// Every machine, unless the environment names some: `api.moonshot.ai:443, gateway.example.com:443`. Where a call goes the
+/// router says with each one, so it is not known here. A proxy of this machine's environment has to be among them too.
+resource Machines = tls(env "PROVIDER_KIMI_HOSTS", "*")
+/// The same without TLS, for a gateway on this machine or in its network, and for the way to a proxy.
+resource PlainMachines = tcp(env "PROVIDER_KIMI_HOSTS", "*")
+
+/// Its name with the router, in `provider::kimi::..` and in the router's configuration.
+const PROVIDER = "kimi"
+const API = "https://api.moonshot.ai/v1/chat/completions"
+const KEY_NAME = "MOONSHOT_API_KEY"
+fn own_key(): String? = env("MOONSHOT_API_KEY")
+const MOST_TOKENS = 8192
+
+fn ways(): Ways = {
+  thinks_in: ["reasoning_content"],
+  text_first: false,
+  order: OneOfEach,
+  most_calls: 256,
+  filters_as: Some("kimi"),
+  cached_in: ["input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens", "cached_tokens"],
+  missed_in: [],
+  written_in: [],
+  reasoned_in: ["completion_tokens_details.reasoning_tokens"],
+  wants_something: false,
+  ping_every: 30000,
+  waits_for_ever: true,
+  remembers: false,
+  looks_first: false,
+  secret_stands: false,
+}
+fn headers_for(a: Access): Header[] = [bearer(a.secret), AS_JSON]
+fn own_event(mut a: Answering, e: Json): Frame[]? = None
+
+fn declaration(): Declaration = {
+  id: PROVIDER,
+  display_name: "Kimi",
+  credential_env_var: KEY_NAME,
+  defaults: { api_url: API, max_tokens: MOST_TOKENS },
+  supports_model_listing: true,
+  default_models: ["kimi-k3"],
+  worker_id: "provider-kimi",
+  icon_svg: embed("icon.svg"),
+  token: token(),
+}
+fn start() {
+  spawn declare_and_list()
+}
+
+// ── how it goes wrong
+
+fn code_means(code: String): ErrorKind? = code ?> {
+  "context_length_exceeded" => Some(ContextOverflow)
+  // A bill, and not a limit that passes: trying again helps nobody.
+  "insufficient_quota" | "exceeded_current_quota_error" => Some(Permanent)
+  "invalid_api_key" | "invalid_authentication_error" | "account_deactivated" => Some(AuthExpired)
+  _ => None
+}
+fn type_means(type: String): ErrorKind? = type ?> {
+  "invalid_authentication_error" | "invalid_api_key" | "authentication_error" | "permission_error" | "permission_denied_error" => Some(AuthExpired)
+  "rate_limit_reached_error" | "rate_limit_error" => Some(RateLimited)
+  "exceeded_current_quota_error" | "insufficient_quota" => Some(Permanent)
+  "engine_overloaded_error" | "server_error" | "internal_server_error" => Some(Transient)
+  _ => None
+}
+fn kind_of_error(status: Int?, body: String): ErrorKind = kind_from(status, body, code_means, type_means, _ => None, TOO_LONG)
+fn other_try(mut q: Ask, status: Int, body: String): Bool = false
+fn limit_reached(model: String, status: Int, body: String): Frame? = None
+
+test "what an error means" {
+  expect kind_of_error(Some(429), "{\"error\":{\"type\":\"exceeded_current_quota_error\",\"message\":\"x\"}}") == Permanent
+  expect kind_of_error(Some(429), "{\"error\":{\"type\":\"engine_overloaded_error\"}}") == Transient
+  expect kind_of_error(Some(400), "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"exceeds context window\"}}") == ContextOverflow
+  expect kind_of_error(Some(403), "<html>") == AuthExpired
+}

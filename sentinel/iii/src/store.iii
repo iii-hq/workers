@@ -1,0 +1,268 @@
+// Groups and their occurrences. A move of a group is written only while the group is what was read: nothing back means that somebody
+// moved it meanwhile, and then it is read and decided again. So a record never undoes what a person decided.
+
+type GroupRow = { id: String, updated_ms: Int, state: GroupState }
+/// Who moved a group: a role, since the console says nobody's name.
+enum Actor { Ingest, Agent, Investigation, Console, Asked { session_id: String, by_person: Bool } }
+const AGENT_MARK = "agent:"
+const BY_PERSON = "+person"
+fn stored_actor(a: Actor): String = a ?> {
+  Ingest => "ingest"
+  Agent => "agent"
+  Investigation => "investigation"
+  Console => "console"
+  Asked { session_id, by_person } => AGENT_MARK + session_id + if by_person { BY_PERSON } else { "" }
+}
+type ReadActor = { role: String, asked_in: String?, by_person: Bool }
+fn read_actor(stored: String): ReadActor {
+  if !stored.starts_with(AGENT_MARK) { return { role: stored, by_person: false } }
+  const asked = rest(stored, AGENT_MARK.len())
+  const by_person = asked.ends_with(BY_PERSON)
+  return { role: "agent", asked_in: Some(if by_person { asked.slice(0, asked.len() - BY_PERSON.len()) } else { asked }), by_person }
+}
+
+enum Recorded { Created { group_id: String }, Counted { group_id: String, status: GroupStatus, changed: Bool }, Known }
+/// A failure that is ready to be written, already without its secrets.
+type OccurrenceWrite = {
+  fingerprint: String, source: ErrorSource, dedupe_key: String, at_ms: Int, namespace: String, service_name: String, function_id: String?, exception_type: String?,
+  title: String, message: String, trace_id: String?, span_id: String?, session_id: String?, turn_id: String?, worker_version: String?, never_versioned: Bool,
+  evidence: String?, namespace_ambiguous: Bool,
+  /// A log that waited has its row already, and this gives it its group.
+  pending_occurrence_id: String?,
+}
+
+const STILL = "EXISTS (SELECT 1 FROM sentinel_groups WHERE id = ? AND updated_ms = ?)"
+/// How often a write is tried while others move the same group.
+const ATTEMPTS = 5
+/// The first statement of a write that touches a group: it takes the row, so that Postgres lets nobody move it before the end.
+fn take_group(g: GroupRow): Statement = { sql: "UPDATE sentinel_groups SET updated_ms = updated_ms WHERE id = ? AND updated_ms = ? RETURNING id", params: [g.id, g.updated_ms] }
+/// Later than what is there, whatever the clock says: a slow writer never finds again what it read.
+fn next_ms(g: GroupRow, at: Int): Int = max(at, g.updated_ms + 1)
+fn reason_json(r: GroupChangeReason?): Json = r ?> { Some(r) => r, None => null }
+fn transition(g: GroupRow, move: Move, actor: Actor, at_ms: Int): Statement = {
+  sql: "INSERT INTO sentinel_transitions (id, group_id, from_status, to_status, reason, actor, at_ms) SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${STILL}",
+  params: [new_id("trn"), g.id, g.state.status, move.status, reason_json(move.reason), stored_actor(actor), at_ms, g.id, g.updated_ms],
+}
+
+/// Creates or brings forward the tables. Each start does it.
+fn migrate(): Int throws Refusal {
+  execute(META_TABLE, [])
+  const current = query("SELECT value FROM sentinel_meta WHERE key = ?", [SCHEMA_VERSION_KEY]).first().then(r => int_in(r, "value")).or(0)
+  for version in (current + 1)..(SCHEMA_VERSION + 1) {
+    const all = statements_of(version).map(sql => Statement { sql, params: [] })
+    transact(all.concat([{ sql: "INSERT INTO sentinel_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", params: [SCHEMA_VERSION_KEY, "${version}"] }]))
+  }
+  // The first start writes it, before the first error is recorded; the later ones leave it.
+  execute("INSERT INTO sentinel_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING", [WHOLE_VALUES_SINCE_KEY, "${now()}"])
+  return max(current, SCHEMA_VERSION)
+}
+
+const GROUP_COLUMNS = "id, updated_ms, status, previous_status, occurrence_count, resolved_at_ms, resolved_version, resolve_until_version_change, ignore_rule, ignore_baseline, diagnosis_id"
+fn status_named(s: String?): GroupStatus? = s.then(s => s ?> {
+  "new" => Some(GroupStatus.New)
+  "investigating" => Some(GroupStatus.Investigating)
+  "diagnosed" => Some(GroupStatus.Diagnosed)
+  "resolved" => Some(GroupStatus.Resolved)
+  "regressed" => Some(GroupStatus.Regressed)
+  "ignored" => Some(GroupStatus.Ignored)
+  _ => None
+})
+fn rule_in(row: Json): IgnoreRule? = text_in(row, "ignore_rule").then(t => t.json()).then(j => j.read<IgnoreRule>())
+fn baseline_in(row: Json): IgnoreBaseline? = text_in(row, "ignore_baseline").then(t => t.json()).then(j => j.read<IgnoreBaseline>())
+fn group_row(row: Json): GroupRow throws Refusal {
+  const status = status_named(text_in(row, "status")) ?> { Some(s) => s, None => throw Down { why: "group row is missing `status`" } }
+  const id = text_in(row, "id") ?> { Some(i) => i, None => throw Down { why: "group row is missing `id`" } }
+  return { id, updated_ms: int_in(row, "updated_ms").or(0), state: {
+    status, occurrence_count: count_in(Some(row), "occurrence_count"), previous_status: status_named(text_in(row, "previous_status")),
+    resolved_at_ms: int_in(row, "resolved_at_ms"), resolved_version: text_in(row, "resolved_version"), resolve_until_version_change: flag_in(row, "resolve_until_version_change"),
+    ignore_rule: rule_in(row), ignore_baseline: baseline_in(row), has_diagnosis: text_in(row, "diagnosis_id").is_some(),
+  } }
+}
+fn group_with(fingerprint: String): GroupRow? throws Refusal {
+  const row = query("SELECT ${GROUP_COLUMNS} FROM sentinel_groups WHERE fingerprint = ?", [fingerprint]).first()
+  return row ?> { Some(r) => Some(group_row(r)?), None => None }
+}
+fn group_by_id(id: String): GroupRow? throws Refusal {
+  const row = query("SELECT ${GROUP_COLUMNS} FROM sentinel_groups WHERE id = ?", [id]).first()
+  return row ?> { Some(r) => Some(group_row(r)?), None => None }
+}
+fn need_group(id: String): GroupRow throws Refusal = group_by_id(id)? ?> { Some(g) => g, None => throw NotFound { what: "group ${id}" } }
+
+/// Whether this very event is on record, and whether it has its group.
+type OnRecord = { group_id: String? }
+fn on_record_as(dedupe_key: String): OnRecord? throws Refusal =
+  query("SELECT group_id FROM sentinel_occurrences WHERE dedupe_key = ?", [dedupe_key]).first().map(r => OnRecord { group_id: word_of(r, "group_id") })
+
+/// Writes one occurrence, and its group when it is the first. The occurrence, its hour and its session go with the group's own change or
+/// not at all. One of a group at a time: twenty at once would each read the group, and nineteen would read it again.
+fn record_occurrence(w: OccurrenceWrite): Recorded throws Refusal {
+  using t = turn("record ${w.fingerprint}") then t.give()
+  for _ in 0..ATTEMPTS {
+    const known = on_record_as(w.dedupe_key)?
+    // A log that gets its group is no second one of itself.
+    if known.map(k => k.group_id.is_some() || w.pending_occurrence_id.is_none()).or(w.pending_occurrence_id.is_some()) { return Known }
+    const g = group_with(w.fingerprint)? ?> {
+      Some(g) => g
+      None => {
+        create_group(w) ?> {
+          Ok(group_id) => { return Created { group_id } }
+          // Somebody else made the same group first: it counts for theirs.
+          Err(e) => { if is_conflict(e.message) { continue }; throw e }
+        }
+      }
+    }
+    const move = on_occurrence(g.state, { at_ms: w.at_ms, worker_version: w.worker_version, never_versioned: w.never_versioned })
+    // The group's own change is the last one.
+    if did_write(transact(counting(w, g, move)).last()) {
+      return Counted { group_id: g.id, status: move.status, changed: move.status != g.state.status || move.reason.is_some() }
+    }
+  }
+  throw Down { why: "the group changed under every attempt to record an occurrence" }
+}
+fn create_group(w: OccurrenceWrite): String throws Refusal {
+  const id = new_id("grp")
+  const occurrence = occurrence_row(w.pending_occurrence_id.or(new_id("occ")), id, w)
+  let all: Statement[] = [
+    {
+      sql: "INSERT INTO sentinel_groups (id, fingerprint, source, namespace, service_name, function_id, exception_type, title, message_sample, status, first_seen_ms, last_seen_ms, occurrence_count, first_version, last_version, updated_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, 1, ?, ?, ?)",
+      params: [id, w.fingerprint, w.source, w.namespace, w.service_name, text_or_null(w.function_id), text_or_null(w.exception_type), w.title, w.message, w.at_ms, w.at_ms, text_or_null(w.worker_version), text_or_null(w.worker_version), w.at_ms],
+    },
+    occurrence,
+    { sql: "INSERT INTO sentinel_buckets (group_id, hour_ms, count) VALUES (?, ?, 1)", params: [id, hour_of(w.at_ms)] },
+  ]
+  w.session_id ?> { Some(s) => all.push({ sql: "INSERT INTO sentinel_group_sessions (group_id, session_id, first_ms, last_ms) VALUES (?, ?, ?, ?)", params: [id, s, w.at_ms, w.at_ms] }), None => {} }
+  folded_logs(w) ?> { Some(s) => all.push(s), None => {} }
+  // The beginning is a move too: without it the history starts in the middle of a sentence.
+  all.push({ sql: "INSERT INTO sentinel_transitions (id, group_id, from_status, to_status, reason, actor, at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)", params: [new_id("trn"), id, null, "new", null, "ingest", w.at_ms] })
+  transact(all)
+  return id
+}
+/// One more of a group that there is. Each statement asks whether the group still is what was read, and after the first two whether the
+/// occurrence is there that they belong to.
+fn counting(w: OccurrenceWrite, g: GroupRow, move: Move): Statement[] {
+  const id = w.pending_occurrence_id.or(new_id("occ"))
+  const is_in = "${STILL} AND EXISTS (SELECT 1 FROM sentinel_occurrences WHERE id = ? AND group_id = ?)"
+  const with_it: Json[] = [g.id, g.updated_ms, id, g.id]
+  const row = occurrence_row(id, g.id, w)
+  const only_then = if w.pending_occurrence_id.is_some() { " AND ${STILL}" } else { " WHERE ${STILL} ON CONFLICT (dedupe_key) DO NOTHING" }
+  const bucket: Json[] = [g.id, hour_of(w.at_ms)]
+  let all: Statement[] = [
+    take_group(g),
+    { sql: row.sql + only_then, params: row.params.concat([g.id, g.updated_ms]) },
+    { sql: "INSERT INTO sentinel_buckets (group_id, hour_ms, count) SELECT ?, ?, 1 WHERE ${is_in} ON CONFLICT (group_id, hour_ms) DO UPDATE SET count = sentinel_buckets.count + 1", params: bucket.concat(with_it) },
+  ]
+  w.session_id ?> {
+    Some(s) => {
+      const session: Json[] = [g.id, s, w.at_ms, w.at_ms]
+      all.push({ sql: "INSERT INTO sentinel_group_sessions (group_id, session_id, first_ms, last_ms) SELECT ?, ?, ?, ? WHERE ${is_in} ON CONFLICT (group_id, session_id) DO UPDATE SET last_ms = CASE WHEN excluded.last_ms > sentinel_group_sessions.last_ms THEN excluded.last_ms ELSE sentinel_group_sessions.last_ms END", params: session.concat(with_it) })
+    }
+    None => {}
+  }
+  folded_logs(w) ?> { Some(s) => all.push({ sql: "${s.sql} AND ${is_in}", params: s.params.concat(with_it) }), None => {} }
+  const moved = move.status != g.state.status
+  if moved { all.push(transition(g, move, Ingest, w.at_ms)) }
+  // A late one, read after others that failed after it, says nothing about what runs now.
+  all.push({
+    sql: "UPDATE sentinel_groups SET occurrence_count = occurrence_count + 1, last_seen_ms = CASE WHEN last_seen_ms > ? THEN last_seen_ms ELSE ? END, last_version = CASE WHEN last_seen_ms > ? THEN last_version WHEN ? = 1 THEN NULL ELSE COALESCE(?, last_version) END, status = ?, previous_status = CASE WHEN ? THEN status ELSE previous_status END, regressed_at_ms = CASE WHEN ? THEN ? ELSE regressed_at_ms END, ignore_rule = CASE WHEN ? THEN NULL ELSE ignore_rule END, ignore_baseline = CASE WHEN ? THEN NULL ELSE ignore_baseline END, archived = 0, updated_ms = ? WHERE id = ? AND updated_ms = ? AND EXISTS (SELECT 1 FROM sentinel_occurrences WHERE id = ? AND group_id = ?) RETURNING id",
+    params: [w.at_ms, w.at_ms, w.at_ms, bit(w.never_versioned), text_or_null(w.worker_version), move.status, moved, move.status == GroupStatus.Regressed, w.at_ms, move.clear_ignore, move.clear_ignore, next_ms(g, w.at_ms), g.id, g.updated_ms, id, g.id],
+  })
+  return all
+}
+/// The row of an occurrence, without the end of the statement: an insert that takes a WHERE, or the change of the log that waited, which
+/// takes an AND. Its group and the end of its wait are one statement, so nobody sees it done and without a group.
+fn occurrence_row(id: String, group_id: String, w: OccurrenceWrite): Statement {
+  const bytes = w.evidence.map(e => e.len()).or(0)
+  if w.pending_occurrence_id.is_some() {
+    return { sql: "UPDATE sentinel_occurrences SET group_id = ?, pending_join = 0, join_deadline_ms = NULL, message = ?, evidence = ?, evidence_bytes = ? WHERE id = ? AND pending_join = 1", params: [group_id, w.message, text_or_null(w.evidence), bytes, id] }
+  }
+  return {
+    sql: "INSERT INTO sentinel_occurrences (id, group_id, dedupe_key, source, at_ms, trace_id, span_id, session_id, turn_id, worker_version, message, evidence, evidence_bytes, namespace_ambiguous) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?",
+    params: [id, group_id, w.dedupe_key, w.source, w.at_ms, text_or_null(w.trace_id), text_or_null(w.span_id), text_or_null(w.session_id), text_or_null(w.turn_id), text_or_null(w.worker_version), w.message, text_or_null(w.evidence), bytes, bit(w.namespace_ambiguous)],
+  }
+}
+/// A span came for a trace whose ERROR logs wait: they belong to this occurrence's evidence, so their rows go.
+fn folded_logs(w: OccurrenceWrite): Statement? =
+  if w.source == ErrorSource.Trace { w.trace_id.map(t => Statement { sql: "DELETE FROM sentinel_occurrences WHERE pending_join = 1 AND trace_id = ?", params: [t] }) } else { None }
+
+/// An ERROR log that waits for the span of its own trace. Without its trace its session is unknown, and that is said.
+type PendingLog = { id: String, dedupe_key: String, at_ms: Int, trace_id: String?, span_id: String?, session_id: String?, worker_version: String?, message: String, evidence: String?, session_unknown: Bool }
+/// How long a log that was handed to the queue is left alone: one that can't get its group is tried again at each such step only.
+const JOIN_RETRY = 30000
+/// False when this very log is on record.
+fn park_log(p: PendingLog, deadline: Int): Bool throws Refusal {
+  if on_record_as(p.dedupe_key)?.is_some() { return false }
+  transact([{
+    sql: "INSERT INTO sentinel_occurrences (id, group_id, dedupe_key, source, at_ms, trace_id, span_id, session_id, worker_version, message, evidence, evidence_bytes, pending_join, join_deadline_ms, session_unknown) VALUES (?, NULL, ?, 'log', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (dedupe_key) DO NOTHING",
+    params: [new_id("occ"), p.dedupe_key, p.at_ms, text_or_null(p.trace_id), text_or_null(p.span_id), text_or_null(p.session_id), text_or_null(p.worker_version), p.message, text_or_null(p.evidence), p.evidence.map(e => e.len()).or(0), deadline, bit(p.session_unknown)],
+  }])
+  add_up("parked")
+  return true
+}
+fn pending_log(row: Json): PendingLog = {
+  id: text_in(row, "id").or(""), dedupe_key: text_in(row, "dedupe_key").or(""), at_ms: int_in(row, "at_ms").or(0), trace_id: text_in(row, "trace_id"), span_id: text_in(row, "span_id"),
+  session_id: text_in(row, "session_id"), worker_version: text_in(row, "worker_version"), message: text_in(row, "message").or(""), evidence: text_in(row, "evidence"), session_unknown: flag_in(row, "session_unknown"),
+}
+const PENDING_COLUMNS = "id, dedupe_key, at_ms, trace_id, span_id, session_id, worker_version, message, evidence, session_unknown"
+fn parked_log(id: String): PendingLog? throws Refusal = query("SELECT ${PENDING_COLUMNS} FROM sentinel_occurrences WHERE id = ? AND pending_join = 1", [id]).first().map(r => pending_log(r))
+fn parked_logs(): Int throws Refusal = count_in(query("SELECT COUNT(*) AS total FROM sentinel_occurrences WHERE pending_join = 1", []).first(), "total")
+/// The longest that the sweep sleeps without reading the store: it finds what another sentinel left.
+const JOIN_RESCAN = 30000
+/// Waits until the time of a parked log is over, and takes those that are due, the oldest first. A log that is parked meanwhile ends the
+/// wait early, since only this process knows of it.
+fn next_due_logs(most: Int): PendingLog[] throws Refusal {
+  while true {
+    const before = counted("parked")
+    const deadline = query("SELECT MIN(join_deadline_ms) AS deadline FROM sentinel_occurrences WHERE pending_join = 1", []).first().then(r => int_in(r, "deadline"))
+    const at = now()
+    if deadline.map(d => d <= at).or(false) { return due_logs(at, most)? }
+    const until = at + min(deadline.map(d => d - at).or(JOIN_RESCAN), JOIN_RESCAN)
+    while now() < until && counted("parked") == before { sleep(clamp(until - now(), 1, 250)) }
+  }
+}
+fn clamp(n: Int, low: Int, high: Int): Int = min(max(n, low), high)
+/// To take them is part of reading them: one that can't get its group stays due, and would be queued again with each round.
+fn due_logs(at: Int, most: Int): PendingLog[] throws Refusal {
+  const due = query("SELECT ${PENDING_COLUMNS} FROM sentinel_occurrences WHERE pending_join = 1 AND join_deadline_ms <= ? ORDER BY join_deadline_ms LIMIT ?", [at, most]).map(r => pending_log(r))
+  if !due.is_empty() {
+    const params: Json[] = [at + JOIN_RETRY]
+    execute("UPDATE sentinel_occurrences SET join_deadline_ms = ? WHERE pending_join = 1 AND id IN (${holes(due.len())})", params.concat(due.map(d => text_or_null(Some(d.id)))))
+  }
+  return due
+}
+
+type Explained = { id: String, span_id: String?, evidence: String? }
+/// The occurrence that a span of this trace made: a log that comes after it belongs there.
+fn occurrence_of_trace(trace_id: String): Explained? throws Refusal =
+  query("SELECT id, group_id, evidence FROM sentinel_occurrences WHERE trace_id = ? AND source = 'trace' AND pending_join = 0 ORDER BY at_ms DESC LIMIT 1", [trace_id]).first()
+    .filter(r => text_in(r, "id").is_some() && text_in(r, "group_id").is_some()).map(r => Explained { id: text_in(r, "id").or(""), evidence: text_in(r, "evidence") })
+/// The last failure of a trace that still has its evidence.
+fn evidence_of_trace(trace_id: String): Explained? throws Refusal =
+  query("SELECT id, span_id, evidence FROM sentinel_occurrences WHERE trace_id = ? AND source = 'trace' AND pending_join = 0 AND evidence IS NOT NULL ORDER BY at_ms DESC, id DESC LIMIT 1", [trace_id]).first()
+    .filter(r => text_in(r, "evidence").is_some()).map(r => Explained { id: text_in(r, "id").or(""), span_id: text_in(r, "span_id"), evidence: text_in(r, "evidence") })
+/// Never where there is none: it was pruned, or the day had no room for it.
+fn replace_evidence(id: String, evidence: String, settled: Bool): Bool throws Refusal =
+  execute("UPDATE sentinel_occurrences SET evidence = ?, evidence_bytes = ?, settled = CASE WHEN ? = 1 THEN 1 ELSE settled END WHERE id = ? AND evidence IS NOT NULL", [evidence, evidence.len(), bit(settled), id]) > 0
+
+/// Groups that read the same as another one now, which counts their failures. See `rescan.iii`.
+const SAME_AS_KEY = "same_as:"
+fn same_as_count(): Int throws Refusal = count_in(query("SELECT COUNT(*) AS total FROM sentinel_meta WHERE key LIKE ?", [SAME_AS_KEY + "%"]).first(), "total")
+
+fn group_counts(): GroupCounts throws Refusal {
+  const rows = query("SELECT status, COUNT(*) AS total, MAX(last_seen_ms) AS last FROM sentinel_groups WHERE archived = 0 GROUP BY status", [])
+  const of = rows.map(r => StatusCount { name: text_in(r, "status").or(""), total: count_in(Some(r), "total") })
+  return {
+    open: of.filter(c => ["new", "investigating", "diagnosed", "regressed"].contains(c.name)).map(c => c.total).sum(),
+    regressed: of.filter(c => c.name == "regressed").map(c => c.total).sum(),
+    ignored: of.filter(c => c.name == "ignored").map(c => c.total).sum(),
+    resolved: of.filter(c => c.name == "resolved").map(c => c.total).sum(),
+    last_seen_ms: rows.map(r => int_in(r, "last")).compact().max(),
+  }
+}
+type StatusCount = { name: String, total: Int }
+
+test "who decided is read back as it was written" {
+  const asked = Actor.Asked { session_id: "s1", by_person: true }
+  expect stored_actor(asked) == "agent:s1+person"
+  expect read_actor("agent:s1+person") == { role: "agent", asked_in: Some("s1"), by_person: true }
+  expect read_actor("console") == { role: "console", by_person: false }
+}

@@ -1,0 +1,12 @@
+iii: v1
+name: http
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [http, rest, api, endpoint]
+description: Expose functions as HTTP endpoints — hosts `http::on-request`; each observer of it declares a route, and its target answers the matched requests.
+scripts:
+  build: iiic build .
+  start: ./build/http
+dependencies:
+  configuration: "latest"

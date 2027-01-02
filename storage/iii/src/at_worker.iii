@@ -1,0 +1,137 @@
+// Buckets that another worker serves: every call goes on to `<worker>::storage::<operation>`. What it answers is not believed
+// before it was looked at.
+
+type WorkerBucket = { worker: String, name: String, timeout: Int }
+const NO_SIGNED_URLS = "a worker bucket has no signed URLs; read and write it through storage::getObject and storage::putObject"
+/// Under the 30 seconds after which callers give up themselves, so that they hear why.
+const WORKER_TIMEOUT = 25000
+
+fn create_only_unsupported(): BackendError = provider_fault("IF_NONE_MATCH_UNSUPPORTED", "a worker bucket has no create-only writes (`if_none_match`); nothing was written")
+fn bad_reply(id: String, why: String): BackendError = provider_fault("INVALID_REPLY", "`${id}` answered outside the storage provider contract: ${why}")
+fn at_worker(b: WorkerBucket, op: String): String = "${b.worker}::storage::${op}"
+
+/// What a call asked for. `cap`: how much it may move. `body`: how much it sent. `sized`: whether it moves bytes at all.
+type Wish = { cap: Int?, offset: Int?, length: Int?, body: Int?, sized: Bool? }
+fn ask_worker(b: WorkerBucket, op: String, fields: Json, wish: Wish): Json throws BackendError {
+  const id = at_worker(b, op)
+  const reply = call(id, fields.and("bucket", b.name)) with { timeout: b.timeout } ?> {
+    Ok(a) => a
+    // Another function that the provider calls itself can be missing too. Then the bucket is there.
+    Err(e) if e.code.lower() == "function_not_found" && names(e.message, id) => throw Trouble { fault: Gone { message: "no worker serves `${id}`; is the `${b.worker}` worker running?" } }
+    Err(e) if e.code.lower() == "timeout" => throw provider_fault("TIMEOUT", "`${id}` did not answer within ${b.timeout} ms")
+    Err(e) => throw provider_fault(Some(e.code), "`${id}` failed: ${e.message}")
+  }
+  const error = reply.get("error").or(null)
+  if error != null { throw worker_fault(id, error, wish) }
+  return reply
+}
+fn names(message: String, id: String): Bool = message.replace_match("[\\s'\"`]+", m => " ").split(" ").any(w => w.replace_match("[.,:;]+$", m => "") == id)
+
+type WorkerError = { code: String, message: String?, size: Int?, cap: Int?, .. }
+/// As the same failure of a built-in provider, when its numbers fit what was asked.
+fn worker_fault(id: String, error: Json, wish: Wish): BackendError {
+  const e = error.read<WorkerError>() ?> { Some(e) => e, None => { return bad_reply(id, "`error`: ${no_values(error.misread<WorkerError>().or("it does not fit"))}") } }
+  const message = e.message.or("")
+  const cap = wish.cap ?> { Some(sent) => Some(e.cap ?> { Some(own) => min(own, sent), None => sent }), None => e.cap }
+  const size = e.size.or(-1)
+  return e.code ?> {
+    "OBJECT_NOT_FOUND" => Trouble { fault: NotFound }
+    "PROVIDER_AUTH_FAILED" => Trouble { fault: AuthFailed { message } }
+    "OBJECT_TOO_LARGE" if wish.sized.or(false) && cap.map(c => size > c).or(false) && wish.body.map(n => n == size).or(true) && wish.length.map(n => size <= n).or(true) => Trouble { fault: TooLarge { size, cap: cap.or(0) } }
+    "INVALID_RANGE" if size >= 0 && wish.offset.map(o => o > size).or(false) => Trouble { fault: BadRange { offset: wish.offset.or(0), size } }
+    _ => provider_fault(Some(e.code), message)
+  }
+}
+fn bad_field(id: String, why: String?): BackendError = bad_reply(id, no_values(why.or("it does not fit")))
+fn moment(id: String, text: String): String throws BackendError = text.time() ?> { Some(t) => stamp(t), None => throw bad_reply(id, "`last_modified`: it is no moment") }
+fn sized(id: String, size: Int): Int throws BackendError { if size < 0 { throw bad_reply(id, "`size`: it is negative") }; return size }
+
+type WriteReply = { etag: String, size: Int, version_id: String?, .. }
+fn write_reply(id: String, j: Json): Written throws BackendError {
+  const r = j.read<WriteReply>() ?> { Some(r) => r, None => throw bad_field(id, j.misread<WriteReply>()) }
+  return { etag: r.etag, size: sized(id, r.size), version_id: r.version_id }
+}
+fn put_at_worker(b: WorkerBucket, r: PutRequest): Written throws BackendError {
+  if r.if_none_match { throw create_only_unsupported() }
+  const size = r.body.len()
+  check_cap(size, Some(INLINE_CAP))
+  const id = at_worker(b, "putObject")
+  const fields: Json = { key: r.key, body_base64: r.body.base64(), content_type: r.content_type, cache_control: r.cache_control, metadata: r.metadata }
+  const reply = ask_worker(b, "putObject", fields, { cap: Some(INLINE_CAP), body: Some(size), sized: Some(true) }) ?> {
+    Ok(j) => j
+    Err(Trouble { fault: NotFound }) => throw provider_fault("OBJECT_NOT_FOUND", "`${id}` found nothing where it was asked to write")
+    Err(e) => throw e
+  }
+  const w = write_reply(id, reply)
+  if w.size != size { throw bad_reply(id, "`size` is ${w.size} where the body sent was ${size} bytes") }
+  return w
+}
+
+type GetReply = { body_base64: String, content_type: String, etag: String, last_modified: String, size: Int, offset: Int?, .. }
+fn read_at_worker(b: WorkerBucket, r: ReadRequest): ObjectRead throws BackendError {
+  const id = at_worker(b, "getObject")
+  const cap = min(r.cap.or(INLINE_CAP), INLINE_CAP)
+  const offset = r.range.map(x => x.offset)
+  const length = r.range.then(x => x.length)
+  const fields: Json = { key: r.key, version_id: r.version_id, offset, length, max_bytes: cap }
+  const j = ask_worker(b, "getObject", fields, { cap: Some(cap), offset, length, sized: Some(true) })
+  const a = j.read<GetReply>() ?> { Some(a) => a, None => throw bad_field(id, j.misread<GetReply>()) }
+  const from = offset.or(0)
+  const last_modified = moment(id, a.last_modified)
+  if a.offset.map(o => o != from).or(false) { throw bad_reply(id, "`offset` is not the requested offset") }
+  const at = span(r.range, sized(id, a.size)) ?> { Ok(s) => s, Err(_) => throw bad_reply(id, "a body for an offset past the object's `size`; answer INVALID_RANGE") }
+  check_cap(at.to - at.from, Some(cap))
+  return { body: body_of(id, a.body_base64, at.to - at.from), content_type: a.content_type, etag: a.etag, last_modified, size: a.size, offset: from }
+}
+fn holds_other(id: String, n: Int, size: Int): BackendError = bad_reply(id, "`body_base64` holds ${n} bytes where the request covers ${size}")
+fn body_of(id: String, text: String, size: Int): Bytes throws BackendError {
+  if decoded_len(text) != size { throw holds_other(id, decoded_len(text), size) }
+  const body = strict_base64(text) ?> { Some(x) => x, None => throw bad_reply(id, "`body_base64` is not base64") }
+  if body.len() != size { throw holds_other(id, body.len(), size) }
+  return body
+}
+type HeadReply = { content_type: String, etag: String, last_modified: String, size: Int, metadata: Map<String, String>?, cache_control: String?, .. }
+fn head_at_worker(b: WorkerBucket, r: HeadRequest): ObjectHead throws BackendError {
+  const id = at_worker(b, "headObject")
+  const j = ask_worker(b, "headObject", { key: r.key, version_id: r.version_id }, {})
+  const a = j.read<HeadReply>() ?> { Some(a) => a, None => throw bad_field(id, j.misread<HeadReply>()) }
+  return { metadata: a.metadata, content_type: a.content_type, cache_control: a.cache_control, etag: a.etag, last_modified: moment(id, a.last_modified), size: sized(id, a.size) }
+}
+fn remove_at_worker(b: WorkerBucket, key: String, version_id: String?): Bool throws BackendError {
+  const j = ask_worker(b, "deleteObject", { key, version_id }, {}) ?> { Ok(j) => j, Err(Trouble { fault: NotFound }) => { return false }, Err(e) => throw e }
+  return j.get("deleted").or(null) ?> { Bool(yes) => yes, _ => throw bad_reply(at_worker(b, "deleteObject"), "`deleted`: it is no boolean") }
+}
+type ListReply = { objects: ObjectReply[], common_prefixes: String[]?, next_cursor: String?, .. }
+type ObjectReply = { key: String, etag: String, size: Int, last_modified: String, content_type: String?, .. }
+fn list_at_worker(b: WorkerBucket, r: ListRequest): Listing throws BackendError {
+  const id = at_worker(b, "listObjects")
+  const fields: Json = { prefix: r.prefix, delimiter: r.delimiter, cursor: r.cursor, limit: r.limit }
+  const j = ask_worker(b, "listObjects", fields, {})
+  const a = j.read<ListReply>() ?> { Some(a) => a, None => throw bad_field(id, j.misread<ListReply>()) }
+  const prefixes = a.common_prefixes.or([])
+  if a.next_cursor == Some("") { throw bad_reply(id, "`next_cursor` is empty; leave it out when no page follows") }
+  if a.next_cursor != None && a.next_cursor == r.cursor { throw bad_reply(id, "`next_cursor` is the cursor this page was asked from") }
+  if a.objects.len() + prefixes.len() > r.limit { throw bad_reply(id, "more than `limit` (${r.limit}) entries") }
+  if a.objects.map(o => o.key).concat(prefixes).any(k => !k.starts_with(r.prefix)) { throw bad_reply(id, "an entry outside the requested `prefix`") }
+  let objects: Listed[] = []
+  for o in a.objects { objects.push({ key: o.key, etag: o.etag, size: sized(id, o.size), last_modified: moment(id, o.last_modified), content_type: o.content_type }) }
+  return { objects, common_prefixes: prefixes, next_cursor: a.next_cursor }
+}
+/// None when it has no copy of its own, or not between these two.
+fn copy_at_worker(b: WorkerBucket, source: WorkerBucket, r: CopyRequest): Written? throws BackendError {
+  const fields: Json = { source_bucket: source.name, source_key: r.source_key, key: r.key, content_type: r.content_type, cache_control: r.cache_control, metadata: r.metadata }
+  return ask_worker(b, "copyObject", fields, { sized: Some(true) }) ?> {
+    Ok(j) => Some(write_reply(at_worker(b, "copyObject"), j))
+    Err(Trouble { fault: Gone { message: _ } }) => None
+    Err(Trouble { fault: Provider { inner_code: Some("COPY_UNSUPPORTED"), message: _ } }) => None
+    Err(e) => throw e
+  }
+}
+fn believed(error: Json, wish: Wish): String = worker_fault("w::storage::getObject", error, wish) ?> { Trouble { fault } => said(fault) }
+test "a provider's failure is believed when it fits" {
+  expect believed({ code: "OBJECT_TOO_LARGE", size: 20, cap: 15 }, { cap: Some(10), sized: Some(true) }) == "object too large: 20 > 10"
+  expect believed({ code: "OBJECT_TOO_LARGE", size: 5 }, { cap: Some(10), sized: Some(true) }) == "provider error: "
+  expect believed({ code: "INVALID_RANGE", size: 5 }, { offset: Some(6) }) == "offset 6 past the end of a 5-byte object"
+  expect believed({ message: "x" }, {}).contains("answered outside the storage provider contract")
+  expect names("Function w::storage::getObject not found in namespace x.", "w::storage::getObject") && !names("Function w::storage::getObjects not found", "w::storage::getObject")
+}

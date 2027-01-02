@@ -1,0 +1,106 @@
+// The lines of a session that one memory came from, read back for who checks it: the run that it was extracted from, or the turn that an agent
+// saved it in. Redacted and cut, never raw.
+
+const READ_TOTAL = 10000
+const ONE_READ = 5000
+/// How much of what a person wrote is shown whole.
+const USER_LINE_CHARS = 12000
+
+/// Why there are no lines. A session-manager that does not answer is a failure instead.
+enum NoLines { NoLines { why: String } says "${why}" }
+
+type PathAsks = { session_id: String, from_entry_id: String?, after_entry_id: String?, roles: String[], include_image_data: Bool, limit: Int, cursor: String? }
+fn path_asks(session: String, from: String?, after: String?): PathAsks =
+  { session_id: session, from_entry_id: from, after_entry_id: after, roles: ["user", "assistant"], include_image_data: false, limit: 100, cursor: None }
+/// A read begins only when it can take its whole time, and is never cut short: what runs out is a session that hangs.
+fn read_session(id: String, asks: Json, until: Int): Json throws NoLines | MemoryError {
+  if until - uptime() < ONE_READ { throw NoLines { why: "too_long" } }
+  const reply: Json = call(id, asks) with { timeout: ONE_READ } ?> {
+    Ok(v) => v
+    Err(e) => {
+      if is_session_code(e.code, e.message, "session/not_found") { throw NoLines { why: "session_not_found" } }
+      if is_session_code(e.code, e.message, "session/entry_not_found") { throw NoLines { why: "entry_not_found" } }
+      if is_session_code(e.code, e.message, "session/invalid_cursor") { throw NoLines { why: "off_path" } }
+      throw SiblingUnavailable { why: "${id}: ${words_of(e.code, e.message)}" }
+    }
+  }
+  return reply
+}
+/// `cut`: there is more than `most` pages, or than the time allows.
+type PathRead = { items: Json[], cut: Bool }
+/// `turn`: the reading ends with the first page that has nothing of it after one that had.
+fn read_path(given: PathAsks, most: Int, until: Int, turn: String? = None): PathRead throws NoLines | MemoryError {
+  let asks = given
+  let items: Json[] = []
+  let cursors: Set<String> = set()
+  for page in 0..most {
+    const reply = read_session("session::messages", asks, until) ?> { Ok(r) => r, Err(NoLines { why }) => { if why == "too_long" { return { items, cut: true } }; throw NoLines { why } }, Err(e) => throw e }
+    check_page(reply) ?> { Ok(_) => {}, Err(_) => throw NoLines { why: "unreadable" } }
+    const p = page_in(reply) ?> { Some(x) => x, None => throw NoLines { why: "unreadable" } }
+    const had = turn.is_some() && items.any(i => origin_text(i, "turn_id") == turn)
+    items = items.concat(p.items)
+    if had && !p.items.any(i => origin_text(i, "turn_id") == turn) { return { items, cut: false } }
+    const next = p.next ?> { Some(n) => n, None => { return { items, cut: false } } }
+    if p.items.is_empty() || cursors.has(next) { throw NoLines { why: "unreadable" } }
+    cursors.add(next)
+    asks = PathAsks { ..asks, after_entry_id: None, cursor: Some(next) }
+  }
+  return { items, cut: true }
+}
+
+/// One transcript line as the verify judge reads it.
+type TranscriptLine = {
+  /// `user`, `assistant`, or `notice` (written by the harness or a bot).
+  role: String,
+  /// The day the line was sent, `YYYY-MM-DD Weekday` in local time.
+  date: String,
+  text: String,
+}
+/// None for what has no text, for another role, and for our own block of memories.
+fn as_transcript_line(item: Json): TranscriptLine? {
+  const e = entry_from(item).filter(e => ["user", "assistant", "notice"].contains(e.role))?
+  return dated_line(e).map(l => TranscriptLine { role: e.role, date: l.date, text: if e.role == "user" { cut_middle(l.text, USER_LINE_CHARS) } else { l.text } })
+}
+fn source_lines(s: Provenance): TranscriptLine[] throws NoLines | MemoryError {
+  const session = s.session_id ?> { Some(x) => x, None => throw NoLines { why: "no_span" } }
+  const until = uptime() + READ_TOTAL
+  const first = s.first_entry_id.filter(_ => s.entry_id.is_some())
+  const lines = first ?> { Some(f) => lines_of_span(session, f, s.entry_id.or(""), until), None => lines_of_turn(session, s.turn_id, until) }
+  if lines.is_empty() { throw NoLines { why: "empty" } }
+  if lines.map(l => l.text.len()).sum() > CALL_CHARS { throw NoLines { why: "too_long" } }
+  return lines
+}
+/// The last entry is read as the end of its own path, on whatever branch.
+fn lines_of_span(session: String, first: String, last: String, until: Int): TranscriptLine[] throws NoLines | MemoryError {
+  const rest = read_path(path_asks(session, Some(last), Some(first)), 10, until)
+  if rest.cut { throw NoLines { why: "too_long" } }
+  const reply = read_session("session::get-message", { session_id: session, entry_id: first, include_image_data: false }, until)
+  if reply == null { throw NoLines { why: "entry_not_found" } }
+  const item = item_from(reply.get("entry").or(null))
+  check_page({ messages: [item] }) ?> { Ok(_) => {}, Err(_) => throw NoLines { why: "unreadable" } }
+  return [as_transcript_line(item)].compact().concat(rest.items.map(i => as_transcript_line(i)).compact())
+}
+/// An entry in the form that a path has it in.
+fn item_from(entry: Json): Json = { entry_id: entry.get("id"), message: entry.get("message"), origin: entry.get("origin") }
+fn lines_of_turn(session: String, turn: String?, until: Int): TranscriptLine[] throws NoLines | MemoryError {
+  const id = turn ?> { Some(t) => t, None => throw NoLines { why: "no_span" } }
+  const path = read_path(path_asks(session, None, None), 30, until, Some(id))
+  if path.cut { throw NoLines { why: "too_long" } }
+  return turn_in(path.items, id) ?> { Some(l) => l, None => throw NoLines { why: "turn_not_found" } }
+}
+/// The request right before the first entry of the turn, and then every line up to its last one. None: the turn is not there.
+fn turn_in(items: Json[], turn: String): TranscriptLine[]? {
+  const first = items.find_index(i => origin_text(i, "turn_id") == Some(turn))?
+  const last = items.len() - 1 - items.reverse().find_index(i => origin_text(i, "turn_id") == Some(turn)).or(0)
+  // A block of memories keeps the request that it follows. A reply, also one without text, ends it.
+  const before = items.take(first).reverse().find(i => as_transcript_line(i).is_some() || role_of(i) == "assistant")
+  const request = before.then(i => as_transcript_line(i)).filter(l => l.role == "user")
+  return Some([request].compact().concat(items.slice(first, last + 1).map(i => as_transcript_line(i)).compact()))
+}
+
+test "the lines of a turn" {
+  const items = [item_of("1", "user", None), stamped_reply("2", "a", "main"), item_of("3", "user", None), stamped_reply("4", "b", "main"), item_of("5", "user", None), stamped_reply("6", "b", "main"), item_of("7", "user", None)]
+  expect turn_in(items, "b")?.map(l => l.text) == ["text 3", "text 4", "text 5", "text 6"]
+  expect turn_in(items, "c") == None
+  expect source_lines(no_source()) throws NoLines
+}

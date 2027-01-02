@@ -1,0 +1,4 @@
+// How a wait for an answer over a socket passes. The tests over real sockets have one of their own, as time in a test does
+// not wait for the system.
+
+fn pause(ms: Int) { sleep(ms) }

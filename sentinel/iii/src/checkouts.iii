@@ -1,0 +1,43 @@
+// Which commit a mapped checkout is on: the version of a worker that says none, or always the same.
+
+enum Missing { NoPrograms { program: String } says "this build can't run `${program}` yet" }
+/// Stands for running `git -C <path> rev-parse --short <revision>` for at most 5 seconds: its answer, or None when it fails.
+/// The language has no programs yet. See gaps/sentinel.md.
+fn rev_parse(path: String, revision: String): String? throws Missing { throw NoPrograms { program: "git -C ${path} rev-parse --short ${revision}" } }
+
+resource Told = memory<Bool>() aside
+fn commit_of(path: String, revision: String): String? = rev_parse(path, revision) ?> {
+  Ok(commit) => commit.map(c => c.trim()).filter(c => c != "").map(c => "git:${c}")
+  Err(e) => {
+    if Told.get("git") == None { Told.set("git", true); log.warn("no commit of a checkout is known, so a worker without a version of its own has none", { error: e.message }) }
+    None
+  }
+}
+fn head_commit(path: String): String? = commit_of(path, "HEAD")
+
+type Start = { since: Int, commit: String }
+/// Starts of one worker that are kept: a failure is read soon after it happened.
+const KEPT_STARTS = 16
+resource Starts = memory<Start[]>() aside
+/// The commit of the code that failed then: the one that the checkout was on when the worker connected. What is committed later runs
+/// once it starts again.
+fn running_commit(c: Config, worker: String, connected: Int?, at_ms: Int): String? {
+  const path = project_of(c, worker).map(p => p.path)?
+  const key = "${path}\u{1F}${worker}"
+  connected ?> {
+    Some(since) if !Starts.get(key).or([]).any(s => s.since == since) => {
+      // Without a log of its moves the commit of the first failure is the closest.
+      const commit = commit_of(path, "HEAD@{${since / 1000}}") ?> { Some(c) => c, None => head_commit(path)? }
+      const all = Starts.get(key).or([]).concat([{ since, commit }]).sorted_by(s => s.since)
+      Starts.set(key, all.skip(max(all.len() - KEPT_STARTS, 0)))
+    }
+    _ => {}
+  }
+  const starts = Starts.get(key).or([])
+  // It may have failed before the worker started again, or be gone.
+  const known = starts.filter(s => s.since <= at_ms).last() ?> { Some(s) => Some(s), None => starts.first() }
+  return known ?> { Some(s) => Some(s.commit), None => head_commit(path) }
+}
+/// Whether the folder of a project is on this machine now.
+resource Disk = folder("/") read
+fn is_folder(path: String): Bool = Disk.at(path.replace_match(r"^/+", m => "")).info() ?> { Ok(i) => i.map(i => i.kind == Folder).or(false), Err(_) => false }

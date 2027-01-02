@@ -1,0 +1,271 @@
+{
+ "title": "InvestigationOutputV1",
+ "description": "The only shape the investigating LLM may return; an empty list is a valid answer.",
+ "type": "object",
+ "required": [
+  "suggestions"
+ ],
+ "properties": {
+  "signal_assessments": {
+   "description": "The analyst's reading of each deterministic signal. It explains a signal; it never removes one.",
+   "default": [],
+   "type": "array",
+   "items": {
+    "additionalProperties": false,
+    "properties": {
+     "explanation": {
+      "type": "string"
+     },
+     "fingerprint": {
+      "description": "The `fingerprint` of a diagnostic in the evidence.",
+      "type": "string"
+     },
+     "verdict": {
+      "enum": [
+       "likely_expected",
+       "worth_changing",
+       "unclear"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "explanation",
+     "fingerprint",
+     "verdict"
+    ],
+    "type": "object"
+   }
+  },
+  "suggestions": {
+   "type": "array",
+   "items": {
+    "additionalProperties": false,
+    "properties": {
+     "check": {
+      "additionalProperties": false,
+      "description": "How to reproduce the behavior at the step where it happened, and the proposed change as edits of what the model saw there.",
+      "properties": {
+       "change": {
+        "default": [],
+        "description": "The proposed change as edits of what the model saw before that step; empty when it cannot be expressed as text.",
+        "items": {
+         "additionalProperties": false,
+         "description": "One edit of what the model saw. `target` is an entry id of the conversation before the decision point, or `system_prompt`. An edit either replaces `find` with `replace` in the target's text or removes the entry.",
+         "properties": {
+          "find": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "remove": {
+           "type": "boolean"
+          },
+          "replace": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "target": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "target"
+         ],
+         "type": "object"
+        },
+        "type": "array"
+       },
+       "decision_point": {
+        "description": "The assistant entry where the behavior happened (`…_<step>_assistant`), one of the suggestion's `evidence` entries.",
+        "type": "string"
+       },
+       "signal": {
+        "additionalProperties": false,
+        "description": "How to recognize the behavior in one reply: exactly one of a rule computed in code or a yes/no question Jev answers about the reply.",
+        "properties": {
+         "question": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "rule": {
+          "anyOf": [
+           {
+            "oneOf": [
+             {
+              "description": "The reply asks `engine::functions::info` only for contracts an earlier result in the context already supplied.",
+              "enum": [
+               "contract_rediscovery"
+              ],
+              "type": "string"
+             },
+             {
+              "description": "The reply repeats the last call that failed: same target, equal payload.",
+              "enum": [
+               "repeated_error_call"
+              ],
+              "type": "string"
+             }
+            ]
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        },
+        "type": "object"
+       }
+      },
+      "required": [
+       "decision_point",
+       "signal"
+      ],
+      "type": [
+       "object",
+       "null"
+      ]
+     },
+     "code_refs": {
+      "default": [],
+      "description": "Code the suggestion rests on, as read in the code directory; only with code access. At most 8; each is checked against the directory.",
+      "items": {
+       "additionalProperties": false,
+       "description": "Lines of one file of the code directory.",
+       "properties": {
+        "line_from": {
+         "description": "First line, 1-based and inclusive.",
+         "format": "uint32",
+         "minimum": 0.0,
+         "type": "integer"
+        },
+        "line_to": {
+         "description": "Last line, inclusive; at most the file's line count.",
+         "format": "uint32",
+         "minimum": 0.0,
+         "type": "integer"
+        },
+        "path": {
+         "description": "Relative to the code directory, e.g. `harness/src/registry.rs` or `context-manager/src/prune.rs`; never absolute and never with `..`.",
+         "type": "string"
+        }
+       },
+       "required": [
+        "line_from",
+        "line_to",
+        "path"
+       ],
+       "type": "object"
+      },
+      "maxItems": 8,
+      "type": "array"
+     },
+     "evidence": {
+      "items": {
+       "additionalProperties": false,
+       "description": "A transcript entry, addressed the way `session::messages` returns it.",
+       "properties": {
+        "entry_id": {
+         "type": "string"
+        },
+        "session_id": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "entry_id",
+        "session_id"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "expected_effect": {
+      "type": "string"
+     },
+     "harness_component": {
+      "type": "string"
+     },
+     "hypothesis": {
+      "type": "string"
+     },
+     "limitations": {
+      "type": "string"
+     },
+     "observation": {
+      "type": "string"
+     },
+     "proposed_change": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "validation": {
+      "additionalProperties": false,
+      "description": "The E2E plan a suggestion must carry. A reviewer can run it without the LLM that wrote it.",
+      "properties": {
+       "expectation": {
+        "type": "string"
+       },
+       "invariants": {
+        "description": "Task-correctness invariants checked by an independent evaluator.",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "non_regression_controls": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "primary_metric": {
+        "description": "The effort metric compared between baseline and candidate.",
+        "type": "string"
+       },
+       "reproduction": {
+        "type": "string"
+       },
+       "scenario_id": {
+        "description": "An existing harness-e2e scenario, or null when a new case is needed.",
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "expectation",
+       "invariants",
+       "non_regression_controls",
+       "primary_metric",
+       "reproduction"
+      ],
+      "type": "object"
+     }
+    },
+    "required": [
+     "evidence",
+     "expected_effect",
+     "harness_component",
+     "hypothesis",
+     "limitations",
+     "observation",
+     "proposed_change",
+     "title",
+     "validation"
+    ],
+    "type": "object"
+   },
+   "maxItems": 3
+  }
+ },
+ "additionalProperties": false
+}

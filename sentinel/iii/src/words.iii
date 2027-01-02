@@ -1,0 +1,38 @@
+// Small things about text that several files need.
+
+/// The character that begins here; nothing at the end.
+fn char_at(t: String, i: Int): String {
+  if i >= t.len() || i < 0 { return "" }
+  const b = t.byte(i)
+  return t.slice(i, i + if b < 192 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 })
+}
+/// Where the character begins that ends here.
+fn char_start(t: String, end: Int): Int {
+  let at = end - 1
+  while at > 0 && t.byte(at) >= 128 && t.byte(at) < 192 { at = at - 1 }
+  return max(at, 0)
+}
+fn byte_is(t: String, i: Int, b: Int): Bool = i >= 0 && i < t.len() && t.byte(i) == b
+fn rest(t: String, from: Int): String = t.slice(min(from, t.len()), t.len())
+fn is_blank(c: String): Bool = c == " " || c == "\t" || c == "\n" || c == "\r" || c.matches(r"^\s$")
+fn is_digit(c: String): Bool = c != "" && c.len() == 1 && c.byte(0) >= 48 && c.byte(0) <= 57
+fn is_letter(c: String): Bool = c.matches(r"^\p{L}$")
+fn is_word(c: String): Bool = is_digit(c) || c.matches(r"^[\p{L}\p{N}]$")
+fn has_word(t: String): Bool = t.matches(r"[\p{L}\p{N}]")
+fn same_word(a: String, b: String): Bool = a.len() == b.len() && a.lower() == b.lower()
+/// At most this many characters.
+fn first_chars(t: String, most: Int): String {
+  if t.len() <= most { return t }
+  let at = 0
+  let n = 0
+  while at < t.len() && n < most { at = at + char_at(t, at).len(); n = n + 1 }
+  return t.slice(0, at)
+}
+/// At most this many bytes, and with an ellipsis in them when it was longer.
+fn cap_bytes(t: String, most: Int): String = if t.len() <= most { t } else { t.take(max(most - 3, 0)) + "…" }
+fn filled(t: String?): String? = t.filter(x => x != "")
+fn first_of(a: String?, b: String?): String? = a ?> { Some(_) => a, None => b }
+
+type Field = { key: String, value: Json }
+fn fields_of(j: Json): Field[] = j ?> { Object(all) => all.entries().map(e => Field { key: e.key, value: e.value }), _ => [] }
+fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }

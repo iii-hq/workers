@@ -1,0 +1,86 @@
+// Who holds a tunnel, and until when. A lease is on the disk before anything starts for it.
+
+/// A moment as RFC 3339 writes it.
+type Moment = String where it.matches(r"^\d{4}-\d\d-\d\d[Tt ]\d\d:\d\d:\d\d(\.\d+)?([Zz]|[+-]\d\d:\d\d)$") && it.time() != None
+type Lease = {
+  lease_id: String,
+  consumer_id: String,
+  tunnel_id: String,
+  expires_at: String,
+  /// The PROXY mode the lease was granted under; a boot with another mode drops it.
+  proxy_protocol: String?,
+}
+enum TunnelError {
+  /// The Rust worker has this code for each of its errors.
+  NoLease "invocation_failed" { why: String } says "handler error: ${why}"
+}
+fn no(why: String): TunnelError = NoLease { why: "invalid request: ${why}" }
+
+resource Leases = memory<Lease[]>() aside
+/// When the leases could not be written, nothing is open any more, and only another start helps.
+resource Broken = memory<Bool>() aside
+
+fn leases(): Lease[] = Leases.get("").or([])
+fn ends_at(l: Lease): Int = l.expires_at.time().or(0)
+/// Without a fraction when there is none, as the leases of before have it.
+fn moment(ms: Int): String = if ms.mod(1000) == 0 { ms.iso().replace(".000Z", "Z") } else { ms.iso() }
+
+fn load_leases() throws Unfit {
+  Data.make_folder() ?> { Ok(_) => {}, Err(e) => throw Unfit { why: "lease persistence: ${e.message}" } }
+  const f = state_file(in_force().state_path)
+  const text = f.read_text() ?> { Ok(t) => t, Err(NoFile { path: _ }) => "[]", Err(e) => throw Unfit { why: "lease persistence: ${e.message}" } }
+  const all: Lease[] = json_in(text).filter(j => j.misread<Lease[]>() == None).then(j => j.read<Lease[]>()) ?> { Some(l) => l, None => throw Unfit { why: "invalid persisted leases" } }
+  const wrong = all.any(l => !is_id(l.consumer_id) || !targets_of(in_force()).has(l.tunnel_id) || !l.lease_id.matches("^[0-9a-fA-F-]{32,36}$") || l.expires_at.time() == None)
+  if wrong || all.len() > in_force().max_leases || all.map(l => "${l.consumer_id}\n${l.tunnel_id}").unique().len() < all.len() || all.map(l => l.lease_id).unique().len() < all.len() {
+    throw Unfit { why: "invalid request: persisted lease identities or targets are invalid" }
+  }
+  const now_ = now()
+  keep_leases(all.filter(l => ends_at(l) > now_ && l.proxy_protocol == mode_of(l.tunnel_id))) ?> { Ok(_) => {}, Err(e) => throw Unfit { why: e.message } }
+}
+/// On the disk first. What fails there changes nothing here.
+fn keep_leases(all: Lease[]) throws TunnelError {
+  const j: Json = all
+  state_file(in_force().state_path).write_text(j.text(), mode: 384) ?> { Ok(_) => {}, Err(e) => throw NoLease { why: "lease persistence: ${e.message}" } }
+  Leases.set("", all)
+}
+fn take_lease(consumer: String, tunnel: String, expires_at: String): String throws TunnelError {
+  if Broken.get("") != None { throw no("state persistence failed; restart required") }
+  if !is_id(consumer) || !targets_of(in_force()).has(tunnel) { throw no("invalid consumer_id or unauthorized tunnel_id") }
+  const until = expires_at.time().or(0)
+  const left = until - now()
+  if left <= 0 || left > in_force().max_lease_seconds * 1000 { throw no("expires_at must be in the future within max_lease_seconds") }
+  const all = leases()
+  all.find(l => l.consumer_id == consumer && l.tunnel_id == tunnel) ?> {
+    Some(l) => {
+      // Never sooner than somebody else was promised.
+      keep_leases(all.map(x => if x.lease_id == l.lease_id { Lease { ..x, expires_at: moment(max(ends_at(x), until)) } } else { x }))?
+      return l.lease_id
+    }
+    None => {}
+  }
+  if all.len() >= in_force().max_leases { throw no("lease limit reached") }
+  const lease_id = uuid()
+  keep_leases(all.concat([{ lease_id, consumer_id: consumer, tunnel_id: tunnel, expires_at: moment(until), proxy_protocol: mode_of(tunnel) }]))?
+  return lease_id
+}
+fn give_lease(id: String): Bool throws TunnelError {
+  const left = leases().filter(l => l.lease_id != id)
+  if left.len() == leases().len() { return false }
+  keep_leases(left)?
+  return true
+}
+/// Ends what is over. When that can not be written, a start would bring it back, so then everything ends.
+fn expire() {
+  const now_ = now()
+  const left = leases().filter(l => ends_at(l) > now_)
+  if left.len() == leases().len() { return }
+  keep_leases(left) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      log.error("expiry persistence failed; closing all tunnels", { error: e.message })
+      Leases.set("", left)
+      Broken.set("", true)
+      for id in Tunnels.keys() { end_session(id); change(id, t => Tunnel { ..t, retry_at: None }); tell(id, Failed, Some("lease persistence failed; restart required")) }
+    }
+  }
+}

@@ -1,0 +1,165 @@
+// Each note next to the conversation it came from: a note that the conversation contradicts is replaced through
+// `memory::correct`, and the old one stays as history. Memory reads and redacts the conversation. A correction is written only
+// when its quote stands in a line of the user or the assistant, and every number of the new text in those lines or the note.
+// The reason that is kept is made here from the quote, so no free text of a model gets into the record.
+const VERIFY_SYSTEM = "You check one NOTE from a user's long-term memory against the conversation it was taken from. Reply ONLY with a JSON object (no prose, no code fences), one of:\n{\"verdict\": \"supported\"}\n{\"verdict\": \"contradicted\", \"quote\": \"<text copied from one line>\", \"corrected\": \"<the note rewritten>\"}\n\nRules:\n1. Answer contradicted ONLY when a user or assistant line states something that conflicts with the note. Silence is not a contradiction: a note the transcript does not mention, or covers only in part, is supported.\n2. Each transcript line is `role [date]: text`. The bracket is the date the line was sent; it is not part of the line.\n3. quote: copy it verbatim from the text of ONE user or assistant line, after the `role [date]:` prefix: the words that conflict with the note. A notice line is context, never a quote.\n4. corrected: the note rewritten to agree with the transcript. Change only what the transcript contradicts and keep the rest as written. Use only numbers that appear in the message text of the lines, never one from a date bracket."
+const GROWTH_MOST = 200
+/// A short quote is found by accident.
+const QUOTE_LEAST = 8
+const QUOTE_MOST = 200
+/// What memory puts between the head and the tail of a cut line.
+const CUT = " … "
+
+/// Two lanes: corrections, notes of agents and inferred ones go first.
+type VerifyCursor = { first: OpenCursor, rest: OpenCursor, .. }
+type Line = { role: String, date: String?, text: String, .. }
+enum NoteVerdict by "verdict" { Supported "supported" { quote: String?, .. }, Contradicted "contradicted" { quote: String, corrected: String, .. } }
+type Fix = { text: String, reason: String }
+
+fn checked_fix(quote: String, corrected: String, note: String, lines: Line[]): Fix throws Objection {
+  const text = corrected.trim()
+  if normal(text) == "" { throw refuse("empty corrected text") }
+  if normal(text) == normal(note) { throw refuse("corrected text unchanged") }
+  if text.char_count() > note.char_count() + GROWTH_MOST { throw refuse("corrected text too long") }
+  // The digits of other scripts would get past the check of the numbers.
+  if text.replace_match("[0-9]", "").matches(r"\p{N}") { throw refuse("corrected text has a non-ASCII numeral") }
+  // A notice is from the system or a bot, and not from the conversation.
+  const evidence = lines.filter(l => l.role == "user" || l.role == "assistant").flat_map(l => whole_parts(l.text))
+  const q = normal(quote)
+  if q.char_count() < QUOTE_LEAST { throw refuse("quote too short") }
+  if !evidence.any(t => " ${normal(t)} ".contains(" ${q} ")) { throw refuse("quote not in a user or assistant line") }
+  // The note has resolved dates that no line has, and a correction may keep them.
+  const known = evidence.concat([note]).flat_map(t => number_words(t))
+  if number_words(text).any(n => !known.contains(n)) { throw refuse("a number is not in the transcript or the note") }
+  return { text, reason: "the source conversation says: \"${q.chars().take(QUOTE_MOST).join("")}\"" }
+}
+/// A long line comes cut at any byte. No quote may go over the cut, and the half word on each side of it does not count.
+fn whole_parts(text: String): String[] {
+  const parts = text.split(CUT)
+  return parts.indexed().map(p => {
+    const from_cut = if p.index > 0 { if p.value.matches(r"\s") { p.value.replace_match(r"^\S*\s", "") } else { "" } } else { p.value }
+    return if p.index < parts.len() - 1 { if from_cut.matches(r"\s") { from_cut.replace_match(r"\s\S*$", "") } else { "" } } else { from_cut }
+  })
+}
+/// "1,500", "10:30" and "-5" are one number each, so none of them vouches for a part of it or for another sign.
+fn number_words(text: String): String[] = normal(text).split(" ").filter(t => t.matches("[0-9]"))
+
+fn goes_first(r: Row): Bool = in_source(r, "correction_reason").is_some() || is_agent_note(r) || r.confidence == "inferred"
+/// Why a note cannot be checked, without any call. One that was said again has later evidence than its conversation.
+fn not_checkable(r: Row): String? {
+  if r.corroboration > 0 { return Some("reinforced") }
+  const has_span = in_source(r, "first_entry_id").is_some() && in_source(r, "entry_id").is_some()
+  return if in_source(r, "session_id") == None || !has_span && in_source(r, "turn_id") == None { Some("no recorded span") } else { None }
+}
+
+enum NoteEnd {
+  /// Judged, refused or passed over. `read`: a reply of the judge was read.
+  Passed { read: Bool }
+  NotRead
+  StopNotes { why: String }
+}
+type Checking = {
+  first: Cursor, rest: Cursor, skips: Map<String, Int>, checked: Int,
+  /// Once a reply was read, a note whose reply was not is passed over. Until then the cursor stays before the first such note,
+  /// and a second one ends the tier.
+  read: Bool, unread: String?,
+  /// The lane that waits like that, and the last note of it that was looked at since.
+  held_first: Bool?, held_at: Cursor,
+  /// Notes were passed over since the last save.
+  unsaved: Bool,
+}
+fn move_lane(mut c: Checking, first: Bool, to: Cursor) { if first { c.first = to } else { c.rest = to } }
+
+fn check_notes(mut w: Work, most: Int) {
+  const rows = live_rows(mut w) ?> { Some(r) => r, None => { return } }
+  const found = state_get("verify_cursor:${w.bank}") ?> { Ok(v) => v, Err(e) => { w.notes.push("verify tier skipped: cursor unreadable: ${e.message}"); return } }
+  const from = found ?> {
+    Some(j) => j.read<VerifyCursor>() ?> { Some(c) => c, None => { w.notes.push("verify tier skipped: cursor undecodable: ${j.misread<VerifyCursor>().or("it does not fit")}"); return } }
+    None => VerifyCursor { first: { updated_at: 0, id: "" }, rest: { updated_at: 0, id: "" } }
+  }
+  let c = Checking { first: cursor_of(from.first), rest: cursor_of(from.rest), skips: map(), checked: 0, read: false, unread: None, held_first: None, held_at: at_start(), unsaved: false }
+  for first in [true, false] {
+    const lane = pending(rows.filter(r => !r.pinned && goes_first(r) == first), if first { c.first } else { c.rest })
+    if !check_lane(mut w, mut c, lane, first, most) { break }
+  }
+  if c.unsaved { save_checking(mut w, c) }
+  if !c.read { c.unread ?> { Some(id) => w.notes.push("verify tier stopped: no judge reply parsed; cursor held before `${id}`"), None => {} } }
+  w.verify_skipped += c.skips.values().sum()
+  tally_note("verify: skipped", c.skips) ?> { Some(n) => w.notes.push(n), None => {} }
+}
+fn save_checking(mut w: Work, c: Checking): Bool {
+  const at: Json = { first: c.first, rest: c.rest }
+  return state_set("verify_cursor:${w.bank}", at) ?> { Ok(_) => true, Err(e) => { w.notes.push("verify cursor not saved: ${e.message}"); return false } }
+}
+/// False when the tier ends.
+fn check_lane(mut w: Work, mut c: Checking, lane: Row[], first: Bool, most: Int): Bool {
+  for r in lane {
+    const why = not_checkable(r)
+    if why.is_some() {
+      count_one(mut c.skips, why.or(""))
+      if c.held_first == Some(first) { c.held_at = cursor_at(r) } else { move_lane(mut c, first, cursor_at(r)); c.unsaved = true }
+      continue
+    }
+    if c.checked == most { return false }
+    if w.budget == 0 { w.notes.push("verify tier deferred: per-run supersede cap reached"); return false }
+    if out_of_calls(w) { w.notes.push("verify tier deferred: per-run LLM call cap reached"); return false }
+    c.checked += 1
+    check_note(mut w, mut c.skips, r) ?> {
+      // From inside an agent's turn: as an error it keeps the pass due for the scheduled one.
+      StopNotes { why } => { if why.contains(FORBIDDEN) { w.errors.push(why) } else { w.notes.push(why) }; return false }
+      NotRead => {
+        if c.read { w.verify_rejected += 1 } else {
+          if c.unread.is_some() { return false }
+          c.unread = Some(r.id)
+          c.held_first = Some(first)
+          c.held_at = cursor_at(r)
+          continue
+        }
+      }
+      Passed { read } => {
+        if read && !c.read {
+          c.read = true
+          c.held_first ?> { Some(f) => { move_lane(mut c, f, c.held_at); c.held_first = None; w.verify_rejected += 1 }, None => {} }
+        }
+      }
+    }
+    if c.held_first == Some(first) { c.held_at = cursor_at(r); continue }
+    move_lane(mut c, first, cursor_at(r))
+    c.unsaved = false
+    // For each note, so that a crash does not pay for its call twice.
+    if !save_checking(mut w, c) { return false }
+  }
+  return true
+}
+fn check_note(mut w: Work, mut skips: Map<String, Int>, r: Row): NoteEnd {
+  const reply = ask("memory::transcript", { bank: w.bank, id: r.id }) ?> { Ok(v) => v, Err(e) => { return StopNotes { why: if e.message.starts_with("memory::transcript: remote error (function_not_found)") { "verify tier skipped: memory worker lacks memory::transcript — upgrade memory" } else { "verify tier stopped: ${e.message}" } } } }
+  const missing = reply.get("missing").then(m => m.string())
+  if missing.is_some() { count_one(mut skips, missing.or("")); return Passed { read: false } }
+  const lines = reply.get("lines").then(l => l.read<Line[]>()) ?> { Some(l) => l, None => { return StopNotes { why: "verify tier stopped: memory::transcript: the lines do not read" } } }
+  const text = hear(mut w, VERIFY_SYSTEM, note_question(r.text, lines), 1024) ?> { Reply { text } => text, Down { why } => { return StopNotes { why: "verify tier stopped: ${why}" } }, Odd => { return NotRead } }
+  const said = verdict_in(text) ?> { Some(v) => v, None => { return NotRead } }
+  const c = said ?> { Supported => { w.verified += 1; return Passed { read: true } }, Contradicted { quote, corrected } => { quote, corrected } }
+  const fix = checked_fix(c.quote, c.corrected, r.text, lines) ?> { Ok(f) => f, Err(e) => { log.debug("verify correction refused", { bank: w.bank, id: r.id, why: e.message }); w.verify_rejected += 1; return Passed { read: true } } }
+  const done = ask("memory::correct", { bank: w.bank, id: r.id, text: fix.text, reason: fix.reason, expected_memory: r.seen }) ?> { Ok(v) => v, Err(e) => { return StopNotes { why: "verify tier stopped: ${e.message}" } } }
+  if done.get("corrected") == Some(true) { w.corrected += 1; w.budget -= 1 } else { count_one(mut skips, done.get("skipped").then(s => s.string()).or("not corrected")) }
+  return Passed { read: true }
+}
+fn note_question(note: String, lines: Line[]): String = "<note>${note}</note>\n<transcript>\n${lines.map(l => "${l.role} [${l.date.or("")}]: ${l.text}\n").join("")}</transcript>"
+/// Garbage and a verdict that nobody knows never pass for "supported".
+fn verdict_in(text: String): NoteVerdict? = object_in(text) ?> { Ok(j) => j.read<NoteVerdict>(), Err(_) => None }
+
+fn fix_says(quote: String, corrected: String, note: String, lines: Line[]): String {
+  return checked_fix(quote, corrected, note, lines) ?> { Ok(f) => f.reason, Err(e) => e.message }
+}
+test "a correction has to stand in the conversation" {
+  const lines: Line[] = [{ role: "user", date: Some("2026-10-14"), text: "The deploy runs at 10:30, not on Friday" }, { role: "notice", date: None, text: "Build 77 is done by now" }]
+  const note = "The deploy runs on Friday 2026-10-15"
+  expect fix_says("deploy runs at 10:30", "The deploy runs at 10:30", note, lines) == "the source conversation says: \"deploy runs at 10:30\""
+  expect fix_says("deploy runs at 10:30", "The deploy runs at 10", note, lines) == "a number is not in the transcript or the note"
+  expect fix_says("Build 77 is done", "Build is done", note, lines) == "quote not in a user or assistant line"
+  expect fix_says("deploy", "Other", note, lines) == "quote too short"
+  expect fix_says("x", "the deploy runs on friday 2026-10-15!", note, lines) == "corrected text unchanged"
+  expect fix_says("x", "at ٣", note, lines) == "corrected text has a non-ASCII numeral"
+  expect whole_parts("one two thr … ee four") == ["one two", "four"]
+  expect verdict_in("{\"verdict\": \"contradicted\"}") == None && verdict_in("{\"verdict\": \"maybe\"}") == None
+}

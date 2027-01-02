@@ -1,0 +1,53 @@
+// What the sessions of nodes do and use, as the harness says now.
+
+const LIVE_MS = 5000
+type Target = { uid: String, session_id: String, running: Bool }
+/// What could be read about one session; what could not is missing.
+type Live = { model: String?, last_generate_at: Int?, usage: Json?, harness_status: String?, observing: Bool? }
+
+fn ask_live(function_id: String, args: Json): Json? = call(function_id, args) with { timeout: LIVE_MS } ?> { Ok(v) => Some(v), Err(e) => None }
+fn live_of(t: Target): Live {
+  const metrics = ask_live("harness::metrics", { session_id: t.session_id, subtree: true, omit_traces: true })
+  const status = if t.running { ask_live("harness::status", { session_id: t.session_id }) } else { None }
+  const read = metrics.map(m => measured(m, t.session_id)).or({})
+  return status ?> { Some(s) => Live { ..read, harness_status: s.text_at("status"), observing: observing_flag(s) }, None => read }
+}
+/// None when the harness says nothing about it. An older one has another name for it.
+fn observing_flag(status: Json): Bool? = if status.get("observing").then(o => o.bool()) == None && status.get("expects_wake").then(o => o.bool()) == None { None } else { Some(status.is_observing()) }
+/// The model is the one of the node's own session, and the last request the last one anywhere below it.
+fn measured(metrics: Json, session_id: String): Live {
+  const rows = metrics.get("by_session").map(r => r.items()).or([])
+  const own = rows.find(r => r.text_at("session_id") == Some(session_id)).then(r => r.get("context")).then(c => c.text_at("model"))
+  const last = rows.map(r => r.get("context").then(c => c.get("timestamp")).then(t => t.int())).compact().max()
+  const totals: Json? = metrics.get("totals") ?> {
+    Some(Object(all)) => Some(all.filter((name, v) => name != "by_model")).map(x => x.with_complete(metrics))
+    _ => None
+  }
+  return Live { model: own, last_generate_at: last, usage: totals }
+}
+fn with_complete(totals: Map<String, Json>, metrics: Json): Json {
+  const all: Json = totals
+  return all.and("complete", metrics.get("complete").or(null))
+}
+fn live_all(targets: Target[]): Map<String, Live> {
+  let found: Map<String, Live> = map()
+  for some in targets.chunks(16) {
+    for z in some.zip(some.map(t => live_of(t))) { found.set(z.left.uid, z.right) }
+  }
+  return found
+}
+fn attempt_usage(l: Live?): Usage = l.then(x => x.usage).map(u => usage_in(u)).or(no_usage())
+
+/// Adds what attempts have used that are over. One that can't be read leaves the total incomplete.
+fn add_usage(mut r: Run, ended: Target[]): Unit {
+  if ended.is_empty() { return }
+  const live = live_all(ended)
+  for t in ended { r.usage = r.usage.plus(attempt_usage(live.get(t.uid))) }
+}
+/// Goes before each writing of the record: each attempt that ended since the last one adds its usage and gets its time, so that
+/// one writing has both, and it counts once.
+fn settle_ended(mut r: Run, at: Int): Unit {
+  const ended = r.nodes.entries().filter(e => e.value.state.has_ended() && e.value.finished_at == None)
+  r.add_usage(ended.filter(e => e.value.was_sent()).map(e => e.value.session_id.map(s => Target { uid: e.key, session_id: s, running: false })).compact())
+  for e in ended { r.change(e.key, c => Checkpoint { ..c, finished_at: at }) }
+}

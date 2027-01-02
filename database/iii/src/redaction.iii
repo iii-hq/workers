@@ -1,0 +1,102 @@
+// The `"__redacted__"` round trip: a stored password never leaves the worker, and a client that never saw it can still keep it.
+// Not redacted are references and `${VAR}` templates, which name a value, and paths and public certificates.
+
+const SECRET_FIELDS = ["password", "ssh.password", "ssh.passphrase"]
+/// A key, or a path to one. A path is no secret.
+const KEY_FIELDS = ["ssh.private_key", "tls.client_key"]
+
+fn at_path(j: Json, path: String): Json? = if path.contains(".") { j.get(path.before(".")).then(c => c.get(path.after("."))) } else { j.get(path) }
+fn text_in(j: Json, path: String): String = at_path(j, path) ?> { Some(Text(s)) => s, _ => "" }
+fn with_path(j: Json, path: String, value: Json): Json {
+  if !path.contains(".") { return j.and(path, value) }
+  const parent = path.before(".")
+  const none: Json = {}
+  return j.and(parent, j.get(parent).or(none).and(path.after("."), value))
+}
+
+/// A malformed reference and a template with a default (`${VAR:hunter2}`) are values, not names of one.
+fn names_a_value(value: String): Bool {
+  const s = value.trim()
+  return reference_in(s) ?> { Named { key: _ } => true, Malformed => false, Literal => s.matches(r"^\$\{[^}:]*:?\}$") && !s.slice(2, s.len()).contains("\${") }
+}
+/// A long run of base64 that only starts with `/` is a key that was pasted.
+fn looks_like_path(value: String): Bool {
+  const v = value.trim()
+  if v.contains("\n") || v.contains("-----BEGIN") || v.len() > 4096 || !v.matches(r"^(/|~/|\./|\.\./|[\s\S]:[\\/])") { return false }
+  const key_like = v.matches(r"^[A-Za-z0-9+/=.~\\:]*$") && v.len() > 64 && (v.contains("+") || v.ends_with("=") || v.split_match(r"[/\\]").any(s => s.len() > 64))
+  return !key_like
+}
+fn is_literal(path: String, value: String): Bool = value != "" && value != REDACTED && !names_a_value(value) && !(KEY_FIELDS.contains(path) && looks_like_path(value))
+fn is_password_param(p: Pair): Bool = p.key.lower() == "password"
+
+/// Every literal secret of an entry becomes the placeholder.
+fn redacted(entry: Json): Json {
+  let out = entry
+  for path in SECRET_FIELDS.concat(KEY_FIELDS) { if is_literal(path, text_in(out, path)) { out = with_path(out, path, REDACTED) } }
+  const url = text_in(out, "url")
+  return if url_has_password(url) { out.and("url", hidden_url(url)) } else { out }
+}
+fn hidden_url(url: String): String {
+  const a = address_of(url) ?> { Some(a) => a, None => { return redact_url(url) } }
+  const password = a.password.map(p => if names_a_value(plain(p)) { p } else { REDACTED })
+  return text({ ..a, password, query: a.query.map(p => if is_password_param(p) && !names_a_value(p.value) { Pair { key: p.key, value: REDACTED } } else { p }) })
+}
+/// An address that this worker can not take apart may hold one, so it counts as one that does.
+fn url_has_password(url: String): Bool {
+  const a = address_of(url) ?> { Some(a) => a, None => { return url.contains("://") && (url.contains("@") || url.lower().contains("password=")) } }
+  const in_front = a.password.map(p => plain(p)).map(p => p != REDACTED && !names_a_value(p)).or(false)
+  return in_front || a.query.any(p => is_password_param(p) && p.value != REDACTED && !names_a_value(p.value))
+}
+/// The fields of a request that hold a secret itself. A trace would record them.
+fn literal_fields(entry: Json): String[] {
+  const fields = SECRET_FIELDS.concat(KEY_FIELDS).filter(p => is_literal(p, text_in(entry, p)))
+  return if url_has_password(text_in(entry, "url")) { fields.concat(["url"]) } else { fields }
+}
+fn has_redacted(j: Json): Bool throws Never = j ?> {
+  Text(s) => s == REDACTED || s.contains(":${REDACTED}@")
+  List(all) => all.any(x => has_redacted(x))
+  Object(all) => all.values().any(x => has_redacted(x))
+  _ => false
+}
+
+type Restored = { entry: Json, fields: String[] }
+enum Unfit { Wrong { why: String } says "${why}" }
+/// The stored values again wherever the placeholder stands.
+fn restored(entry: Json, stored: Json?): Restored throws Unfit {
+  const kept = stored.or(null)
+  let out = entry
+  let fields: String[] = []
+  for path in SECRET_FIELDS.concat(KEY_FIELDS) {
+    if text_in(out, path) != REDACTED { continue }
+    const value = at_path(kept, path) ?> { Some(Text(s)) if s != REDACTED => s, _ => throw Wrong { why: "`${path}` is \"${REDACTED}\" but there is no stored value to keep; send the value" } }
+    out = with_path(out, path, value)
+    fields.push(path)
+  }
+  if text_in(out, "url").contains(REDACTED) {
+    const a = address_of(text_in(out, "url")) ?> { Some(a) if a.password == Some(REDACTED) => a, _ => throw Wrong { why: "`url` may hold \"${REDACTED}\" only as its password; send the url" } }
+    const password = address_of(text_in(kept, "url")).then(k => k.password).filter(p => p != REDACTED) ?> { Some(p) => p, None => throw Wrong { why: "`url` has the password \"${REDACTED}\" but there is no stored url password to keep; send the password" } }
+    out = out.and("url", text({ ..a, password: Some(password) }))
+    fields.push("url")
+  }
+  if has_redacted(out) { throw Wrong { why: "\"${REDACTED}\" is only accepted in password, passphrase, private_key, client_key and the url's password" } }
+  return { entry: out, fields }
+}
+
+test "what is a secret and what only names one" {
+  expect names_a_value("secret://DB") && names_a_value("\${DB}") && names_a_value("\${DB:}")
+  expect !names_a_value("\${DB:hunter2}") && !names_a_value("secret:// hunter2") && !names_a_value("hunter2")
+  expect looks_like_path("~/.ssh/id_ed25519") && looks_like_path(r"C:\keys\id")
+  expect !looks_like_path("/${"Ab9+".repeat(40)}") && !looks_like_path("id_ed25519")
+}
+test "a round trip keeps what the client never saw" {
+  const stored: Json = { url: "postgres://u:p%40ss@h/db", ssh: { host: "j", user: "u", passphrase: "open", private_key: "~/.ssh/id" } }
+  const shown_to_client = redacted(stored)
+  expect text_in(shown_to_client, "url") == "postgres://u:${REDACTED}@h/db"
+  expect text_in(shown_to_client, "ssh.passphrase") == REDACTED
+  expect text_in(shown_to_client, "ssh.private_key") == "~/.ssh/id"
+  expect literal_fields(stored) == ["ssh.passphrase", "url"]
+  expect literal_fields(shown_to_client) == []
+  const back = restored(shown_to_client, Some(stored)) ?> { Ok(r) => r.entry == stored && r.fields == ["ssh.passphrase", "url"], Err(_) => false }
+  expect back
+  expect restored({ host: REDACTED }, Some(stored)) ?> { Ok(_) => false, Err(_) => true }
+}

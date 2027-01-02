@@ -1,0 +1,185 @@
+// What becomes of one request: its route, the middleware, the target, and the answer.
+
+const BODY_MOST = 16777216
+/// How long what the engine said of an observer counts.
+const TARGET_AGE = 1000
+
+/// An observer as the engine lists it: the function that it calls, and which requests it wants.
+type Target = { function_id: String, namespace: String, filters: Json, at: Int }
+resource Targets = memory<Target>() aside
+/// What the target of a request gave, by the request.
+resource Given = memory<Outcome>() aside
+/// The answer channel of a request, by its connection, so that it ends when the other side goes away.
+resource Reading = memory<Socket>() aside
+/// The requests whose answer comes through the channel already. What their target gives back does not matter any more.
+resource Streaming = memory<Bool>() aside
+
+enum Outcome { Gave { value: Json }, Failed { status: Int, body: Json } }
+/// A request as it came. `body`: None when there was too much of it. `public`: it came to the restricted listener.
+type Inbound = { method: String, path: String, query_params: Map<String, String>, headers: Map<String, String>, json: Json, body: Bytes?, public: Bool, trace: String }
+fn input_of(r: Inbound): Json = { method: r.method, path: r.path, query_params: r.query_params, headers: r.headers, body: r.json }
+
+/// What the engine says of the observer whose route it is. None when it does not deliver to it: its target is not there, or
+/// it was refused.
+fn target_of(id: String): Target? {
+  Targets.get(id) ?> { Some(t) if uptime() - t.at < TARGET_AGE => { return Some(t) }, _ => {} }
+  const all: Json = call("engine::observers::list", { function_id: "http::on-request" }) with { timeout: 5000 } ?> {
+    Ok(v) => v
+    Err(e) => { log.error("the observers of http::on-request can not be read", { code: e.code, error: e.message }); return None }
+  }
+  Targets.delete(id)
+  for o in all.get("observers").or([]).items() {
+    const own = o.get("id").then(i => i.string()).or("")
+    const to = o.get("target").or(null)
+    const function_id = to.get("function_id").then(f => f.string()) ?> { Some(f) => f, None => continue }
+    if o.get("state") == Some("active") && Routes.get(own) != None { Targets.set(own, { function_id, namespace: to.get("namespace").then(n => n.string()).or(""), filters: o.get("filters").or({}), at: uptime() }) }
+  }
+  return Targets.get(id)
+}
+
+/// What a request got before its target ran, or which target it is for.
+enum Way { Answered { value: Json }, To { target: Target, route: Route, params: Map<String, String> } }
+/// The checks in their order: each one answers for those that come after it.
+fn way_of(r: Inbound, until: Int): Way {
+  const found = route_for(r.method, r.path, r.public) ?> { Some(m) => m, None => { return Answered { value: no_route(methods_on(r.path, r.public)) } } }
+  const target = target_of(found.route.id) ?> { Some(t) => t, None => { return Answered { value: no_route([]) } } }
+  if r.body == None { return Answered { value: given(413, error_body("PAYLOAD_TOO_LARGE", "Request body too large", None)) } }
+  if !target.filters.takes({ input: input_of(r) }) { return Answered { value: given(422, { error: { code: "CONDITION_NOT_MET", message: "Request condition not met" }, skipped: true }) } }
+  const asked: Json = { phase: "preHandler", request: { path_params: found.params, query_params: r.query_params, headers: r.headers, method: r.method }, context: {} }
+  for id in global_middleware().concat(found.route.middleware) {
+    // Nobody waits for the answer of one that is late: what comes after it is not started any more.
+    if uptime() >= until { return Answered { value: null } }
+    stopped_by(id, asked, config.default_timeout) ?> { Some(value) => { return Answered { value } }, None => {} }
+  }
+  return To { target, route: found.route, params: found.params }
+}
+fn no_route(allowed: String[]): Json {
+  if allowed.is_empty() { return given(404, error_body("NOT_FOUND", "Not Found", None)) }
+  return { status_code: 405, headers: { allow: allowed.join(", ") }, body: error_body("METHOD_NOT_ALLOWED", "Method Not Allowed", None) }
+}
+
+/// Calls the target. When it gives something the wait for the channel is over, unless an answer comes through it already.
+fn run_target(key: String, to: Target, input: Json, trace: String, within: Int, s: Socket) {
+  const out = call(to.function_id, input) with { namespace: to.namespace, timeout: within, trace } ?> {
+    Ok(value) => Outcome.Gave { value }
+    Err(e) => {
+      const error_id = new_error_id()
+      log.error("http::on-request call failed", { target: to.function_id, error: e.message, error_id })
+      Outcome.Failed { status: 500, body: failure_body(e, error_id) }
+    }
+  }
+  if Streaming.get(key) != Some(false) { return }
+  Given.set(key, out)
+  // Nothing given: it writes to the channel, or did.
+  out ?> { Gave { value } if value == null => {}, _ => { s.c.close() } }
+}
+
+/// An answer on its way: all of it, or how it starts and the channel where the rest comes from.
+enum Reply {
+  Whole { status: Int, headers: Header[], body: Bytes }
+  Parts { status: Int, headers: Header[], first: Bytes?, s: Socket }
+  /// It took too long.
+  Late
+}
+/// Everything up to the first byte of the answer.
+fn reply_to(c: Connection, r: Inbound, until: Int): Reply {
+  const way = way_of(r, until)
+  const to = way ?> { Answered { value } => { return if uptime() >= until { Late } else { whole(value) } }, To { target, route: _, params: _ } => target }
+  const { route, params } = way ?> { To { target: _, route, params } => { route, params }, _ => { return Late } }
+  const body = new_channel() ?> { Ok(b) => b, Err(e) => { return trouble("failed to create request pipe: ${e.message}") } }
+  const out = new_channel() ?> { Ok(b) => b, Err(e) => { return trouble("failed to create response pipe: ${e.message}") } }
+  const s = open_channel(out.reader, "read") ?> { Ok(s) => s, Err(e) => { return trouble("failed to create response pipe: ${e.message}") } }
+  const key = uuid()
+  Reading.set("${c.id}", s)
+  Streaming.set(key, false)
+  fill_channel(body.writer, r.body.or("".bytes())) with { wait: false }
+  const input: Json = { method: r.method, path: route.path, path_params: params, query_params: r.query_params, headers: r.headers, body: r.json, request_body: body.reader, response: out.writer }
+  run_target(key, to, input, r.trace, config.default_timeout, s) with { wait: false }
+  const reply = first_of(key, s, until)
+  Streaming.delete(key)
+  Given.delete(key)
+  reply ?> { Parts { status: _, headers: _, first: _, s: _ } => {}, _ => { s.c.close(); Reading.delete("${c.id}") } }
+  return reply
+}
+fn trouble(why: String): Reply = whole(given(500, error_body("INTERNAL_ERROR", why, None)))
+/// Whatever comes first: a part of an answer through the channel, or what the target gives back.
+fn first_of(key: String, s: Socket, until: Int): Reply {
+  let status = 200
+  let headers: Map<String, String> = map()
+  while true {
+    next_message(s, within: max(until - uptime(), 0)) ?> {
+      Ok(Words { text }) => control(text, mut status, mut headers)
+      Ok(Raw { data }) => { Streaming.set(key, true); return Parts { status, headers: pairs(headers), first: Some(data), s } }
+      Ok(Ended { code: _, why: _ }) => break
+      Ok(_) => {}
+      Err(Quiet) => { return Late }
+      Err(_) => break
+    }
+  }
+  Streaming.set(key, true)
+  return Given.get(key) ?> {
+    Some(Gave { value }) if value != null => whole(value)
+    Some(Failed { status: code, body }) => whole(given(code, body))
+    _ => Parts { status, headers: pairs(headers), first: None, s }
+  }
+}
+fn named(j: Json): Map<String, Json> = j ?> { Object(all) => all, _ => map() }
+fn pairs(all: Map<String, String>): Header[] = all.entries().map(e => Header { name: e.key, value: e.value })
+enum Control by "type" { SetStatus "set_status" { status_code: Int, .. }, SetHeaders "set_headers" { headers: Json, .. } }
+/// A text in the channel says how the answer starts. One that says nothing is left out, and the answer goes on.
+fn control(text: String, mut status: Int, mut headers: Map<String, String>) {
+  const c: Control? = json_in(text).or(null).read()
+  c ?> {
+    Some(SetStatus { status_code }) if status_code >= 100 && status_code <= 599 => { status = status_code }
+    Some(SetHeaders { headers: more }) => { for h in named(more).entries() { h.value.string() ?> { Some(v) => headers.set(h.key, v), None => {} } } }
+    _ => log.warn("Response stream: skipping malformed control message", { msg: text.take(500) })
+  }
+}
+
+/// What a function gave back, as an answer: `{ status_code, headers, body }`, with the headers by name or as lines.
+fn whole(value: Json): Reply {
+  const code = value.get("status_code").then(s => s.int()).filter(s => s >= 100 && s <= 999).or(200)
+  const headers = value.get("headers") ?> {
+    Some(List(lines)) => lines.flat_map(l => line_header(l.string().or("")))
+    Some(Object(all)) => all.entries().flat_map(e => e.value.string() ?> { Some(v) => [Header { name: e.key, value: v }], None => [] })
+    _ => []
+  }
+  const body = value.get("body").or({})
+  const kind = headers.find(h => h.name.lower() == "content-type").map(h => h.value.lower())
+  // No answer starts with 1xx and ends there.
+  const status = if code < 200 { 500 } else { code }
+  if is_bare(status) { return Whole { status, headers, body: "".bytes() } }
+  kind ?> {
+    Some(k) => {
+      const out = body ?> { Text(t) => t, Null => "", other => other.text() }
+      return Whole { status, headers, body: out.bytes() }
+    }
+    None => {}
+  }
+  return Whole { status, headers: headers.concat([{ name: "content-type", value: "application/json" }]), body: body.text().bytes() }
+}
+fn line_header(line: String): Header[] {
+  const p = line.split_once(":") ?> { Some(p) => p, None => { return [] } }
+  const name = p.before.trim()
+  return if name == "" { [] } else { [{ name, value: p.after.trim() }] }
+}
+
+test "what a function gives becomes an answer" {
+  const json = Header { name: "content-type", value: "application/json" }
+  expect whole({ status_code: 201, body: { ok: true } }) == Whole { status: 201, headers: [json], body: "{\"ok\":true}".bytes() }
+  expect whole(null) == Whole { status: 200, headers: [json], body: "{}".bytes() }
+  expect whole({ headers: ["Content-Type: text/xml", "odd", ": x"], body: "<a/>" }) == Whole { status: 200, headers: [{ name: "Content-Type", value: "text/xml" }], body: "<a/>".bytes() }
+  expect whole({ status_code: 204, body: null }) == Whole { status: 204, headers: [], body: "".bytes() }
+  expect whole({ status_code: 70000 }) ?> { Whole { status: 200, headers: _, body: _ } => true, _ => false }
+  expect whole(no_route(["GET", "POST"])) ?> { Whole { status, headers, body: _ } => status == 405 && headers[0].value == "GET, POST", _ => false }
+}
+test "what a target says of its answer" {
+  let status = 200
+  let headers: Map<String, String> = map()
+  control("{\"type\":\"set_status\",\"status_code\":404}", mut status, mut headers)
+  control("{\"type\":\"set_status\",\"status_code\":600}", mut status, mut headers)
+  control("{\"type\":\"set_headers\",\"headers\":{\"a\":\"1\",\"b\":2}}", mut status, mut headers)
+  control("no", mut status, mut headers)
+  expect status == 404
+  expect pairs(headers) == [{ name: "a", value: "1" }]
+}

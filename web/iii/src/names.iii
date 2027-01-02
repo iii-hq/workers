@@ -1,0 +1,113 @@
+// The addresses of a name. The language has no function that looks a name up without dialing it, and each address has to be
+// checked before. So this asks the name server of this machine, over TCP..
+
+/// Where the names of this machine and its name servers are written.
+resource Etc = folder("/etc") read
+/// Where `/etc/resolv.conf` leads on a system with systemd-resolved.
+resource Resolved = folder("/run/systemd/resolve") read
+
+enum NoName { NoName "no_name" { why: String } says "failed to lookup address information: ${why}" }
+const LOOKUP = 5000
+
+fn addresses_of(host: String): Ip[] throws NoName {
+  const name = (if host.ends_with(".") { host.slice(0, host.len() - 1) } else { host }).lower()
+  const here = hosts_in(text_in("hosts"), name)
+  if here.len() > 0 { return here }
+  if name == "localhost" || name.ends_with(".localhost") { return [V4 { n: 0x7f000001 }] }
+  const servers = servers_in(text_in("resolv.conf"))
+  let why = "no name server"
+  for s in servers {
+    asked_both(s, name) ?> {
+      Ok(ips) => { return ips }
+      // Another server would say the same of a name that is not there.
+      Err(NoName { why: w }) => { why = w; if w == NOT_KNOWN { throw NoName { why } } }
+      Err(e) => { why = e.message }
+    }
+  }
+  throw NoName { why }
+}
+const NOT_KNOWN = "Name or service not known"
+fn text_in(name: String): String {
+  return Etc.at(name).read_text() ?> {
+    Ok(t) => t
+    Err(_) => if name == "resolv.conf" { Resolved.at("stub-resolv.conf").read_text() ?> { Ok(t) => t, Err(_) => "" } } else { "" }
+  }
+}
+fn hosts_in(hosts: String, name: String): Ip[] = hosts.lines().map(l => l.before("#").words()).filter(w => w.skip(1).any(n => n.lower() == name)).map(w => ip_of(w[0])).compact().sorted_by(first_four)
+/// IPv4 in front: a machine without IPv6 still gets an address that it can dial.
+fn first_four(ip: Ip): Int = ip ?> { V4 { n } => 0, _ => 1 }
+fn servers_in(conf: String): Ip[] = conf.lines().map(l => l.trim().words()).filter(w => w.len() > 1 && w[0] == "nameserver").map(w => ip_of(w[1].before("%"))).compact()
+
+fn asked_both(server: Ip, name: String): Ip[] throws NoName | NetError {
+  const four = asked(server, name, 1)
+  const six = asked(server, name, 28)
+  if four == None && six == None { throw NoName { why: NOT_KNOWN } }
+  return four.or([]).concat(six.or([]))
+}
+/// What one server says; None when it knows no such name. `kind`: 1 for IPv4, 28 for IPv6.
+fn asked(server: Ip, name: String, kind: Int): Ip[]? throws NoName | NetError {
+  const until = uptime() + LOOKUP
+  using c = PlainMachines.connect(dialed(server, 53), within: LOOKUP) then c.close()
+  const id = random_int(0, 65535)
+  const q = question(id, name, kind)
+  c.write(two(q.len()).concat(q), within: LOOKUP)
+  const size = c.read_exact(2, within: max(until - uptime(), 0))
+  return answer_in(c.read_exact(number(size, 0), within: max(until - uptime(), 0)), id, kind)
+}
+fn two(n: Int): Bytes = (n.text(16).pad_start(4, "0")).from_hex().or("".bytes())
+fn number(b: Bytes, at: Int): Int = b.at(at) * 256 + b.at(at + 1)
+fn question(id: Int, name: String, kind: Int): Bytes throws NoName {
+  const labels = name.split(".")
+  if name.len() > 253 || labels.any(l => l == "" || l.len() > 63) { throw NoName { why: NOT_KNOWN } }
+  const named = joined(labels.map(l => l.len().text(16).pad_start(2, "0").from_hex().or("".bytes()).concat(l.bytes())))
+  return joined([two(id), "01000001000000000000".from_hex().or("".bytes()), named, "00".from_hex().or("".bytes()), two(kind), two(1)])
+}
+fn answer_in(b: Bytes, id: Int, kind: Int): Ip[]? throws NoName {
+  if b.len() < 12 || number(b, 0) != id || b.at(2) < 128 { throw NoName { why: "the name server's answer can not be read" } }
+  const code = b.at(3) & 15
+  if code == 3 { return None }
+  if code != 0 { throw NoName { why: "the name server answers with error ${code}" } }
+  let at = 12
+  for _ in 0..number(b, 4) { at = after_name(b, at) + 4 }
+  let out: Ip[] = []
+  for _ in 0..number(b, 6) {
+    at = after_name(b, at)
+    if at + 10 > b.len() { throw NoName { why: "the name server's answer is cut off" } }
+    const size = number(b, at + 8)
+    const data = at + 10
+    if data + size > b.len() { throw NoName { why: "the name server's answer is cut off" } }
+    if number(b, at) == kind {
+      if kind == 1 && size == 4 { out.push(V4 { n: number(b, data) * 65536 + number(b, data + 2) }) }
+      if kind == 28 && size == 16 { out.push(V6 { groups: [0, 2, 4, 6, 8, 10, 12, 14].map(i => number(b, data + i)) }) }
+    }
+    at = data + size
+  }
+  return Some(out)
+}
+fn after_name(b: Bytes, from: Int): Int throws NoName {
+  let at = from
+  while at < b.len() {
+    const n = b.at(at)
+    if n == 0 { return at + 1 }
+    // The rest of the name stands elsewhere.
+    if n >= 192 { return at + 2 }
+    at += n + 1
+  }
+  throw NoName { why: "the name server's answer is cut off" }
+}
+
+test "what a name server answers" {
+  const head = "002a81800001000200000000"
+  const asked_name = "03777777076578616d706c6503636f6d0000010001"
+  const alias = "c00c00050001000000ff0002c010"
+  const four = "c01000010001000000ff00045db8d822"
+  const b = "${head}${asked_name}${alias}${four}".from_hex().or("".bytes())
+  expect (answer_in(b, 42, 1) ?> { Ok(a) => a.or([]).map(i => ip_text(i)), Err(_) => ["?"] }) == ["93.184.216.34"]
+  expect (answer_in(b, 43, 1) ?> { Ok(_) => "read", Err(e) => e.message }).ends_with("can not be read")
+  expect (answer_in(b.slice(0, b.len() - 2), 42, 1) ?> { Ok(_) => "read", Err(e) => e.message }).ends_with("is cut off")
+  expect (question(42, "www.example.com", 1) ?> { Ok(q) => q.hex(), Err(_) => "?" }) == "002a01000001000000000000${asked_name}"
+}
+test "the files that name machines" {
+  expect hosts_in("# x\n127.0.0.1 localhost a.b\n::1 localhost\n10.0.0.1 A.B # c\n", "a.b").map(i => ip_text(i)) == ["127.0.0.1", "10.0.0.1"]
+  expect servers_in("search x\nnameserver 127.0.0.53\nnameserver fe80::1%eth0\n").map(i => ip_text(i)) == ["127.0.0.53", "fe80::1"]
+}

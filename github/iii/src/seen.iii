@@ -1,0 +1,261 @@
+// The writes that are meant for what somebody read: they stop when the pull request is another one by now.
+
+/// The commit a write is meant for, by its whole id. gh takes an empty one for none and merges whatever is there.
+fn whole_commit(field: String, sha: String): String throws GhError {
+  if !sha.matches(r"\A(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\z") {
+    throw InvalidCommit { message: "`${field}` takes the whole id of a commit, 40 or 64 hexadecimal characters. Nothing was sent." }
+  }
+  return sha.lower()
+}
+/// One field of a pull request, through REST, which costs no points.
+fn of_pull(r: Repo, number: U64, field: String): String throws GhError = printed(["api", path_in(r, "pulls/${number}"), "--jq", field].concat(on_host(r)))
+
+// ── merging
+
+/// Merge method.
+enum MergeMethod { Merge "merge", Squash "squash", Rebase "rebase" }
+
+/// Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged.
+export fn pr_merge as "pr::merge"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Pull request number.
+  number: U64,
+  /// Enable auto-merge: merge automatically once requirements pass.
+  auto: Bool?,
+  /// The branch the caller saw it go into: when it goes into another one by now, the call fails with the code `base_moved` and nothing is merged.
+  base: String?,
+  /// Delete the head branch after merging. Not for a branch with a merge queue, where gh refuses it, and nothing with `auto`.
+  delete_branch: Bool?,
+  /// The newest commit the caller saw, by its whole id: with a newer one the call fails with the code `head_moved` and nothing is merged.
+  head_sha: String?,
+  /// Merge method.
+  method: MergeMethod,
+  ..
+): TextResponse metadata { title: "Merge a pull request" } throws GhError {
+  const args = merge_args(repo, number, method, delete_branch, auto)
+  const r = running("pr::merge", args.concat(opt("--match-head-commit", head_sha)), true)
+  return merge_seen(r.id, args, repo_of(repo), number, head_sha, base) ?> {
+    Ok(v) => { went_well(r, v); v }
+    Err(e) => { went_wrong(r, e.code, e.message); throw e }
+  }
+}
+
+fn merge_args(repo: String, number: U64, method: MergeMethod, delete_branch: Bool?, auto: Bool?): String[] throws GhError =
+  on_one("pr", "merge", number, repo).concat(["--${method}"]).concat(on("--delete-branch", delete_branch)).concat(on("--auto", auto))
+/// GitHub ties a merge to a commit and has nothing like it for the branch, so the worker looks right before: what changes in
+/// between, a moment, still goes in.
+fn merge_seen(id: String, args: String[], r: Repo, number: U64, head_sha: String?, base: String?): TextResponse throws GhError {
+  const commit = head_sha ?> { Some(s) => Some(whole_commit("head_sha", s)), None => None }
+  base ?> {
+    Some(read) => {
+      const now_ = of_pull(r, number, ".base.ref")
+      if now_ != read { throw BaseMoved { message: "${full(r)}#${number} goes into ${now_} now, not into ${read}. Nothing was merged." } }
+    }
+    None => {}
+  }
+  return write_text(id, args.concat(opt("--match-head-commit", commit)))
+}
+
+// ── reviewing
+
+/// Review event.
+enum ReviewEvent { Approve "approve", RequestChanges "request-changes", Comment "comment" }
+
+/// Which file of a diff.
+enum Side { Left "LEFT", Right "RIGHT" }
+
+/// A comment on lines of a pull request's diff.
+type LineComment = {
+  /// Comment body (markdown).
+  body: String,
+  /// Its line, in the new file (or in the old one, with `side: LEFT`). It has to be in the diff.
+  line: U64,
+  /// File the comment is on.
+  path: String,
+  /// `RIGHT` for the new file (default), `LEFT` for the old one.
+  side: Side?,
+  /// First line, for a comment on several.
+  start_line: U64?,
+  ..
+}
+
+/// Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body. commit_sha is the commit that was read: an approval or a request for changes then fails with head_moved when a newer one arrived, and nothing is sent.
+export fn pr_review as "pr::review"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Pull request number.
+  number: U64,
+  /// Review body (gh requires it for request-changes and comment).
+  body: String?,
+  /// Comments on lines of the diff, sent with the review as one.
+  comments: LineComment[]?,
+  /// The commit that was read, by its whole id (default: the newest one). `approve` and `request-changes` fail with the code `head_moved` when a newer one arrived, and nothing is sent. A `comment` stays on this one.
+  commit_sha: String?,
+  /// Review event.
+  event: ReviewEvent,
+  ..
+): TextResponse metadata { title: "Approve, or ask for changes" } throws GhError {
+  const args = on_one("pr", "review", number, repo).concat(["--${event}"]).concat(opt("--body", body))
+  const on_lines = comments.or([])
+  const plain = running("pr::review", args, true)
+  const r = Running { ..plain, about: if on_lines.is_empty() { plain.about } else { "${plain.about} (${on_lines.len()} on lines)" } }
+  const review = Review { repo: repo_of(repo), number, event, body, commit: commit_sha, comments: on_lines }
+  return send_review(r.id, args, review) ?> {
+    Ok(v) => { went_well(r, v); v }
+    Err(e) => { went_wrong(r, e.code, e.message); throw e }
+  }
+}
+
+type Review = { repo: Repo, number: U64, event: ReviewEvent, body: String?, commit: String?, comments: LineComment[] }
+/// `gh pr review` has no commit and no comments on lines: with one of them it is a REST call with a JSON body.
+fn send_review(id: String, args: String[], v: Review): TextResponse throws GhError {
+  if v.comments.is_empty() && v.commit == None { return write_text(id, args) }
+  const sent = review_by_rest(v)
+  forget()
+  return sent ?> { Sent { output } => TextResponse { output }, Refused { why } => throw why }
+}
+enum SentReview { Sent { output: String }, Refused { why: GhError } }
+fn review_by_rest(v: Review): SentReview = post_review(v) ?> { Ok(output) => Sent { output }, Err(e) => Refused { why: failure(e.code, e.message) } }
+/// GitHub takes an approval of an older commit and counts it as one of the pull request: here it stops instead.
+fn post_review(v: Review): String throws GhError {
+  const commit = v.commit ?> { Some(c) => Some(whole_commit("commit_sha", c)), None => None }
+  commit ?> {
+    Some(read) if v.event != ReviewEvent::Comment => {
+      const newest = of_pull(v.repo, v.number, ".head.sha")
+      if newest != read { throw HeadMoved { message: "${full(v.repo)}#${v.number}: the newest commit is ${newest.take(7)}, not ${read}. Nothing was sent." } }
+    }
+    _ => {}
+  }
+  const args = ["api", "-X", "POST", path_in(v.repo, "pulls/${v.number}/reviews"), "--input", "-", "--jq", ".html_url"].concat(on_host(v.repo))
+  return printed(args, Some(review_body(v, commit).text()))
+}
+fn review_body(v: Review, commit: String?): Json {
+  let out: Map<String, Json> = map()
+  out.set("event", v.event ?> { Approve => "APPROVE", RequestChanges => "REQUEST_CHANGES", Comment => "COMMENT" })
+  out.set("comments", v.comments)
+  v.body ?> { Some(b) => { out.set("body", b) }, None => {} }
+  commit ?> { Some(c) => { out.set("commit_id", c) }, None => {} }
+  return out
+}
+
+// ── files that were read
+
+/// Mark a file of a pull request as viewed, or as not viewed, for the signed-in person alone.
+export fn pr_viewed as "pr::viewed"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Pull request number.
+  number: U64,
+  /// The file, as github::pr::files names it.
+  path: String,
+  /// True for viewed, false for not viewed.
+  viewed: Bool,
+  ..
+): TextResponse metadata { title: "Mark a file as read" } throws GhError {
+  const r = repo_of(repo)
+  const call_ = Running { ..running_about("pr::viewed", "#${number} ${path} ${if viewed { "viewed" } else { "not viewed" }}", repo), wrote: true }
+  const done = mark_viewed(r, number, path, viewed) ?> {
+    Ok(v) => v
+    Err(e) => { forget(); went_wrong(call_, e.code, e.message); throw e }
+  }
+  forget()
+  went_well(call_, done)
+  return done
+}
+
+const PULL_ID = "query($owner: String!, $name: String!, $number: Int!) {\n  repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } }\n}"
+fn viewed_mutation(viewed: Bool): String = "mutation($id: ID!, $path: String!) {\n  ${if viewed { "markFileAsViewed" } else { "unmarkFileAsViewed" }}(input: { pullRequestId: $id, path: $path }) { clientMutationId }\n}"
+/// A mutation takes the pull request's node id, which a read gives first. Answers the path it marked.
+fn mark_viewed(r: Repo, number: U64, path: String, viewed: Bool): TextResponse throws GhError {
+  const found = graphql(r.host, PULL_ID, { owner: r.owner, name: r.name, number })
+  const id = text_at(found.data, "repository/pullRequest/id") ?> { Some(i) => i, None => throw NotFound { message: "${full(r)} has no pull request #${number}" } }
+  const done = graphql(r.host, viewed_mutation(viewed), { id, path })
+  return done.problems.first() ?> { Some(p) => throw Forbidden { message: p.message }, None => TextResponse { output: path } }
+}
+
+// ── out of draft
+
+/// `github::pr::ready` response.
+type ReadyResponse = {
+  /// Who was asked for a review.
+  asked: String[],
+  /// Whether it is a draft now.
+  draft: Bool,
+  /// Why nobody was, when asking failed: the pull request is out of draft all the same.
+  not_asked: Problem??,
+  /// True when it was so before this call.
+  unchanged: Bool,
+}
+
+/// Take a pull request out of draft, and ask `reviewers` for a review in the same call; or make it a draft again, with `undo`. One that is out of draft already stays so, and who is named is asked all the same. When asking fails, the pull request is out of draft and `not_asked` says why: call again with the same `reviewers`.
+export fn pr_ready as "pr::ready"(
+  /// Target repository, "owner/name".
+  repo: String,
+  /// Pull request number.
+  number: U64,
+  /// Who to ask for a review once it is out of draft: logins, or `organization/team` for a team of the organization the repository is of.
+  reviewers: String[]?,
+  /// Make it a draft again instead. Nobody is asked then.
+  undo: Bool?,
+  ..
+): ReadyResponse metadata { title: "Take a pull request out of draft" } throws GhError {
+  const r = repo_of(repo)
+  const undoes = undo == Some(true)
+  const asks = reviewers.or([]).map(w => " --add-reviewer ${w}").join("")
+  const call_ = running_about("pr::ready", shortened("pr ready ${number}${if undoes { " --undo" } else { "" }}${asks}", MAX_ARGS), repo)
+  const done = make_ready(r, number, undoes, reviewers.or([])) ?> {
+    Ok(v) => v
+    // Even a failed one may have written something.
+    Err(e) => { forget(); went_wrong(call_, e.code, e.message); throw e }
+  }
+  forget()
+  went_well(call_, done)
+  return done
+}
+
+/// Two writes, of one person: what became of each is said apart, never one error for both.
+fn make_ready(r: Repo, number: U64, undoes: Bool, reviewers: String[]): ReadyResponse throws GhError {
+  reviewers.find(w => !is_reviewer(w)) ?> { Some(who) => throw InvalidReviewer { message: "\"${who}\" is no login and no organization/team. Nothing was sent." }, None => {} }
+  // GitHub takes a team by its own name alone: another organization's would be asked as the one here that is called the same.
+  reviewers.find(w => w.contains("/") && w.before("/").lower() != r.owner.lower()) ?> {
+    Some(who) => throw InvalidReviewer { message: "\"${who}\" is no team of ${r.owner}, whose repository it is. Nothing was sent." }
+    None => {}
+  }
+  if undoes && !reviewers.is_empty() { throw InvalidReviewer { message: "Nobody is asked to review a draft: `undo` goes without `reviewers`. Nothing was sent." } }
+  const account = account_now(r.host)
+  const o = ask(["pr", "ready", "${number}", "-R", full(r)].concat(on("--undo", Some(undoes))), None, signed_as(account))
+  if exit_of(o) != Some(0) { throw classified(o) }
+  const done = ReadyResponse { draft: undoes, unchanged: said_in(o).unchanged.or(false), asked: [], not_asked: Some(None) }
+  if reviewers.is_empty() { return done }
+  return ask_reviewers(r, number, reviewers, account) ?> {
+    Ok(_) => { ..done, asked: reviewers }
+    Err(e) => { ..done, not_asked: Some(Some(problem_of(e.code, e.message))) }
+  }
+}
+fn is_reviewer(who: String): Bool = who.split("/").len() <= 2 && who.split("/").all(p => p.matches(r"\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\z"))
+/// Through REST: `gh pr edit` reads the whole pull request first, with its projects, which takes a scope that nothing here
+/// needs.
+fn ask_reviewers(r: Repo, number: U64, reviewers: String[], account: Account): String throws GhError {
+  // Who signed in meanwhile asked for nothing.
+  if account_now(r.host) != account { throw another_account() }
+  const sides = reviewers.partition(w => w.contains("/"))
+  const body: Json = { reviewers: sides.no, team_reviewers: sides.yes.map(t => t.after("/")) }
+  return printed(["api", "-X", "POST", path_in(r, "pulls/${number}/requested_reviewers"), "--input", "-"].concat(on_host(r)), Some(body.text()), signed_as(account))
+}
+
+test "a commit by its whole id" {
+  expect whole_commit("head_sha", "A".repeat(40)) == "a".repeat(40)
+  for s in ["", "abc1234", "g".repeat(40), "a".repeat(41)] { expect whole_commit("head_sha", s) throws GhError.InvalidCommit }
+}
+test "who can be asked for a review" {
+  for w in ["ana", "acme/core", "a-b_c"] { expect is_reviewer(w) }
+  for w in ["", "a/b/c", "../x", "a b", "/x", "@me"] { expect !is_reviewer(w) }
+}
+test "a review with comments on lines" {
+  const v = Review { repo: { owner: "a", name: "b" }, number: 1, event: RequestChanges, body: None, commit: None, comments: [{ path: "x.rs", line: 3, body: "no", side: Left }] }
+  const b = review_body(v, Some("c1"))
+  expect b.get("event") == Some("REQUEST_CHANGES")
+  expect b.get("body") == None
+  expect b.get("comments")?.at(0)? == { path: "x.rs", line: 3, side: "LEFT", body: "no" }
+}

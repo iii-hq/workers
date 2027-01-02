@@ -1,0 +1,7 @@
+iii: v1
+name: ui-runtime
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [native-ui, iii-app, quickjs, runtime]
+description: Runs workers' native-UI scripts on the engine for the iii app — one sandboxed QuickJS VM per open screen, the same C and the same limits as the app's own VM, its batches streamed back through ui-runtime::on-vm-event.

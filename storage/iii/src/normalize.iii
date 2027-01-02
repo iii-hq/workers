@@ -1,0 +1,65 @@
+// What S3, Google and Cloudflare say of an object, as one kind of event.
+
+type ObjectEvent = { bucket: String, key: String, size: Int, etag: String, content_type: String?, at: String, created: Bool, raw_event_id: String }
+/// The name that callers know, by the name at the provider.
+type Names = Map<String, String>
+enum NoEvent {
+  /// Not about an object that came or went, or about a bucket that nobody configured: it is taken off the queue.
+  Skipped { what: String } says "ignored event: ${what}"
+  Garbled { why: String } says "malformed event: ${why}"
+}
+
+/// Keys come as in the query of a URL: `+` is a space.
+fn decoded_key(raw: String): String = raw.replace("+", " ").url_decode().or(raw)
+fn said_in(j: Json, field: String): String throws NoEvent = j.get(field).then(v => v.string()) ?> { Some(s) => s, None => throw Garbled { why: "missing ${field}" } }
+fn called(names: Names, at_provider: String): String throws NoEvent = names.get(at_provider) ?> { Some(n) => n, None => throw Skipped { what: "unmapped underlying bucket ${at_provider}" } }
+fn inside(j: Json, field: String): Json = j.get(field).or(null)
+
+fn events_of_s3(j: Json, names: Names): ObjectEvent[] throws NoEvent {
+  const records = j.get("Records") ?> { Some(List(all)) => all, _ => throw Garbled { why: "missing Records" } }
+  let out: ObjectEvent[] = []
+  for r in records {
+    const what = said_in(r, "eventName")
+    const created = what.starts_with("ObjectCreated:")
+    if !created && !what.starts_with("ObjectRemoved:") { continue }
+    const s3 = inside(r, "s3")
+    const at_provider = inside(s3, "bucket").get("name").then(n => n.string()) ?> { Some(n) => n, None => throw Garbled { why: "missing bucket name" } }
+    const o = inside(s3, "object")
+    out.push({
+      bucket: called(names, at_provider), key: decoded_key(text_in(o, "key")), size: max(o.get("size").then(n => n.int()).or(0), 0), etag: text_in(o, "eTag"),
+      at: text_in(r, "eventTime").time().map(t => stamp(t)).or(stamp(now())), created, raw_event_id: text_in(inside(r, "responseElements"), "x-amz-request-id"),
+    })
+  }
+  return out
+}
+fn event_of_gcs(j: Json, names: Names): ObjectEvent throws NoEvent {
+  const a = inside(j, "attributes")
+  const what = said_in(a, "eventType")
+  const created = what ?> { "OBJECT_FINALIZE" => true, "OBJECT_DELETE" | "OBJECT_ARCHIVE" => false, other => throw Skipped { what: other } }
+  const d = inside(j, "data")
+  return {
+    bucket: called(names, said_in(a, "bucketId")), key: text_in(a, "objectId"), size: text_in(d, "size").int().or(0), etag: text_in(d, "etag"), content_type: d.get("contentType").then(t => t.string()),
+    at: stamp(now()), created, raw_event_id: text_in(j, "messageId"),
+  }
+}
+fn event_of_r2(j: Json, names: Names): ObjectEvent throws NoEvent {
+  const what = said_in(j, "action")
+  const created = what ?> { "PutObject" | "CompleteMultipartUpload" | "CopyObject" => true, "DeleteObject" | "DeleteObjects" => false, other => throw Skipped { what: other } }
+  const o = inside(j, "object")
+  return { bucket: called(names, said_in(j, "bucket")), key: decoded_key(text_in(o, "key")), size: max(o.get("size").then(n => n.int()).or(0), 0), etag: text_in(o, "eTag"), at: stamp(now()), created, raw_event_id: text_in(j, "messageId") }
+}
+
+test "events of three providers" {
+  let names: Names = map()
+  names.set("under", "app")
+  const s3 = events_of_s3({ Records: [
+    { eventName: "ObjectCreated:Put", eventTime: "2026-05-15T12:34:56.000Z", s3: { bucket: { name: "under" }, object: { key: "a+b%2Fc", size: 5, eTag: "e" } }, responseElements: { "x-amz-request-id": "r" } },
+    { eventName: "s3:TestEvent" },
+  ] }, names)
+  expect s3 == [{ bucket: "app", key: "a b/c", size: 5, etag: "e", at: "2026-05-15T12:34:56Z", created: true, raw_event_id: "r" }]
+  const gcs = event_of_gcs({ messageId: "m", attributes: { eventType: "OBJECT_DELETE", bucketId: "under", objectId: "x+y" }, data: { size: "7", contentType: "text/plain" } }, names)
+  expect !gcs.created && gcs.key == "x+y" && gcs.size == 7 && gcs.content_type == Some("text/plain")
+  const r2 = event_of_r2({ action: "CopyObject", bucket: "under", object: { key: "k", size: 1, eTag: "e" } }, names)
+  expect r2.created && r2.bucket == "app"
+  expect event_of_r2({ action: "PutObject", bucket: "other" }, names) ?> { Ok(_) => false, Err(Skipped { what: _ }) => true, Err(_) => false }
+}

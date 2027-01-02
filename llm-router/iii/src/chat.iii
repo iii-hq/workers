@@ -1,0 +1,453 @@
+// A chat: finds the provider, lets it answer, and passes on what it says while it says it. Whatever happens, who asked gets exactly
+// one last frame. A try that failed before anything of it was passed on is made again, and nobody sees it.
+
+type ChatCall = {
+  request_id: String?,
+  session_id: String?,
+  model: String,
+  provider: String?,
+  system_prompt: String?,
+  system_sections: PromptSection[]?,
+  cache_intent: PromptCacheIntent?,
+  messages: Json,
+  tools: Json?,
+  response_format: Json?,
+  thinking_level: Json?,
+  max_output_tokens: Count?,
+  retry_max: Count?,
+  local_only: Bool,
+  provider_options: Json?,
+}
+type ErrorShape = {
+  code: String,
+  message: String,
+  kind: ErrorKind?,
+  retryable: Bool?,
+  /// Provider/transport diagnostics for logs and expandable UI details. `message` remains the stable, user-facing explanation.
+  detail: String?,
+  /// The provider's structured facts about the error, passed through from the terminal frame's `error_details`, such as an account's usage limit.
+  error_details: ErrorDetails?,
+}
+type ChatResponse = {
+  ok: Bool,
+  provider: String,
+  model: String,
+  stop_reason: StopReason?,
+  usage: Usage?,
+  /// What the attempts the router retried reported, summed: spent, but not part of `usage`, which is the final attempt's alone.
+  retried_usage: Usage?,
+  error: ErrorShape?,
+}
+
+/// Stream a chat completion: route {model, provider?} to a provider, relay assistant frames to writer_ref, and return the terminal response.
+export fn chat(
+  /// The caller's write channel (direction "write"); frames are relayed here.
+  writer_ref: Sink<Json>,
+  request_id: String?,
+  /// Stable conversation identity, forwarded separately from the per-turn request id.
+  session_id: String?,
+  model: String,
+  provider: String?,
+  system_prompt: String?,
+  system_sections: PromptSection[]?,
+  cache_intent: PromptCacheIntent?,
+  messages: Json,
+  tools: Json?,
+  response_format: Json?,
+  thinking_level: Json?,
+  max_output_tokens: Count?,
+  /// Maximum retries after the first provider attempt. Omitted uses the router's configured limit; zero disables retries. Can only reduce that limit.
+  retry_max: Count?,
+  /// Only call a provider whose locality is `local`, and have it refuse an endpoint that is not on this machine when it sends. A router or provider from before this field ignores it.
+  local_only: Bool = false,
+  provider_options: Json?,
+  metadata: Json?,
+  ..
+): ChatResponse metadata { internal: true }
+throws RouterError misread (why) => InvalidRequest { why } {
+  using out = writer_ref then out.close()
+  const c = ChatCall { request_id, session_id, model, provider, system_prompt, system_sections, cache_intent, messages, tools, response_format, thinking_level, max_output_tokens, retry_max, local_only, provider_options }
+  return answered(c, Some(out)).response
+}
+
+/// Non-streaming convenience over router::chat: run the turn on an internal channel and return the final assistant message + usage.
+export fn complete(
+  request_id: String?,
+  /// Stable conversation identity, forwarded separately from the per-turn request id.
+  session_id: String?,
+  model: String,
+  provider: String?,
+  system_prompt: String?,
+  system_sections: PromptSection[]?,
+  cache_intent: PromptCacheIntent?,
+  messages: Json,
+  tools: Json?,
+  response_format: Json?,
+  thinking_level: Json?,
+  max_output_tokens: Count?,
+  /// Maximum retries after the first provider attempt. Omitted uses the router's configured limit; zero disables retries. Can only reduce that limit.
+  retry_max: Count?,
+  /// Only call a provider whose locality is `local`, and have it refuse an endpoint that is not on this machine when it sends. A router or provider from before this field ignores it.
+  local_only: Bool = false,
+  provider_options: Json?,
+  metadata: Json?,
+  ..
+): {
+  message: AssistantMessage,
+  usage: Usage?,
+  /// As on `ChatResponse`: what the retried attempts reported, summed.
+  retried_usage: Usage?,
+  provider: String,
+  model: String,
+} metadata { internal: true }
+throws RouterError misread (why) => InvalidRequest { why } {
+  const c = ChatCall { request_id, session_id, model, provider, system_prompt, system_sections, cache_intent, messages, tools, response_format, thinking_level, max_output_tokens, retry_max, local_only, provider_options }
+  const a = answered(c, None)
+  const r = a.response
+  const m = a.last ?> { Some(m) => m, None => throw StreamIncomplete { why: "The provider ended the response before completion. Try again; if it continues, check the provider worker." } }
+  return { message: m, usage: if m.usage != None { m.usage } else { r.usage }, retried_usage: r.retried_usage, provider: r.provider, model: r.model }
+}
+
+// ── who asked. Without a stream only the last frame counts, and `Answer.last` is that.
+
+type Answer = { response: ChatResponse, last: AssistantMessage? }
+fn tell(out: Sink<Json>?, f: Frame): Bool = out ?> { Some(o) => o.send(f), None => true }
+fn tell_text(out: Sink<Json>?, text: String): Bool = out ?> { Some(o) => o.send_text(text), None => true }
+
+// ── which provider, and whether it may
+
+/// All that the tries of one chat have in common. `bell`: what wakes it. `generation`: of the provider's registration.
+type Job = { call: ChatCall, provider: String, generation: Int, model: Model?, most: Int?, settings: Settings, request: String, bell: String }
+enum Ready {
+  Go(Job)
+  /// `provider`: empty when none was found.
+  No { provider: String, e: Failed }
+}
+fn no(provider: String, code: String, message: String): Ready = No { provider, e: { code: "router/${code}", message } }
+
+fn answered(given: ChatCall, out: Sink<Json>?): Answer throws RouterError {
+  const w = meant(given.provider, given.model)
+  const c = with_prompt({ ..given, provider: w.provider, model: w.model })
+  return ready(c) ?> {
+    Go(job) => tried(job, out)
+    No { provider, e } => {
+      // Who reads the stream is told too, and does not wait for an answer that never comes.
+      tell(out, Broke { error: broken_off(None, c.model, provider, e.message, if e.code == "router/provider_unavailable" { Transient } else { Permanent }, None) })
+      throw coded(e.code, e.message)
+    }
+  }
+}
+fn joined(sections: PromptSection[]): String = sections.map(s => s.text).join("\n\n")
+/// Every provider reads the one text, and only some the parts of it.
+fn with_prompt(c: ChatCall): ChatCall = { ..c, system_prompt: if c.system_prompt != None { c.system_prompt } else { c.system_sections.map(joined) } }
+
+fn ready(c: ChatCall): Ready {
+  if c.system_sections.map(s => Some(joined(s)) != c.system_prompt).or(false) { return no("", "invalid_request", "system_sections joined with \"\\n\\n\" must equal system_prompt") }
+  known_model(c.provider, c.model).then(modality) ?> {
+    Some(m) => { return no("", "invalid_request", "Model \"${c.model}\" is a speech model; call ${if m == SpeechModality.Stt { "router::transcribe" } else { "router::speak" }} instead of chat.") }
+    None => {}
+  }
+  if c.model == "" { return no("", "invalid_request", "Select a model before sending the request.") }
+  const wrong = misshapen(c.messages) ?> { None => refused_media(c.messages), Some(w) => Some(w) }
+  wrong ?> { Some(w) => { return no("", "invalid_request", "The chat history is invalid: ${w}.") }, None => {} }
+
+  const e = current()
+  const p = decide(wish({ provider: c.provider, model: c.model })) ?> { Ok(p) => p, Err(f) => { return No { provider: "", e: { code: f.code, message: f.message } } } }
+  const r = Records.get(p) ?> { Some(r) => r, None => { return no(p, "unknown_provider", "Provider \"${p}\" is not registered. Choose a configured provider and try again.") } }
+  if c.local_only { not_local(p, locality(e, r.declaration)) ?> { Some(why) => { return no(p, "not_local", why) }, None => {} } }
+  // A key that cannot be had is told here, with what to do about it. The provider would only say that it has none.
+  unresolved(e, p) ?> { Some(why) => { return no(p, "not_configured", "Provider \"${p}\" is not configured: ${why}.") }, None => {} }
+  const m = model_of(p, c.model)
+  // A model that nobody knows can have it: the provider decides.
+  if c.response_format != None && m.map(m => !can(m, "structured_output")).or(false) {
+    return no(p, "structured_output_unsupported", "Model \"${c.model}\" does not support structured output. Choose a compatible model or disable structured output.")
+  }
+  const request = c.request_id.or_else(() => uuid())
+  if Flights.get(request) != None { return no(p, "request_in_progress", "This request is already running. Wait for it to finish or stop it before trying again.") }
+  const bell = uuid()
+  Flights.set(request, { bell, aborted: false })
+  return Go({ call: c, provider: p, generation: r.generation, model: m, most: most_tokens(c.max_output_tokens.map(n => int(n)), e, r.declaration, m), settings: e.settings, request, bell })
+}
+
+// ── stopping one
+
+/// A chat that runs. `provider` and `pipe`: who was asked last, and where it writes.
+type Flight = { bell: String, aborted: Bool, provider: String?, pipe: String? }
+resource Flights = memory<Flight>() aside
+fn is_aborted(j: Job): Bool = Flights.get(j.request).map(f => f.aborted).or(true)
+
+/// Abort an in-flight router::chat/complete by request_id; reports whether a live request was cancelled.
+export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } {
+  const f = Flights.get(request_id) ?> { Some(f) if !f.aborted => f, _ => { return { aborted: false } } }
+  Flights.set(request_id, { ..f, aborted: true })
+  f.pipe ?> { Some(p) => shut_pipe(p, None), None => {} }
+  ring(f.bell)
+  f.provider ?> { Some(p) => { stop_provider(p, request_id) with { wait: false } }, None => {} }
+  return { aborted: true }
+}
+/// It would only notice at its next write that nobody reads, and its service is paid for until then.
+fn stop_provider(provider: String, request_id: String) { call("provider::${provider}::abort", { request_id }) with { timeout: 10000 } ?> { Ok(_) => {}, Err(_) => {} } }
+
+// ── the tries
+
+/// So many calls of providers at once, those that nobody waits for any more included.
+const MOST_CALLS = 64
+resource Calls_out = memory<Int>() aside
+fn calls_out(): Int = Calls_out.get("").or(0)
+
+/// Runs by itself, as an answer ends with its last frame and not with this. It always ends, at the latest with its time.
+fn ask_provider(pipe: String, provider: String, input: Json, patience: Int) {
+  const failed: Failed? = call("provider::${provider}::stream", input) with { timeout: patience } ?> { Ok(_) => None, Err(e) => Some({ code: e.code, message: e.message }) }
+  Calls_out.set("", calls_out() - 1)
+  if failed != None { shut_pipe(pipe, failed) }
+}
+fn finish(j: Job) {
+  Flights.delete(j.request)
+  put_away(j.bell)
+}
+/// What is there when the router ends it itself: what was said, and what it used.
+type Left = { said: AssistantMessage?, usage: Usage? }
+
+fn tried(j: Job, out: Sink<Json>?): Answer throws RouterError {
+  using bell = j.bell then finish(j)
+  hang_up(bell)
+  let left: Left = {}
+  let spent: Usage? = None
+  const tries = 1 + min(j.settings.retries, j.call.retry_max.map(n => int(n)).or(j.settings.retries))
+  for n in 1..tries + 1 {
+    if is_aborted(j) { break }
+    // Nobody waits in a line: who comes when all are taken hears it at once.
+    if calls_out() >= MOST_CALLS {
+      return broke(j, out, left, spent, "capacity_exceeded", Transient, "Provider \"${j.provider}\" is handling too many requests right now. Wait a moment and try again.", "provider ${j.provider} call capacity is saturated")
+    }
+    Calls_out.set("", calls_out() + 1)
+    const pipe = uuid()
+    const writer = open_pipe(pipe, bell) ?> {
+      Some(w) => w
+      None => {
+        Calls_out.set("", calls_out() - 1)
+        const why = "The response stream could not be started. Try again."
+        tell(out, Broke { error: broken_off(left.said, j.call.model, j.provider, why, Transient, left.usage) })
+        throw StreamSetupFailed { why }
+      }
+    }
+    if is_aborted(j) {
+      Calls_out.set("", calls_out() - 1)
+      Pipes.delete(pipe)
+      break
+    }
+    Flights.set(j.request, { bell, aborted: false, provider: Some(j.provider), pipe: Some(pipe) })
+    ask_provider(pipe, j.provider, stream_input(j, writer), j.settings.stream_timeout) with { wait: false }
+    const r = relayed(j, pipe, out)
+    const failed = Pipes.get(pipe).then(p => p.failed)
+    Pipes.delete(pipe)
+    const may_again = !r.forwarded && n < tries && !is_aborted(j)
+    left = { said: message(r.so_far), usage: r.usage }
+    r.end ?> {
+      Finished { message } => {
+        // It serves, so it is there, whatever was thought before.
+        if set_available(j.provider, j.generation, true) { on_provider_changed(j.provider, "available") }
+        return { response: { ok: true, provider: j.provider, model: j.call.model, stop_reason: Some(message.stop_reason), usage: message.usage, retried_usage: spent }, last: Some(message) }
+      }
+      Errored { error, told } => {
+        if may_again && may_go_well(error) {
+          reported(error.usage) ?> { Some(u) => { spent = Some(together(spent.or({}), u)) }, None => {} }
+          // Only a plain refusal of a busy provider costs nothing for sure. Who counts what it spends reads the ping so.
+          if error.error_kind != Some(RateLimited) || reported(error.usage) != None { tell(out, Ping) }
+          if pause(j, n) { break }
+          continue
+        }
+        if !told { tell(out, Broke { error }) }
+        return { response: { ok: false, provider: j.provider, model: j.call.model, stop_reason: Some(Error), usage: error.usage, retried_usage: spent, error: provider_error(error, j.provider, j.call.model) }, last: Some(error) }
+      }
+      Stopped => { break }
+      // That nobody reads any more is how a caller stops it.
+      Nobody => { return { response: { ok: true, provider: j.provider, model: j.call.model, stop_reason: Some(Aborted), retried_usage: spent }, last: None } }
+      Silent | Ended => {
+        const e = failed.filter(_ => !r.forwarded)
+        e ?> { Some(e) => not_dispatched(j, out, left, e), None => {} }
+        const late = failed.map(f => is_timeout(f.code)).or(false)
+        const silent = r.end ?> { Silent => true, _ => false }
+        if may_again && !silent && !late {
+          // It can have sent the request on before it was gone.
+          tell(out, Ping)
+          if pause(j, n) { break }
+          continue
+        }
+        const p = j.provider
+        if late { return broke(j, out, left, spent, "stream_timeout", Permanent, "Provider \"${p}\" did not finish the response within the router's stream time limit. Raise stream_timeout_ms in LLM Router settings to allow longer responses.", "router stream_timeout_ms (${j.settings.stream_timeout}ms) elapsed before provider ${p} finished") }
+        if silent { return broke(j, out, left, spent, "stream_idle_timeout", Transient, "Provider \"${p}\" stopped responding before the answer completed. Try again.", "provider ${p} stream idle past ${j.settings.idle_timeout}ms") }
+        return broke(j, out, left, spent, "stream_incomplete", Transient, "Provider \"${p}\" disconnected before completing the response. Try again.", "provider ${p} stream ended without a terminal frame")
+      }
+    }
+  }
+  const m = stopped_by_caller(left.said, j.call.model, j.provider, left.usage)
+  tell(out, Done { message: m })
+  return { response: { ok: true, provider: j.provider, model: j.call.model, stop_reason: Some(Aborted), usage: m.usage, retried_usage: spent }, last: Some(m) }
+}
+/// The router ends it with an error of its own.
+fn broke(j: Job, out: Sink<Json>?, left: Left, spent: Usage?, code: String, kind: ErrorKind, why: String, detail: String): Answer {
+  const error = broken_off(left.said, j.call.model, j.provider, why, kind, left.usage)
+  tell(out, Broke { error })
+  return {
+    response: {
+      ok: false,
+      provider: j.provider,
+      model: j.call.model,
+      stop_reason: Some(Error),
+      usage: error.usage,
+      retried_usage: spent,
+      error: Some({ code: "router/${code}", message: why, kind: Some(kind), retryable: Some(is_retryable(kind)), detail: Some(detail) }),
+    },
+    last: Some(error),
+  }
+}
+/// The provider's function was not there, or refused the request before it wrote anything. Another try would end the same way.
+fn not_dispatched(j: Job, out: Sink<Json>?, left: Left, e: Failed) throws RouterError {
+  if e.code.starts_with("router/") || e.code == "provider/invalid_request" {
+    tell(out, Broke { error: broken_off(left.said, j.call.model, j.provider, e.message, if e.code == "router/provider_unavailable" { Transient } else { Permanent }, left.usage) })
+    throw coded(e.code, e.message)
+  }
+  if !is_missing(e.code) { return }
+  const why = "Provider \"${j.provider}\" is temporarily unavailable. Try again or choose another provider."
+  // First the last frame, and then the news: nobody waits for that.
+  tell(out, Broke { error: broken_off(left.said, j.call.model, j.provider, why, Transient, left.usage) })
+  if set_available(j.provider, j.generation, false) { on_provider_changed(j.provider, "unavailable") }
+  throw ProviderUnavailable { why }
+}
+/// Waits longer after each try. True when somebody stopped the chat meanwhile.
+fn pause(j: Job, n: Int): Bool {
+  const until = uptime() + backoff(n, random())
+  while uptime() < until && !is_aborted(j) { nap_short(j.bell, until) }
+  return is_aborted(j)
+}
+fn backoff(n: Int, chance: Float): Int = int((float(min(500 * 2.pow(n), 8000)) * (0.5 + chance / 2.0)).round())
+
+/// What the provider gets. What nobody set is left out: null is not the same to it.
+fn stream_input(j: Job, writer: Json): Json {
+  const c = j.call
+  let in_: Map<String, Json> = map()
+  in_.set("writer_ref", writer)
+  in_.set("model", c.model)
+  in_.set("messages", c.messages)
+  in_.set("resolution_key", j.request)
+  if c.local_only { in_.set("local_only", true) }
+  const sections: Json? = c.system_sections.map(all => all.map(s => PromptSection { ..s, cache_boundary: Some(s.cache_boundary.or(false)) }))
+  const more: Json = {
+    max_output_tokens: j.most,
+    session_id: c.session_id,
+    system_prompt: c.system_prompt,
+    system_sections: sections,
+    cache_intent: c.cache_intent,
+    tools: c.tools,
+    response_format: c.response_format,
+    thinking_level: c.thinking_level,
+    provider_options: c.provider_options.then(o => o.get(j.provider)),
+    model_meta: j.model,
+  }
+  for m in fields(more).entries() { if m.value != null { in_.set(m.key, m.value) } }
+  return in_
+}
+
+/// What a provider's own error means to who asked, in words that stay the same.
+fn provider_error(e: AssistantMessage, provider: String, model: String): ErrorShape {
+  const kind = e.error_kind.or(Transient)
+  const limit = is_usage_limit(e)
+  const shown = kind ?> {
+    _ if limit => { code: "provider_rate_limited", message: "Provider \"${provider}\" reached the usage limit of its account. Try again after the limit resets." }
+    AuthExpired => { code: "provider_auth_expired", message: "Authentication for provider \"${provider}\" needs attention. Update its credentials, then try again." }
+    RateLimited => { code: "provider_rate_limited", message: "Provider \"${provider}\" is busy right now. Try again shortly." }
+    ContextOverflow => { code: "context_overflow", message: "This conversation is too large for model \"${model}\". Compact it, shorten the input, or choose a model with a larger context window." }
+    Transient => { code: "provider_transient", message: "Provider \"${provider}\" temporarily failed while generating a response. Try again." }
+    Permanent => { code: "provider_rejected", message: "Provider \"${provider}\" rejected this request. Review the selected model and provider settings, then try again." }
+  }
+  return { code: "router/${shown.code}", message: shown.message, kind: Some(kind), retryable: Some(is_retryable(kind) && !limit), detail: Some(e.error_message.or("provider returned an error without details")), error_details: details(e.error_details) }
+}
+
+// ── passing on one try
+
+enum End {
+  Finished { message: AssistantMessage }
+  /// `told`: the last frame went out already.
+  Errored { error: AssistantMessage, told: Bool }
+  Silent
+  Ended
+  Stopped
+  Nobody
+}
+/// `forwarded`: something other than a ping went out, so no other try can take its place. `started`: it says something. `last`: when it
+/// did that last.
+type Relay = { forwarded: Bool, started: Bool, last: Int, so_far: SoFar, usage: Usage?, end: End }
+
+/// A provider can think for long before its first word, and its pings say that it does. Once it speaks, a ping is no sign of life.
+fn relayed(j: Job, pipe: String, out: Sink<Json>?): Relay {
+  let r: Relay = { forwarded: false, started: false, last: uptime(), so_far: { base: None, open: None }, usage: None, end: Silent }
+  while true {
+    const now_ = uptime()
+    const until = (if r.started { r.last } else { now_ }) + j.settings.idle_timeout
+    const read = if until <= now_ { Silence } else { read_frames(pipe, until) }
+    if is_aborted(j) { return { ..r, end: Stopped } }
+    const frames = read ?> {
+      Frames(all) => all
+      Silence => { return r }
+      Over => { return { ..r, end: Ended } }
+    }
+    for text in frames {
+      if is_aborted(j) { return { ..r, end: Stopped } }
+      if Pipes.get(pipe).map(p => p.shut).or(true) { return { ..r, end: Ended } }
+      pass(mut r, j, out, text) ?> { Some(end) => { return { ..r, end } }, None => {} }
+    }
+  }
+}
+/// One frame. It goes on as it came, byte for byte, unless the router has something to add. Gives how it ended, if it did.
+fn pass(mut r: Relay, j: Job, out: Sink<Json>?, text: String): End? {
+  const f = frame_of(text) ?> { Some(f) => f, None => { return None } }
+  if f != Ping { r.last = uptime() }
+  if is_content(f) { r.started = true }
+  take(mut r.so_far, f)
+  const own = added(mut r, j.model.then(m => m.pricing), f)
+  own ?> { Some(Broke { error }) if !r.forwarded => { return Some(Errored { error, told: false }) }, _ => {} }
+  const heard = own ?> { Some(o) => tell(out, o), None => tell_text(out, text) }
+  if !heard { return Some(Nobody) }
+  if f != Ping { r.forwarded = true }
+  return own ?> {
+    Some(Done { message }) => Some(Finished { message })
+    Some(Broke { error }) => Some(Errored { error, told: true })
+    _ => None
+  }
+}
+fn added(mut r: Relay, price: Pricing?, f: Frame): Frame? = f ?> {
+  Uses { usage } => {
+    r.usage = Some(with_cost(usage, price))
+    Some(Uses { usage: with_cost(usage, price) })
+  }
+  Done { message } => Some(Done { message: { ..with_known_details(message), usage: message.usage.map(u => with_cost(u, price)) } })
+  Broke { error } => Some(Broke { error: { ..with_known_details(error), usage: if error.usage != None { error.usage.map(u => with_cost(u, price)) } else { r.usage } } })
+  CallDelta { partial, delta, id } => preview(r.so_far).map(p => CallDelta { partial, delta, id: id.filter(i => i != ""), arguments_preview: Some(p) })
+  _ => None
+}
+/// One that is none is left out, and the rest goes on.
+fn frame_of(text: String): Frame? {
+  let r = reading()
+  read_on(mut r, text)
+  return r.whole.then(j => j.read<Frame>())
+}
+
+test "each try waits longer, up to 8 seconds" {
+  expect backoff(1, 0.0) == 500
+  expect backoff(1, 1.0) == 1000
+  expect backoff(4, 1.0) == 8000
+  expect backoff(10, 0.0) == 4000
+}
+test "the parts of a prompt and the prompt are one" {
+  const c = ChatCall { model: "m", messages: [], local_only: false, system_sections: Some([{ text: "a" }, { text: "b" }]) }
+  expect with_prompt(c).system_prompt == Some("a\n\nb")
+  expect ready({ ..c, system_prompt: Some("x") }) ?> { No { e } => e.code == "router/invalid_request", _ => false }
+}
+test "an error of the account's limit is not tried again" {
+  const m = { ..nothing_said("m", "p"), error_kind: Some(RateLimited), error_details: Some({ usage_limit: true, window: "week" }) }
+  const e = provider_error(m, "p", "m")
+  expect e.retryable == Some(false)
+  expect e.code == "router/provider_rate_limited"
+  expect e.error_details?.window == Some(Week)
+}

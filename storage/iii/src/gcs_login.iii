@@ -1,0 +1,75 @@
+// How Google knows who asks: an account that the bucket names, a person's login, or the machine itself.
+
+enum Login {
+  Service { email: String, key: String, token_uri: String }
+  Person { client_id: String, client_secret: String, refresh_token: String, token_uri: String }
+  OfMachine { email: String }
+}
+type Lent = { token: String, until: Int }
+resource GoogleTokens = memory<Lent>() aside
+const GOOGLE_TOKENS = "https://oauth2.googleapis.com/token"
+const METADATA = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default"
+const KEY_FILE_MOST = 65536
+/// The same for every file that can not be used, so that nobody learns what is in it.
+const BAD_KEY_FILE = "`credentials_file` cannot be used as a service-account key file (a readable regular JSON key file of at most 64 KiB whose token_uri is Google's)"
+
+fn auth_fault(message: String): BackendError = Trouble { fault: AuthFailed { message } }
+fn login_in(json: Json): Login? {
+  const uri = filled(json, "token_uri").or(GOOGLE_TOKENS)
+  return text_in(json, "type") ?> {
+    "service_account" => Some(Service { email: filled(json, "client_email")?, key: filled(json, "private_key")?, token_uri: uri })
+    "authorized_user" => Some(Person { client_id: filled(json, "client_id")?, client_secret: filled(json, "client_secret")?, refresh_token: filled(json, "refresh_token")?, token_uri: uri })
+    _ => None
+  }
+}
+fn is_google(uri: String): Bool = url_of(uri).map(u => u.tls && u.port == 443 && (u.host == "accounts.google.com" || u.host.ends_with(".googleapis.com"))).or(false)
+/// Of the engine's machine. What is no key file is never echoed, and no token goes to another place than Google.
+fn login_in_file(path: String): Login throws BackendError {
+  const f = KeyFiles.at(path)
+  const fits = f.info() ?> { Ok(Some(i)) => i.kind == Plain && i.size > 0 && i.size <= KEY_FILE_MOST, _ => false }
+  const json = if fits { file_text(path).then(t => t.json()).or(null) } else { null }
+  const uri = json.get("token_uri").or(null)
+  const uri_fits = uri ?> { Text(u) => is_google(u), _ => uri == null }
+  return login_in(json) ?> { Some(l) if uri_fits => l, _ => throw provider_fault("CONFIG", BAD_KEY_FILE) }
+}
+/// Application Default Credentials.
+fn ambient_login(): Login throws BackendError {
+  const file = said_by(env("GOOGLE_APPLICATION_CREDENTIALS")).or(home_file(".config/gcloud/application_default_credentials.json"))
+  file_text(file).then(t => t.json()).then(j => login_in(j)) ?> { Some(l) => return l, None => {} }
+  const email = asked_here("GET", "${METADATA}/email", Some(FLAVOR)) ?> { Some(e) => e.trim(), None => throw auth_fault("gcs auth (ADC): no credentials in GOOGLE_APPLICATION_CREDENTIALS, in the gcloud folder or from the metadata server") }
+  return OfMachine { email }
+}
+const FLAVOR = Header { name: "metadata-flavor", value: "Google" }
+
+/// RS256 stands here, and nothing else of a service account does without it. See the gaps file.
+fn rs256(key: String, text: String): Bytes throws BackendError {
+  throw auth_fault("this worker can not sign with the RSA key of a service account yet: run it on Google Cloud, where the machine has an account, or use the storage worker of the registry")
+}
+fn access_token(mark: String, l: Login): String throws BackendError {
+  GoogleTokens.get(mark) ?> { Some(t) if t.until - now() > 60000 => return t.token, _ => {} }
+  using t = turn("google ${mark}") then t.give()
+  GoogleTokens.get(mark) ?> { Some(t) if t.until - now() > 60000 => return t.token, _ => {} }
+  const answer = l ?> {
+    Service { email, key, token_uri } => ask_token(token_uri, [{ key: "grant_type", value: "urn:ietf:params:oauth:grant-type:jwt-bearer" }, { key: "assertion", value: assertion(email, key, token_uri) }])
+    Person { client_id, client_secret, refresh_token, token_uri } => ask_token(token_uri, [{ key: "grant_type", value: "refresh_token" }, { key: "client_id", value: client_id }, { key: "client_secret", value: client_secret }, { key: "refresh_token", value: refresh_token }])
+    OfMachine { email: _ } => asked_here("GET", "${METADATA}/token", Some(FLAVOR)).then(a => a.json()) ?> { Some(j) => j, None => throw auth_fault("token source failed: the metadata server gives no token") }
+  }
+  const token = filled(answer, "access_token") ?> { Some(t) => t, None => throw auth_fault("token source failed: no access_token in the answer") }
+  GoogleTokens.set(mark, { token, until: now() + answer.get("expires_in").then(n => n.int()).or(300) * 1000 })
+  return token
+}
+fn assertion(email: String, key: String, uri: String): String throws BackendError {
+  const at = now() / 1000
+  const claims: Json = { iss: email, scope: "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/devstorage.full_control https://www.googleapis.com/auth/pubsub", aud: uri, iat: at, exp: at + 3600 }
+  const head: Json = { alg: "RS256", typ: "JWT" }
+  const body = "${bare_base64(head.text().bytes())}.${bare_base64(claims.text().bytes())}"
+  return "${body}.${bare_base64(rs256(key, body))}"
+}
+fn bare_base64(b: Bytes): String = b.base64url().replace("=", "")
+fn ask_token(uri: String, form: Pair[]): Json throws BackendError {
+  const url = url_of(uri) ?> { Some(u) => u, None => throw auth_fault("token source failed: token_uri is no url") }
+  const a = ask({ method: "POST", url, headers: [{ name: "content-type", value: "application/x-www-form-urlencoded" }], body: query_text(form).bytes() }, 30000) ?> { Ok(a) => a, Err(e) => throw auth_fault("token source failed: ${net_words(e.code, e.message, authority(url))}") }
+  const json = a.body.text().then(t => t.json()).or(null)
+  if !is_good(a.head) { throw auth_fault("token source failed: HTTP ${a.head.status} ${text_in(json, "error")}".trim()) }
+  return json
+}

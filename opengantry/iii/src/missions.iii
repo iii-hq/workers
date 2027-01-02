@@ -1,0 +1,127 @@
+// A mission, as far as it decides what may be called: its number, its skill and its gate. And the manifest, which says for each skill
+// where it may work.
+
+const MISSION_SCHEMA = ".gitagent/planner/MISSION.schema.yaml"
+const ORG_FILE = ".gitagent/foreman/ORG.export.local"
+
+type Mission = { id: String?, skill: String?, gate: String?, place: String }
+fn fault(why: String): KernelError = Kernel { code: "", why }
+
+fn read_mission(root: String, mission: String): Mission throws KernelError {
+  const place = beside(root, mission)
+  const body = on_disk(place).read_text() ?> {
+    Ok(t) => t
+    Err(NoFile) => throw Kernel { code: "ENOENT", why: "ENOENT: no such file or directory, open '${place}'" }
+    Err(e) => throw fault(e.message)
+  }
+  if place.lower().matches(r"[^/]\.ya?ml$") { return yaml_mission(root, body, place) }
+  return markdown_mission(body, place)
+}
+/// The library reads no YAML yet, and can't hold a value against a JSON Schema. Until it does, such a mission lets nothing through.
+fn yaml_mission(root: String, body: String, place: String): Mission throws KernelError {
+  if !is_there(beside(root, MISSION_SCHEMA)) { throw fault("gantry: missing MISSION schema at ${MISSION_SCHEMA}") }
+  throw fault("this worker can't read a mission in YAML yet: ${place}")
+}
+fn markdown_mission(body: String, place: String): Mission throws KernelError {
+  if has_front(body) { throw fault("this worker can't read the YAML at the start of a mission yet: ${place}") }
+  const headed = body.find_match(r"(?i)# Mission:\s*\[?(?<id>MSN-\d{4})\]?").map(m => m.id)
+  const bracketed = body.find_match(r"(?m)^\[(?<id>MSN-\d{4})\]").map(m => m.id)
+  const skill = body.find_match(r"(?i)\*\*Skill key:\*\*\s*\[?[^\]]*?`?(?<key>[a-z0-9-]+)`?").map(m => m.key)
+  const gate = body.find_match(r"\*\*Command:\*\*\s*`(?<command>[^`]+)`").map(m => m.command.trim())
+  return Mission { id: first_of(bracketed, headed), skill, gate, place }
+}
+/// Whether it starts with `---`, something, and `---`.
+fn has_front(body: String): Bool {
+  const lines = body.split("\n").map(l => l.trim())
+  if lines[0] != "---" { return false }
+  const end = lines.skip(1).index_of("---") ?> { Some(i) => i, None => { return false } }
+  return lines.skip(1).take(end).any(l => l != "")
+}
+
+type Skill = { roots: String[], forbidden: String[] }
+/// The skills of the manifest, which is refused as a whole when a part of it is wrong.
+fn read_manifest(root: String): Map<String, Skill> throws KernelError {
+  const text = on_disk(beside(root, MANIFEST)).read_text() ?> { Ok(t) => t, Err(NoFile) => throw fault("gantry: missing ${MANIFEST}"), Err(e) => throw fault(e.message) }
+  return manifest_in(text.json() ?> { Some(j) => j, None => throw fault("MANIFEST: not valid JSON") })
+}
+fn manifest_in(m: Json): Map<String, Skill> throws KernelError {
+  if !is_object(m) { throw fault("MANIFEST: not an object") }
+  if m.get("schema_version").then(v => v.string()).or("") == "" { throw fault("MANIFEST: schema_version must be a non-empty string") }
+  const skills = m.get("skills").or(null)
+  if !is_object(skills) { throw fault("MANIFEST: skills must be an object") }
+  if fields_of(skills).is_empty() { throw fault("MANIFEST: skills must be non-empty") }
+  if !is_object(m.get("path_risks").or(null)) { throw fault("MANIFEST: path_risks must be an object") }
+  if !m.get("risk_keywords").map(k => is_list(k)).or(false) { throw fault("MANIFEST: risk_keywords must be an array") }
+  m.get("perimeter_protected") ?> { Some(p) => check_perimeter(p)?, None => {} }
+  let all: Map<String, Skill> = map()
+  for f in fields_of(skills) { all.set(f.key, skill_in(f.key, f.value)?) }
+  return all
+}
+fn is_list(j: Json): Bool = j ?> { List(_) => true, _ => false }
+fn check_perimeter(p: Json) throws KernelError {
+  if !is_list(p) { throw fault("MANIFEST: perimeter_protected must be an array when present") }
+  if p.items().any(x => x.string().or("") == "") { throw fault("MANIFEST: perimeter_protected items must be non-empty strings") }
+}
+fn skill_in(key: String, s: Json): Skill throws KernelError {
+  if !is_object(s) { throw fault("MANIFEST: skills.${key} must be an object") }
+  for field in ["trust_threshold", "tmvc_roots", "forbidden_zones"] { if s.get(field) == None { throw fault("MANIFEST: skills.${key} missing ${field}") } }
+  for field in ["tmvc_roots", "forbidden_zones"] { if !is_list(s.get(field).or(null)) { throw fault("MANIFEST: skills.${key}.${field} must be array") } }
+  s.get("gate_commands") ?> { Some(g) => check_gates(key, g)?, None => {} }
+  return Skill { roots: words(key, "tmvc_roots", s)?, forbidden: words(key, "forbidden_zones", s)? }
+}
+fn check_gates(key: String, g: Json) throws KernelError {
+  if !is_list(g) { throw fault("MANIFEST: skills.${key}.gate_commands must be an array when present") }
+  if g.items().any(x => x.string().or("").trim() == "") { throw fault("MANIFEST: skills.${key}.gate_commands items must be non-empty strings") }
+}
+fn words(key: String, field: String, s: Json): String[] throws KernelError {
+  const all = s.get(field).or(null).items()
+  // A forbidden zone that can't be read must not be taken for none.
+  if all.any(x => x.string() == None) { throw fault("MANIFEST: skills.${key}.${field} items must be strings") }
+  return all.map(x => x.string()).compact()
+}
+
+/// The files that carry the rules themselves are never out of reach.
+const ALWAYS = ["EXECUTOR_LOG.md", ".gitagent/missions/.active-mission"]
+fn plain_path(path: String): String {
+  const p = path.replace("\\", "/")
+  return if p.starts_with("./") { p.slice(2, p.len()) } else { p }
+}
+fn is_under(path: String, root: String): Bool {
+  const r = plain_path(root)
+  const bare = if r.ends_with("/") { r.slice(0, r.len() - 1) } else { r }
+  return path == bare || path.starts_with("${bare}/")
+}
+/// The same skill had another name once.
+fn skill_named(skills: Map<String, Skill>, key: String): Skill? = skills.get(key) ?> {
+  Some(s) => Some(s)
+  None => key ?> { "gantry" => skills.get("gapman"), "gapman" => skills.get("gantry"), _ => None }
+}
+/// Why the skill of a mission may not call a function, which counts as the path `a/b` for `a::b`. None when it may.
+fn out_of_scope(skills: Map<String, Skill>, m: Mission, function_id: String): String? {
+  const key = m.skill.or("unknown")
+  const path = plain_path(function_id.replace("::", "/"))
+  if ALWAYS.contains(path) { return None }
+  const s = skill_named(skills, key.trim()).or(Skill { roots: [], forbidden: [] })
+  if s.forbidden.any(z => is_under(path, z)) { return Some("path in forbidden zone for skill ${key}") }
+  return if s.roots.any(r => is_under(path, r)) { None } else { Some("path outside TMVC roots for skill ${key}") }
+}
+
+const MISSION = "# Mission: [MSN-0175] Something\n\n- **Skill key:** `gantry`\n- **Command:** `npm test`\n"
+const MANIFEST_TEXT = "{\"schema_version\":\"0.5.0\",\"skills\":{\"gantry\":{\"trust_threshold\":\"Tier-2\",\"tmvc_roots\":[\"src/\"],\"forbidden_zones\":[\"src/secret\"],\"gate_commands\":[\"npm test\"]}},\"path_risks\":{},\"risk_keywords\":[],\"perimeter_protected\":[]}"
+test "a mission in Markdown" {
+  expect markdown_mission(MISSION, "/r/m.md")? == Mission { id: "MSN-0175", skill: "gantry", gate: "npm test", place: "/r/m.md" }
+  expect markdown_mission("[MSN-0002]\n${MISSION}", "/r/m.md")?.id == Some("MSN-0002")
+  expect markdown_mission("---\nmsn_id: MSN-0001\n---\n${MISSION}", "/r/m.md") throws Kernel
+  expect !has_front("---\n\n---\n")
+}
+test "where a skill may call" {
+  const m = markdown_mission(MISSION, "/r/m.md")?
+  const skills = manifest_in(MANIFEST_TEXT.json()?)?
+  expect out_of_scope(skills, m, "src::deploy") == None
+  expect out_of_scope(skills, { ..m, skill: "gapman" }, "src::deploy") == None
+  expect out_of_scope(skills, m, "src::secret::read") == Some("path in forbidden zone for skill gantry")
+  expect out_of_scope(skills, m, "srcs::deploy") == Some("path outside TMVC roots for skill gantry")
+  expect out_of_scope(skills, { ..m, skill: "other" }, "src::deploy") != None
+  expect manifest_in(MANIFEST_TEXT.replace("\"src/secret\"", "7").json()?) throws Kernel
+  expect manifest_in(null) throws Kernel
+}

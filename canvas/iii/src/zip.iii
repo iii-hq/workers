@@ -1,0 +1,31 @@
+// An archive of files, as every system opens it. The files are in it as they are: the language has no deflate yet, and a picture
+// wouldn't get smaller.
+
+/// A file to write: its place under the folder, and its bytes.
+type Item = { name: String, bytes: Bytes }
+/// Everything in one archive.
+const MOST_ARCHIVE = 67108864
+
+/// A number with its lowest byte first.
+fn low_first(n: Int, bytes: Int): String = (0..bytes).fold("", (s, i) => "${s}${(n / 256.pow_of(i) % 256).text(16).pad_start(2, "0")}")
+fn pow_of(base: Int, n: Int): Int = (0..n).fold(1, (x, i) => x * base)
+/// What both headers of a file say. No date: the same screens are the same archive.
+fn about_item(f: Item): String = "${low_first(20, 2)}${low_first(2048, 2)}${low_first(0, 2)}${low_first(0, 2)}${low_first(33, 2)}${low_first(f.bytes.crc32(), 4)}${low_first(f.bytes.len(), 4)}${low_first(f.bytes.len(), 4)}${low_first(f.name.len(), 2)}${low_first(0, 2)}"
+fn raw(hex: String): Bytes = hex.from_hex().or("".bytes())
+fn zip_of(items: Item[]): Bytes throws Refusal {
+  if items.map(i => i.bytes.len()).sum() > MOST_ARCHIVE { throw TooBig { why: "these screens are over 64 MB: export fewer at once" } }
+  let out = "".bytes()
+  let index = "".bytes()
+  for i in items {
+    const about = about_item(i)
+    index = index.concat(raw("504b0102${low_first(20, 2)}${about}${low_first(0, 2)}${low_first(0, 2)}${low_first(0, 2)}${low_first(0, 4)}${low_first(out.len(), 4)}")).concat(i.name.bytes())
+    out = out.concat(raw("504b0304${about}")).concat(i.name.bytes()).concat(i.bytes)
+  }
+  const count = low_first(items.len(), 2)
+  return out.concat(index).concat(raw("504b0506${low_first(0, 4)}${count}${count}${low_first(index.len(), 4)}${low_first(out.len(), 4)}${low_first(0, 2)}"))
+}
+
+test "an archive of one file" {
+  const z = zip_of([Item { name: "a.txt", bytes: "hi\n".bytes() }])
+  expect z.hex() == "504b030414000008000000002100e9dbd0d8" .replace("e9dbd0d8", "${low_first("hi\n".bytes().crc32(), 4)}") + "0300000003000000050000" + "00" + "612e7478746869" + "0a" + "504b01021400" + "14000008000000002100${low_first("hi\n".bytes().crc32(), 4)}0300000003000000050000000000000000000000000000000000" + "612e747874" + "504b0506000000000100010033000000" + "26000000" + "0000"
+}

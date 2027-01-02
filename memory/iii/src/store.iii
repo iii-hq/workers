@@ -1,0 +1,379 @@
+// The files and what is read from them: one folder for each bank.
+//
+//   <data_dir>/<bank>/bank.yaml        what it is for
+//   <data_dir>/<bank>/rules/*.md       its rules
+//   <data_dir>/<bank>/memories.jsonl   every revision of every memory, one line each, only ever appended
+//   <data_dir>/<bank>/vectors.jsonl    what each means, and can be made again
+//   <data_dir>/<bank>/journal.jsonl    who changed what, and why
+//   <data_dir>/.trash/<bank>-<ms>/     banks that were deleted
+//
+// Every change is a line on the disk before it is in the process. When the worker starts it reads the lines again, and the
+// last revision of each memory counts.
+
+resource Data = folder(setting "data_dir", "data/memory")
+/// What each bank is for.
+resource Banks = memory<String>() aside
+resource Memories = groups<Memory>() aside
+/// What was taken from a session and is done, by bank.
+resource Receipts = groups<Bool>() aside
+
+const LOG = "memories.jsonl"
+const META = "bank.yaml"
+
+/// The names of banks and rules are names of files, so their letters are few.
+fn validate_name(name: String) throws MemoryError { if !name.matches(r"\A[a-z0-9][a-z0-9_-]{0,63}\z") { throw InvalidInput { why: "name `${name}` must match [a-z0-9][a-z0-9_-]{0,63}" } } }
+fn folder_of(bank: String): File = Data.at(bank)
+fn bank_names(): String[] = Banks.keys().sorted()
+fn need_bank(name: String) throws MemoryError { if Banks.get(name).is_none() { throw BankNotFound { why: name } } }
+
+/// A folder that can not be written ends the worker: memory never lives in the process alone.
+fn open_store() throws MemoryError {
+  stored(Data.make_folder() ?> { Ok(_) => None, Err(e) => Some(e.message) })
+  stored(Data.at(".write-probe").write_text("ok") ?> { Ok(_) => None, Err(e) => Some("data_dir not writable: ${e.message}") })
+  Data.at(".write-probe").remove() ?> { Ok(_) => {}, Err(_) => {} }
+  reload_banks()
+  log.info("memory store loaded", { banks: Banks.len() })
+}
+fn reload_banks(): Int throws MemoryError {
+  using t = turn("banks") then t.give()
+  const all = Data.list() ?> { Ok(l) => l, Err(e) => throw Storage { why: e.message } }
+  let names: String[] = []
+  for f in all {
+    if f.name().starts_with(".") || !is_folder(f) { continue }
+    names.push(f.name())
+    load_bank(f.name()) ?> { Ok(_) => {}, Err(e) => log.error("skipping unloadable bank", { bank: f.name(), error: e.message }) }
+  }
+  for gone in Banks.keys().filter(n => !names.contains(n)) { forget_bank(gone) }
+  return Banks.len()
+}
+fn is_folder(f: File): Bool = f.info() ?> { Ok(Some(i)) => i.kind == Folder, Ok(None) => false, Err(_) => false }
+
+/// What one bank's files say. A bank that can not be read keeps what it was.
+type Replayed = { memories: Map<String, Memory>, receipts: String[] }
+fn replay(bank: String, tell: Bool): Replayed throws MemoryError {
+  let memories: Map<String, Memory> = map()
+  let receipts: String[] = []
+  const text = folder_of(bank).at(LOG).read_text() ?> { Ok(s) => s, Err(NoFile { path }) => "", Err(e) => throw Storage { why: e.message } }
+  let n = 0
+  for line in text.split("\n") {
+    n += 1
+    if line.trim() == "" { continue }
+    const v = json_in(line)
+    const m = v.then(j => j.read<MemoryLine>())
+    m ?> {
+      Some(l) => { if memories.get(l.id).map(p => l.revision.or(0) >= p.revision).or(true) { memories.set(l.id, memory_of(l)) } }
+      None => {
+        // A line that a crash tore costs itself and nothing else.
+        v.then(j => j.read<ReceiptLine>()) ?> { Some(r) => receipts.push(r.extraction_receipt), None => { if tell { log.warn("skipping corrupt memory line", { bank, line: n }) } } }
+      }
+    }
+  }
+  return { memories, receipts }
+}
+enum Disposition { ExpectedConflict "expected_conflict" }
+type ReceiptLine = { extraction_receipt: String, disposition: Disposition? }
+
+fn load_bank(bank: String) throws MemoryError {
+  using t = turn("bank ${bank}") then t.give()
+  const read = replay(bank, true)
+  const about = description_in(folder_of(bank).at(META).read_text() ?> { Ok(s) => s, Err(_) => "" })
+  const vectors = read_vectors(bank, read.memories)
+  forget_bank(bank)
+  for m in read.memories.values() { publish(bank, m) }
+  for r in read.receipts { Receipts.set(bank, r, true) }
+  take_vectors(bank, vectors)
+  Banks.set(bank, about)
+}
+fn forget_bank(bank: String) {
+  Banks.delete(bank)
+  for id in Memories.keys(bank) {
+    Memories.delete(bank, id)
+    Vectors.delete(bank, id)
+    index_remove(live_index(bank), id)
+    index_remove(retired_index(bank), id)
+  }
+  for r in Receipts.keys(bank) { Receipts.delete(bank, r) }
+}
+
+/// The one field of `bank.yaml`, in each way that the file may write a text.
+fn description_in(yaml: String): String {
+  const m = yaml.find_match(r"(?m)^description:[ \t]*(.*)$") ?> { Some(x) => x, None => { return "" } }
+  const first = m.groups[0].or("").trim()
+  if first.starts_with("\"") { return first.json().then(j => j.string()).or("") }
+  if first.starts_with("'") { return first.slice(1, max(first.len() - 1, 1)).replace("''", "'") }
+  if !first.matches(r"^[|>]") { return if first == "null" || first == "~" { "" } else { first.replace_match(r"\s#.*$", c => "") } }
+  let lines: String[] = []
+  for l in yaml.slice(m.end, yaml.len()).split("\n").skip(1) { if l.trim() == "" || l.starts_with(" ") { lines.push(l) } else { break } }
+  const indent = lines.find(l => l.trim() != "").map(l => l.len() - l.trim_start().len()).or(0)
+  return lines.map(l => if l.len() >= indent { l.slice(indent, l.len()) } else { "" }).join(if first.starts_with(">") { " " } else { "\n" }).trim_end()
+}
+fn quoted(text: String): String {
+  const j: Json = text
+  return j.text()
+}
+
+/// Gives it, or makes it: the default bank is there with its first use. True when it was made.
+fn ensure_bank(name: String, about: String? = None): Bool throws MemoryError = make_bank(name, about, false)
+/// What is read from a session does not bring back a bank that somebody deleted, other than the default one.
+fn ensure_extraction_bank(name: String, default_bank: String): Bool throws MemoryError = make_bank(name, None, name != default_bank)
+fn make_bank(name: String, about: String?, reject_deleted: Bool): Bool throws MemoryError {
+  using t = turn("banks") then t.give()
+  validate_name(name)
+  if reject_deleted && is_deleted(name) { throw BankNotFound { why: name } }
+  if Banks.get(name).is_some() { return false }
+  stored(folder_of(name).at("rules").make_folder() ?> { Ok(_) => None, Err(e) => Some(e.message) })
+  stored(folder_of(name).at(META).write_text("description: ${quoted(about.or(""))}\n") ?> { Ok(_) => None, Err(e) => Some(e.message) })
+  load_bank(name)
+  return true
+}
+/// Its folder goes to `.trash`, where somebody can take it back by hand.
+fn trash_bank(name: String, default_bank: String): String throws MemoryError {
+  using t = turn("banks") then t.give()
+  validate_name(name)
+  need_bank(name)
+  const to = Data.at(".trash").at("${name}-${now()}")
+  stored(Data.at(".trash").make_folder() ?> { Ok(_) => None, Err(e) => Some(e.message) })
+  // The files first: when that fails the bank stays as it was.
+  stored(folder_of(name).move(to) ?> { Ok(_) => None, Err(e) => Some(e.message) })
+  forget_bank(name)
+  if name != default_bank { purge_bank_plans(name) ?> { Ok(_) => {}, Err(e) => log.warn("extraction plan purge failed", { bank: name, error: e.message }) } }
+  return to.path
+}
+/// Only for a bank that its caller made to try something, and nothing else wrote to.
+fn destroy_bank(name: String) throws MemoryError {
+  using t = turn("banks") then t.give()
+  validate_name(name)
+  need_bank(name)
+  drop_file(folder_of(name))
+  forget_bank(name)
+}
+/// No folder, and one in `.trash`. What picks a bank by itself must not bring it back; who names it may.
+fn is_deleted(name: String): Bool = !is_folder(folder_of(name)) && (deleted_at(name) ?> { Ok(d) => d.is_some(), Err(_) => false })
+/// When it was last deleted, whether it is there again or not.
+fn deleted_at(name: String): Int? throws MemoryError {
+  const all = Data.at(".trash").list() ?> { Ok(l) => l, Err(NoFile { path }) => { return None }, Err(e) => throw Storage { why: e.message } }
+  return all.map(f => f.name()).filter(n => n.starts_with("${name}-")).map(n => digits(n.slice(name.len() + 1, n.len()))).compact().sorted().last()
+}
+fn digits(s: String): Int? = if s.matches("^[0-9]{1,18}$") { s.int() } else { None }
+
+/// The live record at the end of the chain of what replaced it.
+fn live_successor(bank: String, id: String): Memory? {
+  let next = Memories.get(bank, id)?.superseded_by
+  let seen: Set<String> = set()
+  while next.is_some() {
+    const n = next.or("")
+    if seen.has(n) { return None }
+    seen.add(n)
+    const m = Memories.get(bank, n)?
+    if m.is_live() { return Some(m) }
+    next = m.superseded_by
+  }
+  return None
+}
+/// Into the map, the index of what it is now, and out of the vectors when its text is not the one that they are of.
+fn publish(bank: String, m: Memory) {
+  const same = Memories.get(bank, m.id).map(o => o.text == m.text).or(true)
+  if (!m.is_live() || !same) && Vectors.get(bank, m.id).is_some() {
+    Vectors.delete(bank, m.id)
+    Outdated.set(bank, true)
+  }
+  if m.is_live() { index_add(live_index(bank), m) } else { index_remove(live_index(bank), m.id) }
+  if !m.is_live() && m.superseded_by.is_some() { index_add(retired_index(bank), m) } else { index_remove(retired_index(bank), m.id) }
+  Memories.set(bank, m.id, m)
+}
+
+/// In one write, and on the disk. A last line without its end is ended first, or it would run into the new one and both be
+/// lost.
+fn append_log(bank: String, lines: String[]) throws MemoryError {
+  const file = folder_of(bank).at(LOG)
+  const size = file.info() ?> { Ok(i) => i.map(x => x.size).or(0), Err(e) => throw Storage { why: e.message } }
+  const tail = if size == 0 { "\n" } else { file.read_part(size - 1, 1) ?> { Ok(b) => b.text().or(""), Err(e) => throw Storage { why: e.message } } }
+  const start = if tail == "\n" { "" } else { "\n" }
+  stored(file.append("${start}${lines.map(l => l + "\n").join("")}".bytes()) ?> { Ok(_) => None, Err(e) => Some(e.message) })
+}
+fn memory_line(m: Memory): String {
+  const j: Json = m
+  return j.text()
+}
+/// The last guard of every way to write: no known secret reaches the file, an older record that is written again included.
+fn redacted_record(bank: String, m: Memory): Memory {
+  const text = redact(m.text)
+  const entities = clean_fields(m.entities)
+  const tags = clean_fields(m.tags)
+  const labels = text.labels.concat(entities.labels).concat(tags.labels)
+  if labels.is_empty() { return m }
+  log.warn("redacted secrets from a memory at commit", { bank, id: m.id, labels })
+  return Memory { ..m, text: text.text, entities: entities.kept, tags: tags.kept }
+}
+
+/// A record to write, and the one that the caller read it from (None: there was none).
+type Change = { to: Memory, from: Memory? }
+/// Writes all of them or none. False: one had changed since the caller read it.
+fn commit_all(bank: String, changes: Change[]): Bool throws MemoryError {
+  using t = turn("bank ${bank}") then t.give()
+  need_bank(bank)
+  const records = changes.map(c => redacted_record(bank, c.to))
+  if changes.any(c => Memories.get(bank, c.to.id) != c.from) { return false }
+  append_log(bank, records.map(m => memory_line(m)))
+  if Banks.get(bank).is_none() { return true }
+  for m in records { publish(bank, m) }
+  sweep_vectors(bank)
+  return true
+}
+fn commit_expected(bank: String, m: Memory, from: Memory?): Bool throws MemoryError = commit_all(bank, [Change { to: m, from }])
+
+/// What one part of a session did, with its receipt, in one write. None: the receipt was there, or something changed since it
+/// was read, and then only the receipt is written. A record that the screen refuses can only be an old one, and is passed over.
+enum Effect { NothingDone, Done { retired: Memory? } }
+fn commit_effect(bank: String, receipt: String, made: Memory, expected: Memory?, old: Memory?): Effect throws MemoryError {
+  using t = turn("bank ${bank}") then t.give()
+  need_bank(bank)
+  const bad_old = old.map(o => o.id == made.id || o.pinned || !o.is_live()).or(false)
+  const bad_expected = expected.map(m => !m.is_live() || (m.pinned && m != made)).or(false)
+  if bad_old || !made.is_live() || bad_expected { throw InvalidInput { why: "invalid extraction boundary" } }
+  const flagged = reject_injection("extraction", made.text) ?> { Ok(_) => false, Err(_) => true }
+  const record = redacted_record(bank, made)
+  if Receipts.get(bank, receipt).is_some() { return NothingDone }
+  const conflict = flagged || Memories.get(bank, record.id) != expected || old.map(o => Memories.get(bank, o.id) != Some(o)).or(false)
+  const retired = if conflict { None } else { old.map(o => redacted_record(bank, retired_by(o, record.id, now()))) }
+  const done: Json = { extraction_receipt: receipt, disposition: if conflict { Some(ExpectedConflict) } else { None } }
+  const records = if conflict { [] } else { [record].concat([retired].compact()) }
+  append_log(bank, records.map(m => memory_line(m)).concat([done.text()]))
+  Receipts.set(bank, receipt, true)
+  for m in records { publish(bank, m) }
+  sweep_vectors(bank)
+  return if conflict { NothingDone } else { Done { retired } }
+}
+fn extraction_seen(bank: String, receipt: String): Bool = Receipts.get(bank, receipt).is_some()
+
+fn retired_by(loser: Memory, winner: String, at: Int): Memory = Memory { ..loser, invalid_at: Some(at), superseded_by: Some(winner), updated_at: at, revision: loser.revision + 1 }
+/// The winner takes over what was seen of the other one: `(s + 1) + (r + 1)` in all. It is no new statement, so the later of
+/// the two times stays.
+fn absorbed(winner: Memory, loser: Memory): Memory = Memory {
+  ..winner, corroboration: winner.corroboration + loser.corroboration + 1, updated_at: max(winner.updated_at, loser.updated_at),
+  stated_at: later(winner.stated_at, loser.stated_at), revision: winner.revision + 1,
+}
+fn later(a: Int?, b: Int?): Int? = a ?> { Some(x) => Some(max(x, b.or(x))), None => b }
+
+type Superseded = { retired: Memory, survivor: Memory? }
+/// Both are compared and written in one turn.
+fn supersede_now(bank: String, id: String, winner_id: String, reinforce: Bool, expected: Json?, expected_winner: Json?): Superseded throws MemoryError {
+  using t = turn("bank ${bank}") then t.give()
+  need_bank(bank)
+  if id == winner_id { throw InvalidInput { why: "a memory cannot supersede itself" } }
+  const loser = Memories.get(bank, id) ?> { Some(m) => m, None => throw MemoryNotFound { why: id } }
+  const winner = Memories.get(bank, winner_id) ?> { Some(m) => m, None => throw MemoryNotFound { why: winner_id } }
+  need_snapshot(loser, expected)
+  need_snapshot(winner, expected_winner)
+  if loser.pinned || !loser.is_live() || !winner.is_live() { throw InvalidInput { why: "supersede requires a live unpinned loser and a live winner" } }
+  const retired = redacted_record(bank, retired_by(loser, winner.id, now()))
+  const survivor = if reinforce && !winner.pinned { Some(redacted_record(bank, absorbed(winner, loser))) } else { None }
+  const records = [retired].concat([survivor].compact())
+  append_log(bank, records.map(m => memory_line(m)))
+  for m in records { publish(bank, m) }
+  sweep_vectors(bank)
+  return { retired, survivor }
+}
+fn need_snapshot(m: Memory, snapshot: Json?) throws MemoryError {
+  const s = snapshot ?> { Some(x) => x, None => { return } }
+  if !snapshot_matches(m, s) { throw InvalidInput { why: "memory `${m.id}` changed since expected snapshot" } }
+}
+/// A whole record, or some of its fields with the revision. A field that nobody knows does not match.
+fn snapshot_matches(m: Memory, snapshot: Json): Bool throws MemoryError {
+  const fields = snapshot.read<Map<String, Json>>() ?> { Some(f) => f, None => throw InvalidInput { why: "expected snapshot must be a nonempty object" } }
+  if fields.len() == 0 { throw InvalidInput { why: "expected snapshot must be a nonempty object" } }
+  if fields.get("revision").then(r => r.int()).map(r => r < 0).or(true) { throw InvalidInput { why: "expected snapshot requires an unsigned revision" } }
+  const held: Json = m
+  return fields.entries().all(e => held.get(e.key) ?> { Some(v) => v == e.value, None => e.value == null && ["source", "stated_at", "invalid_at", "superseded_by"].contains(e.key) })
+}
+
+type Page = { memories: Memory[], total: Int }
+/// The newest first. `ids`: only these.
+fn list_memories(bank: String, limit: Int?, offset: Int, superseded: Bool, tag: String?, ids: Set<String>? = None): Page {
+  const all = Memories.list(bank).filter(m => (superseded || m.is_live()) && tag.map(t => m.tags.contains(t)).or(true) && ids.map(s => s.has(m.id)).or(true))
+  const ordered = newest_first(all).skip(offset)
+  return { memories: limit ?> { Some(n) => ordered.take(n), None => ordered }, total: all.len() }
+}
+fn newest_first(list: Memory[]): Memory[] = list.sorted_by(m => m.id).sorted_by(m => 0 - m.updated_at)
+fn live_memories(bank: String): Memory[] = Memories.list(bank).filter(m => m.is_live())
+fn pinned_memories(bank: String): Memory[] = newest_first(live_memories(bank).filter(m => m.pinned))
+type Counted = { name: String, count: Int }
+/// The most used first, and then by name.
+fn counted(names: String[]): Counted[] {
+  let counts: Map<String, Int> = map()
+  for n in names { counts.set(n, counts.get(n).or(0) + 1) }
+  return counts.entries().map(e => Counted { name: e.key, count: e.value }).sorted_by(c => c.name).sorted_by(c => 0 - c.count)
+}
+fn tag_counts(bank: String): Counted[] = counted(live_memories(bank).flat_map(m => m.tags))
+fn entity_counts(list: Memory[]): Counted[] = counted(list.flat_map(m => m.entities))
+/// How many were saved or brought back in this turn, the ones that are gone by now too.
+fn saved_in_turn(bank: String, turn_id: String): Int = Memories.list(bank).filter(m => m.source.then(s => s.turn_id) == Some(turn_id)).len()
+
+/// A record as the file had it at this revision.
+fn at_revision(bank: String, id: String, revision: Int): Memory? throws MemoryError {
+  const text = folder_of(bank).at(LOG).read_text() ?> { Ok(s) => s, Err(e) => throw Storage { why: e.message } }
+  let found: Memory? = None
+  for line in text.split("\n") {
+    if !line.contains(id) { continue }
+    const m = json_in(line).then(j => j.read<MemoryLine>())
+    if m.map(l => l.id == id && l.revision.or(0) == revision).or(false) { found = m.map(l => memory_of(l)) }
+  }
+  return found
+}
+
+fn fact(text: String): Memory = Memory { ..no_memory(), id: fingerprint(text), text, created_at: 1, updated_at: 1 }
+test "what is written is there after a start" {
+  ensure_bank("main", Some("it's \"mine\": #1"))
+  const a = fact("the user likes tea")
+  expect commit_expected("main", a, None)
+  expect !commit_expected("main", a, None)
+  const b = Memory { ..a, pinned: true, revision: 1 }
+  expect commit_expected("main", b, Some(a))
+  folder_of("main").at(LOG).append("{\"torn".bytes())
+  expect commit_expected("main", fact("another"), None)
+  open_store()
+  expect Banks.get("main") == Some("it's \"mine\": #1")
+  expect Memories.get("main", a.id) == Some(b) && Memories.len("main") == 2
+  expect at_revision("main", a.id, 0) == Some(a)
+  expect bank_names() == ["main"]
+}
+test "secrets never reach the file" {
+  ensure_bank("main")
+  commit_expected("main", Memory { ..fact("k"), text: "key AKIAABCDEFGHIJKLMNOP", tags: ["AKIAABCDEFGHIJKLMNOP"] }, None)
+  expect !folder_of("main").at(LOG).read_text().contains("AKIA")
+}
+test "one replaces another" {
+  ensure_bank("main")
+  const a = Memory { ..fact("port 1"), corroboration: 2, stated_at: Some(9) }
+  const b = fact("port 2")
+  commit_all("main", [{ to: a, from: None }, { to: b, from: None }])
+  expect supersede_now("main", a.id, b.id, true, Some({ revision: 1 }), None) throws InvalidInput
+  const s = supersede_now("main", a.id, b.id, true, Some({ revision: 0, text: "port 1", invalid_at: null }), None)
+  expect s.survivor?.corroboration == 3 && s.survivor?.stated_at == Some(9)
+  expect live_successor("main", a.id)?.id == b.id
+  expect supersede_now("main", a.id, b.id, true, None, None) throws InvalidInput
+}
+test "an effect is done once" {
+  ensure_bank("main")
+  const a = fact("port 1")
+  const b = fact("port 2")
+  commit_expected("main", a, None)
+  expect commit_effect("main", "r1", b, None, Some(a)) ?> { Ok(Done { retired }) => retired.is_some(), _ => false }
+  expect commit_effect("main", "r1", b, None, None) == NothingDone
+  expect commit_effect("main", "r2", fact("port 3"), Some(a), None) == NothingDone
+  open_store()
+  expect extraction_seen("main", "r2") && Memories.len("main") == 2
+}
+test "a bank that is deleted" {
+  ensure_bank("old")
+  commit_expected("old", fact("x"), None)
+  trash_bank("old", "main")
+  expect is_deleted("old") && Memories.len("old") == 0
+  expect ensure_extraction_bank("old", "main") throws BankNotFound
+  expect ensure_bank("old") && !is_deleted("old") && deleted_at("old").is_some()
+}
+test "how a description can be written" {
+  expect description_in("description: 'it''s'\n") == "it's"
+  expect description_in("description: |-\n  a\n  b\nother: 1\n") == "a\nb"
+  expect description_in("description: plain text\n") == "plain text" && description_in("") == ""
+}

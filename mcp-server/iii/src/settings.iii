@@ -1,0 +1,127 @@
+// The file with the settings, and what the environment allows.
+
+const VERSION = "0.7.8"
+const TOOL_NAMES = ["iii_call", "iii_secret_store", "iii_observe", "iii_observations_sse", "iii_observations_poll", "iii_observers", "iii_unobserve", "iii_status", "iii_get_agent"]
+/// Where `config.yaml` is.
+resource Here = folder(env "MCP_CONFIG_DIR", ".") read
+
+type Whole = Int where it >= 0
+type Settings = {
+  tools: String[],
+  allow_void: Bool,
+  api_path: String,
+  middleware_function_ids: String[],
+  allowed_origins: String[],
+  session_idle_ttl_secs: Whole,
+  max_sessions: Whole,
+  max_observers_per_session: Whole,
+  max_buffered_observations: Whole,
+  interface_only: Bool,
+}
+const DEFAULTS = Settings { tools: TOOL_NAMES, allow_void: true, api_path: "/mcp", middleware_function_ids: [], allowed_origins: [], session_idle_ttl_secs: 1800, max_sessions: 16, max_observers_per_session: 100, max_buffered_observations: 500, interface_only: false }
+enum Unfit { Unfit { why: String } says "${why}" }
+resource InForce = memory<Settings>() aside
+fn nothing(): Json = {}
+fn settings(): Settings = InForce.get("").or(DEFAULTS)
+fn allows(tool: String): Bool = settings().tools.contains(tool)
+
+/// A file that is not there is the defaults; one that does not parse ends the worker.
+fn load_settings(name: String): Settings throws Unfit {
+  if name.starts_with("/") || name.split("/").contains("..") { throw Unfit { why: "mcp-server: ${name}: this worker reads settings in ${Here.path} only. Set MCP_CONFIG_DIR to the folder of the file and give its name" } }
+  const text = Here.at(name.replace_match(r"^(\./)+", m => "")).read_text() ?> { Ok(t) => t, Err(NoFile { path: _ }) => "", Err(e) => throw Unfit { why: "mcp-server: ${name} is not a valid config: ${e.message}" } }
+  return settings_in(text) ?> { Ok(s) => s, Err(e) => throw Unfit { why: "mcp-server: ${name} is not a valid config: ${e.message}" } }
+}
+fn settings_in(text: String): Settings throws Unfit {
+  const base: Json = DEFAULTS
+  const all = plain_yaml(text)?.over(base)
+  all.misread<Settings>() ?> { Some(why) => throw Unfit { why }, None => {} }
+  const s = all.read<Settings>() ?> { Some(s) => s, None => throw Unfit { why: "the settings do not fit" } }
+  s.tools.find(t => !TOOL_NAMES.contains(t)) ?> { Some(t) => throw Unfit { why: "unknown gateway tool: ${t}" }, None => {} }
+  s.tools.find(t => s.tools.count(u => u == t) > 1) ?> { Some(t) => throw Unfit { why: "duplicate gateway tool: ${t}" }, None => {} }
+  return s
+}
+
+/// The YAML that these files are written in: maps of two levels at most, and lists, of plain or quoted words, numbers and
+/// booleans. Everything else is refused.
+fn plain_yaml(text: String): Json throws Unfit {
+  let all: Map<String, Json> = map()
+  let key = ""
+  let items: Json[] = []
+  let inner: Map<String, Json> = map()
+  let open = false
+  for raw in text.lines().filter(l => l.trim() != "---") {
+    const line = no_comment(raw).trim_end()
+    if line.trim() == "" { continue }
+    const deep = line.trim_start().len() < line.len()
+    if line.contains("\t") { throw Unfit { why: "a tab in `${line.trim()}`" } }
+    if line.trim().starts_with("- ") {
+      if !open || inner.len() > 0 { throw Unfit { why: "a list item without its list: `${line.trim()}`" } }
+      items.push(yaml_value(line.trim().slice(2, line.trim().len()))?)
+      continue
+    }
+    const m = line.trim().find_match("^(?<key>\"[^\"]+\"|'[^']+'|[^\"'\\s\\[{#][^\\s]*?|[^\"'\\s\\[{#]):(\\s+(?<value>.*))?$") ?> { Some(m) => m, None => throw Unfit { why: "can not read `${line.trim()}`" } }
+    const name = unquote(m.key)
+    const value = m.value.or("").trim()
+    if deep {
+      if !open || items.len() > 0 || inner.has(name) || value == "" { throw Unfit { why: "can not read `${line.trim()}`" } }
+      inner.set(name, yaml_value(value)?)
+      continue
+    }
+    if open { all.set(key, block_of(items, inner)) }
+    if all.has(name) { throw Unfit { why: "duplicate entry with key \"${name}\"" } }
+    open = value == ""
+    key = name
+    items = []
+    inner = map()
+    if !open { all.set(name, yaml_value(value)?) }
+  }
+  if open { all.set(key, block_of(items, inner)) }
+  return all
+}
+fn block_of(items: Json[], inner: Map<String, Json>): Json {
+  if items.len() > 0 { return items }
+  if inner.len() > 0 { return inner }
+  return null
+}
+/// Without what is after a `#` that stands in no quotes.
+fn no_comment(line: String): String {
+  let quote = ""
+  let before = " "
+  let i = 0
+  while i < line.len() {
+    const c = line.slice(i, i + 1)
+    if quote != "" { if c == quote { quote = "" } } else if (c == "\"" || c == "'") && " [,{".contains(before) { quote = c } else if c == "#" && before == " " { return line.slice(0, i) }
+    before = c
+    i += 1
+  }
+  return line
+}
+fn unquote(s: String): String = if s.len() > 1 && (s.starts_with("\"") && s.ends_with("\"") || s.starts_with("'") && s.ends_with("'")) { s.slice(1, s.len() - 1) } else { s }
+fn yaml_value(s: String): Json throws Unfit {
+  if s == "{}" { return nothing() }
+  if s.starts_with("[") {
+    if !s.ends_with("]") || s.slice(1, s.len() - 1).matches("[\\[\\]{}]") { throw Unfit { why: "can not read `${s}`" } }
+    const inside = s.slice(1, s.len() - 1).trim()
+    if inside == "" { const none: Json[] = []; return none }
+    return inside.split(",").map(x => yaml_word(x.trim())?)
+  }
+  return yaml_word(s)?
+}
+fn yaml_word(s: String): Json throws Unfit {
+  if s.matches("^(\"[^\"\\\\]*\"|'[^']*')$") { return unquote(s) }
+  if s == "true" || s == "True" || s == "TRUE" { return true }
+  if s == "false" || s == "False" || s == "FALSE" { return false }
+  if ["null", "~", "Null", "NULL"].contains(s) { return null }
+  if s.matches("^-?(0|[1-9][0-9]{0,17})$") { return s.int().or(0) }
+  if s == "" || s.matches("^[\\[\\]{}&*!|>%@`\"',?-]") || s.contains(": ") || s.matches("^[+.0-9][0-9_.eExXoO+-]*$") { throw Unfit { why: "can not read `${s}`" } }
+  return s
+}
+
+test "the settings of a file" {
+  expect settings_in("").tools == TOOL_NAMES && settings_in("").api_path == "/mcp"
+  const s = settings_in("# a\ntools: [iii_call, \"iii_status\"] # b\nallow_void: false\napi_path: \"/a#b\"\nmiddleware_function_ids:\n  - app::mcp-auth\nmax_sessions: 2\nallowed_origins:\n- 'https://a.example'\n")
+  expect s.tools == ["iii_call", "iii_status"] && !s.allow_void && s.api_path == "/a#b" && s.middleware_function_ids == ["app::mcp-auth"] && s.max_sessions == 2
+  expect s.allowed_origins == ["https://a.example"]
+  expect settings_in("tools: []").tools.is_empty()
+  for bad in ["tools: [nope]", "tools: [iii_call, iii_call]", "hidden_prefixes: []", "max_sessions: -1", "max_sessions: many", "tools: functions", "a", "max_sessions: 1\nmax_sessions: 2", "api_path: *x", "api_path: {a: b}"] { expect settings_in(bad) throws Unfit }
+}

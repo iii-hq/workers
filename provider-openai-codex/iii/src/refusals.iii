@@ -1,0 +1,105 @@
+// What a caller is told when something does not work, and the same inside of this worker.
+
+enum Refusal {
+  InvalidRequest "provider/invalid_request" { why: String } says "${why}"
+  StorageUnavailable "provider/storage_unavailable" { why: String } says "${why}"
+  /// Sign in again.
+  AuthIsOver "provider/auth_expired" { why: String } says "${why}"
+  SessionChanged "provider/session_changed" { why: String } says "${why}"
+  /// Somebody else is signed in by now.
+  AccountChanged "provider/account_changed" { why: String } says "${why}"
+  AccountsUnavailable "provider/accounts_unavailable" { why: String } says "${why}"
+  UnknownAccount "provider/unknown_account" { why: String } says "${why}"
+  NotSignedIn "provider/not_signed_in" { why: String } says "${why}"
+  KeyringUnreadable "provider/keyring_unreadable" { why: String } says "${why}"
+  /// Only `judge-openai` of this namespace may have the token.
+  Forbidden "provider/forbidden" { why: String } says "${why}"
+  CallerLookupFailed "provider/caller_lookup_failed" { why: String } says "${why}"
+  DeviceLoginDisabled "provider/device_login_disabled" { why: String } says "${why}"
+  TooManySignIns "provider/rate_limited" { why: String } says "${why}"
+  ServiceUnavailable "provider/service_unavailable" { why: String } says "${why}"
+  RequestTimeout "provider/request_timeout" { why: String } says "${why}"
+  NetworkError "provider/network_error" { why: String } says "${why}"
+  InvalidResponse "provider/invalid_response" { why: String } says "${why}"
+  HttpFailed "provider/http_error" { why: String } says "${why}"
+  InvalidGrant "provider/invalid_grant" { why: String } says "${why}"
+  Revoked "provider/revoked" { why: String } says "${why}"
+  AccessDenied "provider/access_denied" { why: String } says "${why}"
+  InvalidClient "provider/invalid_client" { why: String } says "${why}"
+  TokenRevoked "provider/token_revoked" { why: String } says "${why}"
+  RefreshTokenRevoked "provider/refresh_token_revoked" { why: String } says "${why}"
+  RefreshTokenReused "provider/refresh_token_reused" { why: String } says "${why}"
+  RefreshTokenExpired "provider/refresh_token_expired" { why: String } says "${why}"
+  ExpiredToken "provider/expired_token" { why: String } says "${why}"
+  MissingRefreshToken "provider/missing_refresh_token" { why: String } says "${why}"
+  MissingAccessToken "provider/missing_access_token" { why: String } says "${why}"
+  InvalidAccessToken "provider/invalid_access_token" { why: String } says "${why}"
+  MissingExpiry "provider/missing_expiry" { why: String } says "${why}"
+  MissingAccountId "provider/missing_account_id" { why: String } says "${why}"
+  AccountMismatch "provider/account_mismatch" { why: String } says "${why}"
+  /// The list of models stays as it was, after each of these.
+  ModelsNotConfigured "provider/models_not_configured" { why: String } says "${why}"
+  ModelsAuthExpired "provider/models_auth_expired" { why: String } says "${why}"
+  ModelsFetchFailed "provider/models_fetch_failed" { why: String } says "${why}"
+  ModelsHttpError "provider/models_http_error" { why: String } says "${why}"
+  BadModels "provider/bad_models_response" { why: String } says "${why}"
+  EmptyModels "provider/empty_models_catalog" { why: String } says "${why}"
+  /// The router said something that is no answer.
+  BadAnswer "provider/bad_resolve_response" { why: String } says "${why}"
+  UpstreamUnavailable "provider/upstream_unavailable" { why: String } says "${why}"
+  /// Everything else, with what it is in front of its text.
+  NotDone "invocation_failed" { why: String } says "handler error: ${why}"
+  Unreadable "invocation_failed" { why: String } says "serialization error: ${why}"
+}
+
+/// What is wrong with a sign-in or an account. `what`: the code, without `provider/`. Neither ever holds a token.
+enum Trouble { Stuck { what: String, text: String } says "${text}" }
+fn no_storage(): Trouble = Stuck { what: "storage_unavailable", text: "Could not read or save the Codex session. Check credential storage and retry." }
+fn is_over(): Trouble = Stuck { what: "auth_expired", text: "Your Codex session has expired. Sign in with ChatGPT again." }
+fn was_rejected(): Trouble = Stuck { what: "auth_expired", text: "Codex rejected the current session. Sign in with ChatGPT again." }
+fn has_changed(): Trouble = Stuck { what: "session_changed", text: "The Codex session changed. Retry the operation." }
+/// What began as somebody else is never sent again as who is there by now.
+fn another_person(): Trouble = Stuck { what: "account_changed", text: "Codex account changed. Send the request again." }
+
+fn for_caller(what: String, text: String): Refusal = what ?> {
+  "storage_unavailable" => StorageUnavailable { why: text }
+  "auth_expired" => AuthIsOver { why: text }
+  "session_changed" => SessionChanged { why: text }
+  "account_changed" => AccountChanged { why: text }
+  "accounts_unavailable" => AccountsUnavailable { why: text }
+  "unknown_account" => UnknownAccount { why: text }
+  "not_signed_in" => NotSignedIn { why: text }
+  "keyring_unreadable" => KeyringUnreadable { why: text }
+  "forbidden" => Forbidden { why: text }
+  "caller_lookup_failed" => CallerLookupFailed { why: text }
+  "device_login_disabled" => DeviceLoginDisabled { why: text }
+  "rate_limited" => TooManySignIns { why: text }
+  "service_unavailable" => ServiceUnavailable { why: text }
+  "request_timeout" => RequestTimeout { why: text }
+  "network_error" => NetworkError { why: text }
+  "invalid_response" => InvalidResponse { why: text }
+  "http_error" => HttpFailed { why: text }
+  "invalid_grant" => InvalidGrant { why: text }
+  "revoked" => Revoked { why: text }
+  "access_denied" => AccessDenied { why: text }
+  "invalid_client" => InvalidClient { why: text }
+  "token_revoked" => TokenRevoked { why: text }
+  "refresh_token_revoked" => RefreshTokenRevoked { why: text }
+  "refresh_token_reused" => RefreshTokenReused { why: text }
+  "refresh_token_expired" => RefreshTokenExpired { why: text }
+  "expired_token" => ExpiredToken { why: text }
+  "missing_refresh_token" => MissingRefreshToken { why: text }
+  "missing_access_token" => MissingAccessToken { why: text }
+  "invalid_access_token" => InvalidAccessToken { why: text }
+  "missing_expiry" => MissingExpiry { why: text }
+  "missing_account_id" => MissingAccountId { why: text }
+  "account_mismatch" => AccountMismatch { why: text }
+  // There are no others today.
+  _ => NotDone { why: "provider/${what}: ${text}" }
+}
+/// What the router may do about it.
+fn kind_of(what: String): ErrorKind = what ?> {
+  "auth_expired" | "not_signed_in" | "account_changed" => AuthExpired
+  "unknown_account" | "keyring_unreadable" => Permanent
+  _ => Transient
+}

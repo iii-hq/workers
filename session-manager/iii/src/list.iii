@@ -1,0 +1,114 @@
+/// Sort order for `session::list`. `archived_desc`: the session's own `metadata.archived_at`, newest first, then `updated_at` newest first, then id; sessions without it last. `size_desc`: the size of the session's tree (`size.bytes`), largest first, then id; computed even when `include_size` is false. Ties break by id, descending in every order but `created_asc`. A cursor holds its last row's keys as they were: in `size_desc` and `archived_desc`, pages can skip or repeat a session whose size or archive date changed between calls; dedupe by id.
+enum ListOrder { CreatedAsc "created_asc", CreatedDesc "created_desc", UpdatedDesc "updated_desc", ArchivedDesc "archived_desc", SizeDesc "size_desc" }
+
+/// One listed session: its metadata record, plus `size` when the request asked `include_size`.
+type ListedSession = SessionMeta & {
+  /// The disk space of the session's tree (itself, its sub-agents and side chats); only with `include_size`.
+  size: SessionSize?,
+}
+type SessionList = {
+  sessions: ListedSession[],
+  /// Present when more pages remain.
+  next_cursor: String?,
+  /// Present with `include_totals`.
+  totals: {
+    /// Sessions the filters keep.
+    count: Int,
+    /// The disk space of their trees, each session counted once; only with `include_size`.
+    bytes: Int?,
+  }?,
+}
+/// The place of a session in an order. `u` counts only for `archived_desc`.
+type Place = { k: Int, u: Int, id: String }
+type ListCursor = { o: String, k: Int, u: Int?, id: String, .. }
+const NO_DATE = -9223372036854775807 - 1
+
+fn order_name(o: ListOrder): String = o ?> { CreatedAsc => "created_asc", CreatedDesc => "created_desc", UpdatedDesc => "updated_desc", ArchivedDesc => "archived_desc", SizeDesc => "size_desc" }
+fn place_of(m: SessionMeta, order: ListOrder, bytes: Int): Place = order ?> {
+  CreatedAsc | CreatedDesc => { k: m.created_at, u: 0, id: m.session_id }
+  UpdatedDesc => { k: m.updated_at, u: 0, id: m.session_id }
+  ArchivedDesc => { k: archived_at(m).or(NO_DATE), u: m.updated_at, id: m.session_id }
+  SizeDesc => { k: bytes, u: 0, id: m.session_id }
+}
+fn before_place(a: Place, b: Place): Bool = if a.k != b.k { a.k < b.k } else if a.u != b.u { a.u < b.u } else { a.id < b.id }
+/// In the order that is asked for: the lowest first only for `created_asc`.
+fn in_order(places: Place[], order: ListOrder): Place[] {
+  const up = places.sorted_by(p => p.id).sorted_by(p => p.u).sorted_by(p => p.k)
+  return if order == CreatedAsc { up } else { up.reverse() }
+}
+
+/// List sessions with pagination, ordering (created/updated, archived_desc, size_desc), status/kinds/harnesses/roots/metadata/archived filters, and optional tree sizes (include_size, the page's trees unless size_desc or include_totals needs them all) and totals over the whole filtered set (include_totals; limit 0 returns only the totals). In size_desc and archived_desc, pages can skip or repeat a session whose size or archive date changed between calls: dedupe by id.
+export fn list(
+  /// Page size. Default 50, clamped to the configured maximum. `0` with `include_totals` returns no sessions, only `totals`.
+  limit: Whole?,
+  /// Opaque pagination cursor from a previous response, bound to its order. With `size_desc` or `archived_desc`, pages can skip or repeat a session whose size or archive date changed between calls; dedupe by id.
+  cursor: String?,
+  /// Only sessions with this status.
+  status: SessionStatus?,
+  /// Only sessions whose kind is one of these. Omit for every kind; an empty list matches nothing.
+  kinds: SessionKind[]?,
+  /// Only sessions run by one of these harnesses (`iii`, `claude-code`…), read as `SessionMeta.harness`, else `metadata.agent`, else `iii`. Omit for every harness; an empty list matches nothing.
+  harnesses: String[]?,
+  /// When true, only sessions without a `spawned_by` key in metadata. Omit or set false for every session, including sub-agents.
+  roots: Bool?,
+  /// When false, leave out side chats (metadata `side_chat_of`), which a chat shows inside their conversation, never as list rows, so `totals` counts only rows. Omit or set true for every session.
+  side_chats: Bool?,
+  /// Equality filter against `SessionMeta.metadata` (tenancy): every given key must equal the stored value.
+  metadata: Map<String, Json>?,
+  /// Keep sessions by archive state. Default `any`. A session counts as archived when it or an ancestor (`parent_session_id`, else `side_chat_of`) has `metadata.archived_at`.
+  archived: ArchivedFilter?,
+  /// Sort order. Default `updated_desc`.
+  order: ListOrder?,
+  /// Give each listed session `size`: its tree's disk space. Only the page's trees are read, unless `order` is `size_desc` or `include_totals` is set (those read every tree the filters keep).
+  include_size: Bool?,
+  /// Add `totals` over the whole filtered set, not just the page.
+  include_totals: Bool?,
+  ..
+): SessionList metadata { trace_hidden: true } throws SessionError {
+  const by = order.or(UpdatedDesc)
+  const sized = include_size.or(false)
+  const totalled = include_totals.or(false)
+  const most = if totalled && limit.map(n => int(n)) == Some(0) { 0 } else { page_limit(limit) }
+  const all = all_metas()
+  const metas = by_archive(all.filter(m => {
+    if status.is_some() && status != Some(m.status) { return false }
+    if !kinds.map(ks => ks.contains(metas_kind(m))).or(true) { return false }
+    if !harnesses.map(hs => hs.contains(harness_of(m))).or(true) { return false }
+    if roots.or(false) && has_key(m, "spawned_by") || !side_chats.or(true) && is_side_chat(m) { return false }
+    return metadata.map(want => covers(m.metadata, want)).or(true)
+  }), all, archived.or(Any))
+  // A size costs a look at each file of the tree, so all trees are read only when the order or the totals need them.
+  const every = by == SizeDesc || sized && totalled
+  const sizes = if every { tree_sizes(all, metas.map(m => m.session_id)) } else { { each: map(), union: NO_SIZE } }
+  const by_id = metas.key_by(m => m.session_id)
+  const places = in_order(metas.map(m => place_of(m, by, sizes.each.get(m.session_id).map(s => s.bytes).or(0))), by)
+  const start = cursor ?> { Some(raw) => after_cursor(places, raw, by), None => 0 }
+  const end = min(places.len(), start + most)
+  const page = places.slice(start, end)
+  const shown = if sized && !every { tree_sizes(all, page.map(p => p.id)) } else { sizes }
+  return {
+    sessions: page.map(p => by_id.get(p.id).map(m => ListedSession { ..m, size: if sized { Some(shown.each.get(p.id).or(NO_SIZE)) } else { None } })).compact(),
+    next_cursor: if end < places.len() { page.last().map(p => cursor_of({ o: order_name(by), k: p.k, u: if by == ArchivedDesc { Some(p.u) } else { None }, id: p.id })) } else { None },
+    totals: if totalled { Some({ count: metas.len(), bytes: if sized { Some(sizes.union.bytes) } else { None } }) } else { None },
+  }
+}
+fn covers(have: Map<String, Json>?, want: Map<String, Json>): Bool = want.entries().all(w => have.then(h => h.get(w.key)) == Some(w.value))
+fn after_cursor(places: Place[], raw: String, by: ListOrder): Int throws SessionError {
+  const c = json_in(cursor_text(raw)).then(j => j.read<ListCursor>()) ?> { Some(c) => c, None => throw InvalidCursor { why: "cursor payload is malformed" } }
+  if c.o != order_name(by) { throw InvalidCursor { why: "cursor was issued for order ${c.o} but the request asks for ${order_name(by)}" } }
+  const last = Place { k: c.k, u: c.u.or(0), id: c.id }
+  return places.count(p => p == last || (if by == CreatedAsc { before_place(p, last) } else { before_place(last, p) }))
+}
+
+/// The disk space of each conversation's tree (the session, its sub-agents and side chats): bytes, transcript_bytes (the logs as stored), attachment_bytes and sessions, what deleting the tree frees. At most 500 ids; an unknown id is left out.
+export fn sizes(
+  /// At most 500 (`session/invalid_request` beyond).
+  session_ids: String[],
+  ..
+): {
+  /// By session id; an unknown id is left out.
+  sizes: Map<String, SessionSize>,
+} metadata { trace_hidden: true } throws SessionError {
+  if session_ids.len() > 500 { throw InvalidRequest { why: "session::sizes takes at most 500 session ids, got ${session_ids.len()}" } }
+  return { sizes: tree_sizes(all_metas(), session_ids).each }
+}

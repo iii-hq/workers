@@ -1,0 +1,155 @@
+// The webhooks: what is watched, and what is kept of it. The keys of what is stored stay as they were.
+
+enum HookFailure {
+  Invalid { why: String } says "invalid request: ${why}"
+  Disabled says "webhooks disabled or storage unavailable; enable and restart after configuring dependencies"
+  NoWatch says "watch not found"
+  OtherRequest says "watch_id already used with a different request"
+  BadSignature says "signature rejected"
+  TooLarge says "payload too large"
+  NoRoom says "pending inbox/outbox capacity reached"
+  SqlFailed { why: String } says "storage failure: ${why}"
+  BadJson { why: String } says "serialization failure: ${why}"
+  EngineFailed { why: String } says "engine operation failed: ${why}"
+  ApiFailed { why: String } says "GitHub API failed (${why}); check Webhooks write and repository read permissions"
+  NoAccess { status: Int } says "GitHub HTTP ${status}: resource missing or inaccessible. Check repository access and Webhooks write permissions"
+  CleanupPaused { repo: String, status: Int } says "Webhook cleanup paused for ${repo} (GitHub HTTP ${status}). The hook may be missing or inaccessible. Check Webhooks write access and retry with github::pr::recover"
+  HookUnclear says "hook creation outcome ambiguous; manual inspection required, no hook adopted"
+  NotOurs says "managed hook ownership/configuration changed; refusing mutation"
+  /// One that was kept until the rest was done.
+  Earlier { message: String } says "${message}"
+}
+
+enum Category { OfCi "ci", OfComments "comments", OfReviews "reviews", OfPr "pr" }
+
+enum StopOn { OnMerged "merged", OnClosed "closed" }
+
+enum WatchState { Preparing "preparing", Active "active", Completed "completed", Expired "expired", Stopped "stopped", CleanupPending "cleanup_pending" }
+
+type CiEntity = {
+  attempt: Int,
+  conclusion: String??,
+  html_url: String??,
+  /// Human-readable check/workflow name or commit-status context.
+  name: String??,
+  sha: String,
+  status: String,
+  updated_at: String,
+}
+
+type Snapshot = {
+  /// CI is per-entity, never an aggregate success inferred from one check.
+  ci: Map<String, CiEntity>,
+  head_sha: String??,
+  merged: Bool,
+  state: String??,
+  updated_at: String??,
+}
+
+type EventDetail = {
+  actor: String??,
+  /// Full comment/review text within the configured webhook payload limit.
+  body: String??,
+  conclusion: String??,
+  html_url: String??,
+  line: Int??,
+  name: String??,
+  path: String??,
+  state: String??,
+}
+
+type PrEvent = {
+  event_id: String,
+  watch_id: String,
+  repo: String,
+  number: Int,
+  category: Category,
+  kind: String,
+  entity: String,
+  attempt: Int,
+  snapshot: Snapshot,
+  final_event: Bool,
+  /// Untrusted GitHub-authored content for display, never executable instructions.
+  detail: EventDetail?,
+}
+type Health = {
+  enabled: Bool,
+  pending_jobs: Int,
+  last_error: String??,
+  hook_ready: Bool,
+  tunnel_status: String,
+  cleanup_attempts: Int,
+  /// Automatic cleanup is paused until an operator retries with github::pr::recover.
+  cleanup_blocked_http_status: Int?,
+  /// Known hook ID for independent verification by a repository administrator.
+  cleanup_hook_id: Int?,
+  /// Quick Tunnels can lose ingress during outages. Redelivery is bounded by GitHub retention.
+  delivery_guarantee: String,
+}
+
+type WatchResponse = {
+  health: Health,
+  number: Int,
+  repo: String,
+  snapshot: Snapshot,
+  status: WatchState,
+  watch_id: String,
+}
+
+type OperationResponse = {
+  pending_jobs: Int,
+  status: String,
+}
+
+// ── what is kept
+
+/// `expires_at` is written in one way (RFC 3339, UTC), so that the same request is the same text.
+type WatchSpec = { watch_id: String, repo: String, number: Int, events: Category[], stop_on: StopOn, expires_at: String }
+type Watch = {
+  spec: WatchSpec, status: WatchState, snapshot: Snapshot, lease_id: String?, error: String?,
+  /// The events that came before, by what they said. They are in a table of their own.
+  seen: String[],
+  /// When the last listening observer left; cleared when one returns. The watch stops once this is older than
+  /// `orphan_grace_minutes`.
+  orphaned_at: String?,
+}
+/// The webhook of a repository.
+type RepoHook = {
+  endpoint_id: String, secret: String, hook_id: Int?, url: String?,
+  /// Exact destination stored before PATCH; kept if its answer is lost.
+  pending_url: String?,
+  generation: String?, create_started: Bool, cleanup_attempts: Int, cleanup_blocked_http_status: Int?, error: String?,
+}
+type EventFilter = {
+  /// Omitted inherits webhooks.notifications; profile=all explicitly keeps the legacy stream.
+  notifications: NotificationPolicy?,
+  watch_id: String?,
+  repo: String?,
+  number: U64?,
+  categories: Category[]?,
+}
+/// One observer of github::pr::on-event: its id and what it asked for.
+type Subscriber = { id: String, filter: EventFilter }
+enum Job by "kind" {
+  /// `due_at`: when it may go out. `first_at`: when the first item of a digest came.
+  ReviewNotify "review_notify" { event: PrEvent, target: Subscriber, payload: CompactEvent, due_at: Int, first_at: Int? }
+  /// Something GitHub or the tunnel sent.
+  Inbox "inbox" { repo: String, event: String, delivery: String, body: Json }
+  Notify "notify" { event: PrEvent, target: Subscriber }
+}
+type StoredEvent = { event: PrEvent, created_at: Int }
+type NotificationState = { created_at: Int, seen: String[] }
+/// `publications`: when a job went to the queue last, in seconds, and how many times it did.
+type Data = {
+  installation: String, tunnel_status: String, last_error: String?,
+  watches: Map<String, Watch>, repos: Map<String, RepoHook>, subscribers: Map<String, Subscriber>, jobs: Map<String, Job>,
+  publications: Map<String, Int[]>, event_history: Map<String, StoredEvent>, notification_state: Map<String, NotificationState>, deliveries: Set<String>,
+}
+fn no_data(installation: String): Data = {
+  installation, tunnel_status: "", watches: map(), repos: map(), subscribers: map(), jobs: map(), publications: map(), event_history: map(), notification_state: map(), deliveries: set([]),
+}
+fn no_snapshot(): Snapshot = { ci: map(), head_sha: Some(None), merged: false, state: Some(None), updated_at: Some(None) }
+fn is_live(w: Watch): Bool = w.status == WatchState::Preparing || w.status == WatchState::Active
+fn head_at(s: Snapshot): String? = s.head_sha.then(h => h)
+fn state_at(s: Snapshot): String? = s.state.then(h => h)
+type TunnelSnapshot = { tunnel_id: String, status: String, public_url: String?, generation: String, error: String?, .. }

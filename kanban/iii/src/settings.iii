@@ -1,0 +1,128 @@
+/// A project that a rule starts cards of.
+type DispatchProject = {
+  /// Project id or name.
+  project: String,
+  /// Absolute path of the repository the session works in.
+  root: String,
+  /// Cards of this rule in this project In progress at once. Default 1.
+  max_running: Int?,
+}
+/// Starts the agent that a To do card is assigned to.
+type DispatchRule = {
+  /// Card assignee that starts a session, e.g. deepwork.
+  assignee: String,
+  /// Agent profile of the session; the assignee when omitted.
+  agent: String?,
+  /// Model of the session, e.g. claude-code/claude-sonnet-5-5.
+  model: String,
+  /// Extra args: for the first message, e.g. finish=pr.
+  args: String?,
+  /// Activity actors whose move, assignment or create starts a card. Default: ["user"].
+  actors: String[]?,
+  /// Hard input+output token budget of the whole session tree.
+  max_total_tokens: Int?,
+  projects: DispatchProject[],
+}
+
+/// Board file, ticket keys and columns.
+config "Kanban" metadata { ui_form: "kanban" } {
+  /// Folder holding the board file (board.json). Relative paths resolve from the project root.
+  data_path: String = "data/kanban",
+  /// Prefix for human-readable ticket keys, e.g. KAN -> KAN-1.
+  id_prefix: String = "KAN",
+  /// Column id a new ticket lands in when none is given.
+  default_status: String = "backlog",
+  /// Column id that counts as done (progress, releases, shipping, the subtask warning). Defaults to the last column that is not the canceled one; an unknown id falls back to it.
+  done_status: String = "done",
+  /// Column id that counts as canceled: its tickets leave progress, project and release totals. Defaults to `canceled` when the board has that column; null, an unknown id or the done column means no canceled column.
+  canceled_status: String?? = Some(Some("canceled")),
+  /// Board columns, left to right. A column's stage says what it means. Leave it out to have it worked out: the done and the canceled column are what done_status and canceled_status say, the first column and one named To do are todo, the last one before Done is review, the rest is doing.
+  columns: Column[] = [{ id: "backlog", label: "Backlog" }, { id: "todo", label: "To do" }, { id: "in_progress", label: "In progress" }, { id: "in_review", label: "In review" }, { id: "done", label: "Done" }, { id: "canceled", label: "Canceled" }],
+  /// Priority values offered on a ticket, lowest first.
+  priorities: String[] = ["low", "medium", "high", "urgent"],
+  /// Fallback folder of agent profiles used when iii-directory is unavailable.
+  agents_path: String = "agents",
+  /// Start the agent assigned to a To do card with harness::send, without a chat. Empty: off.
+  dispatch: DispatchRule[] = [],
+}
+
+/// The settings as the board goes by them: whatever is stored is repaired into something that works.
+type Settings = {
+  id_prefix: String,
+  default_status: String,
+  done_status: String,
+  canceled_status: String?,
+  columns: Column[],
+  stages: Stages,
+  priorities: String[],
+  dispatch: DispatchRule[],
+}
+fn has_column(s: Settings, id: String): Bool = s.columns.any(c => c.id == id)
+fn is_canceled(s: Settings, status: String): Bool = s.canceled_status == Some(status)
+/// The columns with the stage that each one has, its own or worked out.
+fn staged_columns(s: Settings): Column[] = s.columns.map(c => Column { ..c, stage: Some(s.stages.stage(c.id)) })
+
+const USUAL_COLUMNS = ["Backlog", "To do", "In progress", "In review", "Done", "Canceled"]
+fn usual_column(label: String): Column = { id: if label == "To do" { "todo" } else { label.lower().replace(" ", "_") }, label }
+fn clean_columns(said: Column[]): Column[] {
+  let columns: Column[] = []
+  for c in said {
+    const id = c.id.trim()
+    if id.is_empty() || columns.any(seen => seen.id == id) { continue }
+    columns.push(Column { id, label: trimmed(Some(c.label)).or(id), stage: c.stage })
+  }
+  return if columns.is_empty() { USUAL_COLUMNS.map(l => usual_column(l)) } else { columns }
+}
+fn clean_prefix(said: String): String {
+  const prefix = said.trim().upper()
+  return if prefix.matches("^[A-Z][A-Z0-9]*$") { prefix } else { "KAN" }
+}
+/// None says nothing about a canceled column, and then it is `canceled`. A null or an empty text says that there is none.
+fn said_canceled(said: String??): String = said ?> { None => "canceled", Some(id) => id.or("").trim() }
+/// A rule without what it can not run on is dropped.
+fn clean_rule(r: DispatchRule): DispatchRule? {
+  const rule = DispatchRule {
+    assignee: r.assignee.trim(),
+    agent: trimmed(r.agent),
+    model: r.model.trim(),
+    args: r.args.or("").trim(),
+    actors: r.actors.or(["user"]).map(a => a.trim()).filter(a => !a.is_empty()),
+    max_total_tokens: r.max_total_tokens.filter(n => n > 0),
+    projects: r.projects.map(p => DispatchProject { project: p.project.trim(), root: p.root.trim(), max_running: max(1, p.max_running.or(1)) }).filter(p => !p.project.is_empty() && p.root.starts_with("/")),
+  }
+  return if rule.assignee.is_empty() || rule.model.is_empty() || rule.projects.is_empty() { None } else { Some(rule) }
+}
+/// An unknown default column falls to the first one, an unknown done column to the last one that is not the canceled one, and
+/// an unknown canceled column to none.
+fn settings_of(said_columns: Column[], prefix: String, start_in: String, done: String, canceled: String??, priorities: String[], rules: DispatchRule[]): Settings {
+  const columns = clean_columns(said_columns)
+  const has = columns.map(c => c.id)
+  const gone = said_canceled(canceled)
+  const done_status = if has.contains(done.trim()) { done.trim() } else { has.filter(id => id != gone).last().or(has[has.len() - 1]) }
+  const canceled_status = Some(gone).filter(id => id != done_status && has.contains(id))
+  const offered = priorities.map(p => p.trim()).filter(p => !p.is_empty())
+  return Settings {
+    id_prefix: clean_prefix(prefix),
+    default_status: if has.contains(start_in.trim()) { start_in.trim() } else { has[0] },
+    done_status,
+    canceled_status,
+    columns,
+    stages: stages_of(columns, done_status, canceled_status),
+    priorities: if offered.is_empty() { ["low", "medium", "high", "urgent"] } else { offered },
+    dispatch: rules.map(r => clean_rule(r)).compact(),
+  }
+}
+fn settings(): Settings = settings_of(config.columns, config.id_prefix, config.default_status, config.done_status, config.canceled_status, config.priorities, config.dispatch)
+
+fn usual(): Settings = settings_of([], "KAN", "backlog", "done", None, [], [])
+test "settings that are half right still give a board" {
+  const s = settings_of([{ id: " a ", label: "" }, { id: "a", label: "Twice" }, { id: "b", label: "B" }], "1x", "nowhere", "nowhere", None, [" "], [])
+  expect s.columns == [Column { id: "a", label: "a" }, Column { id: "b", label: "B" }]
+  expect s.id_prefix == "KAN"
+  expect s.default_status == "a"
+  expect s.done_status == "b"
+  expect s.canceled_status == None
+  expect s.priorities.len() == 4
+  expect usual().canceled_status == Some("canceled")
+  expect settings_of([], "kan2", "todo", "done", Some(None), [], []).canceled_status == None
+}

@@ -1,0 +1,79 @@
+// What the store keeps, and what it lets go. The numbers of a group never shrink, but the evidence behind them does. What stays answers the
+// question of months later: the first failure, the last ones, one for each version of the worker, and what an agent reads.
+
+/// Moves that are kept of a group. One with more has another problem.
+const MOVES_KEPT = 200
+type Pruned = { buckets_removed: Int, groups_archived: Int, evidence_pruned: Int }
+
+/// The daily pass: old hours, groups that were quiet for long, and the evidence of those that have more than they may keep.
+fn prune(c: Config, at: Int): Pruned throws Refusal {
+  const buckets_removed = execute("DELETE FROM sentinel_buckets WHERE hour_ms < ?", [at - c.retention.buckets_days * DAY])
+  // `diagnosed` and `regressed` stay: somebody has an answer to act on, or a fix that did not hold.
+  const groups_archived = execute("UPDATE sentinel_groups SET archived = 1, updated_ms = CASE WHEN updated_ms < ? THEN ? ELSE updated_ms + 1 END WHERE archived = 0 AND status IN ('resolved', 'ignored', 'new') AND last_seen_ms < ?", [at, at, at - c.retention.resolved_ttl_days * DAY])
+  // Also of those archived before: one that an agent was reading then is due once it is done.
+  let evidence_pruned = execute("UPDATE sentinel_occurrences SET evidence = NULL, evidence_bytes = 0 WHERE evidence IS NOT NULL AND group_id IN (SELECT id FROM sentinel_groups WHERE archived = 1) AND group_id NOT IN (SELECT group_id FROM sentinel_investigation_members WHERE active = 1)", [])
+  // The first one and one for each version come on top of the last ones, so this is the least and not the exact budget.
+  const over = query("SELECT group_id, COUNT(*) AS kept FROM sentinel_occurrences WHERE evidence IS NOT NULL AND group_id IS NOT NULL GROUP BY group_id HAVING COUNT(*) > ?", [c.retention.evidence_per_group + 1])
+  for id in over.map(r => word_of(r, "group_id")).compact() { evidence_pruned = evidence_pruned + prune_group(c, id)? }
+  // One that goes back and forth between resolved and regressed writes a row each time.
+  execute("DELETE FROM sentinel_transitions WHERE id NOT IN ( SELECT id FROM sentinel_transitions t2 WHERE t2.group_id = sentinel_transitions.group_id ORDER BY t2.at_ms DESC LIMIT ? ) AND from_status IS NOT NULL", [MOVES_KEPT])
+  return { buckets_removed, groups_archived, evidence_pruned }
+}
+
+/// The evidence of one group down to what it may keep.
+fn prune_group(c: Config, id: String): Int throws Refusal {
+  const ignored = group_by_id(id)?.map(g => g.state.status == GroupStatus.Ignored).or(false)
+  const in_use = evidence_in_use(id)
+  const but = if in_use.is_empty() { "" } else { " AND id NOT IN (${holes(in_use.len())})" }
+  const used: Json[] = in_use.map(u => text_or_null(Some(u)))
+  // Counted among those that have some: on a full day the last ones have none, and would push out what there is.
+  const evidence: Json[] = [id, id, id, if ignored { 1 } else { c.retention.evidence_per_group }, id]
+  const dropped = execute("UPDATE sentinel_occurrences SET evidence = NULL, evidence_bytes = 0 WHERE group_id = ? AND evidence IS NOT NULL AND id NOT IN ( SELECT id FROM sentinel_occurrences WHERE group_id = ? AND evidence IS NOT NULL ORDER BY at_ms ASC LIMIT 1 ) AND id NOT IN ( SELECT id FROM sentinel_occurrences WHERE group_id = ? AND evidence IS NOT NULL ORDER BY at_ms DESC LIMIT ? ) AND id NOT IN ( SELECT MIN(id) FROM sentinel_occurrences WHERE group_id = ? AND evidence IS NOT NULL AND worker_version IS NOT NULL GROUP BY worker_version )${but}", evidence.concat(used))
+  // Beyond the most rows the oldest go as a whole, but not the first: a group's beginning is worth more than any later one.
+  const rows: Json[] = [id, id, id, c.retention.occurrences_per_group]
+  execute("DELETE FROM sentinel_occurrences WHERE group_id = ? AND id NOT IN ( SELECT id FROM sentinel_occurrences WHERE group_id = ? ORDER BY at_ms ASC LIMIT 1 ) AND id NOT IN ( SELECT id FROM sentinel_occurrences WHERE group_id = ? ORDER BY at_ms DESC LIMIT ? )${but}", rows.concat(used))
+  return dropped
+}
+/// The occurrences that investigations of this group read. One of several groups names none of its own: it is in what the agent got.
+fn evidence_in_use(id: String): String[] throws Refusal =
+  query("SELECT i.occurrence_id, m.evidence FROM sentinel_investigations i LEFT JOIN sentinel_investigation_members m ON m.investigation_id = i.id AND m.group_id = ? WHERE i.group_id = ? OR m.group_id IS NOT NULL ORDER BY CASE WHEN i.status = 'running' THEN 0 ELSE 1 END, i.created_ms DESC, i.id DESC LIMIT 2", [id, id])
+    .map(r => first_of(text_in(r, "occurrence_id"), text_in(r, "evidence").then(e => e.json()).then(e => word_of(e, "occurrence_id")))).compact()
+
+// The same while errors come in: a worker that fails a hundred times a second writes gigabytes until the next daily pass.
+
+const PRUNE_EVERY = 20
+const PRUNE_BYTES = 4194304
+/// Groups that are counted at once. Past it the counts start over, which costs a group one pass that comes later.
+const COUNTED_GROUPS = 4096
+/// A day that is full is looked at again this often: a pass gives room back.
+const FULL_FOR = 60000
+type SincePass = { times: Int, bytes: Int }
+/// What a day added. None before the store was asked.
+type Day = { day: Int, bytes: Int?, full_until: Int }
+resource SincePrune = memory<SincePass>() aside
+resource Today = memory<Day>() aside
+
+fn has_room(c: Config, at: Int): Bool throws Refusal {
+  const limit = c.retention.evidence_mb_per_day.or(256) * 1048576
+  if limit == 0 { return true }
+  const day = at / DAY
+  const known = Today.get("").filter(d => d.day == day).or({ day, full_until: 0 })
+  if known.bytes.map(b => b < limit).or(false) { return true }
+  if at < known.full_until { return false }
+  // What was written is not what is there: most of it was pruned. Postgres adds integers up to a NUMERIC, which would come as a text.
+  const kept = count_in(query("SELECT CAST(COALESCE(SUM(evidence_bytes), 0) AS BIGINT) AS kept FROM sentinel_occurrences WHERE at_ms >= ?", [day * DAY]).first(), "kept")
+  Today.set("", { day, bytes: Some(kept), full_until: at + FULL_FOR })
+  return kept < limit
+}
+/// The evidence that is there takes this many bytes more.
+fn grew(by: Int) { Today.get("") ?> { Some(d) => Today.set("", { ..d, bytes: d.bytes.map(b => b + max(by, 0)) }), None => {} } }
+/// One more of a group is in the store: its evidence is pruned when it is due.
+fn wrote(c: Config, group_id: String, bytes: Int) throws Refusal {
+  grew(bytes)
+  const before = SincePrune.get(group_id)
+  if before == None && SincePrune.len() >= COUNTED_GROUPS { for g in SincePrune.keys() { SincePrune.delete(g) } }
+  const w = SincePass { times: before.map(b => b.times).or(0) + 1, bytes: before.map(b => b.bytes).or(0) + bytes }
+  if w.times < PRUNE_EVERY && w.bytes < PRUNE_BYTES { SincePrune.set(group_id, w); return }
+  SincePrune.delete(group_id)
+  prune_group(c, group_id)
+}

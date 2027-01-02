@@ -1,0 +1,35 @@
+/// Decider decision model, run on this machine.
+config "Judge decider" metadata { ui_form: "judge-decider" } {
+  /// Pinned GGUF checkpoint. Applied at the next worker start.
+  model: Model = Decider4bV2,
+  /// CPU threads for prompt processing, applied at the next start. Hybrid CPUs run faster around their performance-core count.
+  threads: Threads = 8,
+  /// Transformer layers offloaded to the GPU (Vulkan or Metal builds), applied at the next start. Null offloads every layer when a GPU is present; 0 keeps the model on the CPU.
+  gpu_layers: U32?,
+  /// Context window in tokens, applied at the next start. A prompt (state, question and options) longer than this answers `payload_too_large`: the state is never truncated.
+  context_tokens: Window = 16384,
+  /// Questions about one state decoded together in a batch, applied at the next start. Pays off on GPUs; 1 decodes them one at a time. Their prompts share the context window, so long states run fewer at once.
+  parallel_questions: Parallel = 8,
+  /// Maximum encoded JSON bytes per evaluation.
+  max_request_bytes: Positive = 8388608,
+  /// Maximum relative deadline for evaluations and model listing.
+  max_timeout_ms: Positive = 300000,
+}
+enum Model { Decider4bV2 "decider-4b-v2" }
+type Threads = U32 where it >= 1 && it <= 256
+type Window = U32 where it >= 512 && it <= 262144
+type Parallel = U32 where it >= 1 && it <= 64
+
+const WORKER = "judge-decider"
+const PROVIDER = "decider"
+
+/// The settings of a model count from the start on.
+type Options = { threads: U32, gpu_layers: U32?, context_tokens: U32, parallel: U32 }
+resource AtStart = memory<Options>() aside
+fn options(): Options = AtStart.get("").or(Options { threads: config.threads, gpu_layers: config.gpu_layers, context_tokens: config.context_tokens, parallel: config.parallel_questions })
+fn start() {
+  AtStart.set("", options())
+  spawn look_after_always()
+  spawn find_hub()
+  log.info("judge-decider ready")
+}

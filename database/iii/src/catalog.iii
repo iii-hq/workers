@@ -1,0 +1,203 @@
+// What a database says about its own tables. Each driver has a catalog of its own, and one shape comes out of all three.
+
+type Row = Map<String, Json>
+
+enum TableKind { Table "table", View "view" }
+/// A relation. `schema` is populated only where the driver has a meaningful namespace above the table (postgres); it is never concatenated into `name`, because `analytics.events` and a table literally called `analytics.events` are different things and callers must be able to tell them apart.
+type TableRef = {
+  name: String,
+  schema: String?,
+  kind: TableKind,
+  /// The planner's row estimate where the catalog keeps one cheaply (postgres `reltuples`, mysql `TABLE_ROWS`); absent for sqlite, views and never-analyzed tables. An estimate, never a count.
+  row_count_estimate: Int?,
+}
+/// Where a foreign key points. Structured rather than a `"table.column"` string so a schema-qualified target stays unambiguous.
+type ForeignKeyRef = { schema: String?, table: String, column: String }
+type ColumnDesc = {
+  name: String,
+  /// Driver-reported type text (`TEXT`, `integer`, `varchar(255)`).
+  type: String,
+  nullable: Bool,
+  default_value: String?,
+  primary_key: Bool,
+  /// 1-based ordinal, as the driver reports it.
+  position: Int,
+  foreign_key: ForeignKeyRef?,
+  /// The database fills it in: postgres identity or `nextval` default, mysql `AUTO_INCREMENT`, sqlite `INTEGER PRIMARY KEY` (the rowid).
+  auto_increment: Bool,
+  /// Computed from other columns (`GENERATED ALWAYS AS …`); cannot be written.
+  generated: Bool,
+}
+type IndexDesc = {
+  name: String,
+  unique: Bool,
+  primary: Bool,
+  /// Indexed columns in ordinal order. Empty when the index is on an expression rather than plain columns.
+  columns: String[],
+}
+/// Which table a question is about. None is all of them.
+type Only = { schema: String?, table: String }
+/// Where the answers are asked for.
+type Ask = { db: String, driver: Driver, within: Int }
+
+fn rows_for(a: Ask, sql: String, params: Json[] = []): Row[] throws DbError = read_rows(a.db, sql, params, a.within).rows
+fn text_at(r: Row, key: String): String? = r.get(key) ?> { Some(Text(s)) => Some(s), Some(Int(n)) => Some("${n}"), Some(Float(f)) => Some("${f}"), _ => None }
+fn float_at(r: Row, key: String): Float? = r.get(key) ?> { Some(Int(n)) => Some(float(n)), Some(Float(f)) => Some(f), Some(Text(s)) => s.float(), _ => None }
+fn int_at(r: Row, key: String): Int? = r.get(key) ?> { Some(Int(n)) => Some(n), Some(Float(f)) => Some(int(f)), Some(Text(s)) => s.int(), _ => None }
+fn yes_at(r: Row, key: String): Bool = r.get(key) ?> { Some(Bool(b)) => b, Some(Int(n)) => n != 0, Some(Text(s)) => ["yes", "true", "t", "1"].contains(s.lower()), _ => false }
+fn key_of(r: Row): String = table_key(text_at(r, "table_schema"), text_at(r, "table_name").or(""))
+/// A schema or a table may have a dot in its name, so the two stay apart.
+fn table_key(schema: String?, table: String): String = "${schema.or("")}\n${table}"
+
+const PG_OWN = "n.nspname NOT IN ('pg_catalog', 'information_schema')"
+const LITE_OWN = r"m.name NOT LIKE 'sqlite\_%' ESCAPE '\'"
+
+type Clause = { sql: String, params: Json[] }
+fn only_clause(driver: Driver, only: Only?): Clause {
+  const o = only ?> { Some(o) => o, None => { return { sql: "", params: [] } } }
+  return driver ?> {
+    Postgres => o.schema ?> { Some(s) => { sql: " AND n.nspname = $1 AND c.relname = $2", params: [s, o.table] }, None => { sql: " AND c.relname = $1", params: [o.table] } }
+    Mysql => { sql: " AND TABLE_NAME = ?", params: [o.table] }
+    Sqlite => { sql: " AND m.name = ?", params: [o.table] }
+  }
+}
+
+// Tables
+
+const PG_TABLES = "SELECT n.nspname AS table_schema, c.relname AS table_name, c.relkind AS kind, CASE WHEN c.relkind IN ('r', 'p', 'm') AND c.reltuples >= 0 THEN c.reltuples::bigint END AS row_count_estimate FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm') AND ${PG_OWN} ORDER BY n.nspname, c.relname"
+const MY_TABLES = "SELECT TABLE_NAME AS table_name, TABLE_TYPE AS kind, TABLE_ROWS AS row_count_estimate FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_TYPE, TABLE_NAME"
+const LITE_TABLES = "SELECT m.name AS table_name, m.type AS kind FROM sqlite_master m WHERE m.type IN ('table', 'view') AND ${LITE_OWN} ORDER BY m.type, m.name"
+
+fn tables_in(a: Ask): TableRef[] throws DbError {
+  const rows = rows_for(a, a.driver ?> { Postgres => PG_TABLES, Mysql => MY_TABLES, Sqlite => LITE_TABLES })
+  return rows.filter(r => text_at(r, "table_name") != None).map(r => TableRef {
+    name: text_at(r, "table_name").or(""), schema: text_at(r, "table_schema"),
+    kind: if ["v", "m", "VIEW", "view"].contains(text_at(r, "kind").or("")) { View } else { Table },
+    row_count_estimate: int_at(r, "row_count_estimate"),
+  })
+}
+
+// Columns
+
+const PG_COLUMNS = "SELECT n.nspname AS table_schema, c.relname AS table_name, a.attname AS column_name, format_type(a.atttypid, a.atttypmod) AS column_type, NOT a.attnotnull AS is_nullable, pg_get_expr(d.adbin, d.adrelid) AS default_value, a.attnum AS position, (a.attidentity IN ('a', 'd') OR COALESCE(pg_get_expr(d.adbin, d.adrelid), '') LIKE 'nextval(%') AS auto_increment, (a.attgenerated = 's') AS is_generated FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r', 'p', 'v', 'm') AND ${PG_OWN}"
+const PG_KEYS = "SELECT n.nspname AS table_schema, c.relname AS table_name, a.attname AS column_name FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL unnest(con.conkey) AS k(attnum) JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum WHERE con.contype = 'p' AND ${PG_OWN}"
+const PG_REFERENCES = "SELECT n.nspname AS table_schema, c.relname AS table_name, a.attname AS src_column, fn.nspname AS ref_schema, fc.relname AS ref_table, fa.attname AS ref_column FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_class fc ON fc.oid = con.confrelid JOIN pg_namespace fn ON fn.oid = fc.relnamespace CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) CROSS JOIN LATERAL unnest(con.confkey) WITH ORDINALITY AS fk(attnum, ord) JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum JOIN pg_attribute fa ON fa.attrelid = con.confrelid AND fa.attnum = fk.attnum WHERE con.contype = 'f' AND k.ord = fk.ord AND ${PG_OWN}"
+const MY_COLUMNS = "SELECT TABLE_NAME AS table_name, COLUMN_NAME AS column_name, COLUMN_TYPE AS column_type, IS_NULLABLE AS is_nullable, COLUMN_DEFAULT AS default_value, ORDINAL_POSITION AS position, COLUMN_KEY AS column_key, EXTRA AS extra FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
+const MY_REFERENCES = "SELECT TABLE_NAME AS table_name, COLUMN_NAME AS src_column, REFERENCED_TABLE_NAME AS ref_table, REFERENCED_COLUMN_NAME AS ref_column FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL"
+const LITE_COLUMNS = "SELECT m.name AS table_name, p.cid AS cid, p.name AS column_name, p.type AS column_type, p.\"notnull\" AS not_null, p.dflt_value AS default_value, p.pk AS pk_ord, p.hidden AS hidden, instr(upper(m.sql), 'WITHOUT ROWID') > 0 AS without_rowid FROM sqlite_master m JOIN pragma_table_xinfo(m.name) p WHERE m.type IN ('table', 'view') AND p.hidden <> 1 AND ${LITE_OWN}"
+const LITE_REFERENCES = "SELECT m.name AS table_name, f.\"from\" AS src_column, f.\"table\" AS ref_table, f.\"to\" AS ref_column FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f WHERE m.type = 'table' AND ${LITE_OWN}"
+
+fn columns_in(a: Ask, only: Only?): Map<String, ColumnDesc[]> throws DbError {
+  const c = only_clause(a.driver, only)
+  const sql = a.driver ?> {
+    Postgres => "${PG_COLUMNS}${c.sql} ORDER BY n.nspname, c.relname, a.attnum"
+    Mysql => "${MY_COLUMNS}${c.sql} ORDER BY TABLE_NAME, ORDINAL_POSITION"
+    Sqlite => "${LITE_COLUMNS}${c.sql} ORDER BY m.name, p.cid"
+  }
+  const rows = rows_for(a, sql, c.params)
+  let out: Map<String, ColumnDesc[]> = map()
+  for r in rows {
+    if text_at(r, "table_name") == None || text_at(r, "column_name") == None { continue }
+    out.set(key_of(r), out.get(key_of(r)).or([]).concat([column_of(a.driver, r)]))
+  }
+  if a.driver == Postgres {
+    for r in rows_for(a, "${PG_KEYS}${c.sql}", c.params) { change_column(mut out, r, "column_name", x => ColumnDesc { ..x, primary_key: true }) }
+  }
+  if a.driver == Sqlite { out = with_rowids(out, rows) }
+  return with_references(a, c, out)
+}
+fn column_of(driver: Driver, r: Row): ColumnDesc {
+  const extra = text_at(r, "extra").or("").upper()
+  const plain_column = ColumnDesc {
+    name: text_at(r, "column_name").or(""), type: text_at(r, "column_type").or(""), nullable: yes_at(r, "is_nullable"), default_value: text_at(r, "default_value"),
+    primary_key: text_at(r, "column_key") == Some("PRI"), position: int_at(r, "position").or(0), auto_increment: extra.contains("AUTO_INCREMENT"),
+    generated: extra.contains("VIRTUAL GENERATED") || extra.contains("STORED GENERATED"),
+  }
+  return driver ?> {
+    Mysql => plain_column
+    Postgres => { ..plain_column, auto_increment: yes_at(r, "auto_increment"), generated: yes_at(r, "is_generated") }
+    Sqlite => { ..plain_column, nullable: !yes_at(r, "not_null"), primary_key: int_at(r, "pk_ord").or(0) > 0, position: int_at(r, "cid").or(0) + 1, generated: [2, 3].contains(int_at(r, "hidden").or(0)) }
+  }
+}
+fn change_column(mut all: Map<String, ColumnDesc[]>, r: Row, named: String, change: (ColumnDesc) => ColumnDesc) {
+  const key = key_of(r)
+  const columns = all.get(key) ?> { Some(c) => c, None => { return } }
+  const name = text_at(r, named)
+  all.set(key, columns.map(c => if Some(c.name) == name { change(c) } else { c }))
+}
+/// The one INTEGER key of a table is its rowid, which the file fills in. A table can say that it has none.
+fn with_rowids(all: Map<String, ColumnDesc[]>, rows: Row[]): Map<String, ColumnDesc[]> {
+  const without = rows.filter(r => yes_at(r, "without_rowid")).map(r => key_of(r)).unique()
+  let out: Map<String, ColumnDesc[]> = map()
+  for e in all.entries() {
+    const one = e.value.count(c => c.primary_key) == 1 && !without.contains(e.key)
+    out.set(e.key, e.value.map(c => if one && c.primary_key && c.type.upper() == "INTEGER" { ColumnDesc { ..c, auto_increment: true } } else { c }))
+  }
+  return out
+}
+
+fn with_references(a: Ask, c: Clause, columns: Map<String, ColumnDesc[]>): Map<String, ColumnDesc[]> throws DbError {
+  const rows = rows_for(a, a.driver ?> {
+    Postgres => "${PG_REFERENCES}${c.sql}"
+    Mysql => "${MY_REFERENCES}${c.sql} ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION"
+    Sqlite => "${LITE_REFERENCES}${c.sql}"
+  }, c.params)
+  const keys = if a.driver == Sqlite { lite_keys(a, rows, columns) } else { map() }
+  let out = columns
+  for r in rows {
+    const table = text_at(r, "ref_table") ?> { Some(t) => t, None => continue }
+    const column = text_at(r, "ref_column").else_try(() => keys.get(table)) ?> { Some(x) => x, None => continue }
+    change_column(mut out, r, "src_column", x => ColumnDesc { ..x, foreign_key: Some(ForeignKeyRef { schema: text_at(r, "ref_schema"), table, column }) })
+  }
+  return out
+}
+/// `REFERENCES t` without a column means the key of `t`, which may be a table that nobody asked for.
+fn lite_keys(a: Ask, rows: Row[], columns: Map<String, ColumnDesc[]>): Map<String, String> throws DbError {
+  let keys: Map<String, String> = map()
+  for e in columns.entries() { e.value.find(c => c.primary_key) ?> { Some(c) => keys.set(e.key.after("\n"), c.name), None => {} } }
+  const open = rows.filter(r => text_at(r, "ref_column") == None).map(r => text_at(r, "ref_table")).compact().filter(t => keys.get(t) == None).unique().sorted()
+  if open.len() == 0 { return keys }
+  const marks = open.map(_ => "?").join(", ")
+  const named: Json[] = open.map(t => as_json(t))
+  for r in rows_for(a, "SELECT m.name AS table_name, p.name AS column_name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type = 'table' AND p.pk > 0 AND m.name IN (${marks}) ORDER BY m.name, p.pk", named) {
+    const t = text_at(r, "table_name").or("")
+    if keys.get(t) == None { keys.set(t, text_at(r, "column_name").or("")) }
+  }
+  return keys
+}
+
+// Indexes and estimates
+
+const PG_INDEXES = "SELECT n.nspname AS table_schema, c.relname AS table_name, i.relname AS index_name, ix.indisunique AS is_unique, ix.indisprimary AS is_primary, a.attname AS column_name FROM pg_index ix JOIN pg_class c ON c.oid = ix.indrelid JOIN pg_class i ON i.oid = ix.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum WHERE ${PG_OWN}"
+const MY_INDEXES = "SELECT TABLE_NAME AS table_name, INDEX_NAME AS index_name, NON_UNIQUE = 0 AS is_unique, INDEX_NAME = 'PRIMARY' AS is_primary, COLUMN_NAME AS column_name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()"
+const LITE_INDEXES = "SELECT m.name AS table_name, il.name AS index_name, il.\"unique\" AS is_unique, il.origin = 'pk' AS is_primary, ii.name AS column_name FROM sqlite_master m JOIN pragma_index_list(m.name) il LEFT JOIN pragma_index_info(il.name) ii WHERE m.type = 'table' AND ${LITE_OWN}"
+
+fn indexes_in(a: Ask, only: Only?): Map<String, IndexDesc[]> throws DbError {
+  const c = only_clause(a.driver, only)
+  const rows = rows_for(a, a.driver ?> {
+    Postgres => "${PG_INDEXES}${c.sql} ORDER BY n.nspname, c.relname, i.relname, k.ord"
+    Mysql => "${MY_INDEXES}${c.sql} ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX"
+    Sqlite => "${LITE_INDEXES}${c.sql} ORDER BY m.name, il.seq, ii.seqno"
+  }, c.params)
+  let out: Map<String, IndexDesc[]> = map()
+  for r in rows {
+    const name = text_at(r, "index_name") ?> { Some(n) => n, None => continue }
+    let all = out.get(key_of(r)).or([])
+    if !all.any(i => i.name == name) { all.push({ name, unique: yes_at(r, "is_unique"), primary: yes_at(r, "is_primary"), columns: [] }) }
+    out.set(key_of(r), text_at(r, "column_name") ?> { Some(column) => all.map(i => if i.name == name { IndexDesc { ..i, columns: i.columns.concat([column]) } } else { i }), None => all })
+  }
+  return out
+}
+
+/// Never a count: what the planner keeps. SQLite keeps nothing.
+fn estimates_in(a: Ask, only: Only?): Map<String, Int> throws DbError {
+  const c = only_clause(a.driver, only)
+  const rows = a.driver ?> {
+    Postgres => rows_for(a, "SELECT n.nspname AS table_schema, c.relname AS table_name, c.reltuples::bigint AS estimate FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND ${PG_OWN}${c.sql}", c.params)
+    Mysql => rows_for(a, "SELECT TABLE_NAME AS table_name, TABLE_ROWS AS estimate FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_ROWS IS NOT NULL${c.sql}", c.params)
+    Sqlite => []
+  }
+  let out: Map<String, Int> = map()
+  for r in rows { int_at(r, "estimate").filter(n => n >= 0) ?> { Some(n) => out.set(key_of(r), n), None => {} } }
+  return out
+}

@@ -1,0 +1,200 @@
+// A decision that was written with a ticket key is written anew without it, and the key goes to the entities of the line. Memory
+// hides a line that names a work item after seven days, as it does a status. A judge sorts the lines. `checked_rewrite` refuses
+// each rewrite that does more than drop the keys and the words that tie them to the sentence, so the judge never changes a fact.
+const PROMOTE_SYSTEM = "You sort lines from a user's long-term memory. Every line names a ticket key (like KAN-156). Reply ONLY with a JSON object (no prose, no code fences):\n{\"lines\": [{\"line\": \"l1\", \"kind\": \"status\"}, {\"line\": \"l2\", \"kind\": \"durable\", \"text\": \"<the line without its ticket keys>\"}]}\n\nKinds:\n- status: the progress or state of a work item (opened, merged, in review, blocked, a round's verdict, what is left to do). It stops being true when the work ends.\n- durable: a decision, a pitfall, a way of doing something, or a fact that stays true after the ticket closes.\n\nRules:\n1. Answer every line once, with its alias exactly as shown (l1, l2, ...).\n2. When unsure, answer status.\n3. For a durable line, text is the line with each ticket key removed, together with only the words that attach the key to the sentence (a preposition, an article, \"ticket\", \"card\", \"premissa\") and the brackets or punctuation around it. Keep every other word, number and symbol as written, in the same order and language: do not rephrase, translate, fix or shorten anything else. Example: \"ficou decidido (premissa no KAN-156) que X\" -> \"ficou decidido que X\".\n4. A line whose subject is the ticket itself (what the ticket implements, covers, adds, decides, is or was: \"o KAN-180 adiciona um botão\", \"KAN-190 was implemented in commit X\") is status: without the key it says nothing. Only a line that still makes sense with the key gone is durable."
+const LINES_A_CALL = 10
+const PROMOTE_CAP = "promote tier deferred: per-run supersede cap reached"
+/// The code that memory refuses a call from inside an agent's turn with.
+const FORBIDDEN = "forbidden: "
+
+/// Words that may go with a key that comes after them ("premissa no KAN-156", "decided in MOT-12"). Elsewhere "no" is a
+/// negation, and "de" has a meaning.
+const CONNECTORS = [
+  "a", "and", "ao", "as", "by", "conforme", "da", "das", "de", "do", "dos", "e", "em", "for", "from", "in", "na", "nas", "no", "nos", "o", "of", "on", "os",
+  "para", "pela", "pelo", "per", "premissa", "see", "the", "ver", "via",
+]
+/// Those that tie a key to a sentence. With only an article ("o KAN-180 adiciona um botão") the key is the subject, and what is
+/// left says nothing by itself.
+const NO_PREPOSITION = ["a", "and", "as", "e", "o", "os", "the"]
+/// Words that may go right after a key.
+const AFTER_KEY = ["card", "issue", "ticket"]
+const CHANGED = "changes more than the ticket keys and the connector words next to them"
+
+/// The words of a text, with each sign that `normal` would drop but a fact may hang on (`≤`, `$`, `?`) as a word of its own.
+fn words_and_signs(text: String): String[] {
+  return text.match_all("[^\\p{Alphabetic}\\p{N}\\s<>=+*%#^~&|!/()\\[\\]{}.,;:'\"–—‘’“”-]|[\\p{Alphabetic}\\p{N}\\s<>=+*%#^~&|!/()\\[\\]{}.,;:'\"–—‘’“”-]+").flat_map(m => if m.text.matches("^[^\\p{Alphabetic}\\p{N}\\s<>=+*%#^~&|!/()\\[\\]{}.,;:'\"–—‘’“”-]$") { [m.text] } else { normal(m.text).split(" ").filter(w => w != "") })
+}
+/// The keys that stand in brackets, as an aside.
+fn bracketed(text: String): String[] = text.match_all(r"[(\[]\s*[\p{Alphabetic}\p{N}-]*").flat_map(m => ticket_keys(m.text.replace_match(r"^[(\[]\s*", "")))
+
+/// Where the words of the rewrite may have come to, for each number of them that is matched. All ways to match are followed at
+/// once: in "Decidido no KAN-1 no deploy" -> "Decidido no deploy" the first "no" goes with the key.
+type Reach = {
+  /// No dropped words are open.
+  none: Bool,
+  /// Dropped words that still need a key, without and with a preposition.
+  bare: Bool, bare_tied: Bool,
+  /// Dropped words that end on a key: with none before it, with a preposition, or alone in brackets.
+  keyed: Bool, keyed_tied: Bool, keyed_aside: Bool,
+}
+fn nowhere(): Reach = { none: false, bare: false, bare_tied: false, keyed: false, keyed_tied: false, keyed_aside: false }
+fn closes(r: Reach): Bool = r.none || r.keyed_tied || r.keyed_aside
+fn is_open(r: Reach): Bool = closes(r) || r.bare || r.bare_tied || r.keyed
+fn joined_reach(a: Reach, b: Reach): Reach = {
+  none: a.none || b.none, bare: a.bare || b.bare, bare_tied: a.bare_tied || b.bare_tied, keyed: a.keyed || b.keyed, keyed_tied: a.keyed_tied || b.keyed_tied, keyed_aside: a.keyed_aside || b.keyed_aside,
+}
+/// After this word of the old text is dropped.
+fn dropped(r: Reach, word: String, keys: String[], asides: String[]): Reach {
+  if keys.contains(word) {
+    const alone = r.none && asides.contains(word)
+    return { ..nowhere(), keyed_tied: r.bare_tied || r.keyed_tied, keyed: r.bare || r.keyed || r.keyed_aside || r.none && !alone, keyed_aside: alone }
+  }
+  if CONNECTORS.contains(word) {
+    const tied = !NO_PREPOSITION.contains(word) || r.bare_tied || r.keyed_tied
+    return { ..nowhere(), bare_tied: tied, bare: !tied }
+  }
+  if AFTER_KEY.contains(word) { return { ..nowhere(), keyed: r.keyed, keyed_tied: r.keyed_tied, keyed_aside: r.keyed_aside } }
+  return nowhere()
+}
+/// The rewrite, when it only drops keys and the words that tie them. No word or sign is added, changed or moved.
+fn checked_rewrite(old: String, new: String): String throws Objection {
+  const text = new.trim()
+  const from = words_and_signs(old)
+  const to = words_and_signs(text)
+  if to.is_empty() { throw refuse("empty text") }
+  const keys = ticket_keys(old)
+  // "KAN-2/KAN-3" is one word, so memory's own rule is asked too.
+  if to.any(t => keys.contains(t)) || !keys_named(text).is_empty() { throw refuse("still names a ticket key") }
+  if from.any(t => t.matches("[0-9]") && !keys.contains(t) && !to.contains(t)) { throw refuse("a number of the line is gone") }
+  const asides = bracketed(old)
+  let reach = [{ ..nowhere(), none: true }].concat(to.map(t => nowhere()))
+  for word in from {
+    let next = reach.map(r => nowhere())
+    for i in 0..reach.len() {
+      if !is_open(reach[i]) { continue }
+      if to.get(i) == Some(word) && closes(reach[i]) { next[i + 1] = { ..next[i + 1], none: true } }
+      next[i] = joined_reach(next[i], dropped(reach[i], word, keys, asides))
+    }
+    reach = next
+  }
+  if !closes(reach[to.len()]) { throw refuse(CHANGED) }
+  return text
+}
+
+enum LineKind by "kind" { Status "status" { line: String, .. }, Durable "durable" { line: String, text: String, .. } }
+fn lines_in(text: String): LineKind[] throws Refused {
+  const j = object_in(text)?
+  return j.get("lines").then(l => l.read<LineKind[]>()) ?> { Some(l) => l, None => throw Refused { why: "unparseable promote reply: ${j.misread<{ lines: LineKind[], .. }>().or("it does not fit")}" } }
+}
+/// What a model wrote: extraction, or an agent from a turn. Never a line that a person saved by hand, nor one of an origin that
+/// this worker does not know.
+fn is_candidate(r: Row): Bool = !r.pinned && (["extracted", "inferred"].contains(r.confidence) || is_agent_note(r)) && !keys_named(r.text).is_empty()
+
+enum LinesEnd { Written, NoBudget, NoUse { why: String }, StopTier { why: String } }
+
+fn promote_lines(mut w: Work) {
+  const rows = live_rows(mut w) ?> { Some(r) => r, None => { return } }
+  const found = state_get("promote_cursor:${w.bank}") ?> { Ok(v) => v, Err(e) => { w.notes.push("promote tier skipped: cursor unreadable: ${e.message}"); return } }
+  const from = found ?> { Some(j) => j.read<OpenCursor>() ?> { Some(c) => cursor_of(c), None => { w.notes.push("promote tier skipped: cursor undecodable: ${j.misread<OpenCursor>().or("it does not fit")}"); return } }, None => at_start() }
+  let t = Tally { refused: map(), skipped: map(), read: false }
+  for batch in pending(rows.filter(r => is_candidate(r)), from).chunks(LINES_A_CALL) {
+    if !promote_batch(mut w, mut t, batch) { break }
+    // For each batch, so that a crash does not pay for its call twice.
+    const why = state_set("promote_cursor:${w.bank}", cursor_at(batch[batch.len() - 1])) ?> { Ok(_) => "", Err(e) => e.message }
+    if why != "" { w.notes.push("promote cursor not saved: ${why}"); break }
+  }
+  for n in [tally_note("promote: refused", t.refused), tally_note("promote: skipped", t.skipped)].compact() { w.notes.push(n) }
+}
+type OpenCursor = { updated_at: Int, id: String, .. }
+fn cursor_of(c: OpenCursor): Cursor = { updated_at: c.updated_at, id: c.id }
+type Tally = { refused: Map<String, Int>, skipped: Map<String, Int>, read: Bool }
+
+/// False when the tier ends, with the cursor before this batch. A reply of no use halves the batch. A line that fails alone is
+/// passed over once another reply was read; until then a second one ends the tier, as the judge itself may fail.
+fn promote_batch(mut w: Work, mut t: Tally, batch: Row[]): Bool {
+  let no_use = 0
+  let queue = [batch]
+  while !queue.is_empty() {
+    const group = queue.remove(0)
+    if w.budget == 0 { w.notes.push(PROMOTE_CAP); return false }
+    if out_of_calls(w) { w.notes.push("promote tier deferred: per-run LLM call cap reached"); return false }
+    promote_group(mut w, mut t, group) ?> {
+      Written => { t.read = true }
+      NoBudget => { w.notes.push(PROMOTE_CAP); return false }
+      NoUse { why } => {
+        if group.len() > 1 {
+          queue.insert(0, group.skip(group.len() / 2))
+          queue.insert(0, group.take(group.len() / 2))
+          continue
+        }
+        no_use += 1
+        if !t.read && (no_use > 1 || queue.is_empty()) { w.notes.push("promote tier stopped: ${why}; cursor held before `${batch[0].id}`"); return false }
+      }
+      // A run from inside an agent's turn. As an error it keeps the pass due for the scheduled one.
+      StopTier { why } => { if why.contains(FORBIDDEN) { w.errors.push(why) } else { w.notes.push(why) }; return false }
+    }
+  }
+  if no_use > 0 { t.skipped.set("no usable reply", t.skipped.get("no usable reply").or(0) + no_use) }
+  return true
+}
+fn promote_group(mut w: Work, mut t: Tally, group: Row[]): LinesEnd {
+  const prompt = group.indexed().map(r => "l${r.index + 1}: ${r.value.text}\n").join("")
+  const text = hear(mut w, PROMOTE_SYSTEM, prompt, 2048) ?> { Reply { text } => text, Down { why } => { return StopTier { why: "promote tier stopped: ${why}" } }, Odd { why } => { return NoUse { why } } }
+  const lines = lines_in(text) ?> { Ok(l) => l, Err(e) => { return NoUse { why: e.message } } }
+  for l in lines {
+    const d = l ?> { Durable { line, text } => { line, text }, Status => continue }
+    const n = if d.line.matches("^l[0-9]{1,6}$") { d.line.after("l").int().or(0) } else { 0 }
+    const r = group.get(n - 1) ?> { Some(r) if n > 0 => r, _ => continue }
+    const new = checked_rewrite(r.text, d.text) ?> { Ok(s) => s, Err(e) => { w.decisions_refused += 1; count_one(mut t.refused, e.message); continue } }
+    if w.budget == 0 { w.capped += 1; return NoBudget }
+    const end = move_off(mut w, mut t, r, new) ?> { Ok(_) => "", Err(e) => e.message }
+    if end != "" { return StopTier { why: "promote tier stopped: ${end}" } }
+  }
+  return Written
+}
+/// The keys go to the entities first: the new record takes them over, and a correction that is refused leaves a line that is
+/// linked already.
+fn move_off(mut w: Work, mut t: Tally, r: Row, new: String) throws Refused {
+  const keys = ticket_keys(r.text)
+  const reason = "promoted off the ticket: ${keys.join(", ")} kept as an entity"
+  const got_4 = link(w.bank, r, keys, reason)
+  const expected = got_4 ?> { Some(e) => e, None => { count_one(mut t.skipped, "more than ${MAX_HANDLES} handles"); return } }
+  const reply = ask("memory::correct", { bank: w.bank, id: r.id, text: new, reason, expected_memory: expected })
+  if reply.get("corrected") != Some(true) { count_one(mut t.skipped, reply.get("skipped").then(s => s.string()).or("not corrected")); return }
+  w.decisions_promoted += 1
+  w.budget -= 1
+  // A live memory with the new text takes the line as it is, without the keys.
+  const held = reply.get("memory").then(m => row_in(m)).filter(m => !m.pinned)
+  const linked = held ?> { Some(h) => link(w.bank, h, keys, reason), None => None }
+  if linked == None { w.notes.push("promote: the record that took `${r.id}` does not carry ${keys.join(", ")}") }
+}
+/// Puts the keys on a record that lacks them, and gives what the next write expects. None when they do not fit.
+fn link(bank: String, r: Row, keys: String[], reason: String): Json? throws Refused {
+  const missing = keys.filter(k => !r.entities.contains(k))
+  if missing.is_empty() { return Some(r.seen) }
+  const entities = r.entities.concat(missing)
+  if entities.len() > MAX_HANDLES { return None }
+  return Some(ask("memory::update", { bank, id: r.id, entities, expected_memory: r.seen, reason }).get("memory").or(null))
+}
+
+fn rewrite_says(old: String, new: String): String {
+  return checked_rewrite(old, new) ?> { Ok(_) => "ok", Err(e) => e.message }
+}
+test "a rewrite only drops the key" {
+  expect rewrite_says("ficou decidido (premissa no KAN-156) que X", "ficou decidido que X") == "ok"
+  expect rewrite_says("Decidido no KAN-1 no deploy", "Decidido no deploy") == "ok"
+  expect rewrite_says("No repositório claude-code (KAN-177), use pnpm", "No repositório claude-code, use pnpm") == "ok"
+  expect rewrite_says("Use the lock file in MOT-12 and KAN-3", "Use the lock file") == "ok"
+  expect rewrite_says("Decided by the KAN-1 ticket: keep it", "Decided: keep it") == "ok"
+  expect rewrite_says("o KAN-180 adiciona um botão", "adiciona um botão") == CHANGED
+  expect rewrite_says("KAN-1: no retries", "retries") == CHANGED
+  expect rewrite_says("Use 3 retries in KAN-1", "Use retries") == "a number of the line is gone"
+  expect rewrite_says("Costs ≤ 5 $ in KAN-1", "Costs 5 $") == CHANGED
+  expect rewrite_says("Ship it in KAN-2/KAN-3", "Ship it in KAN-2/KAN-3") == "still names a ticket key"
+  expect rewrite_says("x in KAN-1", " ") == "empty text"
+  expect rewrite_says("Keep a in KAN-1 b", "Keep b a") == CHANGED
+}
+test "the sorted lines" {
+  expect lines_in("{\"lines\":[{\"line\":\"l1\",\"kind\":\"status\"}]}").len() == 1
+  for bad in ["{\"lines\":[{\"line\":\"l1\",\"kind\":\"durable\"}]}", "{\"lines\":[{\"line\":\"l1\",\"kind\":\"maybe\"}]}", "{}"] { expect lines_in(bad) throws Refused }
+}

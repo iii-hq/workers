@@ -1,0 +1,105 @@
+// `from_run`: a new run takes over, at its start, every node that an earlier one finished and that it would run again unchanged.
+
+/// A node as far as its result goes: without what is shown, and without what is done about a failed attempt, since only nodes that are
+/// done are taken over. What it says nothing about is filled in.
+fn for_comparing(n: Node, d: Definition, caller_root: String?): Node {
+  const agent = Agent { ..n.agent, model: n.agent.model.or(""), functions: as_policy(functions_of(d, n)), filesystem_root: if n.agent.filesystem_root != None { n.agent.filesystem_root } else { caller_root } }
+  const fanout = n.fanout.map(f => Fanout { ..f, over: f.over.or("") })
+  return Node { ..n, agent, fanout, label: None, phase: None, timeout_ms: None, retries: None, read_only: false, on_error: OnError.Fail, skip_if_read_skipped: n.skip_if_read_skipped.or(false) }
+}
+fn reads_run_input(n: Node): Bool = n.input.from.texts().any(s => !s.starts_with("node:") && (s != "fanout_item" || n.fanout == None))
+/// The profile says something else than when the earlier run started. One that could not be read then counts as the same.
+fn has_other_profile(n: Node, r: Run, old: Run): Bool {
+  const p = n.agent.profile.or("")
+  if p == "" { return false }
+  const before = old.profile_digests.then(all => all.get(p))
+  return before != None && before != r.profile_digests.then(all => all.get(p))
+}
+/// Writes what it takes over into the new run, and gives the results by uid: they are to be stored before the run is.
+fn take_over(g: Graph, mut r: Run, old: Graph, was: Run, results: Map<String, Json>): Map<String, Json> {
+  const deep = depths(g.def)
+  let whole: Set<String> = set()
+  let taken: Map<String, Json> = map()
+  for id in g.def.nodes.keys().sorted().sorted_by(id => deep.get(id).or(0)) {
+    const n = g.node(id) ?> { Some(n) => n, None => { continue } }
+    const before = old.node(id) ?> { Some(n) => n, None => { continue } }
+    if g.loops.has(id) || old.loops.has(id) || !n.depends_on.all(x => whole.has(x)) { continue }
+    if reads_run_input(n) && r.input != was.input || has_other_profile(n, r, was) { continue }
+    if n.for_comparing(g.def, r.caller_fs_root) != before.for_comparing(old.def, was.caller_fs_root) { continue }
+    const c = was.checkpoint(id)
+    // A `when` says the same about the same, and a person who skipped it may not.
+    if c.map(x => x.state == NodeState.Skipped && !x.manual_skip).or(false) {
+      r.nodes.set(id, skipped())
+      was.fanout_src.get(id) ?> { Some(all) => { r.fanout_src.set(id, all) }, None => {} }
+      whole.add(id)
+      continue
+    }
+    if n.fanout != None {
+      // One that failed or was skipped as a whole has a checkpoint of its own.
+      if c != None { continue }
+      r.fanout_src.set(id, was.fanout_src.get(id) ?> { Some(all) => all, None => { continue } })
+    }
+    const uids = if n.fanout == None { [id] } else { was.copy_uids(id) }
+    let all_taken = true
+    for uid in uids {
+      const result = if was.is_done(uid) { results.get(uid) } else { None }
+      result ?> {
+        Some(v) => {
+          r.nodes.set(uid, Checkpoint { ..pending(), state: NodeState.Done, result_ref: result_key(r.run_id, uid), finished_at: r.created_at, reused: true })
+          taken.set(uid, v)
+        }
+        None => {
+          all_taken = false
+          if n.fanout != None { r.nodes.set(uid, pending()) }
+        }
+      }
+    }
+    if all_taken { whole.add(id) }
+  }
+  return taken
+}
+
+type Earlier = { run: Run, graph: Graph, results: Map<String, Json> }
+/// The run that `from_run` names: one that is over, with its definition.
+fn earlier(id: String): Earlier throws Trouble {
+  const gone = "from_run `${id}`: no such run. A run is deleted 24 hours after it ends; start without `from_run` to run every node"
+  let r = get_run(id) ?> {
+    Ok(Some(r)) => r
+    Ok(None) => throw Invalid { why: gone }
+    Err(Unreadable { why }) => throw Invalid { why: "from_run `${id}` cannot be read: ${why}" }
+    Err(e) => throw e
+  }
+  if !r.status.is_over() {
+    const why = if r.abort { "is being stopped: retry in a moment" } else { "is still running (status `${name_of(r.status)}`): wait for it to end or stop it with workflow::stop" }
+    throw Invalid { why: "from_run `${id}` ${why}" }
+  }
+  // The sweep deletes the definition before the run.
+  const d = get_definition(id) ?> {
+    Ok(Some(d)) => d
+    Ok(None) => throw Invalid { why: gone }
+    Err(Unreadable { why }) => throw Invalid { why: "from_run `${id}` cannot be read: ${why}" }
+    Err(e) => throw e
+  }
+  const results = done_results(mut r)?
+  return Earlier { run: r, graph: graph(d), results }
+}
+
+test "only what did not change is taken over" {
+  const d = for_test({ nodes: { a: { task: "x" }, b: { task: "y", reads: "a" }, c: { task: "z", reads: "b" } }, input: 1 })
+  const e = for_test({ nodes: { a: { task: "x", label: "A" }, b: { task: "other", reads: "a" }, c: { task: "z", reads: "b" } }, input: 1 })
+  const q = request_in({ nodes: { a: { task: "x" } }, input: 1 })
+  let was = new_run(q, d, None, None, map())
+  let results: Map<String, Json> = map()
+  for id in ["a", "b", "c"] {
+    was.nodes.set(id, Checkpoint { ..pending(), state: NodeState.Done })
+    results.set(id, id)
+  }
+  let r = new_run(q, e, None, None, map())
+  expect take_over(graph(e), mut r, graph(d), was, results).keys() == ["a"]
+  expect r.nodes.get("a").map(c => c.reused) == Some(true)
+  let same = new_run(q, d, None, None, map())
+  expect take_over(graph(d), mut same, graph(d), was, results).len() == 3
+  same.input = 2
+  let other = Run { ..same, nodes: map() }
+  expect take_over(graph(d), mut other, graph(d), was, results).is_empty()
+}

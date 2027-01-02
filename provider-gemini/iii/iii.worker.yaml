@@ -1,0 +1,14 @@
+iii: v1
+name: provider-gemini
+language: iii
+edition: 1
+functions: provider::gemini
+license: Apache-2.0
+tags: [llm, gemini, google, provider]
+description: Google Gemini Interactions API provider worker; implements provider::gemini::stream and provider::gemini::refresh_models behind llm-router.
+scripts:
+  build: iiic build .
+  start: ./build/provider-gemini
+dependencies:
+  state: "latest"
+  llm-router: "latest"

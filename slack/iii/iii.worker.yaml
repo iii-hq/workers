@@ -1,0 +1,15 @@
+iii: v1
+name: slack
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [slack, messaging, chat, bot, approvals]
+description: Slack as an iii worker — exposes the Slack Web API as slack::* functions, plus a harness bridge (inbound events → harness::send, native streaming, approvals). Configurable from the console.
+scripts:
+  build: iiic build .
+  start: ./build/slack
+dependencies:
+  configuration: "latest"
+  state: "latest"
+  harness: "latest"
+  session-manager: "latest"

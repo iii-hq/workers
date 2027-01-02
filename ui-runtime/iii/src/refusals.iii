@@ -1,0 +1,28 @@
+// What the app is told when something can't be done. No text repeats what somebody typed: errors are kept in the engine's traces.
+
+enum Refusal {
+  InvalidArgs "INVALID_ARGS" { why: String } says "${why}"
+  VmExists "VM_EXISTS" { id: String } says "a VM with id '${id}' is already open"
+  Capacity "CAPACITY" { most: Int } says "the runtime already runs ${most} VMs"
+  UnknownVm "UNKNOWN_VM" says "no VM with that id (closed, failed or never opened)"
+  NoNativeUi "NO_NATIVE_UI" { why: String } says "${why}"
+  BundleUnavailable "BUNDLE_UNAVAILABLE" { why: String } says "${why}"
+  BundleTooLarge "BUNDLE_TOO_LARGE" { size: Int } says "Its bundle is bigger than 1024 KiB (${size} bytes)."
+  BundleChanged "BUNDLE_CHANGED" says "Its worker replaced the bundle meanwhile."
+  NoEngine "NO_SCRIPT_ENGINE" says "this ui-runtime can't run scripts yet: the language it is written in has no JavaScript engine"
+}
+/// For a request that can't be read. What was wrong with it may be a value, so it isn't said.
+fn unfit(): Refusal = InvalidArgs { why: "the request doesn't have the fields that this function takes, or one of them has another type" }
+
+fn check_vm_id(id: String) throws Refusal { if !id.matches(r"^[A-Za-z0-9._:-]{1,128}$") { throw InvalidArgs { why: "vm_id must match ^[A-Za-z0-9._:-]{1,128}$" } } }
+fn check_ns(ns: String) throws Refusal { if !ns.matches(r"^[a-z0-9][a-z0-9_-]{0,63}$") { throw InvalidArgs { why: "ns must match ^[a-z0-9][a-z0-9_-]{0,63}$" } } }
+fn check_hash(hash: String) throws Refusal { if !hash.matches(r"^[0-9a-f]{64}$") { throw InvalidArgs { why: "hash must be 64 lowercase hex" } } }
+
+test "what an open takes" {
+  check_vm_id("abc-kanban-1")?
+  check_ns("kanban")?
+  check_hash("a".repeat(64))?
+  for bad in ["", "has space", "a\n", "x".repeat(129)] { expect check_vm_id(bad) throws InvalidArgs }
+  for bad in ["", "Kanban", "-a", "a".repeat(65)] { expect check_ns(bad) throws InvalidArgs }
+  expect check_hash("A".repeat(64)) throws InvalidArgs
+}

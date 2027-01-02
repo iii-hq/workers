@@ -1,0 +1,139 @@
+// Where the sign-in of a server is kept: one secret for each, which only this worker can read.
+
+const SCOPE_REFUSED = "the session exceeds the configured OAuth scopes"
+const SESSION_CHANGED = "the sign-in changed"
+const VAULT_DOWN = "the secrets worker did not answer"
+
+/// The scopes that a managed entry names, and no more than these. `document`: the address that is its client id.
+type Ceiling = { scopes: String[], document: String? }
+/// `slot`: whose secret it is. `resource`: a session is for one address, and none for another. `server`: who is told, or "".
+/// `pinned`: only the sign-in `generation` counts, and another one in its place is refused.
+type Keeper = { slot: String, resource: String, server: String, ceiling: Ceiling?, pinned: Bool, generation: String? }
+/// The sign-ins that have not been saved yet: the first time there may be another one in the place.
+resource Unsaved = memory<Bool>() aside
+
+fn secret_name(slot: String): String = "MCP_CLIENT_${slot.upper().replace("-", "_")}_OAUTH"
+fn secret_ref(k: Keeper): String = "secret://${secret_name(k.slot)}"
+fn keeper(slot: String, resource: String): Keeper = { slot, resource, server: "", ceiling: None, pinned: false, generation: None }
+fn random_bytes(n: Int): Bytes = "${uuid()}${uuid()}${uuid()}".sha256().slice(0, n)
+
+fn envelope(resource: String, credentials: Json): Json = { version: 1, resource, credentials }
+fn credentials_in(text: String, resource: String): Json? {
+  const v = json_in(text)?
+  if v.get("version") != Some(1) || text_at(v, "resource") != Some(resource) { return None }
+  return v.get("credentials").filter(c => c != null)
+}
+fn generation_in(text: String): String? = json_in(text).then(v => text_at(v, "generation")).filter(g => g.matches("^[0-9a-f]{32}$"))
+
+/// Every token in it is hidden from then on in what this server makes us say.
+fn hide_tokens(server: String, v: Json) throws Never {
+  if server == "" { return }
+  v ?> {
+    Object(all) => {
+      for e in all.entries() {
+        e.value.string() ?> {
+          Some(t) if ["access_token", "refresh_token", "id_token"].contains(e.key) => hide(server, t)
+          _ => hide_tokens(server, e.value)
+        }
+      }
+    }
+    List(all) => { for x in all { hide_tokens(server, x) } }
+    _ => {}
+  }
+}
+
+fn read_kept(k: Keeper): String? throws OauthError = resolve_if_set(secret_ref(k)) ?> { Ok(t) => t, Err(_) => throw VaultSilent { why: VAULT_DOWN } }
+fn swap_kept(k: Keeper, expected: String?, value: String): Bool throws OauthError = swap(secret_name(k.slot), expected, value) ?> { Ok(b) => b, Err(_) => throw VaultSilent { why: VAULT_DOWN } }
+fn check_generation(k: Keeper, text: String?) throws OauthError { if k.pinned && k.generation != text.then(t => generation_in(t)) { throw VaultSilent { why: SESSION_CHANGED } } }
+fn check_scope(k: Keeper, credentials: Json) throws OauthError { if k.ceiling.map(c => !permits(c, credentials)).or(false) { throw VaultSilent { why: SCOPE_REFUSED } } }
+fn permits(c: Ceiling, credentials: Json): Bool {
+  const token = present(credentials, "token_response") ?> { Some(t) => t, None => { return true } }
+  const granted = credentials.get("granted_scopes").then(g => strings(g)).or([])
+  const said_ = token.get("scope").map(s => s.string().map(t => t.split(" ").all(w => c.scopes.contains(w))).or(false)).or(true)
+  return c.document.map(d => text_at(credentials, "client_id") == Some(d)).or(true) && !granted.is_empty() && granted.all(s => c.scopes.contains(s)) && said_
+}
+
+/// The sign-in as it is kept, or None.
+fn load_kept(k: Keeper): Json? throws OauthError {
+  const text = read_kept(k)? ?> { Some(t) => t, None => { return None } }
+  check_generation(k, Some(text))
+  const c = credentials_in(text, k.resource) ?> { Some(c) => c, None => { return None } }
+  hide_tokens(k.server, c)
+  check_scope(k, c)
+  return if text_at(c, "client_id") == None { None } else { Some(c) }
+}
+fn save_kept(k: Keeper, credentials: Json) throws OauthError {
+  hide_tokens(k.server, credentials)
+  check_scope(k, credentials)
+  const expected = read_kept(k)?
+  const first = k.generation.map(g => Unsaved.get(g) != None).or(false)
+  if first { Unsaved.delete(k.generation.or("")) } else { check_generation(k, expected) }
+  const plain = envelope(k.resource, credentials)
+  const whole = k.generation ?> { Some(g) => plain.over({ generation: g }), None => plain }
+  if !swap_kept(k, expected, whole.text())? { throw VaultSilent { why: "the stored session changed during the save" } }
+}
+fn wipe_kept(k: Keeper) throws OauthError {
+  for _ in 0..3 {
+    const text = read_kept(k)? ?> { Some(t) => t, None => { return } }
+    check_generation(k, Some(text))
+    if swap_kept(k, Some(text), envelope(k.resource, null).text())? { return }
+  }
+  throw VaultSilent { why: "the stored session kept changing during the sign-out" }
+}
+/// Forgets a session that the other side no longer takes, unless a newer one is in its place. True when it did.
+fn drop_rejected(k: Keeper, rejected: Json): Bool throws OauthError {
+  const text = read_kept(k)? ?> { Some(t) => t, None => { return false } }
+  check_generation(k, Some(text))
+  const there = credentials_in(text, k.resource).then(c => refresh_in(c))
+  if there == None || there != refresh_in(rejected) { return false }
+  return swap_kept(k, Some(text), envelope(k.resource, null).text())
+}
+fn refresh_in(credentials: Json): String? = credentials.get("token_response").then(t => text_at(t, "refresh_token"))
+enum SignOutFailed { SignOutFailed { why: String } says "${why}" }
+fn sign_out_of(k: Keeper) throws SignOutFailed {
+  using t = turn("oauth ${k.slot}") then t.give()
+  wipe_kept(k) ?> { Ok(_) => {}, Err(VaultSilent { why }) => throw SignOutFailed { why: "OAuth credential store failed: ${why}" }, Err(_) => throw SignOutFailed { why: "OAuth credential store failed" } }
+}
+
+// ── which sign-in it is, for managed entries
+
+fn for_login(k: Keeper): Keeper {
+  const g = random_bytes(16).hex()
+  Unsaved.set(g, true)
+  return Keeper { ..k, pinned: true, generation: Some(g) }
+}
+/// Names the sign-in that is there. One from before there were names gets its own.
+fn for_restore(k: Keeper): Keeper throws OauthError {
+  const none = Keeper { ..k, pinned: true, generation: None }
+  const text = read_kept(k)? ?> { Some(t) => t, None => { return none } }
+  const c = credentials_in(text, k.resource) ?> { Some(c) => c, None => { return none } }
+  if !c.get("token_response").map(t => is_object(t)).or(false) { return none }
+  const row = json_in(text).or(null)
+  if row.get("generation") != None {
+    const g = generation_in(text) ?> { Some(g) => g, None => throw VaultSilent { why: "invalid session generation" } }
+    return Keeper { ..none, generation: Some(g) }
+  }
+  const g = random_bytes(16).hex()
+  const named: Json = { generation: g }
+  if !swap_kept(k, Some(text), named.over(row).text())? { throw VaultSilent { why: "the sign-in changed during restore" } }
+  return Keeper { ..none, generation: Some(g) }
+}
+fn current_generation(k: Keeper): String? throws OauthError {
+  const text = read_kept(k)? ?> { Some(t) => t, None => { return None } }
+  const c = credentials_in(text, k.resource) ?> { Some(c) => c, None => { return None } }
+  return if c.get("token_response").map(t => is_object(t)).or(false) { generation_in(text) } else { None }
+}
+
+test "a session is for one address" {
+  const text = envelope("https://a/mcp", { client_id: "c" }).text()
+  expect credentials_in(text, "https://a/mcp") == Some({ client_id: "c" }) && credentials_in(text, "https://b/mcp") == None
+  expect credentials_in(envelope("https://a/mcp", null).text(), "https://a/mcp") == None && credentials_in("nope", "x") == None
+  expect secret_name("my-server") == "MCP_CLIENT_MY_SERVER_OAUTH" && secret_name("-x") == "MCP_CLIENT__X_OAUTH"
+}
+test "no more scopes than the entry names" {
+  const c = Ceiling { scopes: ["a", "b"], document: Some("https://x/c.json") }
+  const good: Json = { client_id: "https://x/c.json", granted_scopes: ["a"], token_response: { access_token: "t", scope: "a b" } }
+  expect permits(c, good) && permits(c, { client_id: "other", token_response: null })
+  expect !permits(c, json_over({ granted_scopes: ["a", "z"] }, good)) && !permits(c, json_over({ granted_scopes: [] }, good)) && !permits(c, json_over({ client_id: "other" }, good))
+  expect !permits(c, json_over({ token_response: { access_token: "t", scope: "a z" } }, good))
+}

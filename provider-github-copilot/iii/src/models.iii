@@ -1,0 +1,158 @@
+// The models, as `GET /models` lists them for the account. Which of them its plan really has, only a question to each one shows.
+
+/// Before every name, so that `gpt-x` does not look like a model of OpenAI's own provider.
+const PREFIX = "copilot/"
+fn upstream_id(id: String): String = if id.starts_with(PREFIX) { id.slice(PREFIX.len(), id.len()) } else { id }
+
+type Model = {
+  id: String,
+  provider: String,
+  display_name: String?,
+  context_window: Int,
+  max_output_tokens: Int,
+  input_limit: Int?,
+  supports_tools: Bool,
+  supports_vision: Bool,
+  supports_structured_output: Bool,
+}
+fn can(row: Json, what: String): Bool = dig(row, "capabilities.supports.${what}") == Some(true)
+fn limit_of(row: Json, name: String): Int? = dig_count(row, "capabilities.limits.${name}").filter(n => n > 0)
+/// It names no price: a plan counts requests.
+fn model_of(row: Json): Model? {
+  const id = dig_text(row, "id")?
+  const window = limit_of(row, "max_context_window_tokens").or(32768)
+  return Some({
+    id: "${PREFIX}${id}",
+    provider: PROVIDER,
+    display_name: dig_text(row, "name"),
+    context_window: window,
+    max_output_tokens: min(limit_of(row, "max_output_tokens").or(8192), window),
+    input_limit: limit_of(row, "max_prompt_tokens"),
+    supports_tools: can(row, "tool_calls"),
+    supports_vision: can(row, "vision"),
+    supports_structured_output: can(row, "structured_outputs"),
+  })
+}
+/// A model to chat with, that calls functions, that the account has approved, and that answers on this route. What has no
+/// category while it is tried out is for the editor itself. `model_picker_enabled` is not looked at: it is false for everybody
+/// who never chose a model in an editor.
+fn is_useful(row: Json): Bool {
+  const routes = row.get("supported_endpoints").or(null).items()
+  const answers_here = routes.is_empty() || routes.contains("/chat/completions")
+  const is_inner = row.get("preview") == Some(true) && row.get("model_picker_category").then(c => c.string()) == None
+  return dig(row, "capabilities.type") == Some("chat") && can(row, "tool_calls") && dig(row, "policy.state") != Some("disabled") && answers_here && !is_inner
+}
+/// Less than this does not hold the prompt, the functions and some history of an agent.
+const LEAST_PROMPT = 32000
+fn models_of(list: Json): Model[] = without_twins(list.get("data").or(null).items().filter(is_useful).map(model_of).compact().filter(m => m.input_limit.or(LEAST_PROMPT) >= LEAST_PROMPT))
+
+/// A model stands beside what it was on some days, all with one name. Those go, and where only they are there, the day is put to
+/// their name.
+fn without_twins(all: Model[]): Model[] {
+  const plain = all.filter(m => day_of(m) == None).map(shown).set()
+  const kept = all.filter(m => day_of(m) == None || !plain.has(shown(m)))
+  const names = kept.map(shown)
+  return kept.map(m => day_of(m) ?> {
+    Some(day) if names.count(n => n == shown(m)) > 1 => Model { ..m, display_name: Some("${shown(m)} (${day})") }
+    _ => m
+  })
+}
+fn shown(m: Model): String = m.display_name.or(upstream_id(m.id))
+/// `gpt-4o-2024-11-20`, `gpt-4-0613` and `gpt-4o-preview`.
+fn day_of(m: Model): String? = upstream_id(m.id).find_match(r"-(?<day>preview|\d{4}-\d{2}-\d{2}|\d{4})$").map(m => m.day)
+
+// ── what the plan has
+
+/// By the name of the model. `taken_at`: in seconds since 1970; a day later each one is asked again.
+type Verdicts = { taken_at: Int, verdicts: Map<String, Bool>, .. }
+const VERDICTS = "probe_results"
+fn verdicts(): Verdicts {
+  const kept = call("state::get", { scope: SCOPE, key: VERDICTS }) ?> { Ok(v) => v.read<Verdicts>(), Err(_) => None }
+  const now_ = now() / 1000
+  return kept.filter(k => k.taken_at != 0 && now_ - k.taken_at <= 86400).or({ taken_at: now_, verdicts: map() })
+}
+fn keep_verdicts(v: Verdicts) { call("state::set", { scope: SCOPE, key: VERDICTS, value: v }) ?> { Ok(_) => {}, Err(e) => log.warn("what the plan has could not be stored", { why: e.message }) } }
+fn remember_refused(model: String) {
+  let v = verdicts()
+  v.verdicts.set(model, false)
+  keep_verdicts(v)
+}
+/// One token is asked of each model that is not known yet, of four at a time. Only the answer shows whether the plan has it, and
+/// an answer of some models costs one of the requests of the plan: so they are kept.
+fn in_plan(all: Model[], a: Access): Model[] {
+  let v = verdicts()
+  const unknown = all.map(m => upstream_id(m.id)).filter(id => v.verdicts.get(id) == None)
+  if !unknown.is_empty() {
+    for four in unknown.chunks(4) {
+      for r in four.map(id => spawn answers_at_all(id, a)).map(p => p.join()) { v.verdicts.set(r.id, r.ok) }
+    }
+    keep_verdicts(v)
+  }
+  return all.filter(m => v.verdicts.get(upstream_id(m.id)).or(true))
+}
+/// Trouble on the way says nothing of the plan.
+fn answers_at_all(id: String, a: Access): { id: String, ok: Bool } {
+  const body: Json = { model: id, max_tokens: 1, messages: [{ role: "user", content: "hi" }] }
+  const headers = [bearer(a.secret), AS_JSON, by_agent()].concat(client_headers())
+  const ok = ask({ method: "POST", url: a.url, headers, body: body.text() }, silence()) ?> { Ok(s) => is_good(s.head) || !is_not_in_plan(s.body), Err(_) => true }
+  return { id, ok }
+}
+
+// ── the list
+
+/// Beside the address that answers, and at least on the same machine: the bearer goes with it.
+fn models_url(chat: Url): Url = if chat.path.ends_with("/chat/completions") { Url { ..chat, path: "${chat.path.slice(0, chat.path.len() - 17)}/models" } } else { Url { ..chat, path: "/models" } }
+
+/// Refresh the Copilot catalog slice from GET /models — ids, windows, and capability flags come from the live listing the subscription enables — and reconcile it through the router; returns the model count written.
+export fn refresh_models(): { ok: Bool, count: Int } throws Refusal {
+  // What the router says of it goes to the caller as it is.
+  const said = call("router::provider::resolve", { id: PROVIDER, token: token() }) with { timeout: ROUTER_PATIENCE }
+  const s = said.read<Settings>() ?> { Some(s) => s, None => throw BadAnswer { why: said.misread<Settings>().or("") } }
+  const models = listed(s)
+  give_list(models)
+  return { ok: true, count: models.len() }
+}
+fn list_again() {
+  const count = refresh_models().count
+  if count == 0 { log.info("there are no models; sign in with provider::github-copilot::login::start") } else { log.info("the models are listed", { count }) }
+}
+/// None of them when nobody is signed in any more.
+fn listed(s: Settings): Model[] throws Refusal {
+  const who = signed_in() ?> { Some(w) => w, None => { return [] } }
+  const t = ticket_for(who) ?> {
+    Ok(t) => t
+    Err(NotAllowed) => { forget_resolved(); return [] }
+    Err(NotNow { why }) => throw UpstreamUnavailable { why }
+  }
+  const a = Access { url: url_of(address(s, t)).or(known_url(API)), secret: t.token }
+  const said = ask({ method: "GET", url: models_url(a.url), headers: [bearer(a.secret)].concat(client_headers()), body: "" }, silence()) ?> { Ok(s) => s, Err(e) => throw UpstreamUnavailable { why: "models fetch failed: ${e.message}" } }
+  if said.head.status == 401 || said.head.status == 403 { forget_resolved(); return [] }
+  // Anything else passes, and the list stays as it was.
+  if !is_good(said.head) { throw UpstreamUnavailable { why: "models fetch http ${said.head.status}" } }
+  const list = json_of(said.body) ?> { Some(j) => j, None => throw UpstreamUnavailable { why: "models response not json" } }
+  return in_plan(models_of(list), a)
+}
+/// What somebody chose counts more than what GitHub names for the account.
+fn address(s: Settings, t: Ticket): String = [s.api_url, t.api_url].compact().first().or(API)
+
+fn row(id: String, name: String): Json = { id, name, capabilities: { type: "chat", supports: { tool_calls: true, vision: true }, limits: { max_context_window_tokens: 128000, max_output_tokens: 200000, max_prompt_tokens: 64000 } } }
+test "only what an agent can use is listed" {
+  const m = models_of({ data: [row("gpt-5.2", "GPT-5.2")] })
+  expect m == [Model { id: "copilot/gpt-5.2", provider: PROVIDER, display_name: Some("GPT-5.2"), context_window: 128000, max_output_tokens: 128000, input_limit: Some(64000), supports_tools: true, supports_vision: true, supports_structured_output: false }]
+  const off: Json = { policy: { state: "disabled" } }
+  const elsewhere: Json = { supported_endpoints: ["/v1/messages"] }
+  const inner_: Json = { preview: true }
+  const tried: Json = { preview: true, model_picker_category: "powerful" }
+  const unusual: Json = { model_picker_enabled: false, supported_endpoints: [] }
+  expect [off, elsewhere, inner_, tried, unusual].map(more => is_useful(more.over(row("a", "A")))) == [false, false, false, true, true]
+  const small: Json = { capabilities: { type: "chat", supports: { tool_calls: true }, limits: { max_prompt_tokens: 12288 } } }
+  expect models_of({ data: [small.over(row("gpt-4o-mini", "x"))] }).is_empty() && models_of({ message: "no" }).is_empty()
+}
+test "the days of a model do not stand beside it" {
+  const all = models_of({ data: [row("gpt-4o", "GPT-4o"), row("gpt-4o-2024-11-20", "GPT-4o"), row("gpt-4-0613", "GPT 4"), row("gpt-4-preview", "GPT 4"), row("o9-2026-01-01", "o9")] })
+  expect all.map(shown) == ["GPT-4o", "GPT 4 (0613)", "GPT 4 (preview)", "o9"]
+}
+test "the list is asked where the chats go" {
+  expect text(models_url(known_url(API))) == "https://api.githubcopilot.com/models"
+  expect text(models_url(known_url("http://127.0.0.1:8/custom/x?y=1"))) == "http://127.0.0.1:8/models"
+}

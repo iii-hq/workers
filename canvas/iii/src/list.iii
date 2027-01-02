@@ -1,0 +1,245 @@
+// Every canvas in a list, what is new in each, and words on their screens.
+
+type Count = { name: String, canvases: Int }
+type UnreadableFolder = {
+  /// canvas::delete takes it.
+  canvas_id: String,
+  /// On the engine's machine.
+  folder: String,
+  why: String,
+}
+/// What the person hasn't seen: canvas::update `{seen_round}` says they did.
+type News = {
+  /// Rounds that ended since, and the last of them.
+  rounds: Int,
+  round: Int,
+  /// Screens they drew or changed.
+  boards: Int,
+  /// Questions the agent asks.
+  questions: Int?,
+}
+type BoardSmall = { id: String, title: String, x: Int, y: Int, w: Int, h: Int, drawn: Bool, files: PictureRef[]? }
+/// A canvas in a list.
+type ListRow = {
+  canvas_id: String,
+  title: String,
+  project: String?,
+  tags: String[]?,
+  archived: Bool?,
+  created_at: Int,
+  updated_at: Int,
+  /// Where its files are on the engine's machine.
+  folder: String,
+  /// The conversation that hears its notes. Missing: nobody does.
+  agent: AgentView?,
+  /// The first screens, with their smallest picture. None in a brief answer, which leaves out `open`, `last` and `news` too.
+  boards: BoardSmall[],
+  /// How many screens it has.
+  board_count: Int,
+  /// Notes written and not sent.
+  drafts: Int,
+  /// The round being drawn, or whose notes nobody read yet.
+  open: RoundHead?,
+  /// The last one that ended.
+  last: RoundHead?,
+  news: News?,
+  /// Nothing can be written to the engine's disk, and why: this is how the canvas was the last time something could.
+  disk_trouble: String?,
+}
+fn small(canvas_id: String, s: Shown): BoardSmall = BoardSmall { id: s.id, title: s.title, x: s.x, y: s.y, w: s.w, h: s.h, drawn: s.version != None, files: some_of(pictures(canvas_id, s).take(1)) }
+fn news_of(mut c: Canvas): News? throws Refusal {
+  const asked = round_numbers(c)?.reverse().take(STRIP).filter(n => n > c.file.seen_round)
+  let over: Round[] = []
+  for n in asked { round_of(mut c, n) ?> { Ok(r) => { if is_over(r.status) { over.push(r) } }, Err(e) => {} } }
+  // The person brought it back themselves.
+  const new = over.filter(r => r.kind != BroughtBack)
+  if new.is_empty() { return None }
+  const drawn = new.flat_map(r => r.changed).filter(ch => ch.what == IsNew || ch.what == IsChanged).map(ch => ch.board).unique()
+  const questions = new.flat_map(r => r.notes).count(n => is_asking(c, n))
+  return Some(News { rounds: new.len(), round: new.map(r => r.n).max().or(0), boards: drawn.len(), questions: if questions == 0 { None } else { Some(questions) } })
+}
+fn row_of(mut c: Canvas, most: Int): ListRow throws Refusal {
+  const w = watch_of(c)
+  const h = head_of(c)
+  let last: RoundHead? = None
+  for n in round_numbers(c)?.reverse().take(5) {
+    const over = round_of(mut c, n) ?> { Ok(r) => Some(r).filter(r => is_over(r.status)), Err(e) => None }
+    if over != None { last = over.map(r => round_head(r, w)); break }
+  }
+  const open = [drawing(c), waiting(c)].compact().first().map(r => round_head(r, w))
+  return ListRow {
+    canvas_id: h.canvas_id, title: h.title, project: h.project, tags: h.tags, archived: h.archived, created_at: h.created_at, updated_at: h.updated_at, folder: h.folder, agent: h.agent,
+    boards: scene(c).boards.take(most).map(b => small(c.home, b)), board_count: c.file.boards.len(), drafts: c.file.notes.len(), open, last, news: news_of(mut c)?, disk_trouble: c.trouble,
+  }
+}
+fn look_row(id: String, most: Int): ListRow throws Refusal {
+  using t = gate(id)? then t.give()
+  let c = look_canvas(id)?
+  return row_of(mut c, most)?
+}
+fn unreadable(id: String, why: String): UnreadableFolder = UnreadableFolder { canvas_id: id, folder: Data.at(id).path, why }
+/// Counts names that differ only in capitals and accents as one.
+fn counted(names: String[]): Count[] {
+  const all = names.group_by(n => fold(n))
+  return all.keys().filter(k => k != "").sorted().map(k => { const same = all.get(k).or([]); return Count { name: same.first().or(""), canvases: same.len() } })
+}
+
+type Place_ = { at: Int, id: String }
+fn is_after(r: ListRow, p: Place_): Bool = r.updated_at < p.at || r.updated_at == p.at && r.canvas_id < p.id
+fn place_from(cursor: String): Place_ throws Refusal {
+  const p = cursor.split_once(":").then(c => c.before.int().map(at => Place_ { at, id: c.after }))
+  return p ?> { Some(p) => p, None => throw Bad { why: "`cursor` is the one an answer gave" } }
+}
+type Listed_ = { rows: ListRow[], unreadable: UnreadableFolder[] }
+/// Looks at each canvas in turn. One that can't be read is told, and holds none of the others.
+fn all_rows(most: Int): Listed_ throws Refusal {
+  let all = Listed_ { rows: [], unreadable: [] }
+  for id in canvas_ids()? {
+    look_row(id, most) ?> {
+      Ok(r) => { all.rows.push(r) }
+      Err(NotFound { why }) => {}
+      Err(e) => { all.unreadable.push(unreadable(id, e.message)) }
+    }
+  }
+  return all
+}
+/// Every canvas of this engine, the last changed first, whoever drew it, and how many there are per project and per tag. For an agent, one short row each: say `text`, `project` or `tag` to find the one somebody speaks of. For a screen, also its screens' places and pictures, what is being drawn and what the person hasn't seen.
+export fn list_canvases as "list"(
+  project: String?,
+  tag: String?,
+  /// Words of the title, the project or a tag. For words on the screens there is canvas::find.
+  text: String?,
+  /// true: only the ones put away. Missing or false: only the others.
+  archived: Bool?,
+  /// Canvases in one answer: 50, 200 at most.
+  limit: U32?,
+  /// `cursor` of the answer before.
+  cursor: String?,
+  /// Only what tells one canvas from another: its title, project, tags, times, agent, and how many screens it has. An agent gets it so unless it says false.
+  brief: Bool?,
+  /// Screens shown of each: 12, 300 at most.
+  boards: U32?,
+  /// An IANA timezone, such as America/Sao_Paulo: the answer has its `clock`.
+  viewer_timezone: String?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): {
+  /// The last changed first.
+  canvases: ListRow[],
+  /// How many there are, in all the pages.
+  total: Int,
+  /// Missing: that was all.
+  cursor: String?,
+  /// Every project, whatever `project` and `tag` leave out.
+  projects: Count[],
+  tags: Count[],
+  /// How many are put away.
+  archived: Int,
+  /// Canvases nobody can read, and why. Whatever `project`, `tag` and `text` leave out.
+  unreadable: UnreadableFolder[]?,
+  no_pictures: NoPictures?,
+  /// For its times, when `viewer_timezone` was given.
+  clock: Clock?,
+} metadata { title: "See every canvas" } throws Refusal {
+  const who = asking(session_id)?
+  const zone = viewer(viewer_timezone)?
+  const most = clamped(limit.map(n => int(n)).or(50), 1, 200)
+  const all = all_rows(min(boards.map(n => int(n)).or(12), 300))?
+  const wanted = all.rows.filter(r => r.archived.or(false) == archived.or(false))
+  const found = wanted.filter(r => fits_list(r, project, tag, text.map(t => fold(t.trim())).or("")))
+  const sorted = found.sorted_by(r => r.canvas_id).sorted_by(r => r.updated_at).reverse()
+  const after = if cursor == None { None } else { Some(place_from(cursor.or(""))?) }
+  const left = sorted.filter(r => after.map(p => is_after(r, p)).or(true))
+  const rows = left.take(most)
+  return {
+    // What a screen shows is long, and a model reads all of it.
+    canvases: if brief.or(who.agent) { rows.map(r => ListRow { ..r, boards: [], open: None, last: None, news: None }) } else { rows },
+    total: found.len(), cursor: if left.len() > most { rows.last().map(r => "${r.updated_at}:${r.canvas_id}") } else { None },
+    projects: counted(wanted.map(r => r.project).compact()), tags: counted(wanted.flat_map(r => r.tags.or([]))), archived: all.rows.count(r => r.archived.or(false)),
+    unreadable: some_of(all.unreadable), no_pictures: no_pictures_now(),
+    clock: clock_over(zone, rows.flat_map(r => [r.created_at, r.updated_at].concat([r.open, r.last].compact().map(o => o.created_at)))),
+  }
+}
+/// `text` is folded already.
+fn fits_list(r: ListRow, project: String?, tag: String?, text: String): Bool {
+  const tags = r.tags.or([])
+  const in_project = project.map(p => fold(p.trim()) == fold(r.project.or(""))).or(true)
+  const has_tag = tag.map(t => tags.any(x => fold(x) == fold(t.trim()))).or(true)
+  return in_project && has_tag && (text == "" || [r.title, r.project.or("")].concat(tags).any(x => fold(x).contains(text)))
+}
+
+type FoundOn = {
+  board: String,
+  title: String,
+  /// Its size, in points.
+  w: Int,
+  h: Int,
+  /// The words with a few around them.
+  excerpt: String,
+  files: PictureRef[]?,
+}
+type FoundIn = { canvas_id: String, title: String, project: String?, archived: Bool?, boards: FoundOn[] }
+fn found_in(id: String, wanted: String): FoundIn throws Refusal {
+  using t = gate(id)? then t.give()
+  const c = look_canvas(id)?
+  let all: FoundOn[] = []
+  for b in c.file.boards {
+    const words = facts_of(c, b)?.map(f => f.said.words).or("")
+    const said = excerpt_of(words, wanted)
+    const by_title = if fold(b.title).contains(wanted) { Some(first_letters(words, 120)) } else { None }
+    [said, by_title].compact().first() ?> { Some(x) => { all.push(FoundOn { board: b.id, title: b.title, w: b.w, h: b.h, excerpt: x, files: small(id, shown(b)).files }) }, None => {} }
+  }
+  return FoundIn { canvas_id: id, title: c.file.title, project: c.file.project, archived: only_true(c.file.archived), boards: all }
+}
+/// Where `wanted`, already folded, is in `words`, with some words around it. Folding hardly changes how many letters come before a
+/// place: it is an excerpt.
+fn excerpt_of(words: String, wanted: String): String? {
+  const folded = fold(words)
+  const at = folded.index_of(wanted) ?> { Some(i) => i, None => { return None } }
+  const from = max(folded.slice(0, at).char_count() - 40, 0)
+  const long = wanted.char_count() + 80
+  const letters = words.chars()
+  let text = letters.skip(from).take(long).join("")
+  if from > 0 { text = "…${text.split_once(" ").map(p => p.after).or(text)}" }
+  if letters.len() > from + long { text = "${text.last_index_of(" ").map(i => text.slice(0, i)).or(text)}…" }
+  return Some(text)
+}
+/// The screens of every canvas on which these words can be read, with the words around them.
+export fn find_words as "find"(
+  /// Words as they stand on a screen. Capitals and accents don't matter.
+  text: String,
+  /// Look only in this canvas.
+  canvas_id: String?,
+  /// Screens in the answer: 100, 500 at most.
+  limit: U32?,
+  /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
+  session_id: String?,
+): {
+  canvases: FoundIn[],
+  /// How many screens show them, in this answer.
+  found: Int,
+  /// There are more than `limit`.
+  more: Bool,
+} metadata { title: "Find words on any screen" } throws Refusal {
+  const who = asking(session_id)?
+  const said = text.trim()
+  if said == "" || said.char_count() > 200 { throw Bad { why: "say in `text` up to 200 letters to look for" } }
+  const all = canvas_id ?> { Some(id) => [found_in(id, fold(said))?], None => found_in_all(fold(said))? }
+  let room = clamped(limit.map(n => int(n)).or(100), 1, 500)
+  let canvases: FoundIn[] = []
+  for c in all {
+    const boards = c.boards.take(room)
+    room -= boards.len()
+    if !boards.is_empty() { canvases.push(FoundIn { ..c, boards }) }
+  }
+  const found = canvases.map(c => c.boards.len()).sum()
+  return { canvases, found, more: all.map(c => c.boards.len()).sum() > found }
+}
+fn found_in_all(wanted: String): FoundIn[] throws Refusal = canvas_ids()?.map(id => found_in(id, wanted) ?> { Ok(f) => Some(f), Err(e) => None }).compact()
+
+test "words on a screen, with some around them" {
+  expect excerpt_of("Pay now", fold("PAY")) == Some("Pay now")
+  expect excerpt_of("Pay now", "x") == None
+  const long = "one two three four five six seven eight nine ten café eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen"
+  expect excerpt_of(long, "cafe") == Some("…four five six seven eight nine ten café eleven twelve thirteen fourteen…")
+}

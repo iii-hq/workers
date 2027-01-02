@@ -1,0 +1,107 @@
+// What a user mentioned, for the agent that reads it: each item in a line, and the call that gives all of it.
+
+enum MentionStatus { Resolved "resolved", NotFound "not_found", UnknownProvider "unknown_provider", Failing "error" }
+/// The pre-verified call that returns a mentioned item's full details.
+type DetailsCall = { function_id: String, payload: Json }
+/// One mention, resolved (or not).
+type ResolvedMention = {
+  /// The canonical token (`@<name>(id="<id>")`).
+  token: String,
+  name: String,
+  id: String,
+  status: MentionStatus,
+  /// What the provider calls this kind of item ("Tickets").
+  label: String?,
+  /// The agent-facing line, when resolved.
+  summary: String?,
+  details: DetailsCall?,
+  /// Why it did not resolve, when it errored.
+  error: String?,
+}
+/// What a provider says of an item. `id`: its own, which may not be the one that was asked for.
+type MentionView = { id: String, label: String, hint: String?, description: String?, fields: { label: String, value: String, .. }[]?, summary: String?, .. }
+
+fn in_a_line(v: MentionView): String {
+  const own = v.summary.map(s => s.trim()).or("")
+  if own != "" { return own }
+  const label: Json = v.label
+  let line = "${v.hint.filter(h => h != "").map(h => "${h} ").or("")}${label.text()}"
+  v.description.filter(d => d != "") ?> { Some(d) => { line = "${line} — ${d}" }, None => {} }
+  return "${line}${v.fields.or([]).map(f => " · ${f.label}: ${f.value}").join("")}"
+}
+
+/// How long an item may take. The harness waits three seconds for all of them.
+const GET_WITHIN = 1500
+fn seen_as(v: Json): Looked = v.read<MentionView>() ?> { Some(view) => Found(view), None => Wrong { why: "unreadable view" } }
+enum Looked { Found(MentionView), Nothing, Wrong { why: String } }
+fn look_up(p: MentionProvider, id: String): Looked = call(p.get, { id }) with { timeout: GET_WITHIN } ?> {
+  Ok(v) => if v == null { Nothing } else { seen_as(v) }
+  Err(e) => Wrong { why: if e.code == "TIMEOUT" { "invocation timed out" } else { "remote error (${e.code}): ${e.message}" } }
+}
+/// `allowed`: what the session may call. A call that it may not make is not offered. None: everything.
+fn outcome(m: Mention, p: MentionProvider?, looked: Looked, allowed: Set<String>?): ResolvedMention {
+  const none = ResolvedMention { token: token_of(m.name, m.id), name: m.name, id: m.id, status: UnknownProvider }
+  const says = p ?> { Some(p) => p.says, None => { return none } }
+  const r = ResolvedMention { ..none, label: Some(says.label) }
+  return looked ?> {
+    Nothing => ResolvedMention { ..r, status: NotFound }
+    Wrong { why } => ResolvedMention { ..r, status: Failing, error: Some(why) }
+    Found(view) => ResolvedMention { ..r, status: Resolved, summary: Some(in_a_line(view)), details: says.details.filter(d => allowed.map(a => a.has(d.function_id)).or(true)).map(d => DetailsCall { function_id: d.function_id, payload: one_field(d.id_field.or("id"), view.id) }) }
+  }
+}
+fn one_field(name: String, value: String): Json {
+  let o: Map<String, Json> = map()
+  o.set(name, value)
+  return o
+}
+/// Each one, side by side, in the order in which they came.
+fn resolved(all: Mention[], providers: MentionProvider[], allowed: Set<String>?): ResolvedMention[] = all.at_once(m => {
+  const p = providers.find(p => p.says.name == m.name)
+  return outcome(m, p, p ?> { Some(p) => look_up(p, m.id), None => Nothing }, allowed)
+})
+
+const MOST_MENTIONS = 10
+
+/// Resolve @<name>(id="…") chat mentions (found in `text`, or listed) through the workers that provide them: each one's status, one-line summary and the call that returns its full details.
+export fn resolve as "mentions::resolve"(
+  /// Text to find mentions in (markdown code is skipped).
+  text: String?,
+  /// Mentions to resolve, in addition to those in `text`.
+  mentions: { name: String, id: String, .. }[] = [],
+  ..
+): { mentions: ResolvedMention[] } misread (_) => (Unlike) {
+  const listed = mentions.map(m => Mention { name: m.name, id: m.id, token: token_of(m.name, m.id) })
+  const all = once_each(prose_mentions(text.or("")).concat(listed), [""].set()).take(MOST_MENTIONS * 5)
+  return { mentions: resolved(all, mention_providers(), None) }
+}
+/// It may be a message of a session, so what is wrong with it is not repeated.
+enum NoInput { Unlike "invalid_input" says "the input isn't what its schema asks for" }
+/// Each item once, without those of `skip`.
+fn once_each(all: Mention[], skip: Set<String>): Mention[] {
+  let seen = skip
+  let out: Mention[] = []
+  for m in all {
+    if !seen.has(key_of(m)) { seen.add(key_of(m)); out.push(m) }
+  }
+  return out
+}
+
+fn tickets(): MentionProvider = { get: "kanban::mention::get", says: { name: "kanban", label: "Tickets", description: Some("A kanban ticket"), search: "kanban::mention::search", details: Some({ function_id: "kanban::ticket::get" }) } }
+fn ticket(id: String): Mention = { name: "kanban", id, token: token_of("kanban", id) }
+test "a mention is told with the call for all of it" {
+  const view = MentionView { id: "uuid-1", label: "Fix \"it\"", hint: Some("KAN-1"), description: Some("open"), fields: Some([{ label: "who", value: "me" }]) }
+  const r = outcome(ticket("KAN-1"), Some(tickets()), Found(view), None)
+  expect r.status == Resolved
+  expect r.summary == Some("KAN-1 \"Fix \\\"it\\\"\" — open · who: me")
+  expect r.details == Some(DetailsCall { function_id: "kanban::ticket::get", payload: { id: "uuid-1" } })
+  // Only what the session may call.
+  expect outcome(ticket("1"), Some(tickets()), Found(view), Some(["other::fn"].set())).details == None
+  expect outcome(ticket("1"), Some(tickets()), Nothing, None).status == NotFound
+  expect outcome(ticket("1"), None, Nothing, None).status == UnknownProvider
+  expect outcome(ticket("1"), Some(tickets()), Wrong { why: "x" }, None).error == Some("x")
+}
+test "a name goes to the function id that comes first" {
+  const m: Json = { name: "kanban", label: "Tickets", search: "s", details: { function_id: "a::b", id_field: "key" } }
+  const all = providers_in({ functions: [{ function_id: "z::get", metadata: { mention: m } }, { function_id: "k::get", metadata: { mention: m } }, { function_id: "x", metadata: {} }, { function_id: "a", metadata: { mention: { name: "fn", label: "F", search: "s" } } }] })
+  expect all.map(p => p.get) == ["k::get"]
+}

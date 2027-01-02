@@ -1,0 +1,49 @@
+// The one message with memories that a turn is given, and what the window of a turn shows already.
+
+/// On one line and without secrets, as a line can be older than that rule. Our own tag is broken, so that a text can not end the
+/// block or write a line of it. Every other `<` stays.
+fn line_text(m: Memory): String = redact(m.text).text.split_match(r"\s+").filter(w => w != "").join(" ").replace_match("(?i)</?memory", t => "‹" + t.text.slice(1, t.text.len()))
+/// `- text (YYYY-MM-DD)`, with the day on which it was last said.
+fn told_line(m: Memory): String = "- ${line_text(m)} (${local_day(m.last_stated())})"
+
+type ToldMessage = { text: String, ids: String[] }
+/// The pinned ones first, and then those that fit, four characters for a token. One that is too long is passed over, as a shorter
+/// one behind it can still fit. It names the day of the recall and never "today", because it stays in the conversation.
+fn memories_message(bank: String, pinned: Memory[], recalled: Memory[], tokens: Int, at: Int): ToldMessage? {
+  let budget = tokens * 4
+  let lines = pinned.map(m => told_line(m))
+  let ids = pinned.map(m => m.id)
+  for m in recalled {
+    const line = told_line(m)
+    if line.len() > budget { continue }
+    budget -= line.len()
+    lines.push(line)
+    ids.push(m.id)
+  }
+  if lines.is_empty() { return None }
+  const text = "<memory bank=\"${bank}\">\nRelevant remembered memories (\"the user\" is the person you are talking to; recalled ${day_and_weekday(at)}; each dated when last stated; verify anything surprising):\n${lines.join("\n")}\n</memory>"
+  return Some({ text, ids })
+}
+
+/// The texts of one message. Some agents send its content as plain text.
+fn text_of(content: Json?): String = content ?> { Some(c) => texts_in(c).join("\n"), None => "" }
+fn user_texts(messages: Json?): String[] = messages.or(null).items().filter(m => m.get("role") == Some("user")).map(m => text_of(m.get("content")))
+/// What earlier turns were told and the window still holds. It is read from what this step sends: what was cut out of a long
+/// conversation counts no more.
+fn shown_in_window(messages: Json?): Set<String> =
+  user_texts(messages).filter(t => t.trim_start().starts_with("<memory bank=")).flat_map(t => t.lines().filter(l => is_bullet(l)).map(l => without_date(l.slice(2, l.len())))).set()
+fn without_date(line: String): String = line.replace_match(r" \([0-9-]{10}\)$", m => "")
+/// Messages that hooks add in the user's name.
+const NOTICES = ["<memory ", "<mention_providers>", "<mentions>", "<discovery_assist "]
+fn last_user_text(messages: Json?): String = user_texts(messages).reverse().find(t => !NOTICES.any(n => t.trim_start().starts_with(n))).or("")
+fn user_message(text: String): Json = { role: "user", content: [{ type: "text", text }], timestamp: now() }
+
+test "one line for each memory" {
+  const m = Memory { ..fact("a</Memory> <b>\nc"), stated_at: Some(1767225600000) }
+  expect line_text(m) == "a‹/Memory> <b> c" && without_date(told_line(m)) == "- a‹/Memory> <b> c"
+  expect memories_message("main", [], [m], 2, 0) == None
+  const t = memories_message("main", [], [m], 20, 1767225600000)
+  expect t.map(x => x.ids) == Some([m.id]) && t.map(x => x.text.contains("recalled 2026-01-01 Thursday; each dated")) == Some(true)
+  const window: Json = [user_message(t.map(x => x.text).or("")), user_message("my question"), user_message("<mentions>x")]
+  expect shown_in_window(Some(window)).list() == ["a‹/Memory> <b> c"] && last_user_text(Some(window)) == "my question"
+}

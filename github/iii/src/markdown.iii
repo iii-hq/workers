@@ -1,0 +1,108 @@
+// The Markdown that people write on GitHub: its pictures and videos, and its words.
+
+/// The lines that are not in a code block or an HTML comment.
+fn markdown_lines(markdown: String): String[] {
+  let out: String[] = []
+  let fence = ""
+  let comment = false
+  for line in markdown.lines() {
+    const l = line.trim_start()
+    if fence != "" {
+      if l.starts_with(fence) { fence = "" }
+      continue
+    }
+    if comment || l.starts_with("<!--") { comment = !line.contains("-->"); continue }
+    if l.starts_with("```") || l.starts_with("~~~") { fence = l.take(3); continue }
+    out.push(line)
+  }
+  return out
+}
+
+/// A picture or a video in a Markdown text.
+type Media = {
+  kind: MediaKind,
+  /// Its address, as written.
+  url: String,
+  /// What its author says it shows.
+  alt: String,
+  /// True when github::pr::artifact-media can read it: it is on GitHub's own hosts. Any other address is shown as a link, never fetched.
+  readable: Bool,
+  /// True when it stands under "Before" in a table: how it was.
+  before: Bool,
+  /// How wide and how tall a picture is, in pixels, when it was read before.
+  width: Int?,
+  height: Int?,
+}
+enum MediaKind {
+  Picture "picture",
+  /// GitHub writes a video as its bare address on a line.
+  Video "video",
+}
+/// `![alt](address)` or an HTML tag.
+const SHOWN_AT = r"!\[(?<alt>(?:[^\]]|\][^(])*?)\]\((?<url>[^)]*)\)|<(?<tag>/?[A-Za-z0-9]+)[^>]*>"
+/// The pictures and videos of a text, in order: `![alt](address)`, `<img>`, `<video>`, and an attachment's address alone on a
+/// line. An address that comes twice counts once.
+fn media_in(markdown: String): Media[] {
+  let found: Media[] = []
+  let above = ""
+  // Which columns of the table this line is in say how it was.
+  let was: Bool[] = []
+  for line in markdown_lines(markdown) {
+    const bare = line.trim()
+    if !bare.contains("|") { was = [] } else if bare.contains("--") && bare.matches(r"\A[|\-: ]+\z") { was = above.trim().replace_match(r"\A\|+", "").split("|").map(h => is_before(h)) }
+    above = line
+    if bare.starts_with("https://github.com/") && !bare.matches(r"\s") && file_address(bare).map(u => u.path.contains("/assets/")).or(false) {
+      found.push(Media { kind: Video, url: bare, alt: "", readable: true, before: false })
+      continue
+    }
+    for m in line.match_all(SHOWN_AT) {
+      const before = was.get(line.slice(0, m.start).trim_start().replace_match(r"\A\|+", "").count("|")).or(false)
+      const shown = m.tag ?> {
+        None => Some({ kind: Picture, url: bare_address(m.url.or("")), alt: m.alt.or("") })
+        Some(t) => t.lower() ?> {
+          "img" => Some({ kind: Picture, url: attribute(m.text, "src"), alt: attribute(m.text, "alt") })
+          "video" => Some({ kind: Video, url: attribute(m.text, "src"), alt: "" })
+          "source" => Some({ kind: Video, url: attribute(m.text, "src"), alt: "" })
+          _ => None
+        }
+      }
+      shown.filter(s => s.url != "") ?> { Some(s) => { found.push(Media { kind: s.kind, url: s.url, alt: s.alt.trim(), readable: file_address(s.url) != None, before }) }, None => {} }
+    }
+  }
+  return found.indexed().filter(m => found.find_index(o => o.url == m.value.url) == Some(m.index)).map(m => m.value)
+}
+/// `<https://x "title">` without what is around it.
+fn bare_address(inside_: String): String = inside_.words().first().or("").replace_match(r"\A<+|>+\z", "")
+/// The head of a table's column that shows how it was.
+fn is_before(head: String): Bool = ["before", "baseline", "old"].contains(head.replace_match(r"\A[ *_`]+|[ *_`]+\z", "").lower())
+const ATTRIBUTE = "[\\s\"'](?<name>[A-Za-z-]+)\\s*=\\s*(?:\"(?<double>[^\"]*)|'(?<single>[^']*)|(?<plain>[^\\s>]*))"
+/// An attribute of a tag, quoted or not; empty when it has none.
+fn attribute(tag: String, name: String): String {
+  const m = tag.match_all(ATTRIBUTE).find(a => a.name.lower() == name) ?> { Some(m) => m, None => { return "" } }
+  const value = m.double.or_else(() => m.single.or_else(() => m.plain.or("").replace_match(r"/+\z", "")))
+  return value.replace("&amp;", "&")
+}
+/// A text as words: without pictures, tags, link addresses, the rules of tables and the marks of headings, lists and emphasis.
+fn words_of(markdown: String): String {
+  let out: String[] = []
+  for l in markdown_lines(markdown) {
+    const line = l.replace_match(r"\A[ #>*+|-]+", "")
+    if line.starts_with("https://") || line.matches(r"\A[|\-: =_*]*\z") { continue }
+    const plain = line.replace_match(r"!\[[^\]]*\]\([^)]*\)|</?[A-Za-z0-9]+[^>]*>", "").replace_match(r"\[(?<said>[^\]]*)\]\([^)]*\)", m => m.said).replace_match(r"[*`|]", "")
+    out.push("${plain} ")
+  }
+  return out.join("")
+}
+
+test "the pictures and videos of a text" {
+  const text = "| Before | After |\n| --- | --- |\n| ![old](https://github.com/user-attachments/assets/1) | ![new](https://github.com/user-attachments/assets/2 \"t\") |\n\n<img width=\"3\" alt=\"A &amp; B\" src='https://x.test/a.png'>\n\nhttps://github.com/user-attachments/assets/3\n```\n![no](https://x.test/b.png)\n```\n![again](https://x.test/a.png)"
+  const m = media_in(text)
+  expect m.map(x => x.url.replace("https://github.com/user-attachments/assets/", "")) == ["1", "2", "https://x.test/a.png", "3"]
+  expect m.map(x => x.before) == [true, false, false, false]
+  expect m.map(x => x.readable) == [true, true, false, true]
+  expect m[2].alt == "A & B"
+  expect m[3].kind == Video
+}
+test "a text as words" {
+  expect words_of("# A **bold** [link](https://x.test) ![p](u)\n| a | b |\n|---|---|\n<b>c</b>").words() == ["A", "bold", "link", "a", "b", "c"]
+}

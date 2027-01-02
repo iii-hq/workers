@@ -1,0 +1,110 @@
+// What PostgreSQL and MySQL have in common on the wire, and the one way to a server of either.
+
+/// The server of a connection, as the settings name it.
+resource Servers = tcp("*")
+/// How a connection is: `good` ends with a fault of the network or a statement that was given up, and then nobody gets it again.
+type LinkState = { good: Bool, in_transaction: Bool }
+resource Links = memory<LinkState>() aside
+
+fn link_works(id: String): Bool = Links.get(id).map(s => s.good && !s.in_transaction).or(false)
+fn link_broke(id: String) { Links.set(id, { good: false, in_transaction: false }) }
+
+fn bytes_of(all: Int[]): Bytes {
+  let out: U8[] = []
+  for x in all { out.push(u8(x & 255)) }
+  return out.bytes()
+}
+fn big2(n: Int): Bytes = bytes_of([n >> 8, n])
+fn big4(n: Int): Bytes = bytes_of([n >> 24, n >> 16, n >> 8, n])
+fn big8(n: Int): Bytes = big4(n >> 32).concat(big4(n))
+fn little(n: Int, count: Int): Bytes {
+  let out: Int[] = []
+  for i in 0..count { out.push(n >> 8 * i) }
+  return bytes_of(out)
+}
+fn zero_ended(s: String): Bytes = s.bytes().concat(bytes_of([0]))
+fn joined(parts: Bytes[]): Bytes {
+  let out = "".bytes()
+  for p in parts { out = out.concat(p) }
+  return out
+}
+
+/// The milliseconds until then, for a wait on the network; -1 is for ever, as `until` too.
+fn left(until: Int): Int = if until < 0 { 0 - 1 } else { max(until - uptime(), 1) }
+
+/// Reads what came, from the front. Past its end there are zeros, and `over` says so.
+type Reader = { b: Bytes, at: Int, over: Bool }
+fn reader(b: Bytes): Reader = { b, at: 0, over: false }
+fn take_int(mut r: Reader, count: Int): Int {
+  let n = 0
+  if r.at + count > r.b.len() { r.over = true; r.at = r.b.len(); return 0 }
+  for i in 0..count { n = n << 8 | r.b.at(r.at + i) }
+  r.at += count
+  return n
+}
+fn take_little(mut r: Reader, count: Int): Int {
+  let n = 0
+  if r.at + count > r.b.len() { r.over = true; r.at = r.b.len(); return 0 }
+  for i in 0..count { n = n | r.b.at(r.at + i) << 8 * i }
+  r.at += count
+  return n
+}
+fn signed(n: Int, bits: Int): Int = if bits < 64 && n >= 1 << bits - 1 { n - (1 << bits) } else { n }
+fn take_bytes(mut r: Reader, count: Int): Bytes {
+  if count < 0 || r.at + count > r.b.len() { r.over = true; r.at = r.b.len(); return "".bytes() }
+  const out = r.b.slice(r.at, r.at + count)
+  r.at += count
+  return out
+}
+fn rest_of(r: Reader): Bytes = r.b.slice(r.at, r.b.len())
+fn zero_from(b: Bytes, from: Int): Int {
+  let i = from
+  while i < b.len() && b.at(i) != 0 { i += 1 }
+  return i
+}
+fn take_text(mut r: Reader): String {
+  const end = zero_from(r.b, r.at)
+  const out = lossy(r.b.slice(r.at, end))
+  if end >= r.b.len() { r.over = true }
+  r.at = min(end + 1, r.b.len())
+  return out
+}
+/// As a text, with U+FFFD for what is none.
+fn lossy(b: Bytes): String = b.text() ?> { Some(s) => s, None => mended(b) }
+fn mended(b: Bytes): String {
+  let out: String[] = []
+  let i = 0
+  while i < b.len() {
+    const c = b.at(i)
+    const size = if c < 128 { 1 } else if c >= 194 && c < 224 { 2 } else if c >= 224 && c < 240 { 3 } else if c >= 240 && c < 245 { 4 } else { 1 }
+    b.slice(i, min(i + size, b.len())).text() ?> { Some(s) => { out.push(s); i += size }, None => { out.push("\u{fffd}"); i += 1 } }
+  }
+  return out.join("")
+}
+/// An IEEE 754 number of 4 or 8 bytes, the first one of `n` highest.
+fn real(n: Int, wide: Bool): Json {
+  const below = if wide { 52 } else { 23 }
+  const exponent = n >> below & (if wide { 2047 } else { 255 })
+  const rest = n & (1 << below) - 1
+  const negative = (if wide { n >> 63 } else { n >> 31 }) & 1 == 1
+  if exponent == (if wide { 2047 } else { 255 }) { return if rest != 0 { "NaN" } else if negative { "-Infinity" } else { "Infinity" } }
+  const bias = if wide { 1075 } else { 150 }
+  const x = if exponent == 0 { float(rest) * 2.0.pow(float(1 - bias)) } else { float(rest + (1 << below)) * 2.0.pow(float(exponent - bias)) }
+  return if negative { 0.0 - x } else { x }
+}
+
+/// A connection to the server. The message names the host, never who connects.
+fn reach(host: String, port: Int, until: Int): Connection throws ConnectError {
+  const at = if host.contains(":") { "[${host}]:${port}" } else { "${host}:${port}" }
+  return Servers.connect(at, within: if until < 0 { 30000 } else { left(until) }) ?> {
+    Ok(c) => c
+    Err(e) => throw NoWay { stage: AtTcp, message: "error connecting to server: ${e.message}", class: "network" }
+  }
+}
+/// From here on nobody in between can read it, and the certificate of the server is one that this machine trusts, for this host.
+fn encrypt(c: Connection, host: String, until: Int) throws ConnectError {
+  c.secure(host, within: if until < 0 { 30000 } else { left(until) }) ?> {
+    Ok(_) => {}
+    Err(e) => throw NoWay { stage: AtTls, message: "error performing TLS handshake: ${e.message}", class: "tls" }
+  }
+}

@@ -1,0 +1,141 @@
+// laya: a small encoder that reads a question, its options and the state in one row, with a mark before each option where the
+// head gives its score (`build_sequence` and `render_options` of laya).
+
+const REPO = "convaiinnovations/laya"
+const REVISION = "55cf4c4ebb4ebe31b2550e8bdf3bd21b99753851"
+/// Questions of all evaluations share the passes.
+const PASS = 512
+
+type Row = { kind: String, instructions: String, options: String[] }
+/// `keep_end`: a list is a conversation, whose last turns matter most when there is too much of it.
+type Job = { state: String, keep_end: Bool, rows: Row[], checkpoint: String }
+
+fn text_of(j: Json): String = j.string().or(as_python(j, loose()))
+fn described(j: Json?): String? = j.filter(v => v != null && v != "").map(v => text_of(v))
+fn row_of(q: Question): Row = q ?> {
+  Noul { instructions, criteria } => { kind: "noul", instructions: described(instructions).or(""), options: [
+    "false: ${described(criteria.then(c => c.get("false"))).or("no, the statement does not hold")}",
+    "true: ${described(criteria.then(c => c.get("true"))).or("yes, the statement holds")}",
+  ] }
+  Choice { instructions, criteria } => { kind: "choice", instructions: described(instructions).or(""), options: criteria.entries().map(c => described(Some(c.value)).map(d => "${c.key}: ${d}").or(c.key)) }
+  Score { instructions, criteria } => { kind: "score", instructions: described(instructions).or(""), options: criteria.indexed().map(l => "level ${l.index}: ${text_of(l.value)}") }
+}
+fn keys_of(q: Question): String[] = q ?> {
+  Noul { instructions: _, criteria: _ } => ["false", "true"]
+  Choice { instructions: _, criteria } => criteria.keys()
+  Score { instructions: _, criteria } => level_names(criteria.len())
+}
+
+// ── which checkpoint
+
+/// The names of the questions in the four workflows that the third checkpoint was trained on.
+const WORKFLOWS = [
+  ["action", "needs_review", "outcome", "risk", "urgency"],
+  ["action", "category", "churn_risk", "needs_human", "urgency"],
+  ["discrepancy_severity", "disposition", "duplicate", "matches_order", "urgency"],
+  ["credential_compromise", "disposition", "severity", "true_positive", "urgency"],
+]
+fn is_workflow(e: Evaluation): Bool = WORKFLOWS.contains(e.questions.keys())
+/// The one that is asked for, then the one for a workflow, and else the default.
+fn checkpoint_for(e: Evaluation, model: String?, loaded: String[], detect: Bool): String {
+  const workflows = "laya-typed-decisions"
+  return model.or(if detect && is_workflow(e) && loaded.contains(workflows) { workflows } else { loaded[0] })
+}
+fn job_of(e: Evaluation, model: String?, loaded: Loaded[]): Job {
+  const is_list = e.state ?> { List(_) => true, _ => false }
+  return { state: text_of(e.state), keep_end: is_list, rows: e.questions.values().map(q => row_of(q)), checkpoint: checkpoint_for(e, model, loaded.map(l => l.name), config.auto_task_detection) }
+}
+
+// ── what the encoder reads
+
+/// What a tokenizer says of itself, and how much fits into a row and into what comes before the state.
+type Vocabulary = { start: Int, end: Int, mark: Int, mark_text: String, window: Int, head: Int }
+/// Nobody else may write the mark.
+fn without_mark(text: String, v: Vocabulary): String = text.replace(v.mark_text, " ")
+type Sequence = { ids: Int[], marks: Int[], dropped: Int }
+/// `[CLS] choice question: .. [SEP] [MASK] an option [MASK] another [SEP] the state [SEP]`
+fn sequence(job: Job, r: Row, v: Vocabulary, tokens: (String) => Int[]): Sequence {
+  let options = r.options.map(o => [v.mark].concat(tokens(" ${without_mark(o, v)}").take(48)))
+  let room = v.head - options.map(o => o.len()).sum()
+  if room < 16 {
+    const each = max((v.head - 16) / max(options.len(), 1), 4)
+    options = options.map(o => o.take(each))
+    room = v.head - options.map(o => o.len()).sum()
+  }
+  let ids = [v.start].concat(tokens("${r.kind} question: ${without_mark(r.instructions, v)}").take(max(room, 8)))
+  ids.push(v.end)
+  let marks: Int[] = []
+  for o in options {
+    marks.push(ids.len())
+    ids = ids.concat(o)
+  }
+  ids.push(v.end)
+  const state = tokens(without_mark(job.state, v))
+  const kept = min(state.len(), max(v.window - ids.len() - 1, 0))
+  ids = ids.concat(if job.keep_end { state.slice(state.len() - kept, state.len()) } else { state.take(kept) })
+  ids.push(v.end)
+  // Every option needs its mark inside of the window.
+  if marks.any(m => m >= v.window) { throw failed(PayloadTooLarge) }
+  return { ids: ids.take(v.window), marks, dropped: state.len() - kept }
+}
+
+// ── what it says
+
+/// What `rl_agent_config.json` of a checkpoint says.
+type Agent = { encoder: String, max_len: Int?, head_max_len: Int?, temperature: Float[]?, temperature_by_options: Map<String, Float>?, .. }
+/// How sure the checkpoint is of itself depends on the kind of a question and on how many options it has.
+fn temperature(a: Agent, kind: String, options: Int): Float {
+  const size = if options <= 2 { "2" } else if options <= 5 { "3-5" } else if options <= 10 { "6-10" } else { "11+" }
+  const place = ["choice", "score", "noul"].index_of(kind).or(0)
+  const scales = a.temperature.or([])
+  const raw = a.temperature_by_options.then(t => t.get("${kind}:${size}")).or(scales.skip(place).first().or(1.0))
+  return if raw.is_finite() { raw.clamp(0.5, 5.0) } else { 1.0 }
+}
+/// The answers, from the scores of each row's options, which `forward` has divided by the temperature.
+fn answers_in(e: Evaluation, logits: Float[][]): Map<String, Answer>? {
+  if logits.len() != e.questions.len() { return None }
+  let out: Map<String, Answer> = map()
+  for x in e.questions.entries().zip(logits) {
+    const keys = keys_of(x.left.value)
+    if x.right.len() != keys.len() { return None }
+    out.set(x.left.key, readout(x.left.value, keys, shares(x.right)?))
+  }
+  return Some(out)
+}
+
+test "options as the checkpoint knows them" {
+  const e = asked({ a: { type: "choice", criteria: { x: null, y: "", z: { k: [1, 2] } } }, b: { type: "score", criteria: ["low", { at: 2 }] }, c: { type: "noul", instructions: "Is it?", criteria: { "true": "it is" } } })
+  expect job_of(e, None, [{ name: "laya", revision: "", description: "" }]).rows == [
+    { kind: "choice", instructions: "", options: ["x", "y", "z: {\"k\": [1, 2]}"] },
+    { kind: "score", instructions: "", options: ["level 0: low", "level 1: {\"at\": 2}"] },
+    { kind: "noul", instructions: "Is it?", options: ["false: no, the statement does not hold", "true: it is"] },
+  ]
+}
+fn by_letter(text: String): Int[] = text.bytes().list().map(b => int(b))
+test "a row that is too long loses a part of its state" {
+  const v = Vocabulary { start: 1, end: 2, mark: 3, mark_text: "[MASK]", window: 80, head: 60 }
+  const r = Row { kind: "noul", instructions: "[MASK]?", options: ["no", "yes"] }
+  const job = Job { state: "${"-".repeat(100)}z", keep_end: false, rows: [r], checkpoint: "laya" }
+  const s = sequence(job, r, v, by_letter)
+  expect s.ids.len() == 80 && s.ids[s.marks[0]] == 3 && s.marks.len() == 2
+  expect s.dropped > 0 && !s.ids.contains(122)
+  // The last turns of a conversation stay.
+  expect sequence(Job { ..job, keep_end: true }, r, v, by_letter).ids[78] == 122
+  expect sequence(job, Row { ..r, options: "abcdefghijklmnopqrstuvwxyz".chars() }, Vocabulary { ..v, window: 30 }, by_letter) throws Stopped
+}
+test "which checkpoint answers" {
+  const e = asked({ action: { type: "noul" }, needs_review: { type: "noul" }, outcome: { type: "noul" }, risk: { type: "noul" }, urgency: { type: "noul" } })
+  const all = ["laya", "laya-typed-decisions"]
+  expect checkpoint_for(e, None, all, true) == "laya-typed-decisions"
+  expect checkpoint_for(e, None, all, false) == "laya"
+  expect checkpoint_for(e, None, ["laya"], true) == "laya"
+  expect checkpoint_for(e, Some("laya"), all, true) == "laya"
+}
+test "the temperature of a question" {
+  const by: Json = { "noul:2": 9.0, "choice:3-5": 2.0 }
+  const a = Agent { encoder: "x", temperature: Some([1.5, 0.1]), temperature_by_options: by.read<Map<String, Float>>() }
+  expect temperature(a, "noul", 2) == 5.0
+  expect temperature(a, "choice", 4) == 2.0
+  expect temperature(a, "choice", 20) == 1.5
+  expect temperature(a, "score", 3) == 0.5
+}

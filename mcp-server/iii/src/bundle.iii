@@ -1,0 +1,99 @@
+// The folder that `--restricted` serves from: the program, its policy and the instructions of its workers, all of them as
+// whoever packed them hashed them. What is read here is hashed here and kept in memory, so a later change counts for nothing.
+
+resource Bundle = folder(env "MCP_BUNDLE_DIR", "/opt/mcp-server/bundle") read
+const BINARY_MOST = 268435456
+const POLICY_MOST = 4194304
+const SKILL_MOST = 65536
+
+type Packed = { mode: Int, bytes: Bytes }
+/// A file of the bundle that is one: no link, and not larger than it may be.
+fn packed(f: File, most: Int): Packed throws Unfit {
+  const info = plain_info(f, Plain)?
+  if info.size > most { throw Unfit { why: "invalid bundle file" } }
+  only_name(f)?
+  const bytes = f.read_part(0, most + 1) ?> { Ok(b) => b, Err(e) => throw Unfit { why: e.message } }
+  if bytes.len() != info.size { throw Unfit { why: "bundle file changed" } }
+  return { mode: info.mode.mod(4096), bytes }
+}
+fn plain_info(f: File, kind: FileKind): FileInfo throws Unfit {
+  const info = f.info() ?> { Ok(Some(i)) => i, Ok(None) => throw Unfit { why: "unexpected bundle contents" }, Err(e) => throw Unfit { why: e.message } }
+  const real = f.real() ?> { Ok(r) => r.path, Err(e) => throw Unfit { why: e.message } }
+  if info.kind != kind || real != f.path { throw Unfit { why: "invalid bundle file" } }
+  return info
+}
+/// A file with a second name can be changed by it. How many names a file has can not be seen in iii yet, so nothing is served.
+fn only_name(f: File) throws Unfit { throw Unfit { why: "restricted mode is not there yet in this iii version of mcp-server: it can not see whether ${f.name()} is a hard link; use the Rust worker" } }
+
+fn names_in(f: File): String[] throws Unfit = f.list() ?> { Ok(all) => all.map(x => x.name()).sorted(), Err(e) => throw Unfit { why: e.message } }
+fn folder_line(name: String, f: File): String throws Unfit = "D ${name} ${octal(plain_info(f, Folder)?.mode.mod(4096))}\n"
+fn file_line(name: String, p: Packed): String = "F ${name} ${octal(p.mode)} ${p.bytes.sha256().hex()}\n"
+fn octal(n: Int): String = n.text(8)
+fn is_worker_name(id: String): Bool = id.matches("^[A-Za-z0-9_-]+$")
+
+/// Reads all of it, and nothing of it counts unless the whole has the digest that the operator gave.
+fn load_bundle(path: String, digest: String): Policy throws Unfit {
+  if path != Bundle.at("seed.yaml").path { throw Unfit { why: "the policy is in ${path}, and this worker may only read ${Bundle.at("seed.yaml").path}. Set MCP_BUNDLE_DIR to its folder in the environment and add it again" } }
+  plain_info(Bundle, Folder)?
+  const names = names_in(Bundle)?
+  if names.contains(".content-sha256") && packed(Bundle.at(".content-sha256"), 65)?.bytes.text() != Some("${digest}\n") { throw Unfit { why: "recorded bundle digest differs" } }
+  if names.filter(n => n != ".commit" && n != ".content-sha256") != ["mcp-server", "seed.yaml", "skills"] { throw Unfit { why: "unexpected bundle contents" } }
+  const program = file_line("mcp-server", packed(Bundle.at("mcp-server"), BINARY_MOST)?)
+  const seed = packed(Bundle.at("seed.yaml"), POLICY_MOST)?
+  const folder_ = Bundle.at("skills")
+  const first = folder_line("skills", folder_)?
+  const ids = names_in(folder_)?
+  if ids.len() > 1024 || !ids.all(i => is_worker_name(i)) { throw Unfit { why: "invalid skill id or count" } }
+  const folders = ids.map(i => folder_line("skills/${i}", folder_.at(i))?)
+  for i in ids { if names_in(folder_.at(i))? != ["SKILL.md"] { throw Unfit { why: "unexpected skill contents" } } }
+  const docs = ids.map(i => packed(folder_.at(i).at("SKILL.md"), SKILL_MOST)?)
+  const records = "${program}${file_line("seed.yaml", seed)}${first}${folders.join("")}${ids.zip(docs).map(d => file_line("skills/${d.left}/SKILL.md", d.right)).join("")}"
+  if records.sha256().hex() != digest { throw Unfit { why: "restricted bundle checksum mismatch" } }
+  const p = policy_in(seed.bytes.text().or("\t"))?
+  const workers = p.reads.values()
+  if !ids.all(i => workers.contains(i)) { throw Unfit { why: "skill outside the read map" } }
+  let all: Map<String, String> = map()
+  for d in ids.zip(docs) {
+    const text = d.right.bytes.text() ?> { Some(t) => t, None => throw Unfit { why: "a skill is no text" } }
+    enabled_body(text.replace("\r\n", "\n")) ?> { Some(b) => all.set(d.left, b), None => {} }
+  }
+  return Policy { ..p, skills: all }
+}
+/// The text of a skill, unless it says that a model may not use it, or does not say what it is.
+fn enabled_body(doc: String): String? {
+  if !doc.starts_with("---\n") { return None }
+  const parts = doc.slice(4, doc.len()).split_once("\n---\n")?
+  const meta = plain_yaml(parts.before) ?> { Ok(m) => m, Err(_) => { return None } }
+  return meta.get("disable-model-invocation") ?> { None => Some(parts.after), Some(Bool(false)) => Some(parts.after), Some(_) => None }
+}
+
+type Seed = { port: Int, public_host: String?, clients_function: String, guard_function: String, reads: Map<String, String>, hints: Map<String, String[]>? }
+fn policy_in(text: String): Policy throws Unfit {
+  const all = plain_yaml(text)?
+  all.misread<Seed>() ?> { Some(why) => throw Unfit { why }, None => {} }
+  const s = all.read<Seed>() ?> { Some(s) => s, None => throw Unfit { why: "the policy does not fit" } }
+  const fine = [
+    s.port > 0 && s.port <= 65535 && s.public_host.map(h => is_public_host(h)).or(true),
+    s.guard_function != s.clients_function && !["approval::gate", "approval::evaluate", ""].contains(s.guard_function) && s.clients_function != "",
+    !s.reads.is_empty() && s.reads.entries().all(r => is_worker_name(r.value) && r.key.contains("::") && !r.key.matches("[*/]") && r.key != s.clients_function && r.key != s.guard_function),
+  ].all(ok => ok)
+  if !fine { throw Unfit { why: "invalid restricted mode configuration" } }
+  return { port: s.port, public_host: s.public_host, clients_function: s.clients_function, guard_function: s.guard_function, reads: s.reads, hints: s.hints.or(map()), skills: map() }
+}
+/// The name of the proxy that stands before this one. It is never this machine.
+fn is_public_host(authority: String): Bool {
+  const m = authority.find_match(r"^(?<name>[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)(:(?<port>[1-9][0-9]{0,4}))?$") ?> { Some(m) => m, None => { return false } }
+  return m.name.lower() != "localhost" && m.name != "127.0.0.1" && m.port.then(p => p.int()).or(443) <= 65535
+}
+
+const TEST_SEED = "port: 8082\npublic_host: mcp.example.org\nclients_function: accounts::clients\nguard_function: policy::guard\nreads:\n  \"books::list\": books\nhints:\n  Library: [\"books::list\"]\n"
+test "a policy" {
+  const p = policy_in(TEST_SEED)
+  expect p.port == 8082 && p.reads.get("books::list") == Some("books") && p.hints.get("Library") == Some(["books::list"])
+  for c in [{ old: "port: 8082", new: "port: 0" }, { old: "mcp.example.org", new: "localhost" }, { old: "mcp.example.org", new: "127.0.0.1:80" }, { old: "mcp.example.org", new: "a..b" }, { old: "policy::guard", new: "accounts::clients" }, { old: "policy::guard", new: "approval::gate" }, { old: "\": books", new: "\": b/c" }, { old: "  \"books::list\"", new: "  \"books::*\"" }, { old: "  \"books::list\"", new: "  \"policy::guard\"" }, { old: "port: 8082", new: "port: 8082\nmore: 1" }] { expect policy_in(TEST_SEED.replace(c.old, c.new)) throws Unfit }
+}
+test "which instructions a client gets" {
+  expect enabled_body("---\nname: a\n---\nText") == Some("Text")
+  for doc in ["Text", "---\nname: a\ndisable-model-invocation: true\n---\nText", "---\na: [\n---\nText", "---\nname: a\nText"] { expect enabled_body(doc) == None }
+  expect octal(420) == "644" && octal(7) == "7" && octal(2541) == "4755"
+}

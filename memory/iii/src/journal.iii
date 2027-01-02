@@ -1,0 +1,121 @@
+// Who changed a memory and why: one line for each change in `<bank>/journal.jsonl`, and the events.
+
+const JOURNAL = "journal.jsonl"
+const JOURNAL_KEPT = 90 * 86400000
+const WEEK = 7 * 86400000
+
+/// Who made a change.
+enum By {
+  /// A person, outside any turn: a memory page, the CLI, a REST call.
+  You "you"
+  /// A conversation: what extraction read in it, or an agent's own call.
+  Agent "agent"
+  /// The tidying that runs by itself: consolidation, and the sweep of work items that ended.
+  Nightly "nightly"
+}
+/// What a change did.
+enum Kind {
+  /// A memory that was not there.
+  Learnt "learnt"
+  /// The same words again: it counts as said once more.
+  Said "said"
+  /// Its text, labels or pin edited in place.
+  Changed "changed"
+  /// Another memory took its place.
+  Replaced "replaced"
+  /// Forgotten: told to nobody.
+  Forgotten "forgotten"
+  /// Forgotten or replaced before, and told again.
+  Back "back"
+  /// It left this bank for another one.
+  Moved "moved"
+  /// A change taken back, as if it had not been made.
+  Undone "undone"
+}
+/// `kind`: when the event alone does not say what the change did.
+type Cause = { by: By, reason: String?, kind: Kind? }
+fn by(who: By, reason: String? = None, kind: Kind? = None): Cause = { by: who, reason, kind }
+
+/// Ids only, never the text of a memory: what a deleted one said stays where it was, in the log of the bank.
+type JournalLine = { at: Int, id: String, revision: Int, kind: Kind, by: By, reason: String?, .. }
+
+enum ItemEvent { Created "created", Updated "updated", Superseded "superseded", Deleted "deleted" }
+fn journal_line(event: ItemEvent, m: Memory, cause: Cause): JournalLine {
+  const kind = event ?> {
+    Created => if m.revision == 0 { Learnt } else { Back }
+    Updated => Changed
+    Superseded => Replaced
+    Deleted => Forgotten
+  }
+  // The time of a record never repeats, so it can be a moment ahead.
+  return { at: max(now(), m.updated_at), id: m.id, revision: m.revision, kind: cause.kind.or(kind), by: cause.by, reason: cause.reason }
+}
+fn as_line(l: JournalLine): String {
+  const j: Json = l
+  return j.text() + "\n"
+}
+
+/// Every line that can be read; one that a crash tore is passed over.
+fn journal_lines(text: String): JournalLine[] = text.lines().map(l => journal_read(l)).compact()
+fn journal_read(line: String): JournalLine? = json_in(line).then(j => j.read<JournalLine>())
+/// The journal of a bank from a time on, oldest first. None that can be read is an empty one.
+fn journal_since(folder: File, since: Int): JournalLine[] = journal_lines(folder.at(JOURNAL).read_text() ?> { Ok(t) => t, Err(_) => "" }).filter(l => l.at >= since)
+
+/// What is past its days goes once a week of it has gathered. A line that can not be written costs a name beside a change, so
+/// it never fails the write that it is about.
+fn write_journal(folder: File, line: JournalLine) {
+  using t = turn("journal ${folder.path}") then t.give()
+  add_journal(folder.at(JOURNAL), line, now()) ?> { Ok(_) => {}, Err(e) => log.warn("a change was not noted in the journal", { error: e.message }) }
+}
+fn add_journal(file: File, line: JournalLine, at: Int) throws FileError {
+  const oldest = at - JOURNAL_KEPT
+  const head = file.read_part(0, 65536) ?> { Ok(b) => b, Err(_) => "".bytes() }
+  const first = journal_read(head.text().or("").before("\n"))
+  if first.map(l => l.at < oldest - WEEK).or(false) {
+    const kept = journal_lines(file.read_text()).filter(l => l.at >= oldest)
+    file.write_text(kept.map(l => as_line(l)).join(""))
+  }
+  file.append(as_line(line).bytes())
+}
+
+/// Called when a memory is created, updated, superseded, or deleted in a memory bank. Returns the event: { event_type, bank, memory, reason? } (reason on consolidation changes, and `redacted: <labels>` when secrets or invisible characters were removed on save/update). Observe it for console/live views; filter on input.bank or input.event_type.
+export event item_changed as "on-item-changed"(
+  event_type: ItemEvent,
+  /// The bank the memory lives in.
+  bank: String,
+  /// The memory as stored after the change (a tombstone for `deleted`).
+  memory: Memory,
+  /// Why the change happened: `memory::supersede`'s reason, or `redacted: <labels>` when a save or update removed secrets or invisible characters.
+  reason: String?
+) metadata { title: "A memory was added, changed or forgotten" }
+
+enum BankEvent { BankCreated "created", Trashed "trashed", RulesChanged "rules-changed" }
+/// Called when a memory bank is created or trashed, or its rules change. Returns the event: { event_type: created | trashed | rules-changed, bank }. Observe it; filter on input.bank or input.event_type.
+export event bank_changed as "on-bank-changed"(
+  /// `created`, `trashed` or `rules-changed`.
+  event_type: BankEvent,
+  bank: String
+) metadata { title: "A place or its rules changed" }
+
+/// A change that is on the disk: its line in the journal, and then the event. Who listens does not hold up the write.
+fn tell_change(bank: String, event: ItemEvent, m: Memory, cause: Cause) {
+  write_journal(folder_of(bank), journal_line(event, m, cause))
+  item_changed(event, bank, m, cause.reason) with { wait: false }
+}
+fn tell_bank(event: BankEvent, bank: String) { bank_changed(event, bank) with { wait: false } }
+
+test "the journal forgets after its days" {
+  const file = Data.at("b").at(JOURNAL)
+  Data.at("b").make_folder()
+  const day = 86400000
+  const m = Memory { ..no_memory(), id: "fp1", revision: 2 }
+  const line = journal_line(Created, m, by(You))
+  expect line.kind == Back && as_line(line).contains("\"by\":\"you\"") && !as_line(line).contains("reason")
+  for n in [2, 50, 99] { add_journal(file, JournalLine { ..line, at: n * day }, n * day) }
+  // The first line is 97 days old and no more.
+  expect journal_since(Data.at("b"), 0).len() == 3
+  add_journal(file, JournalLine { ..line, at: 120 * day }, 120 * day)
+  expect journal_since(Data.at("b"), 0).map(l => l.at / day) == [50, 99, 120]
+  file.append("{\"torn".bytes())
+  expect journal_since(Data.at("b"), 99 * day).len() == 2
+}

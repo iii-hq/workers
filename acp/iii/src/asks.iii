@@ -1,0 +1,3 @@
+// What goes to iii. In a file of its own, as the tests have another one.
+
+fn asked(id: String, data: Json, within: Int): Heard = ask(id, data, within: within)

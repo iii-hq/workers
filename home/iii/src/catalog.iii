@@ -1,0 +1,202 @@
+// What can go on Home: the iii app's own widgets and those that the workers of this engine declare in their native UI.
+
+const LIST_WITHIN = 10000
+/// A form does not wait longer for the names one of its settings offers.
+const OPTIONS_WITHIN = 3000
+/// Names that one setting offers.
+const MAX_OPTIONS = 50
+/// The widgets most like a search that found none.
+const NEAREST = 5
+/// Widgets that go with a view, and how many of them one worker has.
+const MAX_FITS = 8
+const MAX_FITS_OF_ONE = 3
+/// Characters of a widget's title, of its blurb, and of its settings as a sentence. The SDK of the native apps takes less.
+const MAX_TITLE = 64
+const MAX_BLURB = 300
+const MAX_SAY = 1000
+/// For the person who fills the field in; why goes to the log.
+const NO_OPTIONS = "Type it in: Home can't list the choices of this one."
+
+type Widget = {
+  /// What `add` takes: `chat`, `system/machine`.
+  kind: String,
+  /// The worker whose functions feed it. Absent: the iii app itself.
+  worker: String?,
+  title: String,
+  /// What it shows, in one line.
+  blurb: String,
+  icon: String,
+  sizes: String[],
+  /// The size it is added at when none is said.
+  size: String,
+  /// The questions it answers: `me` (does something wait for me?), `ok` (is it healthy?), `run` (what runs now?), `code`, `data`, `machine`.
+  asks: String[],
+  /// Other words to find it by.
+  words: String[],
+  /// Its settings as one sentence. `{key}` is a setting's value, `{key:}` the same in the middle of a sentence, `{key:|words}` the same with words for its default, `{key:with it|without it}` a toggle in words, and `[ … {key} … ]` a part that is there while its settings are. A setting without a value or words asks: "which queue", by its label, and the sentence ends in "?".
+  say: String?,
+  /// Its settings, only when asked for by `kind`: what each takes, and for a `from` the `options` there are now.
+  params: Json[]?,
+}
+/// What there is, as read last. `workers`: the names that people see of the workers that declare some.
+type Catalog = { widgets: Widget[], kinds: Kinds, workers: Map<String, String> }
+resource Read = memory<Catalog>() aside
+/// Until the first read: the iii app's own widgets that need no worker.
+fn catalog(): Catalog = Read.get("").or(catalog_of([]))
+/// Reads what the engine's workers declare now. Its failure: why it could not.
+fn read_catalog(): String? {
+  const a: Json = call("engine::functions::list", { include_internal: true }) with { timeout: LIST_WITHIN } ?> { Ok(a) => a, Err(e) => { return Some("${e.code}: ${e.message}") } }
+  // An answer that is no list says nothing about what there is.
+  a.get("functions") ?> { Some(List(rows)) => { Read.set("", catalog_of(rows)) }, _ => {} }
+  return None
+}
+/// The kinds there are, with those of `wanted` that a worker brought since they were last read.
+fn kinds_with(wanted: String[]): Kinds {
+  const kinds = catalog().kinds
+  if wanted.all(k => kinds.has(k)) { return kinds }
+  read_catalog() ?> { Some(why) => log.warn("the widgets could not be read again", { why }), None => {} }
+  return catalog().kinds
+}
+/// The title of a kind, also of one whose worker is not here.
+fn title_known(kind: String): String? = catalog().widgets.find(w => w.kind == kind) ?> { Some(w) => Some(w.title), None => built_in(kind).map(w => w.title) }
+/// The titles of all there are, for a sentence.
+fn titles(): Titles {
+  const c = catalog()
+  return titles_with(c.widgets.key_by(w => w.kind).map_values(w => w.title), c.workers)
+}
+/// The worker that feeds a kind.
+fn worker_of(kind: String): String? = kind.split_once("/") ?> { Some(p) => Some(p.before), None => built_in(kind).then(w => w.worker) }
+
+/// What `rows`, the engine's list of functions, has for Home.
+fn catalog_of(rows: Json[]): Catalog {
+  const running = rows.map(r => field(r, "function_id").split_once("::")).compact().map(p => p.before).set()
+  let widgets = TABLE.built_in.filter(w => w.worker.map(n => running.has(n)).or(true)).map(w => own_widget(w))
+  let kinds = BUILT_INS
+  let workers: Map<String, String> = map()
+  let seen: Set<String> = set([])
+  // The function that carries a worker's native app, and its widgets. One app a worker, whatever namespaces it runs in.
+  for row in rows.filter(r => field(r, "function_id").ends_with("::native-ui")).sorted_by(r => field(r, "function_id").slice(0, field(r, "function_id").len() - 11)) {
+    const ns = field(row, "function_id").slice(0, field(row, "function_id").len() - 11)
+    const app = row.get("metadata").then(m => m.get("native_ui")).or({})
+    const declared = app.get("widgets").or(null)
+    if is_list(declared) && !seen.has(ns) {
+      seen.add(ns)
+      const name = line(app.get("app").map(a => field(a, "title")).or(""), MAX_TITLE)
+      if name != "" { workers.set(ns, name) }
+      for d in declared.items().map(w => declares(ns, w)).compact() {
+        widgets.push(d.widget)
+        kinds.set(d.widget.kind, d.shape)
+      }
+    }
+  }
+  return { widgets, kinds, workers }
+}
+fn own_widget(w: BuiltIn): Widget = { kind: w.kind, worker: w.worker, title: w.title, blurb: w.blurb, icon: w.icon, sizes: w.sizes, size: middle(w.sizes), asks: w.asks, words: w.words }
+/// A text that says something.
+fn filled_text(v: Json?): String? = v.then(t => t.string()).map(t => t.trim()).filter(t => t != "")
+fn filled_texts(v: Json?): String[]? = v ?> { Some(List(l)) => Some(l.map(t => filled_text(Some(t))).compact()), _ => None }
+/// A widget as its worker declares it. None for what is no declaration.
+fn declares(ns: String, w: Json): { widget: Widget, shape: Shape }? {
+  const kind = "${ns}/${filled_text(w.get("id"))?}"
+  const sizes = filled_texts(w.get("sizes")).filter(s => !s.is_empty())?
+  const size = filled_text(w.get("size")).filter(s => sizes.contains(s)).or(middle(sizes))
+  const params = w.get("params").or([]).items()
+  const title = line(string_at(w, "title")?, MAX_TITLE)
+  if title == "" { return None }
+  const blurb = line(field(w, "blurb"), MAX_BLURB)
+  const known = TABLE.declared.get(kind)
+  // What the declaration says of itself wins over the table.
+  const asks = [filled_texts(w.get("asks")), known.map(k => k.asks)].compact().first() ?> { Some(a) => a, None => guessed(blurb) }
+  const say = [filled_text(w.get("say")), known.then(k => k.say), plainly(title, params)].compact().first().map(s => line(s, MAX_SAY)).filter(s => !params.is_empty())
+  return Some({
+    widget: Widget { kind, worker: Some(ns), title, blurb, icon: filled_text(w.get("icon")).or(""), sizes, size, asks, words: known.map(k => k.words).or([]), say },
+    shape: Shape { sizes, size, params }
+  })
+}
+/// The settings of a widget that nobody wrote a sentence for. What a person writes, or picks from a list of names, says by itself
+/// what it is.
+fn plainly(title: String, params: Json[]): String? {
+  // The ones that are always there come first, so that no comma does.
+  const parts = params.partition(p => there(p, "when") != None || there(p, "sizes") != None)
+  let said_ = ""
+  for p in parts.no.concat(parts.yes) {
+    const key = string_at(p, "key")?
+    const label = small(string_at(p, "label").or(key))
+    const part = field(p, "kind") ?> {
+      "toggle" => "{${key}:with ${label}|without ${label}}"
+      "text" | "from" | "many" => "{${key}:}"
+      _ => "${label} {${key}:}"
+    }
+    const comma = if said_ == "" { "" } else { ", " }
+    said_ += if parts.yes.contains(p) { "[${comma}${part}]" } else { comma + part }
+  }
+  return if said_ == "" { None } else { Some("${title}: ${said_}") }
+}
+/// A label in the middle of a sentence: its first letter small, unless the second is a capital too, as in "CPU".
+fn small(label: String): String {
+  const letters = label.chars()
+  if letters.get(1).map(l => l != l.lower()).or(false) { return label }
+  return letters.take(1).map(l => l.lower()).concat(letters.skip(1)).join("")
+}
+/// The words of a blurb that say which question it answers.
+const HINTS = [
+  { ask: "me", words: ["wait", "waits", "waiting", "needs", "asks", "approve", "yours"] },
+  { ask: "ok", words: ["failed", "fails", "failing", "errors", "error", "health", "healthy", "broken", "late"] },
+  { ask: "run", words: ["running", "runs", "live", "now", "progress", "active"] },
+  { ask: "code", words: ["repository", "repositories", "branch", "commit", "commits", "pull", "code", "deploy"] },
+  { ask: "data", words: ["database", "table", "tables", "files", "records", "rows", "bucket", "buckets"] },
+  { ask: "machine", words: ["cpu", "gpu", "disk", "machine", "temperature"] },
+]
+fn guessed(blurb: String): String[] {
+  const words = letters_of(blurb.lower()).set()
+  return HINTS.filter(h => h.words.any(w => words.has(w))).map(h => h.ask)
+}
+/// Its words: what stands between all that is no letter and no figure.
+fn letters_of(t: String): String[] = t.split_match(r"[^\p{Alphabetic}\p{N}]+").filter(w => w != "")
+
+/// One widget with its settings, and the names those offer now. `mark` is the calling agent's: a worker says to it only what it
+/// may know.
+fn widget_now(kind: String, mark: Json?): Widget? {
+  const kinds = kinds_with([kind])
+  const widget = catalog().widgets.find(w => w.kind == kind)?
+  return Some(Widget { ..widget, params: Some(catalog().kinds.get(kind).map(s => s.params).or([]).map(p => with_options(kind, p, mark))) })
+}
+fn with_options(kind: String, param: Json, mark: Json?): Json {
+  const id = string_at(param, "fn") ?> { Some(id) => id, None => { return param } }
+  if !gives_options(kind, id) {
+    log.warn("the choices are not asked for: it is no function of the widget's worker", { kind, function_id: id })
+    return with_field(param, "no_options", NO_OPTIONS)
+  }
+  const a: Json = call(id, {}) with { metadata: mark, timeout: OPTIONS_WITHIN } ?> {
+    Ok(a) => a
+    Err(e) => {
+      // The value is still a text its worker knows.
+      log.debug("no options", { function_id: id, why: e.code })
+      return param
+    }
+  }
+  return with_field(param, "options", a.get("options").or([]).items().take(MAX_OPTIONS))
+}
+/// Whether the function `id`, which a widget declares, may be asked for what a setting of it offers: whoever asks for the widget
+/// has it called. A worker answers for its own, and the engine for its lists.
+fn gives_options(kind: String, id: String): Bool = id.split_once("::") ?> {
+  Some(p) => kind.split_once("/").map(k => k.before) == Some(p.before) || p.before == "engine" && p.after.ends_with("::list")
+  None => false
+}
+/// The kinds that go with a view and are not in it, the best first: of the workers it has, then of the questions it answers, then
+/// what waits for the person.
+fn fits(view: View): String[] {
+  const all = catalog().widgets
+  const has = view.items.map(i => i.kind).set()
+  const workers = view.items.map(i => worker_of(i.kind)).compact().set()
+  const asks = all.filter(w => has.has(w.kind)).flat_map(w => w.asks).set()
+  const ranked = all.filter(w => !has.has(w.kind)).map(w => {
+    const same = worker_of(w.kind).map(n => workers.has(n)).or(false)
+    { widget: w, rank: (if same { 1000 } else { 0 }) + w.asks.count(a => asks.has(a)) * 10 + (if w.asks.contains("me") { 1 } else { 0 }) }
+  })
+  let fits: Widget[] = []
+  for r in ranked.filter(r => r.rank > 0).sorted_by(r => 0 - r.rank) {
+    if fits.len() < MAX_FITS && fits.count(f => f.worker == r.widget.worker) < MAX_FITS_OF_ONE { fits.push(r.widget) }
+  }
+  return fits.map(w => w.kind)
+}

@@ -1,0 +1,45 @@
+// What the app posted and the script hasn't heard yet.
+
+const MOST_WAITING = 2000
+/// The engine's own limit for it, with the posts that are held.
+const MOST_BYTES = 67108864
+
+/// One message for the script, a JSON array as text. One with a key takes the place of a waiting one with the same key. One that may
+/// be dropped goes first when the script falls behind.
+type Entry = { text: String, key: String?, drop: Bool }
+type Waiting = { entries: Entry[], bytes: Int, dropped: Int, told: Int? }
+fn nobody(): Waiting = Waiting { entries: [], bytes: 0, dropped: 0 }
+fn size(e: Entry): Int = e.text.bytes().len() + 2 * e.key.or("").bytes().len() + 64
+
+fn add(w: Waiting, e: Entry, most: Int = MOST_WAITING): Waiting {
+  const same = if e.key == None { None } else { w.entries.find_index(x => x.key == e.key) }
+  same ?> { Some(i) => { return swapped(w, i, e) }, None => {} }
+  if w.entries.len() < most { return { ..w, entries: w.entries.concat([e]), bytes: w.bytes + size(e) } }
+  return w.entries.find_index(x => x.drop) ?> {
+    Some(i) => { ..w, entries: w.entries.take(i).concat(w.entries.skip(i + 1)).concat([e]), bytes: w.bytes - size(w.entries[i]) + size(e), dropped: w.dropped + 1 }
+    None => if e.drop { { ..w, dropped: w.dropped + 1 } } else { { ..w, entries: w.entries.concat([e]), bytes: w.bytes + size(e) } }
+  }
+}
+/// In its place, and never again one that may be dropped when one of the two may not.
+fn swapped(w: Waiting, i: Int, e: Entry): Waiting {
+  const old = w.entries[i]
+  const next = Entry { ..e, drop: e.drop && old.drop }
+  return { ..w, entries: w.entries.take(i).concat([next]).concat(w.entries.skip(i + 1)), bytes: w.bytes - size(old) + size(next) }
+}
+fn without(w: Waiting, count: Int): Waiting = { ..w, entries: w.entries.skip(count), bytes: w.bytes - w.entries.take(count).map(e => size(e)).sum() }
+
+fn texts(w: Waiting): String[] = w.entries.map(e => e.text)
+fn e(text: String, key: String? = None, drop: Bool = false): Entry = Entry { text, key, drop }
+test "one with the same key takes its place" {
+  const w = nobody().add(e("a1", "a")).add(e("b")).add(e("a2", "a"))
+  expect w.texts() == ["a2", "b"]
+  expect w.bytes == size(e("a2", "a")) + size(e("b"))
+  expect w.without(2).bytes == 0
+  expect nobody().add(e("a", "k", true)).add(e("b", "k")).entries == [e("b", "k")]
+}
+test "the oldest that may be dropped goes, and no other" {
+  const w = nobody().add(e("t1", drop: true), 3).add(e("r1"), 3).add(e("t2", drop: true), 3).add(e("r2"), 3).add(e("r3"), 3).add(e("t3", drop: true), 3)
+  expect w.texts() == ["r1", "r2", "r3"]
+  expect w.dropped == 3
+  expect nobody().add(e("r1"), 1).add(e("r2"), 1).texts() == ["r1", "r2"]
+}

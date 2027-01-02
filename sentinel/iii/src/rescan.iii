@@ -1,0 +1,231 @@
+// What an older version let into the store. Capture takes secrets out before the first write, so a shape that the rules learn today protects
+// only what comes from today on. What is there already goes through the built-in rules after each start and once a day: nothing marks the
+// store as done, since an older sentinel may be writing to it. A pattern of the operator's holds from when it is written, and not for the
+// past: nobody could take back what one that takes too much took from every row.
+//
+// An older version also took only the beginning of some values, and left the rest after its mark. What that rest is can only be told by its
+// look, so it is taken once, from the rows of before the first version that takes values whole.
+
+/// With the name of a table: the last of its rows that lost such a rest.
+const THROUGH_KEY = "whole_values_through:"
+/// How long the jobs of the queue wait for the groups. Past it they go on: a problem that opens twice is said, a failure that nobody
+/// counted is not.
+const JOBS_WAIT = 600000
+const TRIES = 5
+/// The most text that one transaction carries.
+const PASS_BYTES = 1048576
+const PASS_RETRY_MOST = 300000
+
+/// Where words of a failure are kept, or words about one. The key begins with the id that this worker made with the row, so it says when.
+type Table = { name: String, key: String, columns: String[], beside: String[], page: Int }
+const GROUP_TABLES = [Table { name: "sentinel_groups", key: "id", columns: ["title", "summary", "triage", "message_sample"], beside: ["source", "namespace", "service_name", "function_id", "exception_type"], page: 25 }]
+const OTHER_TABLES = [
+  Table { name: "sentinel_occurrences", key: "id", columns: ["message", "evidence"], beside: [], page: 5 },
+  { name: "sentinel_investigations", key: "id", columns: ["error"], beside: [], page: 25 },
+  { name: "sentinel_investigation_members", key: "investigation_id || ':' || group_id", columns: ["evidence"], beside: [], page: 5 },
+  { name: "sentinel_diagnoses", key: "id", columns: ["diagnosis", "raw_result"], beside: [], page: 25 },
+  { name: "sentinel_notes", key: "id", columns: ["text"], beside: [], page: 25 },
+  { name: "sentinel_joint_requests", key: "investigation_id", columns: ["payload"], beside: [], page: 5 },
+]
+/// The columns with a failure's own words, read as capture reads them. The others hold documents of this worker's.
+const WORDS = ["title", "summary", "message_sample", "message", "text"]
+fn select_of(t: Table): String = "SELECT ${t.key} AS row_key, ${t.columns.concat(t.beside).join(", ")} FROM ${t.name}"
+
+/// The groups go first, and only then may a job look for the group of its failure. The rest goes while they run.
+fn keep_clean() {
+  let_jobs_go_in_time() with { wait: false }
+  until_it_ends(GROUP_TABLES)
+  let_jobs_go()
+  let told = 0
+  while true {
+    note_pass({ ..stored_pass(), rows_read: 0 })
+    // The groups again: another sentinel on this store may have written one.
+    until_it_ends(GROUP_TABLES)
+    until_it_ends(OTHER_TABLES)
+    note_pass({ ..stored_pass(), finished_ms: Some(now()) })
+    const rows = stored_pass().rows_rewritten - told
+    if rows > 0 { log.info("redacted what an older version had stored", { rows }) }
+    told = told + rows
+    sleep(DAY)
+  }
+}
+fn let_jobs_go_in_time() {
+  sleep(JOBS_WAIT)
+  if may_jobs_go() { return }
+  log.warn("the groups already stored are not through yet; new failures go on, and one of a group that still waits opens another")
+  let_jobs_go()
+}
+fn note_pass(p: StoredPass) { StorePass.set("", p) }
+
+type Reached = { table: Int, after: String }
+/// To the end, each time from where the last try stopped: the database worker starts again, a disk fills up, a call takes too long, and
+/// none of them may cost a day.
+fn until_it_ends(tables: Table[]) {
+  let wait = 1000
+  let place = Reached { table: 0, after: "" }
+  while true {
+    const why = go_through(tables, mut place) ?> { Ok(_) => { note_pass({ ..stored_pass(), error: None }); return }, Err(e) => redact(BUILT_IN, e.message).text }
+    log.warn("could not go through the store; it is tried again", { error: why, wait_ms: wait })
+    note_pass({ ..stored_pass(), error: Some(why) })
+    sleep(wait)
+    wait = min(wait * 2, PASS_RETRY_MOST)
+  }
+}
+/// What one pass goes by. `since` is when the first version that takes values whole opened the store.
+type Pass = { since: Int, numbers: String[] }
+fn go_through(tables: Table[], mut place: Reached) throws Refusal {
+  const pass = Pass { since: meta(WHOLE_VALUES_SINCE_KEY)?.then(s => s.int()).or(0), numbers: settings().fingerprint.identity_numbers }
+  while place.table < tables.len() {
+    go_over(pass, tables[place.table], mut place)?
+    place = { table: place.table + 1, after: "" }
+  }
+}
+fn meta(key: String): String? throws Refusal = query("SELECT value FROM sentinel_meta WHERE key = ?", [key]).first().then(r => word_of(r, "value"))
+
+fn go_over(pass: Pass, t: Table, mut place: Reached) throws Refusal {
+  let through = meta(THROUGH_KEY + t.name)?.or("")
+  while true {
+    const rows = query("${select_of(t)} WHERE ${t.key} > ? ORDER BY ${t.key} LIMIT ${t.page}", [place.after])
+    let batch: Rewrite[] = []
+    for r in rows {
+      rewrite(pass, t, word_of(r, "row_key").or(""), r, mut through) ?> { Some(w) => batch.push(w), None => {} }
+      if batch.map(w => bytes_of(w)).sum() > PASS_BYTES { write_batch(pass, t, batch)?; batch = [] }
+    }
+    write_batch(pass, t, batch)?
+    rows.last().then(r => word_of(r, "row_key")) ?> { Some(k) => { place.after = k }, None => {} }
+    note_pass({ ..stored_pass(), rows_read: stored_pass().rows_read + rows.len() })
+    if rows.len() < t.page { return }
+  }
+}
+
+/// What takes the secrets out of one row. The first step says whether it did: it changes nothing in a row that holds something else by now.
+type Rewrite = { key: String, steps: Statement[] }
+fn bytes_of(w: Rewrite): Int = w.steps.flat_map(s => s.params).map(p => p.string().map(t => t.len()).or(0)).sum()
+/// Several rows in one transaction, all or nothing: a group that lost its secret and not its old identity could never be told from another.
+fn write_batch(pass: Pass, t: Table, batch: Rewrite[]) throws Refusal {
+  if batch.is_empty() { return }
+  const done = erasing(batch.flat_map(w => w.steps))?
+  let at = 0
+  for w in batch {
+    const went = done.get(at).map(s => s.affected_rows > 0).or(false)
+    at = at + w.steps.len()
+    if went || again(pass, t, w.key)? { note_pass({ ..stored_pass(), rows_rewritten: stored_pass().rows_rewritten + 1 }) }
+  }
+}
+/// A row that somebody wrote since it was read, another sentinel maybe. What it holds now is read again, and how far that one is.
+fn again(pass: Pass, t: Table, key: String): Bool throws Refusal {
+  for _ in 0..TRIES {
+    let through = meta(THROUGH_KEY + t.name)?.or("")
+    const row = query("${select_of(t)} WHERE ${t.key} = ?", [key]).first()
+    const w = row.then(r => rewrite(pass, t, key, r, mut through)) ?> { Some(w) => w, None => { return false } }
+    if erasing(w.steps)?.first().map(s => s.affected_rows > 0).or(false) { return true }
+  }
+  throw Down { why: "${t.name} ${key} is written all the time" }
+}
+/// SQLite only gives the place of a text in the file back, where it would stay until another takes it. This writes over it.
+fn erasing(steps: Statement[]): Step[] throws Refusal {
+  if is_postgres()? { return transact(steps) }
+  return transact([Statement { sql: "PRAGMA secure_delete = ON", params: [] }].concat(steps)).skip(1)
+}
+
+type Changed = { column: String, was: String, is: String }
+/// What one row loses, or None when there is nothing to lose. `through` becomes this row when it is one of before: such a row is written
+/// only while the store says the same, so one that could not be written keeps those after it waiting.
+fn rewrite(pass: Pass, t: Table, key: String, row: Json, mut through: String): Rewrite? {
+  const old = key > through && written_at(key).map(at => at < pass.since).or(false)
+  const changed = t.columns.map(c => changed_in(row, c, if old { FOR_STORED } else { BUILT_IN })).compact()
+  const first = changed.first()?
+  const note = THROUGH_KEY + t.name
+  let params: Json[] = changed.map(c => text_or_null(Some(c.is)))
+  params.push(key)
+  for c in changed { params.push(c.was) }
+  let sql = "UPDATE ${t.name} SET ${changed.map(c => "${c.column} = ?").join(", ")} WHERE ${t.key} = ? AND ${changed.map(c => "${c.column} = ?").join(" AND ")}"
+  if old {
+    sql = sql + " AND COALESCE((SELECT value FROM sentinel_meta WHERE key = ?), '') = ?"
+    params.push(note)
+    params.push(through)
+    through = key
+  }
+  let steps = [Statement { sql, params }]
+  changed.find(c => c.column == "message_sample") ?> { Some(c) => { steps = steps.concat(keep_place(pass.numbers, key, row, c)) }, None => {} }
+  if old {
+    steps.push({
+      sql: "INSERT INTO sentinel_meta (key, value) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM ${t.name} WHERE ${t.key} = ? AND ${first.column} = ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE sentinel_meta.value < excluded.value",
+      params: [note, key, key, first.is],
+    })
+  }
+  return Some({ key, steps })
+}
+fn changed_in(row: Json, column: String, r: Redactor): Changed? {
+  const was = word_of(row, column)?
+  return Some({ column, was, is: without_secrets(r, column, was)? })
+}
+/// None when it holds no secret. In a document a value also goes by the name that it is kept under.
+fn without_secrets(r: Redactor, column: String, was: String): String? {
+  const document = if WORDS.contains(column) { None } else { was.json().filter(j => is_object(j) || was.trim_start().starts_with("[")) }
+  if document.is_some() {
+    const done = redact_json(r, document.or(null))
+    return if done.hits > 0 { Some(done.value.text()) } else { None }
+  }
+  const done = redact(r, was)
+  return if done.hits > 0 { Some(done.text) } else { None }
+}
+/// When a row was written: each id begins with it.
+fn written_at(id: String): Int? {
+  const begin = id.split_once("_").map(p => p.after.slice(0, min(12, p.after.len()))).filter(h => h.len() == 12)?
+  return begin.int_of(16)
+}
+
+/// A group is known by its message without secrets, so one whose message changes would be opened a second time by its next failure. It goes
+/// on under the identity that failure will have. Another group can have that one already: then one of the two goes on counting, the other
+/// keeps its history, and the store says which one it is. It is the one that somebody hears of first, or an open problem would go quiet in
+/// one that was silenced for ever.
+fn keep_place(numbers: String[], id: String, row: Json, c: Changed): Statement[] {
+  const was = identity_from(row, c.was, numbers)
+  const is = identity_from(row, c.is, numbers)
+  if was == is { return [] }
+  // Three parts, where a failure's has five: none ever has this one.
+  const nobodys = fingerprint(Trace, ["same as", id, is])
+  return [
+    // The group that has the identity steps aside for one that is heard of before it.
+    { sql: "UPDATE sentinel_groups AS held SET fingerprint = ? WHERE held.fingerprint = ? AND EXISTS (SELECT 1 FROM sentinel_groups AS mine WHERE mine.id = ? AND mine.fingerprint = ? AND mine.message_sample = ? AND ${heard("mine")} < ${heard("held")})", params: [nobodys, is, id, was, c.is] },
+    { sql: "INSERT INTO sentinel_meta (key, value) SELECT '${SAME_AS_KEY}' || id, ? FROM sentinel_groups WHERE fingerprint = ? ON CONFLICT (key) DO NOTHING", params: [id, nobodys] },
+    { sql: "UPDATE sentinel_groups SET fingerprint = ? WHERE id = ? AND fingerprint = ? AND message_sample = ? AND NOT EXISTS (SELECT 1 FROM sentinel_groups WHERE fingerprint = ?)", params: [is, id, was, c.is, is] },
+    { sql: "INSERT INTO sentinel_meta (key, value) SELECT ?, id FROM sentinel_groups WHERE fingerprint = ? AND EXISTS (SELECT 1 FROM sentinel_groups WHERE id = ? AND fingerprint = ? AND message_sample = ?) ON CONFLICT (key) DO NOTHING", params: [SAME_AS_KEY + id, is, id, was, c.is] },
+  ]
+}
+fn identity_from(row: Json, message: String, numbers: String[]): String {
+  const normalized = normal(message, numbers)
+  const namespace = word_of(row, "namespace").or("")
+  const service = word_of(row, "service_name").or("")
+  const place = word_of(row, "function_id").or("")
+  return if word_of(row, "source") == Some("log") { log_fingerprint(namespace, service, place, normalized) } else { trace_fingerprint(namespace, service, place, word_of(row, "exception_type"), normalized) }
+}
+/// How soon somebody hears of the next failure of a group, the least first: an open one; a solved one, which it opens again; one that waits;
+/// and one that is silenced for ever. Of two alike one that is not archived, and then the older.
+fn heard(g: String): String =
+  "(CASE WHEN ${g}.status NOT IN ('resolved', 'ignored') THEN 0 WHEN ${g}.status = 'ignored' AND ${g}.ignore_rule LIKE '%forever%' THEN 3 WHEN ${g}.status = 'ignored' AND ${g}.ignore_rule IS NOT NULL THEN 2 WHEN ${g}.status = 'resolved' AND ${g}.resolve_until_version_change = 1 THEN 2 ELSE 1 END, ${g}.archived, ${g}.id)"
+
+/// The group that takes the failures of this one since both read the same. That one can have left them to a third.
+fn same_as(group_id: String): String? throws Refusal {
+  let seen = [group_id]
+  while true {
+    const next = meta(SAME_AS_KEY + seen.last().or(""))?
+    if next.map(n => seen.contains(n)).or(true) { return if seen.len() > 1 { seen.last() } else { None } }
+    seen.push(next.or(""))
+  }
+}
+
+test "a row loses its secret, and its group keeps its place" {
+  const pass = Pass { since: 0, numbers: [] }
+  let through = ""
+  const row: Json = { title: "t", message_sample: "failed with password=hunter2hunter2", source: "trace", namespace: "n", service_name: "s", function_id: "s::f" }
+  const w = rewrite(pass, GROUP_TABLES[0], "grp_0199f1a2b3c44d5e", row, mut through)
+  // The row, and the four steps of its identity.
+  expect w.map(w => w.steps.len()) == Some(5)
+  expect w.map(w => !w.steps[0].params[0].text().contains("hunter2")) == Some(true) && through == ""
+  expect rewrite(pass, GROUP_TABLES[0], "grp_0199f1a2b3c44d5e", { title: "t", message_sample: "plain" }, mut through) == None
+  rewrite({ ..pass, since: 9000000000000 }, GROUP_TABLES[0], "grp_0199f1a2b3c44d5e", row, mut through)
+  expect through == "grp_0199f1a2b3c44d5e"
+  expect written_at("grp_0199f1a2b3c44d5e") == Some(1760695595972) && written_at("grp") == None
+}

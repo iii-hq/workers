@@ -1,0 +1,355 @@
+// What `workflow::start` is asked for. Every mistake in it is told at once, with the shape that it should have, so a model mends
+// it in one go. Then it becomes the definition that is stored.
+
+const SHAPE = "Shape: {\"nodes\":{\"a\":{\"task\":\"<what a does>\"},\"b\":{\"task\":\"<what b does>\",\"reads\":\"a\"}},\"input\":<any JSON>}.\nNode keys: task (required unless call), reads, fanout, schema, model, profile, provider, system_prompt, functions, filesystem_root, loop, label, phase, timeout_ms, retries, read_only, on_error, when, skip_if_read_skipped, call, effort. A node with `call` runs an fp transform on its input and takes no `task`.\nTop-level keys: nodes (required), input, output, max_concurrency, default_functions, idempotency_key, title, max_total_tokens, max_cost_usd, objective, max_parallel, from_run, accept.\nOmit `model` to run a node on your own model. Omit `output` to return every node no other node reads."
+const TOP_KEYS = ["nodes", "input", "output", "max_concurrency", "default_functions", "idempotency_key", "notify", "caller_session_id", "caller_fs_root", "title", "from_run", "max_total_tokens", "max_cost_usd", "objective", "max_parallel", "accept"]
+const NODE_KEYS = ["task", "reads", "fanout", "schema", "model", "profile", "provider", "system_prompt", "functions", "filesystem_root", "loop", "label", "phase", "timeout_ms", "retries", "read_only", "on_error", "when", "skip_if_read_skipped", "call", "effort"]
+/// They are about a session of a model, which a function node has not.
+const NOT_ON_CALL = ["task", "model", "profile", "provider", "system_prompt", "functions", "filesystem_root", "timeout_ms", "retries", "read_only", "effort"]
+
+const DEFINITION_REMOVED = "`definition` was removed: put `nodes`, `output`, `max_concurrency` and `default_functions` at the top level"
+const AGENT_OBJECT_REMOVED = "`agent` was removed: put `model`, `profile`, `provider`, `system_prompt`, `functions` and `filesystem_root` on the node; `agent.output` {\"type\":\"json\",\"schema\":S} is now \"schema\": S"
+const AGENT_STRING_REMOVED = "`agent` was removed: a profile id goes in \"profile\":\"x\""
+const INPUT_REMOVED = "a node has no `input`. The run's `input` sits beside `nodes` and reaches every node without `reads`; node-specific text goes in `task`. (Old shape: `input.template` is `task`, `input.from` \"node:x\" is \"reads\":\"x\".)"
+const DEPENDS_ON_REMOVED = "`depends_on` is not a node field: `reads` orders the nodes and delivers the result"
+const NODE_OUTPUT = "`output` is not a node field: a JSON result takes \"schema\": <JSON Schema>; the run's `output` sits beside `nodes`"
+
+fn type_name(v: Json): String = v ?> { Null => "null", Bool(b) => "a boolean", Text(s) => "a string", List(l) => "an array", Object(o) => "an object", _ => "a number" }
+
+/// Of which JSON types a key may be, and how a text says it. None for a key that takes anything.
+type KeyType = { types: String[], expected: String }
+fn key_type(key: String): KeyType? = key ?> {
+  "task" | "model" | "provider" | "profile" | "system_prompt" | "filesystem_root" | "label" | "phase" | "idempotency_key" | "caller_session_id" | "caller_fs_root" | "title" | "effort" | "objective" => Some(KeyType { types: ["a string"], expected: "a string" })
+  "from_run" => Some(KeyType { types: ["a string"], expected: "a run id string" })
+  "reads" | "output" => Some(KeyType { types: ["a string", "an array"], expected: "a node id or an array of ids" })
+  "fanout" => Some(KeyType { types: ["a string", "an array"], expected: "\"<id>.<path to an array>\", a fanout node id, or an array of values" })
+  "schema" => Some(KeyType { types: ["an object"], expected: "a JSON Schema object" })
+  "functions" | "default_functions" => Some(KeyType { types: ["a string", "an array", "an object"], expected: "an allow-list array, a string, or {\"allow\":[…],\"deny\":[…]}" })
+  "loop" | "notify" | "when" | "accept" => Some(KeyType { types: ["an object"], expected: "an object" })
+  "timeout_ms" | "retries" | "max_concurrency" => Some(KeyType { types: ["a number"], expected: "a non-negative integer" })
+  "max_total_tokens" | "max_parallel" => Some(KeyType { types: ["a number"], expected: "a positive integer" })
+  "max_cost_usd" => Some(KeyType { types: ["a number"], expected: "a positive number" })
+  "on_error" => Some(KeyType { types: ["a string"], expected: "\"fail\" or \"continue\"" })
+  "read_only" | "skip_if_read_skipped" => Some(KeyType { types: ["a boolean"], expected: "true or false" })
+  "call" => Some(KeyType { types: ["an object"], expected: "{\"function_id\":\"fp::…\",\"args\":{…}}" })
+  _ => None
+}
+fn is_text(v: Json): Bool = v.string() != None
+/// None when the value has a type that the key takes.
+fn type_problem(key: String, v: Json): String? {
+  const t = key_type(key)?
+  const found = v.type_name()
+  if !t.types.contains(found) { return Some("`${key}` must be ${t.expected}, not ${found}") }
+  if found == "a number" && key != "max_cost_usd" && v.int().filter(n => n >= 0) == None { return Some("`${key}` must be ${t.expected}, not ${v.text()}") }
+  if key.ends_with("functions") {
+    for field in ["allow", "deny"] {
+      const list = v.get(field) ?> { Some(l) => l, None => { continue } }
+      if !list.is_several() || !list.items().all(x => x.is_text()) { return Some("`${key}.${field}` must be an array of function ids, not ${list.text()}") }
+    }
+  }
+  if key != "reads" && key != "output" { return None }
+  return v.items().find(x => !x.is_text()).map(bad => "`${key}` must be ${t.expected}, not an array holding ${bad.type_name()}")
+}
+fn fields_of(v: Json): Map<String, Json> = v ?> { Object(all) => all, _ => map() }
+/// The fields that say something: one that is null counts as left out.
+fn said(v: Json): Map<String, Json> = fields_of(v).filter((k, x) => x != null)
+/// A node in the wrong place.
+fn looks_like_node(v: Json): Bool = ["task", "reads", "agent", "input", "call"].any(k => fields_of(v).has(k))
+fn list_ids(ids: String[]): String {
+  const shown = ids.take(20).join(", ")
+  return if ids.len() > 20 { "${shown} and ${ids.len() - 20} more" } else { shown }
+}
+/// A node that has not that id, but the name of what the whole run gets.
+fn names_run_input(entry: String, ids: String[]): Bool {
+  const base = entry.before(".")
+  return (base == "input" || base == "run_input" || entry == "workflow.input") && !ids.contains(base)
+}
+fn run_input_problem(id: String): String = "node `${id}`: the run `input` is not a node. A node without `reads` or `fanout` receives it; `reads` takes node results, and `fanout` takes a node's array or an array written in place"
+
+/// What a removed key has become, told once for all nodes that have it.
+type Recipe = { text: String, node: String }
+type Findings = { problems: String[], recipes: Recipe[] }
+fn add(mut f: Findings, problem: String): Unit { f.problems.push(problem) }
+fn recipes_told(f: Findings): String[] {
+  const texts = f.recipes.map(r => r.text).unique()
+  return texts.map(t => {
+    const nodes = f.recipes.filter(r => r.text == t).map(r => r.node)
+    return if nodes.len() == 1 { "${t} (node `${nodes[0]}`)" } else { "${t} (node `${nodes[0]}` and ${nodes.len() - 1} more)" }
+  })
+}
+
+/// Everything that is wrong with the shape of a request.
+fn shape_problems(request: Json): String[] {
+  let f = Findings { problems: [], recipes: [] }
+  let level = said(request)
+  if fields_of(request).has("reply_to") { f.add("`reply_to` was removed: drop it, then make the `harness::observe` call this function's `next` gives and end your turn (workers: `notify`)") }
+  level.delete("reply_to")
+  unwrap(mut f, mut level)
+  let fine: Set<String> = set()
+  for k in level.keys().sorted() {
+    if k.starts_with("_") { continue }
+    const v = level.get(k).or(null)
+    if f.top_field(k, v) { fine.add(k) }
+  }
+  const ids = f.check_nodes(level.get("nodes"))
+  f.problems = f.problems.concat(f.recipes_told())
+  if fine.has("output") { f.check_output(level.get("output").or(null), ids) }
+  return f.problems
+}
+/// Also what is in a wrapper of old is looked at, so one answer names every key that has moved.
+fn unwrap(mut f: Findings, mut level: Map<String, Json>): Unit {
+  let told = false
+  for wrapper in ["definition", "workflow"] {
+    const inner = level.get(wrapper) ?> { Some(v) => v, None => { continue } }
+    level.delete(wrapper)
+    if !told { f.add(DEFINITION_REMOVED) }
+    told = true
+    for e in said(inner).entries() { if !level.has(e.key) { level.set(e.key, e.value) } }
+  }
+}
+/// Whether the field is one of the request and has the type that it should.
+fn top_field(mut f: Findings, k: String, v: Json): Bool {
+  if k == "version" {
+    f.add("`version` was removed: drop it")
+    return false
+  }
+  if !TOP_KEYS.contains(k) {
+    f.add(if looks_like_node(v) { "`${k}` looks like a node written beside `nodes`: move it inside `nodes`" } else if NODE_KEYS.contains(k) { "`${k}` is a node field: put it inside a node under `nodes`" } else { "unknown top-level field `${k}`" })
+    return false
+  }
+  if k == "output" && v.get("from") != None {
+    f.add("`output` is a node id or an array of ids, for example \"output\":\"report\", not {\"from\":…}")
+    return false
+  }
+  return type_problem(k, v) ?> {
+    Some(why) => {
+      f.add(why)
+      return false
+    }
+    None => true
+  }
+}
+/// The ids of the nodes.
+fn check_nodes(mut f: Findings, nodes: Json?): String[] {
+  const all = nodes ?> {
+    None => {
+      f.add("missing `nodes`: an object keyed by node id, {\"<id>\":{\"task\":\"…\"}}")
+      return []
+    }
+    Some(v) if v.type_name() != "an object" => {
+      f.add("`nodes` must be an object keyed by node id, not ${v.type_name()}")
+      return []
+    }
+    Some(v) => fields_of(v)
+  }
+  if all.is_empty() { f.add("`nodes` is empty: add at least one node") }
+  let ids: String[] = []
+  for id in all.keys().sorted() {
+    const n = fields_of(all.get(id).or(null))
+    if id.matches(r"[#./]") {
+      f.add("node id `${id}` must not contain `#`, `.` or `/`")
+    } else if TOP_KEYS.contains(id) && !n.has("task") && !n.has("call") {
+      f.add("`${id}` is a top-level field written inside `nodes`: close `nodes` first")
+    } else {
+      ids.push(id)
+    }
+  }
+  for id in ids { f.check_node(id, all.get(id).or(null), ids) }
+  return ids
+}
+fn check_output(mut f: Findings, output: Json, ids: String[]): Unit {
+  if output.is_several() && output.items().is_empty() { f.add("`output` must name a node; omit it to return every node no other node reads") }
+  for id in output.texts() {
+    if id.starts_with("node:") {
+      f.add("`output`: write the bare id `${id.after("node:")}`, not `${id}`")
+    } else if !ids.is_empty() && !ids.contains(id) {
+      f.add("`output` names `${id}`, which is not a node (nodes: ${list_ids(ids)})")
+    }
+  }
+}
+
+fn check_node(mut f: Findings, id: String, node: Json, ids: String[]): Unit {
+  if node.type_name() != "an object" {
+    f.add("node `${id}` must be an object {\"task\":\"…\"}, not ${node.type_name()}")
+    return
+  }
+  const n = said(node)
+  let fine: Set<String> = set()
+  for k in n.keys().sorted() { if f.node_field(id, k, n.get(k).or(null)) { fine.add(k) } }
+  const task = n.get("task").then(t => t.string()).map(t => t.trim()).or("")
+  if task == "" && !n.has("input") && !n.has("call") { f.add("node `${id}`: missing `task`, the text that tells this node what to do") }
+  if n.has("call") { f.check_call(id, n, fine.has("call")) }
+  if fine.has("reads") { f.check_reads(id, n.get("reads").or(null), ids) }
+  if fine.has("fanout") { f.check_fanout(id, n.get("fanout").or(null), ids) }
+  if fine.has("schema") {
+    const kind = n.get("schema").then(s => s.text_at("type"))
+    if kind == Some("json") { f.add("node `${id}`: `schema` is the JSON Schema itself: use the inner `schema` value, or {\"type\":\"object\"} for any object") }
+    if kind == Some("text") { f.add("node `${id}`: omit `schema` for a text node") }
+  }
+  // One that is blank counts as left out.
+  const says_model = n.get("model").map(m => m.string().map(s => s.trim() != "").or(true)).or(false)
+  const says_provider = n.get("provider").map(m => m.string().map(s => s.trim() != "").or(true)).or(false)
+  if says_provider && !says_model && !n.has("profile") && !n.has("call") { f.add("node `${id}`: `provider` needs `model`; name the model, or drop `provider` to run on your own model") }
+}
+fn recipe(mut f: Findings, text: String, node: String): Unit { f.recipes.push(Recipe { text, node }) }
+/// Whether the field is one of a node and has the type that it should.
+fn node_field(mut f: Findings, id: String, k: String, v: Json): Bool {
+  const moved = k ?> {
+    "agent" => Some(if v.is_text() { AGENT_STRING_REMOVED } else { AGENT_OBJECT_REMOVED })
+    "input" => Some(INPUT_REMOVED)
+    "depends_on" => Some(DEPENDS_ON_REMOVED)
+    "output" => Some(NODE_OUTPUT)
+    _ => None
+  }
+  moved ?> {
+    Some(text) => {
+      f.recipe(text, id)
+      return false
+    }
+    None => {}
+  }
+  const why = k ?> {
+    "max_concurrency" | "idempotency_key" | "notify" | "max_total_tokens" | "max_cost_usd" => Some("`${k}` is a top-level field: put it beside `nodes`")
+    "default_functions" => Some("on a node the field is `functions`; `default_functions` sits beside `nodes`")
+    // What is no text counts as missing.
+    "task" => None
+    "fanout" if v.get("over") != None => Some("`fanout` is a string, \"<id>.<path to an array>\" or a fanout node id, or an array of values, not {\"over\":…}")
+    _ if NODE_KEYS.contains(k) => type_problem(k, v)
+    _ if looks_like_node(v) => Some("`${k}` looks like a node written inside `${id}`; close `${id}` first: nodes are siblings under `nodes`")
+    _ => Some("unknown field `${k}`")
+  }
+  why ?> { Some(w) => { f.add("node `${id}`: ${w}") }, None => {} }
+  return why == None
+}
+fn check_reads(mut f: Findings, id: String, reads: Json, ids: String[]): Unit {
+  if reads.is_several() && reads.items().is_empty() { f.add("node `${id}`: `reads` is an empty array: name a node, or omit `reads` to receive the run `input`") }
+  for entry in reads.texts() {
+    const base = entry.before(".")
+    if entry.starts_with("node:") {
+      f.add("node `${id}`: write the bare id `${entry.after("node:")}`, not `${entry}`")
+    } else if names_run_input(entry, ids) {
+      f.add(run_input_problem(id))
+    } else if !ids.contains(base) {
+      f.add("node `${id}`: `reads` names `${base}`, which is not a node (nodes: ${list_ids(ids)}). Omit `reads` to receive the run `input`")
+    } else if entry.split(".").contains("") {
+      f.add("node `${id}`: `reads` \"${entry}\" has an empty path segment: write \"${base}\" or \"${base}.<field>\"")
+    }
+  }
+}
+fn check_fanout(mut f: Findings, id: String, fanout: Json, ids: String[]): Unit {
+  const path = fanout.string() ?> {
+    Some(p) => p
+    None => {
+      if fanout.items().is_empty() { f.add("node `${id}`: `fanout` is an empty array, so no copy would run: list at least one element, or drop `fanout`") }
+      return
+    }
+  }
+  if path.trim().starts_with("[") {
+    f.add("node `${id}`: `fanout` holds an array written as a string: write the array itself")
+  } else if path.starts_with("node:") {
+    f.add("node `${id}`: write the bare id `${path.after("node:")}`, not `${path}`")
+  } else if names_run_input(path, ids) {
+    f.add(run_input_problem(id))
+  } else if !ids.contains(path.before(".")) {
+    f.add("node `${id}`: `fanout` names `${path.before(".")}`, which is not a node (nodes: ${list_ids(ids)})")
+  }
+}
+fn is_pointer(v: Json): Bool = v.string().map(s => s == "" || s.starts_with("/")).or(false)
+fn check_call(mut f: Findings, id: String, n: Map<String, Json>, typed: Bool): Unit {
+  const mixed = NOT_ON_CALL.filter(k => n.has(k)).map(k => "`${k}`")
+  if !mixed.is_empty() { f.add("node `${id}`: a `call` node runs a function, not a model session: remove ${mixed.join(", ")}") }
+  const kind = n.get("schema").then(s => s.get("type")).filter(t => t != "object")
+  kind ?> { Some(t) => { f.add("node `${id}`: a `call` node's result is {\"value\": …}, so its `schema` must describe an object, not type ${t.text()}: put the value's schema under `properties.value`") }, None => {} }
+  if !typed { return }
+  const c = fields_of(n.get("call").or(null))
+  for k in c.keys().sorted().filter(k => k != "function_id" && k != "args" && k != "at") { f.add("node `${id}`: unknown `call` field `${k}` (fields: function_id, args, at)") }
+  const at = c.get("at").or(null)
+  const at_fits = at == null || at.is_pointer() || !at.items().is_empty() && at.items().all(p => p.is_pointer())
+  if !at_fits { f.add("node `${id}`: `call.at` must be a JSON pointer into the node's input (\"\" or starting with \"/\", for example \"/input\"), or a non-empty array of them") }
+  if c.get("function_id").then(x => x.string()).map(x => x.trim()).or("") == "" { f.add("node `${id}`: `call.function_id` must name the function to run, for example \"fp::compact\"") }
+  const args = c.get("args").or(null)
+  if args == null { return }
+  if args.type_name() != "an object" {
+    f.add("node `${id}`: `call.args` must be an object, not ${args.type_name()}")
+  } else if fields_of(args).has("value") {
+    f.add("node `${id}`: `call.args.value` is where the node's input goes: remove it and name the source in `reads`")
+  }
+}
+
+/// A node as the caller writes it.
+type NodeRequest = {
+  task: String?,
+  reads: Json?,
+  fanout: Json?,
+  schema: Json?,
+  model: String?,
+  provider: String?,
+  profile: String?,
+  system_prompt: String?,
+  functions: Json?,
+  filesystem_root: String?,
+  loop: Loop?,
+  label: String?,
+  phase: String?,
+  timeout_ms: Int?,
+  retries: Int?,
+  read_only: Bool?,
+  on_error: OnError?,
+  when: Condition?,
+  skip_if_read_skipped: Bool?,
+  call: FnCall?,
+  effort: String?,
+}
+type RunRequest = {
+  nodes: Map<String, NodeRequest>,
+  input: Json?,
+  output: Json?,
+  max_concurrency: Int?,
+  default_functions: Json?,
+  idempotency_key: String?,
+  notify: NotifySpec?,
+  caller_session_id: String?,
+  caller_fs_root: String?,
+  title: String?,
+  from_run: String?,
+  max_total_tokens: Int?,
+  max_cost_usd: Float?,
+  objective: String?,
+  max_parallel: Int?,
+  accept: Accept?,
+}
+fn with_loop_body(node: Json): Json = node.get("loop").filter(l => l != null) ?> { Some(l) => node.and("loop", l.over({ body: [] })), None => node }
+/// A caller whose transport sends each argument as a text writes the list as JSON.
+fn with_listed_output(request: Json): Json {
+  const text = request.text_at("output") ?> { Some(t) => t, None => { return request } }
+  if fields_of(request.get("nodes").or(null)).has(text) || !text.trim().starts_with("[") { return request }
+  return json_in(text).filter(ids => ids.is_several() && ids.items().all(x => x.is_text())) ?> { Some(ids) => request.and("output", ids), None => request }
+}
+fn request_in(raw: Json): RunRequest throws Refusal {
+  const request = with_listed_output(raw)
+  const problems = shape_problems(request)
+  if !problems.is_empty() { throw refuse("workflow::start: ${plural(problems.len(), "problem")}:${problems.map(p => "\n  - ${p}").join("")}\n${SHAPE}") }
+  const nodes = each_field(request.get("nodes"), n => n.with_loop_body())
+  const whole = request.and("nodes", nodes)
+  return whole.read<RunRequest>() ?> { Some(r) => r, None => throw refuse("workflow::start: ${whole.misread<RunRequest>().or("it does not fit")}.\n${SHAPE}") }
+}
+
+test "every mistake is told at once" {
+  const all = shape_problems({ nodes: { a: { task: "x", agent: "p" }, b: { reads: "c", fanout: [] }, notify: {} }, output: ["node:a", "z"], retries: 1, reply_to: null })
+  expect all == [
+    "`reply_to` was removed: drop it, then make the `harness::observe` call this function's `next` gives and end your turn (workers: `notify`)",
+    "`retries` is a node field: put it inside a node under `nodes`",
+    "`notify` is a top-level field written inside `nodes`: close `nodes` first",
+    "node `b`: missing `task`, the text that tells this node what to do",
+    "node `b`: `reads` names `c`, which is not a node (nodes: a, b). Omit `reads` to receive the run `input`",
+    "node `b`: `fanout` is an empty array, so no copy would run: list at least one element, or drop `fanout`",
+    "`agent` was removed: a profile id goes in \"profile\":\"x\" (node `a`)",
+    "`output`: write the bare id `a`, not `node:a`",
+    "`output` names `z`, which is not a node (nodes: a, b)",
+  ]
+}
+test "a wrong type says what it should be" {
+  expect type_problem("timeout_ms", -1) == Some("`timeout_ms` must be a non-negative integer, not -1")
+  expect type_problem("functions", { deny: "x" }) == Some("`functions.deny` must be an array of function ids, not \"x\"")
+  expect type_problem("reads", ["a", 1]) == Some("`reads` must be a node id or an array of ids, not an array holding a number")
+}

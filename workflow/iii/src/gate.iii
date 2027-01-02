@@ -1,0 +1,183 @@
+// What the harness asks this worker about the turns of agents, and what it tells it.
+
+type Mutations = {
+  /// Full replacement system prompt (base + appended guidance). The harness overwrites, it does not merge.
+  system_prompt: String?,
+}
+type Generate = {
+  /// The system prompt assembled so far (base + any prior hook's mutation).
+  system_prompt: String?,
+  ..
+}
+/// Without a prompt to add to, nothing changes: the harness keeps its own.
+fn added_to(generate: Generate?, more: String?): { mutations: Mutations } {
+  const base = generate.then(g => g.system_prompt).or("")
+  return if base == "" || more == None { { mutations: {} } } else { { mutations: { system_prompt: Some("${base}\n\n${more.or("")}") } } }
+}
+/// Internal pre_generate hook: appends workflow orchestration guidance to the agent system prompt. The target of the worker's harness::hook::on-pre-generate observer; not called directly.
+export fn inject_guidance as "inject-guidance"(generate: Generate?, session_id: String = "", agent_id: String?, ..): { mutations: Mutations } metadata { internal: true } {
+  // A node is inside a workflow already, and the profile `workflow` says itself how to run one.
+  const wants = config.inject_guidance && !is_node_session(session_id) && agent_id != Some("workflow")
+  return added_to(generate, if wants { Some(GUIDANCE) } else { None })
+}
+// A turn never stops because this is missing.
+harness::hook::on-pre-generate { on_error: "fail_open" } ~> workflow::inject-guidance
+
+/// Internal pre_generate hook on workflow node sessions: appends a JSON node's result contract (deliver with workflow-result::submit, and the output schema) to its system prompt. Not called directly.
+export fn inject_result_contract as "inject-result-contract"(session_id: String = "", generate: Generate?, ..): { mutations: Mutations } metadata { internal: true } {
+  if generate.then(g => g.system_prompt).or("") == "" { return { mutations: {} } }
+  return added_to(generate, live_node(session_id).map(n => contract(n.output)))
+}
+harness::hook::on-pre-generate { sessions: ["wf_*"], on_error: "fail_open", timeout_ms: 5000, input: ["generate.system_prompt"] } ~> workflow::inject-result-contract
+fn contract(output: Json): String {
+  const schema = schema_of(output).map(s => "\nThe value must match this JSON Schema:\n${s.text()}").or("")
+  return "Result of your task: deliver it by calling workflow-result::submit once with {\"result\": <your result as a JSON value>}. An error names what to fix: call it again. Once it is accepted, end the turn with one short line, not the JSON: the node is then finished; if this session is still observing, it and its background jobs are stopped, so submit last. A turn that ends before the result is submitted, waiting on an observer you created with harness::observe, may end with a status line instead.${schema}"
+}
+
+type Verdict = {
+  /// `continue`, or `deny` to re-prompt the turn.
+  decision: String,
+  reason: String?,
+}
+/// Internal post_turn hook on workflow node sessions: a JSON node's turn that delivered no result with workflow-result::submit (and whose final message is not a valid result either) is denied, so the harness re-prompts it; a turn that ends while observing passes. Not called directly.
+export fn validate_result as "validate-result"(
+  session_id: String = "",
+  /// The turn's result: the final message's text under a text contract.
+  result: Json = null,
+  ..
+): Verdict metadata { internal: true } {
+  const n = live_node(session_id).filter(n => !n.submitted) ?> { Some(n) => n, None => { return Verdict { decision: "continue" } } }
+  const a = answer_in(n.output, result)
+  // A turn that ends to wait for something may say anything; the one after it delivers.
+  if a.wrong == None || waits(session_id) { return Verdict { decision: "continue" } }
+  return Verdict { decision: "deny", reason: with_schema(n.output, "${NOT_SUBMITTED}, and the final message is not the value either: ${a.wrong.or("")}") }
+}
+fn waits(session_id: String): Bool = harness("harness::status", { session_id }) ?> {
+  Ok(s) => s.is_observing()
+  Err(e) => {
+    log.warn("validate-result: harness::status failed; passing the turn", { session_id, error: e.message })
+    return true
+  }
+}
+harness::hook::on-post-turn { sessions: ["wf_*"], on_error: "fail_open", timeout_ms: 30000, retry_prompt: "This workflow node is not settled: {reason}. Deliver the result by calling workflow-result::submit with {\"result\": <the JSON value the node's output schema requires>}, then end the turn with one short line. If you are still waiting on work, observe it with harness::observe before ending the turn." } ~> workflow::validate-result
+
+// The next step looks at all nodes, so which one is over does not matter. Without the harness the sweep finds it.
+harness::on-turn-completed ~> (e: { session_id: String?, .. }) if e.session_id.or("").starts_with("wf_") => { advance(e.session_id.or("")) }
+
+type StampedCall = {
+  function_id: String?,
+  arguments: Json?,
+  /// The `agent_call` wrapper's description of the call, when given.
+  description: String?,
+  ..
+}
+type Stamped = {
+  /// Always `"continue"` — this hook never denies or holds a call.
+  decision: String,
+  mutations: Rewritten?,
+}
+type Rewritten = {
+  /// The call's arguments, rewritten with the caller's stamped session and folder (any supplied `caller_fs_root` removed).
+  arguments: Json,
+}
+/// Internal pre_call hook on workflow::start, workflow::list and workflow-result::submit: stamps the caller's session and folder into the arguments. Always continues; not called directly.
+export fn stamp_reply as "stamp-reply"(
+  session_id: String?,
+  call: StampedCall?,
+  /// Caller turn's `options.metadata`; its `fs_scope.root` is the caller's folder, stamped as `caller_fs_root`.
+  metadata: Json?,
+  ..
+): Stamped metadata { internal: true } {
+  const before: Map<String, Json> = call.then(c => c.arguments).or(null) ?> { Object(all) => all, _ => { return Stamped { decision: "continue" } } }
+  const after = stamped(before, session_id, metadata, call.filter(c => c.function_id == Some("workflow::start")).then(c => c.description))
+  if after == before { return Stamped { decision: "continue" } }
+  return Stamped { decision: "continue", mutations: Some(Rewritten { arguments: after }) }
+}
+/// Who calls and in which folder comes from the harness. What an agent wrote there itself never counts.
+fn stamped(args: Map<String, Json>, session_id: String?, metadata: Json?, description: String?): Map<String, Json> {
+  let all = args.filter((name, v) => name != "caller_fs_root" && name != "caller_session_id")
+  const titled = all.get("title").then(t => t.string()).map(t => t.trim() != "").or(false)
+  description.filter(d => !titled && d.trim() != "") ?> { Some(d) => { all.set("title", d) }, None => {} }
+  metadata.then(m => m.get("fs_scope")).then(f => f.text_at("root")).filter(r => r != "") ?> { Some(r) => { all.set("caller_fs_root", r) }, None => {} }
+  session_id.filter(s => s != "") ?> { Some(s) => { all.set("caller_session_id", s) }, None => {} }
+  return all
+}
+// Without it an agent could name the folder in which its nodes run, so a call that it can't look at is refused.
+harness::hook::on-pre-call { functions: ["workflow::start", "workflow::list", "workflow-result::submit"], on_error: "fail_closed", timeout_ms: 30000 } ~> workflow::stamp-reply
+
+/// `start` and `list` trust the session and the folder in their arguments, so they refuse every call when the harness has refused
+/// the observer above. Without a harness no agent can call, and then it only waits.
+fn check_gate(function_id: String): Unit throws Refusal {
+  const rows = call("engine::observers::list", { function_id: "harness::hook::on-pre-call" }) with { timeout: 5000 } ?> {
+    Ok(v) => v.get("observers").map(o => o.items()).or([])
+    Err(e) => throw refuse("${function_id} is not ready: the workflow worker is still starting. Retry in a few seconds.")
+  }
+  const own = rows.find(r => r.get("target").then(t => t.text_at("function_id")) == Some("workflow::stamp-reply")) ?> {
+    Some(r) => r
+    None => throw refuse("${function_id} is not ready: the workflow worker is still starting. Retry in a few seconds.")
+  }
+  const state = own.text_at("state").or("")
+  if state == "active" || state == "pending" { return }
+  const why = own.get("reason").then(r => r.text_at("message")).or(state)
+  throw refuse("${function_id} is disabled: the harness refused the workflow::stamp-reply pre-call hook (${why}). Fix the hook, then restart the workflow worker.")
+}
+
+type LiveNode = { run: Run, uid: String, output: Json, submitted: Bool }
+/// The node whose live attempt a session is, when it has to deliver JSON, or why the session may not deliver.
+fn delivering(r: Run, d: Definition, session_id: String): LiveNode throws Refusal {
+  if r.status.is_over() { throw refuse("the run has already finished") }
+  const found = r.nodes.entries().find(e => e.value.is_live() && e.value.session_id == Some(session_id)) ?> { Some(e) => e, None => throw refuse("this session is not a live attempt of a node of its run") }
+  const output = d.nodes.get(found.key.base_id()).then(n => n.agent.json_output()) ?> { Some(o) => o, None => throw refuse("this node answers in text: end your turn with the answer instead") }
+  return LiveNode { run: r, uid: found.key, output, submitted: found.value.submitted }
+}
+/// None also when it can't be looked up: then the harness goes on as it would without this worker.
+fn live_node(session_id: String): LiveNode? = find_live(session_id) ?> {
+  Ok(n) => n
+  Err(e) => {
+    log.warn("workflow node lookup failed; the hook does nothing", { session_id, error: e.message })
+    return None
+  }
+}
+fn find_live(session_id: String): LiveNode? throws Trouble {
+  const r = run_with(session_id)? ?> { Some(r) => r, None => { return None } }
+  const d = get_definition(r.run_id)? ?> { Some(d) => d, None => { return None } }
+  return delivering(r, d, session_id) ?> { Ok(n) => Some(n), Err(e) => None }
+}
+type Submitted = {
+  accepted: Bool,
+  /// The node uid the result was stored for.
+  node: String,
+}
+fn submit(
+  /// The node's result: the JSON value its output schema requires.
+  result: Json,
+  /// Stamped from the calling session by the workflow's pre-call hook; a supplied value is overwritten.
+  caller_session_id: String?,
+  ..
+): Submitted throws Trouble | Refusal {
+  const own = "workflow-result::submit refused:"
+  const session_id = caller_session_id.filter(s => is_node_session(s)) ?> { Some(s) => s, None => throw refuse("${own} call it from the turn of a workflow node session") }
+  const run_id = run_of_session(session_id)? ?> { Some(id) => id, None => throw refuse("${own} this session belongs to no known workflow run") }
+  using t = turn("run ${run_id}") then t.give()
+  let r = get_run(run_id)? ?> { Some(r) => r, None => throw refuse("${own} its run is gone") }
+  const d = get_definition(run_id)? ?> { Some(d) => d, None => throw refuse("${own} its run's definition is gone") }
+  const n = delivering(r, d, session_id) ?> { Ok(n) => n, Err(e) => throw refuse("${own} ${e.message}") }
+  if result == null { throw refuse("${own} the result is null: deliver the value itself") }
+  misfit(schema_of(n.output), result) ?> { Some(why) => throw refuse("${own} ${with_schema(n.output, why)}"), None => {} }
+  oversize(result) ?> { Some(bytes) => throw refuse("${own} the result is ${bytes} bytes, over the ${MOST_BYTES}-byte cap"), None => {} }
+  put_result(run_id, n.uid, result)?
+  r.change(n.uid, c => Checkpoint { ..c, submitted: true })
+  put_run(r)?
+  return Submitted { accepted: true, node: n.uid }
+}
+
+test "an agent can't say who it is, nor in which folder it works" {
+  const given: Json = { caller_session_id: "other", caller_fs_root: "/", title: " ", nodes: {} }
+  const after = stamped(fields_of(given), "s1", { fs_scope: { root: "/home/a" } }, "Do it")
+  expect after.get("caller_session_id") == Some("s1")
+  expect after.get("caller_fs_root") == Some("/home/a")
+  expect after.get("title") == Some("Do it")
+  expect !stamped(fields_of(given), None, None, None).has("caller_fs_root")
+}
+
+const GUIDANCE = "When a task is a MULTI-AGENT PIPELINE you could diagram before starting — fan-out (one sub-agent per item of a list), barrier/join (wait for several sub-agents, then synthesize), or a multi-stage / multi-round flow such as draft → adversarial critique → revise — prefer the workflow worker over orchestrating sub-agents by hand. A workflow is a declarative DAG of agents the orchestrator drives to completion, giving you fan-out, barrier joins, retries, result-collection, and crash-resumability for free — the run survives even if this session ends. `workflow::start` returns a run_id and `next`. To get the result: make the call `next` gives (workers: pass `notify`) and then END YOUR TURN — do NOT claim the result was delivered or guess one, it arrives as a `[notification]` when the run finishes. After `workflow::start`, never poll `workflow::status` in a loop. Fetch the contract via `engine::functions::info { function_id: \"workflow::start\" }` before its first call in this session. A node names what it reads: `\"reads\":\"<id>\"`, or an array of ids for a JOIN, which arrives as one object keyed by node id. Omit a node's `model` to run it on your own model; never guess a model id. Node functions INHERIT BY DEFAULT: a node that omits `functions` inherits your reach MINUS workflow's own control plane (`workflow::*`, `configuration::*`, `approval::*`, harness hooks, `harness::send`, and the `router::chat`/`router::complete` generate calls), so you rarely set it. Set a node's `functions` only to NARROW it (e.g. `[\"web::fetch\"]` for least privilege) or `{ \"allow\": [] }` to lock it down. One-off sub-agent spawns are still fine for work you reason between step by step (not for fan-out or multi-stage orchestration): before `harness::spawn`, pick a state scope/key, tell the child to write its result there, observe it (`harness::observe` on `state::on-changed` filtered on `input.scope` and `input.key`, with a `lifecycle.expires_in_ms` deadline), then end your turn until its observer notifies you."

@@ -1,0 +1,54 @@
+// What the functions say about a server.
+
+enum State {
+  Disabled "disabled"
+  ConfigError "config_error"
+  Unapproved "unapproved"
+  Connecting "connecting"
+  Ready "ready"
+  Unavailable "unavailable"
+  AuthFailed "auth_failed"
+  NeedsLogin "needs_login"
+}
+enum Stage {
+  AtConfig "config"
+  AtApproval "approval"
+  AtSecret "secret"
+  AtConnect "connect"
+  AtAuthorize "authorize"
+  AtTools "tools"
+}
+enum ErrorCode {
+  InvalidConfig "invalid_config"
+  StdioDisabled "stdio_disabled"
+  NotApproved "unapproved"
+  SecretMissing "secret_missing"
+  SecretNotShared "secret_not_shared"
+  SpawnFailed "spawn_failed"
+  Exited "exited"
+  ConnectFailed "connect_failed"
+  HandshakeFailed "handshake_failed"
+  CredentialRejected "credential_rejected"
+  LoginRequired "login_required"
+  TooManyCalls "rate_limited"
+  ListFailed "list_failed"
+}
+type ServerError = { code: ErrorCode, message: String }
+fn state_word(s: State): String {
+  const j: Json = s
+  return j.string().or("")
+}
+
+const HANDSHAKE_WITHIN = 30000
+const STDIO_WITHIN = 60000
+const LIST_WITHIN = 30000
+const CALL_WITHIN = 120000
+const AGAIN_LEAST = 1000
+const AGAIN_MOST = 60000
+const STARTS = 5
+const STARTS_IN = 600000
+const COOLDOWN = 300000
+const STABLE_AFTER = 60000
+const STOP_WITHIN = 5000
+const RELIST_EVERY = 60000
+const CALLBACK_WITHIN = 20000

@@ -1,0 +1,52 @@
+// How much a model thinks, as OpenAI's names for it, by the family of the model. A name that a model does not take fails the
+// whole request.
+
+/// All of them, the least first.
+const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"]
+const REASONERS = ["gpt-5", "gpt-6", "o1", "o3", "o4"]
+fn starts_like(id: String, all: String[]): Bool = all.any(s => id.starts_with(s))
+/// The catalog says it, and otherwise the name.
+fn reasons(model: String, known: Known?): Bool = known.then(k => k.supports_thinking).or(starts_like(model.lower(), REASONERS))
+
+/// What the family takes. Empty: it is not told at all.
+fn efforts_of(model: String): String[] {
+  const id = model.lower()
+  // o1 refuses an effort, and what is made for chat has one that is fixed.
+  if !starts_like(id, REASONERS) || id.starts_with("o1") || id.contains("chat") { return [] }
+  if id.starts_with("gpt-5.2-pro") { return ["medium", "high", "xhigh"] }
+  if id.contains("pro") { return ["high"] }
+  const all = ["low", "medium", "high", "xhigh"]
+  // Of GPT-6 only these can be switched off, and one that is not known is not tried.
+  if id.starts_with("gpt-6") { return if starts_like(id, ["gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra"]) { ["none"].concat(all) } else { all } }
+  const minor = id.find_match(r"^gpt-5\.(?<minor>\d+)").then(m => m.minor.int())
+  if minor != None { return if minor.or(0) >= 2 { ["none"].concat(all) } else { ["none", "low", "medium", "high"] } }
+  return if id.starts_with("gpt-5") { ["minimal", "low", "medium", "high"] } else { ["low", "medium", "high"] }
+}
+/// The effort for a level, or the nearest below it, or else the nearest above. Nothing is near enough to switching it off.
+fn effort_for(level: Level?, model: String): String? {
+  const all = efforts_of(model)
+  const want = level? ?> { Off => { return if all.contains("none") { Some("none") } else { None } }, Minimal => "minimal", Low => "low", Medium => "medium", High => "high", Xhigh => "xhigh" }
+  const at = EFFORTS.index_of(want).or(0)
+  const below = EFFORTS.take(at + 1).filter(e => all.contains(e)).last()
+  return if below != None { below } else { EFFORTS.skip(at + 1).find(e => all.contains(e)) }
+}
+/// What goes out, with what has to be said of it.
+fn reasoning_for(level: Level?, model: String, known: Known?, mut warnings: String[]): String? {
+  if !reasons(model, known) {
+    if level != None { warnings.push("thinking_level ignored: ${model} is not a reasoning model") }
+    return None
+  }
+  const effort = effort_for(level, model)
+  if level != None && effort == None { warnings.push("thinking_level ignored: ${model} does not accept reasoning_effort") }
+  return effort
+}
+
+test "a level is the nearest effort that the model has" {
+  expect effort_for(Some(Xhigh), "gpt-5.1") == Some("high")
+  expect effort_for(Some(Minimal), "gpt-6-astra") == Some("low")
+  expect effort_for(Some(Minimal), "gpt-5.2") == Some("none")
+  expect effort_for(Some(Low), "gpt-5-pro") == Some("high")
+  expect effort_for(Some(Off), "gpt-6-astra") == None
+  expect effort_for(Some(High), "o1-mini") == None
+  expect effort_for(None, "gpt-5.2") == None
+}

@@ -1,0 +1,195 @@
+// Connections that a caller holds between two calls: a prepared statement, or a transaction that he ends himself.
+
+/// JSON wire envelope returned by `beginTransaction` and `prepareStatement`.
+type Handle = { id: String, expires_at: String }
+type Held = { pool: Pool, link: Link, sql: String, started_at: Int, until: Int }
+
+resource Handles = memory<Held>() aside
+resource Transactions = memory<Held>() aside
+
+const LONGEST_TTL = 86400
+const LONGEST_TRANSACTION = 300000
+
+/// Prepare a parameterized SQL statement once for repeated runs.
+export fn prepare_statement as "prepareStatement"(
+  /// Logical database name. Optional — omitting it targets the sole configured database, or `primary` when several are configured.
+  db: String?,
+  sql: String also "query",
+  ttl_seconds: Natural = 3600,
+  ..
+): { handle: Handle } throws DbError {
+  const pool = pool_of(resolve_db(db))
+  check_sql(sql, name_shown(pool.driver))
+  const link = take_link(pool)
+  const held = Held { pool, link, sql, started_at: now(), until: now() + min(ttl_seconds, LONGEST_TTL) * 1000 }
+  const handle = Handle { id: uuid(), expires_at: held.until.iso() }
+  Handles.set(handle.id, held)
+  return { handle }
+}
+
+/// Run a prepared SQL statement by handle, passing fresh parameters.
+export fn run_statement as "runStatement"(handle_id: String, params: Json = [], ..): Query throws DbError {
+  const given = params_of(params)
+  using t = turn("held ${handle_id}") then t.give()
+  const h = Handles.get(handle_id).filter(h => h.until > now()) ?> { Some(h) => h, None => { drop_handle(handle_id); throw statement_not_found(handle_id) } }
+  return shown(rows_on(h.link, h.sql, given))
+}
+fn drop_handle(id: String) {
+  const h = Handles.get(id) ?> { Some(h) => h, None => { return } }
+  Handles.delete(id)
+  give_back(h.pool, h.link)
+}
+/// One that runs just now is finished first.
+fn forget_handles() {
+  for id in Handles.keys() { if Handles.get(id).map(h => h.until <= now()).or(false) { forget_handle(id) with { wait: false } } }
+}
+fn forget_handle(id: String) {
+  using t = turn("held ${id}") then t.give()
+  drop_handle(id)
+}
+
+// Transactions
+
+fn about(id: String, h: Held, more: Json): Json {
+  const head: Json = { "db.system": h.pool.driver, "db.name": h.pool.name, "db.transaction.id": id }
+  return more.over(head)
+}
+
+/// Open an interactive transaction; returns a handle to use with transactionQuery/transactionExecute/commitTransaction/rollbackTransaction.
+export fn begin_transaction as "beginTransaction"(
+  /// Logical database name. Optional — omitting it targets the sole configured database, or `primary` when several are configured.
+  db: String?,
+  isolation: String?,
+  timeout_ms: Natural?,
+  ..
+): { transaction: Handle } throws DbError {
+  const pool = pool_of(resolve_db(db))
+  const level = isolation_of(isolation)
+  const within = min(timeout_ms.or(30000), LONGEST_TRANSACTION)
+  const link = take_link(pool)
+  begin_on(link, level) ?> {
+    Ok(_) => {}
+    Err(Failed { body }) => {
+      give_back(pool, link)
+      log.warn("db_tx_begin_failed", { "db.system": pool.driver, "db.name": pool.name, isolation, error: body })
+      throw Failed { body }
+    }
+  }
+  const held = Held { pool, link, sql: "", started_at: now(), until: now() + within }
+  const handle = Handle { id: uuid(), expires_at: held.until.iso() }
+  Transactions.set(handle.id, held)
+  log.info("db_tx_started", about(handle.id, held, { "db.operation": "BEGIN", isolation, timeout_ms: within }))
+  return { transaction: handle }
+}
+
+/// A statement that would end the transaction behind the worker's back is refused.
+fn check_step(id: String, sql: String, operation: String, called: String) throws DbError {
+  refuse_empty(sql, "(tx)")
+  if controls_transaction(sql) {
+    log.warn("db_tx_finalization_via_sql_rejected", { "db.transaction.id": id, "db.operation": operation, "db.statement": sql.trim() })
+    throw invalid_param(0, "${CONTROL_FORMS} is not allowed in ${called}; use commitTransaction or rollbackTransaction")
+  }
+  refuse_session_prepared(sql)
+}
+fn held_transaction(id: String, operation: String): Held throws DbError = Transactions.get(id) ?> {
+  Some(h) => h
+  None => { log.warn("db_tx_unknown", { "db.transaction.id": id, "db.operation": operation }); throw transaction_not_found(id) }
+}
+fn step_failed(id: String, h: Held, operation: String, sql: String, body: Json): DbError {
+  log.warn("db_tx_statement_failed", about(id, h, { "db.operation": operation, "db.statement": sql.trim(), error: body }))
+  return Failed { body }
+}
+
+/// Query rows inside an open transaction.
+export fn transaction_query as "transactionQuery"(transaction_id: String, sql: String also "query", params: Json = [], ..): Query throws DbError {
+  check_step(transaction_id, sql, "QUERY", "transactionQuery")
+  const given = params_of(params)
+  using t = turn("held ${transaction_id}") then t.give()
+  const h = held_transaction(transaction_id, "QUERY")
+  const got = rows_on(h.link, sql, given) ?> { Ok(r) => shown(r), Err(Failed { body }) => throw step_failed(transaction_id, h, "QUERY", sql, body) }
+  log.debug("db_tx_statement", about(transaction_id, h, { "db.operation": "QUERY", "db.statement": sql.trim(), row_count: got.row_count }))
+  return got
+}
+
+type StepExecuted = { affected_rows: Int, last_insert_id: String?, returned_rows: Map<String, Json>[] }
+/// Execute a write inside an open transaction; put RETURNING in the SQL to get rows back. BEGIN/COMMIT/ROLLBACK are rejected; use commit/rollbackTransaction.
+export fn transaction_execute as "transactionExecute"(
+  transaction_id: String,
+  /// The write statement. Put a `RETURNING` clause in the SQL itself to get rows back and onto the `database::on-row-changed` event that `commitTransaction` fires for this write (SQLite, Postgres; MySQL has no RETURNING).
+  sql: String also "query",
+  params: Json = [],
+  /// Optional, and NOT what produces rows: never adds a `RETURNING` clause — write it into `sql`. SQLite refuses a non-empty list when the statement returns no rows (`RETURNING_MISMATCH`); Postgres and MySQL ignore it with a warning.
+  returning: String[] = [],
+  ..
+): StepExecuted throws DbError {
+  check_step(transaction_id, sql, "EXECUTE", "transactionExecute")
+  const given = params_of(params)
+  using t = turn("held ${transaction_id}") then t.give()
+  const h = held_transaction(transaction_id, "EXECUTE")
+  if h.pool.driver == Sqlite { refuse_many(sql, "rusqlite tx_execute() supports only a single statement; use multiple transactionExecute calls") }
+  const w = write_to(h.link, sql, given, returning, false) ?> { Ok(w) => w, Err(Failed { body }) => throw step_failed(transaction_id, h, "EXECUTE", sql, body) }
+  log.debug("db_tx_statement", about(transaction_id, h, { "db.operation": "EXECUTE", "db.statement": sql.trim(), affected_rows: w.affected_rows }))
+  const returned_rows = objects(w.columns, w.rows)
+  stage(transaction_id, h.pool.name, sql, w.affected_rows, returned_rows)
+  return { affected_rows: w.affected_rows, last_insert_id: w.last_insert_id, returned_rows }
+}
+
+/// Commit an open SQL transaction, making its writes permanent.
+export fn commit_transaction as "commitTransaction"(transaction_id: String, ..): { committed: Bool } throws DbError {
+  using t = turn("held ${transaction_id}") then t.give()
+  const h = held_transaction(transaction_id, "COMMIT")
+  Transactions.delete(transaction_id)
+  const ended = commit_on(h.link) ?> { Ok(_) => None, Err(Failed { body }) => Some(body) }
+  const duration_ms = now() - h.started_at
+  ended ?> {
+    None => {
+      log.info("db_tx_committed", about(transaction_id, h, { "db.operation": "COMMIT", duration_ms }))
+      give_back(h.pool, h.link)
+      tell_staged(transaction_id)
+      return { committed: true }
+    }
+    Some(body) => {
+      forget_staged(transaction_id)
+      const undone = try_rollback(h.link)
+      log.error("db_tx_commit_failed", about(transaction_id, h, { "db.operation": "COMMIT", duration_ms, rollback_after_commit_failure: undone, error: body }))
+      give_back(h.pool, h.link)
+      throw Failed { body }
+    }
+  }
+}
+
+/// Roll back an open SQL transaction, discarding its uncommitted writes.
+export fn rollback_transaction as "rollbackTransaction"(transaction_id: String, ..): { rolled_back: Bool } throws DbError {
+  using t = turn("held ${transaction_id}") then t.give()
+  const h = held_transaction(transaction_id, "ROLLBACK")
+  Transactions.delete(transaction_id)
+  forget_staged(transaction_id)
+  const ended = rollback_on(h.link) ?> { Ok(_) => None, Err(Failed { body }) => Some(body) }
+  const duration_ms = now() - h.started_at
+  give_back(h.pool, h.link)
+  ended ?> {
+    None => { log.info("db_tx_rolled_back", about(transaction_id, h, { "db.operation": "ROLLBACK", duration_ms, reason: "explicit" })); return { rolled_back: true } }
+    Some(body) => { log.error("db_tx_rollback_failed", about(transaction_id, h, { "db.operation": "ROLLBACK", duration_ms, error: body })); throw Failed { body } }
+  }
+}
+
+/// A transaction whose time is over is rolled back, and none of its changes is told.
+fn watch_transactions() {
+  while true {
+    sleep(1000)
+    for id in Transactions.keys() { if Transactions.get(id).map(h => h.until <= now()).or(false) { expire(id) with { wait: false } } }
+  }
+}
+fn expire(id: String) {
+  using t = turn("held ${id}") then t.give()
+  const h = Transactions.get(id) ?> { Some(h) => h, None => { return } }
+  Transactions.delete(id)
+  forget_staged(id)
+  const ended = rollback_on(h.link) ?> { Ok(_) => None, Err(Failed { body }) => Some(body) }
+  const duration_ms = now() - h.started_at
+  ended ?> {
+    None => log.warn("db_tx_timed_out", about(id, h, { duration_ms, deadline_overshoot_ms: now() - h.until }))
+    Some(body) => log.error("db_tx_timeout_rollback_failed", about(id, h, { duration_ms, error: body }))
+  }
+  give_back(h.pool, h.link)
+}

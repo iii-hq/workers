@@ -1,0 +1,319 @@
+// The door for browsers: signed URLs of local buckets are served here, because nobody else can.
+
+/// Where that is counts from when the worker is added. A later change of the setting needs a restart.
+resource Door = port(setting "providers.local.http.bind_address", "127.0.0.1:0")
+/// `base`: what a browser puts before the path. `secret`: another one each time the worker starts, and then older URLs end.
+type Served = { l: Listener?, base: String?, secret: String }
+resource Serving = memory<Served>() aside
+
+fn url_secret(): String {
+  const now_ = Serving.get("").map(s => s.secret)
+  return now_.or("${uuid()}${uuid()}")
+}
+/// Opens the door, or says under which address the open one is known now.
+fn serve_local(h: LocalHttp?): Unit throws BackendError {
+  h.then(x => x.public_url) ?> { Some(u) if url_of(u) == None => throw disk_fault("local public_url must use http or https"), _ => {} }
+  const open = Serving.get("").then(s => s.l)
+  const l = open ?> { Some(l) => Some(l), None => listen_here() }
+  const base = l.map(l => h.then(x => x.public_url).or("http://${browser_address(l.address())}")).map(u => u.replace_match("/+$", m => ""))
+  Serving.set("", { l, base, secret: url_secret() })
+  if open == None { l ?> { Some(l) => { let_in(l) with { wait: false } }, None => {} } }
+}
+fn listen_here(): Listener? throws BackendError = Door.listen() ?> {
+  Ok(l) => { log.info("native local storage HTTP server listening", { address: l.address() }); Some(l) }
+  Err(Unreachable { address: _, why }) if Door.at.starts_with("127.0.0.1") && why.lower().contains("assign") => { log.warn("no loopback interface: local signed URLs are off; bind 0.0.0.0 to have them", { bind_address: Door.at }); None }
+  Err(e) => throw disk_fault("bind local HTTP server at ${Door.at}: ${e.message}")
+}
+fn close_door() {
+  Serving.get("") ?> { Some(s) => { Serving.set("", { l: None, base: None, secret: s.secret }); s.l.map(l => l.close()) }, None => {} }
+}
+fn browser_address(at: String): String = at.replace_match(r"^0\.0\.0\.0:", m => "127.0.0.1:").replace_match(r"^\[::\]:", m => "[::1]:")
+
+// Signed URLs
+
+enum UrlKind { ForDownload "download", ForPut "put", ForPost "post" }
+type Operation = { kind: UrlKind, bucket: String, key: String, expires_at: Int, content_type: String?, max_size_bytes: Int?, disposition: String?, response_type: String?, if_none_match: Bool }
+fn token_of(o: Operation): String {
+  const json: Json = o
+  const body = json.text().bytes().base64url().replace("=", "")
+  return "${body}.${body.bytes().hmac(url_secret().bytes()).base64url().replace("=", "")}"
+}
+/// None when it was not signed here, is for something else, or has run out.
+fn operation_in(token: String, kind: UrlKind): Operation? {
+  const proof = from_base64url(token.after("."))?
+  if !token.contains(".") || !token.before(".").bytes().hmac(url_secret().bytes()).same(proof) { return None }
+  const o = from_base64url(token.before("."))?.text()?.json()?.read<Operation>()?
+  return if o.kind == kind && o.expires_at >= now() / 1000 { Some(o) } else { None }
+}
+fn local_url(route: String, o: Operation): String throws BackendError {
+  const base = Serving.get("").then(s => s.base) ?> { Some(b) => b, None => throw unsupported("local signed transfers need the providers.local.http server; it does not start where there is no loopback interface (bind 0.0.0.0 there)") }
+  return "${base}/v1/objects/${route}?token=${token_of(o).url_encode()}"
+}
+fn sign_local(b: LocalBucket, r: SignRequest): Signed throws BackendError {
+  let headers: Map<String, String> = map()
+  if r.put { headers.set("Content-Type", r.content_type.or(OCTETS)) }
+  const o = Operation { kind: if r.put { ForPut } else { ForDownload }, bucket: b.alias, key: r.key, expires_at: now() / 1000 + r.expires_in_seconds, content_type: r.content_type, disposition: r.disposition, response_type: r.response_type, if_none_match: r.put && r.if_none_match }
+  return { url: local_url(if r.put { "upload" } else { "download" }, o), expires_at: expiry(r.expires_in_seconds), headers }
+}
+fn sign_local_form(b: LocalBucket, r: FormRequest): SignedForm throws BackendError {
+  const o = Operation { kind: ForPost, bucket: b.alias, key: r.key, expires_at: now() / 1000 + r.expires_in_seconds, content_type: Some(r.content_type), max_size_bytes: r.max_size_bytes, if_none_match: false }
+  let fields: Map<String, String> = map()
+  fields.set("key", r.key)
+  fields.set("Content-Type", r.content_type)
+  return { url: local_url("upload", o), fields, expires_at: expiry(r.expires_in_seconds) }
+}
+
+// Connections
+
+fn let_in(l: Listener) {
+  while true {
+    const c = l.accept() ?> { Ok(c) => c, Err(_) => { if Serving.get("").then(s => s.l) != Some(l) { return }; sleep(100); continue } }
+    serve_browser(c) with { wait: false }
+  }
+}
+fn serve_browser(c: Connection) {
+  using open = c then open.close()
+  while true {
+    const goes_on = one_request(c) ?> { Ok(yes) => yes, Err(_) => false }
+    if !goes_on { return }
+  }
+}
+type Asked = { method: String, route: String, token: String, head: Head }
+/// True when the connection can serve another one.
+fn one_request(c: Connection): Bool throws NetError | HttpError {
+  const lines = c.read_until("\r\n\r\n".bytes(), most: 65536, within: 60000).text().or("").split("\r\n")
+  const m = lines[0].find_match(r"^(?<method>[A-Z]+) (?<path>[^ ?]*)(\?(?<query>[^ ]*))? HTTP/1\.(?<minor>[01])$") ?> { Some(m) => m, None => { reply(c, 400, [], "".bytes()); return false } }
+  const head = Head { status: 0, reason: "", headers: lines.skip(1).filter(l => l.contains(":")).map(l => Header { name: l.before(":").trim().lower(), value: l.after(":").trim() }) }
+  const token = m.query.or("").split("&").find(p => p.starts_with("token=")).map(p => p.after("=").url_decode().or("")).or("")
+  const chunked = header(head, "transfer-encoding").or("").lower().contains("chunked")
+  const left = if chunked { 0 } else { header(head, "content-length").then(n => n.int()).or(0) }
+  let body = Answer { c, place: "", head, left, chunked, over: !chunked && left == 0, reusable: true }
+  const closes = header(head, "connection").or(if m.minor == "0" { "close" } else { "" }).lower().contains("close")
+  if header(head, "expect").or("").lower() == "100-continue" { c.write_text("HTTP/1.1 100 Continue\r\n\r\n") }
+  answer_browser(c, { method: m.method, route: m.path, token, head }, mut body)
+  // What was not read would be taken for the next request.
+  return body.over && !closes
+}
+fn answer_browser(c: Connection, a: Asked, mut body: Answer): Unit throws NetError | HttpError {
+  if a.method == "OPTIONS" { reply(c, 200, [{ name: "access-control-allow-methods", value: "GET,HEAD,PUT,POST" }, { name: "access-control-allow-headers", value: "content-type,range,if-range" }], "".bytes()); return }
+  const kind = a.route ?> {
+    "/v1/objects/download" => if a.method == "GET" || a.method == "HEAD" { ForDownload } else { reply(c, 405, [{ name: "allow", value: "GET,HEAD" }], "".bytes()); return }
+    "/v1/objects/upload" => if a.method == "PUT" { ForPut } else if a.method == "POST" { ForPost } else { reply(c, 405, [{ name: "allow", value: "PUT,POST" }], "".bytes()); return }
+    _ => { reply(c, 404, [], "".bytes()); return }
+  }
+  if a.token == "" { reply(c, 400, [], "".bytes()); return }
+  const o = operation_in(a.token, kind) ?> { Some(o) => o, None => { reply(c, 401, [], "".bytes()); return } }
+  const b = Live.get(o.bucket) ?> { Some(OnDisk { b }) => b, _ => { reply(c, 404, [], "".bytes()); return } }
+  if kind == ForDownload { send_object(c, a, b, o); return }
+  if Locked.get(b.folder).or(false) { reply(c, 403, [], "".bytes()); return }
+  const done = if kind == ForPut { take_put(b, o, a.head, mut body) } else { take_form(b, o, a.head, mut body) }
+  done ?> {
+    Done { s } => {
+      const json: Json = { etag: s.etag, size: s.size, key: s.key }
+      reply(c, 201, [{ name: "content-type", value: "application/json" }], json.text().bytes())
+    }
+    Refused { status } => { reply(c, status, [], "".bytes()) }
+  }
+}
+const REASONS = { s200: "OK", s201: "Created" }
+fn reason(status: Int): String = status ?> {
+  200 => REASONS.s200
+  201 => REASONS.s201
+  206 => "Partial Content"
+  400 => "Bad Request"
+  401 => "Unauthorized"
+  403 => "Forbidden"
+  404 => "Not Found"
+  405 => "Method Not Allowed"
+  412 => "Precondition Failed"
+  413 => "Payload Too Large"
+  416 => "Range Not Satisfiable"
+  _ => "Internal Server Error"
+}
+const SHOWN = "content-length,content-type,etag,accept-ranges,content-range,content-disposition,last-modified"
+fn start_reply(c: Connection, status: Int, headers: Header[], length: Int): Unit throws NetError {
+  const cors = "access-control-allow-origin: *\r\naccess-control-expose-headers: ${SHOWN}\r\nvary: origin, access-control-request-method, access-control-request-headers\r\n"
+  c.write_text("HTTP/1.1 ${status} ${reason(status)}\r\n${headers.map(h => "${h.name}: ${h.value}\r\n").join("")}${cors}content-length: ${length}\r\n\r\n")
+}
+fn reply(c: Connection, status: Int, headers: Header[], body: Bytes): Unit throws NetError {
+  start_reply(c, status, headers, body.len())
+  if body.len() > 0 { c.write(body) }
+}
+fn status_for(f: Fault): Int = f ?> { NotFound => 404, Taken | SourceChanged => 412, ReadOnly => 403, TooLarge { size: _, cap: _ } => 413, AuthFailed { message: _ } => 401, _ => 500 }
+
+// Downloads
+
+/// `All` also for what is no range, another unit or several of them: a server may pass over those.
+enum Wanted { All, Piece { from: Int, to: Int }, Nowhere }
+fn range_in(value: String, size: Int): Wanted {
+  const m = value.trim().find_match(r"^(?i)bytes\s*=\s*(?<first>\d*)\s*-\s*(?<last>\d*)$") ?> { Some(m) => m, None => { return All } }
+  const last = m.last.int()
+  if m.first == "" {
+    const n = last ?> { Some(n) => n, None => { return All } }
+    return if n == 0 || size == 0 { Nowhere } else { Piece { from: max(size - n, 0), to: size } }
+  }
+  const from = m.first.int() ?> { Some(n) => n, None => { return All } }
+  if m.last != "" && last.map(n => n < from).or(true) { return All }
+  if from >= size { return Nowhere }
+  return Piece { from, to: last.map(n => min(n, size - 1) + 1).or(size) }
+}
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+/// `Wed, 21 Oct 2015 07:28:00 +0000`.
+fn mail_time(at: Int): String {
+  const t = at.iso()
+  return "${DAYS[(at / 86400000 + 4).mod(7)]}, ${t.slice(8, 10).int().or(0)} ${MONTHS[t.slice(5, 7).int().or(1) - 1]} ${t.slice(0, 4)} ${t.slice(11, 19)} +0000"
+}
+fn send_object(c: Connection, a: Asked, b: LocalBucket, o: Operation): Unit throws NetError {
+  const s = hold(b.folder, o.key) ?> { Ok(s) => s, Err(Trouble { fault }) => { reply(c, status_for(fault), [], "".bytes()); return } }
+  using held = s then done_reading(b.folder, held.data_file)
+  const modified = mail_time(s.last_modified.time().or(0))
+  const same = header(a.head, "if-range").map(v => v.trim() == s.etag || v.trim() == modified).or(true)
+  const wanted = header(a.head, "range").filter(_ => same).map(r => range_in(r, s.size)).or(All)
+  const ranges = Header { name: "accept-ranges", value: "bytes" }
+  if wanted == Nowhere { reply(c, 416, [{ name: "content-range", value: "bytes */${s.size}" }, ranges], "".bytes()); return }
+  const at = wanted ?> { Piece { from, to } => { from, to }, _ => { from: 0, to: s.size } }
+  const type_ = o.response_type.or(s.content_type)
+  if [type_, o.disposition.or("")].any(v => v.matches("[\\x00-\\x08\\x0a-\\x1f\\x7f]")) { reply(c, 400, [], "".bytes()); return }
+  const headers = [
+    Some(Header { name: "content-type", value: type_ }), Some(ranges), Some(Header { name: "etag", value: s.etag }), Some(Header { name: "last-modified", value: modified }),
+    // An object is not a page of this address: no script in it runs here.
+    Some(Header { name: "x-content-type-options", value: "nosniff" }), Some(Header { name: "content-security-policy", value: "sandbox" }),
+    if wanted == All { None } else { Some(Header { name: "content-range", value: "bytes ${at.from}-${at.to - 1}/${s.size}" }) },
+    o.disposition.map(v => Header { name: "content-disposition", value: v }),
+  ].compact()
+  start_reply(c, if wanted == All { 200 } else { 206 }, headers, at.to - at.from)
+  if a.method == "HEAD" { return }
+  let from = at.from
+  while from < at.to {
+    const piece = bytes_between(b.folder, s, from, min(from + PIECE, at.to)) ?> { Ok(p) if p.len() > 0 => p, _ => throw Disconnected { why: "the object can not be read" } }
+    c.write(piece)
+    from += piece.len()
+  }
+}
+
+// Uploads
+
+enum Came { Done { s: Stored }, Refused { status: Int } }
+fn take_put(b: LocalBucket, o: Operation, h: Head, mut body: Answer): Came {
+  const type_ = o.content_type.or(OCTETS)
+  if header(h, "content-type") != Some(type_) { return Refused { status: 400 } }
+  let p = start_upload(b, o) ?> { Ok(p) => p, Err(Trouble { fault }) => { return Refused { status: status_for(fault) } } }
+  while true {
+    const piece = next_piece(mut body, 60000) ?> { Ok(Some(x)) => x, Ok(None) => break, Err(_) => { drop_staged(p); return Refused { status: 500 } } }
+    p = more(p, piece, o.max_size_bytes) ?> { Ok(p) => p, Err(Trouble { fault }) => { drop_staged(p); return Refused { status: status_for(fault) } } }
+  }
+  return finish_upload(b, o, p)
+}
+fn start_upload(b: LocalBucket, o: Operation): Pending throws BackendError {
+  if o.if_none_match && meta_file(b.folder, o.key).exists() { throw Trouble { fault: Taken } }
+  return begin(b.folder, o.key)
+}
+fn finish_upload(b: LocalBucket, o: Operation, p: Pending): Came = commit(b, p, { content_type: o.content_type.or(OCTETS), metadata: map() }, o.if_none_match) ?> { Ok(s) => Done { s }, Err(Trouble { fault }) => Refused { status: status_for(fault) } }
+fn drop_staged(p: Pending) { give_up(p) ?> { Ok(_) => {}, Err(e) => log.warn("a staging file stays", { error: e.message }) } }
+
+/// A `multipart/form-data` body while it comes. `mark` stands between its parts.
+type Form = { body: Answer, buf: Bytes, mark: Bytes }
+/// Where `what` starts in `b`, or -1.
+fn place_in(b: Bytes, what: Bytes): Int {
+  const first = what.at(0)
+  let i = 0
+  while i + what.len() <= b.len() {
+    if b.at(i) == first && b.slice(i, i + what.len()).same(what) { return i }
+    i += 1
+  }
+  return -1
+}
+fn fill(mut f: Form): Bool throws NetError | HttpError = next_piece(mut f.body, 60000) ?> { Ok(Some(b)) => { f.buf = f.buf.concat(b); true }, Ok(None) => false, Err(e) => throw e }
+/// The next bytes of the part, as long as `last` is not said.
+fn next_of_part(mut f: Form): { b: Bytes, last: Bool } throws NetError | HttpError {
+  while true {
+    const at = place_in(f.buf, f.mark)
+    if at >= 0 {
+      const b = f.buf.slice(0, at)
+      f.buf = f.buf.slice(at + f.mark.len(), f.buf.len())
+      return { b, last: true }
+    }
+    const sure = f.buf.len() - f.mark.len()
+    if sure > 0 {
+      const b = f.buf.slice(0, sure)
+      f.buf = f.buf.slice(sure, f.buf.len())
+      return { b, last: false }
+    }
+    if !fill(mut f) { throw NotHttp { why: "the form ends in the middle" } }
+  }
+}
+/// The name of the next part, and None after the last one.
+fn next_part(mut f: Form): String? throws NetError | HttpError {
+  while f.buf.len() < 2 { if !fill(mut f) { throw NotHttp { why: "the form ends in the middle" } } }
+  if f.buf.slice(0, 2).text() == Some("--") { return None }
+  while place_in(f.buf, "\r\n\r\n".bytes()) < 0 { if f.buf.len() > 65536 || !fill(mut f) { throw NotHttp { why: "a part without an end of its headers" } } }
+  const end = place_in(f.buf, "\r\n\r\n".bytes())
+  const lines = f.buf.slice(0, end).text().or("").split("\r\n")
+  f.buf = f.buf.slice(end + 4, f.buf.len())
+  const says = lines.find(l => l.lower().starts_with("content-disposition:")).or("")
+  return Some(says.find_match("[; ]name=\"(?<name>[^\"]*)\"").map(m => m.name).or(""))
+}
+fn text_of_part(mut f: Form): String throws NetError | HttpError {
+  let all = "".bytes()
+  while true {
+    const p = next_of_part(mut f)
+    all = all.concat(p.b)
+    if p.last { return all.text() ?> { Some(t) => t, None => throw NotHttp { why: "a field that is no text" } } }
+    if all.len() > 1048576 { throw NotHttp { why: "a field that is too long" } }
+  }
+}
+fn take_form(b: LocalBucket, o: Operation, h: Head, mut body: Answer): Came {
+  const m = header(h, "content-type").or("").find_match("(?i)^multipart/form-data;.*boundary=\"?(?<mark>[^\";,]{1,70})\"?") ?> { Some(m) => m, None => { return Refused { status: 400 } } }
+  let f = Form { body, buf: "\r\n".bytes(), mark: "\r\n--${m.mark}".bytes() }
+  const came = read_form(b, o, mut f) ?> { Ok(c) => c, Err(_) => Refused { status: 400 } }
+  body.over = f.body.over
+  return came
+}
+/// `key` and `Content-Type` come before the file and have to be the signed ones.
+fn read_form(b: LocalBucket, o: Operation, mut f: Form): Came throws NetError | HttpError {
+  const type_ = o.content_type.or(OCTETS)
+  let key = ""
+  let said_type = ""
+  let stored: Stored? = None
+  next_of_part(mut f)
+  while true {
+    const found = next_part(mut f)
+    const name = found ?> { Some(n) => n, None => break }
+    name ?> {
+      "key" => { key = text_of_part(mut f) }
+      "Content-Type" => { said_type = text_of_part(mut f) }
+      "file" => {
+        if stored != None || key != o.key || said_type != type_ { return Refused { status: 400 } }
+        take_file(b, o, mut f) ?> { Done { s } => { stored = Some(s) }, Refused { status } => { return Refused { status } } }
+      }
+      _ => { while !next_of_part(mut f).last {} }
+    }
+  }
+  while fill(mut f) { f.buf = "".bytes() }
+  return stored ?> { Some(s) if key == o.key && said_type == type_ => Done { s }, _ => Refused { status: 400 } }
+}
+fn take_file(b: LocalBucket, o: Operation, mut f: Form): Came {
+  let p = start_upload(b, o) ?> { Ok(p) => p, Err(Trouble { fault }) => { return Refused { status: status_for(fault) } } }
+  while true {
+    const part = next_of_part(mut f) ?> { Ok(x) => x, Err(_) => { drop_staged(p); return Refused { status: 500 } } }
+    p = more(p, part.b, o.max_size_bytes) ?> { Ok(p) => p, Err(Trouble { fault }) => { drop_staged(p); return Refused { status: status_for(fault) } } }
+    if part.last { break }
+  }
+  return finish_upload(b, o, p)
+}
+
+test "ranges that a browser asks for" {
+  expect range_in("bytes=0-3", 10) == Piece { from: 0, to: 4 } && range_in("bytes=8-", 10) == Piece { from: 8, to: 10 } && range_in("bytes=-3", 10) == Piece { from: 7, to: 10 }
+  expect range_in("bytes=5-99", 10) == Piece { from: 5, to: 10 } && range_in("bytes=-99", 10) == Piece { from: 0, to: 10 }
+  for none in ["bytes=10-", "bytes=-0"] { expect range_in(none, 10) == Nowhere }
+  for all in ["bytes=0-1,5-6", "items=0-1", "bytes=3-1", "bytes=-", "bytes=a-b", "nonsense"] { expect range_in(all, 10) == All }
+  expect range_in("bytes=-5", 0) == Nowhere
+  expect mail_time(1445412480000) == "Wed, 21 Oct 2015 07:28:00 +0000"
+}
+test "a signed URL is for one thing, and ends" {
+  Serving.set("", { l: None, base: Some("http://127.0.0.1:1"), secret: "s" })
+  const o = Operation { kind: ForPut, bucket: "a", key: "ü", expires_at: now() / 1000 + 60, if_none_match: false }
+  const token = token_of(o)
+  expect operation_in(token, ForPut) == Some(o) && operation_in(token, ForDownload) == None && operation_in("${token}A", ForPut) == None && operation_in("", ForPut) == None
+  expect operation_in(token_of({ ..o, expires_at: now() / 1000 - 2 }), ForPut) == None
+}

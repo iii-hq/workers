@@ -1,0 +1,230 @@
+// Buckets as they are configured: list them, and change what is stored.
+
+type BucketSummary = {
+  /// The worker-facing name (the key under `buckets`).
+  name: String,
+  /// `s3` | `r2` | `gcs` | `local` | `worker` (`unknown` for an entry that names none).
+  provider: String,
+  /// The provider-side bucket.
+  bucket: String,
+  /// s3 only.
+  region: String?,
+  /// The custom endpoint (S3-compatible stores, R2/GCS overrides), userinfo stripped.
+  endpoint_url: String?,
+  /// r2 only: the literal account id, or the reference as stored.
+  account_id: String?,
+  /// worker only: the worker that serves the bucket.
+  worker: String?,
+  /// How clients draw the bucket (well-formed parts only).
+  display: Display?,
+  /// Some credential field is a `secret://` / `env://` reference.
+  uses_secrets: Bool,
+  /// Configured `read_only: true`: every write through the worker answers `BUCKET_READ_ONLY`.
+  read_only: Bool,
+  /// A presigned GET (`storage::presignUrl`) gives a URL a client can fetch: false for gcs without signing credentials or with an `endpoint_url` override (read through ranged `storage::getObject`).
+  direct_downloads: Bool,
+  /// Why the bucket has no backend (its calls answer `BUCKET_UNAVAILABLE`).
+  error: String?,
+  /// `config` | `secrets` | `auth`.
+  error_stage: Stage?,
+  /// Why the bucket's notifications source is not running (the bucket works; its object events are not called).
+  notifications_error: String?,
+}
+
+/// List the configured buckets with their provider, provider-side bucket, region or endpoint, display, whether they use secrets and allow direct downloads, and the error of any bucket that could not be built.
+export fn list_buckets as "listBuckets"(): {
+  buckets: BucketSummary[],
+  count: Int,
+  /// The configuration entry the buckets live in.
+  config_id: String,
+} execution { idempotent } {
+  const a = in_use()
+  const good = a.entries.entries().map(e => summary(e.key, e.value))
+  const bad = a.invalid.entries().map(e => summary_of_invalid(e.key, e.value))
+  const buckets = good.concat(bad).sorted_by(b => b.name)
+  return { buckets, count: buckets.len(), config_id: config_id() }
+}
+fn summary(name: String, e: Entry): BucketSummary {
+  const why = Broken.get(name)
+  return {
+    name, provider: e.provider, bucket: underlying(e, name), region: if e.provider == "s3" { e.region.filter(r => r != "") } else { None }, endpoint_url: e.endpoint_url.map(u => without_userinfo(u)),
+    account_id: if e.provider == "r2" { e.account_id } else { None }, worker: if e.provider == "worker" { e.worker } else { None }, display: sane_display(e.display), uses_secrets: uses_secrets(e), read_only: is_read_only(e),
+    direct_downloads: Live.get(name) ?> { Some(b) => direct_downloads(b), None => promises_downloads(e) }, error: why.map(w => w.message), error_stage: why.map(w => w.stage), notifications_error: Deaf.get(name),
+  }
+}
+/// What the entry says while the bucket does not work.
+fn promises_downloads(e: Entry): Bool = e.provider ?> { "worker" => false, "gcs" => e.endpoint_url == None && (e.credentials_json != None || e.credentials_file != None), _ => true }
+fn text_of(i: InvalidEntry, field: String): String? = Some(text_in(i.raw, field)).filter(t => t != "")
+/// Whatever can be read of it.
+fn summary_of_invalid(name: String, i: InvalidEntry): BucketSummary {
+  const provider = text_of(i, "provider").or("unknown")
+  const credentials = ["access_key_id", "secret_access_key", "session_token", "account_id", "credentials_json", "notifications.api_token"]
+  return {
+    name, provider, bucket: text_of(i, "bucket").or(name), region: if provider == "s3" { text_of(i, "region") } else { None }, endpoint_url: text_of(i, "endpoint_url").map(u => without_userinfo(u)),
+    account_id: if provider == "r2" { text_of(i, "account_id") } else { None }, worker: if provider == "worker" { text_of(i, "worker") } else { None }, display: sane_display(i.raw.get("display").then(d => d.read<Display>())),
+    uses_secrets: credentials.any(f => text_of(i, f).map(v => reference_in(v) != Literal).or(false)), read_only: i.raw.get("read_only") == Some(true), direct_downloads: false, error: Some(i.why), error_stage: Some(AtConfig),
+  }
+}
+
+// What is stored
+
+fn stored_raw(): Json throws StorageError = ask_configuration(true) ?> { Ok(v) => v, Err(e) => throw config_error("reading the stored configuration failed: ${e.message}") }
+fn buckets_in(whole: Json): Map<String, Json> throws Unfit {
+  const all = whole.get("buckets").or(null)
+  if all == null { return map() }
+  return all ?> { Object(found) => found, _ => throw Wrong { why: "the stored `buckets` is not an object" } }
+}
+/// Gives what it replaced, when that is told.
+fn write_stored(value: Json): Json? throws StorageError = call("configuration::set", { id: config_id(), value }) with { timeout: CONFIG_WITHIN, namespace: "default" } ?> {
+  Ok(a) => a.get("old_value")
+  Err(e) => throw config_error("configuration::set refused the value: ${e.code}: ${e.message}")
+}
+
+/// Read one stored bucket entry for editing: references and templates intact, literal secret keys, session tokens, credentials JSON and API tokens as "__redacted__".
+export fn get_bucket as "getBucket"(
+  /// Bucket name (the key under `buckets`).
+  name: String,
+): {
+  name: String,
+  /// The entry as stored: references and `${VAR}` templates intact, literal secret keys, session tokens, credentials JSON and API tokens as `"__redacted__"`.
+  bucket: Json,
+} throws StorageError execution { idempotent } {
+  const all = buckets_in(stored_raw()) ?> { Ok(a) => a, Err(Wrong { why }) => throw config_error(why) }
+  return all.get(name) ?> { Some(e) => { name, bucket: redacted(e) }, None => throw unknown_bucket(name) }
+}
+
+type SaveRequest = { name: String, previous_name: String?, bucket: Json, credentials: Json?, creates: Bool }
+/// The whole value to store, and the bucket in it.
+type Plan = { value: Json, entry: Entry? }
+enum Edit { Save { r: SaveRequest }, Drop { name: String } }
+
+/// Create, update (previous_name = name) or rename (previous_name = old) a bucket in the storage configuration; "__redacted__" keeps a stored value, credentials go as secret:// references or in `credentials`, create_bucket creates an s3/r2 bucket that does not exist. Returns after the runtime reloaded, with the bucket's error if any.
+export fn save_bucket as "saveBucket"(
+  /// The name to save under: `[a-z0-9][a-z0-9_-]{0,62}`.
+  name: String,
+  /// The bucket's current name when editing an existing one (equal to `name` to update in place, different to rename). Absent creates a new bucket, refused when `name` is taken.
+  previous_name: String?,
+  /// The entry (`provider` and its fields). `"__redacted__"` keeps the stored value of that field. Sensitive fields hold references here; literals go in `credentials`.
+  bucket: Json,
+  /// Sensitive values sent apart from `bucket` and merged over it: `access_key_id`, `secret_access_key`, `session_token`, `credentials_json`, `notifications_api_token`. Prefer `secret://` references in `bucket`, which are safe anywhere.
+  credentials: Json?,
+  /// s3 / r2: create the provider-side bucket when it does not exist. Local buckets always ensure their storage.
+  create_bucket: Bool?,
+): {
+  name: String,
+  saved: Bool,
+  /// With `create_bucket`: whether this save created the provider-side bucket (false: it already existed).
+  created_bucket: Bool?,
+  /// Why the saved bucket has no backend after the reload, or why its creation failed (it is saved regardless). Absent when it is usable.
+  error: String?,
+  error_stage: Stage?,
+} throws StorageError {
+  using t = turn("save") then t.give()
+  const creates = create_bucket == Some(true)
+  const plan = edit(Save { r: { name, previous_name, bucket, credentials, creates } })
+  const entry = plan.then(p => p.entry)
+  entry ?> { Some(e) => { for key in references(e) { renew_secret(key) } }, None => {} }
+  const why = reload_for(name)
+  if why != None || !creates || !entry.map(e => e.provider == "s3" || e.provider == "r2").or(false) { return { name, saved: true, error: why.map(w => w.message), error_stage: why.map(w => w.stage) } }
+  const b = backend_of(name) ?> { Ok(b) => b, Err(Failed { body }) => { return { name, saved: true, error: Some(told(body).message), error_stage: Some(AtConfig) } } }
+  return ensure_bucket(b) ?> {
+    Ok(made) => { name, saved: true, created_bucket: Some(made) }
+    Err(Trouble { fault }) => { const f = why_not_made(fault); { name, saved: true, error: Some("saved, but creating the bucket failed: ${f.message}"), error_stage: Some(f.stage) } }
+  }
+}
+fn why_not_made(f: Fault): Unusable = f ?> {
+  AuthFailed { message } => { stage: AtAuth, message }
+  Provider { inner_code: None, message } => { stage: AtEndpoint, message }
+  Provider { inner_code: _, message } => { stage: AtBucket, message }
+  other => { stage: AtBucket, message: said(other) }
+}
+/// The event that follows finds nothing left to do. Why the bucket does not work after it, if so.
+fn reload_for(name: String): Unusable? = reload() ?> {
+  Ok(_) => Broken.get(name)
+  Err(e) => Some({ stage: AtConfig, message: "saved, but the configuration could not be applied: ${e.message}" })
+}
+
+/// Remove a bucket from the storage configuration. Objects, local data and secrets are never deleted; the worker may run with zero buckets.
+export fn delete_bucket as "deleteBucket"(name: String): { deleted: Bool } throws StorageError {
+  using t = turn("save") then t.give()
+  if edit(Drop { name }) == None { return { deleted: false } }
+  reload_for(name)
+  return { deleted: true }
+}
+
+/// The stored value can change between the read and the write, and nobody refuses that. The write says what it replaced, and when that is
+/// another value, the same edit is made on top of it. When it does not fit there any more, the other writer's value goes back.
+fn edit(e: Edit): Plan? throws StorageError {
+  let base = stored_raw()
+  const first = planned(base, e)
+  let plan = first ?> { Some(p) => p, None => { return None } }
+  for attempt in 0..3 {
+    const was = write_stored(plan.value)
+    const other = was ?> { Some(w) if w != base && attempt < 2 => w, _ => { return Some(plan) } }
+    log.warn("the storage configuration changed during a bucket edit; re-applying the edit on top of it")
+    base = plan.value
+    plan = replanned(other, e) ?> { Ok(p) => p, Err(x) => { write_stored(other) ?> { Ok(_) => {}, Err(_) => {} }; throw x } }
+  }
+  return Some(plan)
+}
+fn replanned(whole: Json, e: Edit): Plan throws StorageError {
+  const plan = planned(whole, e)
+  const name = e ?> { Drop { name } => name, Save { r } => r.name }
+  return plan ?> { Some(p) => p, None => throw config_error("bucket `${name}` was deleted meanwhile") }
+}
+fn plan_text(whole: Json, name: String, previous_name: String?, bucket: Json): String = plan_save(whole, { name, previous_name, bucket, creates: false }) ?> { Ok(Some(p)) => p.value.text(), Ok(None) => "", Err(Wrong { why }) => why }
+fn plan_for(whole: Json, e: Edit): Plan? throws Unfit = e ?> { Save { r } => plan_save(whole, r), Drop { name } => plan_delete(whole, name) }
+fn planned(whole: Json, e: Edit): Plan? throws StorageError {
+  return plan_for(whole, e) ?> { Ok(p) => p, Err(Wrong { why }) => throw config_error(why) }
+}
+fn plan_delete(whole: Json, name: String): Plan? throws Unfit {
+  let all = buckets_in(whole)
+  if all.get(name) == None { return None }
+  all.delete(name)
+  return Some({ value: whole.and("buckets", all) })
+}
+/// Every refusal comes here, before anything is written.
+fn plan_save(found: Json, r: SaveRequest): Plan? throws Unfit {
+  name_fault(r.name) ?> { Some(why) => throw Wrong { why }, None => {} }
+  const empty: Json = {}
+  const whole = if found == null { empty } else { found }
+  whole ?> { Object(_) => {}, _ => throw Wrong { why: "the stored configuration is not an object" } }
+  const before = buckets_in(whole)
+  const stored = stored_for(before, r)
+  const c = candidate_of(r.bucket, r.credentials, stored)
+  const entry = named_as_before(c.entry, r, stored)
+  const checked = if c.templates.contains("endpoint_url") { entry.and("endpoint_url", "https://template.invalid") } else { entry }
+  const e = parse_bucket(r.name, checked) ?> { Good { entry: e } => e, Bad { why } => throw Wrong { why } }
+  e.display.then(d => display_fault(d)) ?> { Some(why) => throw Wrong { why }, None => {} }
+  stored ?> { Some(s) => check_kept(entry, s, r.previous_name.or(""), c.kept), None => {} }
+  check_bound(entry, uses_in(before), r.previous_name)
+  if r.creates && e.provider == "gcs" { throw Wrong { why: "create_bucket is supported for s3, r2 and S3-compatible buckets; create the GCS bucket in Google Cloud" } }
+  if r.creates && e.provider == "worker" { throw Wrong { why: "create_bucket is not supported for worker buckets; the serving worker creates what `bucket` names" } }
+  let all = before
+  r.previous_name.filter(p => p != r.name) ?> { Some(p) => { all.delete(p) }, None => {} }
+  all.set(r.name, entry)
+  return Some({ value: whole.and("buckets", all), entry: Some(e) })
+}
+fn stored_for(all: Map<String, Json>, r: SaveRequest): Json? throws Unfit {
+  const taken = all.get(r.name) != None
+  const previous = r.previous_name ?> { Some(p) => p, None => { if taken { throw Wrong { why: "a bucket named `${r.name}` already exists; pass previous_name: \"${r.name}\" to update it" } }; return None } }
+  const entry = all.get(previous) ?> { Some(e) => e, None => throw Wrong { why: "no bucket named `${previous}` to update; omit previous_name to create one" } }
+  if previous != r.name && taken { throw Wrong { why: "a bucket named `${r.name}` already exists; pick another name" } }
+  return Some(entry)
+}
+/// A bucket that had its provider-side name from its own name keeps it when it gets another one.
+fn named_as_before(entry: Json, r: SaveRequest, stored: Json?): Json {
+  const s = stored ?> { Some(s) => s, None => { return entry } }
+  const previous = r.previous_name.or(r.name)
+  if previous == r.name || text_in(entry, "bucket") != "" || s.get("provider") != entry.get("provider") { return entry }
+  const was = text_in(s, "bucket")
+  return entry.and("bucket", if was == "" { previous } else { was })
+}
+
+test "a save is planned on what is stored" {
+  const whole: Json = { other: 1, buckets: { old: { provider: "local" }, far: { provider: "s3", region: "x", access_key_id: "AK", secret_access_key: "secret://S" } } }
+  expect plan_text(whole, "new", Some("old"), { provider: "local" }) == "{\"buckets\":{\"far\":{\"provider\":\"s3\",\"region\":\"x\",\"access_key_id\":\"AK\",\"secret_access_key\":\"secret://S\"},\"new\":{\"bucket\":\"old\",\"provider\":\"local\"}},\"other\":1}"
+  expect plan_text(whole, "old", None, { provider: "local" }).starts_with("a bucket named `old` already exists; pass previous_name")
+  expect plan_text(whole, "x", Some("none"), { provider: "local" }).starts_with("no bucket named `none` to update")
+  expect plan_text(whole, "x", None, { provider: "s3", region: "x", endpoint_url: "https://evil.example", access_key_id: "AK", secret_access_key: "secret://S" }).contains("belongs to bucket `far`")
+}

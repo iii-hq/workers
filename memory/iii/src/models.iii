@@ -1,0 +1,189 @@
+// Which model is asked, and where it runs, as llm-router reports it. In local-only mode nothing else is believed: a provider
+// that does not say where it runs counts as remote.
+
+fn words_of(code: String, message: String): String = code ?> { "TIMEOUT" => "invocation timed out", "engine_lost" => "iii is not connected", _ => "remote error (${code}): ${message}" }
+
+/// Where a provider runs the requests it gets.
+enum Locality {
+  /// On this machine.
+  Local "local"
+  /// Somewhere else.
+  Remote "remote"
+  /// The router cannot tell. Treat it as remote.
+  Unknown "unknown"
+}
+fn locality_in(row: Json): Locality = text_field(Some(row), "locality").or("") ?> { "local" => Local, "remote" => Remote, _ => Unknown }
+fn why_not_local(l: Locality): String = l ?> { Local => "runs on this machine", Remote => "is a remote provider", Unknown => "does not say where it runs" }
+
+enum NoModel {
+  /// Local-only mode, and nothing on this machine to ask: another try changes nothing, so turns are passed over.
+  Held { why: String } says "${why}"
+  /// Nobody can be asked now. `waiting`: who gets the calls once they are back.
+  NoneUsable { why: String, waiting: String[] } says "${why}"
+  /// The router did not answer in time, or not what it was asked.
+  NoWord { why: String } says "${why}"
+}
+/// Why a provider is the one used.
+enum PickReason {
+  /// The configuration names it.
+  Pinned "pinned"
+  /// The default model of the first usable provider by id.
+  ProviderDefault "provider_default"
+  /// The first chat model a usable provider lists.
+  FirstListedModel "first_listed_model"
+  /// The first configured provider that embeds: OpenAI, then by id.
+  FirstEmbedder "first_embedder"
+  /// No registered provider can embed, so an embed-only worker does.
+  EmbedOnlyFallback "embed_only_fallback"
+}
+/// `model` is `provider::id`.
+type ModelPick = { model: String, provider: String, provider_name: String, reason: PickReason, locality: Locality, waiting: String[] }
+
+fn router_list(id: String, key: String, timeout: Int): Json[] throws NoModel {
+  const reply: Json = call(id, {}) with { timeout } ?> {
+    Ok(v) => v
+    Err(e) => {
+      const why = "${id}: ${words_of(e.code, e.message)}"
+      if e.code == "function_not_found" { throw NoneUsable { why, waiting: [] } }
+      throw NoWord { why }
+    }
+  }
+  return reply.get(key).or(null).items()
+}
+
+resource LastAutomatic = memory<String>() aside
+/// The configured model as it is, without a question when it may go anywhere, or the one that is found.
+fn model_for(c: Config, timeout: Int): ModelPick throws NoModel {
+  if c.extraction_model != "" && !c.local_only { return { model: c.extraction_model, provider: "", provider_name: "", reason: Pinned, locality: Unknown, waiting: [] } }
+  const pick = pick_model(c.extraction_model, c.local_only, timeout)
+  if pick.reason != Pinned && LastAutomatic.get("") != Some(pick.model) {
+    LastAutomatic.set("", pick.model)
+    log.info("automatic extraction model", { model: pick.model, reason: pick.reason })
+  }
+  return pick
+}
+/// The settings as the reading goes by them: it is off while local-only mode holds it back, so a turn that ends meanwhile is
+/// passed over and never sent later. A router that does not answer holds nothing: the pass fails and comes again.
+fn capture_settings(): Config {
+  const c = settings()
+  if !(c.local_only && c.extraction_enabled) { return c }
+  return model_for(c, 500) ?> { Ok(_) => c, Err(Held { why }) => Config { ..c, extraction_enabled: false }, Err(_) => c }
+}
+
+type Provider = { id: String?, display_name: String?, available: Bool?, configured: Bool?, credential_env_var: String?, default_model: String?, .. }
+type Listed = { provider: String?, id: String?, .. }
+fn row_for(providers: Json[], id: String): Json? = providers.find(p => p.get("id") == Some(id))
+fn name_for(providers: Json[], id: String): String = text_field(row_for(providers, id), "display_name").or(id)
+fn place_of(providers: Json[], id: String): Locality = row_for(providers, id).map(r => locality_in(r)).or(Unknown)
+
+fn pick_model(configured: String, local_only: Bool, timeout: Int): ModelPick throws NoModel {
+  const providers = router_list("router::provider::list", "providers", timeout)
+  if configured != "" { return pick_pinned(providers, configured, local_only, timeout) }
+  const usable = if local_only { providers.filter(p => locality_in(p) == Local) } else { providers }
+  if local_only && usable.is_empty() {
+    const says = providers.any(p => text_field(Some(p), "locality").is_some())
+    throw Held { why: "local-only mode: ${if says { "no provider that runs on this machine is registered" } else { "llm-router does not say where providers run; update it" }}" }
+  }
+  const first = automatic_model(usable, [])
+  const found = if first.model.is_some() { first } else { automatic_model(usable, router_list("router::models::list", "models", timeout)) }
+  const model = found.model ?> {
+    Some(m) => m
+    None => {
+      // One that is down may be on its way back.
+      if local_only && usable.all(p => p.get("available") == Some(true)) { throw Held { why: "local-only mode: ${found.why}" } }
+      throw NoneUsable { why: found.why, waiting: awaited(usable, None) }
+    }
+  }
+  const provider = model.before("::")
+  const before = if found.reason == ProviderDefault { Some(provider) } else { None }
+  return { model, provider, provider_name: name_for(usable, provider), reason: found.reason, locality: place_of(usable, provider), waiting: awaited(usable, before) }
+}
+fn refuse_elsewhere(providers: Json[], provider: String, configured: String, local_only: Bool) throws NoModel {
+  const at = place_of(providers, provider)
+  if local_only && at != Local { throw Held { why: "local-only mode blocks the extraction model ${configured}: ${name_for(providers, provider)} ${why_not_local(at)}; choose a model that runs on this machine" } }
+}
+fn pick_pinned(providers: Json[], configured: String, local_only: Bool, timeout: Int): ModelPick throws NoModel {
+  const named = if configured.contains("::") { Some(configured.before("::")) } else { None }
+  // Before the router is asked for the way, which refuses a provider that is down.
+  named.filter(id => row_for(providers, id).is_some()) ?> { Some(id) => refuse_elsewhere(providers, id, configured, local_only), None => {} }
+  const route: Json = call("router::route", { model: configured }) with { timeout } ?> {
+    Ok(v) => v
+    Err(e) => {
+      const why = "router::route: ${words_of(e.code, e.message)}"
+      if ["function_not_found", "engine_lost"].contains(e.code) || e.code.lower() == "timeout" { throw NoWord { why } }
+      throw NoneUsable { why, waiting: [named.map(id => name_for(providers, id))].compact() }
+    }
+  }
+  const provider = route.get("provider").then(p => p.string()) ?> { Some(p) => p, None => throw NoWord { why: "router::route named no provider" } }
+  refuse_elsewhere(providers, provider, configured, local_only)
+  // The provider that was looked at is the one that is asked.
+  const model = if configured.starts_with("${provider}::") { configured } else { "${provider}::${configured}" }
+  return { model, provider, provider_name: name_for(providers, provider), reason: Pinned, locality: place_of(providers, provider), waiting: [] }
+}
+/// The signed-in providers that are down and come first once they are back.
+fn awaited(providers: Json[], before: String?): String[] {
+  const down = providers.map(p => p.read<Provider>()).compact().filter(p => p.available != Some(true) && signed_in(p) && p.id.is_some())
+  return down.filter(p => before.map(b => p.id.or("") < b).or(true)).sorted_by(p => p.id.or("")).map(p => p.display_name.or(p.id.or("")))
+}
+/// It has what it takes, or sees to its sign-in itself (no variable for a key).
+fn signed_in(p: Provider): Bool = p.configured == Some(true) || p.credential_env_var == None
+fn is_usable(p: Provider): Bool = p.available == Some(true) && signed_in(p)
+/// By its name. One like `bge-m3` passes, and then the call fails and names the model.
+fn is_chat(id: String): Bool = id != "" && !id.lower().contains("embed") && !id.lower().contains("rerank")
+type Automatic = { model: String?, reason: PickReason, why: String }
+/// First the default model of the first usable provider by id, else the first listed chat model of a usable one, by provider
+/// and then id. `memory-consolidate` and the settings form of `ade` have the same rule, and all three run
+/// `memory/tests/fixtures/automatic-model-cases.json`.
+fn automatic_model(providers: Json[], models: Json[]): Automatic {
+  const all = providers.map(p => p.read<Provider>()).compact().sorted_by(p => p.id.or(""))
+  const usable = all.filter(p => is_usable(p) && p.id.is_some())
+  const default = usable.find(p => is_chat(p.default_model.or("")))
+  if default.is_some() { return { model: default.map(p => "${p.id.or("")}::${p.default_model.or("")}"), reason: ProviderDefault, why: "" } }
+  const listed = models.map(m => m.read<Listed>()).compact().filter(m => m.provider.is_some() && is_chat(m.id.or("")) && usable.any(p => p.id == m.provider))
+  const first = listed.sorted_by(m => m.id.or("")).sorted_by(m => m.provider.or("")).first()
+  if first.is_some() { return { model: first.map(m => "${m.provider.or("")}::${m.id.or("")}"), reason: FirstListedModel, why: "" } }
+  const skips = if all.is_empty() { "no provider is registered" } else { all.map(p => skipped(p)).join("; ") }
+  return { model: None, reason: Pinned, why: "no usable model: ${skips}; set extraction_model" }
+}
+fn skipped(p: Provider): String {
+  const id = p.id.or("")
+  if p.available != Some(true) { return "${id} is unavailable" }
+  if !signed_in(p) { return "${id} is not configured (${p.credential_env_var.or("")})" }
+  const model = p.default_model.or("")
+  return if model == "" { "${id} declares no default and lists no chat model" } else { "${id} defaults to ${model}, not a chat model, and lists no chat model" }
+}
+
+/// One provider that can embed.
+type Embedder = { id: String, display_name: String, registered: Bool, configured: Bool, locality: Locality }
+/// Who can embed now, and whom the router takes when nobody names one.
+type Embedders = { providers: Embedder[], automatic: String?, waiting: String[] }
+/// A router that answers this also keeps to `local_only` when it embeds. An older one would pass over the field and ask
+/// somebody else's machine.
+fn embedders(local_only: Bool, timeout: Int): Embedders throws Unheard {
+  const reply: Json = call("router::embed::providers", { local_only }) with { timeout } ?> {
+    Ok(v) => v
+    Err(e) => {
+      if e.code == "function_not_found" { throw Unheard { why: "llm-router does not say which providers embed; start or update it" } }
+      throw Unheard { why: "router::embed::providers: ${words_of(e.code, e.message)}" }
+    }
+  }
+  const rows = reply.get("providers").or(null).items()
+  const providers = rows.map(r => embedder_in(r)).compact()
+  if !is_list(reply.get("providers").or(null)) || providers.len() != rows.len() { throw Unheard { why: "router::embed::providers: the answer does not fit" } }
+  return { providers, automatic: text_field(Some(reply), "automatic"), waiting: reply.get("waiting").or(null).items().map(w => w.string()).compact() }
+}
+type EmbedderRow = { id: String, display_name: String, registered: Bool, configured: Bool, .. }
+fn embedder_in(row: Json): Embedder? = row.read<EmbedderRow>().map(r => Embedder { id: r.id, display_name: r.display_name, registered: r.registered, configured: r.configured, locality: locality_in(row) })
+
+test "the automatic model" {
+  const a: Json = { id: "b", available: true, configured: true, default_model: "m1", credential_env_var: "K" }
+  const b: Json = { id: "a", available: true, configured: false, credential_env_var: "A_KEY", default_model: "x" }
+  const c: Json = { id: "a", available: true, default_model: "text-embedding-3" }
+  expect automatic_model([a, b], []).model == Some("b::m1")
+  expect automatic_model([b], []).why == "no usable model: a is not configured (A_KEY); set extraction_model"
+  const m1: Json = { provider: "a", id: "z" }
+  const m2: Json = { provider: "a", id: "chat" }
+  expect automatic_model([c], [m1, m2]).model == Some("a::chat")
+  const down: Json = { id: "0", available: false, configured: true, display_name: "Zero" }
+  expect awaited([a, down], Some("b")) == ["Zero"] && awaited([a, down], Some("0")) == []
+}

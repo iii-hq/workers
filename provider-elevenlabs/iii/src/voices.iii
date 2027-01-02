@@ -1,0 +1,229 @@
+// The voices of the account: what a picker lists, a voice by its name, and where one is from.
+
+/// The most that ElevenLabs gives a page.
+const PAGE = 100
+/// An account with more voices than this is searched, not scrolled.
+const MOST_PAGES = 10
+/// The router waits 10 seconds: past this, what came so far is the answer.
+const LISTING = 8000
+/// Asked once for each voice, before it speaks.
+const HOME_PATIENCE = 3000
+const NAMES_PATIENCE = 20000
+/// What a row of a picker has room for, in characters.
+const MOST_NAME = 80
+const MOST_DESCRIPTION = 300
+const MOST_LABEL = 40
+
+type Verified = { language: String?, locale: String?, .. }
+type WireVoice = { voice_id: String, name: String?, category: String?, description: String?, labels: Map<String, Json>?, preview_url: String?, verified_languages: Verified[]?, is_owner: Bool?, .. }
+type WirePage = { voices: Json[], has_more: Bool?, next_page_token: String?, .. }
+
+/// One voice of the account.
+type ListedVoice = {
+  /// The voice id; pass it to `speak` as `voice`.
+  id: String,
+  name: String,
+  /// Where the voice is from first, as `pt-BR`, when its labels or its first verified language say so; then the languages ElevenLabs verified it in, and the one it is labelled with. Its models read the others with it too.
+  languages: String[],
+  gender: String?,
+  /// The voice's description, or its labels when it has none.
+  description: String?,
+  /// A recorded sample; playing it spends no credits.
+  preview_url: String?,
+  /// The account made this voice (cloned, designed or trained it).
+  own: Bool?,
+  /// `premade`, `cloned`, `generated`, `professional`, ...
+  category: String?,
+}
+type Listed = {
+  voices: ListedVoice[],
+  /// `search` was applied by ElevenLabs, over every voice of the account.
+  searched: Bool?,
+  /// The account has more voices than these.
+  more: Bool?,
+}
+
+/// The voices of the ElevenLabs account behind router::voices::list, its own and cloned ones among them, each with a sample that spends no credits when it has one.
+export fn voices(
+  /// Accepted for the shared contract: a voice here speaks with every model.
+  model: String?,
+  /// Accepted for the shared contract: the router filters by it.
+  language: String?,
+  /// Only voices whose name, description, labels or category match.
+  search: String?,
+  ..
+): Listed metadata { internal: true } throws Refusal misread (why) => Failed { why } {
+  // Somebody is choosing: the key and the address as they are now, not as they were half a minute ago.
+  forget_resolved()
+  const to = access()?
+  return list(to, search.then(filled), uptime() + LISTING)
+}
+fn filled(text: String): String? = Some(text.trim()).filter(t => t != "")
+/// `…/v1` as `…/v2`; None for a gateway whose address says no version.
+fn second(base: String): String? = if base.ends_with("/v1") { Some("${base.slice(0, base.len() - 3)}/v2") } else { None }
+
+/// Every voice, or those that `search` finds. The old list is for an address that does not have the one in pages.
+fn list(to: Access, search: String?, until: Int): Listed throws Refusal execution { in_order } {
+  const first = second(to.base)
+  let all: ListedVoice[] = []
+  let next: String? = None
+  for number in 0..if first == None { 0 } else { MOST_PAGES } {
+    const query = ["page_size=${PAGE}", "include_total_count=false"].concat([search.map(s => "search=${form_encoded(s)}"), next.map(n => "next_page_token=${form_encoded(n)}")].compact())
+    const p = page({ base: first.or(""), key: to.key }, "/voices?${query.join("&")}", until) ?> {
+      Ok(Found { page }) => page
+      // The first pages are worth more than an error of a later one.
+      Ok(NotHere) | Err(_) if number > 0 => { return listed(all, search != None, true) }
+      Ok(NotHere { why: _ }) => break
+      Err(e) => throw e
+    }
+    all = with_these(all, p.voices)
+    const more = p.has_more.or(false)
+    next = p.next_page_token.then(filled)
+    if !more || next == None || number + 1 == MOST_PAGES { return listed(all, search != None, more) }
+  }
+  page(to, "/voices", until)? ?> {
+    Found { page } => { return listed(with_these(all, page.voices), false, false) }
+    NotHere { why } => throw why
+  }
+}
+fn listed(voices: ListedVoice[], searched: Bool, more: Bool): Listed = { voices, searched: Some(true).filter(_ => searched), more: Some(true).filter(_ => more) }
+fn form_encoded(s: String): String = s.url_encode().replace("%20", "+")
+/// A row that cannot be read, or has no id, is left out, and each voice comes once.
+fn with_these(all: ListedVoice[], rows: Json[]): ListedVoice[] {
+  const new = rows.map(r => r.read<WireVoice>()).compact().filter(v => v.voice_id != "").map(shown)
+  return all.concat(new).key_by_first()
+}
+fn key_by_first(all: ListedVoice[]): ListedVoice[] {
+  let seen: Set<String> = set([])
+  let out: ListedVoice[] = []
+  for v in all {
+    if !seen.has(v.id) { out.push(v) }
+    seen.add(v.id)
+  }
+  return out
+}
+enum PageOf {
+  Found { page: WirePage }
+  /// This address does not have that list.
+  NotHere { why: Refusal }
+}
+fn page(to: Access, path: String, until: Int): PageOf throws Refusal {
+  const g = fetch(get(to, path)?, MOST_LIST, MOST_REFUSAL, max(until - uptime(), 0)) ?> { Ok(g) => g, Err(e) => throw bad("upstream", "voices fetch failed: ${e.message}") }
+  if [400, 404, 405, 422].contains(g.head.status) {
+    const text = refusal_text(g)
+    const why = upstream(g.head.status, text, to.key)
+    if reason(g.head.status, text) != Other { throw why }
+    return NotHere { why }
+  }
+  const j = good_json(g, MOST_LIST, to.key)?
+  return j.read<WirePage>() ?> { Some(page) => Found { page }, None => throw bad("bad_response", said(j.misread<WirePage>().or(""), to.key)) }
+}
+
+// ── what a picker shows
+
+fn label(v: WireVoice, name: String): String? = v.labels.then(l => l.get(name)).then(x => x.string())
+/// The country the voice itself is from, as `pt-BR`: what its labels say, else the first language that it was verified in.
+fn home(v: WireVoice): String? {
+  const said_ = label(v, "language").then(l => label(v, "accent").then(a => labelled(l, a)))
+  return if said_ != None { said_ } else { v.verified_languages.then(l => l.first()).then(f => f.locale).then(country) }
+}
+fn shown(v: WireVoice): ListedVoice {
+  const verified = v.verified_languages.or([]).map(l => l.locale.then(x => line(x, MOST_LABEL)).or(l.language.then(x => line(x, MOST_LABEL)).or("")))
+  const named = ["accent", "age", "descriptive", "description", "use_case"].map(n => short_label(v, n)).compact().map(t => t.replace("_", " ")).join(", ")
+  const category = v.category.then(c => line(c, MOST_LABEL))
+  const described = v.description.then(d => line(d, MOST_DESCRIPTION))
+  return {
+    id: v.voice_id,
+    name: v.name.then(n => line(n, MOST_NAME)).or(v.voice_id),
+    languages: each_once([home(v)].compact().concat(verified.filter(l => l != "")).concat([short_label(v, "language")].compact())),
+    gender: short_label(v, "gender"),
+    description: if described != None { described } else { line(named, MOST_DESCRIPTION) },
+    // A key never goes with it, and a page never loads it in clear.
+    preview_url: v.preview_url.then(filled).filter(u => u.starts_with("https://")),
+    // A professional clone may be somebody else's, shared.
+    own: if v.is_owner != None { v.is_owner } else { category ?> { Some("cloned") | Some("generated") => Some(true), Some("premade") => Some(false), _ => None } },
+    category,
+  }
+}
+fn short_label(v: WireVoice, name: String): String? = label(v, name).then(l => line(l, MOST_LABEL))
+fn each_once(all: String[]): String[] {
+  let out: String[] = []
+  for l in all { if !out.any(o => o.lower() == l.lower()) { out.push(l) } }
+  return out
+}
+/// One line that a person can read: names and descriptions are whatever somebody typed. What cannot be seen, or turns the
+/// direction of what follows, goes.
+fn line(text: String, most: Int): String? {
+  const seen = text.replace_match("[\\x{200b}\\x{200e}\\x{200f}\\x{61c}\\x{feff}\\x{202a}-\\x{202e}\\x{2060}-\\x{206f}]", "")
+  const one = seen.replace_match("[\\s\\x00-\\x1f\\x7f\\x{80}-\\x{9f}]+", " ").trim()
+  if one == "" { return None }
+  if one.char_count() <= most { return Some(one) }
+  return Some("${one.take(most * 4).chars().take(most - 1).join("").trim_end()}…")
+}
+
+// ── a voice by its name, and its home
+
+type Named_ = { name: String, id: String }
+/// The voices of the account by name, as they were when a name was looked for last.
+resource KnownVoices = memory<Named_[]>() aside
+/// Where a voice is from. One that is not known, or that the key may not look up, is asked for again after a while, and not with
+/// each sentence.
+resource Homes = memory<{ at: Int, home: String? }>() aside
+const HOME_FRESH = 600000
+const MOST_HOMES = 256
+
+/// The id of a voice: ids have 20 letters and figures, and anything else is a name.
+fn voice_named(to: Access, voice: String): String throws Refusal {
+  if voice.matches(r"^[A-Za-z0-9]{20}$") { return voice }
+  by_name(voice) ?> { Some(id) => { return id }, None => {} }
+  const g = fetch(get(to, "/voices")?, MOST_LIST, MOST_REFUSAL, NAMES_PATIENCE) ?> { Ok(g) => g, Err(e) => throw bad("upstream", "voices fetch failed: ${e.message}") }
+  const j = good_json(g, MOST_LIST, to.key)?
+  const all = j.read<{ voices: { voice_id: String, name: String?, .. }[]?, .. }>() ?> { Some(v) => v.voices.or([]), None => throw bad("bad_response", "the list of voices is none") }
+  KnownVoices.set("", all.map(v => ({ name: v.name.or(""), id: v.voice_id })))
+  return by_name(voice) ?> { Some(id) => id, None => throw invalid("no voice named \"${voice}\" on this ElevenLabs account; pass a voice id or a name from GET /v1/voices") }
+}
+/// `George` finds `George - Warm, Captivating` too.
+fn by_name(voice: String): String? {
+  const want = voice.trim().lower()
+  return KnownVoices.get("").or([]).find(v => v.name.lower() == want || v.name.lower().before(" - ").trim() == want).map(v => v.id)
+}
+/// Whether the voice is itself from the country of `accent`, so that nothing has to be asked for. Unknown is no.
+fn is_from(to: Access, id: String, accent: String): Bool {
+  const known = Homes.get(id).filter(h => uptime() - h.at < HOME_FRESH)
+  const there = known ?> { Some(h) => h.home, None => asked_home(to, id) }
+  return there != None && there == country(accent)
+}
+fn asked_home(to: Access, id: String): String? {
+  const home_ = home_of(to, id) ?> { Ok(h) => h, Err(e) => { log.info("nobody says where the voice is from", { why: e.message }); None } }
+  if Homes.keys().len() >= MOST_HOMES { for k in Homes.keys() { Homes.delete(k) } }
+  Homes.set(id, { at: uptime(), home: home_ })
+  return home_
+}
+fn home_of(to: Access, id: String): String? throws Refusal {
+  const g = fetch(get(to, "/voices/${id.url_encode()}")?, MOST_LIST, MOST_REFUSAL, HOME_PATIENCE) ?> { Ok(g) => g, Err(e) => throw bad("upstream", e.message) }
+  return good_json(g, MOST_LIST, to.key)?.read<WireVoice>().then(home)
+}
+
+fn row(j: Json): ListedVoice? = with_these([], [j]).first()
+test "a cloned voice and a premade one keep what a picker shows" {
+  const cloned: Json = row({
+    voice_id: "Demo0Voice0Id0000001", name: " Mira ", category: "cloned", description: "Calm, for narration", is_owner: true,
+    labels: { gender: "female", language: "pt", accent: null }, preview_url: "https://example.com/mira.mp3",
+    verified_languages: [{ language: "pt", model_id: "eleven_v3", locale: "pt-BR" }, { language: "en", locale: null }, { language: "en" }], settings: null,
+  })?
+  expect cloned == { id: "Demo0Voice0Id0000001", name: "Mira", languages: ["pt-BR", "en", "pt"], gender: "female", description: "Calm, for narration", preview_url: "https://example.com/mira.mp3", own: true, category: "cloned" }
+  const premade = row({ voice_id: "b", category: "premade", labels: { accent: "british", age: "middle_aged", use_case: "narration" }, preview_url: "http://example.com/a.mp3" })?
+  expect premade.name == "b" && premade.description == Some("british, middle aged, narration") && premade.preview_url == None && premade.own == Some(false)
+}
+test "a name is one line that fits a row" {
+  const v = row({ voice_id: "a", name: " Mi\nra\u{0} \u{202e}(calm)\u{feff} ", description: "Two\r\n\tlines" })?
+  expect v.name == "Mi ra (calm)" && v.description == Some("Two lines")
+  const long = row({ voice_id: "b", name: "x".repeat(100000), labels: { accent: 7, language: ["pt"] }, verified_languages: [{ language: null }, { language: "pt" }] })?
+  expect long.name.char_count() == MOST_NAME && long.name.ends_with("x…") && long.languages == ["pt"]
+  expect row({ voice_id: "c", name: "\u{200b}\n", category: "professional" })?.name == "c"
+  expect with_these([], [{ voice_id: "a" }, { name: "no id" }, { voice_id: "a" }, { voice_id: "b" }]).map(v => v.id) == ["a", "b"]
+}
+test "a voice is found by the start of its name" {
+  KnownVoices.set("", [{ name: "George - Warm, Captivating", id: "1" }, { name: "Sarah", id: "2" }])
+  expect by_name(" george ") == Some("1") && by_name("SARAH") == Some("2") && by_name("Warm") == None
+}

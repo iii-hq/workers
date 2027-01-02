@@ -1,0 +1,200 @@
+// All servers together: what the settings say runs, and what an operator does with it.
+
+resource Closed_ = memory<Bool>() aside
+fn entry_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("mcp-client")
+/// The entries as they are written. Nothing stored yet is none.
+fn manual_entries(): Map<String, Json> throws SettingsAway {
+  const v = stored_settings(entry_id())?
+  return v.get("value").then(x => x.get("mcpServers")).then(m => fields(m)).or(map())
+}
+
+fn reload_servers() throws SettingsAway {
+  using t = turn("writer") then t.give()
+  if !is_managing() { apply_entries(manual_entries()?, []); return }
+  snapshot() ?> {
+    Ok(s) => run_snapshot(s)
+    Err(_) => {
+      // Who owns the managed ones is not known now, so those stay as they are.
+      let raw = manual_entries()?.filter((name, _) => !covers(name))
+      let managed: String[] = []
+      for s in Servers.list() { if covers(s.name) { raw.set(s.name, s.raw); if is_managed(s) { managed.push(s.name) } } }
+      apply_entries(raw, managed)
+      throw SettingsAway { why: "managed configuration unavailable" }
+    }
+  }
+}
+resource Retrying = memory<Bool>() aside
+/// With managed entries a reload that failed is tried again, as no change would tell.
+fn reload_after_change() throws SettingsAway {
+  reload_servers() ?> {
+    Ok(_) => {}
+    Err(e) => { if is_managing() && Retrying.get("") == None { Retrying.set("", true); retry_reload() with { wait: false } }; throw e }
+  }
+}
+fn retry_reload() {
+  using _r = 0 then Retrying.delete("")
+  let wait = 1000
+  while Closed_.get("") == None {
+    pause(wait)
+    reload_servers() ?> { Ok(_) => { return }, Err(_) => {} }
+    wait = min(wait * 2, 30000)
+  }
+}
+
+fn storage_key(name: String, managed: String[]): String = if managed.contains(name) { "-${name}" } else { name }
+fn is_as_it_was(s: Server, raw: Map<String, Json>, managed: String[]): Bool = s.key == storage_key(s.name, managed) && raw.get(s.name) == Some(s.raw)
+fn session_turns(raw: Map<String, Json>, managed: String[]): Turn[] {
+  const changed = Servers.list().filter(s => !is_as_it_was(s, raw, managed)).map(s => s.name).concat(raw.keys().filter(n => Servers.get(n) == None)).sorted()
+  let all: Turn[] = []
+  for n in changed { all.push(turn("session ${n}")) }
+  return all
+}
+fn give_all(all: Turn[]) { for t in all { t.give() } }
+/// Starts, restarts and removes what is not as it was.
+fn apply_entries(raw: Map<String, Json>, managed: String[]) {
+  using sessions = session_turns(raw, managed) then give_all(sessions)
+  using t = turn("servers") then t.give()
+  if Closed_.get("") != None { return }
+  for s in Servers.list() { if !raw.has(s.name) || s.key != storage_key(s.name, managed) { remove_server(s) } }
+  for e in raw.entries() {
+    const key = storage_key(e.key, managed)
+    if Servers.get(e.key).map(s => s.raw == e.value).or(false) { continue }
+    promote(key, fingerprint(e.value))
+    if Servers.get(e.key) != None { drop_login(e.key); restart(e.key, Some(e.value)) } else { add_server(e.key, e.value, key) }
+  }
+}
+fn remove_server(s: Server) {
+  stop_server(s.name)
+  const k = session_keeper(Servers.get(s.name).or(s))
+  Servers.delete(s.name)
+  Secrets_.delete(s.name)
+  Mints.delete(s.name)
+  emit(s.name, StateOf)
+  drop_login(s.name)
+  if is_managed(s) { return }
+  k ?> { Some(k) => sign_out_of(k) ?> { Ok(_) => {}, Err(e) => log.warn("clearing the sign-in session of removed `${s.name}` failed: ${e.message}") }, None => {} }
+  Pending.delete(s.key)
+  forget_approval(s.key) ?> { Ok(_) => {}, Err(e) => log.warn("forgetting the approval of removed `${s.name}` failed: ${e.message}") }
+}
+/// An entry that was approved before it was saved.
+fn promote(key: String, print_: String) {
+  if Pending.get(key) != Some(print_) { return }
+  Pending.delete(key)
+  approve_it(key, print_) ?> { Ok(_) => {}, Err(e) => log.warn("saving the approval of `${key}` failed, it stays unapproved: ${e.message}") }
+}
+
+enum Unable { Unable "invocation_failed" { why: String } says "handler error: ${why}" }
+fn approve(name: String, given: String?) throws Unable {
+  using t = turn("servers") then t.give()
+  if !valid_name(name) { throw Unable { why: "invalid server name" } }
+  const loaded = Servers.get(name)
+  const key = loaded.map(s => s.key).or(name)
+  const current = loaded.map(s => s.checked.fingerprint)
+  if given.map(fp => !is_fingerprint(fp)).or(false) { throw Unable { why: "`fingerprint` must be 64 lower-case hex characters" } }
+  const print_ = given ?> { Some(fp) => fp, None => current ?> { Some(c) => c, None => throw Unable { why: "no MCP server named `${key}` is configured" } } }
+  // What runs stays approved until the other entry is saved.
+  if current.map(c => c != print_ && is_approved(key, c)).or(false) { Pending.set(key, print_); return }
+  approve_it(key, print_) ?> { Ok(_) => {}, Err(e) => throw Unable { why: e.message } }
+  if current == Some(print_) && Servers.get(name).map(s => s.status.state == Unapproved).or(false) { restart(name, None) }
+}
+fn reconnect(name: String): State throws Unable {
+  using t = turn("servers") then t.give()
+  const s = Servers.get(name) ?> { Some(s) => s, None => throw Unable { why: "no MCP server named `${name}` is configured" } }
+  if s.status.state == Disabled || s.status.state == Unapproved || s.checked.entry == None { return s.status.state }
+  restart(name, None)
+  return state_now(name)
+}
+fn state_now(name: String): State = Servers.get(name).map(s => s.status.state).or(Unavailable)
+fn sign_out(name: String): State throws Unable {
+  using t = turn("servers") then t.give()
+  const s = Servers.get(name) ?> { Some(s) => s, None => throw Unable { why: "no server named `${name}`" } }
+  const k = session_keeper(s) ?> { Some(k) => k, None => throw Unable { why: "`${name}` does not use sign-in" } }
+  drop_login(name)
+  halt(name)
+  const trouble = sign_out_of(k) ?> { Ok(_) => None, Err(e) => Some(e.message) }
+  Servers.get(name) ?> { Some(s) if s.status.state != Disabled && s.status.state != Unapproved => needs_login(name, s.run), _ => {} }
+  emit(name, LoginOf)
+  trouble ?> { Some(why) => throw Unable { why }, None => {} }
+  return state_now(name)
+}
+fn secret_changed(change: SecretChange) {
+  using t = turn("servers") then t.give()
+  if is_about(change, [APPROVALS_REF]) {
+    if approvals_changed() {
+      for s in Servers.list() { drop_login(s.name) }
+      for s in Servers.list() { unapprove(s.name) }
+    }
+    return
+  }
+  for s in Servers.list() {
+    const e = s.checked.entry ?> { Some(e) => e, None => continue }
+    if s.status.state == Disabled || s.status.state == Unapproved || !is_about(change, refs_of(e)) { continue }
+    const same = s.status.state == Ready && (resolve_all(refs_of(e)) ?> { Ok(r) => secrets_in(r) == hidden_of(s.name).resolved, Err(_) => false })
+    if !same { restart(s.name, None) }
+  }
+}
+
+// ── what the page shows
+
+type ToolView = { name: String, function_id: String, registered: Bool, annotations: Json }
+type ResourceView = { name: String, function_id: String, registered: Bool }
+type LoginView = { pending: Bool, expires_at: Int }
+type ProcessView = { pid: Int??, started_at: Int??, restarts: Int, restart_budget: Int, next_restart_at: Int??, last_exit: ExitInfo?? }
+type ServerView = {
+  manual: Bool, name: String, transport: String, target: String, auth: String, state: State, stage: Stage??, since: Int, error: ServerError??, approved: Bool, fingerprint: String
+  protocol_version: String??, server_info: ServerInfo??, tools_listed: Bool, tools: ToolView[], skipped: Skipped[], has_instructions: Bool, capabilities: { resources: Bool, prompts: Bool }
+  resource_functions: ResourceView[], prompts: PromptView[], list_errors: { prompts: String??, templates: String?? }, login: LoginView??, process: ProcessView??
+}
+type Shown = { transport: String, target: String, auth: String }
+fn shown(s: Server): Shown = s.checked.entry ?> {
+  Some(e) => { transport: if is_program(e) { "stdio" } else { "http" }, target: target_of(e), auth: if s.challenge != None { "oauth" } else { auth_kind(e) } }
+  None => { transport: if s.raw.get("command") != None { "stdio" } else { "http" }, target: text_at(s.raw, "url").map(u => bare_target(u)).or(text_at(s.raw, "command").or("")), auth: "none" }
+}
+/// An address that was refused is shown without what may be secret in it.
+fn bare_target(url: String): String = web_of(url) ?> {
+  Some(u) => if !u.user && u.query == None && u.fragment == None { url } else { web_text(Web { ..u, user: false, query: None, fragment: None }) }
+  None => ""
+}
+fn view_of_server(s: Server, there: Map<String, Bool>): ServerView {
+  const what = shown(s)
+  const i = s.info
+  return {
+    manual: !is_managed(s), name: s.name, transport: what.transport, target: what.target, auth: what.auth, state: s.status.state, stage: Some(s.status.stage), since: s.status.since, error: Some(s.status.error),
+    approved: is_approved(s.key, s.checked.fingerprint), fingerprint: s.checked.fingerprint, protocol_version: Some(i.protocol), server_info: Some(i.server), tools_listed: i.listed,
+    tools: i.tools.map(t => ToolView { name: t.name, function_id: "mcp::${s.name}::${t.name}", registered: there.has("mcp::${s.name}::${t.name}"), annotations: t.annotations.or(null) }),
+    skipped: i.skipped.concat(i.prompts_skipped), has_instructions: i.instructions != None, capabilities: { resources: i.resources, prompts: i.prompts_too },
+    resource_functions: ["list", "read", "templates"].filter(w => Registered.get(resource_id(s.name, w)) != None).map(w => ResourceView { name: w, function_id: resource_id(s.name, w), registered: there.has(resource_id(s.name, w)) }),
+    prompts: i.prompts.map(p => PromptView { ..p, registered: there.has(p.function_id) }),
+    list_errors: { prompts: Some(i.no_prompts), templates: Some(i.no_templates) },
+    login: Some(login_until(s.name).map(at => LoginView { pending: true, expires_at: at })),
+    process: Some(if is_stdio(s) { Some(process_of(s.facts)) } else { None }),
+  }
+}
+fn process_of(f: Facts): ProcessView = {
+  pid: Some(f.pid), started_at: Some(f.started_at), restarts: min(f.failed.len(), STARTS), restart_budget: STARTS, next_restart_at: Some(f.next_restart_at), last_exit: Some(f.last_exit),
+}
+fn functions_there(): Map<String, Bool> {
+  const list = call("engine::functions::list", {}) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => { log.warn("engine::functions::list failed; no function shows as registered", { error: call_words(e.code, e.message) }); return map() } }
+  let out: Map<String, Bool> = map()
+  for f in list.get("functions").or([]).items() { text_at(f, "function_id").filter(id => id.starts_with("mcp::")) ?> { Some(id) => out.set(id, true), None => {} } }
+  return out
+}
+
+/// Every configured MCP server: its state, the step it is at or stopped at, its error and the functions it registered. Never returns a token.
+export fn servers_list as "servers::list"(): { stdio_enabled: Bool, callback_url: String, servers: ServerView[] } metadata { internal: true } {
+  const there = functions_there()
+  const callback_url = redirect_uri()
+  return { stdio_enabled: stdio_allowed(), callback_url, servers: Servers.list().sorted_by(s => s.name).map(s => view_of_server(s, there)) }
+}
+type Validation = { ok: Bool, errors: Issue[], warnings: Issue[], fingerprint: String, effects: Effects }
+/// Check a candidate mcpServers map without changing anything: errors and warnings per server, the fingerprint an approval would cover, and what approving would run or send.
+export fn config_validate as "config::validate"(mcpServers: Map<String, Json>, ..): { servers: Map<String, Validation> } metadata { internal: true } {
+  const stdio = stdio_allowed()
+  let servers: Map<String, Validation> = map()
+  for e in mcpServers.entries() { servers.set(e.key, validation(e.key, e.value, stdio)) }
+  return { servers }
+}
+fn validation(name: String, raw: Json, stdio: Bool): Validation {
+  const c = check_entry(name, raw, stdio)
+  return { ok: c.errors.is_empty(), errors: c.errors, warnings: c.warnings, fingerprint: c.fingerprint, effects: c.effects }
+}

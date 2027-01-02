@@ -1,0 +1,189 @@
+// Which entries of a session a pass reads: those after the cursor, up to the end of the turn. A part that could not be read whole never
+// reaches a model.
+
+/// What ends a pass. The queue hands the job out again.
+enum PassStop { Stop "invocation_failed" { why: String } says "${why}" }
+
+const CURSOR_SCOPE = "memory_cursor"
+const MAX_PAGES = 10000
+/// None: nothing was read of it yet, or there is no state worker. Any other failure is one, or old turns would be read into the bank
+/// of this one.
+fn cursor_of(session: String): String? throws PassStop | Bound {
+  const reply: Json = call("state::get", { scope: CURSOR_SCOPE, key: session }) with { timeout: 5000 } ?> {
+    Ok(v) => v
+    Err(e) => {
+      if e.code == "function_not_found" || e.code == "NOT_FOUND" { return None }
+      throw Stop { why: "state::get: ${words_of(e.code, e.message)}" }
+    }
+  }
+  value_bytes(reply, SOURCE_BYTES)
+  // Older engines put the value into an envelope.
+  const value = reply.get("value").or(reply)
+  if value == null { return None }
+  const id = text_field(Some(value), "last_entry_id").filter(i => bounded(i))
+  return if id.is_some() { id } else { throw Stop { why: "state::get: malformed extraction cursor" } }
+}
+fn set_cursor(session: String, entry: String) throws PassStop {
+  if !bounded(session) || !bounded(entry) { throw Stop { why: "extraction cursor identifier byte bound" } }
+  call("state::set", { scope: CURSOR_SCOPE, key: session, value: { last_entry_id: entry } }) with { timeout: 5000 } ?> {
+    Ok(_) => {}
+    Err(e) => throw Stop { why: "state::set: cursor confirmation failed: ${words_of(e.code, e.message)}" }
+  }
+}
+fn delete_cursor(session: String) {
+  if bounded(session) { call("state::delete", { scope: CURSOR_SCOPE, key: session }) with { timeout: 5000 } ?> { Ok(_) => {}, Err(_) => {} } }
+}
+
+/// Another try may go well. That a function is not there is what a mesh without that worker says each time.
+fn is_transient(code: String): Bool = ["TIMEOUT", "engine_lost", "invocation_error"].contains(code)
+/// A code of session-manager, as such or in the message that its worker sends, and never somewhere in a text.
+fn is_session_code(code: String, message: String, wanted: String): Bool =
+  code == wanted || (code == "invocation_failed" && (message.starts_with("${wanted}: ") || message.starts_with("handler error: ${wanted}: ")))
+
+type PageAsked = { session_id: String, limit: Int, roles: String[], include_image_data: Bool, cursor: String?, after_entry_id: String? }
+fn page_asked(session: String, cursor: String?, after: String?): PageAsked =
+  { session_id: session, limit: 100, roles: ["user", "assistant"], include_image_data: false, cursor, after_entry_id: if cursor.is_some() { None } else { after } }
+
+type Span = { entries: SourceEntry[], until_seen: Bool, items: Json[] }
+/// `since`: the last entry that was read. `until`: the end of the turn. `window`: how much of a session is read that has no cursor.
+fn fetch_span(session: String, since: String?, until: String?, window: Int): Span throws PassStop | Bound {
+  for id in [Some(session), since, until].compact() { if !bounded(id) { throw Stop { why: "extraction source identifier byte bound" } } }
+  const from = since ?> { Some(s) => s, None => { return fetch_from_root(session, since, until, window) } }
+  const to = until ?> { Some(u) => u, None => { return fetch_from_root(session, since, until, window) } }
+  const part = fetch_after(session, from, to)
+  return part ?> { Some(s) => s, None => fetch_from_root(session, since, until, window) }
+}
+fn incomplete(why: String): PassStop = Stop { why: "session::messages: incomplete delta Failed(${why})" }
+/// What came after an entry. None: its place on the path has to be looked for from the beginning.
+fn fetch_after(session: String, since: String, until: String): Span? throws PassStop | Bound {
+  if since == until { return Some({ entries: [], until_seen: true, items: [] }) }
+  let cursors: Set<String> = set()
+  let ids: Set<String> = set()
+  let items: Json[] = []
+  let cursor: String? = None
+  for page in 0..MAX_PAGES {
+    const reply: Json = call("session::messages", page_asked(session, cursor, Some(since))) with { timeout: 10000 } ?> {
+      Ok(v) => v
+      Err(e) => {
+        if is_session_code(e.code, e.message, "session/invalid_cursor") { return None }
+        throw incomplete(if is_transient(e.code) { "Fetch(Transient)" } else { "Fetch(Other)" })
+      }
+    }
+    check_page(reply)
+    const p = page_in(reply) ?> { Some(x) => x, None => throw incomplete("MalformedPage") }
+    if p.items.len() > 100 { throw incomplete("PageTooLarge") }
+    p.next ?> {
+      Some(n) => {
+        if cursors.has(n) { throw incomplete("RepeatedCursor") }
+        cursors.add(n)
+        if p.items.is_empty() { throw incomplete("NoProgress") }
+      }
+      None => {}
+    }
+    for item in p.items {
+      if !is_envelope(item) { throw incomplete("MalformedPage") }
+      const id = id_of(item)
+      if id == since { throw incomplete("AnchorInDelta") }
+      if ids.has(id) { throw incomplete("RepeatedEntry") }
+      ids.add(id)
+    }
+    const cut = p.items.find_index(i => id_of(i) == until)
+    items = items.concat(p.items.take(cut.map(i => i + 1).or(p.items.len())))
+    if cut.is_some() { return Some({ entries: entries_from(items, "session::messages: invalid envelope"), until_seen: true, items }) }
+    cursor = p.next
+    if cursor.is_none() { return None }
+  }
+  throw incomplete("PageLimit")
+}
+type PageIn = { items: Json[], next: String? }
+fn page_in(reply: Json): PageIn? {
+  const items = reply.get("messages").filter(m => is_list(m))?
+  const next = reply.get("next_cursor").filter(n => n != null)
+  if next.is_some() && next.then(n => n.string()).filter(n => n != "").is_none() { return None }
+  return Some({ items: items.items(), next: next.then(n => n.string()) })
+}
+fn id_of(item: Json): String = item.get("entry_id").then(i => i.string()).or("")
+fn is_envelope(item: Json): Bool {
+  const m = item.get("message").or(null)
+  const role = m.get("role").then(r => r.string()).or("")
+  return id_of(item) != "" && (role == "user" || role == "assistant") && m.get("content").map(c => is_list(c)).or(false) && item.get("custom").map(c => c == null).or(true)
+}
+fn entries_from(items: Json[], why: String): SourceEntry[] throws PassStop {
+  const entries = items.map(i => entry_from(i)).compact()
+  if entries.len() != items.len() { throw Stop { why } }
+  return entries
+}
+
+/// A walk from the beginning. `stale`: the cursor lies behind the end of the turn, so that an earlier pass read it.
+type Walk = { entries: SourceEntry[], since_seen: Bool, until_seen: Bool, stale: Bool }
+/// Nothing but what the pass can still read is held: what follows the cursor, or else the window.
+fn walk_on(mut w: Walk, page: SourceEntry[], since: String?, until: String?, window: Int) {
+  for e in page {
+    if w.until_seen { w.stale = w.stale || since == Some(e.id); continue }
+    w.until_seen = until == Some(e.id)
+    w.entries.push(e)
+  }
+  const at = w.entries.find_index(e => since == Some(e.id))
+  at ?> { Some(i) => { w.since_seen = true; w.entries = w.entries.skip(i + 1); return }, None => {} }
+  if since.is_none() || !w.since_seen { w.entries = keep_window(w.entries, window) }
+}
+/// Without the cursor on the path it reads the window and never the whole session. Also once `until` was found it goes on to the end,
+/// as only the whole path says what came first.
+fn fetch_from_root(session: String, since: String?, until: String?, window: Int): Span throws PassStop | Bound {
+  let w: Walk = { entries: [], since_seen: false, until_seen: false, stale: false }
+  let items: Json[] = []
+  let cursor: String? = None
+  let cursors: Set<String> = set()
+  let path: String[] = []
+  let ids: Set<String> = set()
+  for page in 0..MAX_PAGES {
+    const reply: Json = call("session::messages", page_asked(session, cursor, None)) with { timeout: 10000 } ?> { Ok(v) => v, Err(e) => throw Stop { why: "session::messages: ${words_of(e.code, e.message)}" } }
+    check_page(reply)
+    const p = page_in(reply) ?> { Some(x) => x, None => throw Stop { why: "session::messages: malformed root page" } }
+    if p.next.map(n => p.items.is_empty() || cursors.has(n)).or(false) { throw Stop { why: "session::messages: repeated root cursor or no progress" } }
+    p.next ?> { Some(n) => cursors.add(n), None => {} }
+    for item in p.items {
+      if !is_envelope(item) { throw Stop { why: "session::messages: malformed root envelope" } }
+      if ids.has(id_of(item)) { throw Stop { why: "session::messages: repeated root entry" } }
+      ids.add(id_of(item))
+      path.push(id_of(item))
+    }
+    walk_on(mut w, entries_from(p.items, "session::messages: malformed root message"), since, until, window)
+    const kept = w.entries.map(e => e.id).set()
+    items = items.concat(p.items).filter(i => kept.has(id_of(i)))
+    cursor = p.next
+    if cursor.is_none() { return end_of_walk(w, items, path, since, until) }
+  }
+  throw Stop { why: "session::messages: root page limit; boundary pending" }
+}
+fn end_of_walk(w: Walk, items: Json[], path: String[], since: String?, until: String?): Span throws PassStop {
+  const nothing: Span = { entries: [], until_seen: true, items: [] }
+  const end = until ?> { Some(u) => path.index_of(u), None => { return { entries: w.entries, until_seen: w.until_seen, items } } }
+  const at = end ?> { Some(i) => i, None => throw Stop { why: "session::messages: boundary pending BoundaryMissing" } }
+  const from = since.then(s => path.index_of(s))
+  return if w.stale || from.map(f => at <= f).or(false) { nothing } else { { entries: w.entries, until_seen: w.until_seen, items } }
+}
+
+/// Where a turn ended and the bank that the hook noted on it. It is the newest entry that the turn wrote, as the next one may have begun.
+type TurnEnd = { entry: String?, scope: Scope? }
+fn end_of_turn(session: String, turn_id: String): TurnEnd {
+  const reply = if bounded(turn_id) { messages_tail(session) } else { None }
+  const r = reply ?> { Some(x) => x, None => { return { entry: None, scope: None } } }
+  const last = r.get("messages").or(null).items().reverse().find(i => origin_text(i, "turn_id") == Some(turn_id) && ["user", "assistant"].contains(role_of(i)))
+  return { entry: last.then(i => i.get("entry_id")).then(i => i.string()), scope: stamped_bank(r, turn_id) }
+}
+fn origin_text(item: Json, key: String): String? = item.get("origin").then(o => o.get(key)).then(t => t.string())
+fn role_of(item: Json): String = item.get("message").then(m => m.get("role")).then(r => r.string()).or("")
+
+test "a walk from the beginning" {
+  const page = ["1", "2", "3", "4"].map(i => said(i, "user", "text ${i}"))
+  let w: Walk = { entries: [], since_seen: false, until_seen: false, stale: false }
+  walk_on(mut w, page, Some("1"), Some("3"), 9)
+  expect w.entries.map(e => e.id) == ["2", "3"] && w.until_seen && !w.stale
+  expect end_of_walk(w, [], ["1", "2", "3", "4"], Some("1"), Some("3")).entries.len() == 2
+  expect end_of_walk(w, [], ["1", "2", "3", "4"], Some("4"), Some("3")).entries == []
+  expect end_of_walk(w, [], ["1"], None, Some("3")) throws Stop
+}
+test "what is a session's code" {
+  expect is_session_code("invocation_failed", "handler error: session/not_found: x", "session/not_found") && !is_session_code("x", "session/not_found: x", "session/not_found")
+}

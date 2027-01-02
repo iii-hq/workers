@@ -1,0 +1,231 @@
+// The functions for objects.
+
+/// A count, a size or a time: never less than nothing.
+type Natural = Int where it >= 0
+/// A write that succeeds only when the key holds no object.
+enum IfNoneMatch { Any "*" }
+enum HttpMethod { Get "GET", Put "PUT" }
+const EXPIRY_LEAST = 30
+const EXPIRY_MOST = 86400
+const LIST_MOST = 1000
+const DELETE_MOST = 1000
+
+/// Upload a small object inline as base64 (10 MiB hard limit). This buffers and inflates the payload; use presignPost or a presignUrl PUT for files and large objects. The answer's `uri` (iii://storage/<bucket>/<key>) is the object's reference: show the person the `uri`; presign only for a browser outside iii. `if_none_match: "*"` writes only if the key is free (else OBJECT_EXISTS).
+export fn put_object as "putObject"(
+  bucket: String,
+  key: String,
+  /// Base64-encoded small body (10 MiB decoded hard limit). The legacy field name `body` is accepted as an alias for backward compatibility.
+  body_base64: String also "body",
+  content_type: String?,
+  cache_control: String?,
+  metadata: Map<String, String> = map(),
+  /// `"*"`: write only when the key holds no object (`OBJECT_EXISTS` otherwise, and nothing is written).
+  if_none_match: IfNoneMatch?,
+  ..
+): {
+  etag: String,
+  size: Int,
+  version_id: Json,
+  /// `iii://storage/<bucket>/<key>`: show the person this, not a presigned URL. Absent for a key no reference can name (an empty, `.` or `..` segment, or a control character).
+  uri: String?,
+} throws StorageError {
+  check_key(key)
+  const b = writable_of(bucket)
+  const size = decoded_len(body_base64)
+  if size > INLINE_CAP { throw body_too_large(size, INLINE_CAP) }
+  const body = bytes_in(body_base64)
+  const w = put(b, { key, body, content_type: content_type.or(OCTETS), cache_control, metadata, if_none_match: if_none_match != None }) ?> {
+    Ok(w) => w
+    Err(Trouble { fault: TooLarge { size: n, cap } }) => throw body_too_large(n, cap)
+    Err(Trouble { fault }) => throw for_caller(fault, provider_of(b), bucket, key)
+  }
+  return { etag: w.etag, size: w.size, version_id: or_null(w.version_id), uri: object_uri(bucket, key) }
+}
+
+/// Download a small object, or a byte range of any object (offset, length), inline as base64. At most 10 MiB per call; use a presignUrl GET for files when the client can reach the provider, ranged reads when it cannot. The answer's `uri` (iii://storage/<bucket>/<key>) is the object's reference to show the person.
+export fn get_object as "getObject"(
+  bucket: String,
+  key: String,
+  version_id: String?,
+  /// First byte to return. Default 0. Past the end of the object → `INVALID_RANGE`; equal to its size → an empty body.
+  offset: Natural?,
+  /// How many bytes to return at most (clamped to the end of the object). Default: to the end.
+  length: Natural?,
+  ..
+): {
+  body_base64: String,
+  content_type: String,
+  etag: String,
+  last_modified: String,
+  /// The object's total size.
+  size: Int,
+  /// Where the returned bytes start in the object.
+  offset: Int,
+  /// How many bytes were returned.
+  length: Int,
+  /// `iii://storage/<bucket>/<key>`: show the person this, not a presigned URL. Absent for a key no reference can name (an empty, `.` or `..` segment, or a control character).
+  uri: String?,
+} throws StorageError execution { idempotent } {
+  check_key(key)
+  const range = if offset == None && length == None { None } else { Some(ByteRange { offset: offset.or(0), length }) }
+  const b = backend_of(bucket)
+  const r = read_object(b, { key, version_id, cap: Some(INLINE_CAP), range }) ?> { Ok(r) => r, Err(Trouble { fault }) => throw for_caller(fault, provider_of(b), bucket, key) }
+  return { body_base64: r.body.base64(), content_type: r.content_type, etag: r.etag, last_modified: r.last_modified, size: r.size, offset: r.offset, length: r.body.len(), uri: object_uri(bucket, key) }
+}
+
+/// Fetch object metadata (size, ETag, content-type, last-modified) and its `uri` (iii://storage/<bucket>/<key>, the reference to show the person) without downloading the body.
+export fn head_object as "headObject"(bucket: String, key: String, version_id: String?, checksum_mode: Bool = false, ..): {
+  metadata: Map<String, String>?,
+  checksum_sha256: String?,
+  checksum_type: String?,
+  content_type: String,
+  etag: String,
+  last_modified: String,
+  size: Int,
+  /// `iii://storage/<bucket>/<key>`: show the person this, not a presigned URL. Absent for a key no reference can name (an empty, `.` or `..` segment, or a control character).
+  uri: String?,
+} throws StorageError execution { idempotent } {
+  check_key(key)
+  const b = backend_of(bucket)
+  const h = head(b, { key, version_id, checksum_mode }) ?> { Ok(h) => h, Err(Trouble { fault }) => throw for_caller(fault, provider_of(b), bucket, key) }
+  return { metadata: h.metadata, checksum_sha256: h.checksum_sha256, checksum_type: h.checksum_type, content_type: h.content_type, etag: h.etag, last_modified: h.last_modified, size: h.size, uri: object_uri(bucket, key) }
+}
+
+type ObjectSummary = {
+  key: String,
+  etag: String,
+  size: Int,
+  last_modified: String,
+  content_type: Json,
+  /// `iii://storage/<bucket>/<key>`: show the person this, not a presigned URL. Absent for a key no reference can name (an empty, `.` or `..` segment, or a control character).
+  uri: String?,
+}
+fn or_null(s: String?): Json = s ?> { Some(v) => v, None => null }
+
+/// List objects and common prefixes in a bucket with provider-native pagination. Each object has `uri` (iii://storage/<bucket>/<key>), its reference in the iii apps: show the person the `uri`; presign only for a browser outside iii.
+export fn list_objects as "listObjects"(
+  bucket: String,
+  prefix: String = "",
+  /// Directory separator. Use `/` for the bucket/folder explorer; omit it for a flat recursive listing.
+  delimiter: String?,
+  cursor: String?,
+  limit: Natural = 250,
+  ..
+): { objects: ObjectSummary[], common_prefixes: String[], next_cursor: Json } throws StorageError execution { idempotent } {
+  if limit == 0 || limit > LIST_MOST { throw config_error("limit must be between 1 and ${LIST_MOST}") }
+  if delimiter == Some("") { throw config_error("delimiter must not be empty") }
+  const b = backend_of(bucket)
+  const l = list(b, { prefix, delimiter, cursor, limit }) ?> { Ok(l) => l, Err(Trouble { fault }) => throw for_caller(fault, provider_of(b), bucket, "") }
+  const objects = l.objects.filter(o => !is_reserved(o.key)).map(o => ObjectSummary { key: o.key, etag: o.etag, size: o.size, last_modified: o.last_modified, content_type: or_null(o.content_type), uri: object_uri(bucket, o.key) })
+  return { objects, common_prefixes: l.common_prefixes.filter(p => !is_reserved(p)), next_cursor: or_null(l.next_cursor) }
+}
+
+/// Delete an object. No-op when the object does not exist.
+export fn delete_object as "deleteObject"(bucket: String, key: String, version_id: String?, ..): { deleted: Bool } throws StorageError {
+  check_key(key)
+  const b = writable_of(bucket)
+  return remove(b, key, version_id) ?> { Ok(was) => { deleted: was }, Err(Trouble { fault }) => throw for_caller(fault, provider_of(b), bucket, key) }
+}
+
+type NotDeleted = {
+  key: String,
+  /// The error code a single `storage::deleteObject` would fail with (`INVALID_KEY`, `PROVIDER_AUTH_FAILED`, `PROVIDER_ERROR`, …).
+  code: String,
+  message: String,
+}
+fn not_deleted(key: String, body: Json, more_: String = ""): NotDeleted { const t = told(body); return { key, code: t.code, message: "${t.message}${more_}" } }
+
+/// Delete up to 1,000 different keys of one bucket in one call. Answers `deleted` (keys now absent) and `errors` (per key: key, code, message).
+export fn delete_objects as "deleteObjects"(
+  bucket: String,
+  /// At most 1,000 different keys; a repeated key counts once.
+  keys: String[],
+): {
+  /// Keys that hold no object after the call, removed by it or already absent, in request order.
+  deleted: String[],
+  /// Keys that could not be deleted, in request order.
+  errors: NotDeleted[],
+} throws StorageError {
+  const order = keys.unique()
+  if order.len() > DELETE_MOST { throw config_error("invalid request: `keys`: at most ${DELETE_MOST} different keys per call, got ${order.len()}") }
+  const b = writable_of(bucket)
+  let faults: Map<String, NotDeleted> = map()
+  for key in order { check_key(key) ?> { Ok(_) => {}, Err(Failed { body }) => faults.set(key, not_deleted(key, body)) } }
+  const valid = order.filter(k => faults.get(k) == None)
+  if valid.len() > 0 {
+    remove_many(b, valid) ?> {
+      Ok(all) => { for d in all { d.fault ?> { Some(f) if f != Fault::NotFound => faults.set(d.key, not_deleted(d.key, body_for(f, provider_of(b), bucket, d.key))), _ => {} } } }
+      Err(Trouble { fault }) => { for key in valid { faults.set(key, not_deleted(key, body_for(fault, provider_of(b), bucket, ""), " (the request for these keys failed as a whole; list the prefix to see which are gone)")) } }
+    }
+  }
+  return { deleted: order.filter(k => faults.get(k) == None), errors: order.map(k => faults.get(k)).compact() }
+}
+
+// Signed URLs
+
+fn check_expiry(seconds: Int): Unit throws StorageError { if seconds < EXPIRY_LEAST || seconds > EXPIRY_MOST { throw bad_presign("expires_in_seconds must be in [${EXPIRY_LEAST},${EXPIRY_MOST}]; got ${seconds}") } }
+
+/// Issue a short-lived multipart/form-data POST for direct browser upload. The file never buffers in the engine or worker RPC path.
+export fn presign_post as "presignPost"(
+  bucket: String,
+  key: String,
+  content_type: String,
+  expires_in_seconds: Natural = 600,
+  /// Optional upload cap enforced while the HTTP body is streamed.
+  max_size_bytes: Natural?,
+  ..
+): SignedForm throws StorageError {
+  if key == "" || content_type == "" { throw bad_presign("key and content_type must not be empty") }
+  check_key(key)
+  check_expiry(expires_in_seconds)
+  if max_size_bytes == Some(0) { throw bad_presign("max_size_bytes must be greater than zero") }
+  const b = writable_of(bucket)
+  return sign_form(b, { key, content_type, expires_in_seconds, max_size_bytes }) ?> { Ok(f) => f, Err(Trouble { fault }) => throw for_caller(fault, provider_of(b), bucket, key) }
+}
+
+/// Issue a short-lived URL a browser or program outside iii can hit directly to PUT or GET an object. To show an object to the person, give its `uri` (iii://storage/<bucket>/<key>, from listObjects, headObject, putObject or getObject) instead: it opens in the iii apps and never expires; presign only for a browser outside iii. A PUT answer lists the `headers` the upload must send; `if_none_match: "*"` makes the upload create-only (HTTP 412 on a taken key).
+export fn presign_url as "presignUrl"(
+  bucket: String,
+  key: String,
+  method: HttpMethod,
+  content_type: String?,
+  expires_in_seconds: Natural = 600,
+  /// GET-only: override `Content-Disposition` header on the served response. Rejected with `INVALID_PRESIGN_PARAMS` if set on a PUT presign.
+  response_content_disposition: String?,
+  /// GET-only: override `Content-Type` header on the served response. Rejected with `INVALID_PRESIGN_PARAMS` if set on a PUT presign.
+  response_content_type: String?,
+  /// PUT-only, `"*"`: the upload succeeds only when the key holds no object (HTTP 412 otherwise, nothing written). The answer's `headers` carry the header the provider checks; send them all.
+  if_none_match: IfNoneMatch?,
+  ..
+): {
+  url: String,
+  expires_at: String,
+  /// PUT: the headers the upload must send exactly as given (they are signed into the URL): `Content-Type`, and with `if_none_match` the provider's create-only header. Absent for GET.
+  headers: Map<String, String>?,
+} throws StorageError {
+  check_key(key)
+  check_expiry(expires_in_seconds)
+  const is_put = method == Put
+  if is_put && content_type == None { throw bad_presign("content_type is required for PUT presigns to prevent type smuggling") }
+  if !is_put && if_none_match != None { throw bad_presign("if_none_match is only valid for PUT presigns") }
+  if is_put && (response_content_disposition != None || response_content_type != None) { throw bad_presign("response_content_disposition and response_content_type are only valid for GET presigns") }
+  if response_content_disposition.map(v => has_control(v)).or(false) { throw bad_presign("response_content_disposition must not contain control characters (CR, LF, …)") }
+  if response_content_type.map(v => has_control(v)).or(false) { throw bad_presign("response_content_type must not contain control characters (CR, LF, …)") }
+  const b = if is_put { writable_of(bucket) } else { backend_of(bucket) }
+  const s = sign(b, { key, put: is_put, content_type, if_none_match: if_none_match != None, expires_in_seconds, disposition: response_content_disposition, response_type: response_content_type }) ?> { Ok(s) => s, Err(Trouble { fault }) => throw for_caller(fault, provider_of(b), bucket, key) }
+  return { url: s.url, expires_at: s.expires_at, headers: if s.headers.len() == 0 { None } else { Some(s.headers) } }
+}
+
+test "objects through their functions" {
+  let all: Map<String, Entry> = map()
+  all.set("docs", { provider: "local" })
+  apply({ entries: all, invalid: map() })
+  expect put_object("docs", "a/b.txt", "hello".bytes().base64(), Some("text/plain")).uri == Some("iii://storage/docs/a/b.txt")
+  expect put_object("docs", "a/b.txt", "aGk=", if_none_match: Any) ?> { Ok(_) => false, Err(Failed { body }) => words_of(body, "code") == "OBJECT_EXISTS" }
+  const part = get_object("docs", "a/b.txt", offset: Some(1), length: Some(3))
+  expect part.body_base64 == "ell".bytes().base64() && part.size == 5 && part.length == 3
+  expect get_object("docs", "a/b.txt", offset: Some(6)) ?> { Ok(_) => false, Err(Failed { body }) => words_of(body, "code") == "INVALID_RANGE" }
+  expect list_objects("docs", delimiter: Some("/")).common_prefixes == ["a/"]
+  const gone_ = delete_objects("docs", ["a/b.txt", "none", "a/../x", "none"])
+  expect gone_.deleted == ["a/b.txt", "none"] && gone_.errors.map(e => e.code) == ["INVALID_KEY"]
+}

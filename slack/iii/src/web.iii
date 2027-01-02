@@ -1,0 +1,80 @@
+// The calls to Slack's Web API. The token is read anew for each one, so one that was changed counts at once.
+
+/// Slack reads the arguments of these only from a form: it refuses JSON, or leaves out what it says.
+const AS_FORM = [
+  "conversations.list", "conversations.info", "conversations.history", "conversations.replies", "conversations.members",
+  "users.list", "users.info", "users.lookupByEmail", "users.profile.get", "users.conversations",
+  "files.info", "files.list", "files.getUploadURLExternal", "reactions.get", "reactions.list", "pins.list", "bookmarks.list",
+  "chat.getPermalink", "search.messages", "search.files", "search.all", "team.info", "bots.info", "emoji.list",
+  "usergroups.list", "usergroups.users.list",
+]
+fn form(params: Json): String = params ?> {
+  Object(all) => all.entries().filter(e => e.value != null).map(e => "${e.key.url_encode()}=${(e.value ?> { Text(t) => t, other => other.text() }).url_encode()}").join("&")
+  _ => ""
+}
+
+enum TokenKind { BotToken "bot_token", UserToken "user_token" }
+/// How a call goes: in which workspace, and as whom.
+type Route = { workspace: String?, use_user_token: Bool }
+const AS_BOT = Route { use_user_token: false }
+/// What a call needs. Several calls of one piece of work share one, so that all go to the same place when the settings change
+/// meanwhile.
+type Credentials = { token: String, root: String, within: Int }
+
+fn kind_for(w: Workspace, as_user: Bool): TokenKind = if as_user || !has_bot(w) { UserToken } else { BotToken }
+fn credentials(method: String, route: Route): Credentials throws Failed {
+  const c = settings()
+  return credentials_in(c, method, route.workspace, kind_for(workspace_for(c, method, route.workspace), route.use_user_token))
+}
+fn workspace_for(c: Config, method: String, name: String?): Workspace throws Failed = workspace(c, name) ?> { Ok(w) => w, Err(Failed { why }) => throw Failed { why: "slack ${method}: ${why}" } }
+fn credentials_in(c: Config, method: String, name: String?, kind: TokenKind): Credentials throws Failed {
+  const w = workspace_for(c, method, name)
+  const at = field(w, if kind == BotToken { "bot_token" } else { "user_token" })
+  const said = secret(at, if kind == BotToken { w.bot_token } else { w.user_token }) ?> { Ok(t) => t, Err(Failed { why }) => throw Failed { why: "slack ${method}: ${why}" } }
+  const token = said ?> {
+    Some(t) => t
+    None if kind == BotToken => throw Failed { why: "slack ${method}: ${at} is not configured" }
+    None => throw Failed { why: "slack ${method}: requires a ${at} (xoxp-) in configuration" }
+  }
+  return { token, root: root_of(w), within: c.timeout_ms }
+}
+fn bearer(token: String): Header = { name: "authorization", value: "Bearer ${token}" }
+
+/// Calls a method. What Slack refuses is an error with Slack's own word for it.
+fn slack_with(x: Credentials, method: String, params: Json): Json throws Failed {
+  const as_form = AS_FORM.contains(method)
+  const url = url_of("${x.root}/${method}") ?> { Some(u) => u, None => throw Failed { why: "slack http ${method}: this is no name of a method" } }
+  const r = Request {
+    method: "POST", url,
+    headers: [bearer(x.token), { name: "content-type", value: if as_form { "application/x-www-form-urlencoded" } else { "application/json; charset=utf-8" } }],
+    body: (if as_form { form(params) } else { params.text() }).bytes(),
+  }
+  const a = ask(r, max(x.within, 1000)) ?> { Ok(a) => a, Err(e) => throw Failed { why: "slack http ${method}: ${e.message}" } }
+  const said = a.body.text().then(t => json_of(t)) ?> {
+    Some(j) => j
+    None => throw Failed { why: if is_good(a.head) { "slack json ${method}: the answer is no JSON" } else { "slack ${method} failed: HTTP ${a.head.status}" } }
+  }
+  if !is_ok(said) { throw Failed { why: "slack ${method} failed: ${said.get("error").then(e => e.string()).or("unknown_error")}" } }
+  if !is_good(a.head) { throw Failed { why: "slack ${method} failed: HTTP ${a.head.status}" } }
+  return said
+}
+fn is_ok(answer: Json): Bool = answer.get("ok") == Some(true)
+fn slack_as(route: Route, method: String, params: Json): Json throws Failed = slack_with(credentials(method, route), method, params)
+/// As the bot of the default workspace: how the bridge talks.
+fn as_bot(method: String, params: Json): Json throws Failed = slack_with(credentials_in(settings(), method, None, BotToken), method, params)
+/// The same when nothing depends on it: a failure is only in the log.
+fn try_as_bot(method: String, params: Json) { as_bot(method, params) ?> { Ok(_) => {}, Err(e) => log.debug("a call to slack failed", { method, why: e.message }) } }
+
+/// Whom a token acts as, by Slack's `auth.test`.
+type Identity = { team: String?, team_id: String?, user_id: String?, bot_id: String?, url: String?, enterprise_id: String? }
+fn identity_of(j: Json): Identity {
+  return { team: text_in(j, "team"), team_id: text_in(j, "team_id"), user_id: text_in(j, "user_id"), bot_id: text_in(j, "bot_id"), url: text_in(j, "url"), enterprise_id: text_in(j, "enterprise_id") }
+}
+fn text_in(j: Json, name: String): String? = j.get(name).then(v => v.string())
+/// With the tokens of these settings, and not of later ones.
+fn who_is(c: Config, name: String?, kind: TokenKind): Identity throws Failed = identity_of(slack_with(credentials_in(c, "auth.test", name, kind), "auth.test", {}))
+
+test "what goes in a form" {
+  expect form({ types: "public_channel,private_channel", exclude_archived: true, limit: 200, cursor: null }) == "exclude_archived=true&limit=200&types=public_channel%2Cprivate_channel"
+  expect AS_FORM.contains("conversations.info") && !AS_FORM.contains("chat.postMessage") && !AS_FORM.contains("files.completeUploadExternal")
+}

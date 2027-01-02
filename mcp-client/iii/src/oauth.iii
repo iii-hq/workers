@@ -1,0 +1,493 @@
+// The sign-in of a person at a server: who signs in for it, a client of our own there, the code and the tokens.
+
+const OAUTH_WITHIN = 30000
+const OAUTH_MOST = 1048576
+const OAUTH_REDIRECTS = 10
+const RENEW_BEFORE = 30
+
+enum OauthError {
+  NotSignedIn
+  VaultSilent { why: String } says "OAuth credential store failed: ${why}"
+  /// It is not the one that the server named.
+  WrongIssuer
+  CodeRefused
+  AnswerRefused
+  NoRegistration
+  NoPkce
+  NoMetadata
+  OtherOauth { why: String } says "${why}"
+}
+/// What a person reads when a sign-in fails. Nothing of what the other side said is in it.
+fn login_error_text(code: String, message: String): String = code ?> {
+  "WrongIssuer" => "sign-in refused: the answer did not come from the expected authorization server"
+  "CodeRefused" => "sign-in failed: the authorization server refused the code"
+  "AnswerRefused" => "sign-in failed: the authorization response was not accepted"
+  "NoRegistration" => "sign-in could not start: client registration failed; set auth.client_id for this server"
+  "NoPkce" => "sign-in could not start: the authorization server does not support PKCE S256"
+  "NoMetadata" => "sign-in could not start: the server's OAuth metadata could not be read"
+  "VaultSilent" => if message.ends_with(SCOPE_REFUSED) { "sign-in refused: the provider granted more scopes than the entry permits" } else { "the sign-in session could not be saved: the secrets worker did not answer" }
+  _ => "sign-in failed"
+}
+
+/// What an authorization server says about itself.
+type Grounds = {
+  issuer: String?, authorize: String, token: String, register: String?, scopes: String[]?, responses: String[]?, challenges: String[]?
+  by_document: Bool, names_itself: Bool, by_post: Bool
+}
+/// One sign-in, with all that its requests need. `asked`: the scopes of the first challenge. `of_resource`: those that the
+/// server's own document names.
+type Signer = {
+  id: String, base: Web, base_text: String, keeper: Keeper, grounds: Grounds?, resource: String?
+  asked: String[]?, of_resource: String[], challenged: String[], client_id: String, secret: String?, redirect: String, limit: String[]?, granted: String[]
+}
+resource Signers = memory<Signer>() aside
+fn new_signer(url: String, k: Keeper): Signer throws OauthError {
+  const base = web_of(url) ?> { Some(u) => u, None => throw NoMetadata }
+  return {
+    id: uuid(), base, base_text: web_text(base), keeper: k, grounds: None, resource: None, asked: None, of_resource: [], challenged: [], client_id: "", secret: None,
+    redirect: web_text(base), limit: None, granted: []
+  }
+}
+
+// ── where it may go
+
+fn is_local_name(u: Web): Bool { const h = bare_name(u); return h == "localhost" || h.ends_with(".localhost") }
+fn bare_name(u: Web): String = if u.host.ends_with(".") { u.host.slice(0, u.host.len() - 1) } else { u.host }
+fn is_loop(u: Web): Bool = is_local_name(u) || reach_of(u.host) == Some(Here)
+/// What a document names may be on this machine or in this network only if the server is on this machine too.
+fn may_name(base: Web, u: Web, nearby: Bool): Bool {
+  if u.scheme != "https" && u.scheme != "http" { return false }
+  return reach_of(u.host) ?> {
+    Some(Everybody) => true
+    Some(Nearby) => nearby
+    Some(Here) => is_loop(base)
+    Some(Nobody) => false
+    None => if is_local_name(u) { is_loop(base) } else { !["metadata", "metadata.google.internal", "metadata.azure.internal"].contains(bare_name(u)) }
+  }
+}
+fn reaches(base: Web, to: Web): Reach[]? {
+  if reach_of(to.host) != None && to.host == base.host { return None }
+  const own = if is_loop(base) { [Here, Nearby] } else { reach_of(base.host).filter(r => r == Nearby) ?> { Some(r) => [r], None => [] } }
+  return Some([Everybody].concat(own))
+}
+type Page = { status: Int, headers: Header[], body: String }
+fn oauth_ask(base: Web, method: String, to: Web, headers: Header[], body: String): Page throws FetchError {
+  const until = uptime() + OAUTH_WITHIN
+  const r = fetch({ method, url: to, headers, body, of: "", only: reaches(base, to) }, until)
+  const head = r.headers
+  return { status: r.status, headers: head, body: readable(all_of(r, "", OAUTH_MOST, false, until)) }
+}
+/// A document about the server. One that can not be had now is not the same as none.
+fn look_up(base: Web, first: Web): Page throws OauthError {
+  let at = first
+  for _ in 0..OAUTH_REDIRECTS {
+    const p = oauth_ask(base, "GET", at, [{ name: "mcp-protocol-version", value: "2024-11-05" }], "") ?> { Ok(p) => p, Err(_) => throw NoMetadata }
+    if p.status >= 500 || p.status == 408 || p.status == 425 || p.status == 429 { throw NoMetadata }
+    const to = if p.status >= 300 && p.status < 400 { header_in(p.headers, "location") } else { None }
+    const next = to ?> { Some(l) => joined_url(at, l), None => { return p } }
+    at = next.filter(u => same_origin(u, at)) ?> { Some(u) => u, None => throw NoMetadata }
+  }
+  throw NoMetadata
+}
+
+// ── what the server says when it refuses
+
+type Challenge = { document: Web?, scope: String? }
+/// The value behind `key=`, in quotes or not.
+fn values_of(h: String, key: String): String[] = h.match_all("(?i)(?<key>resource_metadata|scope)=\\s*(\"(?<quoted>(\\\\.|[^\"\\\\])*)\"|(?<bare>[^\\s,;\"]*))").filter(m => m.key.lower() == key).map(m => m.quoted ?> { Some(q) => unslashed(q), None => m.bare.or("") })
+fn unslashed(s: String): String = s.replace_match(r"\\(?<c>.)", m => m.c)
+fn challenge_in(h: String, base: Web): Challenge = { document: values_of(h, "resource_metadata").map(v => named_document(v, base)).compact().first(), scope: values_of(h, "scope").first() }
+fn named_document(v: String, base: Web): Web? {
+  if v.trim() == "" { return None }
+  const u = joined_url(base, v)?
+  if same_origin(base, u) { return Some(u) }
+  if base.scheme == "https" && u.scheme != "https" { return None }
+  return if may_name(base, u, is_loop(base)) { Some(u) } else { None }
+}
+fn in_words_(s: String): String[] = s.split_any_space()
+fn split_any_space(s: String): String[] = s.replace_match(r"\s+", m => " ").split(" ").filter(w => w != "")
+
+/// The challenge of a server, kept for the scopes of a sign-in. Only the first one counts for the first request.
+fn with_first(s: Signer, scope: String?): Signer = if s.asked == None { Signer { ..s, asked: Some(scope.map(t => in_words_(t)).or([])) } } else { s }
+fn with_challenge(s: Signer, scope: String?): Signer {
+  const all = scope.map(t => in_words_(t)).or([])
+  return if all.is_empty() { s } else { Signer { ..s, challenged: all } }
+}
+type Advice = { s: Signer, document: Web? }
+/// Of more than one challenge the one that names a document.
+fn advice_in(s: Signer, headers: Header[]): Advice {
+  const all = headers.filter(h => h.name == "www-authenticate").map(h => challenge_in(h.value, s.base))
+  all.find(c => c.document != None) ?> { Some(c) => { return { s: with_first(with_challenge(s, c.scope), c.scope), document: c.document } }, None => {} }
+  return { s: with_first(s, all.find(c => c.scope != None).then(c => c.scope)), document: None }
+}
+
+// ── who signs in for it
+
+fn known_paths(path: String): String[] {
+  const own = path.replace_match("^/+|/+$", m => "")
+  const plain = "/.well-known/oauth-protected-resource"
+  return if own == "" { [plain] } else { ["${plain}/${own}", "/${own}${plain}", plain] }
+}
+fn about_paths(path: String): String[] {
+  const own = path.replace_match("^/+|/+$", m => "")
+  const a = "/.well-known/oauth-authorization-server"
+  const b = "/.well-known/openid-configuration"
+  return if own == "" { [a, b] } else { ["${a}/${own}", "${b}/${own}", "/${own}${b}", a] }
+}
+/// The one who signs in. `challenge`: what the server said when it refused.
+fn found_grounds(given: Signer, challenge: String?): Signer throws OauthError {
+  let s = Signer { ..given, asked: None }
+  challenge ?> {
+    Some(h) => {
+      const c = challenge_in(h, s.base)
+      s = with_challenge(with_first(s, c.scope), c.scope)
+      c.document ?> { Some(u) => { document_at(s, u, true)? ?> { Some(d) => { by_document_of(s, u, d)? ?> { Some(done) => { return done }, None => {} } }, None => {} } }, None => {} }
+    }
+    None => {}
+  }
+  const own = resource_document(s)?
+  s = own.s
+  own.found ?> { Some(f) => { by_document_of(s, f.at, f.v)? ?> { Some(done) => { return done }, None => {} } }, None => {} }
+  grounds_near(s.base, s.base, None)? ?> { Some(g) => { return Signer { ..s, grounds: Some(g) } }, None => {} }
+  // Nothing says more, so these are the places where the first version of the protocol had them.
+  return Signer { ..s, grounds: Some({
+    issuer: None, authorize: web_text(at_path(s.base, "/authorize")), token: web_text(at_path(s.base, "/token")), register: Some(web_text(at_path(s.base, "/register"))),
+    scopes: None, responses: None, challenges: None, by_document: false, names_itself: false, by_post: false
+  }) }
+}
+type Found = { at: Web, v: Json }
+type Looked = { s: Signer, found: Found? }
+fn resource_document(given: Signer): Looked throws OauthError {
+  let seen: String[] = []
+  const first = look_up(given.base, given.base)?
+  const a = if first.status == 401 { advice_in(given, first.headers) } else { Advice { s: with_first(given, None), document: None } }
+  let s = a.s
+  a.document ?> {
+    Some(u) => { seen.push(web_text(u)); document_at(s, u, true)? ?> { Some(v) => { return { s, found: Some({ at: u, v }) } }, None => {} } }
+    None => {}
+  }
+  for path in known_paths(s.base.path) {
+    const u = at_path(s.base, path)
+    if seen.contains(web_text(u)) { continue }
+    seen.push(web_text(u))
+    const p = look_up(s.base, u)?
+    if p.status == 200 { resource_in(s, p.body, false)? ?> { Some(v) => { return { s, found: Some({ at: u, v }) } }, None => {} } }
+    if p.status != 401 { continue }
+    const more = advice_in(s, p.headers)
+    s = more.s
+    const to = more.document ?> { Some(d) if !seen.contains(web_text(d)) => d, _ => continue }
+    seen.push(web_text(to))
+    document_at(s, to, false)? ?> { Some(v) => { return { s, found: Some({ at: to, v }) } }, None => {} }
+  }
+  return { s, found: None }
+}
+fn document_at(s: Signer, u: Web, named: Bool): Json? throws OauthError {
+  const p = look_up(s.base, u)?
+  return if p.status == 200 { resource_in(s, p.body, named)? } else { None }
+}
+/// `named`: the server itself named this document, so one that is for something else is a fault and not a wrong guess.
+fn resource_in(s: Signer, body: String, named: Bool): Json? throws OauthError {
+  const v = json_in(body).filter(v => is_resource(v)) ?> { Some(v) => v, None => { return None } }
+  if is_for(s.base, text_at(v, "resource")) { return Some(v) }
+  if named { throw NoMetadata }
+  return None
+}
+fn is_resource(v: Json): Bool = is_object(v) && ["resource", "authorization_server"].all(k => !no_text_at(v, k)) && ["authorization_servers", "scopes_supported"].all(k => present(v, k).map(l => strings(l) != None).or(true))
+fn is_for(base: Web, resource: String?): Bool {
+  const u = resource.then(r => web_of(r)) ?> { Some(u) if u.fragment == None => u, _ => { return false } }
+  if !same_origin(base, u) { return false }
+  return base.path == u.path || base.path.starts_with(u.path) && (u.path.ends_with("/") || base.path.slice(u.path.len(), u.path.len() + 1) == "/")
+}
+fn by_document_of(given: Signer, at: Web, v: Json): Signer? throws OauthError {
+  const scopes = v.get("scopes_supported").then(x => strings(x)).or([])
+  const s = Signer { ..given, resource: text_at(v, "resource"), of_resource: scopes }
+  const all = [text_at(v, "authorization_server").or("")].concat(v.get("authorization_servers").then(x => strings(x)).or([])).map(t => t.trim()).filter(t => t != "").unique()
+  if all.is_empty() { return None }
+  for name in all {
+    const u = (web_of(name) ?> { Some(u) => Some(u), None => joined_url(at, name) }) ?> { Some(u) => u, None => continue }
+    const nearby = is_loop(s.base) || same_origin(s.base, u) && u.host.starts_with("[f") && reach_of(u.host) == Some(Nearby)
+    if !may_name(s.base, u, nearby) { log.warn("an MCP server names a place to sign in that is not allowed", { host: u.host }); continue }
+    const g = if u.path.contains("/.well-known/") { grounds_at(s.base, u, None)? } else { grounds_near(s.base, u, Some(web_text(u)))? }
+    g ?> { Some(g) => { return Some(Signer { ..s, grounds: Some(g) }) }, None => {} }
+  }
+  throw NoMetadata
+}
+fn grounds_near(base: Web, of: Web, issuer: String?): Grounds? throws OauthError {
+  for path in about_paths(of.path) { grounds_at(base, at_path(of, path), issuer)? ?> { Some(g) => { return Some(g) }, None => {} } }
+  return None
+}
+fn grounds_at(base: Web, u: Web, issuer: String?): Grounds? throws OauthError {
+  const p = look_up(base, u)?
+  if p.status != 200 { return None }
+  const g = json_in(p.body).then(v => grounds_in(v)) ?> { Some(g) => g, None => { return None } }
+  const expected = issuer ?> { Some(i) => i, None => issuer_of_place(u) ?> { Some(i) => i, None => { return Some(g) } } }
+  if g.issuer.map(i => without_root(i) != without_root(expected)).or(true) { throw WrongIssuer }
+  return Some(g)
+}
+fn grounds_in(v: Json): Grounds? {
+  for k in ["registration_endpoint", "issuer", "jwks_uri"] { if no_text_at(v, k) { return None } }
+  for k in ["scopes_supported", "response_types_supported", "code_challenge_methods_supported"] { if present(v, k).map(l => strings(l) == None).or(false) { return None } }
+  const ways = v.get("token_endpoint_auth_methods_supported").map(w => w ?> { List(all) => all.map(x => x.string()).compact(), _ => [] }).or([])
+  return Some({
+    issuer: text_at(v, "issuer"), authorize: text_at(v, "authorization_endpoint")?, token: text_at(v, "token_endpoint")?, register: text_at(v, "registration_endpoint"),
+    scopes: list_at(v, "scopes_supported"), responses: list_at(v, "response_types_supported"), challenges: list_at(v, "code_challenge_methods_supported"),
+    by_document: v.get("client_id_metadata_document_supported") == Some(true), names_itself: v.get("authorization_response_iss_parameter_supported") == Some(true),
+    by_post: ways.contains("client_secret_post") && !ways.contains("client_secret_basic")
+  })
+}
+fn list_at(v: Json, key: String): String[]? = v.get(key).then(l => strings(l))
+fn without_root(issuer: String): String = if issuer.ends_with("/") && web_of(issuer).map(u => u.path == "/" && u.query == None).or(false) { issuer.slice(0, issuer.len() - 1) } else { issuer }
+/// A document at such a place speaks for one issuer, and for no other.
+fn issuer_of_place(u: Web): String? {
+  const a = "/.well-known/oauth-authorization-server"
+  const b = "/.well-known/openid-configuration"
+  const path = if u.path == a || u.path == b { "" } else if u.path.starts_with("${a}/") { u.path.after("${a}/") } else if u.path.starts_with("${b}/") { u.path.after("${b}/") } else if u.path.ends_with(b) { u.path.slice(1, u.path.len() - b.len()) } else { return None }
+  return Some("${origin_of(u)}/${path}")
+}
+
+// ── a client of our own there
+
+fn grounds_of(s: Signer): Grounds throws OauthError = s.grounds ?> { Some(g) => g, None => throw NoMetadata }
+fn check_grounds(g: Grounds) throws OauthError {
+  if g.responses.map(r => !r.contains("code")).or(false) { throw OtherOauth { why: "Invalid scope: code" } }
+  if g.challenges.map(c => !c.contains("S256")).or(false) { throw NoPkce }
+}
+fn with_client(s: Signer, id: String, secret: String?, redirect: String): Signer throws OauthError {
+  const g = grounds_of(s)?
+  if web_of(g.authorize) == None || web_of(g.token) == None { throw OtherOauth { why: "an endpoint of the authorization server is no URL" } }
+  return Signer { ..s, client_id: id, secret, redirect }
+}
+fn with_offline(g: Grounds, scopes: String[]): String[] = if scopes.is_empty() || scopes.contains("offline_access") || !g.scopes.or([]).contains("offline_access") { scopes } else { scopes.concat(["offline_access"]) }
+fn first_scopes(s: Signer, g: Grounds): String[] {
+  const asked = s.asked.or([])
+  return with_offline(g, (if asked.is_empty() { s.of_resource } else { asked }).unique())
+}
+fn register_client(s: Signer, redirect: String, scopes: String[], web: Bool): Signer throws OauthError {
+  const g = grounds_of(s)?
+  const to = g.register.then(r => web_of(r)) ?> { Some(u) => u, None => throw NoRegistration }
+  check_grounds(g) ?> { Ok(_) => {}, Err(_) => throw NoRegistration }
+  const base: Json = {
+    client_name: "iii mcp-client", redirect_uris: [redirect], grant_types: ["authorization_code", "refresh_token"], token_endpoint_auth_method: "none",
+    response_types: ["code"], application_type: if web { "web" } else { "native" }
+  }
+  const body = if scopes.is_empty() { base } else { base.over({ scope: scopes.join(" ") }) }
+  const p = register_at(s.base, to, body.text()) ?> { Ok(p) => p, Err(_) => throw NoRegistration }
+  if p.status < 200 || p.status >= 300 { throw NoRegistration }
+  const v = json_in(p.body).filter(v => v.get("redirect_uris").then(r => strings(r)) != None && !no_text_at(v, "client_secret")) ?> { Some(v) => v, None => throw NoRegistration }
+  const id = text_at(v, "client_id") ?> { Some(i) => i, None => throw NoRegistration }
+  return with_client(s, id, text_at(v, "client_secret").filter(x => x != ""), redirect)
+}
+fn register_at(base: Web, first: Web, body: String): Page throws FetchError {
+  let to = first
+  for _ in 0..OAUTH_REDIRECTS {
+    const p = oauth_ask(base, "POST", to, [{ name: "content-type", value: "application/json" }], body)
+    if p.status != 307 && p.status != 308 { return p }
+    to = header_in(p.headers, "location").then(l => joined_url(to, l)).filter(u => u.scheme == to.scheme || u.scheme == "https") ?> { Some(u) => u, None => { return p } }
+  }
+  throw NoWay { why: "too many redirects" }
+}
+
+// ── the way of a person there and back
+
+/// `verifier`: what only who began the sign-in knows.
+type Started = { s: Signer, url: String, state: String, verifier: String, scopes: String[] }
+fn started(s: Signer, scopes: String[]): Started throws OauthError {
+  const g = grounds_of(s)?
+  check_grounds(g)
+  const verifier = random_bytes(32).base64url()
+  const state = random_bytes(16).base64url()
+  const u = web_of(g.authorize) ?> { Some(u) => u, None => throw NoMetadata }
+  const asks = [
+    pair("response_type", "code"), pair("client_id", s.client_id), pair("state", state), pair("code_challenge", verifier.sha256().base64url()), pair("code_challenge_method", "S256"), pair("redirect_uri", s.redirect)
+  ]
+  const more = (if scopes.is_empty() { [] } else { [pair("scope", scopes.join(" "))] }).concat([pair("resource", s.resource.or(s.base_text))])
+  return { s, url: web_text(with_pairs(u, asks.concat(more))), state, verifier, scopes }
+}
+/// Whether an answer can be from the one who signs in.
+fn accepts(g: Grounds, received: String?): Bool = received ?> { None => !g.names_itself, Some(r) => g.issuer == Some(r) }
+
+/// The code of a callback for the tokens, which are kept then.
+fn finished(l: Started, callback: Web): Signer throws OauthError {
+  const code = last_pair(callback, "code") ?> { Some(c) => c, None => throw AnswerRefused }
+  const g = grounds_of(l.s)?
+  const issuer = last_pair(callback, "iss")
+  if !accepts(g, issuer) { if g.issuer == None { throw AnswerRefused }; throw WrongIssuer }
+  const asks = [pair("grant_type", "authorization_code"), pair("code", code), pair("code_verifier", l.verifier), pair("resource", l.s.resource.or(l.s.base_text)), pair("redirect_uri", l.s.redirect)]
+  const token = token_from(l.s, asks) ?> { Ok(t) => t, Err(_) => throw CodeRefused }
+  const granted = scopes_in(token) ?> { Some(s) => s, None => l.scopes }
+  save_kept(l.s.keeper, kept_as(l.s, token, granted))
+  return Signer { ..l.s, granted }
+}
+fn last_pair(u: Web, name: String): String? = pairs_of(u).filter(p => p.name == name).last().map(p => p.value)
+fn scopes_in(token: Json): String[]? = text_at(token, "scope").map(s => s.split(" "))
+fn kept_as(s: Signer, token: Json, granted: String[]): Json = {
+  client_id: s.client_id, token_response: token, granted_scopes: granted, token_received_at: now() / 1000, issuer: s.grounds.then(g => g.issuer).map(i => json_of_text(i)).or(null)
+}
+enum TokenError { GrantOver, NoToken }
+/// Asks where the tokens are given out. No redirect: it would take the code or a secret elsewhere.
+fn token_from(s: Signer, asks: Pair[]): Json throws TokenError {
+  const g = s.grounds ?> { Some(g) => g, None => throw NoToken }
+  const to = web_of(g.token) ?> { Some(u) => u, None => throw NoToken }
+  const secret = s.secret.filter(_ => !g.by_post)
+  const in_body = if secret != None { [] } else { [pair("client_id", s.client_id)].concat(s.secret ?> { Some(x) => [pair("client_secret", x)], None => [] }) }
+  const base: Header[] = [{ name: "accept", value: "application/json" }, { name: "content-type", value: "application/x-www-form-urlencoded" }]
+  const headers = secret ?> { Some(x) => base.concat([{ name: "authorization", value: "Basic ${"${formed(s.client_id)}:${formed(x)}".bytes().base64()}" }]), None => base }
+  const p = oauth_ask(s.base, "POST", to, headers, form(asks.concat(in_body))) ?> { Ok(p) => p, Err(_) => throw NoToken }
+  const v = json_in(p.body) ?> { Some(v) => v, None => throw NoToken }
+  if p.status != 200 { if text_at(v, "error") == Some("invalid_grant") { throw GrantOver }; throw NoToken }
+  const kind = text_at(v, "token_type") ?> { Some(k) => k.lower(), None => throw NoToken }
+  if text_at(v, "access_token") == None || no_text_at(v, "refresh_token") || no_text_at(v, "scope") { throw NoToken }
+  const small: Json = { token_type: kind }
+  return small.over(v)
+}
+
+// ── a token for a request
+
+fn signer_of(id: String): Signer throws OauthError = Signers.get(id) ?> { Some(s) => s, None => throw NotSignedIn }
+/// The token that is there, or a new one when that is about to end. None: nobody is signed in.
+fn token_of(id: String): String? throws OauthError {
+  const s = signer_of(id)?
+  const c = load_kept(s.keeper)? ?> { Some(c) => c, None => { return None } }
+  const t = present(c, "token_response") ?> { Some(t) => t, None => { return None } }
+  const lasts = t.get("expires_in").then(n => n.int())
+  const since = c.get("token_received_at").then(n => n.int())
+  if lasts != None && since != None {
+    const left = lasts.or(0) - max(now() / 1000 - since.or(0), 0)
+    if left < max(min(RENEW_BEFORE, lasts.or(0) / 2), 1) { return Some(renewed(id)?) }
+  }
+  return text_at(t, "access_token")
+}
+/// A new token. `NotSignedIn`: only a person can help now.
+fn renewed(id: String): String throws OauthError {
+  const s = signer_of(id)?
+  using t = turn("oauth ${s.keeper.slot}") then t.give()
+  const c = load_kept(s.keeper)? ?> { Some(c) => c, None => throw NotSignedIn }
+  if text_at(c, "client_id") != Some(s.client_id) { throw NotSignedIn }
+  const refresh = refresh_in(c) ?> { Some(r) => r, None => throw NotSignedIn }
+  const grant = c.get("granted_scopes").then(g => strings(g)).or([])
+  const asked = scopes_to_renew(s.limit, grant)?
+  const asks = [pair("grant_type", "refresh_token"), pair("refresh_token", refresh), pair("resource", s.resource.or(s.base_text))].concat(if asked.is_empty() { [] } else { [pair("scope", asked.join(" "))] })
+  const fresh = token_from(s, asks) ?> {
+    Ok(f) => f
+    Err(GrantOver) => {
+      const dropped = drop_rejected(s.keeper, c) ?> { Ok(d) => d, Err(e) => { log.warn("a sign-in that is over could not be cleared", { error: e.code }); false } }
+      if dropped && s.keeper.server != "" { sign_in_over(s.keeper.server) }
+      throw NotSignedIn
+    }
+    Err(NoToken) => throw OtherOauth { why: "OAuth token refresh failed" }
+  }
+  const old: Json = { refresh_token: refresh }
+  const whole = fresh.over(old)
+  const granted = scopes_in(whole).or(if asked.is_empty() { grant } else { asked })
+  save_kept(s.keeper, kept_as(s, whole, if grant.is_empty() && asked.is_empty() { granted } else { grant }))
+  return text_at(whole, "access_token").or("")
+}
+fn scopes_to_renew(limit: String[]?, granted: String[]): String[] throws OauthError {
+  const all = limit.or([]).unique()
+  if all.is_empty() || granted.is_empty() { return all }
+  const kept = all.filter(s => granted.contains(s))
+  if kept.is_empty() { throw OtherOauth { why: "OAuth token refresh failed" } }
+  return kept
+}
+
+/// The signer of a session that is kept, or None when there is none that counts. `client`: one that the entry names.
+fn restored(k: Keeper, url: String, challenge: String?, client: Client?): Signer? throws OauthError {
+  const limit = k.ceiling
+  if (challenge != None || limit != None) && load_kept(k)?.then(c => present(c, "token_response")) == None { return None }
+  let s = new_signer(url, k)
+  if challenge != None || limit != None { s = constrained(found_grounds(s, challenge)?, limit) }
+  const c = load_kept(k)? ?> { Some(c) if present(c, "token_response") != None => c, _ => { return None } }
+  if s.grounds == None { s = found_grounds(s, None) }
+  const id = text_at(c, "client_id").or("")
+  const now_ = s.grounds.then(g => g.issuer)
+  const before = text_at(c, "issuer")
+  if now_ != None && before != None && now_ != before {
+    // The tokens are for who signed in before. Only a client id that is an address goes with it.
+    if web_of(id).map(u => u.scheme == "https" && u.path != "/").or(false) { save_kept(k, { client_id: id, token_response: null, granted_scopes: [], token_received_at: null, issuer: now_.map(i => json_of_text(i)).or(null) }) } else { wipe_kept(k) }
+    return None
+  }
+  const own = client ?> { Some(c) => with_client(s, c.id, Some(c.secret), url)?, None => with_client(s, id, None, web_text(s.base))? }
+  Signers.set(own.id, own)
+  return Some(own)
+}
+type Client = { id: String, secret: String }
+
+// ── the limits of a managed entry
+
+fn constrained(s: Signer, limit: Ceiling?): Signer throws OauthError {
+  const l = limit ?> { Some(l) => l, None => { return s } }
+  const g = grounds_of(s)?
+  if l.document != None && !g.by_document { throw NoMetadata }
+  for e in [Some(g.authorize), Some(g.token), g.register].compact() {
+    const u = web_of(e) ?> { Some(u) => u, None => throw NoMetadata }
+    if u.fragment != None || pairs_of(u).any(p => ["scope", "client_id", "redirect_uri", "request", "request_uri"].contains(p.name)) { throw NoMetadata }
+  }
+  return Signer { ..s, limit: Some(l.scopes), grounds: Some(Grounds { ..g, scopes: g.scopes.map(all => all.filter(x => l.scopes.contains(x))) }) }
+}
+fn is_just(u: Web, name: String, value: String): Bool = pairs_of(u).filter(p => p.name == name).map(p => p.value) == [value]
+fn permits_link(l: Ceiling, u: Web): Bool = is_just(u, "scope", l.scopes.join(" ")) && l.document.map(d => is_just(u, "client_id", d)).or(true)
+fn ceiling_of(e: Entry): Ceiling? = e.way ?> {
+  Web_ { url: _, headers: _, auth: Oauth { scopes, client_id: _, client_secret: _, client_metadata_url, authorize_params: _ } } => if scopes.is_empty() { None } else { Some({ scopes, document: client_metadata_url }) }
+  _ => None
+}
+/// With the parameters of the entry in place of those that are there.
+fn with_params(u: Web, params: Pair[]): Web = Web { ..u, query: Some(form(pairs_of(u).filter(p => !params.any(x => x.name == p.name)).concat(params))) }
+
+// ── a token for this worker itself, without a person
+
+type Minted = { body: String, token: String }
+resource Mints = memory<Minted>() aside
+enum MintFailed { MintFailed { error: ServerError } }
+fn mint_body(id: String, secret: String, scope: String?): String = form([pair("grant_type", "client_credentials"), pair("client_id", id), pair("client_secret", secret)].concat(scope ?> { Some(s) => [pair("scope", s)], None => [] }))
+/// The token that is there for the same request, or a new one.
+fn minted(server: String, url: String, secret: String, body: String): String throws MintFailed {
+  using t = turn("mint ${server}") then t.give()
+  Mints.get(server) ?> { Some(m) if m.body == body => { return m.token }, _ => {} }
+  const token = mint(url, secret, body)?
+  Mints.set(server, { body, token })
+  return token
+}
+fn mint(url: String, secret: String, body: String): String throws MintFailed {
+  const until = uptime() + OAUTH_WITHIN
+  const to = web_of(url) ?> { Some(u) => u, None => throw MintFailed { error: no_mint() } }
+  const r = fetch({ method: "POST", url: to, headers: [{ name: "content-type", value: "application/x-www-form-urlencoded" }, { name: "accept", value: "application/json" }], body, of: "", only: None }, until) ?> { Ok(r) => r, Err(_) => throw MintFailed { error: no_mint() } }
+  const text = all_of(r, "", OAUTH_MOST, false, until) ?> { Ok(b) => readable(b), Err(_) => throw MintFailed { error: no_mint() } }
+  const v = json_in(text).or(null)
+  if !is_ok(r) {
+    const words_ = first_of(text_at(v, "error_description"), text_at(v, "error"))
+    throw MintFailed { error: refused_mint(words_ ?> { Some(w) => scrub(w, [secret]).chars().take(200).join(""), None => "HTTP ${r.status}" }) }
+  }
+  return text_at(v, "access_token").filter(t => t != "") ?> { Some(t) => t, None => throw MintFailed { error: refused_mint("the answer holds no access_token") } }
+}
+fn no_mint(): ServerError = { code: ConnectFailed, message: "token endpoint did not answer" }
+fn refused_mint(why: String): ServerError = { code: CredentialRejected, message: "token request rejected: ${why}" }
+
+fn test_base(): Web = web_of("https://mcp.example/a/mcp").or(Web { scheme: "", user: false, host: "", port: 0, path: "", query: None, fragment: None })
+test "what a challenge says" {
+  const b = test_base()
+  const c = challenge_in("Bearer error=\"x\", resource_metadata=\"https://mcp.example/.well-known/x\", scope=\"a b\"", b)
+  expect c.document.map(u => web_text(u)) == Some("https://mcp.example/.well-known/x") && c.scope == Some("a b")
+  expect challenge_in("Bearer resource_metadata=/x scope=a", b) == { document: Some(at_path(b, "/x")), scope: Some("a") }
+  for bad in ["http://mcp.example/x", "https://169.254.169.254/x", "https://127.0.0.1/x", "https://metadata.google.internal/x", "https://10.0.0.1/x"] { expect challenge_in("Bearer resource_metadata=\"${bad}\"", b).document == None }
+  expect challenge_in("Bearer resource_metadata=\"http://169.254.169.254/\", resource_metadata=\"/good\"", b).document == Some(at_path(b, "/good"))
+}
+test "a document is for this server" {
+  const b = test_base()
+  for good in ["https://mcp.example/a/mcp", "https://mcp.example/a", "https://mcp.example/", "https://mcp.example"] { expect is_for(b, Some(good)) }
+  for bad in ["https://mcp.example/a/m", "https://other.example/a/mcp", "http://mcp.example/a/mcp", "https://mcp.example/a/mcp#x", "nope"] { expect !is_for(b, Some(bad)) }
+  expect known_paths("/a/mcp/") == ["/.well-known/oauth-protected-resource/a/mcp", "/a/mcp/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource"]
+  expect about_paths("/") == ["/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"]
+}
+test "an issuer speaks for itself" {
+  for p in ["/.well-known/oauth-authorization-server/t", "/.well-known/openid-configuration/t", "/t/.well-known/openid-configuration"] { expect issuer_of_place(at_path(test_base(), p)) == Some("https://mcp.example/t") }
+  expect without_root("https://a.example/") == "https://a.example" && without_root("https://a.example/t/") == "https://a.example/t/"
+  const g = grounds_in({ issuer: "i", authorization_endpoint: "a", token_endpoint: "t", authorization_response_iss_parameter_supported: true, token_endpoint_auth_methods_supported: ["client_secret_post"] })?
+  expect accepts(g, Some("i")) && !accepts(g, None) && !accepts(g, Some("j")) && g.by_post
+  expect grounds_in({ authorization_endpoint: "a" }) == None && grounds_in({ authorization_endpoint: "a", token_endpoint: "t", scopes_supported: "x" }) == None
+}
+test "the parameters of an entry take the place of what is there" {
+  const u = web_of("https://as.example/authorize?response_type=code&redirect_uri=https%3A%2F%2Fe.example%2Fcb&prompt=none")?
+  const done = with_params(u, [pair("access_type", "offline"), pair("prompt", "consent")])
+  expect is_just(done, "prompt", "consent") && is_just(done, "redirect_uri", "https://e.example/cb") && pairs_of(done).len() == 4
+  expect mint_body("app id", "s&cret=", Some("read,write")) == "grant_type=client_credentials&client_id=app+id&client_secret=s%26cret%3D&scope=read%2Cwrite"
+}

@@ -1,0 +1,313 @@
+// The model-ready context. Each step only runs while the one before it was not enough: images, results that are too large,
+// the count of the provider, old results, a summary, and at last references in place of the largest results.
+//
+// There are two limits. Above the soft one, which a caller can set, old results go and a summary is made. Only the hard one,
+// what the model takes, makes references and fails: a busy or failed summariser never costs what the model could still read.
+
+type AssembleOptions = {
+  /// Read-only model-switch preview: apply normal media/cap/prune rules and return the pre-compaction estimate, even when over budget. Never invokes the summarizer, acquires a lease, or performs emergency reduction.
+  preview_only: Bool?,
+  /// Override the default reserve (`min(20000, 10% of context_window)`).
+  reserved_tokens: Whole?,
+  /// user+assistant pairs always kept verbatim (default 2).
+  tail_turns: Whole?,
+  /// Default true.
+  allow_compaction: Bool?,
+  /// Default true.
+  allow_prune: Bool?,
+  /// `function_id`s exempt from the normal prune pass. Emergency safety reduction may still replace their oversized results.
+  protected_functions: String[]?,
+  /// Per-result cap override for this call; `null` uses the worker config (default 20000), `0` disables the cap pass.
+  max_result_tokens: Whole?,
+  /// Estimated tokens for final provider request fields and framing not otherwise represented by the prompt, messages, or tools.
+  request_overhead_tokens: Whole?,
+  /// Reserve the model's thinking budget for this tier. Also forwarded to the provider's count, whose template may render it.
+  thinking_level: ThinkingLevel?,
+  /// The `response_format` the turn sends on `router::chat`, forwarded to the provider's count for providers that render it into the prompt.
+  response_format: Json?,
+  /// Compaction mutual-exclusion key (e.g. a session id); default: hash of the message set.
+  lease_key: String?,
+  /// Persisted summary from a prior compaction (see the spec's "The compaction round trip"); rendered into the system prompt and used as the anchor if compaction runs again.
+  previous_summary: String?,
+  /// Indices into `messages` of the user messages that nobody sent, as `context::compact`'s `notice_indices`: an inline compaction begins no turn at them.
+  notice_indices: Int[]?,
+  /// Also return `input_indices` and `summary_origin` (default false). For a byte-level generation witness only; ordinary callers leave it off.
+  provenance: Bool?,
+  /// Soft compaction threshold, in tokens: prune and compaction start once the request passes `min(usable, compaction_budget)`, and the provider's count from `min(usable / 3, 0.8 × compaction_budget)`. Emergency reduction and the `context/overflow` error still hold to `usable` alone. Echoed as the response's `compaction_budget`; absent, compaction starts at `usable` as before.
+  compaction_budget: Whole?,
+  /// Guidance for an inline compaction's summariser, as `context::compact`'s `instructions`: trimmed, ignored when blank, cut past 2000 chars.
+  compaction_instructions: String?,
+  /// `router::chat` `provider_options`, namespaced by provider id (e.g. the conversation's account under `claude-code`), forwarded verbatim to every summariser call this assembly makes.
+  provider_options: ProviderOptions?,
+  ..
+}
+/// What the pipeline actually did this call.
+type Applied = {
+  /// Full estimated request size before capping, pruning, or compaction, including the system prompt, tool schemas, and provider framing overhead.
+  initial_token_count: Int,
+  pruned: Bool,
+  pruned_tokens: Int,
+  /// Results rewritten by the unconditional per-result cap pass.
+  capped_parts: Int,
+  /// Estimated tokens freed by the cap pass.
+  capped_tokens: Int,
+  compacted: Bool,
+  /// Present when compacted; the caller should persist it and pass it back as `options.previous_summary` (compaction round trip).
+  summary: String?,
+  /// Present when compacted: index into the request messages where the verbatim tail begins (`null` = everything was summarised).
+  tail_start_index: Int??,
+  /// Present when compacted: estimated tokens of the summarised head.
+  tokens_before: Int?,
+  /// Unambiguous alias for `tokens_before`; retained separately so callers do not mistake the summarised head for the full pre-compaction request.
+  summarized_head_tokens: Int?,
+}
+/// Where the returned `token_count` sits, by category — the same sums the pipeline already maintains, exposed so callers can render a context breakdown without re-counting: `token_count` equals the by_role sum plus `system_prompt_tokens`, `tools_tokens`, and the request overhead.
+type AssembleBreakdown = {
+  /// Estimated tokens of the returned system prompt (any compaction summary section included).
+  system_prompt_tokens: Int,
+  /// The compaction summary's share of `system_prompt_tokens`: the summary section with its heading, whether it came from `options.previous_summary` or from this call's compaction. 0 without a summary. Already counted in `system_prompt_tokens`, never added to the total a second time.
+  summary_tokens: Int,
+  /// Estimated tokens of the invocation schemas.
+  tools_tokens: Int,
+  /// The returned messages' tokens by role.
+  by_role: ByRoleTokens,
+  /// Per-part estimates for the request's `parts`, keyed by the caller's names; present when the request carried `parts`.
+  by_part: Map<String, Int>?,
+  estimator: EstimatorName,
+}
+type AssemblySummary = {
+  assembly_id: String,
+  span: RenderedSummary,
+  /// Exact request indices actually handed to this compaction's summarizer. None means previous_summary; its authority belongs to the caller ledger.
+  summarized_indices: Int[]??,
+}
+/// Which threshold made the assembly compact.
+enum CompactionTrigger {
+  /// The request passed `options.compaction_budget` while still within `usable`.
+  Budget "budget",
+  /// The request passed `usable`, the model's limit (as before 1.3.0).
+  Usable "usable",
+}
+/// How an inline compaction attempt ended.
+enum CompactionStatus {
+  /// The head was summarised (`applied.compacted`).
+  Compacted "compacted",
+  /// The summariser failed; `failure` says why.
+  NotDone "failed",
+  /// Another caller holds the compaction lease.
+  Taken "busy",
+  /// Nothing could be summarised without taking the whole request.
+  Skipped "skipped",
+}
+/// The inline compaction this call tried.
+type CompactionReport = {
+  trigger: CompactionTrigger,
+  status: CompactionStatus,
+  /// Present when `status` is `failed`.
+  failure: Cause?,
+}
+type AssembleResponse = {
+  /// `options.provenance` only: output ordinal -> exact request index; absent if the bounded map cannot fit.
+  input_indices: Int[]?,
+  /// `options.provenance` only: where the rendered summary sits.
+  summary_origin: AssemblySummary?,
+  system_prompt: String,
+  /// Budgeted, ready to send to llm-router.
+  messages: Message[],
+  /// Estimated tokens of the returned context, including the system prompt, tools, and request overhead. Always at most `usable`.
+  token_count: Int,
+  /// The budget the context was fit into.
+  usable: Int,
+  /// The soft compaction threshold this call applied, `min(usable, options.compaction_budget)`; `null` without the option. Always present from 1.3.0, so a caller can tell an older context-manager (which drops the option) by the field's absence.
+  compaction_budget: Int??,
+  /// Present only when this call tried an inline compaction.
+  compaction: CompactionReport?,
+  /// Effective output allocation used to derive `usable`. This is the router-resolved request limit, not the model catalog ceiling.
+  effective_max_output_tokens: Int,
+  model_resolved: ModelResolved,
+  applied: Applied,
+  breakdown: AssembleBreakdown,
+}
+
+/// The request while it gets smaller.
+type Draft = {
+  view: View,
+  /// For each message of the view, where it was in the request.
+  places: Int[],
+  prompt: String,
+  /// The summary that is in the prompt.
+  summary: String?,
+  /// What went into a summary of this call.
+  summarised: Int[]?,
+  /// The tools and what the provider adds.
+  fixed: Int,
+  applied: Applied,
+}
+fn total(d: Draft): Int = d.view.sizes.sum() + text_tokens(d.prompt) + d.fixed
+/// In tokens as this worker estimates them.
+type Limits = { hard: Int, soft: Int }
+
+/// Build the model-ready context (system prompt + budgeted messages) from a history; applies prune and/or compaction as needed to fit the model's usable token budget.
+export fn assemble(
+  /// Full candidate history, oldest first.
+  messages: AgentMessage[]?,
+  model: ModelInput,
+  /// Base system prompt to prepend/merge.
+  system_prompt: String?,
+  /// Model-facing invocation schemas included in every budget count.
+  tools: AgentFunction[]?,
+  /// Named auxiliary texts to count individually with the same estimator. Counted in `breakdown.by_part` only; never added to the assembled context.
+  parts: Map<String, String>?,
+  options: AssembleOptions?,
+  ..
+): AssembleResponse metadata { internal: true, trace_hidden: true } throws ContextError execution { in_order } {
+  const request = given(messages)
+  const o = options.or({})
+  const r = resolved(model)
+  const usable = usable_of(r, o.reserved_tokens.map(n => int(n)).or(default_reserve(r.window)), o.thinking_level)
+  const budget = o.compaction_budget.map(n => min(int(n), usable))
+  const ask = Ask { model, tools: offered(tools), overhead: o.request_overhead_tokens.map(n => int(n)).or(0), knobs: { thinking_level: o.thinking_level, response_format: o.response_format }, usable }
+  const most_per_result = int(o.max_result_tokens.or(config.max_result_tokens))
+
+  let d = drafted(request, system_prompt, o.previous_summary, r.vision, ask)
+  if most_per_result > 0 { cap(mut d, most_per_result) }
+  const estimate = total(d)
+  let limits = limits_for(ask, { hard: usable, soft: budget.or(usable) }, count_from(usable, budget), d)
+
+  // Providers keep the start of a prompt and bill it less. Each old result that goes changes that start, so this waits
+  // until the request is too large.
+  if o.allow_prune.or(true) && total(d) > limits.soft { drop_old(mut d, o.protected_functions.or([])) }
+  let report: CompactionReport? = None
+  if !o.preview_only.or(false) {
+    if total(d) > limits.soft && o.allow_compaction.or(true) { report = Some(compact_in(mut d, request, ask, o, system_prompt, limits, most_per_result)) }
+    if total(d) > limits.hard { refer(mut d, total(d) - limits.hard) }
+    if limits.hard < usable && total(d) < estimate { limits.hard = recounted(mut d, ask, limits.hard) }
+    if total(d) > limits.hard {
+      throw Overflow { token_count: total(d), usable: limits.hard, after: report.then(x => x.failure).map(f => "; compaction failed: ${cause_text(f)}").or("") }
+    }
+  }
+
+  const prompt_tokens = text_tokens(d.prompt)
+  const is_witness = o.provenance.or(false)
+  return {
+    input_indices: if is_witness && d.places.len() <= 2048 { Some(d.places) } else { None },
+    summary_origin: if is_witness && d.prompt.len() <= 1048576 { d.summary.map(s => { assembly_id: uuid(), span: span_of(d.prompt, s), summarized_indices: Some(d.summarised.filter(all => all.len() <= 2048)) }) } else { None },
+    system_prompt: d.prompt, messages: d.view.messages, token_count: total(d), usable, compaction_budget: Some(budget), compaction: report,
+    effective_max_output_tokens: r.max_output, model_resolved: r.by, applied: d.applied,
+    breakdown: {
+      system_prompt_tokens: prompt_tokens, summary_tokens: less(prompt_tokens, text_tokens(system_prompt_of(system_prompt, None))), tools_tokens: tools_cost(ask.tools),
+      by_role: by_role(d.view.messages, d.view.sizes), by_part: parts.map(all => all.map_values(t => text_tokens(t))), estimator: Heuristic,
+    },
+  }
+}
+fn cause_text(c: Cause): String {
+  const j: Json = c
+  return j.text()
+}
+
+/// What a count of the provider needs beside the prompt and the messages.
+type Ask = { model: ModelInput, tools: AgentFunction[], overhead: Int, knobs: Knobs, usable: Int }
+
+/// What an app tells its users goes to no model, so it neither stays nor counts.
+fn drafted(request: Message[], base: String?, previous: String?, vision: Bool?, ask: Ask): Draft {
+  const shown = request.indexed().filter(m => m.value.role != Custom)
+  const view = view_of(with_fit_images(shown.map(m => m.value), vision, ask.usable))
+  const d = Draft {
+    view, places: shown.map(m => m.index), prompt: system_prompt_of(base, previous), summary: previous, fixed: tools_cost(ask.tools) + ask.overhead,
+    applied: { initial_token_count: 0, pruned: false, pruned_tokens: 0, capped_parts: 0, capped_tokens: 0, compacted: false },
+  }
+  return { ..d, applied: { ..d.applied, initial_token_count: total(d) } }
+}
+fn cap(mut d: Draft, most: Int) {
+  const done = cap_large(mut d.view, most)
+  d.applied = { ..d.applied, capped_parts: done.parts, capped_tokens: done.tokens }
+  if done.parts > 0 { log.info("assemble: capped oversized function result(s)", { capped_parts: done.parts, capped_tokens: done.tokens }) }
+}
+fn drop_old(mut d: Draft, protected: String[]) {
+  const done = prune_old(mut d.view, {
+    protect_recent_tokens: int(config.protect_recent_tokens), decay_user_turns: int(config.decay_user_turns), protected_user_turns: int(config.protected_user_turns),
+    min_free_tokens: int(config.min_free_tokens), max_output_chars: int(config.max_output_chars), protected_functions: protected,
+  })
+  d.applied = { ..d.applied, pruned: done.parts > 0, pruned_tokens: done.tokens }
+}
+fn refer(mut d: Draft, excess: Int) {
+  const done = reduce_largest(mut d.view, excess)
+  d.applied = { ..d.applied, pruned: d.applied.pruned || done.parts > 0, pruned_tokens: d.applied.pruned_tokens + done.tokens }
+}
+
+// ── what the provider counts
+
+/// Dense text bills far more than a quarter of its bytes: random hex about 2.25 times as much, and a window of 128k took
+/// 256k without a summary. So from a third of the window on, or near the soft limit, the provider counts.
+fn count_from(usable: Int, budget: Int?): Int = min(share_up(usable, COUNT_SHARE), budget.map(b => share_up(b * 8, 10)).or(usable))
+/// The limits in estimated tokens that hold what the provider counts within the real ones.
+fn limits_for(ask: Ask, l: Limits, from: Int, d: Draft): Limits {
+  const estimate = total(d)
+  if d.view.messages.is_empty() || estimate < from { return l }
+  const n = counted(ask.model, d.prompt, ask.tools, d.view.messages, ask.knobs) ?> {
+    Ok(n) => n + ask.overhead
+    Err(e) => { log.debug("assemble: no provider count; the estimate holds", { error: e.message }); return l }
+  }
+  if n <= estimate { return l }
+  const tight = scaled(l, estimate, n)
+  log.info("assemble: the provider counts more than the estimate; budget tightened", { estimate, counted: n, usable: l.hard, budget: tight.hard, compaction_threshold: l.soft, compaction_budget: tight.soft })
+  return tight
+}
+fn scaled(l: Limits, estimate: Int, counted: Int): Limits = { hard: l.hard * estimate / counted, soft: l.soft * estimate / counted }
+const MAX_ROUNDS = 3
+/// What went away was the least dense, so what is left can still be too much: the provider counts again, and the excess goes
+/// too. Once it fits, the estimate counts against the real limit again, since long texts of people can not get smaller.
+fn recounted(mut d: Draft, ask: Ask, hard: Int): Int {
+  let limit = hard
+  for round in 0..MAX_ROUNDS + 1 {
+    const n = counted(ask.model, d.prompt, ask.tools, d.view.messages, ask.knobs) ?> { Ok(n) => n + ask.overhead, Err(_) => { return limit } }
+    if n <= ask.usable { return ask.usable }
+    const before = total(d)
+    limit = less(before, n - ask.usable)
+    log.info("assemble: the reduced request still counts over the window; reducing further", { counted: n, usable: ask.usable, budget: limit })
+    if round == MAX_ROUNDS { break }
+    refer(mut d, before - limit)
+    if total(d) == before { break }
+  }
+  return limit
+}
+
+// ── the summary
+
+/// Puts a summary in place of the older messages, when it can. The request stays as it was when it can not.
+fn compact_in(mut d: Draft, request: Message[], ask: Ask, o: AssembleOptions, base: String?, limits: Limits, most_per_result: Int): CompactionReport {
+  const trigger = if total(d) > limits.hard { Usable } else { Budget }
+  // The same messages have the same key as in `context::compact`.
+  const key = o.lease_key.or_else(() => default_key(request))
+  const nonce = claim(key) ?> { Some(n) => n, None => { return { trigger, status: Taken } } }
+  using mine = nonce then give_back(key, mine)
+  const told = o.notice_indices.or([])
+  const notices = d.places.indexed().filter(p => told.contains(p.value)).map(p => p.index)
+  // What the prompt, the tools and the rest leave for messages.
+  const room = less(limits.soft, total(d) - d.view.sizes.sum())
+  const cut = kept_from(d.view.messages, d.view.sizes, recent_budget(limits.soft), int(o.tail_turns.or(config.tail_turns)), notices, room / 2)
+  const head = head_len(cut, d.view.messages)
+  // Providers refuse a request without messages, so a summary of all of them helps nobody.
+  if head == 0 || head >= d.view.messages.len() { return { trigger, status: Skipped } }
+  const steering = Steering { previous: o.previous_summary, instructions: o.compaction_instructions, options: o.provider_options }
+  const summary = try_summary(ask.model, d.view.messages.take(head), limits.hard, most_per_result, steering) ?> {
+    Ready { summary } => summary
+    NotReady { cause } => {
+      log.warn("assemble: compaction skipped", { error: cause })
+      return { trigger, status: NotDone, failure: Some(cause) }
+    }
+  }
+  const tokens = d.view.sizes.take(head).sum()
+  d.applied = { ..d.applied, compacted: true, summary: Some(summary), tail_start_index: Some(cut.map(at => d.places[at])), tokens_before: Some(tokens), summarized_head_tokens: Some(tokens) }
+  d.summarised = Some(d.places.take(head))
+  d.places = d.places.skip(head)
+  d.view = { messages: d.view.messages.skip(head), sizes: d.view.sizes.skip(head) }
+  d.prompt = system_prompt_of(base, Some(summary))
+  d.summary = Some(summary)
+  return { trigger, status: Compacted }
+}
+
+test "from when on the provider counts, and what that means" {
+  expect count_from(900000, None) == 300000 && count_from(900000, Some(160000)) == 128000 && count_from(100, Some(100)) == 34
+  expect scaled({ hard: 1000, soft: 500 }, 100, 200) == { hard: 500, soft: 250 }
+}

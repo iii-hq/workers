@@ -1,0 +1,248 @@
+// The transcript as its callers send it. Fields that this worker does not know are left out.
+
+type Whole = Int where it >= 0
+
+/// Message role discriminator.
+enum Role {
+  User "user",
+  Assistant "assistant",
+  FunctionResult "function_result",
+  Custom "custom",
+}
+/// Why an assistant message stopped generating.
+enum StopReason {
+  End "end",
+  Length "length",
+  FunctionCall "function_call",
+  Aborted "aborted",
+  Error "error",
+}
+/// Coarse error classification carried by failed assistant messages.
+enum ErrorKind {
+  AuthExpired "auth_expired",
+  RateLimited "rate_limited",
+  ContextOverflow "context_overflow",
+  Transient "transient",
+  Permanent "permanent",
+}
+/// Token / cost accounting reported by providers.
+type Usage = {
+  input: Whole?,
+  output: Whole?,
+  cache_read: Whole?,
+  cache_write: Whole?,
+  reasoning: Whole?,
+  cost_usd: Float?,
+  ..
+}
+
+/// The atomic unit of message content. A message's `content` is an ordered array of these.
+enum ContentBlock by "type" {
+  Text "text" {
+    text: String,
+    ..
+  }
+  Image "image" {
+    /// MIME type, e.g. `image/png`.
+    mime: String,
+    /// Base64-encoded image bytes.
+    data: String,
+    /// Optional link to the stored original in the session-manager attachment store. Transcript bookkeeping for lazy readers; the context manager neither reads nor strips it — it only has to ride through compaction untouched, and stay absent on the wire when the block never carried one.
+    attachment_id: String?,
+    ..
+  }
+  /// Reference to an attachment kept in the session-manager's attachment store. Carries no bytes and no model-visible text; the harness strips these before assembling context, so here it only has to deserialize (a transcript with attachments must never fail `count-tokens`). It contributes nothing to estimates, pruning or summaries.
+  Attached "file" {
+    attachment_id: String,
+    name: String,
+    mime: String,
+    size: Whole,
+    ..
+  }
+  Thinking "thinking" {
+    text: String,
+    signature: String?,
+    ..
+  }
+  Call "function_call" {
+    /// Unique per call, echoed by the result.
+    id: String,
+    /// The iii function id to invoke.
+    function_id: String,
+    /// Model-produced arguments (JSON).
+    arguments: Json??,
+    ..
+  }
+  Result "function_result" {
+    function_call_id: String,
+    content: ContentBlock[],
+    is_error: Bool?,
+    ..
+  }
+}
+
+/// The canonical transcript message union, discriminated by `role`.
+enum AgentMessage by "role" {
+  FromUser "user" {
+    content: ContentBlock[],
+    /// Milliseconds since epoch.
+    timestamp: Int,
+    ..
+  }
+  FromAssistant "assistant" {
+    content: ContentBlock[],
+    stop_reason: StopReason,
+    /// Provider's raw finish reason, passed through untouched.
+    native_stop_reason: String?,
+    error_message: String?,
+    error_kind: ErrorKind?,
+    /// Report-and-continue notices (e.g. dropped unsupported param).
+    warnings: String[]?,
+    usage: Usage?,
+    model: String,
+    provider: String,
+    /// Milliseconds since epoch.
+    timestamp: Int,
+    ..
+  }
+  FromFunction "function_result" {
+    /// Echoes the `function_call` block id this result answers.
+    function_call_id: String,
+    function_id: String,
+    content: ContentBlock[],
+    /// Opaque structured payload kept alongside the rendered content.
+    details: Json??,
+    is_error: Bool?,
+    /// Milliseconds since epoch.
+    timestamp: Int,
+    ..
+  }
+  /// Escape hatch for app-specific transcript items (system notices, UI markers, attachments, ...). No provider wire mapping — `context::assemble` excludes these from the model-facing list.
+  FromApp "custom" {
+    /// App-defined discriminator.
+    custom_type: String,
+    content: ContentBlock[],
+    display: String?,
+    details: Json?,
+    /// Milliseconds since epoch.
+    timestamp: Int,
+    ..
+  }
+}
+
+/// A message as this worker works with it and answers it: the fields of its role, as `AgentMessage` has them, and in the
+/// order of each role there. Its text is what the estimates measure.
+type Message = {
+  role: Role,
+  /// Echoes the `function_call` block id this result answers.
+  function_call_id: String?,
+  function_id: String?,
+  /// App-defined discriminator of a `custom` message.
+  custom_type: String?,
+  content: ContentBlock[],
+  stop_reason: StopReason?,
+  /// Provider's raw finish reason, passed through untouched.
+  native_stop_reason: String?,
+  error_message: String?,
+  error_kind: ErrorKind?,
+  /// Report-and-continue notices (e.g. dropped unsupported param).
+  warnings: String[]?,
+  usage: Usage?,
+  model: String?,
+  provider: String?,
+  display: String?,
+  /// Opaque structured payload kept alongside the rendered content.
+  details: Json??,
+  is_error: Bool?,
+  /// Milliseconds since epoch.
+  timestamp: Int,
+}
+fn read_in(m: AgentMessage): Message {
+  const j: Json = m
+  // Each role has only fields that `Message` has too.
+  const all = j.read<Message>().or(Message { role: User, content: [], timestamp: 0 })
+  const content = with_arguments(all.content)
+  return if all.role == FunctionResult { { ..all, content, details: Some(all.details.or(None)), is_error: Some(all.is_error.or(false)) } } else { { ..all, content } }
+}
+/// A call always says its arguments, and `null` when it came without.
+fn with_arguments(blocks: ContentBlock[]): ContentBlock[] throws Never = blocks.map(b => b ?> {
+  Call { id, function_id, arguments } => Call { id, function_id, arguments: Some(arguments.or(None)) }
+  Result { function_call_id, content, is_error } => Result { function_call_id, content: with_arguments(content), is_error }
+  _ => b
+})
+fn says(role: Role, text: String, timestamp: Int = 0): Message = { role, content: [Text { text }], timestamp }
+
+/// The rendered output of a function holds no such block itself, so the blocks of the message are all that count.
+fn carries_result(m: Message): Bool = m.content.any(b => b ?> { Result { content } => true, _ => false })
+/// Only a message that a person could have sent begins a turn.
+fn is_asked(m: Message): Bool = m.role == User && !carries_result(m)
+/// `null`, which is another thing than no field.
+fn no_details(): Json?? = Some(None)
+fn is_denied(details: Json??): Bool = details.or(None).then(d => d.get("status")) == Some("denied")
+
+/// Reasoning-effort tier; levels map to provider-native knobs via `Model.thinking_budgets`.
+enum ThinkingLevel {
+  /// The harness asks the provider not to reason; reserves no budget unless the model declares one for it.
+  Off "off",
+  Minimal "minimal",
+  Low "low",
+  Medium "medium",
+  High "high",
+  Xhigh "xhigh",
+}
+/// Token limits a caller may supply inline to stay fully standalone.
+type ModelLimits = {
+  /// Total context window in tokens.
+  context_window: Whole,
+  /// Maximum output tokens the model can produce per call.
+  max_output_tokens: Whole,
+  /// Usable input budget when distinct from `context_window`.
+  input_limit: Whole?,
+  ..
+}
+/// How callers identify the target model (context-manager.md § Model input). Inline `limits` keep the call standalone; `id`/`provider` alone defer limit resolution to `router::models::budget`.
+type ModelInput = {
+  /// Model id, e.g. `claude-sonnet-4`.
+  id: String,
+  /// Provider id, e.g. `anthropic`; disambiguates when a model id exists on multiple providers.
+  provider: String?,
+  /// Inline token limits; when present no router lookup happens.
+  limits: ModelLimits?,
+  ..
+}
+enum ExecutionMode { Parallel "parallel", Sequential "sequential" }
+/// An invocation-surface schema entry (README.md § AgentFunction) — accepted by `context::count-tokens` so callers can include the `agent_call` schema in their estimate.
+type AgentFunction = {
+  /// Invocation surface name (`agent_call`, `submit_result`, or a function id in native exposure mode).
+  name: String,
+  description: String,
+  /// JSON Schema for the function parameters.
+  parameters: Json??,
+  label: String?,
+  execution_mode: ExecutionMode?,
+  ..
+}
+fn offered(tools: AgentFunction[]?): AgentFunction[] = tools.or([]).map(t => { ..t, parameters: Some(t.parameters.or(None)) })
+
+enum ContextError {
+  /// The request is invalid beyond what its types refuse.
+  InvalidRequest "invocation_failed" { why: String } says "context/invalid_request: ${why}"
+  /// Neither inline limits nor `llm-router` could provide model limits and the conservative fallback is disabled.
+  ModelUnresolved "invocation_failed" { why: String } says "context/model_unresolved: could not resolve model limits (${why})"
+  /// Nothing safe fits. After a failed compaction the text ends with `; compaction failed: ` and the failure as JSON.
+  Overflow "invocation_failed" { token_count: Int, usable: Int, after: String } says "context/overflow: assembled context requires ${token_count} tokens but usable budget is ${usable}${after}"
+}
+fn given(messages: AgentMessage[]?): Message[] throws ContextError = messages ?> { Some(all) => all.map(m => read_in(m)), None => throw InvalidRequest { why: "messages is required" } }
+/// The object or the list that a text is. `json()` alone also takes `<html>` and `{a:1}`, and stops the call when somebody
+/// looks into them.
+fn whole_json(text: String): Json? = text.trim().json().filter(j => (j.text().starts_with("{") || j.text().starts_with("[")) && is_json(j))
+fn is_json(j: Json): Bool throws Never {
+  const t = j.text()
+  if t.starts_with("{") { return j.read<Map<String, Json>>().map(all => all.values().all(x => is_json(x))).or(false) }
+  if t.starts_with("[") { return j.read<Json[]>().map(all => all.all(x => is_json(x))).or(false) }
+  return t.starts_with("\"") && j.read<String>() != None || t.matches(r"^(null|true|false|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)$")
+}
+test "what only looks like JSON" {
+  for t in ["<html>", "{a:1}", "no", "1", "{\"a\":1,}", "{\"a\":{b}}", "{\"a\":[1,x]}", "{\"a\":\"x}", "{\"a\":01}", "{} x", ""] { expect whole_json(t) == None }
+  for t in ["{}", " [1, {\"a\": [null, -2.5e3, \"x\\n\"]}]\n"] { expect whole_json(t) != None }
+}

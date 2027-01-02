@@ -1,0 +1,186 @@
+// From what GitHub sends to what happened to a pull request that somebody watches.
+
+fn first_text(j: Json, names: String[]): String? = names.map(n => text_at(j, n)).compact().first()
+
+/// A point-in-time REST read is authoritative; never replace the current head with the one embedded in a delayed webhook.
+/// Called only at setup/recovery/events.
+fn snapshot_of(pull: Json, was: Snapshot): Snapshot throws HookFailure {
+  const head = text_at(pull, "head/sha") ?> { Some(h) => h, None => throw Invalid { why: "GitHub PR response missing head.sha" } }
+  const state = text_at(pull, "state") ?> { Some(s) => s, None => throw Invalid { why: "GitHub PR response missing state" } }
+  const at = text_at(pull, "updated_at")
+  const older = at.then(new => was.updated_at.then(u => u).map(old => new < old)).or(false)
+  if was.merged || older { return was }
+  return { ci: if head_at(was) == Some(head) { was.ci } else { map() }, head_sha: Some(Some(head)), state: Some(Some(state)), merged: flag_at(pull, "merged"), updated_at: Some(at) }
+}
+fn category_of(event: String): Category? = event ?> {
+  "pull_request" => Some(OfPr)
+  "issue_comment" | "pull_request_review_comment" => Some(OfComments)
+  "pull_request_review" => Some(OfReviews)
+  "check_run" | "status" | "workflow_run" => Some(OfCi)
+  _ => None
+}
+fn sha_in(event: String, body: Json): String? = text_at(body, event ?> { "check_run" => "check_run/head_sha", "workflow_run" => "workflow_run/head_sha", "status" => "sha", _ => "pull_request/head/sha" })
+fn number_in(body: Json): Int? = ["pull_request/number", "number", "issue/number"].map(p => inside(body, p)).compact().first().then(n => n.int())
+
+/// What GitHub or the tunnel sent, as it waits to be looked at.
+type Incoming = { repo: String, event: String, delivery: String, body: Json }
+/// A check comes without the pull request it is for, from forks too: then only the commit says it, once GitHub was asked.
+fn is_relevant(w: Watch, s: Incoming): Bool {
+  if !is_live(w) || w.spec.repo != s.repo { return false }
+  return category_of(s.event) ?> {
+    Some(OfCi) => true
+    Some(_) => number_in(s.body) == Some(w.spec.number) && (s.event != "issue_comment" || inside(s.body, "issue/pull_request") != None)
+    None => false
+  }
+}
+fn is_ended(s: Snapshot, stop_on: StopOn): Bool = s.merged || stop_on == OnClosed && state_at(s) == Some("closed")
+
+/// A watch after something came, and what its observers are told of it.
+type Seen_ = { watch: Watch, event: PrEvent? }
+fn looked_at(before: Watch, s: Incoming, current: Snapshot): Seen_ {
+  const category = category_of(s.event) ?> { Some(c) => c, None => { return { watch: before } } }
+  const w = Watch { ..before, snapshot: current, status: WatchState::Active }
+  // A merge discovered while reconciling any event must become a final event, even when that event's own commit is stale or its
+  // category was not selected.
+  if is_ended(current, w.spec.stop_on) {
+    return { watch: { ..w, status: WatchState::Completed }, event: Some(event_of(w, OfPr, if current.merged { "merged" } else { "closed" }, "lifecycle", 0, true)) }
+  }
+  if !w.spec.events.contains(category) || is_late(w, s) { return { watch: w } }
+  const e = entity_in(w, category, s) ?> { Some(e) => e, None => { return { watch: w } } }
+  const action = text_at(s.body, "action").or("updated")
+  // What it holds is in the key too, not only the id of the delivery.
+  const mark = identity([s.event, e.id, e.attempt, s.body])
+  if w.seen.contains(mark) { return { watch: { ..w, snapshot: e.snapshot } } }
+  const after = Watch { ..w, snapshot: e.snapshot, seen: w.seen.concat([mark]) }
+  return { watch: after, event: Some({ ..event_of(after, category, "${s.event}:${action}", e.id, e.attempt, false), detail: Some(detail_in(s)) }) }
+}
+/// An event of a pull request from before the last push, or a close that GitHub does not know of any more.
+fn is_late(w: Watch, s: Incoming): Bool = s.event == "pull_request" &&
+  (sha_in(s.event, s.body).map(sha => head_at(w.snapshot) != Some(sha)).or(false) || text_at(s.body, "action") == Some("closed") && state_at(w.snapshot) != Some("closed"))
+
+type Entity = { id: String, attempt: Int, snapshot: Snapshot }
+fn entity_in(w: Watch, category: Category, s: Incoming): Entity? = category ?> {
+  OfPr => Some({ id: "${number_in(s.body).or(w.spec.number)}", attempt: 0, snapshot: w.snapshot })
+  OfReviews => int_at(s.body, "review/id").map(id => Entity { id: "${id}", attempt: 0, snapshot: w.snapshot })
+  OfComments => int_at(s.body, "comment/id").map(id => Entity { id: "${id}", attempt: 0, snapshot: w.snapshot })
+  OfCi => check_in(w, s)
+}
+fn check_in(w: Watch, s: Incoming): Entity? {
+  const sha = sha_in(s.event, s.body)?
+  if head_at(w.snapshot) != Some(sha) { return None }
+  const item = if s.event == "status" { s.body } else { inside(s.body, s.event)? }
+  const id = if s.event == "status" { text_at(item, "context")? } else { "${int_at(item, "id")?}" }
+  const ci = ci_entity(item, sha)
+  const key = "${s.event}:${id}"
+  const old = w.snapshot.ci.get(key)
+  if old.map(old => is_newer(old, ci) || old == ci).or(false) { return None }
+  let all = w.snapshot.ci
+  all.set(key, ci)
+  return Some({ id, attempt: ci.attempt, snapshot: { ..w.snapshot, ci: all } })
+}
+fn is_newer(a: CiEntity, than: CiEntity): Bool = a.attempt > than.attempt || a.attempt == than.attempt && (a.updated_at > than.updated_at || a.status == "completed" && than.status != "completed")
+fn ci_entity(item: Json, sha: String): CiEntity = {
+  name: Some(first_text(item, ["name", "context"])), html_url: Some(first_text(item, ["html_url", "details_url", "target_url"])), sha,
+  status: first_text(item, ["status", "state"]).or("unknown"), conclusion: Some(text_at(item, "conclusion")), attempt: int_at(item, "run_attempt").or(1),
+  updated_at: first_text(item, ["updated_at", "completed_at", "started_at", "created_at"]).or(""),
+}
+/// Distinct snapshots and attempts must not share an id; exactly the same state again keeps it.
+fn event_of(w: Watch, category: Category, kind: String, entity: String, attempt: Int, final_event: Bool): PrEvent = {
+  event_id: identity([w.spec.watch_id, w.spec.repo, w.spec.number, w.snapshot, category, kind, entity, attempt, final_event]),
+  watch_id: w.spec.watch_id, repo: w.spec.repo, number: w.spec.number, category, kind, entity, attempt, snapshot: w.snapshot, final_event, detail: Some(no_detail()),
+}
+fn detail_in(s: Incoming): EventDetail {
+  const place = s.event ?> { "issue_comment" | "pull_request_review_comment" => "comment", "pull_request_review" => "review", "pull_request" | "check_run" | "workflow_run" => s.event, _ => "" }
+  const item = if place == "" { s.body } else { inside(s.body, place).or(null) }
+  return {
+    actor: Some(text_at(item, "user/login") ?> { Some(a) => Some(a), None => text_at(s.body, "sender/login") }), html_url: Some(first_text(item, ["html_url", "details_url", "target_url"])),
+    name: Some(first_text(item, ["name", "context", "title"])), body: Some(text_at(item, "body")), state: Some(first_text(item, ["state", "status"])),
+    conclusion: Some(text_at(item, "conclusion")), path: Some(text_at(item, "path")), line: Some(inside(item, "line") ?> { Some(l) => l.int(), None => int_at(item, "original_line") }),
+  }
+}
+/// Keeps an event, and what each observer is to hear of it. `source` tells two apart that say the same.
+fn keep_event(mut d: Data, event: PrEvent, source: String, usual: Policy) {
+  const e = PrEvent { ..event, event_id: "${event.event_id}:${source}".sha256().hex() }
+  const at = now()
+  if !d.event_history.has(e.event_id) { d.event_history.set(e.event_id, { event: e, created_at: at }) }
+  for sub in d.subscribers.values() { route(mut d, e, sub, policy_for(sub, usual), at) }
+}
+
+// ── the checks that were there before
+
+/// The checks of the newest commit as they are now, called only at setup or an explicit recovery. This is each one's own state,
+/// and not whether the pull request can be merged.
+fn with_checks(repo: String, s: Snapshot): Snapshot throws HookFailure {
+  const sha = head_at(s) ?> { Some(h) => h, None => { return s } }
+  const checks = every_row("repos/${repo}/commits/${sha}/check-runs", "check_runs", "invalid check-runs baseline", "CI baseline exceeds 500 checks; narrow monitoring or inspect manually")
+  const statuses = every_row("repos/${repo}/commits/${sha}/status", "statuses", "invalid commit-status baseline", "CI baseline exceeds 500 statuses; inspect manually")
+  return with_baseline(s, sha, checks, statuses)
+}
+fn every_row(path: String, field: String, wrong: String, many: String): Json[] throws HookFailure {
+  let all: Json[] = []
+  for page in 1..6 {
+    const answer = hub("GET", "${path}?per_page=100&page=${page}")
+    const rows = inside(answer, field) ?> { Some(List(rows)) => rows, _ => throw Invalid { why: wrong } }
+    if int_at(answer, "total_count").or(0) > 500 { throw Invalid { why: many } }
+    all = all.concat(rows)
+    if rows.len() < 100 { break }
+  }
+  return all
+}
+type KeyedCheck = { key: String, ci: CiEntity }
+fn with_baseline(s: Snapshot, sha: String, checks: Json[], statuses: Json[]): Snapshot throws HookFailure {
+  // Workflow runs remain event-driven; never label the whole pull request successful.
+  let all = s.ci.filter((k, _) => k.starts_with("workflow_run:"))
+  let fresh: Map<String, CiEntity> = map()
+  const rows = checks.map(c => KeyedCheck { key: int_at(c, "id").map(id => "check_run:${id}").or(""), ci: check_row(c, sha) })
+    .concat(statuses.map(c => KeyedCheck { key: text_at(c, "context").map(n => "status:${n}").or(""), ci: check_row(c, sha) }))
+  for r in rows {
+    if r.ci.sha != sha { continue }
+    if r.key == "" { throw Invalid { why: "CI baseline entity has no identity" } }
+    if !fresh.get(r.key).map(old => old.updated_at > r.ci.updated_at).or(false) { fresh.set(r.key, r.ci) }
+  }
+  return { ..s, ci: all.merge(fresh) }
+}
+fn check_row(row: Json, sha: String): CiEntity = ci_entity(row, text_at(row, "head_sha").or(sha))
+/// Validate selected workflow identities once before delivering an aggregate success.
+fn with_workflows(repo: String, s: Snapshot, p: Policy): Snapshot throws HookFailure {
+  let all = s.ci
+  for e in s.ci.entries() {
+    if !e.key.starts_with("workflow_run:") || !p.success_checks.contains("workflow_run:${e.value.name.then(n => n).or("")}") { continue }
+    const id = e.key.after("workflow_run:")
+    if !id.matches(r"\A[0-9]+\z") { throw Invalid { why: "invalid workflow run identity" } }
+    const run = hub("GET", "repos/${repo}/actions/runs/${id}")
+    if text_at(run, "head_sha") != Some(e.value.sha) { throw Invalid { why: "workflow head changed during confirmation" } }
+    all.set(e.key, CiEntity { ..e.value, status: text_at(run, "status").or("unknown"), conclusion: Some(text_at(run, "conclusion")), attempt: int_at(run, "run_attempt").or(1) })
+  }
+  return { ..s, ci: all }
+}
+
+fn some_watch(events: Category[]): Watch = {
+  spec: { watch_id: "w", repo: "a/b", number: 1, events, stop_on: OnMerged, expires_at: "2027-01-01T00:00:00Z" }, status: WatchState::Active, seen: [],
+  snapshot: { ci: map(), head_sha: Some(Some("abc")), merged: false, state: Some(Some("open")), updated_at: Some(Some("2026-12-18T10:00:00Z")) },
+}
+fn check_sent(status: String, sha: String): Incoming = { repo: "a/b", event: "check_run", delivery: "d", body: { action: "completed", check_run: { id: 5, name: "test", head_sha: sha, status, conclusion: "failure", completed_at: "t1" } } }
+test "a check of the newest commit" {
+  const w = some_watch([OfCi])
+  const first = looked_at(w, check_sent("completed", "abc"), w.snapshot)
+  expect first.event.map(e => e.kind) == Some("check_run:completed")
+  expect first.watch.snapshot.ci.get("check_run:5").map(c => c.conclusion) == Some(Some(Some("failure")))
+  // The same again, an older state of it, and one of another commit.
+  expect looked_at(first.watch, check_sent("completed", "abc"), first.watch.snapshot).event == None
+  expect looked_at(first.watch, check_sent("queued", "abc"), first.watch.snapshot).event == None
+  expect looked_at(w, check_sent("completed", "old"), w.snapshot).event == None
+}
+test "a merge ends a watch" {
+  const w = some_watch([])
+  const merged = snapshot_of({ head: { sha: "abc" }, state: "closed", merged: true, updated_at: "2026-12-18T11:00:00Z" }, w.snapshot)
+  const s = looked_at(w, { repo: "a/b", event: "issue_comment", delivery: "d", body: {} }, merged)
+  expect s.watch.status == WatchState::Completed && s.event.map(e => e.final_event) == Some(true)
+  // An older answer of GitHub's changes nothing.
+  expect snapshot_of({ head: { sha: "x" }, state: "open", updated_at: "2026-12-18T09:00:00Z" }, w.snapshot) == w.snapshot
+}
+test "the checks that were there" {
+  const s = with_baseline(some_watch([]).snapshot, "abc", [{ id: 1, name: "test", head_sha: "abc", status: "completed", conclusion: "success" }, { id: 2, head_sha: "old" }], [{ context: "ci/x", state: "pending", updated_at: "b" }, { context: "ci/x", state: "success", updated_at: "a" }])
+  expect s.ci.keys().sorted() == ["check_run:1", "status:ci/x"]
+  expect s.ci.get("status:ci/x").map(c => c.status) == Some("pending")
+}

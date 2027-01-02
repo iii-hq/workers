@@ -1,0 +1,122 @@
+// What the tours say. A tour is a title and steps, in their order.
+
+/// A prompt that the step's button sends: in a new chat under `agent`, or without one in the chat that the operator is in.
+type Ask = { text: String, label: String, agent: String? }
+/// The function that a step waits for, as the page observes it.
+type Condition = { function_id: String, filters: Json?, label: String, hint: String }
+/// A screen that the page closes when the step opens, to make room.
+type ToClose = { screen: String }
+/// A screen that the step is about. Until it is on the screen the page shows this body and frames these anchors. `elsewhere` is for
+/// one that is open in a tab behind.
+type ToOpen = { screen: String, label: String, body: String, elsewhere: String, anchors: String[] }
+/// `anchors` are selectors of what the step is about, the best first: the console has a `learn-iii-*` class for it, and the others
+/// are for a console that is older than these. A step with no condition is closed by the operator.
+type Step = { id: String, title: String, body: String, ask: Ask?, anchors: String[]?, to_close: ToClose?, to_open: ToOpen?, condition: Condition? }
+type Tour = { id: String, title: String, description: String, steps: Step[] }
+
+/// The profile that the harness template brings for its setup examples.
+const TOUR_AGENT = "ade-worker-builder"
+
+/// A step that the agent finishes: it writes a key as the last thing in its turn, and the step waits for that write. What it writes
+/// doesn't matter, so the filters name the key only.
+fn agent_step(s: Step): Step {
+  const key = "step_${s.id}_completed"
+  const ask = s.ask.map(a => Ask { ..a, text: "${a.text} The very last thing you do before ending your turn, after everything else is finished: call state::set with scope \"${SCOPE}\", key \"${key}\" and value true. The tour moves on only when that write lands, so never skip it." })
+  const filters: Json = { "input.scope": { "$eq": SCOPE }, "input.key": { "$eq": key } }
+  const hint = "The agent writes ${key} into the \"${SCOPE}\" state scope when it has finished."
+  return { ..s, ask, condition: Condition { function_id: "state::on-changed", filters, label: "Waiting for the agent to report this step done", hint } }
+}
+
+fn tours(): Tour[] = [Tour {
+  id: "learn-iii",
+  title: "Find your way around",
+  description: "The surfaces of the console, and the engine underneath them.",
+  steps: [
+    Step {
+      id: "message",
+      title: "Send a message",
+      body: "Say 'hey' to the agent. The button opens a new chat, and this page observes the agent's turns: when a function runs, its observers run, which is how iii handles events and reactivity universally. When the agent's turn finishes this worker reacts immediately and continues to the next step. This is not a frontend, backend, data, or other kind of event, it is universal and works everywhere across a iii application.",
+      ask: Ask { text: "hey", label: "Send a message", agent: TOUR_AGENT },
+      anchors: [".learn-iii-composer", ".composer-shell"],
+      condition: Condition { function_id: "harness::on-turn-completed", label: "Waiting for a harness turn to finish", hint: "Say hey in the chat pane." }
+    },
+    Step {
+      id: "tabs",
+      title: "Workspaces",
+      body: "Each tab is a workspace: one or more panes, side by side, that you arrange for one piece of work. The + at the end of the row opens another, and you can keep as many as you need.",
+      anchors: [".learn-iii-workspaces", ".learn-iii-tabs", "[role=\"tablist\"][aria-label=\"Workspace tabs\"]"]
+    },
+    Step {
+      id: "coder",
+      title: "CODER",
+      body: "The goal of iii is to be composable, observable, discoverable, extensible, and reactive. Let's take a look at each property one by one."
+    },
+    agent_step(Step {
+      id: "composability",
+      title: "Composability",
+      body: "iii is composable like Node or Python, add libraries and other parts of your application can use them. Except when you add to iii you add a fully working service.\n\nWe call these services 'workers'. When one is added every other worker immediately has access to its functions, and can observe them.\n\nThis means, for example, that your agent will be able to use the database worker without skills, or a long discovery and research process. Now ask the agent to add it.",
+      ask: Ask { text: "Add the database worker to this project.", label: "Ask the agent" }
+    }),
+    Step {
+      id: "stay-in-touch",
+      title: "Stay in touch",
+      body: "iii moves quickly. Add your email for occasional product updates and tips on making the most out of iii."
+    },
+    Step {
+      id: "observability",
+      title: "Observability",
+      body: "Everything in a iii worker is a function, and every function can be observed. This property makes it so that all of a iii application is inherently observable, out of the box, truly end-to-end, even the new worker you're building today. No agent, database, or other usecase-specific framework necessary.\n\nThe observability worker lets you see traces in the UI, query traces directly, ask agents for specific details of what happened, and export them to any OpenTelemetry-compatible service.",
+      anchors: [".learn-iii-traces", "section[aria-label=\"traces\"]"],
+      to_open: ToOpen {
+        screen: "traces", label: "Open traces",
+        body: "Traces is not open yet. Open it with the button, or pick traces from a new tab's list.",
+        elsewhere: "Traces is open in another tab. Switch to that tab, lit up in the tab row, to see it.",
+        anchors: ["[role=\"option\"][data-screen=\"traces\"]", ".learn-iii-new-tab", "[aria-label=\"New workspace\"]", "[aria-label=\"search the ADE\"]"]
+      }
+    },
+    agent_step(Step {
+      id: "discoverability",
+      title: "Discoverability",
+      body: "An earlier step mentioned that agents don't have a long discoverability step. This project is made up of about 14 or so services. Ask the agent what three of them do and you'll get a quick answer, with most of the time spent waiting on the LLM to write its text.\n\nHow long would it take your other agents to do this? How accurate would their results be?",
+      ask: Ask { text: "What do the database, state, and harness workers do?", label: "Ask the agent" }
+    }),
+    agent_step(Step {
+      id: "extensibility",
+      title: "Extensibility",
+      body: "Let's extend this application with a new worker: an expense tracker.\n\nThe new worker calls the existing workers directly, without a REST API in between. That is iii's composability at work.\n\nWe won't add it now but any worker can also be gated with role based access control so untrusted clients like websites can only do what they're allowed to.",
+      ask: Ask { text: "Build an expense tracker. Each expense has a description, an amount, a category, and whether it was reimbursed. Show the total still to be reimbursed.", label: "Ask the agent" },
+      to_close: ToClose { screen: "traces" }
+    }),
+    agent_step(Step {
+      id: "reactivity",
+      title: "Reactivity",
+      body: "Now ask the agent to make the expense tracker react. Then add an expense and watch the chat react.\n\nLike mentioned earlier this isn't frontend, backend, or data reactivity, this is universal reactivity. Everything is both immediately reactive and immediately able to react to anything that happens in a iii system.",
+      ask: Ask { text: "Make the expense tracker reactive: give it an event function it calls whenever a new expense is added. Then, from the chat, observe that function so a reaction runs when it happens.", label: "Ask the agent" }
+    }),
+    Step {
+      id: "clean-up",
+      title: "Clean up",
+      body: "Removing a worker is the same move as adding one. Ask the agent to remove this worker and this card will close with it.",
+      ask: Ask { text: "Remove the onboarding worker from this project.", label: "Ask the agent" }
+    }
+  ]
+}]
+
+fn tour_of(id: String): Tour? = tours().find(t => t.id == id)
+/// A step, its tour, and its place in it, from 1.
+type Found = { tour: Tour, step: Step, number: Int }
+fn step_of(tour_id: String, step_id: String): Found? {
+  const tour = tour_of(tour_id)?
+  const at = tour.steps.find_index(s => s.id == step_id)?
+  return Some({ tour, step: tour.steps[at], number: at + 1 })
+}
+
+test "a step that the agent finishes waits for the key that its prompt names" {
+  for s in tours()[0].steps.filter(s => s.condition.map(c => c.function_id) == Some("state::on-changed")) {
+    const key = "step_${s.id}_completed"
+    expect s.ask.map(a => a.text.contains("key \"${key}\" and value true")) == Some(true)
+    expect s.condition.then(c => c.filters).then(f => f.get("input.key")).then(k => k.get("$eq")).then(k => k.string()) == Some(key)
+  }
+  expect step_of("learn-iii", "coder").map(f => f.number) == Some(3)
+  expect step_of("learn-iii", "nope") == None
+}

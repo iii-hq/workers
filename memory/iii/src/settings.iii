@@ -1,0 +1,139 @@
+// The settings. They are read whole and by force of their form: one that does not fit changes nothing, and the last good ones
+// stay.
+
+/// What agents remember across chats.
+config "Memory" metadata { ui_form: "memory" } {
+  /// Directory holding one folder per memory bank (`rules/*.md` + `memories.jsonl`). Relative paths resolve against `III_COMPOSE_DIR` when available. An unwritable directory is boot-fatal — memory must never silently run in RAM.
+  data_dir: String = "data/memory",
+  /// Bank used when nothing selects one. Turn metadata `memory_bank` wins, then session metadata, then a sub-agent's parent session, then the bank of the turn's repository or directory, then this — for injection, extraction, and agent calls alike.
+  default_bank: String = "main",
+  /// Keep every model call memory makes on this machine: extraction, recall queries, vector backfill and the doctor probe only reach a provider llm-router reports as `local`, never one that is remote or does not say. Without a local chat model nothing is captured (finished turns are stepped past, as with extraction off); without a local embedding provider recall is lexical-only. A new install starts with this on; an entry stored without it reads as off.
+  local_only: Bool = true,
+  /// Inject the bank's markdown rules into the system prompt (`harness::hook::on-pre-generate`). The section is rendered on a session's first step and sent verbatim after that; a later change (this flag included) reaches running sessions as one appended update message, never as a system-prompt edit.
+  inject_rules: Bool = true,
+  /// Recall memories against the latest user message and append them as one bounded message on each turn's first step (the persisted copy rides its later steps). Appending (rather than mutating the system prompt) keeps the provider prompt cache warm.
+  inject_memories: Bool = true,
+  /// Recall memories for sessions of kind `automation` too (workflow nodes, kanban dispatches, sentinel investigations and the like, and their sub-agents). Off, their turns get the rules and the pinned memories only, and each opening step is annotated `memory_recall: skipped` with `memory_recall_skip_reason: automation`.
+  recall_in_automation: Bool = false,
+  /// Also ask the user's own captured session to save, with `memory::save`, a verified finding that a later session needs and that its messages do not state (extraction reads messages, not function results). Off, the header does not ask for agent notes; a save stays allowed either way.
+  agent_notes_in_captured: Bool = false,
+  /// Days after which an expired work-item line (no turn is told it any more, see `Memory::expired`) is retired: tombstoned as `memory::delete` does, out of recall and list, still on disk and readable with `include_superseded`. Never one tagged `transient` or holding a change word (see `crate::retire`). `0` keeps them forever.
+  retire_expired_after_days: Count = 30,
+  /// Memories injected per turn on rank alone. A list question goes past it only for "what do you remember about me?" (every user fact) or for siblings: lines on the same two or more question words, each leading with its own subject ("which services use Postgres 16?"); each sibling comes, among the best 4 x `recall_limit` candidates, until `recall_budget_tokens`. A newer note on a told line's subject joins right after it, even with no word of the message. Also `memory::recall`'s default limit.
+  recall_limit: Count = 6,
+  /// Token budget (estimated at 4 chars/token) for the injected memories.
+  recall_budget_tokens: Count = 1200,
+  /// Pinned memories shown on each turn's first step, a turn with no message to recall for included: first in the memory message, outside `recall_limit`, read under the same banks recall reads. Past it the most recently updated go in, and the rest are reported skipped (`memory_pinned_skipped`).
+  pinned_limit: Count = 5,
+  /// Characters the pinned lines may take, each counted as rendered (`- text (date)`), outside `recall_budget_tokens`. A line too long for what is left is skipped; an older, shorter one still fits.
+  pinned_max_chars: Count = 1000,
+  /// Extract new memories after each completed turn (a pass reads up to 4 runs of 24,000 bytes of new messages, off the hot path; a longer user message is read in up to 4 pieces of its own, and a call whose memories reach `max_memories_per_turn` is followed by up to 2 more). Disable to run memory as a purely manual store: turns that finish while it is off are stepped past, never read once it is back on. Off, each finished turn still steps the extraction cursor past itself (no model call; it pages the session's messages as a pass does), so turning it back on never reads what was said meanwhile.
+  extraction_enabled: Bool = true,
+  /// Model for the extraction call, as `provider::id`. Empty is automatic: the default model of the first usable provider by id, else the first listed chat model of a usable provider. A usable provider is available and signed in, or owns its sign-in. The pick is logged when it changes; `memory::doctor` names it.
+  extraction_model: String = "",
+  /// How many recent non-empty user/assistant messages a session's first extraction pass reads (no cursor yet), plus the turn's user message when they leave it out. Later passes read every message after the cursor.
+  extraction_window: Count = 12,
+  /// Outer budget for one extraction call through `router::complete` (ms).
+  extraction_timeout_ms: Count = 60000,
+  /// Cap on memories accepted from a single extraction call (a long span is read in several, and a call that reaches the cap is followed by up to 2 more for what it left out, so one piece may write up to three times the cap), and on the new notes one turn may save.
+  max_memories_per_turn: Count = 8,
+  /// Let extraction promote standing instructions (style directives, workflow corrections) into the bank's auto-managed `learned` rule, so correcting the agent in chat updates the system prompt for every later turn. Hand-authored rules are never touched; the learned rule gains appended lines, and a line the user corrects is rewritten.
+  rule_learning_enabled: Bool = true,
+  /// Hard character budget for the injected rules section. Rules are injected into the system prompt on EVERY turn, so an unbounded rule taxes every call forever; over-budget content is truncated with a visible marker.
+  max_rule_chars: Count = 6000,
+  /// Size the bank's `learned` rule may reach, in characters as injected. A write that takes it past this moves its oldest lines back to memories tagged `demoted-rule` (saved before the rule is rewritten), so one bank's `learned` rule cannot grow without bound. A turn on a repository bank also reads `default_bank`'s, and an agent's bank's if any, so their learned rules together can still fill `max_rule_chars`. `0` turns the cap off.
+  learned_max_chars: Count = 3000,
+  /// Recency half-life in days for recall ranking: the age at which a memory's recency is neutral. Recency is a mild factor — a fresh memory gains up to 20% rank weight, a very old one loses up to 20% — so durable preferences stay recallable; the data is never lost.
+  decay_half_life_days: Count = 60,
+  /// Add a semantic signal to recall via `router::embed` (memory vectors in a per-bank sidecar, query embedded per recall). Degrades to BM25 + entities when no embed-capable provider is configured; recall responses name the mode that actually ran.
+  embeddings_enabled: Bool = true,
+  /// Provider `router::embed` is asked for, by id (`openai`, `minilm`). Empty lets the router pick: `openai` first, then the other registered providers by id, then embed-only workers. A provider that cannot embed leaves recall lexical-only; `memory::providers` says why.
+  embedding_provider: String = "",
+  /// Embedding model id passed to `router::embed`. Empty uses the provider's default. Vectors are tagged with the model the provider reports, so changing this (or the provider's default changing) re-embeds them instead of mixing spaces.
+  embedding_model: String = "",
+}
+type Count = Int where it >= 0
+
+enum Unsettled { Unsettled "invocation_failed" { why: String } says "${why}" }
+
+resource InUse = memory<Config>() aside
+fn settings(): Config = InUse.get("").or({ ..config, local_only: true })
+
+/// What a stored entry without a field means. A new install starts with `local_only`, so that nothing leaves the machine before
+/// somebody has seen where it would go; an entry that lacks it is an older one, and there it is off.
+fn defaults(): Json = {
+  data_dir: "data/memory", default_bank: "main", local_only: false, inject_rules: true, inject_memories: true, recall_in_automation: false,
+  agent_notes_in_captured: false, retire_expired_after_days: 30, recall_limit: 6, recall_budget_tokens: 1200, pinned_limit: 5, pinned_max_chars: 1000,
+  extraction_enabled: true, extraction_model: "", extraction_window: 12, extraction_timeout_ms: 60000, max_memories_per_turn: 8,
+  rule_learning_enabled: true, max_rule_chars: 6000, learned_max_chars: 3000, decay_half_life_days: 60, embeddings_enabled: true, embedding_provider:
+  "", embedding_model: "",
+}
+fn config_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("memory")
+
+/// Three tries, unless the answer is that there is none.
+fn stored_entry(raw: Bool): Json throws Unsettled {
+  for attempt in 1..4 {
+    const ask: Json = if raw { { id: config_id(), raw: true } } else { { id: config_id() } }
+    call("configuration::get", ask) with { namespace: "default", timeout: 5000 } ?> {
+      Ok(v) => { return v.get("value") ?> { Some(x) => x, None => { throw Unsettled { why: "configuration::get returned no `value` field" } } } }
+      Err(e) => {
+        if e.code == "NOT_FOUND" { throw Unsettled { why: "configuration `${config_id()}` not found" } }
+        if e.code == "function_not_found" { throw Unsettled { why: words_of(e.code, e.message) } }
+        if attempt == 3 { throw Unsettled { why: "configuration::get failed after 3 attempts: ${words_of(e.code, e.message)}" } }
+        log.warn("configuration RPC failed; retrying", { attempt, error: e.message })
+      }
+    }
+    sleep(250 * attempt)
+  }
+  throw Unsettled { why: "configuration::get failed" }
+}
+fn settings_of(value: Json): Config throws Unsettled {
+  const whole = if value == null { defaults() } else { value.over(defaults()) }
+  whole.misread<Config>() ?> { Some(why) => throw Unsettled { why: "json parse: ${why}" }, None => {} }
+  return whole.read<Config>() ?> { Some(c) => c, None => throw Unsettled { why: "json parse: the configuration does not fit" } }
+}
+/// One after the other, so that an older answer never stands over a newer one. The folder of the files is one of the places
+/// that this program was given when it started, and it moves with the next start.
+fn reload_settings() throws Unsettled {
+  using t = turn("settings") then t.give()
+  const value = stored_entry(false) ?> { Ok(v) => v, Err(e) => throw Unsettled { why: "config-change fetch failed (previous config kept): ${e.message}" } }
+  const next = settings_of(value) ?> { Ok(c) => c, Err(e) => throw Unsettled { why: "config-change fetch failed (previous config kept): ${e.message}" } }
+  if InUse.get("").map(c => c.data_dir != next.data_dir).or(false) {
+    throw Unsettled { why: "config-change store reopen failed (previous store and config kept): a new data_dir takes a restart of this worker" }
+  }
+  InUse.set("", next)
+  log.info("memory configuration reloaded")
+}
+
+/// Only this field of the stored entry, and the rest as it is written there, `${VAR}` too. It counts for every call from the
+/// answer on.
+fn set_local_only(on: Bool) throws Unsettled {
+  using t = turn("write settings") then t.give()
+  const value = stored_entry(true)
+  const entry: Json = if value == null { {} } else { value }
+  if !entry.text().starts_with("{") { throw Unsettled { why: "the stored configuration is not an object" } }
+  if entry.get("local_only") != Some(on) {
+    const change: Json = { local_only: on }
+    call("configuration::set", { id: config_id(), value: change.over(entry) }) with { namespace: "default", timeout: 5000 } ?> { Ok(_) => {}, Err(e) => throw Unsettled { why: "configuration::set: ${words_of(e.code, e.message)}" } }
+  }
+  reload_settings()
+}
+
+type Updated = { id: String, event_type: String, .. }
+configuration::on-updated ~> (e: Updated) if e.event_type == "configuration:updated" => {
+  if e.id == config_id() { reload_settings() }
+}
+
+/// What `router::embed` is asked for. Vectors are compared only within the model that one target reported.
+type EmbedTarget = { provider: String, model: String, local_only: Bool }
+fn embed_target(c: Config): EmbedTarget = { provider: c.embedding_provider.trim(), model: c.embedding_model.trim(), local_only: c.local_only }
+
+test "an entry without a field, and one that does not fit" {
+  const old: Json = { default_bank: "work" }
+  const c = settings_of(old)
+  expect c.default_bank == "work" && !c.local_only && c.recall_limit == 6
+  const typo: Json = { recal_limit: 3 }
+  expect settings_of(typo) throws Unsettled
+  const below: Json = { recall_limit: -1 }
+  expect settings_of(below) throws Unsettled
+}

@@ -1,0 +1,389 @@
+// This node: whether it is connected, signing in and out, and what it says about the network.
+
+type StatusOutput = {
+  /// Whether the Tailscale CLI could be started.
+  installed: Bool,
+  /// Tailscale client version.
+  version: String??,
+  /// Backend state reported by the client, `Running` when connected.
+  backend_state: String??,
+  /// True when the client is running and this node is online.
+  online: Bool,
+  /// Machine name of this node.
+  hostname: String??,
+  /// MagicDNS name of this node without the trailing dot.
+  dns_name: String??,
+  /// MagicDNS suffix of the tailnet.
+  magic_dns_suffix: String??,
+  /// Name of the tailnet this node belongs to.
+  tailnet: String??,
+  /// Tailscale IPv4 and IPv6 addresses of this node.
+  tailscale_ips: String[],
+  /// Health notices reported by the client.
+  health: String[],
+  /// Whether the tailnet policy allows this node to use Funnel.
+  funnel_allowed: Bool,
+  /// Number of peers visible on the tailnet.
+  peer_count: Int,
+  /// Number of peers currently online.
+  online_peer_count: Int,
+  /// Tailscale Funnel ingress relay nodes in the peer list; infrastructure, excluded from the peer counts.
+  ingress_node_count: Int,
+  /// Exit node this node currently routes through, if any.
+  exit_node: String??,
+  /// Active Serve and Funnel routes on this node.
+  routes: Route[],
+  /// Error text when the client could not be queried.
+  error: String??,
+}
+/// Check if Tailscale is connected on this node, plus identity, health notices, and Serve and Funnel routes. Keys, users, and capability maps are omitted.
+export fn status_ as "status"(): StatusOutput {
+  const c = settings()
+  const s = node_status(c) ?> { Ok(s) => s, Err(Failed { why }) => { return no_status(why) } }
+  const peers = fields_at(s, "Peer").values()
+  const devices = peers.filter(p => !is_ingress(p))
+  return {
+    installed: true,
+    version: Some(text_at(s, "Version")),
+    backend_state: Some(text_at(s, "BackendState")),
+    online: is_running(s),
+    hostname: Some(text_at(s, "Self/HostName")),
+    dns_name: Some(dns_name(s)),
+    magic_dns_suffix: Some(text_at(s, "MagicDNSSuffix")),
+    tailnet: Some(text_at(s, "CurrentTailnet/Name")),
+    tailscale_ips: texts_at(s, "TailscaleIPs"),
+    health: texts_at(s, "Health"),
+    funnel_allowed: is_funnel_allowed(s),
+    peer_count: devices.len(),
+    online_peer_count: devices.count(p => flag_at(p, "Online")),
+    ingress_node_count: peers.len() - devices.len(),
+    exit_node: Some(peers.find(p => flag_at(p, "ExitNode")).then(p => name_at(p, "DNSName"))),
+    routes: routes_or_none(c),
+    error: Some(None),
+  }
+}
+fn no_status(why: String): StatusOutput = {
+  installed: !why.contains("could not start"), version: Some(None), backend_state: Some(None), online: false, hostname: Some(None), dns_name: Some(None),
+  magic_dns_suffix: Some(None), tailnet: Some(None), tailscale_ips: [], health: [], funnel_allowed: false, peer_count: 0, online_peer_count: 0,
+  ingress_node_count: 0, exit_node: Some(None), routes: [], error: Some(Some(why)),
+}
+fn node_status(c: Config): Json throws Failed = run_json(c, ["status", "--json"])
+fn is_running(s: Json): Bool = text_at(s, "BackendState") == Some("Running") && flag_at(s, "Self/Online")
+fn dns_name(s: Json): String? = name_at(s, "Self/DNSName").filter(n => n != "")
+fn is_funnel_allowed(s: Json): Bool = texts_at(s, "Self/Capabilities").concat(fields_at(s, "Self/CapMap").keys()).any(c => c.lower().contains("funnel"))
+
+/// Return the non-secret worker settings and the current Serve configuration. The CLI path is omitted.
+export fn configuration(): {
+  /// Local Console URL the Console share routes proxy to; empty asks this project's ADE (`ade::status`) at share time.
+  console_url: String,
+  /// HTTPS port used when a share request omits one.
+  default_https_port: Port,
+  /// Whether public Funnel shares are permitted by the operator.
+  allow_funnel: Bool,
+  /// Per-command timeout for the Tailscale CLI.
+  command_timeout_ms: U64,
+  /// Active Serve and Funnel routes on this node.
+  routes: Route[],
+  /// Raw `tailscale serve status --json` output.
+  serve_config: Json,
+} {
+  const c = settings()
+  const nothing: Json = {}
+  const served = serve_status(c) ?> { Ok(s) => s, Err(_) => nothing }
+  return { console_url: c.console_url, default_https_port: c.default_https_port, allow_funnel: c.allow_funnel, command_timeout_ms: c.command_timeout_ms, routes: routes_of(served), serve_config: served }
+}
+
+// ── in and out
+
+const CONNECT_WITHIN = 15
+const LOGIN_WITHIN = 20
+type ConnectOutput = {
+  /// True when the node is connected to the tailnet after the call.
+  connected: Bool,
+  /// Backend state reported by the client after the call.
+  backend_state: String??,
+  /// Tailscale sign-in page when the node still needs a login; open it, then call connect again.
+  authorization_url: String??,
+}
+fn connected_now(c: Config, page: String?): ConnectOutput throws Failed {
+  const s = node_status(c)
+  return { connected: is_running(s), backend_state: Some(text_at(s, "BackendState")), authorization_url: Some(page) }
+}
+/// Connect this node to the tailnet (`tailscale up`). When the node still needs a sign-in, returns the Tailscale login URL instead of connecting.
+export fn connect(): ConnectOutput throws Failed {
+  const c = settings()
+  return connected_now(c, run_to_sign_in(c, up_args(prefs_of(run_json(c, ["debug", "prefs"]))), CONNECT_WITHIN))
+}
+/// Sign in to Tailscale on this node (`tailscale login`). Returns the browser URL a person completes it at; call connect afterwards.
+export fn login(): ConnectOutput throws Failed {
+  const c = settings()
+  return connected_now(c, run_to_sign_in(c, ["login"], LOGIN_WITHIN))
+}
+type DisconnectOutput = {
+  /// False once the node has left the tailnet.
+  connected: Bool,
+  /// Backend state reported by the client after the call, normally `Stopped` or `NeedsLogin`.
+  backend_state: String??,
+}
+fn left(c: Config, command: String): DisconnectOutput throws Failed {
+  run(c, [command])
+  const s = node_status(c)
+  return { connected: is_running(s), backend_state: Some(text_at(s, "BackendState")) }
+}
+/// Disconnect this node from the tailnet (`tailscale down`). Shared routes stop answering until the node connects again.
+export fn disconnect(): DisconnectOutput throws Failed = left(settings(), "down")
+/// Log this node out (`tailscale logout`): disconnects and expires the node key, so the next connect needs a fresh sign-in.
+export fn logout(): DisconnectOutput throws Failed = left(settings(), "logout")
+
+// ── what it knows
+
+/// Report the Tailscale client version, and the latest upstream release for the track.
+export fn version(
+  /// Also fetch the latest upstream release for the current track.
+  check_upstream: Bool = false,
+  ..
+): {
+  /// Installed client version, e.g. `1.98.8`.
+  version: String,
+  /// Full version string with commit hashes.
+  long: String??,
+  /// Client variant, e.g. `macsys`.
+  os_variant: String??,
+  /// Latest upstream release when `check_upstream` was set.
+  upstream: String??,
+} throws Failed {
+  const c = settings()
+  const v = run_json(c, ["version", "--json"])
+  const upstream = if check_upstream { run_text(c, ["version", "--upstream"]) ?> { Ok(t) => upstream_in(t), Err(_) => None } } else { None }
+  return { version: text_at(v, "short").or(text_at(v, "majorMinorPatch").or("")), long: Some(text_at(v, "long")), os_variant: Some(text_at(v, "osVariant")), upstream: Some(upstream) }
+}
+fn upstream_in(t: String): String? = t.lines().find(l => l.contains(":") && l.before(":").trim().lower() == "upstream").map(l => l.after(":").trim()).filter(v => v != "")
+
+/// Get this node's Tailscale IP addresses, or a peer's by name or IP.
+export fn ip(
+  /// Peer hostname or Tailscale IP; omitted means this node.
+  peer: String?,
+  ..
+): {
+  /// Peer the addresses belong to, or `self`.
+  peer: String,
+  /// Tailscale IPv4 and IPv6 addresses.
+  addresses: String[],
+} throws Failed {
+  const asked = peer.map(p => p.trim()).filter(p => p != "")
+  const said = run_text(settings(), ["ip"].concat([asked].compact()))
+  return { peer: asked.or("self"), addresses: said.lines().map(l => l.trim()).filter(l => l != "") }
+}
+
+type NetcheckOutput = {
+  /// Whether UDP traffic reaches the internet.
+  udp: Bool,
+  /// Whether IPv4 is usable.
+  ipv4: Bool,
+  /// Whether IPv6 is usable.
+  ipv6: Bool,
+  /// True when the NAT maps to different ports per destination (hard NAT).
+  mapping_varies_by_dest_ip: Bool??,
+  /// Port-mapping protocols the router offers.
+  upnp: Bool??,
+  pmp: Bool??,
+  pcp: Bool??,
+  /// DERP relay region the client prefers.
+  preferred_derp: Int??,
+  /// Round-trip latency to each DERP region in milliseconds.
+  region_latency_ms: RegionLatency[],
+  /// Public IPv4 address seen by the relays.
+  global_v4: String??,
+  /// Public IPv6 address seen by the relays.
+  global_v6: String??,
+  /// Captive portal detected on the network.
+  captive_portal: Bool??,
+}
+type RegionLatency = {
+  /// DERP region id.
+  region: Int,
+  /// Round-trip latency in milliseconds.
+  latency_ms: Float,
+}
+/// Analyse the local network for Tailscale: UDP reachability, IPv4/IPv6, NAT mapping, port-mapping protocols, the preferred DERP relay and relay latencies.
+export fn netcheck(): NetcheckOutput throws Failed = netcheck_of(run_json(settings(), ["netcheck", "--format", "json"]))
+fn netcheck_of(r: Json): NetcheckOutput = {
+  udp: flag_at(r, "UDP"),
+  ipv4: flag_at(r, "IPv4"),
+  ipv6: flag_at(r, "IPv6"),
+  mapping_varies_by_dest_ip: Some(maybe_at(r, "MappingVariesByDestIP")),
+  upnp: Some(maybe_at(r, "UPnP")),
+  pmp: Some(maybe_at(r, "PMP")),
+  pcp: Some(maybe_at(r, "PCP")),
+  preferred_derp: Some(count_at(r, "PreferredDERP")),
+  region_latency_ms: fields_at(r, "RegionLatency").entries().map(e => latency(e.key, e.value)).compact().sorted_by(l => l.latency_ms),
+  global_v4: Some(said_at(r, "GlobalV4")),
+  global_v6: Some(said_at(r, "GlobalV6")),
+  captive_portal: Some(maybe_at(r, "CaptivePortal")),
+}
+fn maybe_at(r: Json, name: String): Bool? = r.get(name).then(v => v.bool())
+fn latency(region: String, nanos: Json): RegionLatency? = Some({ region: region.int()?, latency_ms: nanos.float()? / 1000000.0 })
+
+type PingReply = {
+  /// `direct` or `derp`.
+  via: String,
+  /// Round-trip time in milliseconds.
+  latency_ms: Float??,
+  /// The CLI line for this reply.
+  line: String,
+}
+/// Ping a peer at the Tailscale layer and report whether each reply came over a DERP relay or a direct path.
+export fn ping(
+  /// Peer hostname or Tailscale IP.
+  target: String,
+  /// Number of pings to send; defaults to 5.
+  count: U8 = 5,
+  /// Per-ping timeout in milliseconds; defaults to 5000.
+  timeout_ms: U64 = 5000,
+  ..
+): {
+  /// Target as given.
+  target: String,
+  /// One entry per reply, in order.
+  replies: PingReply[],
+  /// True when at least one reply arrived over a direct path.
+  direct: Bool,
+  /// Raw CLI output.
+  raw: String,
+} throws Failed {
+  const to = target.trim()
+  if to == "" || to.starts_with("-") { throw Failed { why: "target must be a peer hostname or Tailscale IP" } }
+  const times = min(max(int(count), 1), 20)
+  const each = min(max(int(timeout_ms), 100), 60000)
+  const raw = run_text(settings(), ["ping", "--c", "${times}", "--timeout", "${each}ms", "--until-direct=false", to])
+  const replies = pongs(raw)
+  return { target: to, replies, direct: replies.any(r => r.via == "direct"), raw }
+}
+fn pongs(raw: String): PingReply[] = raw.lines().filter(l => l.starts_with("pong from")).map(l => {
+  via: if l.contains("via DERP") { "derp" } else { "direct" },
+  latency_ms: Some(l.find_match(r" in (?<ms>[0-9.]+)ms\s*$").then(m => m.ms.float())),
+  line: l,
+})
+
+/// Identify the machine and user behind a Tailscale IP. With `capability`, also return what the tailnet policy grants that machine on this node under that app capability. Keys, endpoints and every other capability are omitted.
+export fn whois(
+  /// Tailscale IPv4 or IPv6 address, optionally with `:port`; or the loopback `ip:port` of an open TCP Serve connection (Tailscale 1.106.2+).
+  ip: String,
+  /// App capability name, such as `example.com/cap/app`: also return its grants.
+  capability: String?,
+  ..
+): WhoisOutput throws Failed {
+  const of = ip.trim()
+  if of == "" || of.starts_with("-") { throw Failed { why: "ip must be a Tailscale IPv4 or IPv6 address" } }
+  const name = capability.map(c => c.trim())
+  if name.map(n => !is_capability(n)).or(false) { throw Failed { why: "capability must be an app capability name such as example.com/cap/app" } }
+  return whois_of(run_json(settings(), ["whois", "--json", of]), name)
+}
+type WhoisOutput = {
+  /// MagicDNS name of the node.
+  node_name: String??,
+  /// Stable node id.
+  node_id: String??,
+  /// Tailscale addresses of the node.
+  addresses: String[],
+  /// Operating system reported by the node.
+  os: String??,
+  /// ACL tags on the node.
+  tags: String[],
+  /// Login name of the user who owns the node.
+  user_login: String??,
+  /// Display name of the user who owns the node.
+  user_display_name: String??,
+  /// With `capability`: the values the tailnet policy grants that machine for it on this node. Empty when it grants none; null when no capability was asked for.
+  capability_grants: Json[]??,
+}
+fn is_capability(n: String): Bool = n.len() <= 200 && n.contains("/") && !n.starts_with("/") && n.matches(r"^[\p{Alphabetic}\p{N}._/:-]+$")
+/// Of all capabilities, only the grants of the one that was asked for leave this worker.
+fn whois_of(w: Json, capability: String?): WhoisOutput = {
+  node_name: Some(name_at(w, "Node/Name")),
+  node_id: Some(text_at(w, "Node/StableID")),
+  addresses: texts_at(w, "Node/Addresses"),
+  os: Some(text_at(w, "Node/Hostinfo/OS")),
+  tags: texts_at(w, "Node/Tags"),
+  user_login: Some(text_at(w, "UserProfile/LoginName")),
+  user_display_name: Some(text_at(w, "UserProfile/DisplayName")),
+  capability_grants: Some(capability.map(n => fields_at(w, "CapMap").get(n).map(g => g.items()).or([]))),
+}
+
+// ── DNS
+
+type DnsStatusOutput = {
+  /// Whether MagicDNS is enabled for this node.
+  magic_dns: Bool,
+  /// MagicDNS suffix of the tailnet.
+  magic_dns_suffix: String??,
+  /// Upstream resolvers Tailscale forwards to.
+  resolvers: String[],
+  /// Search domains pushed by the tailnet.
+  search_domains: String[],
+  /// Split-DNS routes: domain suffix to resolvers.
+  split_dns_routes: SplitDnsRoute[],
+  /// Domains this node can obtain HTTPS certificates for.
+  cert_domains: String[],
+}
+type SplitDnsRoute = {
+  /// Domain suffix routed to the resolvers.
+  domain: String,
+  /// Resolvers used for that suffix.
+  resolvers: String[],
+}
+/// Report the MagicDNS and split-DNS configuration the local Tailscale DNS forwarder is using.
+export fn dns_status as "dns::status"(): DnsStatusOutput throws Failed = dns_of(run_json(settings(), ["dns", "status", "--json"]))
+fn dns_of(d: Json): DnsStatusOutput = {
+  magic_dns: flag_at(d, "TailscaleDNS/MagicDNSEnabled") || flag_at(d, "CurrentTailnet/MagicDNSEnabled"),
+  magic_dns_suffix: Some(text_at(d, "CurrentTailnet/MagicDNSSuffix")),
+  resolvers: resolvers(inside(d, "TailscaleDNS/Resolvers").or([])),
+  search_domains: texts_at(d, "SearchDomains"),
+  split_dns_routes: fields_at(d, "SplitDNSRoutes").entries().map(e => SplitDnsRoute { domain: e.key, resolvers: resolvers(e.value) }),
+  cert_domains: texts_at(d, "CertDomains"),
+}
+fn resolvers(all: Json): String[] = all.items().map(r => r ?> { Text(t) => Some(t), _ => text_at(r, "Addr") }).compact()
+
+/// Resolve a name through the Tailscale DNS forwarder (100.100.100.100).
+export fn dns_query as "dns::query"(
+  /// Name to resolve.
+  name: String,
+  /// Record type such as A, AAAA, CNAME, TXT; defaults to A.
+  record_type: String = "A",
+  ..
+): {
+  /// Name that was resolved.
+  name: String,
+  /// Record type that was queried.
+  record_type: String,
+  /// Answer records as the forwarder returned them.
+  answers: Json,
+} throws Failed {
+  const of = name.trim()
+  if of == "" || of.starts_with("-") { throw Failed { why: "name must be a DNS name" } }
+  const kind = record_type.trim().upper()
+  if !kind.matches(r"^[A-Z0-9]+$") { throw Failed { why: "record_type must be a DNS record type such as A or AAAA" } }
+  return { name: of, record_type: kind, answers: run_json(settings(), ["dns", "query", "--json", of, kind]) }
+}
+
+test "whether a node is connected, and may publish" {
+  const s: Json = { BackendState: "Running", Self: { Online: true, DNSName: "host.tail.ts.net.", CapMap: { "https://tailscale.com/cap/funnel-ports?ports=443": null } } }
+  expect is_running(s) && is_funnel_allowed(s) && dns_name(s) == Some("host.tail.ts.net")
+  expect !is_running({ BackendState: "Running", Self: {} }) && !is_funnel_allowed({ Self: { Capabilities: ["ssh"] } })
+}
+test "replies of a ping" {
+  const r = pongs("pong from phone (100.64.0.2) via DERP(nyc) in 41.2ms\nno reply\npong from phone (100.64.0.2) via 192.0.2.7:41641 in 3ms\n")
+  expect r.map(x => x.via) == ["derp", "direct"] && r.map(x => x.latency_ms) == [Some(Some(41.2)), Some(Some(3.0))]
+}
+test "only the capability that was asked for leaves" {
+  const w: Json = { Node: { Name: "a.ts.net." }, CapMap: { "example.com/cap/app": [{ role: "reader" }], "other.com/cap": [1] } }
+  expect whois_of(w, None).capability_grants == Some(None)
+  expect whois_of(w, Some("example.com/cap/app")).capability_grants == Some(Some([{ role: "reader" }]))
+  expect whois_of(w, Some("example.com/cap")).capability_grants == Some(Some([]))
+  expect is_capability("example.com/cap/app") && !is_capability("cap") && !is_capability("/a/b") && !is_capability("a b/c")
+}
+test "a report about the network" {
+  const n = netcheck_of({ UDP: true, RegionLatency: { "9": 20000000, "1": 1500000 }, PreferredDERP: 1, GlobalV4: "" })
+  expect n.region_latency_ms == [{ region: 1, latency_ms: 1.5 }, { region: 9, latency_ms: 20.0 }]
+  expect n.global_v4 == Some(None) && n.upnp == Some(None) && upstream_in("  client: 1.2\n  Upstream: 1.3 \n") == Some("1.3")
+}

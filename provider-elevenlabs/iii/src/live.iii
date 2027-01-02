@@ -1,0 +1,403 @@
+// Speech written while it is said, on ElevenLabs' realtime WebSocket. The sound goes on as it comes, and its end asks for the
+// final text. All the sound that is sent is billed, silence too, so what is sent is the caller's to choose.
+
+const RATES = [8000, 16000, 22050, 24000, 44100, 48000]
+/// To the first thing that they say.
+const TO_BEGIN = 10000
+/// For a second of sound to leave.
+const TO_LEAVE = 10000
+/// From the last of the sound to its text.
+const TO_ANSWER = 15000
+/// For all of it. The router gives up then: nobody waits for the text, and a caller that forgot its microphone would go on
+/// paying.
+const WHOLE_CALL = 1800000
+/// Seconds of sound that are kept while they do not begin, or a piece does not leave, so that its end and its being given up are
+/// heard. More holds the caller back.
+const KEPT = 20
+/// An engine also closes a stream that nobody ever came to read, once it is five minutes old, and both look the same from here. So
+/// only in the first minute a close is surely its reader's.
+const SURELY_ITS_READER = 60000
+/// A message of theirs holds the text of one stretch of speech.
+const MOST_MESSAGE = 1048576
+/// More than anybody says in a call.
+const MOST_TEXT = 262144
+/// In seconds of sound. They settle a stretch by themselves at about 36. Asked for before that, each text answers one request, and
+/// at a pause no word is cut.
+const SETTLE_AT_A_PAUSE = 20
+const SETTLE = 30
+/// Of 32768: below it nobody is speaking.
+const PAUSE_LEVEL = 400
+/// In milliseconds. Less sound than this is refused when it is to be settled.
+const LEAST_SOUND = 500
+/// How often both sides are looked at.
+const LOOK = 20
+
+/// The realtime model of the version that `model` names.
+fn live_model(model: String): String? = model ?> {
+  // For a whole recording they answer the two of v1 with v3.
+  "" | "scribe_v3" | "scribe_v3_live" | "scribe_v1" | "scribe_v1_experimental" => Some("scribe_v3_live")
+  "scribe_v2" | "scribe_v2_realtime" => Some("scribe_v2_realtime")
+  _ => None
+}
+type LiveAsk = { model: String, rate: Int, language: String? }
+fn live_ask(model: String?, rate: Int?, language: String?): LiveAsk throws Refusal {
+  const name = model.or("").trim()
+  const live = live_model(name) ?> { Some(m) => m, None => throw invalid("model `${name}` does not write live") }
+  const r = rate.or(16000)
+  if !RATES.contains(r) { throw invalid("sample_rate ${r} is not one of [8000, 16000, 22050, 24000, 44100, 48000]") }
+  const code = language_code(language)
+  if code.map(c => !c.matches(r"^[a-z]+$")).or(false) { throw invalid("language is not a language code") }
+  return { model: live, rate: r, language: code }
+}
+/// How many bytes so much sound has.
+fn bytes_of(a: LiveAsk, ms: Int): Int = a.rate * 2 * ms / 1000 / 2 * 2
+/// `http` stays without TLS, for a server of the person's own.
+fn live_url(base: String, a: LiveAsk): Url throws Refusal {
+  const rest = if base.contains("://") { base.after("://") } else { base }
+  const scheme = if base.lower().starts_with("http://") { "http" } else { "https" }
+  const language = a.language.map(l => "&language_code=${l}").or("")
+  return url_of("${scheme}://${rest}/speech-to-text/realtime?model_id=${a.model}&audio_format=pcm_${a.rate}&commit_strategy=manual${language}") ?> { Some(u) => u, None => throw invalid("the address of the service is not one") }
+}
+
+/// Speech to text while it is said, on ElevenLabs realtime Scribe behind router::transcribe_live: a stream of mono pcm16 in, the text so far out as messages, the final text as the reply. ElevenLabs bills all the sound sent, silence too.
+export fn transcribe_live(
+  /// Speech-to-text model id; `scribe_v3` when omitted. The realtime model of the same version writes.
+  model: String?,
+  /// 16-bit little-endian mono PCM, while it is said. Its end asks for the final text; aborted, no more of it is sent and nothing is written.
+  audio: Stream<Bytes>,
+  /// Samples a second: 8000, 16000 (default), 22050, 24000, 44100, 48000.
+  sample_rate: Int?,
+  /// Gets `{text}` messages: the text so far, each in place of the one before. Keep it open until the reply: once `audio` ended, a reader that closes it in the first minute, with sound still to go, ends the call with `provider/cancelled`. One that is slow, or never opened it, does not.
+  partials: Sink<{ text: String }>,
+  /// Language code; detected when omitted.
+  language: String?,
+  ..
+): Transcript metadata { internal: true } throws Refusal misread (why) => Failed { why } {
+  // Before anything can be refused: whoever reads the words gets their end.
+  using run = begin_news() then end_news(run, partials)
+  spawn tell(run, partials)
+  return write_live(run, audio, model, sample_rate, language) ?> {
+    Ok(t) => t
+    Err(e) => {
+      if e.message.contains("provider/auth_expired") { forget_resolved() }
+      throw e
+    }
+  }
+}
+
+// ── who reads the words
+
+/// The text so far. `told`: the one that its reader has. `since`: when its leaving was first heard of, and `left`: whether it did.
+type Shown = { text: String, told: String, over: Bool, done: Bool, since: Int?, left: Bool }
+resource News = memory<Shown>() aside
+fn begin_news(): String {
+  const run = uuid()
+  News.set(run, { text: "", told: "", over: false, done: false, left: false })
+  return run
+}
+fn show(run: String, text: String) { News.get(run) ?> { Some(n) => { News.set(run, Shown { ..n, text }) }, None => {} } }
+/// On its own: a reader that is slow never holds the sound back, and gets the latest text. To open the stream sends nothing, and
+/// fails when its reader has left.
+fn tell(run: String, partials: Sink<{ text: String }>) {
+  while true {
+    const n = News.get(run) ?> { Some(n) => n, None => { return } }
+    const there = if n.text == n.told { partials.open() } else { partials.send({ text: n.text }) }
+    const now_ = News.get(run) ?> { Some(x) => x, None => { return } }
+    News.set(run, Shown { ..now_, told: n.text, since: Some(now_.since.or(uptime())), left: !there, done: !there || now_.over && now_.text == n.text })
+    if !there || now_.over && now_.text == n.text { return }
+    sleep(LOOK)
+  }
+}
+fn end_news(run: String, partials: Sink<{ text: String }>) {
+  const until = uptime() + 1000
+  News.get(run) ?> { Some(n) => { News.set(run, Shown { ..n, over: true }) }, None => {} }
+  while uptime() < until && !News.get(run).map(n => n.done).or(true) { sleep(LOOK) }
+  partials.close()
+  News.delete(run)
+}
+fn reader_left(run: String): Bool = News.get(run).map(n => n.left && uptime() - n.since.or(0) < SURELY_ITS_READER).or(false)
+
+// ── the sound as it comes
+
+enum Heard {
+  Piece { data: Bytes }
+  /// It has ended.
+  Over
+  /// Nothing new within the time.
+  Quiet_
+}
+/// The next piece of the sound. MISSING in iii: a stream of plain bytes, a time limit for its next element, and its being given up
+/// as something that a program can handle. Until then nothing is sent to ElevenLabs, and so nothing is paid for.
+fn next_sound(audio: Stream<Bytes>, within: Int): Heard throws Refusal {
+  throw Failed { why: "provider/not_available: this build of provider-elevenlabs cannot write speech while it is said yet" }
+}
+/// What came and did not leave yet.
+type Ears = { waiting: Bytes, ended: Bool, most: Int }
+fn takes_more(e: Ears): Bool = !e.ended && e.waiting.len() < e.most
+/// All that is here already, and one piece more when none is: it may end with its being given up.
+fn listen(audio: Stream<Bytes>, mut e: Ears, within: Int) throws Refusal {
+  let wait = within
+  while takes_more(e) {
+    next_sound(audio, wait)? ?> {
+      Piece { data } => { e.waiting = e.waiting.concat(data) }
+      Over => {
+        e.ended = true
+        // Half of a sample is none.
+        e.waiting = e.waiting.slice(0, e.waiting.len() / 2 * 2)
+      }
+      Quiet_ => { return }
+    }
+    wait = 0
+  }
+}
+
+// ── the line to ElevenLabs
+
+/// `said`: messages that nobody looked at yet. `leaving`: a piece is on its way. `shut`: they take no more.
+type LiveLine = { s: Socket?, c: Connection?, begun: Bool, said: String[], over: Refusal?, leaving: Bool, shut: Bool, gone: Bool }
+resource Lines = memory<LiveLine>() aside
+fn change_line(run: String, f: (LiveLine) => LiveLine) { Lines.get(run) ?> { Some(l) => { Lines.set(run, f(l)) }, None => {} } }
+fn broke_line(run: String, why: Refusal) { change_line(run, l => LiveLine { ..l, over: if l.over == None { Some(why) } else { l.over } }) }
+/// It goes through no HTTP proxy.
+fn straight_to(u: Url): Connection throws NetError = if u.tls { Machines.connect("${u.host}:${u.port}", within: TO_BEGIN) } else { PlainMachines.connect("${u.host}:${u.port}", within: TO_BEGIN) }
+/// Opens it, and keeps what they say until it is over. A key that is refused gets no sound.
+fn hold_line(run: String, u: Url, key: String) {
+  const until = uptime() + TO_BEGIN
+  const c = straight_to(u) ?> { Ok(c) => c, Err(e) => { broke_line(run, lost(e, key)); return } }
+  change_line(run, l => LiveLine { ..l, c: Some(c) })
+  if Lines.get(run).map(l => l.gone).or(true) { c.close(); return }
+  const s = ask_socket(c, u, [{ name: KEY_HEADER, value: key }], MOST_MESSAGE, max(until - uptime(), 1)) ?> {
+    Ok(Ready { s }) => s
+    Ok(Closed { status, body }) => { c.close(); broke_line(run, upstream(status, body, key)); return }
+    Err(e) => { c.close(); broke_line(run, lost(e, key)); return }
+  }
+  change_line(run, l => LiveLine { ..l, s: Some(s) })
+  while true {
+    const m = next_message(s) ?> { Ok(m) => m, Err(e) => { broke_line(run, lost(e, key)); return } }
+    m ?> {
+      Words { text } => change_line(run, l => LiveLine { ..l, said: l.said.concat([text]) })
+      Ended { code: _, why: _ } => { broke_line(run, late("the service closed before the end")); return }
+      _ => {}
+    }
+  }
+}
+fn lost(e: Failure, key: String): Refusal = if e.code == "NO_ANSWER" { late("no answer in time") } else { bad("upstream", said(e.message, key)) }
+fn late(why: String): Refusal = bad("upstream_transient", why)
+fn cancelled(why: String): Refusal = bad("cancelled", why)
+fn send_piece(run: String, s: Socket, text: String) {
+  const went = say(s, text)
+  change_line(run, l => LiveLine { ..l, leaving: !went, shut: l.shut || !went })
+}
+/// However it ended, no connection is left behind. To say goodbye would send a piece that did not leave yet, so one that is given
+/// up is just dropped.
+fn leave_line(run: String, politely: Bool) {
+  const l = Lines.get(run) ?> { Some(l) => l, None => { return } }
+  Lines.set(run, LiveLine { ..l, gone: true })
+  l.s.filter(_ => politely && !l.leaving) ?> { Some(s) => end_socket(s, 1000, ""), None => {} }
+  l.c ?> { Some(c) => { c.close() }, None => {} }
+}
+
+type Event = { kind: String, text: String }
+/// The kind of a message and its text; a failure of theirs is the error. One that is not in their list of errors ends it as well,
+/// in their words.
+fn event_in(message: String, key: String): Event throws Refusal {
+  const j = json_of(message).or(null)
+  const kind = trimmed(j, "message_type")
+  const why = trimmed(j, "error")
+  const code = kind ?> {
+    "auth_error" => "auth_expired"
+    "quota_exceeded" => "quota_exceeded"
+    "rate_limited" | "queue_overflow" | "commit_throttled" => "rate_limited"
+    "input_error" | "invalid_request" | "chunk_size_exceeded" => "invalid_input"
+    "unaccepted_terms" => "upstream_status"
+    "error" | "transcriber_error" | "resource_exhausted" | "session_time_limit_exceeded" | "insufficient_audio_activity" => "upstream_transient"
+    _ => if why == "" { return { kind, text: trimmed(j, "text") } } else { "upstream_status" }
+  }
+  throw bad(code, "${kind}: ${said(why, key)}")
+}
+fn trimmed(j: Json, name: String): String = j.get(name).then(x => x.string()).or("").trim()
+
+// ── what of the speech is written
+
+/// `sure`: how many of `settled` are surely the text of the sound up to `sure_to` bytes. An answer does not say which request it is
+/// of: one that comes while more are owed may have been skipped before it. `owed`: texts that were asked for and did not come,
+/// each as the sound that was sent by then.
+type Written = { settled: String[], sure: Int, sure_to: Int, owed: Int[], sent: Int }
+/// Takes what they say, and gives the text to show, if it changed.
+fn hears(mut w: Written, e: Event): String? throws Refusal {
+  if w.settled.map(t => t.len()).sum() + e.text.len() > MOST_TEXT { throw bad("bad_response", "more text came than anybody said") }
+  // Between a request and its answer it may be of either stretch.
+  if e.kind == "partial_transcript" && w.owed.is_empty() && e.text != "" { return Some(w.settled.concat([e.text]).join(" ")) }
+  if e.kind != "committed_transcript" { return None }
+  const to = if w.owed.is_empty() { w.sure_to } else { w.owed.remove(0) }
+  if e.text != "" { w.settled.push(e.text) }
+  if w.owed.is_empty() {
+    w.sure = w.settled.len()
+    w.sure_to = to
+  }
+  return if e.text == "" { None } else { Some(w.settled.join(" ")) }
+}
+/// The rest failed. What is settled was paid for, so it stays with the caller, who is told how far it goes.
+fn as_far_as(run: String, w: Written, why: String, rate: Int): Refusal {
+  const text = w.settled.take(w.sure).join(" ")
+  if text == "" || why.starts_with("provider/cancelled") { return Failed { why } }
+  show(run, text)
+  return Failed { why: "${why}; the first ${fixed(float(w.sure_to) / 2.0 / float(rate), 1)} seconds are written, their text is the last of `partials`" }
+}
+fn is_a_pause(pcm: Bytes): Bool {
+  for i in 0..pcm.len() / 2 {
+    const n = pcm.at(i * 2) + pcm.at(i * 2 + 1) * 256
+    if (if n >= 32768 { 65536 - n } else { n }) >= PAUSE_LEVEL { return false }
+  }
+  return true
+}
+fn silence_of(n: Int): Bytes = "00".repeat(n).from_hex().or("".bytes())
+
+type PieceOut = { data: Bytes, settle: Bool }
+/// The next piece that leaves, when one is ready. `open`: sound that was sent since a text was asked for last.
+fn piece_out(a: LiveAsk, mut e: Ears, open: Int): PieceOut? {
+  const least = bytes_of(a, 100)
+  // All of it went at a pause, and the text of that was not asked for.
+  if e.ended && e.waiting.len() == 0 && open > 0 { e.waiting = silence_of(least) }
+  if if e.ended { e.waiting.len() == 0 } else { e.waiting.len() < least } { return None }
+  // A second at most leaves at a time, so that what they say is heard meanwhile. A pause is looked for in small pieces: a second
+  // hides it.
+  const near_end = open >= bytes_of(a, SETTLE_AT_A_PAUSE * 1000)
+  const room = min(e.waiting.len(), if near_end { least } else { bytes_of(a, 1000) })
+  // A last bit waits for what follows, or for the end: with nothing left by then, its text would be asked for with silence.
+  const much = if e.ended { room } else { room / least * least }
+  let data = e.waiting.slice(0, much)
+  e.waiting = e.waiting.slice(much, e.waiting.len())
+  const so_far = open + much
+  const last = e.ended && e.waiting.len() == 0
+  if last && so_far < bytes_of(a, LEAST_SOUND) { data = data.concat(silence_of(bytes_of(a, LEAST_SOUND) - so_far)) }
+  const settle = last || so_far >= bytes_of(a, SETTLE * 1000) || so_far >= bytes_of(a, SETTLE_AT_A_PAUSE * 1000) && is_a_pause(data)
+  return Some({ data, settle })
+}
+
+// ── the conversation
+
+fn write_live(run: String, audio: Stream<Bytes>, model: String?, rate: Int?, language: String?): Transcript throws Refusal {
+  const a = live_ask(model, rate, language)?
+  const to = access()?
+  if to.key.matches("[\\x00-\\x08\\x0a-\\x1f\\x7f]") { throw bad("auth_expired", "the key has characters no key has") }
+  const u = live_url(to.base, a)?
+  let e = Ears { waiting: "".bytes(), ended: false, most: bytes_of(a, KEPT * 1000) }
+  listen(audio, mut e, 0)?
+  Lines.set(run, { begun: false, said: [], leaving: false, shut: false, gone: false })
+  const line = spawn hold_line(run, u, to.key)
+  let w = Written { settled: [], sure: 0, sure_to: 0, owed: [], sent: 0 }
+  const why = converse(run, audio, a, to.key, mut e, mut w) ?> { Ok(_) => "", Err(e) => e.message.replace("handler error: ", "") }
+  leave_line(run, !why.starts_with("provider/cancelled"))
+  line.join()
+  Lines.delete(run)
+  if why != "" { throw as_far_as(run, w, why, a.rate) }
+  return { model: a.model, text: w.settled.join(" "), language: a.language, duration_secs: Some(float(w.sent) / 2.0 / float(a.rate)) }
+}
+/// Until the last text came.
+fn converse(run: String, audio: Stream<Bytes>, a: LiveAsk, key: String, mut e: Ears, mut w: Written) throws Refusal execution { in_order } {
+  const begin_by = uptime() + TO_BEGIN
+  const over = uptime() + WHOLE_CALL
+  let open = 0
+  let leave_by: Int? = None
+  let answer_by: Int? = None
+  while true {
+    const begun = take_words(run, key, mut w)?
+    const leaving = Lines.get(run).map(l => l.leaving).or(false)
+    if !leaving { leave_by = None }
+    if !begun && uptime() >= begin_by { throw late("no answer in time") }
+    if uptime() >= over { throw invalid("a call is ${WHOLE_CALL / 60000} minutes at most") }
+    if leave_by.map(t => uptime() >= t).or(false) { throw late("the service stopped taking the sound") }
+    if answer_by.map(t => uptime() >= t).or(false) { throw late("the final text did not come in time") }
+    // It can be given up as long as it has not ended. Then its reader can go.
+    listen(audio, mut e, 0)?
+    if begun && !leaving {
+      if e.ended && e.waiting.len() > 0 && reader_left(run) { throw cancelled("nobody waits for the text") }
+      piece_out(a, mut e, open) ?> {
+        Some(p) => {
+          w.sent += p.data.len()
+          open = if p.settle { 0 } else { open + p.data.len() }
+          if p.settle { w.owed.push(w.sent) }
+          const j: Json = { message_type: "input_audio_chunk", audio_base_64: p.data.base64(), commit: p.settle, sample_rate: a.rate }
+          leave_by = Some(uptime() + TO_LEAVE)
+          leave(run, j.text())
+          continue
+        }
+        None => {
+          if e.ended && w.owed.is_empty() { return }
+          if e.ended && answer_by == None { answer_by = Some(uptime() + TO_ANSWER) }
+        }
+      }
+    }
+    if takes_more(e) { listen(audio, mut e, LOOK)? } else { sleep(LOOK) }
+  }
+}
+fn leave(run: String, text: String) {
+  const s = Lines.get(run).then(l => l.s) ?> { Some(s) => s, None => { return } }
+  change_line(run, l => LiveLine { ..l, leaving: true })
+  send_piece(run, s, text) with { wait: false }
+}
+/// Takes what they said. True once they began. Its being over counts after all that they said before.
+fn take_words(run: String, key: String, mut w: Written): Bool throws Refusal {
+  const l = Lines.get(run) ?> { Some(l) => l, None => { return false } }
+  Lines.set(run, LiveLine { ..l, said: [] })
+  let begun = l.begun
+  for m in l.said {
+    const e = event_in(m, key)?
+    begun = begun || e.kind == "session_started"
+    hears(mut w, e)? ?> { Some(text) => show(run, text), None => {} }
+  }
+  l.over ?> { Some(why) => throw why, None => {} }
+  if begun && !l.begun { change_line(run, x => LiveLine { ..x, begun: true }) }
+  return begun
+}
+
+fn loud(a: LiveAsk, ms: Int): Bytes = "8813".repeat(bytes_of(a, ms) / 2).from_hex().or("".bytes())
+fn pieces(a: LiveAsk, sound: Bytes): PieceOut[] {
+  let e = Ears { waiting: sound, ended: true, most: 0 }
+  let open = 0
+  let out: PieceOut[] = []
+  while true {
+    const p = piece_out(a, mut e, open) ?> { Some(p) => p, None => { return out } }
+    out.push(p)
+    open = if p.settle { 0 } else { open + p.data.len() }
+  }
+}
+test "the sound leaves once, and its text is asked for at a pause and at the end" {
+  const a = live_ask(None, None, Some("pt-BR"))?
+  expect a == { model: "scribe_v3_live", rate: 16000, language: Some("pt") }
+  const short = pieces(a, loud(a, 2000))
+  expect short.map(p => p.settle) == [false, true]
+  expect joined(short.map(p => p.data)) == loud(a, 2000)
+  // Less than half a second is refused, so silence follows it.
+  expect pieces(a, loud(a, 100)).map(p => p.data.len()) == [bytes_of(a, 500)]
+  const long = pieces(a, loud(a, 21000).concat(silence_of(bytes_of(a, 200))).concat(loud(a, 1000)))
+  expect long.filter(p => p.settle).len() == 2
+  const first = long.slice(0, long.find_index(p => p.settle).or(0) + 1).map(p => p.data.len()).sum()
+  expect first == bytes_of(a, 21100)
+  // Without a pause at 30 seconds.
+  expect pieces(a, loud(a, 31000)).filter(p => p.settle).len() == 2
+}
+test "late answers count once they all came" {
+  let w = Written { settled: [], sure: 0, sure_to: 0, owed: [32000, 64000], sent: 64000 }
+  expect hears(mut w, { kind: "committed_transcript", text: "Part 1." })? == Some("Part 1.")
+  expect w.sure == 0
+  hears(mut w, { kind: "committed_transcript", text: "Part 2." })?
+  expect w.sure == 2 && w.sure_to == 64000
+  expect as_far_as("", w, "provider/upstream_transient: gone", 16000) == Failed { why: "provider/upstream_transient: gone; the first 2.0 seconds are written, their text is the last of `partials`" }
+  expect as_far_as("", w, "provider/cancelled: gone", 16000) == Failed { why: "provider/cancelled: gone" }
+  expect hears(mut w, { kind: "partial_transcript", text: "x".repeat(MOST_TEXT) }) throws Failed
+}
+test "what ends a session has a code" {
+  expect event_in("{\"message_type\":\"partial_transcript\",\"text\":\" Oi \"}", "k")? == { kind: "partial_transcript", text: "Oi" }
+  const ends = ["auth_error", "commit_throttled", "input_error", "error", "never_heard_of"].map(k => event_in("{\"message_type\":\"${k}\",\"error\":\"test-key no\"}", "test-key") ?> { Ok(_) => "", Err(e) => e.message })
+  expect ends == ["handler error: provider/auth_expired: auth_error: [key] no", "handler error: provider/rate_limited: commit_throttled: [key] no", "handler error: provider/invalid_input: input_error: [key] no", "handler error: provider/upstream_transient: error: [key] no", "handler error: provider/upstream_status: never_heard_of: [key] no"]
+}
+test "where the live line goes" {
+  const a = live_ask(Some("scribe_v2"), Some(8000), None)?
+  expect text(live_url("http://localhost:9/v1", a)?) == "http://localhost:9/v1/speech-to-text/realtime?model_id=scribe_v2_realtime&audio_format=pcm_8000&commit_strategy=manual"
+  expect live_url("gateway.example.com/v1", a)?.tls
+  expect live_ask(Some("whisper"), None, None) throws Failed
+  expect live_ask(None, Some(12345), None) throws Failed
+  expect live_ask(None, None, Some("p&x=1")) throws Failed
+}

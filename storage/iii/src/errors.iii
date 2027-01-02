@@ -1,0 +1,96 @@
+/// What every function of this worker answers when it can not do it: the JSON of `body` says which of its codes it is.
+enum StorageError {
+  Failed "invocation_failed" { body: Json } says "handler error: ${body}"
+}
+
+/// What went wrong at a provider, or on the disk, before it is known for whom.
+enum Fault {
+  NotFound
+  AuthFailed { message: String }
+  Unsupported { reason: String }
+  /// Said before the bytes are read, so that nobody holds them for nothing.
+  TooLarge { size: Int, cap: Int }
+  BadRange { offset: Int, size: Int }
+  /// A write that must not replace an object found one.
+  Taken
+  ReadOnly
+  /// A copy's source was replaced while it was copied. Nothing was written.
+  SourceChanged
+  /// What serves the bucket can not be reached at all.
+  Gone { message: String }
+  Provider { inner_code: String?, message: String }
+}
+enum BackendError { Trouble { fault: Fault } says "${said(fault)}" }
+
+fn provider_fault(inner_code: String?, message: String): BackendError = Trouble { fault: Provider { inner_code, message } }
+fn unsupported(reason: String): BackendError = Trouble { fault: Unsupported { reason } }
+fn said(f: Fault): String = f ?> {
+  NotFound => "object not found"
+  AuthFailed { message } => "authentication failed: ${message}"
+  Unsupported { reason } => "presign unsupported: ${reason}"
+  TooLarge { size, cap } => "object too large: ${size} > ${cap}"
+  BadRange { offset, size } => "offset ${offset} past the end of a ${size}-byte object"
+  Taken => "the key already holds an object"
+  ReadOnly => "the bucket is read-only"
+  SourceChanged => "the source object changed during the copy; retry"
+  Gone { message } => "bucket unavailable: ${message}"
+  Provider { inner_code: _, message } => "provider error: ${message}"
+}
+
+fn failed(body: Json): StorageError = Failed { body }
+fn config_error(message: String): StorageError = failed({ code: "CONFIG_ERROR", message })
+fn unknown_bucket(bucket: String): StorageError = failed({ code: "UNKNOWN_BUCKET", bucket })
+fn bucket_unavailable(bucket: String, stage: Stage, message: String): StorageError = failed({ code: "BUCKET_UNAVAILABLE", bucket, stage, message })
+fn bad_presign(reason: String): StorageError = failed({ code: "INVALID_PRESIGN_PARAMS", reason })
+fn body_too_large(size: Int, cap: Int): StorageError = failed({ code: "BODY_TOO_LARGE", size, cap })
+fn bad_base64(reason: String): StorageError = failed({ code: "INVALID_BASE64", reason })
+fn object_exists(bucket: String, key: String): StorageError = failed({ code: "OBJECT_EXISTS", bucket, key })
+fn read_only_bucket(bucket: String): StorageError = failed({ code: "BUCKET_READ_ONLY", bucket })
+
+/// The fault with its bucket and its key, as a caller hears it.
+fn body_for(f: Fault, provider: String, bucket: String, key: String): Json = f ?> {
+  NotFound => { code: "OBJECT_NOT_FOUND", bucket, key }
+  AuthFailed { message } => { code: "PROVIDER_AUTH_FAILED", provider, message }
+  Unsupported { reason } => { code: "PRESIGN_UNSUPPORTED", reason }
+  TooLarge { size, cap } => { code: "OBJECT_TOO_LARGE", size, cap }
+  BadRange { offset, size } => { code: "INVALID_RANGE", offset, size }
+  Taken => { code: "OBJECT_EXISTS", bucket, key }
+  ReadOnly => { code: "BUCKET_READ_ONLY", bucket }
+  SourceChanged => { code: "SOURCE_CHANGED", bucket, key }
+  Gone { message } => { code: "BUCKET_UNAVAILABLE", bucket, stage: "endpoint", message }
+  Provider { inner_code, message } => provider_body(provider, inner_code, message)
+}
+fn provider_body(provider: String, inner_code: String?, message: String): Json {
+  const code: Json = inner_code ?> { Some(c) => c, None => null }
+  return { code: "PROVIDER_ERROR", provider, inner_code: code, message }
+}
+fn for_caller(f: Fault, provider: String, bucket: String, key: String): StorageError = failed(body_for(f, provider, bucket, key))
+
+fn words_of(b: Json, field: String): String {
+  const v = b.get(field) ?> { Some(v) => v, None => { return "" } }
+  return v ?> { Text(s) => s, other => other.text() }
+}
+/// For answers that tell a failure for each item in place of failing as a whole.
+type Told = { code: String, message: String }
+fn told(b: Json): Told {
+  const code = words_of(b, "code")
+  const at = "${words_of(b, "bucket")}/${words_of(b, "key")}"
+  const message = code ?> {
+    "CONFIG_ERROR" => "config error: ${words_of(b, "message")}"
+    "UNKNOWN_BUCKET" => "unknown bucket ${words_of(b, "bucket")}"
+    "BUCKET_UNAVAILABLE" => "bucket ${words_of(b, "bucket")} is unavailable (${words_of(b, "stage")}): ${words_of(b, "message")}"
+    "INVALID_RANGE" => "offset ${words_of(b, "offset")} is past the end of the object (${words_of(b, "size")} bytes)"
+    "OBJECT_NOT_FOUND" => "object not found: ${at}"
+    "OBJECT_TOO_LARGE" => "object exceeds 10 MiB cap; use a signed GET endpoint from presignUrl for file downloads"
+    "INVALID_KEY" => "invalid key: ${words_of(b, "reason")}"
+    "PRESIGN_UNSUPPORTED" => "presign unsupported on this backend: ${words_of(b, "reason")}"
+    "PROVIDER_AUTH_FAILED" => "provider ${words_of(b, "provider")} auth failed: ${words_of(b, "message")}"
+    "OBJECT_EXISTS" => "object already exists: ${at}"
+    "BUCKET_READ_ONLY" => "bucket ${words_of(b, "bucket")} is read-only"
+    "SOURCE_CHANGED" => "the source ${at} changed during the copy; retry"
+    _ => "provider ${words_of(b, "provider")} error: ${words_of(b, "message")}"
+  }
+  return { code, message }
+}
+/// This one, and when it is none, what the other one finds.
+fn else_try<T>(x: T?, other: () => T?): T? = x ?> { Some(v) => Some(v), None => other() }

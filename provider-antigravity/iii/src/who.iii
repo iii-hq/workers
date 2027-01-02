@@ -1,0 +1,246 @@
+// Who agy is signed in as, from its own commands. It has one sign-in for each user of this computer.
+
+/// How long a look is believed: only a new one sees what somebody did at a terminal, and it costs little.
+const BELIEVED = 5000
+/// One that could not tell may have taken all its time.
+const NOT_KNOWN_FOR = 25000
+/// How long a caller waits for a look. It goes on for the next one.
+const LOOK_WAIT = 4000
+/// agy leaves the keyring alone for this long after it hung, and says nothing of it.
+const KEYRING_LEFT_FOR = 3600000
+
+enum Held {
+  HasSignIn
+  HasNone
+  /// Google does not take it any more.
+  IsRefused
+  NobodyKnows
+}
+type Identity = { held: Held, email: String?, plan: String? }
+const NOT_TOLD = Identity { held: NobodyKnows }
+type Who = { signed_in: Bool, email: String? }
+/// Whose account it is. One that could not be checked does not say so, and a refused sign-in is still the same person's.
+fn who_of(i: Identity): Who? = i.held ?> { HasSignIn => Some({ signed_in: true, email: i.email }), HasNone => Some({ signed_in: false, email: i.email }), _ => None }
+
+/// `since`: which change it came after.
+type LookedAt = { since: Int, bin: String, at: Int, who: Identity }
+type Eyes = {
+  /// Counts what may have changed the sign-in: what was seen before is old.
+  changes: Int,
+  last: LookedAt?,
+  /// The look that is under way.
+  looks: { since: Int, bin: String }?,
+  /// Whose the usage is, and when the look began that found them.
+  who: Who?,
+  found_at: Int,
+  /// The last usage that could be read.
+  usage: AccountUsage?,
+}
+resource Account_ = memory<Eyes>() aside
+fn eyes(): Eyes = Account_.get("").or({ changes: 0, last: None, looks: None, who: None, found_at: 0, usage: None })
+fn sign_in_may_differ() {
+  const e = eyes()
+  Account_.set("", Eyes { ..e, changes: e.changes + 1 })
+}
+/// Somebody signed in or out here: what was read of the account is nobody's.
+fn forget_account() {
+  Account_.set("", Eyes { ..eyes(), who: None, usage: None })
+  forget_quota()
+}
+
+/// Who it is now, as far as somebody can say in time.
+fn identity(): Identity {
+  const at = bin()
+  const e = eyes()
+  const believed = e.last.filter(l => l.bin == at && l.since == e.changes && now() - l.at < (if l.who.held == NobodyKnows { NOT_KNOWN_FOR } else { BELIEVED }))
+  believed ?> { Some(l) => { return l.who }, None => {} }
+  const mine = { since: e.changes, bin: at }
+  if e.looks != Some(mine) {
+    Account_.set("", Eyes { ..e, looks: Some(mine) })
+    look_at(at, e.changes) with { wait: false }
+  }
+  const until = uptime() + LOOK_WAIT
+  while eyes().looks == Some(mine) {
+    if uptime() >= until { return NOT_TOLD }
+    sleep(50)
+  }
+  return eyes().last.filter(l => l.bin == at && l.since >= e.changes).map(l => l.who).or(NOT_TOLD)
+}
+fn look_at(bin: String, since: Int) {
+  const at = now()
+  keep_look({ since, bin, at, who: ask_who(bin) })
+}
+/// Unless there is a later one.
+fn keep_look(l: LookedAt) {
+  let e = eyes()
+  if e.looks == Some({ since: l.since, bin: l.bin }) { e.looks = None }
+  const later = e.last.map(x => x.since > l.since || x.since == l.since && x.at > l.at).or(false)
+  if later { Account_.set("", e); return }
+  e.last = Some(l)
+  const who = who_of(l.who)
+  if who != None {
+    e.found_at = l.at
+    // The first one that is found too: nobody knows whose the quota before was.
+    if e.who != who {
+      e.who = who
+      e.usage = None
+      forget_quota()
+    }
+  }
+  Account_.set("", e)
+}
+fn ask_who(bin: String): Identity {
+  if known_version(bin).map(too_old).or(false) {
+    // It has no way to say, so it is what it has shown.
+    return proof(bin) ?> { Some(true) => { held: HasSignIn }, Some(false) => { held: HasNone }, None => NOT_TOLD }
+  }
+  const o = agy_output(bin, ["login", "--status"], 10000) ?> { Ok(o) => o, Err(_) => { return NOT_TOLD } }
+  return signed_in_as(o.ok, o.out, o.err, keyring_left())
+}
+/// What `agy login --status` says (1.6.1). It looks into the keyring and then into its file, and asks Google whether that still
+/// works. A keyring that it could not open may hold one, which is not "signed out".
+fn signed_in_as(ok: Bool, out: String, err: String, keyring_left: Bool): Identity {
+  if ok {
+    // "Signed in as ana@studio.example (Google OAuth).", "Signed in via Gemini API key (GEMINI_API_KEY)."
+    const line = out.lines().map(l => l.trim()).find(l => l.starts_with("Signed in")).map(l => l.slice(9, l.len())).or("")
+    return {
+      held: HasSignIn,
+      email: named_after(line, " as ").filter(e => e.contains("@")),
+      plan: named_after(line, " via ").filter(p => p != ""),
+    }
+  }
+  if err.contains("expired or revoked") { return { held: IsRefused } }
+  // A computer without a keyring says so each time. One that is locked or hangs may have the sign-in.
+  const unread = keyring_left || err.lines().any(l => l.find_match(r"(?i)keyring.*(failed|timed out)|failed.*keyring") != None && l.find_match(r"(?i)was not provided by any \.service files|no D-Bus session bus") == None)
+  const none = err.contains("not signed in") || err.contains("are not configured")
+  // "could not verify saved credentials": there is one, and no network.
+  return if none && !unread { { held: HasNone } } else { NOT_TOLD }
+}
+fn named_after(line: String, start: String): String? {
+  if !line.starts_with(start) { return None }
+  return Some(line.slice(start.len(), line.len()).split(" (").first().or("").replace_match(r"\.+$", "").trim())
+}
+fn keyring_left(): Bool = agy_folder().at("cache/antigravity-keyring-unavailable").info() ?> { Ok(Some(i)) => now() - i.changed < KEYRING_LEFT_FOR && now() >= i.changed, _ => false }
+
+/// agy renews itself, so its version counts as long as its file is the same.
+type KnownVersion = { file: String, changed: Int, version: String }
+resource Versions = memory<KnownVersion>() aside
+fn known_version(bin: String): String? {
+  const f = find_program(bin) ?> { Ok(f) => f, Err(_) => { return None } }
+  const known = Versions.get("").filter(v => v.file == f.file && v.changed == f.changed)
+  if known != None { return known.map(v => v.version) }
+  const v = version_of(bin).version
+  v ?> { Some(version) => { Versions.set("", { file: f.file, changed: f.changed, version }) }, None => {} }
+  return v
+}
+
+// ── signing out
+
+/// Why it is still signed in, and None when it is not.
+fn sign_out(): String? {
+  const at = bin()
+  const old = known_version(at).filter(too_old)
+  old ?> { Some(v) => { return Some("The Antigravity CLI on ${host()} (${v}) can't be signed in from here: run `${shell_word(at)} update` in a terminal there, then try again.") }, None => {} }
+  const trouble = agy_output(at, ["logout"], 12000) ?> { Err(e) => Some(e.message), Ok(o) => if o.ok { None } else { Some(clipped("agy didn't sign out: ${error_line(o.err)}")) } }
+  sign_in_may_differ()
+  // Its word alone is not enough: it can say that it did, past a keyring that it could not open, and it can fail after it did.
+  const held = identity().held
+  if held == HasNone {
+    forget_account()
+    return None
+  }
+  if trouble != None { return trouble }
+  return Some(if held == NobodyKnows { "agy says it signed out, but its sign-in can't be read on ${host()} to make sure." } else { "agy says it signed out, but it is still signed in on ${host()}." })
+}
+fn error_line(err: String): String = err.lines().map(l => l.trim()).find(l => l.starts_with("Error:")).map(l => l.slice(6, l.len())).or(err).trim()
+/// On one line, and as much of it as a card shows.
+fn clipped(text: String): String {
+  const line = words_apart(text)
+  const short = line.take(300)
+  return if short == line { line } else { "${short}…" }
+}
+fn words_apart(s: String): String = s.split_match(r"\s+").filter(w => w != "").join(" ")
+
+// ── its usage, as the accounts have it
+
+enum UsageTrouble { LimitedRate "rate_limited", Unauthorized "unauthorized", Network "network", TokenExpired "token_expired", NotSignedIn "not_signed_in", Unreadable "unreadable" }
+/// One usage shape for every harness.
+type AccountUsage = {
+  as_of_ms: Int,
+  windows: UsageWindow[],
+  /// The latest reading failed; the windows are the last good ones.
+  error: { code: UsageTrouble, message: String }?,
+}
+/// One window. The headline bars are `five_hour` and `week` with no `model`; clients word the labels.
+type UsageWindow = {
+  kind: Span,
+  group: { id: String, name: String }?,
+  /// 0-100.
+  used_percent: Float,
+  /// `null`: no window running.
+  resets_at_ms: Int??,
+}
+/// None when agy has nothing to tell, as with a key.
+fn usage_of(r: KeptReading, last: AccountUsage?): AccountUsage? {
+  const as_of_ms = r.told.read_at_ms
+  const error = r.told.error.or(None) ?> { Some(e) => e, None => { return Some({ as_of_ms, windows: windows_of(r.told.groups) }) } }
+  if error.find_match(r"(?i)usage is not available|no quota summary is available") != None { return None }
+  const told = if r.kind == Some(AuthExpired) { { code: NotSignedIn, message: "agy isn't signed in on ${host()}." } } else if r.kind == Some(RateLimited) { { code: LimitedRate, message: "Google asked for fewer questions: the usage is read again later." } } else if error.find_match(NO_NETWORK) != None { { code: Network, message: "${host()} can't reach Google: check its connection, then try again." } } else { { code: Unreadable, message: clipped(error) } }
+  return Some(AccountUsage { ..last.or({ as_of_ms, windows: [] }), error: Some(told) })
+}
+const NO_NETWORK = r"(?i)\bdial (tcp|udp)\b|no such host|network is unreachable|connection (refused|reset)|i/o timeout|TLS handshake|proxyconnect|timed out|deadline exceeded"
+fn windows_of(groups: QuotaGroup[]): UsageWindow[] = groups.flat_map(g => g.buckets.map(b => window_from(g, b)))
+fn window_from(g: QuotaGroup, b: Bucket): UsageWindow {
+  // `gemini-5h`, `3p-weekly`: what stands before the last `-` is the group.
+  const id = b.id.replace_match(r"-[^-]*$", "")
+  return {
+    kind: b.window,
+    group: Some({ id, name: if g.name == "" { id } else { g.name } }),
+    // 1 - 0.9 is 0.09999999999999998.
+    used_percent: fixed((1.0 - b.remaining_fraction) * 100.0, 2).float().or(0.0),
+    resets_at_ms: b.resets_at_ms,
+  }
+}
+/// The quota of whom the account says it is: one that was read before a look that found them. What is read while somebody else
+/// signs in at a terminal, or while nobody can say who it is, is nobody's.
+fn read_usage(): AccountUsage? {
+  for i in 0..2 {
+    identity()
+    const before = eyes()
+    const r = fresh_quota()
+    if r.map(x => x.told.read_at_ms > before.found_at).or(false) {
+      sign_in_may_differ()
+      identity()
+    }
+    const e = eyes()
+    if e.who != before.who {
+      if before.who != None { return None }
+      // They were found while it was read: once more, for them.
+      continue
+    }
+    const reading = r?
+    const theirs = before.who != None && reading.told.read_at_ms <= e.found_at
+    if reading.kind == None && !theirs { return e.usage }
+    const u = usage_of(reading, e.usage)
+    if u.map(x => x.error == None).or(false) { Account_.set("", Eyes { ..eyes(), usage: u }) }
+    return u
+  }
+  return None
+}
+
+test "what agy says of its sign-in" {
+  expect signed_in_as(true, "x\n Signed in as ana@studio.example (Google OAuth).\n", "", false) == Identity { held: HasSignIn, email: Some("ana@studio.example") }
+  expect signed_in_as(true, "Signed in via Gemini API key (GEMINI_API_KEY).", "", false) == Identity { held: HasSignIn, plan: Some("Gemini API key") }
+  expect signed_in_as(false, "", "Error: not signed in", false).held == HasNone && signed_in_as(false, "", "Error: not signed in", true).held == NobodyKnows
+  expect signed_in_as(false, "", "keyring read failed: locked\nnot signed in", false).held == NobodyKnows
+  expect signed_in_as(false, "", "keyring read failed: no D-Bus session bus\nnot signed in", false).held == HasNone
+  expect signed_in_as(false, "", "credentials expired or revoked", false).held == IsRefused && signed_in_as(false, "", "could not verify saved credentials", false).held == NobodyKnows
+}
+test "the quota as usage, and a failure keeps the last windows" {
+  const good = KeptReading { told: { read_at_ms: 7, bin: "a", groups: groups_in(usage_json()), error: Some(None) }, kind: None }
+  const u = usage_of(good, None)
+  expect u?.windows.map(w => w.used_percent) == [50.0, 100.0, 0.0] && u?.windows[2].group == Some({ id: "3p", name: "Claude and GPT models" })
+  expect usage_of(failed_reading("dial tcp: no such host", Transient), u)?.error?.code == Network && usage_of(failed_reading("x", AuthExpired), u)?.as_of_ms == 7
+  expect usage_of(failed_reading("Usage is not available for this account", Permanent), u) == None
+}
+fn failed_reading(e: String, kind: ErrorKind): KeptReading = { told: { read_at_ms: 9, bin: "a", groups: [], error: Some(Some(e)) }, kind: Some(kind) }

@@ -1,0 +1,108 @@
+// Finding widgets by words: what they say of themselves, and the questions they answer.
+
+/// Words of a search that say nothing of what is looked for.
+const FILLERS = [
+  "a", "about", "all", "an", "and", "any", "anything", "are", "at", "be", "by", "can", "do", "does", "for", "from", "give", "have",
+  "home", "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "please", "put", "see", "show", "something", "tell", "that",
+  "the", "there", "this", "to", "view", "want", "what", "which", "widget", "widgets", "will", "with",
+]
+/// The questions that a search asks in words of their own. Code, data and the machine are what one is about: a search has their
+/// names.
+const QUESTIONS = [
+  { ask: "me", words: ["me", "mine", "my", "wait", "need", "answer", "ask", "approve", "reply", "decide", "review", "todo", "inbox", "attention"] },
+  { ask: "ok", words: ["ok", "okay", "fine", "well", "health", "healthy", "wrong", "broke", "broken", "break", "error", "fail", "failure", "problem", "issue", "trouble", "alert", "incident", "down", "stuck", "late", "call"] },
+  { ask: "run", words: ["run", "now", "tonight", "today", "live", "active", "busy", "doing", "working", "happening", "progress", "current"] },
+]
+/// The same with the words as stems.
+const ASKED_BY = asked_by()
+fn asked_by(): Map<String, String[]> {
+  let all: Map<String, String[]> = map()
+  for q in QUESTIONS {
+    for w in q.words.flat_map(w => stems(w)).unique() { all.set(w, all.get(w).or([]).concat([q.ask])) }
+  }
+  return all
+}
+
+/// The widgets that answer `search`, the best first; all of them, in the gallery's order, without it.
+///
+/// A word is looked for in what a widget says of itself, and in the questions it answers: the "ok" of "is the shop ok" is in no
+/// title, and asks for what says whether all is well. When some widget has what the search is about (the "queue" of "queue
+/// stuck"), the ones that only answer the question are left out.
+fn found(search: String): Widget[] {
+  const all = catalog().widgets
+  const words = wanted_words(search)
+  if words.is_empty() { return all }
+  const ranked = all.map(w => ranked_by(w, words))
+  const about = ranked.any(r => r.about > 0)
+  return ranked.filter(r => r.about > 0 || !about && r.answers > 0).sorted_by(r => 0 - r.about - r.answers).map(r => r.widget)
+}
+/// The widgets with the words most like those of a search that found nothing: a slip of the hand, or another language.
+fn nearest_widgets(search: String): Widget[] {
+  const words = wanted_words(search)
+  // Of two that have the word, the one in whose name it is.
+  const ranked = catalog().widgets.map(w => { widget: w, like: words.map(x => most_like(said_by(w), x) + 0.1 * most_like(name_in_full(w), x)).fold(0.0, (a, b) => a + b) })
+  return ranked.sorted_by(r => 0.0 - r.like).take(NEAREST).map(r => r.widget)
+}
+fn most_like(text: String, word: String): Float = stems(text).map(s => dice(s, word)).max().or(0.0)
+/// The words that a search is about, without their endings.
+fn wanted_words(search: String): String[] {
+  const said_ = letters_of(search).map(w => w.lower())
+  // The "s" of "tonight's" is no word.
+  const words = said_.filter(w => w.len() > 1 && !FILLERS.contains(w)).flat_map(w => stems(w))
+  // "Anything for me?" is all there is to say.
+  return if words.is_empty() && said_.contains("me") { ["me"] } else { words }
+}
+/// The words of a text without their endings: "failing" and "failed" are one, and so are "repository" and "repositories".
+fn stems(text: String): String[] = letters_of(text).map(w => stem(w.lower()))
+fn stem(word: String): String {
+  const ending = ["ing", "ed", "es", "s", "e"].find(e => word.ends_with(e) && word.len() - e.len() > 2).or("")
+  let letters = word.slice(0, word.len() - ending.len()).chars()
+  const n = letters.len()
+  // "running" and "run".
+  if n > 2 && letters[n - 1] == letters[n - 2] { letters.cut(n - 1) }
+  if letters.last() == Some("i") { letters[letters.len() - 1] = "y" }
+  return letters.join("")
+}
+/// Whether a widget's word is the one looked for: half typed too, but for two letters, which are a word of their own; and "health"
+/// for "healthy".
+fn same_word(had: String, wanted: String): Bool = had == wanted || wanted.len() > 2 && had.starts_with(wanted) || had.len() > 4 && wanted.starts_with(had)
+/// How well a widget answers a search. Each word counts, one in its title or its kind more. `about`: by the words that say what
+/// the search is about. `answers`: by the words that ask a question: whether it answers it, and more when it is its first or when
+/// it has the word itself.
+type Ranked = { widget: Widget, about: Int, answers: Int }
+fn ranked_by(w: Widget, words: String[]): Ranked {
+  const name = stems(name_in_full(w))
+  const rest = stems(said_by(w))
+  let about = 0
+  let answers = 0
+  for word in words {
+    const in_name = name.any(h => same_word(h, word))
+    const in_rest = rest.any(h => same_word(h, word))
+    ASKED_BY.get(word) ?> {
+      None => { about += if in_name { 13 } else if in_rest { 11 } else { 0 } }
+      Some(asked) => {
+        answers += w.asks.find_index(a => asked.contains(a)).map(at => if at == 0 { 6 } else { 5 }).or(0)
+        answers += if in_name { 7 } else if in_rest { 4 } else { 0 }
+      }
+    }
+  }
+  return { widget: w, about, answers }
+}
+fn name_in_full(w: Widget): String = "${w.title} ${w.kind}"
+/// All that a widget says of itself.
+fn said_by(w: Widget): String = "${name_in_full(w)} ${w.blurb} ${w.words.join(" ")}"
+
+test "stems" {
+  expect stems("failing failed running repositories repository agents") == ["fail", "fail", "run", "repository", "repository", "agent"]
+}
+test "a search can be a question" {
+  Read.set("", catalog_of([
+    { function_id: "harness::send" },
+    { function_id: "queue::native-ui", metadata: { native_ui: { app: { title: "Queue" }, widgets: [{ id: "needs", title: "Needs you", blurb: "Messages that failed.", sizes: ["S", "M"] }, { id: "no" }] } } },
+  ]))
+  expect found("messages that failed")[0].kind == "queue/needs"
+  expect found("anything for me?")[0].kind == "chat"
+  expect found("zzz").is_empty() && nearest_widgets("quwue")[0].kind == "queue/needs"
+  expect found("").map(w => w.kind) == ["chat", "workers", "engine", "quick", "setup", "queue/needs"]
+  expect title_of(titles(), "queue/needs").whole == "Needs you (Queue)"
+}

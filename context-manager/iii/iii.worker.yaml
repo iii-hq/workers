@@ -1,0 +1,14 @@
+iii: v1
+name: context-manager
+language: iii
+edition: 1
+functions: context
+license: Apache-2.0
+tags: [context, tokens, compaction, pruning, llm]
+description: Turns a raw conversation history plus a target model into a model-ready context — token counting, function-result pruning, and history compaction.
+scripts:
+  build: sh build.sh
+  start: ./build/context-manager
+dependencies:
+  configuration: "latest"
+  llm-router: "latest"

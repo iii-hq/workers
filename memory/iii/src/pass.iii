@@ -1,0 +1,217 @@
+// One pass over what is new in a session. The cursor moves past a run only when all of it is written. What fails comes again with the next try of
+// the queue, and does nothing twice.
+
+const PASS_CALLS = 4
+
+/// Every failure but a rest that waits is also told here, whoever started the pass.
+fn try_run(job: Job) throws PassStop {
+  let t = no_tally()
+  // A failed pass still counts what it spent.
+  const why = one_pass(job, mut t) ?> { Ok(asked) => { if asked { note_pass(None, t) }; return }, Err(e) => e.message }
+  if why != PENDING { log.warn("extraction pass failed", { session_id: job.session_id, error: why }) }
+  note_pass(Some(why), t)
+  throw Stop { why }
+}
+/// No queue took the job, and nobody waits for it.
+fn run_inline(job: Job) { try_run(job) ?> { Ok(_) => {}, Err(_) => {} } }
+
+/// What a pass goes by. `fallback`: the bank of the job. None when it has none or memory was off.
+type Pass = { job: Job, c: Config, fallback: Scope?, history: Row[], window: Int }
+/// One pass of a session at a time: two would read from the same cursor. True once the model was asked. A pass that did not says nothing of whether the reading works, so it
+/// is not counted.
+fn one_pass(job: Job, mut t: PassTally): Bool throws PassStop | Bound | Unheard | NoModel | MemoryError {
+  const session = job.session_id
+  if [Some(session), job.until, job.turn_id, job.bank, job.agent].compact().any(id => !bounded(id)) { throw Stop { why: "extraction job identifier byte bound" } }
+  using one = turn("pass ${session}") then one.give()
+  const c = settings()
+  const fallback = bank_of_job(job)
+  const found = session_meta(session)
+  const meta = found ?> { Some(s) => s.meta, None => { return false } }
+  if !extracts(text_field(Some(meta), "kind")) { pass_over(job, c); return false }
+  // It was deleted after the turn ran, and the pass must not bring it back.
+  const scope = fallback.filter(s => s.bank == c.default_bank || !is_deleted(s.bank))
+  if scope.is_none() && job.skip != Some(true) { return false }
+  const since = cursor_of(session)
+  const span = fetch_span(session, since, job.until, c.extraction_window)
+  import_settled(session)
+  const history = authenticated_history(session)
+  const p: Pass = { job, c, fallback: scope, history, window: c.extraction_window }
+  const retained = without_confirmed(session, since)
+  const slot = pending_slot(session)
+  const saved = slot ?> { Some(v) => Some(pending_of(v)), None => None }
+  const ends_at = saved.then(s => s.entries.last()).map(e => e.id)
+  const orphaned = saved.is_some() && ends_at != job.until && ends_at != since
+  const waiting = orphaned || !retained.is_empty()
+  let intervals = intervals_or_rest(span, p, waiting, [saved].compact().concat(retained.map(r => r.pending)))
+  // Nothing on this machine to ask: what is there closes unread. Left open it would be sent once the mode is off.
+  if is_held(c) { intervals = intervals.map(i => Interval { ..i, scope: None }) }
+  const deleted = intervals.any(i => i.scope.map(s => s.bank != c.default_bank && is_deleted(s.bank)).or(false))
+  const proved = intervals.any(i => i.entries.any(e => history.any(r => i.turn == Some(r.attestation.turn_id) && r.attestation.entry_id == e.id)))
+  const left_by_skip = job.skip == Some(true) && intervals.any(i => i.scope.is_some())
+  if waiting || deleted || proved || left_by_skip { return retained_pass(p, intervals, saved, mut t) }
+  return plain_pass(p, intervals, saved, since, mut t)
+}
+fn bank_of_job(job: Job): Scope? throws Unheard {
+  if job.skip == Some(true) { return None }
+  return job.bank ?> { Some(bank) => Some({ bank, derived: job.derived == Some(true), agent: job.agent }), None => resolve_scope(job.session_id, None) }
+}
+fn is_held(c: Config): Bool = c.local_only && (model_for(c, 5000) ?> { Ok(_) => false, Err(Held { why }) => true, Err(_) => false })
+/// It is no session of the user. The cursor still says how far it was read, unless a saved run waits: that is no proof of whose session it is.
+fn pass_over(job: Job, c: Config) throws PassStop | Bound | MemoryError {
+  const slot = pending_slot(job.session_id)
+  const ranges = ranges_of(job.session_id)
+  if slot.is_some() || !ranges.is_empty() { return }
+  const since = cursor_of(job.session_id)
+  const span = fetch_span(job.session_id, since, job.until, c.extraction_window)
+  span.entries.last().filter(_ => span.until_seen || job.until.is_none()) ?> { Some(e) => set_cursor(job.session_id, e.id), None => {} }
+}
+/// The cursor can be past a finished run whose record a crash left.
+fn without_confirmed(session: String, since: String?): Range[] throws MemoryError {
+  const all = ranges_of(session)
+  const done = all.find(r => r.completed && r.pending.entries.last().map(e => e.id) == since) ?> { Some(r) => r, None => { return all } }
+  acknowledge_range(session, done.pending)
+  return ranges_of(session)
+}
+/// When the bank of an old run contradicts itself, only what was saved of it closes unread, and never a request that nobody knows.
+fn intervals_or_rest(span: Span, p: Pass, waiting: Bool, saved: Pending[]): Interval[] throws PassStop {
+  const policy: Policy = { job: p.job, fallback: p.fallback, history: p.history, default_bank: p.c.default_bank, legacy: !waiting }
+  const why = intervals_of(span.entries, span.items, policy) ?> { Ok(i) => { return i }, Err(e) => e.message }
+  if !waiting { throw Stop { why } }
+  const ids = span.entries.map(e => e.id)
+  const head = saved.map(s => s.entries.map(e => e.id)).find(s => s.len() < ids.len() && ids.take(s.len()) == s) ?> { Some(s) => s.len(), None => throw Stop { why } }
+  const rest = intervals_of(span.entries.skip(head), span.items, Policy { ..policy, legacy: false })
+  return [Interval { scope: None, turn: None, entries: span.entries.take(head) }].concat(rest)
+}
+
+fn close_run(session: String, run: SourceEntry[]) throws PassStop { run.last() ?> { Some(e) => set_cursor(session, e.id), None => {} } }
+fn is_gone(s: Scope, c: Config): Bool = s.bank != c.default_bank && is_deleted(s.bank)
+
+/// Nothing waits from before. A run that this very job left goes first.
+fn plain_pass(p: Pass, given_intervals: Interval[], saved: Pending?, since: String?, mut t: PassTally): Bool throws PassStop | Bound | NoModel | MemoryError {
+  const session = p.job.session_id
+  let intervals = given_intervals
+  let asked = false
+  if saved.is_some() {
+    const s = saved ?> { Some(x) => x, None => { return false } }
+    const end = s.entries.last().map(e => e.id)
+    if since != end {
+      const scope: Scope = { bank: s.bank, derived: s.derived, agent: s.agent }
+      const part = if p.job.skip != Some(true) && p.fallback == Some(scope) { part_on_path(s, intervals) } else { None }
+      // An edit, or another bank: what the path holds now is read.
+      const entries = part ?> { Some(x) => x, None => { return retained_pass(p, intervals, Some(s), mut t) } }
+      asked = read_run({ session, turn: s.turn_id, scope, entries, c: p.c }, mut t)
+      const rest = fetch_span(session, end, p.job.until, p.window)
+      intervals = intervals_of(rest.entries, rest.items, { job: p.job, fallback: p.fallback, history: p.history, default_bank: p.c.default_bank, legacy: false })
+    }
+    set_pending(session, None)
+  }
+  let calls = 0
+  for i in intervals {
+    for run in runs_of(i.entries) {
+      const scope = i.scope.filter(s => !is_gone(s, p.c)) ?> { Some(s) => s, None => { close_run(session, run); continue } }
+      if calls == PASS_CALLS { throw Stop { why: PENDING } }
+      if read_run({ session, turn: i.turn, scope, entries: run, c: p.c }, mut t) { calls += 1 }
+      set_pending(session, None)
+    }
+  }
+  return asked || calls > 0
+}
+
+/// Runs wait from before, or are proved by rows, or belong to a bank that is gone. In their order, each under what it was recorded with. A job of a turn that ran
+/// without memory leaves those that may be read to the next one.
+fn retained_pass(p: Pass, intervals: Interval[], saved: Pending?, mut t: PassTally): Bool throws PassStop | Bound | NoModel | MemoryError {
+  if intervals.is_empty() { return false }
+  const session = p.job.session_id
+  take_over(session, intervals, saved)
+  let calls = 0
+  // The cursor stays before a run that was left.
+  let gap = false
+  for i in intervals {
+    for run in runs_of(i.entries) {
+      const scope = i.scope ?> { Some(s) => s, None => { if !gap { close_run(session, run) }; continue } }
+      const capture = captured(scope, i.turn, run)
+      const done = settle_ranges(session, capture) || is_gone(scope, p.c)
+      if done {
+        if is_gone(scope, p.c) { retain_range(session, capture, true) }
+        if !gap { close_run(session, run); acknowledge_range(session, capture) }
+        continue
+      }
+      if p.job.skip == Some(true) { gap = true; continue }
+      if calls >= PASS_CALLS { throw Stop { why: PENDING } }
+      retain_range(session, capture, false)
+      if execute_run({ session, turn: i.turn, scope, entries: run, c: p.c }, false, mut t) { calls += 1 }
+      retain_range(session, capture, true)
+      set_pending(session, None)
+      close_run(session, run)
+      acknowledge_range(session, capture)
+    }
+  }
+  return calls > 0
+}
+/// What left the path as it was recorded (an edit, a fork) can never run: it is forgotten, and its entries are read as they are now. The saved run joins the
+/// others before its slot is free.
+fn take_over(session: String, intervals: Interval[], saved: Pending?) throws MemoryError {
+  const ranges = ranges_of(session)
+  const ids = intervals.flat_map(i => i.entries.map(e => e.id)).set()
+  const stale = ranges.map(r => r.pending).concat([saved].compact()).filter(x => is_stale(x, ranges, ids) && part_on_path(x, intervals).is_none())
+  for s in stale { forget_range(session, s) }
+  saved ?> {
+    Some(s) => {
+      if !stale.contains(s) { retain_range(session, s, false) }
+      set_pending(session, None)
+    }
+    None => {}
+  }
+}
+fn is_stale(p: Pending, ranges: Range[], on_path: Set<String>): Bool = p.entries.any(e => on_path.has(e.id)) || !ranges.any(r => r.completed && same_source(r.pending, p))
+/// Whether the run is done. One over the same entries with other ends can never finish, and goes.
+fn settle_ranges(session: String, capture: Pending): Bool throws MemoryError {
+  const ranges = ranges_of(session)
+  const ids = capture.entries.map(e => e.id)
+  for r in ranges { if !same_source(r.pending, capture) && r.pending.entries.any(e => ids.contains(e.id)) { forget_range(session, r.pending) } }
+  return ranges.any(r => r.completed && same_source(r.pending, capture))
+}
+
+fn read_run(r: Run, mut t: PassTally): Bool throws PassStop | Bound | NoModel | MemoryError { return execute_run(r, true, mut t) }
+/// True once the model was asked. `advance`: the cursor moves with the last write.
+fn execute_run(r: Run, advance: Bool, mut t: PassTally): Bool throws PassStop | Bound | NoModel | MemoryError {
+  key_within([Some(r.session), Some(r.scope.bank), r.scope.agent, r.turn].compact().concat(r.entries.map(e => e.id)))
+  const capture = next_try(r)
+  set_pending(r.session, Some(capture)) ?> { Ok(_) => {}, Err(e) => throw Stop { why: "pending extraction write: ${e.message}" } }
+  // By its entries, and not by the clock or its text: another try finds the same decision.
+  const source = source_key(capture, r.session)
+  const x = excerpt(r.entries)
+  if x.len < 20 {
+    if advance { close_run(r.session, r.entries) }
+    return false
+  }
+  const parts = pieces(x.text)
+  const decided = plan_of(source) ?> { Ok(v) => v, Err(e) => throw Stop { why: "extraction plan read: ${e.message}" } }
+  const plan = decided ?> { Some(v) => plan_from(v, capture), None => make_plan(r, capture, source, parts, mut t) }
+  write_plan(r, plan, source, parts, x.text, mut t)
+  if advance {
+    close_run(r.session, r.entries)
+    delete_plan(source)
+  }
+  return true
+}
+fn next_try(r: Run): Pending throws PassStop | MemoryError {
+  const fresh = captured(r.scope, r.turn, r.entries)
+  const ranges = ranges_of(r.session)
+  const known = ranges.map(x => x.pending).find(x => same_source(x, fresh)).or(fresh)
+  const slot = pending_slot(r.session)
+  const saved = slot ?> { Some(v) => pending_of(v), None => { return Pending { ..known, attempts: known.attempts + 1 } } }
+  if !same_source(saved, known) { throw Stop { why: "pending extraction source changed" } }
+  return Pending { ..known, attempts: saved.attempts + 1 }
+}
+
+test "a run that left the path is forgotten" {
+  const p = sample_pending("e1")
+  retain_range("s", p, false)
+  const other: Interval = { scope: Some(named_scope("main")), turn: Some("t1"), entries: [{ id: "e1", role: "user", text: "I use spaces", at: 5 }] }
+  take_over("s", [other], None)
+  expect ranges_of("s") == []
+  set_pending("s", Some(p))
+  take_over("s", [Interval { ..other, entries: [{ id: "e1", role: "user", text: "I use tabs", at: 5 }] }], Some(p))
+  expect ranges_of("s").len() == 1 && pending_slot("s") == None
+}

@@ -1,0 +1,500 @@
+// Every project at once, in one read: what the pages and the widgets show, so that none of them works out a date, a pace or
+// a state by itself.
+
+/// Leads of the kits' runs: a project of theirs is one run, not a product.
+const RUN_LEADS = ["deepwork", "workflow"]
+/// Runs that an answer has, the open and the newest ones first.
+const MAX_RUNS = 40
+const ROW_DAYS = 14
+const ROW_WEEKS = 8
+/// A project of at most this many tickets always has them in its milestones.
+const FEW_TICKETS = 64
+/// Bytes of an answer: milestones give their tickets while there is room.
+const LONGEST = 190000
+const MAX_FOR_YOU = 40
+const MAX_WORKING = 100
+const MAX_RECENT = 20
+const TITLE_CHARS = 120
+/// Days that a project's chart goes back, and ahead.
+const PAST = 365
+const AHEAD = 180
+
+enum ProjectKind {
+  Work "work"
+  /// One run of an agent kit (its lead is deepwork or workflow).
+  Run "run"
+}
+/// Tickets done a week.
+type Pace = {
+  /// What was done over the last four weeks, whoever did it; null before any ticket was done. With `agents`, what it would be with as many.
+  per_week: Float??,
+  /// Over the four weeks before those.
+  before: Float??,
+}
+type ProjectAgents = {
+  /// Sessions at work on its tickets now.
+  working: Int,
+  /// How many the dispatch runs at once; null when no rule names the project.
+  limit: Int??,
+}
+/// When something lands with the agents there are now, epoch ms, each the end of a day.
+type Lands = {
+  at: Int,
+  /// At 0.8 of the pace: the later day.
+  low: Int,
+  /// At 1.25 of the pace: the earlier day.
+  high: Int,
+}
+/// How a project goes.
+type StateView = {
+  /// done, quiet (nothing changed for five days or more), none (nothing to compare, see why), late, early or on_time.
+  code: StateCode,
+  /// How many days late or early; 0 on time; null for the others.
+  days: Int??,
+  /// How many days nothing changed for; null unless quiet.
+  quiet_days: Int??,
+  /// What is missing; null unless the code is none.
+  why: Why??,
+}
+/// A ticket of a milestone, as one block of it.
+type Block = {
+  id: String,
+  key: String,
+  title: String,
+  stage: Stage,
+  /// It has a question for the person.
+  ask: Bool,
+  /// A session works on it now.
+  live: Bool,
+  /// The tickets it comes after, without the deleted ones: it waits while one is not `done`. Absent when there is none.
+  after: Tied[]?,
+}
+type MilestoneRow = Dates & {
+  id: String,
+  project_id: String,
+  /// Its place in the project, from 1.
+  n: Int,
+  name: String,
+  state: MilestoneState,
+  counts: StageCounts,
+  /// Epoch ms.
+  completed_at: Int??,
+  /// Tickets of a completed milestone that are not done.
+  reopened: Int,
+  /// How many things in it wait for the person.
+  for_you: Int,
+  /// Its tickets: done, in review, in progress, to do. Absent for a large project unless `project` names it, and when the answer would be too long.
+  tickets: Block[]?,
+}
+type ProjectRow = {
+  id: String,
+  name: String,
+  color: String??,
+  lead: String??,
+  kind: ProjectKind,
+  /// When it was created: work projects go by it, the oldest first.
+  order_at: String,
+  counts: StageCounts,
+  /// How many things in it wait for the person.
+  for_you: Int,
+  /// Tickets done on each of the last 14 days, today last.
+  days: Int[],
+  /// Tickets done in each of the last 8 weeks, seven days each, the last one ending today.
+  weeks: Int[],
+  pace: Pace,
+  agents: ProjectAgents,
+  state: StateView,
+  /// The end of the day its last open milestone is due, epoch ms.
+  due: Int??,
+  lands: Lands??,
+  milestones: MilestoneRow[],
+}
+/// A session at work.
+type WorkingRow = {
+  session_id: String,
+  /// Agent profile id; empty when nothing says who it is.
+  who: String,
+  ticket: TicketRef,
+  project_id: String??,
+  /// The first open milestone the ticket is in.
+  milestone_id: String??,
+  /// What it does now, in a few words.
+  doing: String??,
+  /// When its turn began, epoch ms; null for a turn already running when the worker started.
+  since: Int??,
+  plan: PlanCount??,
+}
+enum RecentKind {
+  Done "done"
+  Review "review"
+  Asked "asked"
+  Answered "answered"
+  Created "created"
+  /// A milestone was completed.
+  Milestone "milestone"
+}
+type Recent = {
+  /// Epoch ms.
+  at: Int,
+  kind: RecentKind,
+  who: String,
+  /// Null when the kind is milestone.
+  ticket: TicketRef??,
+  /// Null for the other kinds.
+  milestone: MilestoneRef??,
+  project_id: String??,
+}
+type DoneCounts = {
+  /// The seven days that end today.
+  this_week: Int,
+  last_week: Int,
+  /// One count a day, today last.
+  by_day: Int[],
+}
+/// A project's tickets by day: how many there were and how many were done up to today, then how many will be at its pace. Days begin in the answer's zone.
+type Burn = {
+  /// The day `scope` and `done` begin, epoch ms.
+  from: Int,
+  /// Tickets there were at the end of each day, today last: the ones it has now, from the day each was created.
+  scope: Int[],
+  /// Of those, done.
+  done: Int[],
+  /// Done at the end of each day from today on, until all are; at most 180 days. Empty with no pace.
+  ahead: Float[],
+  /// The same at 0.8 and at 1.25 of the pace, as long as `ahead`.
+  low: Float[],
+  high: Float[],
+}
+/// What did not fit.
+type LeftOut = {
+  /// Older runs that are not in `projects`.
+  projects: Int,
+  for_you: Int,
+  working: Int,
+}
+type Overview = {
+  /// Epoch ms, as every instant here.
+  now: Int,
+  /// The zone whose days these are.
+  zone: String,
+  /// Work before runs; projects with every ticket done last. Archived ones only when asked for by `project`.
+  projects: ProjectRow[],
+  /// What waits for the person, newest first.
+  for_you: ForYou[],
+  /// By project, then by milestone.
+  working: WorkingRow[],
+  /// The last things that happened, newest first.
+  recent: Recent[],
+  done: DoneCounts,
+  /// Only with `project`.
+  burn: Burn?,
+  left_out: LeftOut,
+  /// Only when `zone` was given: its clock, for a reader that knows no timezones. Each is `[from_ms, minutes]`: from that instant on (epoch ms), clocks are that many minutes ahead of UTC, behind it below 0. The first holds at the oldest instant here (and before it); then one for each change, up to a year after now or after the newest instant here.
+  offsets: Offset[]?,
+}
+
+/// One count a day for `days` days, the last one today.
+fn per_day(done: Date[], today: Date, days: Int): Int[] {
+  let counts = zeros(days)
+  for d in done {
+    const ago = d.until(today)
+    if ago >= 0 && ago < days { counts[days - 1 - ago] = counts[days - 1 - ago] + 1 }
+  }
+  return counts
+}
+fn zeros(n: Int): Int[] {
+  let all: Int[] = []
+  for i in 0..n { all.push(0) }
+  return all
+}
+/// The same by stretches of seven days, the last one ending today.
+fn per_week(done: Date[], today: Date, weeks: Int): Int[] {
+  const days = per_day(done, today, weeks * 7)
+  let all: Int[] = []
+  for w in 0..weeks { all.push(days.skip(w * 7).take(7).sum()) }
+  return all
+}
+
+/// What every part of the answer reads.
+type Reading = {
+  b: Board,
+  s: Settings,
+  m: Moment,
+  today: Date,
+  /// Ticket id → how many things in it wait for the person.
+  waits: Map<String, Int>,
+  busy: Set<String>,
+}
+fn busy_in(m: Moment): Set<String> {
+  let ids: Set<String> = set()
+  for w in m.workers { ids.add(w.ticket_id) }
+  return ids
+}
+fn reading(b: Board, s: Settings, m: Moment, tickets: Ticket[]): Reading {
+  const busy = busy_in(m)
+  const today = m.c.today_of()
+  let waits: Map<String, Int> = map()
+  for t in tickets {
+    need(t, s.stages, busy.has(t.id), today) ?> {
+      Some(Ask) => waits.set(t.id, t.open_questions())
+      Some(n) => waits.set(t.id, 1)
+      None => {}
+    }
+  }
+  return Reading { b, s, m, today, waits, busy }
+}
+fn waiting(r: Reading, tickets: Ticket[]): Int = tickets.map(t => r.waits.get(t.id).or(0)).sum()
+fn milestone_row(r: Reading, e: Entry): MilestoneRow {
+  const m = e.milestone
+  return MilestoneRow {
+    ..e.dates(r.m.c),
+    id: m.id,
+    project_id: m.project_id,
+    n: m.order,
+    name: m.name,
+    state: milestone_state(m, e.counts),
+    counts: e.counts,
+    completed_at: Some(m.completed_at.then(at => at.time())),
+    reopened: if m.completed_at != None { e.counts.still_open() } else { 0 },
+    for_you: r.waiting(e.tickets),
+  }
+}
+type BlockPlace = { rank: Int, quiet: Int, done: String, order: Int, at: String }
+/// Done ones by when that was, the others as they lie in their columns; of each stage, the ones with a question first.
+fn block_place(r: Reading, t: Ticket): BlockPlace {
+  const rank = r.s.stages.stage(t.status) ?> { Done => 0, Review => 1, Doing => 2, Todo => 3, Canceled => 4 }
+  const is_done = rank == 0
+  return BlockPlace { rank, quiet: if t.open_questions() > 0 { 0 } else { 1 }, done: if is_done { t.done_time(r.s.stages) } else { "" }, order: if is_done { key_number(t.key) } else { t.order }, at: if is_done { "" } else { t.created_at } }
+}
+fn blocks(r: Reading, e: Entry): Block[] = e.tickets.filter(t => r.s.stages.stage(t.status) != Stage.Canceled).sorted_by(t => r.block_place(t)).map(t => Block {
+  id: t.id,
+  key: t.key,
+  title: cut(t.title, TITLE_CHARS),
+  stage: r.s.stages.stage(t.status),
+  ask: t.open_questions() > 0,
+  live: r.busy.has(t.id),
+  after: unless_empty(r.b.comes_after(t, r.s.stages).map(x => Tied { ..x.short(), title: cut(x.title, TITLE_CHARS) })),
+})
+fn is_a_run(p: Project): Bool = RUN_LEADS.contains(p.lead.or("").trim())
+fn project_row(r: Reading, p: Project, tickets: Ticket[], plan: Schedule, tried: Bool): ProjectRow {
+  const c = r.m.c
+  const f = plan.forecast
+  const fast = if tried { plan.speed } else { 1.0 }
+  return ProjectRow {
+    id: p.id,
+    name: p.name,
+    color: Some(p.color),
+    lead: Some(p.lead),
+    kind: if p.is_a_run() { ProjectKind.Run } else { ProjectKind.Work },
+    order_at: p.created_at,
+    counts: stage_counts(tickets, r.s.stages),
+    for_you: r.waiting(tickets),
+    days: per_day(plan.done, r.today, ROW_DAYS),
+    weeks: per_week(plan.done, r.today, ROW_WEEKS),
+    pace: { per_week: Some(f.pace.map(x => (x * fast).round(1))), before: Some(f.before.map(x => x.round(1))) },
+    agents: { working: r.m.workers.count(w => r.b.tickets.get(w.ticket_id).then(t => t.project_id) == Some(p.id)), limit: Some(plan.limit) },
+    state: { code: f.state.code, days: Some(f.state.days), quiet_days: Some(f.state.quiet_days), why: Some(f.state.why) },
+    due: Some(f.due.map(d => c.end_instant(d))),
+    lands: Some(f.lands.map(l => Lands { at: c.end_instant(l.at), low: c.end_instant(l.low), high: c.end_instant(l.high) })),
+    milestones: plan.entries.map(e => r.milestone_row(e)),
+  }
+}
+/// The first open milestone that a ticket is in, else the first one.
+fn milestone_of(b: Board, t: Ticket): Milestone? = t.milestone_ids.map(id => b.live_milestone(id)).compact().sorted_by(m => { completed: if m.completed_at != None { 1 } else { 0 }, order: m.order }).first()
+type WorkPlace = { project: Int, step: Int, number: Int, since: Int }
+/// Who works on these tickets: by the project's place, the milestone's, the ticket's number. What is in none comes last.
+fn working_rows(r: Reading, tickets: Set<String>, projects: String[]): WorkingRow[] {
+  const rows = r.m.workers.filter(w => tickets.has(w.ticket_id)).map(w => r.b.tickets.get(w.ticket_id).map(t => {
+    const step = r.b.milestone_of(t)
+    const place = WorkPlace { project: t.project_id.then(id => projects.index_of(id)).or(projects.len()), step: step.map(m => m.order).or(1000000000), number: key_number(t.key), since: w.at_work.since.or(None).or(-1) }
+    return { place, row: WorkingRow {
+      session_id: w.session_id,
+      who: w.at_work.who,
+      ticket: ticket_ref(t, r.s.stages),
+      project_id: Some(t.project_id),
+      milestone_id: Some(step.map(m => m.id)),
+      doing: w.at_work.doing,
+      since: w.at_work.since,
+      plan: Some(r.b.plan_of(t.id).map(p => p.plan_count())),
+    } }
+  })).compact()
+  return rows.sorted_by(x => x.place).map(x => x.row)
+}
+
+type Happened = { at: String, row: Recent }
+/// Done and review count only for a ticket that came from a column that means something else.
+fn kind_of_line(a: Activity, stages: Stages): RecentKind? {
+  if a.type == "ticket.created" { return Some(RecentKind.Created) }
+  const c = a.changes.or([]).find(c => c.field == "status")?
+  const to = stages.known(c.to.string().or(""))
+  if to == stages.known(c.from.string().or("")) { return None }
+  return to ?> { Some(Done) => Some(RecentKind.Done), Some(Review) => Some(RecentKind.Review), _ => None }
+}
+/// A choice that an agent recorded by itself is none of them: nobody was asked.
+fn kind_of_comment(c: Comment): RecentKind? = if c.recorded_by != None { None } else if c.question != None { Some(RecentKind.Asked) } else if c.answer != None { Some(RecentKind.Answered) } else { None }
+fn happened_in(r: Reading, t: Ticket): Happened[] {
+  const row = Recent { at: 0, kind: RecentKind.Created, who: "", ticket: Some(Some(ticket_ref(t, r.s.stages))), milestone: Some(None), project_id: Some(t.project_id) }
+  const lines = t.activity.map(a => kind_of_line(a, r.s.stages).map(kind => Happened { at: a.at, row: Recent { ..row, at: ms(a.at), kind, who: a.actor } })).compact()
+  return lines.concat(t.comments.map(c => kind_of_comment(c).map(kind => Happened { at: c.created_at, row: Recent { ..row, at: ms(c.created_at), kind, who: c.author } })).compact())
+}
+fn recent(r: Reading, tickets: Ticket[], projects: String[]): Recent[] {
+  const ended = r.b.milestones.values().filter(m => m.deleted_at == None && projects.contains(m.project_id)).map(m => m.completed_at.map(at => Happened {
+    at,
+    row: Recent { at: ms(at), kind: RecentKind.Milestone, who: m.completed_by.or(""), ticket: Some(None), milestone: Some(Some(m.ref())), project_id: Some(Some(m.project_id)) },
+  })).compact()
+  // Stored times have one form: their order is the order of time.
+  return newest_first(tickets.flat_map(t => r.happened_in(t)).concat(ended), h => h.at).take(MAX_RECENT).map(h => h.row)
+}
+/// By a text, the largest first; what is equal stays in its order.
+fn newest_first<T>(rows: T[], at: (T) => String): T[] = rows.reverse().sorted_by(x => at(x)).reverse()
+
+/// Up to each day, how many there were; what came before the chart counts in its first one.
+fn up_to(days: Date[], first: Date, length: Int): Int[] {
+  let counts = zeros(length)
+  for d in days {
+    const at = min(max(first.until(d), 0), length - 1)
+    counts[at] = counts[at] + 1
+  }
+  let sum = 0
+  for i in 0..length {
+    sum += counts[i]
+    counts[i] = sum
+  }
+  return counts
+}
+fn burn(r: Reading, tickets: Ticket[], plan: Schedule): Burn {
+  const counted = tickets.filter(t => r.s.stages.stage(t.status) != Stage.Canceled)
+  const created = counted.map(t => r.m.c.day_of(t.created_at)).compact()
+  const oldest = created.concat(plan.done).min_by(d => d.number()).or(r.today)
+  const limit = r.today.plus_days(0 - PAST)
+  const first = if oldest < limit { limit } else { min_day(oldest, r.today) }
+  const length = first.until(r.today) + 1
+  const done = up_to(plan.done, first, length)
+  const scope = up_to(created, first, length).indexed().map(x => max(x.value, done[x.index]))
+  const all = float(counted.len())
+  const so_far = float(plan.done.len())
+  const pace = if plan.forecast.state.code == StateCode.Quiet { 0.0 } else { plan.forecast.pace.or(0.0) * plan.speed }
+  const ahead = if pace > 0.0 && all > so_far { min(int(((all - so_far) / (pace * LOW / 7.0)).ceil()), AHEAD - 1) + 1 } else { 0 }
+  return Burn { from: r.m.c.start_instant(first), scope, done, ahead: burn_line(so_far, all, pace, ahead), low: burn_line(so_far, all, pace * LOW, ahead), high: burn_line(so_far, all, pace * HIGH, ahead) }
+}
+fn burn_line(so_far: Float, all: Float, pace: Float, length: Int): Float[] {
+  let line: Float[] = []
+  for day in 0..length { line.push(min(so_far + pace / 7.0 * float(day), all).round(1)) }
+  return line
+}
+
+/// The projects that are not archived, the oldest first.
+fn active_projects(b: Board): Project[] = b.projects.values().filter(p => p.archived_at == None).sorted_by(p => { at: p.created_at, name: p.name })
+fn live_in(b: Board, project_id: String): Ticket[] = b.tickets.values().filter(t => t.is_live() && t.project_id == Some(project_id))
+/// The milestones of every project that is not archived, with their dates.
+fn milestone_rows(b: Board, s: Settings, m: Moment): MilestoneRow[] {
+  if b.milestones.is_empty() { return [] }
+  const r = reading(b, s, m, b.tickets.values())
+  return active_projects(b).flat_map(p => schedule(b, p.id, b.live_in(p.id), s, m.c).entries.map(e => r.milestone_row(e)))
+}
+type Planned = { row: ProjectRow, plan: Schedule }
+fn is_all_done(x: Planned): Int = if x.row.state.code == StateCode.Done { 1 } else { 0 }
+/// Gives the milestones their tickets while there is room: the open ones first; of the completed, the last ones.
+fn with_blocks(r: Reading, x: Planned, mut room: Int): ProjectRow {
+  let row = x.row
+  const order = row.milestones.indexed().sorted_by(m => if m.value.completed_at.or(None) == None { m.index } else { 1000000 - m.index })
+  for m in order {
+    const inside = r.blocks(x.plan.entries[m.index])
+    const size = 13 + inside.map(b => json_of(b).bytes() + 1).sum()
+    if size > room { continue }
+    room -= size
+    row.milestones[m.index].tickets = Some(inside)
+  }
+  return row
+}
+type OverviewAsked = { project: String?, zone: String?, agents: Int?, days: Int? }
+fn checked_project(b: Board, q: OverviewAsked): Project? throws Refusal {
+  const days = q.days.or(112)
+  if days < 7 || days > 366 { throw refuse("days must be from 7 to 366, got ${days}") }
+  const only = trimmed(q.project) ?> {
+    None => None
+    Some(name) => b.find_project(name) ?> { Some(p) => Some(p), None => throw refuse("project not found: ${name}; kanban::project::list shows the ones there are") }
+  }
+  q.agents ?> {
+    Some(n) if n < 1 || n > 99 => throw refuse("agents must be from 1 to 99, got ${n}")
+    Some(n) if only == None => throw refuse("agents needs a project: it says when that one would land with as many")
+    _ => {}
+  }
+  return only
+}
+fn overview(b: Board, s: Settings, q: OverviewAsked, m: Moment): Overview throws Refusal {
+  const only = checked_project(b, q)?
+  const shown_projects = only ?> { Some(p) => [p], None => active_projects(b) }
+  const ids = shown_projects.map(p => p.id)
+  const live = b.tickets.values().filter(t => t.is_live() && (t.project_id.map(id => ids.contains(id) || (only == None && !b.projects.has(id))).or(only == None)))
+  const r = reading(b, s, m, live)
+
+  const rows = shown_projects.map(p => {
+    const tickets = b.live_in(p.id)
+    const plan = schedule(b, p.id, tickets, s, m.c, q.agents)
+    return Planned { row: r.project_row(p, tickets, plan, q.agents != None), plan }
+  })
+  // Work by age, runs the newest first, what is done after what is not.
+  const work = rows.filter(x => x.row.kind == ProjectKind.Work).sorted_by(x => is_all_done(x))
+  const runs = rows.filter(x => x.row.kind == ProjectKind.Run).reverse().sorted_by(x => is_all_done(x))
+  const kept = work.concat(runs.take(MAX_RUNS))
+
+  const asking = if only != None { live } else { b.tickets.values().filter(t => t.is_live()) }
+  const waiting_rows = for_you(b, asking, s.stages, r.busy, r.today)
+  let in_scope: Set<String> = set()
+  for t in live { in_scope.add(t.id) }
+  const working = r.working_rows(in_scope, kept.map(x => x.row.id))
+  const done = days_done(live, s.stages, m.c)
+  const weeks = per_week(done, r.today, 2)
+  const days = q.days.or(112)
+  let answer = Overview {
+    now: m.c.now,
+    zone: m.c.zone,
+    projects: kept.map(x => x.row),
+    for_you: waiting_rows.take(MAX_FOR_YOU),
+    working: working.take(MAX_WORKING),
+    recent: r.recent(live, ids),
+    done: { this_week: weeks[1], last_week: weeks[0], by_day: per_day(done, r.today, days) },
+    burn: only.map(p => r.burn(b.live_in(p.id), rows[0].plan)),
+    left_out: { projects: max(0, runs.len() - MAX_RUNS), for_you: max(0, waiting_rows.len() - MAX_FOR_YOU), working: max(0, working.len() - MAX_WORKING) },
+  }
+  // `done.by_day` and the projects' `weeks` go back to a day that they don't say.
+  const first = r.today.plus_days(1 - max(days, ROW_WEEKS * 7))
+  answer.offsets = m.c.offsets(q.zone, [json_of(answer), json_of(m.c.start_instant(first))])
+  let room = LONGEST - json_of(answer).bytes()
+  for x in kept.indexed() {
+    if only == None && x.value.row.counts.total > FEW_TICKETS { continue }
+    answer.projects[x.index] = r.with_blocks(x.value, mut room)
+  }
+  return answer
+}
+/// Read every project at once: how many tickets are done, its pace (tickets done a week), when it lands with the agents it has now against when it is due (state: done, late, early, on_time, quiet = nothing changed for 5 days, none = nothing to compare, with why), its milestones with the same, how many agents work on it. Also what waits for the person (open questions, tickets ready to look at, their own due soon), who works on what now, what happened last, and tickets done by day. With project (id or name) it is about that one, with the tickets of each milestone and what each comes after. Give zone, the person's timezone, so that days are theirs.
+export fn overview_get as "overview::get"(
+  /// Only this project (id or name), with every ticket of its milestones and its chart by day (`burn`). Omit it for all that are not archived.
+  project: String?,
+  /// Whose days these are: the name of a timezone, as America/Sao_Paulo. Default UTC.
+  zone: String?,
+  /// With `project`, see when it would land with this many agents (1 to 99) instead of the ones it has now. Nothing is changed; kanban::project::agents does that. No effect on a project no dispatch rule names.
+  agents: Int?,
+  /// How many days `done.by_day` has, 7 to 366. Default 112.
+  days: Int?,
+): Overview metadata { title: "See how the projects are going" } {
+  const b = board()?
+  const s = settings()
+  return overview(b, s, OverviewAsked { project, zone, agents, days }, moment(b, s, zone)?)?
+}
+
+test "an overview counts days and weeks, and lands a project at its pace" {
+  const at = "2026-09-30T12:00:00.000Z".time()?
+  const m = Moment { c: Calendar { now: at, zone: "UTC" }, workers: [] }
+  const done = [1, 2, 3, 4, 5, 6, 7, 8].map(n => Ticket { ..card("KAN-${n}", "p"), status: "done", done_at: "2026-09-2${n}T10:00:00.000Z", updated_at: "2026-09-2${n}T10:00:00.000Z" })
+  const b = Board { ..test_board(done.concat([card("KAN-10", "p"), Ticket { ..card("KAN-11", "p"), status: "canceled" }])), releases: map() }
+  const o = overview(b, usual(), { project: "app", days: 7 }, m)?
+  const p = o.projects[0]
+  expect p.counts == StageCounts { done: 8, review: 0, doing: 0, todo: 1, total: 9 }
+  expect o.done.by_day == [1, 1, 1, 1, 1, 0, 0]
+  expect o.done.this_week == 5
+  expect o.burn.map(x => x.scope.last()) == Some(Some(9))
+  expect o.burn.map(x => x.ahead.len() > 1) == Some(true)
+  expect overview(b, usual(), { agents: 2 }, m) throws Refused
+}

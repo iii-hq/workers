@@ -1,0 +1,292 @@
+// What an editor may ask, and what it gets.
+
+const VERSION = "0.4.3"
+/// After this long a prompt whose process is gone can not be running any more, unless its agent says otherwise.
+const RECOVER_AFTER = 660000
+resource Initialized = memory<Bool>() aside
+
+type New = { cwd: String, mcpServers: Json[]?, .. }
+type OfSession = { sessionId: String, .. }
+type Resume = { sessionId: String, cwd: String, mcpServers: Json[]?, .. }
+type Prompt = { sessionId: String, prompt: Json[], .. }
+type SetMode = { sessionId: String, modeId: String, .. }
+type SetOption = { sessionId: String, configId: String, value: Json, .. }
+fn misfit(why: String?): Wrong = refuse_("invalid params: ${why.or("they do not fit")}")
+fn needed(p: Json?): Json throws Wrong = p ?> { Some(v) => v, None => throw refuse_("params required") }
+fn in_session(p: Json?): String throws Wrong { const v = needed(p)?; return v.read<OfSession>() ?> { Some(s) => s.sessionId, None => throw misfit(v.misread<OfSession>()) } }
+
+/// The answer to one message. None for a notification, which gets none.
+fn handle(body: Json): Json? {
+  const method = text_at(body, "method").or("")
+  const params = body.get("params")
+  const id = body.get("id")
+  return answered(method, params) ?> {
+    Ok(result) => id.map(i => { const a: Json = { jsonrpc: "2.0", id: i, result }; a })
+    Err(Wrong { code, why }) => {
+      if id == None { log.warn("notification handler returned error", { method, code, msg: why }) }
+      id.map(i => { const a: Json = { jsonrpc: "2.0", id: i, error: { code, message: why } }; a })
+    }
+  }
+}
+fn answered(method: String, params: Json?): Json throws Wrong {
+  if method == "initialize" { Initialized.set("", true); return about_me() }
+  if method == "authenticate" { return {} }
+  if !METHODS.contains(method) { throw Wrong { code: METHOD_NOT_FOUND, why: "Unknown method: ${method}" } }
+  if Initialized.get("") == None { throw inside("not initialized") }
+  return method ?> {
+    "session/new" => new_session(params)?
+    "session/load" => load_session(params)?
+    "session/resume" => resume_session(params)?
+    "session/list" => list_sessions()?
+    "session/prompt" => prompt_session(params)?
+    "session/cancel" => { cancel_session(in_session(params)?)?; null }
+    "session/close" => { close_session(in_session(params)?)?; null }
+    "session/set_mode" => {
+      const v = needed(params)?
+      const p = v.read<SetMode>() ?> { Some(p) => p, None => throw misfit(v.misread<SetMode>()) }
+      update_record(p.sessionId, Mode { id: p.modeId })?
+      {}
+    }
+    _ => {
+      const v = needed(params)?
+      const p = v.read<SetOption>() ?> { Some(p) => p, None => throw misfit(v.misread<SetOption>()) }
+      update_record(p.sessionId, Option_ { id: p.configId, value: p.value })?
+      {}
+    }
+  }
+}
+const METHODS = ["session/new", "session/load", "session/resume", "session/list", "session/prompt", "session/cancel", "session/close", "session/set_mode", "session/set_config_option"]
+fn about_me(): Json = {
+  protocolVersion: 1,
+  agentCapabilities: {
+    loadSession: true, promptCapabilities: { image: false, audio: false, embeddedContext: true }, mcpCapabilities: { http: true, sse: false },
+    sessionCapabilities: { list: {}, close: {}, resume: {} },
+  },
+  agentInfo: { name: "iii-acp", title: "iii Agent", version: VERSION },
+}
+
+fn new_session(params: Json?): Json throws Wrong {
+  const v = needed(params)?
+  const p = v.read<New>() ?> { Some(p) => p, None => throw misfit(v.misread<New>()) }
+  const session = "sess_${uuid().replace("-", "")}"
+  const at = now()
+  state_set(record_key(session), record_json({ session_id: session, conn_id: conn_id(), cwd: p.cwd, mcp_servers: p.mcpServers, created_at_ms: at, last_activity_ms: at, mode: None, config_options: None }))?
+  add_to_index(session)?
+  own_history(session, conn_id())? ?> { Done { previous: _ } | AlreadyOwned => {}, _ => throw inside("new session history could not be claimed") }
+  own_session(session)
+  return { sessionId: session }
+}
+fn load_session(params: Json?): Json throws Wrong {
+  const session = in_session(params)?
+  take_session(session, record_of(session)?, None)?
+  own_session(session)
+  for entry in history_of(session)?.entries { notify("session/update", { sessionId: session, update: entry, _meta: { "iii.dev/historical": true } }) }
+  return {}
+}
+fn resume_session(params: Json?): Json throws Wrong {
+  const v = needed(params)?
+  const p = v.read<Resume>() ?> { Some(p) => p, None => throw misfit(v.misread<Resume>()) }
+  take_session(p.sessionId, record_of(p.sessionId)?, Some(p))?
+  own_session(p.sessionId)
+  return {}
+}
+fn list_sessions(): Json throws Wrong {
+  let sessions: Json[] = []
+  for id in index()?.map(v => v.string()).compact().unique() { state_get(record_key(id))? ?> { Some(r) => sessions.push(r), None => {} } }
+  return { sessions }
+}
+fn cancel_session(session: String) throws Wrong {
+  check_owner(session)?
+  cancel_here(session)
+  // For an agent that listens there. Nobody waits for it.
+  asked("iii::durable::publish", { topic: "acp:${conn_id()}:session:${session}:cancel", data: { reason: "client" } }, STATE_WITHIN)
+}
+fn close_session(session: String) throws Wrong {
+  using t = turn("history ${session}") then t.give()
+  change_history(session, Shut { conn: conn_id() }, "changed too frequently to close")? ?> {
+    Done { previous: _ } | AlreadyClosed => {}
+    Busy { claim: _ } => throw refuse_("session has an active or recovery-required prompt; cancel it and wait for terminal completion before closing")
+    _ => throw refuse_("session is owned by another connection")
+  }
+  let wrong: String[] = []
+  state_delete(record_key(session)) ?> { Ok(_) => {}, Err(e) => wrong.push("session record: ${e.message}") }
+  drop_from_index(session) ?> { Ok(_) => {}, Err(e) => wrong.push("index: ${e.message}") }
+  // While something is left of it, the closed history says that nobody may use it.
+  if wrong.is_empty() { state_delete(history_key(session)) ?> { Ok(_) => {}, Err(e) => { if state_get(history_key(session)) ?> { Ok(None) => false, Ok(_) => true, Err(_) => true } { wrong.push("history tombstone: ${e.message}") } } } }
+  cancel_here(session)
+  Prompts.delete(session)
+  release_session(session)
+  if !wrong.is_empty() { throw inside("session_close partial failure: ${wrong.join("; ")}") }
+}
+
+// ── a prompt
+
+const NOT_MINE = "session is owned by another connection; load or resume it before prompting"
+fn prompt_session(params: Json?): Json throws Wrong {
+  const v = needed(params)?
+  const p = v.read<Prompt>() ?> { Some(p) => p, None => throw misfit(v.misread<Prompt>()) }
+  const session = p.sessionId
+  if Prompts.get(session) != None { throw refuse_("a prompt is already active for this session") }
+  const id = uuid()
+  Prompts.set(session, { id, cancelled: false })
+  const r = begun(p, id) ?> { Ok(r) => r, Err(e) => { no_more(session, id); throw e } }
+  const o = run_prompt(session, id, r.cwd, p.prompt)
+  if o.over { if finish_claim(session, id) { no_more(session, id) } } else {
+    o.pending ?> { Some(key) => { await_rest(session, id, key) with { wait: false } }, None => log.error("external brain completion is unknown; prompt claim remains recovery-required", { session_id: session }) }
+  }
+  return { stopReason: o.reason }
+}
+/// The prompt is in the history, and no other may run, before the agent hears of it.
+fn begun(p: Prompt, id: String): Record throws Wrong {
+  const session = p.sessionId
+  const r = record_in(record_of(session)?)?
+  if r.conn_id != conn_id() { throw refuse_(NOT_MINE) }
+  if brain().function != None { check_feeds(session)? }
+  const claim = Claim { claim_id: id, owner_conn_id: conn_id(), started_at_ms: now(), dispatch: Some(dispatch()) }
+  claimed(session, Begin { claim, entry: chunk("user_message_chunk", prompt_text(p.prompt)) })? ?> {
+    Done { previous: _ } => {}
+    Busy { claim: _ } => throw refuse_("an active or recovery-required prompt already exists for this session")
+    AlreadyClosed => throw refuse_("session is closed")
+    _ => throw refuse_(NOT_MINE)
+  }
+  own_session(session)
+  return r
+}
+fn claimed(session: String, c: Change_): Result_ throws Wrong {
+  using t = turn("history ${session}") then t.give()
+  return change_history(session, c, "changed too frequently to claim a prompt")?
+}
+fn dispatch(): Dispatch = { namespace: env("III_NAMESPACE").filter(n => n != ""), brain_function_id: brain().function, stop_function_id: brain().stop }
+/// Whether the next prompt may come. If not, a later load or resume has to recover the session.
+fn finish_claim(session: String, id: String): Bool {
+  update_record(session, Touch) ?> { Ok(_) => {}, Err(_) => {} }
+  return claim_released(session, id)
+}
+fn claim_released(session: String, id: String): Bool {
+  using t = turn("history ${session}") then t.give()
+  for n in 1..4 {
+    change_history(session, Finish { conn: conn_id(), claim: id }, "changed too frequently to release a prompt") ?> {
+      Ok(_) => { return true }
+      Err(e) => { if n < 3 { log.warn("prompt claim release failed; retrying", { error: e.message, session_id: session }); pause(100 * n) } else { log.error("failed to release prompt claim; session remains recovery-required", { error: e.message, session_id: session }) } }
+    }
+  }
+  return false
+}
+/// The agent did not stop in time. When it does answer, the session is free again.
+fn await_rest(session: String, id: String, key: String) {
+  while Answers_.get(key) == None { pause(LOOK_EVERY) }
+  const a = Answers_.get(key)
+  Answers_.delete(key)
+  const over = a ?> { Some(Refused { why }) => is_answer(why), _ => true }
+  if !over { log.error("detached external brain ended ambiguously; prompt claim remains recovery-required", { session_id: session }); return }
+  if finish_claim(session, id) { no_more(session, id) }
+}
+
+// ── whose session it is
+
+const CHANGED = "session ownership changed concurrently; retry load or resume"
+fn check_owner(session: String) throws Wrong {
+  const r = record_in(record_of(session)?)?
+  if r.conn_id != conn_id() || !owns_history(session, conn_id())? { throw refuse_("session is owned by another connection; load or resume it first") }
+}
+enum Edit { Mode { id: String }, Option_ { id: String, value: Json }, Touch }
+fn update_record(session: String, edit: Edit) throws Wrong {
+  using t = turn("history ${session}") then t.give()
+  check_owner(session)?
+  const old = record_of(session)?
+  const r = record_in(old)?
+  if r.conn_id != conn_id() { throw refuse_("session ownership changed concurrently; load or resume it first") }
+  const next = edit ?> {
+    Mode { id } => Record { ..r, mode: Some(id) }
+    Option_ { id, value } => { let all = r.config_options.or(map()); all.set(id, value); Record { ..r, config_options: Some(all) } }
+    Touch => r
+  }
+  if !state_swap(record_key(session), Some(old), record_json(Record { ..next, last_activity_ms: now() }))?.swapped { throw refuse_("session ownership or configuration changed concurrently; retry") }
+}
+
+/// Makes the session this connection's own: first the history, then the record. Whoever loses on the way gives back what it took.
+fn take_session(session: String, old: Json, resume: Resume?) throws Wrong {
+  const before = record_in(old)?
+  const taken = take_history(session)?
+  if taken == AlreadyClosed { throw refuse_("session is closed") }
+  take_record(session, old, before, taken, resume)?
+}
+fn take_record(session: String, old: Json, before: Record, taken: Result_, resume: Resume?) throws Wrong {
+  using t = turn("history ${session}") then t.give()
+  const key = record_key(session)
+  if record_of(session)? != old { give_back(session, taken); throw refuse_(CHANGED) }
+  const sure = own_history(session, conn_id()) ?> { Ok(r) => r, Err(e) => { give_back(session, taken); throw e } }
+  sure ?> {
+    AlreadyOwned => {}
+    Busy { claim: _ } => { give_back(session, taken); throw refuse_("session has an active prompt; retry load or resume after it finishes") }
+    AlreadyClosed => throw refuse_("session is closed")
+    _ => { give_back(session, sure); give_back(session, taken); throw refuse_(CHANGED) }
+  }
+  const mine = Record { ..before, conn_id: conn_id() }
+  const next = record_json(resume ?> { Some(p) => Record { ..mine, cwd: p.cwd, mcp_servers: p.mcpServers, last_activity_ms: now() }, None => mine })
+  if next == old { return }
+  const now_there = swap_record(session, old, next, taken)?
+  const owned = owns_history(session, conn_id())?
+  if owned { return }
+  const back = state_swap(key, Some(now_there), old) ?> { Ok(s) => s.swapped, Err(_) => false }
+  if back { give_back(session, taken) }
+  throw refuse_(CHANGED)
+}
+/// The record as it is then. When the answer was lost, what is there says whether it was written.
+fn swap_record(session: String, old: Json, next: Json, taken: Result_): Json throws Wrong {
+  const key = record_key(session)
+  const done_ = state_swap(key, Some(old), next) ?> {
+    Ok(s) => s.swapped
+    Err(e) => {
+      const there = state_get(key) ?> { Ok(Some(v)) => v, _ => { give_back(session, taken); throw e } }
+      if there == next || record_in(there)?.conn_id == conn_id() { return there }
+      give_back(session, taken)
+      throw e
+    }
+  }
+  if !done_ { give_back(session, taken); throw refuse_(CHANGED) }
+  return next
+}
+fn give_back(session: String, taken: Result_) {
+  const previous = taken ?> { Done { previous } => previous, _ => { return } }
+  change_history(session, Restore { conn: conn_id(), previous }, "changed too frequently to restore ownership") ?> {
+    Ok(r) => { if !is_done(r) { log.error("session history ownership changed before transfer rollback", { session_id: session }) } }
+    Err(e) => log.error("failed to roll back session history ownership", { error: e.message, session_id: session })
+  }
+}
+fn take_history(session: String): Result_ throws Wrong {
+  const r = own_history(session, conn_id())?
+  const claim = r ?> { Busy { claim } => claim, _ => { return r } }
+  const age = now() - claim.started_at_ms
+  if age < RECOVER_AFTER { throw refuse_("session has an active prompt; retry recovery in ${(RECOVER_AFTER - age + 999) / 1000} seconds") }
+  return recover_prompt(session, claim)?
+}
+/// A prompt whose process is gone. Its agent is asked to stop, and until it says that nothing runs, nobody else may prompt.
+fn recover_prompt(session: String, claim: Claim): Result_ throws Wrong {
+  const to = claim.dispatch ?> { Some(d) => d, None => throw refuse_("session has a legacy recovery-required prompt without dispatch identity; manual recovery is required") }
+  if to != dispatch() { throw refuse_("session prompt was dispatched by a different brain or namespace; recovery with the original ACP configuration is required") }
+  const stop = to.stop_function_id ?> { Some(s) => s, None => throw refuse_("session has a stale recovery-required prompt without a matching stop function; manual recovery is required") }
+  const here = Prompts.get(session).map(r => r.id)
+  const mine = Claim { ..claim, claim_id: uuid(), owner_conn_id: conn_id(), started_at_ms: now() }
+  change_history(session, Isolate { expected: claim, claim: mine }, "changed too frequently to begin prompt recovery")? ?> {
+    Done { previous: _ } => {}
+    AlreadyClosed => throw refuse_("session is closed")
+    _ => throw refuse_("the stale prompt claim changed before recovery could isolate it; retry load or resume")
+  }
+  const until = uptime() + CANCEL_GRACE
+  while true {
+    if history_of(session)?.active_prompt != Some(mine) { throw refuse_("the prompt recovery claim changed; refusing to stop an unpinned turn") }
+    if uptime() >= until { throw refuse_("the external brain accepted cancellation but did not confirm terminal completion; the recovery claim remains active") }
+    const said_ = asked(stop, { session_id: session }, 5000) ?> { Said { value } => value, Refused { why } => throw inside(said_by(why)) }
+    if says_over(said_) {
+      const r = change_history(session, TakeOver { claim: mine, conn: conn_id() }, "changed too frequently to finish prompt recovery")?
+      r ?> { Done { previous: _ } => {}, AlreadyClosed => throw refuse_("session is closed"), _ => throw refuse_("the prompt recovery claim changed before ownership transfer; retry load or resume") }
+      here ?> { Some(id) => no_more(session, id), None => {} }
+      // It was this connection's own before: there is nothing to give back.
+      const was_mine = r ?> { Done { previous } => previous == Some(conn_id()), _ => false }
+      return if was_mine { AlreadyOwned } else { r }
+    }
+    if !was_accepted(said_) { throw refuse_("the external brain could not confirm stale prompt cancellation") }
+    pause(1000)
+  }
+}

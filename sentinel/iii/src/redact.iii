@@ -1,0 +1,318 @@
+// What is taken out of a text before it is stored, grouped or shown. Two kinds of thing go: a value whose shape is a secret's (a key
+// with a known beginning, a PEM block, credentials in an address), and a value whose name says that it is one (`DB_PASSWORD=…`). This
+// is a list of what is known, so a secret in an unknown form under a name that says nothing passes.
+
+/// The patterns that this deployment added, and whether the text was stored by an older version.
+type Redactor = { patterns: String[], stored: Bool }
+type Redacted = { text: String, hits: Int }
+/// One thing to take out of a text, and what is written in its place.
+type Find = { from: Int, to: Int, written: String }
+/// A value known by its shape. `first` says that the first version had it: a group is known by what that one left of a sentence.
+enum Rule { LeftBehind, Pem, PemCut, UrlCredentials, AddressCredentials, AddressSignature, Webhook, Bearer, Basic, Jwt, ApiKey, Telegram, CurlUser, MysqlPassword, SqlPassword, Element, Assigned, Flag, KeyValue, Email }
+/// In this order: the widest shapes first, so that a PEM block or an address with credentials goes whole.
+const RULES = [Rule.Pem, Rule.PemCut, Rule.UrlCredentials, Rule.AddressCredentials, Rule.AddressSignature, Rule.Webhook, Rule.Bearer, Rule.Basic, Rule.Jwt, Rule.ApiKey, Rule.Telegram, Rule.CurlUser, Rule.MysqlPassword, Rule.SqlPassword, Rule.Element, Rule.Assigned, Rule.Flag, Rule.KeyValue, Rule.Email]
+const FIRST_RULES = [Rule.Pem, Rule.UrlCredentials, Rule.Bearer, Rule.Jwt, Rule.ApiKey, Rule.KeyValue, Rule.Email]
+
+const BUILT_IN = Redactor { patterns: [], stored: false }
+/// For what an older version stored: a value it took only the beginning of goes whole, and nothing of a text is cut.
+const FOR_STORED = Redactor { patterns: [], stored: true }
+
+fn hits_of(rule: Rule, t: String): Find[] = rule ?> {
+  Pem => t.match_all(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----").map(m => { from: m.start, to: m.end, written: "[redacted:pem]" })
+  // One that was cut before its end: the lines of the key that are there, and the line it was cut in.
+  PemCut => t.match_all(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:\s|\\+[rn])*(?:Proc-Type|DEK-Info):[^\r\n\\]*)*(?:(?:\s|\\+[rn])+[A-Za-z0-9+/=]{16,})+(?:(?:\r?\n|\\+[rn])+(?:[A-Za-z]*[0-9+/=][^\s\\\x22'`]*|[A-Za-z]+(?:\z|…|\.\.\.)))?").map(m => { from: m.start, to: m.end, written: "[redacted:pem]" })
+  UrlCredentials => t.match_all(r"(?i)\b(?P<kept>[a-z][a-z0-9+.\-]*://)(?:[^:/@\s]*:(?:[^\s\x22'/]*|[^@\s]+)|[a-z0-9_.~%+\-]{16,})@").map(m => { from: m.start, to: m.end, written: "${m.kept}[redacted:url_credentials]@" })
+  // Go's MySQL address: `user:password@tcp(host:3306)/db`.
+  AddressCredentials => t.match_all(r"[^\s:/@\x22']+:[^\s@\x22']+@(?P<net>tcp|unix)\(").map(m => { from: m.start, to: m.end, written: "[redacted:url_credentials]@${m.net}(" })
+  // Azure, Google and CloudFront sign an address with one of these.
+  AddressSignature => t.match_all(r"(?i)(?P<kept>(?:[?&]|&amp;)(?:x-goog-)?sig(?:nature)?=)[^&\s\x22'`<>()\[\]]+").map(m => { from: m.start, to: m.end, written: "${m.kept}[redacted:signature]" })
+  Webhook => t.match_all(r"(?i)\b(?P<kept>hooks\.slack\.com/(?:services|workflows|triggers)/|discord(?:app)?\.com/api/webhooks/)[^\s\x22'`<>()\[\]]+").map(m => { from: m.start, to: m.end, written: "${m.kept}[redacted:webhook]" })
+  Bearer => t.match_all(r"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*").map(m => { from: m.start, to: m.end, written: "[redacted:bearer]" })
+  // Only what is padded: "basic authentication" is prose.
+  Basic => t.match_all(r"(?i)\bbasic\s+[a-z0-9+/]{4,}={1,2}").map(m => { from: m.start, to: m.end, written: "[redacted:basic]" })
+  Jwt => t.match_all(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b").map(m => { from: m.start, to: m.end, written: "[redacted:jwt]" })
+  // OpenAI, GitHub, Slack, AWS, Stripe, Google, GitLab, npm, Hugging Face, SendGrid, DigitalOcean, Shopify and Twilio.
+  ApiKey => t.match_all(r"\b(?:sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|xox[abprs]-[A-Za-z0-9\-]{10,}|AKIA[0-9A-Z]{16}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}|whsec_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_\-]{16,}|ya29\.[A-Za-z0-9_\-]{16,}|GOCSPX-[A-Za-z0-9_\-]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_\-]{16,}|npm_[A-Za-z0-9]{24,}|hf_[A-Za-z0-9]{20,}|xapp-[A-Za-z0-9\-]{10,}|ASIA[0-9A-Z]{16}|SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|do[opr]_v1_[A-Za-z0-9]{16,}|shp(?:at|ca|pa|ss)_[A-Za-z0-9]{16,}|SK[0-9a-f]{32})\b").map(m => { from: m.start, to: m.end, written: "[redacted:api_key]" })
+  Telegram => t.match_all(r"(?P<kept>\bbot|\b)[0-9]{8,10}:[A-Za-z0-9_\-]{32,}").map(m => { from: m.start, to: m.end, written: "${m.kept}[redacted:api_key]" })
+  // `curl -u user:password`; `docker run -u 1000:1000` is no secret.
+  CurlUser => t.match_all(r"(?i)(?P<kept>\bcurl\b[^\r\n]*?\s(?:-u|--user)[\s=]*[\x22']?[^\s:\x22']+:)[^\s\x22']+").map(m => { from: m.start, to: m.end, written: "${m.kept}[redacted:password]" })
+  MysqlPassword => t.match_all(r"(?i)(?P<kept>\bmysql[a-z]*\b[^\r\n]*?\s-p)[\x22']?[^\s\x22']+").map(m => { from: m.start, to: m.end, written: "${m.kept}[redacted:password]" })
+  // `ALTER USER app PASSWORD '…'`, `IDENTIFIED BY '…'`.
+  SqlPassword => t.match_all(r"(?i)(?P<kept>\b(?:password|identified\s+by)\s+)'[^'\r\n]+'").map(m => { from: m.start, to: m.end, written: "${m.kept}[redacted:password]" })
+  Element => t.match_all(r"(?i)(?P<kept><[a-z0-9:._\-]*(?:password|passwd|passphrase|secret|token|api_?key)>)[^<]+</").map(m => { from: m.start, to: m.end, written: "${m.kept}[redacted:key_value]</" })
+  // What the names leave to it: `password::reset`. It stays as it was, since a group is known by its redacted message.
+  KeyValue => t.match_all(r"(?i)\x22?\b(?:authorization|api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|pwd|token)\b\x22?\s*[:=]\s*\x22?[^\s,;\x22'&\[]+\x22?").map(m => { from: m.start, to: m.end, written: "[redacted:key_value]" })
+  Email => t.match_all(r"(?i)\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b").map(m => { from: m.start, to: m.end, written: "[redacted:email]" })
+  LeftBehind | Assigned | Flag => []
+}
+/// What a rule takes, in the order of the text and never overlapping. In `prose` a colon may begin a sentence; in a file it assigns.
+fn finds_of(rule: Rule, t: String, prose: Bool): Find[] = rule ?> {
+  LeftBehind => left_behind(t)
+  Assigned => named_values(t, prose)
+  Flag => flag_values(t)
+  _ => joined(t, hits_of(rule, t), prose, FIRST_RULES.contains(rule))
+}
+/// Where the marks of earlier rules and passes stand.
+fn marks_in(t: String): Span[] = t.match_all(r"\[redacted:[^\]]{0,29}\]").map(m => { from: m.start, to: m.end })
+/// A mark that is there already can match its own shape again. And what a find names goes along with it.
+fn joined(t: String, hits: Find[], prose: Bool, first: Bool): Find[] {
+  if hits.is_empty() { return [] }
+  const marks = marks_in(t)
+  let finds: Find[] = []
+  for h in hits {
+    if marks.any(m => m.from <= h.from && h.to <= m.to) || t.slice(h.from, h.to) == h.written { continue }
+    const last = finds.last()
+    if last.map(l => h.from < l.to).or(false) {
+      last ?> {
+        Some(l) if h.to > l.to => { finds.pop(); finds.push({ ..l, to: and_what_it_names(t, { from: l.from, to: h.to }, prose, first) }) }
+        _ => {}
+      }
+    } else {
+      finds.push({ ..h, to: and_what_it_names(t, { from: h.from, to: h.to }, prose, first) })
+    }
+  }
+  return finds
+}
+fn rewritten(t: String, finds: Find[]): String {
+  let parts: String[] = []
+  let from = 0
+  for f in finds { parts.push(t.slice(from, f.from)); parts.push(f.written); from = f.to }
+  parts.push(rest(t, from))
+  return parts.join("")
+}
+
+/// Where what is taken from here on ends. A rule can take the name of the next secret for a part of this one, as in `basic password=x`,
+/// and nothing says any more what `x` is: it goes along. In prose a colon may begin a sentence: `Invalid bearer token: expired`.
+fn and_what_it_names(t: String, span: Span, prose: Bool, first: Bool): Int {
+  let end = span.to
+  while true {
+    const next = named_behind(t, span, end, prose, first).or(end)
+    if next <= end { return end }
+    end = next
+  }
+}
+fn named_behind(t: String, span: Span, end: Int, prose: Bool, first: Bool): Int? {
+  // The scheme of an address was taken, and its password comes after.
+  if rest(t, end).starts_with("://") { return Some(rest(t, end).find_match(r"[\s\x22'`]").map(m => end + m.start).or(t.len())) }
+  const taken = t.slice(span.from, end).replace_match(r"[\s:=>\]\\\x22'`]+\z", "")
+  const name_from = taken.find_match(r"[A-Za-z0-9_\-]*\z").map(m => m.start).or(taken.len())
+  // `x-bearer` too: a scheme is no part of a name.
+  const scheme = max(taken.len() - 6, name_from)
+  const at = span.from + if same_word(rest(taken, scheme), "bearer") { scheme } else { name_from }
+  const found = rest(t, at).find_match(r"^(?:(?P<name>[A-Za-z0-9_\-]+)(?:\\*[\x22'`])?\]?\s*(?P<sign>=>|:=|[:=])(?P<gap>\s*)|(?i:bearer)\s+[A-Za-z0-9\-._~+/]+=*)")?
+  const value = at + found.end
+  const name = found.name ?> { Some(n) => n, None => { return Some(value) } }
+  // The one quote that seemed to close this value can be the one that opens the next.
+  if !names_a_secret(name) || has_word(t.slice(min(value, end), end)) { return None }
+  // That one took up to a space, a sign or a quote, and read on from there.
+  const left = first && end == span.to
+  const before = t.slice(span.from, at).replace_match(r"^[\\\x22]+", "").replace_match(r"^(?i:bearer)\s*", "")
+  const one_word = !before.matches(r"[\s,;&\[\x22'`]")
+  const sentence = prose && found.sign == Some(":") && found.gap.or("") != "" && (left && one_word || !always_secret(name))
+  return value_end(t, value, words_in(name), sentence)
+}
+
+/// A described name and where it stands: `{"name":"DB_PASSWORD","value":"…"}`.
+type Described = { at: Int, name: String }
+/// Values assigned to the name of a secret, with the part of the name that says so.
+fn named_values(t: String, prose: Bool): Find[] {
+  let finds: Find[] = []
+  let from = 0
+  let described: Described? = None
+  while from < t.len() {
+    const here = rest(t, from)
+    const found = here.find_match(r"(?:\\*[\x22'`])?(?P<name>[A-Za-z0-9_\-]+)(?:\\*[\x22'`])?\]?\s*(?P<sign>=>|:=|[:=])(?:\s|\\+[rn]\s)*") ?> { Some(m) => m, None => { break } }
+    const start = from + found.start
+    const value = from + found.end
+    const name_at = start + found.text.index_of(found.name).or(0)
+    from = value
+    const named = Assignment { start, value, name: found.name, name_at, colon: found.sign == ":", gap: !found.text.ends_with(found.sign) }
+    if same_word(named.name, "value") {
+      const beside = described
+      described = None
+      // Fields may stand between the two, and not the end of what has them.
+      const near = beside.filter(d => !t.slice(d.at, start).matches(r"[{}]"))
+      if near.is_some() {
+        // The name is there already.
+        const word = rest(t, value).find_match(r"^[^\s,}\]]*").map(m => m.text).or("")
+        const end = value_end(t, value, words_in(near.map(d => d.name).or("")), false).filter(_ => !says_nothing(word))
+        if end.is_some() {
+          const to = and_what_it_names(t, { from: value, to: end.or(value) }, prose, false)
+          finds.push({ from: value, to, written: MARK })
+          from = to
+        }
+        continue
+      }
+    }
+    if describes(named.name) {
+      const said = rest(t, value).find_match(r"^[\\\x22'`]*(?P<name>[A-Za-z0-9_\-./]*)").map(m => m.name).or("")
+      described = if names_a_secret(said) { Some({ at: value, name: said }) } else { None }
+    }
+    const f = named_find(t, named, prose)
+    f ?> { Some(f) => { finds.push(f); from = f.to }, None => {} }
+  }
+  return finds
+}
+const MARK = "[redacted:key_value]"
+type Assignment = { start: Int, value: Int, name: String, name_at: Int, colon: Bool, gap: Bool }
+const KINDS = ["pem", "url_credentials", "signature", "webhook", "bearer", "basic", "jwt", "api_key", "password", "key_value", "email"]
+fn named_find(t: String, a: Assignment, prose: Bool): Find? {
+  const always = always_secret(a.name)
+  // `acme::secret::read`, and `arn:aws:secretsmanager:…:secret:db-main`.
+  const path = a.colon && (byte_is(t, a.value, 58) || prose && !always && !a.gap && a.start == a.name_at && byte_is(t, a.start - 1, 58))
+  if path { return None }
+  const secret = secret_word(a.name)?
+  // `refresh token: connection reset` and `password: hunter2` look the same: a colon and a space begin a sentence as well as a value.
+  // And so does a mark of ours: `[redacted:api_key]: expired`.
+  const mark = t.slice(0, a.name_at).ends_with("[redacted:") && byte_is(t, a.name_at + a.name.len(), 93) && KINDS.contains(a.name)
+  const end = value_end(t, a.value, words_in(a.name), a.colon && a.gap && prose && (!always || mark))?
+  const start = if mark { a.value } else { shortest_end(a, secret) }
+  return Some({ from: start, to: and_what_it_names(t, { from: a.value, to: end }, prose, always), written: MARK })
+}
+/// The shortest end of the name that still names a secret goes with the value: `DB_` stays, and says which password it was. A
+/// `client_secret` goes whole: that is how a group already reads.
+fn shortest_end(a: Assignment, secret: Int): Int =
+  a.name.slice(0, secret).match_all(r"[-_]").reverse().find(m => !a.name.slice(0, m.start).lower().ends_with("client")).map(m => a.name_at + m.end).or(a.start)
+
+/// Values after a flag: `--password x`. "the --token flag is missing" is a sentence too, so only what is quoted or looks like a secret
+/// is one.
+fn flag_values(t: String): Find[] {
+  let finds: Find[] = []
+  let from = 0
+  while from < t.len() {
+    const found = (if from == 0 { t.find_match(r"(?:^|\s)--?(?P<name>[A-Za-z][A-Za-z0-9_\-]*)\s+[^\s\-]").map(m => Named { name: m.name, text: m.text, end: m.end }) } else { rest(t, from).find_match(r"\s--?(?P<name>[A-Za-z][A-Za-z0-9_\-]*)\s+[^\s\-]").map(m => Named { name: m.name, text: m.text, end: m.end }) })
+      ?> { Some(m) => m, None => { break } }
+    const value = from + char_start(found.text, found.text.len()) + found.end - found.text.len()
+    from = value
+    if !names_a_secret(found.name) { continue }
+    value_end(t, value, words_in(found.name), true) ?> {
+      Some(end) => {
+        const to = and_what_it_names(t, { from: value, to: end }, true, false)
+        finds.push({ from: value, to, written: MARK })
+        from = to
+      }
+      None => {}
+    }
+  }
+  return finds
+}
+type Named = { name: String, text: String, end: Int }
+
+/// As much of a text as is kept: many times what a screen or a prompt shows of one.
+const LONGEST = 65536
+/// How far back from there a word is looked for that ends.
+const LAST_WORD = 16384
+type Beginning = { text: String, whole_words: Bool }
+/// The beginning of a text that is too long, up to a word that ends: half a secret doesn't read like one. Where none ends, the rules'
+/// last part of it goes.
+fn beginning(t: String): Beginning? {
+  if t.len() <= LONGEST { return None }
+  const most = t.take(LONGEST - 3)
+  const from = t.take(LONGEST - LAST_WORD).len()
+  const last = rest(most, from)
+  const end = last.find_match(r"(?s)^.*(?P<blank>\s)").map(m => m.end - m.blank.len())
+  // A document without a space in it has quotes.
+  const quote = end ?> { Some(_) => end, None => last.find_match(r"(?s)^.*[\x22'`]").map(m => m.end - 1) }
+  return Some(quote ?> { Some(e) => { text: most.take(from + e), whole_words: true }, None => { text: most, whole_words: false } })
+}
+/// A text without its secrets. One that is too long is cut first.
+fn redact(r: Redactor, t: String): Redacted {
+  const cut = if r.stored { None } else { beginning(t) }
+  let text = cut.map(c => c.text).or(t)
+  let hits = 0
+  const rules = if r.stored { [Rule.LeftBehind].concat(RULES) } else { RULES }
+  for rule in rules {
+    const finds = finds_of(rule, text, true)
+    if !finds.is_empty() { hits = hits + finds.len(); text = rewritten(text, finds) }
+  }
+  for p in r.patterns.indexed() {
+    const taken = without_custom(text, p.value, "[redacted:custom:${p.index}]")
+    hits = hits + taken.hits
+    text = taken.text
+  }
+  return cut ?> {
+    Some(c) => { text: (if c.whole_words { text } else { text.take(max(text.len() - LAST_WORD, 0)) }) + "…", hits }
+    None => { text, hits }
+  }
+}
+/// `[0-9]+` is in `[redacted:custom:0]` as well.
+fn unmarked(t: String): String = t.replace_match(r"\[redacted:[^\]]{0,29}\]", "")
+/// The places of a pattern that is only known now can't be found, only whether it fits (see gaps/sentinel.md). So the line goes that it
+/// is in, and everything when it is in no line alone.
+fn without_custom(t: String, pattern: String, mark: String): Redacted {
+  const p = pattern.pattern() ?> { Some(p) => p, None => { return { text: t, hits: 0 } } }
+  if !p.fits(unmarked(t)) { return { text: t, hits: 0 } }
+  let hits = 0
+  let lines: String[] = []
+  for line in t.split("\n") {
+    const fits = line != "" && p.fits(unmarked(line))
+    lines.push(if fits { mark } else { line })
+    hits = hits + if fits { 1 } else { 0 }
+  }
+  const text = lines.join("\n")
+  return if hits == 0 || p.fits(unmarked(text)) { { text: mark, hits: max(hits, 1) } } else { { text, hits } }
+}
+
+type RedactedJson = { value: Json, hits: Int }
+/// Every text in a document: the names stay, and what is kept under the name of a secret goes whole.
+fn redact_json(r: Redactor, value: Json): RedactedJson {
+  let hits = 0
+  const out = clean(r, value, mut hits)
+  return { value: out, hits }
+}
+fn clean(r: Redactor, value: Json, mut hits: Int): Json throws Never {
+  return value ?> {
+    Text(t) => { const done = redact(r, t); hits = hits + done.hits; done.text }
+    // An attribute, the way the engine writes one: `[name, value]`. Any list of two reads the same, so its name is a text as well.
+    List(all) if all.len() == 2 && all.first().then(n => n.string()).map(n => is_sensitive_key(n)).or(false) => {
+      const name = clean(r, value.at(0).or(null), mut hits)
+      const kept = blanked(value.at(1).or(null), mut hits)
+      [name, kept]
+    }
+    List(all) => { let out: Json[] = []; for x in all { out.push(clean(r, x, mut hits)) }; out }
+    Object(_) => {
+      // `{"name": "DB_PASSWORD", "value": "…"}`.
+      const described = fields_of(value).any(f => describes(f.key) && f.value.string().map(n => is_sensitive_key(n)).or(false))
+      let out: Map<String, Json> = map()
+      for f in fields_of(value) {
+        out.set(f.key, if is_sensitive_key(f.key) || described && same_word(f.key, "value") { blanked(f.value, mut hits) } else { clean(r, f.value, mut hits) })
+      }
+      out
+    }
+    _ => value
+  }
+}
+fn blanked(value: Json, mut hits: Int): Json {
+  return value ?> {
+    Text(t) => { if t == "" || is_a_mark(t) { value } else { hits = hits + 1; MARK } }
+    List(all) => { let out: Json[] = []; for x in all { out.push(blanked(x, mut hits)) }; out }
+    Object(_) => { let out: Map<String, Json> = map(); for f in fields_of(value) { out.set(f.key, blanked(f.value, mut hits)) }; out }
+    _ => value
+  }
+}
+
+enum SourceFault { Unreadable { why: String } says "${why}" }
+/// A whole file, before some of its lines are shown. Each line keeps its place, also where a secret of several lines goes.
+fn redact_source(r: Redactor, t: String): Redacted throws SourceFault {
+  let opened: String? = None
+  for m in t.match_all(r"----+(?P<side>BEGIN|END) (?P<what>[A-Z ]*PRIVATE KEY(?: BLOCK)?)-*") {
+    if m.text != "-----${m.side} ${m.what}-----" { throw Unreadable { why: "source_unavailable: incomplete PEM delimiter" } }
+    if m.side == "BEGIN" && opened.is_none() { opened = Some(m.what) } else if m.side == "END" && opened == Some(m.what) { opened = None } else { throw Unreadable { why: "source_unavailable: unmatched PEM delimiter" } }
+  }
+  if opened.is_some() { throw Unreadable { why: "source_unavailable: incomplete PEM block" } }
+  let text = t
+  let hits = 0
+  for rule in RULES {
+    const finds = finds_of(rule, text, false)
+    hits = hits + finds.len()
+    const now_text = text
+    text = rewritten(text, finds.map(f => Find { ..f, written: now_text.slice(f.from, f.to).split("\n").map(l => if l == "" { "" } else { "[redacted:source]" }).join("\n") }))
+  }
+  for p in r.patterns {
+    const taken = without_custom(text, p, "[redacted:source]")
+    hits = hits + taken.hits
+    // Nothing of a file is shown where the lines can't be told apart.
+    text = if taken.text == "[redacted:source]" && text.contains("\n") { text.split("\n").map(l => if l == "" { "" } else { "[redacted:source]" }).join("\n") } else { taken.text }
+  }
+  return { text, hits }
+}

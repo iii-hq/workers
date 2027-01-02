@@ -1,0 +1,258 @@
+// One step of a run: see what became of its nodes, add what can start now, start it, or end the run. Each step begins with what
+// is stored, so a run goes on after a restart, and a step that comes twice does no harm.
+
+enum Step { Finish { status: RunStatus }, Start { uids: String[] }, Park }
+
+fn next_step(g: Graph, r: Run): Step {
+  if r.abort { return Step.Finish { status: RunStatus.Cancelled } }
+  // Before the rest: a node whose failure counts as finished would let the run go on without money.
+  if r.stopped_by_budget() != None { return Step.Finish { status: RunStatus.Failed } }
+  const s = g.standing(r)
+  if s == RunStatus.Completed || s == RunStatus.Failed { return Step.Finish { status: s } }
+  const split = g.ready(r).partition(uid => g.is_call(uid))
+  const found = split.yes.concat(g.within_limit(r, split.no))
+  // A paused run only goes on with sessions that it reserved before.
+  const uids = if r.paused { found.filter(uid => r.is_reserved(uid)) } else { found }
+  return if uids.is_empty() { Step.Park } else { Step.Start { uids } }
+}
+fn is_call(g: Graph, uid: String): Bool = g.node(uid.base_id()).then(n => n.call) != None
+fn is_reserved(r: Run, uid: String): Bool = r.checkpoint(uid).map(c => c.session_id == Some(attempt_session(r.run_id, uid, c.retries))).or(false)
+/// What has a session already keeps its place, and the rest fills the free ones in its order.
+fn within_limit(g: Graph, r: Run, ready: String[]): String[] {
+  const most = g.def.max_concurrency ?> { Some(n) => n, None => { return ready } }
+  let free = most - r.nodes.values().count(c => c.is_live())
+  let found: String[] = []
+  for uid in ready {
+    if r.checkpoint(uid).then(c => c.session_id) != None {
+      found.push(uid)
+    } else if free > 0 {
+      found.push(uid)
+      free -= 1
+    }
+  }
+  return found
+}
+
+/// What a JSON pointer finds.
+fn pointed(j: Json, pointer: String): Json? {
+  if pointer == "" { return Some(j) }
+  if !pointer.starts_with("/") { return None }
+  let at = j
+  for part in pointer.split("/").skip(1) {
+    const name = part.replace("~1", "/").replace("~0", "~")
+    const next = at ?> { List(all) => name.whole_number().then(i => all.get(i)), _ => at.get(name) }
+    at = next?
+  }
+  return Some(at)
+}
+/// What a function node calls its function with: its `args`, and its input as `value`, or what `at` finds in it.
+fn call_args(g: Graph, r: Run, uid: String, c: FnCall, results: Map<String, Json>): Json {
+  const input = g.given(r, uid, results)
+  const value: Json = c.at ?> {
+    None => input
+    Some(Text(p)) => pointed(input, p).or(null)
+    Some(several) => several.texts().map(p => pointed(input, p).or(null))
+  }
+  const args: Json = c.args.or(map())
+  return args.and("value", value)
+}
+fn wrong_result(n: Node, value: Json): String? {
+  if value == null { return Some("the function returned null, which a node cannot store") }
+  const why = misfit(n.agent.json_output().then(o => schema_of(o)), value)
+  if why != None { return why }
+  return oversize(value).map(n => "the result is ${n} bytes, over the ${MOST_BYTES}-byte cap")
+}
+/// Calls the function of each function node and settles it. Once the calls have taken as long as one may, the rest waits for the
+/// next step: others wait for this run meanwhile.
+fn settle_calls(g: Graph, mut r: Run, uids: String[], results: Map<String, Json>): Bool throws Trouble {
+  const until = uptime() + patience()
+  let called = false
+  for uid in uids {
+    if called && uptime() >= until { break }
+    const n = g.node(uid.base_id()) ?> { Some(n) => n, None => { continue } }
+    const c = n.call ?> { Some(c) => c, None => { continue } }
+    called = true
+    const at = now()
+    let error: String? = None
+    let value: Json = null
+    call(c.function_id, g.call_args(r, uid, c, results)) with { timeout: patience() } ?> {
+      Ok(v) => {
+        value = v
+        error = wrong_result(n, v)
+      }
+      Err(e) => { error = "${c.function_id} failed: ${remote_error(e.code, e.message)}" }
+    }
+    if error == None { put_result(r.run_id, uid, value)? }
+    r.start_waiting(uid)
+    r.change(uid, x => Checkpoint { ..x, pending_at: at, state: if error == None { NodeState.Done } else { NodeState.Failed }, result_ref: if error == None { Some(result_key(r.run_id, uid)) } else { x.result_ref }, result_error: if error == None { x.result_error } else { error } })
+  }
+  return called
+}
+
+/// Starts the sessions. Each is reserved and stored before anything is sent, so after a crash the next step asks for it instead
+/// of sending twice. After a send that failed for now, the others wait too: the run is held meanwhile.
+fn start_sessions(g: Graph, mut r: Run, uids: String[], results: Map<String, Json>, floor: Int): Unit throws Trouble {
+  r.status = RunStatus.AwaitingNodes
+  r.updated_at = now()
+  let asked: Set<String> = set()
+  let kept: Set<String> = set()
+  let replaced: Target[] = []
+  let reserved = false
+  for uid in uids {
+    if r.is_reserved(uid) {
+      asked.add(uid)
+      continue
+    }
+    const before = r.checkpoint(uid).or(pending())
+    const old = before.session_id
+    if old != None {
+      // A call that is held since the sweep looked: a stop would end it, and the new attempt could do it again.
+      const from = held_from(old.or(""))
+      if from != None {
+        r.nodes.set(uid, before.still_held(from.or(0), r.updated_at))
+        kept.add(uid)
+        continue
+      }
+      stop_session(old.or(""))
+      replaced.push(Target { uid, session_id: old.or(""), running: false })
+    }
+    r.nodes.set(uid, Checkpoint { ..pending(), session_id: attempt_session(r.run_id, uid, before.retries), retries: before.retries, transient_retries: before.transient_retries })
+    reserved = true
+  }
+  if reserved {
+    r.add_usage(replaced)
+    const at = r.updated_at
+    r.settle_ended(at)
+    put_run(r)?
+  }
+  r.step = floor
+  g.send_all(mut r, uids.filter(uid => !kept.has(uid)), asked, results)?
+  r.updated_at = now()
+  const at = r.updated_at
+  r.settle_ended(at)
+  put_run(r)?
+  // What failed, or was over before anybody looked, lets the run go on now.
+  const more = uids.any(uid => r.state_of(uid) == Some(NodeState.Failed) || asked.has(uid) && r.state_of(uid) == Some(NodeState.Running))
+  if more { go_on(r) }
+}
+fn send_all(g: Graph, mut r: Run, uids: String[], asked: Set<String>, results: Map<String, Json>): Unit throws Trouble {
+  let down: String? = None
+  let given_up: String[] = []
+  for uid in uids {
+    if down != None {
+      r.change(uid, c => after_deferred_send(c, down.or(""), now()))
+      continue
+    }
+    const error = g.start_node(mut r, uid, asked.has(uid), results)? ?> { Some(e) => e, None => { continue } }
+    r.change(uid, c => after_failed_send(c, error, time_allowed(g.def, uid), now()))
+    if error.is_refused_send() { continue }
+    if r.state_of(uid) == Some(NodeState.Failed) { given_up = given_up.concat(as_list(r.checkpoint(uid).then(c => c.session_id))) }
+    log.warn("harness::send failed; retrying on a later tick", { run_id: r.run_id, node: uid, error })
+    down = Some(error)
+  }
+  for session_id in given_up { stop_session(session_id) }
+}
+/// Sends the message of a node whose session is reserved, and answers why it could not. With `ask`, an earlier step may have
+/// sent it: then a session that is there is taken as it is.
+fn start_node(g: Graph, mut r: Run, uid: String, ask: Bool, results: Map<String, Json>): String? throws Trouble {
+  const n = g.node(uid.base_id()) ?> { Some(n) => n, None => throw StateDown { why: "node '${uid.base_id()}' not in def" } }
+  const session_id = r.checkpoint(uid).then(c => c.session_id) ?> { Some(s) => s, None => throw StateDown { why: "node '${uid}' has no reserved session" } }
+  store(SESSIONS, session_id, r.run_id)?
+  if ask {
+    const status = harness("harness::status", { session_id }) ?> { Ok(s) => s, Err(e) => { return Some(e.message) } }
+    if status != null {
+      // Its time counts from the send, when that is known.
+      r.change(uid, c => running(c, status.text_at("turn_id"), c.sent_at.or(now())))
+      return None
+    }
+  }
+  const args = g.send_args(r, n, uid, session_id, n.opening(g.given(r, uid, results)))
+  r.change(uid, c => Checkpoint { ..c, sent_at: now() })
+  const sent = harness("harness::send", args) ?> { Ok(v) => v, Err(e) => { return Some(e.message) } }
+  r.change(uid, c => running(c, sent.text_at("turn_id"), now()))
+  return None
+}
+fn running(c: Checkpoint, turn_id: String?, since: Int): Checkpoint = { ..c, state: NodeState.Running, turn_id, pending_at: since, send_failed_at: None, result_error: None }
+
+/// Asks for the next step. Who waits for it is not told: the sweep does it again.
+fn go_on(r: Run): Unit {
+  enqueue(r.run_id, r.step + 1, false) ?> { Ok(u) => {}, Err(e) => log.warn("follow-up tick enqueue failed", { run_id: r.run_id, error: e.message }) }
+}
+fn enqueue(run_id: String, step: Int, observer: Bool): Unit throws Trouble = tick(run_id, step, observer) with { queue: "workflow" } ?> { Ok(v) => {}, Err(e) => throw CallFailed { why: e.message } }
+
+/// Why nodes ended that did not do what they should, a line each.
+fn errors_of(r: Run, which: NodeState[]): String[] = r.nodes.entries().filter(e => which.contains(e.value.state)).sorted_by(e => e.key.place()).map(e => e.value.result_error.map(x => "node '${e.key}': ${x}").or("node '${e.key}' failed"))
+
+/// Ends the run. Who waits for it is told before it is stored as ended: after a crash between the two they hear it twice, and
+/// never not at all.
+fn end_run(g: Graph, mut r: Run, wanted: RunStatus, results: Map<String, Json>): Unit throws Trouble {
+  let status = wanted
+  if status == RunStatus.Completed {
+    const output = g.output_of(r, results)
+    oversize(output) ?> {
+      None => { r.result = output }
+      Some(n) => {
+        status = RunStatus.Failed
+        r.result_error = "run output is ${n} bytes, exceeds the cap of ${MOST_BYTES}; read node results with workflow::node-result"
+      }
+    }
+  } else if status == RunStatus.Failed {
+    const errors = errors_of(r, [NodeState.Failed, NodeState.Cancelled])
+    r.result_error = if errors.is_empty() { None } else { Some(errors.join("; ")) }
+  }
+  r.status = status
+  r.updated_at = now()
+  if status == RunStatus.Failed { budget_error(r) ?> { Some(e) => { r.result_error = e }, None => {} } }
+  // Nobody will read what is still being written, and the sweep does not look at ended runs.
+  stop_sessions(r)
+  for e in r.nodes.entries().filter(e => e.value.is_live()) { r.change(e.key, c => Checkpoint { ..c, state: NodeState.Cancelled, result_error: c.result_error.or("cancelled") }) }
+  const ends = g.loop_ends(r, results, status)
+  r.loop_ends = unless_empty(ends)
+  r.acceptance = g.verdict(r, results, status, ends)
+  tell_end(r)
+}
+
+/// Internal durable workflow step.
+export fn tick(
+  run_id: String,
+  step: Int = 0,
+  /// Sent by `workflow::advance`, the target of the observer on harness turn completion: runs even below the step floor. Read as `wake` too, the key of queue messages enqueued before the rename.
+  observer: Bool also "wake" = false,
+): { skipped: Bool } metadata { internal: true } {
+  using t = turn("run ${run_id}") then t.give()
+  let r = get_run(run_id)? ?> { Some(r) => r, None => { return { skipped: true } } }
+  // `advance` reads the step while another one may run, so its message counts also when it is behind.
+  if r.status.is_over() || !observer && step < r.step { return { skipped: true } }
+  // It moves with the last writing only, so that the queue can bring a step again that broke in the middle.
+  const floor = max(r.step, step + 1)
+  const g = graph(get_definition(run_id)? ?> { Some(d) => d, None => throw StateDown { why: "def missing" } })
+  g.reconcile(mut r)?
+  const results = done_results(mut r)?
+  g.materialize(mut r, results)
+  g.next_step(r) ?> {
+    Finish { status } => {
+      g.end_run(mut r, status, results)?
+      r.step = floor
+      const at = r.updated_at
+      r.settle_ended(at)
+      put_run(r)?
+    }
+    Start { uids } => {
+      const split = uids.partition(uid => g.is_call(uid))
+      const called = g.settle_calls(mut r, split.yes, results)?
+      // When a function ended the run, the next step would only stop what starts now.
+      const sessions = if g.standing(r).is_over() { [] } else { split.no }
+      g.start_sessions(mut r, sessions, results, floor)?
+      if called { go_on(r) }
+    }
+    Park => {
+      r.step = floor
+      r.status = RunStatus.AwaitingNodes
+      r.updated_at = now()
+      const at = r.updated_at
+      r.settle_ended(at)
+      put_run(r)?
+    }
+  }
+  return { skipped: false }
+}

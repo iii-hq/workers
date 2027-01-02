@@ -1,0 +1,13 @@
+// A vault and settings that are none: both in the memory of the test.
+
+resource Vault = memory<String>() aside
+resource Stored = memory<Json>() aside
+fn ask_vault(id: String, input: Json): Json throws VaultError {
+  if id == "secrets::resolve" { return { value: Vault.get(word_of(input, "ref").after("://")) ?> { Some(v) => v, None => throw NotSet } } }
+  const name = word_of(input, "name")
+  if Vault.get(name) != text_at(input, "expected") { return { swapped: false } }
+  Vault.set(name, word_of(input, "value"))
+  return { swapped: true }
+}
+enum SettingsAway { SettingsAway { why: String } says "${why}" }
+fn stored_settings(id: String): Json throws SettingsAway = { value: { mcpServers: Stored.get("").or({}) } }

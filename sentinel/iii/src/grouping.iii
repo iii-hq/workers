@@ -1,0 +1,102 @@
+// Which failures are the same problem. The steps and their order make the fingerprint of every group that there is, so they can't change.
+
+/// The most characters of a message that count.
+const NORMAL_CHARS = 200
+const TITLE_CHARS = 120
+/// The longest that a cut leaves out to end at a word. More than that is a language without spaces, or one long name.
+const WORD_CHARS = 24
+/// Letters outside of `0-9a-f`, so that what stands in for a kept text is no number and no hex.
+const STAND_INS = "ghijklmnopqrstuvwxyz"
+
+type Kept = { text: String, spans: String[] }
+/// The form of a message that is the same for each occurrence. `HTTP 429` and `HTTP 500` are different failures, so the numbers behind
+/// the configured words stay.
+fn normal(message: String, markers: String[]): String {
+  const kept = keep_identity(message, markers)
+  let t = masked_ids(kept.text)
+  t = t.replace_match(r"(?:[A-Za-z]:\\[^\s\x01\x02]*|/[^\s\x01\x02:]*(?:/[^\s\x01\x02:]*)+)", "<path>")
+  t = t.replace_match(r"'[^']*'|\x22[^\x22]*\x22", "<str>")
+  t = t.replace_match(r"\d+(?:\.\d+)?", "<n>")
+  for s in kept.spans.indexed() { t = t.replace(stand_in(s.index), s.value) }
+  return first_chars(t.split_match(r"\s+").filter(w => w != "").join(" "), NORMAL_CHARS)
+}
+/// Between two ids (`s_<a>_<b>`) one `_` both ends the first and starts the second, so each goes twice.
+fn masked_ids(t: String): String {
+  let out = t
+  for _ in 0..2 { out = out.replace_match(r"(?i)(?P<a>\b|_)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?P<b>\b|_)", m => "${m.a}<id>${m.b}") }
+  for _ in 0..2 { out = out.replace_match(r"(?P<a>\b|_)[0-7][0-9ABCDEFGHJKMNPQRSTVWXYZ]{25}(?P<b>\b|_)", m => "${m.a}<id>${m.b}") }
+  for _ in 0..2 { out = out.replace_match(r"(?i)(?P<a>\b|_)[0-9a-f]{8,}(?P<b>\b|_)", m => "${m.a}<hex>${m.b}") }
+  return out
+}
+fn stand_in(index: Int): String {
+  let out = ""
+  let n = index
+  while true {
+    out = out + STAND_INS.slice(n % 20, n % 20 + 1)
+    n = n / 20
+    if n == 0 { return "\u{1}${out}\u{2}" }
+  }
+}
+fn keep_identity(message: String, markers: String[]): Kept {
+  const words = markers.map(m => m.trim()).filter(m => m != "")
+  let out: String[] = []
+  let spans: String[] = []
+  let from = 0
+  let at = 0
+  while at < message.len() {
+    const end = words.map(w => marked_number(message, at, w)).compact().first()
+    end ?> {
+      Some(e) => { out.push(message.slice(from, at)); out.push(stand_in(spans.len())); spans.push(message.slice(at, e)); from = e; at = e }
+      None => { at = at + char_at(message, at).len() }
+    }
+  }
+  out.push(rest(message, from))
+  return { text: out.join(""), spans }
+}
+fn in_word(c: String): Bool = c == "_" || is_word(c)
+/// Whether two characters side by side are the edge of a word.
+fn edge(a: String, b: String): Bool = in_word(a) != in_word(b)
+/// Where a marker and its number end, when they stand here: `HTTP 429`, `code=17`.
+fn marked_number(t: String, at: Int, marker: String): Int? {
+  const end = at + marker.len()
+  if end >= t.len() || !same_word(t.slice(at, end), marker) { return None }
+  const before = if at == 0 { "" } else { t.slice(char_start(t, at), at) }
+  if !edge(before, char_at(t, at)) || !edge(t.slice(char_start(t, end), end), char_at(t, end)) { return None }
+  return rest(t, end).find_match(r"^[\s:=#-]*\d+(?:\.\d+)?").map(m => end + m.end)
+}
+
+/// `<exception_type>: <message>`, or the function id when there is no type.
+fn title_of(exception_type: String?, function_id: String?, normalized: String): String {
+  const prefix = first_of(exception_type.map(x => x.trim()).filter(x => x != ""), function_id.map(x => x.trim()).filter(x => x != ""))
+  return first_chars(prefix ?> { Some(p) => if normalized == "" { p } else { "${p}: ${normalized}" }, None => normalized }, TITLE_CHARS)
+}
+/// A title for a person. `<n>` and the like, which stand where the errors of a group differ, become an ellipsis; a type that is only
+/// `Error` goes. The iii app has the same rule, so a conversation is called what its page is.
+fn readable(title: String): String {
+  // One as long as that was cut, in the middle of a word or of a mark.
+  const whole = shorten(title, TITLE_CHARS - 1).replace_match(r"(?:<[a-z]*|\[[a-z_:]*)…\z", "…")
+  const said = without_preamble(if whole.starts_with("Error: ") { whole.slice(7, whole.len()) } else { whole })
+  return said.replace_match(r"<(?:n|id|hex|path|str)>|\[redacted:[^\]\s]*\]", "…").replace_match(r"…(?:[\s.,:;/-]*…)+", "…").trim()
+}
+/// A moment that a message begins with, or an address, an id, a date or an hour set before it, says nothing masked:
+/// `[<id>] no route`. In the sentence it does: `<n> seconds without an answer`.
+fn without_preamble(title: String): String =
+  title.find_match(r"^(?P<type>(?:[^\s:<\[(][^\s:]*(?:::[^\s:]+)*: )?)(?:[\[(]?(?:<n>-<n>-<n>[T ]<n>:<n>(?::<n>)?Z?)[\])]?[\s:;,|-]+|[\[(](?:<id>|<hex>|<n>\.<n>:<n>|<n>-<n>-<n>|<n>:<n>:<n>Z?)[\])][\s:;,|-]+|(?:<id>|<hex>|<n>\.<n>:<n>|<n>-<n>-<n>|<n>:<n>:<n>Z?)\s*[:;,|-]\s+)+")
+    .filter(m => m.end < title.len()).map(m => m.type + rest(title, m.end)).or(title)
+/// Cut with an ellipsis when it is longer than this many characters, at a word where there is one.
+fn shorten(t: String, most: Int): String {
+  const head = first_chars(t, most)
+  if head.len() == t.len() { return t }
+  const space = head.find_match(r"(?s)^.*(?P<blank>\s)").map(m => m.end - m.blank.len())
+  const cut = space.filter(s => !is_blank(char_at(t, head.len())) && rest(head, s).char_count() <= WORD_CHARS + 1)
+  return head.slice(0, cut.or(head.len())).replace_match(r"[\s,:;.…]+\z", "") + "…"
+}
+
+/// The identity of a failure: whose code failed, in which function, with which type, and what it said. The mark between the parts can
+/// stand in none of them.
+fn fingerprint(source: ErrorSource, parts: String[]): String = [wire_name(source)].concat(parts).join("\u{1F}").sha256().hex().slice(0, 32)
+fn trace_fingerprint(namespace: String, worker: String, place: String, exception_type: String?, normalized: String): String =
+  fingerprint(Trace, [namespace, worker, place, exception_type.or(""), normalized])
+/// A log has no exception type, and the place that wrote it stands for the function.
+fn log_fingerprint(namespace: String, service: String, place: String, normalized: String): String =
+  fingerprint(Log, [namespace, service, place, "", normalized])

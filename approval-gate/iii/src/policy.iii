@@ -1,0 +1,77 @@
+// The policy function of the settings, which decides what no rule matched. Only its `decision` counts. What can not be read
+// holds the call; what does not answer denies it.
+
+enum PolicyVerdict {
+  Permits
+  Forbids { rule_id: String, reason: String?, matched: MatchedConstraint? }
+  Asks { reason: String? }
+  Unreadable { why: String }
+  Away { why: String }
+}
+
+/// The codes that the engine itself gives. Any other can be a text of the policy's, and is not for the log.
+const ENGINE_CODES = ["invocation_failed", "function_not_found", "timeout", "forbidden", "invalid_args", "payload_too_large", "not_connected"]
+fn failure_kind(code: String): String = "remote error (${if ENGINE_CODES.contains(code.lower()) { code.lower() } else { "other" }})"
+
+/// The called function's schema, in the namespace where the call runs. It gets a part of the policy's time.
+fn contract_of(t: Target, budget: Int): Contract {
+  const question: { function_id: String, namespace: String? } = { function_id: t.id, namespace: runs_in(t) }
+  const info = call("engine::functions::info", question) with { timeout: max(1, min(budget / 2, 500)) } ?> {
+    Ok(v) => v
+    Err(e) => { log.warn("could not read the called function's contract; the policy gets none of its argument values", { kind: failure_kind(e.code), function_id: t.id }); return Unknown }
+  }
+  if !is_object(info) { return Unknown }
+  return Known { schema: [info.get("request_schema"), info.get("request_format")].compact().find(s => s != null) }
+}
+type PolicyQuestion = { function_id: String, namespace: String?, session_id: String, args: Json, args_withheld: Bool? }
+/// It has `timeout_ms` in all, with the schema.
+fn consult(p: Policy, a: Asked): PolicyVerdict {
+  const started = uptime()
+  const budget = p.timeout_ms.map(t => int(t)).or(2000)
+  const shown = for_policy(a.arguments, if holds_values(a.arguments) { contract_of(a.target, budget) } else { Known { schema: None } })
+  const question = PolicyQuestion { function_id: a.target.id, namespace: a.target.namespace, session_id: a.session_id, args: shown.args, args_withheld: if shown.withheld.all { Some(true) } else { None } }
+  const left = budget - (uptime() - started)
+  if left <= 0 { return Away { why: "no answer within ${budget} ms" } }
+  const reply: Json = call(p.function_id, question) with { timeout: left } ?> { Ok(v) => v, Err(e) => { return Away { why: failure_kind(e.code) } } }
+  const verdict = verdict_in(reply, p.function_id, shown.withheld)
+  // It may have allowed a value that it never saw.
+  if verdict == Permits && shown.withheld.all { return Asks { reason: Some("the policy allowed it without seeing its argument values, since the called function's contract could not be read through") } }
+  return verdict
+}
+fn text_in(reply: Json, name: String): String? = reply.get(name).then(t => t.string()).then(t => model_text(t))
+fn verdict_in(reply: Json, policy: String, withheld: Withheld): PolicyVerdict {
+  return reply.get("decision").then(d => d.string()).or("") ?> {
+    "allow" => Permits
+    "deny" => Forbids {
+      rule_id: text_in(reply, "rule_id").or(model_text(policy).or("policy")),
+      reason: text_in(reply, "reason"),
+      matched: reply.get("matched_constraint").filter(m => is_object(m)).then(m => m.read<MatchedConstraint>()).map(m => for_model(m, withheld)),
+    }
+    "needs_approval" => Asks { reason: text_in(reply, "reason") }
+    _ => Unreadable { why: "no `decision` that is one of the strings allow, deny, needs_approval" }
+  }
+}
+/// The model reads it too: no credential, each text on one line, and none longer than a reason.
+fn for_model(m: MatchedConstraint, withheld: Withheld): MatchedConstraint {
+  const field = model_text(m.field).or("")
+  const operator = model_text(m.operator).or("")
+  if covers(withheld, m.field) && !is_switch(m.value) { return MatchedConstraint { field, operator, value: REDACTED } }
+  const value = model_value(redact(without_credentials(m.value)))
+  return MatchedConstraint { field, operator, value: if value.text().char_count() > LONGEST { model_text(value.text()).or("") } else { value } }
+}
+
+fn nothing_withheld(): Withheld = Withheld { all: false, keys: set() }
+fn read_as(reply: Json): PolicyVerdict = verdict_in(reply, "p::check", nothing_withheld())
+test "only a decision decides" {
+  expect read_as({ decision: "allow", more: 1 }) == Permits
+  expect read_as({ decision: "deny", rule_id: 5, reason: " a\nb ", matched_constraint: [1] }) == Forbids { rule_id: "p::check", reason: Some("a b"), matched: None }
+  expect read_as({ decision: "needs_approval" }) == Asks { reason: None }
+  const odd: Json[] = [null, "allow", { allow: null }, { decision: { allow: null } }, { decision: "ALLOW" }]
+  for r in odd { expect read_as(r) ?> { Unreadable { why: _ } => true, _ => false } }
+}
+test "a constraint does not tell a credential" {
+  const m = MatchedConstraint { field: "args.apiKey", operator: "equals", value: "sk" }
+  expect for_model(m, nothing_withheld()).value == REDACTED
+  expect for_model(MatchedConstraint { ..m, field: "host" }, nothing_withheld()).value == "sk"
+  expect for_model(MatchedConstraint { ..m, field: "host", value: ["x".repeat(200), "y".repeat(200)] }, nothing_withheld()).value.string()?.char_count() == 257
+}

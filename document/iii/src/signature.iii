@@ -1,0 +1,189 @@
+// What the bytes of a file say about its format: what its specification names as the mark of it, and never a guess.
+
+fn format_in(b: Bytes): Format? {
+  if b.begins("{\\rtf".bytes()) { return Some(Rtf) }
+  if b.begins(OLE_MARK.from_hex().or("?".bytes())) { return ole_format(b) }
+  if b.begins("504b0304".from_hex().or("?".bytes())) { return zip_format(b) }
+  const mark = "%PDF-".bytes()
+  // Programs accept some other bytes in front of it.
+  for i in 0..max(min(b.len(), 1024) - 4, 0) { if b.slice(i, i + 5) == mark { return Some(Pdf) } }
+  return None
+}
+fn begins(b: Bytes, mark: Bytes): Bool = b.len() >= mark.len() && b.slice(0, mark.len()) == mark
+/// A number of `size` bytes, the smallest first. What is past the end counts as 0.
+fn number_at(b: Bytes, at: Int, size: Int): Int {
+  if at < 0 || at + size > b.len() { return 0 }
+  let n = 0
+  for i in 0..size { n = n * 256 + b.at(at + size - 1 - i) }
+  return n
+}
+
+// ── OLE compound files: the name of a stream tells the format
+
+const OLE_MARK = "d0cf11e0a1b11ae1"
+/// From here on a number of a sector or of an entry means that there is none.
+const NO_SECTOR = 4294967290
+
+/// A package that is encrypted has none of these names, and then the ending has to tell.
+fn ole_format(b: Bytes): Format? = root_names(b).map(name => format_of_stream(name.lower())).compact().first()
+fn format_of_stream(name: String): Format? = name ?> {
+  "worddocument" => Some(Doc)
+  "powerpoint document" => Some(Ppt)
+  "workbook" | "book" => Some(Excel)
+  _ => None
+}
+/// What lies in the top folder. Its entries are a tree, in the order of their names.
+fn root_names(b: Bytes): String[] {
+  const directory = ole_directory(b)
+  let out: String[] = []
+  let open = [number_at(directory, 76, 4)]
+  // Each entry has 128 bytes, so a broken tree that goes round ends too.
+  let left = directory.len() / 128
+  while left > 0 && !open.is_empty() {
+    const id = open.pop().or(NO_SECTOR)
+    left -= 1
+    if id >= directory.len() / 128 { continue }
+    const at = id * 128
+    const size = min(number_at(directory, at + 64, 2), 64)
+    let name = ""
+    for i in 0..max(size / 2 - 1, 0) { name = "${name}${unit(number_at(directory, at + i * 2, 2))}" }
+    out.push(name)
+    open.push(number_at(directory, at + 68, 4))
+    open.push(number_at(directory, at + 72, 4))
+  }
+  return out
+}
+fn ole_directory(b: Bytes): Bytes {
+  const size = if number_at(b, 30, 2) == 12 { 4096 } else { 512 }
+  const tables = ole_tables(b, size)
+  let out = "".bytes()
+  let sector = number_at(b, 48, 4)
+  let left = b.len() / size
+  while sector < NO_SECTOR && left > 0 {
+    out = out.concat(sector_of(b, sector, size))
+    const table = tables.get(sector / (size / 4)).or(NO_SECTOR)
+    sector = if table >= NO_SECTOR { NO_SECTOR } else { number_at(sector_of(b, table, size), sector % (size / 4) * 4, 4) }
+    left -= 1
+  }
+  return out
+}
+/// The sectors that say which sector follows which: 109 of them are in the header, and the others in a list of sectors.
+fn ole_tables(b: Bytes, size: Int): Int[] {
+  let out: Int[] = []
+  for i in 0..109 { out.push(number_at(b, 76 + i * 4, 4)) }
+  let next = number_at(b, 68, 4)
+  let left = b.len() / size
+  while next < NO_SECTOR && left > 0 {
+    const more = sector_of(b, next, size)
+    if more.len() < size { return out }
+    for i in 0..size / 4 - 1 { out.push(number_at(more, i * 4, 4)) }
+    next = number_at(more, size - 4, 4)
+    left -= 1
+  }
+  return out
+}
+fn sector_of(b: Bytes, n: Int, size: Int): Bytes {
+  const at = (n + 1) * size
+  return if at >= b.len() { "".bytes() } else { b.slice(at, min(at + size, b.len())) }
+}
+
+// ── ZIP packages: the part `mimetype`, or the names of the parts
+
+type Part = { name: String, packed: Bool, at: Int, size: Int }
+/// More than this is no document.
+const MAX_PARTS = 100000
+
+fn zip_format(b: Bytes): Format? {
+  const parts = zip_parts(b)
+  const kind = parts.find(p => p.name == "mimetype")
+  if kind != None { return kind.then(p => part_bytes(b, p)).then(t => t.text()).then(t => format_of_mime(t.trim())) }
+  const names = parts.map(p => p.name)
+  // What really names the main part is packed XML, which iii can not unpack yet. Every program that writes these files puts it here.
+  if names.contains("word/document.xml") { return Some(Docx) }
+  if names.contains("ppt/presentation.xml") { return Some(Pptx) }
+  if names.contains("xl/workbook.xml") || names.contains("xl/workbook.bin") { return Some(Excel) }
+  return if names.contains("META-INF/container.xml") && !names.contains("_rels/.rels") { Some(Epub) } else { None }
+}
+fn format_of_mime(mime: String): Format? = (if mime.ends_with("-template") { mime.slice(0, mime.len() - 9) } else { mime }) ?> {
+  "application/epub+zip" => Some(Epub)
+  "application/vnd.oasis.opendocument.text" => Some(Odt)
+  "application/vnd.oasis.opendocument.spreadsheet" => Some(Ods)
+  "application/vnd.oasis.opendocument.presentation" => Some(Odp)
+  _ => None
+}
+/// The list of parts at the end of the file.
+fn zip_parts(b: Bytes): Part[] {
+  const end = zip_end(b) ?> { Some(i) => i, None => { return [] } }
+  const count = number_at(b, end + 10, 2)
+  let at = number_at(b, end + 16, 4)
+  let out: Part[] = []
+  if count > MAX_PARTS { return [] }
+  for i in 0..count {
+    if number_at(b, at, 4) != 33639248 { return out }
+    const length = number_at(b, at + 28, 2)
+    if at + 46 + length > b.len() { return out }
+    const name = b.slice(at + 46, at + 46 + length).text().or("")
+    out.push(Part { name, packed: number_at(b, at + 10, 2) != 0, at: number_at(b, at + 42, 4), size: number_at(b, at + 20, 4) })
+    at += 46 + length + number_at(b, at + 30, 2) + number_at(b, at + 32, 2)
+  }
+  return out
+}
+/// A comment of up to 65535 bytes can come after it.
+fn zip_end(b: Bytes): Int? {
+  let i = b.len() - 22
+  while i >= 0 && i >= b.len() - 65557 {
+    if b.at(i) == 80 && number_at(b, i, 4) == 101010256 { return Some(i) }
+    i -= 1
+  }
+  return None
+}
+/// None for a part that is packed.
+fn part_bytes(b: Bytes, p: Part): Bytes? {
+  const from = p.at + 30 + number_at(b, p.at + 26, 2) + number_at(b, p.at + 28, 2)
+  return if p.packed || from + p.size > b.len() { None } else { Some(b.slice(from, from + p.size)) }
+}
+
+test "the marks" {
+  expect format_in("%PDF-1.7\n".bytes()) == Some(Pdf)
+  expect format_in("${" ".repeat(500)}%PDF-1.4".bytes()) == Some(Pdf)
+  expect format_in("{\\rtf1\\ansi hi}".bytes()) == Some(Rtf)
+  expect format_in("a,b,c\n1,2,3\n".bytes()) == None
+  expect format_in("".bytes()) == None
+  // Files that only start like one.
+  expect format_in("504b030400".from_hex()?) == None
+  expect format_in(OLE_MARK.from_hex()?) == None
+}
+/// A number as so many bytes, the smallest first, in hex.
+fn low(n: Int, size: Int): String {
+  let out = ""
+  let left = n
+  for i in 0..size {
+    out = "${out}${(left % 256).text(16).pad_start(2, "0")}"
+    left = left / 256
+  }
+  return out
+}
+fn zip_of(name: String, text: String): Bytes {
+  const title = name.bytes().hex()
+  const sizes = "${low(0, 4)}${low(text.len(), 4)}${low(text.len(), 4)}${low(name.len(), 2)}"
+  const first = "504b0304${low(20, 2)}${low(0, 2)}${low(0, 2)}${low(0, 4)}${sizes}${low(0, 2)}${title}${text.bytes().hex()}"
+  const list = "504b0102${low(20, 4)}${low(0, 2)}${low(0, 2)}${low(0, 4)}${sizes}${low(0, 16)}${title}"
+  return "${first}${list}504b0506${low(0, 4)}${low(1, 2)}${low(1, 2)}${low(list.len() / 2, 4)}${low(first.len() / 2, 4)}${low(0, 2)}".from_hex().or("".bytes())
+}
+test "packages by their parts" {
+  expect format_in(zip_of("mimetype", "application/vnd.oasis.opendocument.text-template")) == Some(Odt)
+  expect format_in(zip_of("mimetype", "application/epub+zip")) == Some(Epub)
+  expect format_in(zip_of("mimetype", "application/zip")) == None
+  expect format_in(zip_of("xl/workbook.bin", "x")) == Some(Excel)
+  // A PDF that is packed in is not what the file is.
+  expect format_in(zip_of("embedded.pdf", "%PDF-1.7")) == None
+}
+fn entry(title: String, child: Int): String = "${title.chars().map(c => low(c.code(), 2)).join("").pad_end(128, "0")}${low(title.len() * 2 + 2, 2)}${low(0, 2)}${low(4294967295, 4)}${low(4294967295, 4)}${low(child, 4)}".pad_end(256, "0")
+fn ole_of(name: String): Bytes {
+  const header = "${OLE_MARK}${low(0, 16)}${low(0, 6)}${low(9, 2)}${low(0, 16)}${low(1, 4)}${low(0, 16)}${low(4294967294, 4)}${low(0, 4)}${low(0, 4)}".pad_end(1024, "f")
+  const table = "${low(4294967293, 4)}${low(4294967294, 4)}".pad_end(1024, "f")
+  return "${header}${table}${"${entry("Root Entry", 1)}${entry(name, 4294967295)}".pad_end(1024, "0")}".from_hex().or("".bytes())
+}
+test "a stream tells the format" {
+  expect ["WordDocument", "PowerPoint Document", "Workbook", "BOOK", "EncryptedPackage"].map(n => format_in(ole_of(n))) == [Some(Doc), Some(Ppt), Some(Excel), Some(Excel), None]
+}

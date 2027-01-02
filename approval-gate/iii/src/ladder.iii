@@ -1,0 +1,155 @@
+// What becomes of a call, from one reading of the settings. The gate acts on it and `approval::evaluate` only says it, so
+// the two can not drift apart. The steps, and the first that decides does:
+//
+//   1. `approval::*` is for people: denied.
+//   2. `never`: denied. While `never` or `always_ask` lists anything, so is each write of a configuration, or an agent could
+//      take the floor away.
+//   3. A sub-agent in another harness, and what `always_ask` lists: held, unless the rules deny it, or no rule matches and
+//      the policy denies it or does not answer. Only an "approve always" of the session lifts `always_ask`, and nothing the
+//      sub-agent.
+//   4. The mode `full`, an "approve always" of the session, and in the mode `auto` its trust list: it runs.
+//   5. The `rules`, the first that matches.
+//   6. `allowed_effects`: it runs when all that it can touch is within them.
+//   7. The policy function. Without one it is held, or runs where the person left the asking to the session's own limits.
+
+/// The call that is decided. `limited`: the session has limits of its own, by which the harness judges it after the gate.
+type Asked = { session_id: String, target: Target, arguments: Json, limited: Bool }
+enum Asker {
+  TheGate
+  /// The gate, of a call that a person allowed: nobody asks the policy again, and where the ladder would ask, it waits and
+  /// is let through there.
+  AfterAPerson
+  /// `approval::evaluate`. Its arguments are not those of the call that will run.
+  AProbe
+}
+enum Denial {
+  HumanOnly
+  ByRule { rule_id: String, matched: MatchedConstraint? }
+  ByPolicy { rule_id: String, reason: String?, matched: MatchedConstraint? }
+  PolicyAway { policy: String }
+  NeverCallable { pattern: String }
+  FloorGuard
+}
+enum HoldCause {
+  NoRule
+  PolicyAsks { reason: String? }
+  PolicyUnreadable { policy: String }
+  AlwaysAsk { pattern: String }
+  OnlyAProbe
+  PersonAllowed
+  ForeignSpawn
+}
+enum Outcome { Runs, Denied_ { why: Denial }, Waits { cause: HoldCause } }
+
+const CONFIGURATION_WRITES = ["configuration::set", "configuration::ensure", "configuration::register", "configuration::migrate"]
+
+/// An agent that could call these would approve its own calls.
+fn is_human_only(id: String): Bool = id.starts_with("approval::")
+/// Its agent runs with the person's own permissions in that harness. One that the harness would refuse counts too.
+fn is_foreign_spawn(id: String, arguments: Json): Bool = id == "harness::spawn" && (arguments.get("harness").or(null) ?> {
+  Null => false
+  Text(h) => h.trim() != "" && h.trim() != "iii"
+  _ => true
+})
+/// The first two steps, which need nothing of the session: nobody lifts them, and no call that waits is past them.
+fn floor_denial(c: Config, t: Target): Denial? {
+  if is_human_only(t.id) { return Some(HumanOnly) }
+  covering(c.never, t) ?> { Some(pattern) => { return Some(NeverCallable { pattern }) }, None => {} }
+  // In each namespace: which of them has the gate's entry would be a guess.
+  const has_floor = !c.never.is_empty() || !c.always_ask.is_empty()
+  return if has_floor && CONFIGURATION_WRITES.contains(t.id) { Some(FloorGuard) } else { None }
+}
+
+fn decide(c: Config, s: ApprovalSettings, a: Asked, by: Asker): Outcome execution { in_order } {
+  const t = a.target
+  floor_denial(c, t) ?> { Some(why) => { return Denied_ { why } }, None => {} }
+  const rules = rules_in(c)
+  if is_foreign_spawn(t.id, a.arguments) { return if_not_denied(stricter(c, rules, s, a, by), Waits { cause: ForeignSpawn }) }
+  covering(c.always_ask, t) ?> { Some(pattern) => { return asked_always(c, rules, s, a, by, pattern) }, None => {} }
+  if is_trusted(s, t) { return Runs }
+  first_match(rules.all, t, a.arguments, s.mode) ?> {
+    Allowed => { return Runs }
+    Denied { rule_id, matched } => { return Denied_ { why: ByRule { rule_id, matched } } }
+    Nothing => {}
+  }
+  // With a line that nobody can read, what it was to deny is not for the policy or an effect set to decide.
+  if !rules.valid { return Waits { cause: NoRule } }
+  if by == TheGate && is_within(t, a.arguments, c.allowed_effects) { return Runs }
+  return c.policy ?> {
+    Some(p) => ask_policy(p, a, by)
+    None => if a.limited && s.limits_ask.or(false) { Runs } else { Waits { cause: NoRule } }
+  }
+}
+fn if_not_denied(found: Outcome, other: Outcome): Outcome = found ?> { Denied_ { why } => Denied_ { why }, _ => other }
+/// What the rules and the policy say of a call that is held in any case: only what they deny counts.
+fn stricter(c: Config, rules: Rules, s: ApprovalSettings, a: Asked, by: Asker): Outcome = first_match(rules.all, a.target, a.arguments, s.mode) ?> {
+  Denied { rule_id, matched } => Denied_ { why: ByRule { rule_id, matched } }
+  Allowed => Runs
+  Nothing => c.policy ?> { Some(p) => ask_policy(p, a, by), None => Runs }
+}
+fn asked_always(c: Config, rules: Rules, s: ApprovalSettings, a: Asked, by: Asker, pattern: String): Outcome {
+  const said = stricter(c, rules, s, a, by)
+  const asks = Waits { cause: AlwaysAsk { pattern } }
+  const lifted = rules.valid && is_approved_always(s, a.target)
+  return said ?> {
+    Denied_ { why } => Denied_ { why }
+    _ if !lifted => asks
+    // Neither the policy nor the rules saw the arguments of the call that will run.
+    Waits { cause } if by == AProbe => Waits { cause }
+    _ if by == AProbe && turns_on_arguments(rules.all, a.target, s.mode) => asks
+    _ => Runs
+  }
+}
+fn ask_policy(p: Policy, a: Asked, by: Asker): Outcome {
+  if by == AfterAPerson { return Waits { cause: PersonAllowed } }
+  return consult(p, a) ?> {
+    Permits => if by == TheGate { Runs } else { Waits { cause: OnlyAProbe } }
+    Forbids { rule_id, reason, matched } => Denied_ { why: ByPolicy { rule_id, reason, matched } }
+    Asks { reason } => Waits { cause: PolicyAsks { reason } }
+    Unreadable { why } => { log.warn("unparseable policy reply; holding the call", { policy: p.function_id, error: why }); Waits { cause: PolicyUnreadable { policy: p.function_id } } }
+    Away { why } => { log.warn("policy call failed; denying the call", { policy: p.function_id, error: why }); Denied_ { why: PolicyAway { policy: p.function_id } } }
+  }
+}
+
+fn call_of(id: String, arguments: Json): Asked = Asked { session_id: "s", target: at(Some("home"), id), arguments, limited: false }
+fn outcome(c: Config, s: ApprovalSettings, id: String, by: Asker = TheGate): Outcome = decide(c, s, call_of(id, { x: 1 }), by)
+fn with_lists(never: String[], always_ask: String[], rules: Json[]): Config = Config { ..config, never: never.map(p => FloorPattern(p)), always_ask: always_ask.map(p => FloorPattern(p)), rules }
+fn held_always(id: String): Outcome = Waits { cause: AlwaysAsk { pattern: id } }
+test "what no mode lifts" {
+  const full = having(Full, [], [grant(None, "secrets::get"), grant(None, "approval::resolve")])
+  const c = with_lists(["secrets::*"], ["shell::*"], ["secrets::*", "shell::*"])
+  expect outcome(c, full, "approval::resolve") == Denied_ { why: HumanOnly }
+  expect outcome(c, full, "secrets::get") == Denied_ { why: NeverCallable { pattern: "secrets::*" } }
+  expect outcome(c, full, "configuration::set") == Denied_ { why: FloorGuard }
+  expect outcome(c, full, "configuration::get") == Runs
+  expect outcome(c, full, "shell::exec") == held_always("shell::*")
+  expect outcome(config, full, "configuration::set") == Runs
+}
+test "what lifts always_ask, and what does not" {
+  const granted = having(Manual, [], [grant(None, "shell::exec")])
+  expect outcome(with_lists([], ["shell::*"], []), granted, "shell::exec") == Runs
+  expect outcome(with_lists([], ["shell::*"], []), having(Auto, [grant(None, "shell::*")], []), "shell::exec") == held_always("shell::*")
+  // A line that nobody can read.
+  expect outcome(with_lists([], ["shell::*"], ["peer::x"]), granted, "shell::exec") == held_always("shell::*")
+  expect outcome(with_lists([], ["shell::*"], ["!shell::exec"]), granted, "shell::exec") == Denied_ { why: ByRule { rule_id: "shell::exec", matched: None } }
+  expect outcome(with_lists([], ["shell::*"], ["shell::*", "!shell::exec"]), granted, "shell::exec") == Runs
+  const by_args = with_lists([], ["shell::*"], [{ function: "shell::exec", action: "deny", args: { x: { equals: 2 } } }])
+  expect outcome(by_args, granted, "shell::exec") == Runs
+  expect outcome(by_args, granted, "shell::exec", AProbe) == held_always("shell::*")
+}
+test "a sub-agent in another harness is asked about each time" {
+  const full = having(Full, [], [grant(None, "harness::spawn")])
+  for h in ["claude-code", " cc "] { expect decide(config, full, call_of("harness::spawn", { harness: h }), TheGate) == Waits { cause: ForeignSpawn } }
+  for h in ["", " iii "] { expect decide(config, full, call_of("harness::spawn", { harness: h }), TheGate) == Runs }
+  expect is_foreign_spawn("harness::spawn", { harness: 7 }) && !is_foreign_spawn("harness::spawn", { harness: null }) && !is_foreign_spawn("shell::exec", { harness: "cc" })
+}
+test "what nothing decides waits, or is for the session's limits" {
+  const s = having(Manual, [], [])
+  expect outcome(config, s, "a::b") == Waits { cause: NoRule }
+  const limited = Asked { ..call_of("a::b", null), limited: true }
+  const left = ApprovalSettings { ..s, limits_ask: Some(true) }
+  expect decide(config, s, limited, TheGate) == Waits { cause: NoRule }
+  expect decide(config, left, limited, TheGate) == Runs
+  expect outcome(config, left, "a::b") == Waits { cause: NoRule }
+  expect decide(with_lists([], [], ["peer::x"]), left, limited, TheGate) == Waits { cause: NoRule }
+}

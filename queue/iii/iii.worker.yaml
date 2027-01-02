@@ -1,0 +1,15 @@
+iii: v1
+name: queue
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [queue, async, jobs, retry, rabbitmq, redis]
+description: Durable function queues - hosts `queue::on-message`, which topic subscribers observe, and the queue/DLQ service functions.
+scripts:
+  build: iiic build .
+  start: ./build/queue
+dependencies:
+  configuration: "latest"
+  # Runs the native app on the engine where the iii app can't run scripts
+  # itself (iPhone and iPad).
+  ui-runtime: "latest"

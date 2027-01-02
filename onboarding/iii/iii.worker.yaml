@@ -1,0 +1,14 @@
+iii: v1
+name: onboarding
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [onboarding, learn-iii, tour, console, ui, docs]
+description: Guided console tour — step content, per-operator progress in state, and an injected page that spotlights the console element each step talks about.
+functions: learn-iii
+dependencies:
+  # The ADE worker is published as `ade`; `console` is still an alias.
+  ade: "latest"
+  state: "latest"
+  # `learn-iii::steps::complete` announces each closed step on the topic `onboarding:steps:complete`, which `queue` serves.
+  queue: "latest"

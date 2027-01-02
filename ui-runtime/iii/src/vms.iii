@@ -1,0 +1,187 @@
+// One VM for each screen that is open in the app.
+
+const MOST_HELD = 64
+const HELD_FOR = 5000
+const MOST_A_TURN = 256
+const SAMPLE_EVERY = 2000
+/// So many exceptions in this time, and the screen is given up.
+const MOST_EXCEPTIONS = 5
+const EXCEPTIONS_IN = 10000
+
+/// A post that came before the ones it follows.
+type Held = { seq: Int, entries: Entry[] }
+/// `own` tells a VM from a later one with the same id. Nothing of a VM that is over reaches the app.
+type Vm = { own: Int, ns: String, until: Int, next: Int, held: Held[], stuck_since: Int?, waiting: Waiting, seq: Int, loading: Bool, collect: Bool, timer_at: Int?, jobs: Bool, sample_at: Int, ran: Bool, threw: Int[], heap: Int }
+resource Vms = memory<Vm>() aside
+/// Ids whose script is being fetched: they are taken.
+resource Opening = memory<Bool>() aside
+resource Count = memory<Int>() aside
+
+fn own_vm(id: String, own: Int): Vm? = Vms.get(id).filter(v => v.own == own)
+fn change(id: String, own: Int, f: (Vm) => Vm) { own_vm(id, own) ?> { Some(v) => Vms.set(id, f(v)), None => {} } }
+fn vm_of(id: String): Vm throws Refusal = Vms.get(id) ?> { Some(v) => v, None => throw UnknownVm }
+
+/// Takes an id for a script that is still to be fetched.
+fn reserve(id: String): String throws Refusal {
+  if Vms.get(id) != None || Opening.get(id) != None { throw VmExists { id } }
+  if Vms.keys().len() + Opening.keys().len() >= most_vms() { throw Capacity { most: most_vms() } }
+  Opening.set(id, true)
+  return id
+}
+fn begin(id: String, ns: String, source: String) {
+  const own = new_vm(id, ns)
+  log.info("vm opened", { vm_id: id, ns })
+  load(id, own, ns, source) with { wait: false }
+}
+
+fn new_vm(id: String, ns: String): Int {
+  const own = Count.get("vms").or(0) + 1
+  Count.set("vms", own)
+  Vms.set(id, Vm { own, ns, until: uptime() + lease(), next: 0, held: [], waiting: nobody(), seq: 0, loading: true, collect: false, jobs: false, sample_at: 0, ran: false, threw: [], heap: 0 })
+  return own
+}
+
+/// Tells the app, in the VM's order. When the engine doesn't take what is there already, the VM ends instead.
+fn say(id: String, own: Int, n: News) {
+  const v = own_vm(id, own) ?> { Some(v) => v, None => { return } }
+  no_room(bytes_in(n)) ?> { Some(why) => { fail(id, own, Internal, "The UI's output piled up faster than the engine took it.", why); return }, None => {} }
+  Vms.set(id, { ..v, seq: v.seq + 1 })
+  tell(id, v.seq, n)
+}
+/// Ends a VM, and tells the app why: the last thing that it hears of it.
+fn fail(id: String, own: Int, kind: Failing, message: String, details: String? = None) {
+  const v = own_vm(id, own) ?> { Some(v) => v, None => { return } }
+  Vms.delete(id)
+  // Not the message: it may be the script's own, with what somebody typed.
+  log.info("vm failed", { vm_id: id, kind: kind_name(kind) })
+  tell(id, v.seq, End { failed: Failed { kind, message, details } })
+  stop_script(own)
+}
+fn stop_script(own: Int) { script(own, Stop) ?> { Ok(_) => {}, Err(_) => {} } }
+/// Without a word to the app.
+fn shut(id: String) {
+  const v = Vms.get(id) ?> { Some(v) => v, None => { return } }
+  Vms.delete(id)
+  stop_script(v.own)
+  log.info("vm closed", { vm_id: id, ns: v.ns })
+}
+
+// The app's input.
+
+fn held_bytes(v: Vm): Int = v.held.flat_map(h => h.entries).map(e => size(e)).sum()
+/// The entries of a post, in the order of the posts: one that was there already is ignored, and one that is ahead waits for the others.
+fn take_post(id: String, seq: Int, entries: Entry[]) throws Refusal {
+  const v = Vm { ..vm_of(id)?, until: uptime() + lease() }
+  Vms.set(id, v)
+  if seq < v.next || v.held.any(h => h.seq == seq) { return }
+  const now_ = if seq > v.next { held_back(v, Held { seq, entries }) } else { applied(v, entries) }
+  Vms.set(id, now_)
+  const total = held_bytes(now_) + now_.waiting.bytes
+  if now_.held.len() > MOST_HELD { fail(id, v.own, Protocol, "Lost part of the app's input to the UI.", "post ${now_.next} never came; more than ${MOST_HELD} posts held after it") }
+  if total > MOST_BYTES { fail(id, v.own, Protocol, "The app's input to the UI piled up.", "${total} bytes of input waiting for the VM (held posts and queued entries), more than ${MOST_BYTES}") }
+  const still = vm_of(id)?
+  go(id, still.own) with { wait: false }
+}
+fn held_back(v: Vm, h: Held): Vm = { ..v, held: v.held.concat([h]), stuck_since: Some(v.stuck_since.or(uptime())) }
+/// This post, and the held ones that follow it. What is still held waits anew from now on.
+fn applied(v: Vm, entries: Entry[]): Vm {
+  let w = v
+  let next: Entry[]? = Some(entries)
+  while true {
+    const more = next ?> { Some(e) => e, None => break }
+    for e in more { w.waiting = w.waiting.add(e) }
+    w.next += 1
+    next = w.held.find(h => h.seq == w.next).map(h => h.entries)
+    w.held = w.held.filter(h => h.seq != w.next)
+  }
+  w.stuck_since = if w.held.is_empty() { None } else { Some(uptime()) }
+  return w
+}
+
+/// Once a second: VMs that nobody renews, and posts that never came.
+fn sweep() {
+  for id in Vms.keys() { Vms.get(id) ?> { Some(v) => sweep_one(id, v), None => {} } }
+}
+fn sweep_one(id: String, v: Vm) {
+  if v.until <= uptime() { fail(id, v.own, Lease, "The app stopped renewing its lease."); return }
+  if v.stuck_since.map(t => uptime() - t >= HELD_FOR).or(false) { fail(id, v.own, Protocol, "Lost part of the app's input to the UI.", "post ${v.next} never came within ${HELD_FOR / 1000} s"); return }
+  if v.ran && !v.loading && uptime() >= v.sample_at { sample(id, v.own) }
+}
+
+// The script's turns.
+
+fn load(id: String, own: Int, ns: String, source: String) {
+  using t = turn("vm ${own}") then t.give()
+  const r = run(id, own, Load { name: "${ns}.js", source, heap: HEAP, stack: STACK, compile_within: COMPILE_WITHIN, within: LOAD_WITHIN, most_message: MOST_MESSAGE }) ?> { Some(r) => r, None => { return } }
+  if !r.sent.any(s => s ?> { Message { data } => has_entry(data, READY), _ => false }) { fail(id, own, Protocol, "This bundle didn't call defineApp."); return }
+  change(id, own, v => { ..v, loading: false })
+  sample(id, own)
+  go(id, own) with { wait: false }
+}
+/// What waits: entries, timers that are due, and what promises left to do.
+fn go(id: String, own: Int) {
+  using t = turn("vm ${own}") then t.give()
+  while true {
+    const v = own_vm(id, own).filter(v => !v.loading) ?> { Some(v) => v, None => { return } }
+    if v.collect { const r = run(id, own, Collect); change(id, own, x => { ..x, collect: false, sample_at: 0 }) }
+    if !v.waiting.entries.is_empty() { deliver(id, own, v.waiting) }
+    if is_due(id, own) { const r = run(id, own, Timers { within: STEP_WITHIN }) }
+    if own_vm(id, own).map(x => x.jobs).or(false) { const r = run(id, own, Jobs { within: STEP_WITHIN }) }
+    const after = own_vm(id, own) ?> { Some(x) => x, None => { return } }
+    if after.waiting.entries.is_empty() && !after.jobs && !is_due(id, own) { break }
+  }
+  own_vm(id, own).then(v => v.timer_at) ?> { Some(at) => wake(id, own, at) with { wait: false }, None => {} }
+}
+fn is_due(id: String, own: Int): Bool = own_vm(id, own).then(v => v.timer_at).map(t => t <= uptime()).or(false)
+/// Only the last timer that was set counts.
+fn wake(id: String, own: Int, at: Int) {
+  sleep(max(at - uptime(), 0))
+  if own_vm(id, own).then(v => v.timer_at) == Some(at) { go(id, own) }
+}
+fn deliver(id: String, own: Int, w: Waiting) {
+  const now_ = w.entries.take(MOST_A_TURN)
+  change(id, own, v => { ..v, waiting: v.waiting.without(now_.len()) })
+  tell_dropped(id, own)
+  const r = run(id, own, Deliver { text: "[${now_.map(e => e.text).join(",")}]", within: STEP_WITHIN })
+}
+/// At most once a minute.
+fn tell_dropped(id: String, own: Int) {
+  const w = own_vm(id, own) ?> { Some(v) => v.waiting, None => { return } }
+  if w.dropped == 0 || w.told.map(t => uptime() - t < 60000).or(false) { return }
+  change(id, own, v => { ..v, waiting: Waiting { ..v.waiting, dropped: 0, told: uptime() } })
+  say(id, own, Line { level: 2, message: "Dropped ${w.dropped} trigger entries: the script fell behind." })
+}
+
+/// One step of a script, and what it said meanwhile. None when the VM is over.
+fn run(id: String, own: Int, ask: Ask): Ran? {
+  const r = script(own, ask) ?> { Ok(r) => r, Err(e) => { fail(id, own, Internal, "The VM couldn't be created.", e.message); return None } }
+  for s in r.sent { s ?> { Message { data } => say(id, own, Batch { data }), Said { level, line } => say(id, own, Line { level, message: line }) } }
+  change(id, own, v => { ..v, timer_at: r.timer.map(t => uptime() + t), jobs: r.jobs, ran: true, heap: r.heap })
+  r.fault ?> { Some(f) => faulted(id, own, f, r), None => {} }
+  return own_vm(id, own).map(v => r)
+}
+fn faulted(id: String, own: Int, f: Fault, r: Ran) {
+  const loading = own_vm(id, own).map(v => v.loading).or(false)
+  f ?> {
+    Interrupted => fail(id, own, Watchdog, if r.compiling { "Compiling the UI took more than ${COMPILE_WITHIN} ms." } else if loading { "Loading took more than ${LOAD_WITHIN} ms." } else { "A script ran for more than ${STEP_WITHIN} ms." }, r.why)
+    NoMemory => fail(id, own, OutOfMemory, "It used more than ${HEAP / 1048576} MB.", r.why)
+    Invalid if loading => fail(id, own, Bytecode, "The UI's compiled script was refused.", r.why)
+    Exception if loading => fail(id, own, Threw, first_line(r.why), r.why)
+    _ => threw(id, own, r.why)
+  }
+}
+/// A mistake now and then is in the log of the screen. Too many in a short time end it.
+fn threw(id: String, own: Int, why: String) {
+  say(id, own, Line { level: 3, message: why })
+  const recent = own_vm(id, own).map(v => within_window(v.threw, uptime())).or([])
+  change(id, own, v => { ..v, threw: recent })
+  if recent.len() >= MOST_EXCEPTIONS { fail(id, own, Threw, "It failed ${MOST_EXCEPTIONS} times in ${EXCEPTIONS_IN / 1000} s. Last: ${first_line(why)}", why) }
+}
+fn within_window(times: Int[], at: Int): Int[] = times.concat([at]).filter(t => at - t < EXCEPTIONS_IN)
+fn first_line(s: String): String = s.split_match("[\\n\\r\\x0b\\x0c\\x{85}\\x{2028}\\x{2029}]")[0]
+fn sample(id: String, own: Int) {
+  const r = script(own, Look) ?> { Ok(r) => r, Err(_) => { return } }
+  change(id, own, v => { ..v, ran: false, sample_at: uptime() + SAMPLE_EVERY })
+  say(id, own, Sample { malloc_size: r.heap, memory_used_size: r.used, object_count: r.objects })
+  if r.heap > HEAP * 95 / 100 { fail(id, own, OutOfMemory, "It used more than ${HEAP / 1048576} MB.", "engine heap ${r.heap} of ${HEAP} bytes") }
+}

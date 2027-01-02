@@ -1,0 +1,277 @@
+// SQL made easy to read. Only the white space between the pieces of a text and the case of its keywords change, and white space
+// only where no server looks at it. At the end the pieces of both texts must be the same; if they are not, the text comes back as it was.
+
+const LONGEST_INPUT = 1000000
+const DEEPEST = 100
+const LARGEST_OUTPUT = 8388608
+
+/// Pretty-print SQL for a driver's dialect: keywords cased, clauses indented, statements and comments kept. Pure text; nothing runs.
+export fn format_sql as "formatSql"(
+  sql: String,
+  /// A configured database whose driver picks the dialect.
+  db: String?,
+  /// The dialect directly: `postgres`, `mysql` or `sqlite` (wins over `db`).
+  driver: Driver?,
+  /// Uppercase keywords. Default true.
+  uppercase: Bool?,
+  /// Spaces per indent level, 1-8. Default 2.
+  indent: Natural?,
+  ..
+): { sql: String } throws DbError execution { idempotent } {
+  if sql.len() > LONGEST_INPUT { throw invalid_param(0, "sql is longer than ${LONGEST_INPUT} bytes") }
+  const dialect = driver ?> {
+    Some(d) => d
+    None => db ?> { Some(name) => pool_of(name).driver, None => throw invalid_param(0, "formatSql needs `db` or `driver` to know the dialect") }
+  }
+  return { sql: formatted(sql, dialect, uppercase.or(true), indent.or(2).clamp(1, 8)) }
+}
+fn formatted(sql: String, driver: Driver, uppercase: Bool, indent: Int): String throws DbError {
+  if sql.contains("\u{0}") { throw invalid_param(0, "sql contains a NUL byte") }
+  const settings = escapes_of(driver)
+  const tokens = tokens_of(sql, driver, settings[0])
+  const depth = deepest(tokens)
+  if depth > DEEPEST { throw invalid_param(0, "parentheses and CASE nest ${depth} deep; formatSql formats up to ${DEEPEST} levels") }
+  if tokens.len() == 0 { return sql }
+  if sql.len() * (3 + depth * indent) > LARGEST_OUTPUT { throw invalid_param(0, "this statement could format to more than ${LARGEST_OUTPUT / 1048576} MB; format a smaller piece") }
+  const out = laid_out(tokens, gaps_for(tokens, indent), uppercase)
+  const same = same_statements(tokens, tokens_of(out, driver, settings[0])) && (!sql.contains("\\") || settings.skip(1).all(e => same_with(e, sql, out, driver)))
+  return if same { out } else { sql }
+}
+
+/// A piece with the white space before it. Of a keyword the case may change.
+type Token = { kind: PieceKind, text: String, gap: String, keyword: Bool }
+fn is_comment(t: Token): Bool = t.kind == BlockComment || t.kind == LineComment
+fn tokens_of(sql: String, driver: Driver, escapes: String): Token[] {
+  let out: Token[] = []
+  let gap = ""
+  for c in cut_sql(sql, driver, escapes) {
+    if c.kind == Space { gap = c.text } else { out.push({ kind: c.kind, text: c.text, gap, keyword: false }); gap = "" }
+  }
+  return with_keywords(out, driver)
+}
+fn deepest(tokens: Token[]): Int {
+  let open = 0
+  let cases = 0
+  let most = 0
+  for t in tokens {
+    if t.text == "(" || t.text == "[" { open += 1 } else if t.text == ")" || t.text == "]" { open = max(open - 1, 0) }
+    if t.keyword && t.text.upper() == "CASE" { cases += 1 } else if t.keyword && t.text.upper() == "END" { cases = max(cases - 1, 0) }
+    most = max(most, open + cases)
+  }
+  return most
+}
+
+// Whether both texts are the same to a server
+
+fn is_operator_sign(s: String): Bool = s.matches("^[+!<>=|:~*&@^?#/%-]+$") && !["@", "#", ":"].contains(s)
+/// Whether no server looks if there is white space between two pieces. To MySQL `count (a)` is not a call, and `@ a` is not `@a`.
+fn space_is_free(a: Token, b: Token): Bool {
+  if is_comment(a) || is_comment(b) || [a.text, b.text].any(t => t == "," || t == ";") { return true }
+  if a.text == "." || b.text == "." { return false }
+  return ["(", ")", "["].contains(a.text) || [")", "]"].contains(b.text) || a.keyword || b.keyword || a.kind == Sign && is_operator_sign(a.text) || b.kind == Sign && is_operator_sign(b.text)
+}
+fn same_statements(a: Token[], b: Token[]): Bool {
+  if a.len() != b.len() { return false }
+  for i in 0..a.len() {
+    const x = a[i]
+    const y = b[i]
+    const free = i == 0 || space_is_free(a[i - 1], x)
+    const fits = x.kind == y.kind && (x.text == y.text || x.keyword && x.text.upper() == y.text.upper()) && (free || (x.gap == "") == (y.gap == ""))
+    if !fits { return false }
+  }
+  return true
+}
+/// The same for a server with another setting for a backslash in a text: up to a statement that it refuses.
+fn same_with(escapes: String, input: String, output: String, driver: Driver): Bool {
+  const a = before_an_error(tokens_of("${input} ", driver, escapes))
+  const b = before_an_error(tokens_of("${output} ", driver, escapes))
+  return a.refused == b.refused && same_statements(a.tokens, b.tokens)
+}
+type Accepted = { tokens: Token[], refused: Bool }
+/// A text without an end, or a backslash outside of one, is refused.
+fn before_an_error(tokens: Token[]): Accepted {
+  const at = tokens.find_index(t => t.kind == Fixed && t.text.ends_with(" ") || t.text.starts_with("\\") && t.text != "\\N") ?> { Some(i) => i, None => { return { tokens, refused: false } } }
+  let end = at
+  while end > 0 && tokens[end - 1].text != ";" { end -= 1 }
+  return { tokens: tokens.take(end), refused: true }
+}
+
+// Where the lines break
+
+/// One level of parentheses. A block holds a query of its own and breaks into lines; in the others all stays on one line.
+type Level = { block: Bool, indent: Int, clause: String, cases: Int, between: Bool }
+const CLAUSES = ["SELECT", "FROM", "WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "OFFSET", "UNION", "INTERSECT", "EXCEPT", "VALUES", "SET", "RETURNING", "WINDOW"]
+const JOINS = ["JOIN", "LEFT", "RIGHT", "FULL", "INNER", "OUTER", "CROSS", "NATURAL"]
+/// What comes after one of these starts on a line of its own.
+const OPENING = ["SELECT", "FROM", "WHERE", "HAVING", "VALUES", "SET", "RETURNING"]
+
+fn gaps_for(tokens: Token[], indent: Int): String[] {
+  const unit = " ".repeat(indent)
+  let out: String[] = []
+  let levels = [Level { block: true, indent: 0, clause: "", cases: 0, between: false }]
+  for i in 0..tokens.len() {
+    const t = tokens[i]
+    const word = if t.keyword { t.text.upper() } else { "" }
+    if i == 0 { out.push("") } else {
+      const before = tokens[i - 1]
+      const l = levels.last().or(levels[0])
+      const gap = gap_between(before, t, word, l, tokens.get(i + 1))
+      const closing = t.text == ")" && l.block && levels.len() > 1
+      out.push(gap ?> { Flat { text } => if closing { "\n${unit.repeat(l.indent - 1)}" } else { text }, Line { depth } => "\n${unit.repeat(l.indent + depth)}", Gone => "\n\n" })
+    }
+    levels = after_token(levels, t, word, tokens.get(i + 1))
+  }
+  return out
+}
+enum Break { Flat { text: String }, Line { depth: Int }, Gone }
+
+fn gap_between(before: Token, t: Token, word: String, l: Level, next: Token?): Break {
+  const body = (if l.clause == "" { 0 } else { 1 }) + l.cases
+  const last = if before.keyword { before.text.upper() } else { "" }
+  if before.kind == LineComment { return Line { depth: if CLAUSES.contains(word) { 0 } else { body } } }
+  if is_comment(t) { return if t.gap.contains("\n") { if before.text == ";" { Gone } else { Line { depth: body } } } else { Flat { text: " " } } }
+  if before.text == ";" { return Gone }
+  if t.text == "," || t.text == ";" || t.text == ")" || t.text == "]" || before.text == "[" { return Flat { text: "" } }
+  if before.text == "(" { return if l.block { Line { depth: 0 } } else { Flat { text: "" } } }
+  if !l.block { return Flat { text: flat_gap(before, t) } }
+  if CLAUSES.contains(word) && l.cases == 0 && starts_clause(word, last, l) { return Line { depth: 0 } }
+  if JOINS.contains(word) && !JOINS.contains(last) { return Line { depth: body } }
+  if (word == "AND" || word == "OR") && !l.between && l.cases == 0 { return Line { depth: body } }
+  if ["WHEN", "ELSE"].contains(word) { return Line { depth: body } }
+  if word == "END" && l.cases > 0 { return Line { depth: body - 1 } }
+  if before.text == "," && l.cases == 0 && !["LIMIT", "CREATE"].contains(l.clause) { return Line { depth: body } }
+  if l.cases == 0 && (OPENING.contains(last) && last == l.clause && word != "DISTINCT" || last == "DISTINCT" && l.clause == "SELECT" && t.text != "(" || last == "BY" && ["GROUP", "ORDER"].contains(l.clause)) { return Line { depth: body } }
+  return Flat { text: flat_gap(before, t) }
+}
+/// Not in `DELETE FROM`, `IS DISTINCT FROM`, `ON UPDATE SET NULL`, `WITHIN GROUP` and the like.
+fn starts_clause(word: String, last: String, l: Level): Bool = word ?> {
+  "FROM" => last != "DELETE" && last != "DISTINCT"
+  "SET" => !["DELETE", "UPDATE", "DEFAULT", "COLUMN"].contains(last) && l.clause != "CREATE"
+  "VALUES" => last != "DEFAULT"
+  "SELECT" => last != "AS" || l.clause == "CREATE"
+  _ => true
+}
+/// Between two pieces on one line. What was written without a space is a sign that it belongs together, but for a comparison.
+fn flat_gap(before: Token, t: Token): String {
+  const compares = ["=", "<", ">", "<=", ">=", "<>", "!=", "||"]
+  if t.text == "." || before.text == "." { return "" }
+  if compares.contains(t.text) || compares.contains(before.text) || before.text == "," || t.keyword && before.text != "(" || before.keyword && t.text != "[" && t.text != "." { return if before.keyword && t.text == "(" && t.gap == "" { "" } else { " " } }
+  return if t.gap == "" { "" } else { " " }
+}
+fn after_token(levels: Level[], t: Token, word: String, next: Token?): Level[] {
+  let all = levels
+  const l = all.last().or(levels[0])
+  if t.text == ";" { return [Level { block: true, indent: 0, clause: "", cases: 0, between: false }] }
+  if t.text == "(" {
+    const block = l.block && next.map(n => n.keyword && ["SELECT", "WITH"].contains(n.text.upper())).or(false)
+    all.push({ block, indent: l.indent + l.cases + (if l.clause == "" { 1 } else { 2 }), clause: "", cases: 0, between: false })
+    return all
+  }
+  if t.text == ")" { if all.len() > 1 { all.cut(all.len() - 1) }; return all }
+  if word == "" { return all }
+  const clause = if l.cases == 0 && (CLAUSES.contains(word) || ["WITH", "CREATE"].contains(word)) && !(word == "SET" && l.clause == "CREATE") { word } else { l.clause }
+  const now = Level { ..l, clause, between: if word == "BETWEEN" { true } else if word == "AND" { false } else { l.between }, cases: if word == "CASE" { l.cases + 1 } else if word == "END" { max(l.cases - 1, 0) } else { l.cases } }
+  all.cut(all.len() - 1)
+  all.push(now)
+  return all
+}
+fn laid_out(tokens: Token[], gaps: String[], uppercase: Bool): String {
+  let out: String[] = []
+  for i in 0..tokens.len() {
+    const t = tokens[i]
+    if i > 0 {
+      const after_statement = tokens[i - 1].text == ";" && t.kind == LineComment && !t.gap.contains("\n")
+      out.push(if after_statement { " " } else if space_is_free(tokens[i - 1], t) { gaps[i] } else if t.gap == "" { "" } else if gaps[i] == "" { " " } else { gaps[i] })
+    }
+    out.push(if !t.keyword { t.text } else if uppercase { t.text.upper() } else { t.text.lower() })
+  }
+  return out.join("")
+}
+
+// Which words are keywords
+
+const RESERVED = ["ADD", "ALL", "ALTER", "AND", "ANY", "AS", "ASC", "BETWEEN", "BIGINT", "BOOLEAN", "BY", "CASCADE", "CASE", "CAST", "CHECK", "COLLATE", "COLUMN", "COMMIT", "CONSTRAINT", "CREATE", "CROSS", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "DECIMAL", "DEFAULT", "DELETE", "DESC", "DISTINCT", "DROP", "ELSE", "END", "ESCAPE", "EXCEPT", "EXISTS", "EXPLAIN", "FALSE", "FETCH", "FOR", "FOREIGN", "FROM", "FULL", "FUNCTION", "GRANT", "GROUP", "HAVING", "IF", "ILIKE", "IN", "INDEX", "INNER", "INSERT", "INTEGER", "INTERSECT", "INTERVAL", "INTO", "IS", "JOIN", "LATERAL", "LEFT", "LIKE", "LIMIT", "MATERIALIZED", "NATURAL", "NOT", "NULL", "NUMERIC", "OFFSET", "ON", "OR", "ORDER", "OUTER", "OVER", "PARTITION", "PRIMARY", "PROCEDURE", "RECURSIVE", "REFERENCES", "REPLACE", "RESTRICT", "RETURNING", "RETURNS", "REVOKE", "RIGHT", "ROLLBACK", "SELECT", "SET", "SMALLINT", "SOME", "TABLE", "TEMPORARY", "THEN", "TRIGGER", "TRUE", "TRUNCATE", "UNION", "UNIQUE", "UPDATE", "USING", "VALUES", "VARCHAR", "VIEW", "WHEN", "WHERE", "WINDOW", "WITH"]
+/// Words that a server also takes as a name. The case of a name shows in the columns of an answer, and MySQL finds a table by it.
+const MYSQL_NAMES = ["ANY", "BOOLEAN", "CAST", "COMMIT", "END", "ESCAPE", "EXCEPT", "FULL", "FUNCTION", "ILIKE", "INTERSECT", "LATERAL", "MATERIALIZED", "OFFSET", "OVER", "RECURSIVE", "RETURNING", "RETURNS", "ROLLBACK", "SOME", "TEMPORARY", "TRUNCATE", "VIEW", "WINDOW"]
+const SQLITE_NAMES = ["ANY", "ASC", "BIGINT", "BOOLEAN", "BY", "CASCADE", "CAST", "COLUMN", "CROSS", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "DECIMAL", "DESC", "END", "EXPLAIN", "FALSE", "FETCH", "FOR", "FULL", "FUNCTION", "GRANT", "IF", "ILIKE", "INNER", "INTEGER", "INTERVAL", "LATERAL", "LEFT", "LIKE", "MATERIALIZED", "NATURAL", "NUMERIC", "OFFSET", "OUTER", "OVER", "PARTITION", "PROCEDURE", "RECURSIVE", "REPLACE", "RESTRICT", "RETURNS", "REVOKE", "RIGHT", "ROLLBACK", "SMALLINT", "SOME", "TEMPORARY", "TRIGGER", "TRUE", "TRUNCATE", "VARCHAR", "VIEW", "WINDOW", "WITH"]
+fn also_names(driver: Driver): String[] = driver ?> { Postgres => [], Mysql => MYSQL_NAMES, Sqlite => SQLITE_NAMES }
+
+/// What is open at one level of parentheses.
+type Inside = { cases: Int, order: Bool, limit: Bool }
+/// A word that can be a name is a keyword only where no name can be. `KEY` is one after `PRIMARY` and `FOREIGN`, and a word beside a `.` is a part of a name.
+fn with_keywords(tokens: Token[], driver: Driver): Token[] {
+  const names = also_names(driver)
+  let code = tokens.filter(t => !is_comment(t))
+  let levels = [Inside { cases: 0, order: false, limit: false }]
+  for at in 0..code.len() {
+    const t = code[at]
+    if t.text == "(" { levels.push({ cases: 0, order: false, limit: false }) } else if t.text == ")" && levels.len() > 1 { levels.cut(levels.len() - 1) } else if t.text == ";" { levels = [Inside { cases: 0, order: false, limit: false }] }
+    if t.kind != Word { continue }
+    const word = t.text.upper()
+    if !RESERVED.contains(word) && word != "KEY" || is_one(code, at - 1, ["."]) || is_one(code, at + 1, ["."]) { continue }
+    const inside = levels.last().or({ cases: 0, order: false, limit: false })
+    const keyword = if word == "KEY" { is_one(code, at - 1, ["PRIMARY", "FOREIGN"]) } else { !names.contains(word) || no_name_here(code, at, word, inside, driver) }
+    if !keyword { continue }
+    levels[levels.len() - 1] = word ?> {
+      "CASE" => { ..inside, cases: inside.cases + 1 }
+      "END" => { ..inside, cases: max(inside.cases - 1, 0) }
+      "ORDER" | "LIMIT" | "SELECT" | "RETURNING" => { ..inside, order: word == "ORDER", limit: word == "LIMIT" }
+      _ => inside
+    }
+    code[at] = { ..t, keyword: true }
+  }
+  let next = 0
+  let out: Token[] = []
+  for t in tokens { if is_comment(t) { out.push(t) } else { out.push(code[next]); next += 1 } }
+  return out
+}
+fn is_one(code: Token[], at: Int, texts: String[]): Bool = at >= 0 && at < code.len() && texts.contains(code[at].text.upper())
+fn is_keyword(code: Token[], at: Int): Bool = at >= 0 && at < code.len() && code[at].keyword
+fn ends_a_value(code: Token[], at: Int): Bool {
+  if at < 0 || at >= code.len() { return false }
+  const t = code[at]
+  return [")", "]", "?", "NULL", "TRUE", "FALSE", "END", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER"].contains(t.text.upper()) || (t.kind == Fixed || t.kind == Word) && !t.keyword
+}
+const JOIN_WORDS = ["LEFT", "RIGHT", "FULL", "INNER", "OUTER", "CROSS", "NATURAL"]
+fn no_name_here(code: Token[], at: Int, word: String, inside: Inside, driver: Driver): Bool {
+  const starts = at == 0 || is_one(code, at - 1, [";"])
+  const after_a_value = ends_a_value(code, at - 1)
+  return word ?> {
+    "ROLLBACK" | "COMMIT" | "TRUNCATE" | "EXPLAIN" | "WITH" => starts
+    "END" => starts || inside.cases > 0 && after_a_value
+    "REPLACE" => is_one(code, at + 1, ["INTO"])
+    "BY" => is_one(code, at - 1, ["ORDER", "GROUP", "PARTITION"]) && is_keyword(code, at - 1)
+    "ASC" | "DESC" => inside.order && after_a_value
+    "OFFSET" => inside.limit && after_a_value
+    "LIKE" => (after_a_value && !is_one(code, at - 1, ["COLUMN"]) || is_one(code, at - 1, ["NOT"]) && ends_a_value(code, at - 2)) && starts_a_value(code, at + 1)
+    "LEFT" | "RIGHT" | "FULL" | "INNER" | "OUTER" | "CROSS" | "NATURAL" => (word != "FULL" || driver == Sqlite) && (is_one(code, at + 1, ["JOIN"]) || is_one(code, at + 1, JOIN_WORDS)) && (after_a_value || is_one(code, at - 1, JOIN_WORDS) && is_keyword(code, at - 1))
+    "OVER" => is_one(code, at - 1, [")"]) && is_one(code, at + 1, ["("])
+    "PARTITION" => is_one(code, at - 2, ["OVER"]) && is_one(code, at - 1, ["("]) && is_one(code, at + 1, ["BY"])
+    "RECURSIVE" => is_one(code, at - 1, ["WITH"]) && is_keyword(code, at - 1) && !is_one(code, at + 1, ["AS", "("])
+    "IF" => is_one(code, at + 1, ["EXISTS"]) || is_one(code, at + 1, ["NOT"]) && is_one(code, at + 2, ["EXISTS"])
+    "VIEW" | "TRIGGER" | "TEMPORARY" | "FUNCTION" | "PROCEDURE" => is_one(code, at - 1, ["CREATE"]) || is_one(code, at - 2, ["CREATE"]) && is_one(code, at - 1, ["TEMP", "TEMPORARY"]) || is_one(code, at - 3, ["CREATE"]) && is_one(code, at - 1, ["REPLACE"]) || is_one(code, at - 1, ["DROP"]) && (at == 1 || is_one(code, at - 2, [";"]))
+    "COLUMN" => is_one(code, at - 1, ["ADD", "DROP"])
+    "CASCADE" | "RESTRICT" => is_one(code, at - 1, ["DELETE", "UPDATE"]) && is_one(code, at - 2, ["ON"])
+    "EXCEPT" | "INTERSECT" => after_a_value && is_one(code, at + 1, ["SELECT", "ALL"])
+    _ => false
+  }
+}
+fn starts_a_value(code: Token[], at: Int): Bool {
+  if at < 0 || at >= code.len() { return false }
+  const word = code[at].text.upper()
+  const reserved = RESERVED.contains(word) && !["CASE", "CAST", "NULL", "REPLACE"].contains(word)
+  return word == "(" || word == "?" || (code[at].kind == Fixed || code[at].kind == Word) && !reserved
+}
+
+test "a query is broken into its clauses" {
+  expect formatted("select a,count(*) from t left join u on u.id=t.u where a=1 and b between 1 and 2 order by a desc limit 5", Postgres, true, 2) == "SELECT\n  a,\n  count(*)\nFROM\n  t\n  LEFT JOIN u ON u.id = t.u\nWHERE\n  a = 1\n  AND b BETWEEN 1 AND 2\nORDER BY\n  a DESC\nLIMIT 5"
+}
+test "names, texts and comments stay as they are" {
+  for sql in ["select `Status`, 'a  b' /* x  y */ from T -- end", "select count (a) from t", "select @a, @ b", "insert into t(a) values(1);update t set a=2", "select a::text[1], -1, a->>'b' from \"T\"", "select (select 1), case when a then 1 else 2 end x"] {
+    for d in [Postgres, Mysql, Sqlite] {
+      const out = formatted(sql, d, true, 2)
+      expect cut_sql(out, d, escapes_of(d)[0]).filter(c => c.kind != Space).map(c => c.text.lower()) == cut_sql(sql, d, escapes_of(d)[0]).filter(c => c.kind != Space).map(c => c.text.lower())
+      expect formatted(out, d, true, 2) == out
+    }
+  }
+}

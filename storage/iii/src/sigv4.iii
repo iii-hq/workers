@@ -1,0 +1,56 @@
+// AWS Signature Version 4, in the headers of a request or in the query of a URL.
+
+type Pair = { key: String, value: String }
+/// Who signs, and for what.
+type Signer = { keys: Keys, region: String, service: String }
+const UNSIGNED = "UNSIGNED-PAYLOAD"
+
+fn amz_date(at: Int): String = at.iso().replace("-", "").replace(":", "").replace_match(r"\.\d+Z$", m => "Z")
+fn scope_of(s: Signer, date: String): String = "${date.take(8)}/${s.region}/${s.service}/aws4_request"
+fn query_text(query: Pair[]): String = query.map(p => Pair { key: p.key.url_encode(), value: p.value.url_encode() }).sorted_by(p => "${p.key}\u{1}${p.value}").map(p => "${p.key}=${p.value}").join("&")
+fn header_value(h: Header): String = h.value.trim().replace_match(" +", m => " ")
+fn header_names(headers: Header[]): String = headers.map(h => h.name.lower()).sorted().join(";")
+fn canonical(method: String, path: String, query: String, headers: Header[], payload: String): String {
+  const lines = headers.sorted_by(h => h.name.lower()).map(h => "${h.name.lower()}:${header_value(h)}\n").join("")
+  return [method, path, query, lines, header_names(headers), payload].join("\n")
+}
+fn signature(s: Signer, date: String, request: String): String {
+  const day = date.take(8).bytes().hmac("AWS4${s.keys.secret}".bytes())
+  const key = "aws4_request".bytes().hmac(s.service.bytes().hmac(s.region.bytes().hmac(day)))
+  return ["AWS4-HMAC-SHA256", date, scope_of(s, date), request.sha256().hex()].join("\n").bytes().hmac(key).hex()
+}
+/// The headers to send with it. `path` is encoded already, and `host` is as it goes over the line.
+fn signed_headers(s: Signer, method: String, host: String, path: String, query: Pair[], headers: Header[], body: Bytes, at: Int): Header[] {
+  const date = amz_date(at)
+  const payload = body.sha256().hex()
+  const token = s.keys.token.map(t => Header { name: "x-amz-security-token", value: t })
+  // Only S3 wants to hear the hash of the body.
+  const own = [Some(Header { name: "x-amz-date", value: date }), if s.service == "s3" { Some(Header { name: "x-amz-content-sha256", value: payload }) } else { None }, token].compact()
+  const all = headers.concat(own)
+  const signs = all.concat([Header { name: "host", value: host }])
+  const proof = signature(s, date, canonical(method, path, query_text(query), signs, payload))
+  return all.concat([{ name: "authorization", value: "AWS4-HMAC-SHA256 Credential=${s.keys.id}/${scope_of(s, date)}, SignedHeaders=${header_names(signs)}, Signature=${proof}" }])
+}
+/// The whole query of a signed URL. Whoever uses it has to send `headers` as they are.
+fn signed_query(s: Signer, method: String, host: String, path: String, query: Pair[], headers: Header[], expires: Int, at: Int): String {
+  const date = amz_date(at)
+  const signs = headers.concat([Header { name: "host", value: host }])
+  const own = [
+    Some(Pair { key: "X-Amz-Algorithm", value: "AWS4-HMAC-SHA256" }), Some(Pair { key: "X-Amz-Credential", value: "${s.keys.id}/${scope_of(s, date)}" }),
+    Some(Pair { key: "X-Amz-Date", value: date }), Some(Pair { key: "X-Amz-Expires", value: "${expires}" }), Some(Pair { key: "X-Amz-SignedHeaders", value: header_names(signs) }),
+    s.keys.token.map(t => Pair { key: "X-Amz-Security-Token", value: t }),
+  ].compact()
+  const whole = query_text(query.concat(own))
+  return "${whole}&X-Amz-Signature=${signature(s, date, canonical(method, path, whole, signs, UNSIGNED))}"
+}
+
+const EXAMPLE = Signer { keys: { id: "AKIAIOSFODNN7EXAMPLE", secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }, region: "us-east-1", service: "s3" }
+test "the examples of the S3 manual" {
+  const at = 1369353600000
+  const get = signed_headers(EXAMPLE, "GET", "examplebucket.s3.amazonaws.com", "/test.txt", [], [{ name: "Range", value: "bytes=0-9" }], "".bytes(), at)
+  expect get.last().map(h => h.value).or("").ends_with("Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
+  const listing = signed_headers(EXAMPLE, "GET", "examplebucket.s3.amazonaws.com", "/", [{ key: "prefix", value: "J" }, { key: "max-keys", value: "2" }], [], "".bytes(), at)
+  expect listing.last().map(h => h.value).or("").ends_with("Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7")
+  const url = signed_query(EXAMPLE, "GET", "examplebucket.s3.amazonaws.com", "/test.txt", [], [], 86400, at)
+  expect url.ends_with("X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404")
+}

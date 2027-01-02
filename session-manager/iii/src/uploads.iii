@@ -1,0 +1,259 @@
+// Attachments that come in parts. `<upload>.upload` says what it is and `<upload>.part` has the bytes so far; the
+// finish gives the part the name of an attachment's bytes. All of it is on the disk, so an upload goes on after a restart.
+
+/// An upload in parts (`session::upload-*`) as the store keeps it.
+type StagedUpload = {
+  upload_id: String,
+  session_id: String,
+  /// The id the attachment gets when the upload is finished.
+  attachment_id: String,
+  /// The name the attachment gets.
+  name: String,
+  /// The name asked for at the start, before any number.
+  asked_name: String,
+  /// The client's own key for this upload, by which a start sent again finds it.
+  client_key: String??,
+  mime: String,
+  /// The whole file's size, as declared at the start.
+  size: Int,
+  /// Bytes held so far.
+  received: Int,
+  /// When the last byte arrived (the start, before any), in milliseconds since epoch.
+  touched_at: Int,
+  /// The attachment exists; kept for a while so that a finish sent again is answered again.
+  finished: Bool,
+  ..
+}
+enum StartedUpload by "outcome" {
+  /// Opened now, under a name of its own, or the one an earlier start with the same client key opened.
+  Open "open" { upload: StagedUpload }
+  /// The client key is that of an upload of another file.
+  OtherFile "other_file" { upload: StagedUpload }
+  /// As many uploads are open as there may be, in the session or in all.
+  Full "full" { open: Int, in_session: Bool }
+}
+type AppendedUpload = {
+  /// The bytes are held: written now, or already there and the same. `false`: they start somewhere else than where the upload stands.
+  accepted: Bool,
+  upload: StagedUpload,
+}
+enum FinishedUpload by "outcome" {
+  /// The attachment exists, from this call or from an earlier one.
+  Done "done" { attachment: AttachmentMeta }
+  /// Bytes are missing; nothing changed.
+  Incomplete "incomplete" { upload: StagedUpload }
+  /// The bytes have this SHA-256, not the one asked for; an upload that was not finished yet is gone.
+  Mismatch "mismatch" { sha256: String }
+  /// No such upload, or its attachment was deleted since.
+  Unknown "unknown"
+}
+
+resource Uploads = memory<StagedUpload>() aside
+/// State files that did not read: uploads nobody can go on with.
+resource Unreadable = memory<Bool>() aside
+resource UploadsKnown = memory<Bool>() aside
+
+const MOST_IN_SESSION = 32
+const MOST_UPLOADS = 128
+const CHUNK = 8388608
+/// An upload no byte reached for this long is removed.
+const IDLE = 86400000
+
+fn part_file(u: StagedUpload): File = session_file(u.session_id, u.upload_id, "part")
+fn state_file(u: StagedUpload): File = session_file(u.session_id, u.upload_id, "upload")
+
+type Held = { file: File, size: Int }
+/// Where the bytes are and how many. A finish that was cut off between its two steps left them under the attachment's name.
+fn held(u: StagedUpload): Held throws SessionError {
+  const part = size_of_file(part_file(u))
+  if part.is_some() { return { file: part_file(u), size: part.or(0) } }
+  const moved = size_of_file(bin_file(u.session_id, u.attachment_id))
+  return moved ?> { Some(n) => { file: bin_file(u.session_id, u.attachment_id), size: n }, None => { file: part_file(u), size: 0 } }
+}
+
+/// Every upload on the disk, as the last run left it.
+fn know_uploads() throws SessionError {
+  using t = turn("uploads") then t.give()
+  if UploadsKnown.get("").is_some() { return }
+  for folder in files_in(attachments_folder()) {
+    const files = files_in(folder) ?> { Ok(fs) => fs, Err(_) => [] }
+    for f in with_extension(files, "upload") {
+      upload_in(f) ?> {
+        Ok(u) => Uploads.set(u.upload_id, u)
+        Err(e) => {
+          log.warn("skipping an unreadable upload", { file: f.path, error: e.message })
+          Unreadable.set(f.path, true)
+        }
+      }
+    }
+  }
+  UploadsKnown.set("", true)
+}
+fn upload_in(f: File): StagedUpload throws SessionError {
+  const raw = read_all(f)
+  const u = raw.then(b => b.text()).then(t => json_in(t)).then(j => j.read<StagedUpload>()) ?> {
+    Some(u) => u
+    None => throw Storage { why: "malformed upload ${f.path}" }
+  }
+  const finished = u.finished || attachment_meta(u.session_id, u.attachment_id).is_some()
+  return { ..u, finished, received: if finished { u.size } else { held(u).size } }
+}
+fn uploads_of(session: String?): StagedUpload[] throws SessionError {
+  know_uploads()
+  return Uploads.list().filter(u => session.map(s => s == u.session_id).or(true))
+}
+fn upload_of(session: String, id: String): StagedUpload? throws SessionError {
+  know_uploads()
+  return Uploads.get(id).filter(u => u.session_id == session)
+}
+
+/// Opens an upload. The key, the limits and the name are looked at in one turn: of two starts at once the second sees the first.
+fn stage(asked: StagedUpload): StartedUpload throws SessionError {
+  using t = turn("names") then t.give()
+  const all = uploads_of(None)
+  const key = asked.client_key.or(None)
+  const known = if key == None { None } else { all.find(u => u.session_id == asked.session_id && u.client_key.or(None) == key) }
+  known ?> {
+    Some(u) => {
+      if u.asked_name != asked.asked_name || u.mime != asked.mime || u.size != asked.size { return OtherFile { upload: u } }
+      const there = attachment_meta(u.session_id, u.attachment_id) ?> { Ok(m) => m.is_some(), Err(_) => false }
+      if !u.finished || there { return Open { upload: u } }
+      // Its attachment was deleted since, so the file is sent anew.
+      remove_upload_files(u)
+      Uploads.delete(u.upload_id)
+    }
+    None => {}
+  }
+  const open = all.filter(u => !u.finished)
+  const here = open.count(u => u.session_id == asked.session_id)
+  if here >= MOST_IN_SESSION { return Full { open: here, in_session: true } }
+  if open.len() >= MOST_UPLOADS { return Full { open: open.len(), in_session: false } }
+  new_folder(session_folder(asked.session_id))
+  const upload = { ..asked, name: free_name(asked.session_id, asked.name) }
+  save_json(state_file(upload), upload)
+  Uploads.set(upload.upload_id, upload)
+  return Open { upload }
+}
+
+/// Writes bytes where the upload stands. Bytes that are there already and the same are fine too.
+fn append_upload(session: String, id: String, offset: Int, b: Bytes, at: Int): AppendedUpload? throws SessionError {
+  using t = turn("upload ${id}") then t.give()
+  const found = upload_of(session, id)
+  const u = found ?> { Some(x) if !x.finished => x, _ => { return None } }
+  const have = held(u)
+  const end = offset + b.len()
+  if offset != have.size || end > u.size || b.len() == 0 {
+    const same = end <= have.size && (b.len() == 0 || read_some(have.file, offset, b.len()) == b)
+    return Some({ accepted: same, upload: { ..u, received: have.size } })
+  }
+  add_to_file(have.file, b) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      // What came of a write that failed halfway is taken back, so the length stays what was accepted.
+      read_some(have.file, 0, offset) ?> { Ok(before) => { have.file.write(before) ?> { Ok(_) => {}, Err(_) => {} } }, Err(_) => {} }
+      throw e
+    }
+  }
+  const now_held = { ..u, received: end, touched_at: at }
+  Uploads.set(id, now_held)
+  save_json(state_file(now_held), now_held)
+  return Some({ accepted: true, upload: now_held })
+}
+
+/// Makes a complete upload an attachment, when its bytes have the SHA-256 that is asked for.
+fn finish(session: String, id: String, sha256: String?, at: Int): FinishedUpload throws SessionError {
+  using t = turn("upload ${id}") then t.give()
+  const found = upload_of(session, id)
+  const u = found ?> { Some(x) => x, None => { return Unknown } }
+  const made = attachment_meta(session, u.attachment_id)
+  made ?> {
+    Some(a) => {
+      if !agrees(sha256, a.sha256) { return Mismatch { sha256: a.sha256 } }
+      return finished_as(u, a, at)
+    }
+    None => {}
+  }
+  if u.finished { return Unknown }
+  const have = held(u)
+  if have.size != u.size { return Incomplete { upload: { ..u, received: have.size } } }
+  // No chunk ever made the part of an empty file.
+  if u.size == 0 { put_file(have.file, "".bytes()) }
+  const actual = read_some(have.file, 0, u.size).sha256().hex()
+  if !agrees(sha256, actual) {
+    remove_upload_files(u)
+    Uploads.delete(id)
+    return Mismatch { sha256: actual }
+  }
+  const meta = AttachmentMeta { attachment_id: u.attachment_id, session_id: session, name: u.name, mime: u.mime, size: u.size, sha256: actual, created_at: at }
+  const bin = bin_file(session, u.attachment_id)
+  if have.file.path != bin.path { move_file(have.file, bin) }
+  save_json(json_file(session, u.attachment_id), meta)
+  holds(session, u.attachment_id)
+  return finished_as(u, meta, at)
+}
+fn agrees(asked: String?, actual: String): Bool = asked.map(a => a.lower() == actual).or(true)
+fn finished_as(u: StagedUpload, attachment: AttachmentMeta, at: Int): FinishedUpload {
+  if !u.finished {
+    const closed = { ..u, finished: true, received: u.size, touched_at: at }
+    Uploads.set(u.upload_id, closed)
+    save_json(state_file(closed), closed) ?> { Ok(_) => {}, Err(e) => log.warn("could not mark an upload finished", { upload_id: u.upload_id, error: e.message }) }
+  }
+  return Done { attachment }
+}
+
+/// Removes the files of an upload, what it is last. The attachment of a finished one is not among them.
+fn remove_upload_files(u: StagedUpload) throws SessionError {
+  remove_file(part_file(u))
+  if size_of_file(json_file(u.session_id, u.attachment_id)) == None { remove_file(bin_file(u.session_id, u.attachment_id)) }
+  remove_file(state_file(u))
+}
+fn delete_upload(session: String, id: String): Bool throws SessionError {
+  using t = turn("upload ${id}") then t.give()
+  const found = upload_of(session, id)
+  const u = found ?> { Some(x) if !x.finished => x, _ => { return false } }
+  remove_upload_files(u)
+  Uploads.delete(id)
+  return true
+}
+fn forget_uploads(session: String) throws SessionError { for u in uploads_of(Some(session)) { Uploads.delete(u.upload_id) } }
+
+/// Removes what no byte reached since then; how many open ones there were.
+fn remove_idle(before: Int): Int throws SessionError {
+  know_uploads()
+  let removed = 0
+  for path in Unreadable.keys() {
+    remove_unreadable(attachments_folder().at(path.after("/attachments/")), before) ?> {
+      Ok(true) => {
+        Unreadable.delete(path)
+        removed += 1
+      }
+      Ok(false) => {}
+      Err(e) => log.warn("could not remove an unreadable upload", { error: e.message })
+    }
+  }
+  for id in Uploads.keys() {
+    remove_when_idle(id, before) ?> {
+      Ok(true) => { removed += 1 }
+      Ok(false) => {}
+      Err(e) => log.warn("could not remove an idle upload", { upload_id: id, error: e.message })
+    }
+  }
+  return removed
+}
+fn remove_when_idle(id: String, before: Int): Bool throws SessionError {
+  // One that is in use is not idle.
+  using t = free_turn("upload ${id}") then t.map(x => x.give())
+  if t == None { return false }
+  const u = Uploads.get(id) ?> { Some(x) if x.touched_at < before => x, _ => { return false } }
+  remove_upload_files(u)
+  Uploads.delete(id)
+  return !u.finished
+}
+fn remove_unreadable(state: File, before: Int): Bool throws SessionError {
+  const part = state.folder().at("${stem(state)}.part")
+  const last = max(info_of(state).map(i => i.changed).or(0), info_of(part).map(i => i.changed).or(0))
+  if last >= before { return false }
+  remove_file(part)
+  remove_file(state)
+  return true
+}

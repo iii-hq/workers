@@ -1,0 +1,53 @@
+/// What every function of this worker answers when it can not do it: the JSON of `body` says which of its codes it is.
+enum DbError {
+  Failed "invocation_failed" { body: Json } says "handler error: ${body}"
+}
+
+fn and(j: Json, field: String, value: Json): Json = j ?> {
+  Object(all) => {
+    let next = all
+    next.set(field, value)
+    const whole: Json = next
+    whole
+  }
+  _ => j
+}
+fn and_some(j: Json, field: String, value: Json?): Json = value ?> { Some(v) => j.and(field, v), None => j }
+
+fn pool_timeout(db: String, waited_ms: Int): DbError = Failed { body: { code: "POOL_TIMEOUT", db, waited_ms } }
+fn query_timeout(db: String, timeout_ms: Int): DbError = Failed { body: { code: "QUERY_TIMEOUT", db, timeout_ms } }
+fn statement_not_found(handle_id: String): DbError = Failed { body: { code: "STATEMENT_NOT_FOUND", handle_id } }
+fn transaction_not_found(transaction_id: String): DbError = Failed { body: { code: "TRANSACTION_NOT_FOUND", transaction_id } }
+fn unknown_db(db: String, available: String[]): DbError = Failed { body: { code: "UNKNOWN_DB", db, available } }
+fn missing_db(available: String[]): DbError = Failed { body: { code: "MISSING_DB", available } }
+fn invalid_param(index: Int, reason: String): DbError = Failed { body: { code: "INVALID_PARAM", index, reason } }
+fn config_error(message: String): DbError = Failed { body: { code: "CONFIG_ERROR", message } }
+fn driver_error(driver: String, inner_code: String?, message: String): DbError {
+  const base: Json = { code: "DRIVER_ERROR", driver, inner_code: null, message }
+  return Failed { body: inner_code ?> { Some(c) => base.and("inner_code", c), None => base } }
+}
+
+fn body_of(e: DbError): Json = e ?> { Failed { body } => body }
+/// Of the body of one, as it is caught: `Err(Failed { body }) => ..`.
+fn code_of(body: Json): String = words_of(body, "code")
+fn with_index(body: Json, index: Int): Json = if code_of(body) == "DRIVER_ERROR" && body.get("failed_index") == None { body.and("failed_index", index) } else { body }
+fn words_of(b: Json, field: String): String {
+  const v = b.get(field) ?> { Some(v) => v, None => { return "" } }
+  return v ?> { Text(s) => s, List(all) => all.map(x => x.string().or("")).join(", "), _ => v.text() }
+}
+/// As a text for a person.
+fn told(b: Json): String {
+  return code_of(b) ?> {
+    "POOL_TIMEOUT" => "pool acquire timed out for db ${words_of(b, "db")} after ${words_of(b, "waited_ms")}ms"
+    "QUERY_TIMEOUT" => "query exceeded timeout ${words_of(b, "timeout_ms")}ms on db ${words_of(b, "db")}"
+    "STATEMENT_NOT_FOUND" => "statement handle ${words_of(b, "handle_id")} not found or expired"
+    "TRANSACTION_NOT_FOUND" => "transaction ${words_of(b, "transaction_id")} not found, ended, or timed out"
+    "UNKNOWN_DB" => "unknown db ${words_of(b, "db")}; available: [${words_of(b, "available")}]"
+    "MISSING_DB" => "no `db` specified and none of the configured databases is an unambiguous default; available: [${words_of(b, "available")}]"
+    "INVALID_PARAM" => "invalid parameter at index ${words_of(b, "index")}: ${words_of(b, "reason")}"
+    "CONFIG_ERROR" => "config error: ${words_of(b, "message")}"
+    _ => "driver ${words_of(b, "driver")} error: ${words_of(b, "message")}"
+  }
+}
+/// This one, and when it is none, what the other one finds.
+fn else_try<T>(x: T?, other: () => T?): T? = x ?> { Some(v) => Some(v), None => other() }

@@ -1,0 +1,108 @@
+// The pages of a PDF as pictures. Only the browser can draw them.
+
+const RENDER_PDF_PAGE = "browser::render-pdf-page"
+/// The limit of the browser too. In base64 it fits in one message of 64 MiB.
+const MAX_RENDER_PDF_BYTES = 49283072
+
+/// The bytes go to the browser, so it opens no file. One that is too old for that gets the path.
+fn render(b: Bytes, s: Source, asked: Int[]?): PageImage[] throws DocumentError execution { in_order } {
+  const pages = pages_to_render(asked)
+  const drawn = render_bytes(b, pages, asked == None) ?> {
+    Ok(Some(images)) => images
+    Ok(None) => render_path(s.path, pages, asked == None)
+    Err(e) => throw e
+  }
+  if drawn.is_empty() { throw refused("${s.label()}: no page could be rendered") }
+  return drawn
+}
+fn pages_to_render(asked: Int[]?): Int[] throws DocumentError {
+  const pages = asked.or(range(1, config.max_ocr_pages + 1))
+  if pages.is_empty() { throw refused("`pages` was empty; omit it to read the whole document") }
+  if pages.contains(0) { throw refused("page numbers are 1-indexed; 0 is not a page") }
+  return pages.take(config.max_ocr_pages)
+}
+/// None when the browser does not have the function.
+fn render_bytes(b: Bytes, pages: Int[], ends_at_repeat: Bool): PageImage[]? throws DocumentError execution { in_order } {
+  if b.len() > MAX_RENDER_PDF_BYTES {
+    throw refused("PDF exceeds the 47 MiB (${MAX_RENDER_PDF_BYTES} bytes) OCR limit for ${RENDER_PDF_PAGE}. Split the PDF before rendering. No file:// fallback.")
+  }
+  const pdf = b.base64()
+  let out: PageImage[] = []
+  for page in pages {
+    const shot = ask(RENDER_PDF_PAGE, { pdf, page, settle_ms: config.ocr_render_settle_ms }) ?> {
+      Ok(v) => v
+      Err(CallFailed { id, code, why }) => {
+        if out.is_empty() && is_missing(id, code, why) { return None }
+        throw refused(advice(id, code, why))
+      }
+    }
+    const image = captured(shot, page)
+    if ends_at_repeat && is_repeat(out, image) { return Some(out) }
+    out.push(image)
+  }
+  return Some(out)
+}
+/// Past its end a document shows its last page again.
+fn is_repeat(out: PageImage[], image: PageImage): Bool = out.last().map(l => l.data) == Some(image.data)
+fn captured(shot: Json, page: Int): PageImage throws DocumentError {
+  const block = shot.get("content").or(null).items().find(b => b.get("type") == Some("image")).or(null)
+  const mime = block.get("mime").then(m => m.string()).or("")
+  const data = block.get("data").then(d => d.string()).or("")
+  const real = data.from_base64().then(b => image_mime(b, None))
+  if !["image/jpeg", "image/png"].contains(mime) || real != Some(mime) { throw refused("browser returned no valid image for PDF page ${page}") }
+  return PageImage { page, mime, data }
+}
+
+// ── a browser without that function
+
+/// A session is a whole Chrome, so it is stopped however this ends.
+fn render_path(path: String?, pages: Int[], ends_at_repeat: Bool): PageImage[] throws DocumentError execution { in_order } {
+  const file = path ?> {
+    Some(p) => p
+    None => throw refused("To render an inline PDF, install or upgrade the browser worker for `browser::render-pdf-page`. With an older browser worker, pass a file `path` instead of `bytes_base64`.")
+  }
+  const session = need("browser::sessions::start", {}).get("session_id").then(s => s.string()) ?> {
+    Some(s) => s
+    None => throw refused("browser::sessions::start returned no session_id")
+  }
+  using open = session then stop_session(open)
+  let out: PageImage[] = []
+  for page in pages {
+    open_page(open, file, page)
+    const image = captured(need("browser::screenshot", { session_id: open, full_page: false }), page)
+    if ends_at_repeat && is_repeat(out, image) { return out }
+    out.push(image)
+  }
+  return out
+}
+fn stop_session(session: String) { ask("browser::sessions::stop", { session_id: session }) ?> { Ok(_) => {}, Err(_) => {} } }
+fn open_page(session: String, path: String, page: Int) throws DocumentError {
+  const shown = ask("browser::navigate", { session_id: session, url: "file://${path}#page=${page}&view=Fit" }) ?> {
+    Ok(v) => v
+    Err(CallFailed { id, code, why }) => throw refused(navigate_advice(id, code, why))
+  }
+  if shown.get("download").or(null) != null { throw refused("browser downloaded the PDF instead of displaying page ${page}") }
+  if shown.get("ok") != Some(true) { throw refused("browser could not open PDF page ${page}: ${shown.get("error").then(e => e.string()).or("navigation failed")}") }
+  if shown.get("timed_out") == Some(true) { throw refused("browser timed out opening PDF page ${page}") }
+  // It is loaded before it is drawn.
+  if int(config.ocr_render_settle_ms) > 0 { sleep(int(config.ocr_render_settle_ms)) }
+}
+/// Its own error names the scheme and not the setting, which belongs to the other worker.
+fn navigate_advice(id: String, code: String, why: String): String =
+  if why.contains("scheme") && why.contains("file") {
+    "the browser worker refuses `file://` URLs, so a local PDF cannot be rendered. Add `file` to its allowed schemes: Console global Settings, Browser, Behavior, Allowed URL schemes (or `allowed_schemes` in its configuration). It hot-applies."
+  } else { advice(id, code, why) }
+
+test "only a picture that is one is a page" {
+  const png = "iVBORw0KGgoAAQ=="
+  expect captured({ content: [{ type: "image", mime: "image/png", data: png }] }, 1).data == png
+  const bad: Json[] = [{ content: [] }, { content: [{ type: "image", mime: "image/jpeg", data: png }] }, { content: [{ type: "image", mime: "image/png", data: "!" }] }, { content: [{ type: "text", mime: "image/png", data: png }] }]
+  for b in bad { expect captured(b, 2) throws Refused }
+}
+test "the pages to draw" {
+  with config = { ..config, max_ocr_pages: 2 }
+  expect pages_to_render(None) == [1, 2]
+  expect pages_to_render(Some([5, 5, 7])) == [5, 5]
+  expect pages_to_render(Some([])) throws Refused
+  expect pages_to_render(Some([0])) throws Refused
+}

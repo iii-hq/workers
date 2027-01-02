@@ -1,0 +1,17 @@
+// The page of the ADE, built from `ui/`. It goes into the program.
+
+const PAGE = embed("dist/page.js")
+const STYLES = embed("dist/styles.css")
+
+enum ScreenError { UnknownAsset "UNKNOWN_UI_ASSET" { path: String } says "'${path}' is not one of this worker's assets" }
+
+/// Serve the tailscale worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path}).
+export fn ui_content as "ui-content"(path: String): { content: String, content_type: String } metadata { internal: true } {
+  return path ?> {
+    "tailscale/page.js" => { content: PAGE, content_type: "text/javascript; charset=utf-8" }
+    "tailscale/styles.css" => { content: STYLES, content_type: "text/css; charset=utf-8" }
+    _ => throw UnknownAsset { path }
+  }
+}
+ade::ui::asset { kind: "style", path: "tailscale/styles.css" } ~> ui_content
+ade::ui::asset { kind: "script", path: "tailscale/page.js" } ~> ui_content

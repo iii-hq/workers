@@ -1,0 +1,113 @@
+// The provider's own session, in the `secrets` vault. Older versions had it in a private scope of `state`, from where it moves
+// once. Every step is read back before the next one, so that a lost answer or a restart in between harms nothing.
+
+/// The names of the fields are those that are kept.
+type Credential = { access_token: String, refresh_token: String?, id_token: String?, account_id: String, expires_at: Int, .. }
+/// None of them means that somebody else's sign-in may be used: one without a credential is an explicit logout. `signed_in_ms`:
+/// when the person signed in; it stays while the session is renewed and once they signed out.
+type Session = { revision: String, credential: Credential?, needs_login: Bool, signed_in_ms: Int?, .. }
+type Envelope = { version: Int, session: Session?, migration_complete: Bool, .. }
+
+const SECRET = "PROVIDER_OPENAI_CODEX_SESSION"
+const OLD_SCOPE = "provider-openai-codex-auth"
+const VAULT_PATIENCE = 10000
+
+fn connected_as(c: Credential, signed_in_ms: Int?): Session = { revision: uuid(), credential: Some(c), needs_login: false, signed_in_ms }
+fn logged_out(signed_in_ms: Int?): Session = { revision: uuid(), credential: None, needs_login: false, signed_in_ms }
+
+/// As it is kept: what is not there is `null`, because a field that is missing counts as broken.
+fn session_json(s: Session?): Json {
+  const s = s ?> { Some(s) => s, None => { return null } }
+  const kept: Json = { revision: s.revision, credential: s.credential ?> { Some(c) => credential_json(c), None => null }, needs_login: s.needs_login }
+  const more: Json = { signed_in_ms: s.signed_in_ms }
+  return more.over(kept)
+}
+fn credential_json(c: Credential): Json = { access_token: c.access_token, refresh_token: text_or_null(c.refresh_token), id_token: text_or_null(c.id_token), account_id: c.account_id, expires_at: c.expires_at }
+fn text_or_null(s: String?): Json = s ?> { Some(s) => s, None => null }
+
+fn session_in(j: Json): Session? throws Trouble {
+  if j == null { return None }
+  if j.get("credential") == None { throw no_storage() }
+  return Some(j.read<Session>() ?> { Some(s) => s, None => throw no_storage() })
+}
+
+type Found = { raw: String, e: Envelope }
+fn read_vault(): Found? throws Trouble {
+  const said = call("secrets::resolve", { ref: "secret://${SECRET}" }) with { timeout: VAULT_PATIENCE } ?> {
+    Ok(v) => v
+    Err(e) => if e.code == "SECRET_NOT_FOUND" { return None } else { throw no_storage() }
+  }
+  const raw = said.get("value").then(v => v.string()) ?> { Some(r) => r, None => throw no_storage() }
+  const j = json_of(raw) ?> { Some(j) => j, None => throw no_storage() }
+  const session = j.get("session") ?> { Some(s) => session_in(s), None => throw no_storage() }
+  const e = j.read<Envelope>() ?> { Some(e) if e.version == 1 => e, _ => throw no_storage() }
+  return Some({ raw, e: { ..e, session } })
+}
+/// False when something else is there by now.
+fn swap_vault(expected: String?, session: Session?, migration_complete: Bool): Bool throws Trouble {
+  const envelope: Json = { version: 1, session: session_json(session), migration_complete }
+  const asked: Json = { name: SECRET, expected: text_or_null(expected), value: envelope.text() }
+  // Only this worker may read it, which is said once, where it is made.
+  const as_new: Json = { consumers: if expected == None { Some(["provider-openai-codex"]) } else { None } }
+  const said = call("secrets::compare-and-set", as_new.over(asked)) with { timeout: VAULT_PATIENCE } ?> { Ok(v) => v, Err(_) => throw no_storage() }
+  return said.get("swapped").then(s => s.bool()) ?> { Some(s) => s, None => throw no_storage() }
+}
+
+// ── out of `state`
+
+/// Asked each time: a `state` that was started again has forgotten whose the scope is. And when it is away, its scope is not
+/// empty.
+fn claim_old() throws Trouble { asked_state("state::claim-namespace", { functions_prefix: "provider-openai-codex", scopes: [OLD_SCOPE] }) }
+fn asked_state(id: String, payload: Json): Json throws Trouble = call(id, payload) with { timeout: VAULT_PATIENCE } ?> { Ok(v) => v, Err(_) => throw no_storage() }
+fn old_session(): Session? throws Trouble {
+  claim_old()
+  const kept = asked_state("provider-openai-codex::state::get", { scope: OLD_SCOPE, key: "session" })
+  if kept == null { return None }
+  return Some(kept.read<Session>() ?> { Some(s) => s, None => throw no_storage() })
+}
+enum Cleared {
+  /// It is gone, and on the disk.
+  Gone
+  /// This one came meanwhile, and has to be copied first.
+  Newer { session: Session }
+}
+fn clear_old(copied: Session?): Cleared throws Trouble {
+  claim_old()
+  const said = asked_state("provider-openai-codex::state::compare-and-set", { scope: OLD_SCOPE, key: "session", expected: session_json(copied), value: null, durable: true })
+  if said.get("durable") != Some(true) { throw no_storage() }
+  const swapped = said.get("swapped").then(s => s.bool()) ?> { Some(s) => s, None => throw no_storage() }
+  if swapped { return Gone }
+  const now_ = said.get("current") ?> { Some(c) => c, None => throw no_storage() }
+  if now_ == null { return Gone }
+  return Newer { session: now_.read<Session>() ?> { Some(s) => s, None => throw no_storage() } }
+}
+
+/// What is there, once it has moved.
+fn moved(): Found throws Trouble {
+  for i in 0..8 {
+    const found = read_vault()
+    found ?> {
+      Some(f) => {
+        if f.e.migration_complete { return f }
+        const cleared = clear_old(f.e.session)
+        cleared ?> {
+          Newer { session } => { swap_vault(Some(f.raw), Some(session), false) }
+          Gone => { swap_vault(Some(f.raw), f.e.session, true) }
+        }
+      }
+      None => { swap_vault(None, old_session(), false) }
+    }
+  }
+  throw has_changed()
+}
+/// None when nobody ever signed in or out here.
+fn load_session(): Session? throws Trouble {
+  using t = turn("vault") then t.give()
+  return moved().e.session
+}
+/// Puts it there in place of this one. False when that is not there any more.
+fn swap_session(expected: Session?, next: Session): Bool throws Trouble {
+  using t = turn("vault") then t.give()
+  const f = moved()
+  return f.e.session == expected && swap_vault(Some(f.raw), Some(next), true)
+}

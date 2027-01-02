@@ -1,0 +1,146 @@
+// The calls that this worker makes of its own. They make traces too, which would come back as news of `observability::on-span`: each call
+// starts a trace whose id is remembered, and a tick with such an id is dropped.
+
+const CALL_TIMEOUT = 15000
+/// Enough for a burst of jobs, and long enough to outlive the tick and the way through the queue.
+const KEPT_TRACES = 4096
+const KEPT_FOR = 120000
+resource OwnTraces = memory<Int>() aside
+fn own_trace(): String {
+  const id = uuid().replace("-", "")
+  const at = uptime()
+  for old in OwnTraces.keys() {
+    if OwnTraces.len() < KEPT_TRACES && at - OwnTraces.get(old).or(0) < KEPT_FOR { break }
+    OwnTraces.delete(old)
+  }
+  OwnTraces.set(id, at)
+  return id
+}
+fn is_own_trace(id: String): Bool = OwnTraces.get(id).map(at => uptime() - at < KEPT_FOR).or(false)
+
+fn no_answer(function_id: String, code: String, message: String): Refusal = Down { why: "${function_id}: ${code}: ${message}" }
+fn is_busy(why: String): Bool = why.contains("observability_busy")
+/// What is asked of a trace by a job, which waits for its answer.
+enum Ask { Row { trace_id: String }, Tree { trace_id: String }, Errors { trace_id: String, offset: Int }, Flat { trace_id: String } }
+/// Asks again while the engine answers busy: that is a wait and no failure.
+fn patiently(ask: Ask): Json throws Refusal {
+  for wait in [1000, 2000, 4000] {
+    answer_to(ask) ?> { Ok(v) => { return v }, Err(e) => { if !is_busy(e.message) { throw e }; sleep(wait) } }
+  }
+  return answer_to(ask)?
+}
+fn answer_to(ask: Ask): Json throws Refusal = ask ?> {
+  Row { trace_id } => trace_row(trace_id)?
+  Tree { trace_id } => whole_tree(trace_id)?
+  Errors { trace_id, offset } => spans_of({ trace_id, status: "error", search_all_spans: true, limit: ERROR_SPANS_PAGE, offset })?
+  // The shape alone: events carry what was captured.
+  Flat { trace_id } => spans_of({ trace_id, search_all_spans: true, include_events: false, limit: FLAT_SPANS })?
+}
+
+/// Whether a function is there. A call to one that is not is an error to the engine, which this worker would read back as a problem.
+fn is_there(function_id: String): Bool throws Refusal =
+  call("engine::functions::info", { function_id }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> {
+    Ok(_) => true
+    Err(e) => if "${e.code} ${e.message}".lower().contains("not_found") { false } else { throw no_answer("engine::functions::info", e.code, e.message) }
+  }
+
+// The engine's traces and logs.
+
+/// Logs at WARN and above go along with a trace's evidence.
+const LOG_SEVERITY = 13
+const LOG_LIMIT = 200
+/// A trace with more spans is read by its errors alone: a frame that is too large takes the connection down with it.
+const TREE_SPANS = 300
+const ERROR_SPANS_PAGE = 25
+const ERROR_SPANS_MOST = 200
+/// Flat spans next to a tree: enough to read.
+const FLAT_SPANS = 100
+
+/// The parts of a trace's summary that this worker uses.
+type TraceSummary = { trace_id: String, status: String, error_count: Int, service_name: String?, function_id: String?, name: String?, trace_tags: Map<String, String>, span_count: Int }
+fn holds_error(s: TraceSummary): Bool = s.error_count > 0 || same_word(s.status, "error")
+fn session_of_trace(tags: Map<String, String>): String? = tags.entries().find(t => t.key == "iii.session.id").map(t => t.value)
+fn summary_of(j: Json): TraceSummary = {
+  trace_id: j.get("trace_id").then(x => x.string()).or(""),
+  status: j.get("status").then(x => x.string()).or(""),
+  error_count: whole(j, "error_count"),
+  service_name: word_of(j, "service_name"),
+  function_id: word_of(j, "function_id"),
+  name: word_of(j, "name"),
+  trace_tags: texts_of(j.get("trace_tags").or(null)),
+  span_count: whole(j, "span_count"),
+}
+fn word_of(j: Json, field: String): String? = j.get(field).then(x => x.string())
+fn whole(j: Json, field: String): Int = j.get(field).then(x => x.int()).filter(n => n >= 0).or(0)
+fn texts_of(j: Json): Map<String, String> {
+  let out: Map<String, String> = map()
+  for f in fields_of(j) { f.value.string() ?> { Some(t) => out.set(f.key, t), None => {} } }
+  return out
+}
+fn items_of(j: Json, field: String): Json[] = j.get(field).map(x => x.items()).or([])
+
+fn traces(ids: String[]): TraceSummary[] throws Refusal =
+  call("engine::traces::list", { trace_ids: ids, limit: max(ids.len(), 1) }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> {
+    Ok(v) => items_of(v, "traces").map(t => summary_of(t))
+    Err(e) => throw no_answer("engine::traces::list", e.code, e.message)
+  }
+fn trace_row(trace_id: String): Json throws Refusal =
+  call("engine::traces::list", { trace_ids: [trace_id], limit: 1 }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::traces::list", e.code, e.message) }
+fn traces_patiently(trace_id: String): TraceSummary[] = items_of(patiently(Row { trace_id }), "traces").map(t => summary_of(t))
+fn trace_exists(trace_id: String): Bool = traces([trace_id]) ?> { Ok(all) => !all.is_empty(), Err(_) => false }
+
+fn whole_tree(trace_id: String): Json throws Refusal =
+  call("engine::traces::tree", { trace_id }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::traces::tree", e.code, e.message) }
+fn spans_of(query: Json): Json throws Refusal =
+  call("engine::traces::spans", query) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::traces::spans", e.code, e.message) }
+/// A trace's tree, or of one that is too big its error spans alone, nested by their own parent links: that is the failure and the way it
+/// came up.
+fn tree_of(trace_id: String): Json[] {
+  const spans = items_of(patiently(Row { trace_id }), "traces").first().map(t => whole(t, "span_count")).or(0)
+  if spans <= TREE_SPANS { return items_of(patiently(Tree { trace_id }), "roots") }
+  let all: Json[] = []
+  while all.len() < ERROR_SPANS_MOST {
+    const page = items_of(patiently(Errors { trace_id, offset: all.len() }), "spans")
+    all = all.concat(page)
+    if page.len() < ERROR_SPANS_PAGE { break }
+  }
+  return nested(all)
+}
+/// Flat spans as the tree has them: each under its parent when that is among them. One whose parents go round in a circle stays flat.
+fn nested(spans: Json[]): Json[] {
+  const ids = spans.map(s => word_of(s, "span_id").or(""))
+  let placed: String[] = []
+  let out: Json[] = []
+  for s in spans {
+    const parent = word_of(s, "parent_span_id")
+    if parent.map(p => ids.contains(p) && Some(p) != word_of(s, "span_id")).or(false) { continue }
+    out.push(with_children(s, spans, mut placed))
+  }
+  for s in spans {
+    if !placed.contains(word_of(s, "span_id").or("")) { out.push(s.over({ children: [] })); placed.push(word_of(s, "span_id").or("")) }
+  }
+  return out
+}
+fn with_children(s: Json, spans: Json[], mut placed: String[]): Json throws Never {
+  const id = word_of(s, "span_id").or("")
+  placed.push(id)
+  let children: Json[] = []
+  for c in spans {
+    const own = word_of(c, "span_id").or("")
+    if id != "" && word_of(c, "parent_span_id") == Some(id) && !placed.contains(own) { children.push(with_children(c, spans, mut placed)) }
+  }
+  const more: Json = { children }
+  return more.over(s)
+}
+fn trace_logs(trace_id: String): Json[] =
+  call("engine::logs::list", { trace_id, severity_min: LOG_SEVERITY, limit: LOG_LIMIT }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> {
+    Ok(v) => items_of(v, "logs")
+    Err(_) => []
+  }
+
+test "spans find their parents, and a circle is not lost" {
+  const spans: Json[] = [{ span_id: "a" }, { span_id: "b", parent_span_id: "a" }, { span_id: "c", parent_span_id: "gone" }, { span_id: "x", parent_span_id: "y" }, { span_id: "y", parent_span_id: "x" }]
+  const tree = nested(spans)
+  expect tree.map(t => word_of(t, "span_id").or("")) == ["a", "c", "x", "y"]
+  expect items_of(tree[0], "children").len() == 1
+}

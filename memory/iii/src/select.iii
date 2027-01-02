@@ -1,0 +1,190 @@
+// What a turn is told of what recall found: lines that stand on their own, one for each fact, and the newest of a fact that changed.
+
+/// Under half of the best, a hit shares a stray word with the question or a loose meaning. Measured: 0.4 and 0.5 lose nothing that
+/// was expected, 0.6 loses three.
+const RELEVANCE_SHARE = 0.5
+/// So far above the others a meaning stands out even behind a strong match of words.
+const SEMANTIC_Z = 2.0
+/// The passes over pairs see this many hits for each place.
+const POOL_PER_SLOT = 4
+/// A label on more memories than this is a topic, and links no update to a line.
+const LINK_MOST = 5
+
+/// What a memory is about. `user` is on every fact about the user and says nothing.
+fn subjects(m: Memory): Set<String> = m.entities.filter(e => e != "user").set()
+fn disjoint(a: Set<String>, b: Set<String>): Bool = a.intersect(b).is_empty()
+fn unrelated(a: Memory, b: Memory): Bool = !subjects(a).is_empty() && !subjects(b).is_empty() && disjoint(subjects(a), subjects(b))
+/// Both have labels, and neither has all of the other's.
+fn two_subjects(a: Memory, b: Memory): Bool {
+  const x = a.entities.set()
+  const y = b.entities.set()
+  return !x.is_empty() && !y.is_empty() && !x.within(y) && !y.within(x)
+}
+
+fn no_evidence(): Evidence = {
+  matched: [], relation_matched: [], relation_terms: 0, slot: None, terms: 0, of_me: false, lexical: 0.0, relevance: 0.0, cosine: None, z: None, vector: false,
+}
+type Line = { memory: Memory, score: Float, e: Evidence }
+/// Every word of the question that `a` matched, `b` matched too.
+fn covers(b: Evidence, a: Evidence): Bool = a.matched.all(t => b.matched.contains(t))
+fn on(matched: String[], terms: Int): Bool = !matched.is_empty() && matched.len() >= min(terms, 2)
+/// Two words of the question, or its only one; or that of the words that it uses outside of what it asks for: "live" in "In which
+/// city do I live?".
+fn on_words(e: Evidence): Bool = on(e.matched, e.terms) || on(relation_words(e), relation_count(e))
+/// It stands whatever the best is. Without a vector its words alone are judged.
+fn alone(e: Evidence): Bool = on_words(e) || e.z.map(z => z >= SEMANTIC_Z).or(false) || (!e.vector && !e.matched.is_empty() && e.lexical >= RELEVANCE_SHARE)
+
+/// Who replaces a line: the newest that says it changed, and of two the better ranked. An older line that answers a word which the
+/// newer lacks stays.
+fn superseder(lines: Line[], k: Int): Int? {
+  const old = lines[k]
+  if old.memory.pinned { return None }
+  let found: Int? = None
+  for x in lines.indexed() {
+    const m = x.value.memory
+    if m.last_stated() <= found.map(f => lines[f].memory.last_stated()).or(old.memory.last_stated()) { continue }
+    if !unrelated(old.memory, m) && covers(x.value.e, old.e) && supersedes(old.memory.text, m.text) { found = Some(x.index) }
+  }
+  return found
+}
+
+type Pool = { lines: Line[], count: Int }
+/// What has evidence: a word of the question, or a meaning above the floor. A pinned line ranks and takes no place. One that is told
+/// to nobody stands behind the others, where it only hides the older lines that it replaces.
+fn pool_of(hits: Scored[], evidence: Map<String, Evidence>, aside: Set<String>, limit: Int): Pool {
+  let room = POOL_PER_SLOT * limit
+  let pool: Line[] = []
+  let untold: Line[] = []
+  for h in hits {
+    const e = evidence.get(h.memory.id).or(no_evidence())
+    if e.matched.is_empty() && e.cosine.is_none() { continue }
+    if room == 0 { break }
+    const line: Line = { memory: h.memory, score: h.score, e }
+    if !h.memory.pinned && aside.has(h.memory.id) { untold.push(line); continue }
+    if !aside.has(h.memory.id) { room -= 1 }
+    pool.push(line)
+  }
+  return { lines: pool.concat(untold), count: pool.len() }
+}
+/// The subjects that the question names: labels of a hit whose every word that hit matched.
+fn named_subjects(pool: Line[]): Set<String> = pool.flat_map(l => subjects(l.memory).list().filter(s => all_in(tokenize(s), l.e.matched))).set()
+fn all_in(words: String[], held: String[]): Bool = !words.is_empty() && words.all(w => held.contains(w))
+/// Something in the bank is what the turn is about: a hit stands alone, hits hold two of its words between them, or, in a bank too
+/// small to say what stands out, one is near in meaning.
+fn is_anchored(pool: Line[]): Bool {
+  const covered = pool.flat_map(l => l.e.matched).unique()
+  return on(covered, pool.first().map(l => l.e.terms).or(0)) || pool.any(l => alone(l.e) || (l.e.cosine.is_some() && l.e.z.is_none()))
+}
+
+/// `shown`: the lines that the window has already; the same in other words is not sent again. `aside`: the pinned lines, which come
+/// last and which the caller takes out, and those that nobody is told. Nothing when nothing has evidence.
+fn select(hits: Scored[], evidence: Map<String, Evidence>, shown: Set<String>, aside: Set<String>, limit: Int): Scored[] {
+  const p = pool_of(hits, evidence, aside, limit)
+  const pool = p.lines.take(p.count)
+  const newest = (0..p.count).map(i => superseder(p.lines, i))
+  const best = pool.zip(newest).filter(x => x.right.is_none()).map(x => x.left.e.relevance).fold(0.0, (a, b) => max(a, b))
+  const anchored = is_anchored(pool)
+  const named = named_subjects(pool)
+  let order: Int[] = []
+  for x in pool.indexed() {
+    // With labels and none of the named ones it is on something else, and meaning can not tell a sibling service apart.
+    const about = subjects(x.value.memory)
+    const elsewhere = !named.is_empty() && !about.is_empty() && disjoint(about, named)
+    const stands = if elsewhere { on_words(x.value.e) } else { alone(x.value.e) || (anchored && x.value.e.relevance >= RELEVANCE_SHARE * best) }
+    if !stands { continue }
+    const at = newest_of(p.lines, newest, x.index)
+    if at < p.count && !order.contains(at) { order.push(at) }
+  }
+  const told = order.map(i => pool[i])
+  const kept = without_twins(told.filter(l => !aside.has(l.memory.id)), shown)
+  const pinned = told.filter(l => aside.has(l.memory.id))
+  return kept.take(limit).concat(siblings(kept, limit)).concat(pinned).map(l => Scored { memory: l.memory, score: l.score })
+}
+/// Each step is a newer statement, so this ends.
+fn newest_of(lines: Line[], newest: Int?[], from: Int): Int {
+  let at = from
+  while true {
+    const next = if at < newest.len() { newest[at] } else { superseder(lines, at) }
+    next ?> { Some(n) => { at = n }, None => { return at } }
+  }
+}
+fn without_twins(lines: Line[], shown: Set<String>): Line[] {
+  let kept: Line[] = []
+  for l in lines {
+    const twin = kept.any(k => !two_subjects(k.memory, l.memory) && covers(k.e, l.e) && same_fact(k.memory.text, l.memory.text)) || shown_otherwise(l, shown)
+    if l.memory.pinned || !twin { kept.push(l) }
+  }
+  return kept
+}
+fn shown_otherwise(l: Line, shown: Set<String>): Bool {
+  const own = line_text(l.memory)
+  return shown.list().any(t => t != own && l.e.matched.all(w => tokenize(t).contains(w)) && same_fact(t, l.memory.text))
+}
+fn same_words(a: Evidence, b: Evidence): Bool = covers(a, b) && covers(b, a)
+/// A question for a list goes on past the limit: every line that is told stands on the same words of it, and each leads with a subject
+/// of its own. One word is a list only as the `user` of a question for what memory holds of the user.
+fn siblings(kept: Line[], limit: Int): Line[] {
+  const listed = kept.take(limit).filter(l => on(l.e.matched, l.e.terms) || !on_words(l.e))
+  const first = listed.first() ?> { Some(l) => l.e, None => { return [] } }
+  if !on(first.matched, first.terms) || !listed.all(l => same_words(l.e, first)) { return [] }
+  const past = kept.skip(limit).filter(l => same_words(l.e, first))
+  if first.matched == ["user"] && first.of_me { return past }
+  if first.terms < 2 { return [] }
+  let leads: Set<String> = set()
+  if !listed.all(l => leads_once(l, mut leads)) { return [] }
+  return past.filter(l => leads_once(l, mut leads))
+}
+fn leads_once(l: Line, mut leads: Set<String>): Bool {
+  const word = lead(l.memory.text) ?> { Some(w) => w, None => { return false } }
+  const is_new = !leads.has(word)
+  leads.add(word)
+  return is_new
+}
+
+/// After each line on a subject that the question names, what was said later on just that subject, the oldest first: "dana left the
+/// company" after "dana is the on-call engineer", though they share no word. Each once, and never the same in other words.
+fn with_updates(told: Scored[], tagged: Memory[], query: String): Scored[] {
+  const all = tagged.key_by(m => m.id).values()
+  const carried = entity_counts(all).key_by(c => c.name)
+  const asked = tokenize(query)
+  let taken = told.map(s => s.memory.id).set()
+  let out: Scored[] = []
+  for s in told {
+    out.push(s)
+    const about = subjects(s.memory)
+    if !about.list().any(e => all_in(tokenize(e), asked)) { continue }
+    const since = told.map(t => t.memory).filter(t => !subjects(t).is_empty() && subjects(t).within(about)).map(t => t.last_stated()).fold(s.memory.last_stated(), (a, b) => max(a, b))
+    const later = all.filter(u => !taken.has(u.id) && u.last_stated() > since && is_update(u, about, carried) && !told.any(t => same_fact(t.memory.text, u.text)))
+    for u in later.sorted_by(u => u.id).sorted_by(u => u.last_stated()) {
+      taken.add(u.id)
+      out.push({ memory: u, score: s.score })
+    }
+  }
+  return out
+}
+/// One more subject is a new fact, and a label that many carry is a topic.
+fn is_update(u: Memory, about: Set<String>, carried: Map<String, Counted>): Bool =
+  subjects(u).within(about) && subjects(u).list().any(e => carried.get(e).map(c => c.count <= LINK_MOST).or(false))
+
+fn hit_on(text: String, entities: String[], matched: String[], at: Int): Line =
+  { memory: Memory { ..fact(text), entities, stated_at: Some(at) }, score: 1.0, e: Evidence { ..no_evidence(), matched, terms: 2, lexical: 1.0, relevance: 1.0 } }
+fn told_of(lines: Line[], limit: Int): String[] =
+  select(lines.map(l => Scored { memory: l.memory, score: l.score }), lines.key_by(l => l.memory.id).map_values(x => x.e), set(), set(), limit).map(s => s.memory.text)
+test "the current statement takes the place of the older one" {
+  const old = hit_on("The user lives in Lisbon.", ["user"], ["lives", "user"], 1)
+  const new = hit_on("The user now lives in Porto.", ["user"], ["lives", "user"], 2)
+  expect told_of([old, new], 6) == ["The user now lives in Porto."]
+  expect told_of([hit_on("Go is fine", [], [], 1)], 6) == []
+}
+test "a list goes on past the limit" {
+  const lines = ["Billing", "Ledger", "Search"].map(s => hit_on("${s} runs on Postgres 16.", [s.lower()], ["postgres", "16"], 1))
+  expect told_of(lines, 1).len() == 3
+  expect told_of(lines.map(l => Line { ..l, memory: Memory { ..l.memory, text: "Billing has ${l.memory.entities[0]} on Postgres 16" } }), 1).len() == 1
+}
+test "a later statement on the subject comes along" {
+  const call = Memory { ..fact("dana is the on-call engineer for payments-api"), entities: ["payments-api", "dana"], stated_at: Some(1) }
+  const gone = Memory { ..fact("dana left the company"), entities: ["dana"], stated_at: Some(2) }
+  const told = [Scored { memory: call, score: 2.0 }]
+  expect with_updates(told, [call, gone], "whom do I page for payments-api?").map(s => s.memory.text) == [call.text, gone.text]
+  expect with_updates(told, [call, gone], "who is there?").len() == 1
+}

@@ -1,0 +1,56 @@
+// The code that an investigation reads. What the model cites of it is looked up, before anybody reads the suggestion.
+
+/// The user names the folder, so it can be anywhere.
+resource Code = folder("/") read
+/// Source files are far smaller, and a model chooses what is read here.
+const MAX_REF_FILE_BYTES = 16777216
+
+fn file_why(e: Failure): String = e.message
+fn check_directory(path: String) throws EvalError {
+  if !path.starts_with("/") { throw InvalidRequest { why: "code_repository must be an absolute path" } }
+  const info = info_of(path) ?> { Ok(i) => i, Err(e) => throw InvalidRequest { why: "code_repository ${path} is not readable: ${file_why(e)}" } }
+  if info.map(i => i.kind) != Some(Folder) { throw InvalidRequest { why: "code_repository ${path} is not a directory" } }
+}
+fn info_of(path: String): FileInfo? throws FileError = Code.at(path).real().info()
+/// Why a suggestion can not stand with these references. Empty when each one names lines that are there.
+fn bad_refs(root: String?, refs: CodeRef[]): String[] {
+  if refs.is_empty() { return [] }
+  const named = root ?> { Some(r) => r, None => { return ["code_refs were given but code access was off for this analysis"] } }
+  if refs.len() > MAX_CODE_REFS { return ["${refs.len()} code_refs exceed the limit of ${MAX_CODE_REFS}"] }
+  const real = Code.at(named).real() ?> { Ok(f) => f, Err(e) => { return ["the code directory ${named} is not readable: ${file_why(e)}"] } }
+  return refs.map(r => bad_ref(real, r).map(why => "code ref ${r.path}:${r.line_from}-${r.line_to}: ${why}")).compact()
+}
+fn bad_ref(root: File, r: CodeRef): String? {
+  if r.path.starts_with("/") || r.path.split("/").contains("..") { return Some("the path must be relative to the code directory, without `..`") }
+  // The real path, so that a link does not lead out of the folder.
+  const file = Code.at("${root.path}/${r.path}").real() ?> { Ok(f) => f, Err(e) => { return Some("no such file in the code directory") } }
+  if file.path != root.path && !file.path.starts_with("${less(root.path, "/")}/") { return Some("the path resolves outside the code directory") }
+  const info = file.info() ?> { Ok(i) => i, Err(e) => { return Some("the file is unreadable: ${file_why(e)}") } }
+  if info.map(i => i.kind) != Some(Plain) { return Some("not a file") }
+  if r.line_from < 1 || r.line_from > r.line_to { return Some("lines are 1-based and inclusive, with from <= to") }
+  if info.map(i => i.size).or(0) > MAX_REF_FILE_BYTES { return Some("the file is larger than 16 MiB, too big to be cited") }
+  const lines = lines_up_to(file, r.line_to) ?> { Ok(n) => n, Err(e) => { return Some("the file is unreadable: ${file_why(e)}") } }
+  return if lines < r.line_to { Some("line_to is past the end of the file, which has ${lines} lines") } else { None }
+}
+/// How many lines there are, or as many as are wanted as soon as they are known.
+fn lines_up_to(f: File, wanted: Int): Int throws FileError {
+  let from = 0
+  let lines = 0
+  let open = false
+  while true {
+    const part = f.read_part(from, 65536)
+    if part.len() == 0 { return lines + (if open { 1 } else { 0 }) }
+    for i in 0..part.len() { if part.at(i) == 10 { lines = lines + 1 } }
+    open = part.at(part.len() - 1) != 10
+    if lines >= wanted { return lines }
+    from = from + part.len()
+  }
+}
+
+test "a reference that leads somewhere else" {
+  const ref = CodeRef { path: "../etc/passwd", line_from: 1, line_to: 1 }
+  expect bad_refs(None, [ref]) == ["code_refs were given but code access was off for this analysis"]
+  expect bad_refs(Some("/"), [ref]) == ["code ref ../etc/passwd:1-1: the path must be relative to the code directory, without `..`"]
+  expect bad_ref(Code, { path: "/etc/passwd", line_from: 1, line_to: 1 }) != None
+  expect bad_refs(Some("/x"), [1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => ref)) == ["9 code_refs exceed the limit of 8"]
+}

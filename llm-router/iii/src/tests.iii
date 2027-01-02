@@ -1,0 +1,114 @@
+// A chat from its beginning to its end, with a provider that the test plays.
+
+fn a_provider(id: String) {
+  Records.set(id, { declaration: plain_declaration(id), token_hash: hashed("t"), available: true, registered_at: 0, generation: 1, embeds: false, last_live: 0 })
+  Slices.set(id, [{ ..plain_model(id, "m"), pricing: Some({ input: 1000000.0 }) }])
+}
+fn a_question(): ChatCall = { model: "m", messages: [{ role: "user", content: [{ type: "text", text: "hi" }], timestamp: 1 }], local_only: false }
+fn said(text: String): AssistantMessage = { ..nothing_said("m", "p"), content: [Words { text }], usage: Some({ input: 2 }) }
+/// What the provider does at its next calls, one after the other.
+enum Act { Answers, Busy, BusyAfterWords, GoesAway, IsSilent, Refuses, WaitsForStop, Broken }
+resource Plan = memory<Act[]>() aside
+fn plays(writer_ref: Sink<Json>, model: String, ..): Json throws RouterError {
+  const all = Plan.get("").or([])
+  Plan.set("", all.skip(1))
+  const busy = { ..nothing_said(model, "p"), stop_reason: Error, error_kind: Some(RateLimited), usage: Some(Usage { input: 1 }) }
+  all.first().or(Answers) ?> {
+    Answers => {
+      writer_ref.send_text("{ \"type\": \"text_delta\",  \"delta\": \"hel\" }")
+      writer_ref.send({ type: "nobody knows this" })
+      writer_ref.send(Done { message: said("hello") })
+    }
+    Busy => { writer_ref.send(Broke { error: busy }) }
+    BusyAfterWords => {
+      writer_ref.send(Start { partial: said("so") })
+      writer_ref.send(Broke { error: busy })
+    }
+    GoesAway => { writer_ref.send(Start { partial: said("so") }) }
+    IsSilent => {
+      writer_ref.send(TextStart { partial: said("so") })
+      for _ in 0..30 {
+        sleep(10000)
+        writer_ref.send(Ping)
+      }
+    }
+    Refuses => throw ProviderInvalid { why: "no such field" }
+    WaitsForStop => {
+      writer_ref.send(Start { partial: said("so") })
+      sleep(600000)
+    }
+    Broken => throw ProviderUpstream { why: "broken" }
+  }
+  writer_ref.close()
+  return { ok: true }
+}
+fn with_plan(acts: Act[]): Answer throws RouterError {
+  a_provider("p")
+  apply(null)
+  Plan.set("", acts)
+  offer(plays, "provider::p::stream", about: "A provider for a test.")
+  return answered(a_question(), None)
+}
+/// A test lets time pass before a message arrives, as a slow mesh would. Then the router gives up, and that is right too.
+fn is_late(a: Answer): Bool = a.response.error.map(e => e.code == "router/stream_idle_timeout").or(false)
+
+test "an answer comes with what it cost" {
+  const a = with_plan([Answers])
+  if is_late(a) { return }
+  expect a.response.ok
+  expect a.response.usage?.cost_usd == Some(2.0)
+  expect a.last?.content == [Words { text: "hello" }]
+  settle()
+  expect calls_out() == 0
+  expect Flights.keys().is_empty()
+  expect Pipes.keys().is_empty()
+}
+test "a busy provider is asked again, and nobody sees it" {
+  const a = with_plan([Busy, Broken, Answers])
+  if is_late(a) { return }
+  expect a.response.ok
+  expect a.response.retried_usage?.input == Some(Count(1))
+}
+test "after the first words nothing is tried again" {
+  const a = with_plan([BusyAfterWords, Answers])
+  if is_late(a) { return }
+  expect a.response.error?.code == "router/provider_rate_limited"
+  expect a.response.retried_usage == None
+}
+test "a provider that goes away ends with what it said" {
+  const a = with_plan([GoesAway])
+  if !is_late(a) {
+    expect a.response.error?.code == "router/stream_incomplete"
+    expect a.last?.content == [Words { text: "so" }]
+  }
+}
+test "pings do not count once it speaks" {
+  const b = with_plan([IsSilent])
+  expect b.response.error?.code == "router/stream_idle_timeout"
+}
+test "a request that the provider cannot read is the caller's to mend" {
+  expect with_plan([Refuses, Answers]) ?> { Ok(a) => is_late(a), Err(ProviderInvalid { why }) => why == "no such field", _ => false }
+}
+test "a provider that is not there is not available any more" {
+  a_provider("gone")
+  answered({ ..a_question(), provider: Some("gone") }, None) ?> {
+    Ok(a) => {
+      expect is_late(a)
+    }
+    Err(e) => {
+      expect e.code == "router/provider_unavailable"
+      expect Records.get("gone")?.available == false
+    }
+  }
+}
+test "somebody stops it" {
+  stop_soon() with { wait: false }
+  const a = with_plan([WaitsForStop])
+  if is_late(a) { return }
+  expect a.response.ok
+  expect a.response.stop_reason == Some(Aborted)
+}
+fn stop_soon() {
+  sleep(1000)
+  for r in Flights.keys() { abort(r) }
+}

@@ -1,0 +1,149 @@
+// The conditions of a definition, and how its loops go on and end.
+
+/// The value at a dotted path.
+fn field_at(result: Json?, path: String): Json? {
+  let at = result?
+  for part in path.split(".") { at = at.get(part)? }
+  return Some(at)
+}
+/// None when it is no number.
+fn compared(v: Json, with_: Float): Float? = v ?> {
+  Int(n) => Some(float(n) - with_)
+  Float(x) => Some(x - with_)
+  _ => None
+}
+/// Whether the value meets the one operator that the condition has. No value, and no operator, does not.
+fn holds(c: Condition, value: Json?): Bool {
+  const v = value ?> { Some(v) => v, None => { return false } }
+  const s = v.string()
+  const verdicts = [
+    c.equals.map(x => s == Some(x)),
+    c.not_equals.map(x => s != None && s != Some(x)),
+    c.in.map(all => s.map(t => all.contains(t)).or(false)),
+    c.lt.map(x => v.compared(x).map(d => d < 0.0).or(false)),
+    c.lte.map(x => v.compared(x).map(d => d <= 0.0).or(false)),
+    c.gt.map(x => v.compared(x).map(d => d > 0.0).or(false)),
+    c.gte.map(x => v.compared(x).map(d => d >= 0.0).or(false)),
+    c.is.map(x => v.bool() == Some(x)),
+  ].compact()
+  return !verdicts.is_empty() && verdicts.all(held => held)
+}
+/// The operator as it was written, as in `equals "pass"`.
+fn written(c: Condition): String {
+  const all: Json = c
+  return ["equals", "not_equals", "in", "lt", "lte", "gt", "gte", "is"].map(op => all.get(op).map(v => "${op} ${v.text()}")).compact().join(", ")
+}
+/// What a condition on another node reads: its id, and the path in its result.
+type Field = { node: String, path: String }
+fn field_of(c: Condition): Field = c.field.split_once(".") ?> { Some(x) => Field { node: x.before, path: x.after }, None => Field { node: c.field, path: "" } }
+
+/// The results of the nodes that are done, by their uid.
+fn held_in(l: Loop, results: Map<String, Json>, id: String, pass: Int): Bool = l.while.holds(field_at(results.get(pass_uid(id, pass)), l.while.field))
+/// The condition was false in each of the last `quiet_passes` passes.
+fn is_quiet(l: Loop, id: String, k: Int, results: Map<String, Json>): Bool {
+  const n = l.quiet_passes.or(1)
+  return k + 1 >= n && !(k + 1 - n..k + 1).any(j => l.held_in(results, id, j))
+}
+/// The number did not go down in each of the last passes, and the condition held in all that are compared: one where it did not
+/// counts as quiet instead.
+fn is_stalled(l: Loop, id: String, k: Int, results: Map<String, Json>): Bool {
+  const s = l.stall ?> { Some(s) => s, None => { return false } }
+  if k < s.passes { return false }
+  const went_down = (k + 1 - s.passes..k + 1).any(j => {
+    const before = field_at(results.get(pass_uid(id, j - 1)), s.field).then(v => v.float())
+    return before.then(b => field_at(results.get(pass_uid(id, j)), s.field).then(v => v.compared(b))).map(d => d < 0.0).or(false)
+  })
+  return !went_down && (k - s.passes..k + 1).all(j => l.held_in(results, id, j))
+}
+fn members(l: Loop, id: String): String[] = [id].concat(l.body)
+/// Whether all of a pass is done. With `quiet_passes`, a copy may have failed when its node goes on and another copy is done: its
+/// readers got null, and the condition decides.
+fn is_pass_done(g: Graph, r: Run, id: String, l: Loop, k: Int): Bool = l.members(id).all(m => {
+  const group = pass_uid(m, k)
+  if !g.is_fanout(m) { return r.is_done(group) }
+  const may_fail = l.quiet_passes != None && g.is_tolerant(m)
+  const all = r.copy_uids(group)
+  // A checkpoint under the uid of the group is a fanout that was skipped or could not start.
+  return r.copies(group) != None && !r.nodes.has(group) && all.all(c => r.is_done(c) || may_fail && r.state_of(c) == Some(NodeState.Failed)) && (all.is_empty() || all.any(c => r.is_done(c)))
+})
+/// Starts the next pass of each loop whose last one is done and that goes on. A fanout in it starts later, as any other.
+fn repeat_loops(g: Graph, mut r: Run, results: Map<String, Json>): Unit {
+  for e in g.def.nodes.entries() {
+    const l = e.value.loop ?> { Some(l) => l, None => { continue } }
+    const k = r.last_pass(e.key)
+    const plain = l.members(e.key).filter(m => !g.is_fanout(m))
+    if !g.is_pass_done(r, e.key, l, k) || k >= l.max_repeats || l.is_quiet(e.key, k, results) || l.is_stalled(e.key, k, results) { continue }
+    if r.nodes.len() + plain.len() > MOST_NODES { continue }
+    for m in plain { r.start_waiting(pass_uid(m, k + 1)) }
+  }
+}
+fn start_waiting(mut r: Run, uid: String): Unit {
+  if !r.nodes.has(uid) { r.nodes.set(uid, pending()) }
+}
+/// Why each loop ended, once the run has this status.
+fn loop_ends(g: Graph, r: Run, results: Map<String, Json>, status: RunStatus): LoopEnd[] {
+  const completed = status == RunStatus.Completed
+  return g.def.nodes.entries().map(e => e.value.loop.map(l => {
+    const id = e.key
+    const k = r.last_pass(id)
+    // The first pass of a fanout is in `fanout_src`, and has no checkpoint.
+    const started = l.members(id).any(m => r.nodes.has(m) || r.fanout_src.has(m))
+    const reason = if !started {
+      LoopEndReason.RunEnded
+    } else if !g.is_pass_done(r, id, l, k) {
+      if completed { LoopEndReason.PassFailed } else { LoopEndReason.RunEnded }
+    } else if l.is_quiet(id, k, results) {
+      LoopEndReason.Condition
+    } else if k >= l.max_repeats {
+      LoopEndReason.MaxRepeats
+    } else if l.is_stalled(id, k, results) {
+      LoopEndReason.Stall
+    } else if completed {
+      LoopEndReason.NodeCap
+    } else {
+      LoopEndReason.RunEnded
+    }
+    return LoopEnd { node: id, passes: u32(if started { k + 1 } else { 0 }), reason, last_done: (0..k + 1).reverse().map(j => pass_uid(id, j)).find(uid => r.is_done(uid)) }
+  })).compact()
+}
+
+const UNMET_CHARS = 200
+/// The name that a variant has in JSON.
+fn name_of(j: Json): String = j.string().or("")
+/// Whether the results are what the definition accepts, once the run has this status. None when it asks for nothing.
+fn verdict(g: Graph, r: Run, results: Map<String, Json>, status: RunStatus, ends: LoopEnd[]): Acceptance? {
+  const a = g.def.accept?
+  let unmet: String[] = []
+  if status != RunStatus.Completed { unmet.push("run ${name_of(status)}") }
+  for c in a.when {
+    const f = c.field_of()
+    const result = results.get(r.last_uid(f.node))
+    const value = field_at(result, f.path)
+    if c.holds(value) { continue }
+    const found = if result == None { "no result" } else { value.map(v => "is ${v.text()}").or("missing") }
+    unmet.push("${c.field} ${c.written()}: ${found}")
+  }
+  let reviewed: Reviewed? = None
+  if a.subject != None && a.reviewer != None {
+    const s = r.last_uid(a.subject.or(""))
+    const by = r.last_uid(a.reviewer.or(""))
+    if !r.is_done(s) { unmet.push(r.not_done("subject", s)) }
+    if !r.is_done(by) { unmet.push(r.not_done("reviewer", by)) }
+    if r.is_done(s) && r.is_done(by) {
+      reviewed = Some(Reviewed { subject: s, reviewer: by, subject_session: r.checkpoint(s)?.session_id, reviewer_session: r.checkpoint(by)?.session_id, subject_digest: digest(results.get(s).or(null).text()) })
+    }
+  }
+  // A loop that the output does not need can't hold it up.
+  const needed = g.required()
+  for e in ends {
+    if e.reason != LoopEndReason.Condition && needed.has(e.node) { unmet.push("loop ${e.node} ended at ${name_of(e.reason)}") }
+  }
+  if !unmet.is_empty() { return Some(Acceptance { state: AcceptanceState.NotAccepted, unmet: unmet.map(u => u.at_most(UNMET_CHARS)), reviewed }) }
+  return Some(Acceptance { state: if a.reviewer != None { AcceptanceState.Accepted } else { AcceptanceState.ConditionsMet }, reviewed })
+}
+fn not_done(r: Run, role: String, uid: String): String {
+  const state = name_of(r.state_of(uid).or(NodeState.Pending))
+  return r.checkpoint(uid).then(c => c.result_error).map(e => "${role} ${uid} ${state}: ${e}").or("${role} ${uid} ${state}")
+}
+/// A text of at most this many characters, with what was left out told by "…".
+fn at_most(s: String, n: Int): String = if s.char_count() <= n { s } else { s.chars().take(n - 1).join("") + "…" }

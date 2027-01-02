@@ -1,0 +1,215 @@
+// IMAP over TLS: one connection that is logged in, with a folder open.
+
+/// The mail servers of the accounts, which the settings name.
+resource MailServers = tls(env "EMAIL_IMAP_HOSTS", "*")
+
+enum ImapError {
+  Lost { why: String } says "io: ${why}"
+  Quiet says "io: timed out"
+  Gone says "connection lost"
+  /// The server's `NO` and `BAD`.
+  Denied { why: String } says "no response: ${why}"
+  Unclear { why: String } says "bad response: ${why}"
+  /// A line end, or a character that closes what it is in, in a text that somebody gave.
+  Unfit { what: String } says "validate: invalid character in input: '${what}'"
+}
+/// `within`: how long the server may be silent, in milliseconds.
+type Imap = { c: Connection, within: Int }
+/// How long the server may be silent while it answers a question about letters.
+const SILENCE = 60000
+/// A session with its folder open. `expires_at`: of the token that it logged in with.
+type Opened = { s: Imap, expires_at: Int? }
+
+// ── answers
+
+/// One answer. Its texts in quotes and its literals are in `data`, and `\u{1}n\u{1}` stands in the line for the one at `n`.
+type Said = { line: String, data: Bytes[] }
+const MOST_LITERAL = 268435456
+fn read_said(s: Imap, within: Int): Said throws ImapError {
+  let line = ""
+  let data: Bytes[] = []
+  while true {
+    const raw = s.c.read_until("\n".bytes(), most: 16777216, within) ?> { Ok(b) => b, Err(NoAnswer) => throw Quiet, Err(Disconnected { why: _ }) => throw Gone, Err(Unreachable { address: _, why }) => throw Lost { why } }
+    if raw.len() == 0 { throw Gone }
+    let words = lossy(raw).replace_match(r"[\x01]", "").replace_match(r"\r?\n$", "")
+    const literal = words.find_match(r"\{(?<n>\d+)\+?\}$")
+    for q in words.match_all(r"\x22(?:[^\x22\\]|\\.)*\x22") {
+      const bare = q.text.slice(1, q.text.len() - 1).replace_match(r"\\(?<c>.)", m => m.c)
+      words = words.slice(0, words.index_of(q.text).or(0)) + "\u{1}${data.len()}\u{1}" + words.slice(words.index_of(q.text).or(0) + q.text.len(), words.len())
+      data.push(bare.bytes())
+    }
+    const l = literal ?> { Some(l) => l, None => { return { line: line + words, data } } }
+    const n = l.n.int().or(MOST_LITERAL + 1)
+    if n > MOST_LITERAL { throw Unclear { why: "a text of ${l.n} bytes" } }
+    line += "${words.slice(0, words.last_index_of("{").or(0))}\u{1}${data.len()}\u{1}"
+    data.push(if n == 0 { "".bytes() } else { s.c.read_exact(n, within) ?> { Ok(b) => b, Err(NoAnswer) => throw Quiet, Err(Disconnected { why: _ }) => throw Gone, Err(Unreachable { address: _, why }) => throw Lost { why } } })
+  }
+}
+/// What the answer says for a name such as `BODY[]`, and None when it says nothing.
+fn told(a: Said, name: String): Bytes? {
+  const rest = a.line.after("${name} ")
+  if rest == a.line || !a.line.contains("${name} ") { return None }
+  return rest.find_match(r"^\x01(?<n>\d+)\x01").then(m => m.n.int()).then(i => a.data.get(i))
+}
+/// Text, with a mark in place of each byte that belongs to none.
+fn lossy(b: Bytes): String {
+  b.text() ?> { Some(t) => { return t }, None => {} }
+  let out: String[] = []
+  let i = 0
+  while i < b.len() {
+    let step = 0
+    for n in [64, 16, 4, 3, 2, 1] {
+      if step == 0 && i + n <= b.len() { b.slice(i, i + n).text() ?> { Some(t) => { out.push(t); step = n }, None => {} } }
+    }
+    if step == 0 { out.push("\u{FFFD}"); step = 1 }
+    i += step
+  }
+  return out.join("")
+}
+
+// ── questions
+
+fn say_line(s: Imap, words: String) throws ImapError {
+  s.c.write_text("${words}\r\n", s.within) ?> { Ok(_) => {}, Err(NoAnswer) => throw Quiet, Err(Disconnected { why: _ }) => throw Gone, Err(Unreachable { address: _, why }) => throw Lost { why } }
+}
+/// Asks, and gives all that the server says until it is done with it.
+fn told_by(s: Imap, words: String): Said[] throws ImapError {
+  const broken = words.find_match(r"[\r\n\x00]")
+  if broken != None { throw Unfit { what: "line end" } }
+  const tag = new_tag()
+  say_line(s, "${tag} ${words}")
+  return until_done(s, tag)
+}
+fn new_tag(): String = "A${uuid().replace("-", "").slice(0, 8)}"
+fn until_done(s: Imap, tag: String): Said[] throws ImapError {
+  let all: Said[] = []
+  while true {
+    const a = read_said(s, s.within)
+    if is_end(a, tag) { return all }
+    all.push(a)
+  }
+}
+/// Whether the server is done with the question. Its no is an error.
+fn is_end(a: Said, tag: String): Bool throws ImapError {
+  if !a.line.starts_with("${tag} ") { return false }
+  const said = a.line.slice(tag.len() + 1, a.line.len())
+  return said.before(" ").upper() ?> { "OK" => true, "NO" => throw Denied { why: with_quotes(a, said.after(" ")) }, _ => throw Unclear { why: with_quotes(a, said.after(" ")) } }
+}
+fn with_quotes(a: Said, text: String): String = text.replace_match(r"\x01(?<n>\d+)\x01", m => "\"${m.n.int().then(i => a.data.get(i)).map(b => lossy(b)).or("")}\"")
+fn quoted(text: String): String throws ImapError {
+  if text.matches(r"[\r\n\x00]") { throw Unfit { what: "line end" } }
+  return "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+}
+
+// ── a session
+
+/// Opens one for the account, with the login that it has.
+fn open_folder(account: String, folder: String, i: ImapConfig, within: Int): Opened throws Failed =
+  logged_in(account, "imap", "E616", configured(i.username, i.password), i.username, who => opened_as(account, folder, i, within, who))
+fn opened_as(account: String, folder: String, i: ImapConfig, within: Int, who: Credential): Attempt<Opened> {
+  const there = "${i.host}:${int(i.port)}"
+  if !i.tls.or(true) { return Hopeless { why: fault_text("E615", "plain (non-TLS) imap is refused; set imap.tls: true") } }
+  const c = MailServers.connect(there, within) ?> {
+    Ok(c) => c
+    Err(NoAnswer) => { return Hopeless { why: fault_text("E614", "imap connect timeout to ${there}") } }
+    Err(Unreachable { address: _, why }) => { return Hopeless { why: fault_text("E614", "imap connect failed: ${why}") } }
+    Err(Disconnected { why }) => { return Hopeless { why: fault_text("E614", "imap connect failed: ${why}") } }
+  }
+  const a = begun({ c, within }, account, folder, i.host, who)
+  a ?> { Done { value: _ } => {}, _ => { c.close() } }
+  return a
+}
+fn begun(s: Imap, account: String, folder: String, host: String, who: Credential): Attempt<Opened> {
+  read_said(s, s.within) ?> { Ok(_) => {}, Err(e) => { return Hopeless { why: fault_text("E614", "imap greeting failed: ${e.message}") } } }
+  if who.is_token {
+    log_in_with_token(s, who) ?> {
+      Ok(_) => {}
+      // Only a clear no is about the token.
+      Err(Denied { why }) => { return Refused { why: fault_text("E616", "imap XOAUTH2 login failed for ${account}: no response: ${why}") } }
+      Err(e) => { return Hopeless { why: fault_text("E616", "imap XOAUTH2 login failed for ${account}: ${e.message}") } }
+    }
+  } else {
+    log_in_with_password(s, who) ?> { Ok(_) => {}, Err(e) => { return Hopeless { why: fault_text("E616", "imap login failed for ${account}: ${e.message}") } } }
+  }
+  const can = told_by(s, "CAPABILITY") ?> { Ok(all) => all, Err(e) => { return Hopeless { why: fault_text("E614", "imap CAPABILITY failed: ${e.message}") } } }
+  if !can.any(a => a.line.upper().split(" ").contains("IDLE")) { return Hopeless { why: fault_text("E610", "imap server ${host} does not advertise IDLE; refusing to fall back to polling") } }
+  next_uid(s, folder) ?> { Ok(_) => {}, Err(e) => { return Hopeless { why: fault_text("E617", "imap SELECT `${folder}` failed: ${e.message}") } } }
+  log.info("imap session ready (IDLE supported)", { account, folder, host })
+  return Done { value: { s: Imap { c: s.c, within: SILENCE }, expires_at: who.expires_at } }
+}
+fn log_in_with_password(s: Imap, who: Credential) throws ImapError { told_by(s, "LOGIN ${quoted(who.username)} ${quoted(who.secret)}") }
+fn log_in_with_token(s: Imap, who: Credential) throws ImapError {
+  const tag = new_tag()
+  say_line(s, "${tag} AUTHENTICATE XOAUTH2")
+  let words = token_words(who).bytes().base64()
+  while true {
+    const a = read_said(s, s.within)
+    if is_end(a, tag) { return }
+    if a.line.starts_with("+") {
+      say_line(s, words)
+      // A server that does not take the token says why, and wants an empty line before its no.
+      words = ""
+    }
+  }
+}
+/// Opens the folder. The number that its next letter will have.
+fn next_uid(s: Imap, folder: String): Int throws ImapError {
+  const all = told_by(s, "SELECT ${quoted(folder)}")
+  return all.flat_map(a => [a.line.find_match(r"(?i)\[UIDNEXT (?<n>\d+)\]").then(m => m.n.int())].compact()).first().or(1)
+}
+/// The letters that fit, in no order.
+fn uids_for(s: Imap, query: String): Int[] throws ImapError {
+  const all = told_by(s, "UID SEARCH ${query}")
+  return all.filter(a => a.line.upper().starts_with("* SEARCH")).flat_map(a => a.line.split(" ").skip(2).flat_map(n => [n.int()].compact())).unique()
+}
+
+/// A letter in a list.
+type HeaderSummary = { uid: U32, message_id: String?, from: String?, subject: String?, snippet: String?, ts: String?, seen: Bool, flagged: Bool }
+fn summary_of(s: Imap, uid: Int): HeaderSummary throws ImapError {
+  const all = told_by(s, "UID FETCH ${uid} (UID FLAGS INTERNALDATE RFC822.HEADER BODY.PEEK[TEXT]<0.512>)")
+  const a = all.filter(a => a.line.matches(r"(?i)^\* \d+ FETCH ")).filter(a => uid_in(a.line).or(uid) == uid).fold(Said { line: "", data: [] }, (x, y) => joined_said(x, y))
+  const flags = a.line.match_all(r"(?i)FLAGS \([^)]*\)").map(m => m.text.lower()).join(" ")
+  const head = told(a, "RFC822.HEADER").map(b => headers_of(raw_of(b).text))
+  const start = [told(a, "BODY[TEXT]<0>"), told(a, "BODY[TEXT]")].compact().first().map(b => lossy(b).trim()).filter(t => t != "")
+  return {
+    uid: u32(uid),
+    message_id: head.then(h => message_id_in(h)),
+    from: head.then(h => addresses_in(h, "from").first()),
+    subject: head.then(h => subject_in(h)),
+    snippet: start.map(t => t.chars().take(200).join("")),
+    ts: told(a, "INTERNALDATE").then(b => server_date(lossy(b))),
+    seen: flags.contains("\\seen"),
+    flagged: flags.contains("\\flagged"),
+  }
+}
+fn uid_in(line: String): Int? = line.find_match(r"(?i)\bUID (?<n>\d+)").then(m => m.n.int())
+fn joined_said(a: Said, b: Said): Said = { line: "${a.line} ${b.line.replace_match(r"\x01(?<n>\d+)\x01", m => "\u{1}${m.n.int().or(0) + a.data.len()}\u{1}")}", data: a.data.concat(b.data) }
+/// `17-Jul-1996 02:44:25 -0700`, in UTC.
+fn server_date(text: String): String? {
+  const m = text.trim().find_match(r"^(?<d>\d{1,2})-(?<mon>[A-Za-z]{3})-(?<y>\d{4}) (?<t>\d\d:\d\d:\d\d) (?<zh>[+-]\d\d)(?<zm>\d\d)$")?
+  const month = MONTHS.index_of(m.mon.capitalize())? + 1
+  const at = "${m.y}-${"${month}".pad_start(2, "0")}-${m.d.pad_start(2, "0")}T${m.t}${m.zh}:${m.zm}".time()?
+  return Some("${at.iso().slice(0, 19)}Z")
+}
+/// The bytes of a letter, or of a part of it.
+fn body_of(s: Imap, uid: Int, part: String): Bytes throws ImapError {
+  if part.matches(r"[\]\r\n]") { throw Unfit { what: "]" } }
+  const all = told_by(s, "UID FETCH ${uid} BODY[${part}]")
+  return all.flat_map(a => [told(a, "BODY[${part}]")].compact()).fold("".bytes(), (x, y) => x.concat(y))
+}
+
+test "what a server says" {
+  expect server_date("17-Jul-1996 02:44:25 -0700") == Some("1996-07-17T09:44:25Z")
+  expect server_date(" 7-Jul-1996 02:44:25 +0000") == Some("1996-07-07T02:44:25Z")
+  const a = Said { line: "* 1 FETCH (UID 7 BODY[] \u{1}0\u{1} FLAGS (\\Seen))", data: ["x".bytes()] }
+  expect told(a, "BODY[]") == Some("x".bytes())
+  expect told(a, "BODY[2]") == None
+  expect told(joined_said(a, Said { line: "* 2 FETCH (BODY[2] \u{1}0\u{1})", data: ["y".bytes()] }), "BODY[2]") == Some("y".bytes())
+  expect is_end(Said { line: "A1 OK done", data: [] }, "A1")?
+  expect is_end(Said { line: "A1 NO it is late", data: [] }, "A1") throws Denied
+  expect !is_end(Said { line: "A12 OK", data: [] }, "A1")?
+}
+test "what a question can not hold" {
+  expect quoted("a\"b\\")? == "\"a\\\"b\\\\\""
+  expect quoted("a\r\nA2 LOGOUT") throws Unfit
+}

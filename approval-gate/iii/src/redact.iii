@@ -1,0 +1,88 @@
+// What of a call's arguments others may read. A pending record goes to notification channels, and a policy function is
+// somebody else's.
+
+const REDACTED = "<redacted>"
+const LONGEST = 256
+/// A call can be made to nest without end.
+const DEEPEST = 64
+
+const SECRET_KEYS = ["password", "token", "api_key", "apikey", "secret", "auth", "authorization", "access_key", "access_token", "refresh_token", "private_key"]
+fn is_secret_key(key: String): Bool {
+  const k = key.lower()
+  return SECRET_KEYS.any(s => k == s || k.ends_with("_${s}"))
+}
+/// The plural `tokens` is no credential by itself: `max_tokens` and `tokens_used` are figures.
+const CREDENTIAL_ENDINGS = ["password", "passwords", "passwordconfirm", "passwordconfirmation", "passwd", "passcode", "passphrase", "secret", "secrets", "token", "accesstokens", "apitokens", "authtokens", "refreshtokens", "jwt", "bearer", "apikey", "apikeys", "accesskey", "accesskeys", "secretkey", "secretkeys", "privatekey", "privatekeys", "privatekeypem", "sshkey", "sshkeys", "signingkey", "signingkeys", "clientkey", "clientkeys", "auth", "authorization", "authheader", "authheaders", "credential", "credentials", "cookie", "cookies"]
+/// Wider than `is_secret_key`: also `githubToken`, `x-api-key` and `Set-Cookie`. A page token is only a place in a list.
+fn is_credential_key(key: String): Bool {
+  const k = key.trim().replace("-", "").replace("_", "").lower()
+  return !k.ends_with("pagetoken") && CREDENTIAL_ENDINGS.any(e => k.ends_with(e))
+}
+
+fn clip(text: String): String = if text.char_count() <= LONGEST { text } else { "${text.chars().take(LONGEST).join("")}…" }
+
+/// For a person: no secret, and no text longer than they would read.
+fn redact(v: Json): Json = redact_at(v, 0)
+fn redact_at(v: Json, depth: Int): Json throws Never = v ?> {
+  Text(t) => clip(t)
+  List(all) => if depth >= DEEPEST { "<max-depth>" } else { all.map(x => redact_at(x, depth + 1)) }
+  Object(all) => {
+    if depth >= DEEPEST { return "<max-depth>" }
+    let out: Map<String, Json> = map()
+    for e in all.entries() { out.set(e.key, if is_secret_key(e.key) { REDACTED } else { redact_at(e.value, depth + 1) }) }
+    out
+  }
+  _ => v
+}
+/// A switch such as `skip_auth: true` is no credential.
+fn is_switch(v: Json): Bool = v ?> { Null => true, Bool(_) => true, _ => false }
+/// For who decides by the arguments: all of them, without the credentials. Nothing is clipped, or a call that is padded
+/// past the clip would slip by.
+fn without_credentials(v: Json): Json throws Never = v ?> {
+  List(all) => all.map(x => without_credentials(x))
+  Object(all) => {
+    let out: Map<String, Json> = map()
+    for e in all.entries() { out.set(e.key, if is_credential_key(e.key) && !is_switch(e.value) { REDACTED } else { without_credentials(e.value) }) }
+    out
+  }
+  _ => v
+}
+
+/// A text of a policy's for the model to read: one line, without what nobody sees or what turns the order of a text
+/// around. None when nothing is left.
+fn model_text(raw: String): String? {
+  const words = raw.split_match(r"[\s\p{Cc}\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]+").filter(w => w != "")
+  return if words.is_empty() { None } else { Some(clip(words.join(" "))) }
+}
+fn model_value(v: Json): Json throws Never = v ?> {
+  Text(t) => model_text(t).or("")
+  List(all) => all.map(x => model_value(x))
+  Object(all) => {
+    let out: Map<String, Json> = map()
+    for e in all.entries() { out.set(model_text(e.key).or(""), model_value(e.value)) }
+    out
+  }
+  _ => v
+}
+
+test "secrets and long texts do not stay" {
+  const v: Json = { cmd: "ls", API_KEY: "sk", my_token: 5, tokens: 3, in: [{ password: "x" }] }
+  const want: Json = { cmd: "ls", API_KEY: REDACTED, my_token: REDACTED, tokens: 3, in: [{ password: REDACTED }] }
+  expect redact(v) == want
+  expect clip("é".repeat(256)) == "é".repeat(256)
+  expect clip("é".repeat(257)) == "${"é".repeat(256)}…"
+  let deep: Json = "x"
+  for i in 0..100 { deep = [deep] }
+  expect redact(deep).text().contains("<max-depth>")
+}
+test "what names a credential" {
+  for k in ["accessToken", "x-api-key", "Set-Cookie", "aws_credentials", "Authorization ", "clientSecret"] { expect is_credential_key(k) }
+  for k in ["max_tokens", "token_count", "nextPageToken", "author", "key"] { expect !is_credential_key(k) }
+  const v: Json = { skip_auth: true, auth: null, long: "x".repeat(300), token: "t" }
+  const want: Json = { skip_auth: true, auth: null, long: "x".repeat(300), token: REDACTED }
+  expect without_credentials(v) == want
+}
+test "one line for the model" {
+  expect model_text(" a\n\u{200B}b\tc ") == Some("a b c")
+  expect model_text("\n\u{FEFF}") == None
+}

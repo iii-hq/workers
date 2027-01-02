@@ -1,0 +1,116 @@
+// The token gh runs with. A reference (`secret://NAME`, `env://NAME`) is resolved through the secrets worker and kept for
+// a while. No token is ever told to anybody.
+
+const RESOLVED_TTL = 300000
+const FAILED_TTL = 10000
+/// While the secrets worker can not be reached, a value is used for so long after it was last resolved.
+const OUTAGE_GRACE = 600000
+
+enum Written { AsText, Wrong { message: String }, Named { key: String } }
+/// How the configured token is written.
+fn written(configured: String): Written {
+  const p = configured.trim().split_once("://") ?> { Some(p) => p, None => { return AsText } }
+  const store = p.before.lower()
+  if store != "secret" && store != "env" {
+    // Only a scheme is repeated: the rest may be a token that somebody pasted.
+    const what = if p.before.matches(r"^[A-Za-z][A-Za-z0-9+.-]*$") { "a `${p.before}://` value" } else { "not a reference" }
+    return Wrong { message: "the github configuration's token is ${what}; a reference must be secret://NAME or env://NAME" }
+  }
+  if !p.after.matches(r"\A[A-Za-z_][A-Za-z0-9_.-]{0,127}\z") {
+    return Wrong { message: "the github configuration's token `${store}://…` names no valid secret; NAME must match ^[A-Za-z_][A-Za-z0-9_.-]{0,127}$" }
+  }
+  return Named { key: "${store}://${p.after}" }
+}
+
+/// What a reference gave. `resolved`: when it last gave a value. `soon`: that value is from before an outage.
+type Resolved = { value: String?, problem: Problem?, checked: Int, resolved: Int?, soon: Bool }
+resource References = memory<Resolved>() aside
+/// How often each was told to have changed, so that an answer from before a change is not kept.
+resource Changes = memory<Int>() aside
+
+/// The token for the configured value; None when gh uses what the worker's environment has.
+fn token_for(configured: String): String? throws GhError {
+  const token = written(configured) ?> {
+    AsText => if configured == "" { None } else { Some(configured) }
+    Wrong { message } => throw BadReference { message }
+    Named { key } => Some(resolved(key))
+  }
+  notice_token(token)
+  return token
+}
+fn resolved(key: String): String throws GhError {
+  const kept = References.get(key)
+  const usable = kept.filter(k => uptime() - k.checked < (if k.value != None && !k.soon { RESOLVED_TTL } else { FAILED_TTL }))
+  return given(usable.or_else(() => renewed(key, kept)))
+}
+fn given(r: Resolved): String throws GhError = r.value ?> { Some(v) => v, None => throw failure(r.problem.map(p => p.code).or("token_failed"), r.problem.map(p => p.message).or("")) }
+fn renewed(key: String, before: Resolved?): Resolved {
+  const changes = Changes.get(key)
+  const fresh = ask_secrets(key)
+  // It changed while it was read: this answer counts once.
+  if Changes.get(key) != changes { return fresh }
+  const stands = before.filter(b => fresh.problem.map(p => p.code) == Some("token_unavailable") && b.value != None && uptime() - b.resolved.or(0) < OUTAGE_GRACE)
+  const now_ = stands ?> {
+    Some(b) => Resolved { ..b, checked: uptime(), soon: true }
+    None => Resolved { ..fresh, resolved: if fresh.value != None { Some(uptime()) } else { before.then(b => b.resolved) } }
+  }
+  References.set(key, now_)
+  return now_
+}
+fn ask_secrets(key: String): Resolved {
+  const nothing = Resolved { value: None, problem: None, checked: uptime(), resolved: None, soon: false }
+  const a: Json = call("secrets::resolve", { ref: key }) with { timeout: 3000 } ?> {
+    Ok(a) => a
+    Err(e) => { return { ..nothing, checked: uptime(), problem: Some(secret_problem(key, e.code, e.message)) } }
+  }
+  return a.get("value").then(v => v.string()).filter(v => v != "") ?> {
+    Some(v) => { ..nothing, checked: uptime(), value: Some(v) }
+    None => { ..nothing, checked: uptime(), problem: Some({ code: "token_failed", message: "secrets::resolve answered ${key} without a value" }) }
+  }
+}
+/// What an operator should do about it. The secrets worker's own message is not repeated.
+fn secret_problem(key: String, code: String, message: String): Problem {
+  const said = ["SECRET_NOT_FOUND", "SECRET_FORBIDDEN", "INVALID_REFERENCE"].filter(w => code.upper() == w || message.contains(w))
+  if said.contains("SECRET_NOT_FOUND") { return { code: "token_not_found", message: "${key}, the github configuration's token, is not in the secret store; store it with secrets::set" } }
+  if said.contains("SECRET_FORBIDDEN") { return { code: "token_forbidden", message: "${key}, the github configuration's token, does not list `${worker_name()}` among its consumers; add it with secrets::access" } }
+  if said.contains("INVALID_REFERENCE") { return { code: "invalid_token_reference", message: "the secrets worker refused ${key} as a reference" } }
+  if code.lower() == "function_not_found" { return { code: "token_unavailable", message: "the github configuration's token is ${key}, and no secrets worker is running to resolve it" } }
+  if code.lower() == "timeout" || code.upper() == "NOT_CONNECTED" || code == "engine_lost" { return { code: "token_unavailable", message: "the secrets worker did not answer for ${key}" } }
+  return { code: "token_failed", message: "the secrets worker could not resolve ${key} (${code})" }
+}
+fn worker_name(): String = env("III_WORKER_NAME").filter(n => n != "").or("github")
+
+/// The last token handed out, as a hash, and how many there were: what was learned under one of them, such as whose it is,
+/// counts only as long as this number stays.
+type Seen = { hash: String, epoch: Int }
+resource TokensSeen = memory<Seen>() aside
+fn notice_token(token: String?) {
+  const hash = (token ?> { Some(t) => "token:${t}", None => "ambient" }).sha256().hex()
+  const before = TokensSeen.get("")
+  if before.map(b => b.hash) != Some(hash) { TokensSeen.set("", { hash, epoch: before.map(b => b.epoch).or(0) + 1 }) }
+}
+/// The number of the token that gh would run with now.
+fn token_epoch(): Int {
+  token_for(settings().token) ?> { Ok(_) => {}, Err(_) => {} }
+  return TokensSeen.get("").map(s => s.epoch).or(0)
+}
+
+type SecretChanged = { name: String?, ref: String?, .. }
+/// Internal: drop a cached token after the secrets worker changed it.
+export fn on_secret_change as "on-secret-change"(output: SecretChanged?, ..): { ok: Bool } metadata { internal: true } {
+  const changed = written(output.map(o => o.ref.or_else(() => o.name.map(n => "secret://${n}").or(""))).or("")) ?> { Named { key } => key, _ => { return { ok: false } } }
+  Changes.set(changed, Changes.get(changed).or(0) + 1)
+  References.delete(changed)
+  return { ok: true }
+}
+secrets::on-changed ~> (e: SecretChanged) => { on_secret_change(Some(e)) }
+
+test "how a token is written" {
+  expect written("") == AsText
+  expect written("ghp_x") == AsText
+  expect written(" SECRET://GH ") == Named { key: "secret://GH" }
+  expect written("env://GH_TOKEN") == Named { key: "env://GH_TOKEN" }
+  expect written("vault://x") == Wrong { message: "the github configuration's token is a `vault://` value; a reference must be secret://NAME or env://NAME" }
+  expect written("ghp_x y://z") == Wrong { message: "the github configuration's token is not a reference; a reference must be secret://NAME or env://NAME" }
+  expect (written("secret://a b") ?> { Wrong { message: _ } => true, _ => false })
+}

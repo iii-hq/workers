@@ -1,0 +1,115 @@
+// What a person decides of a group. It is written only while the group is as it was read, so "only a person resolves" also holds when a
+// failure comes in at the same moment.
+
+/// The columns that a decision replaces: what an undo puts back.
+const RESTORED = ["status", "previous_status", "ignore_rule", "ignore_baseline", "resolved_at_ms", "resolved_version", "resolve_until_version_change", "regressed_at_ms"]
+/// A decision taken again in another way keeps where the group was before the first one.
+const BEFORE = "previous_status = CASE WHEN status = ? THEN previous_status ELSE status END"
+enum Decision { Resolve { until_version_change: Bool }, Ignore { rule: IgnoreRule }, Unignore, Reopen }
+fn moved_every_time(): Refusal = Down { why: "the group changed under every attempt to apply the decision" }
+
+fn move_of(d: Decision, g: GroupState): Move throws Refusal = d ?> {
+  Resolve { until_version_change } => on_resolve(g, until_version_change)?
+  Ignore { rule } => on_ignore(g, rule)?
+  Unignore => on_unignore(g)?
+  Reopen => on_reopen(g)?
+}
+/// The columns, without `updated_ms`.
+fn columns_of(d: Decision, row: Json, to: GroupStatus, at: Int): Statement = d ?> {
+  Resolve { until_version_change } => {
+    sql: "status = ?, ${BEFORE}, resolved_at_ms = ?, resolved_version = ?, resolve_until_version_change = ?, regressed_at_ms = NULL, ignore_rule = NULL, ignore_baseline = NULL",
+    params: [to, to, at, text_or_null(text_in(row, "last_version")), bit(until_version_change)],
+  }
+  // Counted from now: "50 more" is said of this moment, and not of the group's first failure.
+  Ignore { rule } => { sql: "status = ?, ${BEFORE}, ignore_rule = ?, ignore_baseline = ?", params: [to, to, rule_text(rule), baseline_text({ occurrence_count: count_in(Some(row), "occurrence_count"), worker_version: text_in(row, "last_version") })] }
+  _ => { sql: "status = ?, previous_status = status, ignore_rule = NULL, ignore_baseline = NULL, resolved_at_ms = NULL, resolved_version = NULL, resolve_until_version_change = 0, regressed_at_ms = NULL", params: [to] }
+}
+fn rule_text(r: IgnoreRule): String { const j: Json = r; return j.text() }
+fn baseline_text(b: IgnoreBaseline): String { const j: Json = b; return j.text() }
+
+fn decide(group_id: String, d: Decision, by: Actor): GroupStateResponse throws Refusal {
+  const waits_for_a_version = d ?> { Resolve { until_version_change } => until_version_change, Ignore { rule } => rule == IgnoreRule.VersionChange, _ => false }
+  if waits_for_a_version { need_version(group_id)? }
+  for _ in 0..ATTEMPTS {
+    const row = need_row(group_id)?
+    const g = group_row(row)?
+    const move = move_of(d, g.state)?
+    // It was decided already.
+    if move.reason.is_none() && move.status == g.state.status { return { group_id, status: g.state.status } }
+    if write_decision(row, g, move, columns_of(d, row, move.status, now()), by)? { return { group_id, status: move.status, reason: move.reason } }
+  }
+  throw moved_every_time()
+}
+/// "Until another version runs" needs one to tell from the next. Without it the next failure would end the decision, and nobody would say so.
+fn need_version(group_id: String) throws Refusal {
+  const row = need_row(group_id)?
+  if text_in(row, "last_version").is_some() { return }
+  throw InvalidRequest { why: "`${text_in(row, "service_name").or("")}` says no version of its own and no project with its code is set for it, so nothing would tell when a new version runs. Nothing was changed: decide without waiting for a version, or set its project in Sentinel's settings" }
+}
+
+/// All of it or nothing: the group's columns, the move in its history, and what an undo needs. False when somebody moved the group.
+fn write_decision(row: Json, g: GroupRow, move: Move, columns: Statement, by: Actor): Bool throws Refusal {
+  const at = now()
+  const moved = transition(g, move, by, at)
+  const still: Json[] = [g.id, g.updated_ms]
+  // An undo leaves nothing to undo: asked twice it must not bring the decision back.
+  const remember = if move.reason == Some(GroupChangeReason.Undone) {
+    Statement { sql: "DELETE FROM sentinel_undo WHERE group_id = ? AND ${STILL}", params: [g.id, g.id, g.updated_ms] }
+  } else {
+    Statement {
+      sql: "INSERT INTO sentinel_undo (group_id, transition_id, diagnosis_id, restores) SELECT ?, ?, ?, ? WHERE ${STILL} ON CONFLICT (group_id) DO UPDATE SET transition_id = excluded.transition_id, diagnosis_id = excluded.diagnosis_id, restores = excluded.restores",
+      params: [g.id, moved.params[0], text_or_null(text_in(row, "diagnosis_id")), restores_text(row), g.id, g.updated_ms],
+    }
+  }
+  const last: Json[] = [next_ms(g, at)]
+  const update = Statement { sql: "UPDATE sentinel_groups SET ${columns.sql}, updated_ms = ? WHERE id = ? AND updated_ms = ?", params: columns.params.concat(last).concat(still) }
+  return did_write(transact([take_group(g), moved, remember, update]).first())
+}
+/// Postgres hands a large number over as a text, and a version may look like a number: the column says which one it is.
+fn restores_text(row: Json): String {
+  let all: Map<String, Json> = map()
+  for c in RESTORED { all.set(c, if ["resolved_at_ms", "resolve_until_version_change", "regressed_at_ms"].contains(c) { int_or_null(number_or_flag(row, c)) } else { row.get(c).or(null) }) }
+  const j: Json = all
+  return j.text()
+}
+fn number_or_flag(row: Json, column: String): Int? = row.get(column).then(v => v.bool()) ?> { Some(b) => Some(if b { 1 } else { 0 }), None => int_in(row, column) }
+
+/// Takes the last decision back: each column that it replaced gets its value again. Not once anything else moved the group or a diagnosis
+/// came, since what is kept would no longer be its past.
+fn undo(group_id: String, by: Actor): GroupStateResponse throws Refusal {
+  for _ in 0..ATTEMPTS {
+    const row = need_row(group_id)?
+    const saved = undoable(row, group_id)? ?> { Some(s) => s, None => throw InvalidRequest { why: "nothing to undo: something else happened to this group since" } }
+    const to = status_named(word_of(saved, "status")).or(New)
+    const columns = Statement { sql: RESTORED.map(c => "${c} = ?").join(", "), params: RESTORED.map(c => saved.get(c).or(null)) }
+    if write_decision(row, group_row(row)?, { status: to, reason: Some(Undone), clear_ignore: false }, columns, by)? { return { group_id, status: to, reason: Some(Undone) } }
+  }
+  throw moved_every_time()
+}
+/// What the last decision replaced, while it is still the last that happened. Ids are in the order in which they were written, and `at_ms`
+/// is not: a failure moves its group at the time when it happened.
+fn undoable(row: Json, group_id: String): Json? throws Refusal {
+  const u = query("SELECT u.transition_id, u.diagnosis_id, u.restores, (SELECT t.id FROM sentinel_transitions t WHERE t.group_id = u.group_id ORDER BY t.id DESC LIMIT 1) AS newest FROM sentinel_undo u WHERE u.group_id = ?", [group_id]).first() ?> { Some(u) => u, None => { return None } }
+  const untouched = text_in(u, "transition_id") == text_in(u, "newest") && text_in(u, "diagnosis_id") == text_in(row, "diagnosis_id") && !flag_in(row, "archived")
+  return if untouched { text_in(u, "restores").then(t => t.json()).filter(j => is_object(j)) } else { None }
+}
+
+/// An address that a reader can open: a scheme, a host, and nothing that could hide where it goes.
+fn is_web_address(url: String): Bool = url.len() <= 2000 && !url.matches(r"[\s\p{Cc}]") && url.matches(r"^https?://[^/?#@]+([/?#]|\z)")
+fn link_group(group_id: String, url: String?, title: String?): GroupLinkResponse throws Refusal {
+  need_row(group_id)?
+  const address = url.map(u => u.trim()) ?> { Some(u) => u, None => { execute("DELETE FROM sentinel_links WHERE group_id = ?", [group_id]); return { group_id } } }
+  if !is_web_address(address) { throw InvalidRequest { why: "url must be an http or https address of at most 2000 bytes" } }
+  const link = GroupLink { url: address, title: cut_to(filled(title.map(t => t.trim())).or(address), 200), at_ms: now() }
+  execute("INSERT INTO sentinel_links (group_id, url, title, created_ms) VALUES (?, ?, ?, ?) ON CONFLICT (group_id) DO UPDATE SET url = excluded.url, title = excluded.title, created_ms = excluded.created_ms", [group_id, link.url, link.title, link.at_ms])
+  return { group_id, link: Some(link) }
+}
+
+test "an address can't hide where it goes" {
+  expect ["https://github.com/a/b/pull/1", "http://x", "https://x?y=@z"].all(u => is_web_address(u))
+  expect !["ftp://x", "https://", "https://a@b", "https://a b", "javascript:1", "https:///x", " https://x"].any(u => is_web_address(u))
+}
+test "what a decision replaces is kept as it was" {
+  const kept = restores_text({ status: "new", resolved_version: "12", resolved_at_ms: "1700000000000" }).json().or(null)
+  expect word_of(kept, "resolved_version") == Some("12") && kept.get("resolved_at_ms") == Some(1700000000000) && kept.get("ignore_rule") == Some(null)
+}

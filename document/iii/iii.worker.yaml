@@ -1,0 +1,12 @@
+iii: v1
+name: document
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [document, markdown, docx, pptx, xlsx, epub, csv, attachments, text-extraction, ocr]
+description: Convert Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV and PDF documents to markdown on this machine, detect the format from the bytes, pull out the images embedded in them, and transcribe a scan by rendering its pages and reading them with a vision model.
+scripts:
+  build: iiic build .
+  start: ./build/document
+dependencies:
+  configuration: "latest"

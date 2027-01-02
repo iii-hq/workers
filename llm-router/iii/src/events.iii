@@ -1,0 +1,41 @@
+// What the router tells whoever observes it. Only the router tells it.
+
+/// Whether the router has started. An observer that came before hears of it then, and one that comes later soon after it came.
+resource Started = memory<Bool>() aside
+/// Observers of `on-ready` that heard nothing yet.
+resource Unheard = memory<Bool>() aside
+const SETTLE = 250
+
+/// The router is ready: each observer receives the event once the router has booted and the observer is accepted, once per router start, and once more when its worker reconnects within the observer grace period. Providers observe it to re-declare. Takes no args; the event is {}.
+export event on_ready as "on-ready"() for ()
+joins (id, asked) => {
+  Unheard.set(id, true)
+  tell_unheard() with { wait: false }
+}
+leaves (id, asked) => { Unheard.delete(id) }
+
+/// The language tells an event to all who observe it, and has no way to tell one alone. So the others hear it again, and say
+/// themselves again, which changes nothing. A little later, so that those who come together make one event, and because one hears
+/// only what is told after it was accepted.
+fn tell_unheard() {
+  sleep(SETTLE)
+  if Started.get("") == None || Unheard.keys().is_empty() { return }
+  for id in Unheard.keys() { Unheard.delete(id) }
+  on_ready()
+}
+
+/// A provider reconciled its catalog slice. Event: { provider, count }. Takes no args; filter on input.provider.
+export event on_models_changed as "models::on-changed"(
+  /// The provider whose slice changed.
+  provider: String,
+  /// How many models the slice holds.
+  count: Count,
+)
+
+/// The provider registry changed: a declaration (op register), a discovery result (discovery) or an availability flip (available, unavailable). Event: { provider, op }. Takes no args; filter on input.provider and input.op.
+export event on_provider_changed as "provider::on-changed"(
+  /// The provider the change is about.
+  provider: String,
+  /// `register`, `discovery`, `available` or `unavailable`.
+  op: String,
+)

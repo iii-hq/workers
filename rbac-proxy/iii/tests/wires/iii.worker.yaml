@@ -1,0 +1,5 @@
+iii: v1
+name: rbac-proxy
+language: iii
+edition: 1
+description: The proxy, with tests that connect to it.

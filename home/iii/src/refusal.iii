@@ -1,0 +1,75 @@
+// What this worker refuses, with what to do about it.
+
+const UNKNOWN_VIEW = "HOME_UNKNOWN_VIEW"
+const UNKNOWN_WIDGET = "HOME_UNKNOWN_WIDGET"
+const UNKNOWN_KIND = "HOME_UNKNOWN_KIND"
+const BAD_SIZE = "HOME_BAD_SIZE"
+const BAD_PARAMS = "HOME_BAD_PARAMS"
+const BAD_OP = "HOME_BAD_OP"
+const LIMIT = "HOME_LIMIT"
+const LAST_VIEW = "HOME_LAST_VIEW"
+const STALE = "HOME_STALE"
+const NOTHING_TO_UNDO = "HOME_NOTHING_TO_UNDO"
+const PERSON_ONLY = "HOME_PERSON_ONLY"
+const STATE_UNAVAILABLE = "HOME_STATE_UNAVAILABLE"
+const BAD_CHOICE = "HOME_BAD_CHOICE"
+const HARNESS_UNAVAILABLE = "HOME_HARNESS_UNAVAILABLE"
+const TALK_MISSING = "HOME_TALK_MISSING"
+const TALK_OLD = "HOME_TALK_OLD"
+
+/// A refusal on its way through this worker: its words can still change. `data`: what it speaks of, for a program.
+enum No { No { code: String, why: String, data: Json? } says "${why}" }
+fn no(code: String, why: String): No = No { code, why, data: None }
+fn bad_op(why: String): No = no(BAD_OP, why)
+
+/// A refusal as a caller gets it.
+enum Refusal {
+  UnknownView "HOME_UNKNOWN_VIEW" { why: String } says "${why}"
+  UnknownWidget "HOME_UNKNOWN_WIDGET" { why: String } says "${why}"
+  UnknownKind "HOME_UNKNOWN_KIND" { why: String } says "${why}"
+  BadSize "HOME_BAD_SIZE" { why: String } says "${why}"
+  BadParams "HOME_BAD_PARAMS" { why: String } says "${why}"
+  BadOp "HOME_BAD_OP" { why: String } says "${why}"
+  Limit "HOME_LIMIT" { why: String } says "${why}"
+  LastView "HOME_LAST_VIEW" { why: String } says "${why}"
+  Stale "HOME_STALE" { why: String } says "${why}"
+  NothingToUndo "HOME_NOTHING_TO_UNDO" { why: String, earlier: Json?, last: Json? } says "${why}"
+  PersonOnly "HOME_PERSON_ONLY" { why: String } says "${why}"
+  StateUnavailable "HOME_STATE_UNAVAILABLE" { why: String } says "${why}"
+  BadChoice "HOME_BAD_CHOICE" { why: String } says "${why}"
+  HarnessUnavailable "HOME_HARNESS_UNAVAILABLE" { why: String, problem: Json? } says "${why}"
+  TalkMissing "HOME_TALK_MISSING" { why: String, worker: Json? } says "${why}"
+  TalkOld "HOME_TALK_OLD" { why: String, worker: Json? } says "${why}"
+}
+/// Characters in a message: the names of 24 views fit in it.
+const MAX_MESSAGE = 2000
+/// The message for whoever called: it names views, widgets and settings that others wrote.
+fn said(why: String): String = line(why, MAX_MESSAGE)
+fn part(data: Json?, key: String): Json? = data.then(d => d.get(key))
+fn refusal(code: String, message: String, data: Json?): Refusal {
+  const why = said(message)
+  return code ?> {
+    "HOME_UNKNOWN_VIEW" => UnknownView { why }
+    "HOME_UNKNOWN_WIDGET" => UnknownWidget { why }
+    "HOME_UNKNOWN_KIND" => UnknownKind { why }
+    "HOME_BAD_SIZE" => BadSize { why }
+    "HOME_BAD_PARAMS" => BadParams { why }
+    "HOME_LIMIT" => Limit { why }
+    "HOME_LAST_VIEW" => LastView { why }
+    "HOME_STALE" => Stale { why }
+    "HOME_NOTHING_TO_UNDO" => NothingToUndo { why, earlier: part(data, "earlier"), last: part(data, "last") }
+    "HOME_PERSON_ONLY" => PersonOnly { why }
+    "HOME_STATE_UNAVAILABLE" => StateUnavailable { why }
+    "HOME_BAD_CHOICE" => BadChoice { why }
+    "HOME_HARNESS_UNAVAILABLE" => HarnessUnavailable { why, problem: part(data, "problem") }
+    "HOME_TALK_MISSING" => TalkMissing { why, worker: part(data, "worker") }
+    "HOME_TALK_OLD" => TalkOld { why, worker: part(data, "worker") }
+    _ => BadOp { why }
+  }
+}
+/// For an agent: of an error, a harness hands a model the message alone, so the data is its last line.
+fn to_agent(code: String, message: String, data: Json?): Refusal = data ?> {
+  None => refusal(code, message, None)
+  Some(d) => NothingToUndo { why: "${said(message)}\n${d.text()}", earlier: d.get("earlier"), last: d.get("last") }
+}
+fn unreadable(why: String): Refusal = BadOp { why: said("this cannot be read: ${why}") }

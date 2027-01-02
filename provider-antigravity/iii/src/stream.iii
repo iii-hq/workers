@@ -1,0 +1,172 @@
+// The answer that the router asks for.
+
+/// So often the router hears something, whatever agy does. It is also how a router that is gone is noticed.
+const PING_EVERY = 25000
+
+enum BadCall { InvalidRequest "provider/invalid_request" { why: String } says "bad provider input: ${why}" }
+
+/// Stream a Antigravity (CLI) turn through the local agy over ACP.
+export fn stream as "provider::antigravity::stream"(
+  writer_ref: Sink<Frame>,
+  /// Stable conversation identity for provider cache affinity.
+  session_id: String?,
+  system_prompt: String?,
+  /// Ordered sections behind `system_prompt` (always forwarded alongside the flat string, which equals the sections joined with "\n\n").
+  system_sections: Json?,
+  cache_intent: Json?,
+  model: String,
+  messages: Message[],
+  tools: Callable[]?,
+  response_format: Json?,
+  thinking_level: Level?,
+  max_output_tokens: Int?,
+  provider_options: Json?,
+  model_meta: Json?,
+  resolution_key: String?,
+  /// Send this call only to an endpoint on this machine, and fail it otherwise (`provider_scaffold::http::require_local`).
+  local_only: Bool?,
+  ..
+): { ok: Bool } metadata { internal: true } throws BadCall misread (why) => InvalidRequest { why } {
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  using run = begin(resolution_key) then finish(run)
+  // The line is open with the first word on it, so one goes out before anything that takes time.
+  writer_ref.send(Ping)
+  ping_on(writer_ref, run) with { wait: false }
+  let w = telling(Some(writer_ref), model)
+  if local_only == Some(true) {
+    tell_failure(mut w, NOT_HERE, Permanent)
+  } else {
+    answer(run, mut w, model, thinking_level, system_prompt.or(""), messages, tools.or([]).filter(t => t.name != ""))
+  }
+  writer_ref.close()
+  return { ok: true }
+}
+const NOT_HERE = "provider/not_local: the call is local_only and this provider always uses a remote account service"
+fn ping_on(out: Sink<Frame>, run: Run) {
+  let last = uptime()
+  while true {
+    sleep(1000)
+    if Runs.get(run.id) == None { return }
+    if uptime() - last < PING_EVERY { continue }
+    last = uptime()
+    if !out.send(Ping) { stop_run(run.id); return }
+  }
+}
+
+// ── stopping one
+
+/// Cancel an in-flight Antigravity (CLI) turn.
+export fn abort as "provider::antigravity::abort"(request_id: String, ..): { aborted: Bool } metadata { internal: true } throws BadCall misread (why) => InvalidRequest { why } {
+  // The router keeps the name when it tries again, so there can be two.
+  const mine = Runs.keys().filter(id => Runs.get(id).map(r => r.key == Some(request_id) && !r.stopped).or(false))
+  for id in mine { stop_run(id) }
+  return { aborted: !mine.is_empty() }
+}
+/// One answer: the router's name for it, if it has one.
+type Going = { key: String?, stopped: Bool }
+type Run = { id: String }
+resource Runs = memory<Going>() aside
+fn begin(key: String?): Run {
+  const id = uuid()
+  Runs.set(id, { key, stopped: false })
+  return { id }
+}
+fn finish(r: Run) { Runs.delete(r.id) }
+fn stop_run(id: String) { Runs.get(id) ?> { Some(r) => { Runs.set(id, Going { ..r, stopped: true }) }, None => {} } }
+fn unwanted(r: Run, w: Telling): Bool = w.gone || Runs.get(r.id).map(x => x.stopped).or(true)
+
+// ── one turn
+
+fn answer(run: Run, mut w: Telling, model: String, level: Level?, prompt: String, messages: Message[], tools: Callable[]) {
+  const own = own_id(model)
+  const at = bin()
+  const instructions = [host_instructions(!tools.is_empty()), prompt.trim()].filter(p => p != "").join("\n\n")
+  let s = session(tools, w)
+  const end = ask_agy(mut s, run, at, own, level, instructions, prompt_of(messages), tools)
+  w = s.w
+  if !s.blocked.is_empty() { w.warnings.push("${NAME} built-in tools were blocked: ${s.blocked.join(", ")}") }
+  end ?> {
+    Answered { usage, truncated } => {
+      LastTurn.delete("")
+      finish_telling(mut w, if s.calls > 0 { FunctionCall } else if truncated { Length } else { End }, usage)
+    }
+    WasStopped => finish_telling(mut w, Aborted, None)
+    Failed_ { message, kind } => {
+      LastTurn.set("", failed_outcome(at, message, kind))
+      tell_failure(mut w, message, kind)
+    }
+    // With these details the router does not try again.
+    QuotaSpent { message } => {
+      const t = limit_told(own, message, last_quota(at).map(r => r.told.groups).or([]), now())
+      LastTurn.set("", failed_outcome(at, t.message, RateLimited))
+      tell_failure(mut w, t.message, RateLimited, Some(t.details))
+      read_quota(AGAIN_AFTER)
+    }
+  }
+}
+fn ask_agy(mut s: Session, run: Run, at: String, model: String, level: Level?, instructions: String, prompt: Asked[], tools: Callable[]): TurnEnd {
+  if unwanted(run, s.w) { return WasStopped }
+  const known = Families.get("").filter(f => f.bin == at).map(f => f.all) ?> {
+    Some(all) => all
+    // It is listed when this worker starts, and here for a turn that came before that.
+    None => list_models(at) ?> {
+      Ok(all) => all
+      Err(AgyFailed { message, kind }) => {
+        if unwanted(run, s.w) { return WasStopped }
+        // Without a list nobody knows the efforts of a model. An id with an effort in it is agy's own.
+        if model != DEFAULT && model.find_match(WITH_EFFORT) == None { return Failed_ { message, kind } }
+        []
+      }
+    }
+  }
+  const id = agy_model(model, level, known)
+  const folder = make_workspace() ?> { Ok(f) => f, Err(e) => { return Failed_ { message: e.message, kind: Transient } } }
+  const end = ask_in(mut s, run, at, tools, { folder, model: if id == DEFAULT { None } else { Some(id) }, instructions, prompt, servers: [] })
+  // agy and all that it started are gone by now, so nobody writes there any more.
+  clear_away(folder)
+  forget_session(s.id)
+  return end ?> {
+    Failed_ { message, kind } if kind == AuthExpired => {
+      const text = signed_out(at, message)
+      if unwanted(run, s.w) { WasStopped } else { Failed_ { message: text, kind } }
+    }
+    other => other
+  }
+}
+fn ask_in(mut s: Session, run: Run, at: String, tools: Callable[], q: Question): TurnEnd {
+  const servers = servers_for(tools, q.folder) ?> { Ok(all) => all, Err(e) if e.code == "can_not_run" => { return Failed_ { message: e.message, kind: Permanent } }, Err(e) => { return Failed_ { message: e.message, kind: Transient } } }
+  if unwanted(run, s.w) { return WasStopped }
+  const args = ["acp", "--disable-telemetry", "--log-file", q.folder.at("agy.log").path]
+  const p = start_program({ bin: at, args, env: agy_env(), folder: q.folder.path }) ?> {
+    Ok(p) => p
+    // Nobody can answer before this is put right, so it is no moment's trouble.
+    Err(e) => { return Failed_ { message: setup_error(e, host()), kind: Permanent } }
+  }
+  let last: Json? = None
+  let why: NoReply? = None
+  converse(mut s, p, run, Question { ..q, servers }) ?> {
+    Ok(r) => { last = Some(r) }
+    Err(AgyRefused { message }) => { why = Some(AgyRefused { message }) }
+    Err(AgyDied { message }) => { why = Some(AgyDied { message }) }
+    Err(Stopped_) => { why = Some(Stopped_) }
+    Err(e) => { why = Some(AgyDied { message: e.message }) }
+  }
+  const stopped = unwanted(run, s.w)
+  const errors = errors_of(p) ?> { Ok(t) => t, Err(_) => "" }
+  end_program(p) ?> { Ok(_) => {}, Err(e) => log.warn("agy did not end", { why: e.message }) }
+  return end_of_turn(s, stopped, last, why, errors)
+}
+
+test "while agy can not be started a turn says so, and leaves nothing behind" {
+  const run = begin(Some("k"))
+  let w = telling(None, "antigravity/default")
+  answer(run, mut w, "antigravity/default", None, "", conversation([{ role: "user", content: [{ type: "text", text: "hi" }] }]), [])
+  expect w.told.last() ?> { Some(Broke { error }) => error.error_kind == Some(Permanent) && error.error_message == Some("provider-antigravity in iii can not run the Antigravity CLI yet"), _ => false }
+  expect LastTurn.get("").map(o => o.ok) == Some(false)
+}
+test "an abort stops every try of a call, and only once" {
+  const a = begin(Some("k"))
+  const b = begin(Some("k"))
+  expect abort("k").aborted && !abort("k").aborted && !abort("other").aborted
+  expect unwanted(a, telling(None, "m")) && unwanted(b, telling(None, "m")) && !unwanted(begin(Some("k")), telling(None, "m"))
+}

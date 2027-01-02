@@ -1,0 +1,139 @@
+// A ticket that comes after others. It is said, and nothing more: the dispatch, the agents, the pace and the order of
+// anything are what they are without it.
+
+/// Tickets that one comes after, at most.
+const MAX_AFTER = 10
+/// Tickets waiting for one that `kanban::ticket::get` answers, at most.
+const MAX_WAITED_BY = 50
+/// Keys that a refusal names of the tickets in between.
+const MAX_BETWEEN = 3
+
+/// Another ticket: one that this one comes after, or one that waits for it.
+type Tied = {
+  id: String,
+  key: String,
+  title: String,
+  /// Nobody waits for it any more: its column means done or canceled.
+  done: Bool,
+  /// Column id. Only with a whole ticket, as `stage`: a card and a milestone's tickets don't have them.
+  status: String?,
+  /// What its column means.
+  stage: Stage?,
+}
+fn tied(t: Ticket, stages: Stages): Tied {
+  const stage = stages.stage(t.status)
+  return Tied { id: t.id, key: t.key, title: t.title, done: !stage.is_open(), status: t.status, stage }
+}
+/// As a card has it.
+fn short(t: Tied): Tied = Tied { id: t.id, key: t.key, title: t.title, done: t.done }
+fn is_live(t: Ticket): Bool = t.deleted_at == None
+fn live_ticket(b: Board, id: String): Ticket? = b.tickets.get(id).filter(t => t.is_live())
+
+/// The tickets that `t` comes after, in the order they were set, without the deleted ones. A board edited by hand may name
+/// one twice, one that isn't there, or the ticket itself.
+fn comes_after(b: Board, t: Ticket, stages: Stages): Tied[] = t.after_ids.unique().filter(id => id != t.id).map(id => b.live_ticket(id)).compact().map(x => tied(x, stages))
+/// The live tickets that come after `t`, by number.
+fn waiting_for(b: Board, t: Ticket): Ticket[] = b.tickets.values().filter(o => o.id != t.id && o.is_live() && o.after_ids.contains(t.id)).sorted_by(o => key_number(o.key))
+
+/// How `from` comes after `to` through the live tickets: the ids in between, the shortest way; None when it doesn't. Each
+/// ticket is looked at once, so a circle in a board edited by hand ends too.
+fn way_between(b: Board, from: String, to: String): String[]? {
+  let came_from: Map<String, String> = map()
+  came_from.set(from, from)
+  let next = [from]
+  let i = 0
+  while i < next.len() {
+    const id = next[i]
+    i += 1
+    for before in b.live_ticket(id).map(t => t.after_ids).or([]) {
+      if before == to { return Some(way_back(came_from, id, from)) }
+      if !came_from.has(before) {
+        came_from.set(before, id)
+        next.push(before)
+      }
+    }
+  }
+  return None
+}
+fn way_back(came_from: Map<String, String>, last: String, from: String): String[] {
+  let way: String[] = []
+  let at = last
+  while at != from {
+    way.push(at)
+    at = came_from.get(at).or(from)
+  }
+  return way.reverse()
+}
+fn key_of(b: Board, id: String): String = b.tickets.get(id).map(t => t.key).or(id)
+/// `KAN-60, KAN-61 and 4 more`.
+fn some_keys(b: Board, ids: String[]): String {
+  const named = ids.take(MAX_BETWEEN).map(id => b.key_of(id)).join(", ")
+  return if ids.len() <= MAX_BETWEEN { named } else { "${named} and ${ids.len() - MAX_BETWEEN} more" }
+}
+/// Refuses what can't come before the ticket `id`, which is None while it is being made.
+fn check_before(b: Board, who: String, id: String?, before: Ticket): Unit throws Refusal {
+  if id == Some(before.id) { throw refuse("${who} can't come after itself") }
+  const key = before.key
+  if !before.is_live() { throw refuse("${who} can't come after ${key}: it is deleted") }
+  id.then(id => way_between(b, before.id, id)) ?> {
+    None => {}
+    Some(way) => throw refuse("${who} can't come after ${key}: ${key} already comes after ${who}${if way.is_empty() { "" } else { ", through ${b.some_keys(way)}" }}")
+  }
+}
+
+/// What a write asks of the list, by key or id: the whole of it, then the ones to take away, then the ones to add.
+type AskedAfter = { set: String[]?, remove: String[], add: String[] }
+/// The ids that `wanted` names, each once. An id that only `current` still knows, its ticket gone from the file, is one too.
+/// `said` begins the refusal of what names no ticket.
+fn named_tickets(b: Board, said: String, current: String[], wanted: String[]): String[] throws Refusal {
+  let ids: String[] = []
+  for w in wanted {
+    // Left out, a blank one alone would read as `[]` and empty the list.
+    const reference = w.trim()
+    if reference.is_empty() { throw refuse("${said} a ticket without a key") }
+    const id = b.ticket_id(reference) ?> {
+      Some(id) => id
+      None => if current.contains(reference) { reference } else { throw refuse("${said} ${reference}: there is no such ticket") }
+    }
+    if !ids.contains(id) { ids.push(id) }
+  }
+  return ids
+}
+/// The ids of the tickets that `asked` puts before a ticket. `who` is the ticket as a refusal names it. What stays keeps its
+/// place, and what is added goes last.
+fn after_ids(b: Board, who: String, id: String?, current: String[], asked: AskedAfter): String[] throws Refusal {
+  const ids = asked.set ?> {
+    Some(wanted) => with_unseen(b, current, entered(b, who, id, current, [], wanted)?)
+    None => current
+  }
+  const gone = named_tickets(b, "${who} doesn't come after", current, asked.remove)?
+  return entered(b, who, id, current, ids.filter(i => !gone.contains(i)), asked.add)
+}
+/// `ids` with the tickets that `wanted` names at the end. One that the ticket has already is not checked again: what a hand
+/// wrote, or what was deleted since, stands in nobody's way.
+fn entered(b: Board, who: String, id: String?, current: String[], ids: String[], wanted: String[]): String[] throws Refusal {
+  let next = ids
+  let added = false
+  for found in named_tickets(b, "${who} can't come after", current, wanted)? {
+    if next.contains(found) { continue }
+    if !current.contains(found) {
+      b.tickets.get(found) ?> { Some(t) => check_before(b, who, id, t)?, None => {} }
+      added = true
+    }
+    next.push(found)
+    // The ones a person sees: a deleted one takes no place.
+    if added && next.count(i => b.live_ticket(i) != None) > MAX_AFTER { throw refuse("${who} can't come after more than ${MAX_AFTER} tickets") }
+  }
+  return next
+}
+/// A whole list with the deleted ones of `current` that it doesn't name: nobody saw them to leave them out. Only an empty
+/// list takes them away.
+fn with_unseen(b: Board, current: String[], named: String[]): String[] {
+  const unseen = current.filter(id => b.live_ticket(id) == None && !named.contains(id))
+  if named.is_empty() || unseen.is_empty() { return named }
+  return if current.filter(id => !unseen.contains(id)) == named { current } else { unseen.concat(named) }
+}
+/// The line of the activity for a ticket that came after `from` and comes after `to`: their keys, as labels are told.
+fn after_change(b: Board, from: String[], to: String[]): Change = { field: "after", from: from.map(id => b.key_of(id)), to: to.map(id => b.key_of(id)) }
+/// What a ticket that comes back may come after: without the ones that were put after it while it was away.
+fn restored_after(b: Board, t: Ticket): String[] = t.after_ids.filter(before => way_between(b, before, t.id) == None)

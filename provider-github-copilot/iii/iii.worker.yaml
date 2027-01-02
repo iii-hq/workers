@@ -1,0 +1,14 @@
+iii: v1
+name: provider-github-copilot
+language: iii
+edition: 1
+functions: provider::github-copilot
+license: Apache-2.0
+tags: [llm, github, copilot, subscription, chat-completions, provider]
+description: GitHub Copilot subscription provider worker; sign in with GitHub once and the models the plan grants appear in the picker. Implements provider::github-copilot::stream, refresh_models, and a device-flow login surface behind llm-router.
+scripts:
+  build: iiic build .
+  start: ./build/provider-github-copilot
+dependencies:
+  state: "latest"
+  llm-router: "latest"

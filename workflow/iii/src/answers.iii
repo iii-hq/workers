@@ -1,0 +1,93 @@
+// The value that a node with a JSON contract delivers, and why one does not do.
+
+// `text.json()` takes a text that was cut off for what it has up to there, so the text is looked at first.
+
+const JSON_PIECES = "\"(?:[^\"\\\\\\x00-\\x1f]|\\\\.)*\"|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false|null|[{}\\[\\],:]|[ \\t\\r\\n]+"
+enum Next { Value, FirstValue, Name, FirstName, Colon, End }
+/// Whether a text is one whole JSON value.
+fn is_json(text: String): Bool {
+  const all = text.match_all(JSON_PIECES).map(m => m.text)
+  if all.map(p => p.len()).sum() != text.len() { return false }
+  let open: String[] = []
+  let next = Value
+  for piece in all.map(p => p.trim()).filter(p => !p.is_empty()) {
+    if piece == "}" || piece == "]" {
+      const closes = if piece == "}" { "{" } else { "[" }
+      if open.last() != Some(closes) || !(next == End || next == FirstName || next == FirstValue) { return false }
+      open.pop()
+      next = End
+    } else if piece == "," {
+      if next != End || open.is_empty() { return false }
+      next = if open.last() == Some("{") { Name } else { Value }
+    } else if piece == ":" {
+      if next != Colon { return false }
+      next = Value
+    } else if next == Name || next == FirstName {
+      if !piece.starts_with("\"") { return false }
+      next = Colon
+    } else if next == Value || next == FirstValue {
+      if piece == "{" || piece == "[" { open.push(piece) }
+      next = if piece == "{" { FirstName } else if piece == "[" { FirstValue } else { End }
+    } else {
+      return false
+    }
+  }
+  return next == End && open.is_empty()
+}
+test "a text that was cut off is no JSON" {
+  const whole = "{\"a\": [1, -2.5e3, {}], \"b\\\"\": {\"c\": null}, \"d\": []}\n"
+  expect is_json(whole)
+  for n in 0..(whole.len() - 1) { expect !is_json(whole.take(n)) }
+  expect !is_json("{\"a\":1,}")
+  expect !is_json("[1 2]")
+  expect !is_json("<html>")
+}
+
+/// A result goes into the messages of the nodes that read it, and is read again with each step. What is larger fails: cut off,
+/// it would be no JSON any more.
+const MOST_BYTES = 1048576
+const NOT_SUBMITTED = "no result was delivered with workflow-result::submit"
+/// Between the reason and the schema, which is there for the model only.
+const SCHEMA_MARK = ". Required JSON Schema: "
+const AGAIN = "This workflow node is not settled: {reason}. Deliver the result by calling workflow-result::submit with {\"result\": <the JSON value the node's output schema requires>}, then end the turn with one short line. If you are still waiting on work, observe it with harness::observe before ending the turn."
+
+type Answer = { value: Json, wrong: String? }
+fn wrong(why: String): Answer = { value: null, wrong: why }
+
+fn schema_of(output: Json): Json? = output.get("schema").filter(s => s != null)
+fn misfit(schema: Json?, value: Json): String? {
+  const why = misfits(schema, value)
+  return if why.is_empty() { None } else { Some("the result does not match the node's output schema: ${why.join("; ")}") }
+}
+fn oversize(value: Json): Int? = Some(value.bytes()).filter(n => n > MOST_BYTES)
+/// The JSON that a text is, also in one fence of three backticks.
+fn json_in(text: String): Json? {
+  const t = text.trim()
+  const fenced = t.len() >= 6 && t.starts_with("```") && t.ends_with("```")
+  const inside = if fenced { t.slice(3, t.len() - 3) } else { t }
+  const body = (if fenced && inside.contains("\n") { inside.after("\n") } else { inside }).trim()
+  return if is_json(body) { body.json() } else { None }
+}
+/// A turn answers in text. What is no text comes from an older version, and is looked at as it is.
+fn answer_in(output: Json, result: Json): Answer {
+  const value = result ?> {
+    Text(t) => json_in(t) ?> { Some(v) => v, None => { return wrong("the answer is not a JSON value") } }
+    other => other
+  }
+  if value == null { return wrong("the answer is null: deliver the value itself") }
+  return Answer { value, wrong: misfit(schema_of(output), value) }
+}
+/// The reason with the schema after it: the model may not have seen it.
+fn with_schema(output: Json, reason: String): String = schema_of(output).map(s => "${reason}${SCHEMA_MARK}${s.text()}").or(reason)
+/// What is kept of it: errors of nodes are joined, and written into the caller's chat.
+fn without_schema(reason: String): String = reason.before(SCHEMA_MARK)
+fn prompt_again(reason: String): String = AGAIN.replace("{reason}", reason)
+
+test "an answer is JSON, in a fence or not" {
+  const output: Json = { type: "json", schema: { type: "object", required: ["a"] } }
+  expect answer_in(output, "```json\n{\"a\": 1}\n```").wrong == None
+  expect answer_in(output, " {\"a\": 1} ").value == { a: 1 }
+  expect answer_in(output, "done").wrong == Some("the answer is not a JSON value")
+  expect answer_in(output, "{}").wrong == Some("the result does not match the node's output schema: \"a\" is a required property")
+  expect without_schema(with_schema(output, "no")) == "no"
+}

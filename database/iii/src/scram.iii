@@ -1,0 +1,53 @@
+// SCRAM-SHA-256 (RFC 5802 and 7677), as the client: the password never goes over the wire, and the server proves that it
+// knows it too. And the md5 and SHA scrambles of older ways.
+
+/// What both sides derive from the password, which takes its time. By the password, the salt and the rounds, hashed.
+resource Salted = memory<Bytes>() aside
+
+fn xor(a: Bytes, b: Bytes): Bytes {
+  let out: U8[] = []
+  for i in 0..a.len() { out.push(u8(a.at(i) ^ b.at(i))) }
+  return out.bytes()
+}
+fn salted_password(password: String, salt: Bytes, rounds: Int): Bytes {
+  const key = "${password.sha256().hex()} ${salt.hex()} ${rounds}".sha256().hex()
+  const known = Salted.get(key)
+  if known != None { return known.or(salt) }
+  const secret = password.bytes()
+  let step = salt.concat(big4(1)).hmac(secret)
+  let all = step.list().map(x => int(x))
+  for _ in 1..rounds {
+    step = step.hmac(secret)
+    for i in 0..32 { all[i] = all[i] ^ step.at(i) }
+  }
+  const out = bytes_of(all)
+  if Salted.len() >= 200 { for k in Salted.keys() { Salted.delete(k) } }
+  Salted.set(key, out)
+  return out
+}
+
+type ScramStart = { nonce: String, bare: String }
+fn scram_start(nonce: String): ScramStart = { nonce, bare: "n=,r=${nonce}" }
+type ScramAnswer = { says: String, expects: String }
+/// What the client answers to the first message of the server, and what the server has to answer to that.
+fn scram_answer(start: ScramStart, password: String, server: String): ScramAnswer? {
+  const m = server.find_match(r"^r=(?<nonce>[^,]+),s=(?<salt>[A-Za-z0-9+/=]+),i=(?<rounds>\d{1,9})(,.*)?$")?
+  const salt = m.salt.from_base64()?
+  const rounds = m.rounds.int().or(0)
+  if !m.nonce.starts_with(start.nonce) || m.nonce == start.nonce || rounds < 1 || rounds > 10000000 { return None }
+  const salted = salted_password(password, salt, rounds)
+  const key = "Client Key".hmac(salted)
+  const bare = "c=biws,r=${m.nonce}"
+  const all = "${start.bare},${server},${bare}"
+  const proof = xor(key, all.hmac(key.sha256()))
+  return Some({ says: "${bare},p=${proof.base64()}", expects: "v=${all.hmac("Server Key".hmac(salted)).base64()}" })
+}
+/// A text that nobody can guess, for one login.
+fn new_nonce(): String = "${uuid()}${uuid()}".sha256().base64url().replace("=", "")
+
+test "SCRAM-SHA-256 as RFC 7677 writes it" {
+  const server = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"
+  const a = scram_answer({ nonce: "rOprNGfwEbeRWgbNEkqO", bare: "n=user,r=rOprNGfwEbeRWgbNEkqO" }, "pencil", server).or({ says: "", expects: "" })
+  expect a.says == "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ="
+  expect a.expects == "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="
+}

@@ -1,0 +1,483 @@
+// The MySQL protocol (also MariaDB's): the login with its plugins, prepared statements with binary values, and plain
+// statements without any.
+
+type MyPlan = { host: String, port: Int, user: String, password: String, database: String?, tls: TlsUse, found_rows: Bool, clear_text: Bool }
+/// `old_ends`: the server still ends rows in the older way.
+type MyLink = { id: String, c: Connection, plan: MyPlan, secure: Bool, old_ends: Bool }
+
+const CAP_LONG_PASSWORD = 1
+const CAP_FOUND_ROWS = 2
+const CAP_LONG_FLAG = 4
+const CAP_WITH_DB = 8
+const CAP_PROTOCOL_41 = 512
+const CAP_SSL = 2048
+const CAP_TRANSACTIONS = 8192
+const CAP_SECURE_CONNECTION = 32768
+const CAP_MULTI_RESULTS = 131072
+const CAP_PS_MULTI_RESULTS = 262144
+const CAP_PLUGIN_AUTH = 524288
+const CAP_LENENC_AUTH = 2097152
+const CAP_DEPRECATE_EOF = 16777216
+const UTF8MB4 = 45
+
+const STATUS_IN_TRANSACTION = 1
+const STATUS_MORE_RESULTS = 8
+const LARGEST_PACKET = 16777215
+
+fn my_plan(e: Entry, m: Material): MyPlan throws ConnectError {
+  const mode = tls_mode(e) ?> { Disable => Off, Prefer => IfOffered, _ => Must }
+  if e.url == None {
+    const at = endpoint(e).or({ host: "", port: 3306 })
+    return { host: at.host, port: at.port, user: e.user.or(""), password: m.values.get("password").or(""), database: e.database.filter(d => d != ""), tls: mode, found_rows: false, clear_text: false }
+  }
+  const a = address_of(e.url.or("")) ?> { Some(a) => a, None => throw unreadable("mysql") }
+  // The others are about the pool, the cache and the sockets of the Rust driver, or of no use here.
+  const known = ["pool_min", "pool_max", "inactive_connection_ttl", "ttl_check_interval", "conn_ttl", "abs_conn_ttl", "abs_conn_ttl_jitter", "tcp_keepalive", "tcp_nodelay", "stmt_cache_size", "compression", "max_allowed_packet", "wait_timeout", "prefer_socket", "enable_cleartext_plugin", "require_ssl", "verify_ca", "verify_identity", "built_in_roots", "reset_connection", "secure_auth", "client_found_rows"]
+  if a.query.any(p => !known.contains(p.key)) { throw unreadable("mysql") }
+  return {
+    host: if a.host == "" { "localhost" } else { a.host }, port: a.port.or(3306), user: plain(a.user), password: a.password.map(p => plain(p)).or(""), database: Some(plain(a.path.slice(1, a.path.len()))).filter(d => d != ""),
+    tls: if mode == Off && is_set(a, "require_ssl") { Must } else { mode }, found_rows: is_set(a, "client_found_rows"), clear_text: is_set(a, "enable_cleartext_plugin"),
+  }
+}
+fn is_set(a: Address, key: String): Bool = param(a, key) == Some("true")
+
+// ── packets
+
+type MyPacket = { seq: Int, body: Bytes }
+fn read_packet(c: Connection, until: Int): MyPacket throws NetError {
+  let whole = "".bytes()
+  while true {
+    const head = c.read_exact(4, within: left(until))
+    const size = head.at(0) | head.at(1) << 8 | head.at(2) << 16
+    if size > 0 { whole = whole.concat(c.read_exact(size, within: left(until))) }
+    if size < LARGEST_PACKET { return { seq: head.at(3), body: whole } }
+  }
+}
+fn write_packet(c: Connection, body: Bytes, first: Int) throws NetError {
+  let seq = first
+  let at = 0
+  while true {
+    const part = body.slice(at, min(at + LARGEST_PACKET, body.len()))
+    c.write(little(part.len(), 3).concat(bytes_of([seq])).concat(part))
+    at += part.len()
+    seq += 1
+    if part.len() < LARGEST_PACKET { return }
+  }
+}
+/// A length as MySQL writes it, and None for the sign that stands for NULL.
+fn take_length(mut r: Reader): Int? {
+  const first = take_int(mut r, 1)
+  return first ?> { 251 => None, 252 => Some(take_little(mut r, 2)), 253 => Some(take_little(mut r, 3)), 254 => Some(take_little(mut r, 8)), n => Some(n) }
+}
+fn take_sized(mut r: Reader): Bytes? = take_length(mut r) ?> { Some(n) => Some(take_bytes(mut r, n)), None => None }
+fn sized(b: Bytes): Bytes {
+  const n = b.len()
+  const head = if n < 251 { bytes_of([n]) } else if n < 65536 { bytes_of([252]).concat(little(n, 2)) } else if n < 16777216 { bytes_of([253]).concat(little(n, 3)) } else { bytes_of([254]).concat(little(n, 8)) }
+  return head.concat(b)
+}
+type MyFault = { code: Int, state: String, message: String }
+fn fault_of_packet(body: Bytes): MyFault {
+  let r = Reader { b: body, at: 1, over: false }
+  const code = take_little(mut r, 2)
+  const has_state = r.at < body.len() && body.at(r.at) == 35
+  if has_state { take_bytes(mut r, 1) }
+  const state = if has_state { lossy(take_bytes(mut r, 5)) } else { "HY000" }
+  return { code, state, message: lossy(rest_of(r)) }
+}
+fn fault_text(f: MyFault): String = "Server error: `ERROR ${f.state} (${f.code}): ${f.message}'"
+
+// ── the login
+
+const AUTH_CODES = [1045, 1129, 1130, 1156, 1251, 1698]
+fn my_connect_refusal(body: Bytes): ConnectError {
+  const f = fault_of_packet(body)
+  const stage = if AUTH_CODES.contains(f.code) { AtAuth } else { AtDatabase }
+  return NoWay { stage, message: fault_text(f), class: if stage == AtAuth { "auth" } else { "server-policy" } }
+}
+fn my_lost(why: String): ConnectError = NoWay { stage: AtTcp, message: "Input/output error: ${why}", class: "network" }
+fn my_no_login(why: String, class: String = "unknown"): ConnectError = NoWay { stage: AtDatabase, message: "Driver error: `${why}'", class }
+
+fn my_connect(plan: MyPlan, until: Int): MyLink throws ConnectError {
+  const c = reach(plan.host, plan.port, until)
+  return my_login(c, plan, until) ?> { Ok(l) => l, Err(e) => { c.close(); throw e } }
+}
+type Greeting = { caps: Int, nonce: Bytes, plugin: String, seq: Int }
+fn greeting_of(p: MyPacket): Greeting throws ConnectError {
+  if p.body.len() > 0 && p.body.at(0) == 255 { throw my_connect_refusal(p.body) }
+  let r = reader(p.body)
+  const version = take_int(mut r, 1)
+  take_text(mut r)
+  take_bytes(mut r, 4)
+  const first = take_bytes(mut r, 8)
+  take_bytes(mut r, 1)
+  const low = take_little(mut r, 2)
+  take_bytes(mut r, 3)
+  const caps = low | take_little(mut r, 2) << 16
+  const size = take_int(mut r, 1)
+  take_bytes(mut r, 10)
+  const second = take_bytes(mut r, max(13, size - 8))
+  if version != 10 || r.over || caps & CAP_PROTOCOL_41 == 0 { throw my_no_login("Unexpected packet.") }
+  const plugin = if caps & CAP_PLUGIN_AUTH != 0 { take_text(mut r) } else { "mysql_native_password" }
+  return { caps, nonce: first.concat(second.slice(0, 12)), plugin, seq: p.seq }
+}
+fn my_hear(c: Connection, until: Int): MyPacket throws ConnectError = read_packet(c, until) ?> { Ok(p) => p, Err(e) => throw my_lost(e.message) }
+fn my_tell(c: Connection, body: Bytes, seq: Int) throws ConnectError { write_packet(c, body, seq) ?> { Ok(_) => {}, Err(e) => throw my_lost(e.message) } }
+
+fn my_login(c: Connection, plan: MyPlan, until: Int): MyLink throws ConnectError {
+  const g = greeting_of(my_hear(c, until))
+  const offers = g.caps & CAP_SSL != 0
+  if plan.tls == Must && !offers { throw NoWay { stage: AtTls, message: "Driver error: `Client asked for SSL but server does not have this capability' (the server offers no TLS; tls.mode prefer or disable connects without it)", class: "tls" } }
+  const secure = plan.tls != Off && offers
+  const own = CAP_LONG_PASSWORD | CAP_LONG_FLAG | CAP_PROTOCOL_41 | CAP_TRANSACTIONS | CAP_SECURE_CONNECTION | CAP_MULTI_RESULTS | CAP_PS_MULTI_RESULTS | CAP_PLUGIN_AUTH | CAP_LENENC_AUTH | CAP_DEPRECATE_EOF
+  const more = (if plan.found_rows { CAP_FOUND_ROWS } else { 0 }) | (if plan.database != None { CAP_WITH_DB } else { 0 }) | (if secure { CAP_SSL } else { 0 })
+  const caps = (own | more) & (g.caps | CAP_FOUND_ROWS)
+  const head = joined([little(caps, 4), little(1 << 30, 4), bytes_of([UTF8MB4]), little(0, 23)])
+  let seq = g.seq + 1
+  if secure {
+    my_tell(c, head, seq)
+    seq += 1
+    encrypt(c, plan.host, until)
+  }
+  const l = MyLink { id: uuid(), c, plan, secure, old_ends: caps & CAP_DEPRECATE_EOF == 0 }
+  const proof = my_proof(l, g.plugin, g.nonce) ?> { Ok(p) => p, Err(_) => "".bytes() }
+  const sent = if caps & CAP_LENENC_AUTH != 0 { sized(proof) } else { bytes_of([proof.len()]).concat(proof) }
+  const database = plan.database ?> { Some(d) => zero_ended(d), None => "".bytes() }
+  my_tell(c, joined([head, zero_ended(plan.user), sent, database, if caps & CAP_PLUGIN_AUTH != 0 { zero_ended(g.plugin) } else { "".bytes() }]), seq)
+  my_prove(l, g, until)
+  Links.set(l.id, { good: true, in_transaction: false })
+  return l
+}
+/// What a plugin wants to see first. Never the password itself on a line that others can read.
+fn my_proof(l: MyLink, plugin: String, nonce: Bytes): Bytes throws ConnectError {
+  const password = l.plan.password.bytes()
+  return plugin ?> {
+    "mysql_native_password" => {
+      if password.len() == 0 { return password }
+      const once = password.sha1()
+      xor(once, nonce.concat(once.sha1()).sha1())
+    }
+    "caching_sha2_password" => {
+      if password.len() == 0 { return password }
+      const once = password.sha256()
+      xor(once, once.sha256().concat(nonce).sha256())
+    }
+    "sha256_password" => if password.len() == 0 { bytes_of([0]) } else if l.secure { zero_ended(l.plan.password) } else { bytes_of([1]) }
+    "mysql_clear_password" => {
+      if !l.plan.clear_text || !l.secure { throw my_no_login("mysql_clear_password must be enabled on the client side") }
+      zero_ended(l.plan.password)
+    }
+    "mysql_old_password" => throw my_no_login("`mysql_old_password` plugin is insecure and disabled by default")
+    _ => throw my_no_login("Unknown authentication plugin `${plugin}'.")
+  }
+}
+fn my_prove(l: MyLink, g: Greeting, until: Int) throws ConnectError {
+  let plugin = g.plugin
+  let nonce = g.nonce
+  while true {
+    const p = my_hear(l.c, until)
+    const kind = if p.body.len() == 0 { 0 } else { p.body.at(0) }
+    if kind == 0 { return }
+    if kind == 255 { throw my_connect_refusal(p.body) }
+    if kind == 254 {
+      if p.body.len() == 1 { throw my_no_login("`mysql_old_password` plugin is insecure and disabled by default") }
+      let r = Reader { b: p.body, at: 1, over: false }
+      plugin = take_text(mut r)
+      nonce = rest_of(r).slice(0, min(20, rest_of(r).len()))
+      my_tell(l.c, my_proof(l, plugin, nonce), p.seq + 1)
+      continue
+    }
+    if kind != 1 { throw my_no_login("Unexpected packet.") }
+    const more = p.body.slice(1, p.body.len())
+    if plugin == "caching_sha2_password" && more.len() == 1 && more.at(0) == 3 { continue }
+    if plugin == "caching_sha2_password" && more.len() == 1 && more.at(0) == 4 {
+      // The server does not remember this password, and wants all of it.
+      if l.secure { my_tell(l.c, zero_ended(l.plan.password), p.seq + 1) } else { my_tell(l.c, bytes_of([2]), p.seq + 1) }
+      continue
+    }
+    my_tell(l.c, with_public_key(more.slice(0, more.len()), xor_all(zero_ended(l.plan.password), nonce)), p.seq + 1)
+  }
+}
+fn xor_all(a: Bytes, with: Bytes): Bytes {
+  let out: Int[] = []
+  for i in 0..a.len() { out.push(a.at(i) ^ with.at(i % with.len())) }
+  return bytes_of(out)
+}
+/// Stands for RSA (OAEP with SHA-1), which the library does not have: a password that the server does not remember can not be
+/// shown to it on a line without TLS.
+fn with_public_key(pem: Bytes, secret: Bytes): Bytes throws ConnectError {
+  throw NoWay { stage: AtAuth, message: "the server wants the password encrypted with its RSA key, which this worker can not do yet; connect with TLS (`tls.mode: require`), or give the user the plugin mysql_native_password", class: "auth" }
+}
+
+// ── statements
+
+fn my_gone(l: MyLink, code: String): DbError {
+  link_broke(l.id)
+  return if code == "NO_ANSWER" { query_timeout("(mysql)", 0) } else { driver_error("mysql", None, "Driver error: `Connection to the server is closed.'") }
+}
+fn my_send(l: MyLink, body: Bytes) throws DbError { write_packet(l.c, body, 0) ?> { Ok(_) => {}, Err(e) => throw my_gone(l, e.code) } }
+fn my_next(l: MyLink, until: Int): Bytes throws DbError = read_packet(l.c, until) ?> { Ok(p) => p.body, Err(e) => throw my_gone(l, e.code) }
+fn my_refusal(body: Bytes): DbError {
+  const f = fault_of_packet(body)
+  return driver_error("mysql", "${f.code}", fault_text(f))
+}
+type MyDone = { affected: Int, insert_id: Int, more: Bool }
+fn my_done(l: MyLink, body: Bytes): MyDone {
+  let r = Reader { b: body, at: 1, over: false }
+  const affected = take_length(mut r).or(0)
+  const insert_id = take_length(mut r).or(0)
+  const status = take_little(mut r, 2)
+  Links.set(l.id, { good: true, in_transaction: status & STATUS_IN_TRANSACTION != 0 })
+  return { affected, insert_id, more: status & STATUS_MORE_RESULTS != 0 }
+}
+type MyColumn = { name: String, charset: Int, length: Int, kind: Int, flags: Int }
+fn my_column(body: Bytes): MyColumn {
+  let r = reader(body)
+  for _ in 0..4 { take_sized(mut r) }
+  const name = lossy(take_sized(mut r).or("".bytes()))
+  take_sized(mut r)
+  take_length(mut r)
+  return { name, charset: take_little(mut r, 2), length: take_little(mut r, 4), kind: take_int(mut r, 1), flags: take_little(mut r, 2) }
+}
+
+/// The first set of rows, when there is one, and what the server says of the last statement. `most` rows at most; the rest is
+/// read and left out.
+type MyAnswer = { columns: MyColumn[], rows: Json[][], done: MyDone, more: Bool }
+fn my_answer(l: MyLink, binary: Bool, most: Int, until: Int): MyAnswer throws DbError {
+  let columns: MyColumn[] = []
+  let rows: Json[][] = []
+  let more = false
+  let sets = 0
+  while true {
+    const head = my_next(l, until)
+    if head.len() == 0 { link_broke(l.id); throw driver_error("mysql", None, "Driver error: `Unexpected packet.'") }
+    if head.at(0) == 255 { throw my_refusal(head) }
+    if head.at(0) == 0 {
+      const done = my_done(l, head)
+      if !done.more { return { columns, rows, done, more } }
+      continue
+    }
+    if head.at(0) == 251 { link_broke(l.id); throw driver_error("mysql", None, "LOCAL INFILE is not allowed") }
+    sets += 1
+    let r = reader(head)
+    let own: MyColumn[] = []
+    for _ in 0..take_length(mut r).or(0) { own.push(my_column(my_next(l, until))) }
+    if l.old_ends { my_next(l, until) }
+    let done = MyDone { affected: 0, insert_id: 0, more: false }
+    while true {
+      const b = my_next(l, until)
+      if b.at(0) == 255 { throw my_refusal(b) }
+      if b.at(0) == 254 && b.len() < LARGEST_PACKET && (!l.old_ends || b.len() < 9) {
+        done = if l.old_ends { old_end(l, b) } else { my_done(l, b) }
+        break
+      }
+      if sets > 1 { continue }
+      if most >= 0 && rows.len() >= most { more = true } else { rows.push(if binary { my_row(b, own) } else { my_text_row(b, own) }) }
+    }
+    if sets == 1 { columns = own }
+    if !done.more { return { columns, rows, done, more } }
+  }
+}
+fn old_end(l: MyLink, b: Bytes): MyDone {
+  const status = b.at(3) | b.at(4) << 8
+  Links.set(l.id, { good: true, in_transaction: status & STATUS_IN_TRANSACTION != 0 })
+  return { affected: 0, insert_id: 0, more: status & STATUS_MORE_RESULTS != 0 }
+}
+/// A statement of this worker itself, without parameters.
+fn my_simple(l: MyLink, sql: String, until: Int = 0 - 1): MyAnswer throws DbError {
+  my_send(l, bytes_of([3]).concat(sql.bytes()))
+  return my_answer(l, false, 0 - 1, until)
+}
+/// One statement with its parameters. A prepared statement is always one.
+fn my_run(l: MyLink, sql: String, params: Json[], most: Int, until: Int): MyAnswer throws DbError {
+  my_send(l, bytes_of([22]).concat(sql.bytes()))
+  const said = my_next(l, until)
+  if said.len() > 0 && said.at(0) == 255 { throw my_refusal(said) }
+  let r = Reader { b: said, at: 1, over: false }
+  const id = take_little(mut r, 4)
+  const columns = take_little(mut r, 2)
+  const wants = take_little(mut r, 2)
+  for n in [wants, columns] {
+    for _ in 0..n { my_next(l, until) }
+    if n > 0 && l.old_ends { my_next(l, until) }
+  }
+  const close = bytes_of([25]).concat(little(id, 4))
+  if wants != params.len() {
+    my_send(l, close)
+    throw driver_error("mysql", None, "Driver error: `Statement takes ${wants} parameters but ${params.len()} was supplied.'")
+  }
+  my_send(l, execute_packet(id, params))
+  const out = my_answer(l, true, most, until) ?> { Ok(a) => a, Err(Failed { body }) => { if still_talks(l.id) { my_send(l, close) }; throw Failed { body } } }
+  my_send(l, close)
+  return out
+}
+
+fn execute_packet(id: Int, params: Json[]): Bytes {
+  const head = joined([bytes_of([23]), little(id, 4), bytes_of([0]), little(1, 4)])
+  if params.len() == 0 { return head }
+  let nulls: Int[] = []
+  for _ in 0..(params.len() + 7) / 8 { nulls.push(0) }
+  let types = "".bytes()
+  let values = "".bytes()
+  for i in 0..params.len() {
+    const p = params[i]
+    p ?> {
+      Null => { nulls[i / 8] = nulls[i / 8] | 1 << i % 8; types = types.concat(little(6, 2)) }
+      Bool(b) => { types = types.concat(little(8, 2)); values = values.concat(little(if b { 1 } else { 0 }, 8)) }
+      Int(n) => { types = types.concat(little(8, 2)); values = values.concat(little(n, 8)) }
+      Float(f) if is_short_number(p) => { types = types.concat(little(5, 2)); values = values.concat(little(bits_of(f), 8)) }
+      Text(s) => { types = types.concat(little(253, 2)); values = values.concat(sized(s.bytes())) }
+      _ => { types = types.concat(little(253, 2)); values = values.concat(sized(p.text().bytes())) }
+    }
+  }
+  return joined([head, bytes_of(nulls), bytes_of([1]), types, values])
+}
+/// A whole number that is too large for 64 bits goes as its digits.
+fn is_short_number(p: Json): Bool = p.text().contains(".") || p.text().lower().contains("e")
+/// The 64 bits of a float, as IEEE 754 has them.
+fn bits_of(x: Float): Int {
+  if x == 0.0 { return 0 }
+  const sign = if x < 0.0 { 1 << 63 } else { 0 }
+  const a = x.abs()
+  if !a.is_finite() { return sign | 2047 << 52 }
+  let e = int(a.log2().floor())
+  if a / 2.0.pow(float(e)) >= 2.0 { e += 1 }
+  if a / 2.0.pow(float(e)) < 1.0 { e -= 1 }
+  if e < 0 - 1022 { return sign | int(a / 2.0.pow(0.0 - 1022.0) * 2.0.pow(52.0)) }
+  return sign | e + 1023 << 52 | int((a / 2.0.pow(float(e)) - 1.0) * 2.0.pow(52.0))
+}
+
+// ── values
+
+const BINARY_CHARSET = 63
+const FLAG_UNSIGNED = 32
+const FLAG_ENUM = 256
+const FLAG_SET = 2048
+fn is_unsigned(c: MyColumn): Bool = c.flags & FLAG_UNSIGNED != 0
+
+/// The type as a caller would write it. Its length is not on the wire.
+fn my_type_name(c: MyColumn): String {
+  const binary = c.charset == BINARY_CHARSET
+  if c.flags & FLAG_ENUM != 0 { return "enum" }
+  if c.flags & FLAG_SET != 0 { return "set" }
+  const body = if binary { "blob" } else { "text" }
+  const name = c.kind ?> {
+    1 => "tinyint", 2 => "smallint", 9 => "mediumint", 3 => "int", 8 => "bigint", 4 => "float", 5 => "double", 0 | 246 => "decimal", 16 => "bit"
+    10 | 14 => "date", 11 | 19 => "time", 12 | 18 => "datetime", 7 | 17 => "timestamp", 13 => "year", 245 => "json", 247 => "enum", 248 => "set", 255 => "geometry", 6 => "null"
+    249 => "tiny${body}", 250 => "medium${body}", 251 => "long${body}", 252 => body
+    15 | 253 => if binary { "varbinary" } else { "varchar" }
+    254 => if binary { "binary" } else { "char" }
+    other => "mysql_type_${other}"
+  }
+  return if is_unsigned(c) && [1, 2, 9, 3, 8].contains(c.kind) { "${name} unsigned" } else { name }
+}
+fn my_row(b: Bytes, columns: MyColumn[]): Json[] {
+  const nulls = (columns.len() + 9) / 8
+  let r = Reader { b, at: 1 + nulls, over: false }
+  let out: Json[] = []
+  for i in 0..columns.len() {
+    const is_null = b.at(1 + (i + 2) / 8) >> (i + 2) % 8 & 1 == 1
+    out.push(if is_null { null } else { my_value(columns[i], mut r) })
+  }
+  return out
+}
+fn my_text_row(b: Bytes, columns: MyColumn[]): Json[] {
+  let r = reader(b)
+  let out: Json[] = []
+  for _ in columns { out.push(take_sized(mut r) ?> { Some(t) => lossy(t), None => null }) }
+  return out
+}
+/// A cell as its column says: the binary form alone does not tell `binary(4)` from a text, or a `date` from a `datetime`.
+fn my_value(c: MyColumn, mut r: Reader): Json {
+  const size = c.kind ?> { 1 => 1, 2 | 13 => 2, 3 | 9 => 4, 8 => 8, _ => 0 }
+  if size > 0 {
+    const n = take_little(mut r, size)
+    if c.kind == 8 && is_unsigned(c) { return unsigned_text(n) }
+    return if is_unsigned(c) { n } else { signed(n, size * 8) }
+  }
+  if c.kind == 4 { return real(take_little(mut r, 4), false) }
+  if c.kind == 5 { return real(take_little(mut r, 8), true) }
+  if [7, 10, 12, 14, 17, 18].contains(c.kind) { return my_date(mut r, c.kind == 10 || c.kind == 14) }
+  if c.kind == 11 || c.kind == 19 { return my_time(mut r) }
+  const raw = take_sized(mut r).or("".bytes())
+  if c.kind == 0 || c.kind == 246 { return lossy(raw) }
+  if c.kind == 245 { return json_or_text(raw) }
+  if c.kind == 16 { return my_bits(raw, c.length) }
+  if c.charset == BINARY_CHARSET && [15, 249, 250, 251, 252, 253, 254, 255].contains(c.kind) { return raw.base64() }
+  return raw.text() ?> { Some(s) => s, None => raw.base64() }
+}
+/// A number of 64 bits without a sign can be more than `Int` holds.
+fn unsigned_text(n: Int): String {
+  if n >= 0 { return "${n}" }
+  const half = (n >> 1) & 9223372036854775807
+  return "${half / 5}${half % 5 * 2 + (n & 1)}"
+}
+fn my_bits(raw: Bytes, length: Int): String {
+  const all = raw.list().map(x => int(x).text(2).pad_start(8, "0")).join("")
+  return all.slice(all.len() - length.clamp(min(1, all.len()), all.len()), all.len())
+}
+fn my_date(mut r: Reader, only_day: Bool): Json {
+  const size = take_int(mut r, 1)
+  const year = if size >= 4 { take_little(mut r, 2) } else { 0 }
+  const month = if size >= 4 { take_int(mut r, 1) } else { 0 }
+  const day = if size >= 4 { take_int(mut r, 1) } else { 0 }
+  const hour = if size >= 7 { take_int(mut r, 1) } else { 0 }
+  const minute = if size >= 7 { take_int(mut r, 1) } else { 0 }
+  const second = if size >= 7 { take_int(mut r, 1) } else { 0 }
+  const micros = if size >= 11 { take_little(mut r, 4) } else { 0 }
+  return date_json({ year, month, day, micros: ((hour * 60 + minute) * 60 + second) * 1000000 + micros }, only_day)
+}
+type MyMoment = { year: Int, month: Int, day: Int, micros: Int }
+fn date_json(m: MyMoment, only_day: Bool): Json {
+  const date = "${"${m.year}".pad_start(4, "0")}-${"${m.month}".pad_start(2, "0")}-${"${m.day}".pad_start(2, "0")}"
+  if only_day { return date }
+  // `0000-00-00` and its like are no dates.
+  const n = date.date()
+  if n == None { return "${date} ${clock_text(m.micros / 1000000 * 1000000)}" }
+  const rest = m.micros % 1000000
+  const fraction = if rest == 0 { "" } else if rest % 1000 == 0 { ".${"${rest / 1000}".pad_start(3, "0")}" } else { ".${"${rest}".pad_start(6, "0")}" }
+  return "${date}T${clock_text(m.micros - rest)}${fraction}Z"
+}
+/// A TIME is a span, up to 838:59:59 and with a sign.
+fn my_time(mut r: Reader): Json {
+  const size = take_int(mut r, 1)
+  if size == 0 { return "00:00:00" }
+  const negative = take_int(mut r, 1) == 1
+  const days = take_little(mut r, 4)
+  const hours = days * 24 + take_int(mut r, 1)
+  const minutes = hours * 60 + take_int(mut r, 1)
+  const seconds = minutes * 60 + take_int(mut r, 1)
+  const micros = seconds * 1000000 + if size >= 12 { take_little(mut r, 4) } else { 0 }
+  return "${if negative { "-" } else { "" }}${clock_text(micros)}"
+}
+
+fn my_hex(kind: Int, hex: String, flags: Int = 0, charset: Int = 45, length: Int = 0): Json {
+  let r = reader(hex.from_hex().or("".bytes()))
+  return my_value({ name: "x", charset, length, kind, flags }, mut r)
+}
+test "values of MySQL from their binary form" {
+  expect my_hex(3, "feffffff") == -2
+  expect my_hex(3, "feffffff", 32) == 4294967294
+  expect my_hex(8, "ffffffffffffffff", 32) == "18446744073709551615"
+  expect my_hex(10, "04e8070203") == "2024-02-03"
+  expect my_hex(10, "00") == "0000-00-00"
+  expect my_hex(12, "0be8070203040506a0860100") == "2024-02-03T04:05:06.100Z"
+  expect my_hex(12, "00") == "0000-00-00 00:00:00"
+  expect my_hex(11, "0801010000000203" + "04") == "-26:03:04"
+  expect my_hex(16, "0105", 32, 63, 3) == "101"
+  expect my_hex(254, "0200ff", 128, 63) == "AP8="
+  expect my_hex(245, "077b2261223a317d") == { a: 1 }
+  for x in [1.5, -0.1, 123456789.25, 1e300, 1e-300] { expect real(bits_of(x), true) == x }
+}
+
+/// What the last caller left on the connection goes: variables, temporary tables, locks.
+fn my_reset(l: MyLink, until: Int) throws DbError {
+  my_send(l, bytes_of([31]))
+  const said = my_next(l, until)
+  if said.at(0) == 255 { throw my_refusal(said) }
+}
+/// Says goodbye, which ends what the server still runs for it, and closes.
+fn my_discard(l: MyLink) {
+  Links.delete(l.id)
+  write_packet(l.c, bytes_of([1]), 0) ?> { Ok(_) => {}, Err(_) => {} }
+  l.c.close()
+}

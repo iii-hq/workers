@@ -1,0 +1,66 @@
+// A chat from its start to its end, over the files it is kept in.
+fn person(text: String): AgentMessage = User { content: [Text { text }], timestamp: 5 }
+fn forget_all(session: String) { forget(session) }
+
+test "a chat, its branches and its pages" {
+  const s = create({ title: "Plan" }).session_id
+  const one = append({ session_id: s, message: person("fix the login page"), entry_id: "e_1" })
+  expect append({ session_id: s, message: person("again"), entry_id: "e_1" }).timestamp == one.timestamp
+  const two = append({ session_id: s, message: person("second"), origin: with_field("turn_id", "t") })
+  expect two.parent_id == Some(Some("e_1"))
+  const many = append_many({ session_id: s, messages: [person("third"), person("fourth")] })
+  expect update_message({ session_id: s, entry_id: "e_1", content: [Text { text: "new" }], expected_revision: 4 }) == { updated: false, revision: 0 }
+  expect update_message({ session_id: s, entry_id: "e_1", content: [Text { text: "the login page is broken" }] }) == { updated: true, revision: 1 }
+  // As after a restart: everything comes from the log.
+  forget_all(s)
+  expect get({ session_id: s }).map(g => g.meta.message_count) == Some(4)
+  const first = messages({ session_id: s, limit: 3 })
+  expect first.messages.map(m => m.entry_id).first() == Some("e_1")
+  const rest = messages({ session_id: s, limit: 3, cursor: first.next_cursor })
+  expect rest.messages.map(m => m.entry_id) == [many.last_entry_id]
+  expect rest.next_cursor == None
+  const tail = messages_tail({ session_id: s, limit: 2 })
+  expect tail.has_more && tail.messages.len() == 2
+  expect messages_range({ session_id: s, from_entry_id: "e_1", to_entry_id: two.entry_id }).messages.len() == 2
+  const copy = fork({ session_id: s, entry_id: two.entry_id })
+  expect messages({ session_id: copy.session_id }).messages.len() == 2
+  const found = search({ query: "logn broken" }).results
+  expect found.len() == 2
+  expect found[0].matched_in == InContent
+  expect list({ include_totals: true, limit: 0 }).totals.map(t => t.count) == Some(2)
+  expect list({ limit: 1 }).next_cursor.is_some()
+  expect delete({ session_id: s }).deleted
+  expect get({ session_id: s }) == None
+}
+test "files of a chat" {
+  const s = create({}).session_id
+  const a = put_attachment({ session_id: s, name: "a.txt", mime: "text/plain", data: "hällo".bytes().base64() }).attachment
+  expect put_attachment({ session_id: s, name: "a.txt", mime: "", data: "" }).attachment.name == "a-2.txt"
+  const read = read_attachment({ attachment_id: a.attachment_id, offset: 1, max_chars: 2 })
+  expect read.then(r => r.text.or(None)) == Some("äl")
+  expect read.then(r => r.total_chars.or(None)) == Some(5)
+  const up = upload_start({ session_id: s, name: "b.bin", mime: "", size: 6, client_key: "k" })
+  expect upload_chunk({ session_id: s, upload_id: up.upload_id, offset: 0, data: "abc".bytes().base64() }).received == 3
+  expect upload_start({ session_id: s, name: "b.bin", mime: "", size: 6, client_key: "k" }).received == 3
+  upload_finish({ session_id: s, upload_id: up.upload_id }) ?> { Ok(_) => { expect false }, Err(e) => { expect e.message.starts_with("session/upload_incomplete: ") } }
+  upload_chunk({ session_id: s, upload_id: up.upload_id, offset: 3, data: "def".bytes().base64() })
+  const b = upload_finish({ session_id: s, upload_id: up.upload_id }).attachment
+  expect get_attachment({ session_id: s, attachment_id: b.attachment_id }).then(g => g.data.or(None)) == Some("abcdef".bytes().base64())
+  append({ session_id: s, message: User { content: [file_block(b)], timestamp: 1 } })
+  delete_attachment({ session_id: s, attachment_id: b.attachment_id }) ?> { Ok(_) => { expect false }, Err(e) => { expect e.message.starts_with("session/attachment_in_use: ") } }
+  expect attachment_search({ query: "a", context: MentionContext { session_id: s, working_dir: None } }).items.map(i => i.label) == ["a-2.txt", "a.txt"]
+}
+test "a log as the Rust worker writes it" {
+  const lines = [
+    "{\"type\":\"meta\",\"meta\":{\"session_id\":\"s_r\",\"title\":\"T\",\"description\":\"\",\"status\":\"idle\",\"created_at\":1,\"updated_at\":2,\"message_count\":1}}",
+    "{\"type\":\"entry\",\"entry\":{\"kind\":\"message\",\"id\":\"e_1\",\"parent_id\":null,\"timestamp\":3,\"revision\":0,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}],\"timestamp\":3}}}",
+    "{\"type\":\"entry\",\"entry\":{\"kind\":\"custom\",\"id\":\"e_2\",\"parent_id\":\"e_1\",\"timestamp\":4,\"custom_type\":\"compaction\",\"data\":{\"n\":1}}}",
+    "{\"type\":\"leaf\",\"entry_id\":\"e_2\"}", "{\"type\":\"entry\",\"entry\":{\"kind\":\"mess",
+  ]
+  log_file("s_r").write(lines.join("\n").bytes())
+  const page = messages({ session_id: "s_r", include_custom: true }).messages
+  expect page.map(m => m.entry_id) == ["e_1", "e_2"]
+  append({ session_id: "s_r", message: person("more"), entry_id: "e_3" })
+  forget_all("s_r")
+  expect messages({ session_id: "s_r" }).messages.map(m => m.entry_id) == ["e_1", "e_3"]
+}

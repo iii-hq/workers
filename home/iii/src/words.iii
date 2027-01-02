@@ -1,0 +1,68 @@
+// Words that others wrote, in the sentences of this worker: on one line, without what cannot be seen, and not too long.
+
+/// `text` on one line, without what cannot be seen, and of up to `most` characters: what is longer ends in "…".
+fn line(text: String, most: Int): String {
+  const one = seen(text).replace_match(r"[\x00-\x20\x7f-\xa0\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]+", " ").trim()
+  if one.char_count() <= most { return one }
+  return one.chars().take(max(most - 1, 0)).join("").trim_end() + "…"
+}
+/// A `line` for between two `"`: it has none of its own, so it ends where it says it does.
+fn unquoted(text: String, most: Int): String = line(text, most).replace("\"", "’")
+fn has_controls(text: String): Bool = text.matches(r"[\x00-\x1f\x7f-\x{9f}]")
+
+/// Without the characters that show nothing. The ones that join the letters of some scripts, and the parts of an emoji, stay
+/// where they do.
+fn seen(text: String): String {
+  if !shows_nothing(text) { return text }
+  let out: String[] = []
+  const letters = text.chars()
+  for e in letters.indexed() {
+    const value = e.value
+    const before = out.last().or("")
+    const after = letters.get(e.index + 1).or("")
+    const stays = if value == "\u{200c}" || value == "\u{200d}" {
+      (joins(before) || chooses_a_shape(before)) && joins(after)
+    } else if chooses_a_shape(value) { before != "" && !shows_nothing(before) } else { !shows_nothing(value) }
+    if stays { out.push(value) }
+  }
+  return out.join("")
+}
+fn joins(letter: String): Bool = letter != "" && letter.code() > 127 && !shows_nothing(letter)
+/// Says which of its shapes the letter before it takes.
+fn chooses_a_shape(letter: String): Bool = letter.matches(r"[\x{fe00}-\x{fe0f}\x{180b}-\x{180d}\x{180f}]")
+/// Unicode's `Default_Ignorable_Code_Point`, and the marks around an annotation: marks of direction, spaces without width, tags.
+fn shows_nothing(letter: String): Bool = letter.matches(r"[\xad\x{34f}\x{61c}\x{115f}\x{1160}\x{17b4}\x{17b5}\x{180b}-\x{180f}\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2060}-\x{206f}\x{3164}\x{fe00}-\x{fe0f}\x{feff}\x{ffa0}\x{fff0}-\x{fffb}\x{1bca0}-\x{1bca3}\x{1d173}-\x{1d17a}\x{e0000}-\x{e0fff}]")
+
+/// How long ago something was, in the words of a sentence.
+fn ago(ms: Int): String {
+  const minutes = ms / 60000
+  if minutes == 0 { return "just now" }
+  if minutes < 60 { return "${count_of(minutes, "minute")} ago" }
+  if minutes < 1440 { return "${count_of(minutes / 60, "hour")} ago" }
+  return "${count_of(minutes / 1440, "day")} ago"
+}
+fn count_of(n: Int, what: String): String = if n == 1 { "1 ${what}" } else { "${n} ${what}s" }
+/// `"a", "b" and "c"`, for a sentence. "none" for an empty list.
+fn quoted(names: String[]): String = joined(names.map(n => "\"${n}\""))
+/// `a, b and c`.
+fn joined(words: String[]): String {
+  if words.is_empty() { return "none" }
+  if words.len() == 1 { return words[0] }
+  return "${words.take(words.len() - 1).join(", ")} and ${words[words.len() - 1]}"
+}
+fn capital(text: String): String {
+  const letters = text.chars()
+  return letters.take(1).map(l => l.upper()).concat(letters.skip(1)).join("")
+}
+
+test "a line has nothing that cannot be seen" {
+  expect line("  a\n\tb\u{202e}c\u{200b} ", 20) == "a bc"
+  expect line("abcdef gh", 8) == "abcdef…"
+  expect line("👩\u{200d}💻 ❤\u{fe0f}", 20) == "👩\u{200d}💻 ❤\u{fe0f}"
+  expect line("\u{fe0f}a\u{200d}b", 20) == "ab"
+  expect unquoted("say \"hi\"", 20) == "say ’hi’"
+}
+test "sentences" {
+  expect ago(59999) == "just now" && ago(60000) == "1 minute ago" && ago(7200000) == "2 hours ago" && ago(90000000) == "1 day ago"
+  expect joined([]) == "none" && joined(["a"]) == "a" && quoted(["a", "b", "c"]) == "\"a\", \"b\" and \"c\""
+}

@@ -1,0 +1,181 @@
+// Calls that do not need each other, in one request. Each is answered in its place, and one that fails hides no other.
+
+const MOST_CALLS = 64
+const USUAL_CALLS = 12
+const USUAL_TIMEOUT = 10000
+const USUAL_BYTES = 16384
+
+type BatchCall = {
+  /// Echoed on the result; defaults to the call's position (`"0"`, `"1"`, …).
+  id: String?,
+  /// Function id to call.
+  function: String,
+  payload: Json?,
+  /// Namespace of the target function (default: this worker's; say `default` for the engine's).
+  namespace: String?,
+  /// Budget for this call alone.
+  timeout_ms: U64?,
+}
+type Placed = { index: Int, value: BatchCall }
+enum BatchResult by "status" {
+  Answered "ok" {
+    id: String,
+    function: String,
+    result: Json,
+    /// Size of the full result (chars of its string or serialized form).
+    chars: Int,
+    /// Set when `result` is a cut of the JSON text, not the value; the cut ends in `… [truncated: N chars in all; call <function> directly for the whole result]`.
+    truncated: Bool?,
+  }
+  Wrong "error" { id: String, function: String, code: String, message: String }
+}
+type Batch = { calls: BatchCall[], timeout: Int, most_bytes: Int, fs_scope: Json? }
+type BatchAnswer = {
+  /// True when every call answered `ok`.
+  ok: Bool,
+  /// Calls that answered with a result.
+  completed: Int,
+  /// Calls that answered with an error, including `SKIPPED`.
+  failed: Int,
+  results: BatchResult[],
+  warnings: String[]?,
+}
+
+/// Run several INDEPENDENT calls in one request and get every answer in place: { calls: [{ id?, function, payload?, namespace?, timeout_ms? }], concurrency?, stop_on_error?, timeout_ms? (default 10000 per call), max_entry_bytes? (default 16384), max_calls? (default 12; more only warns) } → { ok, completed, failed, results: [{ id, function, status: "ok", result, chars, truncated? } | { id, function, status: "error", code, message }], warnings }. A result over max_entry_bytes comes back as the first bytes of its JSON text ending in "… [truncated: N chars in all; call <function> directly for the whole result]", with truncated: true: it is not the whole result. Nothing is threaded between calls; for that use fp::pipe. A batch is not a pipe step and a pipe is not a batch call: fp::batch and fp::pipe cannot be calls, and the same refusals as pipe steps apply. While the approval gate runs, a call naming another namespace is refused; call it directly with namespace. ok is true only when every call answered; completed and failed count the outcomes. A refusal lists every problem in the request.
+export fn batch(
+  /// Independent calls; results come back in this order.
+  calls: BatchCall[],
+  /// How many run at once (default: all).
+  concurrency: U32?,
+  /// Run in order and stop after the first error (default false: every call runs and reports).
+  stop_on_error: Bool?,
+  /// Per-call budget when a call sets none (default 10000).
+  timeout_ms: U64?,
+  /// Largest serialized result kept per entry (default 16384); a bigger one is cut to the first bytes of its JSON text, ending in `… [truncated: N chars in all; call <function> directly for the whole result]`, all within this many bytes, and marked `truncated`.
+  max_entry_bytes: U64?,
+  /// Calls per request before a warning (default 12).
+  max_calls: U32?,
+  /// Stamped by the harness, which overwrites or takes away what a model writes here.
+  fs_scope: Json?,
+  ..
+): BatchAnswer misread (why) => Unreadable { why } {
+  const b = Batch { calls, timeout: int(timeout_ms.or(USUAL_TIMEOUT)), most_bytes: int(max_entry_bytes.or(USUAL_BYTES)), fs_scope: present(fs_scope) }
+  admit_batch(b)
+  const results = if stop_on_error.or(false) { until_wrong(b) } else { side_by_side(b, concurrency.map(n => max(int(n), 1)).or(max(calls.len(), 1))) }
+  const completed = results.count(r => is_answered(r))
+  const limit = int(max_calls.or(USUAL_CALLS))
+  const warnings = if calls.len() > limit { Some(["${calls.len()} calls at once (limit ${limit}): too many calls in one batch may make the response too large to deliver — split the batch or lower max_entry_bytes"]) } else { None }
+  return { ok: completed == results.len(), completed, failed: results.len() - completed, results, warnings }
+}
+fn is_answered(r: BatchResult): Bool = r ?> { Wrong { code } => false, _ => true }
+
+// ── may it run
+
+fn forbidden_call(id: String): String? = if id == "fp::batch" || id == "fp::pipe" { Some("batches do not nest, and a pipe is not a batch call — call it directly") } else { forbidden_step(id, false) }
+fn batch_problems(b: Batch, gated: Bool): String[] {
+  let all: String[] = []
+  if b.calls.is_empty() || b.calls.len() > MOST_CALLS { all.push("a batch takes 1..=${MOST_CALLS} calls") }
+  for c in b.calls.indexed() {
+    const id = c.value.function
+    const name = "call ${c.index + 1} (${id})"
+    for why in reasons(forbidden_call(id), id, c.value.namespace, "fp::batch", gated) { all.push("${name}: ${why}") }
+    if is_scoped(id) && b.fs_scope == None { all.push("${name}: filesystem-scoped calls (shell::*/coder::*) run only under a harness-stamped filesystem scope, and this request carries none — call the function directly") }
+  }
+  return all
+}
+/// As for a pipe, but here an unknown gate refuses whatever would pass without one.
+fn admit_batch(b: Batch) throws Failed {
+  const open = batch_problems(b, false)
+  const closed = batch_problems(b, true)
+  if closed.is_empty() { return }
+  const asks = open.is_empty() || b.calls.any(c => needs_gate(c.function, c.namespace))
+  const gated = asks && (is_gate_running() ?> { Ok(g) => g, Err(_) => true })
+  refuse("batch", if gated { closed } else { open })
+}
+
+// ── the run
+
+fn placed_calls(b: Batch): Placed[] = b.calls.indexed().map(c => Placed { index: c.index, value: c.value })
+fn id_of(c: Placed): String = c.value.id.or("${c.index}")
+fn until_wrong(b: Batch): BatchResult[] execution { in_order } {
+  let out: BatchResult[] = []
+  let stopped = false
+  for c in placed_calls(b) {
+    const r = if stopped { wrong(c, "SKIPPED", "not run: an earlier call failed and stop_on_error is set") } else { one(b, c) }
+    stopped = stopped || !is_answered(r)
+    out.push(r)
+  }
+  return out
+}
+/// So many lanes at once, and the calls dealt out to them.
+fn side_by_side(b: Batch, lanes: Int): BatchResult[] {
+  const all = placed_calls(b)
+  const done = (0..min(lanes, all.len())).at_once(l => lane(b, all.filter(c => c.index % lanes == l)))
+  return done.flat_map(l => l).sorted_by(r => r.index).map(r => r.result)
+}
+fn lane(b: Batch, calls: Placed[]): { index: Int, result: BatchResult }[] execution { in_order } {
+  let out: { index: Int, result: BatchResult }[] = []
+  for c in calls { out.push({ index: c.index, result: one(b, c) }) }
+  return out
+}
+fn wrong(c: Placed, code: String, message: String): BatchResult = Wrong { id: id_of(c), function: c.value.function, code, message }
+fn one(b: Batch, c: Placed): BatchResult execution { in_order } {
+  const args = scoped_args(c.value.function, present(c.value.payload).or({}), b.fs_scope) ?> { Ok(a) => a, Err(e) => { return wrong(c, "INVALID_ARGS", words_of(e)) } }
+  // Transforms run here whatever the namespace, but not a guard: only a pipe has something to stop.
+  const here = inline(c.value.function, args) ?> { Ok(v) => v, Err(e) => { return wrong(c, "INVALID_ARGS", words_of(e)) } }
+  const value = here ?> {
+    Some(v) => v
+    None => {
+      const closed = gate_refusals(c.value.function, c.value.namespace, "fp::batch")
+      if !closed.is_empty() && (is_gate_running() ?> { Ok(g) => g, Err(_) => true }) { return wrong(c, "FORBIDDEN", closed.join("; ")) }
+      ask(c.value.function, args, c.value.namespace, c.value.timeout_ms.map(t => int(t)).or(b.timeout)) ?> { Came { value } => value, Lost { code, why } => { return lost(c, code, why) } }
+    }
+  }
+  const kept = cut_to(value, b.most_bytes, c.value.function)
+  return Answered { id: id_of(c), function: c.value.function, result: kept.or(value), chars: size_of(value), truncated: kept.map(_ => true) }
+}
+fn lost(c: Placed, code: String, why: String): BatchResult = code ?> {
+  "TIMEOUT" => wrong(c, code, in_words(code, why))
+  "engine_lost" | "not_connected" => wrong(c, "NOT_CONNECTED", in_words(code, why))
+  _ => wrong(c, code, why)
+}
+/// The start of a result that is too large, with a note at its end that says so. None for one that fits. The note counts too,
+/// so a limit shorter than the note leaves only the start of it.
+fn cut_to(value: Json, most: Int, id: String): Json? {
+  const text = text_of(value)
+  if text.len() <= most { return None }
+  const note = "… [truncated: ${value_chars(value)} chars in all; call ${id} directly for the whole result]"
+  const kept = head(head(without_keys(text, stream_keys(value)), most), max(most - note.len(), 0))
+  return Some(head("${kept}${note}", most))
+}
+fn value_chars(value: Json): Int = size_of(value)
+/// At most so many bytes, and no half letter.
+fn head(text: String, most: Int): String {
+  if text.len() <= most { return text }
+  let n = most
+  while n > 0 && is_inside_letter(text, n) { n -= 1 }
+  return text.slice(0, n)
+}
+fn is_inside_letter(text: String, at: Int): Bool = text.bytes().at(at) / 64 == 2
+
+test "each call is answered in its place" {
+  const r = batch([{ function: "fp::take", payload: Some({ value: "hello", n: 2 }) }, { id: Some("b"), function: "fp::take", payload: Some({ value: 5, n: 2 }) }, { function: "fp::size", payload: Some({ value: [1] }) }], stop_on_error: Some(true))
+  expect !r.ok && r.completed == 1 && r.failed == 2
+  const j: Json = r.results
+  expect j.at(0) == Some({ status: "ok", id: "0", function: "fp::take", result: "he", chars: 2 })
+  expect j.at(1).then(x => x.get("code")) == Some("INVALID_ARGS")
+  expect j.at(2).then(x => x.get("code")) == Some("SKIPPED")
+  const all = batch([{ function: "fp::take", payload: Some({ value: 5, n: 2 }) }, { function: "fp::size", payload: Some({ value: [1] }) }], concurrency: Some(1), max_calls: Some(1))
+  expect all.completed == 1 && all.warnings.or([]).len() == 1
+}
+test "no batch in a batch, and none that is empty" {
+  expect batch([]) throws Failed
+  expect batch([{ function: "fp::pipe" }]) throws Failed
+  expect batch([{ function: "shell::exec" }]) throws Failed
+}
+test "a large result is cut, and says so" {
+  const big = cut_to("é".repeat(200), 120, "x::y").then(j => j.string()).or("")
+  expect big.len() <= 120 && big.starts_with("é") && big.ends_with("… [truncated: 200 chars in all; call x::y directly for the whole result]")
+  expect cut_to("é".repeat(200), 4, "x::y") == Some("… ")
+  expect cut_to([1, 2], 5, "x::y") == None
+}

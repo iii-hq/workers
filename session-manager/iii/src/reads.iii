@@ -1,0 +1,322 @@
+// Reading a transcript. A path is the parents of an entry up to the first one; it is walked in the index, and only the
+// entries of the page that is answered are read.
+
+/// How many times a page is chosen anew when a delete takes entries away while it is read.
+const PAGE_TRIES = 3
+
+/// The entries from the first one down to this leaf.
+fn active_path(all: Map<String, Summary>, leaf: String): Summary[] throws SessionError {
+  let path: Summary[] = []
+  let seen: Set<String> = set()
+  let next: String? = Some(leaf)
+  while true {
+    const id = next ?> { Some(id) => id, None => { break } }
+    const s = all.get(id) ?> { Some(s) => s, None => throw Storage { why: "path references missing entry ${id}" } }
+    if seen.has(id) { throw Storage { why: "parent chain contains a cycle at entry ${id}" } }
+    seen.add(id)
+    path.push(s)
+    next = s.parent_id
+  }
+  return path.reverse()
+}
+fn base64_text(raw: String): String? {
+  if raw.len() % 4 != 0 || !raw.matches(r"^[A-Za-z0-9+/]*={0,2}$") { return None }
+  return raw.from_base64()?.text()
+}
+fn cursor_of(j: Json): String = j.text().bytes().base64()
+type EntryCursor = { id: String, .. }
+fn cursor_text(raw: String): String throws SessionError = base64_text(raw) ?> { Some(t) => t, None => throw InvalidCursor { why: "cursor is not valid base64" } }
+fn cursor_entry(raw: String): String throws SessionError = json_in(cursor_text(raw)).then(j => j.read<EntryCursor>()) ?> {
+  Some(c) => c.id
+  None => throw InvalidCursor { why: "cursor payload is malformed" }
+}
+/// The entries of a page; None when one of them is gone since the page was chosen.
+fn read_page(session: String, page: Summary[]): SessionEntry[]? throws SessionError {
+  const entries = get_entries(session, page.map(s => s.id))
+  return if entries.len() == page.len() { Some(entries) } else { None }
+}
+
+/// Where `session::messages` starts reading: exactly one key.
+enum PathStart by fields {
+  /// The latest entry on the path whose `custom_type` is this (e.g. the harness's `compaction` record).
+  Latest { latest_custom_type: String }
+  /// The first entry on the path whose `custom_type` is this.
+  First { first_custom_type: String }
+  /// This entry.
+  Entry { entry_id: String }
+}
+/// How much of each message `session::messages` returns.
+enum ContentProjection { Whole_ "full", UsageOnly "usage" }
+/// One item of the active path: exactly one of `message` / `custom`.
+type MessageItem = {
+  entry_id: String,
+  message: Message?,
+  custom: CustomPayload?,
+  /// The entry's writer-supplied origin (turn correlation plus hook annotations, e.g. which memory bank and facts fed the generate). Absent on custom entries and on entries written without one.
+  origin: Map<String, Json>?,
+}
+type MessagesPage = {
+  messages: MessageItem[],
+  /// Present when more pages remain.
+  next_cursor: String?,
+  /// With `start_at`, on the page it applied to: how many entries of the requested path (of every kind, before any filter) precede the start; 0 when the read starts at the root. Absent otherwise.
+  start_offset: Int?,
+}
+type MessagesAsk = {
+  session_id: String, limit: Whole?, cursor: String?, after_entry_id: String?, roles: Role[]?, from_entry_id: String?,
+  include_custom: Bool, custom_types: String[]?, images: Bool, usage_only: Bool, start_at: PathStart?,
+}
+
+/// Load the active path as messages with entry ids, oldest first; pagination and role filtering.
+export fn messages(
+  session_id: String,
+  /// Page size. Default 50, clamped to the configured maximum.
+  limit: Whole?,
+  /// Opaque pagination cursor from a previous response.
+  cursor: String?,
+  /// Return only entries strictly after this entry id on the requested path (incremental fetch from a known watermark). Errors `session/invalid_cursor` when the entry is not on the path — e.g. after a fork moved the active leaf — so callers fall back to a full load. Ignored when `cursor` is set.
+  after_entry_id: String?,
+  /// Only messages with these roles. Setting this also excludes `kind: "custom"` entries (it is an explicit narrowing to roles).
+  roles: Role[]?,
+  /// Treat this entry as the leaf: return its parent chain, root -> entry, oldest first (branch view).
+  from_entry_id: String?,
+  /// Interleave `kind: "custom"` entries at their path position. Default false.
+  include_custom: Bool?,
+  /// With `include_custom`, only the custom entries of these `custom_type`s (e.g. a usage reader skipping compaction summaries). Absent keeps every type.
+  custom_types: String[]?,
+  /// Default true. When false, `image` blocks that carry an `attachment_id` come back with `data: ""`; the reader fetches the bytes on demand with `session::get-attachment`. Images without a stored original are returned inline regardless. Lets a UI open a long, picture-heavy transcript without pulling every image first; model-bound readers keep the default.
+  include_image_data: Bool?,
+  /// Default `"full"`. `"usage"` returns each message without the content a usage reader never looks at: assistant content keeps only its `function_call` blocks (with `arguments: null`); user, function result and custom-role content is empty and their `details` null; `origin` is left out. Role, usage, model/provider, stop reason, timestamps, `is_error` and `function_id` stay, so every message still parses as an `AgentMessage`. `kind: "custom"` entries (`include_custom`) come back as stored.
+  content: ContentProjection?,
+  /// Start the first page at an entry of the requested path instead of its root (inclusive; entries the other filters drop are skipped). Found by walking the path's entry index, with no entry body read, so a reader that needs only the path since its latest compaction record never pages the history before it. `latest_custom_type` / `first_custom_type` with no such entry on the path, and an `entry_id` not on it, start at the root (never an error: the caller tells by the first entry's id). Ignored when `cursor` or `after_entry_id` is set. A session-manager that predates it ignores it and reads from the root: the response's `start_offset` tells the two apart.
+  start_at: PathStart?,
+  ..
+): MessagesPage metadata { trace_hidden: true } throws SessionError {
+  must_meta(session_id)
+  const ask = MessagesAsk {
+    session_id, limit, cursor, after_entry_id, roles, from_entry_id, include_custom: include_custom.or(false), custom_types,
+    images: include_image_data.or(true), usage_only: content == Some(UsageOnly), start_at: if cursor == None && after_entry_id == None { start_at } else { None },
+  }
+  for i in 0..PAGE_TRIES {
+    const page = messages_try(ask)
+    page ?> { Some(p) => { return p }, None => {} }
+  }
+  throw raced(session_id)
+}
+fn messages_try(ask: MessagesAsk): MessagesPage? throws SessionError {
+  const all = summaries(ask.session_id).key_by(s => s.id)
+  const end_of_path = ask.from_entry_id ?> {
+    Some(from) => {
+      if !all.has(from) { throw missing_entry(from, ask.session_id) }
+      return_leaf(Some(from))
+    }
+    None => active_leaf(ask.session_id)
+  }
+  const leaf = end_of_path ?> { Some(l) => l, None => { return Some({ messages: [], next_cursor: None, start_offset: ask.start_at.map(s => 0) }) } }
+  const path = active_path(all, leaf)
+  const offset = ask.start_at.map(s => path_start(path, s))
+  const shown = path.indexed().filter(p => p.value.role ?> {
+    Some(role) => ask.roles.map(rs => rs.contains(role)).or(true)
+    // Roles narrow to messages, so they leave the others out too.
+    None => ask.include_custom && ask.roles == None && ask.custom_types.map(ts => ts.contains(p.value.custom_type.or(""))).or(true)
+  })
+  const start = ask.cursor ?> {
+    Some(raw) => after_entry(shown.map(p => p.value), cursor_entry(raw), "cursor entry")
+    None => ask.after_entry_id ?> {
+      Some(id) => after_entry(shown.map(p => p.value), id, "after_entry_id")
+      None => shown.count(p => p.index < offset.or(0))
+    }
+  }
+  const end = min(shown.len(), start + page_limit(ask.limit))
+  const read = read_page(ask.session_id, shown.slice(start, end).map(p => p.value))
+  const page = read ?> { Some(p) => p, None => { return None } }
+  return Some({
+    messages: page.map(e => message_item(e, ask)),
+    next_cursor: if end < shown.len() { page.last().map(e => cursor_of({ id: e.id })) } else { None },
+    start_offset: offset,
+  })
+}
+fn after_entry(shown: Summary[], id: String, what: String): Int throws SessionError =
+  return_place(shown.find_index(s => s.id == id), "${what} ${id} is not on the requested path")
+fn return_leaf(id: String?): String? = id
+/// A type that is not on the path, and an entry that is not, start at the first entry: whoever looks for one sees that by the first id.
+fn path_start(path: Summary[], start: PathStart): Int = start ?> {
+  Latest { latest_custom_type } => path.indexed().filter(p => p.value.custom_type == Some(latest_custom_type)).last().map(p => p.index).or(0)
+  First { first_custom_type } => path.find_index(s => s.custom_type == Some(first_custom_type)).or(0)
+  Entry { entry_id } => path.find_index(s => s.id == entry_id).or(0)
+}
+fn message_item(e: SessionEntry, ask: MessagesAsk): MessageItem = e.message ?> {
+  Some(m) => MessageItem {
+    entry_id: e.id, message: Some(if ask.usage_only { usage_of(m) } else if ask.images { m } else { without_image_data(m) }),
+    custom: None, origin: if ask.usage_only { None } else { e.origin },
+  }
+  None => MessageItem { entry_id: e.id, message: None, custom: Some(payload_of(e)), origin: None }
+}
+fn without_image_data(m: Message): Message = { ..m, content: without_images(m.content) }
+/// Only what a reader of usage looks at.
+fn usage_of(m: Message): Message = m.role ?> {
+  Assistant => { ..m, content: m.content.flat_map(b => b ?> {
+    FunctionCall { id, function_id } => [FunctionCall { id, function_id, arguments: Some(None) }]
+    _ => []
+  }) }
+  User => { ..m, content: [] }
+  FunctionResult => { ..m, content: [], details: Some(None) }
+  Custom => { ..m, content: [], details: None }
+}
+
+/// Read a single entry by id (null when unknown).
+export fn get_message as "get-message"(
+  session_id: String,
+  entry_id: String,
+  /// Default true. When false, `image` blocks that carry an `attachment_id` come back with `data: ""` (same rule as `session::messages`).
+  include_image_data: Bool?,
+  ..
+): { entry: SessionEntry }? metadata { trace_hidden: true } throws SessionError {
+  const found = get_entry(session_id, entry_id)
+  return found.map(e => { entry: if include_image_data.or(true) { e } else { { ..e, message: e.message.map(m => without_image_data(m)) } } })
+}
+
+/// One item of a page for a screen: exactly one of `message` / `custom`. Same fields as `session::messages` items plus `elided`.
+type TailItem = {
+  entry_id: String,
+  message: Message?,
+  custom: CustomPayload?,
+  /// The entry's writer-supplied origin, as on `session::messages`.
+  origin: Map<String, Json>?,
+  /// Present and true when this entry sits inside a collapsed activity run and the heavy parts of its message were left out: `function_call` blocks keep `id` + `function_id` but carry `arguments: {}` (an `agent_call` wrapper call keeps its string `function` + `description` label and drops `payload`), `function_result` messages keep `function_call_id` + `is_error` with `content: []` and `details: null`, thinking is dropped, text is kept. `session::messages-range` returns the whole entry.
+  elided: Bool?,
+}
+fn tail_item(e: SessionEntry, elide: Bool, images: Bool): TailItem = e.message ?> {
+  Some(m) => {
+    const lean = if elide { elided(m) } else { m }
+    return TailItem { entry_id: e.id, message: Some(if images { lean } else { without_image_data(lean) }), custom: None, origin: e.origin, elided: if elide { Some(true) } else { None } }
+  }
+  None => TailItem { entry_id: e.id, message: None, custom: Some(payload_of(e)), origin: None, elided: None }
+}
+
+type TailPage = {
+  /// Oldest first, like `session::messages`.
+  messages: TailItem[],
+  /// True when older blocks exist before this page.
+  has_more: Bool,
+  /// The first entry of this page: pass it as `before_entry_id` to fetch the page before. Absent on an empty page.
+  oldest_entry_id: String?,
+}
+/// Newest page of the active path, walking backwards in block-aligned pages (a run of function calls never splits) with activity runs collapsed to placeholders; the reader a chat UI opens a session with.
+export fn messages_tail as "messages-tail"(
+  session_id: String,
+  /// Page size in *blocks* (an entry, or one whole activity run), not entries: a page is "N conversational steps", and a run of 300 calls counts once. Default 50, clamped to the configured maximum.
+  limit: Whole?,
+  /// Exclusive upper bound: return the page ending just before the block that contains this entry (the oldest entry the caller already has). Omitted = the newest page. `session/invalid_cursor` when the entry is not on the active path (e.g. after a fork moved the leaf), so callers reload from the top.
+  before_entry_id: String?,
+  /// Extend the page backwards until the block containing this entry is included, ignoring `limit` (deep links: "go to message"). No-op when the entry is already within the page or newer than it. `session/invalid_cursor` when not on the active path.
+  until_entry_id: String?,
+  /// Interleave `kind: "custom"` entries at their path position. Default TRUE here (unlike `session::messages`): a transcript reader wants compaction markers and observer notification records in place.
+  include_custom: Bool?,
+  /// Default true. When false, `image` blocks that carry an `attachment_id` come back with `data: ""` (as `session::messages`).
+  include_image_data: Bool?,
+  ..
+): TailPage metadata { trace_hidden: true } throws SessionError {
+  must_meta(session_id)
+  for i in 0..PAGE_TRIES {
+    const all = summaries(session_id).key_by(s => s.id)
+    const end_of_path = active_leaf(session_id)
+    const leaf = end_of_path ?> { Some(l) => l, None => { return { messages: [], has_more: false, oldest_entry_id: None } } }
+    const path = active_path(all, leaf).filter(s => include_custom.or(true) || s.role.is_some())
+    const blocks = blocks_of(path.map(s => s.run_member))
+    const end = before_entry_id ?> { Some(id) => block_of(path, blocks, id, "before_entry_id"), None => blocks.len() }
+    const wide = max(0, end - page_limit(limit))
+    const start = until_entry_id ?> { Some(id) => min(wide, block_of(path, blocks, id, "until_entry_id")), None => wide }
+    if start >= end { return { messages: [], has_more: start > 0, oldest_entry_id: None } }
+    const from = blocks[start].start
+    const wanted = path.slice(from, blocks[end - 1].end)
+    const read = read_page(session_id, wanted)
+    const last_try = i == PAGE_TRIES - 1
+    const page = read ?> {
+      Some(p) => p
+      None => {
+        if last_try { throw raced(session_id) }
+        continue
+      }
+    }
+    // An update in between can change which entries are a run. The last try then keeps every entry whole.
+    const same = page.zip(wanted).all(p => is_run_member(p.left) == p.right.run_member)
+    if !same && !last_try { continue }
+    const messages = blocks.slice(start, end).flat_map(b => {
+      const run = page.slice(b.start - from, b.end - from)
+      const whole_ones = if b.run && same { kept_in_run(run) } else { run.map(e => true) }
+      return run.zip(whole_ones).map(p => tail_item(p.left, !p.right, include_image_data.or(true)))
+    })
+    return { messages, has_more: start > 0, oldest_entry_id: messages.first().map(m => m.entry_id) }
+  }
+  throw raced(session_id)
+}
+fn block_of(path: Summary[], blocks: Block[], id: String, what: String): Int throws SessionError {
+  const at = path.find_index(s => s.id == id) ?> { Some(i) => i, None => throw InvalidCursor { why: "${what} ${id} is not on the active path" } }
+  return blocks.find_index(b => at >= b.start && at < b.end).or(0)
+}
+
+type RangePage = {
+  /// Oldest first; never `elided`.
+  messages: TailItem[],
+  /// Present when more entries of the selection remain.
+  next_cursor: String?,
+}
+/// Full entries for a span (from/to) or list (entry_ids) of the active path — how a reader fetches the calls a collapsed run left out.
+export fn messages_range as "messages-range"(
+  session_id: String,
+  /// With `to_entry_id`: every entry of the active path from this one to `to_entry_id`, both inclusive, oldest first. Exactly one selector (`from_entry_id`+`to_entry_id`, or `entry_ids`) is required.
+  from_entry_id: String?,
+  to_entry_id: String?,
+  /// Specific entries, returned in path order (duplicates folded).
+  entry_ids: String[]?,
+  /// Page size in entries. Default 50, clamped to the configured maximum; a long run comes back in several pages.
+  limit: Whole?,
+  /// Opaque pagination cursor from a previous response.
+  cursor: String?,
+  /// Default true. When false, `image` blocks that carry an `attachment_id` come back with `data: ""` (as `session::messages`).
+  include_image_data: Bool?,
+  ..
+): RangePage metadata { trace_hidden: true } throws SessionError {
+  must_meta(session_id)
+  for i in 0..PAGE_TRIES {
+    const all = summaries(session_id).key_by(s => s.id)
+    const end_of_path = active_leaf(session_id)
+    const path = end_of_path ?> { Some(leaf) => active_path(all, leaf), None => [] }
+    const selected = selection(session_id, all, path, from_entry_id, to_entry_id, entry_ids)
+    const start = cursor ?> {
+      None => 0
+      Some(raw) => {
+        const id = cursor_entry(raw)
+        return_place(selected.find_index(s => s.id == id), "cursor entry ${id} is not in the selection")
+      }
+    }
+    const end = min(selected.len(), start + page_limit(limit))
+    const read = read_page(session_id, selected.slice(start, end))
+    read ?> {
+      Some(page) => {
+        return {
+          messages: page.map(e => tail_item(e, false, include_image_data.or(true))),
+          next_cursor: if end < selected.len() { page.last().map(e => cursor_of({ id: e.id })) } else { None },
+        }
+      }
+      None => {}
+    }
+  }
+  throw raced(session_id)
+}
+fn return_place(found: Int?, why: String): Int throws SessionError = found ?> { Some(i) => i + 1, None => throw InvalidCursor { why } }
+fn selection(session: String, all: Map<String, Summary>, path: Summary[], from: String?, to: String?, ids: String[]?): Summary[] throws SessionError {
+  if from.is_some() && to.is_some() && ids == None {
+    const first = place_on(path, all, session, from.or(""))
+    const last = place_on(path, all, session, to.or(""))
+    if first > last { throw InvalidRequest { why: "from_entry_id ${from.or("")} comes after to_entry_id ${to.or("")} on the active path" } }
+    return path.slice(first, last + 1)
+  }
+  if from == None && to == None && ids.is_some() { return ids.or([]).map(id => place_on(path, all, session, id)).unique().sorted().map(i => path[i]) }
+  throw InvalidRequest { why: "exactly one selector is required: from_entry_id + to_entry_id, or entry_ids" }
+}
+fn place_on(path: Summary[], all: Map<String, Summary>, session: String, id: String): Int throws SessionError {
+  if !all.has(id) { throw missing_entry(id, session) }
+  return path.find_index(s => s.id == id) ?> { Some(i) => i, None => throw InvalidCursor { why: "entry ${id} is not on the active path" } }
+}

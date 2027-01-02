@@ -1,0 +1,184 @@
+// A statement, whatever the driver is: a read on a connection that can only read, a write, and the steps of a transaction.
+
+/// One column of a result.
+type Column = { name: String, type: String }
+type Rows = { columns: Column[], rows: Json[][], truncated: Bool, elapsed_ms: Int }
+type Written = { affected_rows: Int, last_insert_id: String?, columns: Column[], rows: Json[][], elapsed_ms: Int }
+enum Isolation { ReadCommitted "read_committed", RepeatableRead "repeatable_read", Serializable "serializable" }
+type Statement = { sql: String, params: Json[] }
+
+/// Rows as objects, in the order of the columns.
+fn objects(columns: Column[], rows: Json[][]): Map<String, Json>[] = rows.map(r => object_of(columns, r))
+fn object_of(columns: Column[], row: Json[]): Map<String, Json> {
+  let out: Map<String, Json> = map()
+  for c in columns.zip(row) { out.set(c.left.name, c.right) }
+  return out
+}
+
+// A read
+
+fn read_on(p: Pool, sql: String, params: Json[], within: Int, most: Int?): Rows throws DbError {
+  p.driver ?> {
+    Postgres | Mysql => check_read(p.driver, sql)
+    Sqlite => { if has_second_statement(sql) { throw driver_error("sqlite", "MULTI_STATEMENT", "database::query runs one statement; send each statement separately") } }
+  }
+  const link = take_link(p)
+  const started = uptime()
+  const got = read_from(p, link, sql, params, started + within, most)
+  const elapsed_ms = uptime() - started
+  end_read(p, link)
+  got ?> {
+    Done { rows } => return { ..rows, elapsed_ms }
+    Undone { body } => if code_of(body) == "QUERY_TIMEOUT" { throw query_timeout(words_of(body, "db"), within) } else { throw Failed { body } }
+  }
+}
+enum Reading { Done { rows: Rows }, Undone { body: Json } }
+fn read_from(p: Pool, link: Link, sql: String, params: Json[], until: Int, most: Int?): Reading = read_with(p, link, sql, params, until, most) ?> { Ok(rows) => Done { rows }, Err(Failed { body }) => Undone { body } }
+fn read_with(p: Pool, link: Link, sql: String, params: Json[], until: Int, most: Int?): Rows throws DbError = link ?> {
+  Pg { l } => pg_read(l, sql, params, until, most)
+  My { l } => my_read(l, sql, params, until, most)
+  Lite { l } => lite_rows(lite_read(l, keeps_journal(p), sql, params, most.or(KEEP_ALL)))
+}
+fn keeps_journal(p: Pool): Bool = p.plan ?> { ToFile { path: _, journal } => journal, _ => false }
+fn lite_rows(a: LiteAnswer): Rows = { columns: a.columns, rows: a.rows, truncated: a.more, elapsed_ms: 0 }
+
+fn pg_read(l: PgLink, sql: String, params: Json[], until: Int, most: Int?): Rows throws DbError {
+  pg_simple(l, "START TRANSACTION READ ONLY", until)
+  return pg_rows(l, sql, params, until, most)
+}
+fn pg_rows(l: PgLink, sql: String, params: Json[], until: Int, most: Int?): Rows throws DbError {
+  const p = pg_prepare(l, sql, until)
+  check_nulls(l, p, params, until)
+  const a = pg_run(l, p, params, most.map(n => n + 1).or(0), until)
+  return { columns: pg_columns(p), rows: most ?> { Some(n) => a.rows.take(n), None => a.rows }, truncated: most ?> { Some(n) => a.rows.len() > n, None => false }, elapsed_ms: 0 }
+}
+fn pg_columns(p: Prepared): Column[] = p.columns.map(c => Column { name: c.name, type: c.type.name })
+/// The text form of a list writes its nulls, and a server can be set to read that as a word.
+fn check_nulls(l: PgLink, p: Prepared, params: Json[], until: Int) throws DbError {
+  if !p.params.zip(params).any(z => needs_array_nulls(z.left, z.right)) { return }
+  if pg_simple(l, "SHOW array_nulls", until) != Some("on") { throw driver_error("postgres", None, "array parameters with null elements require array_nulls=on") }
+}
+fn my_read(l: MyLink, sql: String, params: Json[], until: Int, most: Int?): Rows throws DbError {
+  most ?> { Some(n) => { my_simple(l, "SET SESSION sql_select_limit = ${n + 1}", until) }, None => {} }
+  my_simple(l, "SET SESSION TRANSACTION READ ONLY", until)
+  my_simple(l, "START TRANSACTION READ ONLY", until)
+  const a = my_run(l, sql, params, most.or(0 - 1), until)
+  return { columns: my_columns(a), rows: a.rows, truncated: a.more, elapsed_ms: 0 }
+}
+fn my_columns(a: MyAnswer): Column[] = a.columns.map(c => Column { name: c.name, type: my_type_name(c) })
+
+/// A connection goes back only when its transaction and its locks are gone. Otherwise it is closed, and with it what it runs.
+fn end_read(p: Pool, link: Link) {
+  const until = uptime() + GIVE_BACK_WITHIN
+  link ?> {
+    Pg { l } => { if still_talks(l.id) && !(pg_let_go(l, until) ?> { Ok(_) => true, Err(_) => false }) { link_broke(l.id) } }
+    My { l } => { if still_talks(l.id) && !(my_simple(l, "ROLLBACK", until) ?> { Ok(_) => true, Err(_) => false }) { link_broke(l.id) } }
+    Lite { l: _ } => {}
+  }
+  give_back(p, link)
+}
+fn still_talks(id: String): Bool = Links.get(id).map(s => s.good).or(false)
+fn pg_let_go(l: PgLink, until: Int) throws DbError {
+  pg_simple(l, "ROLLBACK", until)
+  pg_simple(l, "SELECT pg_catalog.pg_advisory_unlock_all()", until)
+}
+
+// A write
+
+fn write_on(p: Pool, sql: String, params: Json[], returning: String[]): Written throws DbError {
+  if p.driver == Sqlite { refuse_many(sql, "rusqlite execute() supports only a single statement; use multiple execute() calls or database::executeBatch") }
+  const link = take_link(p)
+  using held = link then give_back(p, held)
+  const started = uptime()
+  const w = write_to(held, sql, params, returning, true)
+  return { ..w, elapsed_ms: uptime() - started }
+}
+/// `as_json`: a JSON column of a SQLite file as what it is, which a transaction does not do.
+fn write_to(link: Link, sql: String, params: Json[], returning: String[], as_json: Bool): Written throws DbError {
+  link ?> {
+    Pg { l } => {
+      if returning.len() > 0 { log.warn("the `returning` option does not add a RETURNING clause and is ignored; write `RETURNING ${returning.join(", ")}` into the SQL itself", { driver: "postgres" }) }
+      return pg_write(l, sql, params)
+    }
+    My { l } => {
+      if returning.len() > 0 { log.warn("RETURNING not supported on MySQL; ignoring `returning` array", { driver: "mysql" }) }
+      const a = my_run(l, sql, params, 0 - 1, 0 - 1)
+      const id = if is_insert(sql) && a.done.insert_id != 0 { Some(unsigned_text(a.done.insert_id)) } else { None }
+      return { affected_rows: a.done.affected, last_insert_id: id, columns: [], rows: [], elapsed_ms: 0 }
+    }
+    Lite { l } => return lite_write(l, sql, params, returning, as_json)
+  }
+}
+fn pg_write(l: PgLink, sql: String, params: Json[]): Written throws DbError {
+  const p = pg_prepare(l, sql, 0 - 1)
+  check_nulls(l, p, params, 0 - 1)
+  const a = pg_run(l, p, params, 0, 0 - 1)
+  if p.columns.len() == 0 { return { affected_rows: a.count, columns: [], rows: [], elapsed_ms: 0 } }
+  const first = a.rows.first().then(r => r.first())
+  const id = if is_insert(sql) { first ?> { Some(Int(n)) => Some("${n}"), Some(Text(s)) => Some(s), _ => None } } else { None }
+  return { affected_rows: a.rows.len(), last_insert_id: id, columns: pg_columns(p), rows: a.rows, elapsed_ms: 0 }
+}
+
+/// The rows of a statement on a connection that somebody holds: in a transaction, or a prepared one.
+fn rows_on(link: Link, sql: String, params: Json[]): Rows throws DbError {
+  link ?> {
+    Pg { l } => return pg_rows(l, sql, params, 0 - 1, None)
+    My { l } => { const a = my_run(l, sql, params, 0 - 1, 0 - 1); return { columns: my_columns(a), rows: a.rows, truncated: false, elapsed_ms: 0 } }
+    Lite { l } => return { ..lite_rows(lite_plain(l, sql, params)), truncated: false }
+  }
+}
+fn lite_plain(l: LiteLink, sql: String, params: Json[]): LiteAnswer throws DbError = lite_run(l, sql, params, KEEP_ALL) ?> { Ok(a) => a, Err(Failed { body }) => throw Failed { body: with_schema_hint(l, sql, body) } }
+
+// A transaction
+
+fn begin_on(link: Link, isolation: Isolation?) throws DbError {
+  const level = isolation ?> { Some(ReadCommitted) => " ISOLATION LEVEL READ COMMITTED", Some(RepeatableRead) => " ISOLATION LEVEL REPEATABLE READ", Some(Serializable) => " ISOLATION LEVEL SERIALIZABLE", None => "" }
+  link ?> {
+    Pg { l } => { pg_simple(l, "BEGIN${level}") }
+    My { l } => {
+      if level != "" { my_simple(l, "SET TRANSACTION${level}") }
+      my_simple(l, "START TRANSACTION")
+    }
+    Lite { l } => {
+      if isolation != None && isolation != Some(Serializable) { log.warn("sqlite ignores requested isolation; using BEGIN DEFERRED (always serializable in practice)") }
+      lite_run(l, if isolation == Some(Serializable) { "BEGIN IMMEDIATE" } else { "BEGIN DEFERRED" }, [], 0)
+    }
+  }
+}
+/// COMMIT of a failed transaction rolls it back, and PostgreSQL says nothing about that: a statement before it does.
+fn commit_on(link: Link) throws DbError {
+  link ?> { Pg { l } => { pg_simple(l, "SELECT 1"); pg_simple(l, "COMMIT") }, _ => end_with(link, "COMMIT") }
+}
+fn rollback_on(link: Link) throws DbError { end_with(link, "ROLLBACK") }
+fn end_with(link: Link, sql: String) throws DbError {
+  link ?> { Pg { l } => { pg_simple(l, sql) }, My { l } => { my_simple(l, sql) }, Lite { l } => { lite_run(l, sql, [], 0) } }
+}
+fn try_rollback(link: Link): Bool = rollback_on(link) ?> { Ok(_) => true, Err(_) => false }
+
+/// All of them or none.
+fn run_all(p: Pool, statements: Statement[], isolation: Isolation?): Written[] throws DbError {
+  const link = take_link(p)
+  using held = link then give_back(p, held)
+  begin_on(held, isolation)
+  let out: Written[] = []
+  for s in statements.indexed() {
+    step_on(held, s.value) ?> {
+      Ok(w) => out.push(w)
+      Err(Failed { body }) => { try_rollback(held); throw Failed { body: with_index(body, s.index) } }
+    }
+  }
+  end_with(held, "COMMIT") ?> { Ok(_) => return out, Err(Failed { body }) => { try_rollback(held); throw Failed { body } } }
+}
+fn step_on(link: Link, s: Statement): Written throws DbError {
+  link ?> {
+    My { l } => {
+      if s.sql.trim_start().upper().starts_with("SELECT") {
+        const a = my_run(l, s.sql, s.params, 0 - 1, 0 - 1)
+        return { affected_rows: a.rows.len(), columns: my_columns(a), rows: a.rows, elapsed_ms: 0 }
+      }
+    }
+    Lite { l: _ } => refuse_many(s.sql, "rusqlite transaction step supports only a single statement; split into multiple TxStatement entries")
+    Pg { l: _ } => {}
+  }
+  return write_to(link, s.sql, s.params, [], false)
+}

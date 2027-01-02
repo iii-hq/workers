@@ -1,0 +1,96 @@
+// What is kept in the `state` worker, in scopes that only this worker reads: the board, the last changes, and Home's chat.
+
+type Spot = { scope: String, key: String }
+const BOARD = Spot { scope: "home_board", key: "board" }
+/// Where a board goes that cannot be read.
+const UNREADABLE = Spot { scope: "home_board", key: "unreadable" }
+/// Home's chat: which conversation it is, who runs it and what it may do. Apart from the board, which it does not wait for.
+const CHAT = Spot { scope: "home_chat", key: "chat" }
+/// How many changes are kept: a repeated one is answered as the first time, and any of them can be undone.
+const KEPT = 200
+/// One place more than changes are kept: the next one goes where none of those is that the stored board names, and nothing is
+/// lost when the board that names the next one is not written.
+const PLACES = 201
+/// Changes are in several scopes, because State's `kv` adapter writes a whole scope at a time.
+const CHANGE_SCOPES = 16
+const STATE_WITHIN = 10000
+
+/// State did not do what it was asked, or did not say so. `perhaps_done`: a write may have been made all the same.
+enum Away { Away { why: String, perhaps_done: Bool } says "${why}" }
+fn nothing_done(why: String): Away = Away { why, perhaps_done: false }
+/// An error of a call, as messages have it.
+fn shown(code: String, message: String): String = code ?> {
+  "TIMEOUT" => "invocation timed out"
+  "engine_lost" => "iii is not connected"
+  _ => "remote error (${code}): ${message}"
+}
+
+/// Where the `n`th change is kept: over the one `PLACES` before it. Written in State: neither this nor the constants may change.
+fn spot_of(n: Int): Spot {
+  const slot = n.mod(PLACES)
+  return { scope: change_scope(slot.mod(CHANGE_SCOPES)), key: "${slot}".pad_start(3, "0") }
+}
+fn change_scope(nth: Int): String = "home_changes_${"${nth}".pad_start(2, "0")}"
+/// Every scope of ours: State serves what is claimed and nothing else.
+fn scopes(): String[] {
+  let all = [BOARD.scope, CHAT.scope]
+  for n in 0..CHANGE_SCOPES { all.push(change_scope(n)) }
+  return all
+}
+
+enum StateAsked { Done(Json), Unclaimed { why: String }, Failed { code: String, message: String } }
+fn state_asked(id: String, ask: Json): StateAsked {
+  const a: Json = call(id, ask) with { timeout: STATE_WITHIN } ?> {
+    Ok(a) => a
+    Err(e) => { return if e.code == "function_not_found" || e.message.contains("INVALID_SCOPE") { Unclaimed { why: if e.code == "function_not_found" { "the state worker is not running" } else { shown(e.code, e.message) } } } else { Failed { code: e.code, message: e.message } } }
+  }
+  return Done(a)
+}
+fn away_of(a: StateAsked): Away = a ?> {
+  // Only a State that is not there is known to have done nothing.
+  Unclaimed { why } => Away { why, perhaps_done: why != "the state worker is not running" }
+  Failed { code, message } => Away { why: shown(code, message), perhaps_done: true }
+  Done(_) => nothing_done("")
+}
+/// Calls one of the namespace's functions, which are there once the scopes are claimed: a State that starts with nothing has to be
+/// told again, and one that knows an older version of this worker has the scopes of that.
+fn ask_state(name: String, ask: Json): Json throws Away {
+  if !connected() { throw nothing_done("the engine is away") }
+  const first = state_asked("home::state::${name}", ask)
+  first ?> {
+    Done(a) => { return a }
+    Unclaimed { why } => {}
+    Failed { code, message } => throw away_of(first)
+  }
+  // Nothing of ours is written by claiming.
+  const claimed = state_asked("state::claim-namespace", { functions_prefix: "home", scopes: scopes() })
+  claimed ?> { Done(_) => {}, Unclaimed { why } => throw nothing_done(why), Failed { code, message } => throw nothing_done(shown(code, message)) }
+  const again = state_asked("home::state::${name}", ask)
+  return again ?> { Done(a) => a, _ => throw away_of(again) }
+}
+fn state_read(s: Spot): Json throws Away = ask_state("get", { scope: s.scope, key: s.key })
+
+/// What a compare-and-set did. `current`: what is stored, on the disk too, when it did not swap: null when nothing is.
+type Swap = { swapped: Bool, current: Json }
+/// Whether `value` is what is stored now, by this write or by an earlier try of it.
+fn is_stored(s: Swap, value: Json): Bool = s.swapped || s.current == value
+/// State said that nothing it has is on a disk, and that was logged.
+resource Forgets = memory<Bool>() aside
+/// Writes `value` if `expected` is what is stored; null expects nothing. Answers once it is on disk, also when it did not swap:
+/// repeating a write whose answer was lost makes it durable.
+fn swap(s: Spot, expected: Json, value: Json): Swap throws Away {
+  const ask: Json = { scope: s.scope, key: s.key, value, durable: true }
+  const a = ask_state("compare-and-set", if expected == null { ask } else { with_field(ask, "expected", expected) })
+  // Home works all the same: that is how somebody set State up.
+  if (a.get("durable") != Some(true) || a.get("volatile") == Some(true)) && Forgets.get("") == None {
+    Forgets.set("", true)
+    log.warn("State keeps everything in memory: Home is lost when both stop")
+  }
+  return { swapped: a.get("swapped") == Some(true), current: a.get("current").or(null) }
+}
+
+test "a change has its place" {
+  expect spot_of(0) == Spot { scope: "home_changes_00", key: "000" }
+  expect spot_of(217) == Spot { scope: "home_changes_00", key: "016" }
+  expect scopes().len() == 18
+}

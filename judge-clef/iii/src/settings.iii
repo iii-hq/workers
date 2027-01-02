@@ -1,0 +1,32 @@
+/// Clef decision model, run on this machine.
+config "Judge clef" metadata { ui_form: "judge-clef" } {
+  /// Pinned Clef checkpoint (one GGUF: backbone and joint schema head). Applied at the next worker start.
+  model: Model = ClefFlash,
+  /// CPU threads for llama.cpp's CPU work (all of it with `gpu_layers: 0`), applied at the next start. Hybrid CPUs run faster around their performance-core count.
+  threads: Threads = 8,
+  /// Layers offloaded to the GPU (Vulkan or Metal builds), applied at the next start. Null offloads the whole model, joint schema head included, when a GPU is present; 0 runs it all on the CPU.
+  gpu_layers: U32?,
+  /// Longest prompt (state and every question with its options) in tokens, applied at the next start. A longer state is truncated, keeping its beginning; a schema longer than the window answers `payload_too_large`. Each evaluation is one pass whose GPU buffers grow with its prompt: 10.1 GiB of VRAM at 16384, the most that ran safely on a 16 GiB GPU (24576 lost the device).
+  context_tokens: Window = 16384,
+  /// Maximum encoded JSON bytes per evaluation.
+  max_request_bytes: Positive = 8388608,
+  /// Maximum relative deadline for evaluations and model listing.
+  max_timeout_ms: Positive = 300000,
+}
+enum Model { ClefFlash "clef-flash" }
+type Threads = U32 where it >= 1 && it <= 256
+type Window = U32 where it >= 512 && it <= 16384
+
+const WORKER = "judge-clef"
+const PROVIDER = "clef"
+
+/// The settings of a model count from the start on.
+type Options = { threads: U32, gpu_layers: U32?, context_tokens: U32 }
+resource AtStart = memory<Options>() aside
+fn options(): Options = AtStart.get("").or(Options { threads: config.threads, gpu_layers: config.gpu_layers, context_tokens: config.context_tokens })
+fn start() {
+  AtStart.set("", options())
+  spawn look_after_always()
+  spawn find_hub()
+  log.info("judge-clef ready")
+}

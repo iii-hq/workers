@@ -1,0 +1,95 @@
+// What is in the columns of a table, from the planner's own numbers or counted.
+
+enum StatSource {
+  /// Read from the planner's own statistics. Approximate, and free.
+  Planner "planner"
+  /// Counted by running aggregates over the table.
+  Computed "computed"
+}
+type TopValue = { value: Json, count: Int }
+type ColumnStat = {
+  name: String,
+  row_count: Int?,
+  distinct_count: Int?,
+  null_count: Int?,
+  null_fraction: Float?,
+  min: Json?,
+  max: Json?,
+  mean: Float?,
+  /// Only populated in `exact` mode; the planner's own most-common-value lists are not portable enough to report faithfully.
+  top_values: TopValue[],
+  source: StatSource,
+}
+type TableStats = {
+  table: String,
+  schema: String?,
+  columns: ColumnStat[],
+  /// True when the numbers came from the planner rather than a count.
+  approximate: Bool,
+}
+/// Above this an exact profile is refused: it reads every row.
+const MOST_ROWS = 5000000
+
+/// Profile a table's columns. Reads the planner's own statistics by default, which is free and approximate; `exact` runs real aggregates and scans the table. To profile rows you already hold, pipe a browseTable result through the fp worker instead.
+export fn column_stats as "columnStats"(
+  db: String?,
+  table: String,
+  schema: String?,
+  /// Omit to profile every column.
+  columns: String[]?,
+  /// Run real aggregates instead of reading planner statistics. This scans the table.
+  exact: Bool = false,
+  top_n: Natural = 10,
+  timeout_ms: Natural = 30000,
+  ..
+): TableStats throws DbError execution { idempotent } {
+  required("table", table)
+  const a = ask_of(db, timeout_ms)
+  const d = describe_one(a, table, schema)
+  const all = d.columns.map(c => c.name)
+  const wanted = columns.or(all)
+  wanted.find(c => !all.contains(c)) ?> { Some(c) => throw invalid_param(0, "no such column `${c}` on `${table}`"), None => {} }
+  if !exact { return { table: d.table, schema: d.schema, columns: planned(a, d, wanted), approximate: true } }
+  const rows = d.row_count_estimate.or(0)
+  if rows > MOST_ROWS { throw invalid_param(0, "`${d.table}` has roughly ${rows} rows; an exact profile would scan all of them. Re-run without `exact` for planner statistics, or profile a filtered subset.") }
+  let out: ColumnStat[] = []
+  for c in wanted { out.push(counted_stat(a, quote_table(a.driver, d.schema, d.table), c, top_n.clamp(1, 100))) }
+  return { table: d.table, schema: d.schema, columns: out, approximate: false }
+}
+
+fn planned(a: Ask, d: TableDescription, wanted: String[]): ColumnStat[] throws DbError {
+  const total = d.row_count_estimate
+  const none = wanted.map(name => ColumnStat { name, row_count: total, top_values: [], source: Planner })
+  const rows = a.driver ?> {
+    Postgres => rows_for(a, "SELECT attname AS column_name, null_frac, n_distinct FROM pg_stats WHERE schemaname = COALESCE($1, 'public') AND tablename = $2", [or_null(d.schema.map(s => as_json(s))), as_json(d.table)])
+    Mysql => rows_for(a, "SELECT COLUMN_NAME AS column_name, MAX(CARDINALITY) AS cardinality FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND SEQ_IN_INDEX = 1 GROUP BY COLUMN_NAME", [as_json(d.table)])
+    Sqlite => {
+      // The table of numbers is only there after an ANALYZE.
+      const found = rows_for(a, "SELECT tbl, idx, stat FROM sqlite_stat1 WHERE tbl = ?", [as_json(d.table)]) ?> { Ok(r) => r, Err(_) => [] }
+      const count = found.first().then(r => text_at(r, "stat")).then(s => s.words().first()).then(s => s.int())
+      return none.map(s => ColumnStat { ..s, row_count: count.else_try(() => s.row_count) })
+    }
+  }
+  return none.map(s => {
+    const r = rows.find(r => text_at(r, "column_name") == Some(s.name)) ?> { Some(r) => r, None => { return s } }
+    if a.driver == Mysql { return ColumnStat { ..s, distinct_count: int_at(r, "cardinality") } }
+    const nulls = float_at(r, "null_frac")
+    // Below zero it is a share of the rows, so that it stays right while the table grows.
+    const distinct = float_at(r, "n_distinct").map(n => if n < 0.0 { int((0.0 - n * float(total.or(0))).round()) } else { int(n) })
+    return ColumnStat { ..s, null_fraction: nulls, null_count: nulls.then(f => total.map(t => int((f * float(t)).round()))), distinct_count: distinct }
+  })
+}
+
+fn counted_stat(a: Ask, target: String, column: String, top: Int): ColumnStat throws DbError {
+  const col = quote_name(a.driver, column)
+  const r = rows_for(a, "SELECT COUNT(*) AS row_count, COUNT(${col}) AS non_null, COUNT(DISTINCT ${col}) AS distinct_count, MIN(${col}) AS min_value, MAX(${col}) AS max_value, AVG(CASE WHEN ${col} + 0 = ${col} THEN ${col} END) AS mean_value FROM ${target}").first().or(map())
+  const tops = rows_for(a, "SELECT ${col} AS value, COUNT(*) AS n FROM ${target} WHERE ${col} IS NOT NULL GROUP BY ${col} ORDER BY n DESC, 1 LIMIT ${top}")
+  const total = int_at(r, "row_count")
+  const nulls = total.then(t => int_at(r, "non_null").map(n => t - n))
+  return {
+    name: column, row_count: total, distinct_count: int_at(r, "distinct_count"), null_count: nulls,
+    null_fraction: nulls.then(n => total.filter(t => t > 0).map(t => float(n) / float(t))),
+    min: r.get("min_value").filter(v => v != null), max: r.get("max_value").filter(v => v != null), mean: float_at(r, "mean_value"),
+    top_values: tops.map(t => TopValue { value: t.get("value").or(null), count: int_at(t, "n").or(0) }), source: Computed,
+  }
+}

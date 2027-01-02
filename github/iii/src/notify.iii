@@ -1,0 +1,335 @@
+// What an observer of github::pr::on-event hears of an event: all of it, or only what asks for something. Nothing is lost by
+// it: each event stays readable with github::pr::event-detail.
+
+enum NotificationProfile {
+  /// Backward-compatible full per-entity event stream.
+  All "all"
+  /// Compact review actions, batched CI failures and explicitly scoped success.
+  ReviewAssistant "review_assistant"
+  /// Only what needs an agent action: CI failures on the current head, new comments/reviews from others and terminal lifecycle, coalesced into one digest per watch. CI success, progress and pushes are never delivered.
+  AgentActionable "agent_actionable"
+}
+type NotificationPolicy = {
+  /// `all` by default.
+  profile: NotificationProfile?,
+  /// Exact selectors: check_run:<name>, workflow_run:<name>, status:<context>. Every selector must exist and pass. Empty disables aggregate success.
+  success_checks: String[]?,
+  /// Suppress comments/reviews by these logins (case-insensitive). Explicit identity avoids dropping another human using the same account unknowingly.
+  ignored_actors: String[]?,
+  /// Only known informational bot templates are suppressed; unknown reviews survive. True by default.
+  suppress_bot_noise: Bool?,
+  /// Maximum comment characters in the compact payload; original stays in event-detail. 2000 by default.
+  max_comment_chars: U64?,
+  /// Durable local coalescing window. Maintenance releases due batches every 10s. 10000 by default.
+  batch_window_ms: U64?,
+  /// True by default.
+  notify_ci_failures: Bool?,
+  /// True by default.
+  notify_ci_success: Bool?,
+  notify_resolved_threads: Bool?,
+  /// Drop comments/reviews authored by the authenticated gh identity, discovered automatically (GET /user) and kept in memory only.
+  ignore_self: Bool?,
+  /// agent_actionable: deliver after this much silence; each new item restarts it. 15000 by default.
+  quiet_ms: U64?,
+  /// agent_actionable: never hold a digest longer than this after its first item. 120000 by default.
+  max_wait_ms: U64?,
+  /// agent_actionable: items per digest; extra items are counted, not sent. 30 by default.
+  max_items: U64?,
+}
+/// The same with each value. `me`: the login that gh is signed in as, where `ignore_self` asks for it; never stored.
+type Policy = {
+  profile: NotificationProfile, success_checks: String[], ignored_actors: String[], suppress_bot_noise: Bool, max_comment_chars: Int, batch_window_ms: Int,
+  notify_ci_failures: Bool, notify_ci_success: Bool, notify_resolved_threads: Bool, ignore_self: Bool, quiet_ms: Int, max_wait_ms: Int, max_items: Int, me: String?,
+}
+fn number_or(n: U64?, other: Int): Int = n.map(n => int(n)).or(other)
+fn policy_of(p: NotificationPolicy): Policy = {
+  profile: p.profile.or(All), success_checks: p.success_checks.or([]).unique().sorted(), ignored_actors: p.ignored_actors.or([]), suppress_bot_noise: p.suppress_bot_noise.or(true),
+  max_comment_chars: number_or(p.max_comment_chars, 2000), batch_window_ms: number_or(p.batch_window_ms, 10000),
+  notify_ci_failures: p.notify_ci_failures.or(true), notify_ci_success: p.notify_ci_success.or(true), notify_resolved_threads: p.notify_resolved_threads.or(false),
+  ignore_self: p.ignore_self.or(false), quiet_ms: number_or(p.quiet_ms, 15000), max_wait_ms: number_or(p.max_wait_ms, 120000), max_items: number_or(p.max_items, 30),
+}
+/// Why it can not be used.
+fn bad_policy(p: Policy): String? {
+  const fits = p.max_comment_chars >= 1 && p.max_comment_chars <= 8000 && p.batch_window_ms <= 60000 && p.quiet_ms <= p.max_wait_ms && p.max_wait_ms <= 900000 &&
+    p.max_items >= 1 && p.max_items <= 100 && p.success_checks.len() <= 100 && p.ignored_actors.len() <= 100 &&
+    p.ignored_actors.all(a => a != "" && a.len() <= 100) && p.success_checks.all(s => is_selector(s))
+  return if fits { None } else { Some("invalid request: invalid notification limits or CI selectors") }
+}
+fn is_selector(s: String): Bool = s.split_once(":").map(p => ["check_run", "workflow_run", "status"].contains(p.before) && p.after.trim() != "" && p.after.len() <= 256).or(false)
+/// What the observer asked for, or else the usual one.
+fn policy_for(sub: Subscriber, usual: Policy): Policy = sub.filter.notifications ?> { Some(p) => { ..policy_of(p), me: usual.me }, None => usual }
+fn wants_me(usual: Policy, d: Data): Bool = usual.ignore_self || d.subscribers.values().any(s => s.filter.notifications.then(p => p.ignore_self).or(false))
+
+// ── the short forms
+
+type CiFailure = {
+  entity: String,
+  name: String,
+  conclusion: String,
+  attempt: Int,
+  html_url: String??,
+  /// Retrieve the original normalized event with github::pr::event-detail.
+  event_id: String,
+}
+type DigestItem = {
+  /// Retrieve the original normalized event with github::pr::event-detail.
+  event_id: String,
+  category: Category,
+  /// ci.failed, or the original kind (issue_comment:created, pull_request_review:submitted, merged...).
+  kind: String,
+  head_sha: String??,
+  detail: EventDetail?,
+  failure: CiFailure?,
+  body_truncated: Bool?,
+}
+type CompactEvent = {
+  event_id: String,
+  watch_id: String,
+  repo: String,
+  number: Int,
+  head_sha: String??,
+  category: Category,
+  kind: String,
+  final_event: Bool,
+  detail: EventDetail?,
+  failures: CiFailure[]?,
+  /// Additional failures omitted from this bounded payload; consult watch-status.
+  omitted_failures: Int?,
+  selected_checks: Int?,
+  body_truncated: Bool,
+  /// agent_actionable digest (kind = "digest"): ordered actionable items.
+  items: DigestItem[]?,
+  /// Items dropped because the digest reached max_items; consult event-detail/watch-status.
+  omitted_items: Int?,
+}
+/// What gives one notification and not two.
+fn identity(parts: Json): String = parts.text().sha256().hex()
+fn outcome_at(ci: CiEntity): String = if ci.status == "completed" { ci.conclusion.then(c => c).or("unknown") } else { ci.status }
+fn selector_of(key: String, ci: CiEntity): String {
+  const p = key.split_once(":").or({ before: key, after: key })
+  return "${p.before}:${if p.before == "status" { p.after } else { ci.name.then(n => n).or(p.after) }}"
+}
+/// Explicit membership prevents a single early green check from completing discovery.
+fn selected_passed(s: Snapshot, p: Policy): Bool {
+  if p.success_checks.is_empty() { return false }
+  let latest: Map<String, CiEntity> = map()
+  for e in s.ci.entries().sorted_by(e => e.key) {
+    const name = selector_of(e.key, e.value)
+    if s.head_sha != Some(Some(e.value.sha)) || !p.success_checks.contains(name) { continue }
+    const newer = latest.get(name).map(old => e.value.updated_at > old.updated_at || e.value.updated_at == old.updated_at && e.value.attempt >= old.attempt).or(true)
+    if newer { latest.set(name, e.value) }
+  }
+  return latest.len() == p.success_checks.len() && latest.values().all(ci => outcome_at(ci) == "success")
+}
+fn cut_at(text: String??, most: Int): String?? = text.map(t => t.map(t => chars_of(t, most)))
+fn compact(e: PrEvent, p: Policy): CompactEvent {
+  const d = e.detail.or(no_detail())
+  const body = cut_at(d.body, p.max_comment_chars)
+  return {
+    event_id: e.event_id, watch_id: e.watch_id, repo: e.repo, number: e.number, head_sha: e.snapshot.head_sha, category: e.category, kind: e.kind, final_event: e.final_event,
+    detail: Some({
+      ..d, body: if e.category == OfPr || e.category == OfCi { Some(None) } else { body },
+      name: cut_at(d.name, 200), actor: cut_at(d.actor, 100), html_url: cut_at(d.html_url, 1024), path: cut_at(d.path, 512),
+    }),
+    body_truncated: body != d.body,
+  }
+}
+fn no_detail(): EventDetail = { actor: Some(None), html_url: Some(None), name: Some(None), body: Some(None), state: Some(None), conclusion: Some(None), path: Some(None), line: Some(None) }
+
+/// Never an inline finding, a review that wants changes, or a bot that is not known.
+fn is_bot_noise(d: EventDetail): Bool {
+  const body = d.body.then(b => b).or("")
+  if d.path.then(p => p) != None || d.state.then(s => s) == Some("changes_requested") { return false }
+  return d.actor.then(a => a).or("").lower() ?> {
+    "vercel[bot]" => body.starts_with("[vc]:") && body.contains("The latest updates on your projects.")
+    "coderabbitai[bot]" => body.contains("<!-- This is an auto-generated comment: summarize by coderabbit.ai -->") ||
+      body.contains("<!-- CodeRabbit review command invocation:") && (body.contains("Review triggered.") || body.contains("Review finished.")) ||
+      body.contains("<!-- This is an auto-generated reply by CodeRabbit -->") && body.contains("✅ Review thread resolved.")
+    "github-actions[bot]" => body.starts_with("<!-- skill-check-status-comment:") && body.contains("Four for four.")
+    _ => false
+  }
+}
+const NOTICES = ["pull_request:opened", "pull_request:reopened", "pull_request:ready_for_review", "pull_request:closed", "merged", "closed", "expired"]
+fn is_talk(c: Category): Bool = c == OfComments || c == OfReviews
+/// Whether somebody who reviews wants to hear of it.
+fn is_notice(e: PrEvent, p: Policy): Bool {
+  if e.final_event { return true }
+  if !is_talk(e.category) { return NOTICES.contains(e.kind) }
+  const d = e.detail.or(no_detail())
+  if d.actor.then(a => a).map(a => p.ignored_actors.any(i => i.lower() == a.lower())).or(false) { return false }
+  if p.suppress_bot_noise && is_bot_noise(d) || e.kind.ends_with(":deleted") { return false }
+  if e.kind == "pull_request_review_thread:resolved" { return p.notify_resolved_threads }
+  return d.body.then(b => b).or("").trim() != "" || ["changes_requested", "approved", "dismissed"].contains(d.state.then(s => s).or("")) || e.kind == "pull_request_review_thread:unresolved"
+}
+fn is_me(e: PrEvent, p: Policy): Bool = p.ignore_self && p.me != None && e.detail.then(d => d.actor).then(a => a).map(a => Some(a.lower()) == p.me.map(m => m.lower())).or(false)
+
+// ── from an event to the jobs that deliver it
+
+fn takes(f: EventFilter, e: PrEvent): Bool = f.watch_id.map(w => w == e.watch_id).or(true) && f.repo.map(r => r.lower() == e.repo.lower()).or(true) &&
+  f.number.map(n => int(n) == e.number).or(true) && f.categories.map(c => c.contains(e.category)).or(true)
+/// Called inside the same change as what led to the event.
+fn route(mut d: Data, e: PrEvent, sub: Subscriber, p: Policy, at: Int) {
+  if !takes(sub.filter, e) { return }
+  p.profile ?> {
+    All => {
+      const id = "notify:${e.event_id}:${sub.id}"
+      if !d.jobs.has(id) { d.jobs.set(id, Notify { event: e, target: sub }) }
+    }
+    ReviewAssistant => { route_review(mut d, e, sub, p, at) }
+    AgentActionable => { route_actionable(mut d, e, sub, p, at) }
+  }
+}
+fn source_of(e: PrEvent): String = e.kind.before(":")
+fn ci_of(e: PrEvent): CiEntity? = e.snapshot.ci.get("${source_of(e)}:${e.entity}")
+fn failure_of(e: PrEvent, ci: CiEntity): CiFailure = {
+  entity: chars_of(e.entity, 256), name: chars_of(ci.name.then(n => n).or(e.entity), 200), conclusion: outcome_at(ci), attempt: ci.attempt, html_url: cut_at(ci.html_url, 1024), event_id: e.event_id,
+}
+const NOT_OVER = ["queued", "in_progress", "pending", "waiting", "requested", "unknown"]
+const FAILED_CI = ["failure", "error", "timed_out", "action_required", "startup_failure"]
+/// Where a check that somebody waits for must not end.
+const NOT_PASSED = ["cancelled", "skipped", "neutral", "stale"]
+type Notice = { payload: CompactEvent, same: String }
+fn review_notice_of(e: PrEvent, p: Policy): Notice? {
+  const whole = compact(e, p)
+  if e.category != OfCi {
+    return if is_notice(e, p) { Some({ payload: whole, same: identity([e.category, source_of(e), e.entity, e.detail.or(no_detail())]) }) } else { None }
+  }
+  const ci = ci_of(e)?
+  const result = outcome_at(ci)
+  if NOT_OVER.contains(result) { return None }
+  const selected = p.success_checks.contains(selector_of("${source_of(e)}:${e.entity}", ci))
+  if p.notify_ci_failures && (FAILED_CI.contains(result) || selected && NOT_PASSED.contains(result)) {
+    return Some({ payload: { ..whole, kind: "ci.failed", detail: None, failures: Some([failure_of(e, ci)]) }, same: identity([source_of(e), e.entity, ci.attempt, ci.updated_at, result]) })
+  }
+  if p.notify_ci_success && selected_passed(e.snapshot, p) {
+    return Some({ payload: { ..whole, kind: "ci.passed", detail: None, selected_checks: Some(p.success_checks.len()) }, same: passed_mark(p) })
+  }
+  return None
+}
+fn passed_mark(p: Policy): String = identity(["ci.passed", p.success_checks])
+/// The notifications of an observer of one watch; of its CI for each commit.
+fn state_key(sub: Subscriber, e: PrEvent): String {
+  const head = if e.category == OfCi { head_at(e.snapshot).or("") } else { "" }
+  return identity([sub.id, e.watch_id, e.category == OfCi, head])
+}
+/// Notes that it was told of this. False when it was before.
+fn is_new(mut d: Data, key: String, same: String, at: Int): Bool {
+  const s = d.notification_state.get(key).or({ created_at: at, seen: [] })
+  if s.seen.contains(same) { return false }
+  // Bounded for each observer and commit; the seven days of the store bound what is not used any more.
+  d.notification_state.set(key, { created_at: at, seen: s.seen.skip(max(s.seen.len() - 4095, 0)).concat([same]) })
+  return true
+}
+fn route_review(mut d: Data, e: PrEvent, sub: Subscriber, p: Policy, at: Int) {
+  const n = review_notice_of(e, p) ?> { Some(n) => n, None => { return } }
+  const key = state_key(sub, e)
+  if !is_new(mut d, key, n.same, at) { return }
+  const id = "review:${key}:${if n.payload.kind == "ci.failed" { "failures" } else { n.same }}"
+  d.jobs.get(id) ?> {
+    Some(ReviewNotify { event, target, payload, due_at, first_at }) => {
+      const all = payload.failures.or([])
+      const more = if all.len() < 20 { { ..payload, failures: Some(all.concat(n.payload.failures.or([]))) } } else { { ..payload, omitted_failures: Some(payload.omitted_failures.or(0) + 1) } }
+      d.jobs.set(id, ReviewNotify { event, target, payload: more, due_at, first_at })
+    }
+    _ => { d.jobs.set(id, ReviewNotify { event: e, target: sub, payload: n.payload, due_at: at + (if e.category == OfCi { p.batch_window_ms } else { 0 }), first_at: None }) }
+  }
+}
+/// A suppressed queued success may be reconsidered by a later terminal event.
+fn release_success(mut d: Data, sub: Subscriber, e: PrEvent, p: Policy) {
+  const key = state_key(sub, { ..e, category: OfCi })
+  d.notification_state.get(key) ?> { Some(s) => { d.notification_state.set(key, { ..s, seen: s.seen.filter(x => x != passed_mark(p)) }) }, None => {} }
+}
+
+/// Only these CI outcomes need an agent action. Success, progress, skipped and cancelled (usually superseded by a newer push)
+/// are never delivered.
+const ACTIONABLE_CI = ["failure", "timed_out", "startup_failure", "action_required"]
+type Item = { item: DigestItem, same: String, over_workflow: Bool }
+fn actionable(e: PrEvent, p: Policy): Item? {
+  const item = DigestItem { event_id: e.event_id, category: e.category, kind: e.kind, head_sha: e.snapshot.head_sha }
+  if e.final_event { return Some({ item, same: identity(["final", e.kind]), over_workflow: false }) }
+  if e.category == OfCi {
+    const ci = ci_of(e)?
+    const fails = ACTIONABLE_CI.contains(outcome_at(ci))
+    // A failed workflow repeats the failure of its job; keep the specific job.
+    const repeats = source_of(e) == "workflow_run" && e.snapshot.ci.entries().any(c => c.key.starts_with("check_run:") && c.value.sha == ci.sha && ACTIONABLE_CI.contains(outcome_at(c.value)))
+    if !fails || repeats { return None }
+    return Some({ item: { ..item, kind: "ci.failed", failure: Some(failure_of(e, ci)) }, same: identity([source_of(e), e.entity, ci.attempt, ci.updated_at, outcome_at(ci)]), over_workflow: source_of(e) == "check_run" })
+  }
+  if is_talk(e.category) {
+    if e.kind.ends_with(":edited") || is_me(e, p) || !is_notice(e, p) { return None }
+    const c = compact(e, p)
+    return Some({ item: { ..item, detail: c.detail, body_truncated: only_true(c.body_truncated) }, same: identity([e.category, source_of(e), e.entity, e.detail.or(no_detail())]), over_workflow: false })
+  }
+  // Pushes, edits, labels, assignments and snapshots need no action.
+  return if e.kind == "pull_request:closed" { Some({ item, same: identity([e.kind, e.snapshot.updated_at.then(u => u).or("")]), over_workflow: false }) } else { None }
+}
+fn route_actionable(mut d: Data, e: PrEvent, sub: Subscriber, p: Policy, at: Int) {
+  const n = actionable(e, p) ?> { Some(n) => n, None => { return } }
+  const key = identity([sub.id, e.watch_id, "digest"])
+  if !is_new(mut d, key, n.same, at) { return }
+  const id = "digest:${key}"
+  d.jobs.get(id) ?> {
+    Some(ReviewNotify { event, target, payload, due_at: _, first_at }) => {
+      const grown = grown_digest(payload, n, e, p.max_items)
+      const due = if grown.final_event { at } else { min(at + p.quiet_ms, first_at.or(at) + p.max_wait_ms) }
+      d.jobs.set(id, ReviewNotify { event, target, payload: grown, due_at: due, first_at })
+    }
+    _ => {
+      const payload = CompactEvent { event_id: e.event_id, watch_id: e.watch_id, repo: e.repo, number: e.number, head_sha: e.snapshot.head_sha, category: e.category, kind: "digest", final_event: e.final_event, body_truncated: false, items: Some([n.item]) }
+      d.jobs.set(id, ReviewNotify { event: e, target: sub, payload, due_at: if e.final_event { at } else { at + p.quiet_ms }, first_at: Some(at) })
+    }
+  }
+}
+fn grown_digest(was: CompactEvent, n: Item, e: PrEvent, most: Int): CompactEvent {
+  const items = was.items.or([]).filter(i => !n.over_workflow || !i.failure.map(f => e.snapshot.ci.has("workflow_run:${f.entity}")).or(false))
+  const fits = e.final_event || items.len() < most
+  return {
+    ..was, items: Some(if fits { items.concat([n.item]) } else { items }), omitted_items: if fits { was.omitted_items } else { Some(was.omitted_items.or(0) + 1) },
+    final_event: was.final_event || e.final_event, head_sha: e.snapshot.head_sha,
+  }
+}
+/// At delivery: CI failures of a superseded head are dropped, while comments and reviews stay relevant after a push. None when
+/// nothing is left.
+fn pruned_digest(p: CompactEvent, head: String?): CompactEvent? {
+  const items = p.items.or([]).filter(i => i.failure == None || i.head_sha == Some(head))
+  return if items.is_empty() { None } else { Some({ ..p, items: Some(items), head_sha: if head == None { p.head_sha } else { Some(head) } }) }
+}
+
+fn ci_event(entity: String, source: String, conclusion: String, others: Map<String, CiEntity>): PrEvent {
+  let ci = others
+  ci.set("${source}:${entity}", { attempt: 1, conclusion: Some(Some(conclusion)), html_url: Some(None), name: Some(Some("test")), sha: "abc", status: "completed", updated_at: "t" })
+  return some_event(OfCi, "${source}:completed", entity, ci)
+}
+fn some_event(category: Category, kind: String, entity: String, ci: Map<String, CiEntity>): PrEvent = {
+  event_id: "e-${kind}-${entity}", watch_id: "w", repo: "a/b", number: 1, category, kind, entity, attempt: 1, final_event: false,
+  snapshot: { ci, head_sha: Some(Some("abc")), merged: false, state: Some(Some("open")), updated_at: Some(Some("t")) },
+  detail: Some({ ..no_detail(), actor: Some(Some("Mira")), body: Some(Some("look")) }),
+}
+fn heard(events: PrEvent[], p: Policy): Data {
+  let d = no_data("i")
+  for e in events.indexed() { route(mut d, e.value, { id: "s", filter: {} }, p, 1000 + e.index) }
+  return d
+}
+fn digest_in(d: Data): CompactEvent? = d.jobs.values().first().then(j => j ?> { ReviewNotify { event: _, target: _, payload, due_at: _, first_at: _ } => Some(payload), _ => None })
+test "a digest of what asks for something" {
+  const p = policy_of({ profile: Some(AgentActionable), ignore_self: Some(true) })
+  const said = some_event(OfComments, "issue_comment:created", "7", map())
+  const events = [ci_event("1", "workflow_run", "failure", map()), ci_event("2", "check_run", "failure", ci_event("1", "workflow_run", "failure", map()).snapshot.ci), said, said, ci_event("3", "check_run", "success", map())]
+  const d = heard(events, p)
+  expect d.jobs.len() == 1
+  // The failed job takes the place of its workflow.
+  expect digest_in(d)?.items.or([]).map(i => i.event_id) == ["e-check_run:completed-2", "e-issue_comment:created-7"]
+  expect heard([said], { ..p, me: Some("mira") }).jobs.is_empty()
+  expect pruned_digest(digest_in(d)?, Some("new"))?.items.or([]).len() == 1
+}
+test "a selected check that passed" {
+  const p = policy_of({ profile: Some(ReviewAssistant), success_checks: Some(["check_run:test"]) })
+  expect digest_in(heard([ci_event("2", "check_run", "success", map())], p)).map(c => c.kind) == Some("ci.passed")
+  expect digest_in(heard([ci_event("2", "check_run", "skipped", map())], p)).map(c => c.kind) == Some("ci.failed")
+  expect heard([ci_event("2", "check_run", "success", map())], { ..p, success_checks: ["check_run:test", "status:x"] }).jobs.is_empty()
+}
+test "limits of a policy" {
+  expect bad_policy(policy_of(NotificationPolicy {})) == None
+  expect bad_policy(policy_of({ quiet_ms: Some(200000) })) != None
+  expect bad_policy(policy_of({ success_checks: Some(["test"]) })) != None
+}

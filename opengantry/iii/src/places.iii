@@ -1,0 +1,50 @@
+// The repository that a call is about. It is always named: a worker that can't see it must fail, and not look at another folder.
+
+/// The repositories can be anywhere on this machine.
+resource Machine = folder("/")
+const MANIFEST = ".gitagent/foreman/MANIFEST.json"
+
+fn on_disk(path: String): File = Machine.at(path.slice(1, path.len()))
+/// A path without `.`, `..` and doubled lines.
+fn tidy(path: String): String {
+  let parts: String[] = []
+  for p in path.split("/") { if p == ".." { const up = parts.pop() } else if p != "" && p != "." { parts.push(p) } }
+  return "/${parts.join("/")}"
+}
+fn beside(root: String, path: String): String = tidy(if path.starts_with("/") { path } else { "${root}/${path}" })
+fn is_in(path: String, folder: String): Bool = path == folder || path.starts_with(if folder == "/" { folder } else { "${folder}/" })
+fn folder_of(path: String): String = tidy("${path}/..")
+fn is_there(path: String): Bool = on_disk(path).info() ?> { Ok(i) => i != None, Err(_) => false }
+fn real_path(path: String): String throws FileError = tidy(on_disk(path).real()?.path)
+
+/// The repository of a call that came through the governed port.
+fn root_of(c: Context): String throws Refusal {
+  const raw = first_of(c.worktree_path, c.repo_root).or("")
+  if raw == "" { throw Failed { why: "opengantry: context.worktree_path or context.repo_root required" } }
+  if !raw.starts_with("/") { throw Failed { why: "opengantry: context.worktree_path or context.repo_root must be an absolute path" } }
+  return tidy(raw)
+}
+fn root_to_verify(raw: String): String throws Refusal {
+  if raw == "" { throw Failed { why: "gantry::verify: repo_root required (absolute path)" } }
+  if !raw.starts_with("/") { throw Failed { why: "gantry::verify: repo_root must be an absolute path" } }
+  if !is_there(raw) { throw Failed { why: "gantry::verify: repo_root ${raw} is not visible from this worker" } }
+  if !is_there(beside(raw, MANIFEST)) { throw Failed { why: "gantry::verify: missing .gitagent under ${raw}. Run gantry init in that repo" } }
+  return raw
+}
+
+/// Where the leases of a repository are. `GANTRY_III_LEASE_STORE` moves them, and only within its `.gitagent/`.
+fn lease_place(root: String): String throws Refusal = lease_place_of(root, given(env("GANTRY_III_LEASE_STORE")))
+fn lease_place_of(root: String, own: String?): String throws Refusal {
+  const place = own ?> { Some(p) => p, None => { return beside(root, ".gitagent/leases.json") } }
+  const home = beside(root, ".gitagent")
+  const outside = Failed { why: "opengantry: GANTRY_III_LEASE_STORE must resolve under <repo>/.gitagent/" }
+  // Looked at by its name first, so nothing is made outside.
+  if !place.starts_with("/") || !is_in(folder_of(tidy(place)), home) { throw outside }
+  is_really_in(folder_of(tidy(place)), home) ?> { Ok(true) => {}, Ok(false) => throw outside, Err(e) => throw Failed { why: e.message } }
+  return tidy(place)
+}
+fn is_really_in(path: String, folder: String): Bool throws FileError {
+  on_disk(folder).make_folder()
+  on_disk(path).make_folder()
+  return real_path(path)?.is_in(real_path(folder)?)
+}

@@ -1,0 +1,71 @@
+// Names that may become a place on disk. An id of a caller is looked up or checked with `is_slug`, and an address goes through
+// `place_in`. Nothing else gets to a path.
+
+const MOST_SLUG = 64
+/// Small letters, digits and hyphens, beginning with one of the first two.
+fn is_slug(id: String): Bool = id.matches(r"^[a-z0-9][a-z0-9-]{0,63}$") && !id.contains("\n")
+
+const ACCENTED = "àáâãäåāăąǎçćĉċčďèéêëēĕėęěĝğġģĥìíîïĩīĭįǐĵķĺļľñńņňòóôõöōŏőơǒŕŗřśŝşšșţťțùúûüũūŭůűųưǔŵýÿŷźżž"
+const PLAIN_ = "aaaaaaaaaacccccdeeeeeeeeegggghiiiiiiiiijklllnnnnooooooooooorrrssssstttuuuuuuuuuuuuwyyyzzz"
+/// The text without its accents and in small letters: what a search compares.
+fn fold(text: String): String = text.lower().replace_match(r"[\x{300}-\x{36f}]", m => "").replace_match(r"[\x{e0}-\x{17e}\x{1a0}-\x{1d4}\x{218}-\x{21b}]", m => {
+  const at = ACCENTED.chars().find_index(c => c == m.text)
+  return at ?> { Some(i) => PLAIN_.slice(i, i + 1), None => m.text }
+})
+/// A slug out of a person's words, or `fallback` when none of them can be in one.
+fn slug(words: String, fallback: String, most: Int): String {
+  const whole = fold(words).replace_match(r"[^a-z0-9]+", m => "-").replace_match(r"^-+", m => "")
+  const cut = whole.slice(0, min(most, whole.len())).replace_match(r"-+$", m => "")
+  return if cut == "" { fallback } else { cut }
+}
+/// A title out of the name of a file: `address-fold` is "Address fold".
+fn title_of(stem: String): String {
+  const words = stem.replace("-", " ").replace("_", " ").words().join(" ")
+  return if words == "" { "Untitled" } else { words.capitalize() }
+}
+/// The name of a file in a canvas: one plain part. A dot in front is a file that some program is writing, or keeps to itself.
+fn is_file_name(name: String): Bool = name != "" && name.len() <= 200 && !name.matches(r"^\.|[~. ]$|[/\\:\x00-\x1f\x7f-\x{9f}]")
+
+/// A place in the folder of a canvas, written with `/`. None for what could lead out of it.
+fn place_in(path: String): String? {
+  const parts = path.split("/")
+  return if parts.len() <= 8 && parts.all(p => is_file_name(p)) { Some(path) } else { None }
+}
+/// An address as it is written in a file of `base`, a folder of the canvas: `..` goes up, and past the top there is only the top,
+/// as in a browser.
+fn resolve(base: String, address: String): String? {
+  let parts = if address.starts_with("/") { [] } else { base.split("/").filter(p => p != "") }
+  for p in address.split("/") {
+    if p == "" || p == "." { continue }
+    if p == ".." {
+      const gone = parts.pop()
+      continue
+    }
+    parts.push(p)
+  }
+  return place_in(parts.join("/"))
+}
+/// The folder that holds it: `assets/css` of `assets/css/site.css`.
+fn folder_of(place: String): String = place.last_index_of("/").map(i => place.slice(0, i)).or("")
+fn name_of(place: String): String = place.last_index_of("/").map(i => place.slice(i + 1, place.len())).or(place)
+/// The name without its extension, and the extension in small letters.
+type Named = { stem: String, ext: String }
+fn named_as(place: String): Named {
+  const name = name_of(place)
+  return name.last_index_of(".").filter(i => i > 0) ?> { Some(i) => Named { stem: name.slice(0, i), ext: name.slice(i + 1, name.len()).lower() }, None => Named { stem: name, ext: "" } }
+}
+
+test "no name leads out" {
+  for bad in ["../x", "/etc/passwd", "a//b", "boards/.half-1", "a/./b", "c:\\x", "a\n", ""] { expect place_in(bad) == None }
+  expect place_in("assets/img/mug.png") == Some("assets/img/mug.png")
+  expect resolve("assets/css", "../img/a.png") == Some("assets/img/a.png")
+  expect resolve("", "../../assets/a.png") == Some("assets/a.png")
+  expect is_slug("cart-2") && !is_slug("-a") && !is_slug("A") && !is_slug("")
+}
+test "words become a slug" {
+  expect slug("Endereço, não! É isto", "canvas", 48) == "endereco-nao-e-isto"
+  expect slug("日本", "canvas", 48) == "canvas"
+  expect slug("a b c", "x", 4) == "a-b"
+  expect title_of("address-fold") == "Address fold"
+  expect named_as("assets/A.b.CSS") == Named { stem: "A.b", ext: "css" }
+}

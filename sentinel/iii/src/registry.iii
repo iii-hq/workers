@@ -1,0 +1,141 @@
+// Whose the function is that failed, and which version of it ran. A span answers neither: it names who sent it. The engine knows who
+// registered a function, and since when a worker is connected. The same id can be there once in each namespace, so where nothing tells
+// them apart this is said, and not guessed.
+
+const AMBIGUOUS = "?"
+/// Unknown functions ask the registry again no more often than this.
+const REFRESH_AFTER = 2000
+
+type Place = { namespace: String, worker: String }
+type Running = { namespace: String, name: String, version: String?, runtime: String?, os: String?, connected_at_ms: Int? }
+/// What the registry said: function id to its places, and worker to what it says of itself.
+type Snapshot = { functions: Map<String, Place[]>, workers: Map<String, Running[]>, engine_version: String?, at: Int }
+type Owner = {
+  namespace: String, worker: String, version: String?,
+  /// The worker is known and says nothing that changes with its code: no version, or only its SDK's.
+  unversioned: Bool,
+  ambiguous: Bool,
+}
+resource Registry = memory<Snapshot>() aside
+
+fn snapshot_of(functions: Json, workers: Json): Snapshot {
+  let owners: Map<String, Place[]> = map()
+  for f in items_of(functions, "functions") {
+    const place = Place { namespace: word_of(f, "namespace").or("default"), worker: word_of(f, "worker_name").or("") }
+    const id = word_of(f, "function_id").or("")
+    if id == "" || place.worker == "" { continue }
+    owners.set(id, (if owners.keys().is_empty() { [] } else { owners.get(id).or([]) }).filter(p => p.namespace != place.namespace).concat([place]))
+  }
+  let names: Map<String, Running[]> = map()
+  const all = running_in(workers)
+  for w in all { names.set(w.name, (if names.keys().is_empty() { [] } else { names.get(w.name).or([]) }).concat([w])) }
+  return { functions: owners, workers: names, engine_version: all.find(w => w.runtime == Some("engine")).then(w => w.version), at: uptime() }
+}
+fn running_in(workers: Json): Running[] = items_of(workers, "workers").map(w => Running {
+  namespace: word_of(w, "namespace").or("default"), name: word_of(w, "name").or(""), version: word_of(w, "version"), runtime: word_of(w, "runtime"), os: word_of(w, "os"), connected_at_ms: w.get("connected_at_ms").then(n => n.int()),
+}).filter(w => w.name != "")
+fn places_of(s: Snapshot, function_id: String): Place[] = if function_id == "" { [] } else { s.functions.get(function_id).or([]) }
+fn runs_of(s: Snapshot, worker: String): Running[] = if worker == "" { [] } else { s.workers.get(worker).or([]) }
+
+fn list_functions(): Json throws Refusal =
+  // Internal functions have owners too, and a failure inside one is still its worker's.
+  call("engine::functions::list", { include_internal: true }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::functions::list", e.code, e.message) }
+fn list_workers(): Json throws Refusal =
+  call("engine::workers::list", {}) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::workers::list", e.code, e.message) }
+/// The registry as it is known, read again when it is old or doesn't know what is asked for.
+fn registry(function_id: String, service: String): Snapshot {
+  const known = Registry.get("")
+  const fresh = known.filter(s => {
+    const age = uptime() - s.at
+    return age < settings().workers_ttl_ms && (age < REFRESH_AFTER || (function_id == "" || !places_of(s, function_id).is_empty()) && (service == "" || !runs_of(s, service).is_empty()))
+  })
+  return fresh ?> { Some(s) => s, None => read_registry().or(known.or({ functions: map(), workers: map(), at: 0 })) }
+}
+/// None when it can't be read: an old answer is better than none.
+fn read_registry(): Snapshot? {
+  const functions = list_functions() ?> { Ok(v) => v, Err(_) => { log.warn("could not refresh the function registry; using the last snapshot"); return None } }
+  const workers = list_workers() ?> { Ok(v) => v, Err(_) => { log.warn("could not refresh the function registry; using the last snapshot"); return None } }
+  const s = snapshot_of(functions, workers)
+  Registry.set("", s)
+  return Some(s)
+}
+fn owner_of(function_id: String?, service: String): Owner = owner_in(registry(function_id.or(""), service), function_id.or(""), service)
+/// Whether a function is there now: in the namespace when that is known, else in any.
+fn is_registered(namespace: String?, function_id: String): Bool {
+  const places = places_of(registry(function_id, ""), function_id)
+  const only = namespace.filter(n => n != "" && n != AMBIGUOUS)
+  return places.any(p => only.is_none() || only == Some(p.namespace))
+}
+
+fn owner_in(s: Snapshot, function_id: String, service: String): Owner {
+  const places = places_of(s, function_id)
+  if places.len() == 1 { return owned(s, places[0].namespace, places[0].worker) }
+  // Several namespaces: the span's service tells them apart only when it has the function in exactly one of them.
+  const own = places.filter(p => p.worker == service)
+  if own.len() == 1 { return owned(s, own[0].namespace, service) }
+  if !places.is_empty() { return unsure(service) }
+  const spaces = runs_of(s, service).map(r => r.namespace).unique()
+  if spaces.len() == 1 { return owned(s, spaces[0], service) }
+  return if spaces.is_empty() { { namespace: "default", worker: service, unversioned: false, ambiguous: false } } else { unsure(service) }
+}
+fn unsure(service: String): Owner = { namespace: AMBIGUOUS, worker: service, unversioned: false, ambiguous: true }
+fn owned(s: Snapshot, namespace: String, worker: String): Owner {
+  // Of several that share the name the last one counts.
+  const one = runs_of(s, worker).filter(r => r.namespace == namespace).last()
+  const version = one.then(r => own_version(r, s.engine_version))
+  return { namespace, worker, version, unversioned: one.is_some() && version.is_none(), ambiguous: false }
+}
+
+/// How far behind the engine an SDK is still taken for one.
+const SDK_MINORS_BEHIND = 8
+/// The SDK of this time, for an engine that doesn't say what it is.
+const SDK_VERSION = "0.27.0"
+type Line = { major: Int, minor: Int }
+fn line_of(version: String): Line? {
+  const m = version.find_match(r"^v*(?P<major>\d+)\.(?P<minor>\d+)(?:\.|\z)")?
+  return Some({ major: m.major.int()?, minor: m.minor.int()? })
+}
+/// The version that a worker gives itself. Most SDKs put their own there, and read as the worker's "until a new version" would wait for
+/// an update of the SDK. An SDK's version is one of the engine's line, a few minors back at most, and the `os` that an SDK writes ends
+/// with a parenthesis.
+fn own_version(w: Running, engine: String?): String? {
+  const version = w.version.map(v => v.trim()).filter(v => v != "")?
+  const left_to_the_sdk = w.runtime ?> {
+    Some("node") | Some("python") | Some("go") | Some("browser") => true
+    Some("engine") => false
+    _ => w.os.map(o => o.ends_with(")")).or(false)
+  }
+  const of = line_of(version)
+  const newest = line_of(engine.or(SDK_VERSION))
+  const near = of.then(o => newest.map(n => o.major == n.major && o.minor >= n.minor - SDK_MINORS_BEHIND && o.minor <= n.minor + 1)).or(false)
+  return if left_to_the_sdk && near { None } else { Some(version) }
+}
+/// A development build says the same for weeks.
+fn says_nothing_new(version: String?): Bool = version.map(v => v.trim() == "" || v.ends_with("-dev")).or(true)
+
+type Connected = { workers: Running[], at: Int }
+resource Connections = memory<Connected>() aside
+/// Since when a worker is connected: its code is no newer than that. Of several with this name the first, since its code is there as long
+/// as it is. Apart from the registry, which still knows whose the functions of a worker were that just left.
+fn connected_since(namespace: String, worker: String): Int? {
+  using t = turn("connections") then t.give()
+  const known = Connections.get("")
+  if known.map(k => uptime() - k.at >= REFRESH_AFTER).or(true) {
+    const workers = list_workers() ?> { Ok(v) => running_in(v), Err(e) => { log.warn("could not read who is connected", { error: e.message }); known.map(k => k.workers).or([]) } }
+    Connections.set("", { workers, at: uptime() })
+  }
+  return Connections.get("").map(k => k.workers).or([]).filter(w => w.namespace == namespace && w.name == worker).map(w => w.connected_at_ms).compact().min()
+}
+
+fn two_places(): Snapshot = snapshot_of(
+  { functions: [{ function_id: "shop::pay", worker_name: "shop" }, { function_id: "shop::pay", namespace: "b", worker_name: "other" }, { function_id: "x::y", namespace: "b", worker_name: "x" }] },
+  { workers: [{ name: "shop", version: "1.2.3", runtime: "rust", os: "linux" }, { name: "x", namespace: "b", version: "0.27.1", runtime: "node" }, { name: "iii", version: "0.28.0", runtime: "engine" }] },
+)
+test "a failure is filed under the worker that has the function" {
+  const s = two_places()
+  expect owner_in(s, "x::y", "iii") == { namespace: "b", worker: "x", unversioned: true, ambiguous: false }
+  expect owner_in(s, "shop::pay", "shop") == { namespace: "default", worker: "shop", version: Some("1.2.3"), unversioned: false, ambiguous: false }
+  expect owner_in(s, "shop::pay", "iii").ambiguous
+  expect owner_in(s, "gone::f", "nobody") == { namespace: "default", worker: "nobody", unversioned: false, ambiguous: false }
+  expect says_nothing_new(None) && says_nothing_new(Some("1.0-dev")) && !says_nothing_new(Some("1.0"))
+}

@@ -1,0 +1,43 @@
+// Who is calling. The harness marks the calls that it makes for an agent with the agent's conversation, and agents can't write that
+// mark. An agent that runs outside iii says its conversation in `session_id`. A call with neither is the person's: whoever reaches
+// the engine directly is trusted by it.
+
+/// What the harness writes in the metadata of a call that it makes for an agent.
+const STAMP = "__harness_session"
+
+type Asking = {
+  /// The conversation that calls, as far as it is known.
+  session: String?,
+  /// An agent, whether or not its conversation is known.
+  agent: Bool,
+  /// One of the harness's own, which reads a picture in an answer. Any other gets the answer as letters, and opens files with its
+  /// own tools.
+  sees: Bool,
+}
+/// The engine's word for the conversation, else what the call says. The two may not differ.
+fn asking(session_id: String?): Asking throws Refusal = asking_with(metadata(), session_id)?
+fn asking_with(m: Json?, session_id: String?): Asking throws Refusal {
+  const said = session_id.map(s => s.trim()).filter(s => s != "")
+  if said.map(s => s.len() > 200 || s.matches(r"\s")).or(false) { throw Bad { why: "this is no conversation's id" } }
+  const stamp = m.then(x => x.get(STAMP)).filter(x => x != null)
+  const stamped = stamp.then(x => x.string())
+  if stamped != None && said != None && stamped != said { throw Forbidden { why: "`session_id` is another conversation: leave it out, yours is known" } }
+  return Asking { session: if stamped == None { said } else { stamped }, agent: stamp != None || said != None, sees: stamp != None }
+}
+/// Refuses an agent what a person alone does, whichever way the call came.
+fn for_a_person(id: String): Asking throws Refusal {
+  const a = asking(None)?
+  if a.agent { throw Forbidden { why: "${id} is for a person to do: ask them" } }
+  return a
+}
+/// Who wrote what comes with the call.
+fn by_of(a: Asking): By = By { who: if a.agent { ByAgent } else { ByPerson } }
+
+test "the mark of the harness wins over what a call says" {
+  const m: Json = { __harness_session: "s1" }
+  expect asking_with(Some(m), None) == Asking { session: "s1", agent: true, sees: true }
+  expect asking_with(Some(m), Some("s2")) throws Forbidden
+  expect asking_with(None, Some(" s2 ")) == Asking { session: "s2", agent: true, sees: false }
+  expect asking_with(None, Some("")) == Asking { agent: false, sees: false }
+  expect asking_with(None, Some("a b")) throws Bad
+}

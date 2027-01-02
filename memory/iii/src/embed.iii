@@ -1,0 +1,181 @@
+// The vectors of texts, which `router::embed` makes. They can always be made again: a failure here leaves recall to words and
+// entities, never holds up a turn and never touches a memory.
+
+const QUERY_WAIT = 2000
+const BACKFILL_WAIT = 20000
+const BATCH = 64
+/// A pass makes some hundreds at most, so a large old bank fills over several of them.
+const ROUNDS = 10
+/// Embedded alone after a failure, to tell a provider that is down from one that refuses a text.
+const CANARY = "ok"
+const REFUSED_FOR = 600000
+
+type Embedded = { model: String, vectors: Float[][] }
+fn target_key(t: EmbedTarget): String = "${t.provider}\n${t.model}\n${t.local_only}"
+
+/// The only way to `router::embed`. In local-only mode the router is first asked for its providers, each time: an older one,
+/// which would pass over `local_only`, never gets a text.
+fn embed_texts(t: EmbedTarget, texts: String[], timeout: Int): Embedded throws Unheard {
+  if t.local_only {
+    const listed = embedders(true, timeout) ?> { Ok(l) => l, Err(e) => throw Unheard { why: "local-only mode: ${e.message}" } }
+    if t.provider == "" && listed.automatic.is_none() { throw Unheard { why: "local-only mode: no embedding provider runs on this machine" } }
+  }
+  const ask: Json = {
+    input: texts, model: Some(t.model).filter(m => m != ""), provider: Some(t.provider).filter(p => p != ""), local_only: flag(t.local_only),
+  }
+  const reply: Json = call("router::embed", ask) with { timeout } ?> { Ok(v) => v, Err(e) => throw Unheard { why: words_of(e.code, e.message) } }
+  const model = text_field(Some(reply), "model") ?> { Some(m) => m, None => throw Unheard { why: "the reply names no model" } }
+  const vectors = reply.get("embeddings").then(v => v.read<Float[][]>()) ?> { Some(v) => v, None => throw Unheard { why: "unreadable embeddings: they do not fit" } }
+  if vectors.len() != texts.len() { throw Unheard { why: "${vectors.len()} vectors for ${texts.len()} texts" } }
+  const provider = reply.get("provider").then(p => p.string())
+  Current.set(target_key(t), { model, provider, here: t.local_only || provider == Some("minilm") })
+  return { model, vectors }
+}
+
+/// The model that compares texts by meaning, and where it runs: every question asked by meaning, and every memory, goes there to be embedded.
+type Embedding = {
+  /// As its provider reports it.
+  model: String,
+  /// The router's name for the provider; null when it gave none.
+  provider: String?,
+  /// True for the engine's own model, which `iii-directory` runs, and for any one that answers in local-only mode: no text leaves this machine. Of another one only `memory::providers` can tell.
+  here: Bool,
+}
+/// What the provider last said that it is, for each target: every vector must be of this model. Each answer teaches it, so a
+/// provider whose default changes is noticed.
+resource Current = memory<Embedding>() aside
+fn current_model(t: EmbedTarget): String = Current.get(target_key(t)).map(e => e.model).or("")
+fn reported_model(t: EmbedTarget, provider: String): String? = Current.get(target_key(t)).filter(e => e.provider == Some(provider)).map(e => e.model)
+
+/// Why the last question could not be embedded, for each target, until one is.
+resource QueryErrors = memory<String>() aside
+/// There is an entry while questions fail.
+resource SemanticDown = memory<Bool>() aside
+fn query_vector(query: String): Embedded throws Unheard {
+  const c = settings()
+  if !c.embeddings_enabled { throw Unheard { why: "embeddings disabled by config" } }
+  const key = target_key(embed_target(c))
+  embed_texts(embed_target(c), [query], QUERY_WAIT) ?> {
+    Ok(v) => {
+      QueryErrors.delete(key)
+      if SemanticDown.get("").is_some() { log.info("semantic recall available again") }
+      SemanticDown.delete("")
+      return v
+    }
+    Err(e) => {
+      QueryErrors.set(key, e.message)
+      if SemanticDown.get("").is_none() { log.warn("semantic recall unavailable; recall is lexical-only", { reason: e.message }) }
+      SemanticDown.set("", true)
+      throw e
+    }
+  }
+}
+type Kept = { target: String, query: String, embedded: Embedded }
+resource LastQuestion = memory<Kept>() aside
+/// For a question that a person tries out. The last one is kept until another comes: asked again because a memory changed, it
+/// is sent nowhere.
+fn question_vector(query: String): Embedded throws Unheard {
+  const c = settings()
+  const target = target_key(embed_target(c))
+  const kept = LastQuestion.get("").filter(k => c.embeddings_enabled && k.target == target && k.query == query && current_model(embed_target(c)) == k.embedded.model)
+  kept ?> { Some(k) => { return k.embedded }, None => {} }
+  const made = query_vector(query)
+  LastQuestion.set("", { target, query, embedded: made })
+  return made
+}
+
+/// Why the last pass over a bank failed, until one leaves nothing to do. `target` None: the file could not be written.
+type PassError = { target: String?, why: String }
+resource PassErrors = memory<PassError>() aside
+fn backfill_error(t: EmbedTarget): String? = PassErrors.keys().sorted().find(b => PassErrors.get(b).map(e => e.target.or(target_key(t)) == target_key(t)).or(false)).then(b => PassErrors.get(b).map(e => "bank ${b}: ${e.why}"))
+
+/// Texts that a provider refused, by bank, memory and text, and when. One of them would fail every batch that it is in.
+resource RefusedTexts = memory<Int>() aside
+fn refused_key(bank: String, m: Memory): String = "${bank}\n${m.id}\n${m.text}"
+fn refuse_all(bank: String, list: Memory[]) { for m in list { RefusedTexts.set(refused_key(bank, m), uptime()) } }
+fn next_batch(bank: String, model: String): Memory[] {
+  for k in RefusedTexts.keys() { if RefusedTexts.get(k).map(at => uptime() - at >= REFUSED_FOR).or(false) { RefusedTexts.delete(k) } }
+  return unembedded(bank, 1000000000, model).filter(m => RefusedTexts.get(refused_key(bank, m)).is_none()).take(BATCH)
+}
+
+/// Off the caller's way: after a reading, a save or a change of a text.
+fn backfill_soon(bank: String) { spawn backfill_bank(bank) }
+/// One pass at a time for each bank, or each would embed the same ones.
+fn backfill_bank(bank: String) {
+  using t = turn("backfill ${bank}") then t.give()
+  const c = settings()
+  if !c.embeddings_enabled || Banks.get(bank).is_none() { return }
+  const target = embed_target(c)
+  const made = backfill_pass(bank, target)
+  if made > 0 { log.info("vector backfill pass complete", { bank, embedded: made }) }
+  if unembedded(bank, 1, current_model(target)).is_empty() { PassErrors.delete(bank) }
+}
+/// None: it failed, or the settings changed since the pass began. Local-only mode must stop the next call.
+fn embed_for(bank: String, t: EmbedTarget, texts: String[]): Embedded? {
+  const c = settings()
+  if !c.embeddings_enabled || embed_target(c) != t { return None }
+  return embed_texts(t, texts, BACKFILL_WAIT) ?> { Ok(v) => Some(v), Err(e) => { PassErrors.set(bank, { target: Some(target_key(t)), why: e.message }); return None } }
+}
+/// False: the file could not be written, and the pass ends.
+fn keep_vector(bank: String, model: String, m: Memory, v: Float[], mut made: Int): Bool {
+  const stored = set_vector(bank, m.id, model, m.text, v) ?> { Ok(s) => s, Err(e) => {
+    log.warn("vector write failed", { bank, error: e.message })
+    PassErrors.set(bank, { target: None, why: "vectors not stored: ${e.message}" })
+    return false
+  } }
+  if stored { made += 1 }
+  return true
+}
+fn backfill_pass(bank: String, t: EmbedTarget): Int {
+  let model = current_model(t)
+  // With vectors there and no answer yet, ask once of which model they must be.
+  if model == "" && Vectors.len(bank) > 0 { model = embed_for(bank, t, [CANARY]) ?> { Some(e) => e.model, None => { return 0 } } }
+  let made = 0
+  for round in 0..ROUNDS {
+    const batch = next_batch(bank, model)
+    if batch.is_empty() { break }
+    embed_for(bank, t, batch.map(m => m.text)) ?> {
+      Some(e) => {
+        model = e.model
+        for p in batch.zip(e.vectors) { if !keep_vector(bank, model, p.left, p.right, mut made) { return made } }
+      }
+      None => {
+        // When this fails too the provider is down, and no text is blamed.
+        model = embed_for(bank, t, [CANARY]) ?> { Some(e) => e.model, None => { return made } }
+        if !one_by_one(bank, t, batch, mut made) { return made }
+      }
+    }
+  }
+  return made
+}
+/// A text is blamed only when the provider is seen to answer after it.
+fn one_by_one(bank: String, t: EmbedTarget, batch: Memory[], mut made: Int): Bool {
+  let suspects: Memory[] = []
+  for m in batch {
+    embed_for(bank, t, [m.text]) ?> {
+      Some(e) => {
+        refuse_all(bank, suspects)
+        suspects = []
+        if !keep_vector(bank, e.model, m, e.vectors[0], mut made) { return false }
+      }
+      None => { suspects.push(m) }
+    }
+    if suspects.len() == 3 {
+      if embed_for(bank, t, [CANARY]).is_none() { return false }
+      refuse_all(bank, suspects)
+      suspects = []
+    }
+  }
+  if !suspects.is_empty() && embed_for(bank, t, [CANARY]).is_none() { return false }
+  refuse_all(bank, suspects)
+  return true
+}
+/// 20 seconds after the start, so that the router and its providers are there, and then each minute: it finishes what other
+/// passes left.
+fn backfill_all() {
+  sleep(20000)
+  while true {
+    for bank in bank_names() { backfill_bank(bank) }
+    sleep(60000)
+  }
+}

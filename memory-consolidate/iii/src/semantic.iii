@@ -1,0 +1,314 @@
+// Each memory that is new since the last pass, next to its nearest neighbours: a judge says which of them state the same fact,
+// and which one was replaced. No text is written; the judge only chooses who stays. A target has to come from the candidates
+// of that memory. Everything that the judge says is checked before anything is written.
+const SEMANTIC_SYSTEM = "You consolidate a user's long-term memory bank. Each NEW memory comes with CANDIDATE memories already in the bank (its nearest lexical and semantic neighbours). For each new memory, decide whether it duplicates or replaces one of ITS OWN candidates. Reply ONLY with a JSON object (no prose, no code fences):\n{\"actions\": [{\"type\": \"merge\", \"survivor\": \"<alias>\", \"retired\": \"<alias>\", \"reason\": \"<one sentence>\"}, {\"type\": \"supersede\", \"old\": \"<alias>\", \"new\": \"<alias>\", \"reason\": \"<one sentence>\"}]}\n\nActions:\n- merge: both state the SAME fact (wording, language, or detail order aside). The retired one is removed and the survivor kept. The survivor MUST state every detail of the retired one (numbers, names, dates, times, places, conditions): pick the more complete one as survivor; when both are equally complete, keep the OLDER one (it carries the original provenance and wording); when each has a detail the other lacks, take no action.\n- supersede: both are about the SAME facet, and one REPLACES the other — a state change (\"moved to\", \"switched to\", \"now\", \"no longer\", a rescheduled date). \"old\" is the outdated one, \"new\" the current one; the current one is the one stated LAST (compare \"last stated\").\n- Anything else: no action. Most new memories need none; an empty list is the normal answer.\n\nRules:\n1. MATCH BY ENTITY/FACET, NOT TOPIC: memories on the same topic about different entities or facets (two projects, two allergies, two people, two preferences) are distinct — no action.\n2. If they differ in ANY important detail — a number or quantity, a named entity, a negation, a condition — and neither clearly replaces the other, take no action.\n3. Never compute or infer: act only on what the texts state.\n4. A memory marked (pinned) is never \"retired\" or \"old\".\n5. Pair a new memory only with one of ITS OWN listed candidates (another new memory counts when it is listed among them).\n6. Use the aliases exactly as shown (n1, c3, ...). Every action needs a one-sentence reason."
+const SEMANTIC_REASON_MOST = 500
+/// How long it waits for the vectors of new memories before it judges with what is there.
+const VECTOR_WAIT = 1800000
+const NO_COVERAGE = "memory worker did not report vector coverage; semantic tier judged without knowing it; upgrade memory"
+const SEMANTIC_CAP = "semantic tier deferred: per-run supersede cap reached"
+
+/// What `semantic_cursor:<bank>` holds.
+type Progress = {
+  updated_at: Int,
+  id: String,
+  /// When it first waited for vectors. Left out without a wait, and then an older worker reads it too.
+  waiting_since: Int?,
+  ..
+}
+type Semantic = {
+  bank_rows: Row[], neighbours: Int, overdue: Bool, progress: Progress, saved_wait: Int?, retired: String[],
+  /// What memory gave back for the ones that stayed: later actions expect that, and not what was read before.
+  written: Map<String, Json>,
+  /// Single memories whose reply did not read. Once one reply is read they are passed over. Until then the cursor stays before
+  /// them, and a second batch like that ends the tier, as the judge itself fails.
+  unread: String[], read: Bool,
+}
+enum GroupEnd { Judged, NothingToJudge, Unread, StopHere, Halve, WaitForVectors }
+
+fn compare_meanings(mut w: Work, batch: Int, neighbours: Int, most: Int) {
+  const rows = live_rows(mut w) ?> { Some(r) => r, None => { return } }
+  const found = state_get("semantic_cursor:${w.bank}") ?> { Ok(v) => v, Err(e) => { w.notes.push("semantic tier skipped: cursor unreadable: ${e.message}"); return } }
+  const progress = found ?> {
+    Some(j) => j.read<Progress>() ?> { Some(p) => p, None => { w.notes.push("semantic tier skipped: cursor undecodable: ${j.misread<Progress>().or("it does not fit")}"); return } }
+    None => Progress { updated_at: 0, id: "", waiting_since: None }
+  }
+  const all = pending(rows, { updated_at: progress.updated_at, id: progress.id })
+  // Before the cap, so that a tier that stops each time does not look idle.
+  w.semantic_pending = all.len()
+  const todo = all.take(most)
+  let s = Semantic {
+    bank_rows: rows, neighbours, overdue: progress.waiting_since.map(t => now() - t >= VECTOR_WAIT).or(false),
+    progress: if todo.is_empty() { { ..progress, waiting_since: None } } else { progress }, saved_wait: progress.waiting_since, retired: [], written: map(), unread: [], read: false,
+  }
+  for chunk in todo.chunks(max(1, batch)) {
+    const held = s.unread.len()
+    const goes_on = judge_batch(mut w, mut s, chunk) ?> { Ok(b) => b, Err(e) => { w.notes.push("semantic cursor not saved: ${e.message}"); return } }
+    if !goes_on || held > 0 && s.unread.len() > held { break }
+  }
+  s.unread.first() ?> { Some(id) => w.notes.push("semantic tier stopped: no judge reply parsed; cursor held before `${id}`"), None => {} }
+  if s.progress.waiting_since != s.saved_wait { state_set("semantic_cursor:${w.bank}", s.progress) ?> { Ok(_) => {}, Err(e) => w.notes.push("semantic cursor not saved: ${e.message}") } }
+}
+/// False when the tier ends here. Throws when the cursor was not saved.
+fn judge_batch(mut w: Work, mut s: Semantic, batch: Row[]): Bool throws Refused {
+  let queue = [batch]
+  while !queue.is_empty() {
+    const group = queue.remove(0)
+    if w.budget == 0 { w.notes.push(SEMANTIC_CAP); return false }
+    if out_of_calls(w) { w.notes.push("semantic tier deferred: per-run LLM call cap reached"); return false }
+    judge_group(mut w, mut s, group) ?> {
+      Judged => { s.read = true }
+      NothingToJudge => {}
+      Unread => s.unread.push(group[0].id)
+      StopHere => { return false }
+      WaitForVectors => { s.progress.waiting_since = Some(s.progress.waiting_since.or(now())); return false }
+      Halve => {
+        queue.insert(0, group.skip(group.len() / 2))
+        queue.insert(0, group.take(group.len() / 2))
+        continue
+      }
+    }
+    if !s.read && !s.unread.is_empty() { continue }
+    w.semantic_failed = w.semantic_failed.concat(s.unread)
+    s.unread = []
+    const last = group[group.len() - 1]
+    s.progress = Progress { updated_at: last.updated_at, id: last.id, waiting_since: None }
+    state_set("semantic_cursor:${w.bank}", s.progress)
+    s.saved_wait = None
+  }
+  return true
+}
+
+type Item = { row: Row, candidates: Row[] }
+fn judge_group(mut w: Work, mut s: Semantic, group: Row[]): GroupEnd {
+  // Looked up for each batch, after the ones before it wrote.
+  let items: Item[] = []
+  for r in group {
+    if s.retired.contains(r.id) { continue }
+    const near = neighbours_of(w.bank, r, s.neighbours) ?> { Ok(n) => n, Err(e) => { w.notes.push("semantic tier stopped: ${e.message}"); return StopHere } }
+    if must_wait(mut w, near.coverage, s.overdue) { return WaitForVectors }
+    const found = interleaved(near.lexical, near.semantic, r.id, 2 * s.neighbours).filter(c => !s.retired.contains(c.id))
+    items.push({ row: r, candidates: found.concat(same_ticket(r, s)) })
+  }
+  if items.all(i => i.candidates.is_empty()) { return NothingToJudge }
+  const b = batch_of(items)
+  const said = hear(mut w, SEMANTIC_SYSTEM, b.prompt, 2048) ?> {
+    Reply { text } => actions_in(text)
+    Odd => None
+    Down { why } => { w.notes.push("semantic tier stopped: ${why}"); return StopHere }
+  }
+  const actions = said ?> { Some(a) => a, None => { return if group.len() > 1 { Halve } else { Unread } } }
+  const v = validate(actions, b, s.retired, w.budget)
+  w.semantic_rejected += v.rejected.len()
+  for why in v.rejected { log.debug("semantic action rejected", { bank: w.bank, why }) }
+  for a in v.accepted { if !apply_action(mut w, mut s, a) { return StopHere } }
+  if v.capped > 0 {
+    w.capped += v.capped
+    w.notes.push(SEMANTIC_CAP)
+    return StopHere
+  }
+  return Judged
+}
+
+// ── who is near
+
+type Coverage = { covered: Int, live: Int, .. }
+type Near = { lexical: Row[], semantic: Row[], coverage: Coverage? }
+fn neighbours_of(bank: String, r: Row, k: Int): Near throws Refused {
+  const lexical = ask("memory::recall", { bank, query: r.text, limit: k + 1, mode: "lexical" })
+  const semantic = ask("memory::recall", { bank, query: r.text, limit: k + 1, mode: "semantic" })
+  return { lexical: arm_rows(lexical, "lexical")?, semantic: arm_rows(semantic, "semantic")?, coverage: semantic.get("vector_coverage").then(c => c.read<Coverage>()) }
+}
+/// Only the exact name of the mode counts: `semantic-unavailable` must never pass for "no neighbours".
+fn arm_rows(reply: Json, mode: String): Row[] throws Refused {
+  const label: Json = text_at(reply, "retrieval")
+  if label != mode { throw Refused { why: "${mode} recall unavailable (retrieval: ${label.text()})" } }
+  return reply.get("memories").map(m => m.items()).or([]).map(h => h.get("memory").then(m => row_in(m))).compact()
+}
+/// A memory without a vector is missing among the neighbours, and its twin would pass as "nothing to do".
+fn must_wait(mut w: Work, c: Coverage?, overdue: Bool): Bool {
+  const v = c ?> { Some(v) => v, None => { if !w.notes.contains(NO_COVERAGE) { w.notes.push(NO_COVERAGE) }; return false } }
+  const missing = v.live - v.covered
+  if missing <= 0 { return false }
+  if overdue && v.covered > 0 {
+    if !w.notes.any(n => n.starts_with("semantic tier judged without")) { w.notes.push("semantic tier judged without ${missing} of ${v.live} memories whose vectors have not landed") }
+    return false
+  }
+  w.notes.push("semantic tier deferred: ${missing} of ${v.live} memories have no vector for the current embedding model yet; cursor held")
+  return true
+}
+/// One from each side in turn, so that the best of both has a place.
+fn interleaved(lexical: Row[], semantic: Row[], own: String, most: Int): Row[] {
+  let out: Row[] = []
+  for i in 0..max(lexical.len(), semantic.len()) {
+    for r in [lexical.get(i), semantic.get(i)].compact() { if out.len() < most && r.id != own && !out.any(o => o.id == r.id) { out.push(r) } }
+  }
+  return out
+}
+/// The other memories that name a ticket of this one, the last stated first: two statuses of one ticket can share no other word.
+fn same_ticket(r: Row, s: Semantic): Row[] {
+  const keys = keys_named(r.text)
+  if keys.is_empty() { return [] }
+  const others = s.bank_rows.filter(o => o.id != r.id && !s.retired.contains(o.id) && keys_named(o.text).any(k => keys.contains(k)))
+  return others.map(o => s.written.get(o.id).then(j => row_in(j)).or(o)).sorted_by(o => o.id).sorted_by(o => last_stated(o)).reverse().take(s.neighbours)
+}
+
+// ── what the judge reads and says
+
+/// `rows`: by alias, `n1` for a new one and `c1` for a candidate. `owns`: the candidates of each new one.
+type Batch = { rows: Map<String, Row>, owns: Map<String, String[]>, prompt: String }
+fn batch_of(items: Item[]): Batch {
+  let rows: Map<String, Row> = map()
+  let alias: Map<String, String> = map()
+  for i in items.indexed() {
+    alias.set(i.value.row.id, "n${i.index + 1}")
+    rows.set("n${i.index + 1}", i.value.row)
+  }
+  let owns: Map<String, String[]> = map()
+  let n = 0
+  for i in items.indexed() {
+    let own: String[] = []
+    for c in i.value.candidates {
+      if alias.get(c.id) == None {
+        n += 1
+        alias.set(c.id, "c${n}")
+        rows.set("c${n}", c)
+      }
+      own.push(alias.get(c.id).or(""))
+    }
+    owns.set("n${i.index + 1}", own.unique())
+  }
+  let prompt = "NEW memories (judge each against ITS OWN candidates):\n"
+  for i in items.indexed() {
+    const own = owns.get("n${i.index + 1}").or([])
+    prompt += "${shown_row("n${i.index + 1}", i.value.row)}\n   candidates: ${if own.is_empty() { "(none)" } else { own.join(", ") }}\n"
+  }
+  prompt += "\nCANDIDATES:\n"
+  for e in rows.entries() { if e.key.starts_with("c") { prompt += "${shown_row(e.key, e.value)}\n" } }
+  return { rows, owns, prompt }
+}
+fn shown_row(alias: String, r: Row): String = "${alias} [created ${day_and_time(r.created_at)} · last stated ${day_and_time(last_stated(r))}]${if r.pinned { " (pinned)" } else { "" }} ${r.text}"
+fn day_and_time(at: Int): String = at.iso().slice(0, 16).replace("T", " ")
+
+/// As the judge wrote it.
+type RawAction = { type: String?, survivor: String?, retired: String?, old: String?, new: String?, reason: String?, .. }
+/// Garbage halves the batch and never counts as "nothing to do".
+fn actions_in(text: String): RawAction[]? {
+  const j = object_in(text) ?> { Ok(j) => j, Err(_) => { return None } }
+  return j.get("actions").then(a => a.read<RawAction[]>())
+}
+/// `retire` goes in favor of `keep`.
+type Action = { kind: ActionKind, keep: Row, retire: Row, reason: String }
+type Checked = { accepted: Action[], rejected: String[], capped: Int }
+enum Objection { Objection { why: String } says "${why}" }
+
+fn validate(raw: RawAction[], b: Batch, retired: String[], budget: Int): Checked {
+  let out = Checked { accepted: [], rejected: [], capped: 0 }
+  let gone = retired
+  // A merge gives the one that stays the later statement of the two, and an action that follows goes by that.
+  let stated: Map<String, Int> = map()
+  for r in raw {
+    const a = checked(r, b, gone, stated) ?> { Ok(a) => a, Err(e) => { out.rejected.push(e.message); continue } }
+    if out.accepted.len() >= budget { out.capped += 1; continue }
+    gone.push(a.retire.id)
+    if a.kind == Merge && !a.keep.pinned && reinforces(a.retire) { stated.set(a.keep.id, max(stated_at(a.keep, stated), stated_at(a.retire, stated))) }
+    out.accepted.push(a)
+  }
+  return out
+}
+fn stated_at(r: Row, stated: Map<String, Int>): Int = stated.get(r.id).or(last_stated(r))
+fn refuse(why: String): Objection = Objection { why }
+fn checked(a: RawAction, b: Batch, gone: String[], stated: Map<String, Int>): Action throws Objection {
+  const kind = a.type.or("") ?> { "merge" => Merge, "supersede" => Supersede, _ => throw refuse("unknown action type") }
+  const stays = if kind == Merge { a.survivor } else { a.new }
+  const goes = if kind == Merge { a.retired } else { a.old }
+  if stays == None || goes == None { throw refuse("missing alias") }
+  const one = b.rows.get(stays.or("")) ?> { Some(r) => r, None => throw refuse("unknown alias") }
+  const other = b.rows.get(goes.or("")) ?> { Some(r) => r, None => throw refuse("unknown alias") }
+  if one.id == other.id { throw refuse("a memory cannot replace itself") }
+  if !b.owns.get(stays.or("")).or([]).contains(goes.or("")) && !b.owns.get(goes.or("")).or([]).contains(stays.or("")) { throw refuse("not one of that new memory's candidates") }
+  // The user's line stays over an agent's note. A merge is turned round, and the checks below hold the note to it. A
+  // supersede is refused, since turned round it would say the other one is newer.
+  const turned = is_agent_note(one) && !one.pinned && !is_agent_note(other)
+  if turned && kind == Supersede { throw refuse("an agent's note never retires a memory from the user") }
+  const keep = if turned { other } else { one }
+  const retire = if turned { one } else { other }
+  if retire.pinned { throw refuse("pinned memories are untouchable") }
+  if gone.contains(retire.id) { throw refuse("already retired this run") }
+  if gone.contains(keep.id) { throw refuse("survivor was retired this run") }
+  if kind == Supersede {
+    if stated_at(retire, stated) == stated_at(keep, stated) { throw refuse("replacement needs a strictly later statement") }
+    if stated_at(retire, stated) > stated_at(keep, stated) { throw refuse("the outdated side was stated after its replacement") }
+  } else {
+    if !numbers_in(retire.text).within(numbers_in(keep.text)) { throw refuse("the survivor would lose a number") }
+    if operators_of(retire.text) != operators_of(keep.text) { throw refuse("the texts differ in an operator or sign") }
+  }
+  const reason = a.reason.or("").trim().chars().take(SEMANTIC_REASON_MOST).join("")
+  if reason == "" { throw refuse("no reason") }
+  return { kind, keep, retire, reason }
+}
+
+// ── the write
+
+/// False when the tier has to stop.
+fn apply_action(mut w: Work, mut s: Semantic, a: Action): Bool {
+  const kept = still_as_seen(w.bank, a.keep) ?> { Ok(b) => b, Err(e) => { w.notes.push("semantic tier stopped: ${e.message}"); return false } }
+  const fresh = still_as_seen(w.bank, a.retire) ?> { Ok(b) => b && kept, Err(e) => { w.notes.push("semantic tier stopped: ${e.message}"); return false } }
+  if !fresh {
+    w.semantic_rejected += 1
+    w.notes.push("semantic action dropped: `${a.keep.id}` or `${a.retire.id}` changed since the judge read it")
+    return true
+  }
+  const reinforce = a.kind == Merge && reinforces(a.retire)
+  const reply = ask("memory::supersede", {
+    bank: w.bank, id: a.retire.id, superseded_by: a.keep.id, expected_memory: guard(a.retire, s.written), expected_superseded_by: guard(a.keep, s.written), reinforce, reason: a.reason,
+  }) ?> { Ok(v) => v, Err(e) => { w.errors.push(e.message); return false } }
+  w.budget -= 1
+  w.superseded += 1
+  if reinforce { count_reinforced(mut w, reply) }
+  reply.get("survivor").filter(v => v != null) ?> { Some(v) => s.written.set(a.keep.id, v), None => {} }
+  s.retired.push(a.retire.id)
+  w.semantic.push({ kind: a.kind, keep_id: a.keep.id, keep_text: a.keep.text, retire_id: a.retire.id, retire_text: a.retire.text, reason: a.reason })
+  return true
+}
+/// What the judge decided counts for the text that it saw: one that was edited, retired or is gone drops the action.
+fn still_as_seen(bank: String, r: Row): Bool throws Refused {
+  const reply = ask("memory::get", { bank, id: r.id }) ?> { Ok(v) => v, Err(e) => { if e.message.contains("memory_not_found") { return false }; throw e } }
+  const m = reply.get("memory").or(null)
+  return m.get("invalid_at").or(null) == null && text_at(m, "text") == r.text
+}
+/// What was read, unless a write of this pass gave back a newer one.
+fn guard(r: Row, written: Map<String, Json>): Json {
+  const w = written.get(r.id).or(r.seen)
+  return if count_at(w, "revision") > count_at(r.seen, "revision") { w } else { r.seen }
+}
+
+fn stated_row(id: String, text: String, at: Int): Row = { ..a_row(id, text), created_at: at, updated_at: at }
+fn merge_of(survivor: String, retired: String): RawAction = { type: Some("merge"), survivor: Some(survivor), retired: Some(retired), old: None, new: None, reason: Some("why") }
+fn replace_of(old: String, new: String): RawAction = { type: Some("supersede"), survivor: None, retired: None, old: Some(old), new: Some(new), reason: Some("why") }
+fn judged(a: RawAction, new: Row, old: Row): String {
+  const v = validate([a], batch_of([{ row: new, candidates: [old] }]), [], 9)
+  return v.accepted.first().map(x => x.retire.id).or(v.rejected.first().or(""))
+}
+test "what the judge may do" {
+  const old = stated_row("old", "Lives in Berlin.", 10)
+  const new = stated_row("new", "Moved to Lisbon.", 20)
+  expect judged(replace_of("c1", "n1"), new, old) == "old"
+  expect judged(replace_of("n1", "c1"), new, old) == "the outdated side was stated after its replacement"
+  expect judged(replace_of("c1", "n1"), { ..new, updated_at: 10 }, old) == "replacement needs a strictly later statement"
+  expect judged(merge_of("c1", "n1"), new, old) == "new"
+  expect judged(merge_of("c1", "c1"), new, old) == "a memory cannot replace itself"
+  expect judged(merge_of("c2", "n1"), new, old) == "unknown alias"
+  expect judged(merge_of("n1", "c1"), new, { ..old, pinned: true }) == "pinned memories are untouchable"
+  expect judged(merge_of("c1", "n1"), stated_row("new", "Runs 10 km", 2), stated_row("old", "Runs far", 1)) == "the survivor would lose a number"
+  expect judged(merge_of("c1", "n1"), stated_row("new", "x < 5", 2), stated_row("old", "x > 5", 1)) == "the texts differ in an operator or sign"
+  expect judged({ ..merge_of("c1", "n1"), reason: Some(" ") }, new, old) == "no reason"
+  const agent = { ..new, confidence: "stated", source: { turn_id: "t" } }
+  expect judged(merge_of("n1", "c1"), agent, old) == "new"
+  expect judged(replace_of("c1", "n1"), agent, old) == "an agent's note never retires a memory from the user"
+}
+test "the prompt of a batch" {
+  const b = batch_of([{ row: stated_row("a", "A", 0), candidates: [stated_row("b", "B", 60000), stated_row("c", "C", 0)] }, { row: stated_row("b", "B", 60000), candidates: [] }])
+  expect b.owns.get("n1") == Some(["n2", "c1"])
+  expect b.prompt == "NEW memories (judge each against ITS OWN candidates):\nn1 [created 1970-01-01 00:00 · last stated 1970-01-01 00:00] A\n   candidates: n2, c1\nn2 [created 1970-01-01 00:01 · last stated 1970-01-01 00:01] B\n   candidates: (none)\n\nCANDIDATES:\nc1 [created 1970-01-01 00:00 · last stated 1970-01-01 00:00] C\n"
+}

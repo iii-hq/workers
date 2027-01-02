@@ -1,0 +1,160 @@
+// What one run of a session decided: what the model was shown, and what it gave. It lies on the disk before anything of it is done, so that another
+// try does the same.
+
+/// One run of one turn, and the settings it goes by.
+type Run = { session: String, turn: String?, scope: Scope, entries: SourceEntry[], c: Config }
+fn layer_in(r: Run): String? = layer_of(r.scope, r.c.default_bank)
+/// A line of a learned rule. `up`: the layer holds it, not the bank itself.
+type LearnedLine = { text: String, up: Bool }
+type Plan = { known: Memory[], layered: Set<String>, learned: LearnedLine[], agents: String[], items: Item[] }
+
+const MAX_KNOWN = 12
+const KNOWN_BY_MEANING = 3
+/// What the bank holds on the excerpt: by words, and beside it what only the meaning finds. Then, by half, what the layer holds of the user, so
+/// that it is corrected where it lives and not copied. Its own scores would push out what this bank must be able to correct.
+type Known = { memories: Memory[], layered: Set<String> }
+fn known_memories(r: Run, query: String): Known {
+  const vec = query_vector(cap_query(query)) ?> { Ok(e) => Some(e), Err(_) => None }
+  const days = r.c.decay_half_life_days
+  const own = listed(r.scope.bank, query, vec, days, MAX_KNOWN, KNOWN_BY_MEANING, m => true)
+  const layer = r.layer_in() ?> { Some(l) => l, None => { return { memories: own, layered: no_subjects() } } }
+  const ids = own.map(m => m.id)
+  const extra = listed(layer, query, vec, days, MAX_KNOWN / 2, KNOWN_BY_MEANING - 1, m => in_layer(m) && !ids.contains(m.id))
+  return { memories: own.concat(extra), layered: extra.map(m => m.id).set() }
+}
+/// Each hit by words stays out of the share of the meaning, those past `most` too.
+fn listed(bank: String, query: String, vec: Embedded?, half_life: Int, most: Int, by_meaning: Int, keep: (Memory) => Bool): Memory[] {
+  const every = max(Memories.len(bank), 1)
+  const asks: Asked = { query, vec: None, model: "", limit: every, half_life, superseded: false, best: 0.0 }
+  const words = recall_ranked(bank, asks, m => true).hits.map(h => h.memory).filter(m => keep(m))
+  const seen = words.map(m => m.id).set()
+  const near = vec ?> { Some(v) => semantic_hits(bank, v.vectors[0], v.model, every, false).map(h => h.memory), None => [] }
+  return words.take(most).concat(near.filter(m => keep(m) && !seen.has(m.id)).take(by_meaning))
+}
+fn learned_lines(r: Run): LearnedLine[] {
+  const own = bullets(learned_of(r.scope.bank)).map(l => LearnedLine { text: redact(l).text, up: false })
+  return own.concat(r.layer_in().map(l => bullets(learned_of(l)).map(x => LearnedLine { text: redact(x).text, up: true })).or([]))
+}
+fn bullets(rule: String): String[] = rule.lines().filter(l => is_bullet(l)).map(l => l.after("- "))
+
+/// Every rule that a person wrote and the turn reads, and then what the bank is for. Never `learned`, which is listed apart.
+fn instructions(r: Run): String {
+  const own = if Banks.get(r.scope.bank).is_some() { by_hand(r.scope.bank) } else { [] }
+  const layers = layers_of(r.scope, r.c.default_bank).filter(l => Banks.get(l).is_some()).map(l => Layer { bank: l, rules: by_hand(l) })
+  const focus = Banks.get(r.scope.bank).filter(about => about.trim() != "").map(about => RuleOf { rule: { name: "what this bank is for", content: about, updated_at: 0 }, bank: r.scope.bank })
+  const rules = turn_rules(layers, own, r.scope.bank, r.scope.bank == r.c.default_bank).concat([focus].compact())
+  const text = rules_part(rules, r.c.max_rule_chars).text
+  return if text.starts_with(RULES_INTRO) { text.after(RULES_INTRO).trim() } else { text.trim() }
+}
+fn by_hand(bank: String): Rule[] = (list_rules(bank) ?> { Ok(l) => l, Err(_) => [] }).filter(r => r.name != LEARNED)
+
+const MAX_HANDLES = 24
+/// The names that the bank gives to things: of the memories found, then the most used ones. Never `user`, which the prompt settles.
+fn handles_of(r: Run, known: Memory[]): String[] {
+  const own = entity_counts(live_memories(r.scope.bank))
+  const layer = r.layer_in().map(l => entity_counts(live_memories(l).filter(m => in_layer(m)))).or([])
+  return known.flat_map(m => m.entities).concat(own.concat(layer).map(c => c.name)).filter(h => h != "user" && h.char_count() <= 48 && !h.matches(r"\p{Cc}")).unique()
+}
+/// `build cache`, `Build-Cache` and `build_cache` spell the same thing. `c++` and `c#` do not.
+fn spelling(handle: String): String = handle.replace_match(r"[\s_-]+", m => "").lower()
+/// One thing keeps one name, whatever stands between its words.
+fn snap(entities: String[], handles: String[]): String[] = entities.map(e => if spelling(e) == "" { e } else { handles.find(h => spelling(h) == spelling(e)).or(e) }).unique()
+
+/// `own`: the first of the agents is the assistant itself.
+type Shown = { agents: String[], own: Bool, instructions: String, known: Memory[], learned: LearnedLine[], handles: String[] }
+fn extraction_input(s: Shown, transcript: String): String {
+  const given = if s.instructions == "" { "" } else { "The user's instructions for this bank:\n${s.instructions}\n\n" }
+  const agents = s.agents.indexed().map(x => "- ${x.value}: ${if s.own && x.index == 0 { "the assistant" } else { "a sub-agent the assistant started" }}")
+  const known = s.known.indexed().map(x => "[${x.index + 1}] ${x.value.text}")
+  const learned = s.learned.indexed().map(x => "[${s.known.len() + x.index + 1}] ${x.value.text}")
+  const handles = s.handles.take(MAX_HANDLES).map(h => "- ${h}")
+  return given + block("Agents in this conversation:", agents) + block("Already remembered:", known) + block("Learned rules:", learned) + block("Entity handles in use:", handles) + "Conversation excerpt:\n${transcript}"
+}
+fn block(title: String, lines: String[]): String = if lines.is_empty() { "" } else { "${title}\n${lines.join("\n")}\n\n" }
+
+/// The agents that this run may teach: the profile of the session, then those of its sub-agents. None when metadata named the bank, and none
+/// whose bank was deleted: extraction never brings a bank back.
+fn taught_agents(r: Run): String[] throws PassStop {
+  const own = [r.scope.agent].compact()
+  const children = if r.scope.derived { child_agents(r.session) } else { [] }
+  return own.concat(children).filter(a => can_be_read(agent_bank(a))).unique()
+}
+fn usable(a: String): Bool = can_be_read(agent_bank(a))
+
+/// Asks the model, part by part, and keeps its decision.
+fn make_plan(r: Run, p: Pending, source: String, parts: String[], mut t: PassTally): Plan throws PassStop | Bound | NoModel | MemoryError {
+  const known = known_memories(r, r.entries.map(e => e.text).join("\n"))
+  const agents = taught_agents(r)
+  const model = model_for(r.c, 5000).model
+  if p.entries.any(e => e.role == "user" && e.text.len() > USER_CHARS) { log.info("a user message over ${USER_CHARS} chars was read as its head and tail", { session_id: r.session }) }
+  const shown: Shown = {
+    agents, own: r.scope.agent.map(a => usable(a)).or(false), instructions: instructions(r), known: known.memories, learned: learned_lines(r), handles: handles_of(r, known.memories),
+  }
+  const asking: Asking = {
+    model, system: system_prompt(r.layer_in().is_some(), !agents.is_empty(), shown.instructions != "", r.c.max_memories_per_turn), most: r.c.max_memories_per_turn,
+    timeout: r.c.extraction_timeout_ms, local_only: r.c.local_only, session: r.session, agents,
+  }
+  let items: Item[] = []
+  let corrected = 0
+  for part in parts {
+    const got = extract_items(asking, extraction_input(shown, part), mut t) ?> { Ok(l) => l, Err(e) => throw Stop { why: "${e.message} (model ${model})" } }
+    // A later part that corrects the same line has the last word on it.
+    const later = got.filter(i => corrects(i)).map(i => i.replaces).compact()
+    const left = items.filter(i => !corrects(i) || !i.replaces.map(n => later.contains(n)).or(false))
+    corrected += items.len() - left.len()
+    items = left.concat(got)
+  }
+  drop_items(mut t, "superseded", corrected)
+  const plan: Plan = { known: known.memories, layered: known.layered, learned: shown.learned, agents, items: items.map(i => clean_item(i, shown.handles)) }
+  save_plan(source, plan_json(plan, p)) ?> { Ok(_) => {}, Err(e) => throw Stop { why: "extraction plan write: ${e.message}" } }
+  return plan
+}
+/// Only a memory of the user or the project that will be written retires a listed one.
+fn corrects(i: Item): Bool {
+  const text = redact(i.text.trim()).text
+  return !i.is_rule_item() && !i.is_agent_item() && fits_length(text) && !reads_as_order("extracted memory", text)
+}
+fn fits_length(text: String): Bool = text.len() >= 3 && text.len() <= 500
+fn clean_item(i: Item, handles: String[]): Item = {
+  text: redact(i.text.trim()).text, entities: Some(snap(clean_fields(i.entities.or([])).kept, handles)), tags: Some(clean_fields(i.tags.or([])).kept),
+  confidence: without_secret(i.confidence), kind: without_secret(i.kind), replaces: i.replaces, scope: without_secret(i.scope), agent: without_secret(i.agent),
+}
+fn without_secret(s: String?): String? = s.map(x => redact(x).text)
+
+type PlanFile = { version: Int, capture: Json, known: MemoryLine[], layered: String[], learned: Json[][], agents: String[], items: Json[] }
+fn plan_json(p: Plan, capture: Pending): Json {
+  const learned: Json[] = p.learned.map(l => learned_json(l))
+  return { version: 1, capture: pending_json(capture), known: p.known, layered: p.layered.list(), learned, agents: p.agents, items: p.items }
+}
+fn learned_json(l: LearnedLine): Json = [l.text, l.up]
+/// A saved decision holds only for the very source that it was made for.
+fn plan_from(v: Json, capture: Pending): Plan throws PassStop | MemoryError {
+  const items = v.get("items").or(null).items().map(i => strict_item(i))
+  if v.get("items").map(i => !is_list(i)).or(true) || items.any(i => i.is_none()) { throw Stop { why: "invalid extraction plan item schema" } }
+  const f = v.read<PlanFile>() ?> { Some(x) => x, None => throw Stop { why: "invalid extraction plan: it does not fit this function's input" } }
+  if f.version != 1 || !same_source(pending_of(f.capture), capture) { throw Stop { why: "extraction plan source or version mismatch" } }
+  const learned = f.learned.map(l => learned_in(l)).compact()
+  if learned.len() != f.learned.len() { throw Stop { why: "invalid extraction plan: it does not fit this function's input" } }
+  // The bank of an agent that was deleted since takes nothing.
+  return { known: f.known.map(m => memory_of(m)), layered: f.layered.set(), learned, agents: f.agents.filter(a => usable(a)), items: items.compact() }
+}
+fn strict_item(v: Json): Item? = if v.misread<Item>().is_some() { None } else { item_in(v) }
+fn learned_in(l: Json[]): LearnedLine? {
+  const up: Bool = l.get(1).then(b => b.read<Bool>())?
+  return if l.len() == 2 { l[0].string().map(text => LearnedLine { text, up }) } else { None }
+}
+
+test "what the model reads" {
+  const s: Shown = {
+    agents: ["writer", "reviewer"], own: true, instructions: "Be brief.", known: [fact("The user likes tea.")], learned: [{ text: "Never use emoji.", up: false }], handles: ["tea"],
+  }
+  const input = extraction_input(s, "user [2026-01-01 Thursday]: hi")
+  expect input == "The user's instructions for this bank:\nBe brief.\n\nAgents in this conversation:\n- writer: the assistant\n- reviewer: a sub-agent the assistant started\n\nAlready remembered:\n[1] The user likes tea.\n\nLearned rules:\n[2] Never use emoji.\n\nEntity handles in use:\n- tea\n\nConversation excerpt:\nuser [2026-01-01 Thursday]: hi"
+  expect snap(["Build-Cache", "build cache", "c++"], ["build_cache", "c#"]) == ["build_cache", "c++"]
+}
+test "a plan comes back as it was" {
+  const p = sample_pending("e1")
+  const plan: Plan = { known: [fact("The user likes tea.")], layered: set([fact("The user likes tea.").id]), learned: [{ text: "x y", up: true }], agents: [], items: [clean_item(no_item("The port is 1."), [])] }
+  expect plan_from(plan_json(plan, p), p) == plan
+  expect plan_from(plan_json(plan, p), sample_pending("e2")) throws Stop
+}

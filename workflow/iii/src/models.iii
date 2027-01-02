@@ -1,0 +1,77 @@
+// Which model each node runs on, and whether the functions of its function nodes are there.
+
+type Model = { id: String, provider: String }
+/// None when the router can't say it: then nothing is checked, and a node with a wrong model fails later.
+fn registered_models(): Model[]? {
+  const reply = harness("router::models::list", {}) ?> { Ok(v) => v, Err(e) => { return None } }
+  const all = reply.get("models")?.items().map(m => m.text_at("id").then(id => m.text_at("provider").map(provider => Model { id, provider }))).compact()
+  return if all.is_empty() { None } else { Some(all) }
+}
+fn unknown_models(d: Definition, known: Model[]): String[] = d.nodes.values().map(n => unknown_model(n, known)).compact().unique().sorted()
+fn unknown_model(n: Node, known: Model[]): String? {
+  const model = n.agent.model.or("").trim()
+  const provider = n.agent.provider.map(p => p.trim()).or("")
+  if model == "" || known.any(m => m.id == model && (provider == "" || m.provider == provider)) { return None }
+  return Some(if provider == "" { model } else { "${model} (provider ${provider})" })
+}
+
+enum CallerModel {
+  /// A worker has started the run.
+  NoSession
+  Unreadable_
+  Known { model: String, provider: String? }
+}
+fn model_of_caller(caller: String?): CallerModel {
+  const session_id = caller ?> { Some(s) => s, None => { return NoSession } }
+  const context = harness("harness::status", { session_id, verbose: true }) ?> {
+    Ok(v) => v.get("context").or(null)
+    Err(e) => {
+      log.warn("caller model unreadable", { session_id, error: e.message })
+      return Unreadable_
+    }
+  }
+  const model = context.text_at("model").map(m => m.trim()).or("")
+  return if model == "" { Unreadable_ } else { Known { model, provider: context.text_at("provider").some_text() } }
+}
+fn inherits(n: Node): Bool = n.call == None && n.agent.model.or("") == "" && n.agent.provider == None
+/// Nodes without a model get that of the caller, written down, so each retry, pass and copy keeps it. With a profile a node gets no
+/// provider: the profile may pin another model, which that provider does not have.
+fn inherited(d: Definition, c: CallerModel): Definition = Definition { ..d, nodes: d.nodes.map_values(n => c ?> {
+  Known { model, provider } if n.inherits() => Node { ..n, agent: Agent { ..n.agent, model, provider: if n.agent.profile == None { provider } else { None } } }
+  _ => n
+}) }
+/// All that is wrong with the models is told at once. An inherited one runs the caller right now, so it is not looked up.
+fn with_models(d: Definition, caller: String?): Definition throws Trouble {
+  const known = registered_models()
+  if known == None { log.warn("router::models::list unavailable; skipping model validation") }
+  const c = if d.nodes.values().any(n => n.inherits()) { model_of_caller(caller) } else { NoSession }
+  const after = inherited(d, c)
+  const unknown = known.map(k => unknown_models(d, k)).or([])
+  const missing = after.nodes.entries().filter(e => e.value.inherits() && e.value.agent.profile == None).map(e => "`${e.key}`").sorted()
+  const choices = known ?> { Some(k) => "one of: ${k.map(m => m.id).unique().sorted().join(", ")}", None => "an id from router::models::list" }
+  let wrong: String[] = []
+  if !unknown.is_empty() { wrong.push("unknown model(s) [${unknown.map(u => quote(u)).join(", ")}]: not registered on this engine. Omit `model` to run on your own model, or use ${choices}") }
+  if !missing.is_empty() {
+    const why = if c == NoSession { "this call has no caller session to inherit one from" } else { "your session's model could not be read" }
+    wrong.push("node(s) ${missing.join(", ")}: no `model`, and ${why}; set `model` to ${choices}")
+  }
+  if !wrong.is_empty() { throw Invalid { why: wrong.join("; ") } }
+  const unsent = after.nodes.entries().filter(e => e.value.agent.effort != None && e.value.agent.level() == None && e.value.agent.provider == None).map(e => "`${e.key}`").sorted()
+  if !unsent.is_empty() { throw Invalid { why: "node(s) ${unsent.join(", ")}: `effort` is not one of off, minimal, low, medium, high, xhigh, so it is sent under the node's provider, which is not known here; set `provider`, and `model` on a node without `profile`" } }
+  return after
+}
+/// A function that nobody has would fail in the middle of the run, after nodes were paid for. When the engine can't say it, the run
+/// starts all the same.
+fn check_calls_registered(d: Definition): Unit throws Trouble {
+  let seen: Set<String> = set()
+  for id in d.nodes.keys().sorted() {
+    const called = d.nodes.get(id).then(n => n.call).map(c => c.function_id) ?> { Some(f) => f, None => { continue } }
+    if seen.has(called) { continue }
+    seen.add(called)
+    call("engine::functions::info", { function_id: called }) with { timeout: patience() } ?> {
+      Ok(v) => {}
+      Err(e) if e.code == "NOT_FOUND" && e.message == "Function '${called}' is not registered." => throw Invalid { why: "node '${id}': \"${called}\" is not registered on this engine: install or update the fp worker" }
+      Err(e) => log.warn("function lookup failed; not checked", { id: called, error: e.message })
+    }
+  }
+}

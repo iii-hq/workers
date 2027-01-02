@@ -1,0 +1,133 @@
+// Copies and moves inside S3, without the bytes coming here.
+
+/// A source as one look at it found it. `version`: two versions of the same bytes have one ETag.
+type CopySource = { etag: String, version: String?, size: Int, headers: Header[] }
+/// What one CopyObject can do.
+const COPY_MOST = 5368709120
+/// 1 GiB keeps the largest object there is under 10,000 parts.
+const COPY_PART = 1073741824
+const KEPT_HEADERS = ["content-type", "cache-control", "content-disposition", "content-encoding", "content-language"]
+
+fn source_of(b: S3Bucket, key: String): CopySource throws BackendError {
+  const h = do_s3(b, s3_call("HEAD", key, [], [])).head
+  const kept = h.headers.filter(x => KEPT_HEADERS.contains(x.name) || x.name.starts_with("x-amz-meta-"))
+  const headers = if header(h, "content-type") == None { kept.concat([{ name: "content-type", value: OCTETS }]) } else { kept }
+  return { etag: header(h, "etag").or(""), version: header(h, "x-amz-version-id"), size: length_in(h).or(0), headers }
+}
+/// From where, and that it still has to be what was looked at.
+fn pinned(source: S3Bucket, key: String, s: CopySource): Header[] {
+  const from = Header { name: "x-amz-copy-source", value: "${source.name}/${path_encoded(key)}" }
+  return if s.etag == "" { [from] } else { [from, { name: "x-amz-copy-source-if-match", value: s.etag }] }
+}
+fn copied(b: S3Bucket, c: S3Call): S3Answer throws BackendError {
+  const a = heard(b, c)
+  if a.head.status == 412 { throw Trouble { fault: SourceChanged } }
+  if is_refused(a) { throw Trouble { fault: s3_fault(a) } }
+  return a
+}
+fn copy_s3(b: S3Bucket, source: S3Bucket, r: CopyRequest): Written throws BackendError {
+  const s = source_of(source, r.source_key)
+  return copy_from(b, source, r.source_key, r.key, s, if keeps_headers(r) { None } else { Some(replaced_headers(s, r)) }, r.if_none_match)
+}
+fn replaced_headers(s: CopySource, r: CopyRequest): Header[] {
+  const was = s.headers.find(h => h.name == "content-type").map(h => h.value)
+  const own = object_headers(r.content_type.else_try(() => was), r.cache_control, r.metadata.or(map()))
+  return if r.metadata == None { own.concat(s.headers.filter(h => h.name.starts_with("x-amz-meta-"))) } else { own }
+}
+/// `headers`: None for those of the source. MinIO passes over the condition on a CopyObject, so a copy that must not replace
+/// anything goes in parts, where the end carries it.
+fn copy_from(b: S3Bucket, source: S3Bucket, source_key: String, key: String, s: CopySource, headers: Header[]?, if_none_match: Bool): Written throws BackendError {
+  if if_none_match || s.size > COPY_MOST { return copy_in_parts(b, source, source_key, key, s, headers.or(s.headers), if_none_match) }
+  const own = headers.map(h => h.concat([Header { name: "x-amz-metadata-directive", value: "REPLACE" }])).or([])
+  const a = copied(b, s3_call("PUT", key, [], pinned(source, source_key, s).concat(own)))
+  const done = done_in(a, s.size)
+  return if done.etag == "" { { ..done, etag: s.etag } } else { done }
+}
+fn copy_in_parts(b: S3Bucket, source: S3Bucket, source_key: String, key: String, s: CopySource, headers: Header[], if_none_match: Bool): Written throws BackendError {
+  if s.size == 0 { return written(do_create(b, s3_call("PUT", key, [], headers.concat(only_new(if_none_match))), if_none_match), 0) }
+  const id = start_parts(b, key, headers)
+  return copy_parts(b, key, id, pinned(source, source_key, s), s.size, if_none_match) ?> {
+    Ok(w) => w
+    Err(e) => {
+      drop_parts(b, key, id) ?> { Ok(_) => {}, Err(left) => log.warn("abort multipart copy", { error: left.message }) }
+      throw e
+    }
+  }
+}
+enum PartCopy { Copied { part: Sent }, NotCopied { fault: Fault } }
+fn copy_parts(b: S3Bucket, key: String, id: String, from: Header[], size: Int, if_none_match: Bool): Written throws BackendError {
+  let parts: Sent[] = []
+  for some in copy_ranges(size, COPY_PART).chunks(4) {
+    const answers = some.at_once(r => copy_part(b, key, id, from, r, size) ?> { Ok(part) => Copied { part }, Err(Trouble { fault }) => NotCopied { fault } })
+    for a in answers { a ?> { Copied { part } => parts.push(part), NotCopied { fault } => throw Trouble { fault } } }
+  }
+  return done_in(finish_parts(b, key, id, parts, only_new(if_none_match), if_none_match), size)
+}
+type CopyRange = { number: Int, from: Int, last: Int }
+fn copy_ranges(size: Int, part: Int): CopyRange[] = (0..(size + part - 1) / part).map(i => CopyRange { number: i + 1, from: i * part, last: min((i + 1) * part, size) - 1 })
+fn copy_part(b: S3Bucket, key: String, id: String, from: Header[], r: CopyRange, size: Int): Sent throws BackendError {
+  const range = if r.from == 0 && r.last == size - 1 { [] } else { [Header { name: "x-amz-copy-source-range", value: "bytes=${r.from}-${r.last}" }] }
+  const a = copied(b, s3_call("PUT", key, [Pair { key: "partNumber", value: "${r.number}" }].concat(upload_query(id)), from.concat(range)))
+  const etag = tag(a.body.text().or(""), "ETag").filter(e => e != "") ?> { Some(e) => e, None => throw integrity_fault("UploadPartCopy returned no ETag") }
+  return { number: r.number, etag }
+}
+
+// Moves
+
+fn move_s3(b: S3Bucket, r: MoveRequest): Moved throws BackendError {
+  if r.source_key == r.key { throw same_key() }
+  const s = source_of(b, r.source_key)
+  const done = copy_from(b, b, r.source_key, r.key, s, None, r.if_none_match)
+  return { done, source: remove_if_unchanged(b, r.source_key, s) }
+}
+/// A look compares the ETag and the version first. Where the provider honours `If-Match` on a delete, nothing comes between.
+fn remove_if_unchanged(b: S3Bucket, key: String, was: CopySource): Removed {
+  const conditional = was.etag != "" && honours_if_match(b)
+  const check = if conditional { Conditional } else { Head }
+  source_of(b, key) ?> {
+    Ok(now_) if now_.etag != was.etag || now_.version != was.version => return { check, kept: Some(SourceChanged) }
+    Ok(_) => {}
+    Err(Trouble { fault: NotFound }) => return { check, kept: None }
+    Err(Trouble { fault }) => return { check, kept: Some(fault) }
+  }
+  const condition = if conditional { [Header { name: "if-match", value: was.etag }] } else { [] }
+  const a = heard(b, s3_call("DELETE", key, [], condition)) ?> { Ok(a) => a, Err(Trouble { fault }) => { return { check, kept: Some(fault) } } }
+  if conditional && a.head.status == 412 { return { check, kept: Some(SourceChanged) } }
+  return { check, kept: if !is_refused(a) || a.head.status == 404 { None } else { Some(s3_fault(a)) } }
+}
+
+/// Whether a bucket refuses a delete with a wrong `If-Match`. AWS does, and MinIO deletes all the same.
+resource IfMatch = memory<Tried>() aside
+/// `honours`: None when the question could not be asked. Then a move looks first, and it is asked again after a while.
+type Tried = { honours: Bool?, since: Int }
+const ASK_AGAIN = 600000
+fn honours_if_match(b: S3Bucket): Bool {
+  const mark_ = "${b.scope}|${b.name}"
+  using t = turn("if-match ${mark_}") then t.give()
+  IfMatch.get(mark_) ?> { Some(x) if x.honours != None || uptime() - x.since < ASK_AGAIN => return x.honours.or(false), _ => {} }
+  const honours = try_if_match(b)
+  IfMatch.set(mark_, { honours, since: uptime() })
+  return honours.or(false)
+}
+/// With an object of its own, that goes again with every version of it.
+fn try_if_match(b: S3Bucket): Bool? {
+  const key = "${RESERVED}probe/delete-if-match-${uuid().replace("-", "").take(16)}"
+  const put_ = do_s3(b, { ..s3_call("PUT", key, [], []), body: "probe".bytes() }) ?> { Ok(a) => a, Err(_) => { return None } }
+  const wrong = heard(b, s3_call("DELETE", key, [], [{ name: "if-match", value: "\"00000000000000000000000000000000\"" }])) ?> { Ok(a) => Some(a), Err(_) => None }
+  const deleted = wrong.filter(a => !is_refused(a))
+  const honours = if deleted != None { Some(false) } else if wrong.map(a => a.head.status) == Some(412) { Some(true) } else { None }
+  const first = header(put_.head, "x-amz-version-id")
+  const second = if deleted != None { deleted.then(a => header(a.head, "x-amz-version-id")) } else if first == None { delete_marker(b, key) } else { None }
+  for version in [first, second].compact().filter(v => v != "").unique() { remove_s3(b, key, Some(version)) ?> { Ok(_) => {}, Err(_) => {} } }
+  log.debug("probed If-Match on DeleteObject", { bucket: b.name, honoured: honours })
+  return honours
+}
+fn delete_marker(b: S3Bucket, key: String): String? = do_s3(b, s3_call("DELETE", key, [], [])) ?> {
+  Ok(a) => if header(a.head, "x-amz-delete-marker") == Some("true") { header(a.head, "x-amz-version-id") } else { None }
+  Err(_) => None
+}
+
+test "the parts of a large copy" {
+  expect copy_ranges(10, 4) == [{ number: 1, from: 0, last: 3 }, { number: 2, from: 4, last: 7 }, { number: 3, from: 8, last: 9 }]
+  expect copy_ranges(8, 4).len() == 2 && copy_ranges(5497558138880, COPY_PART).len() == 5120
+}

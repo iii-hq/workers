@@ -1,0 +1,54 @@
+// The rules of a bank: markdown files that go whole into each turn.
+
+fn rules_folder(bank: String): File = folder_of(bank).at("rules")
+fn rule_file(bank: String, name: String): File = rules_folder(bank).at("${name}.md")
+
+fn list_rules(bank: String): Rule[] throws MemoryError {
+  const all = rules_folder(bank).list() ?> { Ok(l) => l, Err(NoFile { path }) => { return [] }, Err(e) => throw Storage { why: e.message } }
+  let rules: Rule[] = []
+  for f in all.filter(f => f.name().ends_with(".md")) {
+    const changed = f.info() ?> { Ok(i) => i.map(x => x.changed).or(0), Err(_) => 0 }
+    f.read_text() ?> {
+      Ok(content) => rules.push({ name: f.name().slice(0, f.name().len() - 3), content, updated_at: changed })
+      Err(e) => log.warn("skipping unreadable rule file", { bank, rule: f.name(), error: e.message })
+    }
+  }
+  return rules.sorted_by(r => r.name)
+}
+/// Blank content takes the rule away.
+fn set_rule(bank: String, name: String, content: String) throws MemoryError {
+  using t = turn("rules") then t.give()
+  write_rule(bank, name, content)
+}
+enum RuleWrite { Stale, Same, Written }
+/// Only when the rule is still what the caller read, both without secrets.
+fn set_rule_expected(bank: String, name: String, expected: String, content: String): RuleWrite throws MemoryError {
+  using t = turn("rules") then t.give()
+  validate_name(name)
+  const held = rule_file(bank, name).read_text() ?> { Ok(s) => s, Err(NoFile { path }) => "", Err(e) => throw Storage { why: e.message } }
+  if redact(held).text != expected { return Stale }
+  if content == expected { return Same }
+  write_rule(bank, name, content)
+  return Written
+}
+fn write_rule(bank: String, name: String, content: String) throws MemoryError {
+  validate_name(name)
+  // A bank that was deleted under a run that goes on stays deleted.
+  need_bank(bank)
+  const clean = redact(content)
+  if !clean.labels.is_empty() { log.warn("redacted secrets from a rule", { bank, rule: name, labels: clean.labels }) }
+  stored(rules_folder(bank).make_folder() ?> { Ok(_) => None, Err(e) => Some(e.message) })
+  if clean.text.trim() == "" { drop_file(rule_file(bank, name)) } else { stored(rule_file(bank, name).write_text(clean.text) ?> { Ok(_) => None, Err(e) => Some(e.message) }) }
+}
+
+test "rules" {
+  ensure_bank("main")
+  set_rule("main", "style", "Be brief.")
+  expect list_rules("main").map(r => r.content) == ["Be brief."]
+  expect set_rule_expected("main", "style", "other", "x") == Stale
+  expect set_rule_expected("main", "style", "Be brief.", "password=abc123!") == Written
+  expect list_rules("main")[0].content == "password=[REDACTED:credential]"
+  set_rule("main", "style", " ")
+  expect list_rules("main") == []
+  expect set_rule("main", "../x", "y") throws InvalidInput
+}

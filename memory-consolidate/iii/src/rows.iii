@@ -1,0 +1,77 @@
+// The memories of a bank, as memory gives them.
+const PAGE = 500
+const MAX_HANDLES = 8
+
+type Row = {
+  id: String,
+  text: String,
+  pinned: Bool,
+  corroboration: Int,
+  created_at: Int,
+  /// The last write, also one that says it again. The cursors go by it.
+  updated_at: Int,
+  /// When the fact was last stated. Pins and tags do not count. Old records have none.
+  stated_at: Int?,
+  entities: String[],
+  tags: String[],
+  confidence: String,
+  source: Json,
+  /// The record as memory gave it. It goes back as `expected_memory`, so that memory refuses one that was edited since.
+  seen: Json,
+}
+type Wire = { id: String, text: String, pinned: Bool?, corroboration: Int?, created_at: Int?, updated_at: Int?, stated_at: Int?, .. }
+
+fn row_in(j: Json): Row? {
+  const w = j.read<Wire>()?
+  return Some({
+    id: w.id, text: w.text, pinned: w.pinned.or(false), corroboration: w.corroboration.or(0), created_at: w.created_at.or(0), updated_at: w.updated_at.or(0),
+    stated_at: w.stated_at, entities: texts_at(j, "entities"), tags: texts_at(j, "tags"), confidence: text_at(j, "confidence"), source: j.get("source").or(null),
+    seen: j.over({ pinned: false, corroboration: 0, created_at: 0, updated_at: 0, stated_at: null }),
+  })
+}
+fn texts_at(j: Json, key: String): String[] = j.get(key).map(l => l.items()).or([]).map(t => t.string()).compact()
+fn in_source(r: Row, key: String): String? = r.source.get(key).then(v => v.string())
+/// A note that an agent saved from inside a turn.
+fn is_agent_note(r: Row): Bool = r.confidence == "stated" && in_source(r, "turn_id").is_some()
+/// Whether this one, retired by a merge, may strengthen the one that stays. An agent's note is not the user saying it again,
+/// and the count of a line that left the rule must not carry its twin back into it.
+fn reinforces(r: Row): Bool = !is_agent_note(r) && !r.tags.contains("demoted-rule")
+/// When the fact was last stated, by memory's own clock.
+fn last_stated(r: Row): Int = r.stated_at.or(r.updated_at)
+
+fn list_banks(allowed: String[]): String[] throws Refused {
+  const banks = ask("memory::bank::list", {}).get("banks") ?> { Some(List(b)) => b, _ => throw Refused { why: "memory::bank::list returned no banks array" } }
+  return banks.map(b => b.get("name").then(n => n.string())).compact().filter(n => allowed.is_empty() || allowed.contains(n))
+}
+/// Every live memory of a bank. A record that does not read is an error, since a part must not pass for the whole.
+fn fetch_live(mut w: Work): Row[] throws Refused {
+  let rows: Row[] = []
+  // A write between two pages shifts the list, and a record can come twice.
+  let known: Set<String> = set()
+  let offset = 0
+  while true {
+    const reply = ask("memory::list", { bank: w.bank, limit: PAGE, offset })
+    const page = reply.get("memories") ?> { Some(List(m)) => m, _ => throw Refused { why: "memory::list returned no memories array" } }
+    for m in page {
+      row_in(m) ?> {
+        Some(r) => { if !known.has(r.id) { known.add(r.id); rows.push(r) } }
+        None => w.errors.push("undecodable memory `${m.get("id").then(i => i.string()).or("<no id>")}`: ${m.misread<Wire>().or("it does not fit")}")
+      }
+    }
+    offset += page.len()
+    if page.is_empty() || offset >= count_at(reply, "total") { break }
+  }
+  return rows
+}
+/// The same, with a failure in the report.
+fn live_rows(mut w: Work): Row[]? {
+  return fetch_live(mut w) ?> { Ok(r) => Some(r), Err(e) => { w.errors.push(e.message); return None } }
+}
+
+/// How far a tier came in a bank: the last record that it is done with.
+type Cursor = { updated_at: Int, id: String }
+fn at_start(): Cursor = { updated_at: 0, id: "" }
+fn cursor_at(r: Row): Cursor = { updated_at: r.updated_at, id: r.id }
+fn is_past(c: Cursor, r: Row): Bool = r.updated_at > c.updated_at || r.updated_at == c.updated_at && r.id > c.id
+/// What was written after the cursor, the oldest first.
+fn pending(rows: Row[], c: Cursor): Row[] = rows.filter(r => is_past(c, r)).sorted_by(r => r.id).sorted_by(r => r.updated_at)

@@ -1,0 +1,113 @@
+// What a bucket can do, whoever holds it.
+
+/// The bucket itself, ready to be used.
+enum Backend { InS3 { b: S3Bucket }, InGcs { b: GcsBucket }, OnDisk { b: LocalBucket }, AtWorker { b: WorkerBucket } }
+
+type ByteRange = { offset: Int, length: Int? }
+type ObjectHeaders = { cache_control: String?, metadata: Map<String, String> }
+type PutRequest = { key: String, body: Bytes, content_type: String, cache_control: String?, metadata: Map<String, String>, if_none_match: Bool }
+type Written = { etag: String, size: Int, version_id: String? }
+/// `cap`: a longer read is refused before its bytes are fetched.
+type ReadRequest = { key: String, version_id: String?, cap: Int?, range: ByteRange? }
+/// `headers`: None when the provider does not say them with the bytes.
+type ObjectRead = { body: Bytes, content_type: String, etag: String, last_modified: String, size: Int, offset: Int, headers: ObjectHeaders? }
+type HeadRequest = { key: String, version_id: String?, checksum_mode: Bool }
+type ObjectHead = { metadata: Map<String, String>?, checksum_sha256: String?, checksum_type: String?, content_type: String, cache_control: String?, etag: String, last_modified: String, size: Int }
+type ListRequest = { prefix: String, delimiter: String?, cursor: String?, limit: Int }
+type Listed = { key: String, etag: String, size: Int, last_modified: String, content_type: String? }
+type Listing = { objects: Listed[], common_prefixes: String[], next_cursor: String? }
+type SignRequest = { key: String, put: Bool, content_type: String?, if_none_match: Bool, expires_in_seconds: Int, disposition: String?, response_type: String? }
+type Signed = { url: String, expires_at: String, headers: Map<String, String> }
+type FormRequest = { key: String, content_type: String, expires_in_seconds: Int, max_size_bytes: Int? }
+type SignedForm = { url: String, fields: Map<String, String>, expires_at: String }
+/// What is None is as in the source. When one of them is said, all three are replaced, as S3 does it.
+type CopyRequest = { source_key: String, key: String, content_type: String?, cache_control: String?, metadata: Map<String, String>?, if_none_match: Bool }
+type MoveRequest = { source_key: String, key: String, if_none_match: Bool }
+type Moved = { done: Written, source: Removed }
+/// The source of a move, after its copy. `kept`: why it is still there.
+type Removed = { check: SourceCheck, kept: Fault? }
+enum SourceCheck {
+  /// Nobody can have written in between: the store's own lock, or a delete that the provider refuses for another version.
+  Conditional "conditional"
+  /// Looked at right before the delete. What is written in between is deleted too.
+  Head "head"
+}
+type Deletion = { key: String, fault: Fault? }
+type ProbeFailure = { stage: Stage, message: String, missing: Bool }
+
+fn keeps_headers(c: CopyRequest): Bool = c.content_type == None && c.cache_control == None && c.metadata == None
+/// From which byte to which one. A range may end behind the object, but not start there.
+fn span(r: ByteRange?, size: Int): { from: Int, to: Int } throws BackendError {
+  const range = r ?> { Some(r) => r, None => { return { from: 0, to: size } } }
+  if range.offset > size { throw Trouble { fault: BadRange { offset: range.offset, size } } }
+  return { from: range.offset, to: range.length ?> { Some(n) if n < size - range.offset => range.offset + n, _ => size } }
+}
+fn check_cap(length: Int, cap: Int?) throws BackendError { cap ?> { Some(c) if length > c => throw Trouble { fault: TooLarge { size: length, cap: c } }, _ => {} } }
+/// As this worker writes a moment: without a fraction when there is none.
+fn stamp(at: Int): String = at.iso().replace(".000Z", "Z")
+fn expiry(seconds: Int): String = stamp(now() + seconds * 1000)
+
+fn provider_of(b: Backend): String = b ?> { InS3 { b } => b.provider, InGcs { b: _ } => "gcs", OnDisk { b: _ } => "local", AtWorker { b: _ } => "worker" }
+/// Whether a signed GET is a URL that a client can fetch.
+fn direct_downloads(b: Backend): Bool = b ?> { InGcs { b } => !b.overridden && can_sign(b), AtWorker { b: _ } => false, _ => true }
+/// The largest body of one write, where there is a limit.
+fn put_cap(b: Backend): Int? = b ?> { AtWorker { b: _ } => Some(INLINE_CAP), _ => None }
+
+fn put(b: Backend, r: PutRequest): Written throws BackendError = b ?> { InS3 { b } => put_s3(b, r), InGcs { b } => put_gcs(b, r), OnDisk { b } => put_local(b, r), AtWorker { b } => put_at_worker(b, r) }
+fn read_object(b: Backend, r: ReadRequest): ObjectRead throws BackendError = b ?> { InS3 { b } => read_s3(b, r), InGcs { b } => read_gcs(b, r), OnDisk { b } => read_local(b, r), AtWorker { b } => read_at_worker(b, r) }
+fn head(b: Backend, r: HeadRequest): ObjectHead throws BackendError = b ?> { InS3 { b } => head_s3(b, r), InGcs { b } => head_gcs(b, r), OnDisk { b } => head_local(b, r), AtWorker { b } => head_at_worker(b, r) }
+/// Whether there was one.
+fn remove(b: Backend, key: String, version_id: String?): Bool throws BackendError = b ?> { InS3 { b } => remove_s3(b, key, version_id), InGcs { b } => remove_gcs(b, key, version_id), OnDisk { b } => remove_local(b, key, version_id), AtWorker { b } => remove_at_worker(b, key, version_id) }
+fn list(b: Backend, r: ListRequest): Listing throws BackendError = b ?> { InS3 { b } => list_s3(b, r), InGcs { b } => list_gcs(b, r), OnDisk { b } => list_local(b, r), AtWorker { b } => list_at_worker(b, r) }
+fn sign(b: Backend, r: SignRequest): Signed throws BackendError = b ?> {
+  InS3 { b } => sign_s3(b, r)
+  InGcs { b } => sign_gcs(b, r)
+  OnDisk { b } => sign_local(b, r)
+  AtWorker { b: _ } => throw unsupported(NO_SIGNED_URLS)
+}
+fn sign_form(b: Backend, r: FormRequest): SignedForm throws BackendError = b ?> {
+  OnDisk { b } => sign_local_form(b, r)
+  AtWorker { b: _ } => throw unsupported(NO_SIGNED_URLS)
+  _ => throw unsupported("presigned POST is not supported by this provider; use presignUrl with method PUT")
+}
+/// Without the bytes going through this worker. None when these two buckets can not do that.
+fn copy_inside(to: Backend, source: Backend, r: CopyRequest): Written? throws BackendError {
+  if to ?> { AtWorker { b: _ } => r.if_none_match, _ => false } { throw create_only_unsupported() }
+  return source ?> {
+    InS3 { b: a } => to ?> { InS3 { b } if a.scope == b.scope => Some(copy_s3(b, a, r)), _ => None }
+    InGcs { b: a } => to ?> { InGcs { b } if a.scope == b.scope => Some(copy_gcs(b, a, r)), _ => None }
+    OnDisk { b: a } => to ?> { OnDisk { b } => Some(copy_local(b, a, r)), _ => None }
+    AtWorker { b: a } => to ?> { AtWorker { b } if a.worker == b.worker => copy_at_worker(b, a, r), _ => None }
+  }
+}
+/// A copy of exactly what the source is now, and then the source goes, if it still is that. None when the bucket can not.
+fn move_inside(b: Backend, r: MoveRequest): Moved? throws BackendError = b ?> { InS3 { b } => Some(move_s3(b, r)), InGcs { b } => Some(move_gcs(b, r)), OnDisk { b } => move_local(b, r), AtWorker { b: _ } => None }
+/// One answer for each key. S3 takes them all at once, and the others eight at a time.
+fn remove_many(b: Backend, keys: String[]): Deletion[] throws BackendError {
+  b ?> { InS3 { b } => { return remove_many_s3(b, keys) }, _ => {} }
+  return keys.chunks(8).flat_map(some => some.at_once(key => remove(b, key, None) ?> { Ok(_) => Deletion { key }, Err(Trouble { fault }) => Deletion { key, fault: Some(fault) } }))
+}
+/// Lists at most one object at the root. None when that works.
+fn probe(b: Backend): ProbeFailure? {
+  const why = b ?> {
+    InS3 { b } => { return probe_s3(b) }
+    InGcs { b } => { return probe_gcs(b) }
+    _ => list(b, { prefix: "", delimiter: "/", limit: 1 }) ?> { Ok(_) => { return None }, Err(Trouble { fault }) => fault }
+  }
+  return Some(why ?> {
+    NotFound => { stage: AtBucket, message: "the bucket does not exist", missing: true }
+    AuthFailed { message } => { stage: AtAuth, message, missing: false }
+    Gone { message } => { stage: AtEndpoint, message, missing: false }
+    other => { stage: AtList, message: said(other), missing: false }
+  })
+}
+/// Creates the bucket at the provider when there is none. True when it did.
+fn ensure_bucket(b: Backend): Bool throws BackendError = b ?> {
+  InS3 { b } => ensure_s3(b)
+  other => throw provider_fault("CREATE_BUCKET_UNSUPPORTED", "creating the bucket is not supported for ${provider_of(other)} buckets")
+}
+fn span_text(offset: Int, length: Int?): String = span(Some({ offset, length }), 10) ?> { Ok(s) => "${s.from}-${s.to}", Err(_) => "past" }
+test "a range inside an object" {
+  expect span_text(0, Some(4)) == "0-4" && span_text(8, Some(4)) == "8-10" && span_text(3, None) == "3-10" && span_text(10, None) == "10-10"
+  expect span_text(11, None) == "past" && span_text(1, Some(9223372036854775807)) == "1-10"
+}

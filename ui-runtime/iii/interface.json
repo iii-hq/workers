@@ -1,0 +1,1371 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "ui-runtime",
+  "source": {
+    "iii.worker.yaml": "sha256:d6065883f6045b908d06bfc09d4a14a1897e9592fd69b860625ff2894fc33465",
+    "src/bundle.iii": "sha256:ed53c46349be07c92d4bf771f3b76f5cce18b689628625051d273119cce60b79",
+    "src/engine.iii": "sha256:12e4395cf6747a5d0a9074278d78c76ed2cebe5808c972bbc255195fb1757059",
+    "src/events.iii": "sha256:9d495c77b62dc4a685d3aef32fb9eb3207c2ed72b346f379bf849a992850aa23",
+    "src/main.iii": "sha256:60891684ea951cd0edf25a3643e8cf2ce939d8080aabe281af7d21c3386ddd1b",
+    "src/queue.iii": "sha256:88a5f211de7654e9acf471c9a110b67c2b576af4ad6ed480ae1624fe4d748bd0",
+    "src/refusals.iii": "sha256:3b744b4358538e8254dcb5b3992137c84f2f8358bc5346320c0f9c47892689a7",
+    "src/vms.iii": "sha256:3abe6e4b03e70cde41cbc112007541dbf5f6b5877aa78a61c186a8d4c9f1f8e8"
+  },
+  "functions": [
+    {
+      "id": "ui-runtime::close",
+      "description": "Close a VM (an unknown id too). No event follows.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "vm_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "vm_id"
+        ],
+        "title": "close input",
+        "x-iii-args": [
+          "vm_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false,
+        "laws": {
+          "idempotent": "stated"
+        }
+      },
+      "grade": "confirmed",
+      "laws": [
+        "idempotent"
+      ],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "INVALID_ARGS",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "VM_EXISTS",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "code": "CAPACITY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "most": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "most"
+            ]
+          }
+        },
+        {
+          "code": "UNKNOWN_VM",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "NO_NATIVE_UI",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_TOO_LARGE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "size": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "size"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_CHANGED",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "NO_SCRIPT_ENGINE",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "ui-runtime::fence",
+      "description": "ui-runtime's own: answers null, once the engine has read the events ui-runtime sent before it.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "fence input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": []
+    },
+    {
+      "id": "ui-runtime::gc",
+      "description": "Run a VM's cycle collector at its next turn.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "vm_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "vm_id"
+        ],
+        "title": "gc input",
+        "x-iii-args": [
+          "vm_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "write",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ui-runtime:Out",
+          "place": {
+            "memory": "Out"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ui-runtime:Out",
+          "place": {
+            "memory": "Out"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ui-runtime::on-vm-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ui-runtime::fence",
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "INVALID_ARGS",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "VM_EXISTS",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "code": "CAPACITY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "most": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "most"
+            ]
+          }
+        },
+        {
+          "code": "UNKNOWN_VM",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "NO_NATIVE_UI",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_TOO_LARGE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "size": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "size"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_CHANGED",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "NO_SCRIPT_ENGINE",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "ui-runtime::on-vm-event",
+      "description": "A UI VM's events for the iii app: its bin-v1 batches (base64), console lines, memory samples and its failure, each {vm_id, seq, kind, …} with one seq per VM from 0. Observe it with args {vm_id} before ui-runtime::open, delivering the output.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "vm_id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer",
+            "description": "The VM's events counted from 0."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`batch`, `log`, `memory` or `failure`."
+          },
+          "data": {
+            "type": "string",
+            "description": "`batch`: one `__host_send` message, bin-v1, base64."
+          },
+          "level": {
+            "type": "integer",
+            "description": "`log`: 0 debug, 1 info, 2 warn, 3 error."
+          },
+          "message": {
+            "type": "string",
+            "description": "`log`: the line; `failure`: one sentence for the app's failure screen."
+          },
+          "malloc_size": {
+            "type": "integer",
+            "description": "`memory`: the engine's heap, allocator overhead included."
+          },
+          "memory_used_size": {
+            "type": "integer"
+          },
+          "object_count": {
+            "type": "integer"
+          },
+          "failure": {
+            "type": "string",
+            "description": "`failure`: `exception`, `out_of_memory`, `watchdog`, `bytecode`, `protocol`, `internal` or `lease`."
+          },
+          "details": {
+            "type": "string",
+            "description": "`failure`: the engine's error and stack, or what else helps."
+          }
+        },
+        "required": [
+          "vm_id",
+          "seq",
+          "kind"
+        ],
+        "title": "on_vm_event input",
+        "x-iii-args": [
+          "vm_id",
+          "seq",
+          "kind",
+          "data",
+          "level",
+          "message",
+          "malloc_size",
+          "memory_used_size",
+          "object_count",
+          "failure",
+          "details"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "vm_id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer",
+            "description": "The VM's events counted from 0."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`batch`, `log`, `memory` or `failure`."
+          },
+          "data": {
+            "type": "string",
+            "description": "`batch`: one `__host_send` message, bin-v1, base64."
+          },
+          "level": {
+            "type": "integer",
+            "description": "`log`: 0 debug, 1 info, 2 warn, 3 error."
+          },
+          "message": {
+            "type": "string",
+            "description": "`log`: the line; `failure`: one sentence for the app's failure screen."
+          },
+          "malloc_size": {
+            "type": "integer",
+            "description": "`memory`: the engine's heap, allocator overhead included."
+          },
+          "memory_used_size": {
+            "type": "integer"
+          },
+          "object_count": {
+            "type": "integer"
+          },
+          "failure": {
+            "type": "string",
+            "description": "`failure`: `exception`, `out_of_memory`, `watchdog`, `bytecode`, `protocol`, `internal` or `lease`."
+          },
+          "details": {
+            "type": "string",
+            "description": "`failure`: the engine's error and stack, or what else helps."
+          }
+        },
+        "required": [
+          "vm_id",
+          "seq",
+          "kind"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {
+          "vm_id": {
+            "type": "string",
+            "description": "The VM whose events to receive: the `vm_id` the app gave `ui-runtime::open`."
+          }
+        },
+        "required": [
+          "vm_id"
+        ]
+      },
+      "observer_args": true
+    },
+    {
+      "id": "ui-runtime::open",
+      "description": "Open a VM for a worker's native UI (the iii app's): fetch <ns>::native-ui's bundle, check it against hash, compile and start loading it. Observe ui-runtime::on-vm-event {vm_id} first.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "vm_id": {
+            "type": "string",
+            "description": "The app's id for this VM, `^[A-Za-z0-9._:-]{1,128}$`; observe `ui-runtime::on-vm-event {vm_id}` first."
+          },
+          "ns": {
+            "type": "string",
+            "description": "The worker whose UI runs: `<ns>::native-ui` holds its descriptor and serves its bundle."
+          },
+          "hash": {
+            "type": "string",
+            "description": "The sha256 of the bundle the app expects (the descriptor's `bundle.hash`), 64 lowercase hex."
+          },
+          "namespace": {
+            "type": "string",
+            "description": "The engine namespace of the descriptor when several have it (default `default`)."
+          }
+        },
+        "required": [
+          "vm_id",
+          "ns",
+          "hash"
+        ],
+        "title": "open input",
+        "x-iii-args": [
+          "vm_id",
+          "ns",
+          "hash",
+          "namespace"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "engine": {
+            "type": "string",
+            "description": "The VM's engine, \"quickjs 2026-06-04\"."
+          },
+          "abi": {
+            "type": "integer",
+            "description": "The VM's C ABI."
+          },
+          "lease_ms": {
+            "type": "integer",
+            "description": "How long the VM lives without `renew` or `post`."
+          }
+        },
+        "required": [
+          "engine",
+          "abi",
+          "lease_ms"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `engine::functions::list` does",
+          "only the run says which namespace the call of `*` goes to"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "delete",
+          "name": "ui-runtime:Opening",
+          "place": {
+            "memory": "Opening"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ui-runtime:env.UI_RUNTIME_LEASE_MS",
+          "place": {
+            "variable": "UI_RUNTIME_LEASE_MS"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ui-runtime:Opening",
+          "place": {
+            "memory": "Opening"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ui-runtime:env.UI_RUNTIME_MAX_VMS",
+          "place": {
+            "variable": "UI_RUNTIME_MAX_VMS"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ui-runtime:Opening",
+          "place": {
+            "memory": "Opening"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:*",
+          "function": "*",
+          "place": {
+            "engine": "namespace:*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ui-runtime:Count",
+          "place": {
+            "memory": "Count"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ui-runtime:Count",
+          "place": {
+            "memory": "Count"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ui-runtime:Out",
+          "place": {
+            "memory": "Out"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ui-runtime:Out",
+          "place": {
+            "memory": "Out"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ui-runtime::on-vm-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ui-runtime::fence",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::list",
+          "from": {
+            "function": "engine::functions::list",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "INVALID_ARGS",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "VM_EXISTS",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "code": "CAPACITY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "most": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "most"
+            ]
+          }
+        },
+        {
+          "code": "UNKNOWN_VM",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "NO_NATIVE_UI",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_TOO_LARGE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "size": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "size"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_CHANGED",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "NO_SCRIPT_ENGINE",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "ui-runtime::post",
+      "description": "Queue host→VM entries (json-v0) for a VM's next turn, applied in seq order; renews the lease.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "vm_id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer",
+            "description": "The VM's posts counted from 0: applied in this order."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "description": "One host→VM entry in json-v0, a JSON array as text (`[2,4,1,[]]`)."
+                },
+                "key": {
+                  "type": "string",
+                  "description": "Replaces a queued entry with the same key."
+                },
+                "drop": {
+                  "type": "boolean",
+                  "description": "May be dropped when the VM falls behind."
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "title": "Posted"
+            }
+          }
+        },
+        "required": [
+          "vm_id",
+          "seq",
+          "entries"
+        ],
+        "title": "post input",
+        "x-iii-args": [
+          "vm_id",
+          "seq",
+          "entries"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ui-runtime:env.UI_RUNTIME_LEASE_MS",
+          "place": {
+            "variable": "UI_RUNTIME_LEASE_MS"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ui-runtime:Out",
+          "place": {
+            "memory": "Out"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ui-runtime:Out",
+          "place": {
+            "memory": "Out"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ui-runtime::on-vm-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ui-runtime::fence",
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "INVALID_ARGS",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "VM_EXISTS",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "code": "CAPACITY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "most": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "most"
+            ]
+          }
+        },
+        {
+          "code": "UNKNOWN_VM",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "NO_NATIVE_UI",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_TOO_LARGE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "size": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "size"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_CHANGED",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "NO_SCRIPT_ENGINE",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "ui-runtime::renew",
+      "description": "Renew a VM's lease: it closes when the app stops renewing it.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "vm_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "vm_id"
+        ],
+        "title": "renew input",
+        "x-iii-args": [
+          "vm_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "lease_ms": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lease_ms"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "write",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ui-runtime:env.UI_RUNTIME_LEASE_MS",
+          "place": {
+            "variable": "UI_RUNTIME_LEASE_MS"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "INVALID_ARGS",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "VM_EXISTS",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "code": "CAPACITY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "most": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "most"
+            ]
+          }
+        },
+        {
+          "code": "UNKNOWN_VM",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "NO_NATIVE_UI",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_TOO_LARGE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "size": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "size"
+            ]
+          }
+        },
+        {
+          "code": "BUNDLE_CHANGED",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "NO_SCRIPT_ENGINE",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        }
+      ]
+    }
+  ],
+  "life": {
+    "start": {
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ui-runtime:Out",
+          "place": {
+            "memory": "Out"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ui-runtime:Out",
+          "place": {
+            "memory": "Out"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ui-runtime::on-vm-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ui-runtime::fence",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "grade": "confirmed",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      }
+    },
+    "stop": {
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ui-runtime:Vms",
+          "place": {
+            "memory": "Vms"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "grade": "confirmed",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      }
+    }
+  }
+}

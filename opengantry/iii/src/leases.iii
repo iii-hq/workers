@@ -1,0 +1,128 @@
+// Who works on a mission, and how far it is: `<repo>/.gitagent/leases.json`. A file that can't be read, or that says two things about
+// one mission, counts as spoiled, and then nobody writes to it: it is better to stand still than to go on with half of it.
+
+const ACTIVE = "active"
+const TOMBSTONED = "tombstoned"
+const PROMOTING = "promoting"
+const DIRTY = "dirty_rewritten"
+const STATES = [ACTIVE, TOMBSTONED, PROMOTING, DIRTY, "reaped"]
+/// Names that an object of JavaScript has by itself: the original worker reads this file too.
+const NO_HOLDERS = ["__proto__", "constructor", "prototype"]
+const LOCK_WAIT = 5000
+const LOCK_POLL = 50
+const LOCK_STALE = 30000
+/// Only this user reads it.
+const OWN_FILE = 384
+const OWN_FOLDER = 448
+
+/// None when the file is spoiled. A row keeps the fields that this worker doesn't know.
+fn rows_at(place: String): Json[]? = if !is_there(place) { Some([]) } else { on_disk(place).read_text() ?> { Ok(t) => rows_in(t), Err(_) => None } }
+fn rows_in(text: String): Json[]? {
+  const rows = text.json()?.get("leases")? ?> { List(all) => all, _ => { return None } }
+  if !rows.all(r => is_row(r)) || rows.map(r => r.msn()).unique().len() != rows.len() { return None }
+  return Some(rows.map(r => clean(r)))
+}
+fn msn(row: Json): String = row.get("msn_id").then(x => x.string()).or("")
+fn state(row: Json): String = row.get("state").then(x => x.string()).or("")
+fn mission_of(row: Json): String? = row.get("mission_rel").then(x => x.string()).filter(x => x != "")
+fn is_row(row: Json): Bool = is_object(row) && row.msn().trim() != "" && STATES.contains(row.state())
+/// Without what an older version kept in it, and with counts that are counts.
+fn clean(row: Json): Json {
+  let out: Map<String, Json> = map()
+  for f in fields_of(row) { if f.key != "verdict_expected" { out.set(f.key, f.value) } }
+  out.set("session_refs", counts(sessions(row)))
+  return out
+}
+type Held = { holder: String, count: Int }
+fn sessions(row: Json): Held[] = fields_of(row.get("session_refs").or(null)).map(f => f.value.float().filter(n => n >= 0.0).map(n => Held { holder: f.key, count: int(n) })).compact().filter(h => !NO_HOLDERS.contains(h.holder))
+fn counts(all: Held[]): Json {
+  let out: Map<String, Json> = map()
+  for h in all { out.set(h.holder, h.count) }
+  return out
+}
+fn new_row(id: String): Json = { msn_id: id, branch: "gxt/${id.lower()}", state: ACTIVE, session_refs: counts([]) }
+
+/// Changes the file while nobody else does. `change` gives the new rows, or None to leave it alone. False when nothing was written.
+fn mutate(place: String, change: (Json[]) => Json[]?): Bool {
+  if rows_at(place) == None { return false }
+  using lock = locked(place)? then unlock(lock)
+  const rows = rows_at(place) ?> { Some(r) => r, None => { return false } }
+  const next = change(rows) ?> { Some(n) => n, None => { return false } }
+  keep(place, next) ?> { Ok(_) => {}, Err(e) => throw denied("LEASE_PERSIST_FAILED", e.message) }
+  return true
+}
+fn keep(place: String, rows: Json[]) throws FileError {
+  const body: Json = { leases: rows }
+  on_disk(place).write_text(body.text(), OWN_FILE)
+}
+fn locked(place: String): File throws Refusal {
+  const lock = on_disk("${place}.lock")
+  const until = uptime() + LOCK_WAIT
+  if !is_there(folder_of(place)) { new_folder(lock.folder()) ?> { Ok(_) => {}, Err(e) => throw denied("LEASE_PERSIST_FAILED", e.message) } }
+  while true {
+    // The number of this process belongs in it. 0 is one that always runs, so the original worker goes by the time alone.
+    lock.create("0".bytes()) ?> { Ok(_) => { return lock }, Err(InTheWay) => {}, Err(e) => throw Failed { why: e.message } }
+    drop_stale(lock)
+    if uptime() >= until { throw denied("LEASE_LOCK_TIMEOUT", "lease store lock timeout") }
+    sleep(LOCK_POLL)
+  }
+}
+fn new_folder(f: File) throws FileError {
+  f.make_folder()
+  f.allow(OWN_FOLDER)
+}
+fn drop_stale(lock: File) { if age(lock).any_over(LOCK_STALE) { unlock(lock) } }
+fn age(f: File): Int? = f.info() ?> { Ok(i) => i.map(x => now() - x.changed), Err(_) => None }
+fn any_over(x: Int?, most: Int): Bool = x.map(a => a > most).or(false)
+fn unlock(lock: File) { lock.remove() ?> { Ok(_) => {}, Err(_) => {} } }
+
+/// This row in place of the one of its mission, or behind the others.
+fn with_row(rows: Json[], row: Json): Json[] = if rows.any(r => r.msn() == row.msn()) { rows.map(r => if r.msn() == row.msn() { row } else { r }) } else { rows.concat([row]) }
+fn lease(place: String, id: String): Json? = rows_at(place).or([]).find(r => r.msn() == id)
+/// Binds a mission file to a lease that has none yet, and makes the lease when `id` has none.
+fn bind(place: String, id: String, mission: String?): Bool throws Refusal = mutate(place, rows => {
+  const old = rows.find(r => r.msn() == id).or(new_row(id))
+  return Some(rows.with_row(if mission_of(old) == None { mission.map(m => old.and("mission_rel", m)).or(old) } else { old }))
+})
+fn transition(place: String, id: String, from: String, to: String): Bool throws Refusal = mutate(place, rows => rows.find(r => r.msn() == id && r.state() == from).map(r => rows.with_row(r.and("state", to))))
+fn acquire(place: String, id: String, holder: String): Bool throws Refusal {
+  if NO_HOLDERS.contains(holder) { return false }
+  return mutate(place, rows => rows.find(r => r.msn() == id).map(r => rows.with_row(r.and("session_refs", counts(one_more(sessions(r), holder))))))
+}
+fn one_more(all: Held[], holder: String): Held[] = if all.any(h => h.holder == holder) { all.map(h => if h.holder == holder { Held { holder, count: h.count + 1 } } else { h }) } else { all.concat([Held { holder, count: 1 }]) }
+/// A promote that nobody holds any more must not stay open: its mission is verified again before the next one.
+fn release(place: String, id: String, holder: String): Bool throws Refusal = mutate(place, rows => rows.find(r => r.msn() == id).map(r => {
+  if !sessions(r).any(h => h.holder == holder) { return rows }
+  const left = sessions(r).map(h => if h.holder == holder { Held { holder, count: h.count - 1 } } else { h }).filter(h => h.holder != holder || h.count > 0)
+  const over = left.map(h => h.count).sum() == 0 && r.state() == PROMOTING
+  return rows.with_row(r.and("session_refs", counts(left)).and("state", if over { TOMBSTONED } else { r.state() }))
+}))
+
+test "a lease file that says two things is no lease file" {
+  const row = "{\"msn_id\":\"MSN-0001\",\"state\":\"active\"}"
+  expect rows_in("{\"leases\":[${row}]}").map(r => r.len()) == Some(1)
+  for bad in ["{\"leases\":[${row},${row}]}", "{\"leases\":null}", "[]", "no", "{\"leases\":[{\"msn_id\":\"MSN-0001\"}]}", "{\"leases\":[{\"msn_id\":\"MSN-0001\",\"state\":\"x\"}]}", "{\"leases\":[{\"msn_id\":\" \",\"state\":\"active\"}]}"] { expect rows_in(bad) == None }
+}
+test "what an older version kept goes, and counts are counts" {
+  const r = clean({ msn_id: "M", state: ACTIVE, verdict_expected: { a: 1 }, other: 7, session_refs: { a: 2.7, constructor: 1, b: -1, c: "x" } })
+  expect r.get("verdict_expected") == None
+  expect r.get("other") == Some(7)
+  expect sessions(r) == [Held { holder: "a", count: 2 }]
+}
+test "sessions, a promote that is left, and a late end of it" {
+  const place = lease_place_of("/repo", None)?
+  expect bind(place, "MSN-0001", None)?
+  expect acquire(place, "MSN-0001", "h")?
+  expect !acquire(place, "MSN-0001", "constructor")?
+  expect transition(place, "MSN-0001", ACTIVE, PROMOTING)?
+  expect !transition(place, "MSN-0001", ACTIVE, PROMOTING)?
+  expect release(place, "MSN-0001", "h")?
+  expect lease(place, "MSN-0001").map(r => r.state()) == Some(TOMBSTONED)
+  expect !transition(place, "MSN-0001", PROMOTING, ACTIVE)?
+  expect on_disk(place).info()?.map(i => i.mode % 512) == Some(OWN_FILE)
+}
+test "the lease file stays in the repository" {
+  expect lease_place_of("/repo", "/etc/leases.json") throws Failed
+  expect lease_place_of("/repo", "/repo/.gitagent/../leases.json") throws Failed
+  expect lease_place_of("/repo", "/repo/.gitagent/own/l.json")? == "/repo/.gitagent/own/l.json"
+}

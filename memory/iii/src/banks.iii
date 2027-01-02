@@ -1,0 +1,158 @@
+// What people and agents do with a bank and with its rules.
+
+type BankCreateResponse = {
+  bank: BankInfo,
+  /// False when the bank already existed (create is idempotent).
+  created: Bool,
+}
+type BankListResponse = {
+  banks: BankInfo[],
+  /// The bank read under every repository's: what is about the user.
+  default_bank: String,
+  /// Pinned memories a chat is told first, at most.
+  pinned_limit: Int,
+  /// Whether recall also goes by meaning: an embedding model answered since this worker started. False: by words and labels alone.
+  semantic: Bool,
+  /// Which model, and where; null while `semantic` is false.
+  embedding: Embedding??,
+  /// Whether it is set to learn from conversations (`extraction_enabled`). False: it keeps only what is saved into it. Whether a model can do it now, and which: `memory::providers`.
+  learns: Bool,
+}
+type BankDeleteResponse = {
+  ok: Bool,
+  /// Where the bank folder was moved (under the store's `.trash/`).
+  trashed_to: String,
+}
+/// Its counts, how many have a vector, and the sizes of its subjects.
+fn about_bank(name: String): BankInfo {
+  const c = settings()
+  const live = live_memories(name)
+  const sizes = entity_counts(live).filter(e => e.name != "user")
+  const rules = list_rules(name) ?> { Ok(r) => r.len(), Err(_) => 0 }
+  return {
+    name, description: Banks.get(name).or(""), memories: live.len(), vectors: vector_coverage(name, current_model(embed_target(c))).covered,
+    pinned: live.filter(m => m.pinned).len(), rules, entities_over_link: sizes.filter(e => e.count > LINK_MOST).len(),
+    entities_over_pool: sizes.filter(e => e.count > POOL_PER_SLOT * c.recall_limit).len(), largest_entity: sizes.first().map(e => e.name).or(""),
+    largest_entity_memories: sizes.first().map(e => e.count).or(0),
+  }
+}
+
+/// Create a named memory bank: an isolated scope of rules and memories, e.g. one per project or persona; its description tells extraction what the bank is for, narrowing what is kept. Idempotent; sessions select it via metadata `memory_bank`.
+export fn bank_create as "bank::create"(
+  /// Bank name, `[a-z0-9][a-z0-9_-]{0,63}` (it becomes a folder name).
+  name: String,
+  /// Human description shown in listings and the console, and told to extraction as what this bank is for: it narrows what is kept.
+  description: String?,
+  ..
+): BankCreateResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Make a new place for memories" }
+{
+  human_only("memory::bank::create")
+  const created = ensure_bank(name, description)
+  if created { tell_bank(BankCreated, name) }
+  return { bank: about_bank(name), created }
+}
+/// List every memory bank with memory/vector/rule/pin counts, its largest entity and how many entities pass 5 and 4 x recall_limit live memories; with the default bank, how many pinned memories a chat is told, and whether recall goes by meaning too.
+export fn bank_list as "bank::list"(): BankListResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "List the places that hold memories" }
+{ return all_banks() }
+fn all_banks(): BankListResponse {
+  const c = settings()
+  const embedding = if c.embeddings_enabled { Current.get(target_key(embed_target(c))) } else { None }
+  return {
+    banks: bank_names().map(b => about_bank(b)), default_bank: c.default_bank, pinned_limit: c.pinned_limit, semantic: embedding.is_some(), embedding,
+    learns: c.extraction_enabled,
+  }
+}
+/// Delete a memory bank: the folder moves to the store's .trash, recoverable by hand.
+export fn bank_delete as "bank::delete"(
+  name: String,
+  ..
+): BankDeleteResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Delete a place and what it holds" }
+{
+  human_only("memory::bank::delete")
+  const trashed_to = trash_bank(name, settings().default_bank)
+  tell_bank(Trashed, name)
+  return { ok: true, trashed_to }
+}
+
+type RuleListResponse = {
+  bank: String,
+  rules: Rule[],
+}
+type RuleSetResponse = {
+  ok: Bool,
+  /// False when the empty content removed the rule.
+  exists: Bool,
+}
+/// List a bank's rules (markdown, injected whole into the system prompt on every turn). Stored as plain files under the bank's rules/ folder; editing them by hand is equivalent. Content is returned redacted, as it is injected.
+export fn rule_list as "rule::list"(
+  /// Bank whose rules to list; omitted: the calling session's bank, else the configured default.
+  bank: String?,
+  ..
+): RuleListResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Read the rules chats are given" }
+{
+  const at = request_bank(bank)
+  need_bank(at)
+  // Without secrets, as in a turn: a model reads these, and one may have been typed in by hand.
+  return { bank: at, rules: list_rules(at).map(r => Rule { ..r, content: redact(r.content).text }) }
+}
+/// Create or replace one rule (atomic write; empty content removes it). With `expected`, the write is refused as `rule_changed` when the rule no longer holds that content. Rules are plain markdown files under the bank's rules/ folder.
+export fn rule_set as "rule::set"(
+  /// Bank to write into; omitted: the calling session's bank, else the configured default. Created on first use.
+  bank: String?,
+  /// Rule name, `[a-z0-9][a-z0-9_-]{0,63}` (it becomes `<name>.md`).
+  name: String,
+  /// Markdown content. Empty removes the rule.
+  content: String,
+  /// The rule's content as the caller last read it (`memory::rule::list`). The write is refused with `rule_changed` when the rule holds anything else by then. Empty: the rule must not exist yet. Omitted: replace without checking.
+  expected: String?,
+  ..
+): RuleSetResponse throws MemoryError
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Write or remove a rule" }
+{
+  human_only("memory::rule::set")
+  const at = request_bank(bank)
+  const known = Banks.get(at).is_some()
+  // A line that the rule holds already is spared, or it would stop each later write of the whole document.
+  reject_injection("content", content, if known { rule_text(at, name) } else { "" })
+  const exists = redact(content).text.trim() != ""
+  const wanted = expected.map(e => redact(e).text)
+  if !known {
+    if wanted.map(e => e != "").or(false) { throw rule_changed(name) }
+    // Taking a rule out of a bank that is not there does not make the bank.
+    if !exists { return { ok: true, exists } }
+    if ensure_bank(at) { tell_bank(BankCreated, at) }
+  }
+  const written = if name == LEARNED { write_learned(at, wanted, content) } else { write_given(at, name, wanted, content) }
+  if written { tell_bank(RulesChanged, at) }
+  if written && exists && name == LEARNED {
+    demote_over_cap(at) ?> { Ok(_) => {}, Err(e) => log.warn("learned rule demotion failed", { bank: at, error: e.message }) }
+  }
+  return { ok: true, exists }
+}
+fn rule_text(bank: String, name: String): String = list_rules(bank) ?> { Ok(l) => l.find(r => r.name == name).map(r => r.content).or(""), Err(_) => "" }
+fn rule_changed(name: String): MemoryError = InvalidInput { why: "rule_changed: rule `${name}` changed since `expected` was read" }
+fn write_given(bank: String, name: String, expected: String?, content: String): Bool throws MemoryError {
+  const wanted = expected ?> { Some(e) => e, None => { set_rule(bank, name, content); return true } }
+  const done = set_rule_expected(bank, name, wanted, content)
+  if done == Stale { throw rule_changed(name) }
+  return done == Written
+}
+
+test "rules by hand" {
+  InUse.set("", { ..config, embeddings_enabled: false })
+  expect !rule_set(None, "style", "", None).exists && Banks.get("main").is_none()
+  expect rule_set(None, "style", "Be brief.", Some("x")) throws InvalidInput
+  expect rule_set(None, "style", "Be brief.", Some("")).exists
+  expect rule_list(None).rules.map(r => r.content) == ["Be brief."]
+  expect rule_set(None, "style", "Be long.", Some("")) throws InvalidInput
+  expect bank_list().banks.map(b => b.rules) == [1]
+}

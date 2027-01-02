@@ -1,0 +1,79 @@
+// The index of the words, and the score of a memory for a query.
+
+/// Where the words of the memories are: for each word of an index, which memory has it and how often. An index is a bank's
+/// live lines, or the ones that were replaced. It lives in the process and is built again from the files at the start.
+resource Postings = groups<Int>() aside
+resource Tokens = groups<String[]>() aside
+resource Lengths = memory<Int>() aside
+fn posting(x: String, term: String): String = "${x}\n${term}"
+fn live_index(bank: String): String = "${bank}/live"
+fn retired_index(bank: String): String = "${bank}/retired"
+
+fn index_add(x: String, m: Memory) {
+  index_remove(x, m.id)
+  const tokens = tokenize([m.text].concat(m.entities).join(" "))
+  for t in tokens { Postings.set(posting(x, t), m.id, Postings.get(posting(x, t), m.id).or(0) + 1) }
+  Lengths.set(x, Lengths.get(x).or(0) + tokens.len())
+  Tokens.set(x, m.id, tokens)
+}
+fn index_remove(x: String, id: String) {
+  const tokens = Tokens.get(x, id) ?> { Some(t) => t, None => { return } }
+  Lengths.set(x, Lengths.get(x).or(0) - tokens.len())
+  Tokens.delete(x, id)
+  for t in tokens.unique() { Postings.delete(posting(x, t), id) }
+}
+/// Whether the indexed text of this memory holds the word.
+fn index_has(x: String, term: String, id: String): Bool = Postings.get(posting(x, term), id).is_some()
+
+/// Okapi BM25.
+fn scores(x: String, query: String[]): Map<String, Float> = scores_of(x, x, query)
+/// The documents of `docs`, by the counts of `x`: what is held outside of the index scores on the scale of what is in it.
+fn scores_of(x: String, docs: String, query: String[]): Map<String, Float> {
+  let out: Map<String, Float> = map()
+  if Tokens.len(x) == 0 { return out }
+  const n = float(Tokens.len(x))
+  const average = max(float(Lengths.get(x).or(0)) / n, 1.0)
+  for term in query {
+    // A word that no document here holds counts as held by one.
+    const df = float(max(Postings.len(posting(x, term)), 1))
+    const idf = ((n - df + 0.5) / (df + 0.5) + 1.0).log()
+    for id in Postings.keys(posting(docs, term)) {
+      const tf = float(Postings.get(posting(docs, term), id).or(0))
+      const long = float(Tokens.get(docs, id).or([]).len())
+      out.set(id, out.get(id).or(0.0) + idf * (tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * long / average)))
+    }
+  }
+  return out
+}
+
+/// Relevance (words, and meaning when there is one), raised by entities that the query names, by how often the fact was seen
+/// again and by a pin, and then moved a little by its age: 1.2 when new, 0.8 when very old, by when it was said.
+fn fused(relevance: Float, m: Memory, query: String[], at: Int, half_life_days: Int): Float {
+  const hits = float(m.entities.flat_map(e => tokenize(e)).filter(t => query.contains(t)).len())
+  const pin = if m.pinned { 1.25 } else { 1.0 }
+  // What comes from the history has no relevance. A little keeps the others in order.
+  const base = max(relevance, 0.000001) * (1.0 + 0.3 * hits) * (1.0 + 0.3 * (1.0 + float(m.corroboration)).log()) * pin
+  const days = float(max(at - m.last_stated(), 0)) / 86400000.0
+  return base * (1.0 + 0.4 * ((0.5).pow(days / float(max(half_life_days, 1))) - 0.5))
+}
+
+fn sample(id: String, text: String): Memory = Memory { ..no_memory(), id, text }
+test "rare words weigh more, and what is removed is gone" {
+  index_add("x", sample("a", "the user likes rust"))
+  index_add("x", sample("b", "the user lives in Lisbon"))
+  const s = scores("x", tokenize("user rust"))
+  expect s.get("a").or(0.0) > s.get("b").or(0.0)
+  index_remove("x", "a")
+  expect scores("x", ["rust"]).len() == 0 && Lengths.get("x") == Some(5)
+  index_add("x", sample("b", "other"))
+  expect Lengths.get("x") == Some(1) && !index_has("x", "lisbon", "b") && index_has("x", "other", "b")
+}
+test "a pin, an entity and the age" {
+  const m = sample("a", "x")
+  const day = 86400000
+  expect fused(1.0, m, [], 0, 60) == 1.2
+  expect (fused(1.0, m, [], 60 * day, 60) - 1.0).abs() < 0.000001
+  const pinned = Memory { ..m, pinned: true }
+  const named = Memory { ..m, entities: ["Rust"] }
+  expect fused(1.0, pinned, [], 0, 60) == 1.5 && fused(1.0, named, ["rust"], 0, 60) > 1.55
+}

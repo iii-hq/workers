@@ -1,0 +1,83 @@
+// Which devices show Home now.
+
+/// A device says it is there every 60 seconds.
+const FORGOTTEN = 150000
+
+/// A device, as it says it is.
+type Device = {
+  /// The same for as long as the iii app is installed on it.
+  id: String,
+  /// What the person calls it. Without one, its form is its name: "Phone".
+  name: String?,
+  /// `phone` for a window under 600 points wide, `computer` for any other; `tablet` is a computer that is called "Tablet" when it has no name.
+  form: String?,
+  ..
+}
+/// A device that shows Home now.
+type Looking = {
+  id: String,
+  name: String,
+  form: String?,
+  /// The id of the view it shows.
+  view: String?,
+}
+/// `said_at`: when it last said it is there. `came`: the order in which devices came to what they show.
+type Seen = { id: String, name: String, form: String?, view: String?, said_at: Int, came: Int }
+resource Devices = memory<Seen>() aside
+resource Coming = memory<Int>() aside
+
+fn device_says(d: Device, view: String?, visible: Bool, touched: Bool) {
+  for id in Devices.keys() {
+    if Devices.get(id).map(s => uptime() - s.said_at >= FORGOTTEN).or(true) { Devices.delete(id) }
+  }
+  if !visible { Devices.delete(d.id); return }
+  // Every device says it each minute, so the last to say it is anybody. The one looking last came to a view last, or was touched
+  // since.
+  const came = Devices.get(d.id).filter(s => s.view == view && !touched) ?> {
+    Some(s) => s.came
+    None => {
+      const next = Coming.get("").or(0) + 1
+      Coming.set("", next)
+      next
+    }
+  }
+  Devices.set(d.id, { id: d.id, name: d.name.or(""), form: d.form, view, said_at: uptime(), came })
+}
+/// The devices that show Home, the one that came last first. A view that is gone from `board` is not said.
+fn looking_at(b: Board): Looking[] {
+  const seen = Devices.keys().map(id => Devices.get(id)).compact().filter(s => uptime() - s.said_at < FORGOTTEN)
+  return seen.sorted_by(s => 0 - s.came).map(s => { id: s.id, name: s.name, form: s.form, view: s.view.filter(v => view_of(b, v) != None) })
+}
+/// The view that `device` has open, else the one of `devices` that is looking.
+fn open_at(b: Board, devices: Looking[], device: String?): View? = open_on(b, [devices.find(d => Some(d.id) == device), devices.first()].compact().first())
+/// The view a device has open, else the first it shows. Without a device, the first.
+fn open_on(b: Board, device: Looking?): View? {
+  const open = device.then(d => [d.view.then(v => view_of(b, v)), first_on(b, d.form)].compact().first())
+  return [open, b.views.first()].compact().first()
+}
+/// A device as it says it is, with a name for a sentence: one without a name has that of its form.
+fn itself(d: Device): Device throws No {
+  const id = d.id.trim()
+  if id == "" || id.char_count() > 64 || has_controls(id) { throw bad_op("a device's id is a text of 1 to 64 characters") }
+  // A tablet shows what a computer does.
+  const form = d.form.then(f => if f == "phone" { Some("phone") } else if f == "tablet" || f == "computer" { Some("computer") } else { None })
+  const plain = d.form.filter(f => form != None).map(f => capital(f)).or("Device")
+  const name = line(d.name.or(""), 64)
+  return { id, name: Some(if name == "" { plain } else { name }), form }
+}
+fn device_name(d: Device): DeviceName = { id: d.id, name: d.name.or("") }
+
+test "the one looking last" {
+  const b = Board { v: 1, rev: 1, views: [View { id: "a", name: "A", items: [], created_at: 0, updated_at: 0, extra: map() }] }
+  device_says({ id: "mac", name: "Mac", form: Some("computer") }, Some("a"), true, false)
+  device_says({ id: "phone", name: "Phone" }, Some("gone"), true, false)
+  device_says({ id: "mac", name: "Mac", form: Some("computer") }, Some("a"), true, false)
+  expect looking_at(b).map(d => d.id) == ["phone", "mac"]
+  expect looking_at(b)[0].view == None
+  device_says({ id: "mac", name: "Mac" }, Some("a"), true, true)
+  expect looking_at(b)[0].id == "mac"
+  device_says({ id: "mac", name: "Mac" }, None, false, false)
+  expect looking_at(b).len() == 1
+  sleep(FORGOTTEN)
+  expect looking_at(b).is_empty()
+}

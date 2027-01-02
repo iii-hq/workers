@@ -1,0 +1,175 @@
+// What is on the disk against what `canvas.json` says of it. An agent on this machine edits `boards/cart.html` with its own tools,
+// and that is as good as `canvas::board::write`.
+
+/// Screens in one canvas.
+const MOST_BOARDS = 300
+/// Two writes this close may leave the same time on a file.
+const TICK = 2000000000
+
+fn is_still(s: Seen, f: Stat): Bool = s.size == f.size && s.time == f.time && s.read - s.time > TICK
+/// How a file is now. Its bytes are read, and kept, only if they may not be the ones already seen. None when it isn't there, or
+/// can't be used.
+fn look_file(home: String, place: String, seen: Seen?): Seen? throws Refusal {
+  const at = stat(home, place)? ?> { Some(s) => s, None => { return None } }
+  if seen.map(s => is_still(s, at)).or(false) { return seen }
+  const read = now() * NANOS
+  const b = bytes_of(home, place) ?> { Ok(Some(b)) => b, Ok(None) => { return None }, Err(TooBig { why }) => { return None }, Err(e) => throw e }
+  const is = Seen { size: b.len(), time: at.time, read, sha: keep_object(home, b)? }
+  // Too soon to be sure of it still, and there is nothing new to say.
+  return if seen.map(s => Seen { ..s, read } == is).or(false) && !is_still(is, at) { seen } else { Some(is) }
+}
+/// The sha256 of a file that screens use, as it is now. `fresh` has those that were looked at already, `""` for none.
+fn file_sha(mut c: Canvas, mut fresh: Map<String, String>, place: String): String? throws Refusal {
+  if fresh.has(place) { return fresh.get(place).filter(s => s != "") }
+  const is = look_file(c.home, place, c.file.files.get(place))?
+  is ?> { Some(s) => { c.file.files.set(place, s) }, None => { const gone = c.file.files.delete(place) } }
+  fresh.set(place, is.map(s => s.sha).or(""))
+  return is.map(s => s.sha)
+}
+
+/// Takes in what changed on the disk since the canvas was last open.
+fn sync(mut c: Canvas): Unit throws Refusal {
+  const was = scene(c)
+  const names = files_in(c.home, "boards")?.map(f => f.name).filter(n => is_page_name(n) || n.matches(r"(?i)\.(png|jpe?g|webp|gif)$"))
+  send_away(mut c, names)
+  take_in(mut c, names)
+
+  let fresh: Map<String, String> = map()
+  const known = c.file.files
+  let other: String[] = []
+  for place in c.file.boards.flat_map(b => b.uses).unique().sorted() {
+    if place_in(place) == None { continue }
+    if file_sha(mut c, mut fresh, place)? != known.get(place).map(s => s.sha) { other.push(place) }
+  }
+  if known != c.file.files { c.changed = true }
+  for i in 0..c.file.boards.len() {
+    const b = c.file.boards[i]
+    read_board(mut c, i, b.version == None || b.uses.any(p => other.contains(p)), mut fresh)?
+  }
+
+  const is = scene(c)
+  if was.boards == is.boards { return }
+  const drawn = differ(was, is)
+  arrange(mut c)
+  prune_files(mut c)
+  changed_in(mut c, OfBoards)
+  if !drawn.is_empty() { drew(mut c, was, drawn)? }
+}
+/// Screens whose file isn't there. Their places are remembered: many tools save a file by deleting it first.
+fn send_away(mut c: Canvas, names: String[]): Unit {
+  const split = c.file.boards.partition(b => b.file.map(f => names.contains(f)).or(true))
+  c.file.boards = split.yes
+  let away = c.file.away
+  for b in split.no {
+    away = away.filter(a => a.id != b.id)
+    away.push(Board { ..b, file: None, seen: None, version: None, ink: None, trouble: None, uses: [] })
+  }
+  c.file.away = away.skip(max(away.len() - MOST_BOARDS, 0))
+}
+/// Files that no screen has yet.
+fn take_in(mut c: Canvas, names: String[]): Unit {
+  for name in names {
+    if c.file.boards.any(b => b.file == Some(name)) || c.file.boards.len() >= MOST_BOARDS { continue }
+    const dot = name.last_index_of(".").or(name.len())
+    const stem = name.slice(0, dot)
+    const id = slug(stem, "screen", MOST_SLUG)
+    // One that was planned, or that was here before.
+    const planned = c.file.boards.find_index(b => b.id == id)
+    const before = c.file.away.find_index(b => b.id == id)
+    if planned.map(i => c.file.boards[i].file == None).or(false) {
+      c.file.boards[planned.or(0)].file = Some(name)
+    } else if planned == None && before != None {
+      const back = c.file.away.remove(before.or(0))
+      c.file.boards.push(Board { ..back, file: name })
+    } else {
+      c.file.boards.push(Board { ..new_board(free_id(c, id, name.slice(min(dot + 1, name.len()), name.len())), title_of(stem)), file: name })
+    }
+  }
+}
+/// `id`, or the nearest to it that no screen has.
+fn free_id(c: Canvas, id: String, ext: String): String {
+  const taken = c.file.boards.map(b => b.id)
+  if !taken.contains(id) { return id }
+  const short = id.slice(0, min(id.len(), MOST_SLUG - 12)).replace_match(r"-+$", m => "")
+  let free = "${short}-${ext.lower()}"
+  let n = 2
+  while taken.contains(free) {
+    free = "${short}-${n}"
+    n += 1
+  }
+  return free
+}
+/// The version of a screen, from what is on the disk. `stale`: also when its own file is the same.
+fn read_board(mut c: Canvas, i: Int, stale: Bool, mut fresh: Map<String, String>): Unit throws Refusal {
+  let b = c.file.boards[i]
+  const place = b.file.then(f => place_in("boards/${f}")) ?> { Some(p) => p, None => { return } }
+  const seen = look_file(c.home, place, b.seen)?
+  if seen == None {
+    b.trouble = Some("this file is over 8 MB, or can't be read")
+  } else {
+    const sha = seen.map(s => s.sha).or("")
+    const same = b.seen.map(s => s.sha) == Some(sha)
+    b.seen = seen
+    if !same || stale { redraw(mut c, mut b, sha, mut fresh)? }
+  }
+  if b.w <= 0 || b.h <= 0 {
+    b.w = PHONE_W
+    b.h = PHONE_H
+  }
+  if c.file.boards[i] != b {
+    c.file.boards[i] = b
+    c.changed = true
+  }
+}
+fn redraw(mut c: Canvas, mut b: Board, sha: String, mut fresh: Map<String, String>): Unit throws Refusal {
+  const v = version_for(mut c, mut b, sha, mut fresh) ?> {
+    Ok(v) => v
+    Err(Unsupported { why }) => {
+      b.trouble = Some(why)
+      b.ink = None
+      b.version = None
+      b.uses = []
+      return
+    }
+    Err(e) => throw e
+  }
+  if b.ink != Some(ink(v)) { b.drawn_at = c.now }
+  b.ink = Some(ink(v))
+  b.version = Some(keep_object(c.home, kept_text(v).bytes())?)
+  b.trouble = None
+}
+/// The version of a page or a picture with this sha256. What it says of its size is the screen's, unless somebody gave it one.
+fn version_for(mut c: Canvas, mut b: Board, sha: String, mut fresh: Map<String, String>): Version throws Refusal {
+  if is_picture(b) {
+    const p = picture_of(object(c.home, sha)?.or("".bytes())) ?> { Some(p) => p, None => throw Unsupported { why: "this file isn't a PNG, JPEG, WebP or GIF" } }
+    if !b.sized {
+      const s = natural(p.width, p.height)
+      b.w = s.w
+      b.h = s.h
+    }
+    b.uses = []
+    return version_of_picture(sha, b.w, b.h)
+  }
+  const f = facts_by(c.home, sha)?
+  if !b.sized {
+    b.w = f.said.width.filter(w => is_wide(w)).or(b.w)
+    b.h = f.said.height.filter(h => is_tall(h)).or(b.h)
+    if b.w <= 0 || b.h <= 0 {
+      b.w = PHONE_W
+      b.h = PHONE_H
+    }
+  }
+  const v = version_of_page(mut c, mut fresh, sha, f, b.w, b.h)?
+  b.uses = places(v).take(500)
+  return v
+}
+/// Forgets the files that no screen uses any more.
+fn prune_files(mut c: Canvas): Unit {
+  const used = c.file.boards.flat_map(b => b.uses).concat([""]).set()
+  c.file.files = c.file.files.filter((place, s) => used.has(place))
+}
+/// Looks again at every file of a screen, after some were written.
+fn look_again(mut c: Canvas, i: Int): Unit throws Refusal {
+  let fresh: Map<String, String> = map()
+  read_board(mut c, i, true, mut fresh)?
+}

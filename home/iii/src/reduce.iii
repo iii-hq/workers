@@ -1,0 +1,548 @@
+// How ops are put on a board. All of a call are done or none, and each that is done has what takes it back. The iii app puts
+// its own edits on its screen by the same rules before this worker answers.
+
+/// Views, the temporary ones apart.
+const MAX_VIEWS = 24
+/// Temporary views of one device, and of all of them.
+const MAX_TEMP = 3
+const MAX_ALL_TEMP = 24
+/// Widgets in a view.
+const MAX_ITEMS = 60
+/// Characters in a view's name.
+const MAX_NAME = 40
+/// Bytes of a widget's settings and the keys nobody knows of it, as JSON, and of those of a view.
+const MAX_BYTES = 8192
+/// Ops in one call.
+const MAX_OPS = 200
+/// How long a temporary view stays.
+const TEMP_MS = 86400000
+const MAX_KEY = 64
+const MAX_KIND = 128
+const MAX_SIZE = 16
+/// Kinds of screen that a view shows on.
+const MAX_ON = 8
+
+/// How ops are put on a board, and what they may read besides it.
+type Putting = {
+  strict: Bool,
+  /// They are an undo's: a view comes back with who made it and when, and a view that was kept becomes temporary again.
+  undo: Bool,
+  now: Int,
+  by: By,
+  /// The device a temporary view is for when the op names none.
+  device: String?,
+  kinds: Kinds,
+  /// The ids that new widgets and views get; by chance after them.
+  ids: String[],
+}
+/// What the ops did. `board` has the `rev` it had: a call is one revision, whatever its ops.
+type Reduced = {
+  board: Board,
+  /// What was done, normalised: ids filled in, `view` an id, the place `at`. What changed nothing is not here, unless an undo took
+  /// it back: it did so all the same.
+  ops: Json[],
+  /// The ops that take it back.
+  undo: Json[],
+  skipped: Skip[],
+}
+/// An op that was not done, by its place in the call.
+type Skip = { index: Int, code: String, why: String }
+
+/// Each op and the keys it takes.
+const OPS = [
+  { name: "add", keys: ["view", "kind", "size", "params", "id", "at", "before", "after"] },
+  { name: "remove", keys: ["view", "id"] },
+  { name: "move", keys: ["view", "id", "to_view", "at", "before", "after"] },
+  { name: "resize", keys: ["view", "id", "size"] },
+  { name: "params", keys: ["view", "id", "params", "merge"] },
+  { name: "add_view", keys: ["id", "name", "items", "copy", "on", "opens", "temp", "at", "before", "after"] },
+  { name: "set_view", keys: ["view", "name", "on", "opens", "temp"] },
+  { name: "remove_view", keys: ["view"] },
+  { name: "move_view", keys: ["view", "at", "before", "after"] },
+]
+/// The keys that mean something, in the board or in an op. On a view or a widget none is ever one "that nobody knows": it would
+/// be kept beside the field it is named after, and read back in its place.
+const RESERVED = ["v", "rev", "views", "id", "name", "items", "on", "opens", "temp", "made_by", "created_at", "updated_at", "kind", "size", "params", "op", "view", "to_view", "merge", "copy", "at", "before", "after"]
+/// What a widget of a new view takes.
+const OF_AN_ITEM = ["kind", "size", "params", "id"]
+
+/// The work on one call. `ids`: those of `how` that are left.
+type Doing = { board: Board, how: Putting, ids: String[], ops: Json[], undo: Json[] }
+
+/// Puts `ops` on `board`. When `strict`, the first that can not be done refuses them all, as `ops[n]` in the message.
+fn reduce(board: Board, ops: Json[], how: Putting): Reduced throws No {
+  let d = Doing { board, how, ids: how.ids, ops: [], undo: [] }
+  let skipped: Skip[] = []
+  // Views that an undo could not take a widget out of. They stay: the widget was there before them.
+  let stay: { view: String, code: String, why: String }[] = []
+  for e in ops.indexed() {
+    const op = e.value
+    const view = field(op, "view")
+    const kept = stay.find(s => field(op, "op") == "remove_view" && s.view == view)
+    const refused = kept ?> {
+      Some(s) => Some(Skip { index: e.index, code: s.code, why: s.why })
+      None => one(mut d, op) ?> { Ok(_) => None, Err(No { code, why }) => Some(Skip { index: e.index, code, why }) }
+    }
+    refused ?> {
+      Some(r) => {
+        if how.undo && op.get("to_view").then(v => v.string()) != None { stay.push({ view, code: r.code, why: r.why }) }
+        if how.strict { throw no(r.code, "ops[${r.index}]: ${r.why}") }
+        skipped.push(r)
+      }
+      None => {}
+    }
+  }
+  let after = d.board
+  for i in 0..after.views.len() {
+    const v = after.views[i]
+    if view_of(board, v.id) != Some(v) { after.views[i].updated_at = how.now }
+  }
+  return Reduced { board: after, ops: d.ops, undo: d.undo, skipped }
+}
+fn one(mut d: Doing, op: Json) throws No {
+  op ?> { Object(_) => {}, _ => throw bad_op("an op is an object, like {\"op\":\"remove\",\"view\":\"Today\",\"id\":\"chat\"}") }
+  const name = field(op, "op")
+  const keys = OPS.find(o => o.name == name) ?> { Some(o) => o.keys, None => throw bad_op("there is no op \"${name}\"; the ops are ${joined(OPS.map(o => o.name))}") }
+  if d.how.strict {
+    object(op).keys().find(k => k != "op" && !keys.contains(k)) ?> { Some(k) => throw bad_op("${name} has no \"${k}\"; it takes ${joined(keys)}"), None => {} }
+  }
+  name ?> {
+    "add" => add(mut d, op)
+    "remove" => remove_item(mut d, op)
+    "move" => move_item(mut d, op)
+    "resize" => resize(mut d, op)
+    "params" => set_params(mut d, op)
+    "add_view" => add_view(mut d, op)
+    "set_view" => set_view(mut d, op)
+    "remove_view" => {
+      const at = named_view(d, op, "view")
+      not_the_last(d, at)
+      take_view(mut d, at)
+    }
+    _ => move_view(mut d, op)
+  }
+}
+/// Notes what was done, and what takes it back before all the rest.
+fn did(mut d: Doing, op: Json, back: Json) {
+  d.ops.push(op)
+  d.undo.insert(0, back)
+}
+
+// ---- widgets
+
+fn add(mut d: Doing, op: Json) throws No {
+  const at = named_view(d, op, "view")
+  const view = d.board.views[at]
+  const order = view.items.map(i => i.id)
+  const place = place(d, op, order, "widget")
+  room(view.items.len() + 1, view.name)
+  const item = new_item(mut d, op, order.set()) ?> {
+    Ok(Made(i)) => i
+    Ok(Taken(id)) => throw bad_op("\"${id}\" is in \"${view.name}\" already; move or resize it instead of adding it")
+    Err(e) => throw e
+  }
+  d.board.views[at].items.insert(place, item)
+  did(mut d, added(view.id, item, place), { op: "remove", view: view.id, id: item.id })
+}
+fn remove_item(mut d: Doing, op: Json) throws No {
+  const p = named_item(d, op)
+  const view = d.board.views[p.view]
+  const item = d.board.views[p.view].items.remove(p.item)
+  did(mut d, { op: "remove", view: view.id, id: item.id }, added(view.id, item, p.item))
+}
+fn move_item(mut d: Doing, op: Json) throws No {
+  const p = named_item(d, op)
+  const to = if op.get("to_view") != None { named_view(d, op, "to_view") } else { p.view }
+  const from = d.board.views[p.view]
+  const target = d.board.views[to]
+  const id = from.items[p.item].id
+  const others = target.items.map(i => i.id).filter(i => to != p.view || i != id)
+  const at = place(d, op, others, "widget")
+  if to == p.view && at == p.item && !d.how.undo { return }
+  if to != p.view {
+    if others.contains(id) { throw bad_op("\"${id}\" is in \"${target.name}\" already") }
+    room(others.len() + 1, target.name)
+  }
+  const item = d.board.views[p.view].items.remove(p.item)
+  d.board.views[to].items.insert(at, item)
+  did(mut d, moved(id, from.id, target.id, at), moved(id, target.id, from.id, p.item))
+}
+fn moved(id: String, view: String, to_view: String, at: Int): Json = if view == to_view { { op: "move", view, id, at } } else { { op: "move", view, id, to_view, at } }
+fn resize(mut d: Doing, op: Json) throws No {
+  const p = named_item(d, op)
+  const view = d.board.views[p.view]
+  const item = view.items[p.item]
+  const said_ = size_in(op, item.kind, d.how)
+  const size = said_ ?> { Some(s) => s, None => throw bad_op("resize needs the size: S, M, L or XL") }
+  if item.size == size { return }
+  d.board.views[p.view].items[p.item].size = size
+  did(mut d, { op: "resize", view: view.id, id: item.id, size }, { op: "resize", view: view.id, id: item.id, size: item.size })
+}
+fn set_params(mut d: Doing, op: Json) throws No {
+  const p = named_item(d, op)
+  const view = d.board.views[p.view]
+  const item = view.items[p.item]
+  const given: Map<String, Json>? = op.get("params") ?> {
+    Some(Object(o)) => Some(o)
+    Some(Null) => None
+    _ => throw no(BAD_PARAMS, "params is an object of settings")
+  }
+  const merge = flag(op, "merge")
+  const params = given ?> {
+    None => None
+    Some(g) => {
+      if d.how.strict {
+        // Merged, a null takes its key away: it is no value to check.
+        takes_params(known_kind(d.how.kinds, item.kind), item.kind, item.size, if merge { values(g) } else { g })
+      }
+      if !merge { Some(values(g)) } else {
+        const all = values(item.params.or(map()).merge(g))
+        if item.params != None || !all.is_empty() { Some(all) } else { None }
+      }
+    }
+  }
+  light(item.kind, params, item.extra)
+  if item.params == params { return }
+  d.board.views[p.view].items[p.item].params = params
+  did(mut d, { op: "params", view: view.id, id: item.id, params: params_json(params) }, { op: "params", view: view.id, id: item.id, params: params_json(item.params) })
+}
+fn params_json(params: Map<String, Json>?): Json = params ?> { Some(p) => json_map(p), None => null }
+/// The settings as they are kept: one that is null is none.
+fn values(given: Map<String, Json>): Map<String, Json> = given.filter((k, v) => v != null)
+
+// ---- views
+
+fn add_view(mut d: Doing, op: Json) throws No {
+  const id = there(op, "id") ?> {
+    None => unused_id(mut d, order_of(d.board).set())
+    Some(v) => {
+      // A view is looked for without the spaces around its name.
+      const id = short_text(v, MAX_KEY).filter(t => t.trim() == t) ?> { Some(t) => t, None => throw bad_op("a view's id is a text of 1 to 64 characters") }
+      if view_of(d.board, id) != None { throw bad_op("there is a view with the id \"${id}\" already") }
+      id
+    }
+  }
+  const named = name_in(d, op, None)
+  const name = named ?> { Some(n) => n, None => throw bad_op("add_view needs a name") }
+  const temp = temp_in(d, op)
+  if temp == None { enough_views(kept_views(d.board) + 1) }
+  const items = items_in(mut d, op, name)
+  const on = on_in(op, d.how.strict).or(None)
+  const opens = opens_in(op).or(None)
+  const extra = values(others(op, RESERVED))
+  light_view(name, extra)
+  const order = order_of(d.board)
+  let at = place(d, op, order, "view")
+  temp ?> {
+    Some(t) => {
+      room_for_temp(mut d, t.device)
+      const left = d.board
+      at = order.take(at).count(o => view_of(left, o) != None)
+    }
+    None => {}
+  }
+  const made_by = if d.how.undo { op.get("made_by").then(b => b.read<By>()) } else { None }
+  const created_at = if d.how.undo { op.get("created_at").then(t => t.int()) } else { None }
+  // Later than every other temporary one, whatever the clock says: it tells which came first.
+  const latest = if temp == None { 0 } else { d.board.views.filter(v => v.temp != None).map(v => v.created_at + 1).max().or(0) }
+  const view = View { id, name, items, on, opens, temp, made_by: Some(made_by.or(d.how.by)), created_at: created_at.or(max(d.how.now, latest)), updated_at: d.how.now, extra }
+  d.board.views.insert(at, view)
+  const done = object(view_added(view, at)).filter((k, v) => k != "made_by" && k != "created_at")
+  did(mut d, json_map(done), { op: "remove_view", view: id })
+}
+fn set_view(mut d: Doing, op: Json) throws No {
+  let at = named_view(d, op, "view")
+  const was = d.board.views[at]
+  let view = was
+  view.name = name_in(d, op, Some(view.id)).or(view.name)
+  view.on = on_in(op, d.how.strict).or(view.on)
+  view.opens = opens_in(op).or(view.opens)
+  op.get("temp") ?> {
+    None | Some(Null) => {}
+    Some(Bool(false)) => {
+      if view.temp != None { enough_views(kept_views(d.board) + 1) }
+      view.temp = None
+    }
+    Some(_) => {
+      if !d.how.undo { throw bad_op("temp of set_view is only false: it keeps a temporary view. To make one, add_view with temp") }
+      view.temp = temp_in(d, op)
+      not_the_last(d, at)
+    }
+  }
+  view.extra = values(view.extra.merge(others(op, RESERVED)))
+  if view.extra != was.extra { light_view(view.name, view.extra) }
+  view.temp ?> {
+    Some(t) if was.temp == None => {
+      room_for_temp(mut d, t.device)
+      at = find_view(d.board, view.id)
+    }
+    _ => {}
+  }
+  d.board.views[at] = view
+  // Both ways, only what is not as it was, or what an undo takes back.
+  const before = keys_set(was)
+  const after = keys_set(view)
+  const undo = d.how.undo
+  const changed = before.merge(after).keys().sorted().filter(k => before.get(k) != after.get(k) || undo && op.get(k) != None)
+  if !changed.is_empty() { did(mut d, view_set(view.id, after, changed), view_set(view.id, before, changed)) }
+}
+/// What `set_view` can set of a view.
+fn keys_set(v: View): Map<String, Json> = object(view_added(v, 0)).filter((k, x) => !["op", "id", "items", "at"].contains(k))
+fn view_set(view: String, all: Map<String, Json>, keys: String[]): Json {
+  let op: Map<String, Json> = map()
+  for k in keys { op.set(k, all.get(k) ?> { Some(v) => v, None => if k == "temp" { false } else { null } }) }
+  op.set("op", "set_view")
+  op.set("view", view)
+  return op
+}
+fn kept_views(b: Board): Int = b.views.count(v => v.temp == None)
+/// Home keeps one view, the temporary ones apart: another one has to stay when the one `at` does not.
+fn not_the_last(d: Doing, at: Int) throws No {
+  const view = d.board.views[at]
+  if view.temp == None && kept_views(d.board) <= 1 {
+    throw no(LAST_VIEW, "\"${view.name}\" is the last view, and Home keeps one. Take its widgets off instead, or add another view first")
+  }
+}
+/// Makes room for one more temporary view, of `device`: the first that came goes, as if an op had removed it. An undo takes
+/// nobody's place.
+fn room_for_temp(mut d: Doing, device: String) throws No {
+  while true {
+    const temps = d.board.views.filter(v => v.temp != None)
+    const own = temps.filter(v => v.temp.map(t => t.device) == Some(device))
+    const full = if own.len() >= MAX_TEMP { own } else if temps.len() >= MAX_ALL_TEMP { temps } else { return }
+    if d.how.undo { throw no(LIMIT, "later temporary views took the place of the one that was there") }
+    const first = full.min_by(v => v.created_at).map(v => v.id).or("")
+    take_view(mut d, d.board.views.find_index(v => v.id == first).or(0))
+  }
+}
+fn take_view(mut d: Doing, at: Int) {
+  const view = d.board.views.remove(at)
+  did(mut d, { op: "remove_view", view: view.id }, view_added(view, at))
+}
+fn move_view(mut d: Doing, op: Json) throws No {
+  const was_at = named_view(d, op, "view")
+  const id = d.board.views[was_at].id
+  const at = place(d, op, order_of(d.board).filter(o => o != id), "view")
+  if at == was_at && !d.how.undo { return }
+  const view = d.board.views.remove(was_at)
+  d.board.views.insert(at, view)
+  did(mut d, { op: "move_view", view: id, at }, { op: "move_view", view: id, at: was_at })
+}
+
+// ---- what an op says
+
+/// The view that `key` of the op names.
+fn named_view(d: Doing, op: Json, key: String): Int throws No {
+  return op.get(key).then(v => v.string()) ?> { Some(named) => find_view(d.board, named), None => throw bad_op("${key} is a view's id or name") }
+}
+/// The view and the widget the op names.
+fn named_item(d: Doing, op: Json): { view: Int, item: Int } throws No {
+  const at = named_view(d, op, "view")
+  const view = d.board.views[at]
+  const id = op.get("id").then(v => v.string()) ?> { Some(id) => id, None => throw bad_op("id is the id of a widget in the view") }
+  return { view: at, item: item_at(view, id) ?> { Some(i) => i, None => throw unknown_widget(view, id) } }
+}
+/// Where the op puts something among `others`: an index, never past the end. The end, when it does not say.
+fn place(d: Doing, op: Json, others: String[], what: String): Int throws No {
+  const said_ = ["at", "before", "after"].filter(k => there(op, k) != None)
+  if said_.is_empty() { return others.len() }
+  if said_.len() > 1 { throw bad_op("say one of at, before and after") }
+  const key = said_[0]
+  const value = there(op, key).or(null)
+  if key == "at" {
+    return natural(value) ?> { Some(at) => min(others.len(), at), None => throw bad_op("at is a place in the order, from 0") }
+  }
+  const anchor = value.string() ?> { Some(a) => a, None => throw bad_op("${key} is the id of a ${what}") }
+  const id = if what == "view" { place_of(d.board, anchor).map(at => d.board.views[at].id) } else { Some(anchor) }
+  return id.then(i => others.index_of(i)) ?> {
+    Some(at) => if key == "after" { at + 1 } else { at }
+    None if !d.how.strict => others.len()
+    None if what == "view" => throw unknown_view(d.board, anchor)
+    None => throw no(UNKNOWN_WIDGET, "there is no other widget \"${anchor}\" to go ${key}; there is ${quoted(others)}")
+  }
+}
+/// A whole number from 0, also one that is written as `2.0`.
+fn natural(v: Json): Int? = v.float().filter(n => n >= 0.0 && n <= 1000000000000000.0 && float(int(n)) == n).map(n => int(n))
+/// The name the op gives a view, made its own: a second "Today" is "Today 2". `own` is the view that has the name already.
+fn name_in(d: Doing, op: Json, own: String?): String? throws No {
+  const given = there(op, "name") ?> { Some(n) => n, None => { return None } }
+  const name = given.string().or("").trim()
+  if name == "" || has_controls(name) { throw bad_op("a view's name is a line of 1 to 40 characters") }
+  if name.char_count() > MAX_NAME { throw no(LIMIT, "a view's name has up to ${MAX_NAME} characters; \"${name}\" has more") }
+  return Some(free_name(d.board, name, own))
+}
+/// `name`, or `name 2`, `name 3`… when another view has it.
+fn free_name(b: Board, name: String, own: String?): String {
+  const taken = b.views.filter(v => Some(v.id) != own).map(v => v.name.lower()).set()
+  let free = name
+  let nth = 2
+  while taken.has(free.lower()) {
+    const ending = " ${nth}"
+    free = name.chars().take(MAX_NAME - ending.len()).join("").trim_end() + ending
+    nth += 1
+  }
+  return free
+}
+/// The op's `temp`: `true`, or `{device?, until?}`.
+fn temp_in(d: Doing, op: Json): Temp? throws No {
+  const temp: Json = op.get("temp") ?> {
+    None | Some(Null) | Some(Bool(false)) => { return None }
+    Some(Bool(true)) => null
+    Some(Object(o)) => json_map(o)
+    Some(_) => throw bad_op("temp is true, or {device} to say whose")
+  }
+  const named = temp.get("device").then(v => v.string()) ?> { Some(n) => Some(n), None => d.how.device }
+  const said_ = named.filter(n => n != "") ?> {
+    Some(n) => n
+    None => throw bad_op("nobody is looking at Home, so a temporary view has no device to show it: name one, temp: {device}, or make an ordinary view, without temp")
+  }
+  const device = short_text(said_, MAX_KEY) ?> { Some(n) => n, None => throw bad_op("a device's id is a text of 1 to 64 characters") }
+  const latest = d.how.now + TEMP_MS
+  const until = temp.get("until").then(u => u.int()).filter(u => u > d.how.now).or(latest)
+  // What an undo brings back has the time it had, longer than a day when the clock went back.
+  return Some(Temp { device, until: if d.how.undo { until } else { min(until, latest) } })
+}
+/// The widgets that a new view called `name` starts with.
+fn items_in(mut d: Doing, op: Json, name: String): Item[] throws No {
+  const given = there(op, "items")
+  const copy = there(op, "copy")
+  if given != None && copy != None { throw bad_op("say one of items and copy") }
+  if copy != None {
+    const from = d.board.views[named_view(d, op, "copy")]
+    // What a view has may be of a worker that is gone, and is copied all the same.
+    return make_items(mut d, from.items.map(i => without_id(item_json(i))), name, false)
+  }
+  return given ?> {
+    None => []
+    Some(List(items)) => make_items(mut d, items, name, d.how.strict)
+    Some(_) => throw bad_op("items is a list of {kind, size?, params?}")
+  }
+}
+fn without_id(item: Json): Json = json_map(object(item).filter((k, v) => k != "id"))
+/// Refuses as soon as there are too many, however long the list is.
+fn make_items(mut d: Doing, wanted: Json[], name: String, strict: Bool): Item[] throws No {
+  const before = d.how.strict
+  d.how.strict = strict
+  let made: Item[] = []
+  let taken: Set<String> = set([])
+  for e in wanted.indexed() {
+    listed_item(mut d, e.value, taken) ?> {
+      Ok(Made(item)) => {
+        room(made.len() + 1, name)
+        taken.add(item.id)
+        made.push(item)
+      }
+      // As the app reads a saved Home: what is no widget, or is there already, is not in it.
+      Ok(Taken(id)) => { if strict { throw bad_op("items[${e.index}]: \"${id}\" is in the list already") } }
+      Err(No { code, why }) => { if strict { throw no(code, "items[${e.index}]: ${why}") } }
+    }
+  }
+  d.how.strict = before
+  return made
+}
+fn listed_item(mut d: Doing, wanted: Json, taken: Set<String>): NewItem throws No {
+  wanted ?> { Object(_) => {}, _ => throw bad_op("a widget is {kind, size?, params?}") }
+  if d.how.strict {
+    object(wanted).keys().find(k => !OF_AN_ITEM.contains(k)) ?> { Some(k) => throw bad_op("a widget has no \"${k}\"; it takes ${joined(OF_AN_ITEM)}"), None => {} }
+  }
+  return new_item(mut d, wanted, taken)
+}
+/// `Taken`: the view has one with this id.
+enum NewItem { Made(Item), Taken(String) }
+/// The widget that `wanted` describes, for a view that has the ids `taken`.
+fn new_item(mut d: Doing, wanted: Json, taken: Set<String>): NewItem throws No {
+  const kind = wanted.get("kind").then(k => short_text(k, MAX_KIND)) ?> { Some(k) => k, None => throw bad_op("a widget needs its kind, like \"chat\" or \"system/machine\"; home::widgets lists them") }
+  if d.how.strict { const is_there = known_kind(d.how.kinds, kind) }
+  const id = if is_built_in(kind) { kind } else {
+    there(wanted, "id") ?> {
+      None => unused_id(mut d, taken.union(d.how.kinds.keys().set()))
+      Some(v) => short_text(v, MAX_KEY).filter(t => !d.how.kinds.has(t)) ?> { Some(t) => t, None => throw bad_op("${v.text()} cannot be the id of a ${kind}; leave it out to get one") }
+    }
+  }
+  if taken.has(id) { return Taken(id) }
+  const size = size_in(wanted, kind, d.how).or(default_size(d.how.kinds, kind))
+  const given: Map<String, Json>? = wanted.get("params") ?> {
+    Some(Object(o)) => Some(o)
+    Some(Null) | None => None
+    Some(_) => if d.how.strict { throw no(BAD_PARAMS, "params is an object of settings") } else { None }
+  }
+  const params = given.map(g => values(g))
+  const extra = values(others(wanted, RESERVED))
+  light(kind, params, extra)
+  given ?> { Some(g) if d.how.strict => takes_params(known_kind(d.how.kinds, kind), kind, size, g), _ => {} }
+  return Made(Item { id, kind, size, params, extra })
+}
+/// 8 characters of `[a-z0-9]`, and none of `taken`.
+fn unused_id(mut d: Doing, taken: Set<String>): String {
+  while true {
+    const id = if d.ids.is_empty() { new_id() } else { d.ids.remove(0) }
+    if !taken.has(id) { return id }
+  }
+}
+fn new_id(): String {
+  let id = ""
+  for i in 0..8 { id += "abcdefghijklmnopqrstuvwxyz0123456789".split("")[random_int(0, 35)] }
+  return id
+}
+
+/// The view `named` means, or the refusal that says which there are.
+fn find_view(b: Board, named: String): Int throws No = place_of(b, named) ?> { Some(at) => at, None => throw unknown_view(b, named) }
+fn unknown_view(b: Board, named: String): No = no(UNKNOWN_VIEW, if b.views.is_empty() { "Home has no views yet; add one with add_view" } else { "there is no view \"${named}\"; there is ${quoted(b.views.map(v => v.name))}" })
+fn unknown_widget(view: View, id: String): No = no(UNKNOWN_WIDGET, "there is no widget \"${id}\" in \"${view.name}\"; there is ${quoted(view.items.map(i => i.id))}")
+
+/// A text of 1 to `most` characters on one line.
+fn short_text(v: Json, most: Int): String? = v.string().filter(t => t != "" && t.char_count() <= most && !has_controls(t))
+fn flag(op: Json, key: String): Bool throws No {
+  return op.get(key) ?> { None | Some(Null) => false, Some(Bool(b)) => b, Some(_) => throw bad_op("${key} is true or false") }
+}
+fn room(items: Int, view: String) throws No {
+  if items > MAX_ITEMS { throw no(LIMIT, "\"${view}\" would have more than ${MAX_ITEMS} widgets, the most there can be") }
+}
+fn enough_views(count: Int) throws No {
+  if count > MAX_VIEWS { throw no(LIMIT, "Home has ${MAX_VIEWS} views, the most there can be; remove one first") }
+}
+/// The bytes as JSON. None when it is empty.
+fn weight(m: Map<String, Json>): Int = if m.is_empty() { 0 } else { json_map(m).bytes() }
+fn light(kind: String, params: Map<String, Json>?, extra: Map<String, Json>) throws No {
+  const bytes = weight(params.or(map())) + weight(extra)
+  if bytes > MAX_BYTES { throw no(LIMIT, "the settings of ${kind} take ${bytes} bytes; ${MAX_BYTES} is the most") }
+}
+fn light_view(name: String, extra: Map<String, Json>) throws No {
+  const bytes = weight(extra)
+  if bytes > MAX_BYTES { throw no(LIMIT, "the keys nobody here knows of \"${name}\" take ${bytes} bytes; ${MAX_BYTES} is the most") }
+}
+/// The size an op gives, checked when strict. None when it gives none.
+fn size_in(op: Json, kind: String, how: Putting): String? throws No {
+  const given = there(op, "size") ?> { Some(s) => s, None => { return None } }
+  const size = short_text(given, MAX_SIZE) ?> { Some(s) => s, None => throw bad_op("a size is S, M, L or XL") }
+  if how.strict { takes_size(known_kind(how.kinds, kind), kind, size) }
+  return Some(size)
+}
+/// `on` as the op has it: `Some(None)` when it takes it away.
+fn on_in(op: Json, strict: Bool): String[]?? throws No {
+  const wrong = bad_op("on is a list of \"computer\" and \"phone\"; leave it out for everywhere")
+  const given = op.get("on") ?> { None => { return None }, Some(Null) => { return Some(None) }, Some(List(l)) if !l.is_empty() => l, Some(_) => throw wrong }
+  const names = given.map(n => short_text(n, MAX_SIZE)).compact()
+  if names.len() < given.len() || strict && !names.all(n => n == "computer" || n == "phone") || names.unique().len() > MAX_ON { throw wrong }
+  return Some(Some(names.unique()))
+}
+/// `opens` as the op has it: `Some(None)` when it takes it away.
+fn opens_in(op: Json): Opens?? throws No {
+  const given = op.get("opens") ?> { None => { return None }, Some(j) => j }
+  if given == null { return Some(None) }
+  const from = hour_in(given, "from")
+  const to = hour_in(given, "to")
+  if from == None || to == None || from == to { throw bad_op("opens is {from, to}, two different hours like \"08:00\" and \"10:30\"") }
+  return Some(Some(Opens { from: from.or(""), to: to.or("") }))
+}
+fn hour_in(opens: Json, key: String): String? = opens.get(key).then(h => h.string()).filter(h => h.matches(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"))
+/// The op that puts `item` at `at`.
+fn added(view: String, item: Item, at: Int): Json {
+  const where_: Json = { op: "add", view, at }
+  return where_.over(item_json(item))
+}
+/// The op that puts `view` at `at`, with all that is in it.
+fn view_added(view: View, at: Int): Json {
+  const where_: Json = { op: "add_view", at }
+  return where_.over(json_map(object(view_json(view)).filter((k, v) => k != "updated_at")))
+}

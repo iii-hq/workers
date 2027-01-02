@@ -1,0 +1,59 @@
+// The rule `learned`, to which extraction and consolidation add lines. Past its size the oldest ones go back to the memories.
+
+const LEARNED = "learned"
+
+/// One write, merge or trim of it at a time.
+fn write_learned(bank: String, expected: String?, content: String): Bool throws MemoryError {
+  using t = turn("learned") then t.give()
+  return write_given(bank, LEARNED, expected, content)
+}
+/// Without secrets, as set_rule_expected compares it.
+fn learned_of(bank: String): String = redact(rule_text(bank, LEARNED)).text
+fn injected_size(lines: String[]): Int = rule_body({ name: LEARNED, content: lines.join("\n"), updated_at: 0 }).len()
+fn is_bullet(line: String): Bool = line.starts_with("- ")
+
+/// Each line is saved before the rule is written again, and only a saved one leaves it. The newest always stays. Gives how many went.
+fn demote_over_cap(bank: String): Int throws MemoryError {
+  using t = turn("learned") then t.give()
+  const c = settings()
+  if c.learned_max_chars == 0 { return 0 }
+  const current = learned_of(bank)
+  let lines = current.lines()
+  let from = 0
+  let moved = 0
+  while injected_size(lines) > c.learned_max_chars {
+    const i = (from..lines.len()).find(i => is_bullet(lines[i])) ?> { Some(i) => i, None => { break } }
+    if !lines.skip(i + 1).any(l => is_bullet(l)) { break }
+    const kept = demote_line(bank, lines[i].after("- "), c.default_bank)
+    if kept == BankIsGone { return 0 }
+    if kept == Kept { lines = lines.take(i).concat(lines.skip(i + 1)); moved += 1 } else { from = i + 1 }
+  }
+  if moved == 0 { return 0 }
+  const done = set_rule_expected(bank, LEARNED, current, lines.join("\n") + "\n")
+  if done == Stale { log.warn("learned rule changed during demotion; left as it is", { bank }); return 0 }
+  tell_bank(RulesChanged, bank)
+  log.info("learned rule over its cap; oldest lines demoted to memories", { bank, moved })
+  return moved
+}
+enum Demoted { Kept, BankIsGone, Refused }
+fn demote_line(bank: String, text: String, default_bank: String): Demoted {
+  // A line of the default bank was read under each other bank, and so is its memory.
+  const entities = if bank == default_bank { ["user"] } else { [] }
+  return save_in({ bank: Some(bank), text, entities, tags: [DEMOTED_TAG], pinned: false, session_id: None }, true) ?> {
+    Ok(_) => Kept
+    Err(BankNotFound { why }) => BankIsGone
+    Err(e) => not_demoted(bank, e.message)
+  }
+}
+fn not_demoted(bank: String, why: String): Demoted { log.warn("a learned line could not be demoted; it stays", { bank, error: why }); return Refused }
+
+test "the oldest lines leave a full rule" {
+  InUse.set("", { ..config, embeddings_enabled: false, learned_max_chars: 90 })
+  ensure_bank("main")
+  const line = "- always do the thing number"
+  set_rule("main", LEARNED, "${line} one\n${line} two\n${line} three\n")
+  expect demote_over_cap("main") >= 1
+  expect !rule_text("main", LEARNED).contains("number one") && rule_text("main", LEARNED).contains("number three")
+  const m = live_memories("main").sorted_by(m => m.created_at)[0]
+  expect m.text.ends_with("number one") && m.tags == [DEMOTED_TAG] && m.entities == ["user"]
+}

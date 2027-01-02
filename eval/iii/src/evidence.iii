@@ -1,0 +1,133 @@
+// What an attached pair shows. It is worked out from the runs, and never by a model.
+
+fn target_scenario(row: SuggestionReview): String? = [row.criterion.map(c => c.scenario_id), row.scenario_id].compact().first()
+/// Called while the analysis is locked. `own_run`: the pair is the one that this worker started for the suggestion.
+fn record_evidence(assets: AnalysisAssets, p: Pair, own_run: Bool) throws EvalError {
+  const row = row_of(assets, assets.evaluation_id, p.link.suggestion_index)
+  const evidence = target_scenario(row).map(s => evidence_for(row, s, p))
+  if evidence == None && !own_run { return }
+  put_review({
+    ..row, evidence: if evidence != None { evidence } else { row.evidence },
+    run: if own_run { row.run.map(r => { ..r, state: Attached, error: None }) } else { row.run },
+  })
+}
+fn evidence_for(row: SuggestionReview, scenario_id: String, p: Pair): Evidence = measured({
+  scenario_id, computed_at: now(), baseline: { execution_id: p.link.baseline.execution_id, runs: runs_of(p.baseline, scenario_id, row.patterns), n: 0 },
+  candidate: { execution_id: p.link.candidate.execution_id, runs: runs_of(p.candidate, scenario_id, row.patterns), n: 0 }, computed_outcome: Inconclusive, reason: "",
+}, row.criterion)
+/// Every run of the scenario. One that did not complete is kept, and named as such.
+fn runs_of(b: Json, scenario_id: String, patterns: String[]): EvidenceRun[] =
+  items_at(b, "detail/reports").flat_map(r => items_at(r, "report/scenarios")).filter(s => text_at(s, "scenario_id") == Some(scenario_id)).flat_map(s => items_at(s, "runs")).map(r => run_of(r, patterns))
+fn run_of(r: Json, patterns: String[]): EvidenceRun {
+  const completion = text_at(r, "completion")
+  const technical = text_at(r, "technical")
+  const signals: Map<String, Int>? = seek(r, "transcript/messages") ?> { List(all) => Some(signals_in(text_at(r, "session_id").or(""), all, patterns)), _ => None }
+  return {
+    run_id: text_at(r, "run_id").or(""), completed: completion == Some("completed") && technical == Some("valid"), completion, technical, status: text_at(r, "status"),
+    cost_usd: float_at(r, "cost/total_usd"), wall_time_ms: float_at(r, "wall_time_ms"), total_tokens: float_at(r, "efficiency/total_tokens"), function_calls: float_at(r, "efficiency/function_calls"), signals,
+  }
+}
+/// Zero is a measurement too.
+fn signals_in(session_id: String, entries: Json[], patterns: String[]): Map<String, Int> {
+  const found_ = signals_of(detect(session_id, entries).diagnostics)
+  let out: Map<String, Int> = map()
+  for p in patterns { out.set(p, found_.get(p).or(0)) }
+  return out
+}
+
+/// `min_effect` on paper can be a little more than what floating numbers leave of it: 0.6 - 0.5 is not 0.1.
+const EFFECT_TOLERANCE = 0.000000001
+
+/// A run that the infrastructure broke has measured nothing. One that the agent left unfinished is a result of the Harness.
+fn measured(e: Evidence, c: Criterion?): Evidence {
+  const both = { ..e, baseline: side_of(e.baseline, c), candidate: side_of(e.candidate, c) }
+  const v = compare(both, c)
+  return { ..both, computed_outcome: v.outcome, reason: v.reason }
+}
+fn side_of(s: EvidenceSide, c: Criterion?): EvidenceSide {
+  const good = s.runs.filter(r => r.technical == Some("valid"))
+  return c ?> {
+    Some(c) => {
+      const values = good.map(r => value_of(r, c)).compact()
+      { ..s, n: values.len(), mean: values.average() }
+    }
+    None => { ..s, n: good.len(), mean: None }
+  }
+}
+fn value_of(r: EvidenceRun, c: Criterion): Float? = c.metric ?> {
+  SignalPerRun => c.pattern.then(p => r.signals.then(s => s.get(p))).map(n => float(n))
+  // The E2E may call an unfinished run `passed`. It never passed.
+  PassRate => if !r.completed { Some(0.0) } else { r.status ?> { Some("passed") => Some(1.0), Some("failed") => Some(0.0), _ => None } }
+  CostUsd => r.cost_usd
+  Duration => r.wall_time_ms
+  Tokens => r.total_tokens
+  FunctionCalls => r.function_calls
+}
+type Compared = { outcome: ValidationOutcome, reason: String }
+fn open_still(reason: String): Compared = { outcome: Inconclusive, reason }
+fn compare(e: Evidence, criterion: Criterion?): Compared {
+  const c = criterion ?> { Some(c) => c, None => { return open_still("no criterion was registered, so there is nothing to judge by") } }
+  if c.scenario_id != e.scenario_id { return open_still("the criterion measures scenario ${c.scenario_id}, the evidence is of ${e.scenario_id}") }
+  const trouble = [side_trouble("baseline", e.baseline, e.scenario_id, c), side_trouble("candidate", e.candidate, e.scenario_id, c)].compact().first()
+  if trouble != None { return open_still(trouble.or("")) }
+  if e.baseline.mean == None || e.candidate.mean == None { return open_still("a side has no value of the metric") }
+  const a = e.baseline.mean.or(0.0)
+  const b = e.candidate.mean.or(0.0)
+  const unit = unit_of(c.metric)
+  const change = (b - a) / unit.scale
+  const wanted = if c.direction == Decrease { 0.0 - change } else { change }
+  const outcome: ValidationOutcome = if wanted + EFFECT_TOLERANCE >= c.min_effect { ValidatedImprovement } else if wanted - EFFECT_TOLERANCE <= 0.0 - c.min_effect { Regression } else { NoImprovement }
+  const sign = if change > 0.0 { "+" } else { "" }
+  const way = if c.direction == Decrease { "a decrease of" } else { "an increase of" }
+  return { outcome, reason: "${label_of(c)}: baseline ${shown_number(a)} → candidate ${shown_number(b)} (${sign}${shown_number(change)} ${unit.name}), n=${e.baseline.n}/${e.candidate.n}; an effect is ${way} ${shown_number(c.min_effect)} ${unit.name} or more with at least ${c.min_runs} runs each side" }
+}
+/// Why one side says too little.
+fn side_trouble(name: String, s: EvidenceSide, scenario_id: String, c: Criterion): String? {
+  const total = s.runs.len()
+  const incomplete = s.runs.count(r => !r.completed)
+  if total == 0 { return Some("the ${name} execution has no run of ${scenario_id}") }
+  if incomplete * 2 > total { return Some("${incomplete} of ${total} ${name} runs did not complete (technical failure or incomplete), more than half") }
+  if s.n < c.min_runs { return Some("the ${name} has ${s.n} completed run(s) with ${label_of(c)}, below the ${c.min_runs} the criterion needs") }
+  return None
+}
+fn label_of(c: Criterion): String = c.metric ?> {
+  SignalPerRun => "signal per run${c.pattern.map(p => " ${p}").or("")}"
+  PassRate => "pass rate"
+  CostUsd => "cost (USD)"
+  Duration => "wall time (ms)"
+  Tokens => "tokens"
+  FunctionCalls => "function calls"
+}
+/// How `min_effect` is written, and how much of the mean one of it is: a pass rate is a share, and its effect is in points.
+fn unit_of(m: CriterionMetric): { name: String, scale: Float } = m ?> {
+  SignalPerRun => { name: "signals per run", scale: 1.0 }
+  PassRate => { name: "pp", scale: 0.01 }
+  CostUsd => { name: "USD", scale: 1.0 }
+  Duration => { name: "s", scale: 1000.0 }
+  Tokens => { name: "tokens", scale: 1.0 }
+  FunctionCalls => { name: "calls", scale: 1.0 }
+}
+fn shown_number(x: Float): String = x.text(3).replace_match(r"\.?0*$", m => "")
+
+fn run_for_test(cost: Float, technical: String = "valid", completion: String = "completed"): EvidenceRun =
+  { run_id: "r", completed: technical == "valid" && completion == "completed", completion: Some(completion), technical: Some(technical), status: Some("passed"), cost_usd: Some(cost) }
+fn pair_for_test(a: EvidenceRun[], b: EvidenceRun[]): Evidence =
+  { scenario_id: "sc", computed_at: 0, baseline: { execution_id: "a", runs: a, n: 0 }, candidate: { execution_id: "b", runs: b, n: 0 }, computed_outcome: Inconclusive, reason: "" }
+fn two(x: Float): EvidenceRun[] = [run_for_test(x), run_for_test(x)]
+test "the means decide" {
+  const c = Criterion { metric: CostUsd, direction: Decrease, min_effect: 0.1, min_runs: 2, scenario_id: "sc", registered_at: 0, registered_by: "a" }
+  const better = measured(pair_for_test(two(0.6), two(0.5)), Some(c))
+  expect better.computed_outcome == ValidatedImprovement
+  expect better.reason == "cost (USD): baseline 0.6 → candidate 0.5 (-0.1 USD), n=2/2; an effect is a decrease of 0.1 USD or more with at least 2 runs each side"
+  expect measured(pair_for_test(two(0.5), two(0.6)), Some(c)).computed_outcome == Regression
+  expect measured(pair_for_test(two(0.5), two(0.45)), Some(c)).computed_outcome == NoImprovement
+  expect measured(pair_for_test(two(0.5), [run_for_test(0.1)]), Some(c)).computed_outcome == Inconclusive
+  expect measured(pair_for_test(two(0.5), two(0.1)), None).computed_outcome == Inconclusive
+}
+test "a run that the infrastructure broke measures nothing" {
+  const c = Criterion { metric: PassRate, direction: Increase, min_effect: 10.0, min_runs: 1, scenario_id: "sc", registered_at: 0, registered_by: "a" }
+  const mixed = [run_for_test(1.0), run_for_test(1.0, technical: "broken"), run_for_test(1.0)]
+  expect side_of({ execution_id: "a", runs: mixed, n: 0 }, Some(c)).n == 2
+  // One that the agent left unfinished counts as a failure.
+  expect side_of({ execution_id: "a", runs: [run_for_test(1.0), run_for_test(1.0, completion: "gave_up")], n: 0 }, Some(c)).mean == Some(0.5)
+}

@@ -1,0 +1,323 @@
+// The evidence of one finished turn: the tree of its sessions, what each one said, what it cost, and what the detectors find.
+
+const TAIL_ENTRIES = 12
+const WINDOW_LOOKBACK_TURNS = 20
+/// What the list of diagnostics may take of what a model sees.
+const DIAGNOSTICS_CONTEXT_BYTES = 65536
+const MESSAGES_PAGE = 500
+
+/// It ends the analysis. Any other failure is tried again until the deadline.
+enum Stopped { Stopped { code: String, why: String } }
+enum Collected {
+  Pending { reason: String }
+  Captured { snapshot: Snapshot }
+}
+type Transcript = { index: Int, session_id: String, entries: Json[] }
+
+fn collect_stage(r: AnalysisRecord): StepResponse throws EvalError {
+  const begun = begin_collecting(r)
+  const mine = begun ?> { Some(b) => b, None => { return skipped(EvalStatus::Cancelled) } }
+  const outcome = collected_or_why(mine)
+  const capture = if outcome.snapshot == None { None } else { capture_of(mine.session_id, mine.turn_id) }
+  using t = turn(analysis_lock(r.evaluation_id)) then t.give()
+  const now_ = current(mine)
+  const c = now_ ?> { Some(c) => c, None => { return skipped(EvalStatus::Cancelled) } }
+  return outcome.snapshot ?> {
+    Some(s) => captured(c, s, capture)
+    None => if outcome.code == None { wait(c, outcome.why) } else { fail(c, outcome.code.or(""), outcome.why) }
+  }
+}
+fn begin_collecting(r: AnalysisRecord): AnalysisRecord? throws EvalError {
+  using t = turn(analysis_lock(r.evaluation_id)) then t.give()
+  const c = current(r)
+  if c.map(c => c.status) != Some(EvalStatus::Queued) { return c }
+  const begun = c.map(c => entered(c, Collecting))
+  begun ?> { Some(b) => put_record(b), None => {} }
+  return begun
+}
+type Outcome = { snapshot: Snapshot?, code: String?, why: String }
+fn collected_or_why(r: AnalysisRecord): Outcome = collect(r) ?> {
+  Ok(Captured { snapshot }) => { snapshot: Some(snapshot), why: "" }
+  Ok(Pending { reason }) => { why: reason }
+  Err(Stopped { code, why }) => { code: Some(code), why }
+  Err(e) => { why: "retrying collection: ${told(e)}" }
+}
+
+fn captured(r: AnalysisRecord, s: Snapshot, capture: TurnCapture?): StepResponse throws EvalError {
+  const before = assets_of(r.evaluation_id)
+  const full = { ..before, snapshot: Some(s), capture }
+  // The whole record of the turn is the first thing to go. What a reproduction reads stays.
+  const fitting = if size_of(full) > ASSETS_BYTES && capture.then(c => c.record) != None { { ..full, capture: capture.map(c => lightened(c, size_of(full))) } } else { full }
+  const size = size_of(fitting)
+  const next = {
+    ..r, counters: { ..r.counters, sessions: s.sessions.count(x => x.in_scope), entries: s.coverage.entries_read, diagnostics: s.diagnostics.len() },
+    signals: Some(signals_of(s.diagnostics)), coverage: Some(s.coverage.level), source_title: s.source_title,
+  }
+  if size > ASSETS_BYTES {
+    put_assets({ ..fitting, snapshot: Some(without_previews(s, size)) })
+    return fail({ ..next, coverage: Some(Insufficient) }, "coverage_insufficient", "captured evidence (${size} bytes) exceeds the ${ASSETS_BYTES}-byte limit; no model was called")
+  }
+  // The evidence first: after a crash it is only collected once more.
+  put_assets(fitting)
+  return advance(next, Judging)
+}
+fn lightened(c: TurnCapture, size: Int): TurnCapture = { ..c, record: None, record_omitted: Some("the whole turn record would have made the assets ${size} bytes, above the ${ASSETS_BYTES}-byte limit") }
+fn without_previews(s: Snapshot, size: Int): Snapshot = {
+  ..s, sessions: s.sessions.map(x => { ..x, omitted_entries: x.omitted_entries + x.preview.len(), preview: [] }),
+  coverage: { ..s.coverage, level: Insufficient, limitations: s.coverage.limitations.concat(["captured evidence was ${size} bytes, above the ${ASSETS_BYTES}-byte asset limit; previews were not kept"]) },
+}
+/// How often each pattern was found. A later release is judged by it.
+fn signals_of(all: Diagnostic[]): Map<String, Int> = all.group_by(d => pattern_of(d)).map_values(ds => ds.len())
+
+fn time_left(r: AnalysisRecord): Int throws Stopped {
+  const left = r.deadline - now()
+  if left <= 0 { throw Stopped { code: "deadline", why: "the analysis budget ended during collection" } }
+  return min(BUS_TIMEOUT, left)
+}
+type Node = { session_id: String, parent_session_id: String?, parent_turn_id: String?, depth: Int }
+type Tree = { root_session_id: String, complete: Bool, sessions: Node[] }
+fn tree_of(r: AnalysisRecord): Tree throws EvalError | Stopped {
+  const j = ask("harness::session-tree", { root_session_id: r.session_id }, time_left(r))
+  return as_told("harness::session-tree", j.read<Tree>(), j.misread<Tree>())
+}
+/// The status of the observed session, which must still be at the observed turn.
+fn source_status(r: AnalysisRecord): HarnessStatus throws EvalError | Stopped {
+  const seen = status_of(r.session_id, time_left(r))
+  const s = seen ?> { Some(s) => s, None => throw Stopped { code: "source_not_found", why: "${r.session_id} has no Harness turn record" } }
+  if s.turn_id != Some(r.turn_id) { throw Stopped { code: "source_advanced", why: "the session moved from turn ${r.turn_id} to ${s.turn_id.or("none")} before its evidence was captured; turns are not mixed" } }
+  return s
+}
+
+fn collect(r: AnalysisRecord): Collected throws EvalError | Stopped execution { in_order } {
+  const root = r.session_id
+  const s = source_status(r)
+  if !is_done(s) { return Pending { reason: "the observed turn has not reached a definitive end" } }
+  const tree = tree_of(r)
+  const metrics = ask("harness::metrics", { root_session_id: root }, time_left(r))
+  if tree.root_session_id != root || text_at(metrics, "root_session_id") != Some(root) {
+    throw Stopped { code: "not_a_root_session", why: "${root} belongs to the tree of ${text_at(metrics, "root_session_id").or("")}; descendants are analyzed with their root" }
+  }
+  if !tree.complete { return Pending { reason: "the session tree is incomplete or inconsistent" } }
+  if seek(metrics, "complete") != true { return Pending { reason: "descendant sessions are still running or their metrics are incomplete" } }
+  const meta = seek(ask("session::get", { session_id: root }, time_left(r)), "meta")
+  if text_at(meta, "metadata/origin") == Some(MONITOR_ORIGIN) { throw Stopped { code: "monitor_session", why: "the session was created by the monitor and is never analyzed" } }
+
+  const root_entries = entries_of(r, root)
+  const window = window_of(r, root_entries)
+  const scope = scope_of(tree, window)
+  let transcripts: Transcript[] = []
+  for n in tree.sessions.indexed() {
+    if scope.sessions.contains(n.value.session_id) {
+      transcripts.push({ index: n.index, session_id: n.value.session_id, entries: if n.value.session_id == root { root_entries } else { entries_of(r, n.value.session_id) } })
+    }
+  }
+  const snapshot = with_previews(snapshot_of(r, s, tree, without_contexts(metrics), meta, window, scope, transcripts), transcripts, window)
+  check_still_same(r, tree)
+  return Captured { snapshot }
+}
+/// All that was read must be of one run.
+fn check_still_same(r: AnalysisRecord, before: Tree) throws EvalError | Stopped execution { in_order } {
+  if !is_done(source_status(r)) { throw Stopped { code: "inconsistent_evidence", why: "the observed turn resumed during collection; turns were not mixed" } }
+  const after = tree_of(r)
+  if after.sessions.map(n => n.session_id).set() != before.sessions.map(n => n.session_id).set() { throw Stopped { code: "inconsistent_evidence", why: "descendant sessions changed during collection" } }
+}
+/// The context of each session takes most of a large tree, and nobody here reads it.
+fn without_contexts(metrics: Json): Json = with_field(metrics, "by_session", items_at(metrics, "by_session").map(s => without(s, "context")))
+
+/// Every entry as it is stored. A page that is not there, an entry that is none and a cursor that comes twice end it, as no
+/// evidence is passed over.
+fn entries_of(r: AnalysisRecord, session_id: String): Json[] throws EvalError | Stopped {
+  let entries: Json[] = []
+  let cursor: String? = None
+  let seen: String[] = []
+  while true {
+    // No detector reads a picture, and its bytes would make a page too large.
+    const input = { session_id, include_custom: true, include_image_data: false, limit: MESSAGES_PAGE, cursor }
+    const page = ask("session::messages", input, time_left(r))
+    const messages = seek(page, "messages") ?> { List(all) => all, _ => throw Stopped { code: "evidence_unreadable", why: "session::messages returned no messages array for ${session_id}" } }
+    if messages.any(e => id_of(e) == "" || !(is_object(seek(e, "message")) || is_object(seek(e, "custom")))) { throw Stopped { code: "evidence_unreadable", why: "session::messages returned a malformed entry for ${session_id}" } }
+    entries = entries.concat(messages)
+    const next = text_at(page, "next_cursor").or("")
+    if next == "" { return entries }
+    if seen.contains(next) { throw Stopped { code: "evidence_unreadable", why: "session::messages repeated a cursor for ${session_id}" } }
+    seen.push(next)
+    cursor = Some(next)
+  }
+}
+
+/// The observed turn and the turns of the root before it that no analysis has seen, the newest first. A turn that an
+/// observer's message began is so read together with the one that it goes on from.
+fn window_of(r: AnalysisRecord, entries: Json[]): String[] throws EvalError {
+  const turns = entries.group_by(e => turn_of(id_of(e)).or(""))
+  const order = entries.map(e => turn_of(id_of(e))).compact().unique()
+  const place = order.index_of(r.turn_id).or(0)
+  const since = max(r.observe_since, now() - RETENTION)
+  let window = [r.turn_id]
+  for id in order.take(place).reverse().take(WINDOW_LOOKBACK_TURNS) {
+    // What was before the monitor watched, or is older than its indexes, is no news.
+    const started = turns.get(id).or([]).map(e => seek(e, "message/timestamp").int()).compact().first()
+    if started.map(t => t < since).or(true) || was_analyzed(r.session_id, id) { return window }
+    window.push(id)
+  }
+  return window
+}
+/// An analysis that lost the race against the next turn has seen nothing.
+fn was_analyzed(session_id: String, turn_id: String): Bool throws EvalError {
+  const o = observation(observation_key(session_id, turn_id))
+  const r = if o == None { None } else { record(o.map(o => o.evaluation_id).or("")) }
+  return o != None && r.then(r => r.failure).map(f => f.code) != Some("source_advanced")
+}
+
+type Scope = { sessions: String[], unknown_links: Int }
+/// The root, and below it what began in one of these turns. In the order of the tree, in which a parent comes first.
+fn scope_of(tree: Tree, window: String[]): Scope {
+  const root = tree.root_session_id
+  let sessions = [root]
+  for n in tree.sessions {
+    const parent = n.parent_session_id.or("")
+    const belongs = if parent == root { n.parent_turn_id.map(t => window.contains(t)).or(true) } else { parent != "" && sessions.contains(parent) }
+    if belongs && !sessions.contains(n.session_id) { sessions.push(n.session_id) }
+  }
+  return { sessions, unknown_links: tree.sessions.count(n => n.parent_session_id == Some(root) && n.parent_turn_id == None) }
+}
+
+fn snapshot_of(r: AnalysisRecord, s: HarnessStatus, tree: Tree, metrics: Json, meta: Json, window: String[], scope: Scope, transcripts: Transcript[]): Snapshot {
+  const root = r.session_id
+  const all = transcripts.map(t => { of: t, found: detect(t.session_id, t.entries) })
+  const unreadable = all.map(x => x.found.unreadable).sum()
+  const outside = tree.sessions.len() - scope.sessions.len()
+  // The older turns of the root were read for what they explain, and are not told again.
+  const diagnostics = all.flat_map(x => x.found.diagnostics.filter(d => d.session_id != root || window.contains(d.turn_id.or(""))))
+  const probes = all.flat_map(x => x.found.probes.filter(p => p.session_id != root || window.contains(p.turn_id.or(""))))
+  const limitations = [
+    if window.len() > 1 { Some("the window includes ${window.len() - 1} earlier root turn(s) no analysis covered (a turn an observer's notification started, or a period with the monitor inactive)") } else { None },
+    if scope.unknown_links > 0 { Some("${scope.unknown_links} child session(s) have no parent turn and were included") } else { None },
+    if unreadable > 0 { Some("${unreadable} assistant entr(y/ies) could not be interpreted by the detectors") } else { None },
+    if outside > 0 { Some("${outside} descendant session(s) belong to earlier turns and were not read") } else { None },
+  ].compact()
+  const root_entries = transcripts.find(t => t.session_id == root).map(t => t.entries).or([])
+  const observed = root_entries.filter(e => role_of(e) == "assistant" && window.contains(turn_of(id_of(e)).or("")) && text_at(e, "message/model") != None && text_at(e, "message/provider") != None).last()
+  return {
+    captured_at: now(), rules_version: RULES_VERSION, source_session_id: root, source_turn_id: r.turn_id,
+    source_title: text_at(meta, "title").filter(t => t.trim() != "").map(t => t.chars().take(200).join("")), source_status: s.status, source_stop_reason: s.stop_reason,
+    source_result_error: s.result_error.map(e => bounded_text(e)), observed_model: observed.then(e => text_at(e, "message/model")), observed_provider: observed.then(e => text_at(e, "message/provider")),
+    e2e_scenario: text_at(meta, "metadata/e2e_scenario").filter(t => t.trim() != ""), window_turn_ids: window,
+    sessions: tree.sessions.map(n => evidence_of(n, scope, transcripts)), metrics_scope: SessionTree, metrics, diagnostics, excluded_probes: probes,
+    coverage: {
+      level: Partial, sessions_in_scope: scope.sessions.len(), sessions_out_of_scope: outside, entries_read: transcripts.map(t => t.entries.len()).sum(),
+      diagnostics_in_context: 0, context_bytes: 0, limitations,
+    },
+  }
+}
+fn evidence_of(n: Node, scope: Scope, transcripts: Transcript[]): SessionEvidence {
+  const entries = transcripts.find(t => t.session_id == n.session_id).map(t => t.entries)
+  return {
+    session_id: n.session_id, parent_session_id: n.parent_session_id, parent_turn_id: n.parent_turn_id, depth: n.depth, in_scope: scope.sessions.contains(n.session_id),
+    entries: entries.map(e => e.len()).or(0), json_sha256: entries.map(e => written(e).sha256().hex()), preview: [], omitted_entries: 0, reduced_entries: 0,
+  }
+}
+
+// ── what a model sees
+
+/// An entry that could be shown. The lower `rank` comes first: evidence of a diagnostic, the request that began it all, the
+/// last answer, notices, and then the end of the transcript.
+type Candidate = { rank: Int, order: Int, place: Int }
+fn candidates(s: Snapshot, t: Transcript, order: Int, window: String[], evidence: String[]): Candidate[] {
+  const all = t.entries.indexed().map(e => { place: e.index, entry: e.value, inside: order > 0 || window.contains(turn_of(id_of(e.value)).or("")) })
+  const first = all.find(e => e.inside).map(e => e.place).or(all.len())
+  const users = all.filter(e => role_of(e.entry) == "user")
+  const request = users.filter(e => e.place < first).last().map(e => e.place).or(users.first().map(e => e.place).or(-1))
+  return [
+    all.filter(e => evidence.contains("${t.session_id}\n${id_of(e.entry)}")).map(e => Candidate { rank: 0, order, place: e.place }),
+    if request < 0 { [] } else { [Candidate { rank: 1, order, place: request }] },
+    [all.filter(e => e.inside && role_of(e.entry) == "assistant").last()].compact().map(e => Candidate { rank: 2, order, place: e.place }),
+    all.filter(e => e.inside && is_registry_notice(e.entry)).map(e => Candidate { rank: 3, order, place: e.place }),
+    all.filter(e => e.inside && e.place >= all.len() - TAIL_ENTRIES).map(e => Candidate { rank: 4, order, place: e.place }),
+  ].flat()
+}
+type Chosen = { order: Int, place: Int, shown: Json, reduced: Bool }
+/// Puts in what fits. What is not shown is counted.
+fn with_previews(s: Snapshot, transcripts: Transcript[], window: String[]): Snapshot {
+  const fitting = fitting_diagnostics(s.diagnostics)
+  const evidence = s.diagnostics.take(fitting).flat_map(d => d.evidence).map(e => "${e.session_id}\n${e.entry_id}").unique()
+  let limitations = s.coverage.limitations
+  if fitting < s.diagnostics.len() { limitations.push("${s.diagnostics.len() - fitting} of ${s.diagnostics.len()} diagnostics did not fit the model context") }
+  const base = { ..s, coverage: { ..s.coverage, diagnostics_in_context: fitting, limitations } }
+  const used = size_of(model_context(base))
+  let missing = fitting < s.diagnostics.len() || used > MODEL_CONTEXT_BYTES
+  let budget = max(MODEL_CONTEXT_BYTES - used, 0)
+  let chosen: Chosen[] = []
+  const all = transcripts.indexed().flat_map(t => candidates(s, t.value, t.index, window, evidence)).sorted_by(c => c.place).sorted_by(c => c.order).sorted_by(c => c.rank)
+  for c in all {
+    if !chosen.any(x => x.order == c.order && x.place == c.place) {
+      const p = preview_of(transcripts[c.order].entries[c.place])
+      const bytes = size_of(p.shown) + 1
+      if bytes <= budget {
+        budget = budget - bytes
+        chosen.push({ order: c.order, place: c.place, shown: p.shown, reduced: p.reduced })
+      } else if c.rank == 0 { missing = true }
+    }
+  }
+  const sessions = s.sessions.indexed().map(x => shown_session(x.value, transcripts.find_index(t => t.index == x.index).or(-1), chosen))
+  const everything = sessions.all(x => x.omitted_entries == 0 && x.reduced_entries == 0)
+  const level: CoverageLevel = if missing { Insufficient } else if everything && limitations.is_empty() { Complete } else { Partial }
+  if missing { limitations.push("diagnostic evidence did not fit the ${MODEL_CONTEXT_BYTES}-byte model context") }
+  const done = { ..base, sessions, coverage: { ..base.coverage, level, limitations } }
+  return { ..done, coverage: { ..done.coverage, context_bytes: size_of(model_context(done)) } }
+}
+fn shown_session(s: SessionEvidence, order: Int, chosen: Chosen[]): SessionEvidence {
+  const mine = chosen.filter(c => c.order == order).sorted_by(c => c.place)
+  return { ..s, preview: mine.map(c => c.shown), omitted_entries: s.entries - mine.len(), reduced_entries: mine.count(c => c.reduced) }
+}
+fn fitting_diagnostics(all: Diagnostic[]): Int {
+  let bytes = 0
+  for d in all.indexed() {
+    bytes = bytes + size_of(d.value) + 1
+    if bytes > DIAGNOSTICS_CONTEXT_BYTES { return d.index }
+  }
+  return all.len()
+}
+/// What the investigation gets as evidence, and nothing else.
+fn model_context(s: Snapshot): Json = {
+  source: {
+    session_id: s.source_session_id, turn_id: s.source_turn_id, status: s.source_status, stop_reason: nullable(s.source_stop_reason), result_error: nullable(s.source_result_error),
+    model: nullable(s.observed_model), provider: nullable(s.observed_provider), window_turn_ids: s.window_turn_ids,
+  },
+  metrics: {
+    scope: "cumulative over the root and every descendant session, all turns — not the last turn alone", totals: seek(s.metrics, "totals"), traces: traces_of(s.metrics),
+  },
+  diagnostics: s.diagnostics.take(s.coverage.diagnostics_in_context), diagnostics_total: s.diagnostics.len(), sessions_out_of_scope: s.coverage.sessions_out_of_scope,
+  sessions: s.sessions.filter(x => x.in_scope).map(x => shown_to_model(x)),
+  coverage: {
+    level: s.coverage.level, limitations: s.coverage.limitations,
+    note: "Previews omit entries and shorten long strings; a missing signal in them is not evidence of healthy behavior.",
+  },
+}
+fn shown_to_model(x: SessionEvidence): Json = {
+  session_id: x.session_id, parent_session_id: nullable(x.parent_session_id), parent_turn_id: nullable(x.parent_turn_id),
+  entries: x.entries, omitted_entries: x.omitted_entries, reduced_entries: x.reduced_entries, preview: x.preview,
+}
+fn traces_of(metrics: Json): Json {
+  const t = seek(metrics, "traces")
+  if !is_object(t) { return null }
+  return { trace_count: seek(t, "trace_count"), span_count: seek(t, "span_count"), error_span_count: seek(t, "error_span_count"), duration_ms: seek(t, "duration_ms") }
+}
+
+fn node(id: String, parent: String?, t: String?): Node = Node { session_id: id, parent_session_id: parent, parent_turn_id: t, depth: 1 }
+test "which sessions belong to the turns" {
+  const tree = Tree { root_session_id: "r", complete: true, sessions: [node("r", None, None), node("a", Some("r"), Some("t_1")), node("b", Some("r"), Some("t_0")), node("c", Some("a"), Some("t_x")), node("d", Some("b"), None), node("e", Some("r"), None)] }
+  expect scope_of(tree, ["t_1"]) == { sessions: ["r", "a", "c", "e"], unknown_links: 1 }
+}
+test "evidence comes first, and what is not shown is counted" {
+  const entries: Json[] = (0..20).map(i => if i == 0 { { entry_id: "u", message: { role: "user", content: [{ type: "text", text: "do it" }] } } } else { { entry_id: "e_t_a_${i}_assistant", message: { role: "assistant", content: [{ type: "text", text: "x".repeat(if i == 2 { 600 } else { 5 }) }] } } })
+  const t = Transcript { index: 0, session_id: "s", entries }
+  const r = { ..for_test(now(), Collecting, None), session_id: "s", turn_id: "t_a" }
+  const tree = Tree { root_session_id: "s", complete: true, sessions: [{ session_id: "s", depth: 0 }] }
+  const plain = snapshot_of(r, { status: TurnStatus::Completed }, tree, {}, {}, ["t_a"], { sessions: ["s"], unknown_links: 0 }, [t])
+  const made = Made { place: 2, id: "c", target: "x", payload: null }
+  const s = with_previews({ ..plain, diagnostics: [found("rule", "s", entries, made, ["c"], "x", [2])] }, [t], ["t_a"])
+  // The request, the evidence, and the last twelve.
+  expect s.sessions[0].preview.map(p => id_of(p)).take(2) == ["u", "e_t_a_2_assistant"]
+  expect s.sessions[0].preview.len() == 14 && s.sessions[0].omitted_entries == 6 && s.sessions[0].reduced_entries == 1
+  expect s.coverage.level == Partial && s.coverage.diagnostics_in_context == 1
+}

@@ -1,0 +1,274 @@
+// The calls that wait for a person: `approval_pending/<session>/<call>` in State. A record is there only as long as its call
+// is held. Who takes it away tells of it, and only once: the write that finds the record is the one that counts.
+
+const PENDING = "approval_pending"
+
+enum GateError {
+  InvalidPayload "invocation_failed" { why: String } says "approval/invalid_payload: ${why}"
+  /// A `state::*` call failed, so nothing was done.
+  StateUnavailable "invocation_failed" { why: String } says "approval/state_unavailable: ${why}"
+  /// The record stays, so the decision can be made again.
+  HarnessUnavailable "invocation_failed" { why: String } says "approval/harness_unavailable: ${why}"
+}
+/// Ids are parts of a key in State, with a `/` between them.
+fn check_id(label: String, id: String): Unit throws GateError {
+  if id == "" { throw InvalidPayload { why: "${label} must be a non-empty string" } }
+  if id.contains("/") { throw InvalidPayload { why: "${label} must not contain \"/\"" } }
+}
+
+/// What a pending record represents.
+enum PendingKind {
+  /// A function call held by `approval::gate` (the normal case).
+  OfFunction "function"
+  /// A function call held by `approval::filesystem-access-watch` after a jail-scope rejection carrying a `filesystem_access_request` — the console should ask "allow access to `requested_root`?" instead of a generic approve/deny prompt.
+  OfFolder "filesystem_access"
+}
+/// The filesystem access ask parsed from the shell/coder `filesystem_access_request` tail. Only present on `kind: "filesystem_access"` records.
+type AccessRequest = {
+  /// Canonical root a grant should target (existing directory, or nearest existing ancestor directory of the offending path).
+  requested_root: String,
+  /// The raw offending path from the request, as sent by the caller.
+  attempted_path: String,
+  /// The jail-scope rejection code that produced this hint (`S215`, `S220`, `C215`, `C220`).
+  error_code: String,
+}
+/// The inbox payload — shared by both event functions, `list_pending`, and `get_pending`. Self-describing (all ids inside the value) and notification-safe (arguments pass through redaction).
+type PendingApprovalRecord = {
+  session_id: String,
+  turn_id: String,
+  function_call_id: String,
+  function_id: String,
+  /// Engine namespace the held call targets. Absent from an older harness.
+  namespace: String?,
+  /// Where a call to `function_id` without `namespace` runs.
+  implicit_namespace: String?,
+  /// Redacted — safe to forward to notification channels.
+  arguments_excerpt: Json,
+  /// ms epoch
+  pending_at: Int,
+  session_title: String?,
+  session_description: String?,
+  /// Tenancy + routing (what observers filter on as `input.session_metadata.<key>`).
+  session_metadata: Map<String, Json>?,
+  /// Sub-agent depth (0 = top-level), from `HookInput`.
+  depth: Int,
+  /// First text block of the assistant message that contained this function_call. Best-effort; not derivable from the `pre_call` `HookInput` in v1, so always omitted today.
+  assistant_excerpt: String?,
+  /// `"function"` or `"filesystem_access"`.
+  kind: PendingKind,
+  /// Present only when `kind == "filesystem_access"`.
+  access_request: AccessRequest?,
+  /// What the call can touch, and what a worker that it starts may touch, in plain words. Absent when nobody knows: that is not "nothing".
+  reach: Reach?,
+  /// Set by `approval::resolve` on an allowed `function` record while the harness resumes the call, so a later `approval::gate` binding lets the same function id and namespace pass. Absent (false) otherwise, a record stored before the mark existed included.
+  approved: Bool?,
+}
+fn is_approved(r: PendingApprovalRecord): Bool = r.approved.or(false)
+
+// ── State
+
+enum Down { Down { why: String } says "${why}" }
+fn state_get(scope: String, key: String): Json throws Down = call("state::get", { scope, key }) ?> { Ok(v) => v, Err(e) => throw Down { why: failed(e.code, e.message) } }
+/// Answers what was there before.
+fn state_set(scope: String, key: String, value: Json): Json throws Down = call("state::set", { scope, key, value }) ?> { Ok(v) => v.get("old_value").or(null), Err(e) => throw Down { why: failed(e.code, e.message) } }
+fn state_delete(scope: String, key: String): Json throws Down = call("state::delete", { scope, key }) ?> { Ok(v) => v, Err(e) => throw Down { why: failed(e.code, e.message) } }
+fn state_list(scope: String): Json[] throws Down = call("state::list", { scope }) ?> { Ok(v) => v.items(), Err(e) => throw Down { why: failed(e.code, e.message) } }
+fn failed(code: String, message: String): String = "remote error (${code}): ${message}"
+
+fn pending_key(session_id: String, call_id: String): String = "${session_id}/${call_id}"
+/// None also for what is no record: it must not hold up the rest of the inbox.
+fn record_in(v: Json): PendingApprovalRecord? {
+  if v == null { return None }
+  const r: PendingApprovalRecord? = if is_object(v) { v.over({ arguments_excerpt: null, depth: 0 }).read() } else { None }
+  if r == None { log.warn("unparseable approval_pending record; skipping") }
+  return r
+}
+/// Whatever is there, also what is no record: such a call waits too, and is not a new one.
+fn stored_hold(session_id: String, call_id: String): Json throws Down = state_get(PENDING, pending_key(session_id, call_id))
+fn hold_of(session_id: String, call_id: String): PendingApprovalRecord? throws Down = record_in(stored_hold(session_id, call_id)?)
+/// Writes `value` only while `expected` is still there. False: somebody else settled or replaced it, and that stays.
+fn swap_hold(session_id: String, call_id: String, expected: Json, value: Json): Bool throws Down =
+  call("state::compare-and-set", { scope: PENDING, key: pending_key(session_id, call_id), expected, value }) ?> { Ok(v) => v.get("swapped") == Some(true), Err(e) => throw Down { why: failed(e.code, e.message) } }
+fn put_hold(r: PendingApprovalRecord): Json throws Down = state_set(PENDING, pending_key(r.session_id, r.function_call_id), r)
+/// Takes the record away. Only the one who gets it here tells of it: State swaps in the `null` in one step, and the delete
+/// after it only clears that away.
+fn take_hold(session_id: String, call_id: String): PendingApprovalRecord? throws Down {
+  const key = pending_key(session_id, call_id)
+  const old = state_set(PENDING, key, null)?
+  state_delete(PENDING, key) ?> { Ok(_) => {}, Err(e) => log.warn("tombstone cleanup failed", { key, error: e.message }) }
+  return record_in(old)
+}
+fn all_holds(): PendingApprovalRecord[] throws Down = state_list(PENDING)?.map(v => record_in(v)).compact()
+
+// ── events
+
+enum PendingStatus { Pending "pending" }
+enum ResolvedOutcome { WasAllowed "allow", WasDenied "deny", WasAborted "aborted" }
+
+/// Called when a function call was held for human approval and its inbox record written. Event: PendingApprovalRecord with status "pending" (redacted args, session context). No args; filter on input.session_id or input.session_metadata.<key>. Observe it from notification workers.
+export event on_pending_created as "on-pending-created"(
+  session_id: String,
+  turn_id: String,
+  function_call_id: String,
+  function_id: String,
+  /// Engine namespace the held call targets. Absent from an older harness.
+  namespace: String?,
+  /// Where a call to `function_id` without `namespace` runs.
+  implicit_namespace: String?,
+  /// Redacted — safe to forward to notification channels.
+  arguments_excerpt: Json,
+  /// ms epoch
+  pending_at: Int,
+  session_title: String?,
+  session_description: String?,
+  /// Tenancy + routing (what observers filter on as `input.session_metadata.<key>`).
+  session_metadata: Map<String, Json>?,
+  /// Sub-agent depth (0 = top-level), from `HookInput`.
+  depth: Int,
+  /// First text block of the assistant message that contained this function_call. Always omitted today.
+  assistant_excerpt: String?,
+  /// `"function"` or `"filesystem_access"`.
+  kind: PendingKind,
+  /// Present only when `kind == "filesystem_access"`.
+  access_request: AccessRequest?,
+  /// What the call can touch, and what a worker that it starts may touch, in plain words. Absent when nobody knows: that is not "nothing".
+  reach: Reach?,
+  approved: Bool?,
+  status: PendingStatus,
+)
+/// Called when a pending approval left the inbox (outcome: allow | deny | aborted). Called exactly once per record; lets UIs clear badges. No args; filter on input.session_id or input.session_metadata.<key>.
+export event on_pending_resolved as "on-pending-resolved"(
+  session_id: String,
+  turn_id: String,
+  function_call_id: String,
+  function_id: String,
+  outcome: ResolvedOutcome,
+  /// Operator-supplied on deny.
+  reason: String?,
+  /// Tenancy routing, from the record.
+  session_metadata: Map<String, Json>?,
+  /// ms epoch
+  resolved_at: Int,
+)
+fn tell_created(r: PendingApprovalRecord) {
+  on_pending_created(
+    session_id: r.session_id, turn_id: r.turn_id, function_call_id: r.function_call_id, function_id: r.function_id, namespace: r.namespace,
+    implicit_namespace: r.implicit_namespace, arguments_excerpt: r.arguments_excerpt, pending_at: r.pending_at, session_title: r.session_title,
+    session_description: r.session_description, session_metadata: r.session_metadata, depth: r.depth, assistant_excerpt: r.assistant_excerpt,
+    kind: r.kind, access_request: r.access_request, reach: r.reach, approved: r.approved, status: Pending,
+  )
+}
+fn tell_resolved(r: PendingApprovalRecord, outcome: ResolvedOutcome, reason: String?) {
+  on_pending_resolved(session_id: r.session_id, turn_id: r.turn_id, function_call_id: r.function_call_id, function_id: r.function_id, outcome, reason, session_metadata: r.session_metadata, resolved_at: now())
+}
+
+// ── reading it
+
+type Limit = Int where it >= 0
+type Place = { at: Int, session: String, call_id: String }
+fn place_of(r: PendingApprovalRecord): Place = Place { at: r.pending_at, session: r.session_id, call_id: r.function_call_id }
+fn is_after(a: Place, b: Place): Bool = if a.at != b.at { a.at > b.at } else if a.session != b.session { a.session > b.session } else { a.call_id > b.call_id }
+fn cursor_of(p: Place): String {
+  const parts: Json = [p.at, p.session, p.call_id]
+  return parts.text().bytes().base64url()
+}
+fn place_in(cursor: String): Place? {
+  const parts = whole_json(cursor.from_base64()?.text()?)?.items()
+  if parts.len() != 3 { return None }
+  return Some(Place { at: parts[0].int()?, session: parts[1].string()?, call_id: parts[2].string()? })
+}
+fn in_order(all: PendingApprovalRecord[]): PendingApprovalRecord[] = all.sorted_by(r => r.function_call_id).sorted_by(r => r.session_id).sorted_by(r => r.pending_at)
+
+/// The pending inbox across sessions, with tenancy filters; the catch-up path for notification workers after a restart.
+export fn list_pending as "list-pending"(
+  session_id: String?,
+  /// Equality match against `session_metadata` (tenancy).
+  metadata: Map<String, Json>?,
+  /// Default 50.
+  limit: Limit?,
+  /// Opaque.
+  cursor: String?,
+  ..
+): {
+  /// Ordered by pending_at ascending.
+  pending: PendingApprovalRecord[],
+  next_cursor: String?,
+} throws GateError {
+  const after = cursor ?> { Some(c) => place_in(c) ?> { Some(p) => Some(p), None => throw InvalidPayload { why: "invalid cursor" } }, None => None }
+  const most = max(1, min(limit.map(l => int(l)).or(50), 500))
+  const all = all_holds() ?> { Ok(all) => all, Err(e) => throw StateUnavailable { why: "pending list failed: ${e.message}" } }
+  const fits = all.filter(r => (session_id == None || session_id == Some(r.session_id)) && metadata.or(map()).entries().all(w => r.session_metadata.then(m => m.get(w.key)) == Some(w.value)))
+  const rest = in_order(fits).filter(r => after ?> { Some(p) => is_after(place_of(r), p), None => true })
+  const page = rest.take(most)
+  return { pending: page, next_cursor: if rest.len() > most { page.last().map(r => cursor_of(place_of(r))) } else { None } }
+}
+/// Read one pending record; null when resolved or unknown.
+export fn get_pending as "get-pending"(
+  /// The session the pending record belongs to.
+  session_id: String,
+  /// The function call id of the held call.
+  function_call_id: String,
+  ..
+): { pending: PendingApprovalRecord }? throws GateError {
+  check_id("session_id", session_id)?
+  check_id("function_call_id", function_call_id)?
+  const r = hold_of(session_id, function_call_id) ?> { Ok(r) => r, Err(e) => throw StateUnavailable { why: "pending record read failed: ${e.message}" } }
+  return r.map(pending => ({ pending }))
+}
+
+// ── when a turn or a session is over
+
+/// Takes away the holds of a turn or of a session, each told as `aborted`. What fails waits for the next such event.
+fn purge_holds(turn_id: String?, session_id: String?): Int {
+  const all = all_holds() ?> { Ok(all) => all, Err(e) => { log.warn("purge: pending list failed; retry on next event", { error: e.message }); return 0 } }
+  let purged = 0
+  for r in all.filter(r => Some(r.turn_id) == turn_id || Some(r.session_id) == session_id) {
+    take_hold(r.session_id, r.function_call_id) ?> {
+      Ok(Some(taken)) => { purged += 1; tell_resolved(taken, WasAborted, None) }
+      Ok(None) => {}
+      Err(e) => log.warn("purge: delete failed; retry or turn/session cleanup will collect the record", { session_id: r.session_id, function_call_id: r.function_call_id, error: e.message })
+    }
+  }
+  return purged
+}
+
+type SessionDeletedEvent = { session_id: String, .. }
+type TurnCompletedEvent = { turn_id: String, .. }
+/// Internal: observer of session::on-deleted (purge the session's settings and pending records).
+export fn on_session_deleted as "on-session-deleted"(output: SessionDeletedEvent?, ..): { ok: Bool } execution { in_order } {
+  const id = output ?> { Some(e) => e.session_id, None => { return { ok: true } } }
+  clear_stored(id) ?> { Ok(_) => {}, Err(e) => log.warn("settings purge failed", { session_id: id, error: e.message }) }
+  state_delete(DENIED, id) ?> { Ok(_) => {}, Err(e) => log.warn("grant-denied memory purge failed", { session_id: id, error: e.message }) }
+  const purged_attempts = purge_attempts(None, Some(id))
+  const purged = purge_holds(None, Some(id))
+  log.info("session deleted: approval records purged", { session_id: id, purged, purged_attempts })
+  return { ok: true }
+}
+/// Internal: observer of harness::on-turn-completed (purge the turn's pending records).
+export fn on_turn_completed as "on-turn-completed"(output: TurnCompletedEvent?, ..): { ok: Bool } execution { in_order } {
+  const id = output ?> { Some(e) => e.turn_id, None => { return { ok: true } } }
+  const purged = purge_holds(Some(id), None)
+  const purged_attempts = purge_attempts(Some(id), None)
+  if purged + purged_attempts > 0 { log.info("terminal turn: pending approvals + filesystem-access-watch attempts purged", { turn_id: id, purged, purged_attempts }) }
+  return { ok: true }
+}
+session::on-deleted ~> on_session_deleted
+harness::on-turn-completed ~> on_turn_completed
+/// The object or the list that a text is. `json()` alone also takes `<html>` and `{a:1}`, and stops the call when somebody
+/// looks into them.
+fn whole_json(text: String): Json? = text.trim().json().filter(j => (j.text().starts_with("{") || j.text().starts_with("[")) && is_json(j))
+fn is_json(j: Json): Bool throws Never {
+  const t = j.text()
+  if t.starts_with("{") { return j.read<Map<String, Json>>().map(all => all.values().all(x => is_json(x))).or(false) }
+  if t.starts_with("[") { return j.read<Json[]>().map(all => all.all(x => is_json(x))).or(false) }
+  return t.starts_with("\"") && j.read<String>() != None || t.matches(r"^(null|true|false|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)$")
+}
+test "what only looks like JSON" {
+  for t in ["<html>", "{a:1}", "no", "1", "{\"a\":1,}", "{\"a\":{b}}", "{\"a\":[1,x]}", "{\"a\":\"x}", "{\"a\":01}", "{} x", ""] { expect whole_json(t) == None }
+  for t in ["{}", " [1, {\"a\": [null, -2.5e3, \"x\\n\"]}]\n"] { expect whole_json(t) != None }
+}
+test "a cursor is the place after the last one, and no other text is one" {
+  const p = Place { at: 7, session: "s", call_id: "c/1" }
+  expect place_in(cursor_of(p)) == Some(p)
+  for t in ["", "x", "[1,2]", "[{b},\"s\",\"c\"]", "[\"7\",\"s\",\"c\"]"] { expect place_in(t.bytes().base64url()) == None }
+}

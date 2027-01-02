@@ -1,0 +1,46 @@
+// What is sent: a chat completion, with GLM's two words for thinking.
+
+type Body = {
+  model: String,
+  max_tokens: Int,
+  messages: Row[],
+  stream: Bool,
+  /// Z.AI says what was used without it, and other servers behind the address do not.
+  stream_options: { include_usage: Bool },
+  tool_stream: Bool?,
+  tools: Tool[]?,
+  thinking: { type: String }?,
+  reasoning_effort: String?,
+  response_format: { type: String }?,
+}
+/// From GLM-4.6 on the arguments of a call come in pieces.
+fn streams_calls(model: String): Bool = model.lower().matches(r"^glm-(5|4\.6|4\.7)")
+
+/// The catalog says it, and otherwise the name: another server behind the address gets none of GLM's words.
+fn reasons(model: String, known: Known?): Bool = known.then(k => k.supports_thinking).or(model.lower().starts_with("glm-"))
+/// It cannot be switched off there.
+fn always_reasons(model: String): Bool = model.lower().starts_with("glm-5.3")
+/// GLM-5.2 and newer take an effort. `glm-5-turbo` is 5.0.
+fn takes_effort(model: String): Bool {
+  const m = model.lower().find_match(r"^glm-(?<major>\d+)(\.(?<minor>\d+))?") ?> { Some(m) => m, None => { return false } }
+  const major = m.major.int().or(0)
+  return major > 5 || major == 5 && m.minor.then(n => n.int()).or(0) >= 2
+}
+/// How it thinks. Without a level it is switched off: silence would buy thinking that nobody asked for.
+type Thinks = { type: String?, effort: String?, level: Level? }
+fn thinks(said: Level?, model: String, can: Bool): Thinks {
+  if !can { return { level: said } }
+  const level = if said == Some(Off) && always_reasons(model) { Some(Low) } else { said }
+  const type = if level == None || level == Some(Off) { "disabled" } else { "enabled" }
+  return { type: Some(type), effort: if takes_effort(model) { level.then(effort_of) } else { None }, level }
+}
+fn effort_of(l: Level): String? = l ?> { Off => None, Minimal => Some("minimal"), Low => Some("low"), Medium => Some("medium"), High => Some("high"), Xhigh => Some("xhigh") }
+
+test "a level is GLM's words for it" {
+  expect thinks(Some(Off), "glm-5.3", true) == { type: Some("enabled"), effort: Some("low"), level: Some(Low) }
+  expect thinks(Some(High), "glm-4.7", true) == { type: Some("enabled"), level: Some(High) }
+  expect thinks(None, "glm-5.2", true) == { type: Some("disabled") }
+  expect thinks(Some(High), "qwen3", false).type == None
+  expect ["glm-5.2", "GLM-5.3-flash", "glm-6", "glm-5.10"].all(takes_effort) && !["glm-5-turbo", "glm-5v-turbo", "glm-4.9", "qwen"].any(takes_effort)
+  expect streams_calls("glm-5v-turbo") && !streams_calls("glm-4.5")
+}

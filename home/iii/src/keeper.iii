@@ -1,0 +1,499 @@
+// The one place where Home changes: one change at a time, each kept in the `state` worker before anybody hears of it.
+
+/// Characters in a change's id.
+const MAX_CHANGE_ID = 64
+/// How an id begins that Home gives where there is no change. Nobody's change has such a one, as a device takes an event of its
+/// change's id for its own.
+const NO_CHANGE = "home:"
+/// Characters in a change's note.
+const MAX_NOTE = 200
+/// Bytes of the board, as JSON.
+const MAX_BOARD = 1048576
+/// Objects and lists in one another, in what a call brings. State and the engine read 128, with all that they put around it.
+const MAX_DEPTH = 32
+/// How often a change is made again on what somebody else wrote meanwhile.
+const TRIES = 5
+/// A change that cannot be read for this long is not told: devices ask for the board after the next one.
+const STUCK_FOR = 60000
+/// Records of one number that a place keeps, of writers at once.
+const BESIDE = 3
+/// After State did not answer.
+const RETRY_AFTER = 5000
+
+/// What is stored, and as what: a compare-and-set names it whole.
+type Doc = { raw: Json, stored: Stored }
+/// As it is on State's disk, by what was read or written last. Reads are answered from it, State being there or not.
+resource Docs = memory<Doc>() aside
+/// `unsure`: what is stored may be newer: a write whose answer did not come, or another worker's. `told`: the revision that
+/// observers heard of last. `stuck`: since when the change after that one cannot be read.
+type Standing = { unsure: Bool, told: Int, stuck: Int? }
+resource Standings = memory<Standing>() aside
+/// What the loop that tends Home does next: `board` and `widgets` are to be read again.
+resource Wanted = memory<Bool>() aside
+
+fn standing(): Standing = Standings.get("").or({ unsure: false, told: 0, stuck: None })
+fn known_doc(): Doc? = Docs.get("")
+/// The store may have changed: a worker came or went.
+fn look_again() { Wanted.set("board", true) }
+
+fn unavailable(why: String, perhaps_done: Bool): No = no(STATE_UNAVAILABLE, if perhaps_done { "nobody knows whether Home was changed: ${why}. Send the call again with the same change_id, which is not done twice, or look at Home first" } else { "Home cannot be read or changed now: ${why}. Nothing was changed" })
+fn crowded(): No = unavailable("somebody else keeps changing it", false)
+fn nothing_to_undo(why: String): No = no(NOTHING_TO_UNDO, why)
+
+// ---- reading
+
+/// What is stored, as far as this worker knows. Without State, the last it was; a refusal when it never read it, as an empty
+/// Home would be taken for one.
+fn stored_now(): Stored throws No {
+  if known_doc() == None { read_first() }
+  return known_doc() ?> { Some(d) => d.stored, None => throw unavailable("the board was not read", false) }
+}
+fn read_first() throws No {
+  using t = turn("board") then t.give()
+  if known_doc() == None { read_or_refuse() }
+}
+fn read_or_refuse() throws No { read_store() ?> { Ok(_) => {}, Err(Away { why, perhaps_done }) => throw unavailable(why, perhaps_done) } }
+
+// What follows is done by who has the turn `board`.
+
+/// Holds what the store has. State changes its memory before its disk, so a board that this worker does not know yet may be lost
+/// with State: it is written over itself first, which flushes it, and only then told, answered or built on.
+fn read_store() throws Away {
+  let raw = state_read(BOARD)
+  if known_doc().map(d => d.raw) != Some(raw) {
+    if raw != null {
+      const s = swap(BOARD, raw, raw)
+      if !s.swapped { raw = s.current }
+    }
+    adopt(raw)
+  }
+  Standings.set("", { ..standing(), unsure: false })
+}
+/// Holds what the store has from now on.
+fn adopt(raw: Json) throws Away {
+  const ours = known_doc().map(d => d.stored)
+  const found_ = if raw == null { None } else { stored_from(raw) }
+  const doc = if raw == null {
+    // A store that lost everything, or a new one: Home stays as it is, and goes there with the next write. The changes it names
+    // are not there.
+    Doc { raw, stored: { ..ours.or(stored_of_nothing()), changes: [] } }
+  } else {
+    found_ ?> { Some(stored) => Doc { raw, stored }, None => mend(raw, ours) }
+  }
+  if ours == None {
+    // What is there may have been written by a worker that did not live to say it.
+    const last = doc.stored.changes.last().map(k => k.rev).or(doc.stored.board.rev)
+    Standings.set("", { ..standing(), told: if doc.raw == null { last } else { max(last - 1, 0) } })
+  }
+  Docs.set("", doc)
+}
+/// Puts a board that can be read where `broken` is, which is kept beside it: `ours`, when this worker knows what there was. Its
+/// revision is above any that a device has.
+fn mend(broken: Json, ours: Stored?): Doc throws Away {
+  let raws: Json[] = []
+  for n in 0..PLACES { raws.push(state_read(spot_of(n))) }
+  const seen_ = stored_of_changes(broken, raws)
+  const stored = ours ?> {
+    // Another worker may have written since: devices have its revision, and its records are there.
+    Some(o) => Stored { ..o, board: { ..o.board, rev: max(seen_.board.rev, o.board.rev + 1) }, next: max(o.next, seen_.next) }
+    None => seen_
+  }
+  const aside_ = swap(UNREADABLE, state_read(UNREADABLE), broken)
+  if !is_stored(aside_, broken) { throw nothing_done("another worker is mending it") }
+  const raw = stored_json(stored)
+  if !is_stored(swap(BOARD, broken, raw), raw) { throw nothing_done("another worker is mending the board") }
+  log.error("Home was made again of its last changes; what was stored is under home_board/unreadable", { views: stored.board.views.len() })
+  return { raw, stored }
+}
+/// What a change was, if that is still kept.
+fn record_of(k: Kept): Record? throws Away = records_from(state_read(spot_of(k.n))).find(r => r.n == k.n && r.changed.change_id == k.id)
+fn record_or_refuse(k: Kept): Record? throws No {
+  return record_of(k) ?> { Ok(r) => r, Err(Away { why, perhaps_done }) => throw unavailable(why, perhaps_done) }
+}
+
+/// Tells what was not told yet, in the order of the changes. False: some of it is left for the next time.
+fn tell_rest(): Bool {
+  const stored = known_doc() ?> { Some(d) => d.stored, None => { return true } }
+  let missed = false
+  for k in stored.changes.filter(k => k.rev > standing().told) {
+    const record = record_of(k) ?> {
+      Ok(r) => r
+      Err(Away { why }) => {
+        const since = standing().stuck.or(uptime())
+        Standings.set("", { ..standing(), stuck: Some(since) })
+        if uptime() - since < STUCK_FOR { return false }
+        log.warn("a change is not told", { why, rev: k.rev })
+        None
+      }
+    }
+    missed = record == None
+    record ?> { Some(r) => tell_change(r.changed), None => {} }
+    Standings.set("", { ..standing(), stuck: None, told: k.rev })
+  }
+  // The next change shows devices that they missed one. After the last there may be none for long, so the board goes in its place.
+  const rev = stored.board.rev
+  if missed || standing().told < rev {
+    const id = stored.changes.last().filter(k => k.rev == rev).map(k => k.id).or("${NO_CHANGE}${rev}")
+    tell_change(whole_board(stored.board, id, now()))
+  }
+  Standings.set("", { ..standing(), told: rev })
+  return true
+}
+/// Reads the store again, and gives it what it lost.
+fn refresh() throws Away {
+  using t = turn("board") then t.give()
+  read_store()
+  known_doc() ?> {
+    Some(d) if d.raw == null && !d.stored.board.views.is_empty() => {
+      log.warn("State came back empty; Home is written to it again")
+      const done = write_store(d.stored)
+    }
+    _ => {}
+  }
+  if !tell_rest() { throw nothing_done("a change cannot be read") }
+}
+
+// ---- writing
+
+/// What a change starts from.
+fn current(): Stored throws No {
+  if standing().unsure || known_doc() == None {
+    read_or_refuse()
+    if !tell_rest() { look_again() }
+  }
+  return known_doc().map(d => d.stored).or_else(() => stored_of_nothing())
+}
+/// Writes `next` over what is held. False: somebody else wrote first, and theirs is held now.
+fn write_store(next: Stored): Bool throws Away {
+  const raw = stored_json(next)
+  const expected = known_doc() ?> { Some(d) => d.raw, None => null }
+  const s = swap(BOARD, expected, raw) ?> {
+    Ok(s) => s
+    Err(Away { why, perhaps_done }) => {
+      if perhaps_done {
+        Standings.set("", { ..standing(), unsure: true })
+        look_again()
+      }
+      throw Away { why, perhaps_done }
+    }
+  }
+  if is_stored(s, raw) {
+    Docs.set("", { raw, stored: next })
+    return true
+  }
+  adopt(s.current)
+  return false
+}
+fn write_or_refuse(next: Stored): Bool throws No {
+  return write_store(next) ?> { Ok(done) => done, Err(Away { why, perhaps_done }) => throw unavailable(why, perhaps_done) }
+}
+/// What a commit says besides the ops.
+type Meant = {
+  id: String,
+  by: By,
+  note: String?,
+  undo_of: String?,
+  /// What an undo did. Any other change is told by its ops.
+  did: String?,
+  titles: Titles,
+  quiet: Bool,
+  brought: DeviceName?,
+  asked: String?,
+  /// What an undo leaves for later changes.
+  left: Skipped[],
+}
+fn quietly(by: By, brought: DeviceName?): Meant = { id: new_change_id(), by, titles: titles_with(map(), map()), quiet: true, brought, left: [] }
+fn new_change_id(): String = uuid().replace("-", "")
+/// Makes a change of `stored`, which is held, into the next revision. None: somebody else wrote first.
+fn commit(stored: Stored, reduced: Reduced, at: Int, meant: Meant): Record? throws No {
+  const before = stored.board
+  const board = Board { ..reduced.board, rev: before.rev + 1 }
+  keepable(board, before)
+  const changed = Changed {
+    rev: board.rev, prev_rev: before.rev, change_id: meant.id, by: meant.by, note: meant.note,
+    undo: meant.undo_of.map(u => true), undo_of: meant.undo_of, ops: reduced.ops,
+    views: board.views.filter(v => view_of(before, v.id) != Some(v)), removed: before.views.filter(v => view_of(board, v.id) == None).map(v => v.id),
+    order: order_of(board), at,
+  }
+  const untold = Record { n: stored.next, changed, skipped: reduced.skipped.map(s => skipped_of(s)).concat(meant.left).sorted_by(s => s.index), back: reduced.undo }
+  const did = meant.did ?> { Some(d) => d, None => deed_said({ board, changes: [untold], titles: meant.titles, to: meant.by }, untold) }
+  const record = Record { ..untold, changed: { ..changed, did: Some(did) } }
+  const kept = keep_record(record) ?> { Ok(k) => k, Err(Away { why }) => throw unavailable(why, false) }
+  if !kept { return None }
+  let next = stored
+  meant.undo_of ?> { Some(target) => mark_undone(mut next, target), None => {} }
+  meant.brought ?> { Some(d) => mark_brought(mut next, d, changed.views.first().map(v => v.id).or(""), at), None => {} }
+  next.changes.push({ n: record.n, id: meant.id, rev: board.rev, undo_of: meant.undo_of, quiet: if meant.quiet { Some(true) } else { None }, whose: whose(meant.by), asked: meant.asked })
+  next.changes = next.changes.skip(max(next.changes.len() - KEPT, 0))
+  next.next += 1
+  next.board = board
+  if !write_or_refuse(next) { return None }
+  // What came before it is told before it.
+  if standing().told == before.rev {
+    Standings.set("", { ..standing(), told: board.rev })
+    tell_change(record.changed)
+  } else if !tell_rest() { look_again() }
+  return Some(record)
+}
+/// Keeps what a change was. False: another worker made one meanwhile, and its board is read next.
+fn keep_record(r: Record): Bool throws Away {
+  const spot = spot_of(r.n)
+  const there_ = state_read(spot)
+  let beside: Record[] = []
+  // One of this number is of a change that was not made, or of one that this worker has not heard of. The board tells which;
+  // while it does not, another worker may be about to name its own, which stays beside this one.
+  if there_.get("n").then(n => n.int()).map(n => n >= r.n).or(false) {
+    if state_read(BOARD) != known_doc().map(d => d.raw).or(null) {
+      Standings.set("", { ..standing(), unsure: true })
+      return false
+    }
+    beside = records_from(there_).filter(o => o.changed.change_id != r.changed.change_id).take(BESIDE)
+  }
+  // Nothing speaks of it until the board does, so a write that was perhaps made is one that was not.
+  const value = record_json(r, beside)
+  const kept = is_stored(swap(spot, there_, value), value)
+  if !kept { Standings.set("", { ..standing(), unsure: true }) }
+  return kept
+}
+/// Whether `board`, which comes after `before`, can be kept: read back it is the same, and not too much.
+fn keepable(board: Board, before: Board) throws No {
+  const raw = board_json(board)
+  if board_from(raw) != Some(board) {
+    log.error("this board would not be read back as it is", { raw })
+    throw bad_op("Home cannot keep what these ops make, so nothing was changed. This is a fault of the home worker")
+  }
+  if raw.bytes() > MAX_BOARD && raw.bytes() > board_json(before).bytes() {
+    throw no(LIMIT, "Home would take ${raw.bytes()} bytes; ${MAX_BOARD} is the most. Remove a view, or settings that are long")
+  }
+}
+fn shallow(ops: Json[]) throws No {
+  ops.find_index(o => o.depth() > MAX_DEPTH) ?> { Some(at) => throw no(LIMIT, "ops[${at}] is nested more than ${MAX_DEPTH} levels deep"), None => {} }
+}
+
+// ---- changing
+
+/// Some ops, and how they are asked for.
+type Asked = {
+  ops: Json[],
+  /// The print of the ops as they were sent, before any name in them was looked up: a repeat is known by it, whatever the names
+  /// are of by then.
+  sent: String,
+  change_id: String?,
+  note: String?,
+  strict: Bool,
+  if_rev: Int?,
+  by: By,
+  /// Whose a temporary view is when the op does not say.
+  device: String?,
+  /// For the sentence of what it did.
+  titles: Titles,
+}
+/// The first answer of the change `id`, if `by` made it by sending the ops of which `sent` is the print. None: it is not known.
+fn answered(id: String, by: By, sent: String): Answer? throws No {
+  using t = turn("board") then t.give()
+  return repeated(current(), id.trim(), by, sent)
+}
+fn repeated(stored: Stored, id: String, by: By, sent: String): Answer? throws No {
+  const k = change_called(stored, id) ?> { Some(k) => k, None => { return None } }
+  if !is_same(k, by, sent) { throw bad_op("the change_id \"${id}\" was used for another change. Give each change its own, or leave it out") }
+  return Some(answer_again(k, stored.board))
+}
+/// The first answer of a change that was made already. When its record is gone, whoever asks reads the board, as its `rev` is not
+/// the one it had.
+fn answer_again(k: Kept, board: Board): Answer throws No {
+  const r = record_or_refuse(k)
+  return r ?> { Some(r) => answer_of(r), None => nothing(board, k.id, None, []) }
+}
+/// Puts ops on the board. Asked again with the same id, answers as it did.
+fn apply_ops(asked: Asked, kinds: Kinds): Answer throws No {
+  if asked.ops.is_empty() { throw bad_op("ops is empty: there is nothing to do") }
+  if asked.ops.len() > MAX_OPS { throw no(LIMIT, "${asked.ops.len()} ops in one call; ${MAX_OPS} is the most") }
+  shallow(asked.ops)
+  const id = asked.change_id.map(i => i.trim()).or_else(() => new_change_id())
+  if id == "" || id.char_count() > MAX_CHANGE_ID || has_controls(id) { throw bad_op("change_id is a line of 1 to ${MAX_CHANGE_ID} characters") }
+  if id.starts_with(NO_CHANGE) { throw bad_op("a change_id does not begin with \"${NO_CHANGE}\". Give the change another, or leave it out") }
+  const note = asked.note.map(n => line(n, MAX_NOTE)).filter(n => n != "")
+  using t = turn("board") then t.give()
+  for i in 0..TRIES {
+    const stored = current()
+    const before = repeated(stored, id, asked.by, asked.sent)
+    before ?> { Some(a) => { return a }, None => {} }
+    const at = now()
+    if !due(stored.board, at).is_empty() {
+      const swept = sweep(at)
+      continue
+    }
+    if asked.if_rev != None && asked.if_rev != Some(stored.board.rev) {
+      throw no(STALE, "Home is at revision ${stored.board.rev}, not ${asked.if_rev.or(0)}: somebody changed it. Look at it again")
+    }
+    const r = reduce(stored.board, asked.ops, { strict: asked.strict, undo: false, now: at, by: asked.by, device: asked.device, kinds, ids: [] })
+    if r.ops.is_empty() { return nothing(stored.board, id, Some(NOTHING_DID), r.skipped) }
+    const done = commit(stored, r, at, { id, by: asked.by, note, titles: asked.titles, quiet: false, asked: Some(asked.sent), left: [] })
+    done ?> { Some(r) => { return answer_of(r) }, None => {} }
+  }
+  throw crowded()
+}
+
+/// A change and its record.
+type Happened = { kept: Kept, record: Record }
+/// A change taken back, as far as it can be. `done`: its ops that are, each by its place and with what takes it back. `left`: what
+/// is left for later changes.
+type TakenBack = { reduced: Reduced, done: Placed[], left: Left[] }
+/// What there is when the first of `since`, the changes from it on, is taken back.
+fn taken_back(stored: Stored, since: Happened[], by: By, at: Int): TakenBack throws No {
+  const u = undoing(stored.board, since.map(h => { n: h.kept.n, ops: h.record.changed.ops, back: h.record.back, undo_of: h.kept.undo_of.then(id => change_called(stored, id)).map(k => k.n) }))
+  const r = reduce(stored.board, u.ops.map(p => p.op), { strict: false, undo: true, now: at, by, device: None, kinds: BUILT_INS, ids: [] })
+  // The reducer's words are of what an op asked for: here, an id.
+  const skipped = r.skipped.map(s => Skip { index: u.ops[s.index].at, code: s.code, why: s.code ?> { "HOME_UNKNOWN_VIEW" => "its view is not on Home any more", "HOME_UNKNOWN_WIDGET" => "that widget is not on Home any more", _ => s.why } })
+  return { reduced: { ..r, skipped }, done: u.ops.filter(p => !skipped.any(s => s.index == p.at)), left: u.left }
+}
+/// Takes a change back: the one with the id `target`, else the last one of the chat or the device that asks, and never somebody
+/// else's. Taking an undo back does the change again. What a later change set stays as that one left it, and an undo that would
+/// do nothing is refused, with an earlier change of who asks that can still be taken back.
+fn undo_change(target: String?, by: By, titles: Titles): Answer throws No {
+  using t = turn("board") then t.give()
+  for i in 0..TRIES {
+    const stored = current()
+    const k = target ?> {
+      Some(id) => change_called(stored, id.trim()) ?> { Some(k) => k, None => throw nothing_to_undo("there is no change \"${id}\" to undo: the last ${KEPT} are kept") }
+      None => last_own(stored, whose(by)) ?> { Some(k) => k, None => throw none_is_own(stored, by, titles) }
+    }
+    if k.undone.or(false) {
+      const back = stored.changes.reverse().find(b => b.undo_of == Some(k.id)) ?> { Some(b) => b, None => throw nothing_to_undo("that change was taken back already") }
+      return answer_again(back, stored.board)
+    }
+    const at = now()
+    if !due(stored.board, at).is_empty() {
+      const swept = sweep(at)
+      continue
+    }
+    const since = changes_since(stored, k.n)
+    const taken = taken_back(stored, since, by, at)
+    const records = since.map(h => h.record)
+    const telling = Telling { board: taken.reduced.board, changes: records, titles, to: by }
+    const left = taken.left.map(l => records.find(r => r.n == l.by).map(r => { index: l.index, by: r.changed.by, why: why_left(telling, r, l.op) })).compact()
+    if taken.reduced.ops.is_empty() {
+      // It holds: when what is in its way is gone, it can be undone.
+      throw with_earlier(refused_for(left.map(l => l.why), taken.reduced.skipped), stored, since, by, titles)
+    }
+    const skipped = left.map(l => Skipped { index: l.index, code: NOTHING_TO_UNDO, message: said(stays_said([l.why])), by: Some(l.by) })
+    const did = undid(records.first().then(r => r.changed.did), left.is_empty() && taken.reduced.skipped.is_empty())
+    const done = commit(stored, taken.reduced, at, { id: new_change_id(), by, undo_of: Some(k.id), did: Some(did), titles, quiet: false, left: skipped })
+    done ?> { Some(r) => { return answer_of(r) }, None => {} }
+  }
+  throw crowded()
+}
+/// Why nothing of a change is taken back: for the later changes that are in the way, and for the first thing that the board does
+/// not take.
+fn refused_for(later: Reason[], skipped: Skip[]): { code: String, why: String } {
+  const first = skipped.first()
+  if later.is_empty() { return first ?> { Some(s) => { code: s.code, why: s.why }, None => { code: NOTHING_TO_UNDO, why: "nothing is left of that change to take back" } } }
+  return { code: NOTHING_TO_UNDO, why: first ?> { Some(s) => "${stays_said(later)}. ${s.why}", None => stays_said(later) } }
+}
+/// The refusal of taking the first of `since` back, and the last change of `by` before that one that can still be: it is named
+/// and never done, as who asks may mean another.
+fn with_earlier(r: { code: String, why: String }, stored: Stored, since: Happened[], by: By, titles: Titles): No {
+  const own = whose(by)
+  const target = since.first().map(h => h.kept.n).or(0)
+  if own == None { return no(r.code, r.why) }
+  let all = since
+  let between = false
+  for k in stored.changes.reverse().filter(k => k.n < target) {
+    const record = record_of(k) ?> { Ok(Some(x)) => x, _ => { return no(r.code, r.why) } }
+    all.insert(0, { kept: k, record })
+    if holds(k) && k.whose == own {
+      taken_back(stored, all, by, now()) ?> {
+        // One that nobody would see is no way out.
+        Ok(t) if t.reduced.board.views == stored.board.views => { between = true }
+        Ok(t) => {
+          const telling = Telling { board: stored.board, changes: all.map(h => h.record), titles, to: by }
+          const which = if between { "An earlier change of yours" } else { "Your change before that" }
+          return No { code: r.code, why: "${r.why}. ${which}, ${what_was(telling, record, t.done)}, can still be taken back.", data: Some({ earlier: change_named(record.changed) }) }
+        }
+        Err(_) => {}
+      }
+    }
+  }
+  return no(r.code, r.why)
+}
+/// What a refusal says of a change beside its sentence: what `home::undo` takes, and the change's own words.
+fn change_named(c: Changed): Json = { change_id: c.change_id, note: c.note }
+/// The changes from the `n`th on, each with its record.
+fn changes_since(stored: Stored, n: Int): Happened[] throws No {
+  let since: Happened[] = []
+  for k in stored.changes.filter(k => k.n >= n) {
+    const r = record_or_refuse(k)
+    since.push({ kept: k, record: r ?> { Some(r) => r, None => throw nothing_to_undo("what that change was, or one after it, is no longer kept, so it cannot be undone") } })
+  }
+  return since
+}
+/// Why an undo without a change's id does nothing. It names the last change there is, so that taking back somebody else's is said
+/// on purpose.
+fn none_is_own(stored: Stored, by: By, titles: Titles): No {
+  const last = last_asked(stored) ?> { Some(k) => k, None => { return nothing_to_undo("there is nothing to undo: no change of Home is left that was not undone") } }
+  const why = if whose(by) != None { "none of the changes left to undo is yours" } else { "nobody can tell which changes are yours, as this call says no chat and no device: give session_id, or the change.id that home::apply answered" }
+  const r = record_of(last) ?> { Ok(Some(r)) => r, _ => { return nothing_to_undo(why) } }
+  const telling = Telling { board: stored.board, changes: [r], titles, to: by }
+  const what = r.changed.note ?> { Some(note) => "\"${note}\"", None => what_was(telling, r, r.back.reverse().indexed().map(e => Placed { at: e.index, op: e.value })) }
+  return No { code: NOTHING_TO_UNDO, why: "${why}. The last change of Home is ${what}, by ${who_did(telling, r.changed.by).who}, ${ago(max(now() - r.changed.at, 0))}", data: Some({ last: change_named(r.changed) }) }
+}
+
+/// Brings a device's layout of before, once: the view the device opens, one it shows if there is any, and the board.
+fn bring_layout(device: Device, items: Json[], saved: Bool, by: By): { view: String, board: Board } throws No {
+  shallow([{ op: "add_view", items }])
+  const name = device_name(device)
+  using t = turn("board") then t.give()
+  for i in 0..TRIES {
+    const stored = current()
+    const first = first_on(stored.board, device.form)
+    if first != None && stored.devices.has(device.id) {
+      const own = stored.devices.get(device.id).then(b => view_of(stored.board, b.view)).filter(v => shows_on(v, device.form))
+      return { view: [own, first].compact()[0].id, board: stored.board }
+    }
+    const at = now()
+    const op: Json = { op: "add_view", items, name: if first == None { "Today" } else { line(name.name, MAX_NAME) } }
+    const r = reduce(stored.board, [op], { strict: false, undo: false, now: at, by, device: None, kinds: BUILT_INS, ids: [] })
+    const added_ = r.board.views.last().filter(v => !r.ops.is_empty())
+    // A layout without widgets is nothing to bring, unless it is the first: Home is then as empty as the device had it.
+    const brings = saved && added_.map(v => !v.items.is_empty()).or(true)
+    const there_ = if first != None && brings { added_.then(a => stored.board.views.find(v => shows_on(v, device.form) && alike(v.items, a.items))) } else { first }
+    there_ ?> {
+      Some(v) => {
+        let next = stored
+        mark_brought(mut next, name, v.id, at)
+        if write_or_refuse(next) { return { view: v.id, board: next.board } }
+        continue
+      }
+      None => {}
+    }
+    r.skipped.first() ?> { Some(s) => throw no(s.code, s.why), None => {} }
+    if commit(stored, r, at, quietly(by, Some(name))) != None {
+      const now_ = current()
+      return { view: now_.devices.get(device.id).map(b => b.view).or(""), board: now_.board }
+    }
+  }
+  throw crowded()
+}
+/// Whether two views show the same: kinds, sizes and settings, in order.
+fn alike(a: Item[], b: Item[]): Bool = a.len() == b.len() && a.zip(b).all(p => p.left.kind == p.right.kind && p.left.size == p.right.size && p.left.params.or(map()) == p.right.params.or(map()))
+
+// ---- temporary views
+
+/// What takes off the temporary views whose time came.
+fn due(b: Board, at: Int): Json[] = b.views.filter(v => v.temp.map(t => t.until <= at).or(false)).map(v => { op: "remove_view", view: v.id })
+/// Takes them off.
+fn expire() throws No {
+  if known_doc().map(d => due(d.stored.board, now()).is_empty()).or(true) { return }
+  using t = turn("board") then t.give()
+  for i in 0..TRIES {
+    const stored = current()
+    if due(stored.board, now()).is_empty() || sweep(now()) { return }
+  }
+  throw crowded()
+}
+/// Does it on what is held. False: somebody else wrote first.
+fn sweep(at: Int): Bool throws No {
+  const stored = current()
+  const r = reduce(stored.board, due(stored.board, at), { strict: false, undo: false, now: at, by: A_WORKER, device: None, kinds: BUILT_INS, ids: [] })
+  return commit(stored, r, at, quietly(A_WORKER, None)) != None
+}

@@ -1,0 +1,63 @@
+// The credentials of the machine itself, for a bucket that has none of its own: the chain in which the tools of AWS look for
+// them. Not here are SSO, roles to assume, web identity and programs that print them. See the gaps file.
+
+/// Where a bucket's `credentials_file` and the files of the AWS and Google tools are.
+resource KeyFiles = folder(env "STORAGE_KEY_FILES", "/") read
+resource AmbientKeys = memory<LentKeys>() aside
+
+type Keys = { id: String, secret: String, token: String? }
+/// `until`: when they end, in time since 1970.
+type LentKeys = { keys: Keys, until: Int? }
+const RENEW_BEFORE = 300000
+
+fn ambient_keys(): Keys? {
+  const kept = AmbientKeys.get("").filter(k => k.until.map(u => u - now() > RENEW_BEFORE).or(true))
+  kept ?> { Some(k) => { return Some(k.keys) }, None => {} }
+  using t = turn("ambient keys") then t.give()
+  const found = keys_in_env().else_try(() => keys_in_files()).else_try(() => keys_of_container()).else_try(() => keys_of_machine())?
+  AmbientKeys.set("", found)
+  return Some(found.keys)
+}
+fn said_by(name: String?): String? = name.filter(v => v.trim() != "")
+fn keys_in_env(): LentKeys? = Some({ keys: { id: said_by(env("AWS_ACCESS_KEY_ID"))?, secret: said_by(env("AWS_SECRET_ACCESS_KEY"))?, token: said_by(env("AWS_SESSION_TOKEN")) } })
+fn home_file(path: String): String = "${env("HOME").or("")}/${path}"
+fn keys_in_files(): LentKeys? {
+  const profile = said_by(env("AWS_PROFILE")).or("default")
+  const credentials = ini_section(said_by(env("AWS_SHARED_CREDENTIALS_FILE")).or(home_file(".aws/credentials")), [profile])
+  const all = if credentials.get("aws_access_key_id") != None { credentials } else { ini_section(said_by(env("AWS_CONFIG_FILE")).or(home_file(".aws/config")), ["profile ${profile}", profile]) }
+  return Some({ keys: { id: all.get("aws_access_key_id")?, secret: all.get("aws_secret_access_key")?, token: all.get("aws_session_token") } })
+}
+fn file_text(path: String): String? = KeyFiles.at(path).read_text() ?> { Ok(t) => Some(t), Err(_) => None }
+fn ini_section(path: String, names: String[]): Map<String, String> {
+  let out: Map<String, String> = map()
+  let inside = false
+  for raw in file_text(path).or("").lines() {
+    const line = raw.trim()
+    if line.starts_with("[") { inside = names.contains(line.replace("[", "").replace("]", "").trim()); continue }
+    if inside && line.contains("=") && !line.starts_with("#") && !line.starts_with(";") { out.set(line.before("=").trim().lower(), line.after("=").trim()) }
+  }
+  return out
+}
+fn keys_of_container(): LentKeys? {
+  const url = said_by(env("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")).map(u => "http://169.254.170.2${u}").else_try(() => said_by(env("AWS_CONTAINER_CREDENTIALS_FULL_URI")))?
+  const token = said_by(env("AWS_CONTAINER_AUTHORIZATION_TOKEN")).else_try(() => said_by(env("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")).then(f => file_text(f)).map(t => t.trim()))
+  return lent(asked_here("GET", url, token.map(t => Header { name: "authorization", value: t }))?)
+}
+const MACHINE = "http://169.254.169.254/latest"
+fn keys_of_machine(): LentKeys? {
+  if said_by(env("AWS_EC2_METADATA_DISABLED")).map(d => d.lower()) == Some("true") { return None }
+  const token = asked_here("PUT", "${MACHINE}/api/token", Some({ name: "x-aws-ec2-metadata-token-ttl-seconds", value: "21600" }))?
+  const proof = Header { name: "x-aws-ec2-metadata-token", value: token }
+  const roles = "${MACHINE}/meta-data/iam/security-credentials/"
+  const role = asked_here("GET", roles, Some(proof))?.lines().first()?
+  return lent(asked_here("GET", "${roles}${role}", Some(proof))?)
+}
+/// A question to this machine's own surroundings. They answer at once or not at all.
+fn asked_here(method: String, url: String, extra: Header?): String? {
+  const a = ask({ method, url: url_of(url)?, headers: [extra].compact(), body: "".bytes() }, 1000) ?> { Ok(a) => a, Err(_) => { return None } }
+  return if is_good(a.head) { a.body.text() } else { None }
+}
+fn lent(answer: String): LentKeys? {
+  const j = answer.json()?
+  return Some({ keys: { id: j.get("AccessKeyId")?.string()?, secret: j.get("SecretAccessKey")?.string()?, token: j.get("Token").then(t => t.string()) }, until: j.get("Expiration").then(t => t.string()).then(t => t.time()) })
+}

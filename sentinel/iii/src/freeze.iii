@@ -1,0 +1,98 @@
+// The evidence is frozen when the failure is seen: the engine keeps its spans for a short while only. Attributes are kept by a list, so
+// that a worker that writes something unexpected on a span can't widen what is stored. Values are cut, and the whole has a size: what
+// goes first is what is furthest from the failure.
+
+const EVIDENCE_VERSION = 1
+const KEPT_BEGINNINGS = ["iii.", "exception.", "code.", "error.", "rpc.", "http.", "db.statement", "tool."]
+/// Headers of a request are where credentials live.
+const DROPPED_BEGINNING = "http.request.header."
+const VALUE_BYTES = 4096
+/// What functions were called with is often enormous.
+const TOOL_VALUE_BYTES = 1024
+const LOGS_KEPT = 200
+
+/// How much of an attribute is kept; None when it goes.
+fn kept_bytes(key: String, allowed: String[]): Int? {
+  if is_sensitive_key(key) || key.starts_with(DROPPED_BEGINNING) { return None }
+  if !(key == "function_id" || KEPT_BEGINNINGS.any(b => key.starts_with(b)) || allowed.contains(key)) { return None }
+  return Some(if key.starts_with("tool.") { TOOL_VALUE_BYTES } else { VALUE_BYTES })
+}
+type Attribute = { key: String, value: String }
+fn attribute(all: Attribute[], key: String): String? = all.find(a => a.key == key).map(a => a.value)
+/// What is read while a failure is taken in: how much was left out, and how many secrets went.
+type Taking = { redactor: Redactor, allowed: String[], left_out: Int, hits: Int }
+fn taking(c: Config): Taking = { redactor: redactor_of(c), allowed: c.attribute_allowlist, left_out: 0, hits: 0 }
+fn clean_text(mut t: Taking, said: String): String {
+  const done = redact(t.redactor, said)
+  t.hits = t.hits + done.hits
+  return done.text
+}
+fn clean_attributes(mut t: Taking, all: Attribute[]): Map<String, String> {
+  let out: Map<String, String> = map()
+  for a in all {
+    kept_bytes(a.key, t.allowed) ?> {
+      Some(most) => out.set(a.key, cap_bytes(clean_text(mut t, a.value), most))
+      None => { t.left_out = t.left_out + 1 }
+    }
+  }
+  return out
+}
+
+fn bundle_text(b: EvidenceBundle): String { const j: Json = b; return j.text() }
+fn read_bundle(t: String): EvidenceBundle? = t.json().then(j => j.read<EvidenceBundle>())
+/// The bundle within this many bytes. Spans go, the furthest from the failure first, so the way the error came up goes last; then logs.
+fn fitted(whole_bundle: EvidenceBundle, most: Int): EvidenceBundle {
+  let size = bundle_text(whole_bundle).len()
+  if size <= most { return whole_bundle }
+  const order = furthest_first(whole_bundle)
+  let gone: String[] = []
+  for s in order {
+    if size <= most || whole_bundle.spans.len() - gone.len() <= 1 { break }
+    if s.span_id == whole_bundle.origin_span_id { continue }
+    const j: Json = s
+    size = size - j.text().len() - 1
+    gone.push(s.span_id)
+  }
+  let b = EvidenceBundle { ..whole_bundle, spans: whole_bundle.spans.filter(s => !gone.contains(s.span_id)) }
+  b.truncated = { ..b.truncated, spans: b.truncated.spans + gone.len() }
+  while bundle_text(b).len() > most && !b.logs.is_empty() {
+    b.logs = b.logs.take(b.logs.len() - 1)
+    b.truncated = { ..b.truncated, logs: b.truncated.logs + 1 }
+  }
+  return b
+}
+/// By the steps through the tree. One that is not tied to the failure is the first to go.
+fn furthest_first(b: EvidenceBundle): EvidenceSpan[] {
+  let steps: Map<String, Int> = map()
+  steps.set(b.origin_span_id, 0)
+  let edge = [b.origin_span_id]
+  let n = 0
+  while !edge.is_empty() {
+    n = n + 1
+    let next: String[] = []
+    for s in b.spans {
+      const parent = s.parent_span_id.or("")
+      if parent == "" { continue }
+      if edge.contains(parent) && steps.get(s.span_id) == None { steps.set(s.span_id, n); next.push(s.span_id) }
+      if edge.contains(s.span_id) && steps.get(parent) == None { steps.set(parent, n); next.push(parent) }
+    }
+    edge = next
+  }
+  const far = b.spans.len() + 1
+  return b.spans.sorted_by(s => 0 - steps.get(s.span_id).or(far))
+}
+
+fn span_of(id: String, parent: String?, said: String): EvidenceSpan = { span_id: id, parent_span_id: parent, name: id, service_name: "a", start_time_unix_nano: 1, end_time_unix_nano: 2, status: "ok", status_description: Some(said), attributes: map(), events: [], depth: 0 }
+test "what is furthest from the failure goes first, and the failure never" {
+  const long = "x".repeat(1000)
+  const b = EvidenceBundle { version: 1, captured_at_ms: 1, settled: false, trace_id: "t", origin_span_id: "c", propagated_through: [], trace_tags: map(), spans: [span_of("a", None, long), span_of("b", Some("a"), long), span_of("c", Some("b"), long), span_of("z", Some("a"), long)], logs: [], worker: { service_name: "a" }, truncated: { spans: 0, logs: 0, attributes: 0 } }
+  expect fitted(b, 100000) == b
+  const cut = fitted(b, 3000)
+  expect cut.spans.map(s => s.span_id) == ["b", "c"] && cut.truncated.spans == 2
+  expect fitted(b, 10).spans.map(s => s.span_id) == ["c"]
+}
+test "attributes are kept by a list" {
+  expect kept_bytes("http.route", []) == Some(4096) && kept_bytes("tool.args", []) == Some(1024)
+  expect kept_bytes("http.request.header.accept", []) == None && kept_bytes("iii.token", []) == None && kept_bytes("other", []) == None
+  expect kept_bytes("other", ["other"]) == Some(4096)
+}

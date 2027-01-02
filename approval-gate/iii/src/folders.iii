@@ -1,0 +1,147 @@
+// The hook after a call of `shell::*` or `coder::*`: one that failed because a folder is not theirs to touch can ask the
+// person for it. All that goes wrong here lets the error through to the model as it was.
+
+/// The folders that a person said no to, by session.
+const DENIED = "approval_filesystem_access_denied"
+/// How many times a call has asked. The values name what they are for: State lists no keys.
+const ATTEMPTS = "approval_filesystem_access_attempts"
+const JAIL_CODES = ["S215", "S220", "C215", "C220"]
+const MARKER = "filesystem_access_request="
+
+type Attempts = { session_id: String, function_call_id: String, turn_id: String, count: Int }
+fn attempts_in(v: Json): Attempts? = if v == null { None } else { v.read<Attempts>() }
+
+/// A folder holds itself and what is under it: `/a/b` holds `/a/b/c`, and not `/a/bc`.
+fn holds(root: String, path: String): Bool = path == root || path.starts_with(if root.ends_with("/") { root } else { "${root}/" })
+
+type Tail = { v: Int, requested_root: String, attempted_path: String?, error_code: String? }
+/// What the text asks for at its end. A mark that somebody wrote in front of other text is none: all after it is read.
+fn asked_in(text: String, code: String?): AccessRequest? {
+  const from = text.last_index_of(MARKER)?
+  const tail = text.slice(from + MARKER.len(), text.len()).trim().json()?.read<Tail>()?
+  const error_code = if code == None { tail.error_code? } else { code? }
+  if tail.v != 1 || !tail.requested_root.starts_with("/") || !JAIL_CODES.contains(error_code) { return None }
+  return Some(AccessRequest { requested_root: tail.requested_root, attempted_path: tail.attempted_path.or(""), error_code })
+}
+fn request_in(r: HookResult): AccessRequest? {
+  const e = r.details?.error?
+  if !r.is_error.or(false) || e.code.map(c => !JAIL_CODES.contains(c)).or(false) { return None }
+  const said = asked_in(e.message, e.code)
+  return if said == None { r.content.or([]).first().then(b => asked_in(b.text, e.code)) } else { said }
+}
+
+harness::hook::on-post-call { functions: ["shell::*", "coder::*"], timeout_ms: 5000, on_error: "fail_open" } ~> approval::filesystem-access-watch
+
+/// post_call hook (observer of harness::hook::on-post-call): watch shell::*/coder::* dispatch failures for a jail-scope filesystem_access_request and hold a filesystem_access pending approval for it. Called by the harness only.
+export fn filesystem_access_watch as "filesystem-access-watch"(
+  point: String?,
+  session_id: String,
+  turn_id: String,
+  step: Int?,
+  /// Sub-agent depth (hooks run for child turns too).
+  depth: Int = 0,
+  /// The per-send tracing metadata (`metadata.fs_scope.root` is the user-picked session workspace, absolute + canonical).
+  metadata: Map<String, Json>?,
+  /// pre_call: the session has limits of its own, by which the harness judges the call after its hooks. Absent from an older harness.
+  limited: Bool = false,
+  /// pre_call payload.
+  call: HookCall?,
+  /// post_call payload: the function_result about to be delivered.
+  result: HookResult?,
+  ..
+): HookOutput execution { in_order } {
+  const wanted = result.then(r => request_in(r)) ?> { Some(w) => w, None => { return GoOn } }
+  const workspace = metadata.then(m => m.get("fs_scope")).then(s => s.get("root")).then(r => r.string())
+  if workspace.map(w => holds(w, wanted.requested_root)).or(false) {
+    log.error("filesystem-access-watch: workspace itself was rejected — harness stamp hole, not prompting", { session_id, turn_id, requested_root: wanted.requested_root })
+    return GoOn
+  }
+  const k = call ?> { Some(k) => k, None => { return GoOn } }
+  if !is_id(session_id) || !is_id(k.id) { return GoOn }
+  return may_ask(Held { session_id, turn_id, depth, k }, wanted)
+}
+
+fn may_ask(asked: Held, wanted: AccessRequest): HookOutput execution { in_order } {
+  let unread: String? = None
+  const held = hold_of(asked.session_id, asked.k.id) ?> { Ok(r) => r, Err(e) => { unread = Some(e.message); None } }
+  const h = as_shown(asked, held)
+  const roots = call("harness::filesystem::grants", { session_id: h.session_id }) ?> {
+    Ok(v) => v.get("roots").or(null).items().map(r => r.string()).compact()
+    Err(e) => { log.debug("filesystem-access-watch: harness::filesystem::grants unavailable; standing down", { session_id: h.session_id, error: "${e}" }); return GoOn }
+  }
+  // It has the folder and was refused: another yes changes nothing. In another namespace a grant does not count, so there
+  // it is a real question.
+  if is_at_home(h.k.namespace, h.k.implicit_namespace) && roots.any(r => holds(r, wanted.requested_root)) { return GoOn }
+  if denied_folders(h.session_id).any(d => holds(d, wanted.requested_root)) { return GoOn }
+  unread ?> { Some(error) => { log.warn("filesystem-access-watch: pending record read failed; continuing (fail-open)", { session_id: h.session_id, function_call_id: h.k.id, error }); return GoOn }, None => {} }
+  held ?> {
+    // The harness asks about the same failure again.
+    Some(r) if r.access_request == Some(wanted) && is_same(h.k.namespace, r.namespace) && is_same(h.k.implicit_namespace, r.implicit_namespace) => { return Hold }
+    // The approval that let this call run. It becomes the question for the folder in one write, and the inbox has no gap.
+    Some(r) if r.kind == OfFunction && is_of(r, h) => {}
+    // Left from another failure. Away with it, so that the new one is told.
+    Some(_) => take_hold(h.session_id, h.k.id) ?> {
+      Ok(_) => {}
+      Err(e) => { log.warn("filesystem-access-watch: stale pending record cleanup failed; continuing (fail-open)", { session_id: h.session_id, function_call_id: h.k.id, error: e.message }); return GoOn }
+    }
+    None => {}
+  }
+  const may = count_attempt(h) ?> { Ok(may) => may, Err(e) => { log.warn("filesystem-access-watch: attempt-cap write failed; continuing (fail-open)", { session_id: h.session_id, function_call_id: h.k.id, error: e.message }); return GoOn } }
+  return if may { hold_for_folder(h, wanted) } else { GoOn }
+}
+fn is_of(r: PendingApprovalRecord, h: Held): Bool = r.turn_id == h.turn_id && r.function_id == h.k.function_id
+/// A hook that names no namespace means the one that the person was shown.
+fn as_shown(h: Held, held: PendingApprovalRecord?): Held = held ?> {
+  Some(r) if is_of(r, h) => Held { ..h, k: HookCall { ..h.k, namespace: if h.k.namespace == None { r.namespace } else { h.k.namespace }, implicit_namespace: if h.k.implicit_namespace == None { r.implicit_namespace } else { h.k.implicit_namespace } } }
+  _ => h
+}
+fn is_same(said: String?, held: String?): Bool = said == None || said == held
+fn is_at_home(namespace: String?, implicit: String?): Bool = namespace == None || namespace == implicit
+fn hold_for_folder(h: Held, wanted: AccessRequest): HookOutput {
+  const r = PendingApprovalRecord { ..new_record(h, session_of(h.session_id, SESSION_BUDGET), OfFolder), access_request: Some(wanted) }
+  const old = put_hold(r) ?> { Ok(old) => old, Err(e) => { log.warn("filesystem-access-watch: pending record write failed; continuing (fail-open)", { session_id: h.session_id, function_call_id: h.k.id, error: e.message }); return GoOn } }
+  if old == null || record_in(old).map(o => o.kind != OfFolder).or(false) { tell_created(r) }
+  return Hold
+}
+
+/// Nothing when it can not be read: a folder is then asked for once more.
+fn denied_folders(session_id: String): String[] = state_get(DENIED, session_id) ?> {
+  Ok(v) => v.items().map(d => d.string()).compact()
+  Err(e) => { log.warn("denied-memory read failed; treating as empty", { session_id, error: e.message }); [] }
+}
+fn deny_folder(session_id: String, root: String): Unit throws Down {
+  const all = state_get(DENIED, session_id)?.items().map(d => d.string()).compact()
+  state_set(DENIED, session_id, if all.contains(root) { all } else { all.concat([root]) })?
+}
+/// Counts one more, before it is held. False when it has asked often enough.
+fn count_attempt(h: Held): Bool throws Down {
+  const key = pending_key(h.session_id, h.k.id)
+  const n = attempts_in(state_get(ATTEMPTS, key)?).map(a => a.count).or(0)
+  if n >= int(in_use().grant_reask_limit) { return false }
+  state_set(ATTEMPTS, key, Attempts { session_id: h.session_id, function_call_id: h.k.id, turn_id: h.turn_id, count: n + 1 })?
+  return true
+}
+fn purge_attempts(turn_id: String?, session_id: String?): Int {
+  const all = state_list(ATTEMPTS) ?> { Ok(all) => all.map(v => attempts_in(v)).compact(), Err(e) => { log.warn("grant-attempts purge: list failed; retry on next event", { error: e.message }); return 0 } }
+  let purged = 0
+  for a in all.filter(a => Some(a.turn_id) == turn_id || Some(a.session_id) == session_id) {
+    const key = pending_key(a.session_id, a.function_call_id)
+    state_delete(ATTEMPTS, key) ?> { Ok(_) => { purged += 1 }, Err(e) => log.warn("grant-attempts purge: delete failed", { key, error: e.message }) }
+  }
+  return purged
+}
+
+test "a folder and what is under it" {
+  expect holds("/a/b", "/a/b") && holds("/a/b", "/a/b/c") && holds("/", "/a") && !holds("/a/b", "/a/bc") && !holds("/a/b/c", "/a/b")
+}
+test "what a failure asks for" {
+  const good = "no: filesystem_access_request={\"v\":1,\"requested_root\":\"/x\",\"attempted_path\":\"/x/y\",\"more\":1}"
+  expect asked_in(good, Some("S215")) == Some(AccessRequest { requested_root: "/x", attempted_path: "/x/y", error_code: "S215" })
+  expect asked_in(good, None) == None
+  expect asked_in("${good} and more", Some("S215")) == None
+  expect asked_in(good.replace("\"v\":1", "\"v\":2"), Some("S215")) == None
+  expect asked_in(good.replace("\"/x\"", "\"x\""), Some("S215")) == None
+  const r = HookResult { is_error: Some(true), details: Some({ error: Some({ code: Some("S215"), message: "no" }) }), content: Some([{ type: "text", text: good }]) }
+  expect request_in(r) != None && request_in(HookResult { ..r, is_error: None }) == None
+  expect request_in(HookResult { ..r, details: Some({ error: Some({ code: Some("S216"), message: good }) }) }) == None
+}

@@ -1,0 +1,259 @@
+// Who is on the team of this engine: `team.json`, readable by this user alone.
+//
+// A member is a name and the machines they come from. A machine got in with an invite, and has a token of its own of which
+// only the hash is stored, or with an account a provider vouches for, and counts until what the provider said expires. The
+// file gives nobody access.
+//
+// A name is for good. Workers store it in what they keep (the author of a message, the assignee of a ticket), so it is unique
+// here, never changes and is never given to somebody else, also after its member is gone.
+const INVITE = "invite"
+const TOKEN_PREFIX = "idt_"
+const CODE_PREFIX = "idi_"
+const INVITE_DAYS = 7
+const NAME_MAX = 40
+/// How long an account's machine is remembered after it was last here, so that one that comes back is the same machine.
+const MACHINE_DAYS = 90
+/// What workers call the person of the machine they run on, and other words that are nobody's name.
+const RESERVED = ["user", "host", "system", "dispatch", "kanban-dispatch"]
+
+type Machine = {
+  id: String,
+  /// SHA-256 of the token, for one that came with an invite.
+  token: String?,
+  joined_at: String,
+  /// When what its provider said ends, for one that came with an account.
+  expires_at: String?,
+  /// What the provider said last of the account. It is of the account only: a machine of the same person that came with an
+  /// invite never asks the provider again. Only there when true.
+  admin: Bool?,
+  ..
+}
+type Member = {
+  name: String,
+  /// What a provider calls them, for showing.
+  display_name: String?,
+  avatar_url: String?,
+  /// As their invite said.
+  admin: Bool,
+  joined_at: String,
+  /// `<provider>:<subject>` of the account they come with.
+  account: String?,
+  /// Taken off the team here, whatever a provider says. Only there when true.
+  removed: Bool?,
+  machines: Machine[],
+  ..
+}
+type Invite = {
+  id: String,
+  name: String,
+  admin: Bool,
+  /// SHA-256 of the code.
+  code: String,
+  invited_by: String,
+  expires_at: String,
+  ..
+}
+type Team = {
+  /// What the others call the person of this machine. Unset: no team here.
+  host: String?,
+  /// The address the others reach this engine at.
+  url: String?,
+  members: Member[],
+  invites: Invite[],
+  ..
+}
+fn no_team(): Team = { host: None, url: None, members: [], invites: [] }
+
+/// What a provider says about the account behind a token.
+type Account = {
+  /// The account's id at the provider. Never reused there.
+  subject: String,
+  /// A short name of theirs, to make the team's from. The person can change it at the provider; here the first stays.
+  handle: String,
+  display_name: String?,
+  /// `https://` only; anything else is left out.
+  avatar_url: String?,
+  /// The machine or sign-in the token is of, the same across its renewals.
+  machine: String,
+  /// May invite and remove others.
+  admin: Bool?,
+  /// RFC 3339.
+  expires_at: String,
+  ..
+}
+/// What is wrong with it, or nothing. The machine is also part of the ids of the functions it registers here.
+fn wrong_with(a: Account, at: Int): String? {
+  if a.subject.trim() == "" { return Some("an account without an id") }
+  if !a.machine.matches(r"^[A-Za-z0-9-]{1,64}$") { return Some("a machine whose id is not 1 to 64 letters, digits and hyphens") }
+  if !is_after(a.expires_at, at) { return Some("an account that expired, or without a time it does") }
+  return None
+}
+
+fn hash(secret: String): String = secret.sha256().hex()
+/// 244 random bits from the system's generator.
+fn new_secret(prefix: String): String = prefix + uuid().replace("-", "") + uuid().replace("-", "")
+/// Whether this is a whole code of an invite, open or not.
+fn is_code(text: String): Bool = text.matches(r"^idi_[0-9A-Fa-f]{64}$")
+fn same(a: String, b: String): Bool = a.lower() == b.lower()
+/// RFC 3339, with its zone.
+fn time_in(text: String): Int? = if text.matches(r"^\d{4}-\d\d-\d\d[Tt ]\d\d:\d\d:\d\d(\.\d+)?([Zz]|[+-]\d\d:\d\d)$") { text.time() } else { None }
+fn is_after(text: String, at: Int): Bool = time_in(text).map(t => t > at).or(false)
+
+/// A name people can type after an `@`: one word of letters, digits, `.`, `-` and `_`.
+fn clean_name(raw: String): String throws IdentityError {
+  const name = raw.trim().replace_match("^@+", "")
+  if name.char_count() > NAME_MAX || !name.matches(r"^[\p{Alphabetic}\p{N}]([\p{Alphabetic}\p{N}._-]*[\p{Alphabetic}\p{N}])?$") || name.ends_with("\n") {
+    const shown: Json = raw
+    throw Failed { why: "a name is one word of letters, digits, `.`, `-` and `_`, at most ${NAME_MAX} long: ${shown.text()}" }
+  }
+  if RESERVED.any(r => same(name, r)) { throw Failed { why: "${name} is taken; choose another name" } }
+  return name
+}
+
+fn member_named(t: Team, name: String): Member? = t.members.find(m => same(m.name, name))
+fn provider_of(m: Member): String = m.account.filter(a => a.contains(":")).map(a => a.before(":")).or(INVITE)
+fn is_admin(m: Member): Bool = m.admin || m.machines.any(x => x.admin.or(false))
+fn is_out(m: Member): Bool = m.removed.or(false)
+
+/// Names the person of this machine and the address the others reach it at.
+fn set_up(mut t: Team, raw: String, url: String, at: Int) throws IdentityError {
+  const name = clean_name(raw)
+  if member_named(t, name).is_some() { throw Failed { why: "${name} is the name of a member already" } }
+  if t.invites.any(i => same(i.name, name) && is_after(i.expires_at, at)) { throw Failed { why: "${name} is invited to the team already; take that invite back first (identity::member::remove)" } }
+  const host = t.host.or(name)
+  if host != name && !t.members.is_empty() { throw Failed { why: "the members know the person of this machine as ${host}, and a name is for good" } }
+  t.host = Some(name)
+  t.url = Some(url)
+}
+fn person_of(m: Member, x: Machine): Person = {
+  name: m.name, display_name: m.display_name.or(m.name), avatar_url: nullable(m.avatar_url), admin: m.admin || x.admin.or(false), joined_at: m.joined_at,
+  machine: x.id, since: x.joined_at, provider: if x.token.is_some() { INVITE } else { provider_of(m) }, expires_at: nullable(x.expires_at),
+}
+fn by_token(t: Team, token: String): Person? {
+  const wanted = Some(hash(token))
+  for m in t.members {
+    for x in m.machines { if x.token == wanted { return Some(person_of(m, x)) } }
+  }
+  return None
+}
+/// The same person as they are now: None when they, or this machine of theirs, were taken off the team since.
+fn still(t: Team, p: Person): Person? {
+  const m = member_named(t, p.name).filter(m => !is_out(m))?
+  return m.machines.find(x => x.id == p.machine).map(x => person_of(m, x))
+}
+/// Whether an invite `by` made counts. The person of this machine is no member, nor is a worker's name for one.
+fn vouches(t: Team, by: String, name: String, admin: Bool): Bool = member_named(t, by).map(m => !is_out(m) && (is_admin(m) || !admin && same(m.name, name))).or(true)
+/// An invite goes with the right of who made it.
+fn take_back_invites(mut t: Team) {
+  const now_on = t
+  t.invites = t.invites.filter(i => vouches(now_on, i.invited_by, i.name, i.admin))
+}
+fn invite_for(t: Team, code: String, at: Int): Invite? {
+  const wanted = hash(code)
+  return t.invites.find(i => i.code == wanted && is_after(i.expires_at, at))
+}
+
+type Made = { invite: Invite, code: String }
+/// Invites `name`, or another machine of a member who has that name. The code is stored nowhere.
+fn add_invite(mut t: Team, raw: String, admin: Bool, by: String, at: Int): Made throws IdentityError {
+  const host = t.host ?> { Some(h) => h, None => throw Failed { why: "this engine has no team yet; name yourself and its address first (identity::team::setup)" } }
+  const name = clean_name(raw)
+  if same(name, host) { throw Failed { why: "${name} is the person of the machine the team is on" } }
+  if !vouches(t, by, name, admin) { throw Failed { why: "${by} is not an admin of the team, or not on it any more" } }
+  // An invite's token never asks the provider again, so it would outlast the account it came from.
+  const own = member_named(t, by).filter(m => same(m.name, name))
+  if own.map(m => m.account.is_some() && !m.machines.any(x => x.token.is_some())).or(false) {
+    throw Failed { why: "${name} is here with an account: on the other machine, sign in with it and join with the team's address" }
+  }
+  const code = new_secret(CODE_PREFIX)
+  // The name as it is written already.
+  const invite = Invite { id: uuid(), name: member_named(t, name).map(m => m.name).or(name), admin, code: hash(code), invited_by: by, expires_at: (at + INVITE_DAYS.days()).iso() }
+  t.invites = t.invites.filter(i => is_after(i.expires_at, at))
+  t.invites.push(invite)
+  return { invite, code }
+}
+
+type Entry = { token: String, person: Person }
+/// Exchanges an invite for a token. It works once.
+fn use_invite(mut t: Team, code: String, at: Int): Entry throws IdentityError {
+  const invite = invite_for(t, code, at) ?> { Some(i) => i, None => throw InviteRefused { why: "this invite was used, taken back or is older than a week; ask for a new one" } }
+  t.invites = t.invites.filter(i => i.id != invite.id)
+  const token = new_secret(TOKEN_PREFIX)
+  const machine = Machine { id: uuid(), token: Some(hash(token)), joined_at: at.iso(), expires_at: None, admin: None }
+  let m = member_named(t, invite.name).or(new_member(invite.name, at))
+  // One who comes back is what the new invite says.
+  if m.machines.is_empty() {
+    m.joined_at = at.iso()
+    m.admin = invite.admin
+  }
+  m.admin = m.admin || invite.admin
+  m.removed = None
+  m.machines.push(machine)
+  put_member(mut t, m)
+  take_back_invites(mut t)
+  return { token, person: person_of(m, machine) }
+}
+fn new_member(name: String, at: Int): Member = { name, display_name: None, avatar_url: None, admin: false, joined_at: at.iso(), account: None, removed: None, machines: [] }
+fn put_member(mut t: Team, m: Member) {
+  if member_named(t, m.name).is_some() { t.members = t.members.map(o => if same(o.name, m.name) { m } else { o }) } else { t.members.push(m) }
+}
+/// The first of `handle`, `handle-2`, … that is nobody's.
+fn free_name(t: Team, handle: String): String {
+  const safe = handle.trim().replace_match(r"[^\p{Alphabetic}\p{N}._-]", "-").chars().take(NAME_MAX - 5).join("").replace_match(r"^[._-]+|[._-]+$", "")
+  const word = if safe == "" { "member" } else { safe }
+  let name = word
+  let n = 2
+  while is_taken(t, name) {
+    name = "${word}-${n}"
+    n += 1
+  }
+  return name
+}
+fn is_taken(t: Team, name: String): Bool {
+  const fine = clean_name(name) ?> { Ok(_) => true, Err(_) => false }
+  return !fine || t.host.map(h => same(h, name)).or(false) || member_named(t, name).is_some() || t.invites.any(i => same(i.name, name))
+}
+/// Takes in who comes with an account `provider` vouches for: the member they are already, or a new one. None for one who was
+/// removed here.
+fn admit(mut t: Team, provider: String, a: Account, at: Int): Person? {
+  const id = "${provider}:${a.subject}"
+  let m = t.members.find(m => m.account == Some(id)).or(new_member(free_name(t, a.handle), at))
+  if is_out(m) { return None }
+  m.account = Some(id)
+  m.display_name = a.display_name.map(n => n.trim()).filter(n => n != "")
+  m.avatar_url = a.avatar_url.filter(u => u.starts_with("https://"))
+  const known = m.machines.filter(x => x.id == a.machine || is_remembered(x, at))
+  const fresh = if known.any(x => x.id == a.machine) { [] } else { [Machine { id: a.machine, token: None, joined_at: at.iso(), expires_at: None, admin: None }] }
+  const admin = a.admin.or(false)
+  m.machines = known.concat(fresh).map(x => Machine { ..x, expires_at: if x.id == a.machine { Some(a.expires_at) } else { x.expires_at }, admin: if x.token == None && admin { Some(true) } else { None } })
+  put_member(mut t, m)
+  take_back_invites(mut t)
+  return m.machines.find(x => x.id == a.machine).map(x => person_of(m, x))
+}
+fn is_remembered(x: Machine, at: Int): Bool = x.expires_at ?> { Some(e) => time_in(e).map(e => e + MACHINE_DAYS.days() > at).or(false), None => true }
+/// Takes a member off the team, with the invites they made, or an invite back. What they wrote stays, and so does their name.
+/// Gives whose it was.
+fn take_off(mut t: Team, raw: String): String throws IdentityError {
+  const who = raw.trim()
+  const invited = t.invites.find(i => i.id == who || same(i.name, who)).map(i => i.name)
+  const member = t.members.find(m => same(m.name, who) && !is_out(m))
+  const name = member.map(m => m.name) ?> { Some(n) => n, None => invited ?> { Some(n) => n, None => throw Failed { why: "nobody on the team is called ${who}" } } }
+  t.invites = t.invites.filter(i => i.id != who && !same(i.name, who))
+  member ?> { Some(m) => put_member(mut t, { ..m, machines: [], admin: false, removed: Some(true) }), None => {} }
+  take_back_invites(mut t)
+  return name
+}
+/// A machine leaves on its own.
+fn machine_leaves(mut t: Team, id: String) { t.members = t.members.map(m => Member { ..m, machines: m.machines.filter(x => x.id != id) }) }
+
+fn roster(t: Team, at: Int): Roster = {
+  team: t.host.is_some(), host: nullable(t.host), url: nullable(t.url), members: t.members.map(m => listed(m)),
+  invites: t.invites.filter(i => is_after(i.expires_at, at)).map(i => OpenInvite { id: i.id, name: i.name, admin: i.admin, invited_by: i.invited_by, expires_at: i.expires_at }),
+}
+fn listed(m: Member): RosterMember = {
+  name: m.name, display_name: m.display_name.or(m.name), avatar_url: nullable(m.avatar_url), admin: is_admin(m),
+  // An account's machine comes and goes; the person stays until removed.
+  active: !is_out(m) && (m.account.is_some() || !m.machines.is_empty()),
+  provider: provider_of(m), joined_at: m.joined_at,
+  machines: m.machines.map(x => RosterMachine { id: x.id, since: x.joined_at, expires_at: nullable(x.expires_at) }),
+}

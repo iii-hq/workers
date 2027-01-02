@@ -1,0 +1,97 @@
+// The models: what `GET /models` lists for reading aloud, and those that write, which that list does not have.
+
+enum Modality { Stt "stt", Tts "tts" }
+type Speech = {
+  modality: Modality,
+  languages: String[]?,
+  /// Whether `transcribe_live` writes with it.
+  streaming: Bool,
+  /// `better` or `faster`, each on one model of a generation.
+  trait: String?,
+}
+type Model = { id: String, provider: String, display_name: String, context_window: Int, max_output_tokens: Int, speech: Speech }
+type Named = { id: String, name: String }
+
+/// They write 90 languages and more, and find out which one it is. ElevenLabs answers the two `scribe_v1` ids with `scribe_v3`;
+/// they stay for the settings that name them.
+fn writers(): Named[] = [
+  { id: "scribe_v3", name: "Scribe v3" },
+  { id: "scribe_v2", name: "Scribe v2" },
+  { id: "scribe_v1", name: "Scribe v1 (answered by v3)" },
+  { id: "scribe_v1_experimental", name: "Scribe v1 experimental (answered by v3)" },
+]
+/// For before the first list, and for a key that may not list them. Their models page offers the two of Eleven v4 through Text
+/// to Dialogue; they answer Text to Speech too (measured on 2026-12-25).
+fn readers(): Named[] = [
+  { id: "eleven_multilingual_v2", name: "Eleven Multilingual v2" },
+  { id: "eleven_flash_v2_5", name: "Eleven Flash v2.5" },
+  { id: "eleven_v3", name: "Eleven v3" },
+  { id: "eleven_v4", name: "Eleven v4" },
+  { id: "eleven_v4_turbo", name: "Eleven v4 Turbo" },
+]
+/// From their models page: for each generation, the one for quality and the one for speed.
+fn trait_of(id: String): String? = id ?> {
+  "eleven_multilingual_v2" | "eleven_v4" => Some("better")
+  "eleven_flash_v2_5" | "eleven_v4_turbo" => Some("faster")
+  _ => None
+}
+fn model(m: Named, modality: Modality, languages: String[] = []): Model = {
+  id: m.id,
+  provider: PROVIDER,
+  display_name: m.name,
+  context_window: 0,
+  max_output_tokens: 0,
+  speech: { modality, languages: if languages.is_empty() { None } else { Some(languages) }, streaming: modality == Stt && live_model(m.id) != None, trait: trait_of(m.id) },
+}
+fn writing_models(): Model[] = writers().map(m => model(m, Stt))
+fn known_models(): Model[] = writing_models().concat(readers().map(m => model(m, Tts)))
+
+type Row = { model_id: String, name: String?, can_do_text_to_speech: Bool?, languages: { language_id: String, .. }[]?, .. }
+/// The rows that read aloud, each with the languages it speaks.
+fn models_of(list: Json, key: String): Model[] throws Refusal {
+  const rows = list.read<Row[]>() ?> { Some(r) => r, None => throw bad("bad_response", "models list: ${said(list.misread<Row[]>().or(""), key)}") }
+  return rows.filter(r => r.can_do_text_to_speech.or(false)).map(r => model({ id: r.model_id, name: r.name.or(r.model_id) }, Tts, r.languages.or([]).map(l => l.language_id))).sorted_by(m => m.id)
+}
+/// A new key has no permission for the list, and can still speak and write: it gets the models that are known here.
+fn models_from(status: Int, body: String, key: String): Model[] throws Refusal {
+  if reason(status, body) == Permission { return known_models() }
+  if status < 200 || status >= 300 { throw upstream(status, body, key) }
+  const list = json_of(body) ?> { Some(j) => j, None => throw bad("bad_response", "models list: it is no JSON") }
+  return writing_models().concat(models_of(list, key)?)
+}
+fn reconcile(models: Model[]) throws Refusal {
+  call("router::models::reconcile", { provider: PROVIDER, models, token: token() }) with { timeout: ROUTER_PATIENCE }
+}
+
+/// Refresh the ElevenLabs catalog slice from GET /v1/models (text-to-speech models with their languages) plus the Scribe speech-to-text models, through router::models::reconcile.
+export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
+  const r = resolve()?
+  // Somebody took the key away, and its models go with it.
+  const key = key_of(r) ?> { Some(k) => k, None => { reconcile([]); return { ok: true, count: 0 } } }
+  const g = fetch(get({ base: base_of(r), key }, "/models")?, MOST_LIST, MOST_LIST, LIST_PATIENCE) ?> { Ok(g) => g, Err(e) => throw bad("upstream", "models fetch failed: ${e.message}") }
+  g.broke ?> { Some(why) => throw bad("bad_response", "models list: ${why}"), None => {} }
+  if !g.whole { throw bad("bad_response", "models list: the answer is too large") }
+  const models = models_from(g.head.status, lossy(g.body), key)?
+  reconcile(models)
+  return { ok: true, count: models.len() }
+}
+/// Nobody waits for this one. The Rust worker sets no limit.
+const LIST_PATIENCE = 60000
+
+test "the list keeps what reads aloud, with its languages" {
+  const rows: Json = [
+    { model_id: "eleven_v3", name: "Eleven v3", can_do_text_to_speech: true, languages: [{ language_id: "en", name: "English" }, { language_id: "pt" }] },
+    { model_id: "eleven_english_sts_v2", can_do_text_to_speech: false },
+    { model_id: "eleven_flash_v2_5", can_do_text_to_speech: true },
+  ]
+  const found = models_from(200, rows.text(), "k")?.filter(m => m.speech.modality == Tts)
+  expect found.map(m => m.id) == ["eleven_flash_v2_5", "eleven_v3"]
+  expect found[1].speech.languages == Some(["en", "pt"])
+  expect found[0].speech.trait == Some("faster") && found[0].display_name == "eleven_flash_v2_5"
+  expect models_from(401, "{\"detail\":{\"status\":\"missing_permissions\"}}", "k")? == known_models()
+  expect models_from(200, "[{\"model_id\":7}]", "k") throws Failed
+}
+test "the models that write do it live too" {
+  expect writing_models().all(m => m.speech.streaming)
+  expect !known_models().any(m => m.speech.modality == Tts && m.speech.streaming)
+}

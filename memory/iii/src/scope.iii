@@ -1,0 +1,260 @@
+// Which bank a turn, its reading and its agent's calls use. One answer for all three: what the turn names, then the session,
+// then the turn or session above it, then the folder of its work, and then the default one. A bank that a folder chose reads
+// the default one under it, and that of the session's agent. An invalid name, a deleted bank or a session above that is gone
+// means no memory, and never another bank.
+
+const MAX_PARENTS = 8
+/// `derived`: a folder or the default chose the bank, and nobody named it. `agent`: the session's own profile, whose bank is
+/// read under this one.
+type Scope = { bank: String, derived: Bool, agent: String? }
+fn named_scope(bank: String): Scope = { bank, derived: false, agent: None }
+fn agent_bank(profile: String): String = "agent-${profile}"
+/// The user's own rules and what is known of them follow into every folder. A bank that somebody named is read alone.
+fn layer_of(s: Scope, default_bank: String): String? = if s.derived && s.bank != default_bank { Some(default_bank) } else { None }
+fn layers_of(s: Scope, default_bank: String): String[] = [layer_of(s, default_bank), s.agent.map(a => agent_bank(a))].compact()
+/// Of the default bank only what is about the user is read under another: it also holds what each folder saved there before
+/// folders had banks.
+fn in_layer(m: Memory): Bool = m.entities.contains("user")
+fn layer_keeps(layer: String, default_bank: String, m: Memory): Bool = layer != default_bank || in_layer(m)
+fn into_layer(entities: String[]): String[] = if entities.contains("user") { entities } else { entities.concat(["user"]) }
+
+fn text_field(v: Json?, key: String): String? = v.then(m => m.get(key)).then(x => x.string()).filter(s => s != "")
+fn bank_field(metadata: Json?): String? = text_field(metadata, "memory_bank")
+/// The profile of a session, as the harness keeps it or as its id alone. The general ones are nobody's role.
+fn profile_field(metadata: Json): String? {
+  const p = metadata.get("agent_profile")?
+  return p.get("id").or(p).string().filter(id => id != "" && !["default", "iii-minimal", "iii"].contains(id))
+}
+
+/// The bank of a folder: the name of its repository, so that every worktree has the same one, or its own, and six digits of
+/// its real path, so that two folders with one name never share. None when there is no such folder.
+fn root_bank(root: String): String? {
+  const real = at_path(root).real() ?> { Ok(f) => f.path, Err(_) => { return None } }
+  const common = common_git(real)
+  const hashed = common ?> { Some(c) => at_path(c).real() ?> { Ok(f) => f.path, Err(_) => { return None } }, None => real }
+  return Some(bank_of_path(hashed))
+}
+fn bank_of_path(hashed: String): String {
+  const own = last_name(hashed)
+  const name = if own == ".git" { last_name(above(hashed).or("/")) } else { own }
+  const slug = name.replace_match(r"\.git$", m => "").lower().replace_match("[^a-z0-9_]", m => "-").replace_match("-+", m => "-").replace_match("^[-_]+|[-_]+$", m => "").chars().take(57).join("").replace_match("[-_]+$", m => "")
+  return "${if slug == "" { "dir" } else { slug }}-${fnv64(hashed).slice(10, 16)}"
+}
+fn at_path(path: String): File = Disk.at(path.replace_match("^/+", m => ""))
+fn last_name(path: String): String = path.split("/").last().or("")
+fn above(path: String): String? = if path == "/" || path == "" { None } else { Some(path.slice(0, max(path.last_index_of("/").or(0), 1))) }
+fn joined(base: String, other: String): String = if other.starts_with("/") { other } else { "${base}/${other}" }
+/// As git finds it: the nearest folder above with a `.git` that has a `HEAD`, and the one that a worktree shares.
+fn common_git(from: String): String? {
+  let top = Some(from)
+  while top.is_some() {
+    const dir = top.or("/")
+    const git = git_dir(dir).filter(g => at_path("${g}/HEAD").exists())
+    if git.is_some() {
+      const own = git.or("")
+      const shared = at_path("${own}/commondir").read_text() ?> { Ok(s) => s.trim(), Err(_) => "" }
+      return Some(if shared == "" { own } else { joined(own, shared) })
+    }
+    top = above(dir)
+  }
+  return None
+}
+fn git_dir(dir: String): String? {
+  const dot = joined(dir, ".git")
+  if is_folder(at_path(dot)) { return Some(dot) }
+  const first = at_path(dot).read_text() ?> { Ok(s) => s.lines().first().or(""), Err(_) => "" }
+  return if first.starts_with("gitdir:") { Some(joined(dir, first.after("gitdir:").trim())) } else { None }
+}
+/// By the name alone, so one that somebody called `notes-c0ffee` counts too.
+fn directory_shaped(bank: String): Bool = bank.matches("^.+-[0-9a-f]{6}$")
+
+/// The bank that each turn was given (None: no memory), so that its reading and the calls of its agent use the same one.
+type TurnBank = { scope: Scope?, used: Int }
+resource TurnBanks = memory<TurnBank>() aside
+const TURN_BANKS_CAP = 4096
+fn remember_turn(turn_id: String, scope: Scope?) {
+  if turn_id == "" { return }
+  if TurnBanks.len() >= TURN_BANKS_CAP && TurnBanks.get(turn_id).is_none() {
+    const oldest = TurnBanks.keys().sorted_by(k => TurnBanks.get(k).map(t => t.used).or(0)).first()
+    oldest ?> { Some(k) => { TurnBanks.delete(k) }, None => {} }
+  }
+  TurnBanks.set(turn_id, { scope, used: now() })
+}
+/// A step after the first keeps the bank of its turn: a session that is switched in between is read with the next one.
+fn pinned_turn_bank(turn_id: String?, step: Int): TurnBank? = if step > 0 { turn_id.then(t => TurnBanks.get(t)) } else { None }
+
+enum Unheard { Unheard { why: String } says "${why}" }
+type SessionRecord = { meta: Json }
+/// None: there is no such session.
+fn session_meta(session_id: String, timeout: Int = 5000): SessionRecord? throws Unheard {
+  const reply = call("session::get", { session_id }) with { timeout } ?> { Ok(v) => v, Err(e) => throw Unheard { why: "session::get ${session_id}: ${words_of(e.code, e.message)}" } }
+  return if reply == null { None } else { Some({ meta: reply.get("meta").or(null) }) }
+}
+
+/// A failed question is an error and no answer. None: this session has no memory.
+fn resolve_scope(session_id: String, metadata: Json?): Scope? throws Unheard {
+  const default_bank = settings().default_bank
+  const walked = bank_field(metadata) ?> { Some(b) => Some(named_scope(b)), None => walk_sessions(session_id, metadata, default_bank) }
+  const s = walked ?> { Some(x) => x, None => { return None } }
+  validate_name(s.bank) ?> { Ok(_) => {}, Err(_) => { log.warn("invalid memory_bank; no memory for this session", { session_id, bank: s.bank }); return None } }
+  // The default one is there with its first use, deleted or not.
+  if s.bank != default_bank && is_deleted(s.bank) { return None }
+  const agent = s.agent.filter(id => s.derived && can_be_read(agent_bank(id)))
+  return Some(Scope { ..s, agent })
+}
+fn can_be_read(bank: String): Bool = (validate_name(bank) ?> { Ok(_) => true, Err(_) => false }) && !is_deleted(bank)
+fn walk_sessions(session_id: String, metadata: Json?, default_bank: String): Scope? throws Unheard {
+  let id = session_id
+  let agent: String? = None
+  for depth in 0..MAX_PARENTS + 1 {
+    const found = session_meta(id)
+    const record = found ?> { Some(r) => r, None => { return None } }
+    const meta = record.meta.get("metadata").or(null)
+    if depth == 0 {
+      agent = profile_field(meta)
+      remember_session(id, record.meta)
+    }
+    bank_field(Some(meta)) ?> { Some(b) => { return Some({ bank: b, derived: false, agent }) }, None => {} }
+    const above_turn = text_field(Some(meta), "parent_turn_id").then(t => TurnBanks.get(t))
+    above_turn ?> { Some(t) => { return t.scope.map(s => Scope { ..s, agent }) }, None => {} }
+    text_field(Some(meta), "parent_session_id") ?> {
+      Some(p) => { id = p }
+      None => {
+        const root = text_field(metadata.then(m => m.get("fs_scope")), "root").then(r => root_bank(r))
+        return Some({ bank: root.or(default_bank), derived: true, agent })
+      }
+    }
+  }
+  return None
+}
+
+/// The bank that the hook wrote on the entries of this turn, which stays when this worker starts again.
+fn stamped_bank(reply: Json, turn_id: String): Scope? {
+  const origins = reply.get("messages").or(null).items().reverse().map(i => i.get("origin")).compact().filter(o => text_field(Some(o), "turn_id") == Some(turn_id))
+  const origin = origins.find(o => bank_field(Some(o)).is_some())?
+  const bank = bank_field(Some(origin))?
+  // Another hook can write this field too.
+  if validate_name(bank) ?> { Ok(_) => false, Err(_) => true } { return None }
+  const agent = text_field(Some(origin), "memory_agent").filter(a => a.starts_with("agent-") && a.len() > 6).map(a => a.slice(6, a.len()))
+  return Some({ bank, derived: origin.get("memory_derived") == Some(true) || agent.is_some() || text_field(Some(origin), "memory_layer").is_some(), agent })
+}
+/// The newest page of a session, None when session-manager can not say.
+fn messages_tail(session_id: String): Json? {
+  if !bounded(session_id) { return None }
+  const reply = call("session::messages-tail", { session_id, limit: 10, include_custom: false, include_image_data: false }) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => { return None } }
+  return check_page(reply) ?> { Ok(_) => Some(reply), Err(_) => None }
+}
+
+/// What the harness writes into the baggage of each step of a turn. The language does not give the baggage of a call: this
+/// stands in its place, only a test fills it, and `start` refuses to run without it.
+resource Baggage = memory<String>() aside
+fn baggage(key: String): String? = Baggage.get(key).filter(v => v != "")
+type Calling = { session_id: String?, turn_id: String? }
+fn calling(): Calling = { session_id: baggage("iii.session.id"), turn_id: baggage("iii.message.id") }
+
+fn not_from_a_turn(what: String): MemoryError = Forbidden { why: "${what} is not allowed from inside an agent turn; it is a console, REST or CLI action" }
+/// What belongs to people. The mark is not attested: a call that leaves the turn without it, as from a shell, is a person's.
+fn human_only(id: String) throws MemoryError { if calling().session_id.is_some() { throw not_from_a_turn("calling `${id}`") } }
+
+fn request_bank(explicit: String?): String throws MemoryError {
+  const s = request_scope(explicit)
+  return s.bank
+}
+/// What a call acts on: the bank that it names, else the one of its turn, and outside of a turn the default one.
+fn request_scope(explicit: String?): Scope throws MemoryError {
+  explicit ?> { Some(b) => { return named_scope(b) }, None => {} }
+  const from = calling()
+  const default_bank = settings().default_bank
+  const session_id = from.session_id ?> { Some(s) => s, None => { return named_scope(default_bank) } }
+  const recorded = from.turn_id.then(t => bank_of_turn(session_id, t))
+  const scope = recorded ?> {
+    // Deleted since: no memory, and it does not come back.
+    Some(t) => t.scope.filter(s => s.bank == default_bank || !is_deleted(s.bank))
+    None => resolve_scope(session_id, None) ?> { Ok(s) => s, Err(e) => throw SiblingUnavailable { why: e.message } }
+  }
+  return scope ?> { Some(s) => s, None => throw InvalidInput { why: "no memory bank applies to this session (its memory_bank is invalid or was deleted); pass `bank` to name one" } }
+}
+fn bank_of_turn(session_id: String, turn_id: String): TurnBank? {
+  const held = TurnBanks.get(turn_id)
+  if held.is_some() { return held }
+  const stamped = messages_tail(session_id).then(r => stamped_bank(r, turn_id))?
+  remember_turn(turn_id, Some(stamped))
+  return TurnBanks.get(turn_id)
+}
+type WriteBank = { bank: String, layered: Bool }
+/// From inside a turn only the turn's own bank: what is written elsewhere is read in other places. `layers`: also a bank that
+/// is read under it, for a delete, which only makes less.
+fn write_bank(explicit: String?, layers: Bool): WriteBank throws MemoryError {
+  const session_id = calling().session_id ?> { Some(s) => s, None => { return { bank: request_bank(explicit), layered: false } } }
+  const own = own_bank(session_id, "write memory", "writes only to its own")
+  const bank = explicit.or(own.bank)
+  if bank == own.bank { return { bank, layered: false } }
+  if layers && layers_of(own, settings().default_bank).contains(bank) { return { bank, layered: true } }
+  throw not_from_a_turn("writing to bank `${bank}` (this turn's bank is `${own.bank}`)")
+}
+fn own_bank(session_id: String, does: String, only: String): Scope throws MemoryError {
+  const capture = capture_of(session_id) ?> { Ok(c) => c, Err(e) => throw SiblingUnavailable { why: e.message } }
+  if capture == Scripted || capture == Automation {
+    throw Forbidden { why: "this session is not a user's session or its sub-agent (an automation or test run, or one session-manager does not know); it does not ${does}" }
+  }
+  return request_scope(None) ?> {
+    Ok(s) => s
+    Err(InvalidInput { why }) => throw Forbidden { why: "this session has no memory bank (its memory_bank is invalid or was deleted), and a turn ${only}" }
+    Err(e) => throw e
+  }
+}
+
+/// What a session is to memory.
+enum Capture {
+  /// The user's own: read after each turn.
+  Captured
+  /// The same, and its agent is asked to save what its messages do not say.
+  Noted
+  /// At work for the user and not read: a session under another, or with the reading turned off.
+  Save
+  /// A run by a program, or one that nobody knows: nothing is kept of it.
+  Scripted
+  /// A workflow, a board or a watcher: as above, and it recalls nothing.
+  Automation
+}
+/// The user's own sessions, and those from before there were kinds.
+fn extracts(kind: String?): Bool = kind.or("user") == "user"
+resource SessionCapture = memory<Capture>() aside
+/// A copy of a session keeps its metadata, the one above it too, and its turns have none above them.
+fn capture_in(meta: Json): Capture {
+  const kind = text_field(Some(meta), "kind")
+  if kind == Some("automation") { return Automation }
+  if !extracts(meta.get("kind").then(k => k.string())) { return Scripted }
+  const copied = meta.get("forked_from").then(f => f.string()).is_some()
+  return if copied || text_field(meta.get("metadata"), "parent_session_id").is_none() { Captured } else { Save }
+}
+fn remember_session(session_id: String, meta: Json): Capture {
+  if SessionCapture.len() >= TURN_BANKS_CAP { for k in SessionCapture.keys() { SessionCapture.delete(k) } }
+  SessionCapture.set(session_id, capture_in(meta))
+  return capture_in(meta)
+}
+fn capture_of(session_id: String): Capture throws Unheard {
+  SessionCapture.get(session_id) ?> { Some(c) => { return c }, None => {} }
+  const found = session_meta(session_id)
+  // One that is not there yet is not noted.
+  return found ?> { Some(r) => remember_session(session_id, r.meta), None => Scripted }
+}
+
+test "the bank of a folder" {
+  const a = bank_of_path("/w/My App/.git")
+  expect a == "my-app-${fnv64("/w/My App/.git").slice(10, 16)}" && directory_shaped(a) && !directory_shaped("notes")
+  expect bank_of_path("/srv/tool.git").starts_with("tool-") && bank_of_path("/").starts_with("dir-") && bank_of_path("/w/_ü_").starts_with("dir-")
+  expect above("/a/b") == Some("/a") && above("/a") == Some("/") && above("/") == None && joined("/a", "../b") == "/a/../b"
+  expect root_bank("/w/nothing") == None
+}
+test "the stamp of a turn" {
+  const reply: Json = { messages: [{ origin: { turn_id: "t", memory_bank: "app", memory_agent: "agent-dev" } }, { origin: { turn_id: "t" } }, { origin: { turn_id: "u", memory_bank: "x" } }] }
+  expect stamped_bank(reply, "t") == Some({ bank: "app", derived: true, agent: Some("dev") })
+  expect stamped_bank(reply, "u") == Some({ bank: "x", derived: false, agent: None }) && stamped_bank(reply, "v") == None
+  expect layers_of({ bank: "app", derived: true, agent: Some("dev") }, "main") == ["main", "agent-dev"]
+}
+test "what is for people" {
+  human_only("memory::pin")
+  Baggage.set("iii.session.id", "s-1")
+  expect human_only("memory::pin") throws Forbidden
+}

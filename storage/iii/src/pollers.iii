@@ -1,0 +1,209 @@
+// The queues in which the providers say what happened to objects: SQS, Google Pub/Sub and Cloudflare Queues.
+
+enum Source {
+  Sqs { url: String, region: String }
+  Pubsub { subscription: String }
+  CfQueue { account: String, queue: String, token: String }
+}
+/// One queue and the buckets that it tells about. `mark`: everything it was made from, so the same one goes on as it is.
+type Poller = { mark: String, source: Source, names: Names }
+/// The run that reads each queue now. An older one ends as soon as it sees another.
+resource Polling = memory<String>() aside
+/// How long the targets of one event have.
+const DISPATCH = 60000
+
+fn queue_mark(source: Source, names: Names): String {
+  const buckets = names.entries().map(n => "${n.key}=${n.value}").join(",")
+  return source ?> {
+    Sqs { url, region } => "sqs|${url}|${region}|${buckets}"
+    Pubsub { subscription } => "pubsub|${subscription}|${buckets}"
+    CfQueue { account, queue, token } => "cf|${"${account}\n${queue}\n${token}".sha256().hex()}|${buckets}"
+  }
+}
+fn source_in(e: Entry, m: Material): Source? {
+  const n = e.notifications?
+  return e.provider ?> {
+    "s3" => Some(Sqs { url: n.sqs_queue_url?, region: e.region.or("") })
+    "gcs" => Some(Pubsub { subscription: n.pubsub_subscription? })
+    "r2" => Some(CfQueue { account: m.get("account_id")?, queue: n.queue_id?, token: m.get("notifications.api_token")? })
+    _ => None
+  }
+}
+type Wiring = { name: String, entry: Entry, material: Material }
+/// Buckets with the same queue share one poller.
+fn pollers_for(all: Wiring[]): Poller[] {
+  let found: Map<String, Poller> = map()
+  for w in all.sorted_by(w => w.name) {
+    const source = source_in(w.entry, w.material) ?> { Some(s) => s, None => continue }
+    const id = source ?> { Sqs { url, region: _ } => "sqs ${url}", other => queue_mark(other, map()) }
+    const same = found.get(id)
+    let names = same.map(p => p.names).or(map())
+    names.set(underlying(w.entry, w.name), w.name)
+    const from = same.map(p => p.source).or(source)
+    found.set(id, { mark: queue_mark(from, names), source: from, names })
+  }
+  return found.values()
+}
+/// Why it can not run, if so.
+fn poller_fault(p: Poller): String? = p.source ?> {
+  Sqs { url: _, region: _ } => None
+  Pubsub { subscription } => google_ready(subscription) ?> { Ok(_) => None, Err(Trouble { fault }) => Some("Pub/Sub auth for `${subscription}`: ${fault ?> { AuthFailed { message } => message, f => said(f) }}") }
+  CfQueue { account, queue, token } => cf_fault(account, queue, token).map(why => "Cloudflare queue auth for `${queue}`: ${why.replace(token, "***")}")
+}
+fn google_ready(subscription: String): Unit throws BackendError {
+  const l = ambient_login()
+  l ?> { Service { email: _, key, token_uri: _ } => { rs256(key, "") }, _ => {} }
+  subscription_path(subscription)
+}
+fn run_poller(p: Poller) {
+  const run = uuid()
+  Polling.set(p.mark, run)
+  while Polling.get(p.mark) == Some(run) {
+    const pause = p.source ?> {
+      Sqs { url, region } => if poll_sqs(url, region, p.names) { 0 } else { 500 }
+      Pubsub { subscription } => poll_pubsub(subscription, p.names)
+      CfQueue { account, queue, token } => if poll_cf(account, queue, token, p.names) { 0 } else { 2000 }
+    }
+    if pause > 0 { sleep(pause) }
+  }
+}
+enum Heard { Events { all: ObjectEvent[] }, Nothing, Broken { why: String } }
+fn one_heard(e: ObjectEvent): Heard = Events { all: [e] }
+
+// SQS
+
+fn sqs_call(operation: String, region: String, input: Json, within: Int): Json throws BackendError {
+  const at = said_by(env("AWS_ENDPOINT_URL_SQS")).else_try(() => said_by(env("AWS_ENDPOINT_URL"))).or("https://sqs.${region}.amazonaws.com${if region.starts_with("cn-") { ".cn" } else { "" }}/")
+  const url = url_of(at) ?> { Some(u) => u, None => throw provider_fault(None, "the region `${region}` gives no address of SQS") }
+  const keys = ambient_keys() ?> { Some(k) => k, None => throw provider_fault(None, KEYLESS) }
+  const body = input.text().bytes()
+  const headers = signed_headers({ keys, region, service: "sqs" }, "POST", authority(url), url.path, [], [{ name: "content-type", value: "application/x-amz-json-1.0" }, { name: "x-amz-target", value: "AmazonSQS.${operation}" }], body, now())
+  const a = ask({ method: "POST", url, headers, body }, within) ?> { Ok(a) => a, Err(e) => throw provider_fault(None, net_words(e.code, e.message, authority(url))) }
+  const said_back = a.body.text().or("")
+  if !is_good(a.head) { throw provider_fault(None, "HTTP ${a.head.status} ${said_back.take(300)}".trim()) }
+  return said_back.json().or({})
+}
+/// Whether there was anything.
+fn poll_sqs(url: String, region: String, names: Names): Bool {
+  const answer = sqs_call("ReceiveMessage", region, { QueueUrl: url, MaxNumberOfMessages: 10, WaitTimeSeconds: 20 }, 40000) ?> {
+    Ok(j) => j
+    Err(e) => { log.warn("sqs receive failed; skipping iteration", { error: e.message }); return false }
+  }
+  const messages = items_in(answer, "Messages")
+  for m in messages {
+    sqs_events(text_in(m, "Body"), names) ?> {
+      Events { all } => { if all_taken(all) { drop_message(url, region, text_in(m, "ReceiptHandle")) } }
+      Nothing => { drop_message(url, region, text_in(m, "ReceiptHandle")) }
+      // It comes again, until the queue puts it aside itself.
+      Broken { why } => log.warn("sqs message skipped", { error: why })
+    }
+  }
+  return messages.len() > 0
+}
+fn sqs_events(body: String, names: Names): Heard {
+  const j = body.json() ?> { Some(j) => j, None => { return Broken { why: "the body is no JSON" } } }
+  return events_of_s3(j, names) ?> { Ok(all) => Events { all }, Err(Skipped { what: _ }) => Nothing, Err(e) => Broken { why: e.message } }
+}
+fn all_taken(all: ObjectEvent[]): Bool {
+  let taken = true
+  for e in all { if !dispatch(e, Some(DISPATCH)) { taken = false } }
+  return taken
+}
+fn drop_message(url: String, region: String, receipt: String) {
+  if receipt == "" { return }
+  sqs_call("DeleteMessage", region, { QueueUrl: url, ReceiptHandle: receipt }, 30000) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("sqs delete_message failed; message will redeliver", { error: e.message, queue_url: url, receipt_handle: receipt })
+  }
+}
+
+// Cloudflare Queues
+
+fn cf_call(account: String, queue: String, token: String, operation: String, input: Json, within: Int): { status: Int, text: String } throws BackendError {
+  const url = url_of("https://api.cloudflare.com/client/v4/accounts/${account}/queues/${queue}/messages/${operation}") ?> { Some(u) => u, None => throw provider_fault(None, "the account or the queue gives no address") }
+  const a = ask({ method: "POST", url, headers: [{ name: "authorization", value: "Bearer ${token}" }, { name: "content-type", value: "application/json" }], body: input.text().bytes() }, within) ?> { Ok(a) => a, Err(e) => throw provider_fault(None, net_words(e.code, e.message, authority(url))) }
+  return { status: a.head.status, text: a.body.text().or("") }
+}
+/// A token that may not read the queue is told at once, and not by events that never come.
+fn cf_fault(account: String, queue: String, token: String): String? {
+  const a = cf_call(account, queue, token, "pull", { batch_size: 1, visibility_timeout_ms: 1000 }, 10000) ?> { Ok(a) => a, Err(e) => { return Some(cf_body("probe: ${e.message}")) } }
+  if a.status >= 200 && a.status < 300 { return None }
+  return Some(cf_body(if a.status == 401 || a.status == 403 { "HTTP ${a.status}: token missing queue:consume scope? body: ${a.text.take(256)}" } else { "HTTP ${a.status} from cf queues probe; body: ${a.text.take(256)}" }))
+}
+fn cf_body(message: String): String {
+  const j: Json = { code: "CF_QUEUE_AUTH_FAILED", message }
+  return j.text()
+}
+fn poll_cf(account: String, queue: String, token: String, names: Names): Bool {
+  const a = cf_call(account, queue, token, "pull", { batch_size: 20, visibility_timeout_ms: 60000 }, 30000) ?> { Ok(a) => a, Err(e) => { log.warn("cf-queue pull failed", { error: e.message }); return false } }
+  if a.status < 200 || a.status >= 300 { log.warn("cf-queue pull non-success", { status: a.status }); return false }
+  const messages = items_in(a.text.json().or(null).get("result").or(null), "messages")
+  let leases: String[] = []
+  for m in messages {
+    const body = m.get("body") ?> { Some(b) => b, None => continue }
+    const done = cf_event(body, names) ?> {
+      Events { all } => all_taken(all)
+      Nothing => true
+      Broken { why } => { log.warn("cf-queue normalize failed; acking poison message", { error: why, lease_id: text_in(m, "lease_id") }); true }
+    }
+    if done && text_in(m, "lease_id") != "" { leases.push(text_in(m, "lease_id")) }
+  }
+  if leases.len() > 0 { cf_call(account, queue, token, "ack", { acks: leases }, 30000) ?> { Ok(_) => {}, Err(e) => log.warn("cf-queue ack failed; messages will redeliver", { error: e.message }) } }
+  return messages.len() > 0
+}
+fn cf_event(body: Json, names: Names): Heard = event_of_r2(body, names) ?> { Ok(e) => one_heard(e), Err(Skipped { what: _ }) => Nothing, Err(e) => Broken { why: e.message } }
+
+// Google Pub/Sub
+
+/// `projects/<project>/subscriptions/<name>`. A bare name is one of the machine's own project.
+fn subscription_path(name: String): String throws BackendError {
+  if name.contains("/") { return name }
+  const project = said_by(env("GOOGLE_CLOUD_PROJECT")).else_try(() => asked_here("GET", "http://metadata.google.internal/computeMetadata/v1/project/project-id", Some(FLAVOR)))
+  return project ?> { Some(p) => "projects/${p.trim()}/subscriptions/${name}", None => throw auth_fault("no Google project is known here: write the subscription as projects/<project>/subscriptions/${name}") }
+}
+fn pubsub_call(subscription: String, operation: String, input: Json, within: Int): Json throws BackendError {
+  const token = access_token("adc", ambient_login())
+  const url = url_of("https://pubsub.googleapis.com/v1/${subscription_path(subscription)}:${operation}") ?> { Some(u) => u, None => throw provider_fault(None, "`${subscription}` gives no address") }
+  const a = ask({ method: "POST", url, headers: [{ name: "authorization", value: "Bearer ${token}" }, { name: "content-type", value: "application/json" }], body: input.text().bytes() }, within) ?> {
+    Ok(a) => a
+    // Google keeps the question open for as long as there is nothing.
+    Err(NoAnswer) if operation == "pull" => return {}
+    Err(e) => throw provider_fault(None, net_words(e.code, e.message, authority(url)))
+  }
+  if !is_good(a.head) { throw provider_fault(None, "HTTP ${a.head.status}: ${gcs_words({ head: a.head, body: a.body })}") }
+  return a.body.text().then(t => t.json()).or({})
+}
+/// How long to wait before the next time.
+fn poll_pubsub(subscription: String, names: Names): Int {
+  const answer = pubsub_call(subscription, "pull", { maxMessages: 10 }, 95000) ?> { Ok(j) => j, Err(e) => { log.warn("pubsub pull failed", { subscription, error: e.message }); return 2000 } }
+  const messages = items_in(answer, "receivedMessages")
+  for m in messages {
+    const ack = text_in(m, "ackId")
+    const message = m.get("message").or(null)
+    const taken = gcs_event(message, names) ?> {
+      Events { all } => all_taken(all)
+      Nothing => true
+      Broken { why } if why == NO_DATA => { log.warn("pubsub message data not JSON; acking poison message", { message_id: text_in(message, "messageId") }); true }
+      Broken { why } => { log.warn("normalize failed; not acking", { error: why }); false }
+    }
+    settle_message(subscription, ack, taken)
+  }
+  return if messages.len() == 0 { 500 } else { 0 }
+}
+const NO_DATA = "no JSON"
+fn gcs_event(message: Json, names: Names): Heard {
+  const data = text_in(message, "data").from_base64().then(b => b.text()).then(t => t.json()) ?> { Some(j) => j, None => { return Broken { why: NO_DATA } } }
+  return event_of_gcs({ messageId: text_in(message, "messageId"), attributes: inside(message, "attributes"), data }, names) ?> { Ok(e) => one_heard(e), Err(Skipped { what: _ }) => Nothing, Err(e) => Broken { why: e.message } }
+}
+fn settle_message(subscription: String, ack: String, taken: Bool) {
+  const answer: Json = if taken { { ackIds: [ack] } } else { { ackIds: [ack], ackDeadlineSeconds: 0 } }
+  pubsub_call(subscription, if taken { "acknowledge" } else { "modifyAckDeadline" }, answer, 30000) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn(if taken { "pubsub ack failed; will redeliver" } else { "pubsub nack failed" }, { error: e.message })
+  }
+}
+fn entry_with_queue(queue: String, bucket: String): Entry = { provider: "s3", region: Some("eu"), bucket: Some(bucket), notifications: Some({ sqs_queue_url: Some(queue) }) }
+test "buckets with one queue share its poller" {
+  const all = pollers_for([{ name: "b", entry: entry_with_queue("q1", "B"), material: map() }, { name: "a", entry: entry_with_queue("q1", "A"), material: map() }, { name: "c", entry: entry_with_queue("q2", "C"), material: map() }, { name: "d", entry: { provider: "local" }, material: map() }])
+  expect all.map(p => p.mark).sorted() == ["sqs|q1|eu|A=a,B=b", "sqs|q2|eu|C=c"]
+}

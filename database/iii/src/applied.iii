@@ -1,0 +1,181 @@
+// The configuration as it is in use: which connections there are, with a pool or with the reason why there is none.
+
+/// Why a connection has no pool, and at which step.
+type Unavailable = { stage: Stage, message: String }
+type Applied = { entries: Map<String, Entry>, invalid: Map<String, String>, history_max_entries: Int, history_max_bytes: Int }
+
+resource InUse = memory<Applied>() aside
+resource Broken = memory<Unavailable>() aside
+
+const CONFIG_WITHIN = 5000
+const CONFIG_TRIES = 3
+
+fn in_use(): Applied = InUse.get("").or({ entries: entries(), invalid: map(), history_max_entries: config.history_max_entries, history_max_bytes: config.history_max_bytes })
+/// The entry of the configuration worker that this one reads. Under compose each instance has its own.
+fn config_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("database")
+
+// The stored configuration
+
+enum NoConfig { Unread "CONFIG_ERROR" { why: String } says "${why}" }
+
+fn ask_configuration(raw: Bool): Json? throws NoConfig {
+  let why = ""
+  for attempt in 1..CONFIG_TRIES + 1 {
+    call("configuration::get", if raw { { id: config_id(), raw: true } } else { { id: config_id() } }) with { timeout: CONFIG_WITHIN, namespace: "default" } ?> {
+      Ok(v) => return Some(v.get("value").or(null))
+      Err(e) => {
+        why = "${e.code}: ${e.message}"
+        if e.code == "NOT_FOUND" { return None }
+        if e.code == "function_not_found" { throw Unread { why } }
+        if attempt < CONFIG_TRIES { log.warn("configuration RPC failed; retrying", { function_id: "configuration::get", attempt, error: why }); sleep(250 * attempt) }
+      }
+    }
+  }
+  throw Unread { why: "configuration::get failed after ${CONFIG_TRIES} attempts: ${why}" }
+}
+/// As it is written, with its references and templates.
+fn stored_raw(): Json throws NoConfig = ask_configuration(true).or(null)
+fn stored_now(): Applied throws NoConfig {
+  const answer = ask_configuration(false)
+  const value = answer ?> { Some(v) => v, None => throw Unread { why: "configuration `${config_id()}` not found" } }
+  return applied_of(value)
+}
+/// One entry that does not fit leaves the others as they are.
+fn applied_of(value: Json): Applied {
+  let found: Map<String, Entry> = map()
+  let invalid: Map<String, String> = map()
+  for f in fields_of(value.get("databases").or(null)) {
+    parse_entry(f.key, f.value) ?> { Good { entry } => found.set(f.key, entry), Bad { why } => invalid.set(f.key, why) }
+  }
+  if found.len() == 0 && invalid.len() == 0 { found.set(PRIMARY, Entry { url: PRIMARY_URL }) }
+  return { entries: found, invalid, history_max_entries: value.get("history_max_entries").then(v => v.int()).or(0), history_max_bytes: value.get("history_max_bytes").then(v => v.int()).or(262144) }
+}
+enum Parsed { Good { entry: Entry }, Bad { why: String } }
+fn parse_entry(name: String, value: Json): Parsed {
+  value ?> { Object(_) => {}, _ => { return Bad { why: "`connection` must be an object" } } }
+  const e = value.read<Entry>() ?> { Some(e) => e, None => { return Bad { why: "connection `${name}`: ${misfit(value)}" } } }
+  return name_fault(name).else_try(() => fault_in(name, e)) ?> { Some(why) => Bad { why }, None => Good { entry: tidy(e) } }
+}
+/// It never says a value: one can hold a password.
+fn misfit(value: Json): String {
+  const why = value.misread<Entry>().or("")
+  return if why.starts_with("`") { "${why.before(":")} has a wrong value" } else { "a field has a wrong value" }
+}
+fn tidy(e: Entry): Entry = e.database ?> { Some(d) => if driver_of(e) == Sqlite { { ..e, database: Some(tidy_path(d)) } } else { e }, None => e }
+
+// Making it the one in use
+
+/// Connections that stay the same keep their pool. Of the others the old pool goes when its callers are done.
+fn apply(next: Applied) {
+  using t = turn("apply") then t.give()
+  const all = next.entries.entries()
+  const named = all.flat_map(e => references(e.value))
+  ensure_secrets(named)
+  forget_secrets_but(named)
+  const built = all.at_once(e => build(e.key, e.value))
+  let live: Map<String, Pool> = map()
+  let broken: Map<String, Unavailable> = map()
+  for e in next.invalid.entries() { broken.set(e.key, { stage: AtConfig, message: e.value }) }
+  for z in all.zip(built) { z.right ?> { Usable { pool } => live.set(z.left.key, pool), Unusable { why } => broken.set(z.left.key, why) } }
+  for e in broken.entries() { tell_broken(e.key, e.value, next.invalid.get(e.key) != None) }
+  for p in Pools.list() {
+    if live.get(p.name).map(now => now.id) != Some(p.id) { Pools.delete(p.name); drop_pool(p) }
+  }
+  for name in Broken.keys() { if broken.get(name) == None { Broken.delete(name) } }
+  for e in broken.entries() { Broken.set(e.key, e.value) }
+  for e in live.entries() { Pools.set(e.key, e.value) }
+  InUse.set("", next)
+  sync_listeners()
+  revalidate()
+}
+fn tell_broken(name: String, why: Unavailable, invalid: Bool) {
+  if Broken.get(name).map(b => b.message) == Some(why.message) { return }
+  if invalid { log.warn("connection entry invalid; skipped", { db: name, error: why.message }) } else { log.warn("connection unavailable", { db: name, stage: why.stage, error: why.message }) }
+}
+enum Built { Usable { pool: Pool }, Unusable { why: Unavailable } }
+fn build(name: String, e: Entry): Built = pool_from(name, e) ?> { Ok(pool) => Usable { pool }, Err(NoWay { stage, message, class: _ }) => Unusable { why: { stage, message } } }
+fn pool_from(name: String, e: Entry): Pool throws ConnectError {
+  const m = material_of(e)
+  const mark = mark_of(e, m)
+  const now = Pools.get(name).filter(p => p.mark == mark)
+  now ?> { Some(p) => return p, None => {} }
+  const pool = new_pool(name, e, m)
+  log.info("pool ready", { db: name, driver: pool.driver })
+  return pool
+}
+fn mark_of(e: Entry, m: Material): String {
+  const whole: Json = e
+  return "${whole.text()}\n${m.values.entries().sorted_by(v => v.key).map(v => "${v.key}=${v.value}").join("\n")}".sha256().hex()
+}
+fn new_pool(name: String, e: Entry, m: Material): Pool throws ConnectError {
+  check_tls(e)
+  return { id: uuid(), name, driver: driver_of(e), plan: plan_of(through_tunnel(e, m), m), max: pool_max(e), idle_ms: idle_timeout(e), acquire_ms: acquire_timeout(e), mark: mark_of(e, m) }
+}
+/// Without these, a connection would trust other certificates than it was told to. So it is not made.
+fn check_tls(e: Entry) throws ConnectError {
+  if driver_of(e) == Sqlite || tls_mode(e) == Disable { return }
+  const t = e.tls ?> { Some(t) => t, None => return }
+  const missing = if t.ca_cert != None { "`tls.ca_cert`" } else if t.client_cert != None || t.client_key != None { "`tls.client_cert`" } else if t.trust_native == Some(false) && driver_of(e) == Postgres { "`tls.trust_native: false`" } else { return }
+  throw NoWay { stage: AtTls, message: "${missing} is not in this worker yet: it only knows the certificates that the system trusts", class: "tls" }
+}
+
+/// An SSH tunnel stands here. See /home/user/gaps/database.md.
+fn through_tunnel(e: Entry, m: Material): Entry throws ConnectError {
+  if e.ssh == None { return e }
+  throw NoWay { stage: AtSsh, message: "this worker can not open SSH tunnels yet: use the database worker of the registry, or a tunnel of your own", class: "network" }
+}
+
+// When something changes
+
+fn start() {
+  apply(applied_of({ databases: entries(), history_max_entries: config.history_max_entries, history_max_bytes: config.history_max_bytes }))
+  spawn keep_house()
+  spawn watch_transactions()
+  log.info("database worker ready")
+}
+/// Every 15 s: what was unavailable is tried again, and secrets that are too old are read again.
+fn keep_house() {
+  let rounds = 0
+  while true {
+    sleep(1000)
+    rounds += 1
+    if rounds.mod(5) == 0 { close_idle() }
+    if rounds.mod(15) == 0 && (Broken.len() > 0 || any_stale()) { apply(in_use()) }
+    if rounds.mod(30) == 0 { forget_handles() }
+  }
+}
+
+type Updated = { id: String, event_type: String, .. }
+configuration::on-updated ~> (e: Updated) if e.event_type == "configuration:updated" => { if e.id == config_id() { reload() } }
+fn reload() {
+  stored_now() ?> {
+    Ok(next) => { apply(next); log.info("database pools reloaded after configuration change") }
+    Err(e) => log.error("config-change: failed to fetch authoritative configuration; keeping previous pools", { error: e.message })
+  }
+}
+
+type SecretChange = { name: String?, ref: String?, .. }
+secrets::on-changed ~> (e: SecretChange) => { secret_changed(e.ref, e.name) }
+fn secret_changed(ref: String?, name: String?) {
+  const key = told_reference(ref, name) ?> { Some(k) => k, None => { return } }
+  const now = in_use()
+  if !now.entries.values().any(e => references(e).contains(key)) { Secrets.delete(key); return }
+  renew_secret(key)
+  apply(now)
+}
+
+// Which one a caller means
+
+/// The one he names, or the only one, or `primary`.
+fn resolve_db(db: String?): String throws DbError {
+  db ?> { Some(name) => return name, None => {} }
+  const names = all_names()
+  if names.len() == 1 { return names[0] }
+  if names.contains(PRIMARY) { return PRIMARY }
+  throw missing_db(names)
+}
+fn all_names(): String[] = Pools.keys().concat(Broken.keys()).unique().sorted()
+fn pool_of(db: String): Pool throws DbError {
+  Pools.get(db) ?> { Some(p) => return p, None => {} }
+  Broken.get(db) ?> { Some(b) => throw config_error("connection `${db}` is unavailable (${b.stage}): ${b.message}"), None => throw unknown_db(db, all_names()) }
+}

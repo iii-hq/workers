@@ -1,0 +1,40 @@
+/// Laya decision model, run on this machine.
+config "Judge laya" metadata { ui_form: "judge-laya" } {
+  /// Default checkpoint: `laya` (English, ModernBERT-large), `laya-multilingual` (mmBERT-base, 100+ languages) or `laya-typed-decisions` (fine-tuned, 1024 tokens). Changing it takes effect at the next worker start.
+  model: Model = English,
+  /// Extra checkpoints loaded at the next start (about 1 GB of RAM each), selectable per request by `model` and used by routing. An entry equal to `model` is already loaded and ignored.
+  preload: Model[] = [],
+  /// Route each evaluation without an explicit `model` by its state's script and language, like laya's Router: non-English states go to `laya-multilingual`, English ones to `laya`, when those are loaded; Latin text no word list identifies stays on the default `model`.
+  auto_route: Bool = false,
+  /// Send an evaluation whose question ids form one of laya's four typed-decisions workflows to `laya-typed-decisions` when it is loaded.
+  auto_task_detection: Bool = false,
+  /// Answer a choice of more than 16 options as laya's tournament (groups of 16, then a final over their winners) instead of one row whose labels get cut: more accurate on wide label sets, at one more forward pass, and `confidence` covers the finalists only.
+  choice_tournament: Bool = false,
+  /// CPU threads for the forward pass, applied at the next worker start. Hybrid CPUs run faster below their logical core count.
+  threads: Threads = 8,
+  /// Layers offloaded to the GPU (Vulkan or Metal builds), applied at the next start. Null offloads every layer when a GPU is present; 0 keeps the model on the CPU.
+  gpu_layers: U32?,
+  /// Questions per forward pass, at most 8192 tokens' worth (16 at a 512-token window, 8 at 1024); cancellation and deadlines are checked between batches.
+  batch_questions: Batch = 16,
+  /// Maximum encoded request bytes.
+  max_request_bytes: Positive = 8388608,
+  /// Maximum relative deadline for evaluations and model listing.
+  max_timeout_ms: Positive = 300000,
+}
+enum Model { English "laya", Multilingual "laya-multilingual", TypedDecisions "laya-typed-decisions" }
+type Threads = U32 where it >= 1 && it <= 256
+type Batch = U32 where it >= 1 && it <= 256
+
+const WORKER = "judge-laya"
+const PROVIDER = "laya"
+
+/// What counts from the start on. `models`: the default first, and each of them once.
+type Options = { models: String[], threads: U32, gpu_layers: U32? }
+resource AtStart = memory<Options>() aside
+fn options(): Options = AtStart.get("").or(Options { models: ["${config.model}"].concat(config.preload.map(m => "${m}")).unique(), threads: config.threads, gpu_layers: config.gpu_layers })
+fn start() {
+  AtStart.set("", options())
+  spawn look_after_always()
+  spawn find_hub()
+  log.info("judge-laya ready")
+}
