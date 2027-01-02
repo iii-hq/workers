@@ -29,7 +29,9 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
-schemars = "0.8"
+schemars = { version = "0.8", features = ["chrono"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+regex = "1"
 futures = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "http2"] }
 htmd = "0.5"
@@ -45,11 +47,15 @@ iii-helpers = "=0.27.0"
 
 [dev-dependencies]
 jsonschema = { version = "0.18", default-features = false, features = ["draft202012"] }
+# Every new function says what a person calls it: tests/titles.rs.
+iii-function-titles = { path = "../crates/function-titles" }
 serde_json = "1"
 wiremock = "0.6"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "net"] }
 futures = "0.3"
 bytes = "1"
+# A stand-in for the engine: src/watch/observer_tests.rs.
+tokio-tungstenite = "0.28"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller

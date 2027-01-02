@@ -1174,6 +1174,14 @@ rules:
   # for verifying `http::on-request` observers; it enforces size/timeout caps
   # and server-side SSRF protection, so it is allowed by default.
   - web::fetch
+  # A watch of a page only reads, with the same limits and guard as web::fetch,
+  # and it goes on while nobody is there to answer a question. web::page::unwatch
+  # has no rule, so it is asked about.
+  - web::page::watch
+  - web::page::watch-status
+  # web: the watches as the state worker keeps them are web's own:
+  # web::page::* speaks of them.
+  - '!web::state::*'
 
   # pdf: every function is a pure read of a document the agent could already
   # reach through the filesystem scope, and reaching it any other way returns

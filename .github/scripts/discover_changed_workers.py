@@ -168,6 +168,9 @@ SHARED_TEST_SUPPORT = {
     "identity/src/": ("chat-client",),
     "chat-server/Cargo.toml": ("chat-client",),
     "chat-server/src/": ("chat-client",),
+    # web's tests of page watches run against this repository's state.
+    "state/Cargo.toml": ("web",),
+    "state/src/": ("web",),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     # Its built-in `iii` is the harness's own prompt, word for word, and a test holds the two together.
