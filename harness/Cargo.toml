@@ -67,6 +67,8 @@ url = "2"
 # mentions, quotes and URLs before detection.
 whatlang = "0.18"
 regex = "1"
+# Counts a project icon's letters as a browser does; idna brings it anyway.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 
 [dev-dependencies]
 # A whole owner, for the tests of harness::accounts::*.

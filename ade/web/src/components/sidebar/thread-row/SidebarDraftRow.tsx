@@ -9,10 +9,10 @@
 import { SquarePen, X } from '@iii-workers/icons'
 import { type CSSProperties, type KeyboardEvent, useState } from 'react'
 import { HarnessMark } from '@/components/chat/HarnessMark'
-import { ProjectDot } from '@/components/projects/ProjectDot'
 import { tildePath } from '@/lib/backend/projects'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
+import { SidebarProjectMark } from './SidebarProjectMark'
 import type { SidebarProviderEntry } from './SidebarProviderStack'
 import { CompactIcon } from './SidebarRowItem'
 import { RowButton } from './SidebarStatusSlot'
@@ -158,7 +158,7 @@ export function SidebarDraftRow({
           <>
             <div className="flex h-5 min-w-0 items-center gap-1.5">
               {pen}
-              {project ? <ProjectDot color={project.color} /> : null}
+              {project ? <SidebarProjectMark project={project} /> : null}
               {harness ? (
                 <span aria-hidden className="inline-flex shrink-0 opacity-60">
                   <HarnessMark harness={harness} />

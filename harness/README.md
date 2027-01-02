@@ -1695,7 +1695,7 @@ deprecation is logged once per connection), `harness::projects::upsert
 
 **Projects** (`harness::projects::*`) group folders and the conversations
 started in them: `{ id: "prj_<ULID>", name, color, folders, account,
-autocompact, skip_permissions, created_at_ms, updated_at_ms }`. A name has 1-40 characters and
+autocompact, skip_permissions, icon?, created_at_ms, updated_at_ms }`. A name has 1-40 characters and
 is unique without regard to case; the colour is one of `blue`, `purple`,
 `teal`, `green`, `amber`, `rose`; a project has 1-20 absolute folders (`~` is
 expanded) and a folder sits in one project only (a folder nested in another
@@ -1707,11 +1707,23 @@ it does not know.
 
 | Function | Request | Response |
 |---|---|---|
-| `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects }` |
+| `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects, icon_kinds }` |
 | `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
-| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, icon?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::icon` | `{ id }` | `{ version, data }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
+
+A project's `icon` is what a person chose: `{ kind: "emoji", emoji }`,
+`{ kind: "symbol", name }` or `{ kind: "letters", text }` (one or two letters
+or digits), both drawn in the project's colour, `{ kind: "folder" }` (only the
+folder in its colour) or a picture. A project without one shows the icon in its
+repository, else letters from its name, which is the client's work. `update`
+takes a picture as `{ kind: "picture", data }`, a PNG, JPEG or WebP of at most
+48 KB as a data URL, and `{ kind: "none" }` takes the choice away. The list answers a picture as `{ kind: "picture",
+version }` without its bytes, which `harness::projects::icon` gives. A client
+offers the kinds in `icon_kinds`: a harness without it drops an icon silently.
+An older harness keeps the icons of a newer one, but lists pictures whole.
 
 Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with

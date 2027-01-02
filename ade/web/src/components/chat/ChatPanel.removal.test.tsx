@@ -106,13 +106,15 @@ beforeEach(async () => {
     hasRunningWork: true,
     empty: false,
   })
+  const conversations = [
+    parent,
+    conversation('child1', 'parent'),
+    child,
+    conversation('grandchild1', 'child2'),
+  ]
   mocks.useConversationsCtx.mockReturnValue({
-    conversations: [
-      parent,
-      conversation('child1', 'parent'),
-      child,
-      conversation('grandchild1', 'child2'),
-    ],
+    conversations,
+    archivedConversations: { chats: [conversation('filed')], below: [] },
     activeId: parent.id,
     active: parent,
     watchConversation: mocks.watchConversation,
@@ -437,4 +439,13 @@ describe('ChatPanel contextual delete confirmation', () => {
     await act(async () => pending.resolve())
     expect(mocks.remove).toHaveBeenCalledTimes(1)
   })
+})
+
+it('asks about an archived chat like about any other', async () => {
+  mocks.target = 'filed'
+  await click('Request removal')
+  expect(mocks.getRemovalPreview).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 'filed' }),
+  )
+  expect(dialog()).not.toBeNull()
 })

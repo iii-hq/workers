@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { Conversation } from '@/types/chat'
 
 const mocks = vi.hoisted(() => ({
@@ -46,6 +47,7 @@ describe('ChatPanel conversationId', () => {
   beforeEach(() => {
     mocks.useConversationsCtx.mockReturnValue({
       conversations: [active, child],
+      archivedConversations: { chats: [], below: [] },
       activeId: active.id,
       active,
       watchConversation: vi.fn(() => vi.fn()),
@@ -74,6 +76,29 @@ describe('ChatPanel conversationId', () => {
     expect(html).toContain('data-chat-conversation-id="child-session"')
     expect(html).toContain('data-panel-title="Frontend"')
     expect(html).not.toContain('data-chat-conversation-id="active-session"')
+  })
+
+  it('shows in the list what a chat is linked to', () => {
+    const linked = {
+      ...child,
+      sessionMetadata: {
+        linked_items: [
+          { id: 'issue:acme.example/shop#7', kind: 'issue', key: '7' },
+        ],
+      },
+    }
+    mocks.useConversationsCtx.mockReturnValue({
+      ...mocks.useConversationsCtx(),
+      conversations: [active, linked],
+    })
+
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <ChatPanel density="dock" />
+      </TooltipProvider>,
+    )
+
+    expect(html.match(/data-linked-badge/g)).toHaveLength(1)
   })
 
   it('does not silently fall back to the active chat while a deep link resolves', () => {

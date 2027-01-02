@@ -148,6 +148,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::projects::list",
             "harness::projects::create",
             "harness::projects::update",
+            "harness::projects::icon",
             "harness::projects::delete",
             "harness::projects::assign",
             "harness::projects::upsert",

@@ -7,8 +7,14 @@ import type { ChatProject } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { BUILT_IN_HARNESS, setHarnessCatalogForTests } from '@/lib/harnesses'
 import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
+import {
+  DEFAULT_SIDEBAR_ROW_LAYOUT,
+  moveSidebarRowToken,
+} from '@/lib/sidebar-row-layout'
+import { saveSidebarRowLayout } from '@/lib/sidebar-row-layout-store'
 import type { Conversation } from '@/types/chat'
 import { ConversationSidebar } from './ConversationSidebar'
+import { conversationBadges } from './conversation-badges'
 
 const VIEW_KEY = 'iii-chat-list-view'
 
@@ -252,6 +258,31 @@ describe('the chat list’s row forms', () => {
     })
   })
 
+  it('has the project’s own icon, and a folder where there is no project', () => {
+    const mark = (title: string) =>
+      row(title)
+        .querySelector('[data-project-icon], [data-project-color]')
+        ?.getAttribute('data-project-icon')
+    const conversations = [
+      chat('Hooks', { projectId: 'prj_acme' }),
+      chat('Elsewhere', { workingDir: '/work/other' }),
+    ]
+    render({ grouping: 'recent' }, { conversations })
+    expect(mark('Hooks')).toBe('letters')
+    expect(mark('Elsewhere')).toBeUndefined()
+    // The folder's mark, and nothing else, has this box.
+    const boxes = [...row('Elsewhere').querySelectorAll('svg')].map((svg) =>
+      svg.getAttribute('viewBox'),
+    )
+    expect(boxes).toContain('0 0 20 20')
+    const icon = { kind: 'emoji', emoji: '🦊' } as const
+    render(
+      { grouping: 'recent' },
+      { conversations, chatProjects: [{ ...acme, icon }] },
+    )
+    expect(mark('Hooks')).toBe('emoji')
+  })
+
   it('has one line per chat when compact', () => {
     render({ grouping: 'recent', rows: 'compact' })
     expect(variant('Webhooks')).toBe('folder')
@@ -260,6 +291,85 @@ describe('the chat list’s row forms', () => {
     expect(JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}').rows).toBe(
       'compact',
     )
+  })
+
+  it('follows the layout this browser keeps, in the open list too', () => {
+    render({ grouping: 'recent' })
+    expect(row('Webhooks').textContent).toMatch(/^AWacme-webWorking/)
+    act(() =>
+      saveSidebarRowLayout(
+        moveSidebarRowToken(
+          DEFAULT_SIDEBAR_ROW_LAYOUT,
+          'projectName',
+          'hidden',
+          0,
+        ),
+      ),
+    )
+    expect(row('Webhooks').textContent).toMatch(/^AWWorking/)
+    act(() => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT))
+  })
+
+  it('draws the badges of what a chat is linked to', () => {
+    const badgesOf = (c: Conversation) =>
+      c.id === 'Loose' ? { pullRequests: <b>+53</b> } : undefined
+    render({ grouping: 'recent' }, { badgesOf })
+    expect(row('Loose').textContent).toContain('+53')
+    expect(row('Webhooks').textContent).not.toContain('+53')
+  })
+
+  const linked = (number: number, kind = 'pull_request') => ({
+    id: `${kind}:github.com/acme/shop#${number}`,
+    kind,
+    key: String(number),
+    label: `#${number}`,
+    url: `https://github.com/acme/shop/pull/${number}`,
+    state: { category: 'open' },
+  })
+
+  it('has room for the issues only on one line, as T3 Code', () => {
+    const items = [linked(7), linked(41, 'issue')]
+    const conversations = [
+      chat('One', { sessionMetadata: { linked_items: items } }),
+    ]
+    render(
+      { grouping: 'recent', rows: 'compact' },
+      { conversations, badgesOf: conversationBadges },
+    )
+    const badges = [...row('One').querySelectorAll('[data-linked-badge]')]
+    expect(badges.map((badge) => badge.textContent)).toEqual(['41'])
+  })
+
+  it('opens the item of a badge, not the chat, and says it in the row', () => {
+    const onSelect = vi.fn()
+    const conversations = [
+      chat('One', { sessionMetadata: { linked_items: [linked(7)] } }),
+      chat('Two', {
+        sessionMetadata: { linked_items: [linked(8), linked(9)] },
+      }),
+      chat('Child', {
+        parentId: 'One',
+        status: 'working',
+        sessionMetadata: {},
+      }),
+    ]
+    render(
+      { grouping: 'recent' },
+      { conversations, badgesOf: conversationBadges, onSelect },
+    )
+    const badge = (id: string) =>
+      row(id).querySelector('[data-linked-badge]') as HTMLElement
+    expect(badge('One').getAttribute('href')).toBe(
+      'https://github.com/acme/shop/pull/7',
+    )
+    // jsdom has no page to go to.
+    badge('One').addEventListener('click', (event) => event.preventDefault())
+    act(() => badge('One').click())
+    act(() => badge('Two').click())
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(document.querySelectorAll('[data-linked-item]')).toHaveLength(2)
+    expect(badge('Child')).toBeNull()
+    expect(row('One').getAttribute('aria-description')).toContain('PR #7, open')
   })
 
   it('lets a failure rest once it was looked at', () => {
@@ -311,7 +421,7 @@ describe('the chat list’s row forms', () => {
     const draft = () =>
       host.querySelector('[data-unsent-chat="new"]') as HTMLElement
     render({ grouping: 'recent' }, { conversations })
-    expect(draft().textContent).toBe('acme-webFix the build')
+    expect(draft().textContent).toBe('AWacme-webFix the build')
     expect(draft().getAttribute('data-row-variant')).toBe('card')
     expect(draft().compareDocumentPosition(row('Loose'))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
