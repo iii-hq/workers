@@ -1,37 +1,5 @@
 // What needs a connection to this worker itself. It is a worker of its own, so that the real one may not connect to itself.
 
-resource TestDoor = port("7071")
-resource TestSelf = tcp("localhost:7071")
-fn test_server(l: Listener) {
-  const c = l.accept()
-  const a = next_request(c, 1000) ?> { Ok(a) => a, Err(_) => { return } }
-  expect no_upgrade(a) == None
-  const s = open_socket(c, a)
-  while true { next_message(s)? ?> { Words { text } => say(s, text.upper()), Raw { data } => say_raw(s, data), Ended { code: _, why: _ } => { break }, _ => true } }
-}
-test "two sides of a socket" {
-  const l = TestDoor.listen()
-  const t = spawn test_server(l)
-  const s = ask_socket(TestSelf.connect("localhost:7071"), "localhost", "/a?b", [])?
-  say(s, "hi")
-  expect next_message(s)? == Words { text: "HI" }
-  ping(s, "x".bytes())
-  expect next_message(s)? == Pong { data: "x".bytes() }
-  const big = "0123456789".repeat(10000)
-  write_frame(s, 1, big.bytes())
-  expect next_message(s)? == Words { text: big }
-  expect next_message(s, within: 20) throws Quiet
-  // In two parts, with a ping between them.
-  s.c.write([u8(2), u8(129), u8(0), u8(0), u8(0), u8(1), u8(64)].bytes())
-  ping(s, "y".bytes())
-  s.c.write([u8(128), u8(129), u8(0), u8(0), u8(0), u8(0), u8(66)].bytes())
-  expect next_message(s)? == Pong { data: "y".bytes() }
-  expect next_message(s)? == Raw { data: "@B".bytes() }
-  write_frame(s, 8, number_bytes(4001, 2).concat("bye".bytes()))
-  expect next_message(s)? == Ended { code: 4001, why: "bye" }
-  t.join()
-  l.close()
-}
 resource Self = tcp("localhost:3111")
 test "a request, a refusal and an end" {
   add_route(test_route("a", "POST", "/a"))?

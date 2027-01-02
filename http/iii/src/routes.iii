@@ -37,7 +37,25 @@ joins (id, asked) => {
 leaves (id, asked) => {
   Targets.delete(id)
   Routes.get(id) ?> { Some(r) => log.info("[UNREGISTERED] Endpoint ${r.method} ${r.path}", { observer: id }), None => {} }
+  Routes.get(id) ?> { Some(r) => Left.set(id, { route: r, at: uptime() }), None => {} }
   Routes.delete(id)
+  forget_left(id) with { wait: false }
+}
+/// Routes that left a moment ago. A worker that is replaced takes its routes away and brings them back: what is asked for
+/// meanwhile waits.
+resource Left = memory<{ route: Route, at: Int }>() aside
+const BACK_WITHIN = 5000
+const LOOK_AGAIN = 20
+fn forget_left(id: String) { sleep(BACK_WITHIN); Left.get(id) ?> { Some(l) if uptime() - l.at >= BACK_WITHIN => { Left.delete(id) }, _ => {} } }
+/// As `route_for`, and waits for one that may come back.
+fn route_back(method: String, path: String, public: Bool, until: Int): Matched? {
+  const wanted = method.upper()
+  while true {
+    route_for(method, path, public) ?> { Some(m) => { return Some(m) }, None => {} }
+    const leaves = Left.list().any(l => l.route.method == wanted && (!public || l.route.public_webhook) && params_in(l.route.path, path, public) != None)
+    if !leaves || uptime() >= until { return None }
+    sleep(LOOK_AGAIN)
+  }
 }
 
 /// `/tasks/{tid}` as `/tasks/:tid`. Only a whole part of the path is a parameter.

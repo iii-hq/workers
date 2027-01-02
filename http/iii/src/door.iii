@@ -153,7 +153,7 @@ fn refuse_request(c: Connection, e: Failure) = refuse(c, e.code ?> { "gone" => G
 /// A client that goes away ends the wait for its answer.
 fn watch_connection(c: Connection) {
   while is_there(c, within: 1000) { sleep(20) }
-  Reading.get("${c.id}") ?> { Some(s) => s.c.close(), None => false }
+  Reading.get("${c.id}") ?> { Some(s) => s.close(), None => false }
   Reading.delete("${c.id}")
 }
 
@@ -163,7 +163,7 @@ fn serve(c: Connection, a: Asked, public: Bool): Bool {
   const until = since + config.default_timeout
   // The restricted listener faces the internet: what no public route takes ends here, before its body is read and before
   // anything else answers it.
-  if public && route_for(a.method, a.path, true) == None {
+  if public && route_back(a.method, a.path, true, until) == None {
     const allowed = methods_on(a.path, true)
     const ok = if allowed.is_empty() { answer_json(c, a, 404, [], error_body("NOT_FOUND", "Not Found", None)) } else { answer_json(c, a, 405, [{ name: "allow", value: allowed.join(", ") }], error_body("METHOD_NOT_ALLOWED", "Method Not Allowed", None)) }
     return ok && a.length == 0
@@ -179,18 +179,31 @@ fn serve(c: Connection, a: Asked, public: Bool): Bool {
     Err(e) => { give_slot(); refuse_request(c, e); return false }
   }
   const r = inbound(a, body, public)
-  const reply = reply_to(c, r, until)
-  give_slot()
-  const ok = reply ?> {
-    Late => answer(c, a, 504, [], "".bytes())
-    Whole { status, headers, body: b } => answer(c, a, status, headers.concat(cors_headers(a)), b)
-    Parts { status, headers, first, s } => pass_on(c, a, status, headers.concat(cors_headers(a)), first, s)
+  const done = way_of(r, until) ?> {
+    Answered { value } => { give_slot(); finish(c, a, if uptime() >= until { Late } else { whole(value) }) }
+    To { target, route, params } => serve_target(c, a, r, target, route, params, until)
   }
   Reading.delete("${c.id}")
-  const code = reply ?> { Late => 504, Whole { status, headers: _, body: _ } => status, Parts { status, headers: _, first: _, s: _ } => status }
   const named = route_for(a.method, a.path, public).map(m => m.route.path).or(a.path)
-  log.info("[CALLED] Endpoint ${a.method} ${named} ${code} (${uptime() - since}ms)", { "http.request.method": a.method, "http.route": named, "http.response.status_code": code })
-  return ok && body != None
+  log.info("[CALLED] Endpoint ${a.method} ${named} ${done.status} (${uptime() - since}ms)", { "http.request.method": a.method, "http.route": named, "http.response.status_code": done.status })
+  return done.ok && body != None
+}
+/// Whether the connection can take another request, and the status that the client got.
+type Done = { ok: Bool, status: Int }
+fn serve_target(c: Connection, a: Asked, r: Inbound, to: Target, route: Route, params: Map<String, String>, until: Int): Done {
+  const out: Channel<Piece> = channel()
+  const pieces = out.reader.stream()
+  const reply = reply_of(c, r, to, route, params, until, out.writer, pieces)
+  give_slot()
+  return reply ?> {
+    Parts { status, headers, first } => { ok: pass_on(c, a, status, headers.concat(cors_headers(a)), first, pieces), status }
+    _ => finish(c, a, reply)
+  }
+}
+/// An answer that is there as a whole.
+fn finish(c: Connection, a: Asked, reply: Reply): Done = reply ?> {
+  Whole { status, headers, body } => { ok: answer(c, a, status, headers.concat(cors_headers(a)), body), status }
+  _ => { ok: answer(c, a, 504, [], "".bytes()), status: 504 }
 }
 fn inbound(a: Asked, body: Bytes?, public: Bool): Inbound {
   let headers: Map<String, String> = map()
@@ -215,25 +228,23 @@ test "the baggage of a request" {
   expect all.len() == 2 && all.get("a") == Some("b c") && all.get("d") == Some("e")
 }
 /// The answer as its target writes it. What is between two parts of it may take as long as a whole request.
-fn pass_on(c: Connection, a: Asked, status: Int, headers: Header[], first: Bytes?, s: Socket): Bool {
-  using end = s then end.c.close()
+fn pass_on(c: Connection, a: Asked, status: Int, headers: Header[], first: Bytes?, rest: Stream<Piece>): Bool {
   if !begin_answer(c, a, status, headers) { return false }
   if is_bare(status) { return true }
   let next = first
   while true {
     next ?> { Some(b) => { if !add_answer(c, a, b) { return false } }, None => break }
-    next = next_part(s)
+    next = next_part(rest)
   }
   return end_answer(c, a) && a.minor == 1
 }
-fn next_part(s: Socket): Bytes? {
+fn next_part(rest: Stream<Piece>): Bytes? {
   while true {
-    next_message(s, within: config.default_timeout) ?> {
-      Ok(Raw { data }) => { return Some(data) }
-      Ok(Ended { code: _, why: _ }) => { return None }
-      Ok(_) => {}
-      Err(Quiet) => { log.warn("Streaming drain idle timeout; ending stream"); return None }
-      Err(_) => { return None }
+    rest.next(within: config.default_timeout) ?> {
+      Ok(Some(Data(data))) => { return Some(data) }
+      Ok(Some(_)) => {}
+      Err(NothingYet) => { log.warn("Streaming drain idle timeout; ending stream"); return None }
+      _ => { return None }
     }
   }
 }

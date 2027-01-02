@@ -39,14 +39,14 @@ test "a worker, its proxy and the engine" {
   say_raw(w, "{\"type\":\"ping\"}".bytes())
   say_json(w, { type: "registerfunction", id: "f" })
   const back = words(w)
-  expect text_of(back, "function_id") == Some("heard") && text_at(back, "data", "id") == Some("p::f")
+  expect back.text_at("function_id") == Some("heard") && back.get("data").then(v => v.text_at("id")) == Some("p::f")
   say_json(w, { type: "invokefunction", invocation_id: uuid(), function_id: "secret::x" })
-  expect text_at(words(w), "error", "code") == Some("FORBIDDEN")
+  expect words(w).get("error").then(v => v.text_at("code")) == Some("FORBIDDEN")
   expect status().active_connections == 1
 
   // A channel goes through as it is, with its key.
   const c = ask_self("/ws/channels/a?key=k&dir=read", [])
-  expect text_of(words(c), "target") == Some("/ws/channels/a?key=k&dir=read")
+  expect words(c).text_at("target") == Some("/ws/channels/a?key=k&dir=read")
   say_raw(c, "abc".bytes())
   expect next_message(c, within: 5000)? == Raw { data: "abc".bytes() }
   // And ends when it is served no more.
@@ -62,8 +62,41 @@ test "a worker, its proxy and the engine" {
   expect next_message(old, within: 5000)? == Ended { code: 4001, why: "session expired" }
   // A page in a browser is nobody's worker.
   const page = ask_self("/", [{ name: "origin", value: "http://evil.example" }])
-  expect text_at(words(page), "error", "code") == Some("AUTH_ERROR")
+  expect words(page).get("error").then(v => v.text_at("code")) == Some("AUTH_ERROR")
   end_socket(w, 1000, "")
   e.close()
   stop()
+}
+
+resource TestDoor = port("7071")
+resource TestSelf = tcp("localhost:7071")
+fn test_server(l: Listener) {
+  const c = l.accept()
+  const a = next_request(c, 1000) ?> { Ok(a) => a, Err(_) => { return } }
+  expect no_upgrade(a) == None
+  const s = open_socket(c, a)
+  while true { next_message(s)? ?> { Words { text } => say(s, text.upper()), Raw { data } => say_raw(s, data), Ended { code: _, why: _ } => { break }, _ => true } }
+}
+test "two sides of a socket" {
+  const l = TestDoor.listen()
+  const t = spawn test_server(l)
+  const s = ask_socket(TestSelf.connect("localhost:7071"), "localhost", "/a?b", [])?
+  say(s, "hi")
+  expect next_message(s)? == Words { text: "HI" }
+  ping(s, "x".bytes())
+  expect next_message(s)? == Pong { data: "x".bytes() }
+  const big = "0123456789".repeat(10000)
+  write_frame(s, 1, big.bytes())
+  expect next_message(s)? == Words { text: big }
+  expect next_message(s, within: 20) throws Quiet
+  // In two parts, with a ping between them.
+  s.c.write([u8(2), u8(129), u8(0), u8(0), u8(0), u8(1), u8(64)].bytes())
+  ping(s, "y".bytes())
+  s.c.write([u8(128), u8(129), u8(0), u8(0), u8(0), u8(0), u8(66)].bytes())
+  expect next_message(s)? == Pong { data: "y".bytes() }
+  expect next_message(s)? == Raw { data: "@B".bytes() }
+  write_frame(s, 8, number_bytes(4001, 2).concat("bye".bytes()))
+  expect next_message(s)? == Ended { code: 4001, why: "bye" }
+  t.join()
+  l.close()
 }
