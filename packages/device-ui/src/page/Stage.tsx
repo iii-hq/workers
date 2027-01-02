@@ -30,6 +30,7 @@ import {
   Layers,
   Lock,
   Power,
+  RotateCw,
   Smartphone,
   Undo2,
 } from '@iii-workers/icons'
@@ -37,9 +38,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { type Device, type DeviceApi, deviceKey, isBooted, missingRoom, runtimeLabel } from '../lib/api'
 import { claimOnPage } from '../overlay/store'
 import { useAgentAtWork, useControl } from './control'
-import { createInputQueue, useLiveScreen } from './live'
+import { createInputQueue } from './live'
 import { MediaPanel } from './Media'
 import { Phone } from './Phone'
+import { screenInput, useStageScreen } from './stageScreen'
 
 type Announcement = { seq: number; text: string; urgency: 'polite' | 'assertive' }
 
@@ -72,7 +74,7 @@ export function Stage({
   const [now, setNow] = useState(Date.now())
   const { confirm, dialog } = useConfirm()
   const watching = visible && booted && tab === 'live'
-  const { screen, error: screenError, fps } = useLiveScreen(host, api, device.udid, watching)
+  const { screen, canvas, locked, error: screenError, fps } = useStageScreen(host, api, device.udid, watching)
   // This window already shows the phone: the live preview leaves it alone.
   useEffect(
     () => (watching ? claimOnPage(deviceKey(api.worker, api.tenant, device.udid)) : undefined),
@@ -220,6 +222,12 @@ export function Stage({
                     <Layers size={16} aria-hidden />
                   </IconButton>
                 ) : null}
+                {/* Only the video's own connection can turn it. */}
+                {screen && !('src' in screen) ? (
+                  <IconButton label="Rotate" onClick={() => driven?.run(() => api.rotate(device.udid))}>
+                    <RotateCw size={16} aria-hidden />
+                  </IconButton>
+                ) : null}
                 <IconButton label="Lock" onClick={() => press('lock')}>
                   <Lock size={16} aria-hidden />
                 </IconButton>
@@ -362,10 +370,13 @@ export function Stage({
           {booted ? (
             <Phone
               screen={screen}
-              placeholder={screenError ? `Live view unavailable: ${screenError}` : 'Connecting to the screen…'}
+              canvas={canvas}
+              placeholder={
+                locked ?? (screenError ? `Live view unavailable: ${screenError}` : 'Connecting to the screen…')
+              }
               can={api.can}
               visible={visible}
-              input={driven}
+              input={locked === null ? screenInput(driven, canvas) : screen ? driven : null}
               onButton={(button, phase) => driven?.run(() => api.button(device.udid, button, phase))}
               onText={(text) => driven?.run(() => api.type(device.udid, text))}
               onKeys={(keys) => driven?.run(() => api.key(device.udid, keys))}

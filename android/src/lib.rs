@@ -17,3 +17,7 @@ pub mod recording;
 pub mod sdk;
 pub mod shell;
 pub mod ui;
+mod video;
+
+#[cfg(test)]
+extern crate self as android;

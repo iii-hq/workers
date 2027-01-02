@@ -76,8 +76,31 @@ async fn while_a_person_has_control_every_function_keeps_the_others_out() {
         Chats::new(iii.clone()),
     );
     register_all(&iii, &emulators);
-    let last = catalog().last().unwrap().id;
-    while captured.recv().await.unwrap()["id"] != last {}
+    // They come in no fixed order.
+    let mut coming: Vec<&str> = catalog().iter().map(|function| function.id).collect();
+    let mut private_video = false;
+    while !coming.is_empty() {
+        let registered = tokio::time::timeout(Duration::from_secs(20), captured.recv())
+            .await
+            .unwrap_or_else(|_| panic!("never registered: {coming:?}"))
+            .unwrap();
+        if registered["id"] == "android::video" {
+            private_video = registered["observable"] == false;
+        }
+        coming.retain(|id| registered["id"] != *id);
+    }
+    assert!(private_video);
+    let chat = json!({ "baggage": "iii.session.id=s-agent" });
+    let why = call(
+        &wire,
+        &mut captured,
+        "android::video",
+        900,
+        &chat,
+        input(None),
+    )
+    .await;
+    assert!(why.contains("not for a chat"), "{why}");
     assert!(
         emulators
             .controls

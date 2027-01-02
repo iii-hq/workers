@@ -123,6 +123,9 @@ pub struct MediaChangedEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FrameEvent {
+    /// The same when this event is delivered again.
+    pub event_id: String,
+    pub notice: String,
     pub tenant: String,
     pub udid: String,
     /// Base64 JPEG.

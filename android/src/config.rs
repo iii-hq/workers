@@ -10,6 +10,14 @@ use serde::{Deserialize, Serialize};
 
 pub type SharedConfig = Arc<ArcSwap<WorkerConfig>>;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveView {
+    #[default]
+    Pictures,
+    Video,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkerConfig {
@@ -26,7 +34,9 @@ pub struct WorkerConfig {
     /// Emulators running at once. One takes about 4 GB of memory.
     #[schemars(range(min = 1, max = 32))]
     pub max_booted: u32,
-    /// Live view: pictures a second at most.
+    /// With video, the first viewer downloads scrcpy's server for the emulator.
+    pub live_view: LiveView,
+    /// Pictures per second at most in pictures mode.
     #[schemars(range(min = 1, max = 30))]
     pub stream_fps: u32,
     /// Longest edge (px) of a live picture; the device keeps its own
@@ -72,6 +82,7 @@ impl Default for WorkerConfig {
             sdk_dir: String::new(),
             adb_port: 5137,
             max_booted: 1,
+            live_view: LiveView::Pictures,
             stream_fps: 10,
             stream_max_dimension: 1000,
             stream_quality: 70,
@@ -127,6 +138,10 @@ mod tests {
     #[test]
     fn missing_keys_use_defaults_and_unknown_ones_are_refused() {
         let c = WorkerConfig::from_json(&json!({ "stream_fps": 5 })).unwrap();
+        assert_eq!(c.live_view, LiveView::Pictures);
+        assert!(WorkerConfig::from_json(&json!({"live_view": "auto"})).is_err());
+        let video = WorkerConfig::from_json(&json!({"live_view": "video"})).unwrap();
+        assert_eq!(video.live_view, LiveView::Video);
         assert_eq!((c.stream_fps, c.max_booted), (5, 1));
         let error = WorkerConfig::from_json(&json!({ "stream_fsp": 5 })).unwrap_err();
         assert!(error.contains("stream_fsp"), "{error}");

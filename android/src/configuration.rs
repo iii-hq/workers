@@ -36,7 +36,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "android",
-        "description": "Where the Android tools and pictures are, limits and live view.",
+        "description": "Android tools, storage, limits and live view with pictures or scrcpy video.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },
     });

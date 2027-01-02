@@ -31,6 +31,23 @@ kill -0 "$(cat "$here/pid" 2>/dev/null)" 2>/dev/null || gone
 case "$1" in emu) ;; *) [ -f "$here/server-knows" ] || gone ;; esac
 case "$*" in
   get-state) echo device ;;
+  "push "*/data/local/tmp/iii-screen-*.jar)
+    cp "$2" "$here/${3##*/}" ;;
+  "shell sha256sum /data/local/tmp/iii-screen-"*.jar)
+    [ -f "$here/${2##*/}" ] || exit 1
+    cat "$here/sum" ;;
+  "shell -tt case "*iii-screen-*.jar*)
+    [ ! -f "$here/swapped" ] || exit 93
+    exec sleep 60 ;;
+  "shell logcat -b events "*)
+    while [ ! -f "$here/event" ]; do sleep 0.02; done
+    [ -s "$here/event" ] || exit 0
+    cat "$here/event"
+    exec sleep 60 ;;
+  "shell for p in /proc/"*)
+    # Run the cleanup against files in the fixture. No process gets a signal.
+    line=$(printf '%s' "$2" | sed "s#/proc/#$here/processes/#g; s#rm -f /data/local/tmp#rm -f $here#g; s#kill -TERM#echo >> $here/ended#g")
+    sh -c "$line" ;;
   "shell -T")
     while IFS= read -r line; do
       printf '%s\n' "$line" >> "$here/typed"
@@ -121,6 +138,10 @@ fn write_program(path: &Path, text: &str) {
 impl Sdk {
     /// Two devices, tools that work, and a worker over them.
     pub fn new() -> Self {
+        Self::with_server(None)
+    }
+
+    pub fn with_server(port: Option<u16>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let sdk = dir.path().join("sdk");
         for (path, script) in [("platform-tools/adb", ADB), ("emulator/emulator", EMULATOR)] {
@@ -147,7 +168,7 @@ impl Sdk {
             .unwrap();
         }
         write_program(&dir.path().join("android.sh"), ANDROID);
-        let adb_port = server(dir.path().join("server-knows"));
+        let adb_port = port.unwrap_or_else(|| server(dir.path().join("server-knows")));
         let emulators = worker(dir.path().to_path_buf(), adb_port);
         Self {
             dir,

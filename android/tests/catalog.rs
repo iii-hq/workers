@@ -53,6 +53,8 @@ fn device_calls_require_a_udid() {
         "android::key",
         "android::touch",
         "android::watch",
+        "android::video",
+        "android::rotate",
         "android::frame",
         "android::control",
     ];
@@ -76,7 +78,11 @@ fn ui_plumbing_is_marked_internal() {
     for spec in catalog() {
         if matches!(
             spec.id,
-            "android::touch" | "android::watch" | "android::frame"
+            "android::touch"
+                | "android::watch"
+                | "android::frame"
+                | "android::video"
+                | "android::rotate"
         ) {
             assert!(spec.description.starts_with("Internal:"), "{}", spec.id);
         }
@@ -88,6 +94,8 @@ fn ui_plumbing_is_marked_internal() {
 #[test]
 fn every_function_says_whether_it_brings_back_what_is_on_the_screen() {
     let brings = [
+        "android::video",
+        "android::rotate",
         "android::observe",
         "android::screenshot",
         "android::frame",
@@ -151,8 +159,8 @@ fn what_ios_simulator_has_too_takes_the_same_fields() {
     let theirs = std::fs::read_to_string(source).expect("ios-simulator, beside this worker");
     for spec in catalog() {
         let name = spec.id.strip_prefix("android::").unwrap();
-        // Android alone gives its screen as text.
-        if matches!(name, "observe" | "tap") {
+        // Android also offers screen reading and scrcpy.
+        if matches!(name, "observe" | "tap" | "video" | "rotate") {
             continue;
         }
         assert!(
@@ -167,6 +175,8 @@ fn what_ios_simulator_has_too_takes_the_same_fields() {
         body.lines()
             .map(str::trim)
             .filter(|l| l.starts_with("pub ") && l.contains(':'))
+            // A video touch names the picture that was touched on Android.
+            .filter(|l| !l.starts_with("pub picture: Option<PictureSize>"))
             .map(str::to_string)
             .collect()
     };

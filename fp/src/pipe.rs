@@ -830,6 +830,8 @@ fn forbidden_unprefixed_step(
                 | "android::touch"
                 | "android::watch"
                 | "android::frame"
+                | "android::video"
+                | "android::rotate"
                 | "devices::touch"
                 | "devices::watch"
                 | "devices::webrtc::settings"
@@ -2427,6 +2429,8 @@ pub(crate) mod tests {
             ("storage::native-ui", "console UI"),
             ("storage::readForMessage", "console UI"),
             ("a2ui::action", "console UI"),
+            ("android::video", "console UI"),
+            ("android::rotate", "console UI"),
             ("devices::touch", "console UI"),
             ("devices::webrtc::settings", "console UI"),
             ("devices::webrtc::offer", "console UI"),

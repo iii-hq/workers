@@ -16,6 +16,8 @@ publish = false
 picture = ["dep:image"]
 # An Android screen as text.
 observe = ["dep:quick-xml"]
+# An Android screen as video, and touches on it, through scrcpy's server.
+scrcpy = ["tokio/io-util"]
 
 [dependencies]
 # The same exact pin as every worker: one iii-sdk per build graph.
@@ -31,4 +33,4 @@ tokio = { version = "1", features = ["fs", "process", "sync", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "macros", "test-util"] }
+tokio = { version = "1", features = ["rt", "io-util", "macros", "test-util"] }

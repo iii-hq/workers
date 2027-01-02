@@ -6,6 +6,8 @@
 //! for the same kind is in [`android`].
 
 pub mod android;
+#[cfg(feature = "scrcpy")]
+pub mod avc;
 pub mod chat;
 pub mod control;
 pub mod keys;

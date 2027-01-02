@@ -646,10 +646,13 @@ rules:
   - '!devices::expo::count-again'
   - '!devices::on-config-change'
   - '!devices::on-secret-change'
-  # android: the same split as ios-simulator.
+  # Android video and rotation are for a person using the live view.
+  # Agents can still read the screen and tap by ref.
   - '!android::touch'
   - '!android::watch'
   - '!android::frame'
+  - '!android::video'
+  - '!android::rotate'
   - '!android::control'
   - '!android::tenants::list'
   - '!android::on-config-change'

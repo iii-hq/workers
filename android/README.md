@@ -19,7 +19,7 @@ It needs, on macOS or Linux:
 
 - the Android SDK with **Platform-Tools** (31 or newer) and **Emulator**, as Android Studio
   installs them. The worker finds it by `ANDROID_HOME` or where Android Studio
-  puts it, and downloads nothing itself.
+  puts it. It never downloads an SDK or system image.
 - a virtual device with Android 10 or newer, made in Android Studio's **Device
   Manager**. Key chords such as `ctrl`+`a` need Android 12.
 - on Linux, the right to use KVM: `sudo usermod -aG kvm $USER`, then sign in
@@ -103,8 +103,54 @@ cancels a tap in progress, even if control comes back during the reading.
 | A tap by ref on a screen that changes in the last moment | between the second reading and the tap an app can still change its screen, and the tap lands on what is there then |
 | A tap by ref when the emulator hangs just then | it can arrive after the caller was told that there was no answer |
 
-The live view takes whole pictures, a few a second, and sends one only when the
-screen changed.
+## Live view
+
+With `live_view: pictures` (the default), the worker sends a JPEG when the
+screen changes. It refuses `android::video` and downloads nothing.
+
+With `live_view: video`, a person can open `android::video` for H.264 video.
+The first request downloads the unchanged
+[scrcpy 5.2 server](https://github.com/Genymobile/scrcpy/releases/tag/v5.2)
+([Apache-2.0](https://github.com/Genymobile/scrcpy/blob/v5.2/LICENSE)) over
+HTTPS into `data_dir`. The worker limits the download to 2 MiB, checks the
+release's SHA-256 before each use and checks the copy on the emulator again.
+It runs the server as the adb shell user from a file under `/data/local/tmp`.
+It installs no app and opens no listening port. Audio, clipboard sync, waking
+the screen, keeping it awake, showing touches and turning it off on exit are
+disabled.
+
+Viewers share one server per emulator. A new viewer gets the last whole
+picture and the changes since, or waits for the next whole picture if those
+exceed 8 MiB or 180 pictures. The stream ends when the last viewer leaves,
+control changes, the device goes away or the worker shuts down. The worker
+removes the server file from the emulator when it can still reach it.
+Before upload it saves the server ID under `data_dir/video`. After a crash
+it checks that ID, the server class and the jar path before stopping a
+leftover process on the emulator.
+
+Video can show what a person types, so the call cannot be observed, and no
+chat's agent can open the stream or act through it: `android::video`,
+`android::rotate` and a touch on the video are refused to every chat. A program
+that connects to iii by itself counts as a person. While video runs,
+`android::rotate` turns the screen. The page
+sends the size of the picture with each video touch. If taking control just ended the video, the
+worker scales the touch to the screen or refuses it if the screen turned.
+The page must take control before touching. A late release from an earlier
+turn leaves the current viewer's fingers alone. Agents can use
+`android::observe`, `android::tap`, `android::gesture` and `android::type`.
+
+**A lock can appear in the video before Android reports it.** The worker
+checks for an unlocked screen before opening video, once a second during
+video, and before a touch begins or the screen turns. A finger that moves goes by
+the check of the last two seconds. A check that takes over 800 ms fails
+closed. No picture goes out on a check older than two seconds. A lock or
+screen-off event from Android can stop video sooner. Losing that listener
+also ends video. The page can still use JPEGs. Android's restrictions on
+screen capture apply to both modes.
+
+The video tests use a stand-in adb server and made-up frames. Starting
+scrcpy, decoding the picture, touching, rotating and cleanup have yet to be
+tried on a running Android device.
 
 ## In the console
 
@@ -147,7 +193,8 @@ next operation; an emulator that runs keeps the adb server it was started with.
 | `sdk_dir` | `""` | Android SDK; empty means `ANDROID_HOME`, or where Android Studio puts it |
 | `adb_port` | `5137` | Port of the worker's own adb server. 5037 is refused: that server knows this machine's phones |
 | `max_booted` | `1` | Emulators running at once |
-| `stream_fps` / `stream_max_dimension` / `stream_quality` | `10` / `1000` / `70` | Live view: pictures a second at most, longest edge, JPEG quality |
+| `live_view` | `pictures` | `pictures` for JPEGs or `video` to allow scrcpy on the emulator |
+| `stream_fps` / `stream_max_dimension` / `stream_quality` | `10` / `1000` / `70` | JPEGs per second at most, longest edge, JPEG quality |
 | `max_recording_seconds` | `600` | Recordings stop by themselves after this |
 | `chat_hold_minutes` | `10` | Other chats' agents wait until the chat that uses a device did nothing there for so long; `0` lets all of them act |
 | `idle_shutdown_minutes` | `30` | Shut down what an agent started and nobody used for so long; `0` never |
@@ -164,5 +211,5 @@ this worker calls them. Nothing is built for a function nobody observes.
 |---|---|---|
 | `android::on-device-changed` | none; filter on `input.udid` | `{ event_id, tenant, udid, name, state, previous_state, change, preview, timestamp }` when a device is added, removed, started or shut down, or a person takes control of it or gives it back (`change: "control"`), or a recording begins or ends (`change: "recording"`) |
 | `android::on-media-changed` | none; filter on `input.udid` | `{ event_id, tenant, udid, name, kind, change, timestamp }` when a screenshot or recording is saved or deleted |
-| `android::on-frame-event` | `{ tenant?, udid? }` | `{ tenant, udid, data, width, height, device_width, device_height, seq }`, one JPEG of the live view, while someone renews `android::watch` every few seconds (the lease lasts 15s) |
+| `android::on-frame-event` | `{ tenant?, udid? }` | `{ event_id, notice, tenant, udid, data, width, height, device_width, device_height, seq }`, one JPEG of the live view, while someone renews `android::watch` every few seconds (the lease lasts 15s) |
 | `android::on-activity` | none; filter on `input.udid` | `{ event_id, tenant, udid, function, by_a_chat, timestamp }` after a caller drove a device |

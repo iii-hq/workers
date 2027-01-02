@@ -20,7 +20,7 @@ const STEP_US = 16_667
 
 class NoDecoder extends Error {}
 
-type Paint = (source: CanvasImageSource, width: number, height: number) => void
+export type Paint = (source: CanvasImageSource, width: number, height: number) => void
 
 /** Resolves after `ms`, or as soon as `signal` ends it. */
 export const wait = (ms: number, signal: AbortSignal) =>
@@ -36,7 +36,12 @@ export const wait = (ms: number, signal: AbortSignal) =>
   })
 
 /** Draws one stream until it ends. Resolves when the lease is over, throws when it broke off. */
-export async function play(picture: Bytes, paint: Paint, signal: AbortSignal) {
+export async function play(
+  picture: Bytes,
+  paint: Paint,
+  signal: AbortSignal,
+  events?: { ended: (reason: Uint8Array) => void; decoderFailed: () => void },
+) {
   let decoder: VideoDecoder | null = null
   let failed: Error | null = null
   let whole = false
@@ -55,6 +60,7 @@ export async function play(picture: Bytes, paint: Paint, signal: AbortSignal) {
       },
       error: (error) => {
         failed = error
+        events?.decoderFailed()
       },
     })
     decoder.configure(config)
@@ -87,10 +93,15 @@ export async function play(picture: Bytes, paint: Paint, signal: AbortSignal) {
       if (signal.aborted) return
       if (failed) throw failed
       for (const frame of split(piece)) {
-        if (frame.kind === 'description') await configure(frame.payload)
-        else if (frame.kind === 'key' || frame.kind === 'delta') decode(frame)
-        else if (frame.kind === 'seed') void seed(frame.payload)
-        else if (frame.kind === 'ended') return
+        if (frame.kind === 'ended') return events?.ended(frame.payload)
+        if (frame.kind === 'seed') void seed(frame.payload)
+        try {
+          if (frame.kind === 'description') await configure(frame.payload)
+          else if (frame.kind === 'key' || frame.kind === 'delta') decode(frame)
+        } catch (error) {
+          events?.decoderFailed()
+          throw error
+        }
       }
     }
   } finally {

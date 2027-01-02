@@ -12,6 +12,8 @@ pub mod over;
 pub mod picture;
 #[cfg(feature = "observe")]
 pub mod reading;
+#[cfg(feature = "scrcpy")]
+pub mod scrcpy;
 
 /// What an adb server, and an emulator, are told, so that they find each other
 /// and nobody else.

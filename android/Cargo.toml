@@ -18,12 +18,17 @@ path = "src/lib.rs"
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-console-ui = { path = "../crates/console-ui" }
-iii-device-control = { path = "../crates/device-control", features = ["picture", "observe"] }
+iii-device-control = { path = "../crates/device-control", features = ["picture", "observe", "scrcpy"] }
 # Keeps what is typed on an emulator out of the errors and off the traces.
 iii-quiet-traces = { path = "../crates/quiet-traces" }
 arc-swap = "1"
 anyhow = "1"
 base64 = "0.22"
+bytes = "1"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+ring = "0.17"
+tempfile = "3"
 clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 schemars = "0.8"
@@ -36,10 +41,8 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util"] }
-tempfile = "3"
 iii-function-titles = { path = "../crates/function-titles" }
-# A scripted engine for tests/control.rs; both are already in the graph through iii-sdk.
-futures-util = "0.3"
+# A scripted engine for tests/control.rs.
 tokio-tungstenite = "0.28"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs

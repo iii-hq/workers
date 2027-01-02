@@ -308,6 +308,17 @@ impl Act {
         self.turn
     }
 
+    /// The turn in which this caller took control, if it has held it since
+    /// this act began. Taking it again with the same word starts a new hold.
+    pub fn held_turn(&self) -> Option<u64> {
+        let devices = self.controls.lock();
+        let device = devices.get(&self.key)?;
+        let held = device.held()?;
+        let turn = device.taken.as_ref()?.turn;
+        (self.chat.is_none() && self.holder.as_ref() == Some(&held.holder) && turn <= self.turn)
+            .then_some(turn)
+    }
+
     pub fn chat(&self) -> Option<&Chat> {
         self.chat.as_ref()
     }
@@ -852,6 +863,24 @@ mod tests {
         c.ask(KEY, "b", 30, false);
         c.ask(KEY, "b", 0, false);
         assert!(next.check().is_err() && own.check().is_err());
+    }
+
+    #[test]
+    fn a_video_touch_belongs_to_one_unbroken_hold() {
+        let c = controls();
+        let window = person("viewer");
+        let asked = c.ask(KEY, "viewer", 30, false);
+        let down = c.begin(KEY, window, Using).unwrap();
+        assert_eq!(down.held_turn(), Some(asked.over + 1));
+        c.ask("default/U2", "another", 30, false);
+        c.ask(KEY, "viewer", 30, false);
+        let moving = c.begin(KEY, window, Using).unwrap();
+        assert!(moving.turn() > down.turn());
+        assert_eq!(moving.held_turn(), down.held_turn());
+        c.ask(KEY, "viewer", 0, false);
+        assert_eq!(down.held_turn(), None);
+        c.ask(KEY, "viewer", 30, false);
+        assert_eq!(moving.held_turn(), None);
     }
 
     #[test]

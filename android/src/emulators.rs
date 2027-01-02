@@ -38,6 +38,7 @@ use crate::reading::Readings;
 use crate::recording::Recordings;
 use crate::sdk::Sdk;
 use crate::shell::Shell;
+use crate::video::{self, Videos};
 
 pub const TENANT: &str = "default";
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -139,6 +140,7 @@ pub struct Emulators {
     admission: Mutex<()>,
     shells: StdMutex<HashMap<String, Arc<Shell>>>,
     screens: StdMutex<HashMap<String, Arc<Screen>>>,
+    pub(crate) videos: Videos,
     pub recordings: Recordings,
     pub readings: Readings,
     /// The devices as last told. `None` until the first look, which tells
@@ -169,6 +171,7 @@ impl Emulators {
             admission: Mutex::new(()),
             shells: StdMutex::default(),
             screens: StdMutex::default(),
+            videos: Videos::default(),
             recordings: Recordings::default(),
             readings: Readings::default(),
             seen: Mutex::new(None),
@@ -452,6 +455,7 @@ impl Emulators {
     }
 
     async fn release(&self, udid: &str) {
+        self.videos.stop(udid, u64::MAX, video::ENDED).await;
         self.end_recording(udid).await;
         lock(&self.screens).remove(udid);
         self.readings.forget(udid);
@@ -788,6 +792,8 @@ impl Emulators {
             return;
         }
         self.events.frame(FrameEvent {
+            event_id: event_id(),
+            notice: iii_device_control::ON_THE_SCREEN.into(),
             tenant: TENANT.into(),
             udid: udid.into(),
             data: frame.data.clone(),
@@ -821,12 +827,20 @@ impl Emulators {
         if asked.changed {
             let (this, told) = (self.clone(), udid.to_string());
             tokio::spawn(async move { this.tell_who(&told, "control").await });
+            self.videos.stop(udid, asked.over, video::AGAIN).await;
             if asked.control.is_some() {
                 self.controls.acts_end(&key).await;
             }
             self.let_go(udid, asked.over).await;
             if asked.control.is_some() {
                 self.end_recording_of_a_chat(udid).await;
+                if self
+                    .controls
+                    .told(&key, Some(holder))
+                    .is_some_and(|c| c.yours)
+                {
+                    self.videos.ready(udid, asked.over + 1);
+                }
             }
         }
         Ok(asked)
@@ -907,8 +921,11 @@ impl Emulators {
             let Ok(adb) = self.adb(starting.adb_port) else {
                 break;
             };
-            if adb.is_up(starting.port).await
-                && let Some(running) = lock(&self.running).get_mut(&udid)
+            if !adb.is_up(starting.port).await {
+                continue;
+            }
+            self.recover_video(&udid, &adb, starting.port).await;
+            if let Some(running) = lock(&self.running).get_mut(&udid)
                 && running.pid == starting.pid
             {
                 running.up = true;
@@ -922,6 +939,7 @@ impl Emulators {
         for (key, change, over) in self.controls.lapse() {
             let (_, udid) = key.split_once('/').unwrap_or_default();
             if let Some(over) = over {
+                self.videos.stop(udid, over, video::AGAIN).await;
                 self.let_go(udid, over).await;
             }
             self.tell_who(udid, change).await;
@@ -1026,6 +1044,7 @@ impl Emulators {
 
     /// The worker ends. The emulators don't.
     pub async fn leave(&self) {
+        self.videos.leave().await;
         for udid in self.recordings.devices() {
             self.end_recording(&udid).await;
         }

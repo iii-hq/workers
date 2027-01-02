@@ -13,7 +13,7 @@ use iii_device_control::{
 };
 use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
-use iii_sdk::{IIIClient, RegisterFunction};
+use iii_sdk::{IIIClient, InputStream, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -269,6 +269,12 @@ pub struct MediaDeleteOutput {
     pub removed: bool,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+pub struct PictureSize {
+    pub width: u16,
+    pub height: u16,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TouchInput {
     #[serde(default)]
@@ -276,7 +282,10 @@ pub struct TouchInput {
     pub udid: String,
     /// `down`, `move` or `up`.
     pub phase: String,
-    /// Screenshot pixels (top-left origin).
+    /// Size of the video picture the person touched, absent for screenshots.
+    #[serde(default)]
+    pub picture: Option<PictureSize>,
+    /// Pixels of that picture or of the screenshot (top-left origin).
     pub x: f64,
     pub y: f64,
     /// A second finger (pinch, two-finger drag).
@@ -399,6 +408,14 @@ pub struct WatchInput {
     /// The word you took control with (`android::control`).
     #[serde(default)]
     pub holder: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct VideoOutput {
+    /// H.264 frames for the live view.
+    pub picture: InputStream,
+    /// How to treat what the picture shows.
+    pub notice: &'static str,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -542,6 +559,12 @@ functions! {
     TOUCH = "android::touch", "Touch the screen",
         "Internal: one raw touch phase (down/move/up) for the live view. Agents use android::gesture.",
         TouchInput => Ack;
+    ROTATE = "android::rotate", "Rotate the screen",
+        "Internal: turn the emulator while a person watches it as video. Console plumbing; not for agents.",
+        DeviceInput => Ack;
+    VIDEO = "android::video", "Watch the screen as video",
+        "Internal: H.264 live view for a person, available when live_view is video.",
+        DeviceInput => VideoOutput;
     WATCH = "android::watch", "Keep the live view going",
         "Internal: start or renew the live view of a device for 15s; frames arrive as calls of android::on-frame-event, observed with its udid. Console plumbing; agents use android::screenshot.",
         WatchInput => WatchOutput;
@@ -560,8 +583,8 @@ const LONGEST_MS: u64 = 20_000;
 /// and touches and taps, which land on the on-screen keyboard), and the live
 /// picture and the screen's text. Nobody may observe these calls;
 /// `android::on-activity` tells that somebody typed.
-pub const PRIVATE: [&str; 7] = [
-    TYPE.id, KEY.id, TOUCH.id, GESTURE.id, FRAME.id, OBSERVE.id, TAP.id,
+pub const PRIVATE: [&str; 8] = [
+    TYPE.id, KEY.id, TOUCH.id, GESTURE.id, FRAME.id, OBSERVE.id, TAP.id, VIDEO.id,
 ];
 
 /// Register one async function whose body gets the shared [`Emulators`].
@@ -670,7 +693,7 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
             only_tenant(req.tenant.as_deref())?;
             let recorded = e.recordings.devices();
             let info = |device: Device| DeviceInfo {
-                streaming: e.screen(&device.udid).is_some(),
+                streaming: e.screen(&device.udid).is_some() || e.videos.showing(&device.udid),
                 recording: recorded.contains(&device.udid),
                 control: e
                     .controls
@@ -958,18 +981,22 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
     );
     register(iii, emulators, TOUCH, |e, req: TouchInput| async move {
         let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
-        let mut cmd = json!({ "op": "touch", "phase": req.phase, "x": req.x, "y": req.y });
-        if let (Some(x2), Some(y2)) = (req.x2, req.y2) {
-            cmd["x2"] = json!(x2);
-            cmd["y2"] = json!(y2);
-        }
-        input::check(&cmd)?;
-        let shell = e.shell(&req.udid).await?;
-        act.check()?;
-        // Waited for, so that a quick finger doesn't run ahead of Android:
-        // the live view joins the moves it could not send yet.
-        shell.call(cmd, act.turn()).await?;
+        e.touch(&req, &act).await?;
         Ok(Ack { ok: true })
+    });
+    register(iii, emulators, ROTATE, |e, req: DeviceInput| async move {
+        let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
+        e.videos.rotate(&req.udid, &act).await?;
+        e.used(&act, &req.udid, ROTATE.id);
+        Ok(Ack { ok: true })
+    });
+    register(iii, emulators, VIDEO, |e, req: DeviceInput| async move {
+        let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Looking).await?;
+        let picture = e.video(&req.udid, act).await?;
+        Ok(VideoOutput {
+            picture,
+            notice: iii_device_control::ON_THE_SCREEN,
+        })
     });
     register(iii, emulators, WATCH, |e, req: WatchInput| async move {
         only_tenant(req.tenant.as_deref())?;

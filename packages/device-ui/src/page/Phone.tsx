@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { type RefObject, useEffect, useRef } from 'react'
 import type { Abilities, TouchPoint } from '../lib/api'
 import { pressed } from '../lib/keys'
 import type { InputQueue, Screen } from './live'
@@ -41,7 +41,8 @@ const NAMED_KEYS: Record<string, string> = {
 const BEZEL = 0.032
 
 interface PhoneProps {
-  screen: Screen | null
+  screen: Screen | Omit<Screen, 'src'> | null
+  canvas?: RefObject<HTMLCanvasElement | null>
   /** Shown on the glass while there is no frame. */
   placeholder: string
   input: InputQueue | null
@@ -55,13 +56,15 @@ interface PhoneProps {
 
 type Pt = { x: number; y: number }
 
-export function Phone({ screen, placeholder, input, can, visible, onButton, onText, onKeys }: PhoneProps) {
+export function Phone({ screen, canvas, placeholder, input, can, visible, onButton, onText, onKeys }: PhoneProps) {
   const glassRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
   const screenRef = useRef(screen)
   screenRef.current = screen
   const inputRef = useRef(input)
   inputRef.current = input
+
+  const video = screen && !('src' in screen)
 
   // Width / height of the whole phone (screen + bezel), for the CSS fit.
   const aspect = screen && screen.deviceHeight > 0 ? screen.deviceWidth / screen.deviceHeight : 1206 / 2622
@@ -70,7 +73,7 @@ export function Phone({ screen, placeholder, input, can, visible, onButton, onTe
   /** Client point → device pixel, clamped to the screen. */
   const toDevice = (clientX: number, clientY: number): Pt | null => {
     const s = screenRef.current
-    const rect = imgRef.current?.getBoundingClientRect()
+    const rect = (imgRef.current ?? canvas?.current)?.getBoundingClientRect()
     if (!s || !rect || rect.width <= 0 || s.deviceWidth <= 0) return null
     const clamp = (v: number) => Math.min(1, Math.max(0, v))
     return {
@@ -187,7 +190,7 @@ export function Phone({ screen, placeholder, input, can, visible, onButton, onTe
     }
     const onWheel = (e: WheelEvent) => {
       const s = screenRef.current
-      const rect = imgRef.current?.getBoundingClientRect()
+      const rect = (imgRef.current ?? canvas?.current)?.getBoundingClientRect()
       const at = toDevice(e.clientX, e.clientY)
       if (!s || !rect || !at || !inputRef.current) return
       e.preventDefault()
@@ -225,8 +228,7 @@ export function Phone({ screen, placeholder, input, can, visible, onButton, onTe
       if (active) window.clearTimeout(active.timer)
       finish()
     }
-    // biome-ignore lint/correctness/useExhaustiveDependencies: reads live values through refs
-  }, [canPinch])
+  }, [canPinch, canvas])
 
   // ── keyboard ────────────────────────────────────────────────────────────
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -314,11 +316,11 @@ export function Phone({ screen, placeholder, input, can, visible, onButton, onTe
             onKeyDown={onKeyDown}
             onPaste={onPaste}
           >
-            {screen ? (
+            {canvas ? <canvas ref={canvas} hidden={!video} className={video ? 'ios-ui-screen' : undefined} /> : null}
+            {screen && 'src' in screen ? (
               <img ref={imgRef} src={screen.src} alt="" draggable={false} className="ios-ui-screen" />
-            ) : (
-              <p className="ios-ui-glass-note">{placeholder}</p>
-            )}
+            ) : null}
+            {!screen ? <p className="ios-ui-glass-note">{placeholder}</p> : null}
           </div>
         </div>
       </div>

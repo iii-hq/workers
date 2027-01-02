@@ -1,5 +1,6 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { unwrapEnvelope } from '@iii-dev/console-ui/format'
+import type { Bytes } from '../remote/api'
 
 /**
  * Typed wrappers over the functions every device worker has. Wire source:
@@ -204,6 +205,8 @@ export class DeviceApi {
   /** Take or renew control, from nobody else with `ifFree`, or give it back (0 seconds). */
   control = (udid: string, seconds: number, ifFree = false) =>
     this.call<{ control?: Control }>('control', { udid, seconds, if_free: ifFree }).then((r) => r.control)
+  video = (udid: string) => this.call<{ picture: Bytes }>('video', { udid })
+  rotate = (udid: string) => this.call<{ ok: true }>('rotate', { udid })
   /** `preview`: the small one that comes up by itself, which keeps no device running. */
   watch = (udid: string, preview = false) =>
     this.call<{ device_width: number; device_height: number; lease_ms: number }>('watch', { udid, preview }, 60_000)
@@ -243,6 +246,8 @@ export interface TouchPoint {
   y: number
   x2?: number
   y2?: number
+  /** On video, both fingers use pixels of this picture. */
+  picture?: { width: number; height: number }
 }
 
 /** An `on-frame-event` event, or null for anything else. */
