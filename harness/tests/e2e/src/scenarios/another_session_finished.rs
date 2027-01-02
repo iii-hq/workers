@@ -176,6 +176,15 @@ fn a_chat_that_still_waits<'a>(
         };
         for _ in 0..50 {
             if listed().await?.contains("not finished") {
+                // And keeps saying it, also once somebody asked for the status.
+                let _: Value = context
+                    .call("harness::status", json!({ "session_id": other }))
+                    .await?;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                ensure!(
+                    listed().await?.contains("not finished"),
+                    "session::get no longer says what the other chat waits for"
+                );
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

@@ -117,6 +117,44 @@ async fn the_lists_say_what_a_done_session_still_waits_for() {
     assert_eq!(peer("done", Some(others)), None);
 }
 
+/// Prevents: whoever asks `harness::status` of a session that waits taking the
+/// word about it out of the lists for everybody else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn asking_for_the_status_leaves_what_the_lists_say() {
+    let stack = Stack::new().await;
+    let mut turn = crate::types::turn::tests::record();
+    turn.session_id = "s1".into();
+    turn.status = TurnStatus::Completed;
+    crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+        .await
+        .unwrap();
+    store(&stack, &tests::binding(true, 0)).await;
+    let asked = async |status: &str, reason: Option<&str>| {
+        let listed = json!({ "session_id": "s1", "status": status, "status_reason": reason,
+            "metadata": {} });
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.sessions.insert("s1".into(), listed);
+        }
+        let request = json!({ "session_id": "s1" });
+        let request = serde_json::from_value(request).unwrap();
+        let answer = crate::functions::status::handle(&stack.deps, request).await;
+        let waits = answer.unwrap().unwrap().waits_for;
+        assert_eq!(waits, Some(WaitsFor::Observer));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        stack.calls("session::set-status")
+    };
+    let waits = Some("not finished: it waits for an event or a timer");
+    assert_eq!(asked("done", waits).await, Vec::<Value>::new());
+    // A status that fell behind its turn is still put right.
+    let written = asked("working", Some("running tools")).await;
+    assert_eq!(
+        written,
+        [json!({ "session_id": "s1", "status": "done" })],
+        "its turn is over"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dismissed_question_ends_the_wait() {
     let (stack, turn) = ended().await;

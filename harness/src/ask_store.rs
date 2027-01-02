@@ -1448,6 +1448,7 @@ pub(crate) async fn release_awaiting(
     record.ask_step = None;
     crate::state::put_turn(&deps.iii, &record, timeout).await?;
     crate::session_status::project(&deps.session().await, &record).await;
+    crate::finished::look(deps, session_id);
     Ok(())
 }
 
