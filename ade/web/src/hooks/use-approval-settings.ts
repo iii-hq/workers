@@ -116,7 +116,9 @@ export function useApprovalSettings(
         retryDefaults.current = false
         if (first && untouched(fetched)) {
           let next = fetched
+          let hasBegun = false
           const seed = (write: Promise<ApprovalSettings>) => {
+            hasBegun = true
             seeding.current = write.catch(() => undefined)
             return write
           }
@@ -144,6 +146,14 @@ export function useApprovalSettings(
           } catch (err) {
             if (cancelled || now.begun !== begun) return
             console.error('[approval-settings] initialization failed', err)
+            if (hasBegun) {
+              // The gate can have taken it: only the answer may be lost.
+              const held = await getApprovalSettings(sessionId).catch(
+                () => null,
+              )
+              if (cancelled || now.begun !== begun) return
+              next = held ?? next
+            }
           }
           setSettings(next)
         } else {

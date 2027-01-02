@@ -167,6 +167,28 @@ it('shows what the gate goes by while the defaults cannot be read, and sets them
   expect(get().settings.mode).toBe('full')
 })
 
+// Prevents: a page that says Manual while the gate goes by the default it took.
+it('reads the mode again when setting the defaults fails', async () => {
+  const empty = { ...base, mode_set_at: 0, source: 'defaults' as const }
+  vi.mocked(getApprovalSettings)
+    .mockResolvedValueOnce(empty)
+    .mockResolvedValueOnce(empty)
+    .mockResolvedValueOnce({ ...base, mode: 'auto', mode_set_at: 2 })
+  vi.mocked(loadApprovalGateDefaults).mockResolvedValueOnce({
+    defaultMode: 'auto',
+    allowlist: [],
+    functionPolicy: {},
+  })
+  vi.mocked(setApprovalMode)
+    .mockClear()
+    .mockRejectedValueOnce({ code: 'TIMEOUT' })
+  const get = await mount()
+  expect(get().loaded).toBe(true)
+  expect(get().settings.mode).toBe('auto')
+  // Never set a second time: the first may have arrived.
+  expect(setApprovalMode).toHaveBeenCalledOnce()
+})
+
 it('ends loading when somebody picks a mode while the defaults are written', async () => {
   const empty = { ...base, mode_set_at: 0, source: 'defaults' as const }
   vi.mocked(getApprovalSettings)
