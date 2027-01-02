@@ -58,13 +58,16 @@ fn enqueue(queue: String, function_id: String, data: Json, messageReceiptId: Str
 fn json_text(s: String): Json = s
 fn json_int(n: Int): Json = n
 
+/// The name of the settings of this worker, which Compose gives.
+fn entry_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("queue")
+
 /// Set the rules of a named queue: how often it tries, how long it waits, how many run at a time. Writes; a field left out goes back to its default
 export fn define(queue: String, config: QueueRules?): { queue: String, changed: Bool } metadata { title: "Set the rules of a queue" } {
   const name = queue.trim()
   const rules = whole(config.or(QueueRules {}))
   fault_of(rules, name) ?> { Some(why) => throw handler_error(why), None => {} }
   using t = turn("define") then t.give()
-  const held = call("configuration::get", { id: "queue" }) with { timeout: 5000 } ?> { Ok(v) => v.get("value").or(null), Err(e) => throw handler_error("cannot read queue configuration: ${e.message}") }
+  const held = call("configuration::get", { id: entry_id() }) with { timeout: 5000 } ?> { Ok(v) => v.get("value").or(null), Err(e) => throw handler_error("cannot read queue configuration: ${e.message}") }
   const defined: Json = held.get("queue_configs").or(null) ?> { Null => { const none: Json = {}; none }, all => all }
   const before = defined.get(name).then(r => r.read<QueueRules>()).map(r => whole(r))
   if before != rules_of(name) { throw handler_error("queue configuration is still being applied; retry queue::define") }
@@ -73,7 +76,7 @@ export fn define(queue: String, config: QueueRules?): { queue: String, changed: 
   const one: Map<String, Json> = [{ name, rules: json_rules(rules) }].key_by(x => x.name).map_values(x => x.rules)
   const all: Json = one
   const next: Json = { queue_configs: all.over(defined) }
-  call("configuration::set", { id: "queue", value: if held == null { next } else { next.over(held) } }) with { timeout: 5000 } ?> { Ok(_) => {}, Err(e) => throw handler_error("cannot persist queue '${name}' definition: ${e.message}") }
+  call("configuration::set", { id: entry_id(), value: if held == null { next } else { next.over(held) } }) with { timeout: 5000 } ?> { Ok(_) => {}, Err(e) => throw handler_error("cannot persist queue '${name}' definition: ${e.message}") }
   // The settings of this worker follow by themselves.
   const until = now() + 5000
   while rules_of(name) != Some(rules) && now() < until { sleep(10) }

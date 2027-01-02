@@ -26,7 +26,7 @@ export fn generate_image as "image::generate"(
 ): Shown {
   const order = picture_order({ order: { model, prompt, size, quality, output_format, background, file_name, inline } })
   const body: Json = { model: order.model, prompt: order.prompt, n: 1, output_format: order.output_format, size: order.size, quality: order.quality, background: order.background }
-  const said = send({ provider: PROVIDER, route: "images/generations", body, own: own(), timeout_ms: PICTURE_PATIENCE }) ?> { Ok(Some(s)) => s, Ok(None) => throw NotDrawn { why: "provider/not_configured: no api_key in the llm-router entry for openai" }, Err(e) => throw NotDrawn { why: "provider/upstream: ${e.message}" } }
+  const said = send({ provider: PROVIDER, route: "images/generations", body, own: own(), timeout_ms: PICTURE_PATIENCE }) with { timeout: PICTURE_PATIENCE + 5000 } ?> { Ok(Some(s)) => s, Ok(None) => throw NotDrawn { why: "provider/not_configured: no api_key in the llm-router entry for openai" }, Err(e) => throw NotDrawn { why: "provider/upstream: ${e.message}" } }
   const reply = said.json.or(null)
   if said.status != 200 { throw NotDrawn { why: "provider/upstream_status: ${said.status}: ${said.text.or(reply.text()).take(400)}" } }
   const first = reply.get("data").then(d => d.at(0)) ?> { Some(f) => f, None => throw NotDrawn { why: "provider/bad_response: response has no data[0]" } }

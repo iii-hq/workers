@@ -94,7 +94,7 @@ fn answers_at_all(id: String, own: Access): { id: String, ok: Bool } {
 /// Refresh the Copilot catalog slice from GET /models — ids, windows, and capability flags come from the live listing the subscription enables — and reconcile it through the router; returns the model count written.
 export fn refresh_models(): Offered {
   const own = signed_access() ?> { Ok(a) => a, Err(CannotAsk { kind, why }) if kind == Transient => throw UpstreamUnavailable { why }, Err(_) => signed_out() }
-  const found = look({ provider: PROVIDER, own, headers: client_headers() })
+  const found = look({ provider: PROVIDER, own, headers: client_headers() }) with { timeout: 70000 }
   if found.outcome == Authentication || found.outcome == Permission { LastTicket.delete("") }
   const models = models_of(found.list.or(null))
   return offer({ provider: PROVIDER, look: found, models: in_plan(models, own) })

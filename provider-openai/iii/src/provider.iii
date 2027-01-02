@@ -4,6 +4,8 @@
 import { chat, gpt_effort, join, place_of, stop, ChatRequest, Access, Declaration, Dialect, Known, Level } from provider-base
 
 /// Its name with the router, in `provider::openai::..` and in the router's configuration.
+/// The router ends what takes too long. A call would give up after 30 seconds by itself.
+const A_DAY = 86400000
 const PROVIDER = "openai"
 fn own(): Access = { url: "https://api.openai.com/v1/responses", key: env("OPENAI_API_KEY").or(""), max_tokens: 8192 }
 
@@ -29,7 +31,7 @@ export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: tr
   const effort = with_functions(request, at, thinks.effort, mut warnings)
   const prompt_cache_retention = if keeps_a_day(model, at) { retention() } else { None }
   const more: Json = if is_responses(at) { { prompt_cache_retention, reasoning: effort.map(effort => ({ effort })) } } else { { prompt_cache_retention, reasoning_effort: effort } }
-  return chat({ provider: PROVIDER, request, own: own(), warnings, more, dialect: Dialect { most_in: "max_completion_tokens", cache_key_in: "prompt_cache_key", marks_cache: takes_marks(model, at) } })
+  return chat({ provider: PROVIDER, request, own: own(), warnings, more, dialect: Dialect { most_in: "max_completion_tokens", cache_key_in: "prompt_cache_key", marks_cache: takes_marks(model, at) } }) with { timeout: A_DAY }
 }
 /// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
 export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })

@@ -3,6 +3,8 @@
 import { chat, join, stop, ChatRequest, Access, Callable, Declaration, Dialect, Known, Level } from provider-base
 
 /// Its name with the router, in `provider::xai::..` and in the router's configuration.
+/// The router ends what takes too long. A call would give up after 30 seconds by itself.
+const A_DAY = 86400000
 const PROVIDER = "xai"
 fn own(): Access = { url: "https://api.x.ai/v1/chat/completions", key: env("XAI_API_KEY").or(""), max_tokens: 8192 }
 
@@ -25,7 +27,7 @@ export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: tr
   let warnings: String[] = []
   const reasoning_effort = effort_or_warning(request, mut warnings)
   // The same conversation goes to the same machine, where its start is in the cache.
-  return chat({ provider: PROVIDER, request, own: own(), warnings, more: { reasoning_effort }, dialect: Dialect { most_in: "max_completion_tokens", session_headers: ["x-grok-conv-id"] } })
+  return chat({ provider: PROVIDER, request, own: own(), warnings, more: { reasoning_effort }, dialect: Dialect { most_in: "max_completion_tokens", session_headers: ["x-grok-conv-id"] } }) with { timeout: A_DAY }
 }
 /// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
 export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })
@@ -51,5 +53,5 @@ fn with_searches(r: ChatRequest): { ok: Bool } {
   const left_out = [{ it: "response_format is", was: r.response_format != None }, { it: "thinking_level is", was: r.thinking_level != None }, { it: "speed \"fast\" is", was: fast }]
   const warnings = left_out.filter(l => l.was).map(l => "${l.it} not applied on the xAI Agent Tools path")
   const tools = config.tool_sources.map(t => ({ type: tool_name(t) }))
-  return chat({ provider: PROVIDER, request: { ..r, response_format: None, provider_options: None }, own: own(), warnings, more: { tools }, dialect: Dialect { speaks: Responses, cache_key_in: "prompt_cache_key" } })
+  return chat({ provider: PROVIDER, request: { ..r, response_format: None, provider_options: None }, own: own(), warnings, more: { tools }, dialect: Dialect { speaks: Responses, cache_key_in: "prompt_cache_key" } }) with { timeout: A_DAY }
 }

@@ -64,7 +64,7 @@ fn models_of(all: String[]): Model[] {
 
 /// Refresh the xAI catalog slice from GET /v1/models and reconcile it through the router; returns ok, retained model count and safe discovery outcome.
 export fn refresh_models(): Offered metadata { internal: true } {
-  const found = look({ provider: PROVIDER, own: own(), timeout_ms: 10000 })
+  const found = look({ provider: PROVIDER, own: own(), timeout_ms: 10000 }) with { timeout: 70000 }
   return offer({ provider: PROVIDER, look: found, models: models_of(found.ids.or([])) })
 }
 

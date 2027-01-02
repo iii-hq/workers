@@ -3,6 +3,8 @@
 
 import { chat, join, stop, refuse, look, offer, ChatRequest, Access, Declaration, Dialect, Header, Look, Offered } from provider-base
 
+/// The router ends what takes too long. A call would give up after 30 seconds by itself.
+const A_DAY = 86400000
 const PROVIDER = "command-code"
 const API = "https://api.commandcode.ai/provider/v1"
 const MOST_TOKENS = 8192
@@ -51,7 +53,7 @@ export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: tr
     more: { model: own_id(request.model) },
     // A 403 is not about the key here.
     dialect: Dialect { speaks: if claude { Messages } else { Completions }, name: "Command Code", forbidden: Permanent },
-  })
+  }) with { timeout: A_DAY }
 }
 /// Cancel the in-flight Command Code upstream stream for a request_id.
 export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })
@@ -65,7 +67,7 @@ fn model_of(row: Json): Model? {
 fn models_of(list: Json): Model[] = list.get("data").or(null).items().map(model_of).compact()
 /// Refresh the namespaced Command Code catalog from its live public model listing.
 export fn refresh_models(): Offered metadata { internal: true } {
-  const found = look({ provider: PROVIDER, own: own() })
+  const found = look({ provider: PROVIDER, own: own() }) with { timeout: 70000 }
   const models = models_of(found.list.or(null))
   // A list without one usable model says nothing, and the last good one stays.
   const odd = models.is_empty() && [Success, Empty].contains(found.outcome)

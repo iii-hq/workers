@@ -31,7 +31,7 @@ fn model_of(id: String): Model {
 
 /// Reconcile the DeepSeek catalog slice through the router: list the upstream models, enrich each with local metadata, and return the model count written.
 export fn refresh_models(): Offered metadata { internal: true } {
-  const found = look({ provider: PROVIDER, own: own() })
+  const found = look({ provider: PROVIDER, own: own() }) with { timeout: 70000 }
   return offer({ provider: PROVIDER, look: found, models: found.ids.or([]).map(model_of) })
 }
 

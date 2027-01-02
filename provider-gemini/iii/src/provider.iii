@@ -2,6 +2,8 @@
 
 import { chat, join, stop, known, ChatRequest, Access, Declaration, Dialect, Known, Level, Speed } from provider-base
 
+/// The router ends what takes too long. A call would give up after 30 seconds by itself.
+const A_DAY = 86400000
 const PROVIDER = "gemini"
 /// Thinking and answer together. Above this Google wants to be asked to go on, which nobody does here.
 const MOST_TOKENS = 65536
@@ -32,7 +34,7 @@ export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: tr
     more: { generation_config: { thinking_level: thinks.level, thinking_summaries: if thinks.at_all { Some("auto") } else { None } } },
     // It can think for a quarter of an hour, and holds a call back until the whole of it is written.
     dialect: Dialect { speaks: Interactions, name: "Google Gemini", most_tokens: MOST_TOKENS, first_word_ms: 900000, dead_after_ms: 900000, silent_in_calls: true },
-  })
+  }) with { timeout: A_DAY }
 }
 /// For a model that the catalog does not have.
 fn speeds_known(model: String): Speed[]? = if can_be_fast(model) { Some([{ speed: "fast", pricing: card_times(model, 2.0).map(p => ({ input: p.input, output: p.output, cache_read: p.cache_read })) }]) } else { None }

@@ -4,8 +4,8 @@
   "source": {
     "iii.worker.yaml": "sha256:34ae4765e0ee3487f149f80f6476d21f38c1446a070262bbe154006e2e6d7512",
     "src/models.iii": "sha256:12eb0273035205d7d476aa10c7a37c945f5b8786e85f912625b33c361c39e627",
-    "src/provider.iii": "sha256:6757bd920ea911bc25532788656173c6b019edcabb29c6170964c1f4f2c56fd8",
-    "src/speech.iii": "sha256:a9a7fb274015a4bcc8d7a85a08aea7c4a4654d395320d09955d0bc49d03a6584",
+    "src/provider.iii": "sha256:23a21dbb15f1a9951d6e1c50c9f34e220a1dcd545c9aec9fe72c239c0f92e816",
+    "src/speech.iii": "sha256:69c8dd0bd1cfd8827d697698656e10dfd8d7cdf52071d4b86eff26e99c429b08",
     "icon.svg": "sha256:3c6e468ca2210bce7d7042382380f9db99ab5b1b4fa453391e736e210b2d24d9"
   },
   "functions": [

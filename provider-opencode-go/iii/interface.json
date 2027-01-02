@@ -3,8 +3,8 @@
   "worker": "provider-opencode-go",
   "source": {
     "iii.worker.yaml": "sha256:c354df6e94609f3f80dca1f5485d14adf5e5a1c61e2a4f6ded0b5a560cdca5a5",
-    "src/models.iii": "sha256:eab37160bc72bbb75a9803692453ce38a95fac13a30b8116131a1ed8845478fe",
-    "src/provider.iii": "sha256:a1f0c31cbc9bfb34fc80716655c9d2a568541d778d9360b46d4396608f7c055b",
+    "src/models.iii": "sha256:7e5786846393e7ad6807de3e65b335338a6f8613bbfa03a679317015e2043359",
+    "src/provider.iii": "sha256:28917d533ee9926b9662285d6af1a38145c977bd79221aa9cbcc7d8682556c2e",
     "icon.svg": "sha256:cee1c448588ceeabdce6d3bdcbf6e21adb1c78d66ff9b1fe3eca3f711e833f29"
   },
   "functions": [

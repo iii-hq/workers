@@ -3,7 +3,7 @@
   "worker": "provider-kimi",
   "source": {
     "iii.worker.yaml": "sha256:b2233a112757cf573ee149debe4b471785dc58330e2aa792922774e0abe8514f",
-    "src/models.iii": "sha256:140aeffb0da1920ceb17107f8d32fa760941a1e37eda9e6bc076516db62c26b0",
+    "src/models.iii": "sha256:bbd8a08a1d02adca04367a2a7af60b6c87419ed8e096a491df8cd626864f69af",
     "src/provider.iii": "sha256:5659332b1e77e2cd4ab8c5d32cb07c38490a4bf577573f0b4626e16a83487a04",
     "icon.svg": "sha256:4f16ab940dbbb31b73ffb155f4088c4e268bde0d849da571aee6b685dda545af"
   },

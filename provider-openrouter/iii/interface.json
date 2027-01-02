@@ -3,8 +3,8 @@
   "worker": "provider-openrouter",
   "source": {
     "iii.worker.yaml": "sha256:566e51efd2e15fe0a4e70ee30ab1718b326c7439f938faac423141eb9d35b7a5",
-    "src/models.iii": "sha256:d12547899aa19c2859fddc1521b11b08e6df8a00610bafd56479fb2edd28946d",
-    "src/provider.iii": "sha256:7a969ed65fc520565128e678101faa760ea0c03926fd1944e145f3ddccd81955",
+    "src/models.iii": "sha256:4cfdd82f8d2338fa9a4dae139cee2d6bbb1ce38fa86f044ef68f3fd19a526a50",
+    "src/provider.iii": "sha256:ba0e218e225f0a2c88f80cec40ea308ecbf81aafe0e6877de2ee35120a25571d",
     "icon.svg": "sha256:1ea5bfaf7d554f8635ab81aae1b726fd7151ef0ea832a965130de99a8a992f1d"
   },
   "functions": [
