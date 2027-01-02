@@ -1,0 +1,26 @@
+diff --git a/src/scenarios/router_fault_contract.rs b/src/scenarios/router_fault_contract.rs
+index a947ca88..44ad5de9 100644
+--- a/src/scenarios/router_fault_contract.rs
++++ b/src/scenarios/router_fault_contract.rs
+@@ -293,7 +293,7 @@ fn agent_call(id: &str, function: &str, payload: Value) -> Value {
+     json!({
+         "type": "function_call",
+         "id": id,
+-        "function_id": "agent_trigger",
++        "function_id": "agent_call",
+         "arguments": { "function": function, "description": "E2E fault fixture", "payload": payload },
+     })
+ }
+diff --git a/src/wire.rs b/src/wire.rs
+index 782a2382..be7bc3c8 100644
+--- a/src/wire.rs
++++ b/src/wire.rs
+@@ -98,7 +98,7 @@ where
+ #[serde(rename_all = "snake_case")]
+ pub enum ExposeMode {
+     #[default]
+-    AgentTrigger,
++    AgentCall,
+ }
+ 
+ #[derive(Debug, Clone, Default, Serialize, JsonSchema)]

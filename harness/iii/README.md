@@ -15,6 +15,7 @@ It needs an `iiic` in which `observe(.., to: some_text)` can name a function of 
 - The guard of a deletion asks for the record each time. The Rust worker remembers for two seconds that a session lives.
 
 ## What differs
+- An argument with the old name `agent_trigger` is refused. Stored records with it are read.
 - `harness::read-pipe` is new. It is internal: it reads the stream that a reply comes in.
 - `harness::function::call` answers with one record, whose fields are absent when they don't apply.
 - Traces get `iii.session.id`, `iii.message.id` and the `iii.tag.*` of a step as baggage. The span of the step itself does not carry them as its own attributes.
