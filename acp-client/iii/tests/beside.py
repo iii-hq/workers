@@ -1,0 +1,78 @@
+# Each case has an agent of its own, `fake-acp-agent` with a script, and mostly one chat of the same name.
+# The fake agent is the one of the tests in Rust: `cargo build --features test-fixtures`.
+def msg(t): return {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}}
+def thought(t): return {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": t}}
+def called(id, title, kind="execute", **more): return {"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": kind, "status": "pending", **more}
+def update(id, **more): return {"sessionUpdate": "tool_call_update", "toolCallId": id, **more}
+def done(id, text, status="completed"): return update(id, status=status, content=[{"type": "content", "content": {"type": "text", "text": text}}])
+def plan(*steps): return {"sessionUpdate": "plan", "entries": [{"content": c, "priority": "medium", "status": s} for c, s in steps]}
+def select(id, current, values): return {"id": id, "name": id, "category": id, "type": "select", "currentValue": current, "options": [{"value": v, "name": v} for v in values]}
+ASKS = {"toolCall": {"toolCallId": "c1", "title": "rm -r x", "kind": "execute", "rawInput": {"command": "rm -r x"}}, "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "ever", "name": "Always", "kind": "allow_always"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}
+FORM = {"method": "elicitation/create", "params": {"mode": "form", "message": "Which database?", "requestedSchema": {"type": "object", "properties": {"question_0": {"type": "string", "title": "DB", "oneOf": [{"const": "Postgres", "title": "Postgres", "description": "relational"}, {"const": "Redis", "title": "Redis"}]}, "question_0_custom": {"type": "string", "title": "Other", "description": "Type your own answer, or add a note to the option you chose above (optional)."}}}}}
+COUNT = {"method": "elicitation/create", "params": {"mode": "form", "message": "How many?", "requestedSchema": {"type": "object", "required": ["n"], "properties": {"n": {"type": "integer", "title": "Replicas", "minimum": 1, "maximum": 10}, "b": {"type": "boolean", "title": "Fast"}}}}}
+
+agents, files, cases = {}, {"work/a.txt": "a", "other/b.txt": "b"}, {}
+def turn(k, n=1, text="hi", **more): return [f"acp-{k}::harness::turn", {"session_id": k, "turn_id": f"{k}-t{n}", "harness": f"acp-{k}", "message": {"role": "user", "content": [{"type": "text", "text": text}], "timestamp": 0}, "user_entry_id": f"e_{k}{n}", "cwd": "HERE/home/work", **more}]
+def is_over(k, n=1): return {"until": ["harness::state", {"session": k, "turn": f"{k}-t{n}"}], "has": "over"}
+def asks(k, n=1, cards=1): return {"until": ["harness::state", {"session": k, "turn": f"{k}-t{n}"}], "has": f"asks {cards}"}
+def answer(k, answers, card=1, **more): return [f"acp-{k}::harness::answer", {"session_id": k, "turn_id": f"{k}-t1", "question_id": f"q_{k}-t1_{card}", "answers": answers, "dismissed": False, **more}]
+def picks(k, choice, header="Permission", **more): return answer(k, [{"header": header, "choice": choice}], **more)
+def case(name, k, script, *steps, prepared=True, **entry):
+    files[f"{k}.json"] = script
+    agents[k] = {"name": f"Agent {k}", "command": "BINS/fake-acp-agent", "args": [], "env": {"FAKE_ACP_SCRIPT": f"HERE/home/{k}.json", "FAKE_ACP_LOG": f"HERE/home/{k}.log", "SECRET": "topsecret1"}} | entry
+    ready = {"until": [f"acp-{k}::harness::describe", {}], "has": '"state": "ready"'} if prepared else {"sleep": 500}
+    cases[name] = [ready, ["session::ensure", {"session_id": k}], *steps, {"sleep": 400}, ["harness::said", {"session": k}], ["session::messages", {"session_id": k}], {"file": f"HERE/home/{k}.log"}]
+def one(name, k, updates, n=None, **more): case(name, k, {"prompts": [{"updates": updates, **more}]}, turn(k), is_over(k))
+
+TALK = [thought("Thinking"), msg("Hel"), msg("lo"), called("c1", "Run ls", rawInput={"command": "ls"}), done("c1", "a.txt"), msg("Done"), {"sessionUpdate": "usage_update", "used": 1200, "size": 200000}]
+case("a turn", "a", {"prompts": [{"updates": TALK}]}, ["acp-a::harness::describe", {}], ["acp-a::harness::models", {}], turn("a"), is_over("a"), turn("a", 2, "again"), is_over("a", 2), ["acp-a::harness::commands", {}])
+one("calls of every kind", "b", [called("r", "Read a", "read", locations=[{"path": "/a", "line": 3}]), done("r", "text"), called("e", "Edit a", "edit", content=[{"type": "diff", "path": "/a", "oldText": "x\ny\n", "newText": "x\nz\n"}]), update("e", status="completed"), called("s", "Search", "search"), done("s", "no", "failed"), called("f", "Fetch", "fetch", rawInput={"url": "u"}), update("f", title="Fetch u", rawOutput={"a": 1}, status="completed"), called("o", "left open", "other")])
+one("output in meta", "c", [called("b1", "bash", content=[{"type": "terminal", "terminalId": "b1"}], _meta={"terminal_info": {"terminal_id": "b1", "cwd": "/w"}}), update("b1", title="ls", status="in_progress"), update("b1", status="in_progress", _meta={"terminal_output": {"terminal_id": "b1", "data": "a.txt\n"}}), update("b1", status="completed", _meta={"terminal_exit": {"terminal_id": "b1", "exit_code": 2, "signal": None}}), msg("Done")])
+one("plans and commands", "d", [plan(("Read", "completed"), ("Test", "in_progress")), msg("Working"), plan(("Read", "completed"), ("Test", "completed")), {"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "compact", "description": "Shorter"}, {"name": "x", "description": "", "input": {"hint": "what"}}]}, {"sessionUpdate": "session_info_update", "title": " A name "}, msg("Done")])
+cases["plans and commands"][4:4] = [["acp-d::harness::commands", {}], ["acp-d::harness::describe", {}]]
+one("nothing said", "e", [])
+one("a refusal", "f", [msg("I")], stop_reason="refusal")
+one("too many tokens", "g", [msg("I")], stop_reason="max_tokens")
+one("an error", "h", [msg("half")], error={"code": -32603, "message": "Internal", "data": {"details": "out of cheese"}})
+one("an exit", "i", [msg("half")], then="exit", exit_code=3)
+case("what it says before it dies", "j", {"stderr": ["warming up", "key topsecret1 is bad"], "exit_on_start": 4}, ["acp-j::harness::describe", {}], turn("j"), is_over("j"), prepared=False)
+case("no such program", "k", {}, {"until": ["acp-k::harness::describe", {}], "has": "not found"}, ["acp-k::harness::describe", {}], turn("k"), is_over("k"), prepared=False, command="no-such-agent")
+case("a stop", "l", {"prompts": [{"updates": [msg("partial")], "then": "stall"}]}, turn("l"), {"until": ["session::messages", {"session_id": "l"}], "has": "partial"}, ["acp-l::harness::cancel", {"session_id": "l", "turn_id": "l-t1"}], is_over("l"), ["acp-l::harness::cancel", {"session_id": "l", "turn_id": "l-t1"}])
+case("a card", "m", {"prompts": [{"permission": ASKS, "updates": [called("c1", "rm -r x")]}]}, turn("m"), asks("m"), picks("m", "Allow", card=7), picks("m", "Allow"), is_over("m"), auto_allow=False)
+case("a card that is refused", "n", {"prompts": [{"permission": ASKS}]}, turn("n"), asks("n"), picks("n", "Reject", note="use y"), is_over("n"))
+case("a card and a stop", "o", {"prompts": [{"permission": ASKS, "then": "stall"}]}, turn("o"), asks("o"), ["acp-o::harness::cancel", {"session_id": "o", "turn_id": "o-t1"}], is_over("o"))
+case("a question", "p", {"prompts": [{"permission": FORM}]}, turn("p"), asks("p"), answer("p", [{"header": "DB", "choice": "Postgres", "other": "the new one"}]), is_over("p"))
+case("a question that is dismissed", "q", {"prompts": [{"permission": FORM}]}, turn("q"), asks("q"), answer("q", [], dismissed=True), is_over("q"))
+case("a value that does not fit", "r", {"prompts": [{"permission": COUNT}]}, turn("r"), asks("r"), answer("r", [{"header": "Fast", "choice": "Yes"}, {"header": "Replicas", "other": "99"}]), asks("r", 1, 2), answer("r", [{"header": "Fast", "choice": "Yes"}, {"header": "Replicas", "other": "3"}], 2), is_over("r"))
+case("options", "s", {"prompts": [{"updates": [msg("ok")]}]}, ["acp-s::harness::options::get", {"session_id": "s"}], ["acp-s::harness::options::set", {"session_id": "s", "id": "mode", "value": "auto"}], ["acp-s::harness::options::set", {"session_id": "s", "id": "mode", "value": "none"}], turn("s", options={"model": "fake-fast", "thinking_level": "high"}), is_over("s"), turn("s", 2), is_over("s", 2), ["acp-s::harness::options::get", {"session_id": "s"}], ["acp-s::harness::options::reset", {"session_id": "s"}], turn("s", 3), is_over("s", 3))
+ROWS = [{"sessionId": "x1", "cwd": "HERE/home/work", "title": "One", "updatedAt": "2026-12-11T10:00:00Z"}, {"sessionId": "bad id", "cwd": "HERE/home/work"}, {"sessionId": "x2", "cwd": "/elsewhere"}]
+case("its sessions", "t", {"answers": {"session/list": [{"result": {"sessions": ROWS, "nextCursor": "2"}}, {"result": {"sessions": []}}]}}, ["acp-t::harness::sessions", {"cwd": "HERE/home/work"}], ["acp-t::harness::sessions", {"cwd": "HERE/nowhere"}])
+REPLAY = [{"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "before"}}, thought("hm"), msg("yes"), called("c1", "ls"), done("c1", "a")]
+case("a session from elsewhere", "u", {"before": {"session/load": REPLAY}, "prompts": [{"updates": [msg("on we go")]}]}, ["acp-u::harness::adopt", {"session_id": "u", "agent_session_id": "fake-7", "cwd": "HERE/home/work", "history": True}], ["acp-u::harness::adopt", {"session_id": "u", "agent_session_id": "fake-7", "cwd": "HERE/home/work"}], turn("u"), is_over("u"))
+case("released", "v", {"prompts": [{"updates": [msg("ok")]}]}, turn("v"), is_over("v"), {"sleep": 300}, ["acp-v::harness::release", {"session_id": "v"}], turn("v", 2), is_over("v", 2))
+case("another folder", "w", {"prompts": [{"updates": [msg("ok")]}]}, turn("w"), is_over("w"), turn("w", 2, cwd="HERE/home/other"), is_over("w", 2), turn("w", 3, cwd="HERE/nowhere"), is_over("w", 3))
+case("not signed in", "x", {"answers": {"session/new": {"error": {"code": -32000, "message": "Authentication required"}}}, "auth_methods": [{"id": "login", "name": "Log in", "description": "With a browser"}]}, ["acp-x::harness::describe", {}], turn("x"), is_over("x"), prepared=False)
+case("a list of agents", "y", {"prompts": [{"updates": [msg("ok")]}]}, {"sleep": 6000}, ["acp-client::agents::list", {}], ["acp-client::agents::check", {"agent": "y"}], ["acp-y::harness::turn", {"session_id": "y"}], ["acp-y::harness::describe", {"a": 1}])
+case("pieces in between", "z", {"prompts": [{"updates": [msg("ok")], "later": [msg("and more")], "later_delay_ms": 300}]}, turn("z"), is_over("z"), {"sleep": 1500}, turn("z", 2), is_over("z", 2))
+
+# The second version of the protocol.
+V2 = {"protocol": 2}
+def case2(name, k, prompts, *steps, **more): case(name, k, V2 | {"prompts": prompts} | more, *steps, **V2)
+SHELL = [{"sessionUpdate": "terminal_update", "terminalId": "c1", "command": "ls", "cwd": "/tmp"}, update("c1", title="ls", kind="execute", status="in_progress", content=[{"type": "terminal", "terminalId": "c1"}], rawInput={"command": "ls"}), {"sessionUpdate": "terminal_output_chunk", "terminalId": "c1", "data": "YS50eHQNCmIudHh0DQo="}, {"sessionUpdate": "terminal_update", "terminalId": "c1", "exitStatus": {"exitCode": 0, "signal": None}}, update("c1", status="completed"), msg("Listed.")]
+case2("2: a turn", "a2", [{"updates": TALK}], turn("a2"), is_over("a2"), turn("a2", 2), is_over("a2", 2))
+case2("2: a command", "b2", [{"delay_ms": 20, "updates": SHELL}], turn("b2"), is_over("b2"))
+case2("2: a card", "c2", [{"permission": {"method": "session/request_permission", "params": {"title": "Run command?", "description": "It lists the files.", "subject": {"type": "tool_call", "toolCall": {"toolCallId": "c1", "title": "ls -la", "kind": "execute"}}, "options": [{"optionId": "allow_once", "name": "Yes, proceed", "kind": "allow_once"}, {"optionId": "decline", "name": "No", "kind": "reject_once"}]}}}], turn("c2"), asks("c2"), picks("c2", "Yes, proceed"), is_over("c2"))
+case2("2: a stop", "d2", [{"updates": [msg("partial")], "then": "stall"}], turn("d2"), {"until": ["session::messages", {"session_id": "d2"}], "has": "partial"}, ["acp-d2::harness::cancel", {"session_id": "d2", "turn_id": "d2-t1"}], is_over("d2"))
+case2("2: options", "e2", [{"updates": [msg("ok")]}], turn("e2", options={"model": "fake-fast", "thinking_level": "high"}), is_over("e2"))
+case("2: an agent that speaks only 1", "f2", {"prompts": [{"updates": [msg("ok")]}]}, turn("f2"), is_over("f2"), protocol=2)
+# Limits hold the built-in Codex alone, whose rules let some commands past them.
+MODES = [select("mode", "agent", ["read-only", "workspace-write", "agent"])]
+CODEX = V2 | {"answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": MODES}}, "session/set_config_option": {"result": {"configOptions": [select("mode", "workspace-write", ["read-only", "workspace-write", "agent"])]}}}, "prompts": [{"permission": ASKS}]}
+case("limits", "codex", CODEX, ["acp-codex::harness::describe", {}], turn("codex", limited=True), asks("codex"), picks("codex", "Always allow this here"), is_over("codex"), turn("codex", 2, limited=True, cwd="HERE/home/work2"), is_over("codex", 2), turn("codex", 3, "/logout", limited=True), is_over("codex", 3))
+del agents["codex"]
+files["work2/.codex/rules/team.rules"] = 'prefix_rule(pattern=["bash"])\n'
+files["bin/codex-acp"] = "#!/bin/sh\nFAKE_ACP_SCRIPT=HERE/home/codex.json FAKE_ACP_LOG=HERE/home/codex.log exec BINS/fake-acp-agent\n"
+
+C = {"both": ["state", "session-manager", "test:harness"], "iii": ["ide", "iii:programs"], "ready": ["acp-client::agents::list", {}], "files": files, "env": {"PATH": "HERE/home/bin:/usr/bin:/bin"}, "settings": {"auto_allow": False, "login_shell_path": False, "agents": agents}, "cases": cases, "apart": True,
+     "vary": ["created_at", "updated_at", "checked_at", "last_probe_at", "at", "probed_at", "pid"], # An error of iii has the code that its type names, and its fields.
+     "known": [{"original": {}, "iii": "(nothing)"}, {"original": 'Error: {"code":"invocation_failed","message":"handler error: Agent s\'s Mode has no value \\"none\\". It offers: default, auto.","stacktrace":null}\n', "iii": 'Error: {"code":"trouble","details":{"why":"Agent s\'s Mode has no value \\"none\\". It offers: default, auto."},"message":"Agent s\'s Mode has no value \\"none\\". It offers: default, auto.","stacktrace":null}\n'}]}

@@ -71,7 +71,6 @@ fn ask_list(line: String, method: String, params: Json, until: Int): Json throws
     }
     next_inbound(line) ?> { Some(m) => { refuse(line, m); continue }, None => {} }
     if uptime() >= until { throw Failed_ { why: no_answer(line, "${method} got no answer within the ${LIST_MS / 1000} s the list may take") } }
-    look_after(line)
     sleep(LOOK_MS)
   }
 }

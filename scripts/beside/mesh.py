@@ -11,8 +11,8 @@ def plain(v, vary=()):
     if isinstance(v, str) and v[:1] == "{":
         try: return plain({"(text)": json.loads(v)}, vary)
         except ValueError: pass
-    if isinstance(v, str): v = re.sub(r"\d{4}-\d\d-\d\dT[-:.0-9]+Z", "WHEN", re.sub(r"tmp-?tmp\w+|/tmp/tmp\w+", "TMP", v))
-    if isinstance(v, str): v = re.sub(r"(iii-cursor-(create|send)-)[0-9a-f]{32}", r"\1KEY", v)
+    if isinstance(v, str): v = re.sub(r"\d{4}-\d\d-\d\dT[-:.0-9]+Z", "WHEN", re.sub(r"tmp-?tmp\w+|/tmp/(tmp|iii-[a-z-]*-)\w+", "TMP", v))
+    if isinstance(v, str): v = re.sub(r"(iii-cursor-(create|send)-|\be_)[0-9a-f]{32}", r"\1KEY", v)
     return re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "ID", v) if isinstance(v, str) else v
 class Echo(http.server.BaseHTTPRequestHandler):
     """A service that says what it was asked. The end of the path can be the status that it is to give."""
@@ -50,7 +50,7 @@ class Mesh:
         s.url = f"ws://127.0.0.1:{port}"
         open(s.d + "/e.yaml", "w").write(f"workers:\n  - name: iii-worker-manager\n    config: {{host: 127.0.0.1, port: {port}}}\n  - name: configuration\n    config: {{adapter: {{name: fs, config: {{directory: {s.d}/conf}}}}}}\n")
         os.makedirs(s.d + "/home")
-        for path, what in files.items(): os.makedirs(os.path.dirname(f"{s.d}/home/{path}"), exist_ok=True); open(f"{s.d}/home/{path}", "w").write(what if isinstance(what, str) else json.dumps(what).replace("SERVICE", HOST))
+        for path, what in files.items(): os.makedirs(os.path.dirname(f"{s.d}/home/{path}"), exist_ok=True); open(f"{s.d}/home/{path}", "w").write(what if isinstance(what, str) else json.dumps(what).replace("SERVICE", HOST)); os.chmod(f"{s.d}/home/{path}", 0o755)
         s.start("engine", [iii, "--no-update-check", "--config", "e.yaml"]); time.sleep(1.2)
     def native(s, *names):
         for n in names: s.start(n, [bins + "/" + n, "--url", s.url])

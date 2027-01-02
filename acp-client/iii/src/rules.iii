@@ -1,0 +1,301 @@
+// The person's own command rules in Codex (`rules/*.rules` of its folder, of the machine's and of the project's). A command that one
+// of them allows runs outside the sandbox with no request, so nothing would ask about the iii functions that it calls. With a rule
+// that allows iii, or a program that runs whatever it is given, a conversation is not held to its limits. A file that cannot be
+// read, or made sense of, counts as one that has such a rule.
+
+/// Characters of a rule in the sentence about it.
+const MAX_WORDS = 60
+/// Prefixes that one rule with alternatives stands for.
+const MAX_PREFIXES = 256
+
+// ── where they are
+
+/// Writes `file`, `<path>` and its bytes in base64, or `unread` and a path, on a line each. Its first argument is the folder of the
+/// account, else Codex's own, and its second where the agent works: the rules of every folder above count, and above the real one.
+const READ_RULES = `export LC_ALL=C
+r() {
+  d=$1/rules
+  [ -L "$d" ] && [ ! -e "$d" ] && { printf 'unread\\t%s\\n' "$d"; return; }
+  [ -d "$d" ] || return 0
+  { [ -r "$d" ] && [ -x "$d" ]; } || { printf 'unread\\t%s\\n' "$d"; return; }
+  for f in "$d"/.*.rules "$d"/*.rules; do
+    { [ -e "$f" ] || [ -L "$f" ]; } && [ ! -d "$f" ] || continue
+    if [ -r "$f" ]; then printf 'file\\t%s\\t' "$f"; base64 < "$f" | tr -d '\\n'; echo; else printf 'unread\\t%s\\n' "$f"; fi
+  done
+}
+a() { p=$1; while :; do r "\${p%/}/.codex"; [ "$p" = / ] && return; p=$(dirname -- "$p"); done; }
+r /etc/codex
+r "\${1:-$HOME/.codex}"
+[ -n "$2" ] && a "$2" && q=$(cd -P -- "$2" 2>/dev/null && pwd) && [ "$q" != "$2" ] && a "$q"
+exit 0`
+
+/// Why nothing holds a conversation to its limits, for the person: the first rule that lets a command which calls iii run with no
+/// request. `account`: the folder of the account that it runs on, when that is not Codex's own. `cwd`: where it runs.
+fn lifted(account: String?, cwd: String?): String? {
+  const home = host() ?> { Ok(h) => h.home, Err(_) => "" }
+  const out = script(READ_RULES, [account.or(""), cwd.or("")], map(), 15000) ?> { Ok(o) => o, Err(_) => { return Some(unread(".codex/rules", None)) } }
+  for l in out.lines() {
+    const p = l.split("\t")
+    const why = why_lifted(p.get(0).or(""), from_home(p.get(1).or(""), home), p.get(2).or("").from_base64().then(b => b.text()))
+    if why != None { return why }
+  }
+  return None
+}
+fn why_lifted(kind: String, path: String, text: String?): String? {
+  const given = text ?> { Some(t) if kind == "file" => t, _ => { return Some(unread(path, None)) } }
+  const rules = allowed_by(given) ?> { Ok(r) => r, Err(Senseless { line }) => { return Some(unread(path, Some(line))) } }
+  for r in rules {
+    const what = lets(r.words) ?> { Some(Iii) => "lets it call functions", Some(Anything) => "may let it run any command", None => continue }
+    return Some("Your Codex rule \"${clipped(r.words.join(" "))}\" (${path}, line ${r.line}) ${what} without asking.")
+  }
+  return None
+}
+fn unread(path: String, line: Int?): String = "Codex's rules in ${path}${line.map(l => " (line ${l})").or("")} can't be read here, so they may let it run commands without asking."
+/// A path as the person writes it.
+fn from_home(path: String, home: String): String = if home != "" && path.starts_with("${home}/") { "~${path.slice(home.len(), path.len())}" } else { path }
+fn clipped(words: String): String {
+  const all = words.words().join(" ")
+  return if all.char_count() > MAX_WORDS { "${all.take(MAX_WORDS).trim_end()}…" } else { all }
+}
+
+// ── what a rule lets a command do with no request
+
+enum Lets { Iii, Anything }
+/// Those that run the command after them. The second ones have a word of their own before it.
+const WRAPPERS = ["arch", "builtin", "bunx", "busybox", "caffeinate", "chronic", "command", "doas", "env", "exec", "ionice", "nice", "nohup", "npx", "nsenter", "pnpx", "setsid", "stdbuf", "strace", "sudo", "systemd-inhibit", "systemd-run", "time", "unshare", "uvx", "winpty", "xargs", "xvfb-run"]
+const WRAPPERS_OF_ONE = ["chroot", "flock", "taskset", "timeout"]
+/// Those that do it by a subcommand, which stands first. After a `|` are those with a word of their own before the command.
+fn subcommands(name: String): String? = name ?> {
+  "bun" => "exec run x"
+  "bundle" => "exec"
+  "deno" => "eval repl run"
+  "direnv" => "| exec"
+  "docker" => "compose | exec run"
+  "git" => "bisect filter-branch rebase submodule"
+  "kubectl" => "| exec run"
+  "mise" => "exec x"
+  "nix" => "develop run shell"
+  "npm" => "exec x"
+  "pipenv" => "run"
+  "pipx" => "run"
+  "pnpm" => "dlx exec"
+  "podman" => "| exec run"
+  "poetry" => "run"
+  "rustup" => "| run"
+  "uv" => "run"
+  "yarn" => "dlx exec"
+  _ => None
+}
+/// Those that a word more may have run anything, whatever stands before it.
+const ALWAYS = ["at", "batch", "cmd", "eval", "find", "gdb", "parallel", "powershell", "pwsh", "runuser", "screen", "script", "socat", "ssh", "su", "tmux", "trap", "watch"]
+const SHELLS = ["ash", "bash", "csh", "dash", "fish", "ksh", "mksh", "nu", "sh", "tcsh", "xonsh", "zsh"]
+const LANGUAGES = [
+  "awk", "elixir", "erl", "expect", "gawk", "groovy", "ipython", "irb", "julia", "lua", "luajit", "mawk", "nawk", "node", "nodejs", "osascript", "perl", "php", "py", "pypy", "python", "pythonw", "r", "rscript", "ruby", "scala", "tclsh",
+  "ts-node", "tsx",
+]
+/// Their options that take the code itself.
+const CODE = ["-E", "-c", "-e", "-m", "-ne", "-p", "-pe", "-r", "--eval", "--print"]
+
+/// What a command that starts with `words` may do with whatever comes after them. None: nothing with iii that these words don't say.
+fn lets(words: String[]): Lets? throws Never {
+  const name = program_name(words.first() ?> { Some(f) => f, None => { return Some(Anything) } })
+  const rest = words.skip(1)
+  // A copy of the command line may have another start: `my-iii`.
+  if name.ends_with("iii") { return Some(Iii) }
+  const shell = SHELLS.contains(name)
+  if shell || LANGUAGES.contains(name) {
+    const first = rest.first().or("-")
+    // Its code is all there, or its script is.
+    if rest.len() > 1 && (if shell { first.matches("^-([^-].*)?c$") } else { CODE.contains(first) }) { return code_says(rest[1]) }
+    return if is_option(first) || first.starts_with("/dev/") || first.starts_with("/proc/") { Some(Anything) } else { None }
+  }
+  if ALWAYS.contains(name) { return Some(Anything) }
+  if WRAPPERS.contains(name) { return lets_after(rest, 0) }
+  if WRAPPERS_OF_ONE.contains(name) { return lets_after(rest, 1) }
+  const by = subcommands(name)?.split("|").map(s => s.words())
+  const sub = rest.first().filter(s => !is_option(s)) ?> { Some(s) => s, None => { return Some(Anything) } }
+  return by.find_index(all => all.contains(sub)) ?> { Some(own) => lets_after(rest.skip(1), own), None => None }
+}
+/// The same for the command after `operands` words of what runs it. An option before it may take a word, so there it can't be told.
+fn lets_after(rest: String[], operands: Int): Lets? throws Never {
+  let own = operands
+  for w in rest { if w.matches("^[^=/.][^=]*=") { own += 1 } else { break } }
+  const command = rest.skip(own)
+  return if command.is_empty() || rest.take(own + 1).any(w => is_option(w)) { Some(Anything) } else { lets(command) }
+}
+fn is_option(word: String): Bool = word.starts_with("-") || word.starts_with("+")
+/// What the code of a rule does: it is the person's, all of it, but for iii and for the words that come after it.
+fn code_says(code: String): Lets? {
+  const c = code.lower()
+  return if c.contains("iii") { Some(Iii) } else if c.contains("argv") || c.matches("[$][{]?[0-9@*#]") { Some(Anything) } else { None }
+}
+/// The name of a program, without its folder, its version and its ending.
+fn program_name(word: String): String = word.split_match(r"[/\\]").last().or(word).lower().replace_match(r"[.]exe$", m => "").replace_match("[0-9.-]+$", m => "")
+
+// ── the file
+
+/// Codex runs it as Starlark. Here it is calls with texts and lists written out, as it writes them itself. `line`: the one that
+/// makes no sense.
+enum NoSense { Senseless { line: Int } }
+enum Token { Word { name: String }, Quoted { text: String }, Mark { c: String } }
+type PlacedToken = { line: Int, token: Token }
+enum Value { Words { text: String }, Listed { values: Value[] }, Word_ }
+type Argument = { name: String?, value: Value }
+type Rule = { line: Int, words: String[] }
+
+/// The prefixes that the rules allow, each with its line.
+fn allowed_by(text: String): Rule[] throws NoSense {
+  const tokens = tokens_of(text)
+  let at = 0
+  let rules: Rule[] = []
+  while at < tokens.len() {
+    const line = tokens[at].line
+    const name = tokens[at].token ?> { Mark { c } if c == ";" => { at += 1; continue }, Word { name } => name, _ => throw Senseless { line } }
+    at += 1
+    if !takes_mark(tokens, mut at, "(") { throw Senseless { line } }
+    const given = arguments(tokens, mut at, line)
+    // The others are about the hosts of a proxy, and where programs are.
+    if name == "network_rule" || name == "host_executable" { continue }
+    if name != "prefix_rule" { throw Senseless { line } }
+    let pattern: Value? = None
+    let decision = Words { text: "allow" }
+    for g in given.indexed() {
+      const named = g.value.name ?> { Some(n) => n, None => if g.index == 0 { "pattern" } else if g.index == 1 { "decision" } else { throw Senseless { line } } }
+      if named == "pattern" { pattern = Some(g.value.value) } else if named == "decision" { decision = g.value.value }
+    }
+    const says = decision ?> { Words { text } => text, _ => "" }
+    if says == "prompt" || says == "forbidden" { continue }
+    const places = pattern ?> { Some(Listed { values }) if says == "allow" => values, _ => throw Senseless { line } }
+    rules = rules.concat(prefixes(places, line).map(words => Rule { line, words }))
+  }
+  return rules
+}
+/// Each way to pick one word at each place of a pattern.
+fn prefixes(places: Value[], line: Int): String[][] throws NoSense {
+  let all: String[][] = [[]]
+  for place in places {
+    const values = place ?> { Words { text: _ } => [place], Listed { values } => values, Word_ => throw Senseless { line } }
+    let next: String[][] = []
+    for v in values {
+      const word = v ?> { Words { text } => text, _ => throw Senseless { line } }
+      for p in all { next.push(p.concat([word])) }
+    }
+    if next.len() > MAX_PREFIXES { throw Senseless { line } }
+    all = next
+  }
+  return all
+}
+fn takes_mark(tokens: PlacedToken[], mut at: Int, mark: String): Bool {
+  const there = tokens.get(at).map(t => t.token == Mark { c: mark }).or(false)
+  if there { at += 1 }
+  return there
+}
+/// What is given to a call, after its `(` and with its `)`.
+fn arguments(tokens: PlacedToken[], mut at: Int, line: Int): Argument[] throws NoSense {
+  let given: Argument[] = []
+  while !takes_mark(tokens, mut at, ")") {
+    const name = tokens.get(at).then(t => t.token ?> { Word { name } => Some(name), _ => None }).filter(n => tokens.get(at + 1).map(t => t.token == Mark { c: "=" }).or(false))
+    if name != None { at += 2 }
+    given.push({ name, value: value_at(tokens, mut at, line) })
+    comma_or(tokens, mut at, ")", line)
+  }
+  return given
+}
+/// After a value: a comma, or the end, which stays.
+fn comma_or(tokens: PlacedToken[], mut at: Int, end: String, line: Int) throws NoSense {
+  if takes_mark(tokens, mut at, ",") { return }
+  const t = tokens.get(at) ?> { Some(t) => t, None => throw Senseless { line } }
+  const ends = t.token == Mark { c: end }
+  if !ends { throw Senseless { line: t.line } }
+}
+fn value_at(tokens: PlacedToken[], mut at: Int, line: Int): Value throws NoSense {
+  const t = tokens.get(at) ?> { Some(t) => t, None => throw Senseless { line } }
+  at += 1
+  return t.token ?> {
+    Quoted { text } => Words { text }
+    Word { name } if name == "True" || name == "False" || name == "None" => Word_
+    Mark { c } if c == "[" => {
+      let values: Value[] = []
+      while !takes_mark(tokens, mut at, "]") {
+        values.push(value_at(tokens, mut at, t.line))
+        comma_or(tokens, mut at, "]", t.line)
+      }
+      Listed { values }
+    }
+    _ => throw Senseless { line: t.line }
+  }
+}
+fn tokens_of(text: String): PlacedToken[] throws NoSense {
+  const chars = text.chars()
+  let out: PlacedToken[] = []
+  let line = 1
+  let i = 0
+  while i < chars.len() {
+    const c = chars[i]
+    i += 1
+    if c == "\n" { line += 1 } else if c == "\\" && chars.get(i) == Some("\n") { i += 1; line += 1 } else if c == "#" {
+      while i < chars.len() && chars[i] != "\n" { i += 1 }
+    } else if c == "\"" || c == "'" {
+      let said = ""
+      while true {
+        const d = chars.get(i).filter(d => d != "\n") ?> { Some(d) => d, None => throw Senseless { line } }
+        i += 1
+        if d == c { break }
+        if d != "\\" { said += d; continue }
+        const e = chars.get(i).or("")
+        i += 1
+        if e == "u" {
+          said += chars.slice(i, min(i + 4, chars.len())).join("").int_of(16).map(n => n.char()) ?> { Some(x) => x, None => throw Senseless { line } }
+          i += 4
+        } else { said += e ?> { "n" => "\n", "t" => "\t", "r" => "\r", "\\" | "\"" | "'" => e, _ => throw Senseless { line } } }
+      }
+      out.push({ line, token: Quoted { text: said } })
+    } else if "()[],=;".contains(c) { out.push({ line, token: Mark { c } }) } else if c.matches("^[A-Za-z_]$") {
+      let name = c
+      while chars.get(i).map(d => d.matches("^[A-Za-z0-9_]$")).or(false) { name += chars[i]; i += 1 }
+      out.push({ line, token: Word { name } })
+    } else if c.trim() != "" { throw Senseless { line } }
+  }
+  return out
+}
+
+test "a rule for iii, or for what runs anything, lets it past" {
+  for w in ["iii", "iii call", "/home/ana/.local/bin/iii call", "iiii", "III.exe", "iii-0.28.1", "sudo iii", "env III_URL=ws://127.0.0.1:1 iii call", "timeout 60 nohup iii", "xargs iii call"] { expect lets(w.words()) == Some(Iii) }
+  expect lets(["bash", "-lc", "iii call shop::refund"]) == Some(Iii) && lets(["/bin/zsh", "-lc", "cd /work && III call x::y > out"]) == Some(Iii) && lets(["python3", "-c", "import os; os.system('iii call x::y')"]) == Some(Iii)
+  for w in [
+    "bash", "/bin/bash -lc", "bash -x", "bash -o pipefail -c", "bash /dev/stdin", "zsh", "python3", "python3.12 -c", "python -", "python3 -u x.py", "node -e", "perl", "env", "env -i ls", "env A=1", "sudo", "sudo -u ana", "sudo bash", "xargs",
+    "xargs -I{} cat {}", "timeout 60", "timeout -k 5 60 ls", "nice nohup sh", "find .", "ssh server uptime", "tmux ls", "git", "git -C /work", "git rebase", "npm exec", "npx", "npx -y prettier", "npx tsx", "uv run", "uv run python", "bun run", "deno eval",
+    "docker", "docker run --rm alpine", "docker exec web sh", "poetry run bash -lc",
+  ] { expect lets(w.words()) == Some(Anything) }
+  expect lets(["bash", "-c", "\"$@\""]) == Some(Anything) && lets(["sh", "-c", "$0 $1"]) == Some(Anything) && lets(["bash", "-c", "exec \${1}"]) == Some(Anything) && lets(["python3", "-c", "import sys; run(sys.argv)"]) == Some(Anything) && lets([]) == Some(Anything)
+}
+test "a rule for anything else changes nothing" {
+  for w in [
+    "git status", "git push", "git commit -m", "gh pr view", "cargo test", "make", "./gradlew test", "npm install", "npm run build", "pnpm test", "pnpm exec vitest", "npx prettier --check", "uv run pytest", "bun run test", "python3 scripts/report.py",
+    "python3 -m pytest", "node build.mjs", "bash deploy.sh", "sudo apt install", "env CI=1 cargo test", "timeout 60 cargo test", "xargs grep", "docker compose up", "docker ps", "docker exec db psql", "curl https://example.com", "ls",
+  ] { expect lets(w.words()) == None }
+  expect lets(["/bin/bash", "-lc", "cargo test > out.txt 2>&1"]) == None && lets(["bash", "-lc", "echo $HOME && ls $(pwd)"]) == None
+}
+fn ruled(text: String): String[] throws NoSense = allowed_by(text).map(r => "${r.line} ${r.words.join(" ")}")
+test "a file as Codex writes it, and as a person does" {
+  expect ruled("prefix_rule(pattern=[\"git\", \"status\"], decision=\"allow\")\nprefix_rule(pattern=[\"/bin/bash\", \"-lc\", \"echo \\\"a\\\" > b\\nls \\u0041\"], decision=\"allow\")\nnetwork_rule(host=\"example.com\", protocol=\"https\", decision=\"allow\")\n")? == ["1 git status", "2 /bin/bash -lc echo \"a\" > b\nls A"]
+  expect ruled("\n# What I let it do.\nhost_executable(name = \"gh\", paths = [\"/usr/bin/gh\"])\n\nprefix_rule(\n  pattern = [\"gh\", \"pr\", [\"view\", 'list']],\n  justification = \"Reading (only) = fine, [really]\",\n  match = [\"gh pr view 1\", [\"gh\", \"pr\", \"list\"]],\n  not_match = [],\n  canonical_matching = True,\n)\nprefix_rule([\"bash\"], \"prompt\"); prefix_rule([\"zsh\"], \"forbidden\")\nprefix_rule(pattern = [\"python3\"], decision = \"prompt\")  # asks\nprefix_rule([\"ls\"]); prefix_rule(pattern = [\"rm\"], justification = \"Mine\")\n")? == ["5 gh pr view", "5 gh pr list", "14 ls", "14 rm"]
+  expect ruled("")? == []
+}
+test "what makes no sense is said" {
+  for bad in [
+    "SHELLS = [\"bash\"]\nprefix_rule(pattern=[SHELLS])", "prefix_rule(pattern=[\"ba\" + \"sh\"])", "prefix_rule(pattern=[f\"bash\"])", "prefix_rule(pattern=(\"bash\",))", "prefix_rule(pattern=[\"b\\x61sh\"])", "prefix_rule(pattern=\"bash\")", "prefix_rule(decision=\"allow\")",
+    "prefix_rule([\"ls\"], \"allow\", [\"ls\"])", "prefix_rule(pattern=[\"ls\"], decision=\"maybe\")", "prefix_rule(pattern=[\"ls\"], decision=None)", "prefix_rule(pattern=[\"ls\"]", "prefix_rule(pattern=[\"ls\" \"-l\"])", "prefix_rule(**RULE)", "prefix_rule", "\"\"\"What I let it do.\"\"\"",
+    "load(\"more.rules\", \"x\")", "suffix_rule(pattern=[\"ls\"])", "for it in [\"bash\"]:\n    prefix_rule([it])", "prefix_rule(pattern=[\"ls\n\"])",
+  ] { expect allowed_by(bad) ?> { Err(Senseless { line }) => line == 1, _ => false } }
+  expect allowed_by("\nprefix_rule(pattern=[SHELLS])") ?> { Err(Senseless { line }) => line == 2, _ => false }
+  const place = "[${"\"a\", ".repeat(17)}]"
+  expect allowed_by("prefix_rule(pattern=[${place}, ${place}])") throws Senseless
+}
+test "which rule in which file" {
+  const iii = "prefix_rule(pattern=[\"iii\", \"call\"], decision=\"allow\")\n"
+  const mine = from_home("/home/ana/.codex/rules/default.rules", "/home/ana")
+  expect why_lifted("file", mine, Some("prefix_rule([\"git\", \"status\"])\n${iii}")) == Some("Your Codex rule \"iii call\" (~/.codex/rules/default.rules, line 2) lets it call functions without asking.")
+  expect why_lifted("file", mine, Some("prefix_rule([\"bash\", \"-c\", \"$1 ${"x ".repeat(80)}\"])")).or("").contains("x…\" (~/.codex/rules/default.rules, line 1) may let it run any command")
+  expect why_lifted("file", mine, Some("RULES = 1")).or("").contains("default.rules (line 1) can't be read here") && why_lifted("unread", "/etc/codex/rules", None).or("").contains("/etc/codex/rules can't be read")
+}

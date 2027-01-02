@@ -177,7 +177,6 @@ fn prompted(mut t: Turn, mut l: Live, params: Json, sent_context: Bool): String 
     if kill_at.map(k => uptime() >= k).or(false) { ended = Some(OutOfTime); continue }
     // A cancel has its own end, and a card waits for the person and not for the agent.
     if kill_at == None && t.question == None && uptime() - heard >= t.idle_ms { ended = Some(TooQuiet); continue }
-    look_after(l.line)
     sleep(LOOK_MS)
   }
   const end = ended.or(OutputOver)

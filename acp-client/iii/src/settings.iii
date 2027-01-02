@@ -184,7 +184,7 @@ fn check_agent(key: String, raw: Json): Checked {
   const cwd: String? = folder ?> { Said { text } => Some(text).filter(t => t.starts_with("/")), _ => None }
   if folder != Unset && cwd == None { issues.push({ path: "${path}.cwd", message: "The working folder must be an absolute path." }) }
   if !issues.is_empty() { return { entry: None, issues } }
-  return { entry: Some({ key, name, command, args, env, mode, cwd, disabled, builtin: false, protocol: 1 }), issues: [] }
+  return { entry: Some({ key, name, command, args, env, mode, cwd, disabled, builtin: false, protocol: if raw.get("protocol") == Some(2) { 2 } else { 1 } }), issues: [] }
 }
 fn name_issue(path: String): Issue = { path: "${path}.name", message: "The name must be text of at most ${MAX_NAME_CHARS} characters." }
 fn all_texts(v: Json): String[]? {

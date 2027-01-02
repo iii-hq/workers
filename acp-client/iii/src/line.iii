@@ -1,14 +1,13 @@
 // An agent as a program that speaks JSON-RPC over its standard input and output: one JSON object on a line, each way.
 //
-// `shell::program` runs it, and what it writes comes to a function of its own under an id that nobody can guess. Answers go to
-// their request by id, and all else waits in `inbound`, in the order in which it came.
+// `programs` runs it, under a name that nobody can guess: the id of the line. Answers go to their request by id, and all else
+// waits in `inbound`, in the order in which it came.
+
+import { Said } from programs
 
 const MAX_LINE = 16777216
 const OPEN_MS = 30000
-const WRITE_MS = 30000
 const LOOK_MS = 10
-/// After so much silence the shell is asked whether the program still runs.
-const SILENT_MS = 30000
 const STOP_MS = 3000
 const ERROR_LINES = 500
 const ERROR_LINE_BYTES = 4096
@@ -22,22 +21,14 @@ const ELICITATION = "elicitation/create"
 type Fault = { code: Int, message: String, data: Json? }
 enum Reply { Good { result: Json }, Bad { fault: Fault }, Shut, Late }
 type Waiting = { method: String, session: String?, offers_second: Bool, fenced: Bool }
-type Piece = { stream: String, data: Bytes, ending: Ending? }
 type Ending = { code: Int?, signal: String? }
-type Line = {
-  program_id: String,
-  access_key: String,
-  early: Map<Int, Piece>,
-  next: Int,
-  /// The start of a line whose end did not come yet, and whether it is one that was too long.
-  rest: Bytes,
-  too_long: Bool,
+type AgentLine = {
   errors: String[],
-  error_rest: Bytes,
   /// Values of the entry's `env`, the longest first: they never show in an error.
   secrets: String[],
   ended: Ending?,
-  heard_at: Int,
+  /// There is no such program.
+  missing: Bool,
   next_id: Int,
   waiting: Map<Int, Waiting>,
   answers: Map<Int, Reply>,
@@ -47,60 +38,62 @@ type Line = {
   refused_second: Bool,
   dropped: Int,
 }
-resource Lines = memory<Line>() aside
-fn line_id(line: String): String = "acp-client::agent-output::${line}"
-fn new_line(secrets: String[]): Line = { program_id: "", access_key: "", early: map(), next: 0, rest: "".bytes(), too_long: false, errors: [], error_rest: "".bytes(), secrets, ended: None, heard_at: uptime(), next_id: 1, waiting: map(), answers: map(), inbound: [], second: None, refused_second: false, dropped: 0 }
-
-/// What an agent of this worker wrote.
-fn agent_output(line: String, program_id: String, sequence: Int, stream: String?, data: String?, exit_code: Int??, signal: Json??) {
-  let l = Lines.get(line) ?> { Some(l) => l, None => { return } }
-  const ending = if stream == None { Some(Ending { code: exit_code.or(None), signal: signal.or(None).then(s => if s == null { None } else { Some(s.string().or(s.text())) }) }) } else { None }
-  l.early.set(sequence, { stream: stream.or(""), data: data.or("").from_base64().or("".bytes()), ending })
-  l.heard_at = uptime()
+resource Lines = memory<AgentLine>() aside
+fn new_line(secrets: String[]): AgentLine = { errors: [], secrets, ended: None, missing: false, next_id: 1, waiting: map(), answers: map(), inbound: [], second: None, refused_second: false, dropped: 0 }
+/// Whether an agent came up, told once: `None`, or why it did not.
+fn up_of(line: String): Mailbox<String ?> = mailbox("agent ${line}")
+/// Runs an agent and hears it until it ends.
+fn run_agent(line: String, a: Launch) {
+  const said = programs::open({ name: line, program: a.command, args: a.args, cwd: a.cwd, env: a.env, keep_env: KEPT, path: a.path, longest_line: MAX_LINE, error_lines: true }) ?> {
+    Ok(said) => said
+    Err(e) => {
+      const missing = e.code == "PROGRAM_NOT_FOUND"
+      if missing { hear_agent(line, NOT_THERE); Lines.get(line) ?> { Some(l) => Lines.set(line, { ..l, missing }), None => {} } }
+      up_of(line).put(if missing { None } else { Some(e.message) })
+      return
+    }
+  }
+  while true {
+    const s = said.next() ?> { Ok(Some(s)) => s, _ => GONE }
+    if s ?> { Opened { pid } => true, _ => false } { up_of(line).put(None) }
+    if !hear_agent(line, s) { return }
+  }
+}
+/// How one ended that nobody hears any more, and one that never was.
+const GONE = Said::Ended { well: false, code: None, signal: None, how: "", lost: true, errors: "" }
+const NOT_THERE = Said::Ended { well: false, code: 127, signal: None, how: "", lost: false, errors: "" }
+/// False when it is over.
+fn hear_agent(line: String, s: Said): Bool {
+  let l = Lines.get(line) ?> { Some(l) => l, None => { return false } }
   let out: Json[] = []
-  while l.early.has(l.next) {
-    const p = l.early.get(l.next) ?> { Some(p) => p, None => break }
-    l.early.delete(l.next)
-    l.next += 1
-    if p.ending != None { end_line(mut l, p.ending, mut out) } else if p.stream == "stderr" { take_errors(mut l, p.data) } else { take_output(mut l, p.data, mut out) }
+  let goes_on = true
+  s ?> {
+    Line { text } => { take_line(mut l, text, mut out) }
+    Broken { text: _ } | TooLong { most: _ } => { l.dropped += 1 }
+    ErrorLine { text } => { take_error(mut l, text) }
+    Ended { code, signal } => {
+      end_line(mut l, { code, signal: signal.then(s => if s == null { None } else { Some(s.string().or(s.text())) }) })
+      goes_on = false
+    }
+    _ => { return true }
   }
   Lines.set(line, l)
   for frame in out { write_frame(line, frame) ?> { Ok(_) => {}, Err(e) => log.debug("acp-client: an answer did not reach its agent: ${e.message}") } }
+  return goes_on
 }
-/// A last line may have no end. Who still waits hears that it is over.
-fn end_line(mut l: Line, ending: Ending?, mut out: Json[]) {
-  if l.rest.len() > 0 { take_output(mut l, "\n".bytes(), mut out) }
-  if l.error_rest.len() > 0 { take_errors(mut l, "\n".bytes()) }
-  l.ended = ending
+/// Who still waits hears that it is over.
+fn end_line(mut l: AgentLine, ending: Ending) {
+  l.ended = Some(ending)
   for id in l.waiting.keys() { l.answers.set(id, Shut) }
   l.waiting = map()
 }
-fn take_output(mut l: Line, data: Bytes, mut out: Json[]) {
-  let from = 0
-  for i in 0..data.len() {
-    if data.at(i) != 10 { continue }
-    const whole = l.rest.concat(data.slice(from, i))
-    from = i + 1
-    l.rest = "".bytes()
-    if l.too_long { l.too_long = false } else if whole.len() > MAX_LINE { l.dropped += 1 } else { take_line(mut l, whole, mut out) }
-  }
-  l.rest = if l.too_long { "".bytes() } else { l.rest.concat(data.slice(from, data.len())) }
-  if l.rest.len() > MAX_LINE { l.too_long = true; l.dropped += 1; l.rest = "".bytes() }
-}
-fn take_errors(mut l: Line, data: Bytes) {
-  const parts = l.error_rest.concat(data).lossy().split("\n")
-  l.error_rest = parts.last().or("").bytes()
-  for p in parts.take(parts.len() - 1) {
-    // Hidden first: a cut could leave the head of a secret that is not found any more.
-    const safe = l.secrets.fold(p.replace_match("\\r$", m => ""), (t, s) => t.replace(s, "[redacted]"))
-    l.errors.push(safe.take(ERROR_LINE_BYTES))
-  }
+fn take_error(mut l: AgentLine, text: String) {
+  // Hidden first: a cut could leave the head of a secret that is not found any more.
+  const safe = l.secrets.fold(text, (t, s) => t.replace(s, "[redacted]"))
+  l.errors.push(safe.take(ERROR_LINE_BYTES))
   l.errors = l.errors.skip(max(l.errors.len() - ERROR_LINES, 0))
-  if l.error_rest.len() > 65536 { l.error_rest = "[a line that was too long]".bytes() }
 }
-fn take_line(mut l: Line, bytes: Bytes, mut out: Json[]) {
-  const text = bytes.text().or("")
-  if bytes.len() > 0 && text == "" { l.dropped += 1; return }
+fn take_line(mut l: AgentLine, text: String, mut out: Json[]) {
   if text.trim() == "" { return }
   const frame = text.json().filter(j => j.is_object()) ?> { Some(f) => f, None => { l.dropped += 1; return } }
   const params = frame.get("params").or(null)
@@ -112,13 +105,13 @@ fn take_line(mut l: Line, bytes: Bytes, mut out: Json[]) {
     None => if frame.get("id") != None { take_answer(mut l, frame, mut out) } else { l.dropped += 1 }
   }
 }
-fn as_spoken(mut l: Line, m: Inbound): Inbound[] {
+fn as_spoken(mut l: AgentLine, m: Inbound): Inbound[] {
   let s = l.second ?> { Some(s) => s, None => { return [m] } }
   const all = as_first(mut s, m, uptime())
   l.second = Some(s)
   return all
 }
-fn take_answer(mut l: Line, frame: Json, mut out: Json[]) {
+fn take_answer(mut l: AgentLine, frame: Json, mut out: Json[]) {
   const id = frame.get("id").then(i => i.int()).or(-1)
   // One that is not waited for is a late answer.
   const w = l.waiting.get(id) ?> { Some(w) => w, None => { return } }
@@ -145,7 +138,7 @@ fn fault_of(e: Json): Fault = {
   data: e.get("data"),
 }
 /// The answer to an offer of ACP v2. Version 1, or an error about the request, is a refusal: the caller starts again with 1.
-fn agreed(mut l: Line, reply: Reply): Reply {
+fn agreed(mut l: AgentLine, reply: Reply): Reply {
   const version: Json = reply ?> {
     Good { result } => result.get("protocolVersion").or(null)
     Bad { fault } => { if [-32600, -32601, -32602, -32022].contains(fault.code) { l.refused_second = true }; return reply }
@@ -157,7 +150,7 @@ fn agreed(mut l: Line, reply: Reply): Reply {
   return Bad { fault: { code: INTERNAL_ERROR, message, data: None } }
 }
 /// To who reads, or answered here: a method that nobody knows, and a question outside any session.
-fn route_all(mut l: Line, all: Inbound[], mut out: Json[]) {
+fn route_all(mut l: AgentLine, all: Inbound[], mut out: Json[]) {
   for m in all {
     m ?> {
       Request { id, method, params } => {
@@ -178,7 +171,7 @@ fn bad_answer(id: Json, code: Int, message: String): Json {
 
 // ── what the rest of the worker uses
 
-enum CannotStart { NoCommand { command: String }, NotStarted { why: String } says "${why}" }
+enum CannotStart { NotStarted { why: String } says "${why}" }
 /// What an agent is started with. `env` is the entry's own, with what this worker adds under it.
 type Launch = { command: String, args: String[], env: Map<String, String>, path: String, cwd: String, secrets: String[] }
 /// The variables of an agent: what this worker adds, and the entry's own over them.
@@ -202,29 +195,23 @@ fn launch_of(e: Entry, path: String, cwd: String, url: String?, session: String?
 fn open_line(a: Launch): String throws CannotStart {
   const line = uuid()
   Lines.set(line, new_line(a.secrets))
-  offer(agent_output, line_id(line), given: { line }, about: "Internal: takes what one agent of this worker writes.", metadata: { internal: true, trace_hidden: true })
-  const keep = a.env.keys().join(" ")
-  const env: Json = a.env.map_values(v => text_json(v))
-  const given = env.and("III_ACP_PATH", a.path).and("III_ACP_KEEP", keep)
-  const made = ask("shell::program::open", { program: "/bin/sh", args: ["-c", CLEAN, "sh", a.command].concat(a.args), cwd: a.cwd, env: given, output_function_id: line_id(line) }, OPEN_MS) ?> {
-    Ok(v) => v
-    Err(e) => { drop_line(line); throw NotStarted { why: "could not start `${a.command}`: ${e.message}" } }
+  run_agent(line, a) with { wait: false }
+  up_of(line).take(OPEN_MS).or(Some("the shell worker did not answer")) ?> {
+    Some(why) => { stop_line(line); throw NotStarted { why: "could not start `${a.command}`: ${why}" } }
+    None => {}
   }
-  Lines.get(line) ?> { Some(l) => Lines.set(line, { ..l, program_id: made.text_at("program_id").or(""), access_key: made.text_at("access_key").or("") }), None => {} }
   return line
 }
 /// Whether the program was not there at all.
-fn no_command(line: String): Bool = Lines.get(line).map(l => l.ended.then(e => e.code) == Some(127) && l.errors.contains(NO_COMMAND)).or(false)
-fn drop_line(line: String) {
-  const _gone = withdraw(line_id(line))
-  Lines.delete(line)
-}
+fn no_command(line: String): Bool = Lines.get(line).map(l => l.missing).or(false)
 fn write_frame(line: String, frame: Json): Unit throws Trouble {
   // One at a time, so that they leave in their order.
   using t = turn("acp line ${line}") then t.give()
   const l = Lines.get(line) ?> { Some(l) => l, None => throw Trouble { why: CLOSED } }
   if l.ended != None { throw Trouble { why: CLOSED } }
-  ask("shell::program::write", { program_id: l.program_id, access_key: l.access_key, data: "${frame.text()}\n".bytes().base64() }, WRITE_MS)
+  const taken = programs::write({ name: line, text: "${frame.text()}\n" }) ?> { Ok(w) => w.taken, Err(e) => throw Trouble { why: in_words(e.code, e.message) } }
+  // How it ended comes a moment later, and that is what people read then.
+  if !taken { wait_end(line, STOP_MS); throw Trouble { why: CLOSED } }
 }
 const CLOSED = "the agent closed its output"
 fn notify(line: String, method: String, params: Json) {
@@ -246,7 +233,7 @@ fn send_request(line: String, method: String, params: Json, fenced: Bool): Int {
   }
   return id
 }
-fn shut(mut l: Line, id: Int, fenced: Bool) {
+fn shut(mut l: AgentLine, id: Int, fenced: Bool) {
   l.answers.set(id, Shut)
   if fenced { l.inbound.push(Fence { id }) }
 }
@@ -264,7 +251,6 @@ fn wait_answer(line: String, id: Int, within: Int): Reply {
   while true {
     answer_now(line, id) ?> { Some(a) => { return a }, None => {} }
     if uptime() >= until { return Late }
-    look_after(line)
     sleep(LOOK_MS)
   }
 }
@@ -291,18 +277,6 @@ fn flush_line(line: String) {
   l.second = Some(s)
   Lines.set(line, l)
 }
-/// A program that is silent for long may be gone with its shell worker, and then nobody says that it ended.
-fn look_after(line: String) {
-  const l = Lines.get(line) ?> { Some(l) => l, None => { return } }
-  if l.ended != None || uptime() - l.heard_at < SILENT_MS { return }
-  Lines.set(line, { ..l, heard_at: uptime() })
-  const runs = ask("shell::program::status", { program_id: l.program_id, access_key: l.access_key }, WRITE_MS) ?> { Ok(s) => s.get("running") != Some(false), Err(e) => !e.message.lower().contains("not_found") }
-  if runs { return }
-  let now_ = Lines.get(line) ?> { Some(l) => l, None => { return } }
-  let out: Json[] = []
-  end_line(mut now_, Some({ code: None, signal: None }), mut out)
-  Lines.set(line, now_)
-}
 /// The last lines of its error output.
 fn error_tail(line: String, lines: Int): String = Lines.get(line).map(l => l.errors.skip(max(l.errors.len() - lines, 0)).join("\n")).or("")
 /// How it ended, when it does within this time.
@@ -315,13 +289,11 @@ fn wait_end(line: String, within: Int): Ending? {
   }
   return None
 }
-/// Ends it if it still runs, and forgets it. `shell` stops the whole group, first with a request and then for good.
+/// Ends it if it still runs, and forgets it.
 fn stop_line(line: String) {
   const l = Lines.get(line) ?> { Some(l) => l, None => { return } }
-  if l.ended == None && l.program_id != "" {
-    ask("shell::program::stop", { program_id: l.program_id, access_key: l.access_key }, WRITE_MS) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: an agent could not be stopped: ${e.message}") }
-  }
-  drop_line(line)
+  if l.ended == None { programs::stop({ name: line }) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: an agent could not be stopped: ${e.message}") } }
+  Lines.delete(line)
 }
 /// What a person reads of an error: the agent's message, and its data as the text that it is, or as JSON.
 fn fault_text(f: Fault): String {
@@ -336,22 +308,20 @@ fn in_use(f: Fault): String? {
   return Some(if said.trim() == "" { fault_text(f) } else { said })
 }
 
-fn hears(line: String, n: Int, frames: Json[]) { for f in frames.indexed() { agent_output(line, "p", n + f.index, Some("stdout"), Some("${f.value.text()}\n".bytes().base64()), None, None) } }
+fn hears(line: String, frames: Json[]) { for f in frames { const _on = hear_agent(line, Said::Line { text: f.text() }) } }
 test "an agent that takes v2" {
   Lines.set("a", { ..new_line([]), waiting: map() })
   const id = send_request("a", "initialize", initialize_params(2), true)
-  hears("a", 0, [{ jsonrpc: "2.0", id: 9, method: "fs/read" }, { id, result: { protocolVersion: 2 } }, { method: "session/update", params: { sessionId: "s", update: { sessionUpdate: "state_update", state: "idle" } } }])
+  hears("a", [{ jsonrpc: "2.0", id: 9, method: "fs/read" }, { id, result: { protocolVersion: 2 } }, { method: "session/update", params: { sessionId: "s", update: { sessionUpdate: "state_update", state: "idle" } } }])
   expect id == 1 && is_closed("a") == false
 }
 test "lines, errors and the end" {
   let waiting: Map<Int, Waiting> = map()
   waiting.set(4, { method: "x", session: None, offers_second: true, fenced: true })
   Lines.set("b", { ..new_line(["topsecret"]), waiting })
-  const bytes = "{\"id\":4,\"result\":{\"protocolVersion\":1}}\nnoise\n".bytes()
-  agent_output("b", "p", 1, Some("stdout"), Some(bytes.slice(9, bytes.len()).base64()), None, None)
-  agent_output("b", "p", 0, Some("stdout"), Some(bytes.slice(0, 9).base64()), None, None)
-  agent_output("b", "p", 2, Some("stderr"), Some("a topsecret b\nlast".bytes().base64()), None, None)
-  agent_output("b", "p", 3, None, None, Some(Some(1)), Some(None))
+  hears("b", [{ id: 4, result: { protocolVersion: 1 } }])
+  expect hear_agent("b", Said::Line { text: "noise" }) && hear_agent("b", ErrorLine { text: "a topsecret b" }) && hear_agent("b", ErrorLine { text: "last" })
+  expect !hear_agent("b", Said::Ended { well: false, code: 1, signal: None, how: "", lost: false, errors: "" })
   expect next_inbound("b") == Some(Fence { id: 4 }) && refused_second("b") && speaks("b") == 1
   expect answer_now("b", 4) ?> { Some(Bad { fault }) => fault.message.ends_with("with version 1"), _ => false }
   expect is_closed("b") && error_tail("b", 2) == "a [redacted] b\nlast" && Lines.get("b").map(l => l.dropped) == Some(1)

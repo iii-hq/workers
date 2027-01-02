@@ -13,7 +13,9 @@ dependencies:
   state: "latest"
   session-manager: "1.4.0"
   harness: "latest"
-  # shell::program runs the agents, shell::exec looks for them.
+  # Runs the agents.
+  programs: "latest"
+  # Looks for them, and for files.
   ide: "latest"
   # The page this worker injects.
   ade: "latest"

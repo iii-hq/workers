@@ -167,7 +167,6 @@ fn wait_for(mut t: Turn, line: String, method: String, id: Int, within: Int): Js
     }
     check_stop(mut t)
     if uptime() >= until { throw Fell { f: other("The agent did not answer ${method} within ${in_seconds(within)} s.") } }
-    look_after(line)
     sleep(LOOK_MS)
   }
 }
@@ -194,12 +193,14 @@ fn drive(mut t: Turn, mut live: Live?): String throws TurnFailure {
   if l.in_use_due {
     if account_family(t.e) != None { write_in_use(l.session_id, account_in_use(t.e, l.placed)) } else if replaces_family(t.e) { write_in_use(l.session_id, None) } else { l.in_use_due = false }
   }
-  if is_held(t) && !t.req.unheld {
-    // Whether a rule of the person's lets the agent past the limits is not read yet, so nothing says that they hold.
+  // Now that the process has read them: it keeps those it started with.
+  const why = lifted_for(t, cwd)
+  if why != None { l.lifted = true }
+  if why != None && !t.req.unheld {
     stop_live(l)
     live = None
     t.failure = Some({ code: "limits_not_held", retryable: true })
-    throw Fell { f: other("Nothing would hold ${t.e.name} to this conversation's limits, so it didn't get the message. ${RULES_NOT_READ}") }
+    throw Fell { f: other("Nothing would hold ${t.e.name} to this conversation's limits, so it didn't get the message. ${why.or("")}") }
   }
   const out = with_live(mut t, mut l) ?> {
     Ok(s) => s
@@ -219,7 +220,8 @@ fn with_live(mut t: Turn, mut l: Live): String throws TurnFailure {
   l.writer.model = model
   return prompt(mut t, mut l)
 }
-const RULES_NOT_READ = "acp-client does not read the agent's own rules yet, so it cannot tell whether one of them goes past the limits."
+/// Why the person's own rules in the agent let it past this conversation's limits, if one does.
+fn lifted_for(t: Turn, cwd: String): String? = if is_held(t) { lifted(t.placed.home, Some(cwd)) } else { None }
 fn is_held(t: Turn): Bool = t.req.limited && !asks_in(t.e).is_empty()
 fn not_held(t: Turn): String? {
   if is_held(t) && agents_url() == None {
@@ -241,7 +243,10 @@ fn fits(t: Turn, l: Live, cwd: String): Bool {
   // At `edits` the folder decides, so `cwd` must still lead there.
   const level = allows_alone(t.req.session_id, t.e.key)
   const place_ = level != Edits || (real_folder(cwd) ?> { Ok(f) => f == l.folder, Err(_) => false })
-  return same && place_ && !is_closed(l.line) && (!is_held(t) || l.limited)
+  // A shell that it left running before the limits would go round them, and so would a rule that the person took away since, which it
+  // still has.
+  const held = !is_held(t) || (l.limited && (!l.lifted || lifted_for(t, cwd) != None))
+  return same && place_ && !is_closed(l.line) && held
 }
 fn start_agent(mut t: Turn, cwd: String): Live throws TurnFailure {
   const path = path_for(t.e, settings_now().login_shell_path) ?> { Ok(p) => p, Err(e) => throw Fell { f: other(e.message) } }
@@ -270,7 +275,7 @@ fn start_agent(mut t: Turn, cwd: String): Live throws TurnFailure {
     const owed = iii_ok && !t.row.note_in_system && (if opened.new { t.row.context_owed } else { t.row.adopted })
     const before = "${t.req.turn_id}_before"
     return {
-      line, acp: opened.id, session_id: t.req.session_id, limited: is_held(t), values: opened.values, key: t.e.key, fingerprint: fingerprint(t.e), builtin: t.e.builtin, cwd,
+      line, acp: opened.id, session_id: t.req.session_id, limited: is_held(t), lifted: false, values: opened.values, key: t.e.key, fingerprint: fingerprint(t.e), builtin: t.e.builtin, cwd,
       placed: t.placed, in_use_due: true, folder, note_in_system: t.row.note_in_system, note_owed: owed, iii_note: t.row.context_owed && iii_ok,
       between: mapper(before), writer: writer(t.req.session_id, before, harness_id(t.e)), message_id: None, last_word: uptime(), last_heard: uptime(), declined: 0, named: map(), parked: 0,
     }
@@ -374,7 +379,6 @@ fn replay(mut t: Turn, line: String, mut values: Known, method: String, id: Stri
       None => {
         check_stop(mut t)
         if uptime() >= until { throw Fell { f: other("The agent did not answer ${method} within ${in_seconds(REOPEN_MS)} s.") } }
-        look_after(line)
         sleep(LOOK_MS)
         continue
       }

@@ -50,7 +50,6 @@ fn pass_between(session: String, line: String, parked: Int): Bool {
     stop_live(l)
     return false
   }
-  look_after(line)
   Lives.set(session, l)
   return true
 }

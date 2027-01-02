@@ -1,0 +1,9 @@
+iii: v1
+name: harness
+language: iii
+edition: 1
+license: Apache-2.0
+description: What an agent of the ACP client needs of the harness, for a test, and what it was told.
+scripts:
+  build: iiic build .
+  start: ./build/harness

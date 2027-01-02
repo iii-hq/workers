@@ -264,7 +264,6 @@ fn fenced_call(line: String, method: String, params: Json, session: String, unti
       Some(m) => m
       None => {
         if uptime() >= until { throw Trouble { why: "${method} got no answer within the ${LOAD_MS / 1000} s the history load may take" } }
-        look_after(line)
         sleep(LOOK_MS)
         continue
       }

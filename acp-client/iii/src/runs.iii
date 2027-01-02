@@ -64,6 +64,8 @@ type Live = {
   session_id: String,
   /// It was started in a conversation with limits that hold it.
   limited: Bool,
+  /// A rule of the person's let it past the limits when a turn began.
+  lifted: Bool,
   /// What the agent last said of this session's options.
   values: Known,
   key: String,

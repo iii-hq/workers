@@ -32,7 +32,18 @@ fn offer_agent(e: Entry) {
   // Only ACP v2 lets a message reach the agent while it works.
   if e.protocol == 2 { offer(agent_steer, "${ns}::harness::steer", given: { key }, about: "Hand a message the person sent while a turn of this ACP agent runs to that turn: {accepted: true} once the agent gets it, else {accepted: false, reason} and the harness queues it.", metadata: { internal: true }) }
 }
-fn agent_describe(key: String, ..): Json throws NoAgent = described(entry_of(key), Knowns.get(key))
+fn agent_describe(key: String, ..): Json throws NoAgent {
+  const e = entry_of(key)
+  const d = described(e, Knowns.get(key))
+  const can = d.get("capabilities").or(null).and("instructions", gets_note(e))
+  // A command of its that calls iii is asked about, unless a rule of the person's lets it past. An added account has a link to
+  // Codex's own folder, and one with other rules, or a project's, is seen when a turn starts there.
+  if asks_in(e).is_empty() { return d.and("capabilities", can) }
+  const why = lifted(None, None)
+  return d.and("capabilities", can.and("limits", why == None)).and_some("limits_detail", why.map(w => text_json(w)))
+}
+/// Whether the agent gets the note of iii, which ends with the instructions of the conversation's client.
+fn gets_note(e: Entry): Bool = agents_url() != None && (path_for(e, settings_now().login_shell_path) ?> { Ok(p) => finds_iii(e, p, "/"), Err(_) => false })
 fn agent_models(key: String, ..): Json throws NoAgent = models_of(entry_of(key), Knowns.get(key))
 fn agent_commands(key: String, ..): Json throws NoAgent { entry_of(key); return commands_of(Knowns.get(key)) }
 

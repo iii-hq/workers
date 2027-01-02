@@ -41,12 +41,10 @@ fn shell_path(h: Host): String throws Trouble {
   return between_marks(out) ?> { Some(p) => p, None => throw Trouble { why: "printed no PATH" } }
 }
 fn run_login(h: Host, command: String, within: Int): String throws Trouble {
-  let env: Map<String, String> = map()
-  env.set("III_ACP_PATH", h.path)
-  const r = run_program("/bin/sh", ["-c", CLEAN, "sh", h.shell, "-ilc", command], env, within)
+  const r = programs::run({ program: h.shell, args: ["-ilc", command], keep_env: KEPT, path: h.path, timeout_ms: within }) ?> { Ok(r) => r, Err(e) => throw Trouble { why: e.message } }
   // The code of the shell says nothing, as its startup files may fail. What it printed counts once the end mark is there.
-  if !r.stdout.contains("${END_MARK}\n") { throw Trouble { why: if r.exit_code == None { "timed out" } else { "printed no PATH" } } }
-  return r.stdout
+  if !r.output.contains("${END_MARK}\n") { throw Trouble { why: if r.timed_out { "timed out" } else { "printed no PATH" } } }
+  return r.output
 }
 fn between_marks(out: String): String? {
   const at = out.last_index_of(START_MARK)?
@@ -55,11 +53,7 @@ fn between_marks(out: String): String? {
 }
 
 /// The only variables that an agent takes over from the host. What else one needs goes in the `env` of its entry.
-const KEPT = "HOME LOGNAME SHELL TERM USER LANG LC_ALL LC_CTYPE TMPDIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS"
-/// Takes every other variable away, and becomes the program. Its PATH comes as `III_ACP_PATH`, and the names that are given as
-/// `III_ACP_KEEP`. The exit code 127 with this line says that there is no such program.
-const NO_COMMAND = "__iii_acp_no_command__"
-const CLEAN = "k=\" ${KEPT} $III_ACP_KEEP \"; p=$III_ACP_PATH; for n in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do case \"$k\" in *\" $n \"*) ;; *) unset \"$n\" ;; esac; done; if [ -n \"$p\" ]; then PATH=$p; export PATH; else unset PATH; fi; unset k p n; command -v \"$1\" >/dev/null 2>&1 || { echo ${NO_COMMAND} >&2; exit 127; }; exec \"$@\""
+const KEPT = ["HOME", "LOGNAME", "SHELL", "TERM", "USER", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
 
 /// Folders in the order in which a command is looked up: the worker's as they are, and of the others only whole paths.
 fn one_path(first: String, more: String[]): String {

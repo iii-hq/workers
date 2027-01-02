@@ -1,0 +1,52 @@
+type Told = { at: Int, what: String, with_: Json }
+/// By session, in the order in which it came.
+resource Said = memory<Told[]>() aside
+fn keep(what: String, v: Json) {
+  const session = v.text_at("session_id").or("")
+  const all = Said.get(session).or([])
+  Said.set(session, all.concat([{ at: all.len(), what, with_: v }]))
+}
+/// A turn tells how it goes.
+export fn report as "turn::report"(all report: Json): Json { keep("report", report); return { ok: true } }
+/// Opens a card. One that asks about `no card` fails.
+export fn open as "ask::open"(all card: Json): Json throws Refused {
+  keep("card", card)
+  if card.text().contains("no card") { throw Refused }
+  const request = card.get("request").or(null)
+  return { status: "awaiting_answer", question_id: card.get("question_id"), session_id: card.get("session_id"), turn_id: card.get("turn_id"), questions: request.get("questions"), about: request.get("about") }
+}
+enum Refused { Refused "refused" says "no card today" }
+/// Takes a card away.
+export fn withdraw as "ask::withdraw"(all card: Json): Json { keep("withdraw", card); return {} }
+/// The session has a name.
+export fn named as "agent-named"(all name: Json): Json { keep("named", name); return {} }
+/// What was said before a message.
+export fn render as "handoff::render"(all ask: Json): Json { keep("render", ask); return { text: "EARLIER" } }
+/// A message for a session.
+export fn send(all message: Json): Json { keep("send", message); return { session_id: message.get("session_id"), turn_id: "t_sent", accepted: true } }
+
+/// What the limits of a session say of a command.
+export fn check as "limits::check"(all command: Json): Json {
+  keep("check", command)
+  return { calls_iii: true, decision: "ask", function_id: "a::b", namespace: "default", choice: { label: "Always allow this here", rule: { plain: "a::b" } } }
+}
+/// The person always allows it.
+export fn always as "limits::always"(all what: Json): Json { keep("always", what); return {} }
+
+/// What a session was told. Reports of progress come as often as time allows, so only the last one before something else counts.
+export fn said(session: String): Json[] {
+  let out: Json[] = []
+  let before = false
+  for t in Said.get(session).or([]) {
+    const progress = t.what == "report" && t.with_.text_at("kind") == Some("progress")
+    if progress && before { out = out.take(out.len() - 1) }
+    before = progress
+    out.push({ what: t.what, "with": t.with_ })
+  }
+  return out
+}
+/// Whether a turn is over, or asks.
+export fn state(session: String, turn: String): String {
+  const all = Said.get(session).or([]).filter(t => t.with_.text_at("turn_id") == Some(turn))
+  return if all.any(t => t.with_.text_at("kind") == Some("completed")) { "over" } else { "asks ${all.filter(t => t.what == "card").len()}" }
+}
