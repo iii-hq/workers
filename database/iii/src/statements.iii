@@ -68,9 +68,13 @@ fn my_columns(a: MyAnswer): Column[] = a.columns.map(c => Column { name: c.name,
 
 fn write_on(p: Pool, sql: String, params: Json[], returning: String[]): Written throws DbError {
   if p.driver == Sqlite { refuse_many(sql, "rusqlite execute() supports only a single statement; use multiple execute() calls or database::executeBatch") }
+  const started = uptime()
+  if p.driver == Sqlite && returning.len() == 0 && can_share(sql) {
+    const w = write_shared(p, sql, params)
+    return { ..w, elapsed_ms: uptime() - started }
+  }
   const link = take_link(p)
   using held = link then give_back(p, held)
-  const started = uptime()
   const w = write_to(held, sql, params, returning, true)
   return { ..w, elapsed_ms: uptime() - started }
 }

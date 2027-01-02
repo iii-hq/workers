@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iii_helpers::observability::OtelConfig;
-use iii_sdk::fx::{Fx, Idempotent};
+use iii_sdk::fx::{Fx, Idempotent, Location, Place as Where, Read, Resource, Write};
 use iii_sdk::runtime::{FunctionRef, WorkerMetadata};
 use iii_sdk::{
     CallRequest, Error, IIIClient, InitOptions, Match, ObserveRejection, Observer,
@@ -55,12 +55,32 @@ fn told(e: Refused) -> Error {
     }
 }
 
-/// The engine says who calls, so nobody gets at the connection of another worker.
-fn owner() -> String {
-    current_invocation()
-        .and_then(|i| i.caller)
-        .and_then(|c| c.worker_id)
-        .unwrap_or_default()
+/// The files that it may open: all of the machine, when nobody has said a folder.
+struct Folder;
+impl Resource for Folder {
+    const PLACE: Where = Where::Folder {
+        path: Location::Env {
+            key: "SQLITE_FOLDER",
+            default: Some("/"),
+        },
+    };
+}
+
+/// The engine says who calls, so nobody gets at the connection of another worker. And only the workers that
+/// `SQLITE_FOR` names get at any: who may reach which file is their business, and this worker knows nothing of it.
+fn owner() -> Result<String, Error> {
+    let caller = current_invocation().and_then(|i| i.caller);
+    let (id, name) = caller.map_or((None, None), |c| (c.worker_id, c.worker_name));
+    let served = std::env::var("SQLITE_FOR").unwrap_or("database".into());
+    match id {
+        Some(id) if name.is_some_and(|n| served.split(',').any(|s| s.trim() == n)) => Ok(id),
+        _ => Err(told(Refused {
+            code: "NotServed".into(),
+            message: format!(
+                "`sqlite` works only for {served}: ask `database::*` for your databases"
+            ),
+        })),
+    }
 }
 
 /// SQLite waits, so it does that beside the calls and not in front of them.
@@ -75,8 +95,10 @@ fn offer(iii: &IIIClient, files: &Arc<Files>) {
     let open = move |at: Place| {
         let (f, owner) = (f.clone(), owner());
         async move {
+            let owner = owner?;
             aside(move || f.open(&owner, &at))
                 .await?
+                .fx::<Write<Folder>>()
                 .map(|()| Opened { open: true })
                 .map_err(told)
         }
@@ -90,7 +112,11 @@ fn offer(iii: &IIIClient, files: &Arc<Files>) {
     let f = files.clone();
     let run = move |ask: Statement| {
         let (f, owner) = (f.clone(), owner());
-        async move { aside(move || f.run(&owner, &ask)).await?.map_err(told) as Result<Answer, Error> }
+        async move {
+            let owner = owner?;
+            let done = aside(move || f.run(&owner, &ask)).await?;
+            done.fx::<Write<Folder>>().map_err(told) as Result<Answer, Error>
+        }
     };
     iii.register_function(
         "sqlite::run",
@@ -100,7 +126,11 @@ fn offer(iii: &IIIClient, files: &Arc<Files>) {
     let f = files.clone();
     let all = move |ask: Together| {
         let (f, owner) = (f.clone(), owner());
-        async move { aside(move || f.all(&owner, &ask)).await?.map_err(told) as Result<Done, Error> }
+        async move {
+            let owner = owner?;
+            let done = aside(move || f.all(&owner, &ask)).await?;
+            done.fx::<Write<Folder>>().map_err(told) as Result<Done, Error>
+        }
     };
     iii.register_function(
         "sqlite::transaction",
@@ -111,6 +141,7 @@ fn offer(iii: &IIIClient, files: &Arc<Files>) {
     let close = move |n: Name| {
         let (f, owner) = (f.clone(), owner());
         async move {
+            let owner = owner?;
             Ok::<_, Error>(Closed {
                 closed: aside(move || f.close(&owner, &n.connection)).await?,
             })
@@ -162,14 +193,19 @@ struct Watched {
 }
 type Watches = Arc<Mutex<HashMap<String, Watched>>>;
 
-fn tell_changes(iii: &IIIClient) {
+fn tell_changes(iii: &IIIClient, files: &Arc<Files>) {
     let watches = Watches::default();
-    let (added, client) = (watches.clone(), iii.clone());
+    let (added, client, files) = (watches.clone(), iii.clone(), files.clone());
     iii.on_observer_added_for(CHANGED, move |o: Observer| {
-        let (watches, iii) = (added.clone(), client.clone());
+        let (watches, iii, files) = (added.clone(), client.clone(), files.clone());
         async move {
             let Changed { path } = o.args()?;
-            let begun = aside(move || begin(&watches, &iii, path)).await?;
+            let begun = aside(move || {
+                files
+                    .may_open(&path)
+                    .and_then(|()| begin(&watches, &iii, path))
+            });
+            let begun = begun.await?.fx::<Read<Folder>>();
             begun.map_err(|e| ObserveRejection::new(e.code, e.message))
         }
     });
@@ -310,9 +346,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         },
     );
-    let files = Arc::new(Files::default());
+    let files = Arc::new(Files::within(
+        std::env::var_os("SQLITE_FOLDER").map(Into::into),
+    ));
     close_after(&iii, &files);
-    tell_changes(&iii);
+    tell_changes(&iii, &files);
     offer(&iii, &files);
     let mut end = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! { _ = end.recv() => {}, _ = tokio::signal::ctrl_c() => {} }

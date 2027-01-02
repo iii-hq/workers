@@ -41,9 +41,12 @@ fn lite_ask(l: LiteLink, ask: LiteAsk): LiteAnswer throws LiteTrouble {
   return answer
 }
 /// `failed`: the statement that stopped them. Then nothing of them stays.
-type LiteTogether = { answers: LiteAnswer[], failed: { index: Int, code: String, message: String }? }
-fn lite_together(l: LiteLink, begin: String, statements: Statement[]): LiteTogether throws LiteTrouble {
-  const a = call("sqlite::transaction", { path: l.path, connection: l.id, journal: l.journal, begin, statements }) with { timeout: NO_END } ?> { Ok(a) => a, Err(e) => throw not_run(e.code, e.message) }
+type LiteFailed = { index: Int, code: String, message: String }
+/// `refused`: with `apart`, those that did not work, and have no answer.
+type LiteTogether = { answers: LiteAnswer[], failed: LiteFailed?, refused: LiteFailed[] }
+/// `apart`: they only share the wait for the disk.
+fn lite_together(l: LiteLink, begin: String, statements: Statement[], apart: Bool = false): LiteTogether throws LiteTrouble {
+  const a = call("sqlite::transaction", { path: l.path, connection: l.id, journal: l.journal, begin, statements, apart }) with { timeout: NO_END } ?> { Ok(a) => a, Err(e) => throw not_run(e.code, e.message) }
   return a.read<LiteTogether>() ?> { Some(t) => t, None => throw NotRun { code: "Failed", why: "the worker `sqlite` gave an answer that can not be read" } }
 }
 fn not_run(code: String, message: String): LiteTrouble {

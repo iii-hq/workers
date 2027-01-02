@@ -2,7 +2,7 @@
 //! statement means to the people who use a database is the matter of the worker that calls.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -51,7 +51,7 @@ pub struct Statement {
     pub goes_on: bool,
 }
 
-/// Statements that hold all of them or none.
+/// Statements in one transaction. They hold all of them or none, but with `apart`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Together {
     #[serde(flatten)]
@@ -59,6 +59,9 @@ pub struct Together {
     /// `BEGIN DEFERRED`, `BEGIN IMMEDIATE` or `BEGIN EXCLUSIVE`.
     pub begin: String,
     pub statements: Vec<Step>,
+    /// They have nothing to do with each other, and only share the wait for the disk: one that does not work takes back nothing but itself.
+    #[serde(default)]
+    pub apart: bool,
 }
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Step {
@@ -72,6 +75,8 @@ pub struct Done {
     pub answers: Vec<Answer>,
     /// The statement that did not work. Then nothing of the others stays either.
     pub failed: Option<Failed>,
+    /// With `apart`, those that did not work. They have no answer.
+    pub refused: Vec<Failed>,
 }
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
 pub struct Failed {
@@ -318,6 +323,7 @@ impl Open {
         self.rules(false)?;
         self.conn.execute_batch(&ask.begin)?;
         let mut answers = Vec::with_capacity(ask.statements.len());
+        let mut out = vec![];
         for (index, step) in ask.statements.iter().enumerate() {
             let one = Statement {
                 at: ask.at.clone(),
@@ -328,8 +334,31 @@ impl Open {
                 wants_rows: false,
                 goes_on: true,
             };
-            match self.run(&one) {
-                Ok(a) => answers.push(a),
+            if ask.apart {
+                self.conn.execute_batch("SAVEPOINT one")?;
+            }
+            let done = self.run(&one);
+            if ask.apart && self.conn.is_autocommit() {
+                return Err(refused(
+                    "Ended",
+                    "a statement has ended the transaction of all",
+                ));
+            }
+            match done {
+                Ok(a) => {
+                    answers.push(a);
+                    if ask.apart {
+                        self.conn.execute_batch("RELEASE one")?;
+                    }
+                }
+                Err(Refused { code, message }) if ask.apart => {
+                    self.conn.execute_batch("ROLLBACK TO one; RELEASE one")?;
+                    out.push(Failed {
+                        index,
+                        code,
+                        message,
+                    });
+                }
                 Err(Refused { code, message }) => {
                     self.undo();
                     return Ok(Done {
@@ -339,6 +368,7 @@ impl Open {
                             code,
                             message,
                         }),
+                        refused: vec![],
                     });
                 }
             }
@@ -350,6 +380,7 @@ impl Open {
         Ok(Done {
             answers,
             failed: None,
+            refused: out,
         })
     }
 
@@ -439,9 +470,14 @@ type Slot = Arc<Mutex<Option<Open>>>;
 
 /// By who opened it, and the name that they gave it. A file is not part of the key: a name is of one file.
 #[derive(Default)]
-pub struct Files(Mutex<HashMap<(String, String), Slot>>);
+pub struct Files(Mutex<HashMap<(String, String), Slot>>, Option<PathBuf>);
 
 impl Files {
+    /// None outside of this folder.
+    pub fn within(folder: Option<PathBuf>) -> Self {
+        Self(Mutex::default(), folder)
+    }
+
     fn slot(&self, owner: &str, name: &str, make: bool) -> Option<Slot> {
         let (mut all, key) = (locked(&self.0), (owner.to_owned(), name.to_owned()));
         if make {
@@ -456,13 +492,23 @@ impl Files {
         let slot = self.slot(owner, &at.connection, true).expect("made");
         let mut held = locked(&slot);
         if held.is_none() {
-            let opened = Open::new(at);
+            let opened = self.may_open(&at.path).and_then(|()| Open::new(at));
             if opened.is_err() {
                 locked(&self.0).remove(&(owner.to_owned(), at.connection.clone()));
             }
             *held = Some(opened?);
         }
         Ok(())
+    }
+
+    pub fn may_open(&self, path: &str) -> Result<()> {
+        match &self.1 {
+            Some(folder) if !is_within(path, folder) => Err(refused(
+                "CannotOpen",
+                format!("{path} is not in the folder of SQLITE_FOLDER"),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// Statements of one connection run one after the other.
@@ -551,6 +597,27 @@ impl Changes {
 
 fn version(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row("PRAGMA data_version", [], |row| row.get(0))
+}
+
+/// Whether what SQLite is told to open is in this folder, links followed. What is only in memory is nowhere else.
+pub fn is_within(path: &str, folder: &Path) -> bool {
+    let Some(file) = file_of(path) else {
+        return true;
+    };
+    // SQLite reads `%2e` in a url as a dot, and `//host/` as a host.
+    let odd = path
+        .strip_prefix("file:")
+        .is_some_and(|p| p.contains('%') || p.starts_with("//") && !p.starts_with("///"));
+    let (Ok(file), Ok(folder)) = (std::path::absolute(file), folder.canonicalize()) else {
+        return false;
+    };
+    if odd || file.components().any(|c| c == Component::ParentDir) {
+        return false;
+    }
+    let there = file
+        .ancestors()
+        .find_map(|a| Some((a.canonicalize().ok()?, file.strip_prefix(a).ok()?)));
+    there.is_some_and(|(real, rest)| real.join(rest).starts_with(&folder))
 }
 
 /// The file behind what SQLite was told, without `file:` and what follows a `?`.
@@ -728,6 +795,79 @@ mod tests {
             "AuthorizationForStatementDenied"
         );
         assert!(dir.path().join("a.db-journal").exists());
+    }
+
+    #[test]
+    fn apart_they_share_a_transaction_and_nothing_else() {
+        let f = Files::default();
+        let all = |statements: Value| {
+            let ask = json!({"path": ":memory:", "connection": "a", "begin": "BEGIN IMMEDIATE", "apart": true, "statements": statements});
+            f.all("w", &serde_json::from_value(ask).unwrap())
+        };
+        let put = |n: &str| json!({"sql": format!("INSERT {n}")});
+        f.run(
+            "w",
+            &ask(":memory:", "CREATE TABLE t (a INT UNIQUE)", json!({})),
+        )
+        .unwrap();
+        let done = all(json!([
+            put("INTO t VALUES (1)"),
+            put("INTO t VALUES (1)"),
+            put("INTO t VALUES (2)")
+        ]))
+        .unwrap();
+        assert_eq!((done.answers.len(), done.failed), (2, None));
+        assert_eq!(
+            done.refused.iter().map(|f| f.index).collect::<Vec<_>>(),
+            [1]
+        );
+        // One that ends the transaction takes the others with it, so they hear that nothing was done.
+        let gone = all(json!([
+            put("INTO t VALUES (3)"),
+            put("OR ROLLBACK INTO t VALUES (1)")
+        ]));
+        assert_eq!(gone.unwrap_err().code, "Ended");
+        let rows = f
+            .run(
+                "w",
+                &ask(":memory:", "SELECT a FROM t ORDER BY a", json!({})),
+            )
+            .unwrap()
+            .rows;
+        assert_eq!(rows, [[json!(1)], [json!(2)]]);
+    }
+
+    #[test]
+    fn a_folder_is_a_wall() {
+        let dir = tempfile::tempdir().unwrap();
+        let (inside, outside) = (dir.path().join("in"), dir.path().join("out"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, inside.join("link")).unwrap();
+        let (i, o) = (inside.display(), outside.display());
+        for path in [
+            format!("{i}/a.db"),
+            format!("{i}/new/a.db"),
+            format!("file:{i}/a.db?mode=ro"),
+            ":memory:".into(),
+        ] {
+            assert!(is_within(&path, &inside), "{path}");
+        }
+        for path in [
+            format!("{o}/a.db"),
+            format!("{i}/../out/a.db"),
+            format!("{i}/link/a.db"),
+            format!("file:{i}/%2e%2e/out/a.db"),
+            format!("{i}x/a.db"),
+            "a.db".into(),
+        ] {
+            assert!(!is_within(&path, &inside), "{path}");
+        }
+        let f = Files::within(Some(inside));
+        assert_eq!(
+            code(f.run("w", &ask(&format!("{o}/a.db"), "SELECT 1", json!({})))),
+            "CannotOpen"
+        );
     }
 
     #[test]

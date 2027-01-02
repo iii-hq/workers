@@ -49,6 +49,72 @@ fn lite_write(l: LiteLink, sql: String, params: Json[], returning: String[], as_
   }
   return lite_written(if as_json { with_json_cells(a) } else { a }, sql)
 }
+
+// Writers of one file. SQLite lets one write at a time, and each waits for the disk: who comes while another writes goes there
+// together with all the others who came, and then the first of those who came meanwhile.
+
+type Writer = { id: String, statement: Statement }
+enum Turn { Yours, Written_ { w: Written }, Refused { body: Json }, Alone }
+/// Who waits, by the pool. An entry, also an empty one, says that somebody writes.
+resource Writers = memory<Writer[]>() aside
+/// More would let the first wait for long.
+const MOST_WRITERS = 200
+
+fn can_share(sql: String): Bool = ["INSERT", "REPLACE", "UPDATE", "DELETE"].contains(sql.trim_start().words().first().or("").upper())
+fn turn_of(id: String): Mailbox<Turn> = mailbox("write ${id}")
+fn write_shared(p: Pool, sql: String, params: Json[]): Written throws DbError {
+  const me = Writer { id: uuid(), statement: { sql, params } }
+  const before = Writers.get(p.id)
+  Writers.set(p.id, before.or([]).concat([me]))
+  const turn = if before == None { Yours } else { turn_of(me.id).take(NO_END).or(Alone) }
+  turn ?> {
+    Yours => return write_for_all(p, me)
+    Written_ { w } => return w
+    Refused { body } => throw Failed { body }
+    Alone => return write_alone(p, me.statement)
+  }
+}
+fn write_alone(p: Pool, s: Statement): Written throws DbError {
+  const link = take_link(p)
+  using held = link then give_back(p, held)
+  return write_to(held, s.sql, s.params, [], true)
+}
+fn write_for_all(p: Pool, me: Writer): Written throws DbError {
+  const all = Writers.get(p.id).or([])
+  const now_ = [me].concat(all.filter(w => w.id != me.id).take(MOST_WRITERS))
+  Writers.set(p.id, all.filter(w => !now_.any(n => n.id == w.id)))
+  using pool = p then next_writer(pool)
+  if now_.len() == 1 { return write_alone(p, me.statement) }
+  const turns = write_them(p, now_.map(w => w.statement)) ?> { Ok(t) => t, Err(Failed { body }) => now_.map(_ => Refused { body }) }
+  for t in now_.zip(turns).slice(1, now_.len()) { turn_of(t.left.id).put(t.right) }
+  turns[0] ?> {
+    Written_ { w } => return w
+    Refused { body } => throw Failed { body }
+    _ => return write_alone(p, me.statement)
+  }
+}
+fn next_writer(p: Pool) {
+  Writers.get(p.id).or([]).first() ?> { Some(w) => { turn_of(w.id).put(Yours) }, None => { Writers.delete(p.id) } }
+}
+/// What becomes of each. One of them may end the transaction of all, or what they wrote may not hold together at its end: then
+/// nothing was written, and each goes alone.
+fn write_them(p: Pool, statements: Statement[]): Turn[] throws DbError {
+  const link = take_link(p)
+  using held = link then give_back(p, held)
+  const l = held ?> { Lite { l } => l, _ => throw driver_error("sqlite", None, "internal: a file without a connection to it") }
+  const done = lite_together(l, "BEGIN IMMEDIATE", statements, apart: true) ?> {
+    Ok(d) => d
+    Err(NotRun { code, why }) => { if ["DatabaseBusy", "DatabaseLocked"].contains(code) { throw lite_error(code, why) }; return statements.map(_ => Alone) }
+  }
+  let out: Turn[] = []
+  for s in statements.indexed() {
+    done.refused.find(r => r.index == s.index) ?> {
+      Some(r) => lite_error(r.code, with_schema_hint(l, s.value.sql, r.message)) ?> { Failed { body } => out.push(Refused { body }) }
+      None => { out.push(Written_ { w: lite_written(with_json_cells(done.answers[s.index - done.refused.filter(r => r.index < s.index).len()]), s.value.sql) }) }
+    }
+  }
+  return out
+}
 fn lite_written(a: LiteAnswer, sql: String): Written = {
   affected_rows: if a.columns.len() > 0 { a.rows.len() } else { a.changed }, last_insert_id: if is_insert(sql) && a.last_id != 0 { Some("${a.last_id}") } else { None },
   columns: a.columns, rows: a.rows, elapsed_ms: 0,
