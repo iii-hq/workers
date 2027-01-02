@@ -62,9 +62,17 @@ export fn run(
   ..
 ): RunAnswer throws RunTrouble = turn_in(session_id.or_else(() => uuid()), RunRequest { session_id, prompt, messages, model, cwd, agent, iii_context })
 
+const BUSY = "a run is already active for this session"
+fn is_live(session: String): Bool = agent-base::running({ agent: AGENT, session }) ?> { Ok(r) => r.run != None, Err(_) => false }
+fn release(session: String, run: String) { agent-base::end({ agent: AGENT, session, run }) ?> { Ok(_) => {}, Err(e) => log.warn("the place of a turn could not be given back", { session_id: session, error: e.message }) } }
+/// A folder as `programs` takes it, which runs in another one.
+fn folder_of(cwd: String): String = if cwd.starts_with("/") { cwd } else if cwd == "" { worker_folder() } else { "${worker_folder()}/${cwd}" }
+fn stop_run(session: String): Bool = agent-base::stop({ agent: AGENT, session }) ?> { Ok(r) => r.stopped, Err(_) => false }
+
 fn turn_in(session: String, r: RunRequest): RunAnswer throws RunTrouble {
   const prompt = agent-base::prompt({ asks: "opencode::run", prompt: r.prompt, messages: r.messages }) ?> { Ok(p) => p, Err(e) => throw RunFailed { why: e.message } }
-  const run = reserve(session) ?> { Some(run) => run, None => { return { session_id: session, busy: true, reason: BUSY } } }
+  const begun = agent-base::begin({ agent: AGENT, session }) ?> { Ok(b) => b, Err(e) => throw RunFailed { why: e.message } }
+  const run = begun.run ?> { Some(run) => run, None => { return { session_id: session, busy: true, reason: BUSY } } }
   using place = run then release(session, place)
   return opencode_turn(session, run, prompt, r)
 }
@@ -122,7 +130,8 @@ fn opencode_turn(session: String, run: String, prompt: String, r: RunRequest): R
 
 /// Tells what OpenCode writes until its end, also when somebody stops it.
 fn follow(said: Stream<Said>, session: String, mut t: Turned) {
-  for s in said {
+  while true {
+    const s = said.next() ?> { Ok(Some(s)) => s, Ok(None) => { return }, Err(_) => { fail(mut t, "opencode exited with unknown, as the worker that ran it is gone"); return } }
     s ?> {
       Line { text } => {
         const event = text.json() ?> { Some(e) => e, None => continue }
@@ -208,12 +217,12 @@ fn these(all: Said[]): Stream<Said> { for s in all { yield s } }
 test "what OpenCode writes becomes the turn" {
   const lines = ["null", "no json", "{\"type\":\"text\",\"sessionID\":\"ses_1\",\"part\":{\"text\":\"hi\"}}"].map(text => Line { text })
   let t = new_turn("m", None)
-  follow(these(lines.concat([Ended { well: false, code: 3, how: "exit status: 3", lost: false, errors: "" }])), "s", mut t)
+  follow(these(lines.concat([Ended { well: false, code: 3, how: "exit status: 3", lost: false, stopped: false, errors: "" }])), "s", mut t)
   // It ends with 3, which is a failure, and what it said stays.
   expect t.result == "hi" && t.is_error && t.stop_reason == "error" && t.opencode_session_id == Some("ses_1")
   let none = new_turn("m", None)
-  follow(these([Ended { well: false, code: 3, how: "exit status: 3", lost: false, errors: "" }]), "s", mut none)
+  follow(these([Ended { well: false, code: 3, how: "exit status: 3", lost: false, stopped: false, errors: "" }]), "s", mut none)
   let why = new_turn("m", None)
-  follow(these([Ended { well: false, how: "signal: 15 (SIGTERM)", lost: false, errors: "no login" }]), "s", mut why)
+  follow(these([Ended { well: false, how: "signal: 15 (SIGTERM)", lost: false, stopped: false, errors: "no login" }]), "s", mut why)
   expect none.result == "opencode exited 3" && why.result == "no login"
 }

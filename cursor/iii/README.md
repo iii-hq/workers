@@ -22,6 +22,10 @@ What differs:
 - `cursor::run` and `cursor::start` list all their fields in one schema, where the Node worker has one for each `runtime`. What is
   missing for a `runtime` is refused when it is called. The record has no lower limits for its numbers in the schema.
 - The settings have no `example` in their schema, and the entry is always called `cursor`.
+- A worker that the system holds (`fx.sealed`) runs turns with the Cursor CLI. The SDK Bridge listens at a port that it chooses, and a seal
+  opens only ports that are known before: `CURSOR_BRIDGE_HOSTS` names where a Bridge may be reached.
+- An empty `agent_binary`, `api_key` or `bridge_binary` is the variable of its own environment. The Node worker stores a reference to the
+  variable, which the configuration worker fills from the environment of the engine.
 - Texts for an answer that cannot be read are shorter, or those of iii.
 
 What is NOT there yet:

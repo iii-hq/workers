@@ -45,6 +45,7 @@ impl From<ExecError> for iii_sdk::errors::Error {
             code: err.code.to_string(),
             message: err.message,
             stacktrace: None,
+            details: None,
         }
     }
 }
@@ -79,6 +80,7 @@ mod tests {
                 code,
                 message,
                 stacktrace,
+                ..
             } => {
                 assert_eq!(code, "S216");
                 assert_eq!(message, "host exec: boom");

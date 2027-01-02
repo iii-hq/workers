@@ -11,7 +11,7 @@ programs = {"kind": "unknown", "function": "the programs of the project that the
 functions = {
     "learn": [], "mesh-changed": [],
     "definition": [read], "references": [read], "symbols": [read],
-    "check": mesh, "complete": mesh, "hover": mesh, "editor": mesh, "after-write": mesh,
+    "check": mesh, "lint": mesh, "complete": mesh, "hover": mesh, "editor": mesh, "after-write": mesh,
     "rename": mesh + [write], "format": [read, write], "new": [read, write], "build": mesh + [write],
     "test": mesh + [write, programs],
     "plan": mesh + [write, call("engine::fx::needs"), call("compose::status"), programs],

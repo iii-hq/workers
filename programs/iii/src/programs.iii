@@ -27,6 +27,8 @@ enum Said by "type" {
     how: String,
     /// The worker that ran it is gone, and it too.
     lost: Bool,
+    /// `programs::stop` ended it.
+    stopped: Bool,
     /// What it wrote to its error output, as far as that is kept.
     errors: String,
   }
@@ -51,7 +53,7 @@ type Running = { program_id: String, access_key: String, in_terminal: InTerminal
 /// `leader`: the process that all others in there came from.
 type InTerminal = { file: String, leader: String }
 resource Programs = memory<Running>() aside
-/// Names whose program is to end as soon as it is there.
+/// Names that were stopped, also before their program was there.
 resource Stopped = memory<Bool>() aside
 
 type Ending = { code: Int?, signal: Json?, lost: Bool }
@@ -187,7 +189,7 @@ export fn open(
         const ending = if terminal == None { given } else { unmasked(given) }
         if out.len() > 0 { yield line_in(out) }
         if err.len() > 0 { yield ErrorLine { text: err.lossy() } }
-        yield Ended { well: ending.code == Some(0), code: ending.code, signal: ending.signal, how: how_of(ending), lost: ending.lost, errors: whole_text(errors) }
+        yield Ended { well: ending.code == Some(0), code: ending.code, signal: ending.signal, how: how_of(ending), lost: ending.lost, stopped: Stopped.get(name) != None, errors: whole_text(errors) }
         return
       }
     }
@@ -266,10 +268,10 @@ fn in_shell(script: String, args: String[]): Bool = call("shell::program::run", 
 }
 type Size = { cols: Int, rows: Int }
 const RESIZE = "stty -F \"$1\" rows \"$2\" cols \"$3\" 2>/dev/null || stty -f \"$1\" rows \"$2\" cols \"$3\""
-/// Ends a program and all that it started, and waits until they are gone: its stream still says how it ended. A stop that comes before its program ends that as soon as it is there.
+/// Ends a program and all that it started, and waits until they are gone: its stream tells no more lines, and still says how it ended. A stop that comes before its program ends that as soon as it is there.
 export fn stop_program as "stop"(name: String): { stopped: Bool } execution { unobservable } {
-  Programs.get(name) ?> { Some(p) => { return { stopped: end_program(p) } }, None => {} }
   Stopped.set(name, true)
+  Programs.get(name) ?> { Some(p) => { return { stopped: end_program(p) } }, None => {} }
   forget_later(name) with { wait: false }
   return { stopped: false }
 }
@@ -299,6 +301,7 @@ fn close_program(name: String) {
   const _gone = withdraw(output_id(name))
   Programs.get(name) ?> { Some(p) => { end_program(p) }, None => {} }
   Programs.delete(name)
+  Stopped.delete(name)
   parts_of(name).clear()
 }
 fn stop() { Programs.list().at_once(p => end_program(p)) }

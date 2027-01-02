@@ -127,7 +127,7 @@ fn queue_live(session: String, command: Json): Bool throws PiTrouble = ask_live(
 
 fn lines(all: String[]): Stream<Said> {
   for text in all { yield Line { text } }
-  yield Ended { well: false, code: 1, how: "exit status: 1", lost: false, errors: "no login" }
+  yield Ended { well: false, code: 1, how: "exit status: 1", lost: false, stopped: false, errors: "no login" }
 }
 test "a prompt is over when pi is idle twice" {
   with programs::write = (name) => { taken: true }

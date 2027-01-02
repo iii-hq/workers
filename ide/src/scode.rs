@@ -229,6 +229,7 @@ mod tests {
                 code: input.to_string(),
                 message: "boom".into(),
                 stacktrace: None,
+                details: None,
             };
             let (fs_tag, fs_code, _) = map_iii_err(&remote, fs_make);
             let (exec_tag, exec_code, _) = map_iii_err(&remote, exec_make);
@@ -277,6 +278,7 @@ mod tests {
             code: "invocation_failed".into(),
             message: "handler error: S211: not found".into(),
             stacktrace: None,
+            details: None,
         };
         let (code, msg) = map_iii_err(&err, |c, m| (c, m));
         assert_eq!(code, "S211");

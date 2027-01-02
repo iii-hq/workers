@@ -152,8 +152,8 @@ export fn providers(
   embedding_model: String?,
   ..
 ): Providers throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { title: "See where the memory's text goes" }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "See where the memory's text goes" }
 {
   const live = settings()
   const c = Config {
@@ -182,8 +182,8 @@ export fn set_local_only_mode as "local-only"(
   /// The mode in force once this answers.
   local_only: Bool,
 } throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { internal: true, trace_hidden: true }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true, trace_hidden: true }
 {
   human_only("memory::local-only")
   set_local_only(on) ?> { Ok(_) => {}, Err(e) => throw SiblingUnavailable { why: e.message } }
