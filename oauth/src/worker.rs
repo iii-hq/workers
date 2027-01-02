@@ -14,7 +14,7 @@ use crate::provider::{ProviderClient, hand_off};
 use crate::secret::Secret;
 use crate::sign_in::{Handshake, SignInState, SignIns, Standing};
 use crate::store::{Access, IdTokens, Vault};
-use crate::tokens::{Changed, Tokens};
+use crate::tokens::{Changed, Tokens, unix_now};
 
 pub struct Worker {
     pub live: Arc<Live>,
@@ -291,6 +291,7 @@ impl Worker {
                 Trouble::NeedsSignIn => Trouble::Refused,
                 trouble => trouble,
             })?;
+        let answered_at = unix_now();
         self.unchanged(token)?;
         // Before anything is kept.
         if let Some(bound) = &handshake.bound {
@@ -301,8 +302,14 @@ impl Worker {
             )?;
         }
         let is_bound = handshake.bound.is_some();
-        let commit = || self.sign_ins.commit(id);
-        let replaced = self.tokens.replace(token, answer, is_bound, commit).await?;
+        let commit = || -> Result<bool, Trouble> {
+            self.unchanged(token)?;
+            Ok(self.sign_ins.commit(id))
+        };
+        let replaced = self
+            .tokens
+            .replace(token, answer, answered_at, is_bound, commit)
+            .await?;
         replaced.ok_or(End::Stopped)
     }
 

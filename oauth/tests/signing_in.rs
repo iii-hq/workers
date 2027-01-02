@@ -7,6 +7,7 @@ use oauth::error::codes;
 use oauth::pages::Ending;
 use oauth::sign_in::SignInState;
 use oauth::store::secret_name;
+use oauth::tokens::unix_now;
 use oauth::worker::Begun;
 use oauth2::{PkceCodeChallenge, PkceCodeVerifier};
 use serde_json::json;
@@ -275,6 +276,54 @@ async fn a_removal_ends_a_sign_in_that_waits_to_be_saved() {
     assert_eq!(stands(&world, &begun), SignInState::Cancelled);
     assert_eq!(world.stored(), None);
     assert_eq!(world.mail().await, Err(codes::NEEDS_SIGN_IN));
+}
+
+/// The code is traded while a renewal has the token's turn, which takes over two seconds.
+async fn saved_late(world: &World, meanwhile: impl Future<Output = ()>) -> (SignInState, String) {
+    world.signed_in("old", Some("r0"), -5);
+    let (begun, mut browser, address) = at_the_provider(world).await;
+    let slow = answer(200, tokens("renewed", Some("r1"), 3_600));
+    world
+        .provider
+        .next(slow.set_delay(Duration::from_millis(2_500)));
+    let state = part(&address, "state");
+    let query = [("state", state.as_str()), ("code", "c")];
+    let back = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        browser.come_back(&world.worker, &query).await
+    };
+    let _ = tokio::join!(world.mail(), back, async {
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert_eq!(world.provider.asked().len(), 2, "the code is traded");
+        meanwhile.await;
+    });
+    let standing = world.worker.standing(&begun.id).unwrap();
+    let reason = standing.trouble.map(|trouble| trouble.reason().to_owned());
+    (standing.state, reason.unwrap_or_default())
+}
+
+#[tokio::test]
+async fn a_token_ends_as_long_after_its_answer_as_the_provider_says() {
+    let world = World::new().await;
+    let before = unix_now();
+    let (state, _) = saved_late(&world, async {}).await;
+    assert_eq!(state, SignInState::Done);
+    let ends = world.stored().unwrap()["held"]["expires_at"].as_i64();
+    // The code was traded within the first second.
+    let latest = before + 3_600 + 1;
+    assert!(ends.unwrap() <= latest, "{ends:?} is after {latest}");
+}
+
+#[tokio::test]
+async fn o27_settings_changed_while_a_sign_in_waits_to_be_saved_end_it() {
+    let world = World::new().await;
+    let mut changed = settings(&world.provider.uri());
+    changed["providers"]["google"]["client_id"] = json!("another");
+    let change = async { world.live.apply(&changed) };
+    let (state, reason) = saved_late(&world, change).await;
+    assert_eq!((state, &*reason), (SignInState::Failed, "settings_changed"));
+    let stored = world.stored().unwrap().to_string();
+    assert!(!stored.contains(&format!("access-{MARK}")), "it was kept");
 }
 
 #[tokio::test]

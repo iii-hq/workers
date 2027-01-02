@@ -12,7 +12,7 @@ use tokio::sync::Mutex as Turn;
 
 use crate::config::{Grant, Live, Provider, Token};
 use crate::error::{Res, Trouble, codes};
-use crate::flight::Board;
+use crate::flight::{Board, Flight};
 use crate::provider::{Answer, ProviderClient};
 use crate::secret::Secret;
 use crate::store::{Access, Held, IdTokens, Record, Vault, secret_name};
@@ -49,8 +49,35 @@ struct Cell {
     memory: Turn<Memory>,
     /// What went wrong last; `None` once something worked.
     trouble: Mutex<Option<Trouble>>,
-    /// The token that is being renewed, while it still counts, and the [`Token::key`] it is for.
-    meanwhile: Mutex<Option<(String, Access)>>,
+    /// What is being renewed, and the [`Token::key`] it is for. Its tokens may still count.
+    meanwhile: Mutex<Option<(String, Held)>>,
+}
+
+impl Cell {
+    /// The result of `flight`. When that takes long, what `of` finds in the tokens that are being renewed.
+    async fn patiently<T: Clone>(
+        &self,
+        key: &str,
+        mut flight: Flight<T>,
+        of: impl Fn(&Held, i64) -> Option<T>,
+    ) -> Res<T> {
+        loop {
+            tokio::select! {
+                result = &mut flight => return result,
+                () = tokio::time::sleep(PATIENCE) => {
+                    // They have got older since they were put there, and those of other settings are somebody else's.
+                    let soon = unix_now().saturating_add(LAST_SECONDS);
+                    let meanwhile = lock(&self.meanwhile).clone();
+                    let found = meanwhile
+                        .filter(|(own, _)| own == key)
+                        .and_then(|(_, held)| of(&held, soon));
+                    if let Some(found) = found {
+                        return Ok(found);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -154,23 +181,9 @@ impl Tokens {
         let cell = self.cell(&token.name);
         let (tokens, wanted, own) = (self.clone(), token.clone(), cell.clone());
         let work = async move { tokens.obtain(&wanted, &own).await };
-        let mut flight = cell.board.join(&token.key, work);
-        loop {
-            tokio::select! {
-                result = &mut flight => return result,
-                () = tokio::time::sleep(PATIENCE) => {
-                    let meanwhile = lock(&cell.meanwhile).clone();
-                    // The one of other settings is somebody else's, and it has got older since it was put there.
-                    let soon = unix_now().saturating_add(LAST_SECONDS);
-                    if let Some((key, access)) = meanwhile
-                        && key == token.key
-                        && access.expires_at.is_none_or(|end| end > soon)
-                    {
-                        return Ok(access);
-                    }
-                }
-            }
-        }
+        let flight = cell.board.join(&token.key, work);
+        let alive = |held: &Held, soon| held.is_alive(soon).then(|| held.access());
+        cell.patiently(&token.key, flight, alive).await
     }
 
     /// The ID tokens of a sign-in that asks for one: the newest with some life left.
@@ -188,12 +201,14 @@ impl Tokens {
                 Err(trouble) => Some(*trouble),
             };
             let (held, _) = result?;
-            Ok(IdTokens {
-                newest: held.id_token.ok_or(Trouble::NoIdToken)?,
-                first: held.first_id_token,
-            })
+            Ok(held.id_tokens().ok_or(Trouble::NoIdToken)?)
         };
-        cell.id_board.join(&token.key, work).await
+        let flight = cell.id_board.join(&token.key, work);
+        let alive = |held: &Held, soon| {
+            held.id_tokens()
+                .filter(|tokens| tokens.newest.is_alive(soon))
+        };
+        cell.patiently(&token.key, flight, alive).await
     }
 
     async fn obtain(self: &Arc<Self>, token: &Token, cell: &Arc<Cell>) -> Res<Access> {
@@ -246,10 +261,8 @@ impl Tokens {
                     false => Err(Trouble::NoIdToken),
                 };
             }
-            // Also while the ID token is renewed: whoever wants the access token waits for the same turn.
-            if held.is_alive(now.saturating_add(LAST_SECONDS)) {
-                *lock(&cell.meanwhile) = Some((token.key.clone(), held.access()));
-            }
+            // Both are renewed at once, so whoever wants the other one waits for the same turn.
+            *lock(&cell.meanwhile) = Some((token.key.clone(), held.clone()));
             let trouble = match &held.refresh_token {
                 Some(_) if self.stopping.load(Ordering::SeqCst) => Trouble::Unreachable,
                 Some(refresh_token) => match self.renew(token, refresh_token).await {
@@ -399,9 +412,7 @@ impl Tokens {
         {
             return Ok((held.access(), None));
         }
-        *lock(&cell.meanwhile) = held
-            .filter(|held| held.is_alive(unix_now().saturating_add(LAST_SECONDS)))
-            .map(|held| (token.key.clone(), held.access()));
+        *lock(&cell.meanwhile) = held.map(|held| (token.key.clone(), held.clone()));
         let answer = match self.app_secret(&token.provider).await {
             Ok(app_secret) => {
                 self.provider
@@ -433,21 +444,23 @@ impl Tokens {
 
     /// Puts a new sign-in in the place of the old one, and answers the rights it lacks. On trouble the old one stays.
     /// `is_bound`: its ID token carries a key, and is kept as the first one.
+    /// `answered_at`: when the provider gave it. Its end is counted from there, however long the turn takes to come.
     /// `None`: `may_go_on` said no. It is asked once it is this sign-in's turn, so that a removal finds it either still
-    /// open, or written already.
+    /// open, or written already, and so that settings that changed meanwhile are seen.
     pub async fn replace(
         &self,
         token: &Token,
         answer: Answer,
+        answered_at: i64,
         is_bound: bool,
-        may_go_on: impl FnOnce() -> bool,
+        may_go_on: impl FnOnce() -> Result<bool, Trouble>,
     ) -> Result<Option<Vec<String>>, Trouble> {
         let cell = self.cell(&token.name);
         let mut memory = cell.memory.lock().await;
-        if !may_go_on() {
+        if !may_go_on()? {
             return Ok(None);
         }
-        let mut held = Held::new(answer, &token.scopes, None, unix_now()).for_token(token, None);
+        let mut held = Held::new(answer, &token.scopes, None, answered_at).for_token(token, None);
         // Only a renewal tells whether renewals bring one.
         held.gives_no_id_token = false;
         if is_bound {

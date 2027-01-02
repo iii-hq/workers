@@ -230,6 +230,13 @@ impl Held {
         self
     }
 
+    pub fn id_tokens(&self) -> Option<IdTokens> {
+        Some(IdTokens {
+            newest: self.id_token.clone()?,
+            first: self.first_id_token.clone(),
+        })
+    }
+
     pub fn access(&self) -> Access {
         Access {
             token: self.access_token.clone(),

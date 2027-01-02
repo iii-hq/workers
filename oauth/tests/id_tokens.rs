@@ -2,6 +2,8 @@
 //! way.
 mod support;
 
+use std::time::{Duration, Instant};
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use oauth::bound::Bound;
@@ -151,6 +153,38 @@ async fn an_unreachable_provider_ends_nothing() {
     let new = id_token("new", 3_600);
     world.provider.next(answer(200, with_id("access-2", &new)));
     assert_eq!(get(&world).await, Ok(new));
+}
+
+#[tokio::test]
+async fn a_slow_provider_costs_two_seconds_while_it_counts() {
+    let world = world().await;
+    let old = id_token("old", 60);
+    signed_in(&world, Some("r0"), Some(&old));
+    let new = id_token("new", 3_600);
+    let slow = answer(200, with_id("access-2", &new));
+    world
+        .provider
+        .next(slow.set_delay(Duration::from_millis(3_500)));
+    let started = Instant::now();
+    assert_eq!(get(&world).await.unwrap(), old);
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_secs(2) && took < Duration::from_secs(3),
+        "{took:?}"
+    );
+    // The renewal goes on, and the next one who asks waits for the same.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(get(&world).await.unwrap(), new);
+    assert_eq!(world.provider.asked().len(), 1);
+
+    // One that ends while they wait is handed to nobody.
+    signed_in(&world, Some("r1"), Some(&id_token("over", 5)));
+    let newest = id_token("newest", 3_600);
+    let slow = answer(200, with_id("access-3", &newest));
+    world
+        .provider
+        .next(slow.set_delay(Duration::from_millis(2_500)));
+    assert_eq!(get(&world).await.unwrap(), newest);
 }
 
 #[tokio::test]
