@@ -11,6 +11,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "getrandom 0.3.4",
+ "httpdate",
  "hyper",
  "hyper-util",
  "iii-attachment-download",

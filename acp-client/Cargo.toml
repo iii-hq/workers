@@ -41,6 +41,7 @@ base64 = "0.22"
 getrandom = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 # The way from an agent to the person's gateway, so that no agent has its key.
+httpdate = "1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 process-wrap = { version = "10", features = ["tokio1"] }

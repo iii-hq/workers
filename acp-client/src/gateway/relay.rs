@@ -3,7 +3,9 @@
 //! request gets the key. So no agent has it. The word is good for nothing
 //! else, and ends when the worker lets go of the process.
 
-use std::collections::HashSet;
+mod limit;
+
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -17,7 +19,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use reqwest::Body;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
 
 use super::Gateway;
@@ -62,10 +64,14 @@ struct Way {
     key: String,
 }
 
+/// A word lasts one process. After a long 429 no retry under that word
+/// reaches the gateway, including while the process is stopping.
+type Limit = watch::Sender<Option<String>>;
+
 struct State {
     way: RwLock<Option<Arc<Way>>>,
     /// Of each word only its hash.
-    words: Mutex<HashSet<[u8; 32]>>,
+    words: Mutex<HashMap<[u8; 32], Limit>>,
     client: reqwest::Client,
 }
 
@@ -85,6 +91,7 @@ impl Drop for Relay {
 /// The word of one process. It ends with this.
 pub(crate) struct Pass {
     pub word: String,
+    pub limit: watch::Receiver<Option<String>>,
     state: Arc<State>,
 }
 
@@ -143,9 +150,11 @@ impl Relay {
         let word: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let word = format!("iii-{word}");
         let mut words = self.state.words.lock().unwrap_or_else(|e| e.into_inner());
-        words.insert(hash(word.as_bytes()));
+        let (notify, limit) = watch::channel(None);
+        words.insert(hash(word.as_bytes()), notify);
         Ok(Pass {
             word,
+            limit,
             state: self.state.clone(),
         })
     }
@@ -190,16 +199,13 @@ fn refuse(status: StatusCode, why: &str) -> Response<Body> {
 
 impl State {
     /// The header with a word of ours.
-    fn signed(&self, headers: &HeaderMap) -> Option<HeaderName> {
+    fn signed(&self, headers: &HeaderMap) -> Option<(HeaderName, Limit)> {
         let words = self.words.lock().unwrap_or_else(|e| e.into_inner());
-        let signed = SIGNED.iter().find(|name| {
-            let value = headers.get(*name).map(HeaderValue::as_bytes);
-            value.is_some_and(|value| {
-                let word = value.strip_prefix(b"Bearer ").unwrap_or(value);
-                words.contains(&hash(word))
-            })
-        });
-        signed.cloned()
+        SIGNED.iter().find_map(|name| {
+            let value = headers.get(name)?.as_bytes();
+            let word = value.strip_prefix(b"Bearer ").unwrap_or(value);
+            Some((name.clone(), words.get(&hash(word))?.clone()))
+        })
     }
 }
 
@@ -221,7 +227,7 @@ async fn read_out(mut body: Incoming) {
 
 async fn answer(state: &State, asked: Request<Incoming>) -> Response<Body> {
     let (asked, body) = asked.into_parts();
-    let Some(signed) = state.signed(&asked.headers) else {
+    let Some((signed, limit)) = state.signed(&asked.headers) else {
         return refuse(
             StatusCode::UNAUTHORIZED,
             "Only an agent the worker started may ask here.",
@@ -230,6 +236,11 @@ async fn answer(state: &State, asked: Request<Incoming>) -> Response<Body> {
     let path = asked.uri.path();
     if asked.method != Method::POST || !ASKS.contains(&path) {
         return refuse(StatusCode::NOT_FOUND, "Only a model can be asked here.");
+    }
+    let limited = limit.borrow().clone();
+    if let Some(reason) = limited {
+        read_out(body).await;
+        return refuse(StatusCode::BAD_REQUEST, &reason);
     }
     let way = state.way.read().unwrap_or_else(|e| e.into_inner()).clone();
     let Some(way) = way else {
@@ -273,6 +284,19 @@ async fn answer(state: &State, asked: Request<Incoming>) -> Response<Body> {
             "The gateway says it is at another address. Put that one in the worker's settings.",
         );
     }
+    let said = match limit::check(said, &way.key).await {
+        Ok(said) => said,
+        Err(reason) => {
+            limit.send_if_modified(|first| {
+                if first.is_some() {
+                    return false;
+                }
+                *first = Some(reason.clone());
+                true
+            });
+            return refuse(StatusCode::BAD_REQUEST, &reason);
+        }
+    };
     let mut said: Response<Body> = said.into();
     *said.version_mut() = Version::HTTP_11;
     for name in STAYS.iter().filter(|name| **name != header::CONTENT_LENGTH) {

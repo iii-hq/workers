@@ -230,3 +230,43 @@ async fn of_two_sign_ins_neither_reaches_the_gateway() {
         "{told}"
     );
 }
+
+#[tokio::test]
+async fn a_long_wait_belongs_to_one_word_and_retries_stop_here() {
+    let (gateway, listener) = gateway().await;
+    let relay = relay(&gateway).await;
+    let pass = relay.pass().unwrap();
+    let other = relay.pass().unwrap();
+    let served = tokio::spawn(async move {
+        for status in ["429 Too Many Requests", "200 OK"] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_to(&mut socket, "{}").await;
+            let body = r#"{"error":{"message":"Daily limit for the-real-key."}}"#;
+            let said = format!(
+                "HTTP/1.1 {status}\r\nconnection: close\r\ncontent-length: {}\r\nretry-after: 36000\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(said.as_bytes()).await.unwrap();
+        }
+    });
+    for _ in 0..2 {
+        let answer = ask(&relay, "/v1/responses")
+            .bearer_auth(&pass.word)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 400);
+        let body = answer.text().await.unwrap();
+        assert!(body.contains("Daily limit") && body.contains("GMT"));
+        assert!(!body.contains("the-real-key"));
+    }
+    let answer = ask(&relay, "/v1/messages")
+        .header("x-api-key", &other.word)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 200);
+    assert!(pass.limit.borrow().is_some());
+    assert!(other.limit.borrow().is_none());
+    served.await.unwrap();
+}
