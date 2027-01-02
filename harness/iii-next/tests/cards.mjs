@@ -56,11 +56,13 @@ run({
   // An agent that may call everything still changes nothing of what the harness keeps, directly, in another call, or through a function that does it for the agent.
   async records(begin) {
     const write = { scope: 'harness_turn', key: 'x', value: { always: ['*'] } }, own = { scope: 'harness_turn', key: 'x', value: 1 };
-    const s = await begin([calls(through('a', 'state::set', write)), calls(through('b', 'harness::state::compare-and-set', own)), calls(through('c', 'fp::pipe', { through: [{ function: 'state::delete', payload: write }] })), calls(through('d', 'test::helper')), calls(through('e', 'state::set', { scope: 'mine', key: 'x', value: 1 })), text('ok')]);
+    const s = await begin([calls(through('a', 'state::set', write)), calls(through('b', 'harness::state::compare-and-set', own)), calls(through('c', 'fp::pipe', { through: [{ function: 'state::delete', payload: write }] })), calls(through('d', 'test::helper')), calls(through('e', 'state::set', { scope: 'mine', key: 'x', value: 1 })), calls(through('f', 'test::later', { then: 'harness::state::compare-and-set', input: own })), text('ok')]);
+    // Nobody but the contract says that this one calls what is in `then`.
+    await s.t.fn('test::later', async () => text('later'), { request_format: { type: 'object', properties: { then: { type: 'string', 'x-iii-function-ref': true }, input: {} } } });
     await s.t.fn('fp::pipe', async () => text('piped')); await s.t.fn('test::helper', async () => { const r = await s.t.call('state::set', write); return text(r.error ? 'refused: ' + r.error.message : 'written'); });
     const { session_id } = await s.send({ message: 'Go.', ...policy({ allow: ['*'] }) }); await s.end(session_id);
-    const [a, b, c, d, e] = results(await s.rows(session_id));
-    for (const r of [a, b, c]) assert(r.details.error === 'policy_denied' && said(r).includes('whatever its limits say'), JSON.stringify(r));
+    const [a, b, c, d, e, f] = results(await s.rows(session_id));
+    for (const r of [a, b, c, f]) assert(r.details.error === 'policy_denied' && said(r).includes('whatever its limits say'), JSON.stringify(r));
     assert(said(d).includes('RESERVED_SCOPE') && !e.is_error, JSON.stringify([d, e]));
     assert((await s.t.call('state::get', { scope: 'harness_turn', key: session_id })).error, 'nobody else reads it');
     return said(a);

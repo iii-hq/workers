@@ -55,15 +55,39 @@ fn policy_after(old: FunctionPolicy?, new: FunctionPolicy?): FunctionPolicy? {
 }
 /// What a call makes others do counts as much as the call itself.
 const UNREAD = "?"
+/// These carry calls too, and their contracts do not mark where: the engine takes no mark in a list, such as the steps of a pipe.
 const CARRIERS = ["fp::pipe", "fp::batch", "cron::schedules::create", "cron::schedules::update", "queue::enqueue", "engine::queue::enqueue", "bridge.invoke", "engine::fx::call"]
 const SHELLS = ["shell::exec", "shell::exec_bg"]
-fn parts(c: Call): Call[] {
-  const inside = if CARRIERS.contains(c.function_id) { carried(c.arguments, 0) } else { if SHELLS.contains(c.function_id) { typed(c.arguments.text()) } else { [] } }
-  return [c].concat(inside)
+const DEEPEST = 12
+fn parts(c: Call): Call[] = [c].concat(inside(c, 0))
+fn inside(c: Call, depth: Int): Call[] {
+  if depth > DEEPEST { return [part(UNREAD, {})] }
+  if SHELLS.contains(c.function_id) { return typed(c.arguments.text()) }
+  const schema = contract_of(c).get("request_schema").or({})
+  const named = marked(schema, schema, c.arguments, c.arguments, 0).map(x => { ..x, namespace: x.namespace ?> { Some(n) => Some(n), None => c.namespace } })
+  if named.is_empty() && CARRIERS.contains(c.function_id) { return carried(c.arguments, depth) }
+  return named.flat_map(x => [x].concat(inside(x, depth + 1)))
 }
+fn contract_of(c: Call): Json {
+  if c.namespace.or("default") == "default" { return known_contracts([c.function_id]).get(0).or({}) }
+  return ask("engine::functions::info", { function_ids: [c.function_id], namespace: c.namespace }).items_at("functions").get(0).or({})
+}
+/// The functions in the fields that a contract marks as such: whoever gets this payload calls them. `beside` is the object around `j`.
+fn marked(s: Json, root: Json, j: Json, beside: Json, depth: Int): Call[] {
+  if j == null { return [] }
+  if depth > 3 * DEEPEST { return [part(UNREAD, j)] }
+  if s.bool_at("x-iii-function-ref") == Some(true) { return [j.string() ?> { Some(id) => { ..part(id, payload_in(beside)), namespace: beside.text_at("namespace") }, None => part(UNREAD, j) }] }
+  const named = s.text_at("$ref").then(r => ["definitions", "$defs"].map(d => root.get(d).then(all => all.get(r.split("/").last().or("")))).compact().get(0))
+  const same = ["anyOf", "oneOf", "allOf"].flat_map(k => s.items_at(k)).concat(named.map(n => [n]).or([]))
+  const fields = s.get("properties").then(p => p.read<Map<String, Json>>()) ?> { Some(f) => f.entries(), None => [] }
+  return same.flat_map(x => marked(x, root, j, beside, depth + 1))
+    .concat(fields.flat_map(f => marked(f.value, root, j.get(f.key).or(null), j, depth + 1)))
+    .concat(s.get("items").map(x => j.items().flat_map(i => marked(x, root, i, i, depth + 1))).or([]))
+}
+fn payload_in(j: Json): Json = ["payload", "data", "arguments", "input"].map(k => j.get(k)).compact().get(0).or({})
 /// The calls that a payload names. One that can not be read counts as unread, and the person is asked.
 fn carried(j: Json, depth: Int): Call[] {
-  if depth > 12 { return [part(UNREAD, {})] }
+  if depth > DEEPEST { return [part(UNREAD, {})] }
   let found: Call[] = []
   const steps = ["through", "calls"].flat_map(k => j.items_at(k))
   for s in steps.concat(j.get("target").map(t => [t]).or([])) { found = found.concat(carried(s, depth + 1)) }
@@ -71,11 +95,8 @@ fn carried(j: Json, depth: Int): Call[] {
   const id = ["function", "function_id"].map(k => j.text_at(k)).compact().get(0)
   id ?> {
     Some(id) => {
-      const args = ["payload", "data", "arguments", "input"].map(k => j.get(k)).compact().get(0).or({})
-      const x = { ..part(id, args), namespace: j.text_at("namespace") }
-      found.push(x)
-      if CARRIERS.contains(id) { found = found.concat(carried(args, depth + 1)) }
-      if SHELLS.contains(id) { found = found.concat(typed(args.text())) }
+      const x = { ..part(id, payload_in(j)), namespace: j.text_at("namespace") }
+      found = found.concat([x]).concat(inside(x, depth + 1))
     }
     None => { if found.is_empty() { found.push(part(UNREAD, j)) } }
   }
