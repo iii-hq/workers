@@ -20,6 +20,7 @@ iii-worker-paths = { path = "../crates/worker-paths" }
 iii-console-ui = { path = "../crates/console-ui" }
 # Keeps what is typed in a simulator out of the errors and off the traces.
 iii-quiet-traces = { path = "../crates/quiet-traces" }
+opentelemetry = { version = "0.32", default-features = false }
 arc-swap = "1"
 anyhow = "1"
 base64 = "0.22"
@@ -34,7 +35,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util"] }
 # A scripted engine for tests/events.rs; both are already in the graph through iii-sdk.
 futures-util = "0.3"
 tokio-tungstenite = "0.28"

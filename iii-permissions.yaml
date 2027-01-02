@@ -628,10 +628,12 @@ rules:
   - '!computer::journal::keep'
   # ios-simulator: touch/watch/frame feed the console's live iPhone; agents
   # use gesture/screenshot. tenants::list is operator-only (it names every
-  # consumer on a shared Mac). The device surface stays at needs_approval.
+  # consumer on a shared Mac). control is a person's own (an agent holding it
+  # would lock the others out). The device surface stays at needs_approval.
   - '!ios-simulator::touch'
   - '!ios-simulator::watch'
   - '!ios-simulator::frame'
+  - '!ios-simulator::control'
   - '!ios-simulator::tenants::list'
   - '!ios-simulator::on-config-change'
   # rbac-proxy: internal reload + catalog-cache handlers — the targets of the

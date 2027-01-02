@@ -199,7 +199,9 @@ func send(_ message: UnsafeMutableRawPointer?) -> String? {
 let ciContext = CIContext(options: [.cacheIntermediates: false])
 let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 var lastSeed: UInt32 = 0
-var seq: UInt64 = 0
+// Goes on from the clock: whoever watched the helper before this one knows its
+// numbers, and drops a frame with a lower one.
+var seq = UInt64(Date().timeIntervalSince1970 * 1000)
 var forceFrame = true
 
 func captureFrame() {

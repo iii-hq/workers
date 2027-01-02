@@ -13,6 +13,7 @@ use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::prelude::*;
 
 use ios_simulator::bridge::Bridges;
+use ios_simulator::chat::Chats;
 use ios_simulator::config::WorkerConfig;
 use ios_simulator::events::Events;
 use ios_simulator::sim::Sim;
@@ -144,6 +145,7 @@ async fn run() -> Result<()> {
         developer_dir,
         Bridges::new(events.clone()),
         events,
+        Chats::new(iii.clone()),
     );
     functions::register_all(&iii, &sim);
     iii_console_ui::register_configuration_identity(

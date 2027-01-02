@@ -89,7 +89,12 @@
 }
 
 [data-iii-ui="ios-simulator"] .ios-ui-crumb {
-  flex-shrink: 0;
+  /* A narrow pane gives up the version before the name. */
+  flex-shrink: 1000;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--color-ink-ghost);
@@ -102,6 +107,24 @@
 [data-iii-ui="ios-simulator"] .ios-ui-problem {
   margin: 8px 12px 0;
   flex-shrink: 0;
+}
+
+[data-iii-ui="ios-simulator"] .ios-ui-control {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--color-rule);
+  color: var(--color-ink);
+  font-size: var(--text-sm);
+}
+
+[data-iii-ui="ios-simulator"] .ios-ui-control-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
 }
 
 [data-iii-ui="ios-simulator"] .ios-ui-tabs {
@@ -137,9 +160,11 @@
   color: var(--color-alert-strong);
 }
 
-/* Narrow panes drop the gesture hint; every action stays in the toolbar. */
+/* Narrow panes drop the gesture hint and the version; every action stays in
+   the toolbar. */
 @container (max-width: 30rem) {
-  [data-iii-ui="ios-simulator"] .ios-ui-status > :last-child {
+  [data-iii-ui="ios-simulator"] .ios-ui-status > :last-child,
+  [data-iii-ui="ios-simulator"] .ios-ui-crumb {
     display: none;
   }
 }
@@ -543,4 +568,25 @@
     transform var(--motion-duration-panel) var(--motion-ease-enter),
     opacity var(--motion-duration-panel) var(--motion-ease-enter),
     filter var(--motion-duration-panel) var(--motion-ease-enter);
+}
+
+/* ── what the simulators take ───────────────────────────────────────────── */
+
+[data-iii-ui="ios-simulator"] .ios-ui-storage-list {
+  max-height: 60vh;
+  overflow-y: auto;
+  container-type: inline-size;
+}
+
+/* On a phone the sizes keep the line, and the buttons go under each other. */
+@container (max-width: 26rem) {
+  [data-iii-ui="ios-simulator"] .ios-ui-storage-list .ios-ui-control-actions {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0;
+  }
+
+  [data-iii-ui="ios-simulator"] .ios-ui-storage-list .iii-ui-list-item__description {
+    white-space: normal;
+  }
 }

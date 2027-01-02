@@ -869,6 +869,8 @@ fn forbidden_unprefixed_step(
                 | "computer::resize"
                 | "computer::run::stop"
                 | "computer::journal::keep"
+                // The same for a simulator.
+                | "ios-simulator::control"
         )
     {
         return Some(
@@ -2428,6 +2430,7 @@ pub(crate) mod tests {
             ("openwiki::cron::refresh-due", "policy denies"),
             ("tmux::usage::claude_outside", "policy denies"),
             ("computer::sessions::hold", "policy denies"),
+            ("ios-simulator::control", "policy denies"),
             ("computer::resize", "policy denies"),
             ("computer::run::stop", "policy denies"),
             ("computer::journal::keep", "policy denies"),

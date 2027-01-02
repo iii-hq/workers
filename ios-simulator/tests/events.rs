@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use ios_simulator::bridge::Bridges;
+use ios_simulator::chat::Chats;
 use ios_simulator::config::WorkerConfig;
 use ios_simulator::events::{
     Events, FrameArgs, ON_ACTIVITY_FN, ON_DEVICE_CHANGED_FN, ON_FRAME_EVENT_FN, ON_MEDIA_CHANGED_FN,
@@ -17,54 +17,10 @@ use ios_simulator::events::{
 use ios_simulator::functions;
 use ios_simulator::sim::Sim;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-/// A loopback engine that advertises observe.v2, forwards what the test
-/// sends, and hands every frame the worker sends to `captured`.
-async fn engine() -> (
-    String,
-    mpsc::UnboundedSender<Value>,
-    mpsc::UnboundedReceiver<Value>,
-) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("ws://{}", listener.local_addr().unwrap());
-    let (captured_tx, captured) = mpsc::unbounded_channel::<Value>();
-    let (wire_tx, mut wire_rx) = mpsc::unbounded_channel::<Value>();
-    wire_tx
-        .send(json!({
-            "type": "workerregistered",
-            "worker_id": "ios-simulator-test",
-            "features": ["observe.v1", "observe.v2"],
-        }))
-        .unwrap();
-    tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        loop {
-            tokio::select! {
-                outbound = wire_rx.recv() => {
-                    let Some(outbound) = outbound else { break };
-                    if ws.send(WsMessage::Text(outbound.to_string().into())).await.is_err() { break }
-                }
-                inbound = ws.next() => {
-                    let text = match inbound {
-                        Some(Ok(WsMessage::Text(text))) => text,
-                        Some(Ok(WsMessage::Ping(data))) => {
-                            if ws.send(WsMessage::Pong(data)).await.is_err() { break }
-                            continue;
-                        }
-                        Some(Ok(WsMessage::Pong(_))) => continue,
-                        _ => break,
-                    };
-                    let _ = captured_tx.send(serde_json::from_str(&text).unwrap());
-                }
-            }
-        }
-    });
-    (address, wire_tx, captured)
-}
+mod support;
+use support::engine;
 
 async fn ack(rx: &mut mpsc::UnboundedReceiver<Value>, id: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -239,6 +195,7 @@ async fn what_is_typed_touched_or_shown_takes_no_observers() {
         "/no-xcode".into(),
         Bridges::new(events.clone()),
         events,
+        Chats::new(iii.clone()),
     );
     functions::register_all(&iii, &sim);
     // Copied wrong, what is typed is not repeated.

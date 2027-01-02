@@ -112,6 +112,49 @@ fn key(usage: u32, phase: &str) -> Value {
     json!({ "op": "key", "usage": usage, "phase": phase })
 }
 
+/// What is down on one simulator: a touch, buttons, keys, each with the turn of
+/// the act that pressed it. Whoever is cut off in the middle can't lift them any
+/// more, so somebody else has to.
+#[derive(Default)]
+pub struct Pressed(Vec<(String, Value, u64)>);
+
+impl Pressed {
+    /// Follow a command of an act of `turn` on its way to the simulator.
+    pub fn note(&mut self, cmd: &Value, turn: u64) {
+        let what = match cmd["op"].as_str() {
+            Some("touch") => "touch".to_string(),
+            Some("button") => format!("button {}", cmd["button"]),
+            Some("key") => format!("key {}", cmd["usage"]),
+            _ => return,
+        };
+        let known = self.0.iter().position(|(w, ..)| *w == what);
+        match (cmd["phase"].as_str(), known) {
+            (Some("up"), Some(i)) => {
+                self.0.remove(i);
+            }
+            // A finger is lifted where it is, not where it came down.
+            (Some("move"), Some(i)) => self.0[i].1 = cmd.clone(),
+            // Pressed again, it is whoever's who pressed it last.
+            (Some("down"), Some(i)) => self.0[i] = (what, cmd.clone(), turn),
+            (Some("down"), None) => self.0.push((what, cmd.clone(), turn)),
+            _ => {}
+        }
+    }
+
+    /// The commands that lift everything pressed until the end of turn `over`, the
+    /// last pressed first.
+    pub fn let_go(&mut self, over: u64) -> Vec<Value> {
+        let lift = |(_, mut cmd, _): (String, Value, u64)| {
+            cmd["phase"] = json!("up");
+            cmd
+        };
+        let old = self.0.extract_if(.., |(_, _, turn)| *turn <= over);
+        let mut up: Vec<Value> = old.map(lift).collect();
+        up.reverse();
+        up
+    }
+}
+
 /// One step of a composed gesture: a bridge command, then a pause.
 pub type Step = (Value, u64);
 
@@ -176,6 +219,39 @@ pub fn pinch(center: (f64, f64), from: f64, to: f64, duration_ms: u64) -> Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_down_is_lifted_where_it_is() {
+        let mut pressed = Pressed::default();
+        for cmd in [
+            key(SHIFT, "down"),
+            key(4, "down"),
+            key(4, "up"),
+            touch("down", 1.0, 1.0, None),
+            touch("move", 5.0, 9.0, None),
+        ] {
+            pressed.note(&cmd, 1);
+        }
+        assert_eq!(
+            pressed.let_go(1),
+            [touch("up", 5.0, 9.0, None), key(SHIFT, "up")]
+        );
+        assert!(pressed.let_go(1).is_empty());
+        // The rest of a drag that was cut off presses nothing.
+        pressed.note(&touch("move", 6.0, 9.0, None), 1);
+        assert!(pressed.let_go(1).is_empty());
+    }
+
+    #[test]
+    fn what_a_later_turn_pressed_stays_down() {
+        let mut pressed = Pressed::default();
+        pressed.note(&key(SHIFT, "down"), 1);
+        pressed.note(&touch("down", 1.0, 1.0, None), 1);
+        // The next one's finger comes down where the last one's still is.
+        pressed.note(&touch("down", 2.0, 2.0, None), 2);
+        assert_eq!(pressed.let_go(1), [key(SHIFT, "up")]);
+        assert_eq!(pressed.let_go(2), [touch("up", 2.0, 2.0, None)]);
+    }
 
     #[test]
     fn letters_digits_and_symbols_map_to_us_usages() {

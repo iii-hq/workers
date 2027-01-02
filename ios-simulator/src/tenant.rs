@@ -9,6 +9,7 @@
 //! the operator's `rbac-proxy` middleware stamps it from the authenticated
 //! session (README › Multiple consumers).
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::config::{DEFAULT_TENANT, WorkerConfig};
@@ -80,8 +81,52 @@ pub fn known(cfg: &WorkerConfig) -> Vec<String> {
 }
 
 impl Tenant {
+    /// How this tenant's simulator is known in maps shared by all tenants.
+    pub fn key(&self, udid: &str) -> String {
+        format!("{}/{udid}", self.name)
+    }
+
     pub fn media_dir(&self, udid: &str) -> PathBuf {
         self.root.join("media").join(udid)
+    }
+
+    /// The simulators this worker created in the Mac's own set, where they lie
+    /// among Xcode's and the ones made by hand. One udid a line.
+    fn made_path(&self) -> PathBuf {
+        self.root.join("created.txt")
+    }
+
+    /// A list that can't be read is an error: taken for an empty one, it would
+    /// be written over and the count would start again.
+    pub fn made(&self) -> Result<Vec<String>, String> {
+        let path = self.made_path();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                return Err(format!(
+                    "can't read which simulators were created, {}: {e}; make it readable, \
+                     or delete it to start the count again",
+                    path.display()
+                ));
+            }
+        };
+        Ok(text
+            .lines()
+            .map(str::trim)
+            .filter(|udid| is_udid(udid))
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// Whole or not at all: half a list would forget the rest.
+    pub fn remember_made(&self, udids: &[String]) -> Result<(), String> {
+        let path = self.made_path();
+        let partial = path.with_extension("tmp");
+        std::fs::create_dir_all(&self.root)
+            .and_then(|()| std::fs::write(&partial, udids.join("\n")))
+            .and_then(|()| std::fs::rename(&partial, &path))
+            .map_err(|e| format!("can't note it in {}: {e}", path.display()))
     }
 
     /// Resolve a media name (`<udid>/<file>`) to its path, refusing anything
@@ -148,6 +193,21 @@ mod tests {
             t.set.path,
             Some(PathBuf::from("/srv/sim/tenants/acme/devices"))
         );
+    }
+
+    #[test]
+    fn created_simulators_are_remembered_and_only_udids() {
+        let dir = std::env::temp_dir().join(format!("ios-simulator-made-{}", std::process::id()));
+        let cfg = WorkerConfig {
+            data_dir: dir.to_string_lossy().into_owned(),
+            ..WorkerConfig::default()
+        };
+        let t = resolve(&cfg, Path::new("/Xcode"), None).unwrap();
+        assert_eq!(t.made(), Ok(vec![]));
+        let udid = "5FEFD8EB-AB2D-4B6A-A5AB-6604312D1993".to_string();
+        t.remember_made(&[udid.clone(), "../x".into()]).unwrap();
+        assert_eq!(t.made(), Ok(vec![udid]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

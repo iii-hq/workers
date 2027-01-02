@@ -477,7 +477,7 @@ interface CardProps {
 function PreviewCard({ host, cardKey, depth, live, expanded, width, onReady, onClick, onExpand, onHide }: CardProps) {
   const [tenant, udid] = cardKey.split('/')
   const api = useMemo(() => new SimApi(host.iii, tenant), [host, tenant])
-  const { screen } = useLiveScreen(host, api, udid, live)
+  const { screen } = useLiveScreen(host, api, udid, live, true)
   const hasFrame = screen !== null
   useEffect(() => {
     onReady(cardKey, hasFrame)

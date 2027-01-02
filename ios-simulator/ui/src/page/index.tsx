@@ -16,6 +16,7 @@ import {
   ListGroup,
   ListGroupLabel,
   ListItem,
+  LiveBadge,
   PageBody,
   PageHeader,
   PageMain,
@@ -24,16 +25,16 @@ import {
   PageSidebar,
   Selector,
   Skeleton,
-  LiveBadge,
   StatusDot,
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState, useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { Plus, Smartphone } from '@iii-workers/icons'
+import { HardDrive, Plus, Smartphone } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_TENANT, type Device, isBooted, ON_DEVICE_CHANGED, runtimeLabel, SimApi } from '../lib/api'
 import { CreateDeviceDialog } from './CreateDevice'
 import { Stage } from './Stage'
+import { StorageDialog } from './Storage'
 
 const NO_DEVICES: Device[] = []
 
@@ -58,6 +59,7 @@ export function SimulatorsPage({
   const [selected, setSelected] = usePaneState<string | null>(`ios-simulator:${pane}:udid`, null)
   const [drilled, setDrilled] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [storage, setStorage] = useState(false)
   const [tenants, setTenants] = useState<string[]>([DEFAULT_TENANT])
   const [tenantQuery, setTenantQuery] = useState('')
   const api = useMemo(() => new SimApi(host.iii, tenant), [host, tenant])
@@ -132,7 +134,7 @@ export function SimulatorsPage({
       aria-current={d.udid === selected ? 'true' : undefined}
       leading={<Smartphone size={16} aria-hidden />}
       label={d.name}
-      description={`${runtimeLabel(d.runtime)} · ${d.state}`}
+      description={[runtimeLabel(d.runtime), d.state, d.used_by?.chat.name].filter(Boolean).join(' · ')}
       trailing={deviceDot(d)}
       onClick={() => open(d.udid)}
     />
@@ -145,9 +147,12 @@ export function SimulatorsPage({
         title="Simulators"
         description={tenant === DEFAULT_TENANT ? 'iOS Simulators on this Mac' : `Tenant ${tenant}`}
         actions={
-          <LiveBadge
-            live={live}
-          />
+          <>
+            <IconButton label="What the simulators take" onClick={() => setStorage(true)}>
+              <HardDrive size={16} aria-hidden />
+            </IconButton>
+            <LiveBadge live={live} />
+          </>
         }
         onClose={onRequestClose}
       />
@@ -258,6 +263,7 @@ export function SimulatorsPage({
           </PageMain>
         ) : null}
       </PageBody>
+      <StorageDialog api={api} open={storage} onOpenChange={setStorage} />
       <CreateDeviceDialog
         api={api}
         open={creating}

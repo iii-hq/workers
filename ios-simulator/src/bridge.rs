@@ -23,7 +23,9 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
 
 use crate::config::WorkerConfig;
+use crate::control::Act;
 use crate::events::{Events, FrameEvent};
+use crate::input::{Pressed, Step};
 use crate::tenant::Tenant;
 
 const SOURCE: &str = include_str!("../bridge/simbridge.swift");
@@ -31,6 +33,32 @@ const SOURCE: &str = include_str!("../bridge/simbridge.swift");
 pub const WATCH_LEASE_MS: i64 = 15_000;
 /// An idle bridge (no watcher, no input) exits after this long.
 const IDLE_EXIT_MS: i64 = 60_000;
+
+/// A long pause looks this often whether it may go on.
+const LOOK_MS: u64 = 100;
+
+/// Send `steps` in order, pausing after each, for as long as `check` lets it.
+async fn run_steps<F>(
+    steps: Vec<Step>,
+    check: impl Fn() -> Result<(), String>,
+    send: impl Fn(Value, bool) -> F,
+) -> Result<(), String>
+where
+    F: Future<Output = Result<(), String>>,
+{
+    let last = steps.len().saturating_sub(1);
+    for (i, (cmd, mut left)) in steps.into_iter().enumerate() {
+        check()?;
+        send(cmd, i == last).await?;
+        while left > 0 {
+            let nap = left.min(LOOK_MS);
+            tokio::time::sleep(Duration::from_millis(nap)).await;
+            left -= nap;
+            check()?;
+        }
+    }
+    Ok(())
+}
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -53,6 +81,7 @@ pub struct Bridge {
     pub udid: String,
     stdin: Mutex<ChildStdin>,
     child: Mutex<Child>,
+    pressed: StdMutex<Pressed>,
     pending: StdMutex<HashMap<u64, oneshot::Sender<Result<(), String>>>>,
     next_id: AtomicU64,
     /// Device framebuffer size: the coordinate space of every touch.
@@ -85,35 +114,59 @@ impl Bridge {
         self.streaming.load(Ordering::SeqCst)
     }
 
-    async fn write(&self, mut cmd: Value, id: Option<u64>) -> Result<(), String> {
+    fn pressed(&self) -> std::sync::MutexGuard<'_, Pressed> {
+        self.pressed.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// `turn`: the one of the act it is a part of.
+    async fn write(&self, mut cmd: Value, id: Option<u64>, turn: u64) -> Result<(), String> {
+        let mut stdin = self.stdin.lock().await;
+        self.pressed().note(&cmd, turn);
         if let Some(id) = id {
             cmd["id"] = json!(id);
         }
-        let mut line = cmd.to_string();
-        line.push('\n');
+        self.put(&mut stdin, &cmd).await
+    }
+
+    async fn put(&self, stdin: &mut ChildStdin, cmd: &Value) -> Result<(), String> {
         self.last_used.store(now_ms(), Ordering::Relaxed);
-        self.stdin
-            .lock()
-            .await
-            .write_all(line.as_bytes())
+        stdin
+            .write_all(format!("{cmd}\n").as_bytes())
             .await
             .map_err(|_| format!("simulator {} is no longer reachable", self.udid))
     }
 
     /// Fire-and-forget: ordered with every other command, never awaited.
-    pub async fn send(&self, cmd: Value) -> Result<(), String> {
-        self.write(cmd, None).await
+    pub async fn send(&self, cmd: Value, act: &Act) -> Result<(), String> {
+        self.write(cmd, None, act.turn()).await
+    }
+
+    /// Start or stop the stream. It presses nothing, so it is of no turn.
+    async fn stream(&self, cmd: Value) -> Result<(), String> {
+        self.write(cmd, None, 0).await
+    }
+
+    /// Lift every finger, button and key pressed until the end of turn `over`.
+    /// What went down since then is somebody else's.
+    pub async fn let_go(&self, over: u64) {
+        // Nothing goes out between the look and the last lift: a finger that came
+        // down there would be lifted with the old one.
+        let mut stdin = self.stdin.lock().await;
+        let up = self.pressed().let_go(over);
+        for cmd in up {
+            let _ = self.put(&mut stdin, &cmd).await;
+        }
     }
 
     /// Send and wait until the simulator accepted the event.
-    pub async fn call(&self, cmd: Value) -> Result<(), String> {
+    pub async fn call(&self, cmd: Value, act: &Act) -> Result<(), String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(id, tx);
-        self.write(cmd, Some(id)).await?;
+        self.write(cmd, Some(id), act.turn()).await?;
         match tokio::time::timeout(Duration::from_secs(10), rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(format!("simulator {} bridge exited", self.udid)),
@@ -122,19 +175,25 @@ impl Bridge {
     }
 
     /// Run composed steps (command, pause after) in order; waits for the last.
-    pub async fn play(&self, steps: Vec<(Value, u64)>) -> Result<(), String> {
-        let last = steps.len().saturating_sub(1);
-        for (i, (cmd, pause_ms)) in steps.into_iter().enumerate() {
-            if i == last {
-                self.call(cmd).await?;
-            } else {
-                self.send(cmd).await?;
-            }
-            if pause_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(pause_ms)).await;
-            }
+    /// When somebody takes control of the simulator meanwhile, it stops and
+    /// lifts what it holds down.
+    pub async fn play(&self, steps: Vec<Step>, act: &Act) -> Result<(), String> {
+        let played = run_steps(
+            steps,
+            || act.check(),
+            |cmd, last| async move {
+                if last {
+                    self.call(cmd, act).await
+                } else {
+                    self.send(cmd, act).await
+                }
+            },
+        )
+        .await;
+        if act.check().is_err() {
+            self.let_go(act.turn()).await;
         }
-        Ok(())
+        played
     }
 
     /// Renew the watch lease; start streaming at the current config if idle.
@@ -142,7 +201,7 @@ impl Bridge {
         self.watch_until
             .store(now_ms() + WATCH_LEASE_MS, Ordering::SeqCst);
         if !self.streaming.swap(true, Ordering::SeqCst) {
-            self.send(json!({
+            self.stream(json!({
                 "op": "stream",
                 "fps": cfg.stream_fps,
                 "max_dim": cfg.stream_max_dimension,
@@ -315,6 +374,7 @@ impl Bridges {
             udid: udid.to_string(),
             stdin: Mutex::new(stdin),
             child: Mutex::new(child),
+            pressed: StdMutex::default(),
             pending: StdMutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             size: StdMutex::new((
@@ -360,7 +420,7 @@ impl Bridges {
         for (key, bridge) in bridges {
             if bridge.is_streaming() && bridge.watch_until.load(Ordering::SeqCst) < now {
                 bridge.streaming.store(false, Ordering::SeqCst);
-                let _ = bridge.send(json!({ "op": "stream", "fps": 0 })).await;
+                let _ = bridge.stream(json!({ "op": "stream", "fps": 0 })).await;
             }
             let idle = !bridge.is_streaming()
                 && bridge.last_used.load(Ordering::Relaxed) < now - IDLE_EXIT_MS;
@@ -415,5 +475,60 @@ impl Bridges {
         }
         *cached = Some(path.clone());
         Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input;
+    use std::cell::{Cell, RefCell};
+
+    /// How many steps go out when control changes hands after `looks` looks.
+    async fn sent(steps: Vec<Step>, looks: usize) -> (usize, bool) {
+        let (out, looked) = (RefCell::new(0), Cell::new(0));
+        let ended = run_steps(
+            steps,
+            || {
+                looked.set(looked.get() + 1);
+                if looked.get() > looks {
+                    return Err("stopped".into());
+                }
+                Ok(())
+            },
+            |_, _| {
+                *out.borrow_mut() += 1;
+                async { Ok(()) }
+            },
+        )
+        .await;
+        (out.into_inner(), ended.is_ok())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_gesture_stops_at_its_next_step() {
+        let swipe = || input::swipe((10.0, 10.0), (10.0, 200.0), 5_000);
+        let all = swipe().len();
+        assert_eq!(sent(swipe(), usize::MAX).await, (all, true));
+        // Two looks a step: before it, and after its pause.
+        assert_eq!(sent(swipe(), 6).await, (3, false));
+        // It waited for the simulator, and meanwhile somebody took control.
+        assert_eq!(sent(swipe(), 0).await, (0, false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_press_stops_soon() {
+        let began = tokio::time::Instant::now();
+        assert_eq!(sent(input::tap(1.0, 1.0, 60_000), 3).await, (1, false));
+        assert!(began.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn typing_stops_too() {
+        let steps = |text| -> Vec<Step> {
+            let cmds = input::type_commands(text).unwrap();
+            cmds.into_iter().map(|c| (c, 0)).collect()
+        };
+        assert_eq!(sent(steps("hello"), 4).await, (4, false));
     }
 }

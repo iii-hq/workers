@@ -761,6 +761,7 @@ dependencies = [
  "iii-sdk",
  "iii-worker-paths",
  "libc",
+ "opentelemetry",
  "schemars",
  "serde",
  "serde_json",
