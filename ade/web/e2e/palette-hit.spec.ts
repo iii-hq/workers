@@ -77,4 +77,6 @@ test('a hit of the palette opens its chat at the message', async ({
     .click({ position: { x: 4, y: 4 } })
   await expect(chat).toHaveAttribute('data-chat-session-hydrated', 'true')
   await expect(bar).toBeHidden()
+  await page.keyboard.press('ControlOrMeta+f')
+  await expect(words).toBeFocused()
 })
