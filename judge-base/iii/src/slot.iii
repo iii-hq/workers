@@ -1,0 +1,198 @@
+// When the model of a judge is loaded, and when it is released.
+//
+// The hub sends a request to any judge that it names, so a judge answers also when it is not the default: the first call starts
+// the load, all wait for the same one as long as they have time, and it goes on when that is over. While the hub selects a
+// judge, or wants all of them ready, its model is loaded at once and stays.
+
+const IDLE = 600000
+/// What went wrong with a load is the answer for so long, before another try.
+const RETRY_LOAD = 30000
+/// A judge says `here` in its start, a moment before the engine has its functions.
+const MOMENT = 5000
+/// A model may have to be downloaded first.
+const LONGEST_LOAD = 7200000
+
+enum Holding {
+  Nothing
+  Loading
+  /// The first one is the default.
+  Ready(ModelCard[])
+  Broken { why: String, at: Int }
+}
+/// `life`: another one for each process of the judge, so that nothing of an old one counts for the next. `since`: when it came.
+type Slot = { life: String, since: Int, holding: Holding, pinned: Bool, last_used: Int, in_flight: Int }
+/// By the name of the judge.
+resource Slots = memory<Slot>() aside
+fn slot(judge: String): Slot = Slots.get(judge).or(Slot { life: "", since: 0, holding: Nothing, pinned: false, last_used: uptime(), in_flight: 0 })
+fn hold(judge: String, h: Holding) { Slots.set(judge, Slot { ..slot(judge), holding: h }) }
+fn closed(judge: String) { if slot(judge).holding ?> { Ready(_) => true, _ => false } { hold(judge, Nothing) } }
+
+/// A call holds the model as long as it runs.
+fn take_model(judge: String): String {
+  const s = slot(judge)
+  Slots.set(judge, Slot { ..s, in_flight: s.in_flight + 1 })
+  return judge
+}
+fn leave_model(judge: String) {
+  const s = slot(judge)
+  Slots.set(judge, Slot { ..s, in_flight: s.in_flight - 1, last_used: uptime() })
+}
+
+/// Tells each judge that this worker is here, so that it says what it has: this one knows nothing after a restart.
+export event started()
+/// A judge says that it runs, and which models it has open. From then on its model is loaded while the hub selects it.
+export fn here(open: ModelCard[]) execution { unobservable } { arrived(judge_here(), open) }
+fn arrived(judge: String, open: ModelCard[]) {
+  Slots.set(judge, Slot { ..slot(judge), life: uuid(), since: uptime(), holding: if open.is_empty() { Nothing } else { Ready(open) }, pinned: false, last_used: uptime() })
+  if Hub.get("") == None { find_hub() with { wait: false } } else { follow_hub() with { wait: false } }
+}
+
+fn load(judge: String) {
+  const began = uptime()
+  const mine = slot(judge)
+  log.info("loading the model", { judge })
+  const said = loaded_by(judge, mine.since + MOMENT)
+  if slot(judge).life != mine.life { return }
+  hold(judge, said)
+  said ?> {
+    Ready(_) => log.info("model loaded", { judge, elapsed_ms: uptime() - began })
+    Broken { why, at: _ } => log.warn("model load failed", { judge, error: why })
+    _ => log.info("the judge is gone", { judge })
+  }
+}
+fn loaded_by(judge: String, until: Int): Holding {
+  while true {
+    call("${judge}::load", {}) with { timeout: LONGEST_LOAD } ?> {
+      Ok(v) => { return v.read<{ models: ModelCard[] }>().filter(l => !l.models.is_empty()) ?> { Some(l) => Ready(l.models), None => Broken { why: "it has none", at: uptime() } } }
+      Err(e) => { if e.code != "function_not_found" { return Broken { why: e.message, at: uptime() } } }
+    }
+    if uptime() >= until { return Nothing }
+    sleep(50)
+  }
+}
+/// Starts a load, unless one runs or has just failed.
+fn start_load(judge: String) {
+  hold(judge, Loading)
+  load(judge) with { wait: false }
+}
+fn no_model(why: String, retry_after: Int): Trouble = Stopped { failure: {
+  code: ProviderUnavailable,
+  provider_error: Some({ message: Some("the model failed to load: ${why}"), truncated: Some(false) }),
+  retry_after_ms: Some(u64(max(retry_after, 0))),
+} }
+/// The models of a judge, for a call that waits for them as long as it goes on.
+fn models_by(id: String, judge: String): ModelCard[] throws Trouble {
+  while true {
+    slot(judge).holding ?> {
+      Ready(all) => { return all }
+      Broken { why, at } => {
+        if uptime() - at < RETRY_LOAD { throw no_model(why, RETRY_LOAD - (uptime() - at)) }
+        start_load(judge)
+      }
+      Nothing => { start_load(judge) }
+      Loading => {}
+    }
+    const r = going(id)
+    sleep(min(20, max(r.until - uptime(), 1)))
+  }
+}
+
+fn pin(judge: String, pinned: Bool) {
+  const s = slot(judge)
+  Slots.set(judge, Slot { ..s, pinned, last_used: uptime() })
+  if pinned { s.holding ?> { Nothing | Broken { why: _, at: _ } => { start_load(judge) }, _ => {} } }
+}
+/// Releases a model that nobody used for a while, and loads one again that has to be there.
+fn look_after(judge: String) {
+  const s = slot(judge)
+  s.holding ?> {
+    Ready(_) => {
+      if !s.pinned && s.in_flight <= 0 && uptime() - s.last_used >= IDLE {
+        hold(judge, Nothing)
+        call("${judge}::release", {}) ?> { Ok(_) => log.info("model idle; released", { judge, idle_secs: IDLE / 1000 }), Err(e) => log.warn("model idle, and not released", { judge, error: e.message }) }
+      }
+    }
+    Broken { why: _, at } => { if s.pinned && uptime() - at >= RETRY_LOAD { start_load(judge) } }
+    _ => {}
+  }
+}
+fn start() {
+  started()
+  spawn look_after_all()
+}
+fn look_after_all() {
+  while true {
+    sleep(IDLE / 4)
+    for judge in Slots.keys() { look_after(judge) }
+  }
+}
+
+// ── what the hub selects
+
+/// The id of the hub's settings, once the hub has said it.
+resource Hub = memory<String>() aside
+fn selects(hub: Json?, judge: String): Bool {
+  const h = hub.or(null)
+  return h.text_at("provider").map(p => "judge-${p}" == judge).or(false) || h.get("preload_all") == Some(true)
+}
+configuration::on-updated ~> (e: { id: String?, .. }) => { if e.id != None && e.id == Hub.get("") { follow_hub() } }
+fn follow_hub() {
+  const id = Hub.get("") ?> { Some(id) => id, None => { return } }
+  const value = call("configuration::get", { id }) ?> {
+    Ok(v) => v.get("value")
+    Err(e) => if e.code == "NOT_FOUND" { None } else { return }
+  }
+  for judge in Slots.keys() {
+    const pinned = selects(value, judge)
+    if slot(judge).pinned != pinned {
+      log.info("judge hub selection changed", { judge, pinned })
+      pin(judge, pinned)
+    }
+  }
+}
+/// Asks the hub for the id of its settings until it answers, so it does not matter which of them starts first.
+fn find_hub() {
+  const t = free_turn("hub") ?> { Some(t) => t, None => { return } }
+  using mine = t then mine.give()
+  while true {
+    call("judge::configuration-id", {}) with { timeout: 5000 } ?> {
+      Ok(v) => {
+        const id = v.text_at("id").filter(i => i.trim() != "")
+        id ?> {
+          Some(i) => {
+            Hub.set("", i)
+            follow_hub()
+          }
+          None => {
+            log.warn("judge hub selection unknown; keeping the models loaded", { reason: "judge::configuration-id answered without an id" })
+            for judge in Slots.keys() { pin(judge, true) }
+          }
+        }
+        return
+      }
+      // allow lost-failure: the hub may come later, or never
+      Err(_) => {}
+    }
+    sleep(5000)
+  }
+}
+
+test "a load that failed is the answer for a while" {
+  with judge_f::load = () => { throw Nowhere {} }
+  start_load("judge_f")
+  settle()
+  const why = listed("judge_f", P, called(Some("a"))) ?> { NotListed { code, http_status: _, provider_error, retry_after_ms, stats: _ } => Some({ code, provider_error, retry_after_ms }), _ => None }
+  expect why.map(f => f.code) == Some(ProviderUnavailable)
+  expect why.then(f => f.provider_error).then(p => p.message).map(m => m.starts_with("the model failed to load: ")) == Some(true)
+  expect why.then(f => f.retry_after_ms).map(ms => ms > 29000 && ms <= 30000) == Some(true)
+  // Another process of it has not failed.
+  Hub.set("", "judge")
+  arrived("judge_f", [M])
+  expect listed("judge_f", P, called(Some("a"))) ?> { Listed { models, stats: _ } => models.map(m => m.name) == ["m"], _ => false }
+}
+enum NoPlace { Nowhere {} }
+test "the hub selects one by its name, or all of them" {
+  expect selects({ provider: "x" }, "judge-x") && !selects({ provider: "x" }, "judge-y")
+  expect selects({ provider: "other", preload_all: true }, "judge-x")
+  expect !selects(None, "judge-x")
+}

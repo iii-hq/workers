@@ -10,3 +10,4 @@ scripts:
   start: ./build/judge-clef
 dependencies:
   configuration: "latest"
+  judge-base: "latest"

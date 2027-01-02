@@ -10,3 +10,4 @@ scripts:
   start: ./build/judge-decider
 dependencies:
   configuration: "latest"
+  judge-base: "latest"

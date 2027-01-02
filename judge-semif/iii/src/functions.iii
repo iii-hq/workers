@@ -1,4 +1,15 @@
 // What this worker does for the `judge` hub, which checks what comes back. So it is left out where functions are looked for.
+// `judge-base` does all that is the same for every judge, and has this one open its model and run it.
+
+import { decide, loaded, cancel as cancel_with, here, Evaluation, EvaluateReply, ModelsReply, ModelCard, CancelReply, Positive, RequestOptions, Call, Passes, Told, Ran, Weighed } from judge-base
+
+enum BadRequest { Unreadable "invalid_request" says "the request isn't what its schema asks for" }
+
+fn passes(): Passes = { request: config.max_request_bytes, timeout: config.max_timeout_ms, together: together(), words: Some(WORDS) }
+/// The longest of a call, and some more for the way. The call keeps its own time.
+fn patience(ms: Int): Int = min(ms, config.max_timeout_ms) + 5000
+fn who(): String? = caller().then(c => c.worker_id)
+fn called(request_id: String?, timeout_ms: Positive, until: U64?, options: RequestOptions?): Call = { caller: who(), request_id, timeout_ms, expires_at_unix_ms: until.map(at => int(at)), attempt_timeout_ms: options.then(o => o.attempt_timeout_ms) }
 
 /// Evaluate Noul, Choice and Score questions against arbitrary JSON state with the SemIf model (a frozen GGUF LLM read at the option letters) running inside this worker. Results are atomic; usage counts decoded prompt tokens. No credentials or endpoints are accepted in the request.
 export fn evaluate(
@@ -9,11 +20,8 @@ export fn evaluate(
   expires_at_unix_ms: U64?,
   /// 1 to 512 of them, each with an id of its own.
   evaluations: Evaluation[],
-): EvaluateReply metadata { internal: true } misread (_) => (Unreadable) {
-  take_model()
-  using held = WORKER then leave_model()
-  return judged(request_id, model, int(timeout_ms), expires_at_unix_ms, evaluations)
-}
+): EvaluateReply metadata { internal: true } misread (_) => (Unreadable) =
+  decide(passes(), called(request_id, timeout_ms, expires_at_unix_ms, options), model, evaluations) with { timeout: patience(timeout_ms) }
 
 /// Describe the SemIf model, loading it if needed (name, pinned revision, device, context window); performs no inference.
 export fn list_models as "models::list"(
@@ -21,25 +29,27 @@ export fn list_models as "models::list"(
   request_id: String?,
   timeout_ms: Positive = 30000,
   expires_at_unix_ms: U64?,
-): ModelsReply metadata { internal: true } misread (_) => (Unreadable) {
-  take_model()
-  using held = WORKER then leave_model()
-  return listed(int(timeout_ms), expires_at_unix_ms)
-}
+): ModelsReply metadata { internal: true } misread (_) => (Unreadable) =
+  loaded(passes(), called(request_id, timeout_ms, expires_at_unix_ms, options)) with { timeout: patience(timeout_ms) }
 
 /// Signal cancellation of an active evaluation owned by the calling worker; the current batch finishes, later batches are skipped. Requires the same worker replica as the original call.
-export fn cancel(request_id: String): CancelReply metadata { internal: true } misread (_) => (Unreadable) {
-  // Nothing runs without a model. A call that still waits for its load goes on to its own deadline.
-  if slot().holding ?> { Ready(_) => false, _ => true } { return Signalled { cancelled: false } }
-  return cancel_named(caller().then(c => c.worker_id), request_id) ?> { Ok(cancelled) => Signalled { cancelled }, Err(Stopped { failure }) => NotSignalled { code: failure.code } }
+export fn cancel(request_id: String): CancelReply metadata { internal: true } misread (_) => (Unreadable) = cancel_with(WORKER, who(), request_id)
+
+/// Internal: opens the model, for `judge-base`. One that is open stays as it is.
+export fn load(): { models: ModelCard[] } metadata { internal: true } execution { unobservable } throws NoModel = { models: if opened().is_empty() { load_models() } else { opened() } }
+/// Internal: frees the model, for `judge-base`.
+export fn release() metadata { internal: true } execution { unobservable } { release_models() }
+/// Internal: one pass over some evaluations, for `judge-base`.
+export fn run(model: String?, evaluations: Told[]): Ran metadata { internal: true } execution { unobservable } = pass(evaluations) ?> {
+  Ok(all) => Scored { all }
+  Err(NotLoaded { why: _ }) => NotOpen {}
+  Err(Unfit { code }) => NotRun { failure: { code } }
+}
+fn pass(all: Told[]): Weighed[] throws NoModel | Misfit {
+  const jobs = all.map(e => job_of(e))
+  return all.zip(forward(jobs)).map(x => Weighed { questions: weights_of(x.left, x.right.logits), tokens: x.right.tokens })
 }
 
-/// Internal: keep the SemIf model loaded while the judge hub selects this provider.
-export fn on_judge_config_change as "on-judge-config-change"(
-  output: { id: String?, event_type: String?, .. }?,
-  ..
-): { ok: Bool } metadata { internal: true } {
-  if output.then(o => o.id) == Hub.get("") { follow_hub() }
-  return { ok: true }
-}
-configuration::on-updated ~> on_judge_config_change
+/// Says that this process is here, and what it has open. `judge-base` asks for it with `started` when it comes later.
+fn say_here() { here(opened()) ?> { Ok(_) => {}, Err(e) => log.debug("judge-base is not here yet", { code: e.code }) } }
+judge-base::started ~> say_here
