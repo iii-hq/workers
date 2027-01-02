@@ -51,6 +51,33 @@
   white-space: normal;
 }
 
+[data-iii-ui="browser"] .br-ui-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 2px 12px;
+  border-bottom: 1px solid var(--color-edge);
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui="browser"] .br-ui-control.is-held {
+  color: var(--color-ink);
+}
+[data-iii-ui="browser"] .br-ui-control > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="browser"] .br-ui-control > svg,
+[data-iii-ui="browser"] .br-ui-control > button {
+  flex-shrink: 0;
+}
+[data-iii-ui="browser"] .br-ui-browser.narrow .br-ui-control > button {
+  min-height: 44px;
+}
+
 /* the browser: tab strip over the selected tab's workspace */
 [data-iii-ui="browser"] .br-ui-browser {
   flex: 1;
@@ -594,6 +621,112 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+[data-iii-ui="browser"] .br-ui-ask {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 16px;
+  container-type: inline-size;
+  pointer-events: none;
+  outline: none;
+}
+[data-iii-ui="browser"] .br-ui-ask.is-covering {
+  background: var(--color-scrim);
+  pointer-events: auto;
+}
+[data-iii-ui="browser"] .br-ui-ask-card {
+  width: min(400px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  background: var(--color-dialog-surface);
+  box-shadow: var(--shadow-floating);
+  pointer-events: auto;
+}
+[data-iii-ui="browser"] .br-ui-ask-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 16px;
+}
+[data-iii-ui="browser"] .br-ui-ask-title {
+  margin: 0;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+/* the page's own words, with its own line breaks, however long */
+[data-iii-ui="browser"] .br-ui-ask-body {
+  max-height: 12em;
+  margin: -4px 0 0;
+  overflow-y: auto;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+[data-iii-ui="browser"] .br-ui-ask-body:empty {
+  display: none;
+}
+[data-iii-ui="browser"] .br-ui-ask-form > p:not(.br-ui-ask-body) {
+  margin: 0;
+}
+[data-iii-ui="browser"] .br-ui-ask-input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--color-control-edge);
+  border-radius: var(--radius-field);
+  background: var(--color-dialog-surface);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  outline: none;
+}
+[data-iii-ui="browser"] .br-ui-ask-input:focus-visible {
+  border-color: var(--color-rule-focus);
+  box-shadow: 0 0 0 1px var(--color-rule-focus);
+}
+[data-iii-ui="browser"] .br-ui-ask-input[multiple] {
+  height: auto;
+  min-height: 8em;
+  padding: 6px;
+}
+[data-iii-ui="browser"] .br-ui-ask-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+[data-iii-ui="browser"] .br-ui-ask-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--color-ink-faint);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+/* a phone, or a slim side panel: sizes for a finger, and 16px letters so
+   that iOS doesn't zoom into the field */
+@container (max-width: 520px) {
+  [data-iii-ui="browser"] .br-ui-ask-input {
+    height: 44px;
+    font-size: 16px;
+  }
+  [data-iii-ui="browser"] .br-ui-ask-buttons > * {
+    flex: 1;
+    min-height: 44px;
+  }
 }
 /* a tab on about:blank: the theme's own new-tab page instead of Chromium's
    white blank, pointing at the address bar */

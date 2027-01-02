@@ -102,6 +102,7 @@ import {
 } from './annotations'
 import { saveAnnotationSet } from './annotations-store'
 import { ConsolePanel } from './ConsolePanel'
+import { ControlBar } from './ControlBar'
 import {
   type DevicePreset,
   type DeviceState,
@@ -110,10 +111,10 @@ import {
 import { DoctorDialog } from './DoctorDialog'
 import { DownloadsPanel, useDownloadCount } from './DownloadsPanel'
 import { FindBar, type FindState } from './FindBar'
-import { HandoffBar } from './HandoffBar'
 import { HistoryPanel } from './HistoryPanel'
 import { NetworkPanel } from './NetworkPanel'
 import { PageMenu } from './PageMenu'
+import { QuestionLayer } from './QuestionLayer'
 import { type LiveFrame, useLiveFrames } from './useLiveFrames'
 import { useLiveStream } from './useLiveStream'
 import { Viewport } from './Viewport'
@@ -195,6 +196,7 @@ interface SessionViewProps {
   /** What waits for a person, over all tabs. */
   waiting: readonly WaitingHandoff[]
   enabled: boolean
+  onScreen: boolean
   /** Stable workspace-tab id — namespaces persisted UI state. */
   tabId: string
   /** Populated with this tab's verbs while mounted, so the page's commands
@@ -212,6 +214,7 @@ export function SessionView({
   session,
   waiting,
   enabled,
+  onScreen,
   tabId,
   actionsRef,
   onSessionsRefresh,
@@ -1343,7 +1346,7 @@ export function SessionView({
             onReset={resetDevice}
           />
         ) : null}
-        <HandoffBar host={host} sessionId={sessionId} handoffs={handoffs} />
+        <ControlBar host={host} session={session} handoffs={handoffs} refresh={onSessionsRefresh} />
         <input
           ref={cookieInputRef}
           type="file"
@@ -1525,6 +1528,9 @@ export function SessionView({
                   : 'The agent can drive this tab too: ask it to open a page.'}
               </p>
             </div>
+          ) : null}
+          {enabled && onScreen && !asleep && !session.read_only ? (
+            <QuestionLayer iii={host.iii} sessionId={sessionId} />
           ) : null}
         </div>
 
