@@ -312,8 +312,15 @@ export interface FunctionCallMessage extends BaseMessage {
   functionCallId?: string
   /** iii session_id owning this call — paired with functionCallId for approval::resolve. */
   sessionId?: string
+  /** The turn a held call belongs to, as the gate names it. Only on rows the page made for the gate. */
+  turnId?: string
   /** Engine namespace of a held call — shown in the prompt and echoed on approval::resolve. */
   namespace?: string
+  /**
+   * The namespace the agent named for the call. It may run on another
+   * machine, so a path in it is not one the IDE here can open.
+   */
+  calledNamespace?: string
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`

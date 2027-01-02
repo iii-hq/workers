@@ -142,6 +142,7 @@ import {
   clearTransientFlags,
   entryIdOfMessage,
   inChainOrder,
+  isCallSettled,
   prependTranscript,
   timeThought,
   transcriptToMessages,
@@ -150,6 +151,7 @@ import {
   subscribeSessionDirectory,
   subscribeSessionTranscript,
 } from '@/lib/sessions/events'
+import { appendWaitingCall, keepCalls } from '@/lib/sessions/held-calls'
 import { parentSessionIdOf } from '@/lib/sessions/parent'
 import type {
   MessageAddedEvent,
@@ -1902,7 +1904,9 @@ export function appendMessageToConversation(
     existing.provisional !== true
   const messages =
     existingIndex === -1
-      ? [...c.messages, message]
+      ? message.role === 'function-call' && message.pendingApproval
+        ? appendWaitingCall(c.messages, message, c.id)
+        : [...c.messages, message]
       : preservesDurableNotice
         ? c.messages
         : c.messages.map((item, index) =>
@@ -2212,7 +2216,9 @@ export function cancelHydrationRunsForSessions(
     each is inserted right after the row it followed in the window (`order`,
     default `live`), or before the row it preceded. Appending them used to
     pull every such row down to the bottom again on each re-hydration, so an
-    old failure card and compaction notice sat under all newer messages. */
+    old failure card and compaction notice sat under all newer messages.
+
+    A call that waits for a person is one row: see `keepCalls`. */
 export function mergeHydratedTranscript(
   fetched: Message[],
   live: Message[],
@@ -2235,15 +2241,19 @@ export function mergeHydratedTranscript(
       parents,
     )
   }
+  const calls = keepCalls(messages, live, opts.sessionId)
+  messages = calls.messages
   const liveByEntry = new Map<string, Message[]>()
   for (const m of live) {
+    if (calls.joined.has(m.id)) continue
     const entryId = entryIdOfMessage(m.id)
     const rows = liveByEntry.get(entryId)
     if (rows) rows.push(m)
     else liveByEntry.set(entryId, [m])
   }
+  // Not a row that was kept below and only misses its result: it has its input.
   const isPlaceholder = (m: Message) =>
-    m.role === 'function-call' && m.unloaded === true
+    m.role === 'function-call' && m.unloaded === true && m.input === undefined
   // Window order of entries, for anchoring rows the page does not hold.
   const windowEntries: string[] = []
   for (const m of order) {
@@ -2262,9 +2272,34 @@ export function mergeHydratedTranscript(
       (m) => belongsToEntry(m.id, entryId) && isPlaceholder(m),
     )
     if (!pageElided || rows.some(isPlaceholder)) continue
+    // The page may know what the window missed: that a held call is over. Its
+    // result is not on the page, so the row asks for it once it is opened.
+    // Only rows of this entry: a later turn can use the same id again.
+    const paged = new Map(
+      messages.flatMap((m) =>
+        m.role === 'function-call' &&
+        m.functionCallId &&
+        belongsToEntry(m.id, entryId)
+          ? [[m.functionCallId, m] as const]
+          : [],
+      ),
+    )
+    const kept = rows.map((m) => {
+      if (m.role !== 'function-call' || isCallSettled(m)) return m
+      const page = paged.get(m.functionCallId ?? '')
+      if (!page?.unloaded || page.resultEntryId === undefined) return m
+      return {
+        ...m,
+        running: false,
+        pendingApproval: false,
+        unloaded: true,
+        resultEntryId: page.resultEntryId,
+        ...(page.failed ? { failed: true } : {}),
+      }
+    })
     messages = [
       ...messages.slice(0, first),
-      ...rows,
+      ...kept,
       ...messages.slice(first).filter((m) => !belongsToEntry(m.id, entryId)),
     ]
   }

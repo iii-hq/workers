@@ -7,7 +7,7 @@
  * `setup(host)` composes the worker's console contributions:
  *
  * - src/function-call-message/ — the `workflow::*` chat cards (start, status,
- *   node-result, stop).
+ *   node-result, stop) and the words on every call's row (words.ts).
  * - src/context-section/       — the Workflow section of the chat's Context
  *   panel. The slot is newer than some consoles, so it is feature-detected:
  *   an older console simply gets no section.
@@ -22,11 +22,13 @@
 import type { Host } from '@iii-dev/console-ui'
 import { registerWorkflowSection } from './src/context-section'
 import { registerWorkflowRenderer } from './src/function-call-message'
+import { registerWorkflowWords } from './src/function-call-message/words'
 import { registerWorkflowInputBlock } from './src/message-block'
 
 export default function setup(host: Host) {
   const removers = [
     registerWorkflowRenderer(host),
+    registerWorkflowWords(host),
     registerWorkflowSection(host),
     registerWorkflowInputBlock(host),
   ].filter((remove) => remove !== undefined)

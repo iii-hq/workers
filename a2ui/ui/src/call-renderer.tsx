@@ -10,6 +10,7 @@ import {
 import { getSurface } from './data'
 import { Surface } from './surface'
 import { parseReceipt, type SurfaceRecord, type SurfaceReceipt } from './types'
+import { a2uiRowSummary } from './words'
 
 
 export function createA2uiCallRenderer(host: Host): FunctionCallRenderer {
@@ -20,6 +21,7 @@ export function createA2uiCallRenderer(host: Host): FunctionCallRenderer {
     tryRenderRunning: (message) => renderRunning(message),
     tryRenderPreview: (message) => renderRunning(message),
     tryRenderDisplay: (message) => renderDisplay(message),
+    rowSummary: a2uiRowSummary,
     primaryTabLabel: 'Interface',
     metadata: { display: true, displayAction: 'expand' },
     redactRaw,

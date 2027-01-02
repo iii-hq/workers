@@ -74,6 +74,13 @@ Update if you run the SQL that `database::formatSql` returns.
 ### Changed
 
 - `database::formatSql` returns large texts unchanged.
+## Unreleased
+
+### Added
+
+- **A database call's row says what it did.** "Added 1 row to orders in shop", "Delete all rows from
+  orders" while it waits for approval, and a transaction that was rolled back shows as failed with the
+  statement that broke it. Values stay off the row, also those a database quotes in its errors.
 
 ## 0.6.11
 

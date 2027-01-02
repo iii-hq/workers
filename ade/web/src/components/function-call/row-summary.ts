@@ -7,6 +7,7 @@
 
 import { formatDuration } from '@iii-dev/console-ui/format'
 import type { FunctionCallRowSummary } from '@/types/injectable-ui'
+import { normalizeRowLink } from './row-link'
 
 /**
  * `87ms`, `1.2s`, `2m 05s` — the console's shared duration scale, plus the
@@ -152,30 +153,44 @@ export function errorSubtitle(output: unknown): string | null {
 /**
  * The output of a settled call whose result was left out of the page, for a
  * renderer's `rowSummary`: over, failed or not, with no words. With no output
- * at all it would read as a call that still runs.
+ * at all it would read as a call that still runs. An error says that it is
+ * unread: it may as well be a denial or a stop.
  */
 export function unreadOutput(failed: boolean | undefined): unknown {
   const content: unknown[] = []
   return failed
-    ? { error: { kind: 'function_error', message: '', details: null, content } }
+    ? {
+        error: {
+          kind: 'function_error',
+          message: '',
+          details: { unread: true },
+          content,
+        },
+      }
     : { content, details: null }
 }
 
 /**
  * A renderer's `rowSummary` as the row may show it: a title that is text and
  * not blank, and a subtitle only when it is text and not blank, each made
- * one line and clipped, and `failed` only when it is `true`. Null for
- * anything else, so the host's row stays.
+ * one line and clipped, `failed` only when it is `true`, and a link only when
+ * the title still holds its text. Null for anything else, so the host's row
+ * stays.
  */
 export function normalizeRowSummary(
   value: unknown,
 ): FunctionCallRowSummary | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const { title, subtitle, failed } = value as Record<string, unknown>
+  const { title, subtitle, failed, link } = value as Record<string, unknown>
   if (typeof title !== 'string' || !title.trim()) return null
   const summary: FunctionCallRowSummary = { title: clip(title) }
   if (typeof subtitle === 'string' && subtitle.trim())
     summary.subtitle = clip(subtitle)
   if (failed === true) summary.failed = true
+  const named = normalizeRowLink(link)
+  if (named) {
+    const text = clip(named.text)
+    if (summary.title.includes(text)) summary.link = { text, to: named.to }
+  }
   return summary
 }

@@ -40,6 +40,7 @@ import {
   StylesWriteView,
 } from './BrowserViews'
 import { decodeBrowserResult } from './parsers'
+import { browserRowSummary } from './words'
 
 /** The injected page's route — where "open in browser tab" navigates. */
 
@@ -222,6 +223,7 @@ export function createBrowserRenderer(host: Host): FunctionCallRenderer {
     tryRender: (message) => renderCall(host, message),
     tryRenderRunning: (message) => renderCall(host, message),
     tryRenderPreview: () => null,
+    rowSummary: browserRowSummary,
     FunctionIdLabel,
   }
 }

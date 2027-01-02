@@ -26,6 +26,7 @@ import {
   SessionStartView,
   SessionStopView,
 } from './ComputerViews'
+import { computerRowSummary } from './words'
 
 /** The injected page's route — where "open the desktop" navigates. */
 
@@ -136,6 +137,7 @@ export function createComputerRenderer(host: Host): FunctionCallRenderer {
     tryRender: (message) => renderCall(host, message),
     tryRenderRunning: (message) => renderCall(host, message),
     tryRenderPreview: () => null,
+    rowSummary: computerRowSummary,
     FunctionIdLabel,
   }
 }

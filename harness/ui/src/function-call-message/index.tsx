@@ -6,6 +6,9 @@
  * ids, turn/token/cost columns, and a mini context-usage bar when the
  * session carries a snapshot). Anything unparseable returns null and falls
  * through to the default rendering.
+ *
+ * It also claims the other `harness::*` calls that have words for their row
+ * (./words): only for the words, their cards stay the console's.
  */
 
 import {
@@ -31,6 +34,7 @@ import {
   parseMetrics,
 } from '../lib/metrics'
 import { TONE_COLOR, toneFor } from '../lib/tone'
+import { harnessRowSummary, hasWords } from './words'
 
 const METRICS_ID = 'harness::metrics'
 
@@ -131,8 +135,11 @@ function MetricsCard({ metrics }: { metrics: MetricsResponse }) {
 export function createMetricsRenderer(): FunctionCallRenderer {
   return {
     id: 'harness/page.js#metrics',
-    isMatch: (functionId) => functionId === METRICS_ID,
+    // The ask card has its own renderer, with the same words.
+    isMatch: (functionId) => functionId !== 'harness::ask' && hasWords(functionId),
+    rowSummary: harnessRowSummary,
     tryRender: (message: FunctionCallMessage) => {
+      if (message.functionId !== METRICS_ID) return null
       const metrics = parseMetrics(message.output)
       if (!metrics) return null
       return <MetricsCard metrics={metrics} />

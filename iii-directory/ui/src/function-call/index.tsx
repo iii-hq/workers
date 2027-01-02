@@ -30,6 +30,7 @@ import {
 } from './RegistryViews'
 import { SkillsGetView, SkillsIndexView, SkillsListView } from './SkillsViews'
 import { SkillsUpdateView, SystemPromptsUpdateView } from './UpdateViews'
+import { directoryRowSummary, WORDS_ONLY_IDS } from './words'
 
 function FunctionIdLabel({ functionId }: { functionId: string }) {
   const ns = functionId.startsWith('directory::') ? 'directory::' : ''
@@ -187,6 +188,17 @@ export function createDirectoryCallRenderer(host?: Host): FunctionCallRenderer {
     tryRender: (message) => render(message, !!message.running, host),
     tryRenderRunning: (message) => render(message, true, host),
     tryRenderPreview: (message) => renderPreview(message, host),
+    rowSummary: directoryRowSummary,
     FunctionIdLabel,
+  }
+}
+
+/** Words for the calls without a view of their own; the console keeps drawing those. */
+export function createDirectoryWordsRenderer(): FunctionCallRenderer {
+  return {
+    id: 'iii-directory/page.js#words',
+    isMatch: (functionId) => WORDS_ONLY_IDS.has(functionId),
+    tryRender: () => null,
+    rowSummary: directoryRowSummary,
   }
 }

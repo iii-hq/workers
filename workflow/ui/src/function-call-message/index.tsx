@@ -23,6 +23,7 @@ import { NodeResultView } from './NodeResultView'
 import { StartView } from './StartView'
 import { StatusView } from './StatusView'
 import { StopView } from './StopView'
+import { workflowRowSummary } from './words'
 
 function FunctionIdLabel({ functionId }: { functionId: string }) {
   return (
@@ -77,6 +78,7 @@ export function createWorkflowRenderer(): FunctionCallRenderer {
     tryRender,
     // Running state lives inside `tryRender` (`message.running`).
     tryRenderRunning: tryRender,
+    rowSummary: workflowRowSummary,
     FunctionIdLabel,
   }
 }

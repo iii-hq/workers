@@ -3,7 +3,10 @@ import setup from '../../page'
 
 // page.tsx's other modules load the real console-ui package, which throws outside a console.
 vi.mock('../configuration', () => ({ DirectoryConfigForm: () => null }))
-vi.mock('../function-call', () => ({ createDirectoryCallRenderer: () => ({}) }))
+vi.mock('../function-call', () => ({
+  createDirectoryCallRenderer: () => ({}),
+  createDirectoryWordsRenderer: () => ({}),
+}))
 vi.mock('../page', () => ({ DirectoryPage: () => null }))
 vi.mock('../page/palette', () => ({ registerDirectoryPalette: () => {} }))
 vi.mock('../search/search-card', () => ({ createSearchCallRenderer: () => ({}) }))

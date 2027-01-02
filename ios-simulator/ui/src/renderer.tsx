@@ -8,12 +8,13 @@ import {
 } from '@iii-dev/console-ui'
 import { Smartphone } from '@iii-workers/icons'
 import { NS } from './lib/api'
+import { simulatorRowSummary } from './words'
 
 /**
  * Chat/trace rendering for `ios-simulator::screenshot`, shaped like the
  * browser worker's screenshot card: "capturing…" while it runs, then the
  * preview the model saw. Every other call falls through to the console's
- * generic card.
+ * generic card, and only gets its words here.
  */
 
 type Obj = Record<string, unknown>
@@ -120,4 +121,13 @@ export const screenshotRenderer: FunctionCallRenderer = {
   tryRenderRunning: render,
   tryRenderPreview: (message) => ScreenshotPreview({ message }),
   metadata: { display: true },
+}
+
+/** The words of every call. On its own: the renderer above keeps its card in
+    sight, which is for screenshots alone. */
+export const wordsRenderer: FunctionCallRenderer = {
+  id: 'ios-simulator/page.js#words',
+  isMatch: (functionId) => functionId.startsWith(NS),
+  tryRender: () => null,
+  rowSummary: simulatorRowSummary,
 }

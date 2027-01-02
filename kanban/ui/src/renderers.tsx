@@ -37,6 +37,7 @@ import {
 } from './shared'
 
 import { StatusIcon } from './ui/glyphs'
+import { kanbanRowSummary } from './words'
 
 const TICKET_FUNCTIONS = [
   'kanban::ticket::get',
@@ -521,6 +522,7 @@ export function createPlanRenderer(host: Host) {
 
   return {
     id: 'kanban/page.js#plan',
+    rowSummary: kanbanRowSummary,
     isMatch: (functionId: string) => kindOf(functionId) !== null,
     metadata: { display: true },
     tryRenderDisplay: card,
@@ -545,6 +547,7 @@ export function createTicketRenderer(host: Host) {
 
   return {
     id: 'kanban/page.js#ticket',
+    rowSummary: kanbanRowSummary,
     isMatch: (functionId: string) => TICKET_FUNCTIONS.includes(functionId),
     metadata: { display: true },
     tryRenderDisplay: (message: FunctionCallMessage) => {

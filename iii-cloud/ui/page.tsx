@@ -11,7 +11,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { CloudPage } from './src/CloudPage'
 import { createConfigForm } from './src/ConfigForm'
-import { createCloudRenderer } from './src/cards'
+import { cloudWordsRenderer, createCloudRenderer } from './src/cards'
 import { PAGE_ID } from './src/model'
 import { CloudOverlay } from './src/ProductionCards'
 
@@ -23,6 +23,7 @@ export default function setup(host: Host) {
     render: (props) => <CloudPage host={host} {...props} />,
   })
   host.functionCalls.register(createCloudRenderer(host))
+  host.functionCalls.register(cloudWordsRenderer)
   // A console without the overlays slot shows no alerts; the page and its cards still say the same.
   host.overlays?.register({ id: 'iii-cloud-alerts', render: () => <CloudOverlay host={host} /> })
   host.configForms.register('iii-cloud', createConfigForm(host))

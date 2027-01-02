@@ -17,6 +17,7 @@ import {
 } from '@iii-dev/console-ui'
 import { BookOpen, ChevronRight, Dot, SquareFunction, Zap } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
+import { directoryRowSummary } from '../function-call/words'
 import { kv } from '../lib/widgets'
 import {
   type DiscoverCandidateView,
@@ -209,5 +210,6 @@ export function createSearchCallRenderer(): FunctionCallRenderer {
       if (!view) return null
       return <DiscoverCard capabilities={discoverCapabilities(message.input)} view={view} />
     },
+    rowSummary: directoryRowSummary,
   }
 }

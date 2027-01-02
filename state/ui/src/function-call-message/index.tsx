@@ -22,6 +22,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { unwrapEnvelope } from '@iii-dev/console-ui/format'
+import { hasStateWords, stateRowSummary } from './words'
 
 const RENDERED = new Set(['state::set', 'state::get'])
 
@@ -192,4 +193,12 @@ export function createStateCallRenderer(host: Host): FunctionCallRenderer {
         : null,
     FunctionIdLabel,
   }
+}
+
+/** Only the words on the row: the console draws these calls itself. */
+export const stateWordsRenderer: FunctionCallRenderer = {
+  id: 'state/page.js#words',
+  isMatch: hasStateWords,
+  tryRender: () => null,
+  rowSummary: stateRowSummary,
 }
