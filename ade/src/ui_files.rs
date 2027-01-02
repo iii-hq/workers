@@ -4,16 +4,18 @@
 //! → `{ content_base64 | content, content_type, cache? }` and answers with
 //! them. The route exists so an injected page can embed a worker-served
 //! document without the worker opening a port: every request goes over the
-//! engine, and the document may only be framed by the console itself.
+//! engine, and the document may only be framed by the console itself. A list
+//! of allowed workers counts here as for the pages.
 
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
-use iii_sdk::CallRequest;
+use iii_sdk::{CallRequest, CallRequestWithMetadata};
 use serde_json::{Value, json};
 
+use crate::registrant;
 use crate::server::AppState;
 
 const FETCH_TIMEOUT_MS: u64 = 15_000;
@@ -65,15 +67,24 @@ pub async fn ui_file_handler(
         return (StatusCode::BAD_REQUEST, "bad worker or path").into_response();
     }
     let function_id = format!("{worker}::ui-file");
-    let response = match iii
-        .call(CallRequest {
-            function_id: function_id.clone(),
-            payload: json!({ "path": path }),
-            action: None,
-            timeout_ms: Some(FETCH_TIMEOUT_MS),
-        })
-        .await
-    {
+    let mut request = CallRequestWithMetadata::from(CallRequest {
+        function_id: function_id.clone(),
+        payload: json!({ "path": path }),
+        action: None,
+        timeout_ms: Some(FETCH_TIMEOUT_MS),
+    });
+    if let Some(allowed) = &state.allowed_workers {
+        let whose = registrant::of_function(iii, &function_id).await;
+        match whose.and_then(|(owner, at)| allowed.admit(&owner, &worker).map(|()| at)) {
+            // The worker that was asked about, not one of its name elsewhere.
+            Ok(namespace) => request = request.namespace(namespace),
+            Err(reason) => {
+                tracing::warn!(function_id, %reason, "ui file not loaded");
+                return (StatusCode::FORBIDDEN, "not an allowed worker's file").into_response();
+            }
+        }
+    }
+    let response = match iii.call(request).await {
         Ok(value) => value,
         Err(error) => {
             tracing::debug!(function_id, error = %error, "ui-file fetch failed");

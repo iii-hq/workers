@@ -156,6 +156,9 @@
   that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **You say which workers' pages the ADE loads.** Started with `--allowed-ui-workers state,kanban@1.4.0`
+  (or `III_CONSOLE_ALLOWED_UI_WORKERS`), it loads only what these workers add, and its own pages. The
+  list holds until the next start, and the settings show it. Without it nothing changes.
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.

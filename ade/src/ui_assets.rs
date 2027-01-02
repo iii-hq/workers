@@ -49,7 +49,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::allowed_workers::AllowedWorkers;
 use crate::for_observer;
+use crate::registrant::{self, Registrant};
 
 /// The asset function: one observer per asset; the console calls it once per
 /// observer to fetch the asset's content.
@@ -63,8 +65,15 @@ pub const CODE_SUPERSEDED: &str = "UI_ASSET_SUPERSEDED";
 pub const CODE_FETCH_FAILED: &str = "UI_ASSET_FETCH_FAILED";
 /// Late rejection of an asset observer whose content is over the size cap.
 pub const CODE_TOO_LARGE: &str = "UI_ASSET_TOO_LARGE";
+/// Late rejection of an asset observer whose worker is not on the list of
+/// allowed workers. It never reaches the registry, so it replaces nothing.
+pub const CODE_NOT_ALLOWED: &str = "UI_ASSET_NOT_ALLOWED";
 /// Rejection of an asset observer whose args name an invalid path.
 const CODE_INVALID_ARGS: &str = "INVALID_ARGS";
+
+/// Refused workers the settings name. One started without a name of its own has
+/// a new one each time.
+const REFUSED_MAX: usize = 50;
 
 /// Max bytes per fetched asset. Multi-MiB assets are a bundling smell; the
 /// cap keeps a misbehaving worker from ballooning ADE worker memory.
@@ -190,6 +199,10 @@ pub struct ManifestWorker {
     pub enabled: bool,
     /// Number of registered assets (served only while enabled).
     pub assets: usize,
+    /// Why this ADE doesn't load the worker's assets: it is not on the
+    /// list the console was started with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// The scope a path belongs to — its first segment, by the authoring
@@ -216,9 +229,21 @@ struct RegistryInner {
     /// entry). Observers are still accepted while disabled so a toggle back
     /// on restores the UI without worker restarts.
     disabled_workers: HashSet<String>,
+    /// Workers the list of allowed workers kept out, and why, by the name the
+    /// engine has for them. For the settings page only, and at most
+    /// [`REFUSED_MAX`]; the log names every one.
+    refused: HashMap<String, String>,
+    /// The list itself, as it was written.
+    allowed: Option<Vec<String>>,
 }
 
 impl RegistryInner {
+    fn note_refused(&mut self, worker: String, reason: String) {
+        if self.refused.len() < REFUSED_MAX || self.refused.contains_key(&worker) {
+            self.refused.insert(worker, reason);
+        }
+    }
+
     fn is_enabled(&self, path: &str) -> bool {
         !self.disabled_workers.contains(worker_of(path))
     }
@@ -299,6 +324,7 @@ impl UiRegistry {
                 worker: (*worker).to_string(),
                 enabled: !inner.disabled_workers.contains(*worker),
                 assets: *count,
+                refused: inner.refused.get(*worker).cloned(),
             })
             .collect();
         for disabled in &inner.disabled_workers {
@@ -307,11 +333,27 @@ impl UiRegistry {
                     worker: disabled.clone(),
                     enabled: false,
                     assets: 0,
+                    refused: inner.refused.get(disabled).cloned(),
+                });
+            }
+        }
+        for (worker, reason) in &inner.refused {
+            if !workers.iter().any(|row| row.worker == *worker) {
+                workers.push(ManifestWorker {
+                    worker: worker.clone(),
+                    enabled: true,
+                    assets: 0,
+                    refused: Some(reason.clone()),
                 });
             }
         }
         workers.sort_by(|a, b| a.worker.cmp(&b.worker));
         workers
+    }
+
+    /// The workers whose assets are loaded, when only some are.
+    pub fn allowed_workers(&self) -> Option<Vec<String>> {
+        self.lock().allowed.clone()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, RegistryInner> {
@@ -329,6 +371,8 @@ pub trait UiBus: Send + Sync + 'static {
     /// Resolves `true` once the observer is accepted (active), `false` when
     /// it was rejected or removed first.
     async fn accepted(&self, observer_id: &str) -> bool;
+    /// The worker that made the observer, asked of the engine right now.
+    async fn registrant(&self, observer_id: &str, path: &str) -> Result<Registrant, String>;
     /// Call `ade::ui::asset` with `{path}` for one asset observer; its
     /// deliver hook calls the observer's target (the worker's content
     /// function) and answers `{content, content_type?}`.
@@ -376,6 +420,10 @@ impl UiBus for SdkBus {
             Some(obs) => obs.accepted().await.is_ok(),
             None => false,
         }
+    }
+
+    async fn registrant(&self, observer_id: &str, path: &str) -> Result<Registrant, String> {
+        registrant::of_observer(&self.iii, observer_id, path).await
     }
 
     async fn fetch_content(&self, observer_id: &str, path: &str) -> Result<FetchedContent, String> {
@@ -526,18 +574,56 @@ fn validate_args(args: &AssetArgs) -> Result<(), String> {
 pub struct Processor {
     registry: Arc<UiRegistry>,
     bus: Arc<dyn UiBus>,
+    /// Absent: every worker's assets are loaded.
+    allowed: Option<AllowedWorkers>,
 }
 
 impl Processor {
-    pub fn new(registry: Arc<UiRegistry>, bus: Arc<dyn UiBus>) -> Self {
-        Self { registry, bus }
+    pub fn new(
+        registry: Arc<UiRegistry>,
+        bus: Arc<dyn UiBus>,
+        allowed: Option<AllowedWorkers>,
+    ) -> Self {
+        registry.lock().allowed = allowed.as_ref().map(AllowedWorkers::entries);
+        Self {
+            registry,
+            bus,
+            allowed,
+        }
+    }
+
+    /// Whether the asset may be loaded. Asked for every registration, before
+    /// its content is fetched and before it can take another one's path. No
+    /// answer from the engine is a no.
+    async fn admit(&self, observer_id: &str, path: &str) -> bool {
+        let Some(allowed) = &self.allowed else {
+            return true;
+        };
+        let (worker, reason) = match self.bus.registrant(observer_id, path).await {
+            Ok(worker) => match allowed.admit(&worker, path) {
+                Ok(()) => {
+                    self.registry.lock().refused.remove(&worker.name);
+                    return true;
+                }
+                Err(reason) => (Some(worker.name), reason),
+            },
+            Err(reason) => (None, reason),
+        };
+        tracing::warn!(path = %path, worker = ?worker, %reason, "ui asset not loaded");
+        if let Some(worker) = worker {
+            self.registry.lock().note_refused(worker, reason.clone());
+        }
+        self.bus.reject(observer_id, CODE_NOT_ALLOWED, &reason);
+        false
     }
 
     async fn run(self, mut rx: mpsc::UnboundedReceiver<QueueEvent>) {
         while let Some(event) = rx.recv().await {
             match event {
                 QueueEvent::AssetAdded { observer_id, args } => {
-                    if self.bus.accepted(&observer_id).await {
+                    if self.bus.accepted(&observer_id).await
+                        && self.admit(&observer_id, &args.path).await
+                    {
                         self.commit_asset(&observer_id, args).await;
                     }
                 }
@@ -748,7 +834,10 @@ impl Processor {
 /// their observer hooks, and spawn the queue consumer. Returns the registry
 /// the HTTP routes and `ade::ui-manifest` read from, plus the control
 /// handle the configuration module feeds the per-worker toggles through.
-pub fn start(iii: &Arc<IIIClient>) -> (Arc<UiRegistry>, UiControl) {
+pub fn start(
+    iii: &Arc<IIIClient>,
+    allowed: Option<AllowedWorkers>,
+) -> (Arc<UiRegistry>, UiControl) {
     let registry = Arc::new(UiRegistry::default());
     let observers = Arc::new(Observers::default());
     let bus = Arc::new(SdkBus {
@@ -757,7 +846,7 @@ pub fn start(iii: &Arc<IIIClient>) -> (Arc<UiRegistry>, UiControl) {
     });
     let (tx, rx) = mpsc::unbounded_channel();
     let control = UiControl { tx: tx.clone() };
-    tokio::spawn(Processor::new(registry.clone(), bus).run(rx));
+    tokio::spawn(Processor::new(registry.clone(), bus, allowed).run(rx));
 
     // Hooks by id before registering, so they see every observer.
     {
@@ -845,7 +934,8 @@ pub fn start(iii: &Arc<IIIClient>) -> (Arc<UiRegistry>, UiControl) {
                  { path } and answers { content, content_type? }, which the ADE worker serves. \
                  A later observer of the same path supersedes the earlier one \
                  (UI_ASSET_SUPERSEDED); a failed fetch rejects the observer \
-                 (UI_ASSET_FETCH_FAILED). An observer announced again after its worker \
+                 (UI_ASSET_FETCH_FAILED), and so does a worker this ADE was not \
+                 started to load (UI_ASSET_NOT_ALLOWED). An observer announced again after its worker \
                  reattached is fetched again.",
             )
             .args_format::<AssetArgs>()
@@ -1125,6 +1215,8 @@ mod tests {
     struct MockBus {
         content: StdMutex<HashMap<String, Result<String, String>>>,
         refused: StdMutex<HashSet<String>>,
+        /// Whose each observer is, by its id: `state@1.0.0`.
+        registrants: StdMutex<HashMap<String, String>>,
         sent: StdMutex<Vec<(String, UiAssetsEvent)>>,
         published: StdMutex<Vec<UiAssetsEvent>>,
         rejected: StdMutex<Vec<(String, String)>>,
@@ -1135,6 +1227,7 @@ mod tests {
             Arc::new(Self {
                 content: StdMutex::new(HashMap::new()),
                 refused: StdMutex::new(HashSet::new()),
+                registrants: StdMutex::new(HashMap::new()),
                 sent: StdMutex::new(Vec::new()),
                 published: StdMutex::new(Vec::new()),
                 rejected: StdMutex::new(Vec::new()),
@@ -1176,6 +1269,20 @@ mod tests {
     impl UiBus for MockBus {
         async fn accepted(&self, observer_id: &str) -> bool {
             !self.refused.lock().unwrap().contains(observer_id)
+        }
+
+        async fn registrant(&self, observer_id: &str, _: &str) -> Result<Registrant, String> {
+            let registrants = self.registrants.lock().unwrap();
+            let (name, version) = registrants
+                .get(observer_id)
+                .and_then(|worker| worker.split_once('@'))
+                .ok_or("the engine did not say whose it is")?;
+            Ok(Registrant {
+                name: name.to_string(),
+                version: Some(version.to_string()),
+                own: false,
+                elsewhere: None,
+            })
         }
 
         async fn fetch_content(
@@ -1221,7 +1328,133 @@ mod tests {
 
     fn processor(bus: Arc<MockBus>) -> (Processor, Arc<UiRegistry>) {
         let registry = Arc::new(UiRegistry::default());
-        (Processor::new(registry.clone(), bus), registry)
+        (Processor::new(registry.clone(), bus, None), registry)
+    }
+
+    /// Runs `added` (observer, worker, path) under the list `allowed`.
+    async fn run_allowed(
+        bus: &Arc<MockBus>,
+        allowed: &str,
+        added: &[(&str, &str, AssetArgs)],
+    ) -> Arc<UiRegistry> {
+        let registry = Arc::new(UiRegistry::default());
+        let list = Some(allowed.parse().unwrap());
+        let processor = Processor::new(registry.clone(), bus.clone(), list);
+        let mut events = Vec::new();
+        for (observer_id, worker, args) in added {
+            bus.registrants
+                .lock()
+                .unwrap()
+                .insert(observer_id.to_string(), worker.to_string());
+            events.push(QueueEvent::AssetAdded {
+                observer_id: observer_id.to_string(),
+                args: args.clone(),
+            });
+        }
+        run_events(processor, events).await;
+        registry
+    }
+
+    fn served(registry: &UiRegistry) -> Vec<String> {
+        registry.manifest().into_iter().map(|a| a.path).collect()
+    }
+
+    #[tokio::test]
+    async fn a_list_covers_scripts_styles_and_modules() {
+        let bus = MockBus::new();
+        let mut added = Vec::new();
+        for (kind, file) in [
+            (AssetKind::Script, "page.js"),
+            (AssetKind::Style, "page.css"),
+            (AssetKind::Module, "part.js"),
+        ] {
+            for worker in ["state", "shell"] {
+                let path = format!("{worker}/{file}");
+                bus.set_content(&path, "x");
+                added.push((
+                    path.clone(),
+                    format!("{worker}@1.0.0"),
+                    AssetArgs { kind, path },
+                ));
+            }
+        }
+        let added: Vec<_> = added
+            .iter()
+            .map(|(id, worker, args)| (id.as_str(), worker.as_str(), args.clone()))
+            .collect();
+        let registry = run_allowed(&bus, "state", &added).await;
+        assert_eq!(
+            served(&registry),
+            ["state/page.css", "state/page.js", "state/part.js"]
+        );
+        let rejected = bus.rejected();
+        assert_eq!(rejected.len(), 3);
+        assert!(
+            rejected
+                .iter()
+                .all(|(id, code)| id.starts_with("shell/") && code == CODE_NOT_ALLOWED)
+        );
+
+        let workers = registry.workers();
+        let shell = workers.iter().find(|w| w.worker == "shell").unwrap();
+        assert!(shell.refused.is_some() && shell.assets == 0);
+        let state = workers.iter().find(|w| w.worker == "state").unwrap();
+        assert!(state.refused.is_none() && state.assets == 3);
+    }
+
+    #[tokio::test]
+    async fn one_that_is_not_allowed_replaces_nothing() {
+        let bus = MockBus::new();
+        bus.set_content("state/page.js", "x");
+        let registry = run_allowed(
+            &bus,
+            "state",
+            &[
+                ("first", "state@1.0.0", script("state/page.js")),
+                ("second", "shell@1.0.0", script("state/page.js")),
+            ],
+        )
+        .await;
+        assert_eq!(served(&registry), ["state/page.js"]);
+        assert_eq!(
+            bus.rejected(),
+            [("second".to_string(), CODE_NOT_ALLOWED.to_string())]
+        );
+        assert_eq!(bus.published().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn each_registration_is_looked_at_again() {
+        let bus = MockBus::new();
+        bus.set_content("state/page.js", "x");
+        let old = ("old", "state@1.0.0", script("state/page.js"));
+        let new = ("new", "state@2.0.0", script("state/page.js"));
+        let registry = run_allowed(&bus, "state@1.0.0", &[old.clone(), new.clone()]).await;
+        assert_eq!(served(&registry), ["state/page.js"]);
+        assert_eq!(
+            registry.workers()[0].refused.as_deref(),
+            Some("runs 2.0.0, and this ADE allows 1.0.0")
+        );
+        // Back in the allowed one, nothing is left of the refusal.
+        let registry = run_allowed(&bus, "state@1.0.0", &[new, old]).await;
+        assert_eq!(served(&registry), ["state/page.js"]);
+        assert_eq!(registry.workers()[0].refused, None);
+    }
+
+    #[tokio::test]
+    async fn without_an_answer_from_the_engine_nothing_is_loaded() {
+        let bus = MockBus::new();
+        bus.set_content("state/page.js", "x");
+        let registry = Arc::new(UiRegistry::default());
+        let list = Some("state".parse().unwrap());
+        let processor = Processor::new(registry.clone(), bus.clone(), list);
+        let event = QueueEvent::AssetAdded {
+            observer_id: "nobody".to_string(),
+            args: script("state/page.js"),
+        };
+        run_events(processor, vec![event]).await;
+        assert!(served(&registry).is_empty());
+        assert_eq!(bus.rejected()[0].1, CODE_NOT_ALLOWED);
     }
 
     fn set_of(path: &str, kind: AssetKind, content: &str) -> UiAssetsEvent {

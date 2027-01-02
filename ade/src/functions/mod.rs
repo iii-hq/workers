@@ -21,6 +21,7 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::allowed_workers::SET_WITH;
 use crate::configuration::PortCell;
 use crate::server;
 use crate::ui_assets::{ManifestAsset, ManifestWorker, UiRegistry};
@@ -73,6 +74,12 @@ pub struct UiManifestOutput {
     /// Per-worker summary — includes disabled workers (their toggle state
     /// lives in the console configuration's `injectableUi.disabledWorkers`).
     pub workers: Vec<ManifestWorker>,
+    /// Set when the ADE was started to load the assets of these workers only
+    /// (`name` or `name@version`), besides its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_workers: Option<Vec<String>>,
+    /// What sets that list; no function and no configuration does.
+    pub allowed_workers_set_with: &'static str,
 }
 
 /// `ade::ui-manifest` — the authoritative *loadable* asset set (only
@@ -89,11 +96,15 @@ fn register_ui_manifest(iii: &Arc<IIIClient>, ui: Option<Arc<UiRegistry>>) {
                         disabled: false,
                         assets: registry.manifest(),
                         workers: registry.workers(),
+                        allowed_workers: registry.allowed_workers(),
+                        allowed_workers_set_with: SET_WITH,
                     },
                     None => UiManifestOutput {
                         disabled: true,
                         assets: Vec::new(),
                         workers: Vec::new(),
+                        allowed_workers: None,
+                        allowed_workers_set_with: SET_WITH,
                     },
                 })
             }

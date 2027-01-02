@@ -23,6 +23,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use iii_sdk::IIIClient;
 
+use crate::allowed_workers::AllowedWorkers;
 use crate::ui_assets::UiRegistry;
 use crate::{assets, probe, proxy, ui_files};
 
@@ -79,6 +80,8 @@ pub struct AppState {
     pub iii: Option<Arc<IIIClient>>,
     /// The iii Cloud account behind `/cloud/*`; `None` leaves them unmounted.
     pub cloud: Option<Arc<crate::cloud::Cloud>>,
+    /// Whose files `/ui-files` serves; every worker's when absent.
+    pub allowed_workers: Option<AllowedWorkers>,
 }
 
 impl AppState {
@@ -94,7 +97,13 @@ impl AppState {
             ui,
             iii,
             cloud: None,
+            allowed_workers: None,
         }
+    }
+
+    pub fn with_allowed_workers(mut self, allowed: Option<AllowedWorkers>) -> Self {
+        self.allowed_workers = allowed;
+        self
     }
 
     /// The same state with the iii Cloud routes on.

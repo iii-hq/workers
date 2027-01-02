@@ -41,11 +41,16 @@ interface ManifestWorker {
   worker: string
   enabled: boolean
   assets: number
+  /** Why this ADE doesn't load what the worker adds. */
+  refused?: string
 }
 
 interface UiManifest {
   disabled: boolean
   workers?: ManifestWorker[]
+  /** Set when the ADE was started to load these workers' interfaces only. */
+  allowed_workers?: string[]
+  allowed_workers_set_with?: string
 }
 
 interface ConfigurationEntry {
@@ -63,6 +68,7 @@ interface WorkerRow {
   title: string
   description: string
   assets: number
+  refused?: string
 }
 
 const ALL_TRACES = '__all-traces__'
@@ -133,6 +139,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
   const { host } = props
   const [workers, setWorkers] = useState<WorkerRow[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [allowed, setAllowed] = useState<string | null>(null)
   const value = asObject(props.value)
   const traces = asObject(value.traces)
   const disabled = useMemo(() => disabledWorkersOf(props.value), [props.value])
@@ -155,6 +162,13 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
     ])
       .then(([manifest, configs]) => {
         if (cancelled) return
+        if (manifest.allowed_workers) {
+          const names = manifest.allowed_workers.join(', ')
+          setAllowed(
+            `This ADE loads ${names ? `only what these workers add: ${names}` : 'only its own pages'}. ` +
+              `That is set at its start, with ${manifest.allowed_workers_set_with}.`,
+          )
+        }
         const byId = new Map((configs.configurations ?? []).map((configuration) => [configuration.id, configuration]))
         setWorkers(
           (manifest.workers ?? [])
@@ -166,6 +180,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
                 title: entry?.name || worker.worker,
                 description: entry?.description ?? '',
                 assets: worker.assets,
+                refused: worker.refused,
               }
             }),
         )
@@ -183,7 +198,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
   const rows = useMemo(() => {
     if (!workers) return null
     const known = new Set(workers.map((worker) => worker.worker))
-    const unavailable = disabled
+    const unavailable: WorkerRow[] = disabled
       .filter((worker) => !known.has(worker) && worker !== 'console')
       .map((worker) => ({
         worker,
@@ -400,7 +415,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
       <SettingsSection
         data-field="injectableUi"
         title="Worker interface extensions"
-        description="Workers that can add pages and forms to the ADE."
+        description={allowed ?? 'Workers that can add pages and forms to the ADE.'}
       >
         {rows === null && loadError === null ? (
           <div className="console-ui-toggle-list" aria-hidden="true">
@@ -417,18 +432,24 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
         {rows && rows.length > 0 ? (
           <SettingsList>
             {rows.map((row) => {
-              const enabled = !disabled.includes(row.worker)
+              const refused = row.refused !== undefined && row.assets === 0
+              const enabled = !refused && !disabled.includes(row.worker)
               return (
                 <SettingsRow
                   key={row.worker}
                   label={row.title}
                   description={row.description || 'Adds to the ADE'}
                   meta={
-                    row.assets > 0 ? `${row.assets} asset${row.assets === 1 ? '' : 's'}` : 'Not currently registered'
+                    refused
+                      ? `Not loaded here: ${row.refused}`
+                      : row.assets > 0
+                        ? `${row.assets} asset${row.assets === 1 ? '' : 's'}`
+                        : 'Not currently registered'
                   }
                   control={
                     <Switch
                       checked={enabled}
+                      disabled={refused}
                       onChange={(event) => toggleWorker(row.worker, event.currentTarget.checked)}
                       aria-label={`${enabled ? 'Disable' : 'Enable'} ${row.title}`}
                     />

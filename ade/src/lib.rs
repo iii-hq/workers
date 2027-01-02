@@ -1,6 +1,7 @@
 //! `ade` worker library surface — exposed for integration tests and
 //! sibling crates that want to embed parts of the worker.
 
+pub mod allowed_workers;
 pub mod assets;
 pub mod cloud;
 pub mod compose;
@@ -15,6 +16,7 @@ pub mod onboarding;
 pub mod origin;
 pub mod probe;
 pub mod proxy;
+pub mod registrant;
 pub mod server;
 pub mod telemetry;
 pub mod ui;
