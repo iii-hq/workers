@@ -159,6 +159,7 @@ fn tell_end(t: Talk) throws Lost {
     _ => {}
   }
   if !more { show_status(t.session_id, if t.status == Failed { "error" } else { "done" }, if t.status == Cancelled { Some("stopped") } else { t.failure.map(f => plain(f).summary) }) }
+  t.side.filter(_ => t.status == Completed).then(s => s.sums) ?> { Some(ids) => keep_summary(t, ids), None => {} }
   on_turn_completed(t.session_id, t.turn_id, t.status, !more, 0, t.updated_at, if t.status == Completed || t.partial { t.result } else { None }, t.failure.map(f => plain(f).summary), t.account)
   now_as(t, n => {
     if n.inbox.is_empty() || keeps_waiting(n) { return Some({ ..n, owed: false }) }
@@ -171,7 +172,7 @@ fn tell_end(t: Talk) throws Lost {
 fn fresh(t: Talk, options: Options, inbox: Arrival[]): Talk = {
   ..t,
   turn_id: new_turn_id(), status: Running, step: 0, tries: 0, turn_count: t.turn_count + 1, options, calls: [],
-  inbox: inbox.map(a => { ..a, after_stop: false }), replied: false, answered: false, stopped: false, failure: None, account: None, runner: t.runner.map(r => runner_again(r)), owed: false, started: false, result: None,
+  inbox: inbox.map(a => { ..a, after_stop: false }), replied: false, answered: false, stopped: false, failure: None, account: None, runner: t.runner.map(r => runner_again(r)), side: t.side.map(s => { ..s, sums: None }), owed: false, started: false, result: None,
   resumes: 0, resumes_in_all: 0, cut: false, partial: false, wakes_at: None, failing: [],
 }
 fn new_turn_id(): String = "t_${uuid().replace("-", "")}"

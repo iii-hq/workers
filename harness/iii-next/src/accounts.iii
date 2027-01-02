@@ -17,14 +17,17 @@ const GLOBAL = "global"
 fn account_of(t: Talk): Chosen {
   const named = t.runner ?> { Some(r) => r.family, None => t.options.provider.filter(p => p == CLAUDE) }
   const family = named ?> { Some(f) => f, None => { return {} } }
+  const meta = metadata_of(t.session_id)
+  // A side chat keeps the account that the conversation had at the fork, and a sub-agent has the one of its parent.
+  const parents = meta.text_at("parent_session_id").filter(_ => t.runner == None).then(p => load(p)).then(p => p.account)
+  const fixed = either(t.side.then(s => s.account), parents)
   const held = held_now(family) ?> {
     Ok(Some(h)) => h
     Ok(None) => { return {} }
+    Err(_) if fixed != None => { return { account: fixed } }
     Err(e) => { return { failure: Some({ code: "harness.accounts_unavailable", message: e.message, retryable: true }) } }
   }
-  const meta = metadata_of(t.session_id)
-  const parents = meta.text_at("parent_session_id").filter(_ => t.runner == None).then(p => load(p)).then(p => p.account)
-  const a = parents ?> { Some(a) => a, None => chosen(meta, family, held) }
+  const a = fixed ?> { Some(a) => a, None => chosen(meta, family, held) }
   return checked(if family == CLAUDE { a } else { { ..a, family: Some(family), name: held.names.then(n => n.get(a.id)) } }, held, held.family)
 }
 fn held_now(family: String): Held? = if family == CLAUDE { claude_held() } else { held_by_owner(family)? }

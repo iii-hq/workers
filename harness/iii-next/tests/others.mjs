@@ -132,4 +132,4 @@ run({
     same(await name({ title: 'Fix the build', description: 'It fixes it.' }), { title: true, description: true }, 'named'); has((await s.get('session::get', { session_id })).meta, { title: 'Fix the build', description: 'It fixes it.' }, 'kept');
     same((await name({ title: 'Fix all' })).title, true, 'its own name changes'); await s.get('session::patch-meta', { session_id, title: 'Mine' }); same((await name({ title: 'Theirs' })).title, false, 'a person named it'); return 'Mine';
   },
-}, 49610);
+}, 47610);

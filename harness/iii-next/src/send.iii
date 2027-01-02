@@ -68,6 +68,7 @@ fn preview_of(content: Json): String = content.items().map(b => b.text_at("text"
 fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, harness: String?): Sent throws SendError | Refusal {
   const runner = runner_for(id, harness, preview)?
   const before = load(id)
+  before.filter(t => t.side != None) ?> { Some(t) => locked_to(t, model, provider, options)?, None => {} }
   const old = before.map(t => t.options)
   const named = model ?> { Some(m) => m, None => old.map(o => o.model) ?> { Some(m) => m, None if runner != None => "", None => throw InvalidRequest { why: "a new conversation needs a `model`" } } }
   const group = if provider != None || model != None { provider } else { old.then(o => o.provider) }
@@ -77,6 +78,7 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   }
   options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")) ?> { Some(root) => join_project(id, root), None => {} }
   if before.map(t => steered(t, a)).or(false) { return { session_id: id, turn_id: before.map(t => t.turn_id).or(""), merged: true } }
+  before.filter(t => t.side != None && t.turn_count == 0) ?> { Some(t) => name_side_chat(t, preview), None => {} }
   let waits = false
   const t = change_or_new(id, now_there => {
     waits = now_there.map(t => is_running(t) || t.owed).or(false)
