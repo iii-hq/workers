@@ -96,9 +96,10 @@ describe.runIf(III_BIN && III_IDE_BIN)('the IDE, with a real Compose', () => {
       at('config.yaml'),
       `workers:\n  - name: iii-worker-manager\n    config: { host: 127.0.0.1, port: ${port} }\n`,
     )
+    // Without its engine named, a project can't give up its last worker.
     writeFileSync(
       at('worker-compose.yaml'),
-      `namespace: default\ncontainers:\n  ide:\n    worker: path://./ide\n    scripts:\n      run: ${run}\n`,
+      `namespace: default\nengine:\n  url: ${url}\ncontainers:\n  ide:\n    worker: path://./ide\n    scripts:\n      run: ${run}\n`,
     )
     // What Compose runs when the worker is added by its folder.
     mkdirSync(at('ide'))
@@ -191,7 +192,14 @@ describe.runIf(III_BIN && III_IDE_BIN)('the IDE, with a real Compose', () => {
   }, 90_000)
 
   it('adds the one that is not there', async () => {
-    await call('compose::remove', { workers: ['ide'] })
+    const { operation_id } = await call('compose::remove', { workers: ['ide'] })
+    await vi.waitFor(
+      async () =>
+        expect(
+          await call('compose::operation', { operation_id }),
+        ).toMatchObject({ status: 'succeeded' }),
+      { timeout: 30_000, interval: 300 },
+    )
     await vi.waitFor(async () => expect(await readIdeState()).toBe('absent'), {
       timeout: 30_000,
       interval: 300,
