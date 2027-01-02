@@ -945,7 +945,7 @@ checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
 
 [[package]]
 name = "ide"
-version = "0.13.25"
+version = "0.13.27"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -969,6 +969,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha1",
  "sha2",
  "shell-words",
  "tempfile",
@@ -980,6 +981,7 @@ dependencies = [
  "url",
  "uuid",
  "walkdir",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

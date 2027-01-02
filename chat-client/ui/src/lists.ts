@@ -40,6 +40,9 @@ export const isNew = (c: Conversation): boolean => !c.archived && (c.muted ? cal
 /** How often it calls the person: by name, or in a direct message at all. */
 export const calls = (c: Conversation): number => (c.muted && c.kind === 'direct' ? 0 : c.mentions)
 
+/** How many are unread, as its row counts them: of a muted one only what calls the person. */
+export const countOf = (c: Conversation): number => (c.archived ? 0 : c.muted ? calls(c) : c.unread)
+
 /** As people sort names: capitals and accents do not count, and 9 comes before 10. The iii app has no `Intl` for it. */
 const sorted = (title: string) =>
   title

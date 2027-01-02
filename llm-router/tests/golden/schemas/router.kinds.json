@@ -1,16 +1,78 @@
 {
-  "description": "List the kinds of text router::draft knows: those of the running workers, and those that only have saved settings (running: false). refused names the writing_kind declarations that don't count, and why. complete: false means that the engine didn't answer and the list may be old.",
+  "description": "List the kinds of text router::draft knows: those of the running workers, and those that only have saved settings (running: false). asks names every model that may get a text of a kind in scope, in order. Also names the model the person chose (model_chosen: true and chosen_model: null means that it can't be told now which), and the one that writes while none is chosen. refused names the writing_kind declarations that don't count, and why. complete: false means that the engine didn't answer and the list may be old.",
   "function_id": "router::kinds",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "scope": {
+        "description": "Where a text would be written, from general to specific, as in `router::draft`. Only `asks` of a kind follows it.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
     "title": "KindsRequest",
     "type": "object"
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "KindDefaults": {
+        "description": "What a kind's worker brings. The settings win over it.",
+        "properties": {
+          "instructions": {
+            "description": "Always sent. The person's own instructions win where they differ.",
+            "type": "string"
+          },
+          "max_chars": {
+            "description": "The longest text, in characters, while no setting names a length.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "template": {
+            "description": "Used while no setting names a template.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "instructions"
+        ],
+        "type": "object"
+      },
       "KindRow": {
         "properties": {
+          "asks": {
+            "description": "Every model that may get a text of this kind in `scope`, as `provider::model`, in the order they are asked: the next one only when one before it can't write. Empty when nothing can write now, `null` when that can't be told now.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "defaults": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/KindDefaults"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its worker says about it, `null` while that is stopped."
+          },
           "id": {
             "type": "string"
           },
@@ -59,6 +121,7 @@
           "max_chars": {
             "description": "The longest text, in characters. `router::title` never goes over 60.",
             "format": "uint",
+            "maximum": 100000.0,
             "minimum": 1.0,
             "type": [
               "integer",
@@ -135,16 +198,34 @@
       }
     },
     "properties": {
+      "automatic_model": {
+        "description": "The model that writes now while none is chosen, as `provider::model`. `null` when no provider can write.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "chosen_model": {
+        "description": "The model the person chose for all texts, as `provider::model`, also when they saved a shorter name: then the first provider that has it and can write now. `null` when none is chosen, or when that can't be told now: `model_chosen` says which.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "complete": {
         "description": "`false` when the engine didn't answer: these are the last ones it named, and one with `running: false` may well run.",
         "type": "boolean"
       },
       "kinds": {
-        "description": "Every kind a running worker brings or the settings name, by id.",
+        "description": "Every kind a running worker brings or the settings name, by id, and an everyday one whose `writing_kind` is refused.",
         "items": {
           "$ref": "#/definitions/KindRow"
         },
         "type": "array"
+      },
+      "model_chosen": {
+        "description": "Whether the person chose a model for all texts, also when it can't be told now which one. A worker that follows the choice asks nobody else then.",
+        "type": "boolean"
       },
       "refused": {
         "description": "The `writing_kind` declarations that don't count, and why.",
@@ -157,6 +238,7 @@
     "required": [
       "complete",
       "kinds",
+      "model_chosen",
       "refused"
     ],
     "title": "KindsResponse",

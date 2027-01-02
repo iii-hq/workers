@@ -20,6 +20,7 @@ use database::handlers::{
     insert_row::{self, InsertRowReq},
     list_databases::{self, ListDatabasesReq},
     prepare::{self, PrepareReq},
+    private,
     query::{self, QueryReq},
     rollback_transaction::{self, RollbackTxReq},
     run_statement::{self, RunReq},
@@ -176,6 +177,11 @@ async fn main() -> Result<()> {
         .map_err(anyhow::Error::msg)
         .context("building initial connection pools")?;
 
+    // The payloads of these hold a password. The configuration was read, so
+    // the traces are up.
+    iii_private_values::quiet_traces(&[private::CHECK_ID, private::ADD_ID]);
+    private::register(&iii, &state);
+
     let _evictor = handles.spawn_evictor();
     let _tx_watcher = transactions.spawn_timeout_watcher(log.clone(), Some(row_changes.clone()));
 
@@ -191,7 +197,7 @@ async fn main() -> Result<()> {
                         .map_err(iii_sdk::errors::Error::from)
                 }
             })
-            .description("Run a read-only SQL query and return the result rows."),
+            .description(query::DESCRIPTION),
         );
     }
     {
@@ -897,6 +903,7 @@ async fn main() -> Result<()> {
     // Injectable console UI (function-call renderer) — after the
     // database::* functions so the console can attribute the assets.
     database::ui::register(&iii);
+    let _native_ui = database::native_ui::register(&iii);
 
     tracing::info!("database worker registered 39 functions, waiting for invocations");
     wait_for_shutdown_signal().await?;

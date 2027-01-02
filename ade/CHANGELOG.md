@@ -35,6 +35,38 @@
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
+- **Chat rows show the project, the harness and more.** A chat's row is a card with its project and
+  status above the title and the harness that runs it beside it. After a handoff the earlier ones
+  stand greyed out behind it, from a session-manager that remembers them (`earlier_harnesses` of the
+  session); from an older one only the present harness shows. A bottom line opens when there is
+  something for it, such as sub-agents at work.
+  A chat without a project, or under its project's header, names its harness there instead, and its
+  model where iii runs every chat. So the status always stands over the title, which has a line of its
+  own.
+  Resting the pointer on a row shows the whole title, the folder, the model, the agent and what the
+  chat does. Files dropped on a row go to that chat's composer, a right-click opens its menu, and
+  pin and archive are one click away while the pointer is on it. "Failed" goes once the chat was
+  opened, as "Done" does. A row of one line has archive and the menu, which pins, unpins and discards
+  a draft there, so that a click on its middle always opens the chat; on touch a card's draft is
+  discarded from the menu too.
+  Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
+  list's view options goes back to one line per chat ("Compact"): the status stands beside
+  the title there, sign and word, as it does for an archived chat. A sub-agent's row has the sign alone. The words replace the dot glyph.
+- **A chat's row says in words what the chat does.** Where its age stood: "Working 3m",
+  "Waiting 1m", "Approval", "Input", "Limited", "Failed", or "Done" for a reply not read yet; at rest
+  the age stays. "Limited" is a used-up usage limit (`status_failure` of the session, from a
+  session-manager and harness that write it; "Failed" from older ones). Resting on the row says when
+  it resets, and the sub-agents above the composer and in the details say "limited" too. Approvals
+  and questions come from the harness's Needs-you index
+  (`harness::needs-you::list`), one read for the whole list. Colour is for status only, so a chat
+  that merely waits on an observer or a sub-agent is grey, not amber, and compacting is blue like
+  other work. The minutes count from a start the page heard: after a reload a running chat says
+  "Working" until its next turn.
+- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
+  the last one is read again as text arrives.
+- **An unsent draft keeps its files where they stand.** After a reload, in another chat and back, and
+  when you go on writing here what you began in the iii app. Before, they moved to the front, and
+  so did those of a queued message when you opened it to edit it.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -61,8 +93,6 @@
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
 - **Functions and Observers draw less, and their ages keep counting.** A call on the bus draws the row
   it belongs to, not the whole list, and "12s ago" or "in 4 min" moves on by itself.
-- **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
-  the last one is read again as text arrives.
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
   moved to a row above the words. The same after a reload and in a fork, and in the message box.
@@ -81,6 +111,19 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
+- **"Needs you" in the chat list,** in indigo and with T3 Code's icon, for a chat that waits for
+  something only you can do ("Wake the Mac"). It stands apart from "Working" and "Waiting", and an
+  approval or a question comes first. A sub-agent's shows on its main chat too. Needs a harness with
+  `harness::waiting::needs-person`.
+- **Chats have no description any more.** Conversation details no longer edits one, its recent ones
+  or "Let the agent keep it up to date", and the command palette shows and searches a chat's name
+  only. Names work as before, and a chat that has a description keeps it in the store, unread.
+  "Session descriptions" stays in Settings only on a harness that still writes them, to turn that
+  off.
+- **Chat names come from the harness.** The console no longer asks the chat's own model for a
+  heading. It shows the first words, marked as provisional (`title_by: "client"`), until the
+  harness names the chat with a small model. With an older harness a new chat is named after its
+  first turn.
 - **The console draws less.** It is built with the React Compiler, so most parts draw again only when
   something they show has changed.
 - Opening the console no longer installs `voice` in the background. Click the
@@ -108,6 +151,10 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
+  reads the whole chat and writes its name again. It keeps the name when that still fits, and says
+  so. While a name is being written, the first one of a new chat included, a light runs over it in
+  every open window. Needs a harness with `harness::regenerate-title`.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
@@ -187,6 +234,8 @@
   "unparseable url". The ADE's log no longer has the SDK's "iii connected" line, the debug lines of
   its telemetry connection or the trace lines of the WebSocket handshake, which repeat the address;
   the ADE's lines at the start name the engine.
+- **A chat let go right after it was dragged stays where it was dropped.** Without a last move of the
+  pointer it went back to its old place.
 - **What a page of the console observes goes to that page alone.** The functions a page registers
   for its own updates, such as the output of a terminal, a file watch or a chat, can no longer be
   observed by another worker, a script or an agent (`NOT_OBSERVABLE`). The page receives them as
@@ -234,6 +283,9 @@
   storage link is one too.
 - **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
   applied to it, so it looked like one that can be used.
+- **A double click on Send no longer stops the agent it has just started.** Stop takes Send's place
+  as soon as the message is out, and got the second click. For half a second after a click on Send it
+  now ignores the mouse; a key always stops.
 - **A jump far back in a long chat costs less.** Finding old text or following a link to an old
   message loads everything in between. Putting 1,000 turns together took 11 seconds of computing,
   and takes a tenth of one now.
@@ -246,6 +298,8 @@
 - **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **A chat that finishes while you are elsewhere no longer misses its mark.** With another change on
+  the way at the same moment the list overlooked it, and the chat looked as if its reply had been read.
 - **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
   after a save whose answer got lost, a message stayed in the session as an unsent draft and was
   back in the composer after a reload.
@@ -266,6 +320,8 @@
   chat picked before is still being read.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **No "1 more" that hides a single chat.** Under a project a fourth chat stood behind a line as tall as
+  itself. It shows now; from the fifth on it is "2 more".
 - The context pane names a sub-agent once when its title is its display name.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
@@ -310,6 +366,8 @@
   opens like any other, among the best 100 matches (30 before). Conversations archived with
   `session::archive` and side chats stay out, as before. A search also no longer starts over with
   every token another chat streams.
+- **A reload opens the chat again that was open.** The chat pane came up with an empty new chat
+  instead.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted
@@ -325,6 +383,9 @@
   apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
   wrong order until a reload, because the chat listed them as their events arrived. It now follows
   the stored order.
+- **A click in the chat list opens the chat you aimed at.** Sorted by activity, a row could move away
+  just before the click, which then opened its neighbor. The order now waits while the pointer moves in
+  the list or the keyboard walks through it.
 - **A direct call's card shows its description again.** An `agent_call` model sometimes calls
   the target by its own name with the wrapper's arguments (`coder::read-file` with
   `{description, payload}`); transcripts written before the harness recorded such a call as

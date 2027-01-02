@@ -99,7 +99,7 @@ impl Data {
             "session::ensure" => {
                 Ok(json!({"created":false,"meta":{"session_id":session,"metadata":{}}}))
             }
-            "session::set-meta" | "session::set-status" => Ok(json!({})),
+            "session::patch-meta" | "session::set-status" => Ok(json!({})),
             "session::messages" => {
                 Ok(json!({"messages":self.messages.get(session).cloned().unwrap_or_default()}))
             }
@@ -887,6 +887,7 @@ async fn recall_delivery_real_send_invoked_and_notification_ignore_claims() {
                     request(session, "Ledgerly PostgreSQL", None),
                     "caller",
                     false,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -930,6 +931,7 @@ async fn recall_delivery_real_send_invoked_and_notification_ignore_claims() {
             .deps
             .hooks
             .run_pre_generate(
+                &stack.deps,
                 &record,
                 0,
                 None,
@@ -1012,7 +1014,8 @@ async fn recall_delivery_explicit_continuation_uses_active_path_same_channel_onl
             &stack.deps,
             request("continuation", "Continue.", Some(&prior)),
             "caller",
-            false
+            false,
+            None
         )
         .await
         .is_err()
@@ -1336,6 +1339,7 @@ async fn recall_delivery_child_lineage_stays_agent_and_legacy_has_no_authority()
             message: &AgentMessage::user_text("Ledgerly PostgreSQL"),
             entry_id: Some("child-entry"),
             origin: Some(&json!({"kind":"direct"})),
+            sender: None,
             lineage: &lineage,
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -1476,6 +1480,11 @@ async fn recall_edit_guard_denies_agents_before_rpc_and_preserves_operator_edit(
     crate::functions::send::handle(&stack.deps, request(victim, "Original direct query", None))
         .await
         .unwrap();
+    // The send names the conversation in the background; the calls counted
+    // below are the guard's alone.
+    while stack.deps.titling.contains(victim) {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     let rows = crate::state::list_queued(&stack.deps.iii, victim, 1000)
         .await
         .unwrap();

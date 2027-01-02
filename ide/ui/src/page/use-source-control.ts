@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { changeSummary, entryPaths } from './commit-tree'
 import { type GitComparisonEntry, type GitState, gitUncommittedFrom, isConflicted } from './git'
 import { gitCommitChanges, gitDiscard, gitIgnore, gitLocalPatch, gitStage, gitStashPush } from './git-actions'
+import { inTurn } from './in-turn'
 import { gitPush } from './push'
 
 export type SourceControlPhase = 'idle' | 'loading' | 'ready' | 'not-a-repo' | 'error'
@@ -107,7 +108,7 @@ export function useSourceControl(
   refreshEpoch: number,
   active: boolean,
   onChanged: () => void,
-  page: { git: GitState | null; refresh: (options?: { quiet: boolean }) => Promise<unknown> },
+  page: { git: GitState | null; refresh: (options?: { quiet?: boolean; now?: boolean }) => Promise<unknown> },
 ): SourceControlState {
   const [phase, setPhase] = useState<SourceControlPhase>('idle')
   const [branch, setBranch] = useState<string | null>(null)
@@ -122,20 +123,48 @@ export function useSourceControl(
   const [note, setNote] = useState<SourceControlState['note']>(null)
   const seqRef = useRef(0)
   const [refreshing, setRefreshing] = useState(false)
+  // The last derive when Refresh was pressed: a later one answers it.
+  const refreshedAfterRef = useRef(0)
+  /** Refresh was pressed, and its derive has not started. */
+  const derivesNowRef = useRef(false)
   const { git: pageGit, refresh: refreshPage } = page
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the epoch is a reload trigger
+  // One derive at a time: an agent's changes come faster than a big
+  // repository's are read, and one they overtook is still worth showing.
+  const pageGitRef = useRef(pageGit)
+  pageGitRef.current = pageGit
+  const derive = useMemo(
+    () =>
+      inTurn(async () => {
+        const from = pageGitRef.current
+        return from === null || root === null ? null : { from, state: await gitUncommittedFrom(host, root, from) }
+      }),
+    [host, root],
+  )
+  // Not one of before: the page clears its status on a root switch, and a
+  // derive of the last root's must not land on the new root.
+  const wantedRef = useRef(0)
+  const isWanted = active && root !== null && pageGit !== null
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another folder, or a view that closed, ends what was asked
   useEffect(() => {
-    // Every run supersedes the read in flight, even one that reads nothing:
-    // the page clears its status on a root switch, and a derive of the last
-    // root's status must not land on the new root.
+    wantedRef.current += 1
+  }, [derive, isWanted])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the epoch and the page's status are reload triggers
+  useEffect(() => {
     const seq = ++seqRef.current
-    if (!active || root === null || pageGit === null) return
+    if (!isWanted) return
+    const wanted = wantedRef.current
     setPhase((current) => (current === 'ready' ? current : 'loading'))
-    void gitUncommittedFrom(host, root, pageGit)
-      .then((state) => {
-        if (seqRef.current !== seq) return
-        setRefreshing(false)
+    const now = derivesNowRef.current
+    derivesNowRef.current = false
+    void derive({ now })
+      .then((derived) => {
+        if (wantedRef.current !== wanted || derived === null) return
+        const { from, state } = derived
+        if (seq > refreshedAfterRef.current) setRefreshing(false)
+        // A failure that a newer read follows is not worth the list it would replace.
+        if (state.kind === 'error' && seqRef.current !== seq) return
         if (state.kind === 'not-a-repo') {
           setBranch(null)
           setPhase('not-a-repo')
@@ -149,7 +178,7 @@ export function useSourceControl(
           setError(state.message)
           return
         }
-        if (pageGit.kind === 'ready') setBranch(pageGit.status.branch)
+        if (from.kind === 'ready') setBranch(from.status.branch)
         // An unchanged derive keeps every identity, so a refresh that moved
         // nothing renders nothing: thousands of rows would redraw otherwise.
         setAll((current) => (sameEntries(current, state.changes) ? current : state.changes))
@@ -161,12 +190,13 @@ export function useSourceControl(
         setPhase('ready')
       })
       .catch((err: unknown) => {
+        if (wantedRef.current !== wanted) return
+        if (seq > refreshedAfterRef.current) setRefreshing(false)
         if (seqRef.current !== seq) return
-        setRefreshing(false)
         setPhase('error')
         setError(errorMessage(err))
       })
-  }, [host, root, pageGit, refreshEpoch, active])
+  }, [derive, pageGit, refreshEpoch, isWanted])
 
   // Opening the view reads the page's status again: git's own writes (an
   // add or a commit made in a terminal) touch only .git, which the
@@ -218,10 +248,12 @@ export function useSourceControl(
   }, [])
 
   const reload = useCallback(() => {
+    refreshedAfterRef.current = seqRef.current
+    derivesNowRef.current = true
     setRefreshing(true)
     // The refresh bumps the epoch, so the view derives again even when the
     // page's status comes back unchanged.
-    void refreshPage()
+    void refreshPage({ now: true })
   }, [refreshPage])
 
   const perform = useCallback(

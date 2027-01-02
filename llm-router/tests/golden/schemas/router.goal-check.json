@@ -1,0 +1,125 @@
+{
+  "description": "Check with a small model whether the end of an agent's turn shows that a goal is met. Answers met, true, false or null when the text doesn't tell, and a reason of one sentence: what shows it, or what is still missing. Only met: true means met. asks: true means that the agent waits for the person's answer. The model judges the text alone and looks at nothing else. Stores nothing. The error codes are those of router::title. Can take up to 100 seconds.",
+  "function_id": "router::goal-check",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "goal": {
+        "description": "What has to be reached, as the person wrote it. A long one is shortened, never refused.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "scope": {
+        "description": "Where the chat belongs, from general to specific, such as `[\"project:prj_1\", \"repo:owner/name\"]`. The person can have chosen a model for each.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "text": {
+        "description": "What the agent wrote in its last turn. Of more than 8,000 characters only the end is read, and the model is told so: a caller that cuts it itself has to leave more than that, or it looks whole.",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "goal",
+      "text"
+    ],
+    "title": "GoalCheckRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Usage": {
+        "description": "What the router reported for a call, in its own field names, added up over every answer that was read, the unusable ones included.",
+        "properties": {
+          "cache_read": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cache_write": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cost_usd": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "input": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "output": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "properties": {
+      "asks": {
+        "description": "Whether the agent waits for an answer or a decision of the person. Another turn without it would answer in their place.",
+        "type": "boolean"
+      },
+      "met": {
+        "description": "Whether the text shows that the goal is met. `null` when the model can't tell from the text.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "model": {
+        "description": "The model that checked, as `provider::model`.",
+        "type": "string"
+      },
+      "reason": {
+        "description": "One line of at most 200 characters, never empty: what shows that the goal is met, what is still missing, or what the text doesn't show.",
+        "type": "string"
+      },
+      "usage": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Usage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Left out when the router reported nothing."
+      }
+    },
+    "required": [
+      "asks",
+      "model",
+      "reason"
+    ],
+    "title": "GoalCheckResponse",
+    "type": "object"
+  }
+}

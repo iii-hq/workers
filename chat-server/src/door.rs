@@ -147,6 +147,7 @@ impl Door {
                 avatar_url: None,
                 active: true,
                 admin: true,
+                joined_at: None,
             });
         }
         let active: Vec<&str> = team

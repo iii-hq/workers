@@ -28,6 +28,7 @@ use crate::clients::router::generation_capture::{AppendSource, CaptureMode, capt
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::filesystem_scope::is_scoped_function;
+use crate::private_form::{Reader, clean_outcome, for_the_log};
 use crate::types::content::ContentBlock;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
 
@@ -157,6 +158,29 @@ pub enum PostCallOutcome {
     },
 }
 
+/// What the `pre_call` chain decided about a call with `arguments`; no chain ran
+/// without an `outcome`.
+fn pre_call_outcome(outcome: Option<HookChainOutcome>, arguments: &Value) -> PreCallOutcome {
+    let outcome = outcome.unwrap_or_default();
+    let left = outcome.arguments.unwrap_or_else(|| arguments.clone());
+    match outcome.decision {
+        ChainDecision::Deny => PreCallOutcome::Deny(
+            outcome
+                .reason
+                .unwrap_or_else(|| "denied by hook".to_string()),
+        ),
+        ChainDecision::Hold => PreCallOutcome::Hold {
+            held_by: outcome.held_by.unwrap_or_default(),
+            arguments: left,
+            annotations: outcome.annotations,
+        },
+        ChainDecision::Continue => PreCallOutcome::Continue {
+            arguments: left,
+            annotations: outcome.annotations,
+        },
+    }
+}
+
 /// The `call` of a `pre_call` input: `description` only when the model gave one.
 fn with_description(mut call: Value, description: Option<&str>) -> Value {
     if let Some(description) = description {
@@ -254,9 +278,15 @@ impl HookRegistry {
     /// caller. Calling its own function through the engine sent the whole
     /// input (on pre_generate: the prompt, every message and every tool
     /// schema) out and back once more per point per step.
-    async fn call_point(&self, point: HookPoint, input: Value) -> Option<HookChainOutcome> {
+    async fn call_point(
+        &self,
+        point: HookPoint,
+        input: Value,
+        deps: &Deps,
+        reader: Reader<'_>,
+    ) -> Option<HookChainOutcome> {
         let observers = self.iii.observers(point.function_id());
-        self.call_point_with(point, input, observers, None, None)
+        self.call_point_with(point, input, observers, None, deps, reader)
             .await
     }
 
@@ -265,13 +295,17 @@ impl HookRegistry {
     /// transcript the step already loaded and the Memory ownership its turn
     /// already proved, and for its post_turn call, whose `deps` say what an
     /// agent's validator may do.
+    ///
+    /// Everything a hook says passes here on its way to `reader`, and no
+    /// private value passes with it.
     async fn call_point_with(
         &self,
         point: HookPoint,
         input: Value,
         observers: Vec<Observer>,
         trusted_entries: Option<&[LoadedEntry]>,
-        deps: Option<&Deps>,
+        deps: &Deps,
+        reader: Reader<'_>,
     ) -> Option<HookChainOutcome> {
         let function_id = point.function_id();
         if observers.is_empty() {
@@ -289,18 +323,28 @@ impl HookRegistry {
         // observers' calls in the turn's waterfall.
         let trusted = trusted_entries.map(|entries| (entries, &self.memory_owner));
         let chain = iii_helpers::observability::run_in_span(function_id, None, || {
-            deliver_outcome(self.iii.clone(), point, call, observers, trusted, deps)
+            let judges = (point == HookPoint::PostTurn).then_some(deps);
+            deliver_outcome(self.iii.clone(), point, call, observers, trusted, judges)
         });
         match tokio::time::timeout(Duration::from_millis(CHAIN_TIMEOUT_MS), chain).await {
-            Ok(outcome) => Some(outcome),
+            Ok(outcome) => Some(clean_outcome(deps, reader, outcome).await),
             Err(_) => chain_timed_out(point),
         }
     }
 
     /// `pre_turn`: veto only. `Err(reason)` ends the turn.
-    pub async fn run_pre_turn(&self, record: &TurnRecord, step: u64) -> Result<(), String> {
+    pub async fn run_pre_turn(
+        &self,
+        deps: &Deps,
+        record: &TurnRecord,
+        step: u64,
+    ) -> Result<(), String> {
         let input = self.envelope(HookPoint::PreTurn, record, step);
-        match self.call_point(HookPoint::PreTurn, input).await {
+        let agent = Reader::agent(&record.session_id);
+        match self
+            .call_point(HookPoint::PreTurn, input, deps, agent)
+            .await
+        {
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
                 .reason
                 .unwrap_or_else(|| "denied by hook".to_string())),
@@ -315,6 +359,7 @@ impl HookRegistry {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn run_pre_generate(
         &self,
+        deps: &Deps,
         record: &TurnRecord,
         step: u64,
         base_system_prompt: Option<String>,
@@ -348,7 +393,8 @@ impl HookRegistry {
                 input,
                 observers,
                 Some(entries),
-                None,
+                deps,
+                Reader::agent(&record.session_id),
             )
             .await
         {
@@ -373,10 +419,19 @@ impl HookRegistry {
     }
 
     /// `post_generate`: observe only (usage accounting, safety logging).
-    pub async fn run_post_generate(&self, record: &TurnRecord, step: u64, message: Value) {
+    pub async fn run_post_generate(
+        &self,
+        deps: &Deps,
+        record: &TurnRecord,
+        step: u64,
+        message: Value,
+    ) {
         let mut input = self.envelope(HookPoint::PostGenerate, record, step);
         input["generated"] = serde_json::json!({ "message": message });
-        let _ = self.call_point(HookPoint::PostGenerate, input).await;
+        let agent = Reader::agent(&record.session_id);
+        let _ = self
+            .call_point(HookPoint::PostGenerate, input, deps, agent)
+            .await;
     }
 
     /// `pre_call`: deny / hold / rewrite arguments. Only observers whose
@@ -390,6 +445,7 @@ impl HookRegistry {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn pre_call_chain(
         &self,
+        deps: &Deps,
         record: &TurnRecord,
         step: u64,
         call_id: &str,
@@ -420,29 +476,48 @@ impl HookRegistry {
         if let Some(holder) = resume_after {
             input[RESUME_AFTER] = Value::String(holder.to_string());
         }
-        let chain = self.call_point_with(HookPoint::PreCall, input, observers, None, None);
-        let Some(outcome) = chain.await else {
-            return PreCallOutcome::Continue {
-                arguments: arguments.clone(),
-                annotations: Map::new(),
-            };
-        };
-        match outcome.decision {
-            ChainDecision::Deny => PreCallOutcome::Deny(
-                outcome
-                    .reason
-                    .unwrap_or_else(|| "denied by hook".to_string()),
-            ),
-            ChainDecision::Hold => PreCallOutcome::Hold {
-                held_by: outcome.held_by.unwrap_or_default(),
-                arguments: outcome.arguments.unwrap_or_else(|| arguments.clone()),
-                annotations: outcome.annotations,
-            },
-            ChainDecision::Continue => PreCallOutcome::Continue {
-                arguments: outcome.arguments.unwrap_or_else(|| arguments.clone()),
-                annotations: outcome.annotations,
-            },
+        let agent = Reader::agent(&record.session_id);
+        let chain = self.call_point_with(HookPoint::PreCall, input, observers, None, deps, agent);
+        pre_call_outcome(chain.await, arguments)
+    }
+
+    /// The `pre_call` hooks but the approval gate's own, for a call that no turn
+    /// holds ([`crate::functions::outside`]): there the gate would keep a card
+    /// that nothing settles, so its caller asks `approval::evaluate` instead.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_pre_call_beside_gate(
+        &self,
+        deps: &Deps,
+        reader: Reader<'_>,
+        record: &TurnRecord,
+        call_id: &str,
+        function_id: &str,
+        namespace: &str,
+        arguments: &Value,
+    ) -> PreCallOutcome {
+        let point = HookPoint::PreCall;
+        let mut input = self.call_hook_input(
+            point,
+            record,
+            record.step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+        );
+        if (record.options.functions.as_ref()).is_some_and(FunctionPolicy::asks) {
+            input["limited"] = Value::Bool(true);
         }
+        let observers = self.beside_gate(point);
+        let chain = self.call_point_with(point, input, observers, None, deps, reader);
+        pre_call_outcome(chain.await, arguments)
+    }
+
+    /// The observers of `point` that are not the approval gate's.
+    fn beside_gate(&self, point: HookPoint) -> Vec<Observer> {
+        let mut observers = self.iii.observers(point.function_id());
+        observers.retain(|observer| !super::gate::held_by_gate(observer.target()));
+        observers
     }
 
     /// `post_call`: rewrite result content / details / is_error (redaction,
@@ -451,6 +526,67 @@ impl HookRegistry {
     #[allow(clippy::too_many_arguments)]
     pub async fn run_post_call(
         &self,
+        deps: &Deps,
+        record: &TurnRecord,
+        step: u64,
+        call_id: &str,
+        function_id: &str,
+        namespace: &str,
+        arguments: &Value,
+        result: crate::call::ResultData,
+    ) -> PostCallOutcome {
+        let observers = self.iii.observers(HookPoint::PostCall.function_id());
+        self.post_call_over(
+            deps,
+            Reader::agent(&record.session_id),
+            observers,
+            record,
+            step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+            result,
+        )
+        .await
+    }
+
+    /// [`Self::run_post_call`] without the approval gate's own watch, which would
+    /// hold the result of a call that no turn holds
+    /// ([`Self::run_pre_call_beside_gate`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_post_call_beside_gate(
+        &self,
+        deps: &Deps,
+        reader: Reader<'_>,
+        record: &TurnRecord,
+        call_id: &str,
+        function_id: &str,
+        namespace: &str,
+        arguments: &Value,
+        result: crate::call::ResultData,
+    ) -> PostCallOutcome {
+        self.post_call_over(
+            deps,
+            reader,
+            self.beside_gate(HookPoint::PostCall),
+            record,
+            record.step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+            result,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn post_call_over(
+        &self,
+        deps: &Deps,
+        reader: Reader<'_>,
+        observers: Vec<Observer>,
         record: &TurnRecord,
         step: u64,
         call_id: &str,
@@ -475,7 +611,8 @@ impl HookRegistry {
             "is_error": result.is_error,
             "details": result.details,
         });
-        let Some(outcome) = self.call_point(HookPoint::PostCall, input).await else {
+        let chain = self.call_point_with(HookPoint::PostCall, input, observers, None, deps, reader);
+        let Some(outcome) = chain.await else {
             return PostCallOutcome::Result {
                 result,
                 annotations: Map::new(),
@@ -527,7 +664,9 @@ impl HookRegistry {
         let mut input = self.envelope(HookPoint::PostTurn, record, step);
         input["result"] = result.clone();
         let observers = self.iii.observers(HookPoint::PostTurn.function_id());
-        let outcome = self.call_point_with(HookPoint::PostTurn, input, observers, None, Some(deps));
+        let agent = Reader::agent(&record.session_id);
+        let outcome =
+            self.call_point_with(HookPoint::PostTurn, input, observers, None, deps, agent);
         match outcome.await {
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(PostTurnDeny {
                 reason: outcome
@@ -1407,11 +1546,12 @@ fn copy_path(src: &Value, dst: &mut Value, segments: &[&str]) {
 }
 
 fn on_error(binding: &HookBinding, message: String) -> HookOutcome {
+    let said = for_the_log(&message);
     if binding.fail_closed {
-        tracing::warn!(target = %binding.target, %message, "hook failed closed (deny)");
+        tracing::warn!(target = %binding.target, message = %said, "hook failed closed (deny)");
         HookOutcome::Deny(message)
     } else {
-        tracing::warn!(target = %binding.target, %message, "hook failed open (skip)");
+        tracing::warn!(target = %binding.target, message = %said, "hook failed open (skip)");
         HookOutcome::Continue(HookMutations::default())
     }
 }
@@ -1526,8 +1666,8 @@ fn chain_slice(
 
 /// Whether a pre/post_call observer's `functions` globs match the called
 /// function in `namespace` (no `functions` filter → all calls), under either
-/// id of a sandbox operation. A `<namespace>/<glob>` entry holds only in that
-/// namespace; a bare glob holds in every one.
+/// id of a sandbox operation or of a renamed function. A `<namespace>/<glob>`
+/// entry holds only in that namespace; a bare glob holds in every one.
 pub(super) fn functions_match(binding: &HookBinding, namespace: &str, function_id: &str) -> bool {
     let Some(globs) = binding
         .functions
@@ -1577,7 +1717,7 @@ pub(super) fn functions_match(binding: &HookBinding, namespace: &str, function_i
     }
     let ids = Some(ids.as_slice());
     if globs_match(ids, function_id)
-        || crate::policy::sandbox_op_aliases(function_id)
+        || crate::policy::other_ids(function_id)
             .iter()
             .any(|alias| globs_match(ids, alias))
     {
@@ -1975,6 +2115,26 @@ mod tests {
         };
         assert!(functions_match(&on_adapter, "default", "sandbox::fs::read"));
         assert!(!functions_match(&on_adapter, "default", "sandbox::exec"));
+    }
+
+    // `home::apply` is `cockpit::dashboard::apply` now, and answers under both.
+    #[test]
+    fn functions_filter_covers_both_names_of_a_renamed_function() {
+        for (guarded, called) in [
+            ("home::*", "cockpit::dashboard::apply"),
+            ("cockpit::dashboard::apply", "home::apply"),
+            ("laptop::home::apply", "cockpit::dashboard::apply"),
+        ] {
+            let guard = HookBinding {
+                functions: Some(vec![guarded.into()]),
+                ..binding("gate", 0)
+            };
+            assert!(functions_match(&guard, "laptop", called), "{guarded}");
+            assert!(
+                !functions_match(&guard, "laptop", "harness::send"),
+                "{guarded}"
+            );
+        }
     }
 
     #[test]

@@ -14,7 +14,7 @@ use iii_sdk::{
     CallAction, CallRequest, Capture, Error, IIIClient, ObserveRejection, Observer, ObserverHandle,
     ObserverOptions, ObserverState, RegisterFunction, Source, Target,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use iii_node_core::engine::{
     CallResult, Engine, GuestCapture, GuestFunctionOptions, GuestObserveInput, GuestObserver,
@@ -235,6 +235,11 @@ fn sdk_observe(guest: GuestObserveInput) -> Result<(Source, Target, ObserverOpti
     if guest.source.deliver.is_some() {
         return Err(REMOVED_DELIVER.to_string());
     }
+    let kept = crate::agent_dispatch::observer_filter(&guest.source.function_id);
+    let filters = match (guest.source.filters.map(Value::Object), kept) {
+        (Some(own), Some(kept)) => Some(json!({ "$and": [own, kept] })),
+        (own, kept) => own.or(kept),
+    };
     let mut source = Source::function(guest.source.function_id);
     if let Some(namespace) = guest.source.namespace {
         source = source.namespace(namespace);
@@ -242,8 +247,8 @@ fn sdk_observe(guest: GuestObserveInput) -> Result<(Source, Target, ObserverOpti
     if let Some(args) = guest.source.args {
         source = source.args(Value::Object(args));
     }
-    if let Some(filters) = guest.source.filters {
-        source = source.filters(Value::Object(filters));
+    if let Some(filters) = filters {
+        source = source.filters(filters);
     }
     if let Some(capture) = guest.source.capture {
         source = source.capture(capture.into_iter().map(|field| match field {
@@ -293,14 +298,16 @@ impl Engine for IIIEngine {
         Box::pin(async move {
             crate::agent_dispatch::validate_guest_call(&iii, &fn_id, &payload, timeout_ms).await?;
             let action = action.map(|raw| parse_call_action(&raw)).transpose()?;
-            iii.call(CallRequest {
-                function_id: fn_id,
-                payload,
-                action,
-                timeout_ms: Some(timeout_ms),
-            })
-            .await
-            .map_err(|e| e.to_string())
+            let answer = iii
+                .call(CallRequest {
+                    function_id: fn_id.clone(),
+                    payload,
+                    action,
+                    timeout_ms: Some(timeout_ms),
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(crate::agent_dispatch::without_person_only(&fn_id, answer))
         })
     }
 
@@ -328,7 +335,11 @@ impl Engine for IIIEngine {
             if let Some(action) = action {
                 request = request.action(action);
             }
-            iii.call(request).await.map_err(|e| e.to_string())
+            let answer = iii.call(request).await.map_err(|e| e.to_string())?;
+            Ok(crate::agent_dispatch::without_person_only(
+                observer.target(),
+                answer,
+            ))
         })
     }
 
@@ -556,6 +567,39 @@ mod tests {
             sdk_observe(guest(json!({ "function_id": "a::b", "capture": [] }))).unwrap()
         });
         assert_eq!(source, Source::function("a::b").capture([]));
+    }
+
+    /// Prevents: a message that waits for the person's answer delivered to a
+    /// target of a guest's before they give it.
+    #[test]
+    fn a_guest_observer_of_messages_gets_none_only_the_person_sees() {
+        let kept = json!({ "input.origin.person_only": { "$ne": true } });
+        let of = |source: Value| sdk_observe(guest(source)).unwrap().0;
+        let added = "session::on-message-added";
+        assert_eq!(
+            of(json!({ "function_id": added })),
+            Source::function(added).filters(kept.clone())
+        );
+        // Beside the guest's own, which can't take it back.
+        let own = json!({ "input.origin.person_only": { "$eq": true } });
+        assert_eq!(
+            of(json!({ "function_id": added, "filters": own })),
+            Source::function(added).filters(json!({ "$and": [own, kept] }))
+        );
+        let other = "session::on-status-changed";
+        assert_eq!(of(json!({ "function_id": other })), Source::function(other));
+    }
+
+    /// The engine hands an observer what a read answers, entries and all.
+    #[tokio::test]
+    async fn a_guest_observes_no_read_of_a_conversations_entries() {
+        for read in ["session::messages-tail", "session::get-message"] {
+            let observed = engine().observe(json!({
+                "source": { "function_id": read }, "target": "app::react",
+            }));
+            let error = observed.await.unwrap_err();
+            assert!(error.contains(read), "{error}");
+        }
     }
 
     /// A filter the SDK cannot parse is refused before anything is sent,

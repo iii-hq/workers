@@ -55,6 +55,9 @@ pub async fn handle(
     let (d, id) = (deps.clone(), event.session_id.clone());
     tokio::spawn(async move { crate::child_report::child_gone(&d, &id).await });
 
+    // First: whatever else fails, what a person typed here is erased.
+    crate::private_form::forget(deps, &event.session_id).await;
+
     let cfg = deps.cfg().await;
     crate::filesystem_grants::purge(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     crate::budget::purge(deps, &event.session_id, cfg.session_timeout_ms).await?;
@@ -74,8 +77,12 @@ pub async fn handle(
     crate::usage_report::delete(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     crate::file_ledger::forget(deps, &event.session_id, cfg.session_timeout_ms).await?;
     deps.context_items.forget(&event.session_id);
+    deps.context_widgets.forget(&event.session_id);
     crate::hooks::recall::purge(deps, &event.session_id).await;
     crate::background::forget(deps, &event.session_id).await;
+    // Before the locks below: a message on its way holds its own lock and
+    // waits for the chat's.
+    crate::tell::held::forget(deps, &event.session_id).await?;
     // Last, so a failed purge above keeps the record for the handler's retry.
     // Under the step guards, as delete-session-tree's erase: a running step
     // writes back the record it holds when it ends, so delete after that write

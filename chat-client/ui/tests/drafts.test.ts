@@ -9,7 +9,8 @@ vi.mock('../src/transfer', () => ({
 
 const settle = () => new Promise((done) => setTimeout(done))
 const info = (id: string) => ({ id, name: `${id}.pdf`, mime: 'application/pdf', size: 3 })
-const model = { send: vi.fn(), stoppedTyping: vi.fn() }
+const model = { send: vi.fn(), stoppedTyping: vi.fn(), call: vi.fn(async (_: string, __?: unknown) => ({})) }
+const dropped = () => model.call.mock.calls.filter(([name]) => name === 'file::drop').map(([, payload]) => payload)
 
 async function load() {
   vi.resetModules()
@@ -23,6 +24,7 @@ async function load() {
 beforeEach(() => {
   files.length = 0
   model.send.mockClear()
+  model.call.mockClear()
   const store = new Map<string, string>()
   vi.stubGlobal('sessionStorage', {
     getItem: (k: string) => store.get(k) ?? null,
@@ -82,16 +84,66 @@ describe('a draft', () => {
     files[2].finish(info('late'))
     expect(await late).toBe(false)
     expect(getDraft('c')).toMatchObject({ text: `${text} and more`, files: [] })
+    expect(dropped()).toEqual([{ id: 'late' }])
   })
 
-  it('stops the upload of a file that is taken out', async () => {
-    const { add, getDraft, setDraft } = await load()
+  it('stops the upload of a file that is taken out, and the worker keeps none that came all the same', async () => {
+    const { add, getDraft, takeOut } = await load()
     add('a.pdf')
-    setDraft('c', (d) => ({ ...d, files: [] }))
+    takeOut(model as never, 'c', getDraft('c').files[0].key)
     expect(files[0].stop.aborted).toBe(true)
+    expect(dropped()).toEqual([])
     files[0].finish(info('a'))
     await settle()
     expect(getDraft('c').files).toEqual([])
+    expect(dropped()).toEqual([{ id: 'a' }])
+  })
+
+  it('lets the worker drop a file that is taken out, one of Storage too, and none that was sent', async () => {
+    const { add, addAdded, getDraft, sendDraft, setDraft, takeOut } = await load()
+    add('a.pdf')
+    files[0].finish(info('a'))
+    await settle()
+    addAdded('c', info('plan') as never)
+    setDraft('c', (d) => ({ ...d, sending: true }))
+    model.call.mockRejectedValueOnce(new Error('no such function'))
+    takeOut(model as never, 'c', 'added-plan')
+    await settle()
+    expect(dropped()).toEqual([{ id: 'plan' }])
+    expect(getDraft('c')).toMatchObject({ files: [{ name: 'a.pdf' }], sending: false })
+    sendDraft(model as never, 'c', 'c', undefined)
+    await settle()
+    expect(model.send).toHaveBeenCalledOnce()
+    expect(dropped()).toHaveLength(1)
+  })
+
+  it('takes what was said at the caret, and never into a message that is open for change', async () => {
+    const { getDraft, putWords, setDraft } = await load()
+    setDraft('c', (d) => ({ ...d, text: 'Hello bye' }))
+    expect(putWords('c', 'from me', 5)).toBe('Hello from me'.length)
+    expect(getDraft('c').text).toBe('Hello from me bye')
+    const editing = { message: { id: 'm', said: 'Friday at noon' } as never, text: 'Friday at noon' }
+    setDraft('c', (d) => ({ ...d, editing }))
+    putWords('c', 'at nine', Infinity)
+    expect(getDraft('c')).toMatchObject({ text: 'Hello from me bye at nine', editing })
+  })
+
+  it('stays while a voice message goes, which goes to the conversation, too, when that was wanted', async () => {
+    const { getDraft, sendVoice, setDraft } = await load()
+    const voice = { file: 'f', seconds: 1, peaks: [], words: '' }
+    setDraft('r', (d) => ({ ...d, text: 'later', also: true }))
+    sendVoice(model as never, 'r', 'c', 'r', voice)
+    expect(model.send).toHaveBeenLastCalledWith({
+      conversation: 'c',
+      thread: 'r',
+      also: true,
+      text: '',
+      files: [],
+      voice,
+    })
+    expect(getDraft('r')).toMatchObject({ text: 'later', also: false })
+    sendVoice(model as never, 'r', 'c', 'r', voice)
+    expect(model.send).toHaveBeenLastCalledWith(expect.objectContaining({ also: false }))
   })
 
   it('comes back after a reload, and says which file has to be attached again', async () => {
@@ -302,5 +354,77 @@ describe('a draft on two machines', () => {
     forgetDrafts()
     await vi.advanceTimersByTimeAsync(PAUSE)
     expect([text(), saved.length]).toEqual(['', 2])
+  })
+})
+
+describe('a question and cards in a draft', () => {
+  const ask = { question: 'When?', options: ['Thu ', 'Fri'], several: false, count: false }
+  const thing = { kind: 'ticket', id: 'WEB-31' } as never
+
+  it('go with the words, and the next message begins without them', async () => {
+    const { getDraft, hasDraft, sendDraft, setDraft } = await load()
+    setDraft('c', (d) => ({ ...d, ask, things: [thing], also: true }))
+    expect(hasDraft('c')).toBe(true)
+    expect(sendDraft(model as never, 'c', 'c', 'r')).toBe(true)
+    expect(model.send).toHaveBeenCalledWith({
+      conversation: 'c',
+      thread: 'r',
+      also: true,
+      text: '',
+      files: [],
+      ask: { ...ask, options: ['Thu', 'Fri'] },
+      things: [thing],
+    })
+    expect(getDraft('c')).toMatchObject({ ask: null, askOf: null, things: [], also: false })
+    expect(hasDraft('c')).toBe(false)
+  })
+
+  it('do not go while the question lacks something', async () => {
+    const { getDraft, sendDraft, setDraft } = await load()
+    setDraft('c', (d) => ({ ...d, text: 'Look', ask: { ...ask, options: ['Thu', ''] } }))
+    expect(sendDraft(model as never, 'c', 'c', undefined)).toBe(false)
+    expect(model.send).not.toHaveBeenCalled()
+    expect(getDraft('c').text).toBe('Look')
+  })
+
+  it('wait for the person when the question can not be asked any more once the files are there', async () => {
+    const { add, getDraft, sendDraft, setDraft } = await load()
+    setDraft('c', (d) => ({ ...d, text: 'Look', ask }))
+    add('a.pdf')
+    expect(sendDraft(model as never, 'c', 'c', undefined)).toBe(true)
+    setDraft('c', (d) => ({ ...d, ask: { ...ask, options: ['Thu', ''] } }))
+    files[0].finish(info('a'))
+    await settle()
+    expect(model.send).not.toHaveBeenCalled()
+    expect(getDraft('c')).toMatchObject({ sending: false, text: 'Look', files: [{ name: 'a.pdf' }] })
+  })
+
+  it('are there after a reload, and what is no question is not', async () => {
+    const before = await load()
+    before.setDraft('c', (d) => ({ ...d, ask, askOf: { text: 'Thu or Fri?', left: '' }, things: [thing] }))
+    before.setDraft('d', (d) => ({ ...d, text: 'x', ask: { question: 3 } as never, things: [{}] as never }))
+    const { getDraft } = await load()
+    expect(getDraft('c')).toMatchObject({ ask, askOf: { text: 'Thu or Fri?' }, things: [thing] })
+    expect(getDraft('d')).toMatchObject({ text: 'x', ask: null, things: [] })
+  })
+
+  it('are taken in once each, five at the most, which is said, and a file of Storage is a file', async () => {
+    const { addAdded, addThing, getDraft } = await load()
+    const card = (id: string, title = 'x') => ({ kind: 'ticket', id, title }) as never
+    for (const id of ['1', '2', '3', '4', '5']) addThing('c', card(id))
+    expect(() => addThing('c', card('6'))).toThrow('A message takes up to 5 cards. Take one out first.')
+    addThing('c', card('2', 'newer'))
+    expect(getDraft('c').things.map((t) => `${t.id} ${t.title}`)).toEqual(['1 x', '2 newer', '3 x', '4 x', '5 x'])
+    addAdded('c', info('plan') as never)
+    addAdded('c', info('plan') as never)
+    expect(getDraft('c').files).toMatchObject([{ name: 'plan.pdf', progress: 1, error: null, added: { id: 'plan' } }])
+  })
+
+  it('leave a message that is changed meanwhile as it is', async () => {
+    const { getDraft, sendDraft, setDraft } = await load()
+    const editing = { message: { id: 'm', said: 'a' } as never, text: 'b' }
+    setDraft('c', (d) => ({ ...d, text: 'x', editing }))
+    expect(sendDraft(model as never, 'c', 'c', undefined)).toBe(true)
+    expect(getDraft('c').editing).toEqual(editing)
   })
 })

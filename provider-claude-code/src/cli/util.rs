@@ -52,6 +52,11 @@ impl<K: Eq + Hash + Clone, V> BoundedMap<K, V> {
     pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
         self.map.get_mut(key)
     }
+    pub fn remove(&mut self, key: &K) -> Option<V> {
+        let value = self.map.remove(key)?;
+        self.order.retain(|k| k != key);
+        Some(value)
+    }
     /// The newest `n` entries, oldest first.
     pub fn newest(&self, n: usize) -> Vec<(&K, &V)> {
         let skip = self.order.len().saturating_sub(n);

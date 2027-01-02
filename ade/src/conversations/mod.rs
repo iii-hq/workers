@@ -513,8 +513,11 @@ fn attach_payload(req: &AttachRequest, imported_at: i64) -> Result<Value> {
         imported_at,
     );
     // The web renames a chat from its first message only while it holds none of the person's: the session's own title must be marked here.
+    // A made-up one is only provisional: the harness names the chat.
     if req.own_title {
         payload["metadata"]["title_manual"] = json!(true);
+    } else {
+        payload["metadata"]["title_by"] = json!("client");
     }
     Ok(payload)
 }
@@ -822,6 +825,7 @@ mod tests {
         let payload = attach_payload(&request, 7).unwrap();
         assert_eq!(payload["title"], "app · Dec 11");
         assert_eq!(payload["metadata"].get("title_manual"), None);
+        assert_eq!(payload["metadata"]["title_by"], "client");
     }
 
     #[test]
