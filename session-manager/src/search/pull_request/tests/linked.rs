@@ -9,7 +9,7 @@ fn item(provider: &str, kind: &str, host: &str, scope: &str, key: &str, path: &s
         "kind": kind, "provider": provider, "host": host, "scope": scope, "key": key,
         "label": match (provider, kind) {
             ("gitlab", "pull_request") => format!("!{key}"),
-            ("github" | "gitlab", _) => format!("#{key}"),
+            ("github" | "gitlab" | "bitbucket", _) => format!("#{key}"),
             _ => key.to_string(),
         },
         "url": format!("https://{host}/{path}"), "source": "manual", "linked_at_ms": 1
