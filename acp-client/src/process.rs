@@ -2,7 +2,7 @@
 //! object on Windows), the ring that keeps the end of its stderr, and its stop.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -196,16 +196,7 @@ pub(crate) async fn read_output(
     end_marker: &str,
 ) -> Result<String, String> {
     let deadline = tokio::time::Instant::now() + timeout;
-    let mut command = CommandWrap::with_new(program, |c| {
-        c.args(args)
-            .env_clear()
-            .envs(env.iter().map(|(k, v)| (k, v)))
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-    });
-    as_agent(&mut command);
+    let mut command = reading(program, args, env, cwd, Stdio::piped());
     let mut child = command
         .spawn()
         .map_err(|e| format!("could not start: {e}"))?;
@@ -257,6 +248,72 @@ pub(crate) async fn read_output(
         _ if exited || ended => Ok(String::from_utf8_lossy(&out).into_owned()),
         _ => Err(format!("timed out after {} s", timeout.as_secs_f64())),
     }
+}
+
+/// Like [`read_output`], for a program that ends by itself and whose answer
+/// counts only as a whole. It prints into a file: in a pipe, the end of a long
+/// answer is lost when the program exits before somebody has read it.
+pub(crate) async fn read_whole(
+    program: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+    cwd: &Path,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<String, String> {
+    let no_file = |e: std::io::Error| format!("no file for its answer: {e}");
+    let mut printed = tempfile::tempfile().map_err(no_file)?;
+    let out = printed.try_clone().map_err(no_file)?;
+    let mut command = reading(program, args, env, cwd, Stdio::from(out));
+    let child = command
+        .spawn()
+        .map_err(|e| format!("could not start: {e}"))?;
+    let mut guard = ChildGuard {
+        child,
+        exited: false,
+    };
+    let Ok(exit) = tokio::time::timeout(timeout, guard.wait()).await else {
+        let _ = guard.child.start_kill();
+        // Reaped, so no zombie keeps the group alive.
+        let _ = tokio::time::timeout(REAP_WAIT, guard.wait()).await;
+        return Err(format!("timed out after {} s", timeout.as_secs_f64()));
+    };
+    if exit.code != Some(0) {
+        return Err(match exit.code {
+            Some(code) => format!("ended with code {code}"),
+            None => "was stopped".to_string(),
+        });
+    }
+    // The program's writing moved the place we read from too.
+    printed.seek(SeekFrom::Start(0)).map_err(no_file)?;
+    let mut text = Vec::new();
+    let most = max_bytes as u64 + 1;
+    printed.take(most).read_to_end(&mut text).map_err(no_file)?;
+    if text.len() > max_bytes {
+        return Err(format!("printed more than {} KiB", max_bytes / 1024));
+    }
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// `program` as both reads start it, with `out` as its standard output.
+fn reading(
+    program: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+    cwd: &Path,
+    out: Stdio,
+) -> CommandWrap {
+    let mut command = CommandWrap::with_new(program, |c| {
+        c.args(args)
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(out)
+            .stderr(Stdio::null());
+    });
+    as_agent(&mut command);
+    command
 }
 
 /// Killed when dropped, in its own session (unix) or job object (windows),
@@ -917,6 +974,32 @@ mod tests {
         };
         assert_eq!(printed(&[HAS, LACKS, OWN]).await, "worker none entry");
         assert_eq!(printed(&[]).await, "none none entry");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_long_answer_is_read_whole_and_only_from_a_program_that_went_well() {
+        let env = [("PATH".to_string(), std::env::var("PATH").unwrap())];
+        let cwd = std::env::temp_dir();
+        let read = async |script: &str, most: usize, wait: Duration| {
+            read_whole(Path::new("sh"), &["-c", script], &env, &cwd, most, wait).await
+        };
+        let (most, wait) = (1024 * 1024, Duration::from_secs(20));
+        let long = read(
+            "head -c 300000 /dev/zero | tr '\\0' x; printf end",
+            most,
+            wait,
+        )
+        .await;
+        let long = long.unwrap();
+        assert_eq!(long.len(), 300_003);
+        assert!(long.ends_with("xend"));
+        let failed = read("printf '[1]'; exit 3", most, wait).await;
+        assert_eq!(failed.unwrap_err(), "ended with code 3");
+        let much = read("head -c 5000 /dev/zero", 2048, wait).await;
+        assert_eq!(much.unwrap_err(), "printed more than 2 KiB");
+        let late = read("printf '[1]'; sleep 30", most, Duration::from_millis(300)).await;
+        assert_eq!(late.unwrap_err(), "timed out after 0.3 s");
     }
 
     /// A shell that ignores SIGTERM, as does the `sleep` it leaves in its group.

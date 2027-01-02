@@ -224,15 +224,14 @@ async fn list(
         true => &["debug", "agents", "--standalone"],
         false => &["agent", "list"],
     };
-    // It ends by itself: no line marks the end.
-    let printed = process::read_output(
+    // An agent missing at the end would be one whose rules nobody checked.
+    let printed = process::read_whole(
         Path::new(spec.command),
         args,
         env,
         spec.cwd,
         LIST_BYTES,
         LIST_TIMEOUT,
-        "\0",
     );
     let agents = printed.await.and_then(|text| match second {
         true => agents_2(&text),
