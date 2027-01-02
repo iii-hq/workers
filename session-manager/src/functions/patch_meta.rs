@@ -47,7 +47,8 @@ pub struct PatchMetaResponse {
 }
 
 pub async fn handle(deps: &Deps, req: PatchMetaRequest) -> Result<PatchMetaResponse, SessionError> {
-    let (resp, events) = deps.service.patch_meta(req).await?;
+    let (mut resp, events) = deps.service.patch_meta(req).await?;
     deps.sink.publish_all(&events).await;
+    resp.meta = deps.told(resp.meta);
     Ok(resp)
 }

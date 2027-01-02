@@ -61,6 +61,7 @@ use serde_json::json;
 use crate::configuration::AppState;
 use crate::error::SessionError;
 use crate::events::EventSink;
+use crate::reader::Reader;
 use crate::service::SessionService;
 
 /// Everything a function handler needs. Built fresh per call from the live
@@ -71,6 +72,8 @@ use crate::service::SessionService;
 pub struct Deps {
     pub service: Arc<SessionService>,
     pub sink: Arc<dyn EventSink>,
+    /// Who asks: an agent is told nothing of a draft.
+    pub reader: Reader,
 }
 
 /// Register one typed handler under `id`, mapping `SessionError` into
@@ -131,6 +134,7 @@ fn register_with_metadata<Req, Resp, F, Fut>(
                 Arc::new(Deps {
                     service: rt.service.clone(),
                     sink: rt.sink.clone(),
+                    reader: Reader::calling(),
                 })
             };
             crate::store::request_scope(handler(deps, req))
@@ -376,7 +380,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::list-attachments",
-        "List the metadata of every attachment stored for a session.",
+        "List the metadata of the attachments stored for a session. For an agent, without what waits unsent in the composer.",
         false,
         |d, r| async move { list_attachments::handle(&d, r).await },
     );

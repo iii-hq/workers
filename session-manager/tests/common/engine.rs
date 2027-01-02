@@ -93,6 +93,26 @@ pub async fn outsider() -> Option<Arc<IIIClient>> {
         .clone()
 }
 
+/// A connection of the worker `name`, once the engine lists it by that name;
+/// whoever takes it shuts it down.
+pub async fn worker_named(name: &str) -> Arc<IIIClient> {
+    let (iii, mut workers) = connect_as(name.to_string()).await;
+    for _ in 0..20 {
+        let listed = workers.as_ref().is_ok_and(|listing| {
+            listing["workers"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|worker| worker["name"] == name))
+        });
+        if listed {
+            return iii;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        workers = list(&iii, "engine::workers::list", json!({}), 800).await;
+    }
+    iii.shutdown();
+    panic!("the engine does not list a worker named {name}: {workers:?}");
+}
+
 /// Connect as the worker `name` and probe until `engine::workers::list`
 /// answers (about 5 s at most); the probe's last outcome comes back with
 /// the client.
