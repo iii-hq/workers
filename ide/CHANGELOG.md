@@ -57,7 +57,8 @@
   nor macOS), `remove` needs `nobody_there: true`. A git repository inside a
   `node_modules` or a tagged cache keeps the worktree too. Looking runs git
   without the programs the repository's settings name. The checks follow T3
-  Code's (MIT).
+  Code's (MIT). A commit left only in the worktree's log keeps it even
+  after a reset or rebase, except for amended commits and rebase steps.
 - **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
   `shell::worktree::create` clones a checkout the worker keeps for that instead
   of writing every file again; other disks get an ordinary checkout. Up to
