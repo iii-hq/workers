@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { setMentionSessionOpener } from '@/lib/mentions/open-session'
 import type { Conversation } from '@/types/chat'
+import type { EngineSubagent, LineageThreadsInput } from './lineage-threads'
 import { deriveLineage } from './lineage-tree'
 import { ThreadRelationshipsPanel } from './ThreadRelationshipsControl'
 
@@ -16,6 +17,7 @@ vi.mock('@/lib/iii-client', () => ({
 let root: Root
 let host: HTMLElement
 const open = vi.fn()
+const openedInMain = vi.fn()
 
 function chat(id: string, status: Conversation['status']): Conversation {
   return {
@@ -37,9 +39,8 @@ function draw(
   /** Agents this tab has not loaded, with what the engine says of them. */
   engine: Record<string, string> = {},
 ) {
-  const main = { ...chat('main', 'done'), ...link }
-  const lineage = deriveLineage({
-    conversation: main,
+  show({
+    conversation: { ...chat('main', 'done'), ...link },
     conversations: Object.entries(states).map(([id, s]) => ({
       ...chat(id, s),
       ...each,
@@ -52,14 +53,38 @@ function draw(
       started_at_ms: 1,
     })),
   })
+}
+function show(input: LineageThreadsInput) {
+  const lineage = deriveLineage(input)
   act(() =>
     root.render(
       <TooltipProvider>
-        <ThreadRelationshipsPanel lineage={lineage} onOpenConversation={open} />
+        <ThreadRelationshipsPanel
+          lineage={lineage}
+          onOpenConversation={open}
+          onOpenedInMain={openedInMain}
+        />
       </TooltipProvider>,
     ),
   )
 }
+/** Agents this tab has not loaded, as the engine lists them. */
+const showUnloaded = (
+  agents: (Partial<EngineSubagent> & { session_id: string })[],
+  turns: LineageThreadsInput['turns'] = [],
+) =>
+  show({
+    conversation: chat('main', 'done'),
+    conversations: [],
+    connectionState: 'connected',
+    engineSubagents: agents.map((agent) => ({
+      title: agent.session_id,
+      status: 'running',
+      started_at_ms: 1,
+      ...agent,
+    })),
+    turns,
+  })
 const ids = () =>
   [...host.querySelectorAll('[data-lineage-row]')].map((row) =>
     row.getAttribute('data-lineage-row'),
@@ -82,6 +107,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.useFakeTimers()
   open.mockReset()
+  openedInMain.mockReset()
   mocks.call.mockReset()
   mocks.call.mockReturnValue(new Promise(() => {}))
   host = document.body.appendChild(document.createElement('div'))
@@ -132,6 +158,41 @@ describe('a list in use', () => {
     act(() => row('a1').blur())
     wait(300)
     expect(ids()).toEqual(['a2', 'a3'])
+  })
+
+  // Prevents: a chat that arrives later staying behind "Show 1 new".
+  it('lets go when the last row goes from under the pointer', () => {
+    draw({ a1: 'working' })
+    pointer('pointerover', row('a1'))
+    draw({})
+    wait(300)
+    draw({ a1: 'working', a2: 'working' })
+    expect(ids()).toEqual(['a1', 'a2'])
+    expect(pressable('Show')).toBeUndefined()
+  })
+
+  // Prevents: a note that comes in under one agent and moves the next one's
+  // Stop button from under the pointer.
+  it('brings no note about agents not loaded while it is in use', () => {
+    const note = () => host.querySelector('[data-lineage-unloaded="a1"]')
+    const agents = (descendants: number) =>
+      showUnloaded([{ session_id: 'a1', descendants }, { session_id: 'a2' }])
+    agents(0)
+    pointer('pointerover', row('a2'))
+    agents(1)
+    expect(note()).toBeNull()
+    pointer('pointerout', row('a2'))
+    wait(300)
+    expect(note()?.textContent).toContain('1 more agent under it')
+
+    pointer('pointerover', row('a2'))
+    agents(2)
+    expect(note()?.textContent).toContain('2 more agents under it')
+    agents(0)
+    expect(note()?.textContent).toBe('\u00a0')
+    pointer('pointerout', row('a2'))
+    wait(300)
+    expect(note()).toBeNull()
   })
 
   it('is not held by the focus a mouse click leaves behind', () => {
@@ -283,6 +344,14 @@ describe('opening a chat', () => {
     expect(open).toHaveBeenCalledTimes(1)
   })
 
+  // Prevents: a phone's drawer staying open over the chat it opened.
+  it('says that it opened one in the main chat, and only then', () => {
+    fire('a1', click())
+    expect(openedInMain).not.toHaveBeenCalled()
+    fire('boss', click())
+    expect(openedInMain).toHaveBeenCalledTimes(1)
+  })
+
   // Not a Mac here: Ctrl is the modifier.
   it.each([
     ['a click with the modifier', () => click({ ctrlKey: true })],
@@ -379,6 +448,40 @@ describe('stopping a sub-agent', () => {
     expect(stopButton('a1')).toBeNull()
     // Started again since: it can be stopped again.
     engine('running')
+    expect(stopButton('a1')?.disabled).toBe(false)
+  })
+
+  it('is offered for one not loaded that waits on a call, not on an answer', () => {
+    showUnloaded([
+      { session_id: 'a1', phase: 'waiting' },
+      { session_id: 'a2', status: 'done', awaiting_answer: true },
+    ])
+    expect(stopButton('a1')?.disabled).toBe(false)
+    expect(row('a2')).not.toBeNull()
+    expect(stopButton('a2')).toBeNull()
+  })
+
+  // Prevents: an answer that comes late taking Stop away from the next turn.
+  it('keeps an accepted stop for the turn it was asked for', async () => {
+    let answer = (_: { stopping: boolean }) => {}
+    mocks.call.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    const turn = (started_at_ms: number) =>
+      showUnloaded(
+        [{ session_id: 'a1' }],
+        [{ session_id: 'a1', started_at_ms }],
+      )
+    turn(1_000)
+    await press('a1')
+    expect(stopButton('a1')?.disabled).toBe(true)
+    turn(9_000)
+    await act(async () => {
+      answer({ stopping: true })
+      await vi.advanceTimersByTimeAsync(0)
+    })
     expect(stopButton('a1')?.disabled).toBe(false)
   })
 

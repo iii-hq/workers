@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { withObserverWaiting } from '@/hooks/use-observer-waiting'
 import { SIDE_CHAT_KEY, type SideChatRow } from '@/lib/chat-aside'
 import type { Conversation } from '@/types/chat'
 import { lineageOf, lineageThreads } from './lineage-threads'
@@ -335,6 +336,57 @@ describe('the state of a chat, in the words of the lineage', () => {
       expect(status({ status: 'idle' })).toBe('idle')
     },
   )
+
+  // Prevents: an agent's clock running on, and "at work", with no connection.
+  it.each([
+    ['running', {}, 'disconnected'],
+    ['running', { phase: 'waiting' as const }, 'disconnected'],
+    ['done', { phase: 'queued' as const }, 'disconnected'],
+    ['done', { awaiting_answer: true }, 'waiting'],
+    ['done', {}, 'completed'],
+    ['failed', {}, 'failed'],
+    ['done', { phase: 'stopped' as const }, 'interrupted'],
+  ])(
+    'without a connection, calls one it has not loaded (%s %o) %s',
+    (status, extra, expected) => {
+      const [, agent] = lineageThreads(
+        input([], {
+          connectionState: 'disconnected',
+          engineSubagents: [
+            {
+              session_id: 'a',
+              title: 'a',
+              status,
+              started_at_ms: 1,
+              ...extra,
+            },
+          ],
+        }),
+      )
+      expect(agent?.status).toBe(expected)
+    },
+  )
+
+  it.each([
+    ['loaded', [chat('a', { parentId: 'main', status: 'done' })]],
+    ['not loaded', []],
+  ])('shows the observer wait of an agent that is %s', (_, chats) => {
+    const waiting = new Map([['a', { observers: 1, labels: ['helper'] }]])
+    const status = (engine: string) =>
+      lineageThreads(
+        input(withObserverWaiting(chats, waiting), {
+          observerWaiting: waiting,
+          engineSubagents: [
+            { session_id: 'a', title: 'a', status: engine, started_at_ms: 1 },
+          ],
+        }),
+      )[1]?.status
+    expect(status('done')).toBe('waiting')
+    if (!chats.length) {
+      expect(status('running')).toBe('running')
+      expect(status('failed')).toBe('failed')
+    }
+  })
 
   it('calls a fork idle until its first turn', () => {
     const fork = (status: Conversation['status']) =>

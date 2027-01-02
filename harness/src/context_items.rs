@@ -238,7 +238,7 @@ pub struct ContextItemsResponse {
     pub message_count: u64,
     pub generated_at_ms: i64,
     pub subagents: Vec<SubagentItem>,
-    /// Helpers below the direct ones, newest activity first. Up to 200, always keeping questions and their parents.
+    /// Helpers below the direct ones, newest activity first. Up to 200, always keeping the questions found and their parents. At most 1,000 helpers under each direct one are looked through.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nested_subagents: Vec<SubagentItem>,
     /// The last turn of each subagent, at any depth, of the 200 most

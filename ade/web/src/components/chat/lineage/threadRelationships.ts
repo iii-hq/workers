@@ -35,6 +35,8 @@ export interface ThreadShell {
   readonly needsAnswer?: boolean
   /** The spawn link a fork may have inherited. */
   readonly spawnedBy?: string
+  /** The engine says its turn runs, a parked one included. */
+  readonly working?: boolean
   /** What this tab holds of it; absent for a chat only the engine lists. */
   readonly conversation?: Conversation
 }

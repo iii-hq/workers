@@ -1934,7 +1934,8 @@ message, `received` otherwise; what another chat sent, a message with a `sender`
 and files the agent wrote outside its working folder count as received), and `side_chats` (see [Side chats](#side-chats)).
 `nested_subagents` lists up to 200 more helpers by recent activity with their
 `parent_session_id`, always keeping helpers marked `awaiting_answer` and their
-parents even over the limit. Links,
+parents even over the limit. The search covers 1,000 helpers under each direct
+one, so a question further down can be missing. Links,
 attachments and images stop at 200 / 100 / 200 and `truncated` says so. The
 transcript is read in pages through `session::messages-range` and indexed in
 memory per session (the 256 most recent, within a size cap), so a later call

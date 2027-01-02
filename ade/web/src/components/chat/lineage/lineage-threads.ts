@@ -21,7 +21,7 @@ import {
   sideChatOf,
 } from '@/lib/chat-aside'
 import type { IIIConnectionState } from '@/lib/iii-client'
-import type { Conversation } from '@/types/chat'
+import type { Conversation, ObserverWaiting } from '@/types/chat'
 import {
   deriveSubagentVisualStatus,
   type SubagentVisualStatus,
@@ -50,6 +50,8 @@ export interface LineageThreadsInput {
   nestedSubagents?: readonly NestedSubagentItem[]
   /** The last turn of each sub-agent, as the engine read them. */
   turns?: readonly SubagentTurn[]
+  /** The chats an observer will notify, for those this tab has not loaded. */
+  observerWaiting?: ReadonlyMap<string, ObserverWaiting>
 }
 
 /**
@@ -77,7 +79,13 @@ export function lineageThreads({
   engineSubagents = [],
   nestedSubagents = [],
   turns = [],
+  observerWaiting,
 }: LineageThreadsInput): ThreadShell[] {
+  const fromEngine = (item: EngineSubagent, from: string, parent: string) =>
+    engineThread(item, from, parent, {
+      connectionState,
+      waitsOnObserver: observerWaiting?.has(item.session_id) === true,
+    })
   const threads = [conversationThread(current, connectionState)]
   const held = new Map([[current.id, current]])
   for (const conversation of conversations) {
@@ -132,7 +140,7 @@ export function lineageThreads({
     const source = item.forked_from
     const from = source && known(source) ? source : parent
     if (!conversation) {
-      threads.push(engineThread(item, from, parent))
+      threads.push(fromEngine(item, from, parent))
       continue
     }
     const { parentThreadId, relationshipToParent } = lineageOf(conversation)
@@ -144,7 +152,7 @@ export function lineageThreads({
       if (conversation.hierarchyResolved === true) continue
       // A new placeholder has neither a spawn link nor a turn yet.
       if (conversation.status === 'idle' && !conversation.hydrated) {
-        threads[index] = engineThread(item, from, parent)
+        threads[index] = fromEngine(item, from, parent)
         continue
       }
     }
@@ -222,11 +230,23 @@ function engineThread(
   item: EngineSubagent,
   parentId: string,
   spawnedBy: string,
+  now: { connectionState: IIIConnectionState; waitsOnObserver: boolean },
 ): ThreadShell {
+  const status = engineStatus(item)
   return {
     id: item.session_id,
     title: item.title,
-    status: item.awaiting_answer ? 'waiting' : engineStatus(item),
+    status: item.awaiting_answer
+      ? 'waiting'
+      : UNFINISHED.has(status)
+        ? // As for a loaded one: what it does now is not known.
+          now.connectionState === 'connected'
+          ? status
+          : 'disconnected'
+        : status === 'completed' && now.waitsOnObserver
+          ? 'waiting'
+          : status,
+    working: status === 'running' || item.status === 'running',
     needsAnswer: item.awaiting_answer,
     spawnedBy,
     createdAt: item.started_at_ms || null,
@@ -242,6 +262,13 @@ function engineThread(
       : {}),
   }
 }
+
+/** The states a turn can still leave. */
+const UNFINISHED: ReadonlySet<string> = new Set([
+  'running',
+  'waiting',
+  'pending',
+])
 
 const THREAD_STATUS: Record<SubagentVisualStatus, string> = {
   queued: 'pending',

@@ -68,8 +68,10 @@ vi.mock('./ChatContextPanel', () => ({
   ChatContextPanel: ({
     sideChats,
     onOpenConversation,
+    onOpenedInMain,
   }: {
     onOpenConversation: (id: string) => void
+    onOpenedInMain?: () => void
     sideChats?: {
       rows: readonly SideChatRow[]
       onOpen: (id: string) => void
@@ -81,6 +83,9 @@ vi.mock('./ChatContextPanel', () => ({
     <div data-context-panel>
       <button type="button" onClick={() => onOpenConversation('agent-1')}>
         Open agent-1
+      </button>
+      <button type="button" onClick={onOpenedInMain}>
+        Opened in the main chat
       </button>
       {sideChats ? (
         <>
@@ -506,6 +511,16 @@ describe('ChatAside with the engine side chats', () => {
     expect(sheet).not.toHaveBeenCalled()
     render(null, true)
     act(() => button('Open agent-1')?.click())
+    expect(sheet).toHaveBeenCalledWith(false)
+  })
+
+  it('puts the phone drawer away for one opened in the main chat too', () => {
+    sheet.mockClear()
+    render()
+    act(() => button('Opened in the main chat')?.click())
+    expect(sheet).not.toHaveBeenCalled()
+    render(null, true)
+    act(() => button('Opened in the main chat')?.click())
     expect(sheet).toHaveBeenCalledWith(false)
   })
 })

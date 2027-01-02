@@ -181,8 +181,9 @@ function UnloadedAgents({
       data-lineage-unloaded={threadId}
       className="ps-6 pe-2 py-1.5 font-inter text-xs text-ink-faint"
     >
-      {count} more {count === 1 ? 'agent' : 'agents'} under it. Open it to see{' '}
-      {count === 1 ? 'it' : 'them'}.
+      {count === 0
+        ? '\u00a0'
+        : `${count} more ${count === 1 ? 'agent' : 'agents'} under it. Open it to see ${count === 1 ? 'it' : 'them'}.`}
     </p>
   )
 }
@@ -191,6 +192,8 @@ export interface ThreadRelationshipsPanelProps {
   lineage: Lineage
   /** Opens a chat beside this one. */
   onOpenConversation: (sessionId: string) => void
+  /** A chat was opened in the main chat, not through `onOpenConversation`. */
+  onOpenedInMain?: () => void
   /** What this conversation's own side chats can do; the engine has them. */
   sideChats?: {
     onOpen: (id: string) => void
@@ -204,6 +207,7 @@ export interface ThreadRelationshipsPanelProps {
 export function ThreadRelationshipsPanel({
   lineage,
   onOpenConversation,
+  onOpenedInMain,
   sideChats,
   showEntries,
 }: ThreadRelationshipsPanelProps) {
@@ -219,11 +223,25 @@ export function ThreadRelationshipsPanel({
   const summary = useMemo(() => helperSummary(lineage), [lineage])
   const [summed, setSummed] = useState(summary !== null)
   if (!holding && summed !== (summary !== null)) setSummed(summary !== null)
+  const unloadedKey = [...unloaded.keys()].join('\n')
+  const [noted, setNoted] = useState(unloadedKey)
+  if (!holding && noted !== unloadedKey) setNoted(unloadedKey)
+  const notes = useMemo(() => new Set(noted.split('\n')), [noted])
 
   // The rows keep one object of actions, which calls what is current.
-  const latest = useRef({ onOpenConversation, sideChats, showEntries })
+  const latest = useRef({
+    onOpenConversation,
+    onOpenedInMain,
+    sideChats,
+    showEntries,
+  })
   useEffect(() => {
-    latest.current = { onOpenConversation, sideChats, showEntries }
+    latest.current = {
+      onOpenConversation,
+      onOpenedInMain,
+      sideChats,
+      showEntries,
+    }
   })
   const { stop: stopSubagent } = stop
   const actions = useMemo<LineageActions>(
@@ -234,7 +252,10 @@ export function ThreadRelationshipsPanel({
           intent,
         })
         // Without a main chat to change, it opens beside.
-        if (target === 'main' && openMentionSession(threadId)) return
+        if (target === 'main' && openMentionSession(threadId)) {
+          latest.current.onOpenedInMain?.()
+          return
+        }
         // This conversation's own side chats open in the pane's side-chat view.
         if (own) {
           latest.current.sideChats?.onOpen(threadId)
@@ -268,7 +289,6 @@ export function ThreadRelationshipsPanel({
     const below = placeRows(row.children, places, { flat: finished })
     const thread = graph.nodes.get(threadId)?.thread ?? null
     const kind = lineageRowKind(lineage, row)
-    const more = unloaded.get(threadId)
     return (
       <>
         <LineageRow
@@ -305,7 +325,12 @@ export function ThreadRelationshipsPanel({
             </ThreadLineageGroup>
           </div>
         ) : null}
-        {more ? <UnloadedAgents threadId={threadId} count={more} /> : null}
+        {notes.has(threadId) ? (
+          <UnloadedAgents
+            threadId={threadId}
+            count={unloaded.get(threadId) ?? 0}
+          />
+        ) : null}
       </>
     )
   }

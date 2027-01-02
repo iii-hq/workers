@@ -551,7 +551,7 @@
         "type": "integer"
       },
       "nested_subagents": {
-        "description": "Helpers below the direct ones, newest activity first. Up to 200, always keeping questions and their parents.",
+        "description": "Helpers below the direct ones, newest activity first. Up to 200, always keeping the questions found and their parents. At most 1,000 helpers under each direct one are looked through.",
         "items": {
           "$ref": "#/definitions/SubagentItem"
         },

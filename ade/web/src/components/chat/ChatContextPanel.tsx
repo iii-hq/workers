@@ -160,7 +160,12 @@ import {
   useExtContextSections,
 } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
-import type { Attachment, Conversation, SystemMessage } from '@/types/chat'
+import type {
+  Attachment,
+  Conversation,
+  ObserverWaiting,
+  SystemMessage,
+} from '@/types/chat'
 import type { ContextSectionSummary } from '@/types/injectable-ui'
 import {
   downloadStoredAttachment,
@@ -190,6 +195,7 @@ import type { ReadPullRequest } from './LinkItemDialog'
 import { headerSummary } from './lineage/helper-summary'
 import { agentRows, deriveLineage } from './lineage/lineage-tree'
 import { ThreadRelationshipsPanel } from './lineage/ThreadRelationshipsControl'
+import { useCurrentTurns } from './lineage/use-current-turns'
 import {
   LinkedItemMenu,
   LinkItemButton,
@@ -229,6 +235,10 @@ interface ChatContextPanelProps {
   observersListed?: boolean
   onDisposeObserver: (observerId: string) => Promise<void> | void
   onOpenConversation: (sessionId: string) => void
+  /** A related chat was opened in the main chat instead. */
+  onOpenedInMain?: () => void
+  /** The chats an observer will notify, loaded here or not. */
+  observerWaiting?: ReadonlyMap<string, ObserverWaiting>
   /** git is read through `shell::exec`, so the folder's state needs that worker. */
   shellAvailable: boolean
   githubAvailable: boolean
@@ -367,6 +377,8 @@ export function ChatContextPanel({
   observersListed = false,
   onDisposeObserver,
   onOpenConversation,
+  onOpenedInMain,
+  observerWaiting,
   shellAvailable,
   githubAvailable,
   kanbanAvailable = false,
@@ -924,6 +936,11 @@ export function ChatContextPanel({
     )?.id
 
   const sideChatRows = sideChats?.rows
+  const turns = useCurrentTurns(
+    items?.subagent_turns,
+    conversations,
+    conversation.id,
+  )
   const related = useMemo(
     () =>
       deriveLineage({
@@ -933,9 +950,18 @@ export function ChatContextPanel({
         sideChats: sideChatRows,
         engineSubagents: items?.subagents,
         nestedSubagents: items?.nested_subagents,
-        turns: items?.subagent_turns,
+        turns,
+        observerWaiting,
       }),
-    [conversation, conversations, connectionState, sideChatRows, items],
+    [
+      conversation,
+      conversations,
+      connectionState,
+      sideChatRows,
+      items,
+      turns,
+      observerWaiting,
+    ],
   )
   const relatedNow = useMemo(() => headerSummary(related), [related])
 
@@ -1823,6 +1849,7 @@ export function ChatContextPanel({
           <ThreadRelationshipsPanel
             lineage={related}
             onOpenConversation={onOpenConversation}
+            onOpenedInMain={onOpenedInMain}
             sideChats={sideChats}
             showEntries={({ conversation: child }) =>
               showEntry({

@@ -46,8 +46,13 @@ export function useHeldPlaces(
   }, [])
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
-  // A focused row that is removed (its chat was deleted) sends no blur.
+  // A focused row that is removed (its chat was deleted) sends no blur, and
+  // a list that goes with its last row no leave.
   useEffect(() => {
+    if (rows.length === 0 && inside.current.pointer) {
+      inside.current.pointer = false
+      release()
+    }
     if (inside.current.focus && !inside.current.focus.isConnected) {
       inside.current.focus = null
       release()

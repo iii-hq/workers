@@ -38,7 +38,10 @@ import { Pressable } from '@/components/ui/Pressable'
 import { SheetScrim } from '@/components/ui/SheetScrim'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusPanel } from '@/components/ui/StatusPanel'
-import { useChatsWithObserverWaiting } from '@/hooks/use-observer-waiting'
+import {
+  useConversationsWithWaiting,
+  useObserverWaiting,
+} from '@/hooks/use-observer-waiting'
 import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import {
   AUTO_FIX_KEY,
@@ -957,10 +960,13 @@ export function ChatAside({
     </IconButton>
   ) : null
 
-  const relatedChats = useChatsWithObserverWaiting(
-    ctx.conversations,
+  const observerWaiting = useObserverWaiting(
     ctx.backend,
     visible && (engine ? phone || !sideOpen : tab === 'context'),
+  )
+  const relatedChats = useConversationsWithWaiting(
+    ctx.conversations,
+    observerWaiting,
   )
   const contextPanel = (
     <ChatContextPanel
@@ -984,6 +990,7 @@ export function ChatAside({
       }
       conversation={conversation}
       conversations={relatedChats}
+      observerWaiting={observerWaiting}
       connectionState={ctx.connectionState}
       observers={observers}
       observerEvents={observerEvents}
@@ -993,6 +1000,9 @@ export function ChatAside({
         // The drawer would cover the chat it opens.
         if (phone) onSheetOpenChange(false)
         ctx.openConversationInPanel(id)
+      }}
+      onOpenedInMain={() => {
+        if (phone) onSheetOpenChange(false)
       }}
       shellAvailable={ctx.shellAvailable}
       githubAvailable={ctx.githubAvailable}

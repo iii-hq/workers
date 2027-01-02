@@ -21,7 +21,6 @@ import {
   Square,
 } from '@iii-workers/icons'
 import { useState } from 'react'
-import { Button } from '@/components/shadcn/button'
 import { DialogContent } from '@/components/shadcn/dialog'
 import { Dialog, DialogTitle } from '@/components/ui/Dialog'
 import {
@@ -243,14 +242,16 @@ export function ThreadRelationshipRow({
           ) : null}
           <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
             <DropdownMenuTrigger asChild>
-              <Button
+              <IconButton
+                label={`Actions for ${title}`}
+                tooltip="Actions"
+                tooltipSide="left"
                 variant="quiet"
-                size="icon-xs"
+                size="xs"
                 className="pointer-coarse:size-control-touch"
-                aria-label={`Actions for ${title}`}
               >
                 <EllipsisVertical aria-hidden />
-              </Button>
+              </IconButton>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               {(menuOpen ? menu?.() : undefined)?.map((entry) => (
