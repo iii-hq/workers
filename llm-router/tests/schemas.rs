@@ -49,6 +49,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "router::abort",
             "router::title",
             "router::draft",
+            "router::goal-check",
             "router::kinds",
             "router::writing-places",
             "router::embed",

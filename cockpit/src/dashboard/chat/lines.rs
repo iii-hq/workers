@@ -91,6 +91,7 @@ const EACH_TIME: &[&str] = &[
     "router::chat",
     "router::complete",
     "router::draft",
+    "router::goal-check",
     "router::title",
     "router::talk",
     "router::speak",

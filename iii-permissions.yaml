@@ -50,9 +50,10 @@ rules:
   - '!router::talk'
   - '!router::abort'
   - '!router::route'
-  # Both spend like router::complete. Workers ask for a text when the person
-  # wants it; an agent writes its texts itself.
+  # They spend like router::complete. Workers ask for a text when the person
+  # wants it; an agent writes its texts itself and does not judge its own work.
   - '!router::draft'
+  - '!router::goal-check'
   - '!router::title'
   # The console's window asks it: the names can be accounts and private repositories.
   - '!router::writing-places'

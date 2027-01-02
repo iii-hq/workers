@@ -74,6 +74,7 @@ same caller-supplied `request_id`.
 | `router::abort` | Cancel an in-flight turn by `request_id`. |
 | `router::title` | A title for any text, by a small model: `{kind, text, scope?, previous_title?}` → `{title, model, usage?}`, one line of at most 60 characters, never empty. See [Titles and drafts](#titles-and-drafts). |
 | `router::draft` | A draft of a short text, by a small model, in the person's style: `{kind, text, answering?, scope?, instructions?, previous?, change?}` → `{text, model, usage?}`. |
+| `router::goal-check` | Whether the end of an agent's turn shows that a goal is met, by a small model: `{goal, text, scope?}` → `{met, asks, reason, model, usage?}`. See [Goal checks](#goal-checks). |
 | `router::kinds` | The kinds of text `router::draft` knows, and which models get a text of them: `{scope?}` → `{kinds[{id, label, worker, running, settings, defaults, asks}], refused[{id, function, worker, problem}], automatic_model, chosen_model, model_chosen, complete}`. See [Where a text goes](#where-a-text-goes). |
 | `router::route` | Read-only routing preview: `{model, provider?}` → `{provider, candidates}`, same rules and error codes as `router::chat`. Pin the result as the explicit `provider` on the chat call when you need the provider before streaming. |
 | `router::models::list` | List catalog models, filterable by `provider` / `capability` / `modality` (`chat` by default, `stt`, `tts`, `any`). |
@@ -364,6 +365,46 @@ person speaking; over 20,000 characters it keeps its start and its end.
 another version. Without `change`, the draft is changed to follow
 `instructions`.
 
+### Goal checks
+
+`router::goal-check` is for a worker that lets an agent go on until a goal is
+reached. `goal` is what a person wants, in their own words, and `text` the end of
+what the agent wrote in its last turn. The answer says whether that text shows
+that the goal is met:
+
+```bash
+iii call router::goal-check goal="All tests of the parser pass" text="I fixed the two broken cases. cargo test: 41 passed, 1 failed (empty_input)"
+```
+
+```json
+{ "met": false, "asks": false, "reason": "The test empty_input still fails.", "model": "openai-codex::codex/gpt-6-luna" }
+```
+
+| `met` | Meaning | `reason` |
+|---|---|---|
+| `true` | The text shows that every part of the goal is reached | What shows it |
+| `false` | Something is still missing | What is missing, so that the agent can go on with it |
+| `null` | The model can't tell from the text, for example because the agent only claims to be done | What the text would have to show |
+
+`asks` is `true` when the agent waits for an answer or a decision of the person.
+Don't start another turn then: it would answer in their place.
+
+`reason` is one line of at most 200 characters, never empty. Of a text over 8,000
+characters only the end is read; a goal over 8,000 characters keeps its start and
+its end, and is never called met. If you cut the text yourself, leave more than
+8,000 characters: the model is told that something is missing only when the
+router cut it.
+
+The model judges the text alone. It runs nothing and opens no file, so an agent
+that makes up an output can still pass. Only `met: true` means met: an error or
+`null` never does. An answer with anything around the verdict is not read, but
+asked for again.
+
+Your style, instructions, templates and the settings of kinds don't apply to a
+check. `small_models` and `writing.model` and `writing.thinking` do, and the
+`model` and `thinking` of a scope. Unlike in the other functions, a field that
+doesn't exist is refused.
+
 ### Everyday kinds
 
 Five kinds belong to no single worker, so the router brings them: `email`,
@@ -479,15 +520,15 @@ be, it may still be writing, so nobody else is asked and the call ends with
 too long or runs out of output tokens. A model that answers without a usable
 text is asked once more, and then the call ends with `router/bad_answer`.
 
-### Errors of title and draft
+### Errors of title, draft and goal check
 
 The error's `code` says what to do:
 
 | Code | Meaning | What to do |
 |---|---|---|
 | `router/no_model` | Nothing could write now: no model is set up, a provider is down, a limit is used up, it took too long, every model ran out of output tokens, the engine didn't list the kinds, or the router started with invalid settings, which the message then names | Try again later, a limited number of times |
-| `router/bad_answer` | A model answered twice, without a usable text | Keep your own title, or let the person write |
-| `router/invalid_request` | `text` is empty, `kind` is malformed, or `change` comes without `previous` | Fix the call |
+| `router/bad_answer` | A model answered twice, without a usable text or verdict | Keep your own title, let the person write, or take the goal as not checked |
+| `router/invalid_request` | `text` or `goal` is empty, `kind` is malformed, `change` comes without `previous`, or `router::goal-check` got a field it doesn't know | Fix the call |
 | `router/unknown_kind` | `router::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is invalid | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
 
 An older router doesn't have the functions: the engine answers
@@ -561,8 +602,8 @@ too.
   stay, and the next time the router registers its entry they replace the edit
   in the file.
 - **When the engine starts with it in the file**, the router starts and chats
-  work. `router::title` and `router::draft` fail with `router/no_model` and name
-  the field, `router::kinds` does when `writing` is the invalid one, and so does
+  work. `router::title`, `router::draft` and `router::goal-check` fail with
+  `router/no_model` and name the field, `router::kinds` does when `writing` is the invalid one, and so does
   the model `small` when `small_models` is. Until the value is corrected, no
   other change of the entry reaches the router either, such as a new provider
   key. A valid entry applies at once, without a restart.
@@ -572,13 +613,14 @@ router's start, with `SCHEMA_INVALID` and the reason in its log.
 
 ### Privacy
 
-The text goes to the provider of each model that is asked, and to no provider
+The text, and the goal of a check, go to the provider of each model that is
+asked, and to no provider
 outside `small_models` and the models that `writing` names: its `model`, and
-those of its `kinds` and `scopes`. The router keeps the text out of its errors,
+those of its `kinds` and `scopes`. The router keeps them out of its errors,
 and out of its logs at the normal level (`info`).
 
-Traces do hold the text. The router records what `router::title` and
-`router::draft` get and answer, as it does for every completion, and so do the
+Traces do hold them. The router records what `router::title`, `router::draft`
+and `router::goal-check` get and answer, as it does for every completion, and so do the
 worker that calls them and the provider's worker. A worker that runs with
 `III_DISABLE_TRACE_PAYLOADS=1` records none of its calls' inputs and outputs.
 
@@ -730,7 +772,7 @@ file. In-run agents may only **read** the catalog and provider list:
   `router::models::supports`, `router::provider::list`.
 - **Denied to agents:** the chat/spend surface (`router::chat`,
   `router::complete`, `router::abort`, `router::route`, `router::title`,
-  `router::draft`), the whole
+  `router::draft`, `router::goal-check`), the whole
   provider/credential protocol (`router::provider::resolve` / `register` /
   `update_credential`, `router::models::reconcile`),
   `router::provider::check`, and direct `provider::*` calls.
@@ -1222,7 +1264,7 @@ messages are tried with the rules `ide` brings:
 `tests/writing_prompts/kinds/ide.json` holds them, and a test of `ide` fails
 when it says something else. Run them before and after a change to a prompt.
 `run.sh` starts an engine of its own with the released `llm-router` and
-`provider-anthropic`, and makes about 250 short calls:
+`provider-anthropic`, and makes about 300 short calls:
 
 ```bash
 ANTHROPIC_API_KEY=… tests/writing_prompts/run.sh
@@ -1232,7 +1274,10 @@ Each case is written three times, and the run fails when fewer than 90 % of the
 texts pass the checks of their case. The checks are plain code, such as the
 length or a word that must or must not be there, so they don't say whether a
 title is a good one. The script runs them a second time without the editorial
-rules, and that has to fail: if it passes, the cases don't notice the rules. CI
+rules, and that has to fail: if it passes, the cases don't notice the rules. The
+verdicts of `router::goal-check` have cases of their own, also three times each
+and with the same 90 %, where one goal called met that isn't fails the whole
+run. CI
 does this every Monday with a fixed model (`router-writing-prompts.yml`), and
 the result is in the run's summary. For another provider, run the test itself on
 an engine that has it: `III_URL`, `III_NAMESPACE` and
