@@ -10,6 +10,7 @@ pub mod frames;
 pub mod mcp_stub;
 pub mod prompt;
 pub mod provider;
+pub mod surface;
 pub mod ui;
 
 /// The router provider id: `provider::antigravity::*` and `antigravity/<model>`.

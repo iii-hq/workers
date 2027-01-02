@@ -697,4 +697,11 @@ mod tests {
             "[PERMISSION_DENIED]\n{\"status\":\"denied\"}\n\nno"
         );
     }
+
+    #[test]
+    fn the_declared_inputs_are_what_the_wire_carries() {
+        use llm_router::provider_scaffold::inputs::probe;
+        let wire = serde_json::Value::Array(to_wire_steps(&probe::messages(), &mut Vec::new()));
+        probe::assert_matches("interactions", crate::surface::INPUTS, &wire, &[]);
+    }
 }
