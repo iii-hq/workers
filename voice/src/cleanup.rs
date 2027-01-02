@@ -255,10 +255,10 @@ impl Leave {
             Ok(Asked {
                 model: resolve_model(iii, pinned).await?,
                 provider: chosen.provider.clone(),
-                local_only: false,
+                local_only: chosen.local_only,
             })
         };
-        if !self.agreed.is_told() && self.is_known_to_be_no_step() {
+        if chosen.local_only || (!self.agreed.is_told() && self.is_known_to_be_no_step()) {
             return as_it_was().await;
         }
         let listed = router::providers(iii).await.unwrap_or_default();
@@ -677,6 +677,8 @@ pub struct Pinned {
     pub model: String,
     /// Its provider where that is known, for the router to ask no other one.
     provider: Option<String>,
+    /// A short name is safe only while its provider stays local.
+    local_only: bool,
 }
 
 /// The model that was chosen to tidy: Voice's own setting, else the one chosen
@@ -690,7 +692,7 @@ pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, Strin
         // `::` may be a part of a model's own name here: the router looks.
         return Ok(Pinned {
             model: own.to_string(),
-            provider: None,
+            ..Pinned::default()
         });
     }
     let asked = iii
@@ -705,11 +707,27 @@ pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, Strin
         Ok(reply) => {
             let model = reply["chosen_model"].as_str().unwrap_or_default().trim();
             match reply["model_chosen"].as_bool() {
-                // Always `provider::model`.
-                _ if !model.is_empty() => Ok(Pinned {
-                    model: model.to_string(),
-                    provider: model.split_once("::").map(|(id, _)| id.to_string()),
-                }),
+                _ if !model.is_empty() => {
+                    let Some((id, name)) = model.split_once("::") else {
+                        return Err(UNSAID.into());
+                    };
+                    if id.is_empty() || name.is_empty() {
+                        return Err(UNSAID.into());
+                    }
+                    // Older routers also write out short names, without saying so.
+                    let local_only = reply["provider_chosen"] != true;
+                    if local_only {
+                        let listed = router::providers(iii).await.unwrap_or_default();
+                        if !listed.iter().any(|it| it.id == id && it.is_local()) {
+                            return Err("Save the model for texts with its provider as provider::model, or choose a clean-up model in Voice.".into());
+                        }
+                    }
+                    Ok(Pinned {
+                        model: model.to_string(),
+                        provider: Some(id.to_string()),
+                        local_only,
+                    })
+                }
                 // It says one was chosen but won't name it: the text goes to no
                 // other one.
                 Some(true) => Err(UNSAID.into()),

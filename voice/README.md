@@ -1047,7 +1047,11 @@ What it sends is below, and what the engine's traces keep of it is in
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
   `stt.cleanup.model`, or the one chosen for all texts in llm-router's settings
-  while that is empty, through llm-router. A call has no clean-up. The text of a
+  while that is empty, through llm-router. Save `writing.model` as
+  `provider::model` to use a remote provider. With a short name, or when an
+  older router names a model but cannot confirm you chose its provider, only
+  a local provider may tidy the text. Otherwise you get the words as dictated.
+  A call has no clean-up. The text of a
   dictation that a step of `fp::pipe` or `fp::batch` opened or ends goes to a
   model on the engine's own machine only, whatever the step says. `voice::cleanup`
   sends its `text` and `hints` to that same model, and when a step calls it, only
@@ -1103,7 +1107,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.openai.base_url`, `api_key`, `model`, `language` | OpenAI defaults | The remote transcription endpoint. `api_key` accepts `${OPENAI_API_KEY}`. |
 | `stt.router.model`, `language` | empty | Router model (`provider::model`) for `voice::transcribe` and for the second pass of every dictated sentence; empty lets the router pick. Keys live in the router's Settings, not here. |
 | `stt.cleanup.enabled` | `true` | Rewrite a finished dictation of four words or more through a chat model (`router::complete`) before `voice::dictation::stop` returns it, and the text that `voice::cleanup` is given: grammar, punctuation, misheard words, fillers, self-corrections. Off returns the text as it came. The `cleanup` field of either function overrides it. |
-| `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the model chosen for all texts in llm-router's `writing` settings, when one is chosen there, else the default model of the first configured provider. While the router names a choice but can't give it — or its `writing` block is invalid — the text stays as it was heard: only a model named here is asked then. |
+| `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the model chosen for all texts in llm-router's `writing` settings, when one is chosen there, else the default model of the first configured provider. If that choice has no explicit provider and would leave the engine, cannot be resolved, or the `writing` block is invalid, the text stays as it was heard: only a model named here is asked then. |
 | `stt.cleanup.timeout_ms` | `12000` | Longest the clean-up may take; past it the raw transcript is returned. |
 | `stt.cleanup.instructions` | empty | Extra guidance for the clean-up: names, product terms, spellings, style. |
 | `stt.whisper_cpp.command` | empty | Empty or `whisper-cli` uses embedded Whisper. An explicit path or custom command name selects an external program. |

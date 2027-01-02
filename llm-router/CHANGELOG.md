@@ -29,6 +29,9 @@
   get a text of a kind in the `scope` you send, in order, `chosen_model` and
   `model_chosen` the person's own choice, and `automatic_model` the one that
   writes without a choice. `defaults` is what the kind's worker brings.
+- **`router::kinds` says whether the person chose the provider.** The new
+  `provider_chosen` is false for a short model name, even when the router
+  can name a provider that has it.
 - **Emails, chat messages, calendar invitations, tickets and release notes** are
   kinds of text without another worker: `email`, `message`, `invitation`,
   `ticket` and `release-notes`. A running worker that brings one of these ids

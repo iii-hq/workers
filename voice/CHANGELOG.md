@@ -15,11 +15,15 @@
 - **The clean-up follows the model chosen for texts.** While `stt.cleanup.model` is
   empty, a dictation is tidied by the model chosen for all texts in llm-router's
   `writing` settings. Without a choice there nothing changes, and the clean-up stays
-  on Voice's own model. Only when the router names a choice but can't give it — or an
-  invalid `writing` block answers `router/no_model` — does the text stay as it was
-  heard and go to no other model. A router too old to carry that choice (its
+  on Voice's own model. When the router names a choice but can't give it — or
+  an invalid `writing` block answers `router/no_model` — the text stays as it was
+  heard and goes to no other model. A router too old to carry that choice (its
   `router::kinds` answers without it), or without `router::kinds` at all, leaves the
   clean-up on Voice's own model.
+- **A short name for the model for texts stays local.** When llm-router
+  cannot confirm you saved the provider too, only a model on the engine may
+  tidy a dictation. To use a remote one, save `writing.model` as
+  `provider::model` or choose the model in Voice.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what

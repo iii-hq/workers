@@ -263,6 +263,9 @@ pub struct KindsResponse {
     /// Whether the person chose a model for all texts, also when it can't be told
     /// now which one. A worker that follows the choice asks nobody else then.
     pub model_chosen: bool,
+    /// Whether the person named the provider in the model saved for all texts.
+    /// With a short name the provider of `chosen_model` can change.
+    pub provider_chosen: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -350,6 +353,7 @@ pub fn list(
         automatic_model: models.automatic,
         chosen_model: models.chosen,
         model_chosen: models.is_chosen,
+        provider_chosen: models.provider_chosen,
     }
 }
 

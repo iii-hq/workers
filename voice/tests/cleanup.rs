@@ -126,8 +126,7 @@ async fn the_model_chosen_for_texts_tidies_while_voice_names_none() {
         json!({ "id": "demo", "configured": true, "available": true, "default_model": "large" });
     bus.answer("router::provider::list", json!({ "providers": [provider] }));
     let kinds = |chosen: Value, is: bool| {
-        let answer =
-            json!({ "chosen_model": chosen, "model_chosen": is, "automatic_model": "demo::mini" });
+        let answer = json!({ "chosen_model": chosen, "model_chosen": is, "provider_chosen": is, "automatic_model": "demo::mini" });
         bus.answer("router::kinds", answer);
     };
 
@@ -186,6 +185,49 @@ async fn the_model_chosen_for_texts_tidies_while_voice_names_none() {
     let late = polish(&iii, &hasty, said, &[], &Leave::default()).await;
     assert!(late.unwrap_err().contains("timed out"));
     assert_eq!(bus.asked("router::complete").len(), asked);
+}
+
+#[tokio::test]
+async fn a_provider_not_named_for_texts_must_be_local() {
+    let (bus, url) = Bus::start(json!({})).await;
+    let iii = register_worker(&url, InitOptions::default());
+    let said = "so the order leaves at eight";
+    bus.answer(
+        "router::complete",
+        json!({ "message": { "content": said } }),
+    );
+    let providers = json!([
+        { "id": "here", "locality": "local", "configured": true, "available": true },
+        { "id": "away", "locality": "remote", "configured": true, "available": true }
+    ]);
+    bus.answer("router::provider::list", json!({ "providers": providers }));
+    for older in [false, true] {
+        let choose = |model: &str| {
+            let mut kinds = json!({ "chosen_model": model, "model_chosen": true });
+            if !older {
+                kinds["provider_chosen"] = json!(false);
+            }
+            bus.answer("router::kinds", kinds);
+        };
+        choose("here::shared");
+        assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "here::shared");
+        let asked = bus.asked("router::complete").pop().unwrap();
+        assert_eq!(asked["provider"], "here");
+        assert_eq!(asked["local_only"], true);
+
+        // The same saved name now resolves elsewhere, even with a yes to that service.
+        choose("away::shared");
+        let before = bus.asked("router::complete").len();
+        for agreed in [None, Some(vec!["away".to_string()])] {
+            let leave = Leave {
+                agreed: agreed.into(),
+                ..Leave::default()
+            };
+            let failed = polish(&iii, &cfg(""), said, &[], &leave).await.unwrap_err();
+            assert!(failed.contains("provider::model"), "{failed}");
+        }
+        assert_eq!(bus.asked("router::complete").len(), before);
+    }
 }
 
 /// Lower case, without the marks a person would not miss. Lines and list

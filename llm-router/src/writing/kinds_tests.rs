@@ -233,12 +233,14 @@ fn a_running_kind_is_listed_with_what_its_worker_says() {
         automatic: Some("a::tiny".into()),
         chosen: Some("a::own".into()),
         is_chosen: true,
+        provider_chosen: true,
         lists: None,
     };
     let listed = list(listed, &config, &[], &[], models);
     assert_eq!(listed.automatic_model.as_deref(), Some("a::tiny"));
     assert_eq!(listed.chosen_model.as_deref(), Some("a::own"));
     assert!(listed.model_chosen);
+    assert!(listed.provider_chosen);
     assert_eq!(
         serde_json::to_value(&listed.kinds[1]).unwrap(),
         json!({ "id": "commit", "label": "Commit message", "worker": "a", "running": true,
@@ -315,21 +317,34 @@ async fn the_chosen_model_is_written_out() {
         named_models(router, &config, &order(&["default"])).await
     };
     let mut router = Fake::new([]);
-    for (saved, chosen) in [
-        (json!(null), None),
-        (json!("claude-haiku-5-5"), Some("claude::claude-haiku-5-5")),
-        (json!("claude::default"), Some("claude::claude-haiku-5-5")),
+    for (saved, chosen, provider) in [
+        (json!(null), None, false),
+        (
+            json!("claude-haiku-5-5"),
+            Some("claude::claude-haiku-5-5"),
+            false,
+        ),
+        (
+            json!("claude::default"),
+            Some("claude::claude-haiku-5-5"),
+            true,
+        ),
         // Named with its provider, it is asked even when the lists lack it.
-        (json!("local::tiny"), Some("local::tiny")),
-        (json!(" gpt-6-luna "), Some("codex::codex/gpt-6-luna")),
-        (json!("  "), None),
-        (json!("none"), None),
+        (json!("local::tiny"), Some("local::tiny"), true),
+        (
+            json!(" gpt-6-luna "),
+            Some("codex::codex/gpt-6-luna"),
+            false,
+        ),
+        (json!("  "), None, false),
+        (json!("none"), None, false),
     ] {
         let named = named(&router, &saved).await;
         assert_eq!(named.chosen.as_deref(), chosen, "{saved}");
         // "none" is saved and nobody has it: chosen all the same.
         let is_blank = saved.as_str().is_none_or(|model| model.trim().is_empty());
         assert_eq!(named.is_chosen, !is_blank, "{saved}");
+        assert_eq!(named.provider_chosen, provider, "{saved}");
         assert!(named.automatic.is_some(), "{saved}");
     }
     // Without the router's lists only a name with its provider can be told.
@@ -338,6 +353,7 @@ async fn the_chosen_model_is_written_out() {
         let named = named(&router, &json!(saved)).await;
         assert_eq!(named.chosen.as_deref(), chosen, "{saved}");
         assert!(named.is_chosen, "{saved}");
+        assert_eq!(named.provider_chosen, saved == "local::tiny", "{saved}");
     }
     assert!(!named(&router, &Value::Null).await.is_chosen);
 }
