@@ -67,7 +67,7 @@ Take `ip` from the connection, never from a header or a message. Behind a TCP [S
 
 ## Configuration
 
-Settings live in the `configuration` worker under the id `tailscale`; edit them in the Console's global Settings modal and the worker reloads without a restart. An optional `--config <file>` YAML seed is used only when the entry is first created. `III_CONFIG_NAME` gives the entry another id; `tailscale::configuration-id` returns the id in use.
+Settings live in the `configuration` worker under the id `tailscale`; edit them in the Console's global Settings modal and the worker reloads without a restart. An optional `--config <file>` YAML seed is used only when the entry is first created. If the file is missing, unreadable or invalid, the worker stops unless the entry already has a non-null value, in which case it warns and uses the stored settings. `III_CONFIG_NAME` gives the entry another id; `tailscale::configuration-id` returns the id in use.
 
 ```yaml
 tailscale_binary: tailscale          # CLI name or absolute path
@@ -97,18 +97,18 @@ node_guard:
 | `shields` | turning shields-up on or off |
 | `login`, `logout`, `down`, `account-switch` | `login` and `connect`; `logout`; `disconnect`; `accounts::switch` |
 | `update` | updating the client, or turning on automatic updates |
-| `this-device` | `devices::*` changes to this node's own device |
+| `this-device` | `devices::*` changes to this node's own device, suspending or deleting the user who owns it, and turning the tailnet's MagicDNS or HTTPS certificates off |
 | `cert` | fetching a certificate and its key, written to `data/tailscale/certs` under the project folder only |
 | `file-send`, `file-receive`, `drive` | those functions, with files in `data/tailscale/files` under the project folder only |
 | `bugreport` | sending diagnostics to Tailscale |
 
-The guard holds for every caller, the Console page included, while approval rules only hold agents. A refused call answers `refused: …` and leaves the node as it is. A guard the worker cannot read, such as one with an unknown action, a port in quotes or a list instead of the map, allows nothing: it is stored, and the worker refuses every change to this node until it is corrected. With a guard set, `serve::add` publishes a directory only from `data/tailscale/files`. Certificates and keys go to a folder of their own beside it, so the worker cannot publish, send or share a key it wrote there. Keep links that lead elsewhere out of `data/tailscale/files`: the guard checks the path it is given, not every link beneath it, and Tailscale (1.100, for one) follows links in a folder it publishes or shares.
+The guard holds for every caller, the Console page included, while approval rules only hold agents. A refused call answers `refused: …` and leaves the node as it is. A guard the worker cannot read, such as one with an unknown action, a port in quotes or a list instead of the map, allows nothing: it is stored, and the worker refuses every change to this node until it is corrected. Each refusal and `tailscale::configuration` then say what is wrong with it, as they do when the guard has a key other than `ports` and `allow`, which is ignored. With a guard set, `serve::add` publishes a directory only from `data/tailscale/files`. Certificates and keys go to a folder of their own beside it, so the worker cannot publish, send or share a key it wrote there. Keep links that lead elsewhere out of `data/tailscale/files`: the guard checks the path it is given, not every link beneath it, and Tailscale (1.100, for one) follows links in a folder it publishes or shares.
 
 A caller that may change the worker's settings can also change the guard. Set `III_TAILSCALE_NODE_GUARD=required` in the worker's environment to hold such a change back until a restart. A missing guard then allows nothing, and `node_guard`, `tailscale_binary`, `allow_funnel` and `default_https_port` stay as they were at start until the worker restarts. The next start uses whatever is stored by then, so a caller that may change the settings must not also be able to restart the worker. `tailscale::configuration` reports the guard in force and whether it is required.
 
 Setting a guard changes nothing the node already serves or shares, so check that no earlier route or Taildrive share holds the certificate folder.
 
-The guard covers what this worker does to its own node. Changes to the tailnet as a whole are outside it, also where they reach this node: `users::*`, `dns::config::set`, `tailnet::settings::set` and `keys::*`. It does not stop the `tailscale` CLI, the admin console or another worker from changing the node.
+The guard covers what this worker does to its own node. Other changes to the tailnet as a whole are outside it, also where they reach this node: the rest of `users::*`, `dns::config::set` and `tailnet::settings::set`, and `keys::*`. It does not stop the `tailscale` CLI, the admin console or another worker from changing the node.
 
 ## Tailnet admin API
 

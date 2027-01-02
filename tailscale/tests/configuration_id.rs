@@ -1,54 +1,52 @@
-//! Boots the worker against a stand-in engine and asks it for its configuration entry id.
+//! Failures injected between the worker's configuration calls.
 
-use std::process::{Child, Command, Stdio};
+#[path = "support/isolated.rs"]
+mod isolated;
+#[path = "support/seed.rs"]
+mod seed;
+
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use isolated::{Project, listener};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tokio::time::timeout;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
-const FUNCTION: &str = "tailscale::configuration-id";
-const ENTRY: &str = "project-tailscale";
-const INVOCATION: &str = "00000000-0000-4000-8000-000000000001";
-
-struct Worker(Child);
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
+enum Failure {
+    MissingService,
+    ConcurrentDelete,
 }
 
 #[tokio::test]
-async fn a_renamed_entry_is_the_one_registered_and_the_one_reported() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}", listener.local_addr().unwrap());
-    let _worker = Worker(
-        Command::new(env!("CARGO_BIN_EXE_tailscale"))
-            // The SDK writes a marker for `iii ps` under $HOME.
-            .env("HOME", env!("CARGO_TARGET_TMPDIR"))
-            .env("III_URL", &url)
-            .env("III_CONFIG_NAME", ENTRY)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let (entry, registration, answer) =
-        tokio::time::timeout(Duration::from_secs(20), ask(listener))
-            .await
-            .expect("the worker registers the function and answers");
-
-    assert_eq!(entry, ENTRY, "the entry the worker registers");
-    assert_eq!(registration["metadata"]["internal"], true);
-    assert_eq!(answer, json!({ "id": ENTRY }));
+async fn a_missing_service_is_a_failure() {
+    let log = boot(Failure::MissingService).await;
+    assert!(log.contains("function_not_found"), "{log}");
 }
 
-/// Serves the worker's boot, calls the function once it is registered, and returns the entry id
-/// the worker registered its settings under, the function's registration and its answer.
-async fn ask(listener: TcpListener) -> (Value, Value, Value) {
+#[tokio::test]
+async fn a_concurrent_delete_cannot_install_defaults_or_start_the_worker() {
+    let log = boot(Failure::ConcurrentDelete).await;
+    assert!(log.contains("no stored tailscale settings"), "{log}");
+}
+
+async fn boot(failure: Failure) -> String {
+    let socket = listener();
+    let project = Project::new(socket.local_addr().unwrap().port());
+    socket.set_nonblocking(true).unwrap();
+    let listener = TcpListener::from_std(socket).unwrap();
+    let worker = project.start_seed(Some("default_https_port: pasted-secret"));
+    timeout(Duration::from_secs(20), respond(listener, failure))
+        .await
+        .expect("worker disconnects");
+    worker.expect_failure().await;
+    let log = project.worker_log();
+    assert!(log.contains("default_https_port"), "{log}");
+    log
+}
+
+async fn respond(listener: TcpListener, failure: Failure) {
     let (stream, _) = listener.accept().await.unwrap();
     let mut socket = accept_async(stream).await.unwrap();
     let hello = json!({
@@ -57,48 +55,65 @@ async fn ask(listener: TcpListener) -> (Value, Value, Value) {
         "features": ["observe.v1", "observe.v2"],
     });
     socket.send(Message::text(hello.to_string())).await.unwrap();
-    let (mut entry, mut registration) = (Value::Null, Value::Null);
+    let mut calls = 0;
     while let Some(Ok(frame)) = socket.next().await {
         let Message::Text(text) = frame else {
             continue;
         };
         let frame: Value = serde_json::from_str(&text).unwrap();
-        let reply = match frame["type"].as_str() {
-            Some("invocationresult") if frame["invocation_id"] == INVOCATION => {
-                return (entry, registration, frame["result"].clone());
+        match frame["type"].as_str() {
+            Some("registerfunction") => {
+                assert!(!frame["id"].as_str().unwrap().starts_with("tailscale::"));
+                continue;
             }
-            Some("registerfunction") if frame["id"] == FUNCTION => {
-                registration = frame;
-                json!({
-                    "type": "invokefunction",
-                    "invocation_id": INVOCATION,
-                    "function_id": FUNCTION,
-                    // The engine adds the caller to a routed call.
-                    "data": { "_caller_worker_id": "ade" },
-                })
-            }
-            Some("invokefunction") if frame["invocation_id"].is_string() => {
-                let result = match frame["function_id"].as_str() {
-                    Some("configuration::ensure") => {
-                        entry = frame["data"]["id"].clone();
-                        json!({
-                            "action": "seeded",
-                            "entry": { "id": entry, "value": frame["data"]["initial_value"] },
-                        })
-                    }
-                    Some("configuration::get") => json!({ "value": null }),
-                    _ => json!({}),
-                };
-                json!({
-                    "type": "invocationresult",
-                    "invocation_id": frame["invocation_id"],
-                    "function_id": frame["function_id"],
-                    "result": result,
-                })
-            }
+            Some("invokefunction") if frame["invocation_id"].is_string() => {}
             _ => continue,
-        };
+        }
+        let mut reply = json!({
+            "type": "invocationresult",
+            "invocation_id": frame["invocation_id"],
+            "function_id": frame["function_id"],
+            "result": {},
+        });
+        let function = frame["function_id"].as_str().unwrap();
+        if function.starts_with("configuration::") {
+            calls += 1;
+            let data = &frame["data"];
+            assert_eq!(data["id"], seed::ENTRY);
+            match (calls, function) {
+                (1, "configuration::get") => {
+                    assert_eq!(data["raw"], true);
+                    match failure {
+                        Failure::MissingService => {
+                            reply.as_object_mut().unwrap().remove("result");
+                            reply["error"] = json!({
+                                "code": "function_not_found",
+                                "message": "no service",
+                            });
+                        }
+                        Failure::ConcurrentDelete => {
+                            reply["result"] = json!({ "value": { "node_guard": {} } });
+                        }
+                    }
+                }
+                (2, "configuration::ensure") => {
+                    assert!(data.get("initial_value").is_none());
+                    reply["result"] = json!({
+                        "action": "registered",
+                        "entry": { "id": seed::ENTRY, "value": null },
+                    });
+                }
+                (3, "configuration::get") => {
+                    assert_ne!(data["raw"], true);
+                    reply["result"] = json!({ "value": null });
+                }
+                _ => panic!("unexpected call {calls}: {function}"),
+            }
+        }
         socket.send(Message::text(reply.to_string())).await.unwrap();
     }
-    panic!("the worker closed the connection before it answered");
+    match failure {
+        Failure::MissingService => assert_eq!(calls, 1),
+        Failure::ConcurrentDelete => assert_eq!(calls, 3),
+    }
 }

@@ -55,6 +55,20 @@ fn main() -> Result<()> {
         .block_on(serve())
 }
 
+fn load_seed(path: &str) -> Result<serde_json::Value> {
+    let contents = std::fs::read_to_string(path).context("cannot read seed file")?;
+    let value = serde_yaml_ng::from_str(&contents).map_err(|error| {
+        // A parser diagnostic can include the text from the file.
+        match error.location() {
+            Some(at) => {
+                anyhow::anyhow!("invalid YAML at line {}, column {}", at.line(), at.column())
+            }
+            None => anyhow::anyhow!("invalid YAML"),
+        }
+    })?;
+    WorkerConfig::seed(&value).map_err(anyhow::Error::msg)
+}
+
 async fn serve() -> Result<()> {
     // At `trace` the WebSocket library logs whole messages, a call's input included.
     let no_messages =
@@ -96,26 +110,29 @@ async fn serve() -> Result<()> {
         },
     ));
 
-    let seed = cli.config.as_deref().and_then(|path| {
-        let contents = std::fs::read_to_string(path)
-            .map_err(|error| tracing::warn!(path, %error, "ignoring unreadable seed config"))
-            .ok()?;
-        let value: serde_json::Value = serde_yaml_ng::from_str(&contents)
-            .map_err(|error| tracing::warn!(path, %error, "ignoring invalid seed YAML"))
-            .ok()?;
-        WorkerConfig::from_json(&value)
-            .map_err(|error| tracing::warn!(path, %error, "ignoring invalid seed config"))
-            .ok()
+    let seed = cli.config.as_deref().map(|path| {
+        load_seed(path).with_context(|| format!("unusable tailscale seed file {path}"))
     });
-
-    configuration::register_config(&iii, seed.as_ref())
-        .await
-        .map_err(anyhow::Error::msg)
-        .context("registering tailscale configuration")?;
-    let config = configuration::fetch_config(&iii)
-        .await
-        .map_err(anyhow::Error::msg)
-        .context("loading tailscale configuration")?;
+    let config = match seed.transpose() {
+        Ok(seed) => {
+            configuration::register_config(&iii, seed)
+                .await
+                .map_err(anyhow::Error::msg)
+                .context("registering tailscale configuration")?;
+            configuration::fetch_config(&iii)
+                .await
+                .map_err(anyhow::Error::msg)
+                .context("loading tailscale configuration")?
+        }
+        Err(error) => {
+            let config = configuration::load_existing(&iii)
+                .await
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("{error:#}"))?;
+            tracing::warn!("using stored settings and ignoring {error:#}");
+            config
+        }
+    };
     let config = guard::at_start(config).into_shared();
 
     functions::register_all(&iii, config.clone());

@@ -164,8 +164,14 @@ pub fn validate_api_base_url(raw: &str) -> Result<(), String> {
 impl WorkerConfig {
     pub fn from_json(value: &serde_json::Value) -> Result<Self, String> {
         let inner = value.get("tailscale").unwrap_or(value);
-        let mut config: Self = serde_json::from_value(inner.clone())
-            .map_err(|error| format!("invalid tailscale config: {error}"))?;
+        // Serde's error can quote a secret pasted into the wrong field.
+        let mut config: Self = serde_path_to_error::deserialize(inner).map_err(|error| {
+            if error.path().iter().next().is_none() {
+                "expected a map of tailscale settings".to_string()
+            } else {
+                format!("invalid type or out-of-range value for {}", error.path())
+            }
+        })?;
         // MOT-5356: `ensure` never replaces a stored value, so existing installs still hold the
         // old seeded default. Read it as unset so share asks ade::status: on a single-project
         // machine that resolves to the same 3113; it only stops pointing at another project's ADE.
@@ -179,6 +185,21 @@ impl WorkerConfig {
 
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::to_value(self).expect("WorkerConfig serializes")
+    }
+
+    /// What a seed file stores: every setting as read, but the guard as written, so that a
+    /// mistake in it can still be named once it is read back.
+    pub fn seed(value: &serde_json::Value) -> Result<serde_json::Value, String> {
+        // Serde can also read a struct from a list, including an empty list as all defaults.
+        let inner = value.get("tailscale").unwrap_or(value);
+        if !inner.is_object() {
+            return Err("expected a map of tailscale settings".to_string());
+        }
+        let mut stored = Self::from_json(value)?.to_json();
+        if let Some(written) = inner.get("node_guard") {
+            stored["node_guard"] = written.clone();
+        }
+        Ok(stored)
     }
 
     pub fn json_schema() -> serde_json::Value {
@@ -303,6 +324,24 @@ mod tests {
         let explicit = serde_json::json!({"console_url": "http://127.0.0.1:3114"});
         let config = WorkerConfig::from_json(&explicit).unwrap();
         assert_eq!(config.console_url, "http://127.0.0.1:3114");
+    }
+
+    #[test]
+    fn a_seed_keeps_the_guard_as_written() {
+        let guard = serde_json::json!({"ports": ["443"]});
+        for file in [
+            serde_json::json!({"allow_funnel": true, "node_guard": guard}),
+            serde_json::json!({"tailscale": {"allow_funnel": true, "node_guard": guard}}),
+        ] {
+            let stored = WorkerConfig::seed(&file).unwrap();
+            assert_eq!(stored["node_guard"], guard);
+            let read = WorkerConfig::from_json(&stored).unwrap();
+            assert_eq!(read, WorkerConfig::from_json(&file).unwrap());
+            let problem = read.node_guard.unwrap().problem.unwrap();
+            assert!(problem.contains("entry 1 of `ports`"), "{problem}");
+        }
+        let without = WorkerConfig::seed(&serde_json::json!({})).unwrap();
+        assert_eq!(without, WorkerConfig::default().to_json());
     }
 
     #[test]

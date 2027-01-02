@@ -33,6 +33,7 @@ import {
   TableViewport,
   uiClasses,
 } from '@iii-dev/console-ui'
+import { guardReason, type NodeAction, type NodeGuard, portHint, prefsActions, refuses, refusesPort } from '../lib/node-guard'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
@@ -64,7 +65,13 @@ type Status = {
   error?: string | null
 }
 
-type Configuration = { allow_funnel: boolean; default_https_port: number; console_url: string }
+type Configuration = {
+  allow_funnel: boolean
+  default_https_port: number
+  console_url: string
+  node_guard?: NodeGuard | null
+  node_guard_required?: boolean
+}
 
 type Share = {
   stage: 'authorization_required' | 'ready'
@@ -340,9 +347,13 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
   }, [configuration, port])
 
   const funnelLocked = mode === 'funnel' && configuration !== null && !configuration.allow_funnel
-  const canCreate = online && !busy && !funnelLocked && Number.isInteger(Number(port)) && Number(port) > 0
+  const guard = configuration?.node_guard
+  const guardDetail = guardReason(guard, configuration?.node_guard_required)
+  const noPort = guard?.ports.length === 0
+  const funnelRefused = mode === 'funnel' && !noPort && refuses(guard, 'funnel')
+  const canCreate = online && !busy && !funnelLocked && !funnelRefused && !refusesPort(guard, Number(port)) && Number.isInteger(Number(port)) && Number(port) > 0
   const authorizationRequired = share?.stage === 'authorization_required'
-  const routeLive = share?.stage === 'ready'
+  const canStop = share?.stage === 'ready' && !busy && !refusesPort(guard, share.https_port)
 
   const createShare = useCallback(
     (confirmPublic: boolean) =>
@@ -520,6 +531,14 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
     if (section === 'settings' && prefs === null) void loadPrefs()
   }, [section, prefs, loadPrefs])
 
+  const namePatch = {
+    hostname: hostnameDraft.trim(),
+    advertise_routes: routesDraft
+      .split(',')
+      .map((r) => r.trim())
+      .filter(Boolean),
+  }
+
   const setPref = useCallback(
     (patch: Record<string, unknown>, message: string) =>
       act(async () => {
@@ -596,20 +615,23 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
   const [accounts, setAccounts] = useState<Account[] | null>(null)
   const [lock, setLock] = useState<LockStatus | null>(null)
   const [version, setVersion] = useState<Version | null>(null)
+  /** Why a part of the section could not be read. */
+  const [unread, setUnread] = useState<{ accounts?: string; lock?: string; version?: string }>({})
 
   const loadAccount = useCallback(async () => {
-    try {
-      const [nextAccounts, nextLock, nextVersion] = await Promise.all([
-        call<{ accounts: Account[] }>('tailscale::accounts::list'),
-        call<LockStatus>('tailscale::lock::status'),
-        call<Version>('tailscale::version', { check_upstream: true }),
-      ])
-      setAccounts(nextAccounts.accounts)
-      setLock(nextLock)
-      setVersion(nextVersion)
-    } catch (cause) {
-      setError(errorMessage(cause))
+    const read = async <T,>(part: keyof typeof unread, reading: Promise<T>, show: (value: T | null) => void) => {
+      const [value, problem] = await reading.then(
+        (answer) => [answer, undefined] as const,
+        (cause) => [null, errorMessage(cause)] as const,
+      )
+      show(value)
+      setUnread((before) => ({ ...before, [part]: problem }))
     }
+    await Promise.all([
+      read('accounts', call<{ accounts: Account[] }>('tailscale::accounts::list'), (next) => setAccounts(next?.accounts ?? null)),
+      read('lock', call<LockStatus>('tailscale::lock::status'), setLock),
+      read('version', call<Version>('tailscale::version', { check_upstream: true }), setVersion),
+    ])
   }, [call])
 
   useEffect(() => {
@@ -621,6 +643,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
       act(async () => {
         const result = await call<{ accounts: Account[] }>('tailscale::accounts::switch', { account: id })
         setAccounts(result.accounts)
+        setUnread((before) => ({ ...before, accounts: undefined }))
         return 'Switched account.'
       }),
     [act, call],
@@ -670,7 +693,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
         { id: 'create', title: 'Create link', enabled: () => canCreate, run: () => { setSection('share'); requestShare() } },
         { id: 'copy', title: 'Copy link', enabled: () => share !== null, run: () => void copyLink() },
         { id: 'open', title: 'Open link in a browser tab', enabled: () => share !== null, run: openLink },
-        { id: 'stop', title: 'Stop route', enabled: () => routeLive && !busy, run: stopShare },
+        { id: 'stop', title: 'Stop route', enabled: () => canStop, run: stopShare },
         ...sections.map((s, index) => ({
           id: `section-${s.id}`,
           title: s.label,
@@ -678,7 +701,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
           run: () => setSection(s.id),
         })),
       ]),
-    [commands, refresh, requestShare, copyLink, openLink, stopShare, canCreate, share, routeLive, busy],
+    [commands, refresh, requestShare, copyLink, openLink, stopShare, canCreate, share, canStop],
   )
 
   const visiblePeers = useMemo(() => (peers ?? []).filter((peer) => !onlineOnly || peer.online), [peers, onlineOnly])
@@ -715,17 +738,25 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
     }
   }
 
+  // Whether a control below is switched off by the guard: then the section says why, once.
+  let switchedOff = false
+  const off = (refused: boolean) => {
+    switchedOff ||= refused
+    return refused
+  }
+  const refused = (...actions: NodeAction[]) => off(refuses(guard, ...actions))
+
   const prefRow = (label: string, value: boolean, key: string) => (
     <div className="ts-pref">
       <span className="ts-pref-label">{label}</span>
       <Chip tone={value ? 'success' : 'neutral'}>{value ? 'On' : 'Off'}</Chip>
-      <Button variant="pill" size="sm" disabled={busy} onClick={() => void setPref({ [key]: !value }, `${label}: ${value ? 'off' : 'on'}.`)}>
+      <Button variant="pill" size="sm" disabled={refused(...prefsActions({ [key]: !value })) || busy} onClick={() => void setPref({ [key]: !value }, `${label}: ${value ? 'off' : 'on'}.`)}>
         {value ? 'Turn off' : 'Turn on'}
       </Button>
     </div>
   )
 
-  const routesTable = (
+  const routesTable = () => (
     <SectionCard title="Active routes" actions={<Chip tone="neutral">{status?.routes.length ?? 0}</Chip>}>
       {status?.routes.length ? (
         <TableViewport>
@@ -753,7 +784,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                         <IconButton
                           label={route.mode === 'funnel' ? `Remove public access from ${route.url}` : `Stop ${route.url}`}
                           variant="ghost"
-                          disabled={stoppingRoute !== null}
+                          disabled={off(refusesPort(guard, route.port)) || stoppingRoute !== null}
                           onClick={() => void stopRoute(route)}
                         >
                           <Square size={16} className={stoppingRoute === key ? uiClasses.spin : undefined} />
@@ -840,7 +871,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
               ) : null}
               <div className="ts-actions">
                 {status?.installed && !online && (
-                  <Button variant="primary" disabled={busy} data-autofocus="" onClick={() => void (needsLogin ? login() : connect())}>
+                  <Button variant="primary" disabled={refused('login') || busy} data-autofocus="" onClick={() => void (needsLogin ? login() : connect())}>
                     {busy ? 'Working…' : needsLogin ? 'Sign in to Tailscale' : 'Connect to tailnet'}
                   </Button>
                 )}
@@ -850,13 +881,13 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   </Button>
                 )}
                 {online && (
-                  <Button variant="pill" disabled={busy} onClick={() => void disconnect()}>
+                  <Button variant="pill" disabled={refused('down') || busy} onClick={() => void disconnect()}>
                     {busy ? 'Working…' : 'Disconnect from tailnet'}
                   </Button>
                 )}
               </div>
             </SectionCard>
-            {routesTable}
+            {routesTable()}
           </>
         )
       case 'share':
@@ -866,7 +897,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
               <SectionCard title="Publish">
                 <SegmentedControl variant="radio" aria-label="Visibility" value={mode} onChange={setMode} options={modeOptions} />
                 <div className="ts-fields">
-                  <Field label="HTTPS port">
+                  <Field label="HTTPS port" hint={portHint(guard)}>
                     <Input value={port} onChange={setPort} inputMode="numeric" aria-label="HTTPS port" />
                   </Field>
                   <Field label="Path">
@@ -881,11 +912,12 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                     ? 'Opens on any of your devices that are signed into this tailnet (phone or laptop with the Tailscale app), with no extra login. Each request carries Tailscale identity headers.'
                     : 'For devices that are not on your tailnet. Anyone with the link can open it; Funnel uses port 443, 8443, or 10000 and carries no identity headers.'}
                 </p>
-                {funnelLocked && (
+                {funnelRefused && <StatusPanel variant="warn" headline="Funnel is locked" detail={guardDetail} />}
+                {funnelLocked && !funnelRefused && (
                   <StatusPanel variant="warn" headline="Funnel is locked" detail="Set allow_funnel to true in the tailscale worker configuration to publish anything publicly." />
                 )}
                 <div className="ts-actions">
-                  <Button variant="primary" disabled={!canCreate} data-autofocus="" onClick={requestShare}>
+                  <Button variant="primary" disabled={off(noPort) || !canCreate} data-autofocus="" onClick={requestShare}>
                     {busy ? 'Working…' : mode === 'funnel' ? 'Create public link…' : 'Create link'}
                   </Button>
                 </div>
@@ -949,7 +981,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                       <IconButton label="Open link in a browser tab" variant="ghost" onClick={openLink}>
                         <ExternalLink size={16} />
                       </IconButton>
-                      <IconButton label="Stop route" variant="ghost" disabled={busy} onClick={stopShare}>
+                      <IconButton label="Stop route" variant="ghost" disabled={!canStop} onClick={stopShare}>
                         <Square size={16} />
                       </IconButton>
                     </div>
@@ -957,7 +989,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 )}
               </SectionCard>
             </div>
-            {routesTable}
+            {routesTable()}
           </>
         )
       case 'devices':
@@ -1076,7 +1108,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                     <Select aria-label="Exit node" value={exitChoice} options={exitOptions} onChange={setExitChoice} />
                     {suggestion && <p className="ts-note">{suggestion}</p>}
                     <div className="ts-actions">
-                      <Button variant="primary" disabled={busy || !online || exitChoice === (exitNodes.current ?? '')} onClick={() => void applyExitNode()}>
+                      <Button variant="primary" disabled={refused('exit-node') || busy || !online || exitChoice === (exitNodes.current ?? '')} onClick={() => void applyExitNode()}>
                         Apply
                       </Button>
                       <Button variant="pill" disabled={busy || !online} onClick={() => void suggestExitNode()}>
@@ -1218,19 +1250,8 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 <div className="ts-actions">
                   <Button
                     variant="primary"
-                    disabled={busy}
-                    onClick={() =>
-                      void setPref(
-                        {
-                          hostname: hostnameDraft.trim(),
-                          advertise_routes: routesDraft
-                            .split(',')
-                            .map((r) => r.trim())
-                            .filter(Boolean),
-                        },
-                        'Hostname and routes saved.',
-                      )
-                    }
+                    disabled={refused(...prefsActions(namePatch)) || busy}
+                    onClick={() => void setPref(namePatch, 'Hostname and routes saved.')}
                   >
                     Save
                   </Button>
@@ -1271,7 +1292,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   />
                 </Field>
                 <div className="ts-actions">
-                  <Button variant="primary" disabled={busy || !sendPath.trim().startsWith('/') || !sendTarget} onClick={() => void sendFile()}>
+                  <Button variant="primary" disabled={refused('file-send') || busy || !sendPath.trim().startsWith('/') || !sendTarget} onClick={() => void sendFile()}>
                     Send
                   </Button>
                 </div>
@@ -1286,7 +1307,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   <Select aria-label="Conflict" value={conflict} options={conflictOptions} onChange={setConflict} />
                 </Field>
                 <div className="ts-actions">
-                  <Button variant="primary" disabled={busy || !receiveDir.trim().startsWith('/')} onClick={() => void receiveFiles()}>
+                  <Button variant="primary" disabled={refused('file-receive') || busy || !receiveDir.trim().startsWith('/')} onClick={() => void receiveFiles()}>
                     Receive
                   </Button>
                 </div>
@@ -1304,7 +1325,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 </Field>
               </div>
               <div className="ts-actions">
-                <Button variant="primary" disabled={busy || !certDomain || !certDir.trim().startsWith('/')} onClick={() => void fetchCert()}>
+                <Button variant="primary" disabled={refused('cert') || busy || !certDomain || !certDir.trim().startsWith('/')} onClick={() => void fetchCert()}>
                   Fetch certificate
                 </Button>
               </div>
@@ -1322,10 +1343,12 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 </IconButton>
               }
             >
-              {accounts === null ? (
+              {unread.accounts ? (
+                <StatusPanel variant="alert" headline="The accounts could not be read" detail={unread.accounts} />
+              ) : accounts === null ? (
                 <LoadingRows rows={2} />
               ) : accounts.length === 0 ? (
-                <EmptyState icon={User} title="No account signed in" description="Sign in to add this device to a tailnet." action={{ label: 'Sign in', onClick: () => void login() }} />
+                <EmptyState icon={User} title="No account signed in" description="Sign in to add this device to a tailnet." action={refused('login') ? undefined : { label: 'Sign in', onClick: () => void login() }} />
               ) : (
                 accounts.map((account) => (
                   <div key={account.id} className="ts-pref">
@@ -1336,7 +1359,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                     {account.selected ? (
                       <Chip tone="success">Active</Chip>
                     ) : (
-                      <Button variant="pill" size="sm" disabled={busy} onClick={() => void switchAccount(account.id)}>
+                      <Button variant="pill" size="sm" disabled={refused('account-switch') || busy} onClick={() => void switchAccount(account.id)}>
                         Switch
                       </Button>
                     )}
@@ -1344,17 +1367,17 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 ))
               )}
               <div className="ts-actions">
-                <Button variant="pill" disabled={busy} onClick={() => void login()}>
+                <Button variant="pill" disabled={refused('login') || busy} onClick={() => void login()}>
                   Sign in to another account
                 </Button>
-                <Button variant="pill" disabled={busy || !online} onClick={() => void logout()}>
+                <Button variant="pill" disabled={refused('logout') || busy || !online} onClick={() => void logout()}>
                   Log out
                 </Button>
               </div>
             </SectionCard>
 
             <SectionCard title="Client">
-              {version || lock ? (
+              {version || lock || unread.version || unread.lock ? (
                 <dl className="ts-facts">
                   <div>
                     <dt>Version</dt>
@@ -1362,11 +1385,11 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   </div>
                   <div>
                     <dt>Latest release</dt>
-                    <dd className="ts-mono">{version?.upstream ?? (version ? 'up to date' : '–')}</dd>
+                    <dd className="ts-mono">{unread.version ? `Could not be read: ${unread.version}` : (version?.upstream ?? (version ? 'up to date' : '–'))}</dd>
                   </div>
                   <div>
                     <dt>Tailnet lock</dt>
-                    <dd>{lock ? (lock.enabled ? `Enabled${lock.node_signed === false ? ' · this node is not signed' : ''}` : 'Not enabled') : '–'}</dd>
+                    <dd>{unread.lock ? `Could not be read: ${unread.lock}` : lock ? (lock.enabled ? `Enabled${lock.node_signed === false ? ' · this node is not signed' : ''}` : 'Not enabled') : '–'}</dd>
                   </div>
                   {lock?.node_key && (
                     <div>
@@ -1382,10 +1405,10 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 <Button variant="pill" disabled={busy} onClick={() => void updateClient(true)}>
                   Check for updates
                 </Button>
-                <Button variant="pill" disabled={busy} onClick={() => void updateClient(false)}>
+                <Button variant="pill" disabled={refused('update') || busy} onClick={() => void updateClient(false)}>
                   Update now
                 </Button>
-                <Button variant="pill" disabled={busy} onClick={() => void bugreport()}>
+                <Button variant="pill" disabled={refused('bugreport') || busy} onClick={() => void bugreport()}>
                   Bug report
                 </Button>
               </div>
@@ -1452,6 +1475,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
             <StatusPanel variant="warn" headline="Tailscale is not connected" detail="Connect from the Overview section; most actions need the node online." />
           )}
           <div key={section} className="ts-section">
+            {switchedOff && !(section === 'share' && funnelRefused) && <StatusPanel variant={guard?.problem ? 'warn' : 'info'} headline="Some changes are switched off here" detail={guardDetail} />}
             {content}
           </div>
         </PageMain>

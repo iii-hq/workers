@@ -83,7 +83,7 @@
             "type": "string"
           },
           {
-            "description": "Admin API changes (`devices::*`) to the device this worker runs on.",
+            "description": "Admin API changes that can cut this node off: to its own device (`devices::*`), suspending or deleting the user who owns it, and turning the tailnet's MagicDNS or HTTPS certificates off.",
             "enum": [
               "this-device"
             ],
@@ -127,7 +127,7 @@
         ]
       },
       "NodeGuard": {
-        "description": "What the worker may change on its node; everything it does not name is refused. Unknown keys are ignored, since in an allow-list a stray key can only fail to grant.",
+        "description": "What the worker may change on its node; everything it does not name is refused. An unknown key is ignored and noted in `problem`, since in an allow-list a stray key can only fail to grant.",
         "properties": {
           "allow": {
             "default": [],
@@ -146,6 +146,14 @@
               "type": "integer"
             },
             "type": "array"
+          },
+          "problem": {
+            "description": "Set when the guard allows less than its setting was meant to: what is wrong with it.",
+            "readOnly": true,
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"

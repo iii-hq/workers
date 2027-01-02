@@ -320,9 +320,9 @@ jobs:
       # (presentation, access, schema form); iii-cloud: the page's model and
       # components, plus its biome lint; iii-directory: the composer's
       # run-settings model and menu; acp-client: the Chat cards' parsers and
-      # renderer. Installed by the pre-build.
+      # renderer; tailscale: the page. Installed by the pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client' || matrix.worker == 'tailscale'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
 
@@ -519,8 +519,9 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_saved
 
-      # tailscale: a new key's value handed to the real `secrets` worker over a
-      # real engine. Without both the suite above skips it.
+      # tailscale: a new key's value handed to the real `secrets` worker, and the
+      # worker's first start, over a real engine. Without them the suite above
+      # skips both.
       - name: Install pinned iii engine and build secrets (tailscale)
         if: matrix.worker == 'tailscale'
         env:
@@ -541,11 +542,11 @@ jobs:
             echo "III_SECRETS_BIN=$secrets_bin"
           } >> "$GITHUB_ENV"
 
-      - name: New keys end to end (tailscale)
+      - name: New keys and the first start end to end (tailscale)
         if: matrix.worker == 'tailscale'
         env:
           III_E2E_REQUIRE: '1'
-        run: cargo test --locked --test e2e_secrets
+        run: cargo test --locked --test e2e_secrets --test e2e_configuration
 
       # The Dashboard, and a page that an agent made kept on it.
       - name: End to end (cockpit)

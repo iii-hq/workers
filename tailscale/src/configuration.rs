@@ -26,7 +26,25 @@ const CONFIG_TIMEOUT_MS: u64 = 5_000;
 const CONFIG_RETRIES: u32 = 3;
 
 /// Refresh the schema and initialize only an entry whose stored value is absent or null.
-pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
+pub async fn register_config(iii: &IIIClient, seed: Option<Value>) -> Result<(), String> {
+    let candidate = seed.unwrap_or_else(|| WorkerConfig::default().to_json());
+    refresh_schema(iii, Some(candidate)).await
+}
+
+/// With an unusable seed, never offer a replacement value, even if a concurrent
+/// delete leaves the entry empty between the probe and the schema refresh.
+pub async fn load_existing(iii: &IIIClient) -> Result<WorkerConfig, String> {
+    // A schema-only ensure creates a null entry when none exists. Avoid that
+    // on first boot. A raw read also sees null under a schema that rejects it.
+    const ABSENT: &str = "no stored tailscale settings";
+    try_get_value(iii, true).await?.ok_or(ABSENT)?;
+    refresh_schema(iii, None).await?;
+    // Load the current, expanded settings. Never default if they disappeared.
+    let value = try_get_value(iii, false).await?.ok_or(ABSENT)?;
+    WorkerConfig::from_json(&value)
+}
+
+async fn refresh_schema(iii: &IIIClient, candidate: Option<Value>) -> Result<(), String> {
     let mut payload = json!({
         "id": config_id(),
         "name": "Tailscale",
@@ -35,18 +53,16 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
         "metadata": { "ui_form": CONFIG_ID },
     });
 
-    // The candidate (seed, else the built-in default) is forwarded
-    // unconditionally: `configuration::ensure` installs it atomically ONLY
-    // against an absent/null entry, so a stored operator/Compose override is
-    // preserved without a client-side read-then-register race.
-    payload["initial_value"] = seed.cloned().unwrap_or_default().to_json();
+    if let Some(value) = candidate {
+        payload["initial_value"] = value;
+    }
     ensure_configuration(iii, payload).await
 }
 
 pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
-    match try_get_value(iii).await? {
-        Some(value) if !value.is_null() => WorkerConfig::from_json(&value),
-        _ => Ok(WorkerConfig::default()),
+    match try_get_value(iii, false).await? {
+        Some(value) => WorkerConfig::from_json(&value),
+        None => Ok(WorkerConfig::default()),
     }
 }
 
@@ -62,9 +78,13 @@ async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Re
 }
 
 /// Read the authoritative entry without converting service errors into absence.
-async fn try_get_value(iii: &IIIClient) -> Result<Option<Value>, String> {
-    match call_with_retry(iii, "configuration::get", json!({"id": config_id()})).await {
-        Ok(response) => Ok(response.get("value").cloned()),
+async fn try_get_value(iii: &IIIClient, raw: bool) -> Result<Option<Value>, String> {
+    let mut request = json!({"id": config_id()});
+    if raw {
+        request["raw"] = Value::Bool(true);
+    }
+    match call_with_retry(iii, "configuration::get", request).await {
+        Ok(response) => Ok(response.get("value").filter(|v| !v.is_null()).cloned()),
         Err(error) if is_not_found(&error) => Ok(None),
         Err(error) => Err(error),
     }
