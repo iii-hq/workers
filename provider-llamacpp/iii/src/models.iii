@@ -53,9 +53,9 @@ export fn refresh_models(): Offered {
 }
 /// At the address that somebody configured, or else at the first of the usual ones that answers. Later calls go there.
 fn looked(): Look {
-  const first = look({ provider: PROVIDER, own: at(USUAL[0]) })
+  const first = look({ provider: PROVIDER, own: at(USUAL[0]) }) with { timeout: 70000 }
   if first.outcome != Unavailable || place_of({ provider: PROVIDER, own: at(USUAL[0]) }).url != USUAL[0] { return first }
-  const second = look({ provider: PROVIDER, own: at(USUAL[1]) })
+  const second = look({ provider: PROVIDER, own: at(USUAL[1]) }) with { timeout: 70000 }
   Found.set("", if second.outcome == Unavailable { USUAL[0] } else { USUAL[1] })
   return second
 }

@@ -4,7 +4,7 @@
   "source": {
     "iii.worker.yaml": "sha256:3cd1fe6acadedf79e1ab494ad5133454c4c33852a52ded27c78f80387b6510d1",
     "src/models.iii": "sha256:de3f0b49d8ffe50837cb319b44298820b4513fdfc2373aabafbf8dc65e75b110",
-    "src/provider.iii": "sha256:6666e0a24d277a6b0695fbd891f6847b3efe3268383a9c5ef6357dbed8309be6",
+    "src/provider.iii": "sha256:32bc907538a5a5b0d4171b9ec08fa6ca0178b642bf032ecaec56786c1b0e1480",
     "icon.svg": "sha256:c28927884edd36fb7b5c3e58213317a18359e2138a3f76cd0eebc77c70ec484d"
   },
   "functions": [

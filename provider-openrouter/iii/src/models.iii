@@ -48,7 +48,7 @@ fn models_of(list: Json): Model[] = list.get("data").or(null).items().filter(is_
 
 /// Refresh the OpenRouter catalog slice from GET /api/v1/models — ids, context windows, pricing, and capabilities all come from the live listing — and reconcile it through the router; returns the model count written.
 export fn refresh_models(): Offered {
-  const found = look({ provider: PROVIDER, own: own() })
+  const found = look({ provider: PROVIDER, own: own() }) with { timeout: 70000 }
   const models = models_of(found.list.or(null))
   const said = offer({ provider: PROVIDER, look: found, models: models.map(with_speed) })
   look_for_speeds(models)

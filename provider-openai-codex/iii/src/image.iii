@@ -42,7 +42,7 @@ fn drawn(order: Wanted, host: String): Drawn throws Refusal {
   const s = signed_in(None) ?> { Ok(s) => s, Err(Stuck { what, text }) => throw NotDone { why: "provider/auth: ${text}" } }
   const tool: Json = { type: "image_generation", model: order.model, output_format: order.output_format, size: order.size, quality: order.quality, background: order.background }
   const body: Json = { model: host, input: [says("system", RELAY), says("user", order.prompt)], stream: true, store: false, tools: [tool], tool_choice: { type: "image_generation" } }
-  const said = send({ provider: PROVIDER, route: "responses", body, own: own(s), headers: for_answers(s), timeout_ms: PICTURE_PATIENCE, renew: renewal(s) }) ?> { Ok(Some(s)) => s, Ok(None) => throw NotDone { why: "provider/not_configured: ${SIGN_IN}" }, Err(e) => throw NotDone { why: "provider/upstream: ${e.message}" } }
+  const said = send({ provider: PROVIDER, route: "responses", body, own: own(s), headers: for_answers(s), timeout_ms: PICTURE_PATIENCE, renew: renewal(s) }) with { timeout: PICTURE_PATIENCE + 5000 } ?> { Ok(Some(s)) => s, Ok(None) => throw NotDone { why: "provider/not_configured: ${SIGN_IN}" }, Err(e) => throw NotDone { why: "provider/upstream: ${e.message}" } }
   const text = said.text.or(said.json.or(null).text())
   if said.status != 200 { throw NotDone { why: "provider/upstream_status: ${said.status}: ${start_of(text, 400)}" } }
   return picture_in(text)

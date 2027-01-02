@@ -82,7 +82,7 @@ export fn refresh_models(): Offered metadata { internal: true } {
     Ok(s) => s
     Err(NoCredential { wrong }) => wrong.kind ?> { Permanent => SignIn { key: "" }, AuthExpired => throw SignInExpired { why: wrong.why }, _ => throw UpstreamUnavailable { why: wrong.why } }
   }
-  const found = look({ provider: PROVIDER, route: "models?limit=1000", own: own(s.key), headers: Some([{ name: "anthropic-version", value: "2023-06-01" }, { name: "anthropic-beta", value: OAUTH_BETA }]), renew: renewal(s) })
+  const found = look({ provider: PROVIDER, route: "models?limit=1000", own: own(s.key), headers: Some([{ name: "anthropic-version", value: "2023-06-01" }, { name: "anthropic-beta", value: OAUTH_BETA }]), renew: renewal(s) }) with { timeout: 70000 }
   const all = models_of(found.list.or(null))
   // The sign-in can still be good for an answer when it may not ask for the list, so the short one takes its place.
   const short = [Success, Empty, Permission].contains(found.outcome) && all.is_empty()

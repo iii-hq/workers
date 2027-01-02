@@ -4,6 +4,8 @@
 import { chat, join, stop, ChatRequest, Access, Declaration, Dialect, Level } from provider-base
 
 /// Its name with the router, in `provider::opencode_go::..` and in the router's configuration.
+/// The router ends what takes too long. A call would give up after 30 seconds by itself.
+const A_DAY = 86400000
 const PROVIDER = "opencode_go"
 fn own(): Access = { url: "https://opencode.ai/zen/go/v1/chat/completions", key: env("OPENCODE_GO_API_KEY").or(""), max_tokens: 8192 }
 
@@ -26,7 +28,7 @@ export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: tr
   const thinks = request.model_meta.then(k => k.supports_thinking).or(facts(model).map(f => f.thinks).or(false))
   const reasoning_effort = if thinks { effort_for(request.thinking_level, model) } else { None }
   const warnings = if request.thinking_level == None || reasoning_effort != None { [] } else { ["thinking_level ignored: ${model} ${if thinks { "does not accept reasoning_effort" } else { "is not a reasoning model" }}"] }
-  return chat({ provider: PROVIDER, request, own: own(), warnings, more: { reasoning_effort }, dialect: Dialect { most_in: "max_completion_tokens" } })
+  return chat({ provider: PROVIDER, request, own: own(), warnings, more: { reasoning_effort }, dialect: Dialect { most_in: "max_completion_tokens" } }) with { timeout: A_DAY }
 }
 /// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
 export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })

@@ -3,7 +3,7 @@
   "worker": "provider-command-code",
   "source": {
     "iii.worker.yaml": "sha256:cbd616c19ab9a36a31309ea477d6902a2ab025040031ef04ec031877959e2e64",
-    "src/provider.iii": "sha256:8e9ece3c19ef896bcd002828f643264afd938660e60c7545b0e7b1730d27604f",
+    "src/provider.iii": "sha256:5e4c4aca7c5b677c3c05f748089d9003fc967aeb67143fc7695fbf9c4650df65",
     "icon.svg": "sha256:7a274abaf7582f7a33416e12aeae38febd812dfdfc4a8c7af58e53d644b22129"
   },
   "functions": [

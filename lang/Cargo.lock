@@ -810,7 +810,7 @@ dependencies = [
 [[package]]
 name = "iiic"
 version = "0.1.0"
-source = "git+https://github.com/iii-hq/iii?rev=cbc8ca902715900c881cc9abdcc1e96e6946bbff#cbc8ca902715900c881cc9abdcc1e96e6946bbff"
+source = "git+https://github.com/iii-hq/iii?rev=3fd49bad46f578b4cb00d0d691981bcad9f9332b#3fd49bad46f578b4cb00d0d691981bcad9f9332b"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",

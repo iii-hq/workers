@@ -3,8 +3,8 @@
   "worker": "provider-gemini",
   "source": {
     "iii.worker.yaml": "sha256:1c49ff2e96a2a8f953b2f5db9d183a3cb37143df71ee0b14a4fbfe7a2742c359",
-    "src/models.iii": "sha256:9410e4ccdec1d302e11d12209db66bbe7b60d25260e9da0baa22d2fbc5f44556",
-    "src/provider.iii": "sha256:6fabc47aafbcaab390f3c561d16cee2f0df48f2de2a2c9dd70c25722ed1d8b05",
+    "src/models.iii": "sha256:206d16864e6ec00f0714dab44757f05dde51cd37f5e4801a65d19c0a20f33ffc",
+    "src/provider.iii": "sha256:21332c7a90d7b0962d471a2c145165440b0e310cb0637e6f1e01454f6ffc5dfe",
     "icon.svg": "sha256:1eb1ee973ef3fd911773bc6ef66e3ed795444ff21980e10c2644aedd934c0901"
   },
   "functions": [
