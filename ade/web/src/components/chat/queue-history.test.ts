@@ -55,6 +55,13 @@ describe('nextHistoryTarget', () => {
     expect(nav(null, 'half-written', 'up')).toBe('noop')
   })
 
+  // Prevents: a file without words that is gone after ↑ and ↓.
+  it('leaves a draft alone that is only a file', () => {
+    const file = { id: 'f', name: 'a.txt', type: 'text/plain', size: 1 }
+    expect(nextHistoryTarget(list, null, '', 'up', [file]).kind).toBe('noop')
+    expect(queuedTargetFor(list, null, '', 'b', [file]).kind).toBe('noop')
+  })
+
   it('loads the message text + attachments verbatim', () => {
     const withAttach: QueuedForEdit[] = [
       {

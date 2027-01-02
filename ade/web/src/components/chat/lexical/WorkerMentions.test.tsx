@@ -110,7 +110,6 @@ async function renderComposer(text: string) {
   await act(async () => {
     root.render(
       <LexicalShell
-        clearToken={0}
         onChange={() => {}}
         onSubmit={onSubmit}
         initialContent={(instance) => {

@@ -18,8 +18,12 @@ import {
   $getSelection,
   $isParagraphNode,
   $isRangeSelection,
+  $isRootNode,
+  BEFORE_INPUT_COMMAND,
   CLEAR_EDITOR_COMMAND,
+  CLEAR_HISTORY_COMMAND,
   COMMAND_PRIORITY_BEFORE_LOW,
+  COMMAND_PRIORITY_CRITICAL,
   COMMAND_PRIORITY_HIGH,
   COMMAND_PRIORITY_LOW,
   type EditorState,
@@ -78,6 +82,7 @@ import { MentionsPlugin } from './lexical/MentionsPlugin'
 import { ComposerMentionContext } from './lexical/mention-context'
 import { PillArrowNavPlugin } from './lexical/PillArrowNavPlugin'
 import { $attachmentIdsInDraft } from './lexical/paste-prompt'
+import { $opensNoMenu } from './lexical/pasted-trigger'
 import { SlashCommandNode } from './lexical/SlashCommandNode'
 import { SlashCommandsPlugin } from './lexical/SlashCommandsPlugin'
 import { SlashCommandTransformPlugin } from './lexical/SlashCommandTransformPlugin'
@@ -160,6 +165,21 @@ function ChangePlugin({
   /** The text the parent knows of: what the editor was filled with, then what
       was reported. `null` until it is filled. */
   const knownRef = useRef<string | null>(isFilled ? null : '')
+  /** Emptied since. The same words can be in it again in one go with that, and
+      they are new ones. */
+  const isClearedRef = useRef(false)
+  useLayoutEffect(
+    () =>
+      editor.registerCommand(
+        CLEAR_EDITOR_COMMAND,
+        () => {
+          isClearedRef.current = true
+          return false
+        },
+        COMMAND_PRIORITY_CRITICAL,
+      ),
+    [editor],
+  )
   // Lexical's OnChangePlugin leaves out the first change of an editor nobody
   // has been in yet, which is what an insert on a phone is.
   useLayoutEffect(() => {
@@ -175,7 +195,8 @@ function ChangePlugin({
         return
       }
       // Only the caret moved, or the editor got the focus.
-      if (text === (knownRef.current ?? '')) return
+      if (!isClearedRef.current && text === (knownRef.current ?? '')) return
+      isClearedRef.current = false
       knownRef.current = text
       onChange(text)
     })
@@ -407,6 +428,40 @@ function ComposerTabPlugin() {
 }
 
 /**
+ * A dictation tool can insert several lines as if they were typed. Left to the
+ * browser, Lexical takes in the first one and drops the rest.
+ */
+function ComposerLinesPlugin() {
+  const [editor] = useLexicalComposerContext()
+  useEffect(() => {
+    return editor.registerCommand(
+      BEFORE_INPUT_COMMAND,
+      (event) => {
+        const { inputType, data } = event
+        if (inputType !== 'insertText' || editor.isComposing()) return false
+        if (!data || !/[\r\n]/.test(data)) return false
+        // Lexical knows these two.
+        if (data === '\n' || data === '\n\n') return false
+        const selection = $getSelection()
+        if (!$isRangeSelection(selection)) return false
+        // It can be meant for other words than the ones the caret is at. Behind
+        // a change that isn't drawn yet the browser still names the old place.
+        const [range] = event.getTargetRanges?.() ?? []
+        const isDrawn =
+          !selection.dirty && !$isRootNode(selection.anchor.getNode())
+        if (range && isDrawn && selection.isCollapsed())
+          selection.applyDOMRange(range)
+        event.preventDefault()
+        selection.insertRawText(data.replace(/\r\n?/g, '\n'))
+        return true
+      },
+      COMMAND_PRIORITY_HIGH,
+    )
+  }, [editor])
+  return null
+}
+
+/**
  * Paste is text, never rich HTML: bold or a heading copied from a web page
  * would show in the editor and vanish from the message. Text dropped on an
  * empty line is read as composer markdown, so a prompt pasted whole shows
@@ -447,9 +502,11 @@ function ComposerPastePlugin() {
           }
           block.remove()
           last.selectEnd()
+          $opensNoMenu(text)
           return true
         }
         selection.insertRawText(text)
+        $opensNoMenu(text)
         return true
       },
       COMMAND_PRIORITY_HIGH,
@@ -458,12 +515,15 @@ function ComposerPastePlugin() {
   return null
 }
 
-/** Replace the whole editor with `text` (empty string clears it), caret at end. */
+/** Replace the whole editor with `text` (empty string clears it), caret at end.
+ *  An undo doesn't bring back what was in it: that is another message. */
 export function loadEditorText(editor: LexicalEditor, text: string) {
   editor.update(() => {
     $fillComposerMarkdown(text)
     $getRoot().getLastChild()?.selectEnd()
+    $opensNoMenu(text)
   })
+  editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined)
 }
 
 /**
@@ -549,17 +609,11 @@ function ArrowOutOfCodePlugin({
   return null
 }
 
-/**
- * Imperatively expose a "clear" so the parent can wipe the editor after submit.
- * We use Lexical's CLEAR_EDITOR_COMMAND, which the ClearEditorPlugin handles.
- */
-function ClearOnDemandPlugin({ token }: { token: number }) {
-  const [editor] = useLexicalComposerContext()
-  useEffect(() => {
-    if (token === 0) return
-    editor.dispatchCommand(CLEAR_EDITOR_COMMAND, undefined)
-  }, [editor, token])
-  return null
+/** Empties the editor. Nothing of what was in it comes back with an undo: the
+ *  history's own listener never hears of a clear. */
+export function clearEditor(editor: LexicalEditor | null): void {
+  editor?.dispatchCommand(CLEAR_EDITOR_COMMAND, undefined)
+  editor?.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined)
 }
 
 /**
@@ -600,6 +654,7 @@ function ExternalInsertPlugin({ composerId }: { composerId?: string }) {
           const trailing = $createTextNode(' ')
           last.append(trailing)
           trailing.selectEnd()
+          $opensNoMenu(text)
           return
         }
         if (!drafting) root.clear()
@@ -607,6 +662,7 @@ function ExternalInsertPlugin({ composerId }: { composerId?: string }) {
         paragraph.append($createTextNode(text))
         root.append(paragraph)
         if (focus !== false) paragraph.selectEnd()
+        $opensNoMenu(text, focus === false)
       })
       if (focus !== false) editor.focus()
     }, composerId)
@@ -802,7 +858,6 @@ export interface LexicalShellHandle {
 }
 
 interface LexicalShellExtendedProps extends LexicalShellProps {
-  clearToken: number
   /** Optional one-shot initializer that runs once on mount inside the editor. */
   initialContent?: (editor: LexicalEditor) => void
   functionEntries?: FunctionEntry[]
@@ -831,7 +886,6 @@ export function LexicalShell({
   autoFocus,
   externalInput = true,
   composerId,
-  clearToken,
   initialContent,
   functionEntries,
   searchFiles,
@@ -891,7 +945,6 @@ export function LexicalShell({
           <EditorRefPlugin editorRef={lexicalEditorRef} />
         ) : null}
         <ClearEditorPlugin />
-        <ClearOnDemandPlugin token={clearToken} />
         <ChangePlugin isFilled={Boolean(initialContent)} onChange={onChange} />
         {/* The WYSIWYG blocks: `- ` / `1. ` start a list, "``` " a code
  block, `` `x` `` inline code (see lexical/composer-markdown). */}
@@ -900,6 +953,7 @@ export function LexicalShell({
         <ComposerTabPlugin />
         <ComposerListExitPlugin />
         <ComposerPastePlugin />
+        <ComposerLinesPlugin />
         <ComposerEnterPlugin onSubmit={onSubmit} menuOpenRef={menuOpenRef} />
         <PillArrowNavPlugin />
         <HistoryNavPlugin onNav={onHistoryNav} menuOpenRef={menuOpenRef} />

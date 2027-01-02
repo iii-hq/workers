@@ -11,6 +11,7 @@ import {
   KEY_ARROW_LEFT_COMMAND,
   KEY_ARROW_RIGHT_COMMAND,
   KEY_ARROW_UP_COMMAND,
+  KEY_DOWN_COMMAND,
   type LexicalCommand,
   type LexicalEditor,
 } from 'lexical'
@@ -97,5 +98,31 @@ describe('registerPillArrowNav', () => {
       prevented: false,
     })
     expect(caret(editor)).toEqual(before)
+  })
+
+  // Prevents: "please" typed after a tap on a chip reads "esaelp", in front of
+  // everything: a selected pill leaves the page without a caret.
+  it.each([
+    ['a letter', { key: 'p' }],
+    ['a space', { key: ' ' }],
+    ["a phone's keyboard", { key: 'Unidentified', keyCode: 229 }],
+    ['a sign with AltGr', { key: '@', ctrlKey: true, altKey: true }],
+    ['a paste', { key: 'v', ctrlKey: true }],
+  ])('puts the caret behind a selected pill for %s', (_, key) => {
+    const editor = editorWithSelectedPill()
+    const event = { ...key, preventDefault: vi.fn() }
+    editor.dispatchCommand(KEY_DOWN_COMMAND, event as unknown as KeyboardEvent)
+    expect(caret(editor)).toEqual({ text: ' now', offset: 0 })
+    expect(event.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Backspace', { key: 'Backspace' }],
+    ['Shift', { key: 'Shift' }],
+    ['a copy', { key: 'c', metaKey: true }],
+  ])('leaves the pill selected for %s', (_, key) => {
+    const editor = editorWithSelectedPill()
+    editor.dispatchCommand(KEY_DOWN_COMMAND, key as unknown as KeyboardEvent)
+    expect(caret(editor)).toBeNull()
   })
 })

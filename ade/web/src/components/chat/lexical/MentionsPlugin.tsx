@@ -62,6 +62,7 @@ import {
   ProviderMoreRow,
   ProviderRow,
 } from './MentionRow'
+import { afterTyping } from './pasted-trigger'
 import { useFileSearch } from './use-file-search'
 import { $createWorkerMentionNode } from './WorkerMentionNode'
 
@@ -95,6 +96,8 @@ export function atTriggerFn(text: string, _editor: LexicalEditor) {
     replaceableString: match[2],
   }
 }
+
+const typedAt = afterTyping(atTriggerFn)
 
 interface MentionsPluginProps {
   /** When set, true while the menu shows options, so the composer's Enter
@@ -289,7 +292,7 @@ export function MentionsPlugin({
           menuOpenRef.current = options.length > 0 || scoped !== null
       }}
       onClose={release}
-      triggerFn={atTriggerFn}
+      triggerFn={typedAt}
       /* Run the typeahead's KEY_ENTER_COMMAND (and arrows/tab/escape) at NORMAL
  so it consumes Enter before the composer's send, which listens at
  the front of LOW. */

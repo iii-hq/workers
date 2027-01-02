@@ -15,23 +15,29 @@ import {
   $getSelection,
   $isParagraphNode,
   $isRangeSelection,
+  BEFORE_INPUT_COMMAND,
+  CLEAR_EDITOR_COMMAND,
   COMMAND_PRIORITY_NORMAL,
   type ElementNode,
   HISTORY_MERGE_TAG,
   KEY_ENTER_COMMAND,
   type LexicalEditor,
+  PASTE_COMMAND,
+  REDO_COMMAND,
+  UNDO_COMMAND,
 } from 'lexical'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { allowsWhileTyping } from '@/hooks/use-keybindings'
+import { insertIntoComposer } from '@/lib/composer-insert'
 import type { FunctionEntry } from '@/lib/functions'
 import { saveSendKey } from '@/lib/send-key'
 import {
   expandSlashInvocations,
   setDynamicSlashEntries,
 } from '@/lib/slash-commands'
-import { LexicalShell } from './LexicalShell'
+import { LexicalShell, loadEditorText } from './LexicalShell'
 import { $exportComposerMarkdown } from './lexical/composer-markdown'
 
 vi.mock('@/lib/iii-client', async (importOriginal) => ({
@@ -119,7 +125,6 @@ async function renderComposer({
   await act(async () => {
     root.render(
       <LexicalShell
-        clearToken={0}
         disabled={disabled}
         onChange={onChange}
         onSubmit={onSubmit}
@@ -592,6 +597,259 @@ describe('composer keyboard submission with a typeahead', () => {
       expect(onSubmit).toHaveBeenCalledTimes(1)
     },
   )
+
+  describe('text that was not typed', () => {
+    const paste = async (editor: LexicalEditor, text: string) => {
+      class FakePaste extends Event {
+        clipboardData = { getData: () => text, files: [] }
+      }
+      vi.stubGlobal('ClipboardEvent', FakePaste)
+      await act(async () => {
+        const event = new FakePaste('paste') as unknown as ClipboardEvent
+        editor.dispatchCommand(PASTE_COMMAND, event)
+      })
+      await settle()
+    }
+    const listed = () => document.querySelector('[role="option"]') !== null
+    const empty = () => $getRoot().append($createParagraphNode())
+
+    const caretAt =
+      (from: number, to = from) =>
+      () => {
+        $getRoot().getAllTextNodes()[0].select(from, to)
+      }
+
+    // Prevents: a line from a terminal that ends in "/co", and Enter picks
+    // /compact instead of sending it.
+    it.each<[string, string, string, (() => void)?, string?]>([
+      ['a line', '', 'see src/x.ts and /co'],
+      ['a last line', '', 'two lines\n- and /co'],
+      ['the word alone', '', '/co'],
+      ['a mention', '', 'ask @sh'],
+      ['a token before it', '', 'use @fn(a::b) and /co'],
+      ['code', '', '```\nls /co\n```'],
+      ['behind words', 'hello ', 'see /co'],
+      ['the word behind words', 'hello ', '/co'],
+      ['between words', 'a  b', 'see /co', caretAt(2), 'a see /co b'],
+      ['over words', 'a old b', '/co', caretAt(2, 5), 'a /co b'],
+    ])(
+      'Enter sends a paste that ends in a search: %s',
+      async (_, draft, text, place, all = draft + text) => {
+        const { editor, editable, onSubmit } = await renderComposer({
+          functionEntries,
+          content: draft ? () => $paragraph(draft) : empty,
+          place,
+        })
+        await paste(editor, text)
+        expect(listed()).toBe(false)
+        await pressEnter(editable, {})
+        expect(onSubmit).toHaveBeenCalledTimes(1)
+        expect(markdown(editor)).toBe(all)
+      },
+    )
+
+    it.each(['now /co', 'use @fn(a::b) and /co'])(
+      'Enter sends a message loaded back that ends in one: %s',
+      async (text) => {
+        const { editor, editable, onSubmit } = await renderComposer()
+        await act(async () => loadEditorText(editor, text))
+        await settle()
+        await pressEnter(editable, {})
+        expect(onSubmit).toHaveBeenCalledTimes(1)
+        expect(markdown(editor)).toBe(text)
+      },
+    )
+
+    it('stays shut when the caret leaves and comes back, until something is written', async () => {
+      const { editor } = await renderComposer({ content: empty })
+      const change = async (act_: () => void) => {
+        await act(async () => editor.update(act_, { discrete: true }))
+        await settle()
+      }
+      await paste(editor, 'now /co')
+      for (const at of [2, 6, 5, 7]) {
+        await change(caretAt(at))
+        expect(listed()).toBe(false)
+      }
+      await change(() => $getSelection()?.insertText('m'))
+      expect(listed()).toBe(true)
+      const node = () => $getRoot().getAllTextNodes()[0]
+      await change(() => void node().spliceText(7, 1, '', true))
+      expect(listed()).toBe(true)
+    })
+
+    it('stays shut in any of several pasted lines', async () => {
+      const { editor } = await renderComposer({ content: empty })
+      await paste(editor, 'run /co\nthen send\n')
+      await act(async () =>
+        editor.update(() => void $getRoot().getAllTextNodes()[0].select(7, 7)),
+      )
+      await settle()
+      expect(listed()).toBe(false)
+    })
+
+    it('stays shut when a redo brings the paste back', async () => {
+      const { editor } = await renderComposer({ content: empty })
+      await paste(editor, '/co')
+      for (const command of [UNDO_COMMAND, REDO_COMMAND]) {
+        await act(async () => {
+          editor.dispatchCommand(command, undefined)
+        })
+        await settle()
+      }
+      expect(markdown(editor)).toBe('/co')
+      expect(listed()).toBe(false)
+    })
+
+    // Prevents: a pasted "/" is sent, and a typed one opens no menu then.
+    it('opens for the same letter once the box was emptied', async () => {
+      const { editor } = await renderComposer({ content: empty })
+      await paste(editor, '/')
+      expect(listed()).toBe(false)
+      await act(async () => {
+        editor.dispatchCommand(CLEAR_EDITOR_COMMAND, undefined)
+      })
+      await settle()
+      await act(async () =>
+        editor.update(() => $getRoot().selectEnd().insertText('/')),
+      )
+      await settle()
+      expect(listed()).toBe(true)
+    })
+
+    // Prevents: only the first line of what a dictation tool wrote stays.
+    it.each([
+      ['behind a sentence', 'One.', undefined, 'One.First.\n\nSecond.X'],
+      ['over words', 'a old b', caretAt(2, 5), 'a First.\n\nSecond.X b'],
+    ])('takes several lines in one go %s', async (_, draft, place, all) => {
+      const { editor } = await renderComposer({
+        content: () => $paragraph(draft),
+        place,
+      })
+      const preventDefault = vi.fn()
+      const event = { inputType: 'insertText', data: 'First.\n\nSecond.' }
+      await act(async () => {
+        editor.dispatchCommand(BEFORE_INPUT_COMMAND, {
+          ...event,
+          preventDefault,
+        } as unknown as InputEvent)
+        editor.update(() => $getSelection()?.insertText('X'))
+      })
+      await settle()
+      expect(preventDefault).toHaveBeenCalledOnce()
+      expect(markdown(editor)).toBe(all)
+    })
+
+    // A tool can replace words the caret isn't at.
+    it('puts several lines where the browser says', async () => {
+      const { editor } = await renderComposer({
+        content: () => $paragraph('a old b'),
+        place: caretAt(7),
+      })
+      const text = document.querySelector('[data-lexical-text]')?.firstChild
+      if (!text) throw new Error('no text')
+      const range = document.createRange()
+      range.setStart(text, 2)
+      range.setEnd(text, 5)
+      await act(async () => {
+        editor.dispatchCommand(BEFORE_INPUT_COMMAND, {
+          inputType: 'insertText',
+          data: 'New.\nMore.',
+          getTargetRanges: () => [range],
+          preventDefault: vi.fn(),
+        } as unknown as InputEvent)
+      })
+      await settle()
+      expect(markdown(editor)).toBe('a New.\nMore. b')
+    })
+
+    // The page isn't drawn anew between the two, and names the old caret.
+    it('puts lines behind lines that came in the same moment', async () => {
+      const { editor } = await renderComposer({
+        content: () => $paragraph('One.'),
+      })
+      const text = document.querySelector('[data-lexical-text]')?.firstChild
+      if (!text) throw new Error('no text')
+      const range = document.createRange()
+      range.setStart(text, 4)
+      await act(async () => {
+        for (const data of ['a\nb', 'c\nd']) {
+          editor.dispatchCommand(BEFORE_INPUT_COMMAND, {
+            inputType: 'insertText',
+            data,
+            getTargetRanges: () => [range],
+            preventDefault: vi.fn(),
+          } as unknown as InputEvent)
+        }
+      })
+      await settle()
+      expect(markdown(editor)).toBe('One.a\nbc\nd')
+    })
+
+    it('stays shut in each line of a reply that is brought back', async () => {
+      const { editor } = await renderComposer({ content: empty })
+      await act(async () => {
+        for (const line of ['Run this:', '/co', 'then go on'])
+          insertIntoComposer(line, { focus: false })
+      })
+      await act(async () =>
+        editor.update(() => {
+          $getRoot().getAllTextNodes()[1].select(3, 3)
+        }),
+      )
+      await settle()
+      expect(listed()).toBe(false)
+    })
+
+    it('leaves a search open that the person began', async () => {
+      const { editor } = await renderComposer({
+        content: () => $paragraph('/'),
+      })
+      await settle()
+      expect(listed()).toBe(true)
+      await act(async () =>
+        insertIntoComposer('see src/x.ts', { focus: false }),
+      )
+      await settle()
+      // jsdom loses the caret of a box that has no focus.
+      await act(async () => editor.update(caretAt(1)))
+      await settle()
+      expect(markdown(editor)).toContain('src/x.ts')
+      expect(listed()).toBe(true)
+    })
+
+    it.each([
+      ['a line', {}],
+      ['a line that leaves the caret alone', { focus: false }],
+      ['words for the last line', { inline: true }],
+    ])('stays shut for %s that a page hands over', async (_, how) => {
+      const { editor } = await renderComposer({ content: empty })
+      await act(async () => insertIntoComposer('/co', how))
+      await act(async () =>
+        editor.update(() => {
+          $getRoot().getAllTextNodes()[0].select(3, 3)
+        }),
+      )
+      await settle()
+      expect(listed()).toBe(false)
+    })
+
+    it.each([
+      ['/', 'co'],
+      ['@', 'shell'],
+    ])(
+      'goes on with the search %s when its rest is pasted',
+      async (sign, text) => {
+        const { editor } = await renderComposer({
+          functionEntries,
+          content: () => $paragraph(sign),
+        })
+        await settle()
+        await paste(editor, text)
+        expect(listed()).toBe(true)
+      },
+    )
+  })
 
   it('the / menu offers /compact, and Enter picks it', async () => {
     const { editor, editable, onSubmit } = await renderComposer({

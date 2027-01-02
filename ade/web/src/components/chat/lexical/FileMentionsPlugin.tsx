@@ -29,6 +29,7 @@ import {
 import { $createFileMentionNode } from './FileMentionNode'
 import { FlipMenu } from './FlipMenu'
 import { FileGlyph, MentionRow, MoreRow } from './MentionRow'
+import { afterTyping } from './pasted-trigger'
 import { useFileSearch } from './use-file-search'
 
 type FileRowModel =
@@ -56,6 +57,8 @@ export function hashTriggerFn(text: string, _editor: LexicalEditor) {
     replaceableString: match[2],
   }
 }
+
+const typedHash = afterTyping(hashTriggerFn)
 
 interface FileMentionsPluginProps {
   /** When set, true while the menu shows options, so the composer's Enter
@@ -153,7 +156,7 @@ export function FileMentionsPlugin({
         if (menuOpenRef) menuOpenRef.current = options.length > 0
       }}
       onClose={release}
-      triggerFn={hashTriggerFn}
+      triggerFn={typedHash}
       /* Run the typeahead's KEY_ENTER_COMMAND (and arrows/tab/escape) at NORMAL
  so it consumes Enter before the composer's send, which listens at
  the front of LOW. */

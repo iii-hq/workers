@@ -36,12 +36,38 @@ function carriesFiles(e: DragEvent): boolean {
   return (e.dataTransfer?.types ?? []).includes('Files')
 }
 
+/**
+ * The files a drop or a paste brings, and the names of the folders among them.
+ * A folder comes as a `File` too, but one that cannot be read. Only the
+ * event's own items say which it is, and only while the event runs.
+ */
+function takeFiles(data: DataTransfer | null): {
+  files: File[]
+  folders: string[]
+} {
+  const all = Array.from(data?.files ?? [])
+  const items = Array.from(data?.items ?? []).filter(
+    (item) => item.kind === 'file',
+  )
+  const isFolder = (index: number) =>
+    items.length === all.length &&
+    items[index].webkitGetAsEntry()?.isDirectory === true
+  const files: File[] = []
+  const folders: string[] = []
+  for (const [index, file] of all.entries()) {
+    if (isFolder(index)) folders.push(file.name)
+    else files.push(file)
+  }
+  return { files, folders }
+}
+
 interface FileDropOptions {
   /** Any node inside the pane that should accept drops. */
   anchorRef: RefObject<HTMLElement | null>
   /** No attaching while the composer is blocked or a turn is locked. */
   disabled: boolean
-  onFiles: (files: File[]) => void
+  /** `folders`: the names of those that came along, which cannot be attached. */
+  onFiles: (files: File[], folders: string[]) => void
 }
 
 /** `true` while a file drag is over the pane, for the drop affordance. */
@@ -104,20 +130,20 @@ export function useFileDrop({
       depth = 0
       setDragging(false)
       if (disabledRef.current) return
-      const files = Array.from(e.dataTransfer?.files ?? [])
-      if (files.length > 0) onFilesRef.current(files)
+      const { files, folders } = takeFiles(e.dataTransfer)
+      if (files.length + folders.length > 0) onFilesRef.current(files, folders)
     }
 
     // A screenshot pasted from the clipboard carries no text, and a file copied
     // from a file manager carries only its name as text — which would land in
     // the message beside its own chip. Consume the paste in both cases.
     const handlePaste = (e: ClipboardEvent) => {
-      const files = Array.from(e.clipboardData?.files ?? [])
-      if (files.length === 0) return
+      const { files, folders } = takeFiles(e.clipboardData)
+      if (files.length + folders.length === 0) return
       e.preventDefault()
       e.stopPropagation()
       if (disabledRef.current) return
-      onFilesRef.current(files)
+      onFilesRef.current(files, folders)
     }
 
     // `host` is an `Element`, whose overloads type every listener as taking a

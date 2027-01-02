@@ -268,6 +268,8 @@
   used no row yet, they answer the only waiting call.
 - "Next message" and "Previous message" reach every call of a group. They stopped at its first one.
   "Expand or collapse" and "Copy" act on the call in focus, not on the first of its group.
+- **A file you take out of a draft and bring back with an undo arrives.** Taking it out had deleted
+  its stored copy, and the message then pointed at a file that was gone. It is stored again now.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -282,6 +284,11 @@
 - **A double click on Send no longer stops the agent it has just started.** Stop takes Send's place
   as soon as the message is out, and got the second click. For half a second after a click on Send it
   now ignores the mouse; a key always stops.
+- **What you type after a click on a file's chip goes behind the chip.** The click selects the chip, and
+  each letter then landed at the very front of the message, so "please" read "esaelp". The same for a
+  function and a command you had mentioned.
+- **A folder dropped on a chat says that it can't be attached.** It became a chip like a file's, but
+  its content couldn't be read. Files dropped with it are attached as before.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
@@ -316,6 +323,16 @@
 - **No "1 more" that hides a single chat.** Under a project a fourth chat stood behind a line as tall as
   itself. It shows now; from the fifth on it is "2 more".
 - The context pane names a sub-agent once when its title is its display name.
+- **Enter sends a pasted text that ends in `/word`, `@word` or `#word`.** It opened the menu, and Enter
+  put its first entry into the text instead. The same for a waiting message taken back to edit. The
+  menu opens once you write on.
+- **An undo no longer brings another message into the box.** After a send or ↑ and ↓ through the
+  waiting messages it put the sent or waiting one back, ready to be sent a second time. What is put
+  into the box right behind a send is no longer lost either, and a draft that is only a file stays
+  where it is when you press ↑.
+- **A diff pasted into the message box is sent as it was pasted.** Its `+ ` lines were read as a
+  list and written back as `- `, so the agent got added lines as removed ones, and other lines lost
+  some of their indent. A list with a `+ ` line in it stays text now, too, sent as written.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.

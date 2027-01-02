@@ -41,10 +41,12 @@ import {
   type DraftAttachmentChange,
   type DraftPlaces,
   mergeSyncedAttachments,
+  restoredDraftAttachment,
   withoutPlace,
 } from '@/lib/attachments/draft-attachments'
 import {
   attachmentsFromFiles,
+  foldersNotice,
   formatMegabytes,
   MAX_ATTACHMENT_BYTES,
   splitOversized,
@@ -114,7 +116,7 @@ import {
 import { composerCardClass } from './composer-chrome'
 import { stageComposerHandoff } from './composer-handoff'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
-import { LexicalShell, loadEditorText } from './LexicalShell'
+import { clearEditor, LexicalShell, loadEditorText } from './LexicalShell'
 import {
   $chipOffsetsInSelection,
   $insertAttachmentNodes,
@@ -599,17 +601,6 @@ interface ComposerProps {
   editQueuedRequest?: { id: string; nonce: number }
 }
 
-/**
- * `attachment` as an undo brings it back: its stored copy goes with the chip,
- * so its bytes are stored anew. Without bytes only the old id is left.
- */
-function withoutCopy(attachment: Attachment): Attachment {
-  if (!attachment.file) return attachment
-  const { attachmentId: _, ...rest } = attachment
-  void _
-  return rest
-}
-
 /** Where each chip stands in the text the editor holds, the first place of one
  * that stands twice. */
 function chipPlaces(editor: LexicalEditor | null): DraftPlaces | undefined {
@@ -749,7 +740,6 @@ export function Composer({
     attachmentsRef.current = next
     setAttachmentsState(next)
   }, [])
-  const [clearToken, setClearToken] = useState(0)
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
   const mobileLayout = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
@@ -860,7 +850,7 @@ export function Composer({
     setHasText(false)
     setAttachments([])
     setBrowse(null)
-    setClearToken((t) => t + 1)
+    clearEditor(lexicalEditorRef.current)
   }, [setAttachments, setBrowse, onEditQueued])
 
   // The message being browsed left the queue without this composer sending
@@ -1088,7 +1078,8 @@ export function Composer({
     // mistake a send for the user throwing them away. `setBrowse(null)` above
     // means this always reports (the browse gate below is open).
     updateAttachments([], { reason: browseId !== null ? 'edit' : 'submit' })
-    setClearToken((t) => t + 1)
+    // At once: what is put in right behind it is the next message's.
+    clearEditor(lexicalEditorRef.current)
   }, [
     submitDisabled,
     holdSubmit,
@@ -1119,11 +1110,8 @@ export function Composer({
   // send, after the message is in the transcript. What was turned away, and
   // why, shows at the top of the card until the next attach or a dismiss.
   const [attachNotice, setAttachNotice] = useState<string | null>(null)
-  const handleAttach = useCallback(
-    (picked: Attachment[], placement: AttachmentPlacement = 'caret') => {
-      if (picked.length === 0) return
-      const { fit, notice } = splitOversized(picked)
-      setAttachNotice(notice)
+  const addChips = useCallback(
+    (fit: Attachment[], placement: AttachmentPlacement = 'caret') => {
       if (fit.length === 0) return
       const next = withOwnNames(fit, attachmentsRef.current)
       updateAttachments([...attachmentsRef.current, ...next], {
@@ -1136,6 +1124,15 @@ export function Composer({
       })
     },
     [updateAttachments],
+  )
+  const handleAttach = useCallback(
+    (picked: Attachment[], placement?: AttachmentPlacement) => {
+      if (picked.length === 0) return
+      const { fit, notice } = splitOversized(picked)
+      setAttachNotice(notice)
+      addChips(fit, placement)
+    },
+    [addChips],
   )
 
   // The chips in the editor and the list here are one thing seen twice.
@@ -1175,10 +1172,11 @@ export function Composer({
           if (createdIds.has(id)) continue
           const chip = next.find((a) => a.id === id)
           if (!chip) continue
-          // A queued message being edited keeps its copies.
+          // Leaving the draft releases its stored copy. A queued message's
+          // files are not released: they keep theirs.
           graveyardRef.current.set(
             id,
-            browseIdRef.current === null ? withoutCopy(chip) : chip,
+            browseIdRef.current === null ? restoredDraftAttachment(chip) : chip,
           )
           next = next.filter((a) => a.id !== id)
           dropped = true
@@ -1196,7 +1194,12 @@ export function Composer({
           const chip = graveyardRef.current.get(id)
           if (chip) {
             graveyardRef.current.delete(id)
-            restored.push(chip)
+            // One of a queued message that comes back to the draft is new there.
+            restored.push(
+              browseIdRef.current === null
+                ? restoredDraftAttachment(chip)
+                : chip,
+            )
           } else if (!pendingPasteRef.current.has(id)) {
             strays.push(key)
           }
@@ -1368,11 +1371,15 @@ export function Composer({
   }, [])
 
   const attachFiles = useCallback(
-    async (files: File[]) => {
-      if (files.length === 0) return
-      handleAttach(await attachmentsFromFiles(files))
+    async (files: File[], folders: readonly string[] = []) => {
+      const { fit, notice } = splitOversized(files)
+      // Before the files are read: one that takes long would come back to a
+      // notice about what was dropped since.
+      const said = [notice, foldersNotice(folders)].filter(Boolean).join(' ')
+      setAttachNotice(said || null)
+      if (fit.length > 0) addChips(await attachmentsFromFiles(fit))
     },
-    [handleAttach],
+    [addChips],
   )
   const generatedComposerId = useId()
   const composerId = composerIdProp ?? generatedComposerId
@@ -1482,7 +1489,7 @@ export function Composer({
   const dragging = useFileDrop({
     anchorRef: shell,
     disabled: Boolean(inputDisabled),
-    onFiles: (files) => void attachFiles(files),
+    onFiles: (files, folders) => void attachFiles(files, folders),
   })
 
   const attachmentsContext = useMemo(
@@ -1658,7 +1665,6 @@ export function Composer({
           if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
         onSubmit={handleSubmit}
-        clearToken={clearToken}
         placeholder={
           blocked
             ? blockedPlaceholder
