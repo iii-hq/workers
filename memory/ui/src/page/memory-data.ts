@@ -15,7 +15,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { z } from 'zod'
+import * as z from 'zod'
 import { mergeRule } from './rule-merge'
 
 const provenanceSchema = z.object({

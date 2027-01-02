@@ -1,5 +1,5 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
-import { z } from 'zod'
+import * as z from 'zod'
 
 /**
  * Control plane for the `computer` worker's own injected UI: typed wrappers
@@ -272,7 +272,11 @@ export async function startSession(
   const res = await iii.call<unknown>(SESSIONS_START_FUNCTION_ID, payload, {
     timeoutMs: 120_000,
   })
-  return sessionStartSchema.parse(decodeComputerResult(res))
+  const parsed = sessionStartSchema.safeParse(decodeComputerResult(res))
+  if (!parsed.success) {
+    throw new Error('The answer of the computer worker could not be read. The session may have started anyway.')
+  }
+  return parsed.data
 }
 
 export async function listSessions(

@@ -34,8 +34,14 @@ export const rules = Object.freeze({
   'keyframes-shared': ['warning', 'use the shared iii-ui-spin / iii-ui-pulse recipes'],
   'viewport-media': ['warning', 'use @container'],
   'tailwind-in-worker': ['warning', 'worker markup has no Tailwind; use shared components/uiClasses/scoped CSS'],
+  'zod-import': ['warning', "use import * as z: { z } and a default import bundle zod's error texts in every language, 200 kB"],
 })
 
+/** The whole of zod as one value: its default export, with or without other
+ *  names beside it, or `z` or `default` out of the braces. Not a type, and not
+ *  another export that is only called `z` here. */
+const ZOD_NAMESPACE_RE =
+  /\bimport\s*(?:[\w$]+\s*(?:,\s*(?:\{[^}]*\}|\*\s*as\s+[\w$]+)\s*)?|\{(?:[^}]*,)?\s*(?:z|default)\b[^}]*\}\s*)from\s*['"]zod(?:\/mini)?['"]/g
 const SELECTION_RE = /selected|\.active\b|current|is-on|is-active|aria-selected|aria-current|data-selected|data-state=/
 const RADIUS_OK = /^(?:0|0px|1px|2px|999px|9999px|50%|100%|inherit|initial|unset|var\(--radius(?:-[\w-]+)?\))$/
 const ICON_SIZE_RES = [
@@ -177,6 +183,7 @@ export function lintWorkerUi({ root = process.cwd(), scope = inferScope(root), s
     } else {
       const src = stripTs(text)
       each(/\bwindow\.(?:confirm|alert|prompt)\s*\(/g, src, (m) => report('no-window-dialogs', m.index))
+      each(ZOD_NAMESPACE_RE, src, (m) => report('zod-import', m.index))
       if (tsx) {
         for (const re of ICON_SIZE_RES) each(re, src, (m) => report('icon-size', m.index))
         if (!/(?:^|\/)icons?\.tsx$|\/icons\//.test(file)) each(/<svg\b/g, src, (m) => report('no-inline-svg', m.index))
