@@ -24,7 +24,9 @@ import {
   applyRead,
   applyWrite,
   buildSwimlanes,
+  cardClock,
   coerceGroup,
+  columnNames,
   dropRefusal,
   flattenLanes,
   fullIndex,
@@ -68,6 +70,7 @@ import {
   type BoardColumn,
   type BoardData,
   CONFIG_EVENT,
+  type Column,
   noteOwnWrite,
   OWN_WRITES,
   PLAN_CHANGED_EVENT,
@@ -815,6 +818,10 @@ export const BoardPage = withBoards(function BoardPage({
     return filtering ? `${visibleCards(column).length} of ${total}` : String(total)
   }
 
+  const names = columnNames(columns)
+  const cardColumns = useMemo<Column[]>(() => JSON.parse(names), [names])
+  const cardNow = cardClock(ctx.now)
+
   // Everything below up to the swimlane props keeps its identity while a card is dragged over the board, so the
   // memoised cards, cells and swimlanes are only redrawn where the drop target moves.
   const renderCard = useCallback(
@@ -826,10 +833,10 @@ export const BoardPage = withBoards(function BoardPage({
         doneStatus={doneStatus}
         dragging={dragging}
         highlight={filters.labels}
-        now={ctx.now}
+        now={cardNow}
         onDragStart={handleDragStart}
         canceledStatus={canceledStatus}
-        columns={columns}
+        columns={cardColumns}
         onOpen={openDialog}
         onOpenPane={openTicket}
         onStatus={changeStatus}
@@ -844,6 +851,8 @@ export const BoardPage = withBoards(function BoardPage({
     [
       agents,
       canOpenPane,
+      cardColumns,
+      cardNow,
       ctx,
       doneStatus,
       filters.labels,

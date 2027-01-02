@@ -91,6 +91,14 @@ export function applyWrite(
 }
 
 /**
+ * What the cards get of the columns and of the clock. Every write makes a new list of columns and reads the clock
+ * again; these stay the same, so that a write redraws the ticket it changed and not every card on the board.
+ */
+export const columnNames = (columns: readonly Column[]) =>
+  JSON.stringify(columns.map(({ id, label }) => ({ id, label })))
+export const cardClock = (now: number) => Math.floor(now / 60_000) * 60_000
+
+/**
  * A board read from the worker may predate a deletion this tab saw: drop the
  * tickets that were deleted after the version it holds (and count them as
  * deleted), and forget the tombstone of one restored since.
