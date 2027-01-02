@@ -49,7 +49,7 @@ import {
   statusBarText,
   uniqueBy,
 } from '../src/presentation'
-import type { EngineFunction, Item, LoginStart, Server, Skipped } from '../src/types'
+import type { EngineFunction, Item, LoginStart, OpenForm, Server, Skipped } from '../src/types'
 import type { ServersData, Snapshot } from '../src/use-servers'
 import { fa, L, rule } from './fixtures/gate'
 import { docs, list, NOW, server, server as srv, stdio } from './fixtures/servers'
@@ -260,6 +260,8 @@ describe('pageState', () => {
     list: list([server()]),
     config: { linear: {} },
     functions: {},
+    forms: [],
+    formsDown: false,
     workerDown: false,
     configDown: false,
     configError: null,
@@ -284,10 +286,13 @@ describe('pageState', () => {
 
 describe('holdSnapshot', () => {
   const fn = { function_id: 'mcp::linear::whoami' } as EngineFunction
+  const waits = { id: 'f1', server: 'linear' } as OpenForm
   const good: Snapshot = {
     list: list([server()]),
     config: { linear: {} },
     functions: { linear: [fn] },
+    forms: [waits],
+    formsDown: false,
     workerDown: false,
     configDown: false,
     functionsDown: false,
@@ -298,6 +303,8 @@ describe('holdSnapshot', () => {
     list: null,
     config: null,
     functions: {},
+    forms: [],
+    formsDown: true,
     workerDown: true,
     configDown: true,
     functionsDown: true,
@@ -311,8 +318,16 @@ describe('holdSnapshot', () => {
     expect(held).toMatchObject({ list: good.list, config: good.config, functions: good.functions, stale: true })
     expect([held.workerDown, held.configDown, held.functionsDown]).toEqual([false, false, false])
     expect(pageState({ ...held, ...rest })).toBe('ready')
+    expect([held.forms, held.formsDown]).toEqual([[waits], false])
     // A second failure keeps holding the same read.
     expect(holdSnapshot(held, failed)).toEqual(held)
+  })
+
+  it('says so when only the forms could not be read', () => {
+    const lost = { ...good, forms: [], formsDown: true }
+    expect(holdSnapshot(good, lost)).toEqual({ ...good, stale: true })
+    expect(holdSnapshot(null, lost)).toEqual(lost)
+    expect(holdSnapshot(lost, lost)).toEqual(lost)
   })
 
   it('passes a failure through when nothing is held, and a good read as it is', () => {

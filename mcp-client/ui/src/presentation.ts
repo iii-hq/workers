@@ -1,5 +1,6 @@
 import { formatBytes, formatDuration } from '@iii-dev/console-ui/format'
 import { type AccessClass, type FunctionAccess, SOURCE_TEXT, serverAccess } from './access'
+import { waitingText } from './forms'
 import { blockOf, type GateKind, type GateStatus, type Verdict } from './gate-rules'
 import type {
   AuthKind,
@@ -37,6 +38,7 @@ export type RowActionId =
   | 'review'
   | 'turn_on'
   | 'review_access'
+  | 'answer'
 
 export interface RowPresentation {
   dot: Tone
@@ -230,7 +232,7 @@ export function countLabel(server: Server): string {
   return count(n, 'function', 'functions')
 }
 
-export function statusBarText(list: ServersList): string {
+export function statusBarText(list: ServersList, forms = 0): string {
   const { servers } = list
   const ready = servers.filter((s) => s.state === 'ready').length
   const registered = servers.reduce(
@@ -246,10 +248,11 @@ export function statusBarText(list: ServersList): string {
     `${ready} ready`,
     `${count(registered, 'function', 'functions')} registered`,
     `${attention} ${attention === 1 ? 'needs' : 'need'} attention`,
+    ...(forms > 0 ? [waitingText(forms)] : []),
   ].join(' · ')
 }
 
-const PINNED_WORDS = { connection: 'Connection', process: 'Process', access: 'Agent access' } as const
+const PINNED_WORDS = { connection: 'Connection', process: 'Process', access: 'Agent access', forms: 'Waiting for a person' } as const
 
 export interface PathHeads {
   first: string
@@ -298,15 +301,18 @@ export function holdSnapshot(prev: Snapshot | null, next: Snapshot): Snapshot {
   const list = next.workerDown && prev?.list ? prev.list : next.list
   const config = next.configDown && prev?.config ? prev.config : next.config
   const fnsHeld = next.functionsDown && prev !== null && !prev.functionsDown
+  const formsHeld = next.formsDown && prev !== null && !prev.formsDown
   return {
     ...next,
     list,
     config,
     functions: fnsHeld ? prev.functions : next.functions,
+    forms: formsHeld ? prev.forms : next.forms,
     workerDown: next.workerDown && list === null,
     configDown: next.configDown && config === null,
     functionsDown: next.functionsDown && !fnsHeld,
-    stale: list !== next.list || config !== next.config || fnsHeld,
+    formsDown: next.formsDown && !formsHeld,
+    stale: list !== next.list || config !== next.config || fnsHeld || formsHeld,
   }
 }
 

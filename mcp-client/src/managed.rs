@@ -309,18 +309,33 @@ impl Manager {
         name: &str,
         action: Action<'_>,
     ) -> Result<Option<SessionGuard>, iii_sdk::errors::Error> {
+        let lock = self.control.selected(name).await;
+        if lock.is_some() {
+            self.owned_by_caller(name, action).await?;
+        }
+        Ok(lock)
+    }
+
+    /// Whether the caller may answer the forms of `name`. Without the lock:
+    /// an answer may take as long as a call, and one for an entry or sign-in
+    /// that changed since is refused by itself.
+    pub(crate) async fn may_answer(&self, name: &str) -> Result<(), iii_sdk::errors::Error> {
+        self.owned_by_caller(name, Action::Session).await
+    }
+
+    async fn owned_by_caller(
+        &self,
+        name: &str,
+        action: Action<'_>,
+    ) -> Result<(), iii_sdk::errors::Error> {
         use iii_sdk::errors::Error;
         let refused = || Error::Handler("managed MCP entry unavailable to this caller".into());
-        let lock = self.control.selected(name).await;
-        if lock.is_none() {
-            return Ok(lock);
-        }
-        let actor = caller();
         // Ordinary console operations outside the configured prefixes don't
         // depend on the managed registry, even while its store is offline.
         if !self.control.policy.covers(name) {
-            return Ok(lock);
+            return Ok(());
         }
+        let actor = caller();
         let snap = Snapshot::read(&*self.host()).await.map_err(|_| refused())?;
         if let Some(r) = snap
             .registry
@@ -341,6 +356,6 @@ impl Manager {
         {
             return Err(refused());
         }
-        Ok(lock)
+        Ok(())
     }
 }

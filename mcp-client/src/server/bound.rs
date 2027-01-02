@@ -1,8 +1,8 @@
 //! Hold the selected connection through dispatch. In particular, never
 //! recover a refused call by sending it again on a different connection.
 use super::{
-    Arc, BlockCtx, CallToolRequestParams, Conn, Keep, Manager, Server, State, Target, Value,
-    function_id, strip_args, timeout, tool_result, wire,
+    Arc, BlockCtx, CallToolRequestParams, CallToolResponse, Conn, Keep, Manager, Server, State,
+    Target, Value, function_id, strip_args, timeout, tool_result, wire,
 };
 use crate::managed::{Code, Invoke, Invoked};
 
@@ -48,7 +48,7 @@ impl Manager {
 }
 
 impl Server {
-    fn ready_on(&self, peer: &Arc<Conn>) -> bool {
+    pub(super) fn ready_on(&self, peer: &Arc<Conn>) -> bool {
         self.status.borrow().state == State::Ready
             && self
                 .approvals
@@ -72,6 +72,10 @@ impl Server {
             .current_generation()
             .await
             .map_err(|_| Code::Unavailable)?;
+        // No other call may come by to notice.
+        if current.as_ref() != Some(id) {
+            self.session_changed(&conn);
+        }
         if current.as_ref() != Some(id) || !self.ready_on(&conn) {
             return Ok(None);
         }
@@ -112,10 +116,16 @@ impl Server {
             &declared,
         );
         let params = CallToolRequestParams::new(name).with_arguments(args);
-        let response = timeout(self.timings.call, conn.peer.call_tool(params))
+        let response = timeout(self.timings.call, conn.peer.call_tool_once(params))
             .await
             .map_err(|_| Code::Unavailable)?
             .map_err(|_| Code::Unavailable)?;
+        let response = match response {
+            CallToolResponse::Complete(result) => result,
+            // A bound read never waits for a person.
+            CallToolResponse::InputRequired(_) => return Err(Code::ToolRefused),
+            _ => return Err(Code::Unavailable),
+        };
         let ctx = BlockCtx {
             server: &self.name,
             read_registered: false,

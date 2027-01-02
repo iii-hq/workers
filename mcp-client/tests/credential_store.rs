@@ -107,6 +107,14 @@ impl Host for RacingHost {
         self.host.emit(event);
     }
 
+    fn emit_form(&self, event: mcp_client::host::FormEvent) {
+        self.host.emit_form(event);
+    }
+
+    fn tell_chat(&self, session: &str, text: String) {
+        self.host.tell_chat(session, text);
+    }
+
     async fn http_port(&self) -> Option<u16> {
         self.host.http_port().await
     }

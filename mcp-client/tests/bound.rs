@@ -143,6 +143,14 @@ async fn a_read_follows_one_sign_in_across_restart_but_never_another_sign_in() {
         }
     }
     mock.delay("tools/call", std::time::Duration::ZERO).await;
+    // A read that asks for a person is refused, and opens no form.
+    let asked = support::mcp_mock::input_required(support::mcp_mock::approval_form(), "s");
+    mock.on_next_call("echo", asked).await;
+    assert_eq!(
+        m.managed_invoke(READER, request("echo")).await.err(),
+        Some(Code::ToolRefused)
+    );
+    assert!(m.forms().forms.is_empty());
     let ok = m.managed_invoke(READER, request("echo")).await.unwrap();
     assert_eq!(ok.result["content"][0]["text"], "hi");
     mock.wait_for_get_stream().await;
@@ -184,5 +192,74 @@ async fn a_read_follows_one_sign_in_across_restart_but_never_another_sign_in() {
         Some(Code::BindingMismatch)
     );
     assert_eq!(mock.requests("tools/call").await.len(), sent);
+    m.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_managed_accounts_forms_are_its_managers_alone() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mock = echo_mock().await;
+    mock.stateless().await;
+    mock.needs_approval("echo").await;
+    let issuer = AsMock::start(&mock).await;
+    let host = FakeHost::new();
+    host.set_http_port(Some(4321));
+    let policy = Policy::parse(&json!({"accounts":{"books-":mock.url()}}).to_string()).unwrap();
+    let m = Manager::new_with_policy(
+        policy,
+        host.clone(),
+        ManagerOptions {
+            public_url: None,
+            stdio_enabled: false,
+            timings: fast_timings(),
+            worker_cwd: std::env::current_dir().unwrap(),
+        },
+    );
+    m.set_callback_observer("route");
+    let entry = json!({"type":"http","url":mock.url(),"auth":{"type":"oauth"}});
+    let fingerprint = fingerprint(&entry);
+    let put = Put {
+        server: NAME.into(),
+        entry,
+        fingerprint: fingerprint.clone(),
+    };
+    m.managed_put(OWNER, put).await.unwrap();
+    m.approve(NAME, Some(&fingerprint)).await.unwrap();
+    assert!(m.wait_for(NAME, State::NeedsLogin, WAIT).await);
+    login(&m, &host, &issuer).await;
+    let id = format!("mcp::{NAME}::echo");
+    let waits = host.call(&id, json!({"text": "x"})).await.unwrap_err();
+    assert!(
+        waits.contains("with the worker that manages this account"),
+        "{waits}"
+    );
+
+    let form = m.forms().forms[0].id.clone();
+    let by = |worker: &str| iii_sdk::InvocationCtx {
+        function_id: "mcp-client::forms::answer".into(),
+        invocation_id: "answer".into(),
+        caller: Some(iii_sdk::protocol::Caller {
+            worker_id: Some("w".into()),
+            worker_name: Some(worker.into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    let decline = || serde_json::from_value(json!({"id": form, "action": "decline"})).unwrap();
+    for stranger in ["ade", "reader"] {
+        let seen = iii_sdk::scope(by(stranger), m.forms_for_caller()).await;
+        assert!(seen.forms.is_empty(), "{stranger}");
+        let refused = iii_sdk::scope(by(stranger), m.answer_form(decline())).await;
+        assert!(refused.unwrap_err().contains("unavailable to this caller"));
+    }
+    assert_eq!(mock.requests("tools/call").await.len(), 1);
+    let seen = iii_sdk::scope(by("accounts"), m.forms_for_caller()).await;
+    assert_eq!(seen.forms.len(), 1);
+    let answered = iii_sdk::scope(by("accounts"), m.answer_form(decline())).await;
+    assert!(answered.unwrap().message.unwrap().contains("declined"));
     m.shutdown().await;
 }

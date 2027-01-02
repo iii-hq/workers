@@ -5,16 +5,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::path::PathBuf;
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::future::join_all;
 use http::{HeaderName, HeaderValue};
 use rmcp::model::{
-    CallToolRequestParams, ClientCapabilities, ClientConfig, GetPromptRequestParams,
-    GetPromptResponse, Implementation, PaginatedRequestParams, ProtocolVersion,
-    ReadResourceRequestParams,
+    CallToolRequestParams, CallToolResponse, ClientCapabilities, ClientConfig,
+    GetPromptRequestParams, GetPromptResponse, Implementation, PaginatedRequestParams,
+    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
 };
 use rmcp::service::{
     ClientCacheConfig, ClientInitializeError, NotificationContext, RunningService,
@@ -43,7 +43,8 @@ use crate::config::{
     Auth, Checked, Entry, HttpEntry, RawConfig, STDIO_OFF, StdioEntry, Transport, check_entry,
     check_url_text, fingerprint,
 };
-use crate::credential_store::VaultCredentialStore;
+use crate::credential_store::{SCOPE_REFUSED, SESSION_CHANGED, VaultCredentialStore};
+use crate::forms::{Account, Forms, Question, calling_session};
 use crate::functions::SecretChange;
 use crate::host::{EventKind, Handler, Host, ServerEvent};
 use crate::managed::scopes::Ceiling;
@@ -134,6 +135,9 @@ impl ServerError {
 #[derive(Debug, Clone, Copy)]
 pub struct Timings {
     pub http_handshake: Duration,
+    /// How long an http server may take over `server/discover` before it
+    /// gets an `initialize`.
+    pub discover: Duration,
     pub stdio_start: Duration,
     pub list: Duration,
     pub call: Duration,
@@ -148,6 +152,8 @@ pub struct Timings {
     /// How long the callback route waits for the connection after a sign-in,
     /// counted from the request's arrival.
     pub callback_wait: Duration,
+    /// How long a form waits for a person.
+    pub form: Duration,
 }
 
 impl Default for Timings {
@@ -155,6 +161,7 @@ impl Default for Timings {
         let s = Duration::from_secs;
         Timings {
             http_handshake: s(30),
+            discover: s(3),
             stdio_start: s(60),
             list: s(30),
             call: s(120),
@@ -167,6 +174,7 @@ impl Default for Timings {
             stop_grace: s(5),
             relist_min_interval: s(60),
             callback_wait: s(20),
+            form: s(7 * 24 * 3600),
         }
     }
 }
@@ -462,7 +470,10 @@ fn client_config() -> ClientConfig {
     .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
 }
 
+mod ask;
 mod bound;
+mod discover;
+use discover::Discovers;
 
 type Session = RunningService<RoleClient, Notifier>;
 
@@ -470,6 +481,8 @@ type Session = RunningService<RoleClient, Notifier>;
 /// ends the session: a reconnect never cuts off a call on the old one.
 struct Conn {
     generation: Option<String>,
+    /// `Server::identity` when the session was made.
+    identity: u64,
     peer: Peer<RoleClient>,
     end: Option<RunningServiceCancellationToken>,
 }
@@ -478,9 +491,17 @@ impl Conn {
     fn new(session: &Session, server: &Server) -> Arc<Conn> {
         Arc::new(Conn {
             generation: server.generation.lock().unwrap().clone(),
+            identity: server.identity.load(Ordering::SeqCst),
             peer: session.peer().clone(),
             end: Some(session.cancellation_token()),
         })
+    }
+
+    fn account(&self) -> Account {
+        Account {
+            identity: self.identity,
+            generation: self.generation.clone(),
+        }
     }
 }
 
@@ -497,6 +518,14 @@ impl Drop for Conn {
 type Recover = (Arc<Conn>, oneshot::Sender<Result<Arc<Conn>, CallFailure>>);
 
 type HttpError = StreamableHttpError<reqwest::Error>;
+
+/// A session with rmcp's response cache off: no answer is served again
+/// without a request, nor in place of an error.
+async fn uncached(session: Session) -> Session {
+    let off = ClientCacheConfig::disabled();
+    session.peer().set_response_cache_config(off).await;
+    session
+}
 
 /// The list a server said changed.
 #[derive(Clone, Copy, PartialEq)]
@@ -719,6 +748,9 @@ fn classify_call_error(error: &ServiceError, entry: &Entry) -> CallFailure {
         Some(HttpError::Auth(AuthError::AuthorizationRequired)) => {
             return CallFailure::LoginRequired;
         }
+        Some(HttpError::Auth(AuthError::CredentialStoreError(why))) if why == SESSION_CHANGED => {
+            return CallFailure::SessionChanged;
+        }
         // A store outage or a refresh not sent: this request fails, the
         // session stays (`Rejected` leaves the server `ready`).
         Some(HttpError::Auth(_)) => return CallFailure::Rejected(SESSION_UNREADABLE.into()),
@@ -809,6 +841,20 @@ fn page_params(args: &Map<String, Value>) -> Result<Option<PaginatedRequestParam
     }
 }
 
+/// Whether the session told the server that this client shows forms.
+fn speaks_forms(peer: &Peer<RoleClient>) -> bool {
+    peer.peer_info()
+        .is_some_and(|info| !info.protocol_version.has_initialize())
+}
+
+/// Only a tool call waits for a person.
+fn read_whole(response: ReadResourceResponse) -> Result<ReadResourceResult, String> {
+    match response {
+        ReadResourceResponse::Complete(result) => Ok(result),
+        _ => Err("MCP error: the resource asked for input this client does not provide".into()),
+    }
+}
+
 fn wire(result: impl Serialize) -> Value {
     serde_json::to_value(result).unwrap_or_default()
 }
@@ -884,6 +930,13 @@ struct Server {
     handoff: Mutex<Option<Handoff>>,
     // Written only by the server task as it selects an OAuth manager.
     generation: Mutex<Option<String>>,
+    forms: Arc<Forms>,
+    /// Changes with the entry and the credentials it names, and as it is
+    /// signed out. A sign-in has its own mark, the generation.
+    identity: AtomicU64,
+    discovers: Mutex<Discovers>,
+    /// The tools the probe of the session being made has listed.
+    listed: Mutex<Option<Vec<rmcp::model::Tool>>>,
     peer: RwLock<Option<Arc<Conn>>>,
     /// Each session's `Notifier` holds a clone; the server task reads them.
     notes: mpsc::UnboundedSender<ListChanged>,
@@ -934,6 +987,7 @@ impl Server {
     fn start(
         host: &Arc<dyn Host>,
         approvals: &Arc<Approvals>,
+        forms: &Arc<Forms>,
         opts: &ManagerOptions,
         name: &str,
         raw: &Value,
@@ -968,6 +1022,10 @@ impl Server {
             store: Mutex::default(),
             handoff: Mutex::default(),
             generation: Mutex::default(),
+            forms: forms.clone(),
+            identity: AtomicU64::new(ask::next_identity()),
+            discovers: Mutex::default(),
+            listed: Mutex::default(),
             peer: RwLock::default(),
             notes,
             notes_rx: tokio::sync::Mutex::new(notes_rx),
@@ -1049,7 +1107,20 @@ impl Server {
         self.facts.lock().unwrap().policy.reset();
         if let Some(spec) = spec {
             *self.challenge.lock().unwrap() = None;
+            *self.discovers.lock().unwrap() = Discovers::default();
             *self.spec.write().unwrap() = Arc::new(spec);
+            self.new_identity();
+        }
+        // A server that let the probe time out is asked again. One that answered
+        // it may have moved back since: it keeps the whole handshake time, but
+        // its failure is not the session's any more.
+        {
+            let mut discovers = self.discovers.lock().unwrap();
+            *discovers = match *discovers {
+                Discovers::Silent => Discovers::default(),
+                Discovers::Yes => Discovers::Slow,
+                other => other,
+            };
         }
         let (state, stage, error) = first_status(&self.spec().checked);
         if state == State::Disabled {
@@ -1292,7 +1363,7 @@ impl Server {
                         };
                         reopened.map(|session| {
                             let conn = Conn::new(&session, self);
-                            *self.peer.write().unwrap() = Some(conn.clone());
+                            self.go_live(conn.clone());
                             cancel = session.cancellation_token();
                             // The old session ends with the last call on it, which
                             // ends within its own timeout.
@@ -1361,7 +1432,7 @@ impl Server {
             Ok(Ok(tools)) => listing::<ToolInfo>(tools),
             Ok(Err(e)) => match self.classify(&e) {
                 CallFailure::CredentialRejected { .. } if !retried => return Some(conn),
-                failure => Err(failure_text(&self.name, &self.request_failed(failure))),
+                failure => Err(failure_text(&self.name, &self.failed_on(&conn, failure))),
             },
             Err(_) => Err(self.no_answer(limit)),
         };
@@ -1548,6 +1619,14 @@ impl Server {
         classify_call_error(error, entry)
     }
 
+    /// `request_failed` for a request on `conn`.
+    fn failed_on(&self, conn: &Arc<Conn>, failure: CallFailure) -> CallFailure {
+        if failure == CallFailure::SessionChanged {
+            self.session_changed(conn);
+        }
+        self.request_failed(failure)
+    }
+
     /// Applies a failed request's state rule: a rejected credential or a
     /// sign-in challenge stops the server, an unclassified transport failure
     /// is an outage, and anything else fails this request only. The registry
@@ -1602,6 +1681,7 @@ impl Server {
             return;
         }
         self.halt().await;
+        self.new_identity();
         let code = ErrorCode::Unapproved;
         self.fail(State::Unapproved, Stage::Approval, code, UNAPPROVED.into());
     }
@@ -1609,6 +1689,7 @@ impl Server {
     /// Stops the task, closes its session and unregisters every function.
     async fn stop(&self) {
         self.halt().await;
+        self.new_identity();
         self.registry.clear().await;
     }
 
@@ -1641,6 +1722,8 @@ impl Server {
             }
             self.set(State::Connecting, Some(Stage::Secret), None);
         }
+        // A reconnect after a 401 may have left one.
+        *self.listed.lock().unwrap() = None;
         // Resolved again on every attempt.
         self.progress(Stage::Secret);
         let Some(resolved) = self.resolve(entry).await else {
@@ -1719,7 +1802,12 @@ impl Server {
 
         self.progress(Stage::Tools);
         let limit = self.timings.list;
-        let listed = match timeout(limit, peer.list_all_tools()).await {
+        let probed = self.listed.lock().unwrap().take();
+        let listed = match probed {
+            Some(tools) => Ok(Ok(tools)),
+            None => timeout(limit, peer.list_all_tools()).await,
+        };
+        let listed = match listed {
             Ok(Ok(tools)) => listing::<ToolInfo>(tools),
             Ok(Err(e)) => {
                 // The next attempt mints a token instead of reusing the refused one.
@@ -1799,7 +1887,7 @@ impl Server {
         if let Some(template) = template {
             wanted.extend(resource_wanted(&self.name, template.unwrap_or(false)));
         }
-        *self.peer.write().unwrap() = Some(Conn::new(&session, self));
+        self.go_live(Conn::new(&session, self));
         let (prefix, templates) = (self.prefix("prompts"), templates_id(&self.name));
         let untouched = |id: &str| {
             (prompts_failed && id.starts_with(&prefix)) || (template_failed && id == templates)
@@ -1817,7 +1905,12 @@ impl Server {
     async fn resolve(&self, entry: &Entry) -> Option<Resolved> {
         match resolve_all(&*self.host, &entry.refs()).await {
             Ok(resolved) => {
+                if self.secrets.resolved() != resolved.secrets() {
+                    self.new_identity();
+                }
                 self.secrets.set_resolved(resolved.secrets());
+                // Set again when the session to come is a signed-in one.
+                *self.generation.lock().unwrap() = None;
                 Some(resolved)
             }
             Err(e) => {
@@ -1906,11 +1999,7 @@ impl Server {
     ) -> Result<Option<AuthorizationManager>, ()> {
         let store = self.store(url);
         let restored: Result<_, AuthError> = async {
-            let store = if self.name != self.storage_key {
-                store.for_restore().await?
-            } else {
-                store
-            };
+            let store = store.for_restore().await?;
             let generation = store.generation();
             if (challenge.is_some() || store.ceiling.is_some())
                 && store
@@ -1940,11 +2029,7 @@ impl Server {
         restored.map_err(|e| {
             let (stage, message) = match e {
                 AuthError::CredentialStoreError(reason)
-                    if matches!(
-                        reason.as_str(),
-                        crate::credential_store::SCOPE_REFUSED
-                            | crate::credential_store::SESSION_CHANGED
-                    ) =>
+                    if matches!(reason.as_str(), SCOPE_REFUSED | SESSION_CHANGED) =>
                 {
                     (
                         Stage::Authorize,
@@ -1953,7 +2038,7 @@ impl Server {
                 }
                 AuthError::CredentialStoreError(_) => (
                     Stage::Secret,
-                    "the sign-in session could not be read: the secrets worker did not answer",
+                    "the sign-in session could not be read or updated: the secrets worker did not answer",
                 ),
                 _ => (
                     Stage::Connect,
@@ -2026,17 +2111,14 @@ impl Server {
         })
     }
 
-    /// Every session's handshake. rmcp's response cache goes off at once:
-    /// no answer is served again without a request, nor in place of an error.
+    /// The `initialize` handshake: every stdio session's, and an http one's
+    /// where the server does not answer `server/discover`.
     async fn handshake<T, E, A>(&self, transport: T) -> Result<Session, ClientInitializeError>
     where
         T: IntoTransport<RoleClient, E, A>,
         E: Error + Send + Sync + 'static,
     {
-        let session = self.notifier().serve(transport).await?;
-        let off = ClientCacheConfig::disabled();
-        session.peer().set_response_cache_config(off).await;
-        Ok(session)
+        Ok(uncached(self.notifier().serve(transport).await?).await)
     }
 
     fn notifier(&self) -> Notifier {
@@ -2099,12 +2181,13 @@ impl Server {
         let served = match signed {
             Some(manager) => {
                 let client = AuthClient::new(auth::http_client(), manager);
-                let transport = StreamableHttpClientTransport::with_client(client, config);
-                timeout(limit, self.handshake(transport)).await
+                let open =
+                    || StreamableHttpClientTransport::with_client(client.clone(), config.clone());
+                self.start_http(open, limit).await
             }
             None => {
-                let transport = StreamableHttpClientTransport::from_config(config);
-                timeout(limit, self.handshake(transport)).await
+                let open = || StreamableHttpClientTransport::from_config(config.clone());
+                self.start_http(open, limit).await
             }
         };
         match served {
@@ -2369,7 +2452,7 @@ impl Server {
     /// its text; a -32602 also asks for the re-list `relist` serves.
     async fn send<T, F>(
         &self,
-        mut conn: Arc<Conn>,
+        conn: Arc<Conn>,
         limit: Duration,
         request: impl Fn(Peer<RoleClient>) -> F,
         relist: Option<&Notify>,
@@ -2377,10 +2460,25 @@ impl Server {
     where
         F: Future<Output = Result<T, ServiceError>>,
     {
+        let sent = self.send_on(conn, limit, request, relist).await;
+        sent.map(|(result, _)| result)
+    }
+
+    /// `send`, with the session that answered.
+    async fn send_on<T, F>(
+        &self,
+        mut conn: Arc<Conn>,
+        limit: Duration,
+        request: impl Fn(Peer<RoleClient>) -> F,
+        relist: Option<&Notify>,
+    ) -> Result<(T, Arc<Conn>), String>
+    where
+        F: Future<Output = Result<T, ServiceError>>,
+    {
         let mut retried = false;
         let failure = loop {
             let error = match timeout(limit, request(conn.peer.clone())).await {
-                Ok(Ok(result)) => return Ok(result),
+                Ok(Ok(result)) => return Ok((result, conn)),
                 Ok(Err(e)) => e,
                 Err(_) => {
                     let secs = limit.as_secs();
@@ -2405,7 +2503,7 @@ impl Server {
             if let (CallFailure::JsonRpc { code: -32602, .. }, Some(relist)) = (&failure, relist) {
                 relist.notify_one();
             }
-            break self.request_failed(failure);
+            break self.failed_on(&conn, failure);
         };
         Err(failure_text(&self.name, &failure))
     }
@@ -2457,15 +2555,45 @@ impl Server {
                 Ok(json!({ "content": content }))
             }
             Target::Tool { name, app, typed } => {
-                let params = &CallToolRequestParams::new(name.clone()).with_arguments(args);
-                let call_tool =
-                    move |p: Peer<RoleClient>| async move { p.call_tool(params.clone()).await };
-                let result = self.send(conn, call, call_tool, Some(&self.relist));
+                let params = CallToolRequestParams::new(name.clone()).with_arguments(args);
+                let chat = calling_session();
+                if let Some(waiting) = self.waits_already(&params, &conn, chat.as_ref()) {
+                    return Err(waiting);
+                }
+                let sent = &params;
+                let call_tool = move |p: Peer<RoleClient>| async move {
+                    match p.call_tool_once(sent.clone()).await {
+                        // An answer rmcp cannot read is no outage of a server
+                        // that may send forms.
+                        Err(ServiceError::UnexpectedResponse) if speaks_forms(&p) => Ok(None),
+                        answer => answer.map(Some),
+                    }
+                };
+                let answered = self.send_on(conn, call, call_tool, Some(&self.relist));
+                let (response, conn) = answered.await?;
                 let keep = Keep {
                     structured: *app || *typed,
                     meta: *app,
                 };
-                tool_result(&wire(result.await?), &ctx, keep)
+                match response {
+                    Some(CallToolResponse::Complete(result)) => {
+                        tool_result(&wire(result), &ctx, keep)
+                    }
+                    Some(CallToolResponse::InputRequired(asked)) => {
+                        let question = Question {
+                            server: self.name.clone(),
+                            params,
+                            keep,
+                            account: conn.account(),
+                            chats: chat.into_iter().collect(),
+                            round: 1,
+                            request_state: None,
+                            parts: vec![],
+                        };
+                        Err(self.wait_for_person(asked, question))
+                    }
+                    _ => Err(self.unread()),
+                }
             }
             Target::ResourceList => {
                 let params = &page_params(&args)?;
@@ -2490,9 +2618,10 @@ impl Server {
                     return Err("invalid_argument: uri must be a string".into());
                 };
                 let params = &ReadResourceRequestParams::new(uri.clone());
-                let read =
-                    move |p: Peer<RoleClient>| async move { p.read_resource(params.clone()).await };
-                let result = self.send(conn, call, read, None).await?;
+                let read = move |p: Peer<RoleClient>| async move {
+                    p.read_resource_once(params.clone()).await
+                };
+                let result = read_whole(self.send(conn, call, read, None).await?)?;
                 Ok(read_result(&wire(result), uri, &ctx))
             }
             Target::UiRead => {
@@ -2503,9 +2632,10 @@ impl Server {
                     return Err("invalid_argument: uri must be a ui:// address".into());
                 }
                 let params = &ReadResourceRequestParams::new(uri.clone());
-                let read =
-                    move |p: Peer<RoleClient>| async move { p.read_resource(params.clone()).await };
-                let result = self.send(conn, call, read, None).await?;
+                let read = move |p: Peer<RoleClient>| async move {
+                    p.read_resource_once(params.clone()).await
+                };
+                let result = read_whole(self.send(conn, call, read, None).await?)?;
                 view_result(&wire(result), uri)
             }
             Target::Prompt { name } => {
@@ -2633,9 +2763,10 @@ pub struct Manager {
     pub(crate) control: crate::managed::Control,
     host: Arc<dyn Host>,
     approvals: Arc<Approvals>,
+    forms: Arc<Forms>,
     opts: ManagerOptions,
     /// Serialises config applies and secret changes.
-    servers: tokio::sync::Mutex<BTreeMap<String, Arc<Server>>>,
+    servers: Arc<tokio::sync::Mutex<BTreeMap<String, Arc<Server>>>>,
     /// The start-up load of the approvals, retried until it succeeds.
     load: JoinHandle<()>,
     /// Set first by `shutdown`: a config applied during or after it starts nothing.
@@ -2665,10 +2796,11 @@ impl Manager {
         });
         Arc::new(Manager {
             control: crate::managed::Control::new(policy),
+            forms: Forms::new(host.clone(), opts.timings.form),
             host,
             approvals,
             opts,
-            servers: tokio::sync::Mutex::default(),
+            servers: Arc::default(),
             load,
             closed: AtomicBool::default(),
             logins: PendingLogins::new(),
@@ -2841,6 +2973,7 @@ impl Manager {
                     let server = Server::start(
                         &self.host,
                         &self.approvals,
+                        &self.forms,
                         &self.opts,
                         &name,
                         &value,
@@ -3053,12 +3186,8 @@ impl Manager {
                 request = request.with_client_metadata_url(metadata_url);
             }
         }
-        let store = s.store(&url);
-        let store = if s.storage_key != s.name {
-            store.for_login().map_err(|e| auth::login_error_text(&e))?
-        } else {
-            store
-        };
+        let store = s.store(&url).for_login();
+        let store = store.map_err(|e| auth::login_error_text(&e))?;
         let started: Result<_, AuthError> = async {
             let mut manager = oauth_manager(&url, store.clone()).await?;
             let issuer =
@@ -3168,33 +3297,58 @@ impl Manager {
             .ok_or_else(|| LoginFailure::new(NONE_WAITING))?;
         self.emit_login(&name);
         let answered_without_code = auth::answered_without_code(callback_url, &login.issuer);
+        let server = self.servers.lock().await.get(&name).cloned();
         let exchanged = {
             // rmcp saves the exchanged session without this guard: a refresh in
             // flight, which loaded the old session, saves first.
             let _refresh = login.store.acquire_refresh_guard().await;
             login.session.handle_callback_url(callback_url).await
         };
-        exchanged.map_err(|e| LoginFailure {
+        // A save that got no clear answer may have gone through, now or later:
+        // the server connects again with what the vault holds.
+        let unclear = matches!(&exchanged,
+            Err(AuthError::CredentialStoreError(why)) if why != SCOPE_REFUSED);
+        let failure = exchanged.err().map(|e| LoginFailure {
             message: auth::login_error_text(&e),
             answered_without_code,
-        })?;
-        let s = {
-            let servers = self.servers.lock().await;
-            let Some(s) = servers.get(&name).cloned() else {
-                // Removed during the sign-in: its wipe ran before this save.
-                if let Err(e) = login.store.sign_out().await {
-                    tracing::warn!("clearing the sign-in session of removed `{name}` failed: {e}");
-                }
-                return Err(LoginFailure::new(format!("no server named `{name}`")));
-            };
+        });
+        if let Some(failure) = &failure
+            && !unclear
+        {
+            return Err(failure.clone());
+        }
+        let servers = self.servers.clone().lock_owned().await;
+        let same = |s: &&Arc<Server>| server.as_ref().is_some_and(|was| Arc::ptr_eq(was, s));
+        let Some(s) = servers.get(&name).filter(same).cloned() else {
+            // Removed during the sign-in: its wipe ran before this save. An
+            // entry added since under the name was not signed in to.
+            if let Err(e) = login.store.sign_out().await {
+                tracing::warn!("clearing the sign-in session of removed `{name}` failed: {e}");
+            }
+            return Err(LoginFailure::new(match servers.contains_key(&name) {
+                true => format!("`{name}` was replaced during the sign-in; start again"),
+                false => format!("no server named `{name}`"),
+            }));
+        };
+        if failure.is_none() {
             *s.handoff.lock().unwrap() = Some(Handoff {
                 url: login.url,
                 manager: login.session.auth_manager,
                 generation: login.store.generation(),
             });
-            s.restart(None).await;
-            s
-        };
+            s.forms.drop_of(&s.name, |_| true);
+        }
+        // To its end, whether or not the caller is still there: a server
+        // halted halfway has no task to connect it again.
+        let restarted = s.clone();
+        let restart = tokio::spawn(async move {
+            restarted.restart(None).await;
+            drop(servers);
+        });
+        let _ = restart.await;
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
         drop(_guard);
         let mut status = s.status.subscribe();
         let mut limit = self.opts.timings.http_handshake + self.opts.timings.list;
@@ -3230,6 +3384,7 @@ impl Manager {
             .ok_or_else(|| format!("`{server}` does not use sign-in"))?;
         self.logins.cancel(server);
         s.halt().await;
+        s.new_identity();
         let wiped = store.sign_out().await;
         let state = s.status.borrow().state;
         if !matches!(state, State::Disabled | State::Unapproved) {

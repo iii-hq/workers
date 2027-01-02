@@ -33,6 +33,9 @@ rmcp = { version = "=3.11.0", default-features = false, features = ["client", "t
 # ring, not aws-lc-rs: no C build on musl, armv7 and Windows.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+# Same major as iii-sdk's, so Context::current() sees the handler's baggage
+# (the chat a call came from).
+opentelemetry = { version = "0.32", default-features = false }
 process-wrap = { version = "10", features = ["tokio1"] }
 async-trait = "0.1"
 sha2 = "0.10"
@@ -52,6 +55,8 @@ clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 
 [dev-dependencies]
+# `futures`: a test's call carries baggage across its awaits.
+opentelemetry = { version = "0.32", default-features = false, features = ["futures"] }
 wiremock = "0.6"
 tempfile = "3"
 # `start_paused` for the timing tests.

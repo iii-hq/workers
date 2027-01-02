@@ -4,8 +4,9 @@ import { Download, Plus } from '@iii-workers/icons'
 import { Fragment, type ReactNode } from 'react'
 import { coded } from './AgentAccessView'
 import { currentRow, onColumnKeys } from './columns'
+import { formsOf } from './forms'
 import { byName, pageState, presentServer, type RowActionId, type Tone } from './presentation'
-import type { Selection } from './types'
+import type { OpenForm, Selection } from './types'
 import type { ServersData } from './use-servers'
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4]
@@ -13,6 +14,7 @@ const SKELETON_ROWS = [0, 1, 2, 3, 4]
 /** Column 1: every configured server, its health and its one fix. */
 export function ServerList({
   data,
+  forms,
   selection,
   onSelect,
   onAction,
@@ -24,6 +26,8 @@ export function ServerList({
   onRemoveOrphan,
 }: {
   data: ServersData
+  /** The forms that can still be answered. */
+  forms: OpenForm[]
   selection: Selection
   onSelect: (s: Selection) => void
   onAction: (server: string, action: RowActionId) => void
@@ -137,9 +141,14 @@ export function ServerList({
                   const { dot, pulse, description, action: fix } = presentServer(server, now)
                   // An agent can write without a person: the dot says so, the host and auth stay as they are.
                   const review = !fix && reviewAccess.has(server.name)
-                  const action: { id: RowActionId; label: string } | null = review
-                    ? { id: 'review_access', label: 'Review access' }
-                    : fix
+                  // A form can be answered once the server is ready: what fixes the server comes first.
+                  const waiting = formsOf(forms, server.name).length
+                  const action: { id: RowActionId; label: string } | null =
+                    waiting > 0 && !fix
+                      ? { id: 'answer', label: `Answer ${waiting}` }
+                      : review
+                        ? { id: 'review_access', label: 'Review access' }
+                        : fix
                   // One trailing thing: the fix, else the tool count once the tools are listed.
                   const count = !action && server.tools_listed ? String(server.tools.length) : undefined
                   return row(

@@ -13,6 +13,7 @@ import { ChevronRight } from '@iii-workers/icons'
 import { useState } from 'react'
 import { coded } from './AgentAccessView'
 import { currentRow, onColumnKeys } from './columns'
+import { waitingText } from './forms'
 import {
   connectionRowText,
   countLabel,
@@ -37,6 +38,8 @@ export function ServerContents({
   onSelect,
   accessRow,
   accessAlert,
+  waiting,
+  answered,
   onRetryLists,
 }: {
   server: Server
@@ -46,6 +49,10 @@ export function ServerContents({
   accessRow: { tone: Tone; text: string } | null
   /** An agent can write without a person: said above Connection. */
   accessAlert: string | null
+  /** How many of the server's tool calls wait for a person. */
+  waiting: number
+  /** Whether one was answered on this page, so its outcome can be read. */
+  answered: boolean
   onRetryLists: () => void
 }) {
   const [query, setQuery] = useState('')
@@ -57,7 +64,7 @@ export function ServerContents({
   const pick = (next: Item) => onSelect({ server: server.name, item: next })
   // The name muted in a fixed cell, then the value with its dot (and a detail line under it), then a chevron.
   const pinned = (
-    kind: 'connection' | 'process' | 'access',
+    kind: 'connection' | 'process' | 'access' | 'forms',
     label: string,
     tone: Tone,
     value: string,
@@ -116,6 +123,9 @@ export function ServerContents({
         ) : null}
         {accessAlert ? <StatusPanel className="mcp-ui-panel" variant="alert" headline={coded(accessAlert)} /> : null}
         <div className="mcp-ui-pins">
+          {waiting > 0 || answered || item?.kind === 'forms'
+            ? pinned('forms', 'Forms', waiting > 0 ? 'warn' : 'ghost', waiting > 0 ? waitingText(waiting) : 'None waiting')
+            : null}
           {pinned('connection', 'Connection', dot, STATE_WORD[server.state], connectionRowText(server), pulse)}
           {server.transport === 'stdio'
             ? pinned(

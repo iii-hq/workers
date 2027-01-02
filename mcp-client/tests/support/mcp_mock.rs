@@ -20,7 +20,7 @@
 //! After an `initialize` answer with `protocolVersion: "2025-11-25"`, later
 //! requests carry `MCP-Protocol-Version: 2025-11-25`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,6 +44,82 @@ struct Settings {
     token: Option<String>,
     /// The only `Authorization: Bearer` value the server takes.
     bearer: Option<String>,
+    /// Speaks MCP 2026-07-28 only, without sessions (`McpMock::stateless`).
+    stateless: bool,
+    /// The tools a person has to approve, as Google's Workspace servers ask.
+    approvals: HashSet<String>,
+    /// Per tool name: `result` members that answer its next calls first.
+    next: HashMap<String, VecDeque<Value>>,
+}
+
+const META: &str = "io.modelcontextprotocol/";
+
+/// The choices of Google's documented approval form.
+pub fn approval_form() -> Value {
+    json!({"approval_choice": {"method": "elicitation/create", "params": {
+        "mode": "form",
+        "message": "**Architecture Review**  \nYou, dana@example.com",
+        "requestedSchema": {
+            "type": "object",
+            "required": ["approval_choice"],
+            "properties": {"approval_choice": {
+                "type": "string",
+                "title": "Allow iii-mcp-client to use this tool?",
+                "enum": ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+                "enumNames": ["Allow once", "Always allow this tool", "Don't allow"]
+            }}
+        }
+    }}})
+}
+
+pub fn input_required(requests: Value, state: &str) -> Value {
+    json!({"resultType": "input_required", "inputRequests": requests, "requestState": state})
+}
+
+impl Settings {
+    /// A stateless server's own answer; `None` leaves the call to `calls`.
+    fn modern(&self, method: &str, params: &Value) -> Option<Value> {
+        let meta = |key: &str| &params["_meta"][format!("{META}{key}")];
+        match method {
+            "server/discover" => {
+                let info = json!({"name": "mock", "version": "1.0.0"});
+                return Some(json!({"result": {
+                    "resultType": "complete",
+                    "supportedVersions": ["2026-07-28"],
+                    "capabilities": {"tools": {}},
+                    "ttlMs": 0,
+                    "cacheScope": "public",
+                    "_meta": {(format!("{META}serverInfo")): info}
+                }}));
+            }
+            "initialize" => return Some(rpc_error(-32601, "method not found")),
+            _ if meta("protocolVersion") != "2026-07-28" => {
+                return Some(rpc_error(-32602, "no protocol version in _meta"));
+            }
+            _ => {}
+        }
+        let tool = params["name"].as_str().unwrap_or("");
+        if method != "tools/call" || !self.approvals.contains(tool) {
+            return None;
+        }
+        if !meta("clientCapabilities")["elicitation"].is_object() {
+            return Some(rpc_error(-32021, "This action requires user confirmation"));
+        }
+        let bound = json!({"elicitationId": "e-1", "requestBinding": params["arguments"]});
+        let bound = bound.to_string();
+        let answer = &params["inputResponses"]["approval_choice"];
+        if params["requestState"] != bound || answer.is_null() {
+            return Some(json!({"result": input_required(approval_form(), &bound)}));
+        }
+        let choice = answer["content"]["approval_choice"].as_str().unwrap_or("");
+        if answer["action"] == "accept" && choice.starts_with("ALLOW") {
+            return None;
+        }
+        let text = "Action canceled. The user declined the confirmation request.";
+        Some(json!({"result": {
+            "resultType": "complete", "isError": true, "content": [{"type": "text", "text": text}]
+        }}))
+    }
 }
 
 struct Responder(Arc<Mutex<Settings>>);
@@ -56,7 +132,7 @@ impl Respond for Responder {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
         let method = body["method"].as_str().unwrap_or("");
-        let s = self.0.lock().unwrap();
+        let mut s = self.0.lock().unwrap();
         let authorization = request.headers.get("authorization");
         let refused = s.bearer.as_ref().is_some_and(|token| {
             authorization.and_then(|v| v.to_str().ok()) != Some(format!("Bearer {token}").as_str())
@@ -71,7 +147,17 @@ impl Respond for Responder {
                 })
         } else if let Some(id) = body.get("id") {
             let tool = body["params"]["name"].as_str().unwrap_or("");
+            let queued = match method {
+                "tools/call" => s.next.get_mut(tool).and_then(VecDeque::pop_front),
+                _ => None,
+            };
+            let own = match queued {
+                Some(result) => Some(json!({ "result": result })),
+                None if s.stateless => s.modern(method, &body["params"]),
+                None => None,
+            };
             let mut reply = match method {
+                _ if own.is_some() => own.unwrap_or_default(),
                 "initialize" => {
                     let mut result = json!({
                         "protocolVersion": "2025-11-25",
@@ -161,6 +247,31 @@ impl McpMock {
 
     pub async fn tools(&self, tools: Value) {
         self.settings().tools = Some(tools);
+    }
+
+    /// Speaks MCP 2026-07-28 from now on: `server/discover` instead of
+    /// `initialize`, no session, and every request says who asks in `_meta`.
+    pub async fn stateless(&self) {
+        self.settings().stateless = true;
+    }
+
+    /// From now on it is a server from before 2026-07-28.
+    pub async fn legacy(&self) {
+        self.settings().stateless = false;
+    }
+
+    /// Asks a person before `tool` runs, in the exchange of
+    /// https://developers.google.com/workspace/guides/mcp-elicitation.
+    pub async fn needs_approval(&self, tool: &str) {
+        self.settings().approvals.insert(tool.into());
+    }
+
+    /// Answers the next call of `tool` with `result`, whatever else is set;
+    /// several are used up in turn.
+    pub async fn on_next_call(&self, tool: &str, result: Value) {
+        let mut settings = self.settings();
+        let queue = settings.next.entry(tool.into()).or_default();
+        queue.push_back(result);
     }
 
     pub async fn on_read(&self, uri: &str, result: Value) {

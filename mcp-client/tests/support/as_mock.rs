@@ -27,6 +27,8 @@ struct Tokens {
     grant: Option<String>,
     current: Option<String>,
     expired: bool,
+    /// Whether a token stays good once the next one is issued.
+    keep_old: bool,
     reject_refresh: bool,
     reject_code: bool,
     hold_refresh: Option<Duration>,
@@ -58,7 +60,8 @@ impl Match for Gate {
             .headers
             .get("authorization")
             .and_then(|v| v.to_str().ok());
-        valid.is_none_or(|token| sent != Some(format!("Bearer {token}").as_str()))
+        let old = t.keep_old && sent.is_some_and(|sent| sent.starts_with("Bearer at-"));
+        !old && valid.is_none_or(|token| sent != Some(format!("Bearer {token}").as_str()))
     }
 }
 
@@ -212,6 +215,11 @@ impl AsMock {
     /// The gate refuses the current access token until the next one is issued.
     pub async fn expire_access_token(&self) {
         self.tokens.lock().unwrap().expired = true;
+    }
+
+    /// A new token leaves the ones before it good, as with most providers.
+    pub async fn keep_old_tokens(&self) {
+        self.tokens.lock().unwrap().keep_old = true;
     }
 
     /// Every later refresh is answered `400 invalid_grant`.
