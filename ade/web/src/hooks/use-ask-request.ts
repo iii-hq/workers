@@ -60,11 +60,23 @@ const inComposer = (at: EventTarget | null, chatId: string) =>
     ?.closest('[data-chat-session-id]')
     ?.getAttribute('data-chat-session-id') === chatId
 
+/** A dialog is open. Some stay in the page when they are closed. */
+function isDialogOpen(): boolean {
+  const dialogs = document.querySelectorAll(
+    '[role="dialog"], [role="alertdialog"]',
+  )
+  return [...dialogs].some(
+    (dialog) =>
+      dialog.closest('[hidden], [inert], [data-closed]') === null &&
+      dialog.checkVisibility?.() !== false,
+  )
+}
+
 /** The person is at work somewhere else, or no longer sees this pane. */
 function busyElsewhere(chatId: string, pane: HTMLElement | null): boolean {
   const at = document.activeElement
   return (
-    document.querySelector('[role="dialog"], [role="alertdialog"]') !== null ||
+    isDialogOpen() ||
     (at?.matches(
       'input, textarea, select, iframe, [contenteditable="true"]',
     ) === true &&

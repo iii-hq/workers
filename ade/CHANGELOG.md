@@ -134,7 +134,7 @@
   A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
   "No project" is always in the list and no longer decides the chats after it. With one project or
   none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
-  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
+  project" and "Start without a project". Settings › Workspace › "Ask which project" turns it off for
   every browser, and one that is open follows at once, as it now does for the tab limit, too. New
   chat in the command palette now opens what the New chat button does. The quick dialog keeps what
   you wrote when New chat is pressed again or the list of models changes.
