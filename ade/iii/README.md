@@ -30,3 +30,11 @@ The original is in `../src`. `sh build.sh` builds it.
 - **An older harness** that does not know the `input` of `on-pre-generate` refuses the two observers that add guidance. The
   original then asks again without it.
 - **The folder of a chat** is looked up by `shell::workspace::validate`. Without `ide` a chat has no project to track for.
+
+## Tests
+
+- `iiic test .` runs its own.
+- `tests/rust` runs the engine tests of the original (`../tests/integration.rs`) against this one.
+- `tests/beside.py` starts a project, with the compose daemon, workers and chats of other agents, once for each ADE. It asks both the
+  same 115 things and says where the answers differ. With `BESIDE_WITH="node day.js"` a browser does what a person does instead.
+- The browser tests of `../web/e2e` run on it with `CONSOLE_BIN=tests/ade`.

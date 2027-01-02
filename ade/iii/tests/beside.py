@@ -2,13 +2,14 @@
 """Asks the ADE in Rust and the one in iii the same things, in the same project, and says where the answers differ.
 
 beside.py <dir> <iii> <bin folder of the other workers> <ade> [<ade>]
+BESIDE_WITH="node day.js" gives each of them to that script, with its address and the folder, instead of asking.
 An <ade> is a program, or the answers of one that an earlier run left in <dir>.0.json.
 """
 import json, os, re, shutil, signal, subprocess, sys, time
 from pathlib import Path
 
 D, III, BIN, ADES = Path(sys.argv[1]).resolve(), sys.argv[2], Path(sys.argv[3]).resolve(), sys.argv[4:]
-PORT, HTTP = 45310, 3310
+PORT, HTTP, WITH = int(os.environ.get("BESIDE_PORT", 28310)), int(os.environ.get("BESIDE_HTTP", 28311)), os.environ.get("BESIDE_WITH")
 ID = "0198ff66-9317-7000-8000-00000000000%d"
 WHEN = "2026-09-15T12:00:0%dZ"
 
@@ -208,6 +209,10 @@ def run(ade):
         until("ade::status")
         until("session::list")
         time.sleep(1.5)
+        if WITH:  # a script that uses the console instead
+            r = subprocess.run([*WITH.split(), f"http://127.0.0.1:{HTTP}", str(D)], capture_output=True, text=True)
+            print(r.stdout + r.stderr[-3000:], file=sys.stderr)
+            return [(x, None, "") for x in r.stdout.splitlines()]
         seen, out = {}, []
         for f, body in ASKS:
             if f == "$file":

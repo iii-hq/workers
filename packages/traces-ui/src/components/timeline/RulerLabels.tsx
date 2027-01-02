@@ -72,7 +72,7 @@ export function RulerLabels({
         nowX,
       )
       nodes.forEach((node, i) => {
-        node.style.visibility = visible[i] ? 'visible' : 'hidden'
+        node.style.visibility = visible[i] ? '' : 'hidden'
       })
     }
     fit()
