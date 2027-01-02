@@ -275,6 +275,13 @@
 - **A `/command` sent with a file runs.** The list of its files made the message
   one that Claude Code reads as text, so the command did not run. The files are
   now the command's last arguments, as paths (`/review src /tmp/…/a.png`).
+- **A conversation no longer hangs on a dead connection** after sleep, or a
+  change of Wi-Fi or VPN. The stream proxy kept its connection to the API and
+  sent the next request into it, with no limit, however long it had been idle.
+  It now opens a new one after 30 s without a word from the API, gives a server
+  10 s to be reached, and gives up a connection whose other side is gone within
+  about a minute; Claude Code then asks again. On macOS a request sent right
+  after the change can still wait longer.
 - **An answer on a card given right after a restart is no longer lost without a
   word.** In the first seconds the card is still open and its hook not back yet:
   the answer waits for it, up to 5 s. When none comes (Claude Code went away with
