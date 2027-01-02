@@ -171,7 +171,7 @@ async fn main() -> Result<()> {
     tokio::spawn(trim_session_files(state.clone()));
 
     tracing::info!(
-        "session-manager ready: 37 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
+        "session-manager ready: 38 session::* functions + 6 session::on-* event functions (adapter hot-reloadable)"
     );
 
     tokio::signal::ctrl_c().await?;

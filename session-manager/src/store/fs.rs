@@ -51,11 +51,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use super::changes::ChangeLog;
 use super::uploads::Uploads;
 use super::{
     AppendedUpload, CommitAppendResult, EntrySummary, FinishedUpload, SessionStore, StagedUpload,
     StartedUpload, StoreError, StoredSize,
 };
+use crate::functions::changes::ChangesResponse;
 use crate::types::{AttachmentMeta, JsonMap, SessionEntry, SessionMeta};
 
 /// One JSONL line.
@@ -575,6 +577,8 @@ struct Cache {
     /// Sessions eviction leaves alone, with how many pins each holds (see
     /// `SessionStore::pin_session`).
     pinned: HashMap<String, usize>,
+    /// Which sessions were written, for `session::changes`.
+    changes: ChangeLog,
     /// [`TRIM_MIN_DEAD`], lower in tests.
     trim_min_dead: u64,
     /// A trim is running; there is one at a time.
@@ -597,6 +601,7 @@ impl Cache {
             evictions: HashMap::new(),
             rewrites: HashMap::new(),
             pinned: HashMap::new(),
+            changes: ChangeLog::new(),
             trim_min_dead: TRIM_MIN_DEAD,
             trimming: false,
             trim_after: HashMap::new(),
@@ -648,6 +653,7 @@ impl Cache {
     /// Count a cached session again after a record was applied to it (a
     /// revision or a draft can grow it), and evict past the budget.
     fn wrote(&mut self, session_id: &str) {
+        self.changes.changed(session_id);
         if let Some(slot) = self.slots.get_mut(session_id) {
             let bytes = slot.session.live_bytes();
             self.bytes = self.bytes - slot.bytes + bytes;
@@ -1942,6 +1948,8 @@ impl FsStore {
             hook(session_id);
         }
         *cache.session(session_id) = next;
+        // Not in `rewrote`: a trim rewrites the file as well, and says nothing.
+        cache.changes.changed(session_id);
         cache.rewrote(session_id);
         Ok(())
     }
@@ -2266,6 +2274,33 @@ impl SessionStore for FsStore {
         // blocking-pool threads while concurrent listings wait.
         metas.extend(self.scan_cold_metas(uncached, Self::last_meta).await?);
         Ok(metas)
+    }
+
+    async fn changes(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> Result<ChangesResponse, StoreError> {
+        let (cursor, changed) = {
+            let cache = self.lock();
+            let changed = since.and_then(|cursor| cache.changes.since(cursor));
+            (cache.changes.cursor(), changed)
+        };
+        let mut answer = ChangesResponse {
+            cursor: Some(cursor),
+            ..Default::default()
+        };
+        let Some(changed) = changed.filter(|ids| ids.len() <= limit) else {
+            answer.reset = true;
+            return Ok(answer);
+        };
+        for session_id in changed {
+            match self.get_meta(&session_id).await? {
+                Some(meta) => answer.sessions.push(meta),
+                None => answer.deleted.push(session_id),
+            }
+        }
+        Ok(answer)
     }
 
     async fn get_entry(
@@ -4017,6 +4052,55 @@ mod tests {
     /// The current meta counts toward the budget, replacing its previous
     /// size: sessions holding only a large draft still trigger eviction,
     /// both as written and as replayed.
+    /// Every write of the store is a change, whoever made it: a client asks
+    /// for all of them with one cursor.
+    #[tokio::test]
+    async fn every_write_shows_in_the_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        for id in ["s_1", "s_2"] {
+            store.put_meta(&meta(id, "t")).await.unwrap();
+        }
+        let mut cursor = store.changes(None, 10).await.unwrap().cursor;
+        macro_rules! changed {
+            ($write:expr) => {{
+                $write.await.unwrap();
+                let answer = store.changes(cursor.as_deref(), 10).await.unwrap();
+                assert!(!answer.reset);
+                assert_ne!(answer.cursor, cursor);
+                cursor = answer.cursor;
+                let ids: Vec<_> = answer.sessions.into_iter().map(|m| m.session_id).collect();
+                (ids, answer.deleted)
+            }};
+        }
+        let row = (vec!["s_1".to_string()], vec![]);
+        assert_eq!(changed!(store.put_meta(&meta("s_1", "new"))), row);
+        assert_eq!(
+            changed!(store.commit_append("s_1", &entry("e_1", None, "hi", 0), false)),
+            row
+        );
+        assert_eq!(
+            changed!(store.put_entry("s_1", &entry("e_1", None, "ho", 1))),
+            row
+        );
+        assert_eq!(changed!(store.set_active_leaf("s_1", "e_1")), row);
+        assert_eq!(changed!(store.delete_active_leaf("s_1")), row);
+        assert_eq!(changed!(store.delete_entries("s_1")), row);
+        assert_eq!(
+            changed!(store.delete_meta("s_1")),
+            (vec![], vec!["s_1".to_string()])
+        );
+        // Reading changes nothing.
+        store.list_metas().await.unwrap();
+        store.list_entries("s_2").await.unwrap();
+        let still = store.changes(cursor.as_deref(), 10).await.unwrap();
+        assert_eq!((still.cursor, still.reset), (cursor.clone(), false));
+
+        // The next process starts a new log.
+        let reopened = FsStore::new(dir.path()).unwrap();
+        assert!(reopened.changes(cursor.as_deref(), 10).await.unwrap().reset);
+    }
+
     #[tokio::test]
     async fn draft_only_sessions_count_toward_the_budget() {
         let dir = tempfile::tempdir().unwrap();
@@ -6159,6 +6243,25 @@ mod tests {
             fresh.list_entries("s_2").await.unwrap(),
             store.list_entries("s_2").await.unwrap()
         );
+    }
+
+    // Prevents: the trims of a folder pushing out what really changed, after
+    // which every page has to read the whole list again.
+    #[tokio::test]
+    async fn a_trim_is_no_change_of_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        store.put_meta(&meta("s_1", "kept")).await.unwrap();
+        supersede(&store, "s_1").await;
+        let before = store.lock().changes.cursor();
+
+        look(&store);
+        assert_eq!(store.lock().rewrites("s_1"), 1, "it was trimmed");
+        let since = |cursor: &str| store.lock().changes.since(cursor);
+        assert_eq!(since(&before), Some(Vec::new()));
+
+        store.delete_meta("s_1").await.unwrap();
+        assert_eq!(since(&before), Some(vec!["s_1".to_string()]));
     }
 
     // Prevents: a trim dropping a field of the metadata that a newer version

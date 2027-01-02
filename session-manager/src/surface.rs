@@ -24,8 +24,8 @@ use crate::events::{
     SessionCreatedEvent, SessionDeletedEvent, StatusChangedEvent, WithSessionMetadata,
 };
 use crate::functions::{
-    append, append_many, archive, attachment_mention, create, delete, delete_attachment, ensure,
-    fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
+    append, append_many, archive, attachment_mention, changes, create, delete, delete_attachment,
+    ensure, fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
     messages_range, messages_tail, patch_meta, put_attachment, read_attachment, search,
     set_active_leaf, set_draft, set_harness, set_meta, set_status, sizes, store_protocol,
     unarchive, update_message, upload_abort, upload_chunk, upload_finish, upload_start,
@@ -111,6 +111,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<sp::FinishUploadRequest, FinishedUpload>(sp::FINISH_UPLOAD),
         spec::<sp::UploadIdRequest, sp::DeletedResponse>(sp::DELETE_UPLOAD),
         spec::<sp::StoredSizesRequest, sp::StoredSizesResponse>(sp::STORED_SIZES),
+        spec::<sp::StoredChangesRequest, changes::ChangesResponse>(sp::CHANGES),
         spec::<sp::PublishEventsRequest, sp::PublishEventsResponse>(sp::PUBLISH_EVENTS),
         // 2. agent-facing session::* functions (register_all order)
         spec::<create::CreateRequest, create::CreateResponse>("session::create"),
@@ -181,6 +182,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             Option<read_attachment::ReadAttachmentResponse>,
         >(read_attachment::FUNCTION_ID),
         spec::<search::SearchRequest, search::SearchResponse>(search::FUNCTION_ID),
+        spec::<changes::ChangesRequest, changes::ChangesResponse>(changes::FUNCTION_ID),
         spec::<sizes::SizesRequest, sizes::SizesResponse>(sizes::FUNCTION_ID),
         spec::<MentionSearchRequest, MentionSearchResponse>(mention::SEARCH_FN),
         spec::<MentionGetRequest, Option<MentionView>>(mention::GET_FN),

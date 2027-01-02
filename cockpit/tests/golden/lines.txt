@@ -754,6 +754,7 @@ session::append-many  never
 session::archive  asks
 session::attachments::mention::get  asks
 session::attachments::mention::search  asks
+session::changes  asks
 session::config-status  asks
 session::create  never
 session::delete  never
@@ -789,6 +790,7 @@ session::set-status  never
 session::sizes  read
 session::store::add-attachment  never
 session::store::append-upload  never
+session::store::changes  never
 session::store::commit-append  never
 session::store::copy-attachment  never
 session::store::create-upload  never
