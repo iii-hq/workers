@@ -93,7 +93,7 @@ describe('the commit panel', () => {
     await settle()
     repo.runs = []
     panel.result.reload()
-    expect(refresh).toHaveBeenLastCalledWith()
+    expect(refresh).toHaveBeenLastCalledWith({ now: true })
     expect(panel.result.refreshing).toBe(true)
     panel.rerender({ git: second, epoch: 5 })
     await settle()
@@ -125,6 +125,64 @@ describe('the commit panel', () => {
     await settle()
     expect(refresh).toHaveBeenCalledTimes(1)
     expect(refresh).toHaveBeenCalledWith({ quiet: true })
+    panel.unmount()
+  })
+
+  it('follows an agent that changes files faster than they are read', async () => {
+    const { repo, host } = repository('## main\0 M a.ts\0', 'M\0a.ts\0')
+    // Each read of the diff waits for the test.
+    const ends: Array<() => void> = []
+    const call = host.iii.call as unknown as (fn: string, payload: { args: string[] }) => Promise<unknown>
+    const slow = {
+      iii: {
+        call: async (fn: string, payload: { args: string[] }) => {
+          const answer = await call(fn, payload)
+          if (payload.args.includes('diff')) await new Promise<void>((resolve) => ends.push(resolve))
+          return answer
+        },
+      },
+    } as unknown as Host
+    const status = async (paths: string[]) => {
+      repo.status = `## main\0${paths.map((path) => ` M ${path}\0`).join('')}`
+      repo.diff = paths.map((path) => `M\0${path}\0`).join('')
+      return gitChanges(host, '/repo')
+    }
+    const refresh = async () => null
+    const panel = mount(
+      ({ git, root }: { git: GitState | null; root: string }) =>
+        useSourceControl(slow, root, 0, true, () => {}, { git, refresh }),
+      { git: await status(['a.ts']), root: '/repo' },
+    )
+    const shown = () => panel.result.changes.map((entry) => entry.path)
+    await settle()
+    for (const paths of [
+      ['a.ts', 'b.ts'],
+      ['a.ts', 'b.ts', 'c.ts'],
+    ]) {
+      panel.rerender({ git: await status(paths), root: '/repo' })
+      await settle()
+    }
+    // One at a time, and the first counts although two changes overtook it.
+    expect(ends).toHaveLength(1)
+    ends[0]()
+    await settle()
+    expect(panel.result.phase).toBe('ready')
+    expect(shown()).toContain('a.ts')
+    expect(ends).toHaveLength(2)
+    ends[1]()
+    await settle()
+    expect(shown()).toEqual(['a.ts', 'b.ts', 'c.ts'])
+    expect(ends).toHaveLength(2)
+
+    // One of the folder before never shows in the next one.
+    const last = await status(['a.ts'])
+    panel.rerender({ git: last, root: '/repo' })
+    await settle()
+    panel.rerender({ git: null, root: '/other' })
+    const kept = panel.result.changes
+    ends[2]()
+    await settle()
+    expect(panel.result.changes).toBe(kept)
     panel.unmount()
   })
 

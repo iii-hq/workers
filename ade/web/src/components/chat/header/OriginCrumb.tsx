@@ -12,8 +12,6 @@ import { ConversationMenuItems } from '@/components/sidebar/ConversationMenuItem
 import { ChatMenuContent } from '@/components/ui/ChatMenu'
 import { Pressable } from '@/components/ui/Pressable'
 import { useChatProjects } from '@/hooks/use-chat-projects'
-import { useChatSettings } from '@/hooks/use-chat-settings'
-import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { openMentionSession } from '@/lib/mentions/open-session'
 import { cn } from '@/lib/utils'
@@ -150,8 +148,6 @@ function OriginDetails({
   const ctx = useConversationsCtxOptional()
   const real = ctx?.backend?.id === 'real'
   const { available, projects } = useChatProjects(real)
-  const caps = useChatCapabilities(real)
-  const settings = useChatSettings(real)
   if (!ctx) return null
   return (
     <ConversationDetailsDialog
@@ -161,7 +157,6 @@ function OriginDetails({
       onSave={(draft) => ctx.saveDetails(conversation.id, draft)}
       returnFocusTo={returnFocusTo}
       projects={available && !conversation.parentId ? projects : undefined}
-      agentSwitch={caps.setDescription && settings.agentWrites}
       conversations={ctx.conversations}
     />
   )

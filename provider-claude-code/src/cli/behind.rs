@@ -36,7 +36,7 @@ pub struct Behind {
 
 /// The turns that may fail before they type a message: one that never can be
 /// typed would keep the ones after it.
-const TRIES: u8 = 3;
+pub const TRIES: u8 = 3;
 
 /// How long Claude Code may show neither its prompt nor a dialog the worker
 /// can read, or not be reached, before the messages are given up.
@@ -329,7 +329,7 @@ impl Worker {
             });
             let (me, id, message) = (self.clone(), id.to_string(), first.message);
             s.typing.push(Box::pin(async move {
-                me.type_steer(&id, &entry_id, &message, pane::free_prompt)
+                me.type_steer(&id, &entry_id, &message, pane::free_prompt, true)
                     .await;
                 // A session resumed as another account asks about it once
                 // it takes the message (`owner.rs`).

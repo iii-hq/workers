@@ -38,6 +38,9 @@ use crate::error::HarnessError;
 use crate::hooks::runner::{PostCallOutcome, PreCallOutcome};
 use crate::limits::{self, OutsideTurn};
 use crate::policy::CompiledPolicy;
+use crate::private_form::{Reader, clean_text, for_the_log};
+use crate::stack::boxed;
+use crate::subscriptions::hears_others_calls;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
@@ -374,19 +377,32 @@ async fn ruled(
     };
     let limited = (record.options.functions.as_ref()).is_some_and(FunctionPolicy::asks);
     let session_id = &record.session_id;
-    let namespace = Some(namespace);
+    let (namespace, arguments) = (Some(namespace), Some(arguments));
     let verdict =
         observe::approval_verdict(deps, function_id, namespace, session_id, arguments, limited)
             .await;
     match verdict {
         Ok(Verdict::Allow) => Ok(runs),
         Ok(Verdict::Withheld { verdict, .. }) if verdict == "needs_approval" => Ok(false),
-        Ok(Verdict::Withheld { reason, .. }) => Err(No::new("not_allowed", reason)),
-        Err(problem) => {
-            tracing::warn!(function_id, error = %problem, "the approval gate could not be asked; the call is refused");
-            Err(No::new("gate_away", problem))
-        }
+        Ok(Verdict::Withheld { reason, .. }) => Err(No::new(
+            "not_allowed",
+            for_widgets(deps, record, reason).await,
+        )),
+        Err(problem) => Err(gate_away(deps, record, function_id, problem).await),
     }
+}
+
+/// Nobody could say. What is observed goes on through this one ([`feed`]), and ends on
+/// any other.
+async fn gate_away(deps: &Deps, record: &TurnRecord, function_id: &str, problem: String) -> No {
+    tracing::warn!(function_id, error = %for_the_log(&problem), "the approval gate could not be asked; the call is refused");
+    No::new("gate_away", for_widgets(deps, record, problem).await)
+}
+
+/// What a worker said of a call, as the code of a widget may read it. What the agent is
+/// told is cut once more as it is written to the conversation; this is written nowhere.
+async fn for_widgets(deps: &Deps, record: &TurnRecord, said: String) -> String {
+    clean_text(deps, Reader::widgets(&record.session_id), said).await
 }
 
 /// An observation, as the agent's own `harness::observe` would say it.
@@ -403,7 +419,8 @@ fn observation(function_id: &str, args: &Value, filters: &Value) -> Value {
 /// Whether the conversation observes what `said` says by itself (`true`) or the
 /// person has to allow it: judged as its agent's own `harness::observe` is in a
 /// turn, by the rules of that call and by what an observer may read. With it, the
-/// source to observe.
+/// source to observe. A source that is not an event is also asked about at the gate, as
+/// there: it has to run without asking when it is given no arguments.
 async fn observing(
     deps: &Deps,
     record: &TurnRecord,
@@ -416,11 +433,37 @@ async fn observing(
     let source = source.map_err(|e| refused(e.to_string()))?;
     let namespace = crate::clients::engine::resolve_namespace(observe::OBSERVE_ID, None);
     let runs = ruled(deps, record, observe::OBSERVE_ID, &namespace, said, false).await?;
+    if hears_others_calls(&source.function_id) {
+        let (function_id, session_id) = (&source.function_id, &record.session_id);
+        let (namespace, nothing) = (source.namespace.as_deref(), json!({}));
+        let asks = policy.asks();
+        let verdict = boxed(|| {
+            observe::approval_verdict(
+                deps,
+                function_id,
+                namespace,
+                session_id,
+                Some(&nothing),
+                asks,
+            )
+        });
+        match verdict.await {
+            Ok(Verdict::Allow) => {}
+            Ok(Verdict::Withheld { verdict, reason }) => {
+                let reason = for_widgets(deps, record, reason).await;
+                return Err(refused(format!(
+                    "{function_id} is `{verdict}` for this conversation: {reason}. {}",
+                    observe::SOURCE_ADVICE
+                )));
+            }
+            Err(problem) => return Err(gate_away(deps, record, function_id, problem).await),
+        }
+    }
     Ok((runs, source))
 }
 
 /// What the hooks beside the gate make of a call: what it is given then, or why
-/// it doesn't run.
+/// it doesn't run, in words without private values.
 async fn hooked(
     deps: &Deps,
     record: &TurnRecord,
@@ -430,8 +473,17 @@ async fn hooked(
     given: &Value,
 ) -> Result<Value, No> {
     let hooks = &deps.hooks;
+    let widgets = Reader::widgets(&record.session_id);
     let outcome = hooks
-        .run_pre_call_beside_gate(record, call_id, function_id, namespace, given)
+        .run_pre_call_beside_gate(
+            deps,
+            widgets,
+            record,
+            call_id,
+            function_id,
+            namespace,
+            given,
+        )
         .await;
     match outcome {
         PreCallOutcome::Continue { arguments, .. } => Ok(arguments),
@@ -569,8 +621,10 @@ async fn made(
     }
     let started = Instant::now();
     let policy = CompiledPolicy::from(record.options.functions.as_ref());
-    let raw = Box::pin(observe::invoke(
+    let widgets = Reader::widgets(&req.session_id);
+    let raw = Box::pin(observe::invoke_for(
         deps,
+        widgets,
         &deps.engine().await,
         &policy,
         function_id,
@@ -585,7 +639,16 @@ async fn made(
     let duration_ms = started.elapsed().as_millis() as u64;
     let hooked = deps
         .hooks
-        .run_post_call_beside_gate(&record, &call_id, function_id, &namespace, &arguments, raw)
+        .run_post_call_beside_gate(
+            deps,
+            widgets,
+            &record,
+            &call_id,
+            function_id,
+            &namespace,
+            &arguments,
+            raw,
+        )
         .await;
     let result = match hooked {
         PostCallOutcome::Result { result, .. } => result,
