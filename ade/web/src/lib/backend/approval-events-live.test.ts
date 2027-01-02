@@ -11,6 +11,7 @@ import {
   pendingApprovalKey,
   pendingApprovalRevision,
   startApprovalEventsSubscription,
+  watchPendingApprovals,
 } from './approval-events-live'
 
 function fakeClient(listResult?: unknown) {
@@ -238,5 +239,120 @@ describe('approvalBelongsToConversationTree', () => {
         conversations,
       ),
     ).toBe(false)
+  })
+})
+
+describe('watchPendingApprovals', () => {
+  const at = (over: Partial<PendingApprovalRecord>) => ({ ...record, ...over })
+  const two = at({ function_call_id: 'fc-2', turn_id: 't-2' })
+  const three = at({ function_call_id: 'fc-3', pending_at: 7 })
+
+  /** Everything it says, in order; the list answers when `answer` is called. */
+  function follow() {
+    let answer: (list: unknown) => void = () => {}
+    let fail: (error: unknown) => void = () => {}
+    const fake = fakeClient()
+    fake.call.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          answer = resolve
+          fail = reject
+        }),
+    )
+    const said: string[] = []
+    const stop = watchPendingApprovals(fake.client, undefined, {
+      onPending: (r) =>
+        said.push(`${r.approved ? 'runs' : 'waits'} ${r.function_call_id}`),
+      onResolved: (e) => said.push(`over ${e.function_call_id}`),
+      onListed: (held) =>
+        said.push(`all ${[...held].map((h) => h.join(' ')).join(', ')}`),
+      onListFailed: () => said.push('no list'),
+    })
+    return {
+      said,
+      stop,
+      created: (r: PendingApprovalRecord) =>
+        fake.fire('iii::console::approval_pending_created', r),
+      resolved: (id: string, resolved_at: number) =>
+        fake.fire('iii::console::approval_pending_resolved', {
+          ...record,
+          function_call_id: id,
+          outcome: 'allow',
+          resolved_at,
+        }),
+      answer: async (list: unknown) => {
+        answer(list)
+        await new Promise((r) => setTimeout(r, 0))
+      },
+      fail: async () => {
+        fail(new Error('away'))
+        await new Promise((r) => setTimeout(r, 0))
+      },
+    }
+  }
+
+  it('says who waits, then that this is all', async () => {
+    const f = follow()
+    await f.answer({ pending: [record, two] })
+    expect(f.said).toEqual([
+      'waits fc-1',
+      'waits fc-2',
+      'all sess-1:fc-1 t-1, sess-1:fc-2 t-2',
+    ])
+  })
+
+  it('counts an allowed call as running, not as waiting', async () => {
+    const f = follow()
+    await f.answer({ pending: [at({ approved: true }), two] })
+    expect(f.said).toEqual(['runs fc-1', 'waits fc-2', 'all sess-1:fc-2 t-2'])
+  })
+
+  it('knows what happened while the list was on its way', async () => {
+    const f = follow()
+    f.created(three)
+    f.resolved('fc-1', 5)
+    f.created(three)
+    await f.answer({ pending: [record, two] })
+    expect(f.said).toEqual([
+      'waits fc-3',
+      'over fc-1',
+      'waits fc-2',
+      'all sess-1:fc-3 t-1, sess-1:fc-2 t-2',
+    ])
+  })
+
+  it('keeps a new question when the list still has the old, allowed one', async () => {
+    const f = follow()
+    f.created(three)
+    await f.answer({
+      pending: [at({ ...three, pending_at: 0, approved: true })],
+    })
+    expect(f.said).toEqual(['waits fc-3', 'all sess-1:fc-3 t-1'])
+  })
+
+  it('asks for a call that is held again after its first yes', async () => {
+    const f = follow()
+    f.resolved('fc-3', 5)
+    await f.answer({ pending: [three] })
+    expect(f.said).toEqual(['over fc-3', 'waits fc-3', 'all sess-1:fc-3 t-1'])
+  })
+
+  it('does not call a part of the list all of it', async () => {
+    const more = follow()
+    await more.answer({ pending: [record], next_cursor: 'c' })
+    expect(more.said).toEqual(['waits fc-1'])
+    const none = follow()
+    await none.answer({})
+    expect(none.said).toEqual([])
+    const failed = follow()
+    await failed.fail()
+    expect(failed.said).toEqual(['no list'])
+  })
+
+  it('says nothing after it was stopped', async () => {
+    const f = follow()
+    f.stop()
+    await f.answer({ pending: [record] })
+    expect(f.said).toEqual([])
   })
 })

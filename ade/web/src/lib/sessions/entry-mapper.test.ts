@@ -1,3 +1,4 @@
+import { briefOf } from '@iii-dev/console-ui/result-brief'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   Attachment,
@@ -2182,6 +2183,168 @@ describe('applyEntryUpsert', () => {
     })
   })
 
+  // Some models use the ids of an earlier turn again.
+  describe('a call id that is used again', () => {
+    const runs = (entry: string, command: string) =>
+      assistantItem(entry, [
+        {
+          type: 'function_call',
+          id: 'call_1',
+          function_id: 'shell::run',
+          arguments: { command },
+        },
+      ])
+    const twoTurns = [
+      runs('e-a', 'one'),
+      resultItem('fr-a', 'call_1', 'first'),
+      userItem('e-u', 'again'),
+      runs('e-b', 'two'),
+    ]
+    const text = (out: string) => ({
+      content: [{ type: 'text', text: out }],
+      details: {},
+    })
+    const calls = (messages: Message[]) =>
+      messages.flatMap((m) =>
+        m.role === 'function-call'
+          ? [{ id: m.id, input: m.input, output: m.output, running: m.running }]
+          : [],
+      )
+
+    it('leaves the finished call its row, and the new one runs', () => {
+      const messages = transcriptToMessages(twoTurns, 's', { working: true })
+      expect(messages.map((m) => m.id)).toEqual(['e-a:0', 'e-u', 'e-b:0'])
+      expect(calls(messages)).toEqual([
+        {
+          id: 'e-a:0',
+          input: { command: 'one' },
+          output: text('first'),
+          running: false,
+        },
+        {
+          id: 'e-b:0',
+          input: { command: 'two' },
+          output: undefined,
+          running: true,
+        },
+      ])
+    })
+
+    it('gives each call its own result', () => {
+      const messages = transcriptToMessages(
+        [...twoTurns, resultItem('fr-b', 'call_1', 'second')],
+        's',
+      )
+      expect(calls(messages).map((c) => c.output)).toEqual([
+        text('first'),
+        text('second'),
+      ])
+      // The first one's result, delivered once more.
+      const again = applyEntryUpsert(
+        messages,
+        resultItem('fr-a', 'call_1', 'first'),
+      )
+      expect(calls(again)).toEqual(calls(messages))
+    })
+
+    it('pairs a result that comes before its call', () => {
+      const messages = [
+        resultItem('fr-b', 'call_1', 'second'),
+        runs('e-b', 'two'),
+      ].reduce(
+        (held, item) => applyEntryUpsert(held, item),
+        transcriptToMessages(twoTurns.slice(0, 3)),
+      )
+      expect(calls(messages).map((c) => c.output)).toEqual([
+        text('first'),
+        text('second'),
+      ])
+    })
+
+    it.each([
+      ['whole', false],
+      ['left out of the page', true],
+    ])(
+      'pairs it also when nobody wrote in between, its result %s',
+      (_what, elided) => {
+        const late = resultItem('fr-b', 'call_1', 'second')
+        const second = elided ? { ...late, elided: true } : late
+        const messages = [second, runs('e-b', 'two')].reduce(
+          (held, item) => applyEntryUpsert(held, item),
+          transcriptToMessages(twoTurns.slice(0, 2)),
+        )
+        const rows = messages.filter((m) => m.role === 'function-call')
+        expect(rows.map((m) => [m.id, m.resultEntryId])).toEqual([
+          ['e-a:0', 'fr-a'],
+          ['e-b:0', 'fr-b'],
+        ])
+        expect(rows[0].output).toEqual(text('first'))
+        if (!elided) expect(rows[1].output).toEqual(text('second'))
+      },
+    )
+
+    it('fills its own row again when a result comes twice', () => {
+      const once = transcriptToMessages(twoTurns.slice(0, 2))
+      const twice = applyEntryUpsert(
+        once,
+        resultItem('fr-a', 'call_1', 'first'),
+      )
+      expect(calls(twice)).toEqual(calls(once))
+      expect(twice).toHaveLength(1)
+    })
+
+    it('does not take a result whose own call is on an older page', () => {
+      const messages = transcriptToMessages(twoTurns.slice(1), 's', {
+        working: true,
+      })
+      expect(calls(messages).map((c) => [c.output, c.running])).toEqual([
+        [text('first'), undefined],
+        [undefined, true],
+      ])
+    })
+
+    it('stays when the later call is one the chat does not show', () => {
+      const messages = applyEntryUpsert(
+        transcriptToMessages([runs('e-a', 'one'), userItem('e-u', 'again')]),
+        {
+          entry_id: 'fr-b',
+          message: {
+            role: 'function_result',
+            function_call_id: 'call_1',
+            function_id: 'harness::set-description',
+            content: [],
+            details: {},
+            is_error: false,
+            timestamp: 3,
+          },
+        },
+      )
+      expect(calls(messages).map((c) => c.id)).toEqual(['e-a:0'])
+    })
+
+    it("leaves a sub-agent's waiting call alone", () => {
+      const child: Message = {
+        id: 'local-1',
+        role: 'function-call',
+        functionId: 'shell::run',
+        input: { command: 'child' },
+        pendingApproval: true,
+        functionCallId: 'call_1',
+        sessionId: 'child',
+        createdAt: 0,
+      }
+      const messages = [
+        runs('e-a', 'one'),
+        resultItem('fr-a', 'call_1', 'first'),
+      ].reduce(
+        (held, item) => applyEntryUpsert(held, item, { sessionId: 's' }),
+        [child] as Message[],
+      )
+      expect(messages[0]).toEqual(child)
+      expect(calls(messages)[1]).toMatchObject({ output: text('first') })
+    })
+  })
+
   it('carries filesystemAccess and pendingAt through a snapshot re-derivation while pending', () => {
     const local: Message = {
       id: 'local-1',
@@ -2898,6 +3061,150 @@ describe('elided placeholders', () => {
     )
     expect(bare[0]).toMatchObject({ unloaded: true })
     expect((bare[0] as FunctionCallMessage).running).toBeUndefined()
+  })
+
+  describe('a long result that comes as its brief', () => {
+    const text = (n: number) => `first\n${'a line\n'.repeat(n)}last`
+    const call = assistantItem(
+      'e_a1',
+      [
+        {
+          type: 'function_call',
+          id: 'fc_1',
+          function_id: 'coder::read-file',
+          arguments: { path: 'a.ts' },
+        },
+      ],
+      'function_call',
+    )
+    const whole = (n: number, revision = 0): TranscriptItem => ({
+      ...resultItem('e_r1', 'fc_1', text(n)),
+      revision,
+    })
+    const inBrief = (n: number, revision = 0): TranscriptItem => {
+      const { message } = whole(n)
+      if (message?.role !== 'function_result') throw new Error('no result')
+      const brief = briefOf(message)
+      if (!brief) throw new Error('no brief')
+      return {
+        ...elidedResult('e_r1', 'fc_1', 'coder::read-file'),
+        brief,
+        revision,
+      }
+    }
+    const output = (n: number) => ({
+      content: [{ type: 'text', text: text(n) }],
+      details: {},
+    })
+
+    it('settles the row, which has its arguments and the brief', () => {
+      const [row] = transcriptToMessages([call, inBrief(900)], 's-1', {
+        working: true,
+      })
+      expect(row).toMatchObject({
+        input: { path: 'a.ts' },
+        running: false,
+        unloaded: true,
+        brief: { content: [{ type: 'text', text: 'first\n…\nlast' }] },
+      })
+      expect(row).not.toHaveProperty('output')
+    })
+
+    it('makes way for the whole one when the row is opened', () => {
+      const again = applyEntryUpsert(
+        transcriptToMessages([call, inBrief(900)]),
+        call,
+      )
+      expect(again[0]).toMatchObject({ unloaded: true, brief: { details: {} } })
+      const [row] = applyEntryUpsert(again, whole(900))
+      expect(row).toMatchObject({ unloaded: false, output: output(900) })
+      expect(row).toHaveProperty('brief', undefined)
+    })
+
+    it('leaves a whole output this window holds', () => {
+      const held = transcriptToMessages([call, whole(900)])
+      const [row] = applyEntryUpsert(held, inBrief(900))
+      expect(row).toMatchObject({ unloaded: false, output: output(900) })
+    })
+
+    // Of the same size, too: it goes by the revision.
+    it('says when the result has changed since: the old output goes', () => {
+      const held = transcriptToMessages([call, whole(900)])
+      const [row] = applyEntryUpsert(held, inBrief(900, 1))
+      expect(row).toMatchObject({ unloaded: true, input: { path: 'a.ts' } })
+      expect(row).toHaveProperty('output', undefined)
+    })
+
+    it('stays with its arguments when a later page leaves both out', () => {
+      const held = transcriptToMessages([call, inBrief(900)])
+      const page = [
+        elidedCall('e_a1', [{ id: 'fc_1', functionId: 'coder::read-file' }]),
+        elidedResult('e_r1', 'fc_1', 'coder::read-file'),
+      ]
+      const [row] = page.reduce(
+        (rows, item) => applyEntryUpsert(rows, item),
+        held,
+      )
+      expect(row).toMatchObject({
+        input: { path: 'a.ts' },
+        unloaded: true,
+        brief: { details: {} },
+      })
+    })
+
+    it('stands for a call whose own entry is lost, too', () => {
+      const page = transcriptToMessages([inBrief(900, 2)])
+      expect(page[0]).toMatchObject({ unloaded: true, brief: { details: {} } })
+      expect(applyEntryUpsert(page, inBrief(800, 1))).toEqual(page)
+      // Opened, it shows its output: no call comes that it could wait for.
+      expect(applyEntryUpsert(page, whole(900, 2))[0]).toMatchObject({
+        unloaded: false,
+        output: output(900),
+      })
+    })
+
+    it('leaves the words of an older brief behind, too', () => {
+      const held = transcriptToMessages([call, inBrief(900)])
+      const leftOut = {
+        ...elidedResult('e_r1', 'fc_1', 'coder::read-file'),
+        revision: 1,
+      }
+      expect(applyEntryUpsert(held, leftOut)[0]).toMatchObject({
+        unloaded: true,
+        brief: undefined,
+      })
+    })
+
+    it('takes nothing older than what the row has', () => {
+      const held = transcriptToMessages([call, whole(900, 2)])
+      for (const older of [inBrief(800, 1), whole(800, 1)])
+        expect(applyEntryUpsert(held, older)[0]).toMatchObject({
+          unloaded: false,
+          output: output(900),
+          resultRevision: 2,
+        })
+      const [row] = applyEntryUpsert(
+        transcriptToMessages([call, inBrief(900, 2)]),
+        inBrief(800, 1),
+      )
+      expect(row).toMatchObject({ resultRevision: 2 })
+      expect(applyEntryUpsert([row], whole(800, 1))).toEqual([row])
+    })
+
+    it('is no longer red when a failed result turned out well', () => {
+      const held = transcriptToMessages([
+        call,
+        {
+          ...elidedResult('e_r1', 'fc_1', 'coder::read-file', true),
+          revision: 0,
+        },
+      ])
+      expect(held[0]).toMatchObject({ unloaded: true, failed: true })
+      expect(applyEntryUpsert(held, inBrief(900, 1))[0]).toMatchObject({
+        unloaded: true,
+        failed: false,
+      })
+    })
   })
 
   it('records the result entry on a whole row too', () => {

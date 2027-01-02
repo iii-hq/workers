@@ -3,6 +3,9 @@
 import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { briefCall } from '@/lib/sessions/brief-call.fixtures'
+import { outputs } from '@/lib/sessions/brief-rows.fixtures'
+import { registerExtRenderer } from '@/lib/ui-slots'
 import type { FunctionCallMessage } from '@/types/chat'
 import { MessageList } from './MessageList'
 
@@ -144,6 +147,182 @@ describe('historical call details hydration', () => {
     // Collapsed: only the latest call is mounted; the older one waits.
     expect(container.querySelectorAll(card)).toHaveLength(1)
     await click(title)
+    expect(load).toHaveBeenCalledExactlyOnceWith(['e_assistant', 'e_result'])
+  })
+
+  it('asks for a group that opens without the long outputs, once', async () => {
+    const load = vi.fn()
+    const inBrief = {
+      ...placeholder,
+      id: 'e_brief:0',
+      functionCallId: 'brief-call',
+      functionId: 'coder::search',
+      resultEntryId: 'e_brief_result',
+      input: { path: 'a.ts' },
+      brief: { bytes: 9_000, content: [], details: { matches: [null, null] } },
+    }
+    await render([inBrief, placeholder], load)
+    // Its words are those of the whole output, and the row is no failure.
+    await click('.chat-tool-group__head')
+    expect(load).toHaveBeenCalledExactlyOnceWith(['e_assistant', 'e_result'], {
+      closed: true,
+    })
+    expect(container.textContent).toContain('2 matches')
+    expect(container.querySelector(skeleton)).toBeNull()
+    // Opening the row asks for its whole output.
+    await click(title)
+    expect(load).toHaveBeenLastCalledWith(['e_brief', 'e_brief_result'])
+  })
+
+  it.each([
+    'desk::shell::exec',
+    'shell::exec',
+    'database::query',
+    'fp::pipe',
+    'fp::batch',
+    'browser::elements',
+    'github::pr::list',
+    'memory::recall',
+    'mcp-client::process::logs',
+    'sandbox::run',
+    'code-runner::run',
+    'engine::functions::list',
+    'harness::status',
+    'workflow::status',
+    'state::list',
+    'directory::search_functions',
+    'pdf::extract-text',
+  ])(
+    'keeps the folded group and the words of %s through opening and closing',
+    async (calledAs) => {
+      const load = vi.fn()
+      const name = calledAs.replace(/^desk::/, '')
+      const { whole, closed, opened } = briefCall(
+        name,
+        outputs[name][0],
+        calledAs,
+      )
+      const earlier = {
+        ...hydrated,
+        id: 'e_previous:0',
+        resultEntryId: 'e_previous_result',
+        output: { error: 'failed' },
+      }
+      const words = () => ({
+        title: container.querySelector('.chat-tool-row__title')?.textContent,
+        subtitle: container.querySelector('.chat-tool-row__subtitle')
+          ?.textContent,
+        fact: container.querySelector('.chat-tool-row__meta')?.textContent,
+        status: container
+          .querySelector(card)
+          ?.getAttribute('data-function-status'),
+        group: container.querySelector('.chat-tool-group__head')?.textContent,
+      })
+      await render([earlier, whole], load)
+      const expected = words()
+      expect(expected.status).toBe('done')
+      expect(expected.group).toContain('1 failed')
+      expect(container.querySelectorAll(card)).toHaveLength(1)
+      if (name !== calledAs) expect(expected.title).toContain(calledAs)
+      await render([earlier, closed], load)
+      expect(words()).toEqual(expected)
+      // Names outside the exact list are fetched as soon as they appear.
+      if (name === calledAs) expect(load).not.toHaveBeenCalled()
+      await click(title)
+      expect(load).toHaveBeenLastCalledWith(['e_assistant', 'e_result'])
+      if (name === calledAs) expect(load).toHaveBeenCalledTimes(1)
+      await render([earlier, opened], load)
+      await click(title)
+      expect(words()).toEqual(expected)
+    },
+  )
+
+  it('shows a running command and its eventual failure without a detail read', async () => {
+    const load = vi.fn()
+    const call = {
+      ...hydrated,
+      functionId: 'shell::exec',
+      input: { argv: ['make'] },
+    }
+    await render(
+      [{ ...call, running: true, output: undefined, resultEntryId: undefined }],
+      load,
+    )
+    expect(
+      container.querySelector(card)?.getAttribute('data-function-status'),
+    ).toBe('running')
+    const output = {
+      error: { message: 'make failed', details: { exit_code: 1 } },
+    }
+    await render([{ ...call, output }], load)
+    expect(container.querySelector(title)?.textContent).toContain('make failed')
+    await click(title)
+    expect(load).not.toHaveBeenCalled()
+  })
+
+  it('keeps a group in brief until another renderer needs the whole result', async () => {
+    const load = vi.fn()
+    const functionId = 'shell::exec'
+    const renderer = {
+      id: 'one',
+      isMatch: (id: string) => id === functionId,
+      tryRender: () => null,
+      rowSummary: () => ({ title: 'Build' }),
+      rowFromBrief: [functionId],
+    }
+    const remove = registerExtRenderer({
+      scope: 'one',
+      path: 'one/page.js',
+      renderer,
+    })
+    const shell = {
+      ...placeholder,
+      id: 'e_shell:0',
+      functionId,
+      functionCallId: 'shell-call',
+      resultEntryId: 'e_shell_result',
+      input: { argv: ['make'] },
+      brief: { bytes: 9000, content: [], details: { exit_code: 0 } },
+    }
+    const failedCall = { ...hydrated, output: { error: 'no such function' } }
+    let cleanUpSecond: (() => void) | undefined
+    try {
+      await render([shell, failedCall], load)
+      expect(
+        container.querySelector('.chat-tool-group__head')?.textContent,
+      ).toContain('1 failed')
+      await click('.chat-tool-group__head')
+      expect(container.textContent).toContain('exit 0')
+      expect(load).not.toHaveBeenCalled()
+      await act(() => {
+        cleanUpSecond = registerExtRenderer({
+          scope: 'two',
+          path: 'two/page.js',
+          renderer: { ...renderer, id: 'two', rowFromBrief: [] },
+        })
+      })
+      expect(load).toHaveBeenCalledExactlyOnceWith([
+        'e_shell',
+        'e_shell_result',
+      ])
+    } finally {
+      await act(() => {
+        cleanUpSecond?.()
+        remove()
+      })
+    }
+  })
+
+  // The page was read before the renderer was here that words this function.
+  it('fetches a result whose row nobody says can do with its brief', async () => {
+    const load = vi.fn()
+    const row = {
+      ...placeholder,
+      functionId: 'orders::list',
+      input: {},
+      brief: { bytes: 9_000, content: [], details: null },
+    }
+    await render([row], load)
     expect(load).toHaveBeenCalledExactlyOnceWith(['e_assistant', 'e_result'])
   })
 

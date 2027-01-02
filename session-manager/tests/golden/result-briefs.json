@@ -1,0 +1,452 @@
+[
+  {
+    "name": "a short one travels whole",
+    "content": [{ "type": "text", "text": "ok" }],
+    "details": { "exit_code": 0 },
+    "brief": null
+  },
+  {
+    "name": "a command: numbers stay, texts keep their first and last line",
+    "content": [
+      {
+        "type": "text",
+        "text": "Compiling\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\n\n\nFinished in 3 s\n"
+      }
+    ],
+    "details": {
+      "exit_code": 0,
+      "stdout": "Compiling\r\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\nFinished",
+      "stderr": "",
+      "timed_out": false,
+      "took": 1.5
+    },
+    "brief": {
+      "bytes": 5426,
+      "content": [{ "type": "text", "text": "Compiling\n…\nFinished in 3 s" }],
+      "details": { "exit_code": 0, "stdout": "Compiling\n…\nFinished", "stderr": "", "timed_out": false, "took": 1.5 }
+    }
+  },
+  {
+    "name": "a command that failed travels whole",
+    "content": [
+      {
+        "type": "text",
+        "text": "a line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\n"
+      }
+    ],
+    "details": { "exit_code": 1 },
+    "brief": null
+  },
+  {
+    "name": "one that ran out of time travels whole",
+    "content": [
+      {
+        "type": "text",
+        "text": "a line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\n"
+      }
+    ],
+    "details": { "exit_code": null, "timed_out": true },
+    "brief": null
+  },
+  {
+    "name": "one without an exit code has not ended well",
+    "content": [
+      {
+        "type": "text",
+        "text": "a line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\n"
+      }
+    ],
+    "details": { "exit_code": null },
+    "brief": null
+  },
+  {
+    "name": "one whose job failed travels whole",
+    "content": [
+      {
+        "type": "text",
+        "text": "a line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\n"
+      }
+    ],
+    "details": { "job": { "id": "j1", "exitCode": 2 } },
+    "brief": null
+  },
+  {
+    "name": "one that says it failed travels whole",
+    "content": [
+      {
+        "type": "text",
+        "text": "a line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\n"
+      }
+    ],
+    "details": { "status": "failed" },
+    "brief": null
+  },
+  {
+    "name": "an error that is null is none",
+    "content": [
+      {
+        "type": "text",
+        "text": "a line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\n"
+      }
+    ],
+    "details": { "error": null, "ok": true, "status": "done" },
+    "brief": {
+      "bytes": 2705,
+      "content": [{ "type": "text", "text": "a line of the output\n…\na line of the output" }],
+      "details": { "error": null, "ok": true, "status": "done" }
+    }
+  },
+  {
+    "name": "a list keeps its length and what failed in it",
+    "content": [],
+    "details": {
+      "results": [
+        { "path": "src/0.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/1.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/2.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/3.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/4.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/5.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/6.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/7.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/8.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/9.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/10.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/11.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/12.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/13.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/14.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/15.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/16.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/17.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/18.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/19.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/20.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/21.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/22.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/23.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/24.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/25.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/26.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/27.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/28.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/29.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/30.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/31.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/32.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/33.rs", "success": false, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/34.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/35.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/36.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/37.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/38.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/39.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/40.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/41.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/42.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/43.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/44.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/45.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/46.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/47.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/48.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/49.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/50.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/51.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/52.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/53.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/54.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/55.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/56.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/57.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/58.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/59.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/60.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/61.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/62.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/63.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/64.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/65.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/66.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/67.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/68.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/69.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/70.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/71.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/72.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/73.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/74.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/75.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/76.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/77.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/78.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/79.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/80.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/81.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/82.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/83.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/84.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/85.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/86.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/87.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/88.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/89.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/90.rs", "success": false, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/91.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/92.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/93.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/94.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/95.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/96.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/97.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/98.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+        { "path": "src/99.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" }
+      ],
+      "total": 100
+    },
+    "brief": {
+      "bytes": 8617,
+      "content": [],
+      "details": {
+        "results": [
+          { "path": "src/0.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/1.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/2.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/3.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/4.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/5.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/6.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/7.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/8.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/9.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/10.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/11.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/12.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/13.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/14.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/15.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/16.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/17.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/18.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          { "path": "src/19.rs", "success": true, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          { "path": "src/33.rs", "success": false, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          { "path": "src/90.rs", "success": false, "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" },
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "total": 100
+      }
+    }
+  },
+  {
+    "name": "a text without lines keeps its start, whole signs only",
+    "content": [],
+    "details": {
+      "copy": "👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋",
+      "umlauts": "üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü"
+    },
+    "brief": {
+      "bytes": 3464,
+      "content": [],
+      "details": {
+        "copy": "👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋👋…",
+        "umlauts": "üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü"
+      }
+    }
+  },
+  {
+    "name": "a picture only in content stays whole",
+    "content": [
+      {
+        "type": "image",
+        "data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "mime": "image/png"
+      },
+      { "type": "text", "text": "the page" }
+    ],
+    "details": { "data": "kept: no picture" },
+    "brief": null
+  },
+  {
+    "name": "a list called data keeps its shape",
+    "content": [],
+    "details": {"type": "image", "data": ["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"], "tags": ["cover"]},
+    "brief": {
+      "bytes": 2145,
+      "content": [],
+      "details": {"type": "image", "data": ["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"], "tags": ["cover"]}
+    }
+  },
+  {
+    "name": "a long status cannot become a short label",
+    "content": [],
+    "details": { "status": "one\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\nextra details\ntwo" },
+    "brief": null
+  },
+  {
+    "name": "a picture inside a batch past the list cut stays whole",
+    "content": [],
+    "details": {
+      "ok": true,
+      "results": [
+        null, null, null, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, null, null, null, null,
+        { "result": { "content": [{ "type": "image", "mime": "image/png", "data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }] } }
+      ]
+    },
+    "brief": null
+  },
+  {
+    "name": "an inline picture in a returned value stays whole",
+    "content": [],
+    "details": { "value": "data:image/png;base64,BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" },
+    "brief": null
+  },
+  {
+    "name": "deep down nothing is kept",
+    "content": [
+      {
+        "type": "text",
+        "text": "a line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\n"
+      }
+    ],
+    "details": {
+      "in": {
+        "in": {
+          "in": {
+            "in": {
+              "in": {
+                "in": { "in": { "in": { "in": { "in": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" } } } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "brief": {
+      "bytes": 2787,
+      "content": [{ "type": "text", "text": "a line of the output\n…\na line of the output" }],
+      "details": { "in": { "in": { "in": { "in": { "in": { "in": { "in": { "in": null } } } } } } } }
+    }
+  },
+  {
+    "name": "what does not get much shorter travels whole",
+    "content": [],
+    "details": {
+      "rows": [
+        "row 0 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 1 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 2 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 3 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 4 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 5 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 6 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 7 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 8 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 9 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 10 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 11 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 12 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 13 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 14 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 15 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 16 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 17 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 18 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "row 19 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+      ]
+    },
+    "brief": null
+  },
+  {
+    "name": "a bare list",
+    "content": [
+      {
+        "type": "text",
+        "text": "a line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\na line of the output\n"
+      }
+    ],
+    "details": ["one", "two"],
+    "brief": {
+      "bytes": 2678,
+      "content": [{ "type": "text", "text": "a line of the output\n…\na line of the output" }],
+      "details": ["one", "two"]
+    }
+  }
+]

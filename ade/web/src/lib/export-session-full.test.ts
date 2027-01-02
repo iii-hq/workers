@@ -211,6 +211,24 @@ describe('assembleFullExport', () => {
     )
   })
 
+  it('marks the root output that could not be loaded', async () => {
+    routeCalls({ sessions: [], transcripts: { root: new Error('offline') } })
+    const root = conv('root')
+    root.messages.push({
+      id: 'c1',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      input: {},
+      createdAt: 1,
+      unloaded: true,
+      resultEntryId: 'r1',
+    })
+    const { markdown, filename } = await assembleFullExport(root)
+    expect(markdown).toContain('Incomplete export')
+    expect(markdown).toContain('**Output:** _(unavailable)_')
+    expect(filename).toMatch(/-incomplete\.md$/)
+  })
+
   it('degrades to _(unavailable)_ when session discovery fails', async () => {
     routeCalls({ sessions: new Error('offline') })
     const { markdown } = await assembleFullExport(conv('root'))

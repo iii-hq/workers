@@ -1,3 +1,4 @@
+import { briefOf } from '@iii-dev/console-ui/result-brief'
 import { describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_SYSTEM_PROMPT_STATE,
@@ -6,7 +7,10 @@ import {
 } from '@/components/chat/system-prompt-selection'
 import { shouldRingCompletionBell } from '@/lib/completion-bell'
 import { chatMentionViews } from '@/lib/mentions/live-views'
-import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
+import {
+  applyEntryUpsert,
+  transcriptToMessages,
+} from '@/lib/sessions/entry-mapper'
 import { parentSessionIdOf } from '@/lib/sessions/parent'
 import type {
   MetaUpdatedEvent,
@@ -14,7 +18,7 @@ import type {
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
-import type { Conversation } from '@/types/chat'
+import type { Conversation, FunctionCallMessage, Message } from '@/types/chat'
 import {
   appendMessageToConversation,
   applyArchiveEvent,
@@ -1450,6 +1454,322 @@ describe('mergeHydratedTranscript', () => {
     expect(merged.map((m) => m.id)).toEqual(['e1:0', 'e2:0', 'e3:0'])
   })
 
+  describe('a page with the brief of a result', () => {
+    const call: TranscriptItem = {
+      entry_id: 'e1',
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'function_call',
+            id: 'fc_1',
+            function_id: 'coder::read-file',
+            arguments: { path: 'a.ts' },
+          },
+        ],
+        stop_reason: 'function_call',
+        model: 'm',
+        provider: 'p',
+        timestamp: 2,
+      },
+    }
+    const result = (lines: number, revision = 0): TranscriptItem => ({
+      entry_id: 'e2',
+      revision,
+      message: {
+        role: 'function_result',
+        function_call_id: 'fc_1',
+        function_id: 'coder::read-file',
+        content: [{ type: 'text', text: 'a line\n'.repeat(lines) }],
+        details: null,
+        is_error: false,
+        timestamp: 3,
+      },
+    })
+    const inBrief = (lines: number, revision: number): TranscriptItem => {
+      const { message } = result(lines)
+      if (message?.role !== 'function_result') throw new Error('no result')
+      return {
+        entry_id: 'e2',
+        message: { ...message, content: [], details: null },
+        elided: true,
+        brief: briefOf(message) ?? undefined,
+        revision,
+      }
+    }
+    const merge = (revision: number, id?: string) =>
+      mergeHydratedTranscript(
+        toMessages([call, inBrief(900, revision)]),
+        toMessages([call, result(900)]).map((m) => (id ? { ...m, id } : m)),
+        [],
+        opts,
+      )
+
+    it('keeps the output of a row that was opened', () => {
+      expect(merge(0)).toEqual([
+        expect.objectContaining({
+          unloaded: false,
+          brief: undefined,
+          output: {
+            content: [{ type: 'text', text: 'a line\n'.repeat(900) }],
+            details: null,
+          },
+        }),
+      ])
+    })
+
+    it('keeps the output, or drops it, also inside a longer run', () => {
+      const elided = (revision: number): TranscriptItem[] => {
+        const { message } = result(1)
+        if (message?.role !== 'function_result') throw new Error('no result')
+        return [
+          { ...call, elided: true },
+          {
+            entry_id: 'e2',
+            message: { ...message, content: [], details: null },
+            elided: true,
+            revision,
+          },
+        ]
+      }
+      const [same, changed] = [0, 1].map((revision) =>
+        mergeHydratedTranscript(
+          toMessages(elided(revision)),
+          toMessages([call, result(900)]),
+          [],
+          opts,
+        ),
+      )
+      expect(same).toEqual([
+        expect.objectContaining({ unloaded: false, resultRevision: 0 }),
+      ])
+      expect(changed).toEqual([
+        expect.objectContaining({
+          input: { path: 'a.ts' },
+          unloaded: true,
+          output: undefined,
+          resultRevision: 1,
+        }),
+      ])
+    })
+
+    it('keeps a brief separate from a waiting call in another session', () => {
+      const waiting: Message = {
+        id: 'local',
+        role: 'function-call',
+        functionCallId: 'fc_1',
+        functionId: 'shell::exec',
+        sessionId: 'child',
+        input: { command: 'make' },
+        pendingApproval: true,
+        createdAt: 4,
+      }
+      const rows = mergeHydratedTranscript(
+        toMessages([call, inBrief(900, 0)]),
+        [waiting],
+        [],
+        opts,
+      )
+      expect(rows).toHaveLength(2)
+      expect(rows).toContainEqual(waiting)
+      expect(rows.find((row) => row.id === 'e1:0')).toMatchObject({
+        pendingApproval: false,
+        unloaded: true,
+        brief: { details: null },
+      })
+    })
+
+    it('takes over the row an approval made, with its output', () => {
+      expect(merge(0, 'local')).toEqual([
+        expect.objectContaining({ id: 'e1:0', unloaded: false }),
+      ])
+    })
+
+    it('drops it when the result has changed since', () => {
+      for (const rows of [merge(1), merge(1, 'local')]) {
+        expect(rows).toEqual([expect.objectContaining({ unloaded: true })])
+        expect(rows[0]).not.toHaveProperty('output')
+      }
+    })
+  })
+
+  // Regression: the row an approval made and the row of the page are the same
+  // call. Both stood in the chat, the one with the buttons without its words.
+  describe('a call that waits for approval before its entry is here', () => {
+    const held: Message = {
+      id: 'local',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      input: { command: 'date' },
+      running: false,
+      pendingApproval: true,
+      functionCallId: 'fc_1',
+      sessionId: 'console-1',
+      namespace: 'default',
+      createdAt: 1,
+    }
+    const call = (elided: boolean): TranscriptItem => ({
+      entry_id: 'e1',
+      ...(elided ? { elided: true } : {}),
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'function_call',
+            id: 'fc_1',
+            function_id: 'agent_call',
+            arguments: {
+              function: 'shell::exec',
+              description: 'Look at the clock',
+              ...(elided ? {} : { payload: { command: 'date' } }),
+            },
+          },
+        ],
+        stop_reason: 'function_call',
+        model: 'm',
+        provider: 'p',
+        timestamp: 2,
+      },
+    })
+    const result = (elided: boolean): TranscriptItem => ({
+      entry_id: 'e2',
+      ...(elided ? { elided: true } : {}),
+      message: {
+        role: 'function_result',
+        function_call_id: 'fc_1',
+        function_id: 'shell::exec',
+        content: elided ? [] : [{ type: 'text', text: 'noon' }],
+        details: null,
+        is_error: false,
+        timestamp: 3,
+      },
+    })
+    const working = { sessionId: 'console-1', working: true }
+    const page = (items: TranscriptItem[]) =>
+      transcriptToMessages(items, 'console-1', { working: true })
+
+    it.each([false, true])(
+      'is one row, with both halves (elided: %s)',
+      (elided) => {
+        const merged = mergeHydratedTranscript(
+          page([call(elided)]),
+          [held],
+          [],
+          working,
+        )
+        expect(merged).toHaveLength(1)
+        expect(merged[0]).toMatchObject({
+          id: 'e1:0',
+          description: 'Look at the clock',
+          input: { command: 'date' },
+          pendingApproval: true,
+          running: false,
+          namespace: 'default',
+        })
+        // The next read changes nothing: the request is still open.
+        expect(
+          mergeHydratedTranscript(page([call(elided)]), merged, [], working),
+        ).toEqual(merged)
+      },
+    )
+
+    it.each([false, true])(
+      'does not wait any more once the page has its result (elided: %s)',
+      (elided) => {
+        const items = [call(elided), result(elided)]
+        const merged = mergeHydratedTranscript(page(items), [held], [], working)
+        expect(merged).toEqual(page(items))
+      },
+    )
+
+    it('stays open when its entry came in before the read, and again with it', () => {
+      const live = applyEntryUpsert([held], call(false), working)
+      const again = [{ item: call(false), updated: false }]
+      for (const upserts of [[], again]) {
+        const merged = mergeHydratedTranscript(
+          page([call(false)]),
+          live,
+          upserts,
+          working,
+        )
+        expect(merged).toHaveLength(1)
+        expect(merged[0]).toMatchObject({
+          pendingApproval: true,
+          running: false,
+        })
+      }
+    })
+
+    it('stays a call of another machine when its entry comes', () => {
+      const away: Message = { ...held, calledNamespace: 'laptop' }
+      const live = applyEntryUpsert([away], call(false), working)
+      for (const window of [[away], live]) {
+        const merged = mergeHydratedTranscript(
+          page([call(false)]),
+          window,
+          [],
+          working,
+        )
+        expect(merged).toHaveLength(1)
+        expect(merged[0]).toMatchObject({ calledNamespace: 'laptop' })
+        // Also once it is over.
+        const over = mergeHydratedTranscript(
+          page([call(false), result(false)]),
+          window,
+          [],
+          working,
+        )
+        expect(over).toHaveLength(1)
+        expect(over[0]).toMatchObject({ calledNamespace: 'laptop' })
+        expect(over[0]).not.toMatchObject({ pendingApproval: true })
+      }
+    })
+
+    it('leaves an older call alone that had the same id', () => {
+      const older = page([call(false), result(false)])
+      const newer = page([{ ...call(false), entry_id: 'e9' }]).map((m) => ({
+        ...m,
+        output: 'midnight',
+      })) as Message[]
+      const merged = mergeHydratedTranscript(older, newer, [], working)
+      expect(merged.find((m) => m.id === 'e1:0')).toEqual(older[0])
+    })
+
+    it('gives a call that was cut off no result of a later one with its id', () => {
+      const later = [
+        { ...call(true), entry_id: 'e9' },
+        { ...result(true), entry_id: 'r9' },
+      ]
+      const merged = mergeHydratedTranscript(
+        page([call(true), ...later]),
+        page([call(false)]),
+        [],
+        working,
+      )
+      const row = (id: string) =>
+        merged.find((m) => m.id === id) as FunctionCallMessage
+      expect(row('e1:0').resultEntryId).toBeUndefined()
+      expect(row('e1:0').unloaded).toBeFalsy()
+      expect(row('e9:0').resultEntryId).toBe('r9')
+    })
+
+    it('keeps a result that only this window has', () => {
+      const own: Message = { ...held, pendingApproval: false, output: 'noon' }
+      const merged = mergeHydratedTranscript(
+        page([call(false)]),
+        [own],
+        [],
+        working,
+      )
+      expect(merged).toHaveLength(1)
+      expect(merged[0]).toMatchObject({
+        id: 'e1:0',
+        output: 'noon',
+        running: false,
+      })
+    })
+  })
+
   it('keeps live-only messages the read did not return', () => {
     const merged = mergeHydratedTranscript(
       toMessages([assistantItem('e1', 'a')]),
@@ -1504,14 +1824,14 @@ describe('mergeHydratedTranscript', () => {
   // placeholder `e_a:1`. Matching by segment id re-appended the live card
   // after the final answer (and left the placeholder in place).
   it('replaces an elided page entry with the whole live rows in place', () => {
-    const callItem = (elided: boolean): TranscriptItem => ({
+    const callItem = (elided: boolean, text = 'phase 1'): TranscriptItem => ({
       entry_id: 'e_a',
       ...(elided ? { elided: true } : {}),
       message: {
         role: 'assistant',
         content: [
           ...(elided ? [] : [{ type: 'thinking' as const, text: 'hmm' }]),
-          { type: 'text', text: 'phase 1' },
+          { type: 'text', text },
           {
             type: 'function_call',
             id: 'c1',
@@ -1554,6 +1874,37 @@ describe('mergeHydratedTranscript', () => {
     expect(merged.some((m) => m.role === 'function-call' && m.unloaded)).toBe(
       false,
     )
+
+    // The same when an update brought the call whole during the read: its text
+    // is the newer one, and the result is still this window's.
+    const updated = mergeHydratedTranscript(
+      fetched,
+      live,
+      [{ item: callItem(false, 'phase 1, corrected'), updated: true }],
+      opts,
+    )
+    expect(updated.map((m) => m.id)).toEqual(merged.map((m) => m.id))
+    expect(updated[1]).toMatchObject({ content: 'phase 1, corrected' })
+    expect(updated[2]).toMatchObject({
+      input: { cmd: 'ls' },
+      output: call.role === 'function-call' ? call.output : null,
+      running: false,
+      unloaded: false,
+    })
+
+    // The call ended while nobody looked: the page knows, the window does not.
+    const running = toMessages([callItem(false)]).map((m) =>
+      m.role === 'function-call' ? { ...m, running: true } : m,
+    )
+    const ended = mergeHydratedTranscript(fetched, running, [], opts)
+    expect(ended[2]).toMatchObject({
+      input: { cmd: 'ls' },
+      running: false,
+      unloaded: true,
+      resultEntryId: 'e_r1',
+    })
+    // The next reconnect keeps the reply whole: its thought and that input.
+    expect(mergeHydratedTranscript(fetched, ended, [], opts)).toEqual(ended)
   })
 
   it('lets the page stand for an entry it holds whole', () => {
@@ -1869,6 +2220,56 @@ describe('withoutUnsentMessage', () => {
 })
 
 describe('appendMessageToConversation', () => {
+  // Regression: the view asks for a row from what it last drew. The call's
+  // entry had come in since, and the call stood there twice.
+  it('puts a request for approval on the row the call has by now', () => {
+    const row: Message = {
+      id: 'e1:0',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      description: 'Look at the clock',
+      input: { command: 'date' },
+      running: true,
+      functionCallId: 'fc_1',
+      createdAt: 1,
+    }
+    const request: Message = {
+      id: 'local',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      input: { command: 'date' },
+      running: false,
+      pendingApproval: true,
+      functionCallId: 'fc_1',
+      sessionId: 'console-1',
+      namespace: 'default',
+      createdAt: 2,
+    }
+    const chat = (messages: Message[]) =>
+      conversation({ id: 'console-1', messages })
+    expect(appendMessageToConversation(chat([row]), request).messages).toEqual([
+      {
+        ...row,
+        running: false,
+        pendingApproval: true,
+        unresolvedTarget: false,
+        sessionId: 'console-1',
+        namespace: 'default',
+      },
+    ])
+    // One that is over doesn't wait again, and another call gets its own row.
+    const over: Message = { ...row, running: false, output: 'noon' }
+    expect(appendMessageToConversation(chat([over]), request).messages).toEqual(
+      [over],
+    )
+    expect(
+      appendMessageToConversation(chat([row]), {
+        ...request,
+        functionCallId: 'fc_2',
+      }).messages,
+    ).toHaveLength(2)
+  })
+
   it('marks a session working as soon as the user send is appended', () => {
     const next = appendMessageToConversation(
       conversation({ status: 'idle', messages: [] }),

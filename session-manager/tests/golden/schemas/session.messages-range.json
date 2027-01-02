@@ -3,6 +3,16 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "brief_results": {
+        "description": "Functions whose long results may come as a `brief` (see the item's field) instead of whole. Omitted: every result as it is.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "cursor": {
         "description": "Opaque pagination cursor from a previous response.",
         "type": [
@@ -501,6 +511,31 @@
         ],
         "type": "object"
       },
+      "ResultBrief": {
+        "description": "A result with its long parts cut. Never a result that was this small.",
+        "properties": {
+          "bytes": {
+            "description": "JSON bytes of the whole `content` and `details`.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "content": {
+            "description": "The result's `content`: a text over 320 characters is its first line, `…` and its last line. Pictures travel whole.",
+            "items": true,
+            "type": "array"
+          },
+          "details": {
+            "description": "The result's `details`, texts cut in the same way. A list keeps its length: past the first 20 items only failed ones are kept, the others are null."
+          }
+        },
+        "required": [
+          "bytes",
+          "content",
+          "details"
+        ],
+        "type": "object"
+      },
       "StopReason": {
         "description": "Why an assistant message stopped generating.",
         "enum": [
@@ -515,6 +550,17 @@
       "TailItem": {
         "description": "One item of the page: exactly one of `message` / `custom`. Same fields as `session::messages` items plus `elided`.",
         "properties": {
+          "brief": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ResultBrief"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `elided`, on a result asked for with `brief_results` that is over 2 kB, did not fail and is at most half as long this way: what a one-line view of it needs."
+          },
           "custom": {
             "anyOf": [
               {
@@ -526,7 +572,7 @@
             ]
           },
           "elided": {
-            "description": "Present and true when this entry sits inside a collapsed activity run and the heavy parts of its message were left out: `function_call` blocks keep `id` + `function_id` but carry `arguments: {}` (an `agent_call` wrapper call keeps its string `function` + `description` label and drops `payload`), `function_result` messages keep `function_call_id` + `is_error` with `content: []` and `details: null`, thinking is dropped, text is kept. `session::messages-range` returns the whole entry.",
+            "description": "Present and true when this entry sits inside a collapsed activity run and the heavy parts of its message were left out: `function_call` blocks keep `id` + `function_id` but carry `arguments: {}` (an `agent_call` wrapper call keeps its string `function` + `description` label and drops `payload`), `function_result` messages keep `function_call_id` + `is_error` with `content: []` and `details: null`, thinking is dropped, text is kept. Also true on a result whose `brief` came instead of its content and details. `session::messages-range` returns the whole entry.",
             "type": [
               "boolean",
               "null"
@@ -550,6 +596,15 @@
             "description": "The entry's writer-supplied origin, as on `session::messages`.",
             "type": [
               "object",
+              "null"
+            ]
+          },
+          "revision": {
+            "description": "The message's revision, on a function result read with `brief_results`: whether an output the reader holds is still the current one.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -626,7 +681,7 @@
     },
     "properties": {
       "messages": {
-        "description": "Oldest first; never `elided`.",
+        "description": "Oldest first; `elided` only where `brief_results` asked for it.",
         "items": {
           "$ref": "#/definitions/TailItem"
         },

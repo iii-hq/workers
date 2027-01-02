@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Deps;
+use crate::brief::ResultBrief;
 use crate::error::SessionError;
 use crate::types::{AgentMessage, CustomPayload};
 
@@ -38,6 +39,9 @@ pub struct MessagesTailRequest {
     /// Default true. When false, `image` blocks that carry an
     /// `attachment_id` come back with `data: ""` (as `session::messages`).
     pub include_image_data: Option<bool>,
+    /// Functions whose long results may come as a `brief` (see the item's
+    /// field) instead of whole. Omitted: every result as it is.
+    pub brief_results: Option<Vec<String>>,
 }
 
 /// One item of the page: exactly one of `message` / `custom`. Same fields as
@@ -61,9 +65,19 @@ pub struct TailItem {
     /// `agent_call` wrapper call keeps its string `function` + `description`
     /// label and drops `payload`), `function_result` messages keep `function_call_id` + `is_error` with
     /// `content: []` and `details: null`, thinking is dropped, text is kept.
-    /// `session::messages-range` returns the whole entry.
+    /// Also true on a result whose `brief` came instead of its content and
+    /// details. `session::messages-range` returns the whole entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub elided: Option<bool>,
+    /// With `elided`, on a result asked for with `brief_results` that is over
+    /// 2 kB, did not fail and is at most half as long this way: what a
+    /// one-line view of it needs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brief: Option<ResultBrief>,
+    /// The message's revision, on a function result read with `brief_results`:
+    /// whether an output the reader holds is still the current one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

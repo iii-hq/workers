@@ -455,6 +455,17 @@ describe('fetchTranscriptTail', () => {
     expect(call.mock.calls[1][1]).not.toHaveProperty('until_entry_id')
   })
 
+  it('names the functions whose long results may come in brief', async () => {
+    const briefResults = ['coder::read-file']
+    await fetchTranscriptTail('s-1', { limit: 15, briefResults })
+    await fetchTranscriptRange('s-1', { entryIds: ['a'] }, { briefResults })
+    // Without a name it still asks for the revisions.
+    await fetchTranscriptRange('s-1', { entryIds: ['a'] }, { briefResults: [] })
+    expect(call.mock.calls[0][1]).toMatchObject({ brief_results: briefResults })
+    expect(call.mock.calls[1][1]).toMatchObject({ brief_results: briefResults })
+    expect(call.mock.calls[2][1]).toMatchObject({ brief_results: [] })
+  })
+
   it('answers with the page, its edge, and whether more exists', async () => {
     call.mockResolvedValue({
       messages: [{ entry_id: 'e1' }, { entry_id: 'e2' }, { bogus: true }],

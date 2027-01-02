@@ -46,6 +46,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::on-status-changed",
             "session::on-meta-updated",
             "session::on-deleted",
+            "session::on-message-streamed",
+            "session::on-result-brief",
             "session::store::on-events",
             "session::store::get-meta",
             "session::store::put-meta",

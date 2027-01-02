@@ -12,6 +12,33 @@ function charsOf(value: unknown): number {
   }
 }
 
+// Match ResultBrief.bytes, which counts the JSON of each block and details.
+const resultSizes = new WeakMap<object, number>()
+
+function resultSize(output: unknown): number {
+  if (
+    !output ||
+    typeof output !== 'object' ||
+    !('content' in output) ||
+    !Array.isArray(output.content) ||
+    !('details' in output)
+  )
+    return charsOf(output)
+  const known = resultSizes.get(output)
+  if (known !== undefined) return known
+  try {
+    const encoder = new TextEncoder()
+    const bytes = (value: unknown) =>
+      encoder.encode(JSON.stringify(value)).length
+    let size = bytes(output.details)
+    for (const block of output.content) size += bytes(block)
+    resultSizes.set(output, size)
+    return size
+  } catch {
+    return 0
+  }
+}
+
 export function estimateMessageTokens(message: Message): number {
   switch (message.role) {
     case 'user':
@@ -22,8 +49,8 @@ export function estimateMessageTokens(message: Message): number {
       return Math.ceil(message.content.length / CHARS_PER_TOKEN)
     case 'function-call': {
       const inChars = charsOf(message.input)
-      const outChars = charsOf(message.output)
-      return Math.ceil((inChars + outChars) / CHARS_PER_TOKEN)
+      const outSize = message.brief?.bytes ?? resultSize(message.output)
+      return Math.ceil((inChars + outSize) / CHARS_PER_TOKEN)
     }
     case 'system': {
       if (message.kind === 'compaction' && message.summaryText) {

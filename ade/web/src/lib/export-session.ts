@@ -108,6 +108,8 @@ function renderFunctionCall(message: FunctionCallMessage): string {
   ]
   if (message.output !== undefined) {
     parts.push('**Output:**', '```json', formatJson(message.output), '```')
+  } else if (message.unloaded && (message.resultEntryId || message.brief)) {
+    parts.push('**Output:** _(unavailable)_')
   }
   return parts.join('\n')
 }
@@ -180,6 +182,15 @@ function renderWorkersBlock(workers: WorkerVersion[] | null): string[] {
   return ['- Workers:', ...Array.from(new Set(lines)).sort()]
 }
 
+function isPartial(conversation: Conversation): boolean {
+  return (
+    conversation.history?.hasMore === true ||
+    conversation.messages.some(
+      (m) => m.role === 'function-call' && m.unloaded === true,
+    )
+  )
+}
+
 export function conversationToMarkdown(
   conversation: Conversation,
   workers?: WorkerVersion[] | null,
@@ -187,6 +198,12 @@ export function conversationToMarkdown(
 ): string {
   const header: string[] = [
     `# Session: ${conversation.title}`,
+    ...(isPartial(conversation)
+      ? [
+          '',
+          '> Incomplete export. Some messages or call details could not be loaded.',
+        ]
+      : []),
     '',
     `- ID: \`${conversation.id}\``,
     `- Created: ${formatTimestamp(conversation.createdAt)}`,
@@ -233,7 +250,8 @@ export function buildExportFilename(
 ): string {
   const shortId = conversation.id.slice(0, 8) || 'session'
   const tag = suffix ? `-${suffix}` : ''
-  return `iii-session-${shortId}${tag}-${timestampSlug()}.md`
+  const incomplete = isPartial(conversation) ? '-incomplete' : ''
+  return `iii-session-${shortId}${tag}-${timestampSlug()}${incomplete}.md`
 }
 
 /**
@@ -276,18 +294,14 @@ export function startMarkdownDownload(
 export async function conversationForExport(
   conversation: Conversation,
 ): Promise<Conversation> {
-  const partial =
-    conversation.history?.hasMore === true ||
-    conversation.messages.some(
-      (m) => m.role === 'function-call' && m.unloaded === true,
-    )
-  if (!partial) return conversation
+  if (!isPartial(conversation)) return conversation
   try {
     const items = await fetchTranscript(conversation.id, {
       includeImageData: true,
     })
     return {
       ...conversation,
+      history: undefined,
       messages: transcriptToMessages(items, conversation.id),
     }
   } catch {
@@ -299,11 +313,9 @@ export async function downloadConversationAsMarkdown(
   conversation: Conversation,
 ): Promise<string> {
   const workers = await fetchWorkerVersions()
-  const markdown = conversationToMarkdown(
-    await conversationForExport(conversation),
-    workers,
-  )
-  const filename = buildExportFilename(conversation)
+  const transcript = await conversationForExport(conversation)
+  const markdown = conversationToMarkdown(transcript, workers)
+  const filename = buildExportFilename(transcript)
   startMarkdownDownload(markdown, filename)
   return filename
 }

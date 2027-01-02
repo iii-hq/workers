@@ -839,7 +839,7 @@ function messageText(message: Message): string {
     message.functionId === 'github::pr::create'
   ) {
     try {
-      return JSON.stringify(message.output ?? '')
+      return JSON.stringify(message.output ?? message.brief ?? '')
     } catch {
       return ''
     }

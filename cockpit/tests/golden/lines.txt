@@ -774,8 +774,10 @@ session::on-config-change  asks
 session::on-created  asks
 session::on-deleted  each time
 session::on-message-added  asks
+session::on-message-streamed  asks
 session::on-message-updated  asks
 session::on-meta-updated  asks
+session::on-result-brief  asks
 session::on-status-changed  asks
 session::patch-meta  never
 session::put-attachment  never

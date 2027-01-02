@@ -131,6 +131,7 @@ import {
   TRANSCRIPT_OLDER_PAGE_LIMIT,
   TRANSCRIPT_TAIL_PAGE_LIMIT,
 } from '@/lib/sessions/api'
+import { briefFunctions } from '@/lib/sessions/brief-rows'
 import {
   type DeleteSessionTreeOptions,
   deleteSessionTree,
@@ -142,6 +143,7 @@ import {
   clearTransientFlags,
   entryIdOfMessage,
   inChainOrder,
+  isCallSettled,
   prependTranscript,
   timeThought,
   transcriptToMessages,
@@ -150,6 +152,11 @@ import {
   subscribeSessionDirectory,
   subscribeSessionTranscript,
 } from '@/lib/sessions/events'
+import {
+  appendWaitingCall,
+  isResultOutdated,
+  keepCalls,
+} from '@/lib/sessions/held-calls'
 import { parentSessionIdOf } from '@/lib/sessions/parent'
 import type {
   MessageAddedEvent,
@@ -1902,7 +1909,9 @@ export function appendMessageToConversation(
     existing.provisional !== true
   const messages =
     existingIndex === -1
-      ? [...c.messages, message]
+      ? message.role === 'function-call' && message.pendingApproval
+        ? appendWaitingCall(c.messages, message, c.id)
+        : [...c.messages, message]
       : preservesDurableNotice
         ? c.messages
         : c.messages.map((item, index) =>
@@ -2108,8 +2117,13 @@ export interface ConversationsApi {
    * collapsed) and swap them in place. Ids already in flight for the
    * conversation are not requested twice; the caller still waits on them.
    * Resolves `true` once every id landed, `false` when any read failed.
+   * `closed`: for rows that stay closed, a long result may come as its brief.
    */
-  loadActivityEntries: (id: string, entryIds: string[]) => Promise<boolean>
+  loadActivityEntries: (
+    id: string,
+    entryIds: string[],
+    opts?: { closed?: boolean },
+  ) => Promise<boolean>
   /**
    * Materialise a draft conversation in session-manager before the first
    * send (idempotent). `titleHint` seeds the session title from the prompt.
@@ -2212,7 +2226,9 @@ export function cancelHydrationRunsForSessions(
     each is inserted right after the row it followed in the window (`order`,
     default `live`), or before the row it preceded. Appending them used to
     pull every such row down to the bottom again on each re-hydration, so an
-    old failure card and compaction notice sat under all newer messages. */
+    old failure card and compaction notice sat under all newer messages.
+
+    A call that waits for a person is one row: see `keepCalls`. */
 export function mergeHydratedTranscript(
   fetched: Message[],
   live: Message[],
@@ -2235,15 +2251,19 @@ export function mergeHydratedTranscript(
       parents,
     )
   }
+  const calls = keepCalls(messages, live, opts.sessionId)
+  messages = calls.messages
   const liveByEntry = new Map<string, Message[]>()
   for (const m of live) {
+    if (calls.joined.has(m.id)) continue
     const entryId = entryIdOfMessage(m.id)
     const rows = liveByEntry.get(entryId)
     if (rows) rows.push(m)
     else liveByEntry.set(entryId, [m])
   }
+  // Not a row that was kept below and only misses its result: it has its input.
   const isPlaceholder = (m: Message) =>
-    m.role === 'function-call' && m.unloaded === true
+    m.role === 'function-call' && m.unloaded === true && m.input === undefined
   // Window order of entries, for anchoring rows the page does not hold.
   const windowEntries: string[] = []
   for (const m of order) {
@@ -2262,9 +2282,38 @@ export function mergeHydratedTranscript(
       (m) => belongsToEntry(m.id, entryId) && isPlaceholder(m),
     )
     if (!pageElided || rows.some(isPlaceholder)) continue
+    // The page may know that a held call ended or its result changed.
+    // Opening the row reads the full result.
+    // Only rows of this entry: a later turn can use the same id again.
+    const paged = new Map(
+      messages.flatMap((m) =>
+        m.role === 'function-call' &&
+        m.functionCallId &&
+        belongsToEntry(m.id, entryId)
+          ? [[m.functionCallId, m] as const]
+          : [],
+      ),
+    )
+    const kept = rows.map((m) => {
+      if (m.role !== 'function-call') return m
+      const page = paged.get(m.functionCallId ?? '')
+      if (!page?.unloaded || page.resultEntryId === undefined) return m
+      if (isCallSettled(m) && !isResultOutdated(m, page)) return m
+      return {
+        ...m,
+        running: false,
+        pendingApproval: false,
+        unloaded: true,
+        output: undefined,
+        brief: page.brief,
+        resultEntryId: page.resultEntryId,
+        resultRevision: page.resultRevision,
+        failed: page.failed,
+      }
+    })
     messages = [
       ...messages.slice(0, first),
-      ...rows,
+      ...kept,
       ...messages.slice(first).filter((m) => !belongsToEntry(m.id, entryId)),
     ]
   }
@@ -2502,6 +2551,7 @@ async function fetchHydrationPage(
     try {
       const tail = await fetchTranscriptTail(sessionId, {
         limit: TRANSCRIPT_TAIL_PAGE_LIMIT,
+        briefResults: briefFunctions(),
         timeoutMs: HYDRATION_READ_TIMEOUT_MS,
       })
       return {
@@ -3870,6 +3920,23 @@ export function useConversations(
       return revisions
     }
 
+    const readBack = (sessionId: string) => {
+      // Cancel only this session's read; sibling panels stay untouched.
+      cancelHydrationRunsForSessions(
+        [sessionId],
+        hydrationRunsRef.current,
+        hydrationBuffersRef.current,
+      )
+      const timer = hydrationRetryTimersRef.current.get(sessionId)
+      if (timer) clearTimeout(timer)
+      hydrationRetryTimersRef.current.delete(sessionId)
+      patchConversation(sessionId, (conversation) => ({
+        ...conversation,
+        hydrated: false,
+      }))
+      setWatchLifecycleRevision((revision) => revision + 1)
+    }
+
     const subscription = getIiiClient().then((client) => {
       if (cancelled) return
       for (const sessionId of wanted) {
@@ -3882,6 +3949,9 @@ export function useConversations(
           (watchLifecycleEpochsRef.current.get(sessionId) ?? 0) === watchEpoch
         const parents = new Map<string, string>()
         const handlers = {
+          onMissed: () => {
+            if (stillWatched()) readBack(sessionId)
+          },
           onMessageAdded: (event: MessageAddedEvent) => {
             if (!stillWatched()) return
             if (event.parent_id) parents.set(event.entry_id, event.parent_id)
@@ -3891,6 +3961,9 @@ export function useConversations(
               message: event.message,
               custom: event.custom,
               origin: event.origin,
+              elided: event.elided,
+              brief: event.brief,
+              revision: 0,
             }
             hydrationBuffersRef.current
               .get(sessionId)
@@ -3923,6 +3996,9 @@ export function useConversations(
               entry_id: event.entry_id,
               message: event.message,
               origin: event.origin,
+              elided: event.elided,
+              brief: event.brief,
+              revision: event.revision,
             }
             hydrationBuffersRef.current
               .get(sessionId)
@@ -3953,7 +4029,13 @@ export function useConversations(
             return
           let off: () => void
           try {
-            off = subscribeSessionTranscript(client, sessionId, handlers)
+            off = subscribeSessionTranscript(
+              client,
+              sessionId,
+              handlers,
+              // One that a worker's page names later comes whole meanwhile.
+              briefFunctions(),
+            )
           } catch {
             if (cancelled || !stillWatched()) return
             failures.add(sessionId)
@@ -3977,20 +4059,7 @@ export function useConversations(
               return next
             })
             // Subscribe first, then read back events missed during the gap.
-            // Cancel only this session's read; sibling panels stay untouched.
-            cancelHydrationRunsForSessions(
-              [sessionId],
-              hydrationRunsRef.current,
-              hydrationBuffersRef.current,
-            )
-            const timer = hydrationRetryTimersRef.current.get(sessionId)
-            if (timer) clearTimeout(timer)
-            hydrationRetryTimersRef.current.delete(sessionId)
-            patchConversation(sessionId, (conversation) => ({
-              ...conversation,
-              hydrated: false,
-            }))
-            setWatchLifecycleRevision((revision) => revision + 1)
+            readBack(sessionId)
           }
         }
         setup()
@@ -5097,6 +5166,7 @@ export function useConversations(
       try {
         const page = await fetchTranscriptTail(id, {
           limit: TRANSCRIPT_OLDER_PAGE_LIMIT,
+          briefResults: briefFunctions(),
           beforeEntryId: before,
           ...(opts?.untilEntryId ? { untilEntryId: opts.untilEntryId } : {}),
         })
@@ -5156,14 +5226,16 @@ export function useConversations(
   )
 
   /** Entry ids a range read is fetching, per conversation, with the read's
-      outcome so an overlapping caller can wait on it instead of asking again. */
+      outcome so an overlapping caller can wait on it instead of asking again.
+      One that needs an entry whole does not wait on a read for closed rows. */
   const activityLoadsRef = useRef(
-    new Map<string, Map<string, Promise<boolean>>>(),
+    new Map<string, Map<string, { read: Promise<boolean>; closed: boolean }>>(),
   )
 
   const loadActivityEntries = useCallback(
-    async (id: string, entryIds: string[]) => {
+    async (id: string, entryIds: string[], opts?: { closed?: boolean }) => {
       if (!serverEnabled || entryIds.length === 0) return false
+      const closed = opts?.closed === true
       let inflight = activityLoadsRef.current.get(id)
       if (!inflight) {
         inflight = new Map()
@@ -5173,13 +5245,36 @@ export function useConversations(
       const outcomes: Promise<boolean>[] = []
       for (const entryId of new Set(entryIds)) {
         const running = inflight.get(entryId)
-        if (running) outcomes.push(running)
+        if (running && (closed || !running.closed)) outcomes.push(running.read)
         else wanted.push(entryId)
       }
       if (wanted.length > 0) {
-        const read = (async () => {
+        const load = { closed, read: Promise.resolve(false) }
+        load.read = (async () => {
           try {
-            const items = await fetchTranscriptRange(id, { entryIds: wanted })
+            const readEntries = (entryIds: string[]) =>
+              fetchTranscriptRange(
+                id,
+                { entryIds },
+                { briefResults: closed ? briefFunctions() : [] },
+              )
+            const items = await readEntries(wanted)
+            // A result that changed while it was read: the row has heard of
+            // the change, and what came is from before.
+            const now = conversationsRef.current.find((c) => c.id === id)
+            const outdated = items.flatMap(({ entry_id, revision }) =>
+              now?.messages.some(
+                (m) =>
+                  m.role === 'function-call' &&
+                  m.resultEntryId === entry_id &&
+                  revision !== undefined &&
+                  revision < (m.resultRevision ?? 0),
+              )
+                ? [entry_id]
+                : [],
+            )
+            if (outdated.length > 0)
+              items.push(...(await readEntries(outdated)))
             // Whole entries replace their placeholders by entry id; a result
             // pairs into its row by call id. Nothing here marks running: the
             // rows are history, and their transient state was settled on read.
@@ -5197,12 +5292,13 @@ export function useConversations(
             }
             return false
           } finally {
-            for (const entryId of wanted) inflight.delete(entryId)
+            for (const entryId of wanted)
+              if (inflight.get(entryId) === load) inflight.delete(entryId)
             if (inflight.size === 0) activityLoadsRef.current.delete(id)
           }
         })()
-        for (const entryId of wanted) inflight.set(entryId, read)
-        outcomes.push(read)
+        for (const entryId of wanted) inflight.set(entryId, load)
+        outcomes.push(load.read)
       }
       return (await Promise.all(outcomes)).every(Boolean)
     },

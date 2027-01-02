@@ -35,7 +35,7 @@ export function ExportSessionButton({
   onExported,
   className,
 }: ExportSessionButtonProps) {
-  const [exported, setExported] = useState(false)
+  const [exported, setExported] = useState('')
   const [busy, setBusy] = useState(false)
   const disabled = conversation.messages.length === 0
 
@@ -45,8 +45,9 @@ export function ExportSessionButton({
       setBusy(true)
       try {
         const filename = await download(conversation)
-        setExported(true)
-        window.setTimeout(() => setExported(false), 1200)
+        const incomplete = filename.endsWith('-incomplete.md')
+        setExported(incomplete ? 'incomplete export' : 'exported')
+        window.setTimeout(() => setExported(''), incomplete ? 5000 : 1200)
         onExported?.(filename)
       } catch {
         // Browsers without Blob/URL support are far outside our target;
@@ -63,7 +64,7 @@ export function ExportSessionButton({
       <DropdownMenuTrigger asChild disabled={disabled || busy}>
         <Pressable
           disabled={disabled || busy}
-          aria-label={busy ? 'exporting session' : 'export session'}
+          aria-label={busy ? 'exporting session' : exported || 'export session'}
           className={cn(
             // `self-stretch`: the hit box is the full height of the header
             // group, not the 11px glyph box (WCAG 2.2 SC 2.5.8).
@@ -83,7 +84,7 @@ export function ExportSessionButton({
               exported && 'text-accent-ink',
             )}
           >
-            {busy ? 'exporting…' : exported ? 'exported' : 'export'}
+            {busy ? 'exporting…' : exported || 'export'}
           </span>
         </Pressable>
       </DropdownMenuTrigger>

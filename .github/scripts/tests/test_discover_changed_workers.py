@@ -381,6 +381,7 @@ def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> No
         "crates/mention-contract/fixtures/tokens.json",
         "crates/attachment-names/fixtures/sentences.json",
         "acp-client/src/builtin.rs",
+        "session-manager/tests/golden/streamed-replies.json",
         "session-manager/tests/stored-names.json",
         "judge/assets/marks/laya.svg",
         "provider-openai/assets/icon.svg",

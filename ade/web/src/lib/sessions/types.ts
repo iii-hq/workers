@@ -150,6 +150,9 @@ export type SessionMeta = {
  * a `function_result` keeps its pairing fields with `content: []`. It says
  * "fetch me later through `session::messages-range`", never "this message was
  * that small".
+ *
+ * With `brief`, only the result's content and details were left out, because
+ * the read asked for the briefs of that function's long results.
  */
 export type TranscriptItem = {
   entry_id: string
@@ -159,6 +162,21 @@ export type TranscriptItem = {
   custom?: { custom_type: string; data: unknown }
   origin?: Record<string, unknown>
   elided?: boolean
+  brief?: ResultBrief
+  /** Of a function result, when the read asked with `brief_results`. */
+  revision?: number
+}
+
+/**
+ * What a closed row needs of a long result that did not fail: the shape of
+ * the whole, texts cut to their first and last line, lists at their length
+ * with the first items, no pictures.
+ */
+export type ResultBrief = {
+  /** JSON bytes of the whole `content` and `details`. */
+  bytes: number
+  content: unknown[]
+  details: unknown
 }
 
 /** session-manager's event functions, observed with `input.session_id` filters. */
@@ -166,6 +184,8 @@ export const SESSION_FUNCTIONS = [
   'session::on-created',
   'session::on-message-added',
   'session::on-message-updated',
+  'session::on-message-streamed',
+  'session::on-result-brief',
   'session::on-status-changed',
   'session::on-meta-updated',
   'session::on-deleted',
@@ -192,7 +212,7 @@ export type MessageAddedEvent = {
   custom?: { custom_type: string; data: unknown }
   origin?: Record<string, unknown>
   timestamp: number
-}
+} & InBrief
 
 export type MessageUpdatedEvent = {
   session_id: string
@@ -200,6 +220,38 @@ export type MessageUpdatedEvent = {
   message: AgentMessage
   revision: number
   origin?: Record<string, unknown>
+  timestamp: number
+} & InBrief
+
+/** A long result without its content and details, from `ResultBriefEvent`. */
+type InBrief = Pick<TranscriptItem, 'elided' | 'brief'>
+
+/**
+ * A function result was appended (`revision` 0) or changed. Newer than the
+ * other events: an older session-manager never sends it.
+ */
+export type ResultBriefEvent = MessageUpdatedEvent & {
+  parent_id: string | null
+}
+
+/**
+ * What one write to a streaming reply changed. The write that ends it is a
+ * `MessageUpdatedEvent` alone. Newer than the other events: an older
+ * session-manager never sends it.
+ */
+export type MessageStreamedEvent = {
+  session_id: string
+  entry_id: string
+  revision: number
+  /** The revision `changes` apply to; absent when they hold every block. */
+  after?: number
+  /** How many content blocks the message has now. */
+  blocks: number
+  changes: Array<
+    /** `append` goes on the block's `text`, which was `at` long before. */
+    | { index: number; at: number; append: string }
+    | { index: number; block: ContentBlock }
+  >
   timestamp: number
 }
 

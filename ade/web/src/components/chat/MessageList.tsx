@@ -19,6 +19,7 @@ import {
   useState,
   type WheelEvent,
 } from 'react'
+import { flushSync } from 'react-dom'
 import {
   isErrorOutput,
   resultEnvelope,
@@ -64,6 +65,7 @@ import {
   assistantCopyText,
   functionCallsByAssistant,
 } from '@/lib/function-call-copy'
+import { briefFunctions, briefOutput } from '@/lib/sessions/brief-rows'
 import {
   entryIdOfMessage,
   notificationBindingId,
@@ -96,6 +98,7 @@ import {
   questionCardNode,
   useOffscreenQuestions,
 } from './question-jump'
+import { TimelineActivityTrail } from './TimelineActivityTrail'
 import {
   nextTailScrollTop,
   type PrependScrollMetrics,
@@ -131,6 +134,13 @@ import {
   windowedRowIndexes,
 } from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
+import {
+  ARRIVE_MS,
+  isOpening,
+  revealInList,
+  scrollsUpInside,
+  useToolList,
+} from './use-tool-list'
 import './chat-motion.css'
 import './tool-group.css'
 
@@ -252,9 +262,13 @@ interface MessageListProps {
    * group can show them when expanded, a single card can show them when
    * opened, or a renderer that wants the call visible while collapsed can
    * draw it. May resolve to whether the read succeeded, so an open card can
-   * show a failure instead of a skeleton.
+   * show a failure instead of a skeleton. `closed`: for rows that stay closed,
+   * a long result may come as its brief.
    */
-  onLoadActivityEntries?: (entryIds: string[]) => Promise<boolean> | undefined
+  onLoadActivityEntries?: (
+    entryIds: string[],
+    opts?: { closed?: boolean },
+  ) => Promise<boolean> | undefined
   /**
    * Open the side panel's Observers section. Given, a run of observer events
    * shows as an eye and a count that opens it, not an inline group.
@@ -729,9 +743,14 @@ export function MessageList({
   // Placeholders a display renderer keeps visible in a folded batch (a
   // sub-agent card) are fetched when their page arrives, not when their row
   // mounts: a windowed row mounts as it scrolls in, and a card landing then
-  // pushes the transcript down under the reader. Once per id; the store
+  // pushes the transcript down under the reader. So is a result that came as a
+  // brief before a renderer was here that can't do with one. Once per id; the store
   // dedupes reads still in flight, and opening a card is the retry.
   const requestedDisplayIdsRef = useRef(new Set<string>())
+  const fromBrief = useMemo(
+    () => new Set(briefFunctions(renderers)),
+    [renderers],
+  )
   useEffect(() => {
     if (!onLoadActivityEntries) return
     const display = new Map<string, boolean>()
@@ -751,7 +770,8 @@ export function MessageList({
         ? flat.row.items.flatMap((item) =>
             item.kind === 'function-call' &&
             item.message.unloaded &&
-            isDisplay(item.message.functionId)
+            (isDisplay(item.message.functionId) ||
+              (item.message.brief && !fromBrief.has(item.message.functionId)))
               ? [item.message]
               : [],
           )
@@ -763,7 +783,7 @@ export function MessageList({
     if (ids.length === 0) return
     for (const id of ids) requestedDisplayIdsRef.current.add(id)
     void onLoadActivityEntries(ids)
-  }, [flatRows, renderers, onLoadActivityEntries])
+  }, [flatRows, renderers, fromBrief, onLoadActivityEntries])
   const [stickyRowKeys, setStickyRowKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   )
@@ -862,6 +882,23 @@ export function MessageList({
         pinned: pinnedRowIndexes,
       }),
   })
+  const correctedRef = useRef(false)
+  /** The list has just been put in its place with the drawn rows as they are
+   *  now. Without this, one that changed right before would be reported after
+   *  it, and corrected for a second time. */
+  const takeHeights = useCallback(() => {
+    correctedRef.current = true
+    for (const node of virtualizer.elementsCache.values()) {
+      // None in a pane that isn't shown: what is known of the row stays.
+      const { height } = node.getBoundingClientRect()
+      if (!node.isConnected || height === 0) continue
+      virtualizer.resizeItem(
+        virtualizer.indexFromElement(node),
+        rowSlot(node, height),
+      )
+    }
+    correctedRef.current = false
+  }, [virtualizer])
   // Keep what a paused reader sees still when a row above them changes height.
   // While following, the tail loop owns the offset. Live rects, because
   // `item.start` is stale until the next render while each correction in this
@@ -874,6 +911,7 @@ export function MessageList({
     instance,
   ) => {
     if (tailStateRef.current !== 'paused') return false
+    if (correctedRef.current) return false
     const rect = instance.elementsCache.get(item.key)?.getBoundingClientRect()
     const top = instance.scrollElement?.getBoundingClientRect().top
     if (!rect || top === undefined) return false
@@ -976,7 +1014,7 @@ export function MessageList({
 
   /** Whether the write moved the window, so a commit with new rows is coming. */
   const writeScrollTop = useCallback(
-    (container: HTMLElement, scrollTop: number) => {
+    (container: HTMLElement, scrollTop: number, drawNow = false) => {
       container.scrollTop = scrollTop
       // Programmatic scroll events arrive later. Recording the clamped value
       // now keeps them from looking like manual upward movement.
@@ -990,7 +1028,7 @@ export function MessageList({
       const moved =
         after?.startIndex !== before?.startIndex ||
         after?.endIndex !== before?.endIndex
-      if (moved) virtualizer.options.onChange?.(virtualizer, false)
+      if (moved) virtualizer.options.onChange?.(virtualizer, drawNow)
       return moved
     },
     [virtualizer],
@@ -1034,8 +1072,15 @@ export function MessageList({
     const node = landingRowRef.current
     const container = containerRef.current
     landingRowRef.current = null
-    if (node && container) scrollRowToCenter(container, node, true)
+    if (!node || !container) return
+    scrollRowToCenter(container, node, true)
+    // While the list still scrolls, those rows report their height only after
+    // this, and each one above would move the target away again.
+    takeHeights()
   })
+  /** A call that is gone to in a batch that opens for it: the list grows under
+   *  the view, and takes the call along. */
+  const arrivingRef = useRef<{ row: HTMLElement; until: number } | null>(null)
 
   /**
    * One retargetable animation follows the live tail. ResizeObserver callbacks
@@ -1080,7 +1125,7 @@ export function MessageList({
       ) {
         glideOverriddenRef.current = true
         lastGlideWriteRef.current = null
-        writeScrollTop(currentContainer, nextTarget)
+        writeScrollTop(currentContainer, nextTarget, true)
         lastAnimationTimeRef.current = null
         return
       }
@@ -1094,10 +1139,18 @@ export function MessageList({
       const previousTime = lastAnimationTimeRef.current
       const elapsed = previousTime === null ? 1000 / 60 : time - previousTime
       lastAnimationTimeRef.current = time
+      // Many rows at once make a step longer than the spare rows reach. Drawn a
+      // moment later, the rows there would miss this frame and it would be empty.
       writeScrollTop(
         currentContainer,
         nextTailScrollTop(current, nextTarget, elapsed),
+        true,
       )
+      // Drawing runs the list's effects, and one of them can stop the glide.
+      if (tailStateRef.current !== 'following') {
+        lastAnimationTimeRef.current = null
+        return
+      }
       // The browser rounds the offset, so a step under a pixel lands nowhere:
       // the glide would spin short of the tail, every frame, until new content.
       if (currentContainer.scrollTop === current) {
@@ -1231,6 +1284,12 @@ export function MessageList({
       const growth = Math.max(0, target - previousTarget)
       previousTarget = target
       noteOpeningLayout()
+      const arriving = arrivingRef.current
+      if (arriving && performance.now() < arriving.until) {
+        revealInList(arriving.row)
+        scrollRowToCenter(container, arriving.row, true)
+        return
+      }
       if (tailStateRef.current === 'paused') return
       if (!didInitialScrollRef.current || openingRef.current) {
         // Hydration and the veiled settle include late layout (images, rich
@@ -1251,7 +1310,9 @@ export function MessageList({
         transitionTailState('paused')
         return
       }
-      scheduleTailFollow()
+      // Without a glide this goes to the end at once: the rows there are drawn
+      // before the frame is shown.
+      flushSync(scheduleTailFollow)
     })
     observer.observe(container)
     observer.observe(content)
@@ -1260,6 +1321,7 @@ export function MessageList({
     hasScrollableContent,
     noteOpeningLayout,
     scheduleTailFollow,
+    scrollRowToCenter,
     transitionTailState,
     writeScrollTop,
   ])
@@ -1368,9 +1430,12 @@ export function MessageList({
           container.scrollHeight,
         ),
       )
+      // Also a row that changed with the page: the first reply hands its
+      // agent's name to an older one.
+      takeHeights()
     }
     recordScrollMetrics(container)
-  }, [rawMessages, recordScrollMetrics, writeScrollTop])
+  }, [rawMessages, recordScrollMetrics, takeHeights, writeScrollTop])
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
     const container = containerRef.current
@@ -1423,12 +1488,17 @@ export function MessageList({
 
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLElement>) => {
-      if (event.deltaY < 0) pauseTailFollow()
+      arrivingRef.current = null
+      if (event.deltaY >= 0) return
+      // A list of calls that scrolls by itself: the chat doesn't move.
+      if (!scrollsUpInside(event.target, containerRef.current))
+        pauseTailFollow()
     },
     [pauseTailFollow],
   )
 
   const handleMouseDown = useCallback(() => {
+    arrivingRef.current = null
     mouseHeldRef.current = true
     window.addEventListener(
       'mouseup',
@@ -1440,6 +1510,7 @@ export function MessageList({
   }, [])
 
   const handleTouchStart = useCallback((event: TouchEvent<HTMLElement>) => {
+    arrivingRef.current = null
     lastTouchYRef.current = event.touches[0]?.clientY ?? null
   }, [])
 
@@ -1447,7 +1518,12 @@ export function MessageList({
     (event: TouchEvent<HTMLElement>) => {
       const nextY = event.touches[0]?.clientY
       const previousY = lastTouchYRef.current
-      if (nextY !== undefined && previousY !== null && nextY > previousY) {
+      if (
+        nextY !== undefined &&
+        previousY !== null &&
+        nextY > previousY &&
+        !scrollsUpInside(event.target, containerRef.current)
+      ) {
         pauseTailFollow()
       }
       lastTouchYRef.current = nextY ?? null
@@ -1467,6 +1543,7 @@ export function MessageList({
  a moment after the tail is pinned by direct writes while the rows it
  landed on mount and their real heights move the end. */
   const handleJumpToLatest = useCallback(() => {
+    arrivingRef.current = null
     didInitialScrollRef.current = true
     cancelTailAnimation()
     transitionTailState('following')
@@ -1504,6 +1581,7 @@ export function MessageList({
     // no longer reads direction, so pause here. Landing on the tail (a card
     // at the very end) re-arms following from the scroll event itself.
     transitionTailState('paused')
+    revealInList(approval)
     scrollRowToCenter(container, approval)
 
     const action = approval.querySelector<HTMLElement>(
@@ -1551,6 +1629,7 @@ export function MessageList({
       }
       cancelTailAnimation()
       transitionTailState('paused')
+      revealInList(card)
       scrollRowToCenter(container, card)
       // The answer controls first: the card's own header toggle comes before
       // them in the DOM, and landing there would not let the keyboard answer.
@@ -1646,6 +1725,9 @@ export function MessageList({
     transitionTailState('paused')
     // The request is handed back below; the row must outlive it to be landed on.
     pinRow(topLevelRowKey(node))
+    arrivingRef.current = isOpening(node)
+      ? { row: node, until: performance.now() + ARRIVE_MS }
+      : null
     scrollRowToCenter(container, node)
     endFlash()
     node.dataset.flash = 'true'
@@ -1887,6 +1969,8 @@ export function MessageList({
           listPad,
         )}
         onScroll={handleScroll}
+        // A list of calls in here scrolls by itself, and can hide a question.
+        onScrollCapture={checkQuestions}
         onClickCapture={pinInteractedRow}
         onFocusCapture={pinInteractedRow}
         onClick={(event) => {
@@ -2167,12 +2251,13 @@ function useDwelledActivityKeys(
 }
 
 /**
- * A sequence of agent calls reads as one phase: one card whose header counts
- * the functions it called and whose rows are the calls. A batch seen live opens in full
- * until the agent moves past it; a settled batch keeps the latest call plus any
- * rich-display, approval, or live call visible, and the header chevron restores
- * every call in chronological order. The assistant's intermediate prose stays normal prose
- * after the card and doubles as the batch summary.
+ * A sequence of agent calls reads as one phase: a line that counts the functions
+ * it called, and the calls as lines under it; one call alone is its line. A
+ * batch seen live opens in full until the agent moves past it; a settled batch
+ * keeps the latest call plus any rich-display, approval, or live call visible,
+ * and the header chevron restores every call in chronological order. The
+ * assistant's intermediate prose stays normal prose after the lines and doubles
+ * as the batch summary.
  */
 function FunctionCallGroup({
   row,
@@ -2226,9 +2311,13 @@ function FunctionCallGroup({
       item.kind === 'function-call' &&
       !item.message.running &&
       !item.message.pendingApproval &&
-      // The same two signs the row's own status reads.
-      (isErrorOutput(item.message.output) ||
-        rowSummaryOf(renderers, item.message)?.failed === true),
+      // The same signs the row's own status reads.
+      ((item.message.unloaded && item.message.failed) ||
+        isErrorOutput(item.message.output) ||
+        rowSummaryOf(renderers, {
+          ...item.message,
+          output: item.message.output ?? briefOutput(item.message.brief),
+        })?.failed === true),
   ).length
   // Mounting settled means the window brought it back or history landed:
   // nothing in it is arriving, so nothing in it animates in.
@@ -2236,18 +2325,9 @@ function FunctionCallGroup({
   const [expanded, setExpanded] = useState(
     () => expandedGroups.get(groupKey) ?? (!!defaultOpenCalls || live),
   )
-  // A batch that ran live folds when it is over, as a reload would show it,
-  // unless the reader chose or is in it. Read once, when it finishes. One that
-  // mounted settled has nothing to fold: if open, a landing just revealed it.
   const sectionRef = useRef<HTMLElement>(null)
-  const over = !live && agentMovedOn
-  // biome-ignore lint/correctness/useExhaustiveDependencies: fires when the batch finishes; the rest is read at that moment.
-  useLayoutEffect(() => {
-    if (!over || mountedSettled || defaultOpenCalls) return
-    if (expandedGroups.has(groupKey)) return
-    if (!readerIsIn(sectionRef.current)) setExpanded(false)
-  }, [over])
   const contentId = useId()
+  const listRef = useRef<HTMLDivElement>(null)
   // A renderer that keeps its calls visible while the phase is collapsed
   // (`metadata.display`) is decided by function id alone for a placeholder:
   // there is nothing to `tryRender` yet, and the call must be fetched anyway
@@ -2306,6 +2386,22 @@ function FunctionCallGroup({
     // A landing needs the target's row on screen: the roll-up has none.
     setExpanded(true)
   }
+  const toolList = useToolList(
+    listRef,
+    row.items.some(ownsFocusTarget) ? (focusMessageId ?? null) : null,
+  )
+  // A batch that ran live folds when it is over, as a reload would show it,
+  // unless the reader chose or is in it. Read once, when it finishes. One that
+  // mounted settled has nothing to fold: if open, a landing just revealed it.
+  const over = !live && agentMovedOn
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fires when the batch finishes; the rest is read at that moment.
+  useLayoutEffect(() => {
+    if (!over || mountedSettled || defaultOpenCalls) return
+    if (expandedGroups.has(groupKey)) return
+    if (!toolList.isRead() && !readerIsIn(sectionRef.current)) {
+      setExpanded(false)
+    }
+  }, [over])
   const hiddenCount = row.items.length - collapsedItems.length
   const canCollapse = hiddenCount > 0
   // Placeholders the collapsed view shows anyway are fetched by MessageList
@@ -2324,6 +2420,7 @@ function FunctionCallGroup({
   const requestEntries = (
     calls: readonly FunctionCallMessage[],
     retry = false,
+    closed = false,
   ) => {
     if (!onLoadActivityEntries) return
     const ids = unloadedEntryIds(calls).filter(
@@ -2331,7 +2428,9 @@ function FunctionCallGroup({
     )
     if (ids.length === 0) return
     for (const id of ids) requestedEntryIdsRef.current.add(id)
-    return onLoadActivityEntries(ids)
+    return closed
+      ? onLoadActivityEntries(ids, { closed })
+      : onLoadActivityEntries(ids)
   }
   // A placeholder the folded batch keeps in sight because its background
   // shell or monitor still runs: fetched once, so the row shows its title
@@ -2355,7 +2454,13 @@ function FunctionCallGroup({
     if (keptUnloaded.length > 0) void requestEntries(keptUnloaded)
   }, [keptUnloadedSignature])
   const toggleExpanded = () => {
-    if (!expanded) requestEntries(unloadedCalls, true)
+    // One with its arguments and a brief has all a closed row shows.
+    if (!expanded)
+      requestEntries(
+        unloadedCalls.filter((call) => !(call.brief && call.input)),
+        true,
+        true,
+      )
     expandedGroups.set(groupKey, !expanded)
     setExpanded(!expanded)
   }
@@ -2524,6 +2629,9 @@ function FunctionCallGroup({
         tabIndex={canCollapse ? undefined : -1}
         className="chat-tool-group__head"
       >
+        <TimelineActivityTrail
+          kind={observedOnly ? 'observer-fired' : 'function'}
+        />
         <span className="chat-tool-group__label">
           <span className="chat-call-disclosure-label">
             <span data-active={live} aria-hidden={!live}>
@@ -2554,8 +2662,10 @@ function FunctionCallGroup({
         />
       </Pressable>
       <div
+        ref={listRef}
         id={contentId}
         className="chat-tool-group__list"
+        onScroll={toolList.onScroll}
         data-function-call-group-calls=""
       >
         {presentedSegments.map((segment) => {

@@ -99,6 +99,25 @@ const rawToggle = () =>
   host.querySelector('[data-message-action="toggle-raw"]')?.textContent
 
 describe('a waiting call', () => {
+  it('uses only the request for a waiting call, even with a brief', async () => {
+    const input = { command: 'make check' }
+    const seen = vi.fn(() => null)
+    preview('shell::exec', seen)
+    await show({
+      functionId: 'shell::exec',
+      input,
+      unloaded: true,
+      brief: { bytes: 9000, content: [], details: { exit_code: 0 } },
+    })
+    expect(seen).toHaveBeenCalledWith(
+      expect.objectContaining({ input, brief: undefined }),
+    )
+    expect(named()).toBe('ƒ shell::exec')
+    expect(panes('request').join()).toContain('make check')
+    expect(panes('response')).toEqual([])
+    expect(host.textContent).not.toContain('exit 0')
+  })
+
   it('names its function, open or collapsed', async () => {
     await show({ description: 'Update note a' })
     expect(title()).toBe('Agent says: Update note a')
@@ -219,6 +238,23 @@ describe('a request with a content list', () => {
     }
     await show({ input: { path: 'a' } })
     expect(host.textContent).toContain('a preview')
+  })
+
+  it("has none of the worker's words on its row either", async () => {
+    injected.push({
+      scope: 'worker',
+      path: 'worker/page.js',
+      renderer: {
+        id: 'worker/page.js#words',
+        isMatch: () => true,
+        tryRender: () => null,
+        rowSummary: () => ({ title: 'Update a' }),
+      },
+    })
+    await show({})
+    expect(title()).toBe('Update a')
+    await show({ input: { path: 'a', content: [], details: { path: 'b' } } })
+    expect(title()).toBe('notes::update')
   })
 
   it('is shown whole when it has nothing else', async () => {

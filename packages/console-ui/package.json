@@ -40,6 +40,14 @@
       "types": "./format.d.mts",
       "default": "./format.mjs"
     },
+    "./row-words": {
+      "types": "./row-words.d.mts",
+      "default": "./row-words.mjs"
+    },
+    "./result-brief": {
+      "types": "./result-brief.d.mts",
+      "default": "./result-brief.mjs"
+    },
     "./hooks": {
       "types": "./hooks.d.mts",
       "default": "./hooks.mjs"
@@ -74,6 +82,10 @@
     "format.mjs",
     "date-time.mjs",
     "format.d.mts",
+    "row-words.mjs",
+    "row-words.d.mts",
+    "result-brief.mjs",
+    "result-brief.d.mts",
     "hooks.mjs",
     "hooks.d.mts",
     "agent-symbol.mjs",

@@ -1,4 +1,5 @@
-//! The six session event functions this worker hosts, the internal
+//! The session event functions this worker hosts (six for what a mutation
+//! changed, two the [`Emitter`] derives from those), the internal
 //! `session::store::on-events` feed, and the emission path behind them.
 //!
 //! Reactivity model (session-manager.md § Reactivity model): every
@@ -53,6 +54,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::types::{AgentMessage, CustomPayload, EarlierHarness, JsonMap, SessionStatus};
+
+mod results;
+mod streamed;
+
+pub use results::{ON_RESULT_BRIEF_FN, ResultBriefEvent};
+use streamed::Streams;
+pub use streamed::{BlockChange, MessageStreamedEvent, ON_MESSAGE_STREAMED_FN};
 
 pub const ON_CREATED_FN: &str = "session::on-created";
 pub const ON_MESSAGE_ADDED_FN: &str = "session::on-message-added";
@@ -205,6 +213,12 @@ pub struct MetaUpdatedEvent {
 pub struct SessionDeletedEvent {
     pub session_id: String,
     pub timestamp: i64,
+}
+
+/// The `event_id` of a change to a message, the same when it is told again.
+/// With the session, because a writer may choose its own entry ids.
+fn change_id(session_id: &str, entry_id: &str, revision: u64) -> String {
+    format!("{session_id}/{entry_id}:{revision}")
 }
 
 /// What an event function is called with and returns, so what its
@@ -372,8 +386,9 @@ where
     );
 }
 
-/// Register the six event functions and the internal
-/// [`STORE_ON_EVENTS_FN`] feed. Both are registered whatever the adapter, so
+/// Register the six event functions, the two the [`Emitter`] derives
+/// ([`ON_MESSAGE_STREAMED_FN`], [`ON_RESULT_BRIEF_FN`]) and the internal
+/// [`STORE_ON_EVENTS_FN`] feed. All are registered whatever the adapter, so
 /// a bridge <-> fs hot-reload needs no registration; only an fs-mode
 /// instance calls the feed.
 pub fn register_event_functions(iii: &IIIClient) {
@@ -417,6 +432,42 @@ pub fn register_event_functions(iii: &IIIClient) {
          deletion. Observe it with filters on input.session_id and \
          input.session_metadata.<key>.",
     );
+    // Observers filter on the metadata, which is on the input. They don't get
+    // it back with every piece of a reply.
+    iii.register_function(
+        ON_MESSAGE_STREAMED_FN,
+        RegisterFunction::new(|event: WithSessionMetadata<MessageStreamedEvent>| {
+            Ok::<_, Error>(event.event)
+        })
+        .description(
+            "What a write to a streaming assistant reply changed: new text to append, or whole \
+             content blocks. Apply `changes` to the revision in `after`; holding another one, \
+             read the message with session::get-message. The write that ends the reply calls \
+             session::on-message-updated alone, with the whole message. Observe it with filters \
+             on input.session_id and input.session_metadata.<key>, and leave the whole copies \
+             out with { \"input.message.streaming\": { \"$ne\": true } } on \
+             session::on-message-updated.",
+        )
+        .metadata(json!({ "trace_hidden": true }))
+        .private(),
+    );
+    iii.register_function(
+        ON_RESULT_BRIEF_FN,
+        RegisterFunction::new(|event: WithSessionMetadata<ResultBriefEvent>| {
+            Ok::<_, Error>(event.event)
+        })
+        .description(
+            "A function result was appended or changed. One over 2 kB that did not fail, and is \
+             at most half as long that way, comes elided with a `brief`, as from \
+             session::messages-tail with brief_results; read the whole one with \
+             session::messages-range. Observe it with filters on \
+             input.session_id, input.session_metadata.<key> and input.message.function_id \
+             ($in the functions whose brief is enough), and leave those out with $nin on \
+             session::on-message-added and session::on-message-updated.",
+        )
+        .metadata(json!({ "trace_hidden": true }))
+        .private(),
+    );
     iii.register_function(
         STORE_ON_EVENTS_FN,
         RegisterFunction::new(|envelope: EventEnvelope| Ok::<_, Error>(envelope))
@@ -430,6 +481,7 @@ pub fn register_event_functions(iii: &IIIClient) {
     );
     tracing::info!(
         functions = ?EventKind::all().map(|k| k.function_id()),
+        derived = ?[ON_MESSAGE_STREAMED_FN, ON_RESULT_BRIEF_FN],
         feed = STORE_ON_EVENTS_FN,
         "registered session event functions"
     );
@@ -514,6 +566,8 @@ pub struct Emitter {
     /// mode). A bridged instance's emitter never does: its events reach the
     /// other instances through the main.
     feeds_bridges: bool,
+    /// What [`ON_MESSAGE_STREAMED_FN`]'s observers were last sent.
+    streams: Streams,
 }
 
 impl Emitter {
@@ -522,6 +576,7 @@ impl Emitter {
         Self {
             deliverer,
             feeds_bridges: false,
+            streams: Streams::default(),
         }
     }
 
@@ -530,6 +585,7 @@ impl Emitter {
         Self {
             deliverer,
             feeds_bridges: true,
+            streams: Streams::default(),
         }
     }
 
@@ -538,17 +594,22 @@ impl Emitter {
     }
 
     /// Whether [`Self::emit_all`] would call anything for an event of
-    /// `kind`: its function is observed, or (main mode) a bridged instance
-    /// observes the [`STORE_ON_EVENTS_FN`] feed.
+    /// `kind`: its function is observed, a derived one
+    /// ([`ON_MESSAGE_STREAMED_FN`], [`ON_RESULT_BRIEF_FN`]) is and this kind
+    /// feeds it, or (main mode) a bridged instance observes the
+    /// [`STORE_ON_EVENTS_FN`] feed.
     pub fn wants(&self, kind: EventKind) -> bool {
         self.deliverer.is_observed(kind.function_id())
+            || (kind == EventKind::MessageUpdated
+                && self.deliverer.is_observed(ON_MESSAGE_STREAMED_FN))
+            || (matches!(kind, EventKind::MessageAdded | EventKind::MessageUpdated)
+                && self.deliverer.is_observed(ON_RESULT_BRIEF_FN))
             || (self.feeds_bridges && self.deliverer.is_observed(STORE_ON_EVENTS_FN))
     }
 
     pub async fn emit_all(&self, events: &[EmittableEvent]) {
         for ev in events {
-            self.emit(ev).await;
-            self.feed_bridges(ev).await;
+            self.emit_one(ev).await;
         }
     }
 
@@ -561,8 +622,7 @@ impl Emitter {
         for envelope in envelopes {
             match envelope.to_emittable() {
                 Ok(ev) => {
-                    self.emit(&ev).await;
-                    self.feed_bridges(&ev).await;
+                    self.emit_one(&ev).await;
                     accepted += 1;
                 }
                 Err(e) => {
@@ -571,6 +631,40 @@ impl Emitter {
             }
         }
         accepted
+    }
+
+    async fn emit_one(&self, ev: &EmittableEvent) {
+        self.emit_streamed(ev).await;
+        self.emit_result_brief(ev).await;
+        self.emit(ev).await;
+        self.feed_bridges(ev).await;
+    }
+
+    /// Call [`ON_MESSAGE_STREAMED_FN`] with what `ev` changed in a streaming
+    /// reply, when anything observes it.
+    async fn emit_streamed(&self, ev: &EmittableEvent) {
+        if !self.deliverer.is_observed(ON_MESSAGE_STREAMED_FN) {
+            self.streams.forget();
+            return;
+        }
+        if let Some(changed) = self.streams.changed(ev) {
+            let payload =
+                serde_json::to_value(changed).expect("session event payloads always serialize");
+            self.deliverer.call(ON_MESSAGE_STREAMED_FN, payload).await;
+        }
+    }
+
+    /// Call [`ON_RESULT_BRIEF_FN`] when `ev` is about a function result and
+    /// anything observes it.
+    async fn emit_result_brief(&self, ev: &EmittableEvent) {
+        if !self.deliverer.is_observed(ON_RESULT_BRIEF_FN) {
+            return;
+        }
+        if let Some(event) = results::of(ev) {
+            let payload =
+                serde_json::to_value(event).expect("session event payloads always serialize");
+            self.deliverer.call(ON_RESULT_BRIEF_FN, payload).await;
+        }
     }
 
     /// Call the event's function, when anything observes it.

@@ -301,7 +301,7 @@ result, or half of what the UI collapses as one group.
 ```typescript
 // One item of either reader: session::messages' item shape plus `elided`.
 type TailItem = { entry_id, message?: AgentMessage, custom?: { custom_type, data },
-                  origin?, sender?, elided?: true };
+                  origin?, sender?, elided?: true, brief?: { bytes, content, details }, revision?: number };
 
 // session::messages-tail — the newest page, then backwards. `limit` counts
 // BLOCKS (default 50, clamped). before_entry_id = the oldest entry the caller
@@ -315,16 +315,28 @@ type TailItem = { entry_id, message?: AgentMessage, custom?: { custom_type, data
 // id + function_id with arguments: {} (the harness's agent_call wrapper keeps
 // its string function + description label, payload dropped), function_result keeps
 // function_call_id + is_error with content: [] and details: null.
-{ session_id, limit?, before_entry_id?, until_entry_id?, include_custom?, include_image_data? }
+//
+// brief_results names functions whose long results the caller can do without.
+// Such a result, when it is over 2 kB, did not fail and is at most half as
+// long that way, is `elided` too where it would have come whole, with a
+// `brief`: its content and details with texts cut to their first and last
+// line, lists at their length with the first 20 items and failed ones, images
+// without data. It is what a one-line row reads an exit code or a count from;
+// `bytes` is the size of the whole result. With brief_results, also an empty
+// one, every function result says its `revision`: a reader that holds an
+// output sees whether it is still the current one.
+{ session_id, limit?, before_entry_id?, until_entry_id?, include_custom?, include_image_data?,
+  brief_results?: string[] }
   -> { messages: TailItem[] /* oldest first */, has_more, oldest_entry_id? }
 
-// session::messages-range — whole entries (never elided) for a span of the
-// active path or a list of ids, in path order, paged by `limit` entries.
+// session::messages-range — whole entries (elided only where brief_results
+// asks for it) for a span of the active path or a list of ids, in path order,
+// paged by `limit` entries.
 // Exactly one selector. An id nobody wrote => session/entry_not_found; one
 // on another branch => session/invalid_cursor; a reversed span or no/both
 // selectors => session/invalid_request.
-{ session_id, from_entry_id, to_entry_id, limit?, cursor?, include_image_data? }
-| { session_id, entry_ids: string[], limit?, cursor?, include_image_data? }
+{ session_id, from_entry_id, to_entry_id, limit?, cursor?, include_image_data?, brief_results? }
+| { session_id, entry_ids: string[], limit?, cursor?, include_image_data?, brief_results? }
   -> { messages: TailItem[], next_cursor? }
 ```
 
@@ -334,7 +346,9 @@ scroll, `messages-tail { limit: 25, before_entry_id: oldest_entry_id }` while
 group's first..last entry ids and replace the placeholders in place (same
 entry ids, same call ids); for a call a renderer must draw even while
 collapsed, `messages-range { entry_ids }`. Live `session::on-message-added`
-events keep appending at the tail.
+events keep appending at the tail. A reader that asks with
+`brief_results` takes the same functions' live results from
+`session::on-result-brief` (README § Long results in brief).
 
 ### Branching
 
@@ -620,7 +634,9 @@ sequenceDiagram
 ```
 
 The consumer renders the growing assistant message from
-`session::on-message-updated` snapshots (highest revision wins) and drives
+`session::on-message-updated` snapshots (highest revision wins), or from the
+new text alone (`session::on-message-streamed`, README § A reply while it
+streams), and drives
 its spinner purely from `session::on-status-changed`.
 
 ### Surviving redelivery (durable writers)

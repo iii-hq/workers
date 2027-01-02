@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConversationLoadNotice } from '@/components/chat/ConversationLoadNotice'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import {
+  fetchTranscriptRange,
   fetchTranscriptTail,
   getSession,
   listSessions,
@@ -14,7 +15,11 @@ import {
   type SessionTranscriptHandlers,
   subscribeSessionTranscript,
 } from '@/lib/sessions/events'
-import type { MessageAddedEvent, SessionMeta } from '@/lib/sessions/types'
+import type {
+  MessageAddedEvent,
+  SessionMeta,
+  TranscriptItem,
+} from '@/lib/sessions/types'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
@@ -24,6 +29,7 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   loadMoreSessions: vi.fn(),
   getSession: vi.fn(),
   fetchTranscriptTail: vi.fn(),
+  fetchTranscriptRange: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: () => () => {},
@@ -469,5 +475,175 @@ describe('transcript subscription recovery', () => {
         expect.objectContaining({ content: 'Current callback' }),
       ]),
     )
+  })
+})
+
+describe('a row that is opened while its group is being read', () => {
+  const result = (extra: Partial<TranscriptItem>): TranscriptItem => ({
+    entry_id: 'e2',
+    revision: 0,
+    message: {
+      role: 'function_result',
+      function_call_id: 'fc_1',
+      function_id: 'coder::read-file',
+      content: [],
+      details: null,
+      is_error: false,
+      timestamp: 3,
+    },
+    ...extra,
+  })
+  const inBrief = result({
+    elided: true,
+    brief: { bytes: 9_000, content: [], details: null },
+  })
+  const whole = result({})
+
+  it.each([
+    ['first', 0, 1],
+    ['last', 1, 0],
+  ])('gets its own whole result, also when that comes %s', async (_, a, b) => {
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [result({ elided: true })],
+      hasMore: false,
+    })
+    const reads = [deferred<TranscriptItem[]>(), deferred<TranscriptItem[]>()]
+    vi.mocked(fetchTranscriptRange)
+      .mockReturnValueOnce(reads[1].promise)
+      .mockReturnValueOnce(reads[0].promise)
+    await mount()
+    await act(async () => {
+      api.watchConversation(meta.session_id)
+    })
+    const row = () =>
+      api.conversations.find((c) => c.id === meta.session_id)?.messages[0]
+    expect(row()).toMatchObject({ unloaded: true })
+
+    const group = api.loadActivityEntries(meta.session_id, ['e2'], {
+      closed: true,
+    })
+    const opened = api.loadActivityEntries(meta.session_id, ['e2'])
+    // The group opened again waits for what is on its way.
+    void api.loadActivityEntries(meta.session_id, ['e2'], { closed: true })
+    expect(
+      vi.mocked(fetchTranscriptRange).mock.calls.map(([, , opts]) => opts),
+    ).toEqual([
+      { briefResults: expect.arrayContaining(['coder::read-file']) },
+      { briefResults: [] },
+    ])
+    const answers = [[whole], [inBrief]]
+    for (const n of [a, b]) {
+      await act(async () => reads[n].resolve(answers[n]))
+    }
+    expect(await Promise.all([group, opened])).toEqual([true, true])
+    expect(row()).toMatchObject({
+      unloaded: false,
+      output: { content: [], details: null },
+    })
+    expect(row()).not.toHaveProperty('brief.bytes')
+  })
+
+  it('reads it once more when it changed on the way', async () => {
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [result({ elided: true })],
+      hasMore: false,
+    })
+    const first = deferred<TranscriptItem[]>()
+    const changed = result({ revision: 1 })
+    vi.mocked(fetchTranscriptRange)
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce([changed])
+    let live!: SessionTranscriptHandlers
+    vi.mocked(subscribeSessionTranscript).mockImplementation((_, __, on) => {
+      live = on
+      return () => {}
+    })
+    await mount()
+    await act(async () => {
+      api.watchConversation(meta.session_id)
+    })
+    const opened = api.loadActivityEntries(meta.session_id, ['e2'])
+    await act(async () => {
+      if (!changed.message) throw new Error('no message')
+      live.onMessageUpdated({
+        session_id: meta.session_id,
+        entry_id: 'e2',
+        message: changed.message,
+        revision: 1,
+        timestamp: 4,
+      })
+    })
+    await act(async () => first.resolve([whole]))
+    expect(await opened).toBe(true)
+    expect(fetchTranscriptRange).toHaveBeenCalledTimes(2)
+    expect(
+      api.conversations.find((c) => c.id === meta.session_id)?.messages[0],
+    ).toMatchObject({ unloaded: false, resultRevision: 1 })
+  })
+})
+
+describe('a result that arrives live', () => {
+  const watch = async () => {
+    let live!: SessionTranscriptHandlers
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [],
+      hasMore: false,
+    })
+    vi.mocked(subscribeSessionTranscript).mockImplementation((_, __, on) => {
+      live = on
+      return () => {}
+    })
+    await mount()
+    await act(async () => {
+      api.watchConversation(meta.session_id)
+    })
+    return live
+  }
+  const event = {
+    session_id: meta.session_id,
+    entry_id: 'e2',
+    parent_id: null,
+    elided: true,
+    message: {
+      role: 'function_result' as const,
+      function_call_id: 'fc_1',
+      function_id: 'coder::read-file',
+      content: [],
+      details: null,
+      is_error: false,
+      timestamp: 3,
+    },
+    timestamp: 3,
+  }
+  const brief = (bytes: number) => ({ bytes, content: [], details: null })
+
+  it('stands there as its brief, new and changed', async () => {
+    const live = await watch()
+    const row = () =>
+      api.conversations.find((c) => c.id === meta.session_id)?.messages[0]
+    await act(async () =>
+      live.onMessageAdded({ ...event, brief: brief(9_000) }),
+    )
+    expect(row()).toMatchObject({
+      unloaded: true,
+      brief: { bytes: 9_000 },
+      resultRevision: 0,
+    })
+    await act(async () =>
+      live.onMessageUpdated({ ...event, brief: brief(9_001), revision: 1 }),
+    )
+    expect(row()).toMatchObject({
+      unloaded: true,
+      brief: { bytes: 9_001 },
+      resultRevision: 1,
+    })
+    expect(row()).not.toHaveProperty('output')
+  })
+
+  it('is read with the chat when it may have reached nobody', async () => {
+    const live = await watch()
+    expect(fetchTranscriptTail).toHaveBeenCalledOnce()
+    await act(async () => live.onMissed?.())
+    expect(fetchTranscriptTail).toHaveBeenCalledTimes(2)
   })
 })
