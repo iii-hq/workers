@@ -599,11 +599,27 @@ user and assistant messages, compressed. Past the cap the texts of the
 sessions that changed longest ago are dropped. Their lists of words stay, so a
 search reads only those of them again that hold every word it looks for, in any
 spelling; whole sessions are dropped last. A lowered cap applies on the next
-search. On a 1,263-session data dir (111 MB of text) warm searches of every
-session took 1.1-1.7 s at 64 MB, where all of it fits, and 6.6 s at 44 MB
-(measured before accents were matched, which adds work for each word that isn't
-plain ASCII). The first search after a start reads the transcripts, four at a
+search. The first search after a start reads the transcripts, four at a
 time for all searches together.
+
+The benchmark searches 1,000 made-up chats (40 MB of message text, one in ten
+archived) on GitHub's ubuntu-24.04 runner. Cold is the first search on a fresh
+service with the OS file cache left alone. Warm is the median of nine more
+searches after one warm-up. Each cell shows the median of three alternating
+release-build runs in milliseconds. The limit for each comparable search is
+1.5 times the last release's time plus 20 ms.
+
+| Query | v1.7.9 cold | New cold | v1.7.9 warm | New warm |
+| --- | ---: | ---: | ---: | ---: |
+| Rare word | FIGURE | FIGURE | FIGURE | FIGURE |
+| Common word | FIGURE | FIGURE | FIGURE | FIGURE |
+| `pinatore` for `pîñätóré` | FIGURE | FIGURE | FIGURE | FIGURE |
+| `月光` inside a run | FIGURE | FIGURE | FIGURE | FIGURE |
+| No match | FIGURE | FIGURE | FIGURE | FIGURE |
+| Common word, archived hits counted separately | — | FIGURE | — | FIGURE |
+
+The release can miss the accented word and the word inside a run, so those
+times include the cost of returning different results.
 
 **First boot.** When no value is stored yet for id `session-manager`, the worker
 registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.
@@ -615,6 +631,7 @@ stored values are expanded by the configuration worker on every read.
 
 ```bash
 cargo run --release -- --url ws://127.0.0.1:49134
+cargo test --release --test search_speed -- --ignored --nocapture  # search benchmark
 cargo test                       # unit + manifest + BDD (engine scenarios self-skip)
 cargo test --test bdd -- --tags @pure    # no engine required
 III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
