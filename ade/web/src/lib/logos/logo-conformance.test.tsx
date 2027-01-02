@@ -9,6 +9,7 @@ import {
   PROVIDERS,
   pinHarnesses,
 } from '@/components/chat/Logos.stories'
+import { loadOpenedParts } from '@/components/chat/model-picker/opened-parts'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { JUDGE_OPTIONS } from '@/lib/onboarding/catalog'
 import { EVERY_LOGO, harnessLogo, LOGO_IDS, providerLogo } from '.'
@@ -86,7 +87,8 @@ describe('one set of logos', () => {
   })
 })
 
-describe('every logo in every spot', () => {
+describe('every logo in every spot', async () => {
+  await loadOpenedParts()
   const page = document.createElement('div')
   const unpin = pinHarnesses()
   page.innerHTML = renderToStaticMarkup(
