@@ -216,7 +216,7 @@ The Console calls these functions on the person's behalf.
 ## Private forms
 
 An agent of iii's own harness asks a person for a key, a password or an
-address with a form that the app draws. What the person types goes straight
+address with a form in the web console or the iii app. What the person types goes straight
 to this worker and to the one worker that uses it. The conversation, the
 model, the engine's traces and the logs have the form's name and never what
 was typed.

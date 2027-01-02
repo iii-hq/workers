@@ -49,6 +49,16 @@ judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
 1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
 TypeSafe's from its site's icon.
 
+web/src/lib/pasted-keys/detect.ts and
+web/src/components/chat/pasted-keys/PastedKeys.tsx and AddSecretDialog.tsx come
+from T3 Code too, under the license above: how a pasted key is recognized, its
+chip, and the dialog that adds a secret on purpose. Changed for the
+console's components and private forms.
+
+web/src/components/chat/private-form/Field.tsx and index.tsx adapt the
+secret card from T3 Code under the same MIT license for the console's
+private forms.
+
 The rows of the chat list are adapted from T3 Code too (commit
 72387102edd43fd1b85f61a2d8bd8946b0d04e16), under the MIT License above. Each
 file says what was changed:

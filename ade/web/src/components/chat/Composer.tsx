@@ -104,6 +104,8 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
+import { writeReference } from './pasted-keys/draft'
+import { usePastedKeysInDraft } from './pasted-keys/use-pasted-keys'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -458,6 +460,8 @@ interface ComposerProps {
   /** The session the draft's chips are stored under (their `attachmentId`):
       a copy names it so the chips can be fetched again in another tab. */
   attachmentSessionId?: string
+  /** Catch pasted keys while the private form catalog loads (null). */
+  keepsKeysOut?: boolean | null
   /** Shown at the top of the card, above attachments: a side chat's quote. */
   header?: ReactNode
   /**
@@ -708,6 +712,7 @@ export function Composer({
   composerId: composerIdProp,
   sessionId,
   attachmentSessionId,
+  keepsKeysOut = false,
   header,
   compact = false,
   initialContent,
@@ -1008,6 +1013,20 @@ export function Composer({
     [setAttachments, onAttachmentsChange, setPending],
   )
 
+  const shell = useRef<HTMLDivElement>(null)
+  const pastedKeys = usePastedKeysInDraft({
+    shell,
+    sessionId,
+    enabled: keepsKeysOut,
+    draft: () => textRef.current,
+    append: (text) => writeReference(lexicalEditorRef.current, text),
+    insert: (text) => writeReference(lexicalEditorRef.current, text, true),
+    // Like any other change: a send that waited is theirs to send again.
+    onCaught: () => setPending(null),
+  })
+  const holdsSendRef = useRef(pastedKeys.holdsSend)
+  holdsSendRef.current = pastedKeys.holdsSend
+
   const inputDisabled = blocked || (isStreaming && !queueWhileStreaming)
   const submitDisabled = inputDisabled || submitBlocked
   // Turn options are frozen on the running turn; changing them mid-stream
@@ -1027,6 +1046,7 @@ export function Composer({
   }, [dropHeld, submitDisabled, holdSubmit, onHeldDropped, setPending])
 
   const handleSubmit = useCallback(() => {
+    if (holdsSendRef.current()) return
     if (submitDisabled) {
       // A block that ends by itself, like a chat still loading: the send is
       // held and goes the moment it can (the pending-send effect below), its
@@ -1376,7 +1396,6 @@ export function Composer({
   )
   const generatedComposerId = useId()
   const composerId = composerIdProp ?? generatedComposerId
-  const shell = useRef<HTMLDivElement>(null)
   // Mounted, but in a tab behind another: `inert` keeps it out of reach.
   const isHidden = useCallback(
     () => Boolean(shell.current?.closest('[inert]')),
@@ -1672,6 +1691,7 @@ export function Composer({
         autoFocus={autoFocus}
         slashCompact={harnessControls.compact}
         slashHarness={harness}
+        onAddSecret={pastedKeys.addSecret}
         externalInput={externalInput}
         composerId={composerId}
         initialContent={resolvedInitialContent}
@@ -1702,6 +1722,7 @@ export function Composer({
       data-composer-compact={compactRow ? 'true' : undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
+      {...pastedKeys.capture}
       data-composer-welcome={showSuggestions || undefined}
     >
       {/* The tray above the card: where the message runs — the folder and
@@ -1777,6 +1798,8 @@ export function Composer({
           ) : null}
 
           {header}
+
+          {pastedKeys.strip}
 
           {/* The attachments are chips in the draft itself (see
               `lexical/AttachmentNode`): there is no strip above it. */}

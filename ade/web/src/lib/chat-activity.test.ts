@@ -135,6 +135,36 @@ describe('question cards in the transcript', () => {
     details: { status: 'awaiting_answer', question_id: questionId },
   })
 
+  it('finds a private form by its result and counts it while the turn ends', () => {
+    const form = (sessionId: string, formId: string) =>
+      call(
+        'fc_form',
+        {
+          content: [],
+          details: {
+            status: 'awaiting_answer',
+            session_id: 's1',
+            question_id: 'f1',
+            form: { v: 1, form_id: formId, title: 'Connect Quay' },
+          },
+        },
+        { functionId: 'secrets::form::ask', sessionId },
+      )
+    const shown = form('s1', 'f1')
+    expect(endsOnQuestion([shown])).toBe(true)
+    expect(
+      questionCardsIn([shown, form('copy', 'f1'), form('s1', 'f2')]),
+    ).toEqual([
+      {
+        messageId: 'fc_form',
+        index: 0,
+        questionId: 'f1',
+        title: 'Connect Quay',
+        questionCount: 1,
+      },
+    ])
+  })
+
   it('lists every accepted card, oldest first, with its question id', () => {
     const messages = [
       call('fc_1', card('q1')),
