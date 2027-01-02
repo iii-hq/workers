@@ -116,7 +116,7 @@ impl Tidier {
             id: id.to_string(),
             name: name.unwrap_or_else(|| Service::of(id).name),
             model: bare(id, model).to_string(),
-            local: router::is_local(listed, id),
+            local: known.is_some_and(RouterProvider::is_local),
         })
     }
 
@@ -249,19 +249,21 @@ impl Leave {
     }
 
     /// The model that may tidy, and nobody else in its place.
-    async fn model(
-        &self,
-        iii: &IIIClient,
-        pinned: &str,
-        check_local: bool,
-    ) -> Result<Asked, String> {
+    async fn model(&self, iii: &IIIClient, pinned: &str) -> Result<Asked, String> {
+        let as_it_was = async || {
+            Ok(Asked {
+                model: resolve_model(iii, pinned).await?,
+                provider: None,
+                local_only: false,
+            })
+        };
         if !self.agreed.is_told() && self.is_known_to_be_no_step() {
-            return resolve_model(iii, pinned, check_local).await;
+            return as_it_was().await;
         }
         let listed = router::providers(iii).await.unwrap_or_default();
         let Some(tidier) = Tidier::among(iii, &listed, pinned).await else {
             // Nobody gets it, whoever calls. What the router says tells why.
-            let why = resolve_model(iii, pinned, false).await.err();
+            let why = resolve_model(iii, pinned).await.err();
             return Err(why.unwrap_or_else(|| NOBODY_TIDIES.into()));
         };
         // Nothing leaves, whoever calls.
@@ -277,7 +279,7 @@ impl Leave {
             return Err(Problem::stays_on_the_engine().into());
         }
         if !self.agreed.is_told() {
-            return resolve_model(iii, pinned, false).await;
+            return as_it_was().await;
         }
         if tidier.id.is_empty() {
             return Err(format!(
@@ -551,42 +553,13 @@ pub async fn polish_with(
     names: &[String],
     leave: &Leave,
 ) -> Result<Polished, String> {
-    polish_using(iii, cfg, raw, hints, Vocabulary::Given(names), leave).await
-}
-
-pub(crate) enum Vocabulary<'a> {
-    Given(&'a [String]),
-    Dictation { language: Option<&'a str> },
-}
-
-pub(crate) async fn polish_using(
-    iii: &IIIClient,
-    cfg: &WorkerConfig,
-    raw: &str,
-    hints: &[String],
-    vocabulary: Vocabulary<'_>,
-    leave: &Leave,
-) -> Result<Polished, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err("nothing to clean up".into());
     }
     let budget = Duration::from_millis(cfg.stt.cleanup.timeout_ms);
     let started = std::time::Instant::now();
-    let check_local =
-        matches!(vocabulary, Vocabulary::Dictation { .. }) && crate::names::check_clean_up(cfg);
-    let asked = leave
-        .model(iii, &cfg.stt.cleanup.model, check_local)
-        .await?;
-    let words;
-    let names = match vocabulary {
-        Vocabulary::Given(names) => names,
-        Vocabulary::Dictation { language } => {
-            let local = asked.local_only && started.elapsed() < crate::names::LOCALITY_LIMIT;
-            words = crate::names::for_clean_up(cfg, language, local).await;
-            words.as_slice()
-        }
-    };
+    let asked = leave.model(iii, &cfg.stt.cleanup.model).await?;
     let remaining = budget
         .checked_sub(started.elapsed())
         .ok_or_else(|| "clean-up timed out resolving a model".to_string())?;
@@ -703,44 +676,21 @@ pub fn extract_text(reply: &str) -> String {
 
 /// The configured model, else the default model of the first provider that
 /// is configured and available, as `provider::model`.
-async fn resolve_model(
-    iii: &IIIClient,
-    configured: &str,
-    check_local: bool,
-) -> Result<Asked, String> {
+async fn resolve_model(iii: &IIIClient, configured: &str) -> Result<String, String> {
     let pinned = configured.trim();
-    let (model, listed) = if pinned.is_empty() {
-        let reply = iii
-            .call(CallRequest {
-                function_id: "router::provider::list".into(),
-                payload: json!({}),
-                action: None,
-                timeout_ms: Some(PROVIDER_LIST_TIMEOUT_MS),
-            })
-            .await
-            .map_err(|e| describe(&e))?;
-        let model = default_model_from(&reply).ok_or_else(|| NOBODY_TIDIES.to_string())?;
-        (model, Some(reply))
-    } else {
-        (pinned.to_owned(), None)
-    };
-    let mut provider = None;
-    if check_local && let Some(id) = crate::names::recipient(None, &model) {
-        let local = match listed {
-            Some(reply) => {
-                router::providers_in(reply).is_some_and(|list| router::is_local(&list, id))
-            }
-            None => crate::names::local(iii, id).await,
-        };
-        if local {
-            provider = Some(id.to_owned());
-        }
+    if !pinned.is_empty() {
+        return Ok(pinned.to_string());
     }
-    Ok(Asked {
-        model,
-        local_only: provider.is_some(),
-        provider,
-    })
+    let reply = iii
+        .call(CallRequest {
+            function_id: "router::provider::list".into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(PROVIDER_LIST_TIMEOUT_MS),
+        })
+        .await
+        .map_err(|e| describe(&e))?;
+    default_model_from(&reply).ok_or_else(|| NOBODY_TIDIES.to_string())
 }
 
 const NOBODY_TIDIES: &str = "no llm-router provider is configured; add a provider key in Settings \

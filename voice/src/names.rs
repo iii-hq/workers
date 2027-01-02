@@ -2,8 +2,9 @@
 //! harness, and the phrases that call their skills. With the dictionary's words
 //! they go to a service that listens for words (`terms` of `router::transcribe`),
 //! and only the projects and dictionary to the clean-up model. Project names
-//! and skill phrases stay local unless the person explicitly allows sharing.
-//! Projects and skills are read in the background. Locality is per request.
+//! and skill phrases go to a listener in [`RUNS_HERE`] alone, unless the person
+//! allows more. Projects and skills are read in the background. Who listens is
+//! looked up for each request.
 
 pub(crate) mod folders;
 
@@ -272,20 +273,21 @@ pub async fn get_ready() {
     }
 }
 
-pub(crate) const LOCALITY_LIMIT: Duration = Duration::from_millis(100);
+const LOCALITY_LIMIT: Duration = Duration::from_millis(100);
 
-/// An explicit provider prevents the router resolving a model elsewhere if
-/// its original owner disappears. A bare model alone is not a destination.
-pub(crate) fn recipient<'a>(only: Option<&'a str>, model: &'a str) -> Option<&'a str> {
-    let named = model
-        .trim()
-        .split_once("::")
-        .filter(|(_, model)| !model.is_empty());
-    only.or_else(|| named.map(|(id, _)| id))
-        .filter(|id| !id.is_empty() && id.trim() == *id)
+/// The providers that recognise speech in their own process. The router calls
+/// every provider with an address on this machine local, also one that passes
+/// what it gets on to a service, so its word alone is not enough.
+const RUNS_HERE: [&str; 1] = ["sherpa"];
+
+/// The one in [`RUNS_HERE`] that a request is for, if it names it: the router
+/// may give a bare model to anybody.
+fn recipient<'a>(only: Option<&'a str>, model: &'a str) -> Option<&'a str> {
+    let named = model.trim().split_once("::").map(|(id, _)| id);
+    only.or(named).filter(|id| RUNS_HERE.contains(id))
 }
 
-pub(crate) async fn local(iii: &IIIClient, id: &str) -> bool {
+async fn local(iii: &IIIClient, id: &str) -> bool {
     let start = tokio::time::Instant::now();
     let Ok(Some(listed)) =
         tokio::time::timeout(LOCALITY_LIMIT, crate::router::providers(iii)).await
@@ -355,21 +357,9 @@ pub(crate) async fn for_live_words(
     for_request(iii, cfg, language).await.0
 }
 
-/// Does a pinned clean-up model need a locality lookup for these hints?
-pub(crate) fn check_clean_up(cfg: &WorkerConfig) -> bool {
-    cfg.stt.listen_for_names
-        && !cfg.stt.names_may_leave
-        && SOURCE
-            .get()
-            .is_some_and(|source| !source.current(&cfg.stt.names_leave_out).projects.is_empty())
-}
-
-/// Only after the clean-up has chosen its own model.
-pub(crate) async fn for_clean_up(
-    cfg: &WorkerConfig,
-    language: Option<&str>,
-    local: bool,
-) -> Vec<String> {
+/// Those that the model of the clean-up may put in place of a misheard word.
+/// No chat model is known to run here, so the projects need the permission.
+pub(crate) async fn for_clean_up(cfg: &WorkerConfig, language: Option<&str>) -> Vec<String> {
     let Some(source) = SOURCE.get().filter(|_| cfg.stt.listen_for_names) else {
         return Vec::new();
     };
@@ -380,7 +370,7 @@ pub(crate) async fn for_clean_up(
     if !live.stt.listen_for_names {
         return Vec::new();
     }
-    let names = if local || (cfg.stt.names_may_leave && live.stt.names_may_leave) {
+    let names = if cfg.stt.names_may_leave && live.stt.names_may_leave {
         without_phrases(&source.current(&live.stt.names_leave_out))
     } else {
         Names::default()

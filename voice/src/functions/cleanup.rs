@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
-use crate::cleanup::{Leave, Vocabulary, by_a_step, polish_using, too_long};
+use crate::cleanup::{Leave, by_a_step, polish_with, too_long};
 use crate::config::WorkerConfig;
 use crate::problem::Problem;
 use crate::rewrite::{FEW_WORDS, compared_words, words};
@@ -89,18 +89,21 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
         agreed: req.agreed.into(),
         ..Leave::default()
     };
-    Ok(tidied(state, &cfg, req.text, &req.hints, leave, None).await)
+    Ok(tidied(state, &cfg, req.text, &req.hints, &[], leave, None).await)
 }
 
-/// Only a dictation supplies a session id and a language for the person's
-/// vocabulary. An app calling voice::cleanup supplies its own hints alone.
+/// `text` cleaned up, or as it was when nothing good comes of it. `names` are
+/// the person's own ([`crate::names`]), `hints` the caller's. `leave` has
+/// the yeses and the calls before the one that is being answered, which is
+/// looked at here. `session_id` is the dictation it is of, for the log.
 pub(super) async fn tidied(
     state: &AppState,
     cfg: &WorkerConfig,
     text: String,
     hints: &[String],
+    names: &[String],
     mut leave: Leave,
-    dictation: Option<(&str, Option<&str>)>,
+    session_id: Option<&str>,
 ) -> Response {
     let mut done = Response::as_it_was(text);
     // A few words are written as they were heard: a model has too little to go
@@ -113,17 +116,11 @@ pub(super) async fn tidied(
     {
         return done;
     }
-    let (session_id, vocabulary) = match dictation {
-        Some((id, language)) => (
-            Some(tracing::field::display(id)),
-            Vocabulary::Dictation { language },
-        ),
-        None => (None, Vocabulary::Given(&[])),
-    };
+    let session_id = session_id.map(tracing::field::display);
     let hints = crate::cleanup::hints(hints);
     leave.by_a_step.push(by_a_step(&state.steps));
     let started = std::time::Instant::now();
-    let polished = polish_using(&state.iii, cfg, &done.text, &hints, vocabulary, &leave);
+    let polished = polish_with(&state.iii, cfg, &done.text, &hints, names, &leave);
     match polished.await {
         Ok(polished) => {
             tracing::info!(

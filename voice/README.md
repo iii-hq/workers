@@ -833,13 +833,17 @@ for my names** on (`stt.listen_for_names`), Voice sends the names it may hear:
 - the phrases of your skills, from `directory::skills::list`, once iii-directory
   answers them.
 
-Project names and skill phrases stay on this machine by default. Voice checks
-the provider for each request against a fresh list from the router. If the
-provider is unknown or the list fails or takes 100 ms, Voice skips those hints
-and sends the recording anyway. **Allow names to leave this machine**
-(`stt.names_may_leave`) lets remote speech services receive project names and
-skill phrases, and remote clean-up models receive project names. Dictionary
-words can go to either service even with this switch off. These settings
+By default, project names and skill phrases go only to a provider that is known
+to recognise speech in its own process on this machine: one with the id `sherpa`,
+which isn't part of this repository. The router has to call it local as well, asked again for each request. Its word alone is not
+enough: it calls every provider with an address on this machine local, also one
+that passes what it gets on to a service. For any other provider, and when the
+list fails or takes 100 ms, Voice leaves those hints out and sends the recording
+anyway. No chat model is known that way, so the clean-up gets no project names.
+
+**Allow names to leave this machine** (`stt.names_may_leave`) sends project names
+and skill phrases to whoever listens, and project names to the clean-up's model.
+Dictionary words go to both even with this switch off. These settings
 control hints only. They don't remove what you say from the sound or transcript.
 
 **Leave out projects in these folders** (`stt.names_leave_out`) takes absolute
@@ -855,9 +859,10 @@ recording and sentence, and with the live words, to `router::transcribe` and
 `router::transcribe_live`. Of the providers here, ElevenLabs and Sarvam's
 `saaras:v4` listen for them. A recogniser that only reads a text as context, as
 Whisper does, never gets project names or phrases: it may write a name that
-nobody said. With a local model or Whisper they help in the clean-up. Its model
-sees the projects and the dictionary's words (up to 40 with the caller's `hints`),
-never the phrases, and may put one only where a misheard word was.
+nobody said. With a bundled model or Whisper only the clean-up can use them. Its
+model sees the dictionary's words and, if names may leave, the projects (up to 40
+with the caller's `hints`), never the phrases, and may put one only where a
+misheard word was.
 
 Listening for names is off by default. ElevenLabs charges 20 % more for a
 recording with terms. Voice reads projects and skills in the background once
@@ -1197,8 +1202,8 @@ What it sends is below, and what the engine's traces keep of it is in
   can change what a voice call sends to the agent.
 - **Names of your projects and phrases of your skills** go to the service that
   listens, and the names to the model of the clean-up too, only with
-  `stt.listen_for_names` on. Both stay local unless you enable
-  [`stt.names_may_leave`](#names-to-listen-for).
+  `stt.listen_for_names` on. Without [`stt.names_may_leave`](#names-to-listen-for)
+  only `sherpa` on this machine gets them, and the clean-up none.
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
   `stt.cleanup.model`, through llm-router, with the names and dictionary words
@@ -1249,8 +1254,8 @@ endpointing change reloads the recognizer on next use.
 | `stt.backend` | `local` | `local` (bundled recognizer), `whisper_cpp` (embedded Whisper), `openai` (any `/v1/audio/transcriptions` server), `router` (any speech provider registered with llm-router), or `off`. |
 | `stt.live_words` | `true` | Words as they are said, whoever writes the final text, when the streaming model is installed. |
 | `stt.live_words_from` | empty | Who shows them: empty for the streaming model, `service:<provider>` for [the service that listens](#live-words), which charges for the sound it hears. |
-| `stt.listen_for_names` | `false` | [Listen for names](#names-to-listen-for) locally. Dictionary words may also go to remote speech and clean-up services. |
-| `stt.names_may_leave` | `false` | Allow remote speech services to receive project names and skill phrases, and remote clean-up models to receive project names. |
+| `stt.listen_for_names` | `false` | [Listen for names](#names-to-listen-for) with `sherpa` on this machine. Dictionary words go to any service that listens for words and to the clean-up's model. |
+| `stt.names_may_leave` | `false` | Send project names and skill phrases to whoever listens, and project names to the clean-up's model. |
 | `stt.names_leave_out` | `[]` | Leave out a project name everywhere if any of its folders is in or under a listed absolute folder. |
 | `stt.chosen`, `tts.chosen` | `false` | Somebody chose this engine. Until then a new engine with no model of its own has [nobody chosen](#who-listens-and-who-reads-aloud). |
 | `stt.model` | `zipformer-en-20m` | Streaming model for live words and sentence boundaries: `zipformer-en-20m` (44 MB, fastest) or `zipformer-en-large` (73 MB, fewer misheard words in the preview). |

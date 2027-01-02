@@ -321,9 +321,9 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         stt,
         name_hints: cfg.stt.listen_for_names.then(|| {
             let mut note = String::from(if cfg.stt.names_may_leave {
-                "Remote speech services may receive project names and skill phrases. Remote clean-up models may receive project names. Both may receive dictionary words."
+                "Whoever listens may receive project names and skill phrases, and the clean-up model project names. Both may receive dictionary words."
             } else {
-                "Project names and skill phrases stay on this machine. Dictionary words may go to remote speech and clean-up services."
+                "Project names and skill phrases go only to sherpa-onnx on this machine. Dictionary words may go to any speech service and to the clean-up model."
             });
             if !cfg.stt.names_leave_out.is_empty() {
                 note.push_str(" Voice leaves out projects in excluded folders everywhere.");

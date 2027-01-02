@@ -452,7 +452,7 @@ export function createVoiceConfigForm(host: Host) {
             ) : null}
             <SettingsField
               label="Listen for my names"
-              description="Local speech services get project names and skill phrases. Local clean-up models get project names. Dictionary words can go to either service even when remote. ElevenLabs charges 20% more for recordings with terms."
+              description="Project names and skill phrases go only to sherpa-onnx on this machine. Dictionary words go to any service that listens for words and to the clean-up model. ElevenLabs charges 20% more for recordings with terms."
               controlSize="compact"
               renderControl={(c) => (
                 <Switch
@@ -465,7 +465,7 @@ export function createVoiceConfigForm(host: Host) {
             />
             <SettingsField
               label="Allow names to leave this machine"
-              description="Allow remote speech services to receive project names and skill phrases, and remote clean-up models to receive project names."
+              description="Sends project names and skill phrases to whoever listens, and project names to the clean-up model."
               controlSize="compact"
               renderControl={(c) => (
                 <Switch

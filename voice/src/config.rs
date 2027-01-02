@@ -202,14 +202,16 @@ pub struct SttConfig {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub live_words_from: String,
 
-    /// Listen for project names and skill phrases on this machine. The clean-up
-    /// model gets project names only. Dictionary words can go to either service
-    /// even when remote. ElevenLabs charges 20% more for recordings with terms.
+    /// Listen for project names, skill phrases and dictionary words. Names and
+    /// phrases stay with sherpa on this machine unless `names_may_leave` is on.
+    /// Dictionary words go to any service that listens for words and to the
+    /// clean-up model. ElevenLabs charges 20% more for recordings with terms.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub listen_for_names: bool,
 
-    /// Allow remote speech services to receive project names and skill phrases,
-    /// and remote clean-up models to receive project names.
+    /// Send project names and skill phrases to whoever listens, and project
+    /// names to the clean-up model. Without it they go only to a provider that is
+    /// known to recognise speech on this machine: sherpa.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub names_may_leave: bool,
 

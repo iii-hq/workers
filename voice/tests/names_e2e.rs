@@ -116,7 +116,7 @@ struct Speech {
 }
 
 impl Speech {
-    async fn register(iii: &IIIClient, id: &'static str, locality: &str) -> Self {
+    async fn register(iii: &IIIClient, id: &'static str, place: Value) -> Self {
         let function = format!("provider::{id}::transcribe");
         let (sent, requests) = mpsc::unbounded_channel();
         iii.register_function(
@@ -128,16 +128,15 @@ impl Speech {
             }),
         );
         ready(iii, &function).await;
-        let declared = call(
-            iii,
-            "router::provider::register",
-            json!({
-                "id":id, "locality":locality, "credential_optional":true,
-                "models":[{"id":"drizzle","provider":id,"context_window":0,"max_output_tokens":0,
-                    "speech":{"modality":"stt","languages":["en"],"streaming":false}}]
-            }),
-        )
-        .await;
+        let mut declaration = json!({
+            "id":id, "credential_optional":true,
+            "models":[{"id":"drizzle","provider":id,"context_window":0,"max_output_tokens":0,
+                "speech":{"modality":"stt","languages":["en"],"streaming":false}}]
+        });
+        for (key, value) in place.as_object().unwrap() {
+            declaration[key] = value.clone();
+        }
+        let declared = call(iii, "router::provider::register", declaration).await;
         assert_eq!(declared["ok"], true, "{declared}");
         let wav = voice::audio::encode_wav(&[0.0; 1600], 16000).unwrap();
         Self {
@@ -216,7 +215,7 @@ async fn skill_phrases_reach_the_speech_provider() {
         OsStr::new(env!("CARGO_BIN_EXE_voice")),
         &engine,
         "voice",
-        voice_config(false, "skyear"),
+        voice_config(false, "sherpa"),
     );
     let iii = register_worker(&engine.url, test_init_options());
     iii.register_function(
@@ -242,10 +241,17 @@ async fn skill_phrases_reach_the_speech_provider() {
     ] {
         ready(&iii, id).await;
     }
-    let mut speech = Speech::register(&iii, "skyear", "local").await;
-    let mut remote = Speech::register(&iii, "rainwire", "remote").await;
+    let mut speech = Speech::register(&iii, "sherpa", json!({"locality":"local"})).await;
+    let mut remote = Speech::register(&iii, "rainwire", json!({"locality":"remote"})).await;
+    // It has an address on this machine and passes what it gets on to a service.
+    let address = json!({"defaults":{"api_url":"http://127.0.0.1:9/v1"}});
+    let mut relay = Speech::register(&iii, "relay", address).await;
     let providers = call(&iii, "router::provider::list", json!({})).await;
-    for (id, place) in [(speech.id, "local"), (remote.id, "remote")] {
+    for (id, place) in [
+        (speech.id, "local"),
+        (remote.id, "remote"),
+        (relay.id, "local"),
+    ] {
         assert!(
             providers["providers"]
                 .as_array()
@@ -267,13 +273,13 @@ async fn skill_phrases_reach_the_speech_provider() {
     call(
         &iii,
         "configuration::set",
-        json!({"id":"voice","value":voice_config(true, "skyear")}),
+        json!({"id":"voice","value":voice_config(true, "sherpa")}),
     )
     .await;
     speech.expect_terms(&iii, FIRST, None).await;
 
     // Change the actual destination while both name lists are warm.
-    for provider in [remote.id, speech.id] {
+    for provider in [remote.id, relay.id, speech.id] {
         call(
             &iii,
             "configuration::set",
@@ -283,6 +289,8 @@ async fn skill_phrases_reach_the_speech_provider() {
         call(&iii, "voice::on-config-change", json!({})).await;
         if provider == remote.id {
             assert!(remote.dictate(&iii).await.get("terms").is_none());
+        } else if provider == relay.id {
+            assert!(relay.dictate(&iii).await.get("terms").is_none());
         } else {
             speech.expect_terms(&iii, FIRST, None).await;
         }
@@ -319,7 +327,7 @@ async fn skill_phrases_reach_the_speech_provider() {
     call(
         &iii,
         "configuration::set",
-        json!({"id":"voice","value":voice_config(false, "skyear")}),
+        json!({"id":"voice","value":voice_config(false, "sherpa")}),
     )
     .await;
     call(&iii, "voice::on-config-change", json!({})).await;

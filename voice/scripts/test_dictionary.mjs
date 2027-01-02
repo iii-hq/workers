@@ -180,7 +180,7 @@ dictionary: {worker: words}
       provider: "test", model: "echo", audio_base64: Buffer.from(text).toString("base64"),
     }));
     let locality = "local";
-    serve(worker, "router::provider::list", () => ({ providers: [{ id: "test", locality }] }));
+    serve(worker, "router::provider::list", () => ({ providers: [{ id: "sherpa", locality }] }));
     let namesAsked = 0;
     serve(worker, "harness::projects::list", ({ version }) => {
       namesAsked++;
@@ -203,7 +203,7 @@ dictionary: {worker: words}
       models.push(model ?? null);
       prompts.push(prompt ?? null);
       return {
-        provider: "test", model: "listener", text: "triple i",
+        provider: "sherpa", model: "listener", text: "triple i",
         segments: [
           { text: "triple", start_secs: 0, end_secs: 0.5 },
           { text: "i", start_secs: 0.5, end_secs: 1 },
@@ -259,7 +259,7 @@ dictionary: {worker: words}
       const { pcm, wav } = tone();
       const old = await dictate(caller, events, pcm, "triple i", async () => {
         const { value } = await call(caller, "configuration::get", { id: "voice", raw: true });
-        value.stt.router = { model: "test::next" };
+        value.stt.router = { model: "sherpa::next" };
         reloaded = true;
         await call(caller, "configuration::set", { id: "voice", value });
         await until("replacement vocabulary", async () => {
@@ -277,10 +277,10 @@ dictionary: {worker: words}
       }), /not_agreed/);
       assert.equal(prompts.length, before);
       const next = await call(caller, "voice::transcribe", {
-        ...recording, agreed: ["test"],
+        ...recording, agreed: ["sherpa"],
       });
-      assert.equal(providers.at(-1), "test");
-      assert.equal(models.at(-1), "test::next");
+      assert.equal(providers.at(-1), "sherpa");
+      assert.equal(models.at(-1), "sherpa::next");
       assert.ok(prompts.at(-1).split(", ").includes("future"));
       assert.equal(next.text, "iii");
 
@@ -292,13 +292,13 @@ dictionary: {worker: words}
         value.stt.listen_for_names = on;
         await call(caller, "configuration::set", { id: "voice", value });
         await until("names " + (on ? "sent" : "kept"), async () => {
-          await call(caller, "voice::transcribe", { ...recording, agreed: ["test"] });
+          await call(caller, "voice::transcribe", { ...recording, agreed: ["sherpa"] });
           return JSON.stringify(terms.at(-1)) === JSON.stringify(expected);
         });
         if (on) {
           const prompt = prompts.at(-1);
           locality = "remote";
-          await call(caller, "voice::transcribe", { ...recording, agreed: ["test"] });
+          await call(caller, "voice::transcribe", { ...recording, agreed: ["sherpa"] });
           assert.deepEqual(terms.at(-1), ["iii", "future"]);
           assert.equal(prompts.at(-1), prompt);
         }

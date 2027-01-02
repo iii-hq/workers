@@ -13,9 +13,10 @@
   and take `dictionary` out of any seed file.** Older versions do not start while
   the key is in the saved settings, also when the dictionary worker is gone, and
   ignore the whole of a seed file that has it.
-- **Listen for my names** (`stt.listen_for_names`) gives local speech services
-  project names and skill phrases, and local clean-up models project names.
-  Turn on `stt.names_may_leave` to share those hints with remote services too.
+- **Listen for my names** (`stt.listen_for_names`) gives `sherpa`, which
+  recognises speech on this machine, your project names and skill phrases.
+  Turn on `stt.names_may_leave` to send them to other speech services too, and
+  the project names to the clean-up's model.
   Use `stt.names_leave_out` to exclude projects by folder everywhere.
   Both switches default to off. Dictionary words can still go to remote services.
   ElevenLabs charges 20 % more for recordings with terms.

@@ -781,10 +781,6 @@ pub async fn providers(iii: &IIIClient) -> Option<Vec<RouterProvider>> {
     let reply = invoke(iii, PROVIDERS, json!({}), LOOK_TIMEOUT_MS)
         .await
         .ok()?;
-    providers_in(reply)
-}
-
-pub(crate) fn providers_in(reply: Value) -> Option<Vec<RouterProvider>> {
     serde_json::from_value::<WireProviders>(reply)
         .ok()
         .map(|wire| wire.providers)
