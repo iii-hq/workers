@@ -4,5 +4,6 @@
 
 pub mod dashboard;
 pub mod identity;
+pub mod open;
 pub mod settings;
 pub mod widgets;

@@ -248,7 +248,7 @@ async fn wait_for_external_turn(
     services: &crate::services::RunServices,
     active: &mut ActiveTurn,
 ) -> Result<bool, RunError> {
-    let completion = runner.r#await(services, active);
+    let completion = runner.r#await(None, services, active);
     let shutdown = shutdown_signal();
     let process_exit = stack.wait_for_early_exit();
     tokio::pin!(completion, shutdown, process_exit);

@@ -208,6 +208,8 @@ export interface ComposerSendHost {
    *  block that `holdSubmit` does not wait for, or because the composer went
    *  away. Say so: nothing went out. */
   onHeldDropped?: (why: HeldDropReason) => void
+  /** The person sent, and `holdSubmit` holds it: `submit` comes later. */
+  onHeld?: () => void
   /**
    * Where inserts that send themselves wait beside a draft. The host's, so
    * replacing the composer does not lose them.

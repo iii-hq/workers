@@ -205,6 +205,7 @@ export function useDraftState(
             own: true,
             behind: now.heldSends.current.length,
           })
+          now.onHeld?.()
         }
         return
       }
