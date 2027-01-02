@@ -11,4 +11,4 @@ scripts:
 dependencies:
   configuration: latest
   # Runs cloudflared.
-  shell: latest
+  programs: latest

@@ -19,11 +19,9 @@ fn stop() {
 }
 resource Over = memory<Bool>() aside
 fn tick() {
-  let looked = uptime()
   while Over.get("") == None {
     sleep(50)
     round()
-    if uptime() - looked > 30000 { looked = uptime(); watch_programs() with { wait: false } }
   }
 }
 fn round() {

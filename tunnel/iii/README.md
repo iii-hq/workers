@@ -6,6 +6,7 @@ is there**: the Rust worker in the folder above stays the one that is released. 
 ```bash
 iiic build .
 iiic test .
+python3 tests/beside.py   # the same questions to the Rust worker and this one, with a fake cloudflared; see the file
 ```
 
 What is there: the leases on the disk, the check of each target, the life of a tunnel (starting, ready, reconnecting, failed,
@@ -21,8 +22,8 @@ What is NOT there yet:
 
 What differs:
 
-- cloudflared runs in the `shell` worker, in calls that nobody can observe, and with `PATH` and `HOME` only. Why one could not
-  start is told less exactly than in Rust. It has not run with a real cloudflared yet.
+- cloudflared is run by the `programs` worker, with `PATH` and `HOME` only. Why one could not start is told less exactly
+  than in Rust. It has not run with a real cloudflared yet.
 - It may only write to `data/tunnel`, or to the folder in `TUNNEL_STATE_DIR` when it is added. `state_path` has to be a file
   right in it, or the worker does not start.
 - A change of the configuration takes a restart. `tunnel::on-config-change` is the function that the language makes.
