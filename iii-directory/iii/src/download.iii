@@ -1,7 +1,6 @@
 // Skills from outside: a worker's bundle from the registry, or one folder of a repository.
 
 /// Where `git` puts what is copied from. Each download has a folder of its own in it, and removes it.
-resource Clones = folder("data/iii-directory/clones")
 
 type SkippedAgent = {
   id: String,
@@ -262,7 +261,7 @@ fn repo_problem(url: String): String? {
 fn from_repository(repo: String, skill: String, branch: String): Written throws DirectoryError {
   no_problem(skill_name_problem(skill))
   no_problem(repo_problem(repo))
-  const own = Clones.at(uuid())
+  const own = Own.at("clones").at(uuid())
   using _clone = own then own.remove() ?> { Ok(_) => {}, Err(e) => log.warn("a clone was not removed", { path: own.path, error: e.message }) }
   clone(repo, branch, own)
   const from = own.at("skills").at(skill)

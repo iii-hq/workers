@@ -22,8 +22,12 @@ into the program.
   `shell` has to run on the same machine, with a jail that lets it write there, and its own limit of time counts too.
 - Another folder in the settings counts after a restart. The other settings count with the next call, also when they came in the
   same change, which the original refuses as a whole.
-- A relative folder is taken from where the worker runs, and not from `III_COMPOSE_DIR`. `kits.lock` is looked for in
-  `III_COMPOSE_DIR`, and not beside the file that `III_COMPOSE_FILE` names.
+- It starts sealed. So it does not work in the project folder itself: `kits.lock` is in the folder `kits`, and is committed there.
+  Plans, the last update check, clones and merges are in `data/iii-directory`, which is not committed.
+- What an older build left beside the compose file (`kits.lock` and `.iii/directory`) is moved there at the start, by `shell`.
+  Without `shell`, move `kits.lock` into `kits` by hand: until then its kits count as not installed.
+- Which workers the project has, `compose::status` says. While Compose does not answer, a plan takes them as not there, and it
+  can not be applied.
 - The registry is the one that `registry_url` names when the worker starts. Another one needs a restart. A redirect is not followed.
 - `.iii-skill-complete` has the same fields, on one line.
 - Functions that take nothing refuse fields that they do not know.

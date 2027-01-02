@@ -6,7 +6,7 @@ license: Apache-2.0
 tags: [key-value, kv, state, distributed, cache]
 description: Distributed key-value state. Registers the `state::*` functions and `state::on-changed`, a private function observers watch for every committed change.
 scripts:
-  build: iiic build .
+  build: ./build.sh
   start: ./build/state
 dependencies:
   configuration: "latest"

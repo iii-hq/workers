@@ -4,11 +4,13 @@
 `judge-clef::models::list` answer `provider_unavailable` with the reason, and nothing is ever made up. What is missing stands in
 `src/llama.iii`, in `load_models` and `forward`, and in `gaps/judge-clef.md`.
 
-What is there, with tests: the settings, the page, the functions with their checks, limits, deadlines and cancelling, the life of
-the model (one load for all, released after 10 idle minutes, tried again after 30 s, kept while the hub selects this judge),
-the prompts, and the way from scores to answers.
+What is there, with tests: the settings, the page, the prompts, and what the model thinks of each option, by name. All that is the
+same for every judge is in `judge-base`, which this one calls: checks, limits, deadlines, cancelling, when the model is loaded and
+released, and the way from scores to answers.
 
 ## What differs
+- `judge-clef::on-judge-config-change` is not there: `judge-base` follows the settings of the hub for all judges. `load`, `run` and
+  `release` are new, for `judge-base`.
 - `threads` is 8 unless it is set. The original takes the number of cores when that is lower.
 - `III_CLEF_CHECKPOINT_DIR` only from the environment, not as flags. They are not read yet.
 - The warning about a state that was cut is not there yet; `encoded` knows how much was.

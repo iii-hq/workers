@@ -62,7 +62,10 @@ const PLAN_LIVES = 86400000
 
 /// The project as a plan finds it.
 type Here = { lock: KitsLock, marks: Mark[], declared: Map<String, Declared>, compose: Bool }
-fn project_now(lock: KitsLock): Here = { lock, marks: all_marks(), declared: declared_workers(), compose: compose_status() ?> { Ok(_) => true, Err(_) => false } }
+fn project_now(lock: KitsLock): Here {
+  const asked = ask_compose()
+  return { lock, marks: all_marks(), declared: declared_workers(), compose: asked == Answered || asked == Busy && Installed.get("") != None }
+}
 fn to_second(ms: Int): String = ms.iso().replace_match(r"\.[0-9]+Z$", m => "Z")
 fn no_contents(): PlanContents = { blobs: map(), ours: map(), merged: map() }
 fn plan_file(kit: String, path: String, source: String, change: Change): PlanFile = {

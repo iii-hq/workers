@@ -23,7 +23,7 @@ fn lock_from(text: String): KitsLock throws DirectoryError {
 }
 /// For readers, which a broken file must not stop.
 fn kits_lock(): KitsLock {
-  const f = Project.at("kits.lock")
+  const f = Kits.at("kits.lock")
   const text = f.read_text() ?> { Ok(t) => t, Err(NoFile { path: _ }) => "", Err(e) => { log.warn("kits.lock unreadable; treating as empty", { error: e.message }); "" } }
   return lock_from(text) ?> { Ok(l) => l, Err(Refused { why }) => { log.warn("kits.lock unreadable; treating as empty", { error: "${f.path}: ${why}" }); NO_KITS } }
 }

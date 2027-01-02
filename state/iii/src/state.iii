@@ -19,6 +19,7 @@ enum StateError {
   LookupFailed "CALLER_LOOKUP_ERROR" { why: String } says "${why}"
   Forbidden "FORBIDDEN" { worker: String, prefix: String } says "worker `${worker}` may only claim namespace `${worker}`, not `${prefix}`"
   ScopeConflict "SCOPE_CONFLICT" { scope: String, owner: String } says "scope `${scope}` is already claimed by namespace `${owner}`"
+  NotKept "FLUSH_ERROR" { why: String } says "the change could not be written to the disk, so nothing changed: ${why}"
   NotSaved "FLUSH_ERROR" says "private state could not be persisted"
   WatchersFailed "WATCHERS_ERROR" { why: String } says "${why}"
 }
@@ -94,10 +95,10 @@ fn tell(event_type: Change, scope: String, key: String, old_value: Json, new_val
   const writer = caller().map(c => Writer { function_id: c.function_id, worker_name: c.worker_name })
   on_changed(type: "state", event_type, scope, key, old_value, new_value, writer, order)
 }
-fn write(scope: String, key: String, old: Json?, value: Json) {
-  State.set(scope, key, value)
+fn write(scope: String, key: String, old: Json?, value: Json) throws StateError {
   const order = next()
-  mark(scope)
+  keep(order, scope, key, Some(value))
+  State.set(scope, key, value)
   tell(if old == None { Created } else { Updated }, scope, key, old.or(null), value, order)
 }
 
@@ -139,11 +140,12 @@ export fn delete(
 ): Json? metadata { title: "Delete a key and its value" } execution { idempotent, commutative } {
   open_scope(scope)
   const old = State.get(scope, key)
+  const order = next()
   if old != None {
+    keep(order, scope, key, None)
     State.delete(scope, key)
-    mark(scope)
   }
-  tell(Deleted, scope, key, old.or(null), null, next())
+  tell(Deleted, scope, key, old.or(null), null, order)
   return old
 }
 

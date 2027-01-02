@@ -21,7 +21,7 @@ fn serve_local(h: LocalHttp?): Unit throws BackendError {
 }
 fn listen_here(): Listener? throws BackendError = Door.listen() ?> {
   Ok(l) => { log.info("native local storage HTTP server listening", { address: l.address() }); Some(l) }
-  Err(Unreachable { address: _, why }) if Door.at.starts_with("127.0.0.1") && why.lower().contains("assign") => { log.warn("no loopback interface: local signed URLs are off; bind 0.0.0.0 to have them", { bind_address: Door.at }); None }
+  Err(Unreachable { address: _, why }) if Door.at.starts_with("127.0.0.1") && (why.lower().contains("assign") || why.contains("Permission denied")) => { log.warn("no loopback interface for this worker, as in a sealed run: local signed URLs are off; bind 0.0.0.0 to have them", { bind_address: Door.at }); None }
   Err(e) => throw disk_fault("bind local HTTP server at ${Door.at}: ${e.message}")
 }
 fn close_door() {

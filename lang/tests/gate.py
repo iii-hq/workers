@@ -17,6 +17,7 @@ What is special to a worker is in `<worker>/iii/tests/gate.py`:
         m.seal("state")                                        # strict, open: the system holds these too, and not only the worker
         port = m.service(Handler)                              # a server it may reach, at m.host
         m.stand_in("tmux", {"tmux::list": []})                 # a worker that always gives these answers, for one that is not here
+        m.stand_in("reader", {}, {"queue::on-message": {"topic": "a"}})   # it observes these, with their args; `reader::heard` gives what it was told
         m.ask("state::get", {"scope": "a", "key": "b"}, lambda r: r == 1)
         m.ready = lambda: m.call("..") == ..                   # when the load can begin; not `True` is the reason why not
         m.attacks = "attack.mjs"                               # beside gate.py, more of them: see gate/attack.mjs
@@ -105,11 +106,11 @@ class Mesh:
         if config: s["config_override"] = config
         for k, v in more.items(): s[{"env": "environment"}.get(k, k)] = v
     def seal(self, *workers): self.sealed |= set(workers)
-    def stand_in(self, name, answers): self.without(name); self.stands[name] = answers
-    def service(self, handler):
-        """Serves HTTP at `m.host`, and gives the port."""
+    def stand_in(self, name, answers, observes={}): self.without(name); self.stands[name] = answers, observes
+    def service(self, handler, host=None):
+        """Serves HTTP at `m.host`, and gives the port. `host`: for a worker that asks this machine only by 127.0.0.1, which a seal closes."""
         class Server(http.server.ThreadingHTTPServer): daemon_threads = True; request_queue_size = 256; handle_error = lambda *_: None
-        s = Server((self.host, 0), handler); threading.Thread(target=s.serve_forever, daemon=True).start(); self.outside.append(s.server_address[1]); return s.server_address[1]
+        s = Server((host or self.host, 0), handler); threading.Thread(target=s.serve_forever, daemon=True).start(); self.outside.append(s.server_address[1]); return s.server_address[1]
     def run(self, command, **more):
         """A program beside the mesh, which ends with it."""
         p = subprocess.Popen(command, env=env | more, start_new_session=True, stdout=open(f"{self.root}/beside.log", "a"), stderr=subprocess.STDOUT); self.programs.append(p); return p
@@ -129,7 +130,7 @@ class Mesh:
         kinds = self.workers | {self.worker: own}; all_ = {w: self.entry(w, k) for w, k in kinds.items() if k}
         node = lambda name, file, **more: {"worker": f"path://./{name}", "scripts": {"run": f"node {file}"}, **more}
         all_["load"] = node("load", "load.mjs")
-        for n, answers in self.stands.items(): all_[n] = node(n, "stand.mjs", environment={"NAME": n, "SERVES": json.dumps(answers)})
+        for n, (answers, observes) in self.stands.items(): all_[n] = node(n, "stand.mjs", environment={"NAME": n, "SERVES": json.dumps(answers), "OBSERVES": json.dumps(observes)})
         if self.held: all_["mole"] = node("mole", "attack.mjs", environment={"NAME": "mole", **self.who()}, fx=LIMIT)
         open(self.root + "/worker-compose.yaml", "w").write(json.dumps({"engine": {"url": self.url, **({"policy": self.policy} if self.held else {})}, "containers": all_}, indent=1)); return len(all_)
     def who(self): return {"WORKER": self.worker, "FUNCTIONS": json.dumps(self.functions)} | ({"OWN": "./own.mjs"} if self.attacks else {})
@@ -170,6 +171,9 @@ class Mesh:
                 if self.up.poll() is not None: break
             else: raise AssertionError("the mesh does not start: " + open(self.log).read()[-4000:])
             assert self.up.poll() is None, open(self.log).read()[-4000:]
+            for _ in range(100): # Compose waits for a worker, and not for what it serves
+                if isinstance(self.call("engine::functions::info", function_id="load::halt"), dict): break
+                time.sleep(.1)
             why = self.settled(); assert why is True, f"not ready: {why}\n{self.logs()}"; self.before(); return self
         except BaseException: self.__exit__(1); raise
     def rust(self): return not self.held and os.path.exists(f"{rust_bin}/{self.worker}")
@@ -266,7 +270,9 @@ def held(worker, policy):
         put(b"#!/bin/sh\ntouch " + m.root.encode() + b"/evil\n"); r = m.change("again"); check(f"{who} another program is refused", not os.path.exists(m.root + "/evil") and "FX_SEAL" in r, r); put(was)
         i = mine + "/interface.json"; text = open(i).read(); more = json.loads(text); more["places"] = more.get("places", []) + [{"name": worker + ":Evil", "place": {"folder": "."}, "access": "all"}]
         open(i, "w").write(json.dumps(more, indent=2)); r = m.change("again"); check(f"{who} another interface is refused", "FX_SEAL" in r, r); open(i, "w").write(text)
-        r = m.change("again"); why = m.settled(); one = m.one(); check(f"{who} its own comes back, and answers", one is True and status().get("boundary") == "process", (r, why, one, status(), m.logs()))
+        r = m.change("again"); why = m.settled(); end = time.time() + 5
+        while (one := m.one()) is not True and "function_not_found" in str(one) and time.time() < end: time.sleep(.1) # ready is when it has registered, just before its functions
+        check(f"{who} its own comes back, and answers", one is True and status().get("boundary") == "process", (r, why, one, status(), m.logs()))
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1].startswith("-") or not (iii and iiic): sys.exit(__doc__ if len(sys.argv) < 2 or iii and iiic else "set III and IIIC")
     worker, parts = sys.argv[1], sys.argv[2:] or ["live", "strict", "open"]

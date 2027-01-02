@@ -12,6 +12,9 @@ iiic test .     # its own tests
 
 - A router that starts while an older one is still connected did not reach every observer with `router::on-ready` in a trial. Whether the
   Rust worker does there was not tried.
+- A provider belongs to the worker that registered it, by the name that the engine gives for who calls. A worker that asks for
+  another one, as `provider-base` does, says for whom with `for_worker`. Such a provider needs no registration token, and none
+  is kept. One that brings its token goes on as before, and `by_name` in the answer of `router::provider::register` tells them apart.
 - `router::read_pipe` is new and internal. The router reads what a provider writes through it. Only who knows the key of the
   pipe, which is random and lives as long as one answer, can write there.
 - When the caller of `router::chat` goes away, the provider hears it one frame later.

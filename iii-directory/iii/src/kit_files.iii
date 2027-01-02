@@ -104,7 +104,7 @@ fn served(kit: String, files: KitFile[]): Map<String, Served> {
 
 /// The lock for a change: one that can not be read stops the call, or what it says would be lost.
 fn lock_to_change(): KitsLock throws DirectoryError {
-  const f = Project.at("kits.lock")
+  const f = Kits.at("kits.lock")
   const text = f.read_text() ?> { Ok(t) => t, Err(NoFile { path: _ }) => { return NO_KITS }, Err(e) => throw refused("read ${f.path}: ${e.message}") }
   return lock_from(text) ?> { Ok(l) => l, Err(Refused { why }) => throw refused("${f.path}: ${why}") }
 }
@@ -134,7 +134,7 @@ fn lock_text(lock: KitsLock): String {
 }
 /// A lock that says nothing is no file.
 fn write_lock(lock: KitsLock) throws DirectoryError {
-  const f = Project.at("kits.lock")
+  const f = Kits.at("kits.lock")
   if kits_of(lock).is_empty() && lock.removed.or([]).is_empty() {
     f.remove() ?> { Ok(_) => {}, Err(e) => throw refused("remove ${f.path}: ${e.message}") }
     return
@@ -145,19 +145,16 @@ fn write_lock(lock: KitsLock) throws DirectoryError {
 // ── the workers that Compose has
 
 type Declared = { container: String, selector: String?, resolved: String?, path: Bool }
-fn compose_file(): File = Project.at(env("III_COMPOSE_FILE").filter(f => f != "").map(f => File { path: f }.name()).or("worker-compose.yaml"))
-fn yaml_at(f: File): Json? = f.read_text() ?> { Ok(t) => yaml_in(t) ?> { Ok(v) => Some(v), Err(_) => None }, Err(_) => None }
-/// By the name of the package. A worker that lies in the project has its container's name.
-fn declared_workers(): Map<String, Declared> {
+/// By the name of the package, as Compose last said. A worker that lies in the project has its container's name.
+fn declared_workers(): Map<String, Declared> = Installed.get("").map(a => a.declared).or(map())
+fn declared_in(status: Json): Map<String, Declared> {
   let all: Map<String, Declared> = map()
-  const file = compose_file()
-  const locked = yaml_at(file.folder().at("${stem(file)}.lock")).then(l => l.get("containers"))
-  const containers = yaml_at(file).then(c => c.get("containers")) ?> { Some(Object(c)) => c, _ => { return all } }
-  for c in containers.entries() {
-    const selector = c.value.get("version").then(v => v ?> { Text(t) => Some(t), Int(n) => Some("${n}"), Float(n) => Some("${n}"), _ => None })
-    const package = package_in(c.value.text_at("worker").or(c.key), c.key)
-    const from_lock = locked.then(l => l.get(c.key)).then(e => e.get("resolved")).then(r => r.text_at("version"))
-    all.set(package.name, { container: c.key, selector, resolved: from_lock ?> { Some(v) => Some(v), None => selector.filter(s => version_of(s) != None) }, path: package.path })
+  const containers = status.get("containers") ?> { Some(List(l)) => l, _ => [] }
+  for c in containers {
+    const container = c.text_at("container") ?> { Some(name) => name, None => { continue } }
+    // An older Compose does not say what runs in it.
+    const package = package_in(c.text_at("worker").or(container), container)
+    all.set(package.name, { container, selector: c.text_at("requested").filter(r => r != "*"), resolved: c.text_at("version").filter(v => v != "local"), path: package.path || c.text_at("version") == Some("local") })
   }
   return all
 }
@@ -176,12 +173,11 @@ fn satisfied(range: String, version: String): Bool? {
 
 enum MergeIs { Clean "clean", Conflicts "conflicts" }
 type Merged = { status: MergeIs, content: String, conflicts: Int }
-resource Merges = folder("data/iii-directory/merges")
 /// What the kit changed put into what was changed here. None when `git` could not do it.
 fn merged(base: String, ours: String, theirs: String): Merged? {
   if ours == theirs || theirs == base { return Some({ status: Clean, content: ours, conflicts: 0 }) }
   if ours == base { return Some({ status: Clean, content: theirs, conflicts: 0 }) }
-  const own = Merges.at(uuid())
+  const own = Own.at("merges").at(uuid())
   using _files = own then own.remove() ?> { Ok(_) => {}, Err(e) => log.warn("the files of a merge were not removed", { path: own.path, error: e.message }) }
   own.make_folder() ?> { Ok(_) => {}, Err(_) => { return None } }
   for f in [{ name: "ours", text: ours }, { name: "base", text: base }, { name: "theirs", text: theirs }] { own.at(f.name).write_text(f.text) ?> { Ok(_) => {}, Err(_) => { return None } } }
@@ -218,9 +214,11 @@ test "a lock that is written is read again" {
   expect yaml_word("1.3") == "'1.3'" && yaml_word("^1.3") == "^1.3" && yaml_word("2026-10-08T14:02:11Z") == "2026-10-08T14:02:11Z" && yaml_word("no") == "'no'"
 }
 test "the workers of Compose" {
-  compose_file().write_text("containers:\n  kanban:\n    version: ^1.4\n  mine:\n    worker: path://./mine\n  db:\n    worker: package://iii/database@1.0.0\n    version: 1.0.0\n")
-  Project.at("worker-compose.lock").write_text("containers:\n  kanban:\n    resolved:\n      version: 1.4.2\n")
-  const all = declared_workers()
+  const all = declared_in({ containers: [
+    { container: "kanban", worker: "package://api.workers.iii.dev/kanban", requested: "^1.4", version: "1.4.2" },
+    { container: "mine", worker: "path://./mine", version: "local" },
+    { container: "db", worker: "package://iii/database", requested: "1.0.0", version: "1.0.0" },
+  ] })
   expect all.get("kanban").then(d => d.resolved) == Some("1.4.2") && all.get("mine").map(d => d.path) == Some(true) && all.get("database").then(d => d.resolved) == Some("1.0.0")
   expect satisfied("^1.4", "1.5.0-rc.1") == Some(true) && satisfied("^1.4", "2.0.0") == Some(false) && satisfied("^1.4", "local") == None
 }

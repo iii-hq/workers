@@ -48,7 +48,7 @@ fn stats_of(t: Tally, id: String, began: Int, good: Bool): Stats {
 /// Answers evaluations with the service of a judge, or none of them. `parts`: each evaluation with what the judge makes of it.
 export fn evaluate(service: Service, call: Call, model: String, parts: Part[]): EvaluateReply execution { unobservable } {
   const began = uptime()
-  const c = begin(service, call) ?> { Ok(c) => c, Err(Stopped { failure }) => { return refused(failure, no_stats()) } }
+  const c = begin(service.judge, service.limits.timeout, call) ?> { Ok(c) => c, Err(Stopped { failure }) => { return refused(failure, no_stats()) } }
   using open = c then finish(open)
   let t = nothing_yet()
   const f = run(c.id, service, model, parts, mut t) ?> { Ok(_) => None, Err(Stopped { failure }) => Some(ended(c.id, failure)) }
@@ -103,7 +103,7 @@ fn ended(id: String, f: Failing): Failing = if Calls.get(id).map(r => r.cancelle
 /// The models that the service of a judge lists. Uses nothing that is billed.
 export fn models(service: Service, call: Call): ModelsReply execution { unobservable } {
   const began = uptime()
-  const c = begin(service, call) ?> { Ok(c) => c, Err(Stopped { failure }) => { return NotListed { ..failure, stats: no_stats() } } }
+  const c = begin(service.judge, service.limits.timeout, call) ?> { Ok(c) => c, Err(Stopped { failure }) => { return NotListed { ..failure, stats: no_stats() } } }
   using open = c then finish(open)
   return cards(c.id, service) ?> {
     Ok(all) => Listed { models: all, stats: Stats { ..stats_of(Tally { ..nothing_yet(), requests: 1 }, c.id, began, true), usage_complete: true } }

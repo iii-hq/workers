@@ -1,0 +1,142 @@
+// Judges that run their model in their own process. Such a judge has three functions for this worker: `load` opens the model
+// and tells its cards, `release` frees it, and `run` reads evaluations that are `Told` and gives
+// what it thinks of each option. The rest is here: when a model is loaded and released, one pass at a time, and the way from
+// weights to answers.
+//
+// The judge is who calls, as the engine knows it, so nobody can have the functions of another worker called from here.
+
+/// What a judge lets a request have, how many evaluations go to its model together, and how the model knows JSON.
+export type Passes = { request: Positive, timeout: Positive, together: Int, words: Words? }
+/// What a model thinks of the options of a question, by name: `true` and `false`, the options, or the numbers of the levels.
+export enum Weights by "type" {
+  /// As a model has them before they are shares.
+  Logits "logits" { of: Map<String, Float> }
+  /// How well each one fits. They are divided by their sum.
+  Fits "fits" { of: Map<String, Float> }
+}
+/// What came of one evaluation. `tokens`: what the model read for it.
+export type Weighed = { questions: Map<String, Weights>, tokens: Int }
+export enum Ran by "status" {
+  Scored "ok" { all: Weighed[] }
+  /// The model is not open, as in a judge that has just started.
+  NotOpen "closed" {}
+  NotRun "error" { failure: Failing }
+}
+
+/// Answers evaluations with the model of the judge that calls, or none of them.
+export fn decide(passes: Passes, call: Call, model: String?, evaluations: Evaluation[]): EvaluateReply execution { unobservable } = judged(judge_here(), passes, call, model, evaluations)
+/// The models of the judge that calls, which are loaded for that.
+export fn loaded(passes: Passes, call: Call): ModelsReply execution { unobservable } = listed(judge_here(), passes, call)
+fn judge_here(): String = caller().then(c => c.worker_name).or("")
+
+fn judged(judge: String, passes: Passes, call: Call, model: String?, all: Evaluation[]): EvaluateReply {
+  const began = uptime()
+  const c = begin(judge, int(passes.timeout), call) ?> { Ok(c) => c, Err(Stopped { failure }) => { return refused(failure, no_stats()) } }
+  using open = c then finish(open)
+  using held = take_model(judge) then leave_model(held)
+  let t = nothing_yet()
+  const f = run_all(c.id, judge, passes, model, all, mut t) ?> { Ok(_) => None, Err(Stopped { failure }) => Some(ended(c.id, failure)) }
+  const stats = stats_of(t, c.id, began, f == None)
+  return f ?> { Some(f) => refused(f, stats), None => Judged { model: t.model.or(""), results: t.results, stats } }
+}
+fn run_all(id: String, judge: String, passes: Passes, asked_for: String?, all: Evaluation[], mut t: Tally) throws Trouble {
+  // What is wrong with a request is found before its model is loaded.
+  if !are_good(all, asked_for.or("the default")) { throw failed(InvalidRequest) }
+  if all.any(e => size_of(asked_for, e) > int(passes.request)) { throw failed(PayloadTooLarge) }
+  const open = models_by(id, judge)
+  const model = asked_for.or(open[0].name)
+  if !open.any(m => m.name == model) { throw failed(InvalidRequest) }
+  for pass in all.chunks(passes.together) {
+    for x in pass.zip(run_pass(id, judge, asked_for, pass.map(e => told(e, passes.words.or({}))))) {
+      const answers = answers_in(x.left, x.right) ?> { Some(a) => a, None => throw failed(InvalidResponse) }
+      if !count(mut t, { id: x.left.id, sent: true, model, answers, usage: { input_tokens: Some(u64(x.right.tokens)), output_tokens: Some(u64(0)) } }) { throw failed(InvalidResponse) }
+    }
+  }
+}
+fn size_of(model: String?, e: Evaluation): Int {
+  const body: Json = { model, state: e.state, questions: e.questions }
+  return body.bytes()
+}
+/// A model has one pass at a time. One that runs goes on to its end, and one that waits is left out when its call is over.
+fn run_pass(id: String, judge: String, model: String?, pass: Told[]): Weighed[] throws Trouble {
+  using t = turn("pass ${judge}") then t.give()
+  for again in [true, false] {
+    const left = going(id).until - uptime()
+    count_attempt(id)
+    const said = call("${judge}::run", { model, evaluations: pass }) with { timeout: max(left, 1) } ?> {
+      Ok(v) => v.read<Ran>() ?> { Some(r) => r, None => throw failed(InvalidResponse) }
+      Err(e) => throw failed(if e.code == "TIMEOUT" { Deadline } else { ProviderUnavailable })
+    }
+    said ?> {
+      Scored { all } => {
+        if all.len() != pass.len() { throw failed(InvalidResponse) }
+        return all
+      }
+      NotRun { failure } => throw Stopped { failure }
+      // Another process has taken the place of the one that had it.
+      NotOpen {} => {
+        if again {
+          closed(judge)
+          models_by(id, judge)
+        }
+      }
+    }
+  }
+  throw no_model("it is closed again", 0)
+}
+/// The answers to all questions of an evaluation. None when one of them is not what was asked.
+fn answers_in(e: Evaluation, w: Weighed): Map<String, Answer>? {
+  if w.questions.keys() != e.questions.keys() { return None }
+  let out: Map<String, Answer> = map()
+  for q in e.questions.entries() {
+    const a = readout(q.value, w.questions.get(q.key)?)?
+    if !answers(q.value, a) { return None }
+    out.set(q.key, a)
+  }
+  return Some(out)
+}
+fn listed(judge: String, passes: Passes, call: Call): ModelsReply {
+  const began = uptime()
+  const c = begin(judge, int(passes.timeout), call) ?> { Ok(c) => c, Err(Stopped { failure }) => { return NotListed { ..failure, stats: no_stats() } } }
+  using open = c then finish(open)
+  using held = take_model(judge) then leave_model(held)
+  return models_by(c.id, judge) ?> {
+    Ok(models) => Listed { models, stats: stats_of(nothing_yet(), c.id, began, true) }
+    Err(Stopped { failure }) => NotListed { ..ended(c.id, failure), stats: stats_of(nothing_yet(), c.id, began, false) }
+  }
+}
+
+const M = ModelCard { name: "m", description: "d", release_date: "r" }
+const P = Passes { request: 1000, timeout: 5000, together: 1 }
+fn two(): Evaluation[] = [asked({ q: { type: "noul" } }), Evaluation { ..asked({ q: { type: "noul" } }), id: "other" }]
+fn all_true(evaluations: Told[]): Ran = Scored { all: evaluations.map(_ => Weighed { questions: weigh({ q: { type: "logits", of: { "true": 9.0, "false": 0.0 } } }), tokens: 7 }) }
+fn weigh(j: Json): Map<String, Weights> = j.read<Map<String, Weights>>().or(map())
+test "a model in another process judges" {
+  with judge_x::load = () => ({ models: [M] })
+  with judge_x::run = (model: String?, evaluations: Told[]) => all_true(evaluations)
+  start_load("judge_x")
+  settle()
+  const all = judged("judge_x", P, called(Some("a")), None, two())
+  expect all ?> { Judged { model, results, stats } => model == "m" && results.keys() == ["other", "ticket"] && stats.attempts == 2 && stats.requests == 2 && stats.input_tokens == 14 && stats.usage_complete, _ => false }
+  expect failure_of(judged("judge_x", P, called(Some("a")), Some("another"), two())) == Some(InvalidRequest)
+  expect failure_of(judged("judge_x", { ..P, request: 20 }, called(Some("a")), None, two())) == Some(PayloadTooLarge)
+}
+fn failure_of(r: EvaluateReply): ErrorCode? = r ?> { NotJudged { code, http_status: _, provider_error: _, retry_after_ms: _, stats: _ } => Some(code), _ => None }
+test "a judge that was replaced opens its model again" {
+  with judge_y::load = () => { Flying.set("loads", 1); return { models: [M] } }
+  with judge_y::run = (model: String?, evaluations: Told[]) => if Flying.get("loads") == None { NotOpen {} } else { all_true(evaluations) }
+  Hub.set("", "judge")
+  arrived("judge_y", [M])
+  const failure = failure_of(judged("judge_y", P, called(Some("a")), None, two()))
+  // The load can take longer than the call has.
+  expect failure == None || failure == Some(Deadline)
+  settle()
+  expect failure_of(judged("judge_y", P, called(Some("a")), None, two())) == None
+}
+test "nothing is made up" {
+  with judge_z::load = () => ({ models: [M] })
+  with judge_z::run = (model: String?, evaluations: Told[]) => Scored { all: evaluations.map(_ => Weighed { questions: weigh({ q: { type: "logits", of: { "true": 1.0 } } }), tokens: 1 }) }
+  start_load("judge_z")
+  settle()
+  expect failure_of(judged("judge_z", P, called(Some("a")), None, two())) == Some(InvalidResponse)
+}

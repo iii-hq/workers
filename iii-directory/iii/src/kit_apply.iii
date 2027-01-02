@@ -20,7 +20,7 @@ fn stale(why: String): Outdated = Stale { why }
 
 // ── the plans that wait
 
-fn plans_folder(): File = Project.at(".iii/directory/kit-plans")
+fn plans_folder(): File = Own.at("kit-plans")
 fn plan_place(id: String): File? = if id.len() <= 64 && id.matches(r"^kp_[A-Za-z0-9]+$") { Some(plans_folder().at("${id}.json")) } else { None }
 fn save_plan(r: PlanRecord) throws DirectoryError {
   const f = plan_place(r.plan.plan_id) ?> { Some(f) => f, None => throw refused("invalid plan id ${quoted(r.plan.plan_id)}") }
@@ -121,7 +121,7 @@ fn broke_off(mut r: Run, id: String, why: String): DirectoryError {
 }
 fn new_report(p: Plan): ApplyReport = {
   plan_id: p.plan_id, kind: Some(p.kind), kit: p.kit, from: p.from, to: p.to, steps: [], files_written: [], files_merged: [], files_removed: [], files_kept: [], workers_added: [], workers_updated: [], workers_removed: [],
-  agents: [], skills_changed: false, agents_changed: false, lock_path: Project.at("kits.lock").path, claude_skills: [], claude_skills_changed: false, claude_skills_folder: None, agents_skills: [], agents_skills_changed: false, agents_skills_folder: None, warnings: None,
+  agents: [], skills_changed: false, agents_changed: false, lock_path: Kits.at("kits.lock").path, claude_skills: [], claude_skills_changed: false, claude_skills_folder: None, agents_skills: [], agents_skills_changed: false, agents_skills_folder: None, warnings: None,
 }
 fn in_ci(): Bool = env("CI").map(v => v != "" && v != "false" && v != "0").or(false)
 /// The release once more, counted as a download. It has to be what the plan showed.
