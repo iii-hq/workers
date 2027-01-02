@@ -20,6 +20,21 @@
   heard and go to no other model. A router too old to carry that choice (its
   `router::kinds` answers without it), or without `router::kinds` at all, leaves the
   clean-up on Voice's own model.
+- **A short name for the model for texts stays local.** When llm-router
+  cannot confirm you saved the provider too, only a model on the engine may
+  tidy a dictation. To use a remote one, save `writing.model` as
+  `provider::model` or choose the model in Voice.
+- **The Voice page hears when the model for texts changes.** It looks again
+  at who tidies a dictation when llm-router reloads its settings.
+- **Setup and `voice::doctor` check who can tidy a dictation.** They say
+  when the chosen provider is missing, is not configured or is unavailable,
+  also for a model set in Voice itself.
+- **An invalid writing setting is named.** When `router::kinds` answers
+  `router/no_model`, Voice says which setting to correct, without its value.
+- **A hint when the chosen model cannot tidy a dictation.** With the new
+  `cleanup_problem` code `choose_model`, Voice gives you the words first,
+  then says how to set the model. The hint appears once until a clean-up
+  succeeds or you reload the page. Without a model choice it stays quiet.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what

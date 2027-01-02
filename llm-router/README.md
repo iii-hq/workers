@@ -75,7 +75,7 @@ same caller-supplied `request_id`.
 | `router::title` | A title for any text, by a small model: `{kind, text, scope?, previous_title?}` → `{title, model, usage?}`, one line of at most 60 characters, never empty. See [Titles and drafts](#titles-and-drafts). |
 | `router::draft` | A draft of a short text, by a small model, in the person's style: `{kind, text, answering?, scope?, instructions?, previous?, change?}` → `{text, model, usage?}`. |
 | `router::goal-check` | Whether the end of an agent's turn shows that a goal is met, by a small model: `{goal, text, scope?}` → `{met, asks, reason, model, usage?}`. See [Goal checks](#goal-checks). |
-| `router::kinds` | The kinds of text `router::draft` knows, and which models get a text of them: `{scope?}` → `{kinds[{id, label, worker, running, settings, defaults, asks}], refused[{id, function, worker, problem}], automatic_model, chosen_model, model_chosen, complete}`. See [Where a text goes](#where-a-text-goes). |
+| `router::kinds` | The kinds of text `router::draft` knows, and which models get a text of them: `{scope?}` → `{kinds[{id, label, worker, running, settings, defaults, asks}], refused[{id, function, worker, problem}], automatic_model, chosen_model, model_chosen, provider_chosen, complete}`. See [Where a text goes](#where-a-text-goes). |
 | `router::route` | Read-only routing preview: `{model, provider?}` → `{provider, candidates}`, same rules and error codes as `router::chat`. Pin the result as the explicit `provider` on the chat call when you need the provider before streaming. |
 | `router::models::list` | List catalog models, filterable by `provider` / `capability` / `modality` (`chat` by default, `stt`, `tts`, `any`). |
 | `router::models::get` | Fetch one model record (`null` when unknown). |
@@ -495,6 +495,10 @@ person before they send one:
   all texts. A worker that sends texts to the chosen model sends them to nobody
   while `model_chosen` is `true` and `chosen_model` is `null`, or while
   `model_chosen` is missing (an older router).
+- **`provider_chosen`** is `true` only when the saved `writing.model` names its
+  provider, as in `openai::gpt-6-luna`. With a short name the provider of
+  `chosen_model` can change as providers come and go. An older router without
+  this field cannot confirm that the person chose the provider.
 - **`automatic_model`** is the model that writes now while none is chosen, or
   `null`.
 - **`defaults`** of a kind is what its worker says about it: `instructions`,
@@ -530,6 +534,11 @@ The error's `code` says what to do:
 | `router/bad_answer` | A model answered twice, without a usable text or verdict | Keep your own title, let the person write, or take the goal as not checked |
 | `router/invalid_request` | `text` or `goal` is empty, `kind` is malformed, `change` comes without `previous`, or `router::goal-check` got a field it doesn't know | Fix the call |
 | `router/unknown_kind` | `router::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is invalid | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
+
+For invalid `writing` settings, `router::kinds` returns `router/no_model` with
+`the router's settings are invalid: <name>: <reason>`, where `<name>` is
+`writing` or `writing.<field>` and only the name is safe to show because the
+reason can quote the saved value.
 
 An older router doesn't have the functions: the engine answers
 `function_not_found`. Treat it like `router/no_model`.

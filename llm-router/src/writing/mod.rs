@@ -190,6 +190,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn kinds_names_the_invalid_writing_setting() {
+        let cases = include_str!("../../tests/golden/invalid-writing.json");
+        for case in serde_json::from_str::<Vec<Value>>(cases).unwrap() {
+            let config = new_config_cell(case["settings"].clone());
+            let list = make_kinds(Arc::new(Fake::new([])), Arc::default(), config);
+            let error = list(KindsRequest { scope: None }).await.unwrap_err();
+            let Error::Remote { code, message, .. } = error else {
+                panic!("expected a router error, got {error:?}");
+            };
+            assert_eq!(code, "router/no_model");
+            assert_eq!(case["message"], message);
+        }
+    }
+
+    #[tokio::test]
     async fn the_kinds_count_without_an_order_that_was_never_valid() {
         let config = new_config_cell(json!({
             "small_models": "default",

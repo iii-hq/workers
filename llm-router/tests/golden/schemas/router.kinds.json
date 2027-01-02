@@ -227,6 +227,10 @@
         "description": "Whether the person chose a model for all texts, also when it can't be told now which one. A worker that follows the choice asks nobody else then.",
         "type": "boolean"
       },
+      "provider_chosen": {
+        "description": "Whether the person named the provider in the model saved for all texts. With a short name the provider of `chosen_model` can change.",
+        "type": "boolean"
+      },
       "refused": {
         "description": "The `writing_kind` declarations that don't count, and why.",
         "items": {
@@ -239,6 +243,7 @@
       "complete",
       "kinds",
       "model_chosen",
+      "provider_chosen",
       "refused"
     ],
     "title": "KindsResponse",

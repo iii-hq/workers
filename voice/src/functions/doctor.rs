@@ -77,7 +77,7 @@ pub struct CleanupReport {
     /// Whether finished dictations go through the language-model clean-up.
     pub enabled: bool,
     /// The configured `provider::model`, or the provider default that will
-    /// be used; empty when no provider is configured.
+    /// be used; empty when the clean-up is on but its provider cannot answer.
     pub model: String,
     /// Set when the pass is on but cannot run (no configured provider, no
     /// router).
@@ -339,56 +339,25 @@ async fn cleanup_report(state: &AppState, cfg: &crate::config::WorkerConfig) -> 
             problem: None,
         };
     }
-    // The page waits for this: no longer than for the providers below.
-    let asked = crate::cleanup::chosen(&state.iii, cfg);
-    let asked = tokio::time::timeout(std::time::Duration::from_secs(5), asked).await;
-    let pinned = match asked.unwrap_or_else(|_| Err(crate::cleanup::UNSAID.into())) {
-        Ok(pinned) => pinned.model,
-        Err(problem) => {
-            return CleanupReport {
-                enabled: true,
-                model: String::new(),
-                problem: Some(problem),
-            };
-        }
+    let check = async {
+        let iii = &state.iii;
+        let (pinned, listed) = tokio::join!(
+            crate::cleanup::setting(iii, cfg),
+            crate::router::providers(iii)
+        );
+        pinned?.ready(iii, listed.as_deref()).await
     };
-    if !pinned.is_empty() {
-        return CleanupReport {
+    let asked = tokio::time::timeout(std::time::Duration::from_secs(5), check).await;
+    match asked.unwrap_or_else(|_| Err(crate::cleanup::UNSAID.into())) {
+        Ok(who) => CleanupReport {
             enabled: true,
-            model: pinned,
+            model: who.model(),
             problem: None,
-        };
-    }
-    let reply = state
-        .iii
-        .call(iii_sdk::CallRequest {
-            function_id: "router::provider::list".into(),
-            payload: serde_json::json!({}),
-            action: None,
-            timeout_ms: Some(5_000),
-        })
-        .await;
-    match reply {
-        Ok(reply) => match crate::cleanup::default_model_from(&reply) {
-            Some(model) => CleanupReport {
-                enabled: true,
-                model,
-                problem: None,
-            },
-            None => CleanupReport {
-                enabled: true,
-                model: String::new(),
-                problem: Some(
-                    "no llm-router provider is configured; add a provider key in Settings or \
-                     set stt.cleanup.model"
-                        .into(),
-                ),
-            },
         },
-        Err(error) => CleanupReport {
+        Err(problem) => CleanupReport {
             enabled: true,
             model: String::new(),
-            problem: Some(format!("llm-router is not reachable: {error}")),
+            problem: Some(crate::problem::told(&problem).0),
         },
     }
 }

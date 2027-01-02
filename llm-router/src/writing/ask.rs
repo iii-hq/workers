@@ -108,6 +108,8 @@ pub struct Named {
     pub chosen: Option<String>,
     /// One is chosen for all texts, also when it can't be told which.
     pub is_chosen: bool,
+    /// The saved name includes the provider.
+    pub provider_chosen: bool,
     /// The router's providers and models, when both came.
     pub lists: Option<(Vec<Value>, Vec<Value>)>,
 }
@@ -142,6 +144,7 @@ pub async fn named_models(
         automatic: first(None, small_models),
         chosen: first(saved, &[]),
         is_chosen: saved.is_some(),
+        provider_chosen: saved.is_some_and(|name| crate::small::split(name).0.is_some()),
         lists: complete.then_some((providers, models)),
     }
 }

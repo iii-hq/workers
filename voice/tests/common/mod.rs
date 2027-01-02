@@ -218,9 +218,12 @@ impl Bus {
                 }
                 let answers = self.answers.lock().unwrap();
                 let answer = answers.get(function_id).cloned();
-                if let Some(why) = answer.as_ref().and_then(|it| it["fails"].as_str()) {
-                    let message = format!("handler error: {why}");
-                    return Err(json!({ "code": "invocation_failed", "message": message }));
+                if let Some(error) = answer.as_ref().and_then(|it| it.get("fails")) {
+                    if let Some(why) = error.as_str() {
+                        let message = format!("handler error: {why}");
+                        return Err(json!({ "code": "invocation_failed", "message": message }));
+                    }
+                    return Err(error.clone());
                 }
                 answer.ok_or_else(|| json!({ "code": "function_not_found", "message": "nobody" }))
             }

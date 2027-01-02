@@ -58,6 +58,9 @@ export interface DictationStopResponse {
   raw_text?: string
   /** The `provider::model` that cleaned the text up. */
   cleanup_model?: string
+  /** Present only when clean-up was requested and could not run. */
+  cleanup_error?: string
+  cleanup_problem?: { code: string; message: string }
   /** Why part of the speech, or all of it, has no text. */
   error?: string
   /** What to know of it: a service that failed, or a dictation without a word in it. */

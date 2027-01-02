@@ -42,6 +42,10 @@ Three surfaces, one worker:
    With the clean-up on, the text and the hints leave for that model; the
    sound never does. `cleanup: false` in `voice::dictation::stop` skips it for
    one dictation, and the switch under your choice on **Setup** turns it off.
+   If the chosen model cannot be used, your words go in as dictated and a
+   hint says how to set the model. It appears once until the next successful
+   clean-up or a page reload. There is no hint for a missing default provider
+   or a permission you did not give.
    An app that has a dictated text already gets the same from
    [`voice::cleanup`](#a-text-you-already-have).
 3. **Read aloud.** The voice page reads any text; with `tts.chat_controls`
@@ -78,7 +82,9 @@ Listening and reading aloud are two choices. Each is one of:
 Whoever listens, the text of a dictation then goes to the chat model of the
 clean-up while that is on, which is the default. `cleanup` beside the options
 that listen says so and names the provider, and **Setup** draws it with its
-switch right under "Where it goes".
+switch right under "Where it goes". Setup and `voice::doctor` say when the
+chosen provider is missing, is not configured or is unavailable, whether
+you chose the model in Voice or in llm-router.
 
 `voice::choices::list` answers all of it, in sentences ready for a screen: what
 each option still `needs`, in order, its size on disk and in memory, and
@@ -134,8 +140,10 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
 
 `voice::on-choice` says when a choice was made, how a download goes, and when the
 options changed because a provider came, went, or got its key, or because a model
-was removed. A provider that restarts goes and comes: `needs` says so in between,
-and `options` comes again when it is back or gives up.
+was removed. It also says `options` when llm-router's settings change, so the
+page can show who tidies a dictation now. A provider that restarts goes and
+comes: `needs` says so in between, and `options` comes again when it is back
+or gives up.
 
 ### The country of the voice
 
@@ -781,7 +789,10 @@ terms of up to 80 characters the person may have said, which the clean-up uses
 to spell them, and `cleanup`, which runs or skips the clean-up whatever the
 settings say. The `hints` go to the model of the clean-up and to nobody else, not
 to who listens. `cleanup_error` says why a clean-up that was wanted did not run,
-and `error` why part of the speech has no text. A dictation that heard sound, or
+and `error` why part of the speech has no text. If `router::kinds` refuses a
+writing setting with `router/no_model`, `cleanup_error` names that setting, and
+never what is stored in it. With `cleanup_problem.code` of `choose_model`, set
+the clean-up model as `provider::model` in Voice. A dictation that heard sound, or
 lasted three seconds, and has no word in it answers an empty `text` and a
 `problem` with the code `no_words`, for the person to hear of it: "Voice heard no
 words. Speak closer to the microphone, or where it is quieter."
@@ -1047,7 +1058,11 @@ What it sends is below, and what the engine's traces keep of it is in
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
   `stt.cleanup.model`, or the one chosen for all texts in llm-router's settings
-  while that is empty, through llm-router. A call has no clean-up. The text of a
+  while that is empty, through llm-router. Save `writing.model` as
+  `provider::model` to use a remote provider. With a short name, or when an
+  older router names a model but cannot confirm you chose its provider, only
+  a local provider may tidy the text. Otherwise you get the words as dictated.
+  A call has no clean-up. The text of a
   dictation that a step of `fp::pipe` or `fp::batch` opened or ends goes to a
   model on the engine's own machine only, whatever the step says. `voice::cleanup`
   sends its `text` and `hints` to that same model, and when a step calls it, only
@@ -1103,7 +1118,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.openai.base_url`, `api_key`, `model`, `language` | OpenAI defaults | The remote transcription endpoint. `api_key` accepts `${OPENAI_API_KEY}`. |
 | `stt.router.model`, `language` | empty | Router model (`provider::model`) for `voice::transcribe` and for the second pass of every dictated sentence; empty lets the router pick. Keys live in the router's Settings, not here. |
 | `stt.cleanup.enabled` | `true` | Rewrite a finished dictation of four words or more through a chat model (`router::complete`) before `voice::dictation::stop` returns it, and the text that `voice::cleanup` is given: grammar, punctuation, misheard words, fillers, self-corrections. Off returns the text as it came. The `cleanup` field of either function overrides it. |
-| `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the model chosen for all texts in llm-router's `writing` settings, when one is chosen there, else the default model of the first configured provider. While the router names a choice but can't give it — or its `writing` block is invalid — the text stays as it was heard: only a model named here is asked then. |
+| `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the model chosen for all texts in llm-router's `writing` settings, when one is chosen there, else the default model of the first configured provider. If that choice has no explicit provider and would leave the engine, cannot be resolved, or the `writing` block is invalid, the text stays as it was heard: only a model named here is asked then. |
 | `stt.cleanup.timeout_ms` | `12000` | Longest the clean-up may take; past it the raw transcript is returned. |
 | `stt.cleanup.instructions` | empty | Extra guidance for the clean-up: names, product terms, spellings, style. |
 | `stt.whisper_cpp.command` | empty | Empty or `whisper-cli` uses embedded Whisper. An explicit path or custom command name selects an external program. |

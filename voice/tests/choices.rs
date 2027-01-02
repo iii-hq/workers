@@ -363,6 +363,19 @@ impl World {
     }
 }
 
+#[tokio::test]
+async fn the_page_hears_when_the_router_changes_its_settings() {
+    let world = World::new(json!({})).await;
+    choices::watch(&world.state.iii, &world.state);
+    let event = "router::on_config_changed";
+    soon("the router observer", || world.bus.observes(event)).await;
+    assert_eq!(world.bus.happened(event, json!({ "ok": true })).await, 1);
+    soon("the word to read the options again", || {
+        world.events().iter().any(|(state, _)| state == "options")
+    })
+    .await;
+}
+
 fn option<'a>(side: &'a Value, id: &str) -> &'a Value {
     let mut options = side["options"].as_array().unwrap().iter();
     options
@@ -1853,6 +1866,7 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     assert_eq!(wrote["text"], SAID);
     let error = wrote["cleanup_error"].as_str().unwrap();
     assert!(error.contains("no llm-router provider"), "{error}");
+    assert!(wrote["cleanup_problem"].is_null());
     assert!(began.elapsed() < Duration::from_secs(4), "it waited");
     provider("local");
     let list = world.list().await;
@@ -1870,7 +1884,13 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
         settings["stt"]["cleanup"]["model"] = json!(setting);
         world.wrote(settings).await;
         let list = world.list().await;
-        assert_eq!(list["listening"]["cleanup"]["provider"]["id"], of);
+        let cleanup = &list["listening"]["cleanup"];
+        if of == "demoai" {
+            assert_eq!(cleanup["provider"]["id"], of);
+        } else {
+            assert!(cleanup["provider"].is_null(), "{cleanup}");
+            assert!(cleanup["says"].as_str().unwrap().contains(of), "{cleanup}");
+        }
         let yes = json!({ "agreed": [of] });
         dictates(&world, phone, json!({}), yes).await;
         assert_eq!(named(), (json!(of), Value::Null), "{setting}");
@@ -2372,6 +2392,162 @@ fn chat_provider(world: &World, locality: &str) {
         json!({ "providers": [{ "id": "demoai", "display_name": "Demo AI", "configured": true,
             "available": true, "default_model": "small-1", "locality": locality }] }),
     );
+}
+
+#[tokio::test]
+async fn setup_and_the_doctor_only_name_a_provider_that_can_tidy() {
+    for own in ["", "demoai::small-1", "small-1"] {
+        let world = World::new(json!({ "stt": { "cleanup": { "model": own } } })).await;
+        world.bus.answer(
+            "router::kinds",
+            json!({
+                "model_chosen": true, "chosen_model": "demoai::small-1", "provider_chosen": true
+            }),
+        );
+        world.bus.answer(
+            "router::models::list",
+            json!({
+                "models": [{ "id": "small-1", "provider": "demoai" }]
+            }),
+        );
+        let report = async || {
+            let answer = functions::doctor::handle(&world.state, Default::default())
+                .await
+                .unwrap();
+            answer.cleanup
+        };
+        for (id, configured, available, why) in [
+            ("other", true, true, "missing"),
+            ("demoai", false, true, "not configured"),
+            ("demoai", true, false, "unavailable"),
+        ] {
+            let provider = json!({
+                "id": id, "configured": configured, "available": available, "default_model": "other"
+            });
+            world
+                .bus
+                .answer("router::provider::list", json!({ "providers": [provider] }));
+            let doctor = report().await;
+            assert!(doctor.model.is_empty(), "{own}: {doctor:?}");
+            let problem = doctor.problem.unwrap();
+            assert!(
+                problem.contains("demoai") && problem.contains(why),
+                "{own}: {problem}"
+            );
+            let list = world.list().await;
+            let cleanup = &list["listening"]["cleanup"];
+            assert!(
+                cleanup["provider"].is_null() && cleanup["model"].is_null(),
+                "{cleanup}"
+            );
+            assert_eq!(cleanup["says"], problem, "{own}");
+        }
+        chat_provider(&world, "remote");
+        let doctor = report().await;
+        assert_eq!(doctor.model, "demoai::small-1", "{own}");
+        assert!(doctor.problem.is_none());
+        let list = world.list().await;
+        assert_eq!(list["listening"]["cleanup"]["provider"]["id"], "demoai");
+        assert!(world.bus.asked("router::complete").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_invalid_writing_setting_is_named_and_its_value_is_not() {
+    const STORED: &str = "stored-value-71";
+    let world = World::new(json!({})).await;
+    chat_provider(&world, "remote");
+    let wrong = |it: &str| format!("the router's settings are invalid: {it}");
+    let quoted = format!("invalid type: string \"{STORED}\", expected usize");
+    let cases = include_str!("../../llm-router/tests/golden/invalid-writing.json");
+    let cases = serde_json::from_str::<Vec<Value>>(cases).unwrap();
+    let shared = cases.iter().map(|case| {
+        let name = case["name"].as_str().unwrap();
+        let message = case["message"].as_str().unwrap();
+        assert!(message.contains(STORED));
+        (
+            "router/no_model",
+            message.to_string(),
+            format!("llm-router's setting {name} is invalid"),
+        )
+    });
+    let other = [
+        (
+            "router/no_model",
+            format!("unexpected: settings are invalid: writing.{STORED}: {quoted}"),
+            "llm-router's settings for texts are invalid",
+        ),
+        (
+            "router/no_model",
+            wrong(&format!(
+                "writing: unknown variant `{STORED}`: settings are invalid: writing.x: "
+            )),
+            "llm-router's setting writing is invalid",
+        ),
+        // Nothing that could be more than a setting's name.
+        (
+            "router/no_model",
+            wrong(&format!("writing.\"{STORED}\": {quoted}")),
+            "llm-router's settings for texts are invalid",
+        ),
+        (
+            "router/no_model",
+            wrong(&format!("{STORED}: {quoted}")),
+            "llm-router's settings for texts are invalid",
+        ),
+        (
+            "router/no_model",
+            STORED.into(),
+            "llm-router's settings for texts are invalid",
+        ),
+        ("router/busy", STORED.into(), "a model may be chosen"),
+    ]
+    .map(|(code, message, says)| (code, message, says.to_string()));
+    for (code, message, says) in shared.chain(other) {
+        let error = json!({ "code": code, "message": message });
+        world.bus.answer("router::kinds", json!({ "fails": error }));
+        let wrote = cleans(&world, None, json!({ "text": BROUGHT })).await;
+        assert_eq!(wrote["text"], BROUGHT);
+        let why = wrote["cleanup_error"].as_str().unwrap();
+        assert!(why.starts_with(&says), "{message}: {why}");
+        let problem = &wrote["cleanup_problem"]["code"];
+        match code {
+            "router/no_model" => assert_eq!(problem, "choose_model"),
+            _ => assert!(problem.is_null()),
+        }
+        let list = world.list().await;
+        assert_eq!(list["listening"]["cleanup"]["says"], why);
+        let report = functions::doctor::handle(&world.state, Default::default())
+            .await
+            .unwrap();
+        assert_eq!(report.cleanup.problem.as_deref(), Some(why));
+        let report = serde_json::to_value(report).unwrap();
+        for shown in [&wrote, &list, &report] {
+            assert!(!shown.to_string().contains(STORED), "{message}: {shown}");
+        }
+    }
+    assert!(world.bus.asked("router::complete").is_empty());
+}
+
+#[tokio::test]
+async fn a_short_name_that_would_send_words_away_says_how_to_choose() {
+    let world = World::new(json!({})).await;
+    chat_provider(&world, "remote");
+    let kinds = json!({
+        "model_chosen": true, "chosen_model": "demoai::small-1", "provider_chosen": false
+    });
+    world.bus.answer("router::kinds", kinds);
+    let wrote = cleans(&world, None, json!({ "text": BROUGHT })).await;
+    assert_eq!(wrote["text"], BROUGHT);
+    assert_eq!(wrote["cleanup_problem"]["code"], "choose_model");
+    assert_eq!(wrote["cleanup_problem"]["ways_out"], json!(["choose"]));
+    assert!(
+        wrote["cleanup_error"]
+            .as_str()
+            .unwrap()
+            .contains("provider::model")
+    );
+    assert!(world.bus.asked("router::complete").is_empty());
 }
 
 /// Its model answers `text`, whatever it is asked.
