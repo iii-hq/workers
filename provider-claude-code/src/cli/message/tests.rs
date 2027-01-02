@@ -153,7 +153,7 @@ async fn only_the_persons_exact_choice_answers() {
 /// `<root>/deaf`: nor do the arrows; `<root>/frozen`: keys wait, and it
 /// draws all the same. `<root>/busy`: Claude works behind the dialog.
 /// `<root>/under`: a message that comes at the first key of a paste. What is
-/// typed stands in the prompt.
+/// typed stands in the prompt, an image's path as `[Image #1]`.
 /// The setting that accepts all releases them, but for `<root>/strict`: one
 /// of the project's holds them all the same.
 fn worker(root: &Path) -> Arc<Worker> {
@@ -214,6 +214,7 @@ attach)
       else
         echo "key $k" >> '{root}/calls'
         [ "$k" = $'\177' ] && box=${{box%?}} || box=$box$k
+        case "$box" in *.png) box='[Image #1]';; esac
       fi
       draw
     else
@@ -1221,34 +1222,46 @@ async fn a_stop_ends_what_waits_under_the_dialog() {
     assert!(!pane.paste_and_enter("hello", || true).await.unwrap());
     assert_eq!(typed(root).len(), before);
     // Stopped after it, and the next message typed before any look: the
-    // draft goes first.
+    // draft goes first, also when that one waits for the dialog to go.
     std::fs::remove_file(root.join("msgs/2")).unwrap();
-    until("shortcuts").await;
-    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let typing = tokio::spawn({
-        let (pane, stopped) = (pane.clone(), stopped.clone());
-        async move {
-            pane.paste_and_enter("bye", || stopped.load(std::sync::atomic::Ordering::SeqCst))
-                .await
+    for (n, waits) in [(3, false), (4, true)] {
+        until("shortcuts").await;
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let typing = tokio::spawn({
+            let (pane, stopped) = (pane.clone(), stopped.clone());
+            async move {
+                pane.paste_and_enter("bye", || stopped.load(std::sync::atomic::Ordering::SeqCst))
+                    .await
+            }
+        });
+        sleep_ms(60).await;
+        hold(root, n, "three");
+        until("esc to cancel").await;
+        sleep_ms(1_000).await;
+        stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!typing.await.unwrap().unwrap());
+        let (before, sent) = (typed(root).len(), entered(root));
+        let goes = async {
+            sleep_ms(300).await;
+            std::fs::remove_file(root.join(format!("msgs/{n}"))).unwrap();
+            until("shortcuts").await;
+        };
+        let next = pane.paste_and_enter("ok", || false);
+        let next = if waits {
+            tokio::join!(next, goes).0
+        } else {
+            goes.await;
+            next.await
+        };
+        assert!(next.unwrap());
+        let end = now_ms() + 5_000;
+        while entered(root) == sent && now_ms() < end {
+            sleep_ms(20).await;
         }
-    });
-    sleep_ms(60).await;
-    hold(root, 3, "three");
-    until("esc to cancel").await;
-    sleep_ms(1_000).await;
-    stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert!(!typing.await.unwrap().unwrap());
-    std::fs::remove_file(root.join("msgs/3")).unwrap();
-    until("shortcuts").await;
-    let before = typed(root).len();
-    assert!(pane.paste_and_enter("ok", || false).await.unwrap());
-    let end = now_ms() + 5_000;
-    while entered(root) == 0 && now_ms() < end {
-        sleep_ms(20).await;
+        let keys = typed(root)[before..].to_vec();
+        assert_eq!(keys[..4], ["key \u{7f}"; 4], "{keys:?}");
+        assert_eq!(keys.last().unwrap(), "enter at the prompt");
     }
-    let keys = typed(root)[before..].to_vec();
-    assert_eq!(keys[..4], ["key \u{7f}"; 4], "{keys:?}");
-    assert_eq!(keys.last().unwrap(), "enter at the prompt");
     // With the person's words behind it, it stays.
     std::fs::write(root.join("under"), " five\n").unwrap();
     assert!(!pane.paste_and_enter("mind", || true).await.unwrap());
@@ -1260,6 +1273,54 @@ async fn a_stop_ends_what_waits_under_the_dialog() {
     pane.erase_left().unwrap();
     sleep_ms(500).await;
     assert_eq!(erased(root), before);
+    // Nor is the next one typed behind them, once it waited for a dialog.
+    hold(root, 5, "five");
+    until("esc to cancel").await;
+    let before = typed(root).len();
+    let goes = async {
+        sleep_ms(300).await;
+        std::fs::remove_file(root.join("msgs/5")).unwrap();
+    };
+    let (sent, ()) = tokio::join!(pane.paste_and_enter("ok", || false), goes);
+    assert!(!sent.unwrap());
+    sleep_ms(500).await;
+    assert_eq!(typed(root).len(), before, "{:?}", typed(root));
+    w.stop();
+}
+
+// Prevents: an image left in the prompt without its Enter, once the person
+// answered the dialog that came over it: Claude Code draws it as `[Image #1]`
+// (2.1.358).
+#[tokio::test]
+async fn an_image_under_the_dialog_is_sent_after_it() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    w.attach("c1", "ab12cd34").await.unwrap();
+    let pane = w.pane("c1").unwrap();
+    let until = async |what: &str, done: &dyn Fn() -> bool| {
+        let end = now_ms() + 10_000;
+        while !done() {
+            assert!(now_ms() < end, "{what}: {:?}", typed(root));
+            sleep_ms(20).await;
+        }
+    };
+    until("no prompt", &|| pane.screen().contains("shortcuts")).await;
+    std::fs::write(root.join("under"), " one\n").unwrap();
+    let typing = tokio::spawn({
+        let pane = pane.clone();
+        async move { pane.paste_and_enter("/tmp/a.png", || false).await }
+    });
+    until("not pasted", &|| typed(root).iter().any(|k| k == "key g")).await;
+    until("no dialog", &|| pane.screen().contains("esc to cancel")).await;
+    sleep_ms(500).await;
+    assert!(!typing.is_finished());
+    std::fs::remove_file(root.join("msgs/1")).unwrap();
+    assert!(typing.await.unwrap().unwrap());
+    until("not sent", &|| {
+        typed(root).iter().any(|k| k == "enter at the prompt")
+    })
+    .await;
     w.stop();
 }
 

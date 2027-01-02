@@ -83,6 +83,7 @@ pub(super) struct Scenario {
     skill_files: Vec<(String, String)>,
     stand_in_functions: Vec<crate::fixtures::StandInFunction>,
     setup_calls: Vec<crate::fixtures::SetupCall>,
+    approval_rules: Option<Value>,
     match_any: bool,
 }
 
@@ -120,6 +121,7 @@ impl Scenario {
             skill_files: Vec::new(),
             stand_in_functions: Vec::new(),
             setup_calls: Vec::new(),
+            approval_rules: None,
             match_any: false,
         }
     }
@@ -254,6 +256,24 @@ impl Scenario {
             expected_output: None,
         });
         self
+    }
+
+    /// [`Self::probe_after_parked`], and the response has to contain `expected`.
+    pub(super) fn probe_after_parked_matching(
+        self,
+        parked: usize,
+        function_id: &str,
+        payload: serde_json::Value,
+        expected: serde_json::Value,
+    ) -> Self {
+        let mut scenario = self.probe_after_parked(parked, function_id, payload);
+        if let Some(action) = scenario.probe_actions.last_mut() {
+            action.expected_output = Some(JsonMatcherV1::Subset {
+                expected,
+                normalize: None,
+            });
+        }
+        scenario
     }
 
     /// Release `gate` once `parked` turns completed parked and a generation
@@ -532,6 +552,12 @@ impl Scenario {
         self
     }
 
+    /// Run the real approval gate with these `rules`, from before the send.
+    pub(super) fn approval_rules(mut self, rules: Value) -> Self {
+        self.approval_rules = Some(rules);
+        self
+    }
+
     pub(super) fn build(self) -> ScenarioFixture {
         let send = self.send.expect("scenario send is required");
         let system_prompt_template = system_prompt(&send.allowed_functions, &self.model.id);
@@ -586,6 +612,7 @@ impl Scenario {
             skill_files: self.skill_files,
             stand_in_functions: self.stand_in_functions,
             setup_calls: self.setup_calls,
+            approval_rules: self.approval_rules,
         }
     }
 }
@@ -599,6 +626,7 @@ pub(super) struct Send {
     agent: Option<String>,
     expose: CompiledFunctionExposureV1,
     metadata: Option<Value>,
+    carry_on: Option<bool>,
 }
 
 impl Send {
@@ -612,6 +640,7 @@ impl Send {
             agent: None,
             expose: CompiledFunctionExposureV1::Native,
             metadata: None,
+            carry_on: None,
         }
     }
 
@@ -643,6 +672,13 @@ impl Send {
     /// changes the runtime aid in the system prompt: match prompts by regex.
     pub(super) fn metadata(mut self, metadata: Value) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+
+    /// Say that nobody sits in front of the message (`options.carry_on`), so the
+    /// harness runs its failed answer again where that may pass.
+    pub(super) fn carry_on(mut self) -> Self {
+        self.carry_on = Some(true);
         self
     }
 
@@ -708,6 +744,7 @@ impl Send {
                 }),
                 agent: self.agent,
                 metadata: self.metadata,
+                carry_on: self.carry_on,
             },
         }
     }
@@ -1017,6 +1054,7 @@ pub(super) struct Generation {
     failure: Option<String>,
     captures: Vec<(String, String)>,
     gate: Option<String>,
+    limit_resets_in_ms: Option<u64>,
 }
 
 impl Generation {
@@ -1029,6 +1067,7 @@ impl Generation {
             failure: None,
             captures: Vec::new(),
             gate: None,
+            limit_resets_in_ms: None,
         }
     }
 
@@ -1087,6 +1126,12 @@ impl Generation {
         self
     }
 
+    /// The [`Response::usage_limit`] it fails at ends `after_ms` after it was served.
+    pub(super) fn limit_resets_in_ms(mut self, after_ms: u64) -> Self {
+        self.limit_resets_in_ms = Some(after_ms);
+        self
+    }
+
     fn compile(self, model: &ModelFixtureV1) -> ScriptedGenerationV1 {
         let (frames, response) = match (self.response, &self.failure) {
             (Some(response), None) => response.compile(model, self.ordinal),
@@ -1106,6 +1151,7 @@ impl Generation {
                 .collect(),
             frames,
             response,
+            limit_resets_in_ms: self.limit_resets_in_ms,
             on_serve: self.parked_message.map(|message| ServeEffectV1 {
                 steer: SteerSendV1 {
                     session_id: "{{session_id}}".to_string(),

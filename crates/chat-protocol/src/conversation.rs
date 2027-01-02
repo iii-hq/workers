@@ -22,7 +22,7 @@ pub const MAX_DIRECT: usize = 9;
 pub enum Kind {
     /// A channel the whole team can read and join. Not encrypted.
     Open,
-    /// A channel only its members can read. Encrypted.
+    /// A channel only its members can read. Encrypted, and so are its name and its topic: [`unnamed`].
     Private,
     /// A message between people, fixed members. Encrypted.
     Direct,
@@ -152,6 +152,23 @@ pub fn channel_id(by: &str, create: &Op) -> Res<String> {
     Ok(format!("c_{}", short(&parts)))
 }
 
+/// What a private channel is called in what its server keeps, which says nothing of it. What its people call it is
+/// encrypted, as a [`crate::entry::Content::Called`].
+pub fn unnamed(salt: &str) -> String {
+    let digest = hash(&[b"chat/unnamed/v1", salt.as_bytes()]);
+    let digits = digest.bytes().take(16).map(|byte| byte & 15);
+    digits.fold(UNNAMED.to_owned(), |name, digit| format!("{name}{digit:x}"))
+}
+
+const UNNAMED: &str = "private-";
+
+/// Whether a name is one that [`unnamed`] makes.
+pub fn is_unnamed(name: &str) -> bool {
+    let digits = name.strip_prefix(UNNAMED);
+    digits
+        .is_some_and(|d| d.len() == 16 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
 /// A channel's name as it is kept: no `#`, no capitals, `-` for spaces.
 pub fn channel_name(text: &str) -> Res<String> {
     let mut name = String::new();
@@ -174,7 +191,7 @@ pub fn channel_name(text: &str) -> Res<String> {
     Ok(name)
 }
 
-fn topic_ok(topic: &str) -> Res<()> {
+pub(crate) fn topic_ok(topic: &str) -> Res<()> {
     if topic.chars().count() > 250 {
         return Err(ChatError::invalid("A topic has at most 250 characters."));
     }
@@ -358,6 +375,34 @@ impl Conversation {
                 self.archived = true;
             }
             Op::Restore => self.archived = false,
+        }
+        Ok(())
+    }
+
+    /// Whether its people's name for it is not known here: it did not come yet, or has no key.
+    pub fn is_unnamed(&self) -> bool {
+        self.kind == Kind::Private && is_unnamed(&self.name)
+    }
+
+    /// What a server takes of a private channel: nothing that tells what it is about. Channels of before have their
+    /// name in what was signed then, so this is asked of what is new, and not in [`Conversation::follow`].
+    pub fn tells_nothing(&self, op: &Op) -> Res<()> {
+        let told = match op {
+            Op::Create {
+                kind: Kind::Private,
+                name,
+                topic,
+                salt,
+                ..
+            } => *name != unnamed(salt) || !topic.is_empty(),
+            Op::Rename { .. } | Op::Topic { .. } => self.kind == Kind::Private,
+            _ => false,
+        };
+        if told {
+            return Err(ChatError::new(
+                "OTHER_VERSION",
+                "The name of a private channel is encrypted now. Update the chat on this machine.",
+            ));
         }
         Ok(())
     }

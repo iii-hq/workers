@@ -9,9 +9,34 @@
   in the person's style, without a conversation. A worker adds a kind of text
   with `writing_kind` in the metadata of a function it registers anyway, and
   `router::kinds` lists them. The new block `writing` of the router's entry has
-  the model, the style and the rules, per kind and per scope. When a model
+  the model, the style and the rules, per kind and per scope. A repository's
+  scope (`repo:owner/name`) counts in any case. When a model
   fails, the next one of `small_models` writes. New codes: `router/no_model`,
   `router/bad_answer` and `router/unknown_kind`.
+- **`router::goal-check` says whether an agent's last turn shows that a goal is
+  met.** A small model reads the goal and the end of the turn and answers `met`
+  (`true`, `false`, or `null` when the text doesn't tell), `asks` when the agent
+  waits for the person, and a reason of one sentence. A claim such as "all tests
+  pass" is not enough. An error is never a yes. Agents can't call it.
+- **Titles and short texts have fields in the settings.** Settings › LLM Router
+  has the model and your style for all texts, each kind of text with its own
+  model, rules, template and length, what is different in a chat project, a
+  repository, a channel or an account, and the order small models are tried in. An
+  empty field shows what is used instead. A `${NAME}` in a text, which stands
+  for an environment variable, gets a warning and a button that keeps it as
+  text.
+- **`router::kinds` says where a text goes.** `asks` names every model that may
+  get a text of a kind in the `scope` you send, in order, `chosen_model` and
+  `model_chosen` the person's own choice, and `automatic_model` the one that
+  writes without a choice. `defaults` is what the kind's worker brings.
+- **Emails, chat messages, calendar invitations, tickets and release notes** are
+  kinds of text without another worker: `email`, `message`, `invitation`,
+  `ticket` and `release-notes`. A running worker that brings one of these ids
+  replaces it. `router::draft` takes `answering`, a text by somebody else that
+  this one answers, and keeps it apart from the person's own words. **Write a
+  text** in the ADE's command palette writes one from a note, with Shorter, Try
+  again, Undo and Redo, and puts it into the open chat's message box or on the
+  clipboard.
 - **The model `small` in `router::complete`.** Without a `provider` it is the
   first usable model of the new setting `small_models` (with `local_only`, the
   first on this machine), or `router/no_model`. Without the setting a built-in

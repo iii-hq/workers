@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "iii-private-values"
+version = "0.1.0"
+edition = "2024"
+description = "What a worker that reads private values declares, and what keeps them out of its traces"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[dependencies]
+iii-helpers = "0.27"
+serde_json = "1"
+
+[dev-dependencies]
+opentelemetry_sdk = { version = "0.32", features = ["testing"] }
