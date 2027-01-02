@@ -465,11 +465,11 @@ export function createVoiceConfigForm(host: Host) {
               <>
                 <SettingsField
                   label="Model"
-                  description="provider::model. A small, fast model keeps it quick."
+                  description="provider::model. Empty takes the one chosen for texts in LLM Router, else the provider's default. If LLM Router can't say, the text stays as you said it."
                   renderControl={(c) => (
                     <Input
                       id={c.id}
-                      placeholder="provider default"
+                      placeholder="as for other texts"
                       value={stringAt(value, ['stt', 'cleanup', 'model'])}
                       onChange={(raw) => set(['stt', 'cleanup', 'model'], raw)}
                     />

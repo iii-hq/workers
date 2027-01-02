@@ -124,6 +124,51 @@ The iii app shows, beside a conversation, what the workers know of it, each in a
 `cockpit::context::set` takes `{ widget, shown?, open? }` or `{ order }`, keeps what is left out and takes a choice back
 with null; only the person's apps may call it. `cockpit::context::on-changed` has all of it after each change.
 
+## Opening something in the app
+
+`cockpit::open { address, device?, note?, session_id? }` asks the iii app that the person has in front to show
+something, for an agent or for a worker. The app decides where: beside the conversation that asks, when that is on
+screen, and else as one line that the person opens or not. Nothing changes and nothing is sent by it.
+
+| Address | Opens |
+|---|---|
+| `iii://app/settings/<worker>`, `iii://app/settings` | a worker's settings, the app's |
+| `iii://app/worker/<worker>` | its page in the registry |
+| `iii://app/dashboard/<view>` | a view of the Dashboard, by its name or id |
+| `iii://app/chat/<session>` | a conversation |
+| `iii://app/chat/new?folder=&model=&account=&text=` | the page of a new one with these chosen and written, which the person sends or not. Each may be left out |
+| `iii://app/widget/<id>` | the page of a widget that an agent wrote |
+| `iii://app/file?path=` | a file or a folder on the engine's computer, by its whole path |
+| `iii://storage/<bucket>/<key>` | a file, a folder or a bucket of Storage |
+| `iii://<worker>/…` | a place in a worker's own page |
+
+What is not a letter, a digit or one of `- . _ ~` is percent-encoded. An address that could be read in two ways is
+refused with what is wrong: a `..`, two slashes together, a control character, a `%` without its two digits. So is one
+that has more than 32 KiB once it is encoded, which is how the app gets it.
+[`vectors/addresses.json`](https://github.com/iii-hq/workers/blob/main/cockpit/vectors/addresses.json) has what is read
+and what isn't.
+
+- **It answers `{ device, did }`**: "Asked Ana's Mac to open the settings of queue". The app was asked, which is not
+  yet that somebody saw it. When no app said that it is in front `device` is null, and nothing waits for one. An app
+  of before this can't say it, and `did` tells the person so.
+- **An app is in front because it says so**, with `cockpit::here { device, visible, touched?, opens }`, when it comes
+  to the front and every minute after. `opens` names what it knows how to open: `settings`, `worker`, `dashboard`,
+  `chat`, `new-chat`, `widget`, `file`, `storage`, `page`. The app touched last is asked; if it doesn't know this one
+  the answer is `COCKPIT_APP_TOO_OLD`, with the devices in front that do, and never a guess at something near. An app
+  of before, which says only that it shows the Dashboard, opens nothing.
+- **Who asks is told with it**, in `by`. The harness marks an agent's call. Any other caller says its conversation
+  itself, and only in a conversation with limits does the harness check that. At worst something shows beside another
+  conversation than the one that asked; focus doesn't move for it.
+- **`note` is what a program wrote**: one line of up to 300 bytes. Neither it nor the text of a new conversation is in
+  `did`, in a refusal or in the log.
+- **Six in a minute** for each conversation, or each worker, then `COCKPIT_LIMIT`.
+
+What refuses: `COCKPIT_BAD_ADDRESS`, `COCKPIT_UNKNOWN_WORKER`, `COCKPIT_UNKNOWN_CHAT`, `COCKPIT_UNKNOWN_VIEW`,
+`COCKPIT_UNKNOWN_WIDGET`, `COCKPIT_UNKNOWN_DEVICE`, `COCKPIT_APP_TOO_OLD`, `COCKPIT_LIMIT`, and `COCKPIT_FORBIDDEN` to
+an app and to a script that runs without somebody looking at each call (`code-runner`, a step of `fp::pipe`, an observer
+bound to it). Whether a file, a model or an account is there is not looked for: the app says so when it opens it. Who
+doesn't answer within two seconds whether something is there is not taken for a no.
+
 ## The Dashboard's chat
 
 The Dashboard has a chat of its own: one conversation on every device, run by iii or by any other harness of the engine.
@@ -143,7 +188,7 @@ iii.call(CallRequest::new("harness::send", send)).await?;
 
 | Line | At first | What is in it |
 |---|---|---|
-| `arrange` | `self` | `cockpit::dashboard::apply`, `cockpit::dashboard::undo` and `cockpit::dashboard::show` |
+| `arrange` | `self` | `cockpit::dashboard::apply`, `cockpit::dashboard::undo`, `cockpit::dashboard::show` and `cockpit::open` |
 | `read` | `self` | What there is on the engine, by a list of exact functions |
 | `act` | `ask` | What a person would not mind finding done: pause or skip a schedule, stop a run or an observer |
 | `spend` | `ask`, never `self` | Delete, spend on a model, send out, write what others see (a comment, a merge, a ticket), and run what it is given (a shell, a pipe, a schedule, a redrive, an observer) |
@@ -238,17 +283,23 @@ under its own name.
 |---|---|---|---|
 | `cockpit::dashboard::on-changed` | none | After every change | `{ rev, prev_rev, change_id, by, note?, did?, undo?, undo_of?, ops, views, removed, order, at }`: the views that changed, whole, and the ids of all there are, in order; `did` is a sentence for the person, `undo_of` the change an undo took back. Observe it with `max_in_flight: 1` to hear the changes in their order. The last one may be told again after this worker restarts |
 | `cockpit::dashboard::chat::on-changed` | none | The Dashboard's chat is another conversation, or a choice for it changed | `{ rev, session_id, reason }`: `reason` is `who`, `may`, `talk`, `always` or `fresh`. Ask `cockpit::dashboard::chat::get` then |
+| `cockpit::on-open` | none | Something is to be opened | `{ device, address, by, note? }`, for the one device it names. `address` is written in one way, and has a view by its id. The place in a worker's own page is as it was given, and only what can't be in a URI is percent-encoded. `by` has the `worker` that asks too, for itself or for the conversation in `session_id` |
 | `cockpit::dashboard::on-show` | none | Something is pointed at | `{ device, view?, widgets?, for_ms, clear, by }`, for the one device it names |
 
 `by.kind` is `person`, `agent` (with its `session_id`, when it is known) or `worker`. The harness marks the calls it
 makes for an agent, and the rest go by the name the caller has on the engine: the person is only who has the name of one
 of the person's apps, and `iii call` is an agent's. A client chooses its name, so read `by` as a courtesy to the person
-and not as a permission.
+and not as a permission. An agent with a shell of its own says its conversation in `session_id`. For `cockpit::open` and
+for `apply`, `undo` and `show` of the Dashboard its harness fills that in (`caller_session_field`), and one that is no
+conversation's id counts as not said. So two conversations that give a change the same `change_id` are two: the second
+is refused, and is not told that it is done. By an id of before (`home::apply`) the agent has to write it: a harness
+fills in only what agents can find.
 
 ## Agents
 
 The rules in [`iii-permissions.yaml`](https://github.com/iii-hq/workers/blob/main/cockpit/iii-permissions.yaml) let
-agents look, arrange, undo and point without asking, and keep from them `cockpit::dashboard::import` and
-`cockpit::dashboard::here`, where a device speaks for itself, and all of `cockpit::dashboard::chat::*`. The worker
-refuses those two, what changes the chat, and a page, to whoever is not one of the person's apps.
+agents look, arrange, undo, point and have something opened without asking, and keep from them
+`cockpit::dashboard::import`, `cockpit::dashboard::here` and `cockpit::here`, where a device speaks for itself,
+`cockpit::on-open`, and all of `cockpit::dashboard::chat::*`. The worker refuses those three, what changes the chat, and
+a page, to whoever is not one of the person's apps.
 [`skills/SKILL.md`](https://github.com/iii-hq/workers/blob/main/cockpit/skills/SKILL.md) tells them how.

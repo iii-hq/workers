@@ -996,6 +996,18 @@
   the first answer was overwritten. When its storage failed, the turn ended as
   failed. The write is tried again for about a minute now. It and the write of a
   function's result are also tried again when the store went away during the call.
+- **Pull requests, issues and tickets are linked to a chat.** `harness::link`,
+  `harness::unlink` and `harness::links` for one chat, `harness::linked-chats`
+  for one item. An address of GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira or
+  Linear is enough; any worker links an item of its own by `kind`, `provider`
+  and `key`. The links are the root session's metadata (`linked_items`), so
+  `session::list` carries them. What was unlinked is not linked again by itself.
+  An agent of iii's own harness links and unlinks with a direct call only, in its
+  own chat: not from a shell command, a call inside another or a script.
+- **A chat's metadata is no longer written back whole.** A send that stored the
+  folder, model or language, a worktree the session moved to and a re-tasked
+  sub-agent each wrote back what they had read, and so undid what somebody else
+  had changed meanwhile, such as a link. They write only their own keys now.
 - **A local model's path no longer goes into the anonymous usage reports.** A
   model named by a path or a model file is reported as `local`. A relative folder
   with no file ending looks like any other model id and stays.
