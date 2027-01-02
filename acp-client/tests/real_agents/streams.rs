@@ -69,6 +69,7 @@ fn chat(body: &Value, stream: bool) -> String {
                         "bash"
                             | "shell"
                             | "execute_command"
+                            | "run_commands"
                             | "run_shell_command"
                             | "Shell"
                             | "Bash"
@@ -77,7 +78,9 @@ fn chat(body: &Value, stream: bool) -> String {
             })
             .expect("the agent's shell");
         let props = &tool["parameters"]["properties"];
-        let args = if props.get("requires_approval").is_some() {
+        let args = if tool["name"] == "run_commands" {
+            json!({"commands":[MAKE]})
+        } else if props.get("requires_approval").is_some() {
             json!({"command":MAKE,"requires_approval":false})
         } else if props.get("action").is_some() {
             json!({"action":"run","command":MAKE})
