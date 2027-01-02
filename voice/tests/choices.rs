@@ -1866,6 +1866,7 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     assert_eq!(wrote["text"], SAID);
     let error = wrote["cleanup_error"].as_str().unwrap();
     assert!(error.contains("no llm-router provider"), "{error}");
+    assert!(wrote["cleanup_problem"].is_null());
     assert!(began.elapsed() < Duration::from_secs(4), "it waited");
     provider("local");
     let list = world.list().await;
@@ -2579,15 +2580,7 @@ async fn a_text_comes_back_as_it_was_when_nothing_good_comes_of_it() {
     world
         .bus
         .answer("router::provider::list", json!({ "providers": [] }));
-    let wrote = cleans(&world, None, json!({ "text": BROUGHT, "cleanup": true })).await;
-    assert_eq!(wrote["text"], BROUGHT);
-    assert!(
-        wrote["cleanup_error"]
-            .as_str()
-            .unwrap()
-            .contains("no llm-router provider")
-    );
-    assert_eq!(wrote["cleanup_problem"]["code"], "choose_model");
+    stays(BROUGHT, "no llm-router provider").await;
     chat_provider(&world, "remote");
     stays(BROUGHT, "llm-router is not running").await;
     world.bus.fail("router::complete", BROUGHT);

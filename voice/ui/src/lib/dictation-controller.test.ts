@@ -326,25 +326,18 @@ describe('what a dictation leaves behind', () => {
     const skipped = { ...kept, cleanup_error: 'private words' }
     const problem = (code: string) => ({ ...skipped, cleanup_problem: { code, message: 'private words' } })
     const cases: [DictationStopResponse, string | undefined][] = [
-      [problem('choose_model'), 'To clean up future dictations, save the model with its provider in Voice settings.'],
-      [problem('not_agreed'), 'For clean-up, allow the selected provider or choose a local model in Voice settings.'],
+      [problem('not_agreed'), undefined],
+      [{ ...kept, cleanup_error: 'no llm-router provider is configured' }, undefined],
       [kept, undefined],
       [skipped, undefined],
       [problem('stays_on_engine'), undefined],
       [{ ...problem('choose_model'), text: '' }, undefined],
       [{ ...problem('choose_model'), cleanup_model: 'here::tiny' }, undefined],
       [{ ...problem('choose_model'), error: 'Sound stopped.' }, 'Sound stopped.'],
+      [problem('choose_model'), 'To clean up future dictations, save the model with its provider in Voice settings.'],
     ]
     vi.useFakeTimers()
     try {
-      for (const [result, expected] of cases) {
-        rig.stop.mockResolvedValueOnce(result)
-        await rig.controller.start()
-        expect(await rig.controller.stop()).toBe(result.text)
-        expect(rig.controller.getState().outcome).toBe(result.error)
-        vi.runOnlyPendingTimers()
-        expect(rig.controller.getState().outcome).toBe(expected)
-      }
       rig.stop.mockResolvedValueOnce(problem('choose_model'))
       await rig.controller.start()
       await rig.controller.cancel()
@@ -358,6 +351,43 @@ describe('what a dictation leaves behind', () => {
       vi.runOnlyPendingTimers()
       expect(rig.controller.getState().outcome).toBeUndefined()
       await rig.controller.cancel()
+
+      for (const [result, expected] of cases) {
+        rig.stop.mockResolvedValueOnce(result)
+        await rig.controller.start()
+        expect(await rig.controller.stop()).toBe(result.text)
+        expect(rig.controller.getState().outcome).toBe(result.error)
+        vi.runOnlyPendingTimers()
+        expect(rig.controller.getState().outcome).toBe(expected)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows a model hint once until a clean-up succeeds or the page reloads', async () => {
+    const kept = { session_id: 's1', text: 'As I said it.', segments: [], duration_secs: 4 }
+    const skipped = { ...kept, cleanup_error: 'choose a model', cleanup_problem: { code: 'choose_model', message: 'choose a model' } }
+    const hint = 'To clean up future dictations, save the model with its provider in Voice settings.'
+    const dictate = async (rig: ReturnType<typeof setup>, result: DictationStopResponse) => {
+      rig.stop.mockResolvedValueOnce(result)
+      await rig.controller.start()
+      expect(await rig.controller.stop()).toBe(result.text)
+      vi.runOnlyPendingTimers()
+      return rig.controller.getState().outcome
+    }
+    vi.useFakeTimers()
+    try {
+      const page = setup()
+      expect(await dictate(page, skipped)).toBe(hint)
+      page.controller.dismissOutcome()
+      expect(await dictate(page, skipped)).toBeUndefined()
+      expect(await dictate(page, kept)).toBeUndefined()
+      expect(await dictate(page, skipped)).toBeUndefined()
+      expect(await dictate(page, { ...kept, cleanup_model: 'here::tiny' })).toBeUndefined()
+      expect(await dictate(page, skipped)).toBe(hint)
+      expect(await dictate(page, skipped)).toBeUndefined()
+      expect(await dictate(setup(), skipped)).toBe(hint)
     } finally {
       vi.useRealTimers()
     }

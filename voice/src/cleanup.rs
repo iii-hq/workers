@@ -265,7 +265,7 @@ impl Leave {
         let Some(tidier) = Tidier::among(iii, &listed, pinned).await else {
             // Nobody gets it, whoever calls. What the router says tells why.
             let why = resolve_model(iii, pinned).await.err();
-            return Err(why.unwrap_or_else(|| choose_model(NOBODY_TIDIES)));
+            return Err(why.unwrap_or_else(|| NOBODY_TIDIES.into()));
         };
         // Nothing leaves, whoever calls.
         if tidier.local {
@@ -814,7 +814,7 @@ async fn resolve_model(iii: &IIIClient, configured: &str) -> Result<String, Stri
         })
         .await
         .map_err(|e| describe(&e))?;
-    default_model_from(&reply).ok_or_else(|| choose_model(NOBODY_TIDIES))
+    default_model_from(&reply).ok_or_else(|| NOBODY_TIDIES.to_string())
 }
 
 fn choose_model(why: impl Into<String>) -> String {

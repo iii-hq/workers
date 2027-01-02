@@ -95,17 +95,6 @@ export function failedState(state: DictationReduceState, err: unknown): Dictatio
   return { ...state, status: 'error', partial: '', error: message, help }
 }
 
-/** Keep provider errors private and leave temporary failures quiet. */
-function cleanupHint(result: DictationStopResponse): string | undefined {
-  if (!result.cleanup_error || result.cleanup_model) return
-  switch (result.cleanup_problem?.code) {
-    case 'choose_model':
-      return 'To clean up future dictations, save the model with its provider in Voice settings.'
-    case 'not_agreed':
-      return 'For clean-up, allow the selected provider or choose a local model in Voice settings.'
-  }
-}
-
 interface PushQueueItem {
   seq: number
   pcm16Base64: string
@@ -154,6 +143,7 @@ export class DictationController {
   /** Whether the last dictation to end was thrown away, by any path (bar, key, held mic). */
   private lastDiscard = false
   private said: Said | null = null
+  private readonly shownCleanupHints = new Set<string>()
   private generation = 0
   private seq = 0
   private inflight = 0
@@ -455,14 +445,7 @@ export class DictationController {
       // A later Cancel suppresses the result even if Stop was already sent.
       this.set(mode.discard ? { ...initialDictationReduceState }
         : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '', outcome })
-      const hint = !mode.discard && text && !outcome && res && cleanupHint(res)
-      if (hint) {
-        // Let the caller insert the words first. A new dictation clears the notice.
-        const ended = this.state
-        window.setTimeout(() => {
-          if (this.state === ended && ended.status === 'idle') this.set({ ...ended, outcome: hint })
-        }, 0)
-      }
+      if (!mode.discard && res) this.cleanupHint(res, text)
       return mode.discard ? '' : res?.text ?? this.state.committed.join(' ')
     } catch (err) {
       this.releaseSession()
@@ -470,6 +453,23 @@ export class DictationController {
       this.set((s) => failedState(mode.discard ? initialDictationReduceState : s, err))
       return mode.discard ? '' : this.state.committed.join(' ')
     }
+  }
+
+  private cleanupHint(result: DictationStopResponse, text: string): void {
+    if (result.cleanup_model) {
+      this.shownCleanupHints.clear()
+      return
+    }
+    const ended = this.state
+    const code = result.cleanup_problem?.code
+    if (!text || !result.cleanup_error || ended.outcome || ended.status !== 'idle') return
+    if (code !== 'choose_model' || this.shownCleanupHints.has(code)) return
+    // The callers awaiting stop() get the words before the timer runs.
+    window.setTimeout(() => {
+      if (this.state !== ended) return
+      this.shownCleanupHints.add(code)
+      this.set({ ...ended, outcome: 'To clean up future dictations, save the model with its provider in Voice settings.' })
+    }, 0)
   }
 
   cancel = async (): Promise<void> => {
