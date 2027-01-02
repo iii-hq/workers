@@ -119,7 +119,7 @@ fn pg_login(c: Connection, plan: PgPlan, types: String, until: Int): PgLink thro
   let names = ["client_encoding", "UTF8", "user", plan.user, "database", plan.database]
   if plan.application != None { names = names.concat(["application_name", plan.application.or("")]) }
   if plan.options != None { names = names.concat(["options", plan.options.or("")]) }
-  const body = big4(196608).concat(joined(names.map(n => zero_ended(n)))).concat(bytes_of([0]))
+  const body = big4(196608).concat(names.map(n => zero_ended(n)).joined()).concat(bytes_of([0]))
   tell(c, big4(body.len() + 4).concat(body))
   pg_prove(c, plan, until)
   let l = PgLink { id: uuid(), c, pid: 0, key: 0, plan, types }
@@ -223,7 +223,7 @@ type PgColumn = { name: String, type: PgType }
 type Prepared = { params: PgType[], columns: PgColumn[] }
 /// `first`: what `pg_first` gives.
 fn pg_prepare(l: PgLink, sql: String, until: Int, name: String = "iii", first: Bytes? = None): Prepared throws DbError {
-  pg_send(l, joined([first.or("".bytes()), pg_parse(sql, name), message("S", "".bytes())]))
+  pg_send(l, [first.or("".bytes()), pg_parse(sql, name), message("S", "".bytes())].joined())
   let params: Int[] = []
   let shape = NamesAndTypes { names: [], types: [] }
   let wrong: DbError? = None
@@ -245,7 +245,7 @@ fn pg_prepare(l: PgLink, sql: String, until: Int, name: String = "iii", first: B
   for p in params { given.push(pg_type(l, p, until)) }
   return { params: given, columns: columns_of(l, shape, until) }
 }
-fn pg_parse(sql: String, name: String): Bytes = joined([message("C", "S".bytes().concat(zero_ended(name))), message("P", zero_ended(name).concat(zero_ended(sql)).concat(big2(0))), message("D", "S".bytes().concat(zero_ended(name)))])
+fn pg_parse(sql: String, name: String): Bytes = [message("C", "S".bytes().concat(zero_ended(name))), message("P", zero_ended(name).concat(zero_ended(sql)).concat(big2(0))), message("D", "S".bytes().concat(zero_ended(name)))].joined()
 type NamesAndTypes = { names: String[], types: Int[] }
 fn pg_shape(body: Bytes): NamesAndTypes {
   let r = reader(body)
@@ -266,12 +266,12 @@ fn columns_of(l: PgLink, shape: NamesAndTypes, until: Int): PgColumn[] throws Db
 }
 
 /// What goes before a statement in the same trip to the server. The server skips the statement when this fails.
-fn pg_first(sql: String): Bytes = joined([message("P", zero_ended("").concat(zero_ended(sql)).concat(big2(0))), pg_bind("", big2(0), big2(0)), message("E", zero_ended("").concat(big4(0)))])
-fn pg_bind(name: String, formats: Bytes, values: Bytes): Bytes = message("B", joined([zero_ended(""), zero_ended(name), formats, values, big2(1), big2(BINARY_FORMAT)]))
+fn pg_first(sql: String): Bytes = [message("P", zero_ended("").concat(zero_ended(sql)).concat(big2(0))), pg_bind("", big2(0), big2(0)), message("E", zero_ended("").concat(big4(0)))].joined()
+fn pg_bind(name: String, formats: Bytes, values: Bytes): Bytes = message("B", [zero_ended(""), zero_ended(name), formats, values, big2(1), big2(BINARY_FORMAT)].joined())
 /// `most` is 0 for every row.
 fn pg_execute(most: Int): Bytes = message("E", zero_ended("").concat(big4(min(most, 2147483647)))).concat(message("S", "".bytes()))
 /// A statement without parameters, whole.
-fn pg_plain(sql: String, most: Int): Bytes = joined([pg_parse(sql, "iii"), pg_bind("iii", big2(0), big2(0)), pg_execute(most)])
+fn pg_plain(sql: String, most: Int): Bytes = [pg_parse(sql, "iii"), pg_bind("iii", big2(0), big2(0)), pg_execute(most)].joined()
 /// One that the server has under this name.
 fn pg_again(p: Prepared, params: Json[], most: Int, name: String): Bytes throws DbError {
   if params.len() != p.params.len() { throw driver_error("postgres", None, "expected ${p.params.len()} parameters but got ${params.len()}") }
@@ -399,7 +399,7 @@ fn pg_discard(l: PgLink, cancel: Bool) {
 }
 fn pg_cancel(l: PgLink) {
   const c = pg_open(l.plan, uptime() + 5000) ?> { Ok(c) => c, Err(e) => { log.warn("postgres: a statement could not be cancelled", { error: e.message }); return } }
-  c.write(joined([big4(16), big4(80877102), big4(l.pid), big4(l.key)])) ?> { Ok(_) => {}, Err(e) => log.warn("postgres: a statement could not be cancelled", { error: e.message }) }
+  c.write([big4(16), big4(80877102), big4(l.pid), big4(l.key)].joined()) ?> { Ok(_) => {}, Err(e) => log.warn("postgres: a statement could not be cancelled", { error: e.message }) }
   c.close()
 }
 /// What a caller left on the connection goes before the next one has it, an open transaction too.

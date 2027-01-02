@@ -1520,6 +1520,7 @@ dependencies = [
 name = "speed"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "iii-sdk",
  "rusqlite",
  "serde_json",

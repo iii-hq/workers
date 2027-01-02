@@ -7,7 +7,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use iii_sdk::{CallRequest, IIIClient, InitOptions, RegisterFunction, register_worker};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use iii_sdk::{CallRequest, IIIClient, InitOptions, InputStream, RegisterFunction, register_worker};
 use rusqlite::types::Value as Lite;
 use serde_json::{Value, json};
 use tokio_postgres::{NoTls, SimpleQueryMessage};
@@ -100,6 +101,10 @@ async fn measure(way: Way) {
     each("one write", 0, |i| async move { w.run(&format!("UPDATE speed SET price = {i} WHERE id = {}", i * 7919 % ROWS)).await }).await;
     each("1000 rows", 1000, |_| async move { w.run("SELECT * FROM speed WHERE id < 1000").await }).await;
     each("100000 rows", ROWS, |_| async move { w.run("SELECT * FROM speed WHERE id < 100000").await }).await;
+    if let Way::Iii(iii, db) = w && db.starts_with("pg") {
+        each("1000 rows, packed", 1000, |_| packed(iii, db, "SELECT * FROM speed WHERE id < 1000")).await;
+        each("100000 rows, packed", ROWS, |_| packed(iii, db, "SELECT * FROM speed WHERE id < 100000")).await;
+    }
     let mut free = 1_000_000;
     each("insert 1000 rows", 0, |_| { free += 1000; let sql = format!("INSERT INTO speed VALUES {}", values(free, 1000)); async move { w.run(&sql).await } }).await;
     w.run("DELETE FROM speed WHERE id >= 100000").await;
@@ -114,6 +119,23 @@ async fn measure(way: Way) {
     callers("32 callers, one row", move |i| { let w = one.clone(); async move { w.run(&format!("SELECT * FROM speed WHERE id = {}", i * 7919 % ROWS)).await; } }).await;
     callers("32 callers, one write", move |i| { let w = two.clone(); async move { w.run(&format!("UPDATE speed SET price = {i} WHERE id = {}", i * 7919 % ROWS)).await; } }).await;
     way.run("DROP TABLE speed").await;
+}
+
+/// The same rows as bytes, into a typed record for each. See `src/packed.iii` for what the bytes are.
+async fn packed(iii: &IIIClient, db: &str, sql: &str) -> usize {
+    let a = ask(iii, "database::readPacked", json!({ "db": db, "sql": sql })).await;
+    let b = match a["packed"].as_str() {
+        Some(t) => BASE64.decode(t).unwrap(),
+        None => InputStream::from_ref(serde_json::from_value(a["stream"].clone()).unwrap(), iii).unwrap().read_all().await.unwrap(),
+    };
+    let (mut at, mut rows) = (0, Vec::<(i64, String, f64, String)>::new());
+    while b[at] == b'D' {
+        at += 7;
+        let mut cell = || { let n = u32::from_be_bytes(b[at..at + 4].try_into().unwrap()) as usize; at += 4 + n; &b[at - n..at] };
+        rows.push((i32::from_be_bytes(cell().try_into().unwrap()).into(), String::from_utf8(cell().into()).unwrap(), f64::from_be_bytes(cell().try_into().unwrap()), String::from_utf8(cell().into()).unwrap()));
+    }
+    assert_eq!(b[at], b'Z');
+    std::hint::black_box(rows).len()
 }
 
 /// How many a second, when 32 ask without a pause.

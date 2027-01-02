@@ -24,11 +24,6 @@ fn little(n: Int, count: Int): Bytes {
   return bytes_of(out)
 }
 fn zero_ended(s: String): Bytes = s.bytes().concat(bytes_of([0]))
-fn joined(parts: Bytes[]): Bytes {
-  let out = "".bytes()
-  for p in parts { out = out.concat(p) }
-  return out
-}
 
 /// The milliseconds until then, for a wait on the network; -1 is for ever, as `until` too.
 fn left(until: Int): Int = if until < 0 { 0 - 1 } else { max(until - uptime(), 1) }

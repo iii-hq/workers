@@ -411,6 +411,8 @@ export const CATALOG_CASES: TestCase[] = [
         .filter((id): id is string => typeof id === 'string' && id.startsWith('database::'))
         // The config-reload and secret-change handlers; not capabilities.
         .filter((id) => !id.endsWith('::on-config-change') && !id.endsWith('::on-secret-change'))
+        // Only the worker in iii has it, and iii/tests/live/packed.mjs tests it.
+        .filter((id) => id !== 'database::readPacked')
         .sort()
       expectEqual(
         ids,

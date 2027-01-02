@@ -54,7 +54,7 @@ fn pg_ask(l: PgLink, sql: String, params: Json[], until: Int): Json[][] throws D
 }
 
 /// A cell as JSON. What this worker can not read is there as its text, or as `\x…`.
-fn pg_value(t: PgType, b: Bytes): Json = known_value(t, b).or(text_or_hex(b))
+fn pg_value(t: PgType, b: Bytes): Json throws Never = known_value(t, b).or(text_or_hex(b))
 fn known_value(t: PgType, b: Bytes): Json? = t.shape ?> {
   ArrayOf { of } => array_value(of[0], b)
   EnumOf => Some(b.lossy())
@@ -331,9 +331,9 @@ fn has_shape(v: Json, sizes: Int[]): Bool throws Never = v ?> {
 fn leaves_of(v: Json): Json[] throws Never = v ?> { List(items) => items.flat_map(i => leaves_of(i)), _ => [v] }
 fn money_param(of: PgType, leaves: Json[], sizes: Int[]): PgParam throws BadParam {
   if leaves.any(x => x != null && x.int() == None) { throw BadValue { why: "money arrays cannot mix integer minor units with other amounts" } }
-  const head = joined([big4(sizes.len()), big4(if leaves.contains(null) { 1 } else { 0 }), big4(of.oid)])
-  const dims = joined(sizes.map(s => big4(s).concat(big4(1))))
-  return { data: joined([head, dims, joined(leaves.map(x => x.int() ?> { Some(n) => big4(8).concat(big8(n)), None => big4(0 - 1) }))]), binary: true }
+  const head = [big4(sizes.len()), big4(if leaves.contains(null) { 1 } else { 0 }), big4(of.oid)].joined()
+  const dims = sizes.map(s => big4(s).concat(big4(1))).joined()
+  return { data: [head, dims, leaves.map(x => x.int() ?> { Some(n) => big4(8).concat(big8(n)), None => big4(0 - 1) }).joined()].joined(), binary: true }
 }
 fn array_text(of: PgType, v: Json): String throws BadParam {
   const items = v ?> { List(items) => items, Null => { return "NULL" }, _ => {

@@ -1,0 +1,188 @@
+// Rows as bytes, for who reads many of them: no cell becomes JSON on the way, and nobody between the database and the caller
+// reads one. PostgreSQL's own form is the form for all, so that most of what it sends goes on as it came.
+
+/// How to read a cell. `json` is what `database::query` would give, as JSON.
+enum Form { AsInt "int", AsFloat "float", AsBool "bool", AsText "text", AsBytes "bytes", AsJson "json" }
+type PackedColumn = {
+  name: String,
+  /// As the database names it.
+  type: String,
+  /// `int`: a whole number of 1, 2, 4 or 8 bytes. `float`: 4 or 8 bytes. `bool`: one byte, 0 or 1. `text` and `json`: UTF-8. `bytes`: as they are. Numbers have their high byte first.
+  form: Form,
+}
+type Packed = {
+  columns: PackedColumn[],
+  /// The rows, when they are few: base64 of what `stream` would bring.
+  packed: String?,
+  /// The rows, when they are many. Each is the letter `D`; the size of the rest of it in 4 bytes, these 4 among them; the number of its cells in 2 bytes; and for each cell its size in 4 bytes, which is -1 for NULL, and its bytes. A piece holds whole rows.
+  /// The letter `Z` and the size 4 come after the last row. Without them the query broke off, and rows are missing.
+  stream: Source<Bytes>?,
+}
+
+/// Up to so many bytes go along in the answer: a stream takes longer to begin than they take.
+const IN_THE_ANSWER = 131072
+
+/// Run a read-only SQL query and return the result rows as bytes, for a program that reads many of them: 100,000 rows take about as long as from the database itself. A person, an agent or a small result is better off with `database::query`.
+export fn read_packed as "readPacked"(
+  /// Logical database name. Optional — omitting it targets the sole configured database, or `primary` when several are configured.
+  db: String?,
+  sql: String also "query",
+  params: Json = [],
+  /// For the whole of it, until the last row is read.
+  timeout_ms: Natural = 30000,
+  ..
+): Packed throws DbError {
+  const name = resolve_db(db)
+  const pool = pool_of(name)
+  check_sql(sql, name_shown(pool.driver))
+  const given = params_of(params)
+  if pool.driver != Postgres { return packed_whole(read_on(pool, sql, given, timeout_ms, None)) }
+  check_read(Postgres, sql)
+  const link = take_link(pool)
+  const l = link ?> { Pg { l } => l, _ => throw driver_error("postgres", None, "internal: no connection to a server") }
+  const until = uptime() + timeout_ms
+  return begin_packing(pool, l, sql, given, until) ?> {
+    Ok(p) => p
+    Err(Failed { body }) => {
+      give_back(pool, link, after_read: true)
+      if code_of(body) == "QUERY_TIMEOUT" { throw query_timeout(words_of(body, "db"), timeout_ms) }
+      throw Failed { body }
+    }
+  }
+}
+
+// Of PostgreSQL
+
+/// What of the server's bytes is not read yet, and what of its rows nobody has yet.
+type Packing = { rest: Bytes, rows: Bytes, over: Bool, wrong: DbError? }
+
+fn begin_packing(pool: Pool, l: PgLink, sql: String, params: Json[], until: Int): Packed throws DbError {
+  const p = pg_prepare(l, sql, until, "iii", Some(pg_first("START TRANSACTION READ ONLY")))
+  check_nulls(l, p, params, until)
+  const columns = p.columns.map(c => PackedColumn { name: c.name, type: c.type.name, form: form_of(c.type) })
+  // What is only JSON to others has to be read here.
+  const plain = !columns.zip(p.columns).any(z => z.left.form == AsJson)
+  const reads = if plain { None } else { Some(p.columns) }
+  pg_send(l, pg_again(p, params, 0, "iii").concat(message("Q", zero_ended(PG_CLEAN))))
+  let now_ = Packing { rest: "".bytes(), rows: "".bytes(), over: false }
+  while !now_.over && now_.rows.len() <= IN_THE_ANSWER { now_ = pack_more(l, now_, reads, until) }
+  if now_.over {
+    pg_packed(l, now_, until)
+    give_back(pool, Pg { l }, after_read: true)
+    return { columns, packed: Some(now_.rows.concat(the_end()).base64()) }
+  }
+  const c: Channel<Bytes> = channel()
+  pack_on(pool, l, now_, reads, until, c.writer) with { wait: false }
+  return { columns, stream: Some(c.reader) }
+}
+fn form_of(t: PgType): Form = t.shape ?> {
+  Simple => t.name ?> {
+    "int2" | "int4" | "int8" => AsInt
+    "float4" | "float8" => AsFloat
+    "bool" => AsBool
+    "text" | "varchar" | "bpchar" | "name" => AsText
+    "bytea" => AsBytes
+    _ => AsJson
+  }
+  _ => AsJson
+}
+/// Reads once from the server, and takes the whole messages out of it.
+fn pack_more(l: PgLink, p: Packing, reads: PgColumn[]?, until: Int): Packing throws DbError {
+  const b = p.rest.concat(l.c.read(262144, within: left(until)) ?> { Ok(b) => b, Err(e) => throw pg_gone(l, e.code) })
+  let pieces = [p.rows]
+  let wrong = p.wrong
+  let over = false
+  let at = 0
+  let from = 0
+  while !over && at + 5 <= b.len() {
+    const end = at + 1 + int_in(b, at + 1)
+    if end > b.len() { break }
+    const kind = b.at(at)
+    if kind != ROW || reads != None {
+      if at > from { pieces.push(b.slice(from, at)) }
+      from = end
+      if kind == ROW { pieces.push(repacked(b.slice(at + 5, end), reads.or([]))) }
+      if kind == REFUSAL && wrong == None { wrong = Some(pg_refusal(b.slice(at + 5, end))) }
+      over = kind == READY
+    }
+    at = end
+  }
+  if at > from { pieces.push(b.slice(from, at)) }
+  return { rest: b.slice(at, b.len()), rows: pieces.joined(), over, wrong }
+}
+const ROW = 68
+const REFUSAL = 69
+const READY = 90
+fn the_end(): Bytes = bytes_of([READY]).concat(big4(4))
+
+/// The server is done with the rows. What it says to the cleaning after them may be there already.
+fn pg_packed(l: PgLink, p: Packing, until: Int) throws DbError {
+  let rest = p.rest
+  let ready = false
+  while !ready {
+    let at = 0
+    while !ready && at + 5 <= rest.len() {
+      const end = at + 1 + int_in(rest, at + 1)
+      if end > rest.len() { break }
+      ready = rest.at(at) == READY
+      at = end
+    }
+    rest = rest.slice(at, rest.len())
+    if !ready { rest = rest.concat(l.c.read(65536, within: left(until)) ?> { Ok(b) => b, Err(e) => throw pg_gone(l, e.code) }) }
+  }
+  Links.set(l.id, { good: true, in_transaction: false, clean: true })
+  p.wrong ?> { Some(e) => throw e, None => {} }
+}
+/// A reader who is slow is waited for, and one who is gone ends the query.
+fn pack_on(pool: Pool, l: PgLink, first: Packing, reads: PgColumn[]?, until: Int, to: Sink<Bytes>) {
+  const whole = pack_all(l, first, reads, until, to) ?> {
+    Ok(all) => all
+    Err(Failed { body }) => { log.warn("the rows of a packed read broke off", { db: pool.name, error: told(body) }); false }
+  }
+  if !whole { link_broke(l.id) }
+  give_back(pool, Pg { l }, after_read: true)
+  if whole { to.send_bytes(the_end()) }
+  to.close()
+}
+fn pack_all(l: PgLink, first: Packing, reads: PgColumn[]?, until: Int, to: Sink<Bytes>): Bool throws DbError {
+  let p = first
+  while true {
+    if p.rows.len() > 0 && !to.send_bytes(p.rows) { return false }
+    if p.over { break }
+    p = pack_more(l, { ..p, rows: "".bytes() }, reads, until)
+  }
+  pg_packed(l, p, until)
+  return true
+}
+
+// Of the others, and of what PostgreSQL has no plain form for
+
+fn packed_cell(b: Bytes?): Bytes = b ?> { Some(b) => big4(b.len()).concat(b), None => big4(0 - 1) }
+fn packed_row(cells: Bytes?[]): Bytes {
+  const body = [big2(cells.len())].concat(cells.map(c => packed_cell(c))).joined()
+  return [bytes_of([ROW]), big4(body.len() + 4), body].joined()
+}
+fn repacked(body: Bytes, columns: PgColumn[]): Bytes {
+  let r = reader(body)
+  let cells: Bytes?[] = []
+  for i in 0..take_int(mut r, 2) {
+    const size = signed(take_int(mut r, 4), 32)
+    if size < 0 { cells.push(None); continue }
+    const b = take_bytes(mut r, size)
+    cells.push(Some(if form_of(columns[i].type) == AsJson { pg_value(columns[i].type, b).text().bytes() } else { b }))
+  }
+  return packed_row(cells)
+}
+/// Rows that are JSON already.
+fn packed_whole(r: Rows): Packed {
+  const columns = r.columns.map(c => PackedColumn { name: c.name, type: c.type, form: AsJson })
+  const rows = r.rows.map(row => packed_row(row.map(c => if c == null { None } else { Some(c.text().bytes()) }))).joined()
+  return { columns, packed: Some(rows.concat(the_end()).base64()) }
+}
+
+test "a row is packed as PostgreSQL sends one" {
+  const row = packed_row([Some("ab".bytes()), None])
+  expect row.hex() == "44000000100002000000026162ffffffff"
+  const text = { name: "text", shape: Simple, oid: 25 }
+  expect repacked(row.slice(5, row.len()), [{ name: "a", type: text }, { name: "b", type: text }]) == row
+}

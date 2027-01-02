@@ -72,10 +72,10 @@ fn read_binlog(p: Pool, l: MyLink) throws CaptureError {
 }
 fn ask_binlog(l: MyLink, from: Position, id: Int) throws DbError {
   for name in ["master_binlog_checksum", "source_binlog_checksum"] { my_simple(l, "SET @${name} = @@global.binlog_checksum") }
-  my_send(l, joined([bytes_of([21]), little(id, 4), bytes_of([0, 0, 0]), little(0, 2), little(0, 4), little(0, 4)]))
+  my_send(l, [bytes_of([21]), little(id, 4), bytes_of([0, 0, 0]), little(0, 2), little(0, 4), little(0, 4)].joined())
   const said = my_next(l, uptime() + 30000)
   if said.at(0) == 255 { throw my_refusal(said) }
-  my_send(l, joined([bytes_of([18]), little(from.at, 4), little(0, 2), little(id, 4), from.file.bytes()]))
+  my_send(l, [bytes_of([18]), little(from.at, 4), little(0, 2), little(id, 4), from.file.bytes()].joined())
 }
 
 /// The rows that one statement changed in one table come in several parts.
@@ -289,12 +289,12 @@ test "values in the binary log" {
   expect logged(18, [0], "99a5a2d1a5") == "2020-02-17T13:06:37Z"
 }
 test "a change of a row in the binary log tells its key" {
-  const t = logged_table(joined([little(7, 6), little(1, 2), "\u{4}shop".bytes(), bytes_of([0]), "\u{2}ab".bytes(), bytes_of([0, 2, 3, 15, 2, 80, 0, 2, 1, 1, 0, 4, 7]), "\u{2}id\u{3}who".bytes(), bytes_of([8, 1, 0])]))
+  const t = logged_table([little(7, 6), little(1, 2), "\u{4}shop".bytes(), bytes_of([0]), "\u{2}ab".bytes(), bytes_of([0, 2, 3, 15, 2, 80, 0, 2, 1, 1, 0, 4, 7]), "\u{2}id\u{3}who".bytes(), bytes_of([8, 1, 0])].joined())
   expect t.columns.map(c => c.name) == ["id", "who"]
   const p = Pool { id: "", name: "", driver: Sqlite, plan: ToFile { path: "", journal: false }, max: 1, idle_ms: 1, acquire_ms: 1, mark: "" }
   let tables: Map<Int, LoggedTable> = map()
   tables.set(7, t)
-  const row = joined([little(7, 6), little(1, 2), little(2, 2), bytes_of([2, 3, 0, 5, 0, 0, 0, 1, 65, 2, 6, 0, 0, 0])])
+  const row = [little(7, 6), little(1, 2), little(2, 2), bytes_of([2, 3, 0, 5, 0, 0, 0, 1, 65, 2, 6, 0, 0, 0])].joined()
   const run = rows_of(30, row, tables, p).or({ table: "", op: Other, count: 0, keys: [] })
   expect run.count == 2
   expect run.keys.map(k => k.get("id")) == [Some(5), Some(6)]

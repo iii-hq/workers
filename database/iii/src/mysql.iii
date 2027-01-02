@@ -131,7 +131,7 @@ fn my_login(c: Connection, plan: MyPlan, until: Int): MyLink throws ConnectError
   const own = CAP_LONG_PASSWORD | CAP_LONG_FLAG | CAP_PROTOCOL_41 | CAP_TRANSACTIONS | CAP_SECURE_CONNECTION | CAP_MULTI_RESULTS | CAP_PS_MULTI_RESULTS | CAP_PLUGIN_AUTH | CAP_LENENC_AUTH | CAP_DEPRECATE_EOF
   const more = (if plan.found_rows { CAP_FOUND_ROWS } else { 0 }) | (if plan.database != None { CAP_WITH_DB } else { 0 }) | (if secure { CAP_SSL } else { 0 })
   const caps = (own | more) & (g.caps | CAP_FOUND_ROWS)
-  const head = joined([little(caps, 4), little(1 << 30, 4), bytes_of([UTF8MB4].concat((0..23).map(_ => 0)))])
+  const head = [little(caps, 4), little(1 << 30, 4), bytes_of([UTF8MB4].concat((0..23).map(_ => 0)))].joined()
   let seq = g.seq + 1
   if secure {
     my_tell(c, head, seq)
@@ -142,7 +142,7 @@ fn my_login(c: Connection, plan: MyPlan, until: Int): MyLink throws ConnectError
   const proof = my_proof(l, g.plugin, g.nonce) ?> { Ok(p) => p, Err(_) => "".bytes() }
   const sent = if caps & CAP_LENENC_AUTH != 0 { sized(proof) } else { bytes_of([proof.len()]).concat(proof) }
   const database = plan.database ?> { Some(d) => zero_ended(d), None => "".bytes() }
-  my_tell(c, joined([head, zero_ended(plan.user), sent, database, if caps & CAP_PLUGIN_AUTH != 0 { zero_ended(g.plugin) } else { "".bytes() }]), seq)
+  my_tell(c, [head, zero_ended(plan.user), sent, database, if caps & CAP_PLUGIN_AUTH != 0 { zero_ended(g.plugin) } else { "".bytes() }].joined(), seq)
   my_prove(l, g, until)
   Links.set(l.id, { good: true, in_transaction: false })
   return l
@@ -312,7 +312,7 @@ fn my_run(l: MyLink, sql: String, params: Json[], most: Int, until: Int): MyAnsw
 }
 
 fn execute_packet(id: Int, params: Json[]): Bytes {
-  const head = joined([bytes_of([23]), little(id, 4), bytes_of([0]), little(1, 4)])
+  const head = [bytes_of([23]), little(id, 4), bytes_of([0]), little(1, 4)].joined()
   if params.len() == 0 { return head }
   let nulls: Int[] = []
   for _ in 0..(params.len() + 7) / 8 { nulls.push(0) }
@@ -329,7 +329,7 @@ fn execute_packet(id: Int, params: Json[]): Bytes {
       _ => { types = types.concat(little(253, 2)); values = values.concat(sized(p.text().bytes())) }
     }
   }
-  return joined([head, bytes_of(nulls), bytes_of([1]), types, values])
+  return [head, bytes_of(nulls), bytes_of([1]), types, values].joined()
 }
 /// A whole number that is too large for 64 bits goes as its digits.
 fn is_short_number(p: Json): Bool = p.text().contains(".") || p.text().lower().contains("e")
