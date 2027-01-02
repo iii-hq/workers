@@ -102,7 +102,8 @@ pub struct TurnOpts {
     pub limits: Option<FunctionPolicy>,
     /// The turn's message is a person's own (`send::written_by_a_person`).
     /// The worker is told in a conversation with limits, where any other
-    /// message may not be a command of its agent's (`!ls`, `/login`).
+    /// message may not be a command of its agent's (`!ls`, `/login`). Of one
+    /// sent into a turn it is told in every conversation ([`steer_locked`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
     /// The harness's own worker tells of work its agent already does
@@ -1353,7 +1354,7 @@ async fn steer_locked(
     });
     let told = crate::sender_note::for_worker(message, marks.sender);
     let said = crate::said::put(deps, &record.session_id, &told, record.said, &mut payload).await;
-    if person && record.limits.is_some() {
+    if person {
         payload["person"] = json!(true);
     }
     let call = deps.iii.call(CallRequest {

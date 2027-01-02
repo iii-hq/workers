@@ -379,6 +379,9 @@
   `deny` or `ask_each` says, and a hook's `functions` glob covers both. An
   `allow` or `ask` gives only the name it says. The first ones are the functions
   of `home`, which the worker `cockpit` will serve; until it is out nothing changes.
+- **Another harness's worker is told that a person wrote the message** that goes into
+  its running turn (`person: true` in `<namespace>::harness::steer`), in every
+  conversation. Before, it was told only in one with limits.
 - **Permission settings and chat projects are changed by a person, in the console.** An agent's
   call is refused in every chat and every mode, with no card, and the refusal says what to ask
   the person: the writes of `harness::projects` and `harness::folders`, `harness::chat-settings::set`,

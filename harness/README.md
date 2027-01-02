@@ -3072,7 +3072,8 @@ unless the harness declared `steer` when the turn started: then it goes into
 the running turn, as a send into an iii turn does (chat-harnesses H24). The
 harness calls `<namespace>::harness::steer { session_id, turn_id, harness,
 message, user_entry_id }` (internal) with a 3 s timeout, under the session's
-lock and before anything is appended; when the worker answers
+lock and before anything is appended, with `person: true` when a person wrote
+the message, so that the agent's waiting calls may make room for it; when the worker answers
 `{ accepted: true }` the message is appended and the send answers
 `merged: true` with the running `turn_id`, like iii's steering. A refusal, an
 error or a timeout queues it as before. A turn being stopped, a message

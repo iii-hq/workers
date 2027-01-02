@@ -825,13 +825,11 @@ off unless you set it.
   refuses the change, in which case a new process starts and they end.
 - **A message sent into a running turn** goes to Claude at its next step. After
   3 seconds the worker asks Claude Code to move a lone command to the background.
-  When the harness says a person wrote the message (currently only in conversations
-  with limits), the worker can also move a command with other calls behind it.
-  Once Claude finishes writing that reply and the message has waited 3 seconds,
-  the gate turns away calls still waiting to start, even behind a call that
-  cannot move. Claude can make them again after reading the message. Calls already
-  started, sub-agents' calls, later replies and cards keep their usual behavior.
-  Any decision the gate already has for a call stands.
+  For a message a person wrote (the harness says so, `person`) it also moves a
+  command with other calls behind it, and the calls of that reply that have not
+  begun do not run: Claude is told why, and can make them again once it has read
+  the message. Calls that run, a sub-agent's, those of a later reply and cards
+  stay as they are, and so does whatever the gate decides about a call.
 - **Pictures in a message**, also one sent into a running turn, go to Claude
   with the text. The paths stay there too, for editing. PNG, JPEG, GIF and
   WebP, up to 2 MiB each and 3 MiB in all before base64, at most 20. Other

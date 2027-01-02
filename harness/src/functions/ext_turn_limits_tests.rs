@@ -606,9 +606,13 @@ async fn the_worker_knows_which_messages_a_person_wrote() {
         handle(&stack.deps, request(sent)).await.unwrap()
     };
     let person = |payload: Value| payload.get("person").cloned();
-    // Without limits the worker gets what it always got.
+    // Without limits the worker is told of what is sent into a turn alone.
     send("hello", Some("k1"), chats()).await;
     assert_eq!(person(last_turn(&stack)), None);
+    send("wait", Some("k1b"), chats()).await;
+    assert_eq!(person(stack.calls(STEER).pop().unwrap()), Some(json!(true)));
+    send("wait", None, chats()).await;
+    assert_eq!(person(stack.calls(STEER).pop().unwrap()), None);
     end(&stack).await;
     let bound = json!({ "functions": limits() });
     send("!ls", Some("k2"), bound.clone()).await;

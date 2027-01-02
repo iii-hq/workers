@@ -25,6 +25,7 @@ const LIMIT: Duration = Duration::from_secs(10);
 /// The tools whose calls Claude Code can go on without.
 pub(super) const MOVABLE: [&str; 4] = ["Bash", "PowerShell", "Agent", "Task"];
 
+/// What Claude is told of a call that made room for a person's message.
 pub(super) const SKIPPED: &str = "This call did not run because the user sent a message while it waited, so make it again if it still applies.";
 
 impl Worker {
