@@ -39,6 +39,7 @@ import {
   createContext,
   Fragment,
   forwardRef,
+  type MouseEvent,
   type ReactNode,
   useCallback,
   useContext,
@@ -155,6 +156,12 @@ import {
   newestOpenFirst,
   unlinkItem,
 } from '@/lib/linked-items'
+import {
+  mayBeItem,
+  openItemHere,
+  useNeedsOpener,
+  WhenItemOpens,
+} from '@/lib/open-item'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { checksLabel } from '@/lib/pull-request-checks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
@@ -356,6 +363,28 @@ function openSourceControl(cwd: string) {
 function openExternal(url: string) {
   window.open(url, '_blank', 'noopener,noreferrer')
 }
+
+/** Not from another control inside of it. */
+function isOwn({ target, currentTarget }: MouseEvent<HTMLElement>): boolean {
+  const control = (target as Element).closest('button, a, [role="menuitem"]')
+  return control === null || control === currentTarget
+}
+
+/** What a link does by itself: Cmd, Ctrl and the middle button open a tab. */
+const newTabProps = (url: string) => ({
+  onClick: (event: MouseEvent<HTMLElement>) => {
+    if (!isOwn(event) || !(event.metaKey || event.ctrlKey)) return
+    event.preventDefault()
+    openExternal(url)
+  },
+  onMouseDown: (event: MouseEvent<HTMLElement>) => {
+    // Else the browser begins to scroll.
+    if (isOwn(event) && event.button === 1) event.preventDefault()
+  },
+  onAuxClick: (event: MouseEvent<HTMLElement>) => {
+    if (isOwn(event) && event.button === 1) openExternal(url)
+  },
+})
 
 function basename(path: string): string {
   const trimmed = path.replace(/\/+$/, '')
@@ -797,6 +826,16 @@ export function ChatContextPanel({
   // In the order of the read ones, so that no row jumps once it is read.
   const otherLinked = newestOpenFirst(linked).filter(
     (item) => !listedPrIds.has(item.id),
+  )
+  const onItemOpened = useContext(WhenItemOpens)
+  /** Beside the chat, where the page of it can show it. */
+  const openLink = (url: string) => {
+    if (openItemHere(url)) onItemOpened()
+    else openExternal(url)
+  }
+  useNeedsOpener(
+    listedPrs.length > 0 ||
+      [...otherLinked, ...links].some(({ url }) => url && mayBeItem(url)),
   )
   const [prBusy, setPrBusy] = useState<Record<string, boolean>>({})
   const busy = (pr: PullRequestRow, on: boolean) =>
@@ -1351,12 +1390,16 @@ export function ChatContextPanel({
                 meta={
                   <>
                     {summary.added > 0 ? (
-                      <span className={cn(deltaClassName, 'text-ok')}>
+                      <span
+                        className={cn(deltaClassName, 'text-diff-addition')}
+                      >
                         +{summary.added}
                       </span>
                     ) : null}
                     {summary.removed > 0 ? (
-                      <span className={cn(deltaClassName, 'text-alert-strong')}>
+                      <span
+                        className={cn(deltaClassName, 'text-diff-deletion')}
+                      >
                         −{summary.removed}
                       </span>
                     ) : null}
@@ -1537,7 +1580,8 @@ export function ChatContextPanel({
                 ]
                   .filter(Boolean)
                   .join(', ')}
-                onActivate={() => openExternal(pr.url)}
+                onActivate={() => openLink(pr.url)}
+                {...newTabProps(pr.url)}
                 description={
                   stateRead ? (
                     <PullRequestFacts
@@ -1626,7 +1670,8 @@ export function ChatContextPanel({
               <Row
                 key={item.id}
                 {...linkedItemRow(item, own?.title)}
-                onActivate={open}
+                onActivate={url ? () => openLink(url) : undefined}
+                {...(url ? newTabProps(url) : null)}
                 actions={
                   <LinkedItemMenu
                     item={item}
@@ -2087,7 +2132,8 @@ export function ChatContextPanel({
               icon={<Globe aria-hidden />}
               label={link.title ?? link.host}
               title={link.url}
-              onActivate={() => openExternal(link.url)}
+              onActivate={() => openLink(link.url)}
+              {...newTabProps(link.url)}
               description={
                 <span className="truncate font-mono text-ink-ghost">
                   {link.url}
@@ -2098,7 +2144,7 @@ export function ChatContextPanel({
                   label={`Actions for ${link.url}`}
                   entries={[
                     {
-                      label: 'Open',
+                      label: mayBeItem(link.url) ? 'Open the website' : 'Open',
                       icon: menuIcons.open,
                       onSelect: () => openExternal(link.url),
                     },
@@ -2451,8 +2497,10 @@ function PullRequestFacts({
       </span>
       {pr.additions !== null && pr.deletions !== null ? (
         <>
-          <span className={cn(deltaClassName, 'text-ok')}>+{pr.additions}</span>
-          <span className={cn(deltaClassName, 'text-alert-strong')}>
+          <span className={cn(deltaClassName, 'text-diff-addition')}>
+            +{pr.additions}
+          </span>
+          <span className={cn(deltaClassName, 'text-diff-deletion')}>
             −{pr.deletions}
           </span>
         </>
@@ -2963,9 +3011,9 @@ const CHANGE_STATUS: Record<
   GitFileChange['status'],
   { letter: string; tone: string; word: string }
 > = {
-  created: { letter: 'A', tone: 'text-ok', word: 'created' },
+  created: { letter: 'A', tone: 'text-diff-addition', word: 'created' },
   modified: { letter: 'M', tone: 'text-warn', word: 'modified' },
-  deleted: { letter: 'D', tone: 'text-alert-strong', word: 'deleted' },
+  deleted: { letter: 'D', tone: 'text-diff-deletion', word: 'deleted' },
   renamed: { letter: 'R', tone: 'text-accent-ink', word: 'renamed' },
 }
 
@@ -3008,12 +3056,12 @@ function ChangeRow({ file, root }: { file: GitFileChange; root: string }) {
         file.added !== null || file.removed !== null ? (
           <>
             {file.added ? (
-              <span className={cn(deltaClassName, 'text-ok')}>
+              <span className={cn(deltaClassName, 'text-diff-addition')}>
                 +{file.added}
               </span>
             ) : null}
             {file.removed ? (
-              <span className={cn(deltaClassName, 'text-alert-strong')}>
+              <span className={cn(deltaClassName, 'text-diff-deletion')}>
                 −{file.removed}
               </span>
             ) : null}

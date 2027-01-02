@@ -147,7 +147,8 @@ SHARED_TEST_SUPPORT = {
     "judge-typesafe/tests/support/": ("judge", "judge-openai"),
     "memory/tests/fixtures/automatic-model-cases.json": ("memory-consolidate",),
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
-    # The rules ide brings for its texts, as the router's weekly run has them.
+    # The rules ade and ide bring for their texts, as the router's weekly run has them.
+    "llm-router/tests/writing_prompts/kinds/ade.json": ("ade",),
     "llm-router/tests/writing_prompts/kinds/ide.json": ("ide",),
     # What the harness bars for agents, code-runner bars for scripts.
     "harness/tests/golden/agents-never-call.txt": ("code-runner",),

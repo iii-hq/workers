@@ -1,5 +1,12 @@
 import { ArrowUpRight } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react'
 import { AutocompactDialog } from '@/components/chat/AutocompactDialog'
 import { ClaudeAccountsDialog } from '@/components/chat/ClaudeAccountsDialog'
 import { FullModeConfirmDialog } from '@/components/permissions/FullModeConfirmDialog'
@@ -58,6 +65,7 @@ import {
   useNewChatMode,
 } from '@/lib/new-chat-mode'
 import { requestOnboardingWizard } from '@/lib/onboarding/open'
+import { useOpenItemsHere } from '@/lib/open-item'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
 import {
@@ -77,6 +85,16 @@ import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { TerminalSessionsRow } from './TerminalSessionsRow'
+
+// They come with this page and not with the console: most visits never open it.
+const DiffsSection = lazy(() =>
+  import('./DiffsSection').then((module) => ({ default: module.DiffsSection })),
+)
+const RepositoriesSection = lazy(() =>
+  import('./RepositoriesSection').then((module) => ({
+    default: module.RepositoriesSection,
+  })),
+)
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -171,6 +189,7 @@ export function ConsoleSettingsTab({
   const [autocompactOpen, setAutocompactOpen] = useState(false)
   const newChatMode = useNewChatMode()
   const sendKey = useSendKey()
+  const [{ openItemsHere }, setOpenItems] = useOpenItemsHere()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
 
   // Deployment defaults from the approval-gate configuration entry (single source).
@@ -343,6 +362,16 @@ export function ConsoleSettingsTab({
           <DateTimeRows />
         </SettingsList>
       </SettingsSection>
+
+      <Suspense fallback={<div className="min-h-[34rem]" />}>
+        <DiffsSection />
+
+        <RepositoriesSection
+          chatSettings={chatSettings}
+          projects={chatProjects.projects}
+          onOpenProject={(project) => setProjectDialog({ project })}
+        />
+      </Suspense>
 
       <SettingsSection
         id={GENERAL_ANCHOR.notifications}
@@ -556,6 +585,21 @@ export function ConsoleSettingsTab({
                   ))}
                 </SelectContent>
               </Select>
+            }
+          />
+          <SettingsRow
+            id={GENERAL_ANCHOR.openItems}
+            label="Open pull requests and issues here"
+            description="A click on one opens it beside the chat, where a service you are signed in at has it. Cmd or Ctrl and a click opens the website."
+            layout="inline"
+            control={
+              <Switch
+                aria-label="Open pull requests and issues here"
+                checked={openItemsHere}
+                onCheckedChange={(openItemsHere) =>
+                  setOpenItems({ openItemsHere })
+                }
+              />
             }
           />
         </SettingsList>

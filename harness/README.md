@@ -1715,10 +1715,11 @@ it does not know.
 | Function | Request | Response |
 |---|---|---|
 | `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects }` |
-| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
-| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, repositories?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, repositories?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
+| `harness::repositories::settings` | `{ host, repository }` | `{ remove_agent_credits, merge_method, project?: { id, name } }` |
 
 Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with
@@ -1788,6 +1789,10 @@ reads as `inherit`. A stored value this harness cannot read (written by hand,
 or by a later harness) is kept as written until an update sets it, but counts
 as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
+Its `repositories` is `{ remove_agent_credits?, merge_method? }`: what a merge in the console starts
+with in this project. A field that is missing follows the Chat settings'
+`repositories`; an update changes only the fields it names, and `null` takes
+the project's own away.
 
 **Titles.** A conversation is named once, from the person's first message,
 whichever harness runs it. After an accepted `harness::send`, in the
@@ -1838,13 +1843,14 @@ A project can have its own rules for titles: both calls send
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions, auto_compact }, limits: { carry_on } }`
+claude_code: { skip_permissions, auto_compact }, limits: { carry_on },
+repositories: { remove_agent_credits, merge_method } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations; `descriptions.agent_writes` is always
 `false`, for older apps that read it: agents no longer write descriptions);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `autocompact` into the `harness` entry and
-`default_model`, `claude_code` and `limits` into `harness-chat` (an `autocompact` field set to `null`
+`default_model`, `claude_code`, `limits` and `repositories` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A `descriptions: { agent_writes }`
 patch from an older app is accepted and changes nothing. A `descriptions` key
@@ -1876,6 +1882,26 @@ carries on by itself (see [At a usage limit](#at-a-usage-limit)), `false` until
 someone turns it on. It is always in the answer, and is set, reset and refused
 as `claude_code.skip_permissions` is, with `field` `limits`, `limits.<key>` or
 `limits.carry_on`.
+
+`repositories.merge_method` is what a merge in the console starts with:
+`"merge"`, `"squash"`, `"rebase"`, or `null` (the default) for the one last
+chosen on the device. `repositories.remove_agent_credits` (`true` by default)
+has the console take the lines agents put about themselves out of the message a
+merge writes. Both are stored in `harness-chat` and always in the
+answer, like `claude_code`. The harness merges nothing itself.
+
+`harness::repositories::settings` takes a host and the full repository path
+(for example, `git.example.com:8443` and `team/sub/engine`). It asks
+`shell::scm::repository` about the configured folders of projects with their
+own settings. It asks for `below: true` so a folder outside a repository
+also counts its checkouts. A deleted folder (`FOLDER_GONE`) has no remotes.
+With no direct remote and no match below, an incomplete search (`more: true`)
+or a missing `below` field leaves the folder unresolved. Older `ide` workers
+may report only `origin`. A field follows Chat unless
+every matching project agrees on an override. The answer names the project
+only when there is a single unambiguous match. If an unread folder could
+change either setting, the call fails with `repository_settings_unavailable`.
+The whole lookup has four seconds.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from

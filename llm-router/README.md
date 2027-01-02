@@ -1259,19 +1259,19 @@ limit, a refusal or a cut-off answer on demand. It needs no key.
 
 `tests/writing_prompts` has fixed cases for the prompts of titles and drafts,
 to be written by a real model: four languages, code identifiers, a planted
-instruction, your own rules, a template, the everyday kinds and more. Branch names and stash
-messages are tried with the rules `ide` brings:
-`tests/writing_prompts/kinds/ide.json` holds them, and a test of `ide` fails
-when it says something else. Run them before and after a change to a prompt.
+instruction, your own rules, a template, the everyday kinds and more. The kinds
+of `ide` and `ade` are tried with the rules these workers bring:
+`tests/writing_prompts/kinds` holds them, and a test of the worker fails when its
+file says something else. Run them before and after a change to a prompt.
 `run.sh` starts an engine of its own with the released `llm-router` and
-`provider-anthropic`, and makes about 300 short calls:
+`provider-anthropic`, and makes about 390 short calls:
 
 ```bash
 ANTHROPIC_API_KEY=… tests/writing_prompts/run.sh
 ```
 
 Each case is written three times, and the run fails when fewer than 90 % of the
-texts pass the checks of their case. The checks are plain code, such as the
+texts pass the checks of their case, or when none of one case does. The checks are plain code, such as the
 length or a word that must or must not be there, so they don't say whether a
 title is a good one. The script runs them a second time without the editorial
 rules, and that has to fail: if it passes, the cases don't notice the rules. The

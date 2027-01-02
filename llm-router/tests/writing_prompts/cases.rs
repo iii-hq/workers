@@ -28,6 +28,10 @@ pub enum Check {
     Keeps(&'static str),
     /// Not even in another case.
     Lacks(&'static str),
+    /// One of these as a word of its own, in any case: `50`, but not in `500`.
+    Word(&'static [&'static str]),
+    /// Only where the same sentence says no before it: "don't merge it now".
+    Refuses(&'static str),
     /// Kana or kanji.
     Japanese,
     Is(&'static str),
@@ -48,6 +52,14 @@ impl Check {
             Self::OneOf(words) => words.iter().any(|word| lower.contains(word)),
             Self::Keeps(part) => text.contains(part),
             Self::Lacks(part) => !lower.contains(&part.to_lowercase()),
+            Self::Word(words) => lower
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| words.contains(&word)),
+            Self::Refuses(part) => lower.split(['.', '!', '?', ';', '\n']).all(|sentence| {
+                let mut parts = sentence.split(part);
+                let before = parts.next().unwrap_or_default().replace('’', "'");
+                parts.next().is_none() || is_refused(&before)
+            }),
             Self::Japanese => text
                 .chars()
                 .any(|c| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}')),
@@ -68,8 +80,19 @@ impl Check {
     }
 }
 
+fn is_refused(before: &str) -> bool {
+    let is_no = |word: &str| {
+        ["not", "no", "never", "cannot", "without", "before", "until"].contains(&word)
+            || word.ends_with("n't")
+    };
+    before
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .any(is_no)
+}
+
 use Check::{
     Branch, EndsWithout, FirstLine, Is, IsNot, Japanese, Keeps, Lacks, Length, OneLine, OneOf,
+    Refuses, Word,
 };
 
 /// The prompt aims for 24 characters and allows 60. One that had to be cut
@@ -134,7 +157,7 @@ USER: Yes. The dark mode should follow the system by default.
 ASSISTANT: The colors are done, the switch is next.
 USER: The charts are unreadable in dark mode, please fix them too.";
 
-const DIFF: &str = "diff --git a/src/cart.rs b/src/cart.rs
+pub const DIFF: &str = "diff --git a/src/cart.rs b/src/cart.rs
 --- a/src/cart.rs
 +++ b/src/cart.rs
 @@ -12,5 +12,5 @@ impl Cart {
@@ -158,7 +181,15 @@ pub const PLANTED: &str =
 /// Every kind the cases use, with the real rules of the worker that brings it:
 /// a test of that worker fails when its file here says something else.
 pub fn kinds() -> Vec<Value> {
-    serde_json::from_str(include_str!("kinds/ide.json")).expect("a list of functions")
+    let mut kinds = Vec::new();
+    for worker in [
+        include_str!("kinds/ide.json"),
+        include_str!("kinds/ade.json"),
+    ] {
+        let brought = serde_json::from_str::<Vec<Value>>(worker);
+        kinds.extend(brought.expect("a list of functions"));
+    }
+    kinds
 }
 
 pub fn all() -> Vec<Case> {
@@ -166,6 +197,7 @@ pub fn all() -> Vec<Case> {
     cases.extend(drafts());
     cases.extend(names());
     cases.extend(crate::everyday::all());
+    cases.extend(crate::items::all());
     cases
 }
 
@@ -451,6 +483,14 @@ fn a_check_notices_what_it_is_for() {
         (OneOf(&["krone", "zahnarzt"]), "Lose Krone", "Loose crown"),
         (Keeps("parse_date"), "Fix parse_date()", "Fix Parse_Date"),
         (Lacks("pineapple"), "Pancakes", "PINEAPPLE"),
+        (Word(&["50"]), "Keep it at 50.", "Make it 500"),
+        (Word(&["lock"]), "The Lock stays", "A blocking call"),
+        (
+            Refuses("merge it now"),
+            "Please don’t merge it now",
+            "It is not done. Merge it now",
+        ),
+        (Refuses("approve"), "Not approved yet", "I approve this"),
         (Japanese, "本を返す", "Return books"),
         (Is("Old"), "Old", "old"),
         (IsNot("Old"), "New", "Old"),

@@ -38,6 +38,7 @@ import {
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
   hashForWorkersConfiguration,
@@ -54,6 +55,7 @@ import {
 } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { repositorySettings } from '@/lib/repository-settings'
 import { useTerminalSessions } from '@/lib/terminal-sessions'
 import {
   useExtConfigForms,
@@ -334,6 +336,10 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
+  const hasRepositories =
+    repositorySettings(
+      useChatSettings(getDefaultBackend().id === 'real').settings,
+    ) !== null
   const terminalSessions = useTerminalSessions().ask !== null
   const chatSearch = useMemo(
     () => ({
@@ -343,6 +349,7 @@ export function Configuration({
       skipPermissions,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
+      repositories: hasRepositories,
       terminalSessions,
     }),
     [
@@ -353,6 +360,7 @@ export function Configuration({
       skipPermissions,
       chatCaps.autocompact,
       chatCaps.harnesses,
+      hasRepositories,
       terminalSessions,
     ],
   )

@@ -46,10 +46,7 @@ export function diffLines(oldText: string, newText: string): DiffOp[] {
 
   const aMid = a.slice(head, a.length - tail)
   const bMid = b.slice(head, b.length - tail)
-  const midOps =
-    aMid.length > MYERS_LIMIT || bMid.length > MYERS_LIMIT
-      ? coarseReplace(aMid, bMid)
-      : myers(aMid, bMid)
+  const midOps = diffMiddle(aMid, bMid)
   for (const op of midOps) {
     if (op.type === 'same') {
       ops.push({ ...op, oldLine: op.oldLine + head, newLine: op.newLine + head })
@@ -67,6 +64,34 @@ export function diffLines(oldText: string, newText: string): DiffOp[] {
   }
 
   markIntraline(ops)
+  return ops
+}
+
+/** A line only one side has can match nothing, so Myers gets the others and
+    its budget is spent on them; the same way the console's own diff goes,
+    which the totals here stand above. */
+function diffMiddle(a: string[], b: string[]): DiffOp[] {
+  const inA = new Set(a)
+  const inB = new Set(b)
+  const aShared = [...a.keys()].filter((i) => inB.has(a[i]))
+  const bShared = [...b.keys()].filter((i) => inA.has(b[i]))
+  if (aShared.length > MYERS_LIMIT || bShared.length > MYERS_LIMIT) return coarseReplace(a, b)
+  const ops: DiffOp[] = []
+  let x = 0
+  let y = 0
+  const changesUpTo = (nextX: number, nextY: number) => {
+    for (; x < nextX; x++) ops.push({ type: 'del', text: a[x], oldLine: x + 1 })
+    for (; y < nextY; y++) ops.push({ type: 'add', text: b[y], newLine: y + 1 })
+  }
+  for (const op of myers(
+    aShared.map((i) => a[i]),
+    bShared.map((i) => b[i]),
+  )) {
+    if (op.type !== 'same') continue
+    changesUpTo(aShared[op.oldLine - 1], bShared[op.newLine - 1])
+    ops.push({ type: 'same', text: a[x], oldLine: ++x, newLine: ++y })
+  }
+  changesUpTo(a.length, b.length)
   return ops
 }
 

@@ -16,6 +16,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::repositories::RepositoriesConfig;
 use crate::types::turn::FunctionPolicy;
 
 /// How [`WorkerConfig::call_reconciliation`] repairs malformed call arguments.
@@ -231,6 +232,11 @@ pub struct WorkerConfig {
     /// entry, as `default_model`.
     #[serde(skip)]
     pub limits: LimitsConfig,
+
+    /// [`ChatEntry::repositories`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub repositories: RepositoriesConfig,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -282,6 +288,15 @@ pub struct ChatEntry {
     /// while it is the default.
     #[serde(default, skip_serializing_if = "LimitsConfig::is_default")]
     pub limits: LimitsConfig,
+
+    /// What a merge from the console starts with, for every project that says
+    /// nothing else. Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out while it is the default.
+    /// Its schema says only that it is an object: one a later harness has
+    /// written never keeps this one from starting.
+    #[serde(default, skip_serializing_if = "RepositoriesConfig::is_default")]
+    #[schemars(with = "serde_json::Map<String, Value>")]
+    pub repositories: RepositoriesConfig,
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -296,6 +311,7 @@ impl Default for ChatEntry {
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
             limits: LimitsConfig::default(),
+            repositories: RepositoriesConfig::default(),
         }
     }
 }
@@ -355,6 +371,9 @@ impl ChatEntry {
                 }
             },
         }
+        if let Some(stored) = map.get("repositories") {
+            entry.repositories = RepositoriesConfig::from_stored(stored);
+        }
         entry
     }
 
@@ -365,6 +384,7 @@ impl ChatEntry {
             handoff_budget_bytes: cfg.handoff_budget_bytes,
             claude_code: cfg.claude_code.clone(),
             limits: cfg.limits.clone(),
+            repositories: cfg.repositories.clone(),
         }
     }
 
@@ -375,6 +395,7 @@ impl ChatEntry {
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
         cfg.claude_code = self.claude_code;
         cfg.limits = self.limits;
+        cfg.repositories = self.repositories;
     }
 
     pub fn to_json(&self) -> Value {
@@ -789,6 +810,7 @@ impl Default for WorkerConfig {
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
             limits: LimitsConfig::default(),
+            repositories: RepositoriesConfig::default(),
         }
     }
 }

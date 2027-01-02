@@ -4,6 +4,7 @@ import { normalizeProviderIconSvg } from '@/lib/provider-icon'
 import { REGISTRY_LOGOS } from './registry'
 import { SERVICE_LOGOS } from './services'
 import { T3_LOGOS } from './t3'
+import { TRACKER_LOGOS } from './trackers'
 import { BLACK_WHITE, type Logo } from './types'
 
 export type { Logo } from './types'
@@ -38,6 +39,7 @@ const LOGOS: Record<string, Logo> = {
   ...REGISTRY_LOGOS,
   ...SERVICE_LOGOS,
   ...T3_LOGOS,
+  ...TRACKER_LOGOS,
   iii: III,
 }
 
@@ -109,6 +111,10 @@ const LOGO_OF: Record<string, string> = {
   sarvam: 'sarvam',
   'command-code': 'command-code',
   llamacpp: 'llamacpp',
+  // Where code and issues are kept.
+  github: 'github',
+  gitlab: 'gitlab',
+  jira: 'jira',
   // Judges. Decider and SemIf are open projects without a logo.
   'judge-openai': 'openai',
   'judge-typesafe': 'typesafe',

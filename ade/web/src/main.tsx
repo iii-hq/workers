@@ -22,6 +22,7 @@ import {
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
+import { followDiffColors } from '@/lib/diff-colors'
 import { getIiiClient } from '@/lib/iii-client'
 import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
@@ -42,6 +43,9 @@ installRandomUUIDPolyfill()
 
 // Refresh buttons everywhere (console and worker pages) turn when pressed.
 installRefreshTurn()
+
+// Every diff and its counters, worker pages' too, in the person's colours.
+followDiffColors()
 
 // Counts this tab as an open ADE from the start, whatever page it shows:
 // side chats end once every tab is closed (see the function).

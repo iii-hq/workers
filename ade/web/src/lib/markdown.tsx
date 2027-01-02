@@ -20,6 +20,7 @@ import { createPortal } from 'react-dom'
 import renderMarkdownTree, {
   type Components,
   defaultUrlTransform,
+  type Options,
   type UrlTransform,
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -63,6 +64,12 @@ import {
 } from '@/lib/markdown-file-link'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import {
+  mayBeItem,
+  openItemHere,
+  useNeedsOpener,
+  WhenItemOpens,
+} from '@/lib/open-item'
 import { remotePictureHost } from '@/lib/remote-picture'
 import { SKILL_PREFIX, SKILL_TOKEN_SOURCE } from '@/lib/slash-commands'
 import {
@@ -406,7 +413,8 @@ function LinkTarget({
   className,
   children,
   title,
-}: ComponentPropsWithoutRef<'a'>) {
+  'data-reference': reference,
+}: ComponentPropsWithoutRef<'a'> & { 'data-reference'?: string }) {
   const openFile = useOpenMessageFile()
   const storage = href ? parseStorageLink(href) : null
   if (storage) {
@@ -436,12 +444,77 @@ function LinkTarget({
     )
   }
   return (
+    <WebLink
+      href={href}
+      className={className}
+      title={title}
+      isReference={reference !== undefined}
+    >
+      {children}
+    </WebLink>
+  )
+}
+
+function WebLink({
+  href,
+  className,
+  children,
+  title,
+  isReference,
+}: ComponentPropsWithoutRef<'a'> & {
+  /** A service's own short form, such as `#12`: it reads as a word. */
+  isReference: boolean
+}) {
+  const onClick = useItemClick(href)
+  return (
     <a
       href={href}
       className={cn(linkClassName, className)}
       title={title}
       target="_blank"
       rel="noopener noreferrer"
+      onClick={onClick}
+    >
+      {children}
+      {isReference ? null : (
+        <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
+      )}
+    </a>
+  )
+}
+
+/**
+ * Whether links to pull requests and issues open in the console. Not on the
+ * page of one: another would take its place, with no way back.
+ */
+export const OpensItems = createContext(true)
+
+/** The click of a link that may lead to one; a modifier is the browser's. */
+function useItemClick(href: string | undefined) {
+  const isItem = useContext(OpensItems) && !!href && mayBeItem(href)
+  useNeedsOpener(isItem)
+  const onOpened = useContext(WhenItemOpens)
+  return isItem
+    ? (event: MouseEvent) => {
+        const { metaKey, ctrlKey, shiftKey, altKey } = event
+        if (metaKey || ctrlKey || shiftKey || altKey) return
+        if (!openItemHere(href)) return
+        event.preventDefault()
+        onOpened()
+      }
+    : undefined
+}
+
+function CodeLink({ href, children }: { href: string; children: ReactNode }) {
+  const onClick = useItemClick(href)
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={`open ${href}`}
+      className="chat-inline-code-link"
+      onClick={onClick}
     >
       {children}
       <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
@@ -507,18 +580,11 @@ function InlineCode({
   const kind = text === null ? { kind: 'code' as const } : inlineCodeKind(text)
   if (kind.kind === 'url') {
     return (
-      <a
-        href={kind.href}
-        target="_blank"
-        rel="noopener noreferrer"
-        title={`open ${kind.href}`}
-        className="chat-inline-code-link"
-      >
+      <CodeLink href={kind.href}>
         <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
           {children}
         </code>
-        <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
-      </a>
+      </CodeLink>
     )
   }
   if (kind.kind === 'file') {
@@ -1081,24 +1147,34 @@ const parsed = new Map<string, ReactElement>()
  * all again; the element tree for a given text never changes, so it is kept
  * and shared. A reply still streaming changes every token and is not kept:
  * `createStreamingMarkdown` reads that one.
+ * `more` reads something else in it, such as a service's own references; its
+ * `key` keeps the same words apart.
  */
-export function markdownTree(source: string, keep: boolean): ReactElement {
-  const hit = parsed.get(source)
+export function markdownTree(
+  source: string,
+  keep: boolean,
+  more?: {
+    key: string
+    plugin: NonNullable<Options['remarkPlugins']>[number]
+  } | null,
+): ReactElement {
+  const key = more ? `${more.key}\0${source}` : source
+  const hit = parsed.get(key)
   if (hit) {
     // Refresh its place so the replies in view stay cached.
-    parsed.delete(source)
-    parsed.set(source, hit)
+    parsed.delete(key)
+    parsed.set(key, hit)
     return hit
   }
   const tree = renderMarkdownTree({
     children: source,
     urlTransform,
-    remarkPlugins,
+    remarkPlugins: more ? [...remarkPlugins, more.plugin] : remarkPlugins,
     rehypePlugins,
     components,
   })
   if (keep) {
-    parsed.set(source, tree)
+    parsed.set(key, tree)
     if (parsed.size > MAX_CACHED) {
       const oldest = parsed.keys().next().value
       if (oldest !== undefined) parsed.delete(oldest)
@@ -1107,8 +1183,14 @@ export function markdownTree(source: string, keep: boolean): ReactElement {
   return tree
 }
 
-interface MarkdownNode {
+export interface MarkdownNode {
   type: string
+  /** What a footnote and the references to it are called. */
+  identifier?: string
+  meta?: string | null
+  /** Of a picture: where it is, and what its address is followed by. */
+  url?: string
+  title?: string | null
   children?: MarkdownNode[]
   position?: { start: { offset?: number }; end: { offset?: number } }
 }
@@ -1142,6 +1224,30 @@ export function parseMarkdownBlocks(source: string): ParsedMarkdown {
   const nodes = Array.isArray(children) ? children : children ? [children] : []
   return { nodes, blocks, hasDefinition }
 }
+
+/** Shows `look` what a text parses to, with the same reading as a reply's. */
+export function lookAtMarkdown(
+  source: string,
+  look: (root: MarkdownNode) => void,
+): void {
+  renderMarkdownTree({
+    children: source,
+    urlTransform,
+    remarkPlugins: [() => look, ...remarkPlugins],
+  })
+}
+
+/**
+ * Draws a text that never was Markdown, but comes as a tree: `root` is one of
+ * mdast's. Its words stay as they are, nothing in them is read as Markdown.
+ */
+export const drawTree = (root: object): ReactElement =>
+  renderMarkdownTree({
+    children: '',
+    urlTransform,
+    remarkPlugins: [() => () => root as never],
+    components,
+  })
 
 /** The indexes of the chips `source` draws (see `chip-marks.ts`). */
 export function chipsDrawnIn(source: string): Set<number> {

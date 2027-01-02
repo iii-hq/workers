@@ -844,6 +844,8 @@ fn forbidden_unprefixed_step(
         || function_id.starts_with("shell::worktree::")
         || function_id.starts_with("github::webhooks::")
         || function_id.starts_with("ade::conversations::")
+        || function_id.starts_with("ade::saved-views::")
+        || function_id.starts_with("ade::texts::")
         || matches!(
             function_id,
             "directory::pre-generate"
@@ -2419,6 +2421,9 @@ pub(crate) mod tests {
             ("shell::worktree::create", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
             ("ade::conversations::import", "policy denies"),
+            ("ade::saved-views::list", "policy denies"),
+            ("ade::saved-views::delete", "policy denies"),
+            ("ade::texts::comment", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),
             ("kanban::release::delete", "policy denies"),
             ("eval::step", "policy denies"),
