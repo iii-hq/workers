@@ -147,16 +147,16 @@ async fn the_model_chosen_for_texts_tidies_while_voice_names_none() {
     assert_eq!(own.unwrap(), "demo::own");
 
     // One is chosen or may be, and nobody says which: the text goes to nobody.
-    // `can't tell`: it names a choice but no model. `fails`: an invalid writing
-    // block answers `router/no_model`.
+    // A different error can mention router/no_model in its message.
     for state in ["can't tell", "fails"] {
         match state {
             "can't tell" => kinds(Value::Null, true),
-            _ => bus.fail("router::kinds", "router/no_model: no such kind"),
+            _ => bus.fail("router::kinds", "router/no_model: private text"),
         }
         let asked = bus.asked("router::complete").len();
         let error = tidied_by(&bus, &iii, "").await.unwrap_err();
         assert!(error.contains("no other one"), "{state}: {error}");
+        assert!(!error.contains("private text"));
         assert_eq!(bus.asked("router::complete").len(), asked, "{state}");
         let own = tidied_by(&bus, &iii, "demo::own").await;
         assert_eq!(own.unwrap(), "demo::own", "{state}");

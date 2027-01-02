@@ -785,7 +785,9 @@ terms of up to 80 characters the person may have said, which the clean-up uses
 to spell them, and `cleanup`, which runs or skips the clean-up whatever the
 settings say. The `hints` go to the model of the clean-up and to nobody else, not
 to who listens. `cleanup_error` says why a clean-up that was wanted did not run,
-and `error` why part of the speech has no text. A dictation that heard sound, or
+and `error` why part of the speech has no text. If `router::kinds` refuses a
+writing setting with `router/no_model`, `cleanup_error` includes the router's
+message naming the field. A dictation that heard sound, or
 lasted three seconds, and has no word in it answers an empty `text` and a
 `problem` with the code `no_words`, for the person to hear of it: "Voice heard no
 words. Speak closer to the microphone, or where it is quieter."

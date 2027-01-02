@@ -2451,6 +2451,33 @@ async fn setup_and_the_doctor_only_name_a_provider_that_can_tidy() {
     }
 }
 
+#[tokio::test]
+async fn only_the_routers_error_about_the_writing_settings_is_passed_on() {
+    let world = World::new(json!({})).await;
+    chat_provider(&world, "remote");
+    let field = "the router's settings are invalid: writing.modell: unknown field";
+    for (code, message) in [("router/no_model", field), ("router/busy", BROUGHT)] {
+        let error = json!({ "code": code, "message": message });
+        world.bus.answer("router::kinds", json!({ "fails": error }));
+        let wrote = cleans(&world, None, json!({ "text": BROUGHT })).await;
+        assert_eq!(wrote["text"], BROUGHT);
+        let why = wrote["cleanup_error"].as_str().unwrap();
+        if code == "router/no_model" {
+            assert_eq!(why, field);
+        } else {
+            assert!(!why.contains(BROUGHT));
+            assert!(why.contains("no other one"));
+        }
+        let list = world.list().await;
+        assert_eq!(list["listening"]["cleanup"]["says"], why);
+        let report = functions::doctor::handle(&world.state, Default::default())
+            .await
+            .unwrap();
+        assert_eq!(report.cleanup.problem.as_deref(), Some(why));
+    }
+    assert!(world.bus.asked("router::complete").is_empty());
+}
+
 /// Its model answers `text`, whatever it is asked.
 fn chat_model_says(world: &World, text: &str) {
     world.bus.answer(

@@ -29,6 +29,8 @@
 - **Setup and `voice::doctor` check who can tidy a dictation.** They say
   when the chosen provider is missing, is not configured or is unavailable,
   also for a model set in Voice itself.
+- **An invalid writing setting is named.** When `router::kinds` answers
+  `router/no_model`, Voice keeps its message so you can correct the field.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what

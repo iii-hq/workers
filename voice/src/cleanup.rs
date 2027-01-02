@@ -786,6 +786,8 @@ pub(crate) async fn setting(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinne
         // A router that doesn't offer `router::kinds`: no model is chosen for all
         // texts to follow, so the clean-up stays on Voice's own.
         Err(e) if router::is_not_found(&e) => Ok(Pinned::default()),
+        // Only this error from router::kinds names the invalid setting.
+        Err(Error::Remote { code, message, .. }) if code == "router/no_model" => Err(message),
         // Late, or its settings can't be read: one may be chosen.
         Err(_) => Err(UNSAID.into()),
     }
