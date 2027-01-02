@@ -89,7 +89,7 @@ fn pg_refusal(body: Bytes): DbError {
 fn pg_connect_refusal(body: Bytes): ConnectError {
   const p = pg_parts(body)
   const code = p.get("C").or("")
-  const class = code.slice(0, 2) ?> { "28" => "auth", "08" => "network", "53" | "57" => "server-policy", _ => "unknown" }
+  const class = code.take(2) ?> { "28" => "auth", "08" => "network", "53" | "57" => "server-policy", _ => "unknown" }
   const stage = class ?> { "auth" => AtAuth, "network" => AtTcp, _ => AtDatabase }
   return NoWay { stage, message: pg_error_text(p), class }
 }

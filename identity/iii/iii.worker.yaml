@@ -12,3 +12,5 @@ dependencies:
   configuration: "latest"
   # Keeps this machine's token of each team it joined.
   secrets: "latest"
+  # Holds the socket to the engine of a team.
+  http-client: "latest"

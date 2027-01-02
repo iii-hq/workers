@@ -1,10 +1,10 @@
 // `team.json` and `servers.json`: only this user reads them, one write at a time changes them, and one that does not read is
 // an error and never overwritten. Who writes has the turn `team` or `servers` from the read to the write.
-resource Data = folder(setting "data_path", "data/identity")
+resource Own = folder(setting "data_path", "data/identity")
 const ONLY_ME = 384
 
-fn team_file(): File = Data.at("team.json")
-fn servers_file(): File = Data.at("servers.json")
+fn team_file(): File = Own.at("team.json")
+fn servers_file(): File = Own.at("servers.json")
 
 fn stored_in(f: File): Json? throws IdentityError {
   const raw = f.read() ?> { Ok(b) => b, Err(NoFile { path }) => { return None }, Err(e) => throw Failed { why: "cannot read ${f.path}: ${e.code}" } }

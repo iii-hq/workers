@@ -277,7 +277,7 @@ fn journal_fault(e: Entry): String? {
   const driver = driver_of(e)
   if driver != Sqlite { return Some("`journal` does not apply to ${driver}; only a sqlite file has one") }
   const file = e.url.map(u => u.slice(7, u.len())).else_try(() => e.database).or("")
-  const is_url = file.slice(0, 5).lower() == "file:"
+  const is_url = file.take(5).lower() == "file:"
   if file.starts_with(":memory:") || is_url && (file.contains(":memory:") || file.contains("mode=memory")) { return Some("`journal` requires a file-backed sqlite database; one in memory writes no journal") }
   if is_url || file.contains("?") { return Some("`journal` needs a plain path (`sqlite:PATH`), with no `file:` and no `?`") }
   if tidy_path(journal) != tidy_path("${file}-journal") { return Some("`journal` must be `${file}-journal`, the path of the database plus `-journal`") }

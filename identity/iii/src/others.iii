@@ -50,7 +50,7 @@ fn cannot_open(key: Json): String? {
 }
 /// Keeps a token in the vault, readable by this worker alone. Gives the secret's name.
 fn keep_token(server: String, token: String): String throws IdentityError {
-  const host = server.replace_match("[^A-Za-z0-9]", "_").upper().slice(0, 60)
+  const host = server.replace_match("[^A-Za-z0-9]", "_").upper().take(60)
   const name = "IDENTITY_${host}_${uuid().slice(0, 8).upper()}"
   const said: Json = call("secrets::compare-and-set", { name, expected: null, value: token, consumers: [me()] }) with { timeout: SECRET_MS } ?> {
     Ok(v) => v

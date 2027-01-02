@@ -123,13 +123,15 @@ type WorkerRow = { id: String?, name: String?, namespace: String?, .. }
 /// never by what it says.
 fn calling_worker(): String? throws IdentityError {
   const id = caller().then(c => c.worker_id)?
-  const said: Json = call("engine::workers::list", {}) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => throw Unavailable { why: "the engine did not say which worker is asking" } }
-  return name_of(said, id, env("III_NAMESPACE").or(""))
+  // A worker can call before the engine has it and its name in the list: then the list is asked again, a few times.
+  for _ in 0..20 {
+    const said: Json = call("engine::workers::list", {}) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => throw Unavailable { why: "the engine did not say which worker is asking" } }
+    const row = said.get("workers").map(w => w.items()).or([]).map(w => w.read<WorkerRow>()).compact().find(w => w.id == Some(id) && w.name.is_some())
+    row ?> { Some(w) => { return name_of(w, env("III_NAMESPACE").or("")) }, None => sleep(25) }
+  }
+  return None
 }
-fn name_of(said: Json, id: String, here: String): String? {
-  const w = said.get("workers").map(w => w.items()).or([]).map(w => w.read<WorkerRow>()).compact().find(w => w.id == Some(id))?
-  return if or_default(w.namespace.or(here)) == or_default(here) { w.name } else { None }
-}
+fn name_of(w: WorkerRow, here: String): String? = if or_default(w.namespace.or(here)) == or_default(here) { w.name } else { None }
 fn or_default(namespace: String): String = if namespace.trim() == "" { "default" } else { namespace.trim() }
 
 /// Who comes into a team and who goes. An agent's turn is told by what the harness puts in the baggage of a turn, which goes
@@ -147,9 +149,10 @@ test "an agent's turn is told by the marks of the harness" {
   expect !by_agent(None, Some("text"))
 }
 test "a worker of another namespace is not the one of that name" {
-  const all: Json = { workers: [{ id: "1", name: "kanban", namespace: "default" }, { id: "2", name: "kanban", namespace: "other" }, { id: "3", name: null }] }
-  expect name_of(all, "1", "") == Some("kanban")
-  expect name_of(all, "2", "") == None && name_of(all, "1", "other") == None && name_of(all, "3", "") == None && name_of(all, "4", "") == None
+  const here = WorkerRow { id: Some("1"), name: Some("kanban"), namespace: Some("default") }
+  const there = WorkerRow { id: Some("2"), name: Some("kanban"), namespace: Some("other") }
+  expect name_of(here, "") == Some("kanban") && name_of(there, "other") == Some("kanban")
+  expect name_of(there, "") == None && name_of(here, "other") == None
 }
 test "a server is found by its host or address" {
   save_joined({ server: "h", url: "wss://h/_iii/ws", name: "ana", host: Some(None), provider: INVITE, joined_at: "2026-12-27T10:00:00.000Z", secret: Some("S") })

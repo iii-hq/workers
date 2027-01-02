@@ -1092,5 +1092,5 @@ fn name_of(j: Json): String = j.string().or("")
 /// As it stands in the errors.
 fn in_title(j: Json): String {
   const n = name_of(j).replace("_", "")
-  return "${n.slice(0, 1).upper()}${n.slice(1, n.len())}"
+  return "${n.take(1).upper()}${n.replace_match("^.", "")}"
 }
