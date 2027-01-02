@@ -6,7 +6,7 @@ use until the rest is. The design says what comes next.
 What is here: `harness::send`, `status`, `stop`, `edit_queued`, `unqueue`, `todo`, `set-description`, `compact`, `chat-settings::get` and `set`, `autocompact::log` and `models`, `ask` with `answer`, `dismiss`, `withdraw` and `list`,
 `spawn`, `session-tree`, `observe`, `unobserve`, `observers::list`, `agent::extend`, `system-prompt::get`, `function::resolve`, `limits::get`, `always` and `forget`, `hooks::list`, the internal `harness::turn`, the six hook points, and the events
 `on-ready`, `on-turn-started`, `on-turn-completed`, `on-message-queued`, `on-compaction`, `on-ask` and `on-ask-settled`. Options of `send` that belong to later parts are not read yet.
-55 of the 58 integration scenarios pass. INT-046, 048 and 051 wait for the parts that they test: other harnesses, projects and folders, and
+56 of the 58 integration scenarios pass. INT-046 and 051 wait for the parts that they test: conversations that another harness runs, and
 `function::call`.
 
 How it holds together:
@@ -43,6 +43,8 @@ How it holds together:
   only under limits that ask does the harness keep agents from writing there.
 - A sub-agent is a conversation of its own (`src/spawn.iii`), held to the limits of all that lead to it: what its parent is asked about,
   the person is asked about there too. It ends with a report that wakes its parent.
+  One that names no profile goes on as its parent's, with those that joined it. Its name, look and effort come from the spawn first and
+  then from its profile. Its prompt has the contracts of the functions that its task names.
 - `harness::observe` begins an engine observer that belongs to a conversation (`src/observe.iii`). It is in the record of that conversation,
   so what it brings (`src/fire.iii`) is counted and put in line in one write, and a harness that starts again observes again.
 - A long conversation goes on from a summary of its older part. `src/window.iii` reads from the latest summary on and nothing before it.

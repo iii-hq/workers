@@ -4,14 +4,14 @@ fn worst(c: Call): Says[] = parts(c).map(x => word_on(some_policy(), x, [{ funct
 fn say(id: String): Says = word_on(some_policy(), part(id, {}), [{ function_id: "shop::order" }, { function_id: "shell::exec" }])
 
 test "the lists are asked in their order" {
-  expect [say("home::on"), say("shop::list"), say("shop::order"), say("shop::wipe"), say("shell::exec"), say("harness::ask::answer")] == [Yes, Asks, Yes, No, AsksEach, No]
+  expect [say("home::on"), say("shop::list"), say("shop::order"), say("shop::wipe"), say("shell::exec"), say("harness::ask::answer")] == [Yes, Asks, Yes, Barred, AsksEach, Barred]
 }
 test "what a call makes others do counts" {
   expect worst(part("fp::pipe", { through: [{ function: "home::on" }] })) == [Yes, Yes]
-  expect worst(part("fp::pipe", { through: [{ function: "home::on" }, { function: "shop::wipe" }] })).contains(No)
+  expect worst(part("fp::pipe", { through: [{ function: "home::on" }, { function: "shop::wipe" }] })).contains(Barred)
   expect worst(part("fp::pipe", { through: [{ what: 1 }] })).contains(AsksEach) && worst(part("fp::pipe", {})).contains(AsksEach)
-  expect worst(part("fp::pipe", { through: [{ function: "fp::batch", payload: { calls: [{ function: "shop::wipe" }] } }] })).contains(No)
-  expect worst(part("cron::schedules::create", { target: { function_id: "shop::wipe", payload: {} } })).contains(No)
+  expect worst(part("fp::pipe", { through: [{ function: "fp::batch", payload: { calls: [{ function: "shop::wipe" }] } }] })).contains(Barred)
+  expect worst(part("cron::schedules::create", { target: { function_id: "shop::wipe", payload: {} } })).contains(Barred)
 }
 test "a command that uses iii names functions too" {
   expect typed("ls -la").is_empty()
@@ -23,4 +23,9 @@ test "limits that ask give way only to others that ask" {
   expect policy_after(Some(asking), Some(open)) == Some(asking) && policy_after(Some(open), Some(asking)) == Some(asking)
   expect policy_after(Some(asking), Some({ ..asking, rev: Some(2) })) == Some(asking) && policy_after(Some(asking), Some({ ..asking, rev: None })) == Some(asking)
   expect policy_after(Some(asking), Some({ ..asking, rev: Some(4) })) == Some({ ..asking, rev: Some(4) })
+}
+test "a sub-agent asks where the conversation that started it would" {
+  const child = FunctionPolicy { allow: ["*"], within: [some_policy()] }
+  expect ["home::on", "shop::list", "shop::wipe"].map(id => word_on(child, part(id, {}), [])) == [Yes, Asks, Barred]
+  expect asks(Some(child)) && !asks(Some(FunctionPolicy { allow: ["*"] }))
 }

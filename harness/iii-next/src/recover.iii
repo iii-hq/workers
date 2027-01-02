@@ -31,7 +31,9 @@ fn provider_failure(error: Json, said: Json): TurnFailure {
 
 /// What a person reads of a failure. The provider's own words are the detail.
 type Plain = { summary: String, action: String }
-fn plain(f: TurnFailure): Plain = f.class.or("") ?> {
+fn put_plainly(f: TurnFailure): Plain = f.class.or(f.code) ?> {
+  "harness.unknown_account" => { summary: "The account this conversation runs on no longer exists.", action: "Choose another account for the conversation or its project, then try again." }
+  "harness.accounts_unavailable" => { summary: "The accounts could not be read.", action: "Check that the worker that holds them is running, then try again." }
   "llm.transient" => { summary: "The response was interrupted.", action: "Try again in a moment." }
   "llm.rate_limited" => { summary: "The provider is limiting requests.", action: "Try again in a moment." }
   "llm.permanent" => { summary: "The provider rejected this request.", action: "Review the selected model and provider settings, then try again." }
@@ -43,11 +45,11 @@ fn plain(f: TurnFailure): Plain = f.class.or("") ?> {
   _ => { summary: "The turn could not be completed.", action: "Try again." }
 }
 fn failure_entry(t: Talk, f: TurnFailure): Json {
-  const p = plain(f)
+  const p = put_plainly(f)
   const from_model = f.class != None
   const entry: Json = {
     status: "error", code: f.code, class: f.class.or("harness.turn_internal"), phase: if from_model { "generation" } else { "turn" },
-    summary: p.summary, detail: f.message, reason: f.message, next_actions: [p.action], retryable: f.retryable,
+    summary: p.summary, detail: f.message, message: f.message, reason: f.message, next_actions: [p.action], retryable: f.retryable,
     provider: t.options.provider, model: t.options.model, partial_result_available: t.partial,
     recovery: { attempted: t.resumes, max_attempts: t.most_resumes, outcome: if t.resumes > 0 { "exhausted" } else { "not_attempted" } },
     turn_id: t.turn_id, timestamp: now(),
@@ -57,7 +59,7 @@ fn failure_entry(t: Talk, f: TurnFailure): Json {
 
 const PAUSES = [2000, 8000, 30000]
 fn pause_after(resumes: Int): Int = PAUSES.get(resumes).or(30000)
-fn can_resume(t: Talk): Bool = t.failure.map(f => f.retryable && t.resumes < t.most_resumes).or(false)
+fn can_resume(t: Talk): Bool = t.failure.map(f => f.retryable && f.class != None && t.resumes < t.most_resumes).or(false)
 
 const GO_ON = "The connection to the model was lost in the middle of your last reply. What you had written is above, and it may be incomplete. Any function call in that reply did not run. Go on from where it stops, without repeating it, and make the call again if you still need it."
 /// The next step asks the model again after a pause. What it had said stays, and it is asked to go on from there.
@@ -67,7 +69,7 @@ fn resume(t: Talk) throws Lost {
   const pause = pause_after(t.resumes)
   add_custom(t.session_id, "e_${t.turn_id}_recovery_${nth}", "recovery", {
     status: "recovering", attempt: t.resumes + 1, max_attempts: t.most_resumes, phase: "generation", code: f.code, class: f.class,
-    summary: "${plain(f).summary} Trying again in ${pause / 1000} s (${t.resumes + 1}/${t.most_resumes}).", detail: f.message, partial_result_available: t.partial,
+    summary: "${put_plainly(f).summary} Trying again in ${pause / 1000} s (${t.resumes + 1}/${t.most_resumes}).", detail: f.message, partial_result_available: t.partial,
     turn_id: t.turn_id, timestamp: now(),
   })
   if t.cut { add_message(t.session_id, "e_${t.turn_id}_transient_resume_${nth}", { role: "user", content: said(GO_ON), timestamp: now() }, { turn_id: t.turn_id, step: t.step }) }

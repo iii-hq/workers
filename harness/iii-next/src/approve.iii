@@ -17,7 +17,7 @@ fn allowed(c: Call, t: Talk): Pass {
   const p = t.options.functions ?> { Some(p) if asks(Some(p)) => p, _ => { return Runs(call) } }
   const all = parts(call)
   const words = all.map(x => word_on(p, x, t.always))
-  all.indexed().find(x => words[x.index] == No) ?> { Some(x) => { return Stops(failed("`${x.value.function_id}` is not allowed in this conversation. Nothing ran.", "policy_denied")) }, None => {} }
+  all.indexed().find(x => words[x.index] == Barred) ?> { Some(x) => { return Stops(failed("`${x.value.function_id}` is not allowed in this conversation. Nothing ran.", "policy_denied")) }, None => {} }
   if c.hold != None || words.all(w => w == Yes) || !is_there(c) { return Runs(call) }
   // "Always" stands for this function alone, and not for what a call makes others do.
   return Holds { call, hold: {}, card: Some(permission_card(call, t, words[0] == Asks && all.len() == 1, all.skip(1).map(x => x.function_id).filter(id => id != UNREAD).unique())) }
@@ -37,7 +37,7 @@ fn after_call(c: Call, t: Talk, came: Came): Came {
 
 // The limits that ask.
 
-enum Says { Yes, No, Asks, AsksEach }
+enum Says { Yes, Barred, Asks, AsksEach }
 fn asks(p: FunctionPolicy?): Bool throws Never = p.map(p => p.ask != None || !p.ask_each.is_empty() || p.within.any(w => asks(Some(w)))).or(false)
 /// The limits of a conversation stay: a policy that asks gives way only to another that does, and a numbered one not to an older one.
 fn policy_after(old: FunctionPolicy?, new: FunctionPolicy?): FunctionPolicy? {
@@ -84,10 +84,10 @@ fn typed(command: String): Call[] {
 fn word_on(p: FunctionPolicy, c: Call, always: Allowed[]): Says throws Never {
   const id = c.function_id
   if id == UNREAD { return AsksEach }
-  if is_private(c) || !may_call(Some(p), id, c.namespace) { return No }
+  if is_private(c) || !may_call(Some(p), id, c.namespace) { return Barred }
   const own = if named(p.ask_each, id, c.namespace) { AsksEach } else if !named(p.ask.or([]), id, c.namespace) || named(p.allow, id, c.namespace) || always.contains({ function_id: id, namespace: c.namespace }) { Yes } else { Asks }
   const all = p.within.map(w => word_on(w, c, always)).concat([own])
-  return [No, AsksEach, Asks].find(w => all.contains(w)).or(Yes)
+  return [Barred, AsksEach, Asks].find(w => all.contains(w)).or(Yes)
 }
 /// What the harness and the approval gate keep is not for an agent to write.
 fn is_private(c: Call): Bool {

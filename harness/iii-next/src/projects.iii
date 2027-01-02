@@ -1,0 +1,311 @@
+// The projects: named groups of folders, and the conversations that began in them. Also the folders that somebody used lately.
+
+const COLORS = ["blue", "purple", "teal", "green", "amber", "rose", "peach", "periwinkle", "coral", "matcha", "orchid", "titanium"]
+const MOST_FOLDERS = 20
+/// The `project_id` of a conversation that stays out of every project on purpose.
+const NO_PROJECT = "none"
+const PROJECTS = "harness_projects"
+
+type Project = {
+  id: String,
+  name: String,
+  color: String,
+  folders: String[],
+  /// The Claude Code account of its conversations: `{mode: "global"}` or `{mode: "pinned", account_id}`.
+  account: Json?,
+  /// Its accounts of other families, by the id of the family, each like `account`.
+  accounts: Map<String, Json>?,
+  autocompact: Json?,
+  skip_permissions: Json?,
+  created_at_ms: Int,
+  updated_at_ms: Int,
+  ..
+}
+type Projects = { revision: Int = 0, projects: Project[] = [], .. }
+type SavedFolder = { path: String, name: String, last_used_at: Int }
+type Folders = { folders: SavedFolder[] = [], .. }
+
+// What today's harness keeps in two files is taken over once.
+resource ProjectsFile = folder(setting "projects_file_path", "data/harness-projects.json") read
+resource FoldersFile = folder(setting "folders_file_path", "data/harness-folders.json") read
+
+/// A project was created, updated or deleted.
+export event on_projects_changed as "projects::on-changed"(revision: Int, project_id: String, change: String)
+
+fn kept(key: String): Json {
+  const there = ask("state::get", { scope: PROJECTS, key })
+  if there != null { return there }
+  const nothing: Json = {}
+  const file = if key == "projects" { ProjectsFile } else { FoldersFile }
+  return file.read_text() ?> { Ok(t) => t.json().filter(j => j.is_object()).or(nothing), Err(_) => nothing }
+}
+/// Changes what is kept. Another harness process may change it too, so `by` is asked again when what it read is gone.
+fn keep(key: String, by: (Json) => Json): Json {
+  while true {
+    const stored = ask("state::get", { scope: PROJECTS, key })
+    const old = if stored == null { kept(key) } else { stored }
+    const new = by(old)
+    if new == old { return old }
+    const ask_: Json = { scope: PROJECTS, key, value: new }
+    if ask("state::compare-and-set", if stored == null { ask_.and("create", true) } else { ask_.and("expected", stored) }).bool_at("swapped") == Some(true) { return new }
+  }
+}
+fn projects_now(): Projects = kept("projects").read<Projects>().or(Projects {})
+fn project_of(id: String?): Project? = id.then(i => projects_now().projects.find(p => p.id == i))
+
+fn has_path(folder: String, path: String): Bool = folder == "/" || path == folder || path.starts_with("${folder}/")
+fn depth(p: Project, path: String): Int = p.folders.filter(f => has_path(f, path)).map(f => f.len()).max().or(-1)
+/// The project that a folder belongs to: the one with the deepest folder around it, and of two the older one.
+fn project_at(path: String, all: Project[]): Project? {
+  let best: Project? = None
+  for p in all { if depth(p, path) > best.map(b => depth(b, path)).or(-1) { best = Some(p) } }
+  return best
+}
+
+// ── what a project may hold
+
+fn clean_folder(raw: String): String throws Refusal {
+  const t = raw.trim()
+  const path = if t == "~" || t.starts_with("~/") { "${env("HOME").or("")}${t.slice(1, t.len())}" } else { t }
+  if !path.starts_with("/") { throw refused("folder_not_absolute", "${t} is not an absolute path", { folder: t }) }
+  let parts: String[] = []
+  for part in path.split("/") { part ?> { "" | "." => {}, ".." => { parts.pop() }, _ => parts.push(part) } }
+  return "/${parts.join("/")}"
+}
+fn clean_folders(raw: String[]): String[] throws Refusal {
+  let all: String[] = []
+  for r in raw { all.push(clean_folder(r)?) }
+  if all.is_empty() { throw refused("no_folders", "Add at least one folder") }
+  if all.len() > MOST_FOLDERS { throw refused("too_many_folders", "A project has at most ${MOST_FOLDERS} folders", { max: MOST_FOLDERS }) }
+  return all.unique()
+}
+fn clean_name(raw: String): String throws Refusal {
+  const name = raw.trim()
+  if name == "" { throw refused("bad_name", "Name is required") }
+  if name.char_count() > 40 { throw refused("bad_name", "A project name has at most 40 characters") }
+  return name
+}
+fn clean_color(raw: String): String throws Refusal {
+  if COLORS.contains(raw.trim()) { return raw.trim() }
+  throw refused("bad_color", "“${raw}” is not a project colour; use one of ${COLORS.join(", ")}", { colors: COLORS })
+}
+fn clean_account(a: Json): Json throws Refusal {
+  const id = a.text_at("account_id").or("").trim()
+  if a.text_at("mode") == Some("global") { return { mode: "global" } }
+  if a.text_at("mode") == Some("pinned") && id != "" { return { mode: "pinned", account_id: id } }
+  throw refused("invalid_account", "Choose the global account, or one account to pin the project to.", { account: a })
+}
+fn clean_accounts(all: Map<String, Json>): Map<String, Json> throws Refusal {
+  let out: Map<String, Json> = map()
+  for e in all.entries() {
+    if e.key == CLAUDE { throw refused("invalid_account", "`accounts` goes by account family; Claude Code's account is `account`.", { family: e.key }) }
+    out.set(e.key, clean_account(e.value)?)
+  }
+  return out
+}
+fn clean_mode(field: String, s: Json, modes: String[]): Json throws Refusal {
+  const mode = s.text_at("mode").or("")
+  if !modes.contains(mode) { throw refused("bad_setting", "`${field}` takes { mode: ${modes.map(m => "\"${m}\"").join(" | ")} }", { field }) }
+  const tokens = s.int_at("tokens")
+  if mode == "tokens" && tokens == None || tokens.map(t => t < 20000 || t > 2000000).or(false) { throw refused("bad_tokens", "Choose between 20,000 and 2,000,000 tokens", { min: 20000, max: 2000000 }) }
+  const plain: Json = { mode }
+  return plain.also("tokens", tokens)
+}
+fn free(p: Project, others: Project[]) throws Refusal {
+  for o in others {
+    if o.name.lower() == p.name.lower() { throw refused("name_taken", "A project named “${o.name}” already exists", { project_id: o.id, project_name: o.name }) }
+    for f in p.folders { if o.folders.contains(f) { throw refused("folder_taken", "${f} is already in “${o.name}”", { folder: f, project_id: o.id, project_name: o.name }) } }
+  }
+}
+/// As clients see it, with what an older record does not say.
+fn as_shown(p: Project): Project = { ..p, account: Some(p.account.or({ mode: "global" })), autocompact: Some(p.autocompact.or({ mode: "inherit" })), skip_permissions: Some(p.skip_permissions.map(s => if ["inherit", "on", "off"].contains(s.text_at("mode").or("")) { s } else { { mode: "off" } }).or({ mode: "inherit" })) }
+
+type ProjectPatch = { name: String?, color: String?, folders: String[]?, account: Json?, accounts: Map<String, Json>?, autocompact: Json?, skip_permissions: Json? }
+fn patched(p: Project, c: ProjectPatch): Project throws Refusal {
+  let n = p
+  c.name ?> { Some(x) => { n = { ..n, name: clean_name(x)? } }, None => {} }
+  c.color ?> { Some(x) => { n = { ..n, color: clean_color(x)? } }, None => {} }
+  c.folders ?> { Some(x) => { n = { ..n, folders: clean_folders(x)? } }, None => {} }
+  c.account.filter(x => x != null) ?> { Some(x) => { n = { ..n, account: Some(clean_account(x)?) } }, None => {} }
+  c.autocompact.filter(x => x != null) ?> { Some(x) => { n = { ..n, autocompact: Some(clean_mode("autocompact", x, ["inherit", "off", "tokens"])?) } }, None => {} }
+  c.skip_permissions.filter(x => x != null) ?> { Some(x) => { n = { ..n, skip_permissions: Some(clean_mode("skip_permissions", x, ["inherit", "on", "off"])?) } }, None => {} }
+  c.accounts ?> {
+    Some(x) => {
+      let all = n.accounts.or(map())
+      for e in clean_accounts(x)?.entries() { if e.value.text_at("mode") == Some("global") { all.delete(e.key) } else { all.set(e.key, e.value) } }
+      n = { ..n, accounts: if all.is_empty() { None } else { Some(all) } }
+    }
+    None => {}
+  }
+  return n
+}
+/// Writes one project. `id` is None for a new one.
+fn write_project(id: String?, c: ProjectPatch): { project: Project, old: Project?, all: Projects } throws Refusal {
+  const blank = Project { id: "prj_${uuid().replace("-", "")}", name: "", color: "", folders: [], created_at_ms: now(), updated_at_ms: now() }
+  let project = blank
+  let old: Project? = None
+  const all = keep("projects", was => {
+    const ps = was.read<Projects>().or(Projects {})
+    const from = id ?> {
+      Some(i) => ps.projects.find(p => p.id == i) ?> { Some(p) => p, None => throw unknown_project(i) }
+      None => blank
+    }
+    old = if id == None { None } else { Some(from) }
+    const to = patched(from, c)?
+    const others = ps.projects.filter(p => p.id != to.id)
+    free(to, others)?
+    if to == from { project = from; return was }
+    const stamped = { ..to, updated_at_ms: now() }
+    project = stamped
+    const rows = if id == None { ps.projects.concat([stamped]) } else { ps.projects.map(p => if p.id == stamped.id { stamped } else { p }) }
+    return was.and("version", 2).and("revision", ps.revision + 1).and("projects", rows)
+  })?
+  return { project, old, all: all.read<Projects>().or(Projects {}) }
+}
+fn unknown_project(id: String): Refusal = refused("not_found", "no project ${id}", { project_id: id })
+
+// ── which conversations belong to one
+
+type Conversation = { session_id: String, metadata: Json?, .. }
+fn meta_of(c: Conversation, key: String): String? = c.metadata.then(m => m.text_at(key))
+fn conversations(metadata: Json?): Conversation[] {
+  const ask_: Json = { limit: 500, archived: "any" }
+  let all: Conversation[] = []
+  let next: String? = None
+  while true {
+    const page = ask("session::list", ask_.also("metadata", metadata).also("cursor", next))
+    all = all.concat(page.items_at("sessions").map(s => s.read<Conversation>()).compact())
+    next = page.text_at("next_cursor")
+    if next == None { return all }
+  }
+}
+fn put_into(session_id: String, project: String?) {
+  const ask_: Json = { session_id, touch: false }
+  ask("session::patch-meta", project ?> { Some(p) => ask_.and("set", { project_id: p }), None => ask_.and("unset", ["project_id"]) })
+}
+/// The conversations that began in these folders and belong to no project yet.
+fn bring(p: Project, folders: String[], all: Project[]): Int {
+  let moved = 0
+  for c in conversations(None) {
+    if meta_of(c, "project_id") != None || meta_of(c, "parent_session_id") != None || meta_of(c, "side_chat_of") != None { continue }
+    const root = c.metadata.then(m => m.text_at("fs_scope.root")) ?> { Some(r) => r, None => { continue } }
+    if !folders.any(f => has_path(f, root)) || project_at(root, all).map(o => o.id) != Some(p.id) { continue }
+    put_into(c.session_id, Some(p.id))
+    moved += 1
+  }
+  return moved
+}
+/// A conversation belongs to the project of its folder, from its first message there on.
+fn join_project(session_id: String, folder: String) {
+  const p = project_at(folder, projects_now().projects) ?> { Some(p) => p, None => { return } }
+  if metadata_of(session_id).text_at("project_id") == None { put_into(session_id, Some(p.id)) }
+}
+
+// ── the functions
+
+type ProjectWritten = { project: Project, moved: Int }
+enum ProjectsListed by fields {
+  ProjectList { version: Int, revision: Int, projects: Project[] },
+  /// What apps from before the projects asked for.
+  OldList { projects: SavedFolder[] },
+}
+/// List the projects: named groups of folders, and the conversations that began in them (their `metadata.project_id`). Send `{ "version": 2 }`.
+export fn projects_list as "projects::list"(version: Int?, ..): ProjectsListed metadata { internal: true } {
+  if version != Some(2) { return OldList { projects: saved_folders() } }
+  const all = projects_now()
+  return ProjectList { version: 2, revision: all.revision, projects: all.projects.map(p => as_shown(p)) }
+}
+/// Create a project. `bring_existing` also takes in the conversations that are in its folders already.
+export fn projects_create as "projects::create"(name: String, color: String, folders: String[], account: Json?, autocompact: Json?, skip_permissions: Json?, bring_existing: Bool?, ..): ProjectWritten throws Refusal metadata { internal: true } {
+  const w = write_project(None, { name: Some(name), color: Some(color), folders: Some(folders), account, autocompact, skip_permissions })?
+  on_projects_changed(w.all.revision, w.project.id, "created")
+  return { project: as_shown(w.project), moved: if bring_existing == Some(true) { bring(w.project, w.project.folders, w.all.projects) } else { 0 } }
+}
+/// Change a project: only what is sent changes. `bring_existing` takes in the conversations of the folders that this adds.
+export fn projects_update as "projects::update"(id: String, name: String?, color: String?, folders: String[]?, account: Json?, accounts: Map<String, Json>?, autocompact: Json?, skip_permissions: Json?, bring_existing: Bool?, ..): ProjectWritten throws Refusal metadata { internal: true } {
+  const w = write_project(Some(id), { name, color, folders, account, accounts, autocompact, skip_permissions })?
+  if Some(w.project) != w.old { on_projects_changed(w.all.revision, id, "updated") }
+  const added = w.project.folders.filter(f => !w.old.map(o => o.folders.contains(f)).or(false))
+  return { project: as_shown(w.project), moved: if bring_existing == Some(true) && !added.is_empty() { bring(w.project, added, w.all.projects) } else { 0 } }
+}
+/// Delete a project. Its conversations stay, without one. `path` forgets a saved folder, for apps from before the projects.
+export fn projects_delete as "projects::delete"(id: String?, path: String?, ..): { released: Int?, deleted: Bool? } throws Refusal metadata { internal: true } {
+  const gone = id ?> {
+    Some(i) => i
+    None => path ?> { Some(p) => { return { deleted: Some(forget_folder(p)?) } }, None => throw refused("bad_request", "harness::projects::delete needs the project's `id`") }
+  }
+  const all = keep("projects", was => {
+    const ps = was.read<Projects>().or(Projects {})
+    if !ps.projects.any(p => p.id == gone) { throw unknown_project(gone) }
+    return was.and("revision", ps.revision + 1).and("projects", ps.projects.filter(p => p.id != gone))
+  })?
+  const left = conversations(Some({ project_id: gone }))
+  for c in left { put_into(c.session_id, None) }
+  on_projects_changed(all.int_at("revision").or(0), gone, "deleted")
+  return { released: Some(left.len()) }
+}
+/// Move conversations into a project, with their sub-agents and side chats, or out of all with `"none"`.
+export fn projects_assign as "projects::assign"(session_ids: String[], project: String, ..): { updated: Int } throws Refusal metadata { internal: true } {
+  if project != NO_PROJECT && project_of(Some(project)) == None { throw unknown_project(project) }
+  if session_ids.is_empty() { return { updated: 0 } }
+  const all = conversations(None)
+  let ids = session_ids.unique()
+  let at = 0
+  while at < ids.len() {
+    const above = Some(ids[at])
+    for c in all { if (meta_of(c, "parent_session_id") == above || meta_of(c, "side_chat_of") == above) && !ids.contains(c.session_id) { ids.push(c.session_id) } }
+    at += 1
+  }
+  const moving = all.filter(c => ids.contains(c.session_id) && meta_of(c, "project_id") != Some(project))
+  for c in moving { put_into(c.session_id, Some(project)) }
+  return { updated: moving.len() }
+}
+
+// ── the folders that the apps offer
+
+type FolderWritten = { folder: SavedFolder, project: SavedFolder }
+fn saved_folders(): SavedFolder[] = kept("folders").read<Folders>().or(Folders {}).folders.sorted_by(f => 0 - f.last_used_at)
+fn save_folder(path: String, name: String?): FolderWritten throws Refusal {
+  const at = clean_folder(path)?
+  const plain = at.split("/").last().filter(n => n != "").or("/")
+  let f = SavedFolder { path: at, name: plain, last_used_at: now() }
+  keep("folders", was => {
+    const all = was.read<Folders>().or(Folders {}).folders
+    f = { ..f, name: name ?> { Some(n) => if n.trim() == "" { plain } else { n.trim() }, None => all.find(o => o.path == at).map(o => o.name).or(plain) } }
+    return was.and("folders", all.filter(o => o.path != at).concat([f]))
+  })
+  return { folder: f, project: f }
+}
+fn forget_folder(path: String): Bool throws Refusal {
+  const at = clean_folder(path)?
+  let there = false
+  keep("folders", was => {
+    const all = was.read<Folders>().or(Folders {}).folders
+    there = all.any(f => f.path == at)
+    return if there { was.and("folders", all.filter(f => f.path != at)) } else { was }
+  })
+  return there
+}
+/// The folders that somebody used, the latest first.
+export fn folders_list as "folders::list"(): { folders: SavedFolder[] } metadata { internal: true } = { folders: saved_folders() }
+/// Remember a folder, or name it. A blank `name` is the folder's own again.
+export fn folders_upsert as "folders::upsert"(path: String, name: String?, ..): FolderWritten throws Refusal metadata { internal: true } = save_folder(path, name)
+/// Forget a folder. Nothing in it changes.
+export fn folders_delete as "folders::delete"(path: String, ..): { deleted: Bool } throws Refusal metadata { internal: true } {
+  return { deleted: forget_folder(path)? }
+}
+/// The old name of `harness::folders::upsert`.
+export fn projects_upsert as "projects::upsert"(path: String, name: String?, ..): FolderWritten throws Refusal metadata { internal: true } = save_folder(path, name)
+
+const some_project = Project { id: "a", name: "A", color: "teal", folders: ["/a", "/b/c"], created_at_ms: 0, updated_at_ms: 0 }
+test "a folder belongs to the project with the deepest folder around it" {
+  const other = { ..some_project, id: "b", folders: ["/b"] }
+  const of = ["/a/x", "/b/c/d", "/b/d", "/ab"].map(p => project_at(p, [some_project, other]).map(p => p.id))
+  expect of == [Some("a"), Some("a"), Some("b"), None]
+}
+test "two projects share no name and no folder" {
+  expect free({ ..some_project, name: "a ", folders: ["/z"] }, [{ ..some_project, name: "a " }]) throws No
+  expect free({ ..some_project, name: "B" }, [some_project]) throws No
+  expect clean_folder("/a/./b/../c/") == "/a/c"
+  expect clean_folder("a/b") throws No
+}

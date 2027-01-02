@@ -58,7 +58,7 @@ fn new_prompt(session_id: String, o: Options, sent: SendOptions, profile: Profil
   const index = !skills.or([]).is_empty()
   const own = profile ?> {
     Some(p) => profile_text(p, o, p.agent.functions, index)
-    None => { text: chosen(sent.system_prompt, sent.system_prompt_strategy), contracts: contracts_of([], None) }
+    None => { text: identity_with(sent.system_prompt, sent.system_prompt_strategy), contracts: contracts_of([], None) }
   }
   let known = own.contracts.digests
   let joined: String[] = []
@@ -74,7 +74,7 @@ fn new_prompt(session_id: String, o: Options, sent: SendOptions, profile: Profil
     contracts: with_all(known, first.digests), skills,
   }
 }
-fn chosen(text: String?, how: PromptStrategy?): String {
+fn identity_with(text: String?, how: PromptStrategy?): String {
   const t = text.filter(t => t.trim() != "") ?> { Some(t) => t, None => { return identity() } }
   return if how == Some(Override) { t } else { blocks([identity(), t]) }
 }

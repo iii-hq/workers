@@ -9,8 +9,8 @@ const OBSERVE = "harness::observe"
 const LEADS = [SPAWN, "harness::send", "harness::unobserve", "harness::stop", "engine::observers::*"]
 const REPORT_DEADLINE = 21600000
 
-const ICONS = ["agent", "code", "search", "terminal", "database", "test", "review", "docs", "design"]
-const COLORS = ["neutral", "blue", "purple", "teal", "green", "amber", "rose"]
+const CHILD_ICONS = ["agent", "code", "search", "terminal", "database", "test", "review", "docs", "design"]
+const CHILD_COLORS = ["neutral", "blue", "purple", "teal", "green", "amber", "rose"]
 const LONGEST_NAME = 48
 /// How a sub-agent is shown. Looks that nobody knows never refuse a spawn.
 type Display = {
@@ -128,8 +128,8 @@ fn read_again(id: String): Profile throws SendError = profile_of(id) ?> {
 /// What the spawn says of it, then its profile, then its task.
 fn shown_as(d: Display?, a: Agent?, task: Json): Display throws SendError {
   if d.map(d => d.name.trim() == "").or(false) { throw InvalidRequest { why: "`display.name` must not be empty" } }
-  const icon = [d.then(d => d.icon), a.then(a => a.icon)].compact().find(i => ICONS.contains(i))
-  const color = either(d.then(d => d.color), a.then(a => a.color)).map(c => if COLORS.contains(c) { c } else { "neutral" })
+  const icon = [d.then(d => d.icon), a.then(a => a.icon)].compact().find(i => CHILD_ICONS.contains(i))
+  const color = either(d.then(d => d.color), a.then(a => a.color)).map(c => if CHILD_COLORS.contains(c) { c } else { "neutral" })
   return { name: either(d.map(d => d.name), a.map(a => a.name)).or(one_line(preview_of(task))).trim().take(LONGEST_NAME).trim_end(), icon, color }
 }
 fn why_no_child(t: Talk, id: String, most: Int?, in_turn: Bool): String? {

@@ -7,7 +7,7 @@ export event on_ready as "on-ready"(status: String, timestamp: Int)
 joins (id, _asked) => { Ready.get("") ?> { Some(at) => on_ready("ready", at) with { only: id }, None => {} } }
 
 /// A turn began: its first step runs.
-export event on_turn_started as "on-turn-started"(session_id: String, turn_id: String, timestamp: Int, depth: Int, message_preview: String?)
+export event on_turn_started as "on-turn-started"(session_id: String, turn_id: String, timestamp: Int, depth: Int, message_preview: String?, account: AccountRef?)
 
 /// A turn is over. `terminal` is false when the conversation goes on by itself, in another turn.
 export event on_turn_completed as "on-turn-completed"(
@@ -23,6 +23,7 @@ export event on_turn_completed as "on-turn-completed"(
   parent_session_id: String?,
   /// How full the context is.
   context: Snapshot?,
+  account: AccountRef?,
 )
 
 /// A message waits in the queue of a conversation while its turn runs.

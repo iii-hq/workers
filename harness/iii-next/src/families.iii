@@ -1,0 +1,198 @@
+// The accounts of every harness, by family: the accounts that one or more harnesses run on. Each family has an owner that keeps them, and
+// nothing of them is kept here. `tmux` owns Claude Code's. A worker owns what it says itself with `<prefix>::accounts::describe`.
+
+const CONTRACT = 1
+/// Only these workers may hold these families, whoever else says so.
+fn holder(family: String): String? = family ?> { "codex" => Some("provider::openai-codex"), "antigravity" => Some("provider::antigravity"), _ => None }
+
+export enum AccountState { Fine "ok", SignedOut "signed_out", NeedsSignIn "needs_sign_in", AtLimit "at_limit" }
+export enum FamilyState { Usable "ready", NoSignIn "sign_in", Install "install", Away "unavailable" }
+export enum UsageSpan { FiveHour "five_hour", Week "week" }
+export type UsageWindow = { kind: UsageSpan, model: String?, group: Json?, used_percent: Float, resets_at_ms: Int?, reset_since_read: Bool?, .. }
+export type AccountUsage = { as_of_ms: Int, plan: String?, windows: UsageWindow[], credits: Json?, extra: Json?, error: Json?, .. }
+export type Account = {
+  id: String, name: String, color: String, builtin: Bool, email: String?, organization: String?, plan: String?, tier: String?,
+  state: AccountState, token_expired: Bool?, usage: AccountUsage?, used_by: { conversations: Int, windows: Int }, folder: String?, shared: String[]?, ..
+}
+export type Can = { add: Bool = false, set_default: Bool = false, update: Bool = false, remove: Bool = false, sign_out: Bool = false, rules: Bool = false, usage: Bool = false, pin: String[] = [], .. }
+export type Family = {
+  id: String, name: String, owner: String, state: FamilyState, detail: String?,
+  runs: String[], multi: Bool, sign_in: String[], can: Can, default: String?, revision: Int = 0, accounts: Account[] = [], sign_ins: Json[] = [],
+  switch: Json?, rules: Json?, suggestion: Json?, runs_as_root: Bool?, error: Json?, ..
+}
+/// What a worker says that it holds. `fits` is false when it speaks another contract.
+type Owner = { id: String, name: String, prefix: String, fits: Bool, runs: String[], multi: Bool, sign_in: String[], can: Can }
+
+// ── who holds a family
+
+const TELLS_ACCOUNTS = "::accounts::describe"
+/// The workers are asked each time, so a family comes and goes with its worker.
+fn owners(): Owner[] {
+  const ids = call("engine::functions::list", {}).items_at("functions").map(f => f.text_at("function_id")).compact().filter(id => id.ends_with(TELLS_ACCOUNTS)).unique()
+  const asked = ids.map(id => spawn claims_of(id))
+  const claims = asked.flat_map(a => a.join())
+  const held = claims.map(o => o.id).unique().map(id => {
+    const all = claims.filter(o => o.id == id)
+    const named = holder(id).or("provider::${id}")
+    // One that claims what is another's gets nothing, and neither do two that claim the same.
+    return all.find(o => o.prefix == named) ?> { Some(o) => Some(o), None => if all.len() == 1 && holder(id) == None { all.first() } else { None } }
+  })
+  return held.compact().filter(o => o.id != CLAUDE)
+}
+fn claims_of(id: String): Owner[] {
+  const d = call(id, {}) with { timeout: 5000 } ?> { Ok(d) => d, Err(_) => { return [] } }
+  if d.bool_at("owner") != Some(true) { return [] }
+  const prefix = id.slice(0, id.len() - TELLS_ACCOUNTS.len())
+  return d.items_at("families").map(f => f.text_at("id").map(i => Owner {
+    id: i, name: f.text_at("name").or(i), prefix, fits: d.int_at("contract") == Some(CONTRACT), runs: f.items_at("runs").map(r => r.read<String>()).compact(), multi: f.bool_at("multi").or(false),
+    sign_in: f.items_at("sign_in").map(s => s.read<String>()).compact(), can: f.get("can").then(c => c.read<Can>()).or(Can {}),
+  })).compact()
+}
+
+/// Who a request for a family goes to. `tmux` has no `Owner`: what it says is put into this contract here.
+enum Held_by { Tmux, Worker(Owner) }
+fn holder_of(family: String): Held_by throws Refusal {
+  if family == CLAUDE { return Tmux }
+  return owners().find(o => o.id == family) ?> {
+    Some(o) if !o.fits => throw refused("not_supported", "${o.name}'s accounts speak another version of this contract: update its worker.")
+    Some(o) => Worker(o)
+    None => if family == "codex" { throw cannot("Codex", "do this") } else { throw unknown_family(family) }
+  }
+}
+fn unknown_family(family: String): Refusal = refused("unknown_harness", "No account family is called \"${family}\": harness::accounts::list names them.")
+fn unknown_account(id: String): Refusal = refused("unknown_account", "There is no account \"${id}\": it may have been removed.")
+fn cannot(name: String, what: String): Refusal = refused("not_supported", "The ${name} accounts can't ${what}: see the family's `can`.")
+
+const NO_TMUX = "Claude Code's accounts need the tmux worker, which is not on this engine."
+const NO_ANSWER = ["TIMEOUT", "not_connected", "engine_lost"]
+fn to_tmux(what: String, input: Json, within: Int = 30000): Json throws Refusal = call("tmux::${what}", input) with { timeout: within } ?> {
+  Ok(v) => v
+  Err(e) if e.code == "function_not_found" => throw refused("owner_unavailable", NO_TMUX)
+  Err(e) if NO_ANSWER.contains(e.code) => throw refused("owner_unavailable", "The tmux worker did not answer. Try again in a moment.")
+  Err(e) => throw passed_on(refusal_in("failed", e.message))
+}
+fn to_owner(o: Owner, what: String, input: Json, within: Int = 30000): Json throws Refusal = call("${o.prefix}::accounts::${what}", input.and("harness", o.id)) with { timeout: within } ?> {
+  Ok(v) => v
+  Err(e) if e.code == "function_not_found" => throw refused("not_supported", "${o.name}'s worker can't do this yet: update it.")
+  Err(e) if NO_ANSWER.contains(e.code) => throw refused("owner_unavailable", "${o.name}'s accounts did not answer. Try again in a moment.")
+  Err(e) => throw passed_on(refusal_in("failed", e.message))
+}
+
+// ── a family as it is now
+
+fn family_now(h: Held_by): Family {
+  const f = h ?> { Tmux => claude_now(), Worker(o) => owned_now(o) }
+  const all: Json = { ..f, revision: 0 }
+  return { ..f, revision: number_of(all.canonical().sha256().hex()) }
+}
+/// Clients only ask whether it is another one.
+fn number_of(hex: String): Int = hex.take(12).chars().fold(0, (n, c) => n * 16 + "0123456789abcdef".index_of(c).or(0))
+
+fn owned_now(o: Owner): Family {
+  const away = Family { id: o.id, name: o.name, owner: o.prefix, state: Away, runs: o.runs, multi: o.multi, sign_in: [], can: Can {} }
+  const f = to_owner(o, "list", {}, within: 10000) ?> {
+    Ok(v) => v.items_at("harnesses").find(h => h.text_at("id") == Some(o.id)).then(h => h.read<Family>())
+    Err(e) => { return { ..away, detail: refusal_in("failed", e.message).text_at("message"), error: Some(refusal_in("failed", e.message)) } }
+  }
+  return if o.fits { f.or(away) } else { { ..away, error: Some({ code: "not_supported", message: "Update the worker that holds these accounts." }) } }
+}
+
+fn claude_now(): Family {
+  const base = Family { id: CLAUDE, name: "Claude Code", owner: "tmux", state: Install, runs: ["iii", "tmux"], multi: true, sign_in: [], can: Can {} }
+  const t = to_tmux("accounts::list", {}, within: 10000) ?> {
+    Ok(t) => t
+    Err(e) => {
+      const why = refusal_in("failed", e.message)
+      const message = why.text_at("message")
+      return if message == Some(NO_TMUX) { { ..base, detail: message } } else { { ..base, state: Away, detail: message, sign_in: ["paste_code"], error: Some(why) } }
+    }
+  }
+  const ran = ran_on(CLAUDE)
+  const accounts = t.items_at("accounts").map(a => account_from(a, ran))
+  const there = t.bool_at("available") != Some(false)
+  const switch_: Json = { delay_s: t.int_at("switch_delay_s").or(0), history: t.items_at("global_history") }
+  return {
+    ..base, accounts, sign_in: ["paste_code"], default: t.text_at("global"),
+    state: if !there { Install } else { if accounts.all(a => a.state == SignedOut) { NoSignIn } else { Usable } },
+    detail: if there { None } else { Some("Claude Code is not installed on the engine's computer.") },
+    can: if there { { add: true, set_default: true, update: true, remove: true, rules: true, usage: true, pin: ["conversation", "project", "window"] } } else { Can {} },
+    sign_ins: t.items_at("logins").map(l => { login_id: l.text_at("login_id"), account: l.text_at("account"), shape: "paste_code", state: state_from(l), expires_at_ms: l.int_at("expires_at_ms") }),
+    switch: Some(switch_.also("pending", some(t.get("pending_global"))).also("last", some(t.get("last_switch")))),
+    rules: some(t.get("rules")), suggestion: some(t.get("suggestion")).map(s => s.also("account", s.get("to"))), runs_as_root: t.bool_at("runs_as_root"),
+  }
+}
+fn some(j: Json?): Json? = j.filter(x => x != null)
+fn account_from(a: Json, ran: Ran[]): Account {
+  const id = a.text_at("id").or("")
+  const usage = some(a.get("usage")).map(u => usage_from(u))
+  const full = usage.map(u => u.windows.any(w => w.model == None && w.used_percent >= 100 && w.resets_at_ms.or(0) > now())).or(false)
+  return {
+    id, name: a.text_at("name").or(id), color: a.text_at("color").or("blue"), builtin: a.bool_at("is_default").or(false),
+    email: a.text_at("email"), organization: a.text_at("organization"), plan: a.text_at("plan"), tier: a.text_at("tier"),
+    state: if a.bool_at("signed_in") != Some(true) { SignedOut } else { if a.bool_at("sign_in_refused") == Some(true) { NeedsSignIn } else { if full { AtLimit } else { Fine } } },
+    token_expired: a.bool_at("token_expired").filter(t => t), usage, used_by: { conversations: ran.count(r => r.account == id), windows: a.int_at("panes").or(0) },
+    folder: a.text_at("dir_display"), shared: Some(a.items_at("shared").map(s => s.read<String>()).compact()),
+  }
+}
+fn usage_from(u: Json): AccountUsage = {
+  as_of_ms: u.int_at("as_of_ms").or(0), plan: u.text_at("plan"), credits: some(u.get("credits")), extra: some(u.get("extra")),
+  windows: [window_from(FiveHour, None, some(u.get("five_hour"))), window_from(Week, None, some(u.get("week")))]
+    .concat(u.items_at("week_models").map(m => window_from(Week, m.text_at("name"), m.get("limit")))).compact(),
+  error: u.text_at("error").map(code => { code, message: code ?> {
+    "unauthorized" => "Anthropic refused this account's sign-in for the usage."
+    "rate_limited" => "Anthropic asked to wait before reading the usage again."
+    _ => "The usage could not be read."
+  } }),
+}
+fn window_from(kind: UsageSpan, model: String?, limit: Json?): UsageWindow? = limit.then(l => l.get("used_percent").then(x => x.float()).map(used_percent => UsageWindow {
+  kind, model, used_percent, resets_at_ms: l.int_at("resets_at_ms"), reset_since_read: l.bool_at("reset_since_read").filter(r => r),
+}))
+/// Codex without its worker: one account, for its usage, where `tmux` reads it.
+fn codex_usage(): Family? {
+  const u = to_tmux("usage::read", {}, within: 10000) ?> { Ok(all) => some(all.get("codex"))?, Err(_) => { return None } }
+  return Some({
+    id: "codex", name: "Codex", owner: "tmux", state: Usable, runs: [], multi: false, sign_in: [], can: { usage: true }, default: Some("default"), revision: u.int_at("as_of_ms").or(0),
+    accounts: [{ id: "default", name: "Codex", color: "blue", builtin: true, plan: u.text_at("plan"), state: Fine, usage: Some(usage_from(u)), used_by: { conversations: 0, windows: 0 } }],
+  })
+}
+
+/// The families asked for. They are read at the same time, and one that fails says so itself.
+fn families(harness: String?): Family[] throws Refusal {
+  const held = if harness == Some(CLAUDE) { [] } else { owners() }
+  const asked = (if harness.or(CLAUDE) == CLAUDE { [Tmux] } else { [] }).concat(held.filter(o => harness.or(o.id) == o.id).map(o => Worker(o))).map(h => spawn family_now(h))
+  let all = asked.map(a => a.join())
+  if harness.or("codex") == "codex" && !held.any(o => o.id == "codex") { all = all.concat([codex_usage()].compact()) }
+  harness ?> { Some(h) if all.is_empty() => throw if h == "codex" { refused("owner_unavailable", "Nobody on this engine holds Codex's accounts.") } else { unknown_family(h) }, _ => {} }
+  return all
+}
+
+// ── which conversation ran where
+
+const RAN = "harness_ran_on"
+/// The account that the last turn of a conversation ran on.
+type Ran = { session_id: String, family: String, account: String }
+fn keep_ran(session_id: String, family: String, account: String) {
+  ask("state::set", { scope: RAN, key: session_id, value: Ran { session_id, family, account } })
+}
+session::on-deleted ~> (session_id: String) => { ask("state::delete", { scope: RAN, key: session_id }) }
+fn ran_on(family: String): Ran[] = call("state::list", { scope: RAN }) ?> { Ok(all) => all.items().map(r => r.read<Ran>()).compact().filter(r => r.family == family), Err(_) => [] }
+
+// ── what anybody may read
+
+/// List the accounts that the harnesses run on, by family: who is signed in, how much of each limit is used, and what can be done.
+export fn accounts_list as "accounts::list"(harness: String?, ..): { contract: Int, harnesses: Family[] } throws Refusal = { contract: CONTRACT, harnesses: families(harness)? }
+
+/// Read how much of its limits each account has used. `refresh` asks for a reading now.
+export fn usage_read as "accounts::usage::read"(harness: String?, account: String?, refresh: Bool?, ..): { harnesses: { id: String, accounts: { id: String, usage: AccountUsage? }[] }[] } throws Refusal {
+  if refresh == Some(true) { refreshed(harness, account) }
+  const all = families(harness)?.map(f => { id: f.id, accounts: f.accounts.filter(a => account.or(a.id) == a.id).map(a => { id: a.id, usage: a.usage }) })
+  account ?> { Some(a) if all.all(f => f.accounts.is_empty()) => throw unknown_account(a), _ => {} }
+  return { harnesses: all }
+}
+fn refreshed(harness: String?, account: String?) {
+  const input: Json = { refresh: true }
+  if harness.or(CLAUDE) == CLAUDE { to_tmux("usage::read", input) ?> { Ok(_) => {}, Err(_) => {} } }
+  if harness != Some(CLAUDE) {
+    for o in owners().filter(o => harness.or(o.id) == o.id) { to_owner(o, "usage::read", input.also("account", account)) ?> { Ok(_) => {}, Err(_) => {} } }
+  }
+}
