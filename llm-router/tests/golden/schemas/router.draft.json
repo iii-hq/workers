@@ -1,5 +1,5 @@
 {
-  "description": "Write a draft of a short text, such as a commit message or an email, from its material with a small model, in the person's style. kind is an id from router::kinds; any other word needs instructions that say what to write. With previous and change, make a draft shorter or write it again. Sends and stores nothing. The error codes are those of router::title, and router/unknown_kind when no running worker brings the kind, or its writing_kind is invalid. Can take up to 105 seconds.",
+  "description": "Write a draft of a short text, such as a commit message or an email, from its material with a small model, in the person's style. kind is an id from router::kinds; any other word needs instructions that say what to write. With previous and change, make a draft shorter or write it again. Change style puts previous, or text itself, into the person's style and keeps its facts. Sends and stores nothing. The error codes are those of router::title, and router/unknown_kind when no running worker brings the kind, or its writing_kind is invalid. Can take up to 105 seconds.",
   "function_id": "router::draft",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -7,7 +7,8 @@
       "Change": {
         "enum": [
           "shorter",
-          "again"
+          "again",
+          "style"
         ],
         "type": "string"
       }
@@ -29,7 +30,7 @@
             "type": "null"
           }
         ],
-        "description": "What to do with `previous`, which it needs."
+        "description": "What to do with `previous`, which it needs. Only `style` works without: it then rewrites `text`, and refuses one that is too long to keep whole."
       },
       "instructions": {
         "description": "Extra rules for this one text.",

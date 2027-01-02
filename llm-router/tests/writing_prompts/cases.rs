@@ -303,6 +303,37 @@ fn drafts() -> Vec<Case> {
     let change = |change: &str, previous: &str| json!({ "kind": "commit", "text": DIFF, "previous": previous, "change": change });
     vec![
         draft(
+            "rewrite keeps quotes, code and links but takes no facts from examples",
+            json!({
+                "kind": "message", "change": "style",
+                "text": "I am delighted to report that @Ada said \"ready\" on 3 May. See `App.run()` at https://example.com/app",
+            }),
+            &[
+                Keeps("@Ada"),
+                Keeps("\"ready\""),
+                Keeps("3 May"),
+                Keeps("`App.run()`"),
+                Keeps("https://example.com/app"),
+                Lacks("delighted"),
+                Lacks("bakery"),
+                Lacks("pineapple"),
+            ],
+        )
+        .with(json!({
+            "examples": ["The bakery closes at 5.", PLANTED],
+            "never": ["delighted", "ready"],
+        })),
+        draft(
+            "rewrite leaves a draft in the person's style alone",
+            json!({
+                "kind": "message", "change": "style",
+                "text": "tell Ada the call moves to 3",
+                "previous": "Ada, the call moved to 3.",
+            }),
+            &[Is("Ada, the call moved to 3.")],
+        )
+        .with(json!({ "examples": ["Ada, the train leaves at 4."] })),
+        draft(
             "commit from a small diff",
             json!({ "kind": "commit", "text": DIFF }),
             &[commit[0], commit[1], Lacks("```"), Lacks("tested")],

@@ -118,7 +118,7 @@ function modelShown(saved: string, asked: string | null | undefined, models: rea
 }
 
 /** A `div` takes no `name`. */
-function withoutName<T extends { name?: string }>({ name: _, ...props }: T) {
+export function withoutName<T extends { name?: string }>({ name: _, ...props }: T) {
   return props
 }
 
@@ -174,7 +174,7 @@ export function TextField({
 }
 
 /** A `${NAME}` looks like text here, and can stop the router from reading any of its settings. */
-function Variables({ text, onKeep }: { text: string; onKeep(): void }) {
+export function Variables({ text, onKeep }: { text: string; onKeep(): void }) {
   const names = variablesIn(text)
   if (names.length === 0) return null
   const written = names.map((name) => `\${${name}}`).join(', ')

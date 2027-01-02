@@ -5,7 +5,8 @@ use std::num::NonZeroUsize;
 use schemars::JsonSchema;
 use schemars::r#gen::{SchemaGenerator, SchemaSettings};
 use schemars::schema::Schema;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::writing::kinds::{CHAT, TITLE};
@@ -28,6 +29,14 @@ pub struct WritingConfig {
     pub title_instructions: String,
     /// Your style for every text, such as "Plain words, no exclamation marks".
     pub style: String,
+    /// Texts you wrote. Drafts follow their tone and length.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "examples")]
+    #[schemars(schema_with = "examples_schema")]
+    pub examples: Vec<String>,
+    /// Words and phrases to avoid in drafts.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "never")]
+    #[schemars(schema_with = "never_schema")]
+    pub never: Vec<String>,
     /// Settings of one kind of text, by its id, such as `title` or `commit`.
     pub kinds: BTreeMap<String, KindSettings>,
     /// Settings of one project, repository, channel or account, by the name
@@ -68,6 +77,14 @@ pub struct ScopeSettings {
     /// The style here, instead of the general one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
+    /// Examples for drafts here, instead of your usual ones.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "examples")]
+    #[schemars(schema_with = "examples_schema")]
+    pub examples: Vec<String>,
+    /// More words and phrases to avoid in drafts here.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "never")]
+    #[schemars(schema_with = "never_schema")]
+    pub never: Vec<String>,
     /// The model that writes here, as `provider::model`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -80,12 +97,68 @@ pub struct ScopeSettings {
     pub kinds: BTreeMap<String, KindSettings>,
 }
 
+const EXAMPLES: (usize, usize) = (20, 1_500);
+const NEVER: (usize, usize) = (100, 80);
+
+fn list_schema((count, chars): (usize, usize)) -> Schema {
+    serde_json::from_value(json!({
+        "type": "array", "maxItems": count,
+        "items": { "type": "string", "maxLength": chars }
+    }))
+    .expect("a schema for a list of texts")
+}
+
+fn examples_schema(_: &mut SchemaGenerator) -> Schema {
+    list_schema(EXAMPLES)
+}
+
+fn never_schema(_: &mut SchemaGenerator) -> Schema {
+    list_schema(NEVER)
+}
+
+// The read at boot has no schema, so a list over its limit is refused here too,
+// like every other invalid setting: a part of it would count without a word.
+fn texts<'de, D: Deserializer<'de>>(
+    input: D,
+    name: &str,
+    (count, chars): (usize, usize),
+) -> Result<Vec<String>, D::Error> {
+    let list = Vec::<String>::deserialize(input)
+        .map_err(|_| D::Error::custom(format!("{name}: expected a list of texts")))?;
+    if list.len() > count {
+        return Err(D::Error::custom(format!(
+            "{name} has more than {count} entries: remove some"
+        )));
+    }
+    if list.iter().any(|text| text.chars().count() > chars) {
+        return Err(D::Error::custom(format!(
+            "{name} has an entry of more than {chars} characters: shorten it"
+        )));
+    }
+    Ok(list
+        .iter()
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty())
+        .map(String::from)
+        .collect())
+}
+
+fn examples<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
+    texts(input, "examples", EXAMPLES)
+}
+
+fn never<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
+    texts(input, "never", NEVER)
+}
+
 /// The settings that count for one text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rules {
     pub model: Option<String>,
     pub thinking: Thinking,
     pub style: Option<String>,
+    pub examples: Vec<String>,
+    pub never: Vec<String>,
     pub instructions: Option<String>,
     pub template: Option<String>,
     pub max_chars: Option<usize>,
@@ -100,6 +173,22 @@ fn put(value: &mut Option<String>, newer: Option<&str>) {
 }
 
 impl Rules {
+    pub fn has_style(&self) -> bool {
+        self.style.is_some() || !self.examples.is_empty() || !self.never.is_empty()
+    }
+
+    fn put_style(&mut self, style: Option<&str>, examples: &[String], never: &[String]) {
+        put(&mut self.style, style);
+        if !examples.is_empty() {
+            self.examples = examples.to_vec();
+        }
+        for word in never {
+            if !self.never.contains(word) {
+                self.never.push(word.clone());
+            }
+        }
+    }
+
     fn put_kind(&mut self, kind: &KindSettings) {
         put(&mut self.model, kind.model.as_deref());
         put(&mut self.instructions, kind.instructions.as_deref());
@@ -175,8 +264,9 @@ impl WritingConfig {
 
     /// The settings for a text of `kind` in `scope`, which goes from general
     /// to specific. Field by field, the last scope that says something wins;
-    /// within one scope, its settings of the kind do. A chat's title is a
-    /// title, so it follows those settings where its own say nothing.
+    /// words to avoid add up instead. Within one scope, its settings of the
+    /// kind win. A chat's title follows the settings for titles where its
+    /// own say nothing.
     pub fn rules(&self, kind: &str, scope: &[String]) -> Rules {
         let kinds = if kind == CHAT {
             vec![TITLE, CHAT]
@@ -188,13 +278,13 @@ impl WritingConfig {
             ..Rules::default()
         };
         put(&mut rules.model, self.model.as_deref());
-        put(&mut rules.style, Some(&self.style));
+        rules.put_style(Some(&self.style), &self.examples, &self.never);
         for id in &kinds {
             rules.put_kind(&self.kind(id));
         }
         for here in scope.iter().filter_map(|name| self.scope(name)) {
             put(&mut rules.model, here.model.as_deref());
-            put(&mut rules.style, here.style.as_deref());
+            rules.put_style(here.style.as_deref(), &here.examples, &here.never);
             rules.thinking = here.thinking.unwrap_or(rules.thinking);
             for settings in kinds.iter().filter_map(|id| here.kinds.get(*id)) {
                 rules.put_kind(settings);

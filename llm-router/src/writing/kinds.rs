@@ -240,6 +240,11 @@ pub struct PlacesResponse {
     /// The names of the places, as callers send them in `scope`, such as
     /// `repo:owner/name`.
     pub scopes: Vec<String>,
+    /// Whether the general settings have a style, an example or a word to
+    /// avoid, which `change: "style"` needs.
+    pub has_style: bool,
+    /// The same for each place, together with the general settings.
+    pub scope_has_style: BTreeMap<String, bool>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]

@@ -97,7 +97,7 @@ pub fn make_goal_check<R: Router + 'static>(
     }
 }
 
-/// Names only: the entry they stand in has the providers' keys too.
+/// Names and whether a style is set. The settings themselves stay here.
 pub fn make_places(
     config: ConfigCell,
 ) -> impl Fn(PlacesRequest) -> BoxFuture<'static, Result<PlacesResponse, Error>> + Send + Sync + 'static
@@ -107,8 +107,16 @@ pub fn make_places(
         Box::pin(async move {
             let settings = config.settings();
             let writing = valid(&settings.writing)?;
+            // Style is independent of the kind.
+            let has_style = |scope: &[String]| writing.rules("", scope).has_style();
             Ok(PlacesResponse {
                 scopes: writing.scopes.keys().cloned().collect(),
+                has_style: has_style(&[]),
+                scope_has_style: writing
+                    .scopes
+                    .keys()
+                    .map(|name| (name.clone(), has_style(std::slice::from_ref(name))))
+                    .collect(),
             })
         })
     }
@@ -212,16 +220,82 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_places_are_names_and_nothing_else() {
+    async fn the_places_are_names_and_whether_you_can_rewrite_in_your_style() {
         let config = new_config_cell(json!({ "writing": { "scopes": {
             "repo:ada/app": { "style": "Short" },
+            "channel:app": { "examples": ["Hi Ada"] },
+            "project:p": { "never": ["indeed"] },
             "account:ada@example.com": { "model": "claude::claude-haiku-5-5" },
         } } }));
         let answer = make_places(config)(PlacesRequest {}).await.unwrap();
         assert_eq!(
             json!(answer),
-            json!({ "scopes": ["account:ada@example.com", "repo:ada/app"] })
+            json!({
+                "scopes": ["account:ada@example.com", "channel:app", "project:p", "repo:ada/app"],
+                "has_style": false,
+                "scope_has_style": {
+                    "account:ada@example.com": false, "channel:app": true,
+                    "project:p": true, "repo:ada/app": true,
+                }
+            })
         );
+    }
+
+    #[tokio::test]
+    async fn personal_texts_stay_out_of_lists_titles_and_errors() {
+        let marker = "private-marker";
+        let writing = json!({
+            "examples": [marker], "never": [marker],
+            "scopes": { "project:p": { "style": " ", "examples": ["  "] } }
+        });
+        let config = new_config_cell(json!({ "writing": writing }));
+        let router = Arc::new(Fake::new([
+            says(r#"{"title":"A note"}"#),
+            says("<draft>A note</draft>"),
+            says(marker),
+            says(marker),
+        ]));
+        let registry = Arc::new(Registry::default());
+        let list = make_kinds(router.clone(), registry.clone(), config.clone());
+        let places = make_places(config.clone())(PlacesRequest {}).await.unwrap();
+        assert!(places.has_style && places.scope_has_style["project:p"]);
+        let kinds = list(KindsRequest {
+            scope: Some(vec!["project:p".into()]),
+        })
+        .await
+        .unwrap();
+        let title = make_title(router.clone(), config.clone())(note())
+            .await
+            .unwrap();
+        let draft = make_draft(router.clone(), registry.clone(), config);
+        let written = draft(note()).await.unwrap();
+        for answer in [json!(places), json!(kinds), json!(title), json!(written)] {
+            assert!(!answer.to_string().contains(marker));
+        }
+        assert!(!router.asked.lock().unwrap()[0].to_string().contains(marker));
+        assert!(router.asked.lock().unwrap()[1].to_string().contains(marker));
+        let bad = draft(note()).await.unwrap_err();
+        assert_eq!(bad.code(), Some("router/bad_answer"));
+        assert!(!format!("{bad:?}").contains(marker));
+
+        for key in ["examples", "never"] {
+            // A malformed list names what was expected.
+            let invalid = json!({ "scopes": { "project:p": { key: marker } } });
+            let config = new_config_cell(json!({ "writing": invalid }));
+            let list = make_kinds(router.clone(), registry.clone(), config.clone());
+            let places = make_places(config.clone());
+            let title = make_title(router.clone(), config.clone());
+            let draft = make_draft(router.clone(), registry.clone(), config);
+            for error in [
+                list(KindsRequest { scope: None }).await.unwrap_err(),
+                places(PlacesRequest {}).await.unwrap_err(),
+                title(note()).await.unwrap_err(),
+                draft(note()).await.unwrap_err(),
+            ] {
+                assert_eq!(error.code(), Some("router/no_model"));
+                assert!(!format!("{error:?}").contains(marker));
+            }
+        }
     }
 
     #[tokio::test]

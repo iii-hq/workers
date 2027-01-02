@@ -14,6 +14,7 @@ export function useDraft(iii: Pick<ExtensionIii, 'call'>, request: Request) {
   // An answer counts only while nothing newer was asked and nobody pressed Stop.
   const asked = useRef(0)
   const shown = versions.all[versions.at]
+  const isCurrent = shown !== undefined && isSame(shown.from, request)
 
   const stop = () => {
     asked.current += 1
@@ -32,11 +33,11 @@ export function useDraft(iii: Pick<ExtensionIii, 'call'>, request: Request) {
     setError(null)
     setSaid('')
     try {
-      const draft = await write(
-        iii,
-        request,
-        change && shown?.text.trim() ? { previous: shown.text, change } : undefined,
-      )
+      // A draft from another place must never go to this place's model.
+      let revision: Revision | undefined
+      if (change && isCurrent && shown.text.trim()) revision = { previous: shown.text, change }
+      else if (change === 'style') revision = { change }
+      const draft = await write(iii, request, revision)
       if (asked.current !== mine) return
       setVersions((current) => written(current, { ...draft, from: request }))
       setSaid(`Written by ${draft.model}`)
@@ -57,7 +58,7 @@ export function useDraft(iii: Pick<ExtensionIii, 'call'>, request: Request) {
     /** `null` before there is one; empty when the person has emptied it. */
     text: shown?.text ?? null,
     /** The text on screen was written from what stands in the fields now, so it can be changed. */
-    isCurrent: shown !== undefined && isSame(shown.from, request),
+    isCurrent,
     canUndo: versions.at > 0,
     canRedo: versions.at < versions.all.length - 1,
     isWriting,

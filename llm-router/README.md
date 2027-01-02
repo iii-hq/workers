@@ -365,6 +365,16 @@ person speaking; over 20,000 characters it keeps its start and its end.
 another version. Without `change`, the draft is changed to follow
 `instructions`.
 
+With `change: "style"`, the model rewrites `previous` in your words. Leave out
+`previous` to rewrite `text` itself. The model is asked to keep every fact,
+name, number, date, link, @mention, quote (including its quotation marks) and
+piece of code, and to leave a text that already sounds like you alone. Rules and
+templates for its kind don't count here, yours included, only `max_chars` does.
+A text that is too long to rewrite whole is refused, and a result over
+`max_chars` is asked for again, never cut. Check it before you send it. You need
+a style, an example or a word you never write in the
+[settings for texts](#settings-for-texts) that apply here.
+
 ### Goal checks
 
 `router::goal-check` is for a worker that lets an agent go on until a goal is
@@ -428,8 +438,10 @@ with the same id, and that one counts while it runs.
 In the ADE, open the command palette (Ctrl K, or Cmd K on a Mac), type `write`
 and choose **Write a text**, or one of the everyday kinds such as **Write:
 Email**. Type what you want to say, and what it answers if it does. **Generate**
-writes it; **Shorter** and **Try again** write another version, and **Undo** and
-**Redo** step through all of them. After you change the note, the kind or whose
+writes it. **In my style** rewrites the current draft, including your edits.
+You can also paste a finished text and choose **In my style** right away.
+**Shorter** and **Try again** write another version. **Undo** and **Redo**
+step through all of them. After you change the note, the kind or whose
 settings count, **Generate** starts a new text. **Into the chat** puts it into
 the message box of the open chat without sending it, and **Copy** on the
 clipboard.
@@ -528,7 +540,7 @@ The error's `code` says what to do:
 |---|---|---|
 | `router/no_model` | Nothing could write now: no model is set up, a provider is down, a limit is used up, it took too long, every model ran out of output tokens, the engine didn't list the kinds, or the router started with invalid settings, which the message then names | Try again later, a limited number of times |
 | `router/bad_answer` | A model answered twice, without a usable text or verdict | Keep your own title, let the person write, or take the goal as not checked |
-| `router/invalid_request` | `text` or `goal` is empty, `kind` is malformed, `change` comes without `previous`, or `router::goal-check` got a field it doesn't know | Fix the call |
+| `router/invalid_request` | `text` or `goal` is empty, `kind` is malformed, `shorter` or `again` lacks `previous`, `style` has no style, examples or words to avoid, or a text that is too long, or `router::goal-check` got a field it doesn't know | Check the call and your settings |
 | `router/unknown_kind` | `router::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is invalid | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
 
 An older router doesn't have the functions: the engine answers
@@ -566,19 +578,31 @@ The settings page warns about a `${NAME}` in a text and can write it that way.
 | `thinking` | `low` | `default` (the model's own), `minimal`, `low`, `medium`, `high` or `xhigh` |
 | `title_instructions` | empty | Your own rules for titles, such as "Always in English". They win over the built-in ones. `kinds.title.instructions` wins over them |
 | `style` | empty | Your style for every text, such as "Plain words, no exclamation marks" |
+| `examples` | empty | Up to 20 texts you wrote, each up to 1,500 characters. Drafts follow their tone and length |
+| `never` | empty | Up to 100 words or phrases you avoid, each up to 80 characters |
 | `kinds` | `{}` | Per kind: `model`, `thinking`, `instructions`, `template`, and `max_chars` up to 100,000 |
-| `scopes` | `{}` | Per scope: `style`, `model`, `thinking`, and `kinds` as above |
+| `scopes` | `{}` | Per scope: `style`, `examples`, `never`, `model`, `thinking`, and `kinds` as above |
 
 Every field can be left out. What counts is decided field by field: the kind's
 setting before the general one, and a scope's before both. Of several scopes in
 a call, the last one that has a setting wins; within a scope, the setting of
 the kind does. What no setting says comes from the worker that brings the kind.
 
+Only drafts use `examples` and `never`. Neither goes to `router::title`. Blank
+entries don't count. The last scope with examples replaces the earlier ones.
+Words to avoid add up across your usual settings and all the scopes, each
+once. The model is asked to avoid them except in quotes, names and code or
+when your instructions or material call for them. The router doesn't filter
+the result or ask again for a word. A list over the limits above is refused
+by name, like any other invalid setting.
+
 ```yaml
 value:
   small_models: [gpt-6-luna, claude-haiku-5-5]
   writing:
     style: Plain words, no exclamation marks
+    examples: ["Hi Ada, can we move the call to 3?"]
+    never: ["delighted", "at your earliest convenience"]
     kinds:
       commit:
         instructions: Use Conventional Commits
@@ -612,6 +636,11 @@ Any other invalid setting of the entry, such as `smal_models`, stops the
 router's start, with `SCHEMA_INVALID` and the reason in its log.
 
 ### Privacy
+
+Each provider asked for a draft gets the examples and words that apply to it.
+`router::kinds` and `router::writing-places` return neither list. The latter
+reports whether you can use **In my style** in general (`has_style`) and for
+each place (`scope_has_style`).
 
 The text, and the goal of a check, go to the provider of each model that is
 asked, and to no provider

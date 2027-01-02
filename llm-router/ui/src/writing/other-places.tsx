@@ -5,6 +5,7 @@ import { KindCard } from './kinds'
 import type { Kind, Project } from './live'
 import { asSaved, PLACE_KINDS, type Place, type PlaceKind, placeOf, scopeFor, scopeOf } from './places'
 import { AS_USUAL } from './rules'
+import { StyleLists } from './style-lists'
 import { asObject, at, errorAt, put, textAt } from './value'
 
 const SCOPES = 'scopes'
@@ -176,6 +177,7 @@ function PlaceCard({
                 description="Replaces your usual style here."
                 whenEmpty={textAt(draft.value, ['style'])}
               />
+              <StyleLists {...draft} base={base} />
             </SettingsList>
             <div className="llmr-txt-nested">
               {kinds.map((kind) => (

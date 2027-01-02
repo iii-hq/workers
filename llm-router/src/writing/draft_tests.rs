@@ -69,6 +69,88 @@ async fn the_persons_settings_win_over_the_kind() {
 }
 
 #[tokio::test]
+async fn style_rewrites_a_finished_text_or_the_latest_draft_with_no_word_filter() {
+    for config in [
+        json!({ "style": "Short" }),
+        json!({ "examples": ["Morning"] }),
+        json!({ "scopes": { "repo:Ada/App": { "never": ["indeed"] } } }),
+    ] {
+        for previous in [None, Some("Ada said \"indeed\".")] {
+            let router = Fake::new([says("<draft>Ada said \"indeed\".</draft>")]);
+            let call = json!({
+                "kind": "message", "text": "Ada said \"indeed\" today.", "change": "style",
+                "previous": previous, "scope": ["repo:ada/app"]
+            });
+            let (written, asked) = draft(&router, config.clone(), call).await.unwrap();
+            assert_eq!(router.asked().len(), 1);
+            assert_eq!(written.text, "Ada said \"indeed\".");
+            let system = asked["system_prompt"].as_str().unwrap();
+            let previous_used = system.contains("The previous draft is a finished text");
+            assert_eq!(previous_used, previous.is_some());
+            let message = asked["messages"][0]["content"][0]["text"].as_str().unwrap();
+            assert_eq!(message.contains("The previous draft:"), previous.is_some());
+        }
+    }
+}
+
+/// Prevents a long text from coming back without its middle.
+#[tokio::test]
+async fn style_refuses_what_it_cannot_keep_whole() {
+    let call = |text: usize, previous: Option<usize>| {
+        let text = "a".repeat(text);
+        let previous = previous.map(|count| "a".repeat(count));
+        json!({ "kind": "message", "text": text, "previous": previous, "change": "style" })
+    };
+    for (refused, max) in [
+        (call(40_001, None), "40000"),
+        (call(1, Some(20_001)), "20000"),
+    ] {
+        let router = Fake::new([]);
+        let error = draft(&router, json!({ "style": "Short" }), refused)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "router/invalid_request");
+        assert!(format!("{error:?}").contains(max));
+        assert!(router.asked().is_empty());
+    }
+    for taken in [call(40_000, None), call(40_001, Some(20_000))] {
+        let router = Fake::new([says("<draft>a</draft>")]);
+        let answer = draft(&router, json!({ "style": "Short" }), taken).await;
+        assert_eq!(answer.unwrap().0.text, "a");
+    }
+}
+
+/// Prevents a rewrite over the kind's limit from coming back without its end.
+#[tokio::test]
+async fn style_asks_again_for_a_text_over_the_limit_and_never_cuts_it() {
+    let config = json!({ "style": "Short", "kinds": { "message": { "max_chars": 20 } } });
+    let call = json!({ "kind": "message", "text": "Ada owes 12345 euros.", "change": "style" });
+    let long = || says("<draft>Ada owes 12345 euros.</draft>");
+    let router = Fake::new([long(), says("<draft>Ada owes 12345 euros</draft>")]);
+    let (written, _) = draft(&router, config.clone(), call.clone()).await.unwrap();
+    assert_eq!(written.text, "Ada owes 12345 euros");
+    let router = Fake::new([long(), long()]);
+    let error = draft(&router, config, call).await.unwrap_err();
+    assert_eq!(error.code(), "router/bad_answer");
+}
+
+#[tokio::test]
+async fn style_needs_something_of_the_person_here() {
+    let config = json!({
+        "style": " ", "examples": [" "], "never": ["\n"],
+        "scopes": { "project:p": { "style": "Short" } }
+    });
+    let call = json!({
+        "kind": "email", "text": "Hello", "change": "style", "instructions": "Short"
+    });
+    let router = Fake::new([]);
+    let error = draft(&router, config, call).await.unwrap_err();
+    assert_eq!(error.code(), "router/invalid_request");
+    assert!(format!("{error:?}").contains("no style is set"));
+    assert!(router.asked().is_empty());
+}
+
+#[tokio::test]
 async fn an_everyday_kind_needs_no_other_worker() {
     let answer = "<draft>Meeting at 3 pm\n\nHello Ada</draft>";
     let mut router = Fake::new([says(answer)]);

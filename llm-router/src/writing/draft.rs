@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::writing::ask::{self, Ask};
 use crate::writing::config::WritingConfig;
-use crate::writing::draft_prompt::{DraftPrompt, draft_message, read_draft};
+use crate::writing::draft_prompt::{DraftPrompt, MAX_PREVIOUS_CHARS, draft_message, read_draft};
 use crate::writing::error::WritingError;
 use crate::writing::kinds::{Refused, Registry};
 use crate::writing::router::Router;
@@ -37,7 +37,8 @@ pub struct DraftRequest {
     /// The draft to change. Without `change`, it is changed to follow
     /// `instructions`.
     pub previous: Option<String>,
-    /// What to do with `previous`, which it needs.
+    /// What to do with `previous`, which it needs. Only `style` works without:
+    /// it then rewrites `text`, and refuses one that is too long to keep whole.
     pub change: Option<Change>,
 }
 
@@ -48,6 +49,8 @@ pub enum Change {
     Shorter,
     // Another version of the same text.
     Again,
+    // The same text in the person's own style.
+    Style,
 }
 
 #[derive(Debug, PartialEq, Serialize, JsonSchema)]
@@ -67,16 +70,17 @@ pub fn parse(payload: Value) -> Result<DraftRequest, WritingError> {
     let mut request: DraftRequest = serde_json::from_value(payload).map_err(|_| {
         WritingError::InvalidRequest(
             "expected { kind, text, answering?, scope?, instructions?, previous?, change? }: strings, \
-             with scope a list of strings and change \"shorter\" or \"again\""
+             with scope a list of strings and change \"shorter\", \"again\" or \"style\""
                 .into(),
         )
     })?;
     title::check(&request.kind, &request.text)?;
     request.previous = request.previous.filter(|draft| !draft.trim().is_empty());
     request.answering = request.answering.filter(|text| !text.trim().is_empty());
-    if request.change.is_some() && request.previous.is_none() {
+    if matches!(request.change, Some(Change::Shorter | Change::Again)) && request.previous.is_none()
+    {
         return Err(WritingError::InvalidRequest(
-            "change needs previous, the draft to change".into(),
+            "shorter and again need previous, the draft to change".into(),
         ));
     }
     Ok(request)
@@ -91,6 +95,13 @@ pub async fn write(
     now_ms: i64,
 ) -> Result<DraftResponse, WritingError> {
     let mut rules = config.rules(&request.kind, request.scope.as_deref().unwrap_or_default());
+    if request.change == Some(Change::Style) && !rules.has_style() {
+        return Err(WritingError::InvalidRequest(
+            "no style is set for this text: add one, an example or a word you never write to the \
+             settings for titles and short texts"
+                .into(),
+        ));
+    }
     let mut listed = registry.running(router, Some(&request.kind)).await;
     // An everyday kind of the router stands in only when nobody brings a
     // better one, and that isn't known while the engine is silent.
@@ -139,6 +150,19 @@ pub async fn write(
     }
     let previous = request.previous.as_deref();
     let answering = request.answering.as_deref();
+    if request.change == Some(Change::Style) {
+        // Elsewhere a long text loses its middle. Here it is the text itself
+        // that would go out without it.
+        let (source, max) = match previous {
+            Some(previous) => (previous, MAX_PREVIOUS_CHARS),
+            None => (request.text.as_str(), max_input_chars),
+        };
+        if source.trim().chars().count() > max {
+            return Err(WritingError::InvalidRequest(format!(
+                "the text is too long to rewrite: send at most {max} characters at a time"
+            )));
+        }
+    }
     let ask = Ask {
         system_prompt: DraftPrompt {
             label: kind
@@ -158,7 +182,13 @@ pub async fn write(
         .system(),
         message: draft_message(&request.text, answering, previous, max_input_chars),
     };
-    let read = |answer: &str| read_draft(answer, rules.max_chars);
+    let read = |answer: &str| match (request.change, rules.max_chars) {
+        // Cut to the limit, a rewrite would lose its end.
+        (Some(Change::Style), Some(max)) => {
+            read_draft(answer, None).filter(|text| text.chars().count() <= max)
+        }
+        (_, max) => read_draft(answer, max),
+    };
     let written = ask::write(router, &rules, small_models, &ask, read, now_ms).await?;
     Ok(DraftResponse {
         text: written.answer,

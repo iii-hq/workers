@@ -1,5 +1,5 @@
 {
-  "description": "Internal: the names of the places that have settings of their own for texts, such as a repository, a channel or an account, for the console's window that writes one. Only the names, no setting.",
+  "description": "Internal: the names of the places that have settings of their own for texts, such as a repository, a channel or an account, for the console's window that writes one. Only the names and whether a style is set, never the style.",
   "function_id": "router::writing-places",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -9,6 +9,17 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "has_style": {
+        "description": "Whether the general settings have a style, an example or a word to avoid, which `change: \"style\"` needs.",
+        "type": "boolean"
+      },
+      "scope_has_style": {
+        "additionalProperties": {
+          "type": "boolean"
+        },
+        "description": "The same for each place, together with the general settings.",
+        "type": "object"
+      },
       "scopes": {
         "description": "The names of the places, as callers send them in `scope`, such as `repo:owner/name`.",
         "items": {
@@ -18,6 +29,8 @@
       }
     },
     "required": [
+      "has_style",
+      "scope_has_style",
       "scopes"
     ],
     "title": "PlacesResponse",

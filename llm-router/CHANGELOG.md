@@ -24,7 +24,10 @@
   repository, a channel or an account, and the order small models are tried in. An
   empty field shows what is used instead. A `${NAME}` in a text, which stands
   for an environment variable, gets a warning and a button that keeps it as
-  text.
+  text. Add **Examples** of your writing and **Words you never write** for
+  drafts, everywhere or in one place. In **Write a text**, choose **In my
+  style** to rewrite a draft or a text you paste (`router::draft` with
+  `change: "style"`).
 - **`router::kinds` says where a text goes.** `asks` names every model that may
   get a text of a kind in the `scope` you send, in order, `chosen_model` and
   `model_chosen` the person's own choice, and `automatic_model` the one that
