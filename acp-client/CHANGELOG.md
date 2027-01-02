@@ -172,8 +172,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Full, offers the models and options of that account, and takes pictures.
   It tells a spent allowance from a temporary rate limit and shows the reset
   time when Cursor supplies one. The program for it is in `cursor/`.
-  The project's own Cursor settings are left out. The agent cannot switch
-  itself into or out of Plan mode. When model options conflict, the one
+  Grok Build loads Cursor settings for the user, team and organization.
+  It leaves out project settings and loads no plugins. The agent cannot
+  switch itself into or out of Plan mode. When model options conflict, the one
   just picked stays and the others move to the nearest available values.
   Pictures Grok Build generates appear on the tool card for PNG, JPEG,
   WebP and GIF files up to 11 MiB in Cursor's project assets folder.

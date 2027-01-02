@@ -28,7 +28,7 @@ test('a probe lists what a chat lists, with none of the settings of Cursor', asy
   expect(probe.configOptions).toEqual(chat.configOptions)
   const [first, second] = place.calls('create').map(({ options }) => options)
   expect(first.local.settingSources).toEqual([])
-  expect(second.local.settingSources).toEqual(['user', 'team', 'mdm', 'plugins'])
+  expect(second.local.settingSources).toEqual(['user', 'team', 'mdm'])
   const { store: _, settingSources: __, ...rest } = second.local
   expect(first).toMatchObject({ ...second, local: rest })
 })

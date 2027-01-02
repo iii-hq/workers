@@ -12,7 +12,7 @@ const optionsIn = (place: Place) => ({
   local: {
     cwd: place.project,
     // Without the project's own.
-    settingSources: ['user', 'team', 'mdm', 'plugins'],
+    settingSources: ['user', 'team', 'mdm'],
     sandboxOptions: { enabled: false },
     autoReview: false,
     store: { workspaceRef: place.project, stateRoot: place.state },

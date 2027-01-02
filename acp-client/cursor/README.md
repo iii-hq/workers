@@ -44,7 +44,7 @@ Grok Build's **Generate image** card shows the saved picture. Only a successful 
 
 A limit is a `-32603` with `data: {"usage_limit": true, "resets_at_ms": 1798400000000}`. `usage_limit` is true for a spent allowance and false for a temporary rate limit. A model outside the plan is an ordinary failure. The field `resets_at_ms` is there only when its error has a time.
 
-The agent runs with Cursor's own settings of the person, their team, their organization and their plugins (hooks and MCP servers among them), without its sandbox and without asking. The project's own settings stay out. The agent asks questions in text and cannot switch itself into or out of Plan mode. A command it leaves running in the background goes on after a stop, until the process ends.
+The agent loads the Cursor settings of the person, their team and their organization. It runs their hooks and MCP servers without its sandbox and without asking. The project's own settings stay out. No plugins are loaded, including the person's own. The agent asks questions in text and cannot switch itself into or out of Plan mode. A command it leaves running in the background goes on after a stop, until the process ends.
 
 ## Tests
 
