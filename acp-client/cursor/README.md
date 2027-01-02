@@ -40,7 +40,7 @@ A new chat waits up to 4 s for the list. A later one comes as `config_option_upd
 | `-32602` | The chat is not on Full, or something in the request can't be taken: a value that isn't offered, a picture of another kind |
 | `-32603` | The SDK is missing or has another version, or Cursor ended the turn: its own sentence is the message |
 
-A limit is a `-32603` with `data: {"usage_limit": true, "resets_at_ms": 1798400000000}`. `usage_limit` is true when Cursor says that trying again is no use, and `resets_at_ms` is there only when its error has a time.
+A limit is a `-32603` with `data: {"usage_limit": true, "resets_at_ms": 1798400000000}`. `usage_limit` is true for a spent allowance and false for a temporary rate limit. A model outside the plan is an ordinary failure. The field `resets_at_ms` is there only when its error has a time.
 
 The agent runs with Cursor's own settings of the person, their team, their organization and their plugins (hooks and MCP servers among them), without its sandbox and without asking. The project's own settings stay out. A command it leaves running in the background goes on after a stop, until the process ends.
 
@@ -49,3 +49,27 @@ The agent runs with Cursor's own settings of the person, their team, their organ
 `pnpm test` builds the file and runs it against a stand-in for the SDK (`tests/stand-in`). No account and no network is used.
 
 `pnpm test:real` runs the built file on the real SDK, in the one version the adapter takes. It gets that from npm into a temporary folder that goes afterwards, and then has no network and a made-up key. So it shows that the adapter and the library fit, up to a message that fails cleanly. It shows nothing of a sign-in, the models or a real turn, which need an account.
+
+## Code adapted from T3 Code
+
+MIT License
+
+Copyright (c) 2026 T3 Tools Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
