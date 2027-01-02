@@ -734,6 +734,11 @@ The chat footer has three independent controls:
   the old queue. **Stop** in the player also turns automatic reading off. Switching
   chats, closing the view, or a playback error disables it; other clients are unaffected.
 
+While a chat is read, by any of the three, a phone's lock screen and a computer's
+media panel can pause it, go on and stop it, without saying what is read. The
+browser decides when it shows them; Chrome leaves out a clip of under about five
+seconds.
+
 Streaming speech still synthesizes on the worker, one short text request
 at a time, with at most one next clip prepared ahead of the current audio. It is not
 sample-level TTS streaming: first-audio latency depends on receiving a complete

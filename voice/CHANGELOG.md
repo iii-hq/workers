@@ -27,6 +27,10 @@
   that is read, and at the bottom of the screen while that chat is out of sight.
   Speed and volume change what is heard at once, on every voice, without making
   the sound again, and are kept in your browser. Dictating pauses the reading.
+- **Pause and stop on the lock screen.** While a chat is read aloud, a phone's lock screen and a
+  computer's media panel can pause it, go on and stop it. They say "Reading aloud", never what is read.
+  The browser decides when it shows them: Chrome leaves out a clip of under about five seconds, so a
+  short reply has none.
 - **The word you hear lights up.** While a reply, a selection or a voice chat is
   read in the chat, its words light up one after another and the chat goes
   along; a click on a word reads on from there. A long reply is read in clips of
