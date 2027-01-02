@@ -12,7 +12,7 @@ enum Block by "type" {
   Video "video"
   Document "document"
   Thought "thinking" { text: String, signature: String?, .. }
-  /// Thinking that only Anthropic can read.
+  /// Thinking that only Anthropic can read. It goes back as it came.
   HiddenThought "redacted_thinking" { data: String, .. }
   Calls "function_call" { id: String, function_id: String, arguments: Json, .. }
   /// What a function gave, inside of another message.
@@ -38,9 +38,12 @@ enum Level { Off "off", Minimal "minimal", Low "low", Medium "medium", High "hig
 type Effort = { effort: String, .. }
 /// Dollars for a million tokens.
 type Rates = { input: Float?, output: Float?, cache_read: Float?, cache_write: Float?, .. }
+/// What a prompt costs that is longer than so many tokens.
+type Tier = Rates & { above_prompt_tokens: Int }
+type Prices = Rates & { tiers: Tier[]? }
 type Speed = { speed: String, pricing: Rates?, .. }
 /// What the catalog says of a model, as far as it matters for a call.
-type Known = { id: String, context_window: Int?, supports_thinking: Bool?, supports_xhigh: Bool?, supports_thinking_off: Bool?, supports_structured_output: Bool?, reasoning_efforts: Effort[]?, speeds: Speed[]?, .. }
+type Known = { id: String, context_window: Int?, supports_thinking: Bool?, supports_xhigh: Bool?, supports_thinking_off: Bool?, supports_structured_output: Bool?, reasoning_efforts: Effort[]?, speeds: Speed[]?, pricing: Prices?, .. }
 
 /// What the router asks of a provider. A provider hands it on to `provider-base::chat` as it came.
 type ChatRequest = {

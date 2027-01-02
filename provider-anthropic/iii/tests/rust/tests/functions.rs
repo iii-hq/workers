@@ -47,8 +47,9 @@ async fn functions(iii: &IIIClient) -> BTreeMap<String, Value> {
     let mut out = BTreeMap::new();
     for f in listed["functions"].as_array().expect("functions") {
         let id = f["function_id"].as_str().expect("an id");
-        // How a worker takes its settings over is its own matter.
-        if id.starts_with("provider::anthropic::") && !id.contains("config") {
+        // How a worker hears of its settings and of the router, and where it keeps what it was asked, are its own matter.
+        let own = ["config", "on_router_ready", "join_router", "keep_request"];
+        if id.starts_with("provider::anthropic::") && !own.iter().any(|o| id.contains(o)) {
             let info = call(iii, "engine::functions::info", json!({"function_id": id})).await;
             out.insert(id.to_string(), info);
         }
@@ -80,7 +81,11 @@ async fn the_functions_are_those_of_the_rust_worker() {
     assert_eq!(names(&rust), names(&ours));
     let mut wrong = vec![];
     for (id, old) in &rust {
-        let new = &ours[id];
+        let mut new = ours[id].clone();
+        // `refresh_models` also says here whether the list came from Anthropic.
+        if let Some(p) = new["response_schema"]["properties"].as_object_mut() {
+            p.remove("discovery");
+        }
         let mut same = |what: &str, a: String, b: String| {
             if a != b {
                 wrong.push(format!("{id}: {what}\n  rust: {a}\n  iii:  {b}"))

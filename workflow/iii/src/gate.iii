@@ -196,7 +196,7 @@ const GUIDANCE = "When a task is a MULTI-AGENT PIPELINE you could diagram before
 
 test "a call waits for the hook that stamps it" {
   expect check_gate("workflow::start") throws Refused
-  with harness::hook::on-pre-call = (x: Int) => null
+  with harness::hook::on-pre-call = () => { point: "pre_call", session_id: "s", turn_id: "t", step: 0, depth: 0, call: { id: "c", function_id: "f", namespace: "", implicit_namespace: "", arguments: {} } }
   watch_calls()
   settle()
   check_gate("workflow::start")?

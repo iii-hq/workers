@@ -10,5 +10,5 @@ scripts:
   build: iiic build .
   start: ./build/provider-anthropic
 dependencies:
-  state: "latest"
   llm-router: "latest"
+  provider-base: "latest"

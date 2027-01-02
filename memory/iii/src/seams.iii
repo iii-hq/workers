@@ -38,8 +38,8 @@ export fn ticket_changed as "on-ticket-changed"(
   at: String?,
   ..
 ): AckResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { internal: true, trace_hidden: true }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { internal: true, trace_hidden: true }
 {
   need_delivery("kanban::on-change", "memory::on-ticket-changed")
   if event == "config.updated" {
@@ -54,15 +54,15 @@ type TicketState = {
   status: String??,
 }
 fn state_json(t: TicketState): Json = { status: t.status }
-kanban::on-change { ticket: "summary" } ~> memory::on-ticket-changed
+kanban::on-change { ticket: Summary } ~> memory::on-ticket-changed
 
 /// Internal: target of the session::on-deleted observer — drops the session's extraction cursor and state. A direct call is refused.
 export fn session_deleted as "on-session-deleted"(
   output: Gone?,
   ..
 ): AckResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { internal: true, trace_hidden: true }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { internal: true, trace_hidden: true }
 {
   need_delivery("session::on-deleted", "memory::on-session-deleted")
   output.then(o => o.session_id).filter(s => s != "") ?> { Some(s) => forget_session(s), None => {} }

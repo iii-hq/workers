@@ -1,0 +1,404 @@
+// The third way to ask: Anthropic's Messages. https://platform.claude.com/docs/en/api/messages
+//
+// It is strict: one 400, and the turn is lost. Its models think, and sign what they thought, and it goes back as it came.
+
+/// What a service that speaks Messages takes beside them.
+type ClaudeWays = {
+  /// The first part of every system prompt, before the caller's.
+  first: String?,
+  /// What is worth a place in the cache. Nothing is marked without it.
+  keeps: Keeping?,
+  /// A call is told as it is written. Without that a large one is kept back until it is whole, and the line is silent for minutes, which the router takes for a dead one.
+  eager: Bool = false,
+  betas: String[] = [],
+  /// What has to be named too when it is asked to be fast.
+  fast_beta: String?,
+}
+/// For how long: `1h`, or five minutes without it.
+type Keeping = {
+  /// What other conversations start with too: the functions, and the system prompt up to its boundary.
+  shared: String?,
+  /// The conversation itself.
+  own: String?,
+}
+
+// ── what is sent
+
+type Mark = { type: String, ttl: String? }
+fn mark(ttl: String?): Mark = { type: "ephemeral", ttl }
+/// One part of a message: which fields it has, its `type` says.
+type ClaudePart = {
+  type: String,
+  text: String?,
+  source: { type: String, media_type: String, data: String }?,
+  id: String?,
+  name: String?,
+  input: Json?,
+  thinking: String?,
+  signature: String?,
+  data: String?,
+  tool_use_id: String?,
+  content: Json?,
+  is_error: Bool?,
+  cache_control: Mark?,
+}
+type ClaudeTurn = { role: String, content: ClaudePart[] }
+type ClaudeTool = { name: String, description: String, input_schema: Json, cache_control: Mark?, eager_input_streaming: Bool? }
+
+/// Whose thinking carries a signature that Anthropic can check.
+const SIGNERS = ["anthropic", "claude-code", "command-code"]
+/// A part of a message of the user or the model, or None for what has no place there.
+fn claude_part(b: Block): ClaudePart? = b ?> {
+  Words { text } => Some({ type: "text", text: Some(text) })
+  Picture { mime, data } => Some(claude_picture({ mime, data }))
+  // An input that is no object is refused. One that was cut off can be anything.
+  Calls { id, function_id, arguments } => Some({ type: "tool_use", id: Some(id), name: Some(outside(function_id)), input: Some(arguments ?> { Object(_) => arguments, _ => arguments_of("") }) })
+  Thought { text, signature } => signature.map(s => ClaudePart { type: "thinking", thinking: Some(text), signature: Some(s) })
+  HiddenThought { data } => Some({ type: "redacted_thinking", data: Some(data) })
+  _ => None
+}
+fn claude_picture(p: Seen): ClaudePart = { type: "image", source: Some({ type: "base64", media_type: p.mime, data: p.data }) }
+fn is_thought(p: ClaudePart): Bool = p.type == "thinking" || p.type == "redacted_thinking"
+/// A text alone goes as a text, and as a list only with a picture.
+fn claude_result(g: Given): ClaudePart {
+  const all: Json = if g.pictures.is_empty() { g.text } else { (if g.text == "" { [] } else { [ClaudePart { type: "text", text: Some(g.text) }] }).concat(g.pictures.map(claude_picture)) }
+  return { type: "tool_result", tool_use_id: Some(g.id), content: Some(all), is_error: Some(g.is_error) }
+}
+/// The results stand before the next word of the user: two messages of the user in a row are refused.
+fn claude_turns(all: Message[]): ClaudeTurn[] {
+  let out: ClaudeTurn[] = []
+  let waiting: ClaudePart[] = []
+  for t in turns_of(all, {}) {
+    t ?> {
+      Asks { content } => {
+        out.push({ role: "user", content: waiting.concat(content.map(claude_part).compact()) })
+        waiting = []
+      }
+      Answers { content, by, given } => {
+        if !waiting.is_empty() { out.push({ role: "user", content: waiting }) }
+        let parts = content.map(claude_part).compact().filter(p => SIGNERS.contains(by) || !is_thought(p))
+        // Thinking at the end is refused, and says nothing without the call after it.
+        while parts.last().map(is_thought).or(false) { parts.cut(parts.len() - 1) }
+        if !parts.is_empty() { out.push({ role: "assistant", content: parts }) }
+        waiting = given.map(claude_result)
+      }
+    }
+  }
+  if !waiting.is_empty() { out.push({ role: "user", content: waiting }) }
+  return out
+}
+/// The newest models refuse a conversation that ends with the model's own words. One that is last here is what was left of a
+/// reply that was cut off: it goes, rather than the turn. True when there was one.
+fn without_last_reply(mut all: ClaudeTurn[]): Bool {
+  const before = all.len()
+  while all.last().map(t => t.role == "assistant").or(false) { all.cut(all.len() - 1) }
+  return all.len() < before
+}
+fn claude_tools(all: Callable[], eager: Bool): ClaudeTool[] =
+  all.map(f => { name: outside(f.name), description: f.description, input_schema: f.parameters, eager_input_streaming: if eager { Some(true) } else { None } })
+
+fn messages_body(r: ChatRequest, ways: ClaudeWays, most: Int?, mut a: Answering): Map<String, Json> {
+  let turns = claude_turns(r.messages)
+  if without_last_reply(mut turns) { a.warnings.push("trailing partial assistant message dropped: assistant prefill is not supported (conversation must end with a user message)") }
+  let tools = claude_tools(r.tools.or([]), ways.eager)
+  const sections = r.system_sections.or([])
+  // An hour is for what other conversations start with too, and only sections say what that is.
+  const shared = if sections.is_empty() { None } else { ways.keeps.then(k => k.shared) }
+  if ways.keeps != None {
+    // An hour after five minutes is refused.
+    mark_turns(mut turns, if shared == Some("1h") { ways.keeps.then(k => k.own) } else { None })
+    mark_tools(mut tools, shared)
+  }
+  let body: Map<String, Json> = map()
+  body.set("max_tokens", most.or(8192))
+  body.set("messages", turns)
+  if !tools.is_empty() { body.set("tools", tools) }
+  const system = if sections.is_empty() { system_of(r.system_prompt.or(""), ways) } else { system_in_sections(sections, ways, shared) }
+  system ?> { Some(s) => { body.set("system", s) }, None => {} }
+  return body
+}
+
+// ── the cache
+
+/// What is shorter than this, in bytes, is not worth a write.
+const WORTH_KEEPING = 4096
+fn system_part(text: String, marked: Mark? = None): ClaudePart = { type: "text", text: Some(text), cache_control: marked }
+/// A system prompt in one piece.
+fn system_of(prompt: String, ways: ClaudeWays): Json? {
+  let all = [ways.first, Some(prompt)].compact().filter(t => t != "").map(t => system_part(t))
+  if all.is_empty() { return None }
+  const marked = ways.keeps != None && ways.first.or("").len() + prompt.len() >= WORTH_KEEPING
+  if marked { all[all.len() - 1].cache_control = Some(mark(None)) }
+  return Some(if all.len() == 1 && !marked { all[0].text } else { all })
+}
+/// One in sections, with a mark at each boundary, two at most: Anthropic takes four, and the functions and the conversation
+/// have one each. Whether it is long enough Anthropic finds itself, with the functions in front of it.
+fn system_in_sections(all: Section[], ways: ClaudeWays, ttl: String?): Json? {
+  let out = [ways.first].compact().map(t => system_part(t))
+  let marks = 0
+  for s in all {
+    if s.text == "" { continue }
+    const here = ways.keeps != None && s.cache_boundary.or(false) && marks < 2
+    if here { marks += 1 }
+    out.push(system_part(s.text, if here { Some(mark(ttl)) } else { None }))
+  }
+  return if out.is_empty() { None } else { Some(out) }
+}
+fn mark_tools(mut all: ClaudeTool[], ttl: String?) {
+  const j: Json = all
+  if !all.is_empty() && j.bytes() >= WORTH_KEEPING { all[all.len() - 1].cache_control = Some(mark(ttl)) }
+}
+fn last_where(all: ClaudePart[], f: (ClaudePart) => Bool): Int? = all.indexed().filter(p => f(p.value)).last().map(p => p.index)
+/// Marks how far the conversation will stay as it is: the last result in the newest message of the user, or else the last
+/// thing the model said whose calls are all answered. Anthropic takes no mark on thinking.
+fn mark_turns(mut all: ClaudeTurn[], ttl: String?) {
+  const newest = all.indexed().filter(t => t.value.role == "user").last().map(t => t.index)
+  newest.then(i => last_where(all[i].content, p => p.type == "tool_result").map(j => ({ i, j }))) ?> {
+    Some(at) => {
+      all[at.i].content[at.j].cache_control = Some(mark(ttl))
+      return
+    }
+    None => {}
+  }
+  const i = all.indexed().filter(t => t.value.role == "assistant" && (t.index + 1 < all.len() || t.value.content.all(p => p.type != "tool_use"))).last().map(t => t.index) ?> { Some(i) => i, None => { return } }
+  last_where(all[i].content, p => !is_thought(p)) ?> { Some(j) => { all[i].content[j].cache_control = Some(mark(ttl)) }, None => {} }
+}
+
+// ── what comes back
+
+/// Somebody else's address can say any index, so there is an end to what one answer can hold.
+const MOST_PARTS = 1024
+fn on_claude(mut a: Answering, e: Json, d: Dialect): Frame[] {
+  a.in_events = true
+  return dig_text(e, "type").or("") ?> {
+    "message_start" => {
+      note_dropped(mut a, dig(e, "message.input_transformations"))
+      count_claude(mut a, dig(e, "message.usage"))
+    }
+    "content_block_start" => on_block(mut a, dig_count(e, "index"), e.get("content_block").or(null))
+    "content_block_delta" => written_at(a, dig_count(e, "index")).map(k => on_more(mut a, k, e.get("delta").or(null))).or([])
+    "content_block_stop" => written_at(a, dig_count(e, "index")).map(k => close_block(mut a, k)).or([])
+    "message_delta" => {
+      note_dropped(mut a, e.get("input_transformations"))
+      dig_text(e, "delta.stop_reason") ?> {
+        Some(why) => {
+          a.stop = why ?> { "max_tokens" => Length, "tool_use" => FunctionCall, _ => End }
+          a.native_stop = Some(why)
+        }
+        None => {}
+      }
+      count_claude(mut a, e.get("usage"))
+    }
+    "message_stop" => {
+      a.finished = true
+      [Stopped { stop_reason: a.stop }, Done { message: said(a) }]
+    }
+    // It broke while it was answering, for example because it has too much to do.
+    "error" => [broke(a, kind_of_error(None, e.text(), d), dig_text(e, "error.message").or("${a.provider} failed"))]
+    _ => []
+  }
+}
+/// What was started under this index and has not ended.
+fn written_at(a: Answering, index: Int?): Int? = a.parts.indexed().filter(p => !p.value.closed && Some(p.value.index) == index).last().map(p => p.index)
+fn on_block(mut a: Answering, index: Int?, b: Json): Frame[] {
+  const i = index.filter(i => i < MOST_PARTS && a.parts.len() < MOST_PARTS * 4) ?> { Some(i) => i, None => { return [] } }
+  written_at(a, index) ?> { Some(k) => { a.parts[k].closed = true }, None => {} }
+  const kind = dig_text(b, "type").or("") ?> { "text" => IsText, "tool_use" => IsCall, "thinking" => IsThought, "redacted_thinking" => IsHidden, _ => { return [] } }
+  a.parts.push({ kind, index: i, pieces: if kind == IsHidden { [dig_text(b, "data").or("")] } else { [] }, id: dig_text(b, "id").or(""), name: inside(dig_text(b, "name").or("")) })
+  const partial = said(a)
+  return [kind ?> { IsText => TextStart { partial }, IsCall => CallStart { partial }, _ => ThinkingStart { partial } }]
+}
+fn close_block(mut a: Answering, k: Int): Frame[] {
+  a.parts[k].closed = true
+  a.open = Some(k)
+  return close_part(mut a)
+}
+fn on_more(mut a: Answering, k: Int, d: Json): Frame[] {
+  const type = dig_text(d, "type").or("")
+  const p = a.parts[k]
+  const delta = p.kind ?> {
+    IsText if type == "text_delta" => dig_text(d, "text").or("")
+    IsThought if type == "thinking_delta" => dig_text(d, "thinking").or("")
+    IsThought if type == "signature_delta" => {
+      a.parts[k].signature = "${p.signature}${dig_text(d, "signature").or("")}"
+      return []
+    }
+    IsCall if type == "input_json_delta" => dig_text(d, "partial_json").or("")
+    _ => { return [] }
+  }
+  a.parts[k].pieces.push(delta)
+  return [p.kind ?> { IsText => TextDelta { delta }, IsCall => CallDelta { delta, id: p.id }, _ => ThinkingDelta { delta } }]
+}
+/// Each number is the sum so far, and one that is not there stays as it was.
+fn count_claude(mut a: Answering, usage: Json?): Frame[] {
+  const u = usage ?> { Some(Object(_)) => usage.or(null), _ => { return [] } }
+  const was = a.usage.or({})
+  const now_ = Usage {
+    input: later(was.input, dig_count(u, "input_tokens")),
+    output: later(was.output, dig_count(u, "output_tokens")),
+    cache_read: later(was.cache_read, dig_count(u, "cache_read_input_tokens")),
+    cache_write: later(was.cache_write, dig_count(u, "cache_creation_input_tokens")),
+  }
+  a.for_an_hour = later(Some(a.for_an_hour), dig_count(u, "cache_creation.ephemeral_1h_input_tokens")).or(0)
+  note_tier(mut a, u.get("speed"))
+  const n = Usage { ..now_, cost_usd: claude_cost(now_, a) }
+  a.usage = Some(n)
+  return [Uses { usage: n }]
+}
+/// What a call cost, where the router cannot work it out from the catalog: when a part of it was written to the cache for an
+/// hour, which costs twice the input, or when it ran fast.
+fn claude_cost(u: Usage, a: Answering): Float? {
+  const fast = a.fast.filter(_ => a.served_fast).then(f => f.pricing)
+  if a.for_an_hour == 0 && fast == None { return None }
+  const prompt = u.input.or(0) + u.cache_read.or(0) + u.cache_write.or(0)
+  const c = (if fast != None { fast } else { a.prices.map(p => rates_for(p, prompt)) })?
+  const short = Usage { ..u, cache_write: u.cache_write.map(n => max(n - a.for_an_hour, 0)) }
+  return cost_of(short, c).then(usd => if a.for_an_hour == 0 { Some(usd) } else { c.input.map(i => usd + float(a.for_an_hour) * i * 2.0 / 1000000.0) })
+}
+/// A long prompt can have its own prices.
+fn rates_for(p: Prices, prompt: Int): Rates = p.tiers.or([]).filter(t => prompt > t.above_prompt_tokens).last() ?> {
+  Some(t) => { input: later_rate(t.input, p.input), output: later_rate(t.output, p.output), cache_read: later_rate(t.cache_read, p.cache_read), cache_write: later_rate(t.cache_write, p.cache_write) }
+  None => { input: p.input, output: p.output, cache_read: p.cache_read, cache_write: p.cache_write }
+}
+fn later_rate(own: Float?, usual: Float?): Float? = if own == None { usual } else { own }
+/// Thinking that Anthropic left out, or let through, because what stood before it has changed. The newest list counts, and the log
+/// is where it is kept: no warning reaches the saved conversation.
+fn note_dropped(mut a: Answering, list: Json?) {
+  const all = list ?> { Some(List(_)) => list.or(null), _ => { return } }
+  const start = "${a.provider} dropped replayed thinking blocks: "
+  const warning = "${start}${all}"
+  if a.warnings.contains(warning) { return }
+  a.warnings = a.warnings.filter(w => !w.starts_with(start))
+  if all.items().is_empty() { return }
+  a.warnings.push(warning)
+  log.warn("the provider dropped replayed thinking", { provider: a.provider, model: a.model, entries: all })
+}
+/// A 429 that says the account's limit is reached, and not that Anthropic is busy. A subscription has these headers. Anthropic
+/// does not describe them, so they are read as Claude Code reads them.
+fn limit_in_headers(status: Int, all: Header[]): ErrorDetails? {
+  if status != 429 || limit_header(all, "status").or("").lower() != "rejected" { return None }
+  const claim = limit_header(all, "representative-claim").or("")
+  const window = if claim == "five_hour" { Some("five_hour") } else if claim.starts_with("seven_day") { Some("week") } else { None }
+  const own = window.then(w => limit_header(all, if w == "week" { "7d-reset" } else { "5h-reset" }))
+  return Some({ usage_limit: true, window, resets_at_ms: [limit_header(all, "reset"), own].compact().map(moment).compact().first() })
+}
+fn limit_header(all: Header[], name: String): String? = all.find(h => h.name == "anthropic-ratelimit-unified-${name}").map(h => h.value)
+/// Seconds since 1970, maybe with a fraction, in milliseconds.
+fn moment(seconds: String): Int? = seconds.float().filter(s => s.is_finite() && s > 0.0 && s < 1e12).map(s => int((s * 1000.0).round()))
+
+// ── how long a prompt is
+
+/// Counts the tokens of a prompt as Anthropic does. Nothing is written for it, and it costs nothing.
+export fn count_messages(
+  provider: String,
+  model: String,
+  messages: Message[],
+  system_prompt: String?,
+  tools: Callable[] = [],
+  own: Access,
+  dialect: Dialect = {},
+  /// Fields for the body that change how long the prompt is, such as `thinking`.
+  more: Json = {},
+  headers: Header[] = [],
+): { model: String, tokens: Int, estimator: String } execution { unobservable } throws Refusal {
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad CountTokensRequest: ${why}" }, None => {} }
+  const ways = dialect.claude.or({})
+  let turns = claude_turns(messages)
+  without_last_reply(mut turns)
+  if turns.is_empty() { throw NotCounted { why: "invalid_input: messages must not be empty" } }
+  const all = claude_tools(tools, ways.eager)
+  // A count must not write to the cache.
+  const body: Json = { model, messages: turns, tools: if all.is_empty() { None } else { Some(all) }, system: system_of(system_prompt.or(""), { ..ways, keeps: None }) }
+  const said = send(provider, "messages/count_tokens", more.over(body), None, own, headers.concat(beta_headers(ways.betas)), 20000, false, dialect.renew) ?> { Ok(Some(s)) => s, Ok(None) => throw NoKey { provider }, Err(e) => throw NotCounted { why: e.message } }
+  if !is_good(said) { throw NotCounted { why: "provider/upstream_status: ${said.status}: ${in_short(said)}" } }
+  const tokens = said.json.then(j => dig_count(j, "input_tokens")) ?> { Some(n) => n, None => throw NotCounted { why: "provider/bad_response: no input_tokens in it" } }
+  return { model, tokens, estimator: "provider" }
+}
+const ANTHROPIC_VERSION = "2023-06-01"
+fn beta_headers(betas: String[]): Header[] = [Header { name: "anthropic-version", value: ANTHROPIC_VERSION }].concat(if betas.is_empty() { [] } else { [Header { name: "anthropic-beta", value: betas.join(",") }] })
+
+fn sent_turns(all: Json[]): Json {
+  const j: Json = claude_turns(talk_of(all))
+  return j
+}
+fn types_in(t: Json): String[] = t.get("content").or(null).items().map(p => dig_text(p, "type").or(""))
+test "a result stands right after its call, and before what the user says next" {
+  const all = sent_turns([calls_it("a"), user_row("wait"), gives_it("a", "1")])
+  expect all == sent_turns([calls_it("a"), gives_it("a", "1"), user_row("wait")])
+  expect all.items().map(types_in) == [["tool_use"], ["tool_result", "text"]]
+  expect dig(all.items()[1], "content")?.at(0) == Some({ type: "tool_result", tool_use_id: "a", content: "1", is_error: false })
+}
+fn said_by(content: Json, provider: String): String[] = types_in(sent_turns([{ role: "assistant", content, provider, timestamp: 1 }]).items()[0])
+test "thinking goes back signed, from who can sign it, and never last" {
+  const signed: Json = { type: "thinking", text: "hm", signature: "s" }
+  const text: Json = { type: "text", text: "a" }
+  expect said_by([signed, text], "anthropic") == ["thinking", "text"]
+  expect said_by([signed, text], "openai") == ["text"]
+  expect said_by([{ type: "thinking", text: "hm" }, text], "anthropic") == ["text"]
+  expect said_by([text, signed], "anthropic") == ["text"]
+}
+test "a conversation does not end with the model" {
+  let all = claude_turns(talk_of([user_row("hi"), { role: "assistant", content: [{ type: "text", text: "half an ans" }], provider: "anthropic", timestamp: 1 }]))
+  expect without_last_reply(mut all) && all.map(t => t.role) == ["user"]
+  expect !without_last_reply(mut all)
+}
+fn marked_at(all: Json[]): Bool[][] {
+  let turns = claude_turns(talk_of(all))
+  mark_turns(mut turns, Some("1h"))
+  return turns.map(t => t.content.map(p => p.cache_control == Some(mark(Some("1h")))))
+}
+test "the cache is marked where the conversation stays as it is" {
+  expect marked_at([user_row("hi"), calls_it("a"), gives_it("a", "1")]) == [[false], [false], [true]]
+  expect marked_at([user_row("hi"), { role: "assistant", content: [{ type: "text", text: "yes" }], provider: "p" }, user_row("and?")]) == [[false], [true], [false]]
+}
+fn is_marked(description: String): Bool {
+  let all = claude_tools([Callable { name: "a::b", description, parameters: {} }], false)
+  mark_tools(mut all, None)
+  return all[0].cache_control != None
+}
+test "only what is worth a write is marked, and two boundaries at most" {
+  expect !is_marked("c") && is_marked("long ".repeat(1000))
+  const s = ["a", "", "b", "c"].map(text => Section { text, cache_boundary: Some(true) })
+  expect system_in_sections(s, { keeps: Some({}) }, None)?.items().map(p => p.get("cache_control") != None) == [true, true, false]
+  expect system_of("hi", { first: Some("I am"), keeps: Some({}) })?.items().map(p => dig_text(p, "text")) == [Some("I am"), Some("hi")]
+  expect system_of("hi", {}) == Some("hi")
+}
+
+fn claude_heard(events: Json[]): { frames: Int, a: Answering } {
+  let a = answering("anthropic", "m", [])
+  a.prices = Some({ input: Some(5.0), output: Some(25.0), cache_read: Some(0.5), cache_write: Some(6.25) })
+  let frames = 0
+  for e in events { frames += on_claude(mut a, e, { speaks: Some(Messages) }).len() }
+  return { frames, a }
+}
+fn starts(index: Int, block: Json): Json = { type: "content_block_start", index, content_block: block }
+fn adds(index: Int, partial_json: String): Json = { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json } }
+test "a call comes together from its pieces, and what was cut off says where" {
+  const begun = [starts(0, { type: "tool_use", id: "t", name: "state__get" }), adds(0, "{\"key\":"), adds(0, "\"a\"}")]
+  expect cut_short(claude_heard(begun.take(2)).a, "")?.contains("open_function_call")
+  const whole = claude_heard(begun.concat([{ type: "content_block_stop", index: 0 }]))
+  expect whole.frames == 4 && content(whole.a) == [Calls { id: "t", function_id: "state::get", arguments: { key: "a" } }]
+  expect cut_short(whole.a, "")?.contains("no_completion")
+  expect cut_short(claude_heard([]).a, "data: {")?.contains("7 undecoded bytes")
+  expect cut_short(claude_heard([{ type: "message_stop" }]).a, "") == None
+}
+test "a count is the sum so far, and no index makes room for itself" {
+  const a = claude_heard([
+    { type: "message_start", message: { usage: { input_tokens: 5, output_tokens: 1 } } },
+    { type: "message_delta", delta: { stop_reason: "max_tokens" }, usage: { output_tokens: 7 } },
+    starts(4000000000, { type: "text" }),
+  ]).a
+  expect a.usage == Some(Usage { input: Some(5), output: Some(7) })
+  expect a.stop == Length && a.parts.is_empty()
+}
+fn cost_with(kept: Int): Float? = claude_heard([{ type: "message_start", message: { usage: { input_tokens: 1000000, output_tokens: 1000000, cache_creation_input_tokens: 1000000, cache_creation: { ephemeral_1h_input_tokens: kept } } } }]).a.usage.then(u => u.cost_usd)
+test "a price only where the router's own would be wrong" {
+  expect cost_with(0) == None
+  // What is kept for an hour costs twice the input.
+  expect cost_with(1000000) == Some(40.0)
+}
+test "a 429 is the account's limit only when it says so" {
+  const all = [Header { name: "anthropic-ratelimit-unified-status", value: "rejected" }, { name: "anthropic-ratelimit-unified-representative-claim", value: "seven_day_opus" }, { name: "anthropic-ratelimit-unified-7d-reset", value: "1798800000.5" }]
+  expect limit_in_headers(429, all) == Some({ usage_limit: true, window: Some("week"), resets_at_ms: Some(1798800000500) })
+  expect limit_in_headers(400, all) == None && limit_in_headers(429, []) == None
+}

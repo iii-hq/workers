@@ -8,8 +8,8 @@ export fn turn_completed as "on-turn-completed"(
   output: Ended?,
   ..
 ): AckResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { internal: true }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { internal: true }
 {
   need_delivery("harness::on-turn-completed", "memory::on-turn-completed")
   turn_ended(output.or({ session_id: None, turn_id: None, parent: None, parent_session_id: None }))
@@ -75,8 +75,8 @@ export fn extract_job as "extract-job"(
   until: String?,
   ..
 ): AckResponse throws MemoryError | PassStop
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { internal: true }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { internal: true }
 {
   const job: Job = { session_id, turn_id, bank, derived: flag(derived), agent, skip: flag(skip), until }
   if !holds_job(job) {

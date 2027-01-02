@@ -37,8 +37,8 @@ export fn recall(
   mode: RecallMode = Hybrid,
   ..
 ): RecallResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { title: "Find the memories that fit a question" }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { title: "Find the memories that fit a question" }
 {
   const c = settings()
   const asked = cap_query(query)
@@ -136,8 +136,8 @@ export fn preview(
   by_words: Bool = false,
   ..
 ): PreviewResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { title: "See what a chat would be told" }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { title: "See what a chat would be told" }
 {
   const c = capture_settings()
   const asked = request_scope(bank)

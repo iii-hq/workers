@@ -178,8 +178,11 @@ export fn sweep(
   /// RFC 3339, UTC.
   scheduled_time: String?,
   ..
-): { ok: Bool, /// Number of runs touched (reconciled and/or timed out) this sweep.
-  swept: Int } metadata { internal: true } {
+): {
+  ok: Bool,
+  /// Number of runs touched (reconciled and/or timed out) this sweep.
+  swept: Int,
+} metadata { internal: true } {
   const all = all_runs()?
   const at = now()
   let swept = 0

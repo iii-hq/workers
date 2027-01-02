@@ -1,27 +1,39 @@
 // The worker with the others played.
 
-fn test_card(key: String, pill: Bool): Json = { id: "id-${key}", key, title: "Card ${key}", status: "in_progress", labels: [], pills: if pill { [{ icon: "x", text: "Needs you" }] } else { [] }, project_id: "p", updated_at: now().iso() }
-fn test_session(id: String, ticket: String): Json = { session_id: id, title: "Run ${id}", status: "working", kind: "user", created_at: now(), updated_at: now(), metadata: { kanban_ticket: ticket } }
+import { TicketRow } from kanban
+import { ListedSession } from session
+
+fn test_card(key: String, pill: Bool): TicketRow = { id: "id-${key}", key, title: "Card ${key}", status: "in_progress", priority: "none", comment_count: 0, open_questions: 0, labels: Some([]), pills: Some(if pill { [{ icon: "x", text: "Needs you" }] } else { [] }), project_id: Some("p"), updated_at: now().iso() }
+fn test_session(id: String, ticket: String): ListedSession {
+  let metadata: Map<String, Json> = map()
+  metadata.set("kanban_ticket", ticket)
+  return { session_id: id, title: "Run ${id}", description: "", status: Working, kind: Some(User), created_at: now(), updated_at: now(), message_count: 0, metadata: Some(metadata) }
+}
+fn controller_mark(): Map<String, Json> {
+  let m: Map<String, Json> = map()
+  m.set("origin", "control-plane")
+  return m
+}
 
 test "one scope, from the sources to the page" {
   with config = { ..config, summary: SummarySettings { model: Some("anthropic::m") } }
-  with kanban::project::list = () => { projects: [{ id: "p", name: "Project", repos: ["o/r"], odd: 1 }] }
+  with kanban::project::list = () => { projects: [{ id: "p", name: "Project", repos: ["o/r"], description: "", created_at: "", updated_at: "", status: Active, total: 2, done: 0, open_questions: 0, counts: map() }] }
   with kanban::release::list = () => { releases: [] }
-  with kanban::board::get = () => { columns: [{ id: "in_progress", label: "Doing", total: 2, tickets: [test_card("KAN-1", false), test_card("KAN-2", true)] }], done_status: "done", canceled_status: null, id_prefix: "KAN" }
-  with kanban::question::list = () => { questions: [] }
-  with kanban::ticket::list = () => { tickets: [] }
-  with kanban::ticket::get = () => { description: "Why" }
-  with kanban::activity::list = () => { activity: [] }
+  with kanban::board::get = () => { columns: [{ id: "in_progress", label: "Doing", stage: Doing, total: 2, tickets: [test_card("KAN-1", false), test_card("KAN-2", true)] }], done_status: "done", id_prefix: "KAN", ticket_count: 2, deleted_count: 0, priorities: [], default_status: "todo", data_path_resolved: "", board_file: "", updated_at: "", as_of: "", projects: [], releases: [], milestones: [] }
+  with kanban::question::list = () => { questions: [], count: 0 }
+  with kanban::ticket::list = () => { tickets: [], count: 0, total: 0 }
+  with kanban::ticket::get = () => { description: "Why", id: "", key: "", title: "", status: "", priority: "", labels: [], pills: [], order: 0, created_at: "", updated_at: "", created_by: "", comments: [], activity: [], milestone_ids: [], criteria: [], children: [], progress: { done: 0, total: 0 }, open_questions: 0, milestones: [], after: [], activity_total: 0, waited_by: [] }
+  with kanban::activity::list = () => { activity: [], count: 0 }
   with session::list = () => { sessions: [test_session("a", "kan-1")] }
-  with session::messages-tail = () => { messages: [] }
-  with session::ensure = (session_id: String) => { meta: { kind: "automation", metadata: { origin: "control-plane" } } }
-  with session::get = () => null
-  with harness::status = (session_id: String) => if session_id == "a" { { session_id, turn_id: "t", status: "running", children: [], open_asks: 1, step: 1, context: { total: 42 } } } else { null }
-  with harness::ask::list = () => { entries: [{ session_id: "a", question_id: "q", turn_id: "t", questions: [{ header: "H", question: "Ship?", options: [{ label: "Yes" }] }], about: { class: "publish" }, asked_at: 1, on_expiry: "block", state: "open" }] }
-  with harness::send = (session_id: String) => { turn_id: "new" }
-  with directory::agents::get = () => { id: "w" }
+  with session::messages-tail = () => { messages: [], has_more: false }
+  with session::ensure = (session_id: String) => { session_id, created: true, meta: { session_id, title: "", description: "", status: Idle, kind: Some(Automation), created_at: 0, updated_at: 0, message_count: 0, metadata: Some(controller_mark()) } }
+  with session::get = () => None
+  with harness::status = (session_id: String) => if session_id == "a" { Some({ session_id, turn_id: "t", status: Running, children: [], open_asks: 1, step: 1, turn_count: 1, observing: false, expects_wake: false, context: Some({ session_id, turn_id: "t", step: 1, model: "m", usable: 0, effective_max_output_tokens: 0, total: 42, free: 0, categories: { system_prompt: 0, tools: 0, overhead: 0, messages: { user: 0, assistant: 0, function_result: 0, custom: 0 } }, compacted: false, timestamp: 0 }) }) } else { None }
+  with harness::ask::list = () => { entries: [{ session_id: "a", question_id: "q", turn_id: "t", questions: [{ header: "H", question: "Ship?", options: [{ label: "Yes" }] }], about: { class: Some(Publish) }, asked_at: 1, on_expiry: "block", state: Open }] }
+  with harness::send = (session_id: String) => { turn_id: "new", session_id: "", accepted: false }
+  with directory::agents::get = () => { id: "w", name: "", description: "", system_prompt: "", skills: [], unknown_skills: [], functions: [], unknown_functions: [], source: { kind: Builtin, modified: false }, modified_at: "" }
   with state::get = () => null
-  with state::set = () => null
+  with state::set = () => { old_value: null, new_value: null }
   // Not through `update`: it starts a wait of a minute, and among the orders that are tried is one where it ends before an answer comes.
   const sources = read_sources("p", None)
   Scopes.set("p", { sources, now: portrait(sources, "p", now()) })
@@ -29,7 +41,7 @@ test "one scope, from the sources to the page" {
   expect o.items.map(i => i.id) == ["card:KAN-2", "question:a:q"] || o.items.map(i => i.id) == ["question:a:q", "card:KAN-2"]
   expect o.runs.map(r => r.context_size) == [42] && o.tiles.working == 1 && o.errors.board == Some(None)
   const j: Json = o
-  expect j.get("projects").then(p => p.at(0)).map(p => number(p, "odd")) == Some(1)
+  expect j.get("projects").then(p => p.at(0)).map(p => number(p, "total")) == Some(2)
   expect refresh_summary("p").writing
   expect controller_open("p").created
   expect overview("gone") throws UnknownScope

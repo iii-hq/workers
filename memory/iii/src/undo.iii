@@ -27,8 +27,8 @@ export fn restore(
   memories: RestoreItem[],
   ..
 ): RestoreResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { internal: true, trace_hidden: true }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { internal: true, trace_hidden: true }
 {
   human_only("memory::restore")
   if memories.is_empty() || memories.len() > 16 { throw InvalidInput { why: "restore takes 1 to 16 memories" } }
@@ -101,8 +101,8 @@ export fn move_memory as "move"(
   expected_memory: Json,
   ..
 ): MoveResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { internal: true, trace_hidden: true }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { internal: true, trace_hidden: true }
 {
   human_only("memory::move")
   if from == to { throw InvalidInput { why: "`from` and `to` are the same bank" } }

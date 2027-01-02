@@ -13,12 +13,12 @@ enum Reason {
 type Look = { attempt: String?, outcome: Outcome, http_status: Int?, code: Reason?, list: Json?, ids: String[] = [] }
 
 /// Looks at the list of models that the service of a provider has. What goes wrong is in `outcome`, for `offer`.
-export fn look(provider: String, route: String = "models", own: Access, headers: Header[] = [], timeout_ms: Int = 60000): Look execution { unobservable } throws Refusal {
+export fn look(provider: String, route: String = "models", own: Access, headers: Header[] = [], timeout_ms: Int = 60000, renew: String?): Look execution { unobservable } throws Refusal {
   const r = resolved(provider, Some(true))
   const a = access_from(r, own)
   const attempt = r.discovery_attempt
   if !can_ask(a) { return { attempt, outcome: NotConfigured } }
-  const said = sent(a, route, None, None, headers, timeout_ms) ?> {
+  const said = sent(a, route, None, None, headers, timeout_ms, false, renew) ?> {
     Ok(s) => s
     Err(e) => {
       log.warn("the models could not be listed", { provider, why: e.message })
@@ -56,6 +56,10 @@ fn refused_list(status: Int, body: Json): Look {
   }
   return { outcome, http_status: Some(status), code }
 }
+
+/// What the catalog says of a model, for a provider whose caller did not bring it along.
+export fn known(provider: String, model: String): Known? execution { unobservable } =
+  call("router::models::get", { provider, id: model }) with { timeout: ROUTER_PATIENCE } ?> { Ok(v) => v.get("model").then(m => m.read<Known>()), Err(_) => None }
 
 type Offered = { ok: Bool, count: Int, discovery: Outcome? }
 /// Gives the router the models of a provider. What is not among them goes, unless `look` says that it failed for now.

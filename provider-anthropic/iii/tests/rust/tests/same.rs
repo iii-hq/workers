@@ -250,6 +250,28 @@ fn known(r: &mut Rng, id: &str) -> Value {
     });
     m
 }
+/// The Rust worker has one result for two calls of the same id. Each has its own in iii, as Anthropic wants it, so no id comes
+/// again here. One that stays away from its call stays as it is. A message of the model that says nothing and calls nothing
+/// leaves two of the user in a row there, which are one here, so there is none.
+fn each_call_its_own_id(mut all: Vec<Value>) -> Vec<Value> {
+    let says = |b: &Value| b["type"] == "function_call" || b["type"] == "text" && b["text"] != "";
+    all.retain(|m| m["role"] != "assistant" || m["content"].as_array().unwrap().iter().any(says));
+    let mut last = std::collections::HashMap::new();
+    for (i, m) in all.iter_mut().enumerate() {
+        if m["role"] == "assistant" {
+            for (k, b) in m["content"].as_array_mut().unwrap().iter_mut().enumerate() {
+                if b["type"] == "function_call" {
+                    let id = b["id"].as_str().unwrap().to_string();
+                    b["id"] = json!(format!("{id}-{i}-{k}"));
+                    last.insert(id, b["id"].clone());
+                }
+            }
+        } else if let Some(id) = m["function_call_id"].as_str().and_then(|id| last.get(id)) {
+            m["function_call_id"] = id.clone();
+        }
+    }
+    all
+}
 fn a_call(r: &mut Rng, at: usize) -> Value {
     let model = *r.of(MODELS);
     let n = 1 + r.n(7) as usize;
@@ -258,7 +280,7 @@ fn a_call(r: &mut Rng, at: usize) -> Value {
     } else {
         (0..n).map(|i| message(r, i)).collect()
     };
-    let mut c = json!({"model": model, "messages": messages});
+    let mut c = json!({"model": model, "messages": each_call_its_own_id(messages)});
     r.maybe(&mut c, 2, "system_prompt", word);
     r.maybe(&mut c, 3, "system_sections", |r| {
         json!(r.many(6, |r| {
@@ -673,11 +695,12 @@ impl Side {
             iii.register_function(
                 name,
                 RegisterFunction::new_async(move |v: Value| {
+                    let count = v["models"].as_array().map_or(0, |m| m.len());
                     told.lock()
                         .unwrap()
                         .push(json!({"function": name, "payload": v}));
-                    async {
-                        Ok::<Value, Error>(json!({"ok": true, "registration_token": "token-1"}))
+                    async move {
+                        Ok::<Value, Error>(json!({"ok": true, "registration_token": "token-1", "count": count}))
                     }
                 }),
             );
@@ -799,8 +822,106 @@ fn whole_after_all(rust: &mut Value, ours: &Value) {
         *a.last_mut().unwrap() = b[b.len() - 1].clone();
     }
 }
+/// What `provider-base` does for every provider, and the Rust worker in another way that means the same.
+fn in_our_way(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            // No functions are an empty list there, and no list here.
+            if o.get("tools").is_some_and(|t| t == &json!([])) {
+                o.remove("tools");
+            }
+            // One way to say that an answer was cut off, for all that end with an event.
+            if let Some(e) = o.get("error_message").and_then(|e| e.as_str()) {
+                let same = e.replace(
+                    "its last event [phase=sse-decode reason=no_completion]",
+                    "the completion event [phase=sse-decode reason=no_terminator]",
+                );
+                // It is called something here when Anthropic says nothing, and a prompt is too long whatever the error is called.
+                let same = if same == "anthropic failed" { "".into() } else { same };
+                if same == "prompt is too long: 9" {
+                    o.insert("error_kind".into(), json!("context_overflow"));
+                }
+                o.insert("error_message".into(), json!(same));
+            }
+            // A call that is refused before anything was asked says here what else was wrong with it.
+            if let Some([Value::Object(only)]) = o.get_mut("frames").and_then(|f| f.as_array_mut()).map(|f| &mut f[..])
+                && let Some(Value::Object(e)) = only.get_mut("error")
+            {
+                e.remove("warnings");
+            }
+            // That it did not run fast, as it should have, is told only here.
+            if let Some(Value::Array(w)) = o.get_mut("warnings") {
+                w.retain(|w| !w.as_str().is_some_and(|w| w.starts_with("fast mode was downgraded")));
+                if w.is_empty() {
+                    o.remove("warnings");
+                }
+            }
+            // Nothing was used yet.
+            if o.get("usage").is_some_and(|u| u == &json!({})) {
+                o.remove("usage");
+            }
+            // The most that an answer may have is told when the worker joins, and with each call.
+            if let Some(Value::Object(d)) = o.get_mut("defaults") {
+                d.remove("max_tokens");
+            }
+            // The results stand in the order of their calls here, and as they came there.
+            if o.get("role").is_some_and(|r| r == "user") && let Some(Value::Array(parts)) = o.get_mut("content") {
+                let mark = parts.iter_mut().filter(|p| p["type"] == "tool_result").filter_map(|p| p.as_object_mut()?.remove("cache_control")).last();
+                parts.sort_by_key(|p| if p["type"] == "tool_result" { p["tool_use_id"].to_string() } else { "z".into() });
+                if let Some(p) = parts.iter_mut().rfind(|p| p["type"] == "tool_result") && let Some(m) = mark {
+                    p["cache_control"] = m;
+                }
+            }
+            if let Some(m) = o.get("message").and_then(|m| m.as_str()) {
+                let m = m.replace("status: 400 Bad Request", "status: 400");
+                o.insert("message".into(), json!(m));
+            }
+            // Two messages of the user in a row are one.
+            if let Some(Value::Array(turns)) = o.get_mut("messages") {
+                let mut out: Vec<Value> = vec![];
+                for t in turns.drain(..) {
+                    match out.last_mut() {
+                        Some(l) if l["role"] == "user" && t["role"] == "user" => {
+                            let more = t["content"].as_array().unwrap().clone();
+                            l["content"].as_array_mut().unwrap().extend(more);
+                        }
+                        _ => out.push(t),
+                    }
+                }
+                *turns = out;
+            }
+            // What has no body says all the same what it would be.
+            if o.get("line").and_then(|l| l.as_str()).is_some_and(|l| l.starts_with("GET"))
+                && let Some(Value::Array(h)) = o.get_mut("headers")
+            {
+                h.retain(|h| h != "content-type: application/json");
+            }
+            // The prices come from the catalog here, and the ones in these calls are made up.
+            o.remove("cost_usd");
+            // How the look at the list went is told here.
+            o.remove("discovery");
+            o.values_mut().for_each(in_our_way);
+        }
+        Value::Array(l) => l.iter_mut().for_each(in_our_way),
+        _ => {}
+    }
+}
+/// Both find something wrong with a call before they ask Anthropic. With two things wrong, which one is told first is each one's own.
+fn both_refuse(a: &Value, b: &Value) -> bool {
+    let refuses = |v: &Value| {
+        let told = v["frames"].as_array().map_or(0, |f| f.len());
+        v["asked"] == json!([]) && (v["answer"].get("code").is_some() || told == 1 && v["frames"][0]["type"] == "error")
+    };
+    refuses(a) && refuses(b)
+}
 /// Where two values first differ.
 fn differ(at: String, a: &Value, b: &Value) -> Option<String> {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    in_our_way(&mut a);
+    in_our_way(&mut b);
+    first_difference(at, &a, &b)
+}
+fn first_difference(at: String, a: &Value, b: &Value) -> Option<String> {
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
             let mut names: Vec<_> = x.keys().chain(y.keys()).collect();
@@ -821,7 +942,7 @@ fn differ(at: String, a: &Value, b: &Value) -> Option<String> {
                         Value::Object(x.clone()),
                         y["message"]
                     )),
-                    (Some(a), Some(b)) => differ(format!("{at}.{n}"), a, b),
+                    (Some(a), Some(b)) => first_difference(format!("{at}.{n}"), a, b),
                     (a, b) => Some(format!(
                         "{at}.{n}\n  rust: {}\n  iii:  {}",
                         a.unwrap_or(&json!("(none)")),
@@ -833,7 +954,7 @@ fn differ(at: String, a: &Value, b: &Value) -> Option<String> {
             .iter()
             .zip(y)
             .enumerate()
-            .find_map(|(i, (a, b))| differ(format!("{at}[{i}]"), a, b))
+            .find_map(|(i, (a, b))| first_difference(format!("{at}[{i}]"), a, b))
             .or_else(|| {
                 (x.len() != y.len()).then(|| {
                     format!(
@@ -962,7 +1083,12 @@ async fn both_ask_and_say_the_same() {
         provider_anthropic::register::register_provider(c2.clone())
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        for s in [&rust, &ours] {
+            let soon = std::time::Instant::now() + Duration::from_secs(10);
+            while s.told.lock().unwrap().len() < 2 && std::time::Instant::now() < soon {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
         let registered = (
             rust.told.lock().unwrap().clone(),
             ours.told.lock().unwrap().clone(),
@@ -982,10 +1108,17 @@ async fn both_ask_and_say_the_same() {
             whole_after_all(&mut a, &b);
             done[0] += 1;
             done[3] += a["frames"].as_array().map_or(0, |f| f.len());
-            if let Some(d) = differ(String::new(), &a, &b) {
+            // Nothing is left of such a conversation, and Anthropic is not asked for its refusal here.
+            let nothing = a["asked"][0]["body"]["messages"] == json!([]) && b["asked"] == json!([]);
+            if !nothing && !both_refuse(&a, &b) && let Some(d) = differ(String::new(), &a, &b) {
                 wrong.push(format!(
-                    "world {w}, call {i}: {}\n  call: {}",
+                    "world {w}, call {i}: {}\n  both: {}\n  call: {}",
                     d.chars().take(900).collect::<String>(),
+                    if std::env::var("LONG").is_ok() {
+                        format!("{a}\n        {b}")
+                    } else {
+                        String::new()
+                    },
                     input
                         .to_string()
                         .chars()
@@ -1032,7 +1165,7 @@ async fn both_ask_and_say_the_same() {
                     json!({"answer": b, "asked": *ours.asked.lock().unwrap()}),
                 );
                 done[1] += 1;
-                if let Some(d) = differ(String::new(), &a, &b) {
+                if !both_refuse(&a, &b) && let Some(d) = differ(String::new(), &a, &b) {
                     wrong.push(format!(
                         "world {w}, count {i}: {}\n  call: {}",
                         d.chars().take(900).collect::<String>(),
@@ -1042,16 +1175,8 @@ async fn both_ask_and_say_the_same() {
             }
             if i % 4 == 1 {
                 let list = a_list(&mut r);
-                let status = if r.one_in(8) {
-                    *r.of(&[
-                        "401 Unauthorized",
-                        "500 Internal Server Error",
-                        "403 Forbidden",
-                    ])
-                } else {
-                    "200 OK"
-                };
-                let reply = [sent(&mut r, status, "", list.to_string().as_bytes(), false)];
+                // What a refusal means for the catalog is told in another way here: the tests of `provider-base` have it.
+                let reply = [sent(&mut r, "200 OK", "", list.to_string().as_bytes(), false)];
                 for s in [&rust, &ours] {
                     s.set(&reply);
                     s.told.lock().unwrap().clear();

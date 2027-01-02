@@ -40,9 +40,9 @@ enum Frame by "type" {
 }
 fn is_last(f: Frame): Bool = f ?> { Done | Broke => true, _ => false }
 
-enum PartKind { IsText, IsThought, IsCall }
-/// A part of the answer. `pieces`: what came of it, put together where it is shown.
-type Written = { kind: PartKind, index: Int, pieces: String[], id: String, name: String }
+enum PartKind { IsText, IsThought, IsHidden, IsCall }
+/// A part of the answer. `pieces`: what came of it, put together where it is shown. `signature`: what its maker knows a thought by.
+type Written = { kind: PartKind, index: Int, pieces: String[], id: String, name: String, signature: String = "", closed: Bool = false }
 /// The answer was asked for with priority. `pricing`: what that costs, when it is known.
 type Fast = { pricing: Rates?, .. }
 type Answering = {
@@ -59,6 +59,10 @@ type Answering = {
   fast: Fast?,
   /// It was served with priority.
   served_fast: Bool,
+  /// What it costs, when the catalog says it.
+  prices: Prices?,
+  /// How much of what was written to the cache is kept for an hour, which costs more.
+  for_an_hour: Int,
   /// It answers, and did not refuse.
   started: Bool,
   /// The provider said why it stopped.
@@ -66,7 +70,7 @@ type Answering = {
   /// It speaks in events with names, and its last one says that it is done.
   in_events: Bool,
 }
-fn answering(provider: String, model: String, warnings: String[], fast: Fast? = None): Answering = { provider, model, parts: [], open: None, usage: None, stop: End, warnings, fast, served_fast: false, started: false, finished: false, in_events: false }
+fn answering(provider: String, model: String, warnings: String[], fast: Fast? = None): Answering = { provider, model, parts: [], open: None, usage: None, stop: End, warnings, fast, served_fast: false, for_an_hour: 0, started: false, finished: false, in_events: false }
 
 // ── the parts
 
@@ -74,7 +78,8 @@ fn content(a: Answering): Block[] = a.parts.map(block_of).compact()
 fn block_of(p: Written): Block? {
   const text = p.pieces.join("")
   return p.kind ?> {
-    IsThought => if text == "" { None } else { Some(Thought { text }) }
+    IsThought => if text == "" && p.signature == "" { None } else { Some(Thought { text, signature: if p.signature == "" { None } else { Some(p.signature) } }) }
+    IsHidden => if text == "" { None } else { Some(HiddenThought { data: text }) }
     IsText => if text == "" { None } else { Some(Words { text }) }
     IsCall => if p.name == "" { None } else { Some(Calls { id: p.id, function_id: p.name, arguments: arguments_of(text) }) }
   }
@@ -101,7 +106,7 @@ fn close_part(mut a: Answering): Frame[] {
   a.open = None
   a.parts[k].pieces = [a.parts[k].pieces.join("")]
   const partial = said(a)
-  return [a.parts[k].kind ?> { IsText => TextEnd { partial }, IsThought => ThinkingEnd { partial }, IsCall => CallEnd { partial } }]
+  return [a.parts[k].kind ?> { IsText => TextEnd { partial }, IsThought | IsHidden => ThinkingEnd { partial }, IsCall => CallEnd { partial } }]
 }
 /// Makes it what is being written, and ends what was. A call that started before goes on; text and thinking that come again are
 /// a new part, where they stand.
@@ -112,7 +117,7 @@ fn open_part(mut a: Answering, kind: PartKind, index: Int, id: String? = None, n
   if before == None { a.parts.push({ kind, index, pieces: [], id: id.or(""), name: inside(name.or("")) }) }
   a.open = Some(before.or(a.parts.len() - 1))
   const partial = said(a)
-  return ended.concat([kind ?> { IsText => TextStart { partial }, IsThought => ThinkingStart { partial }, IsCall => CallStart { partial } }])
+  return ended.concat([kind ?> { IsText => TextStart { partial }, IsThought | IsHidden => ThinkingStart { partial }, IsCall => CallStart { partial } }])
 }
 /// Puts more to a text or to thinking.
 fn write_part(mut a: Answering, kind: PartKind, delta: String): Frame[] {
@@ -137,6 +142,7 @@ fn on_data(mut a: Answering, data: String, d: Dialect): Frame[] {
     return close_part(mut a).concat([Stopped { stop_reason: a.stop }, Done { message: said(a) }])
   }
   const chunk = json_of(data) ?> { Some(j) => j, None => { return [] } }
+  if d.speaks == Some(Messages) { return on_claude(mut a, chunk, d) }
   if is_event(chunk) { return on_event(mut a, chunk, d) }
   // Some gateways tell in the middle of an answer that it broke.
   chunk.get("error").filter(e => e != null) ?> { Some(e) => { return [broke(a, kind_of_error(None, data, d), dig_text(e, "message").or("upstream error"))] }, None => {} }
@@ -242,8 +248,8 @@ fn cut_short(a: Answering, tail: String): String? {
   if tail != "" { return Some("the body ended inside an event frame (${tail.len()} undecoded bytes) [phase=sse-decode reason=partial_frame]") }
   const open_call = a.open.map(k => a.parts[k].kind == IsCall).or(false)
   if open_call || a.parts.any(p => p.kind == IsCall && is_unfinished(p.pieces.join(""))) { return Some("the body ended inside a function call's arguments [phase=sse-decode reason=open_function_call]") }
-  if a.in_events { return Some("the body ended before its last event [phase=sse-decode reason=no_completion]") }
   if a.parts.is_empty() { return Some("the body ended before any output [phase=sse-decode reason=empty]") }
+  if a.in_events { return Some("the body ended before its last event [phase=sse-decode reason=no_completion]") }
   return None
 }
 fn is_unfinished(arguments: String): Bool = arguments.trim() != "" && (json_of(arguments) ?> { Some(Object(_)) => false, _ => true })

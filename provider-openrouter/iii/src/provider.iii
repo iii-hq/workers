@@ -8,9 +8,6 @@ fn own(): Access = { url: "https://openrouter.ai/api/v1/chat/completions", key: 
 /// For its list of apps. They say what this is, and never who uses it.
 fn headers(): Header[] = [{ name: "http-referer", value: "https://iii.dev" }, { name: "x-openrouter-title", value: "iii" }]
 
-fn start() {
-  join_router() ?> { Ok(_) => {}, Err(e) => log.info("provider-base is not there yet", { why: e.message }) }
-}
 provider-base::on_ready ~> join_router
 /// Internal: registers this provider with the router, again each time that starts.
 export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provider: declaration() })

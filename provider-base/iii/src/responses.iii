@@ -4,16 +4,16 @@
 
 fn message_item(role: String, parts: Json[]): Json = { role, content: parts }
 fn said_part(text: String): Json = { type: "input_text", text }
-fn shown_part(url: String): Json = { type: "input_image", image_url: url }
+fn shown_part(p: Seen): Json = { type: "input_image", image_url: url_of(p) }
 fn items_of(all: Message[], prompt: String, how: Dialect): Json[] {
   let out: Json[] = if prompt == "" { [] } else { [message_item("system", [said_part(prompt)])] }
   for t in turns_of(all, how) {
     t ?> {
       Asks { content } => {
         const text = texts(content, how)
-        const urls = pictures_in(content, how)
+        const seen = pictures_in(content, how)
         // A message has to have something in it.
-        out.push(message_item("user", (if text == "" && !urls.is_empty() { [] } else { [said_part(text)] }).concat(urls.map(shown_part))))
+        out.push(message_item("user", (if text == "" && !seen.is_empty() { [] } else { [said_part(text)] }).concat(seen.map(shown_part))))
       }
       Answers { content, given } => {
         const text = texts(content, how)

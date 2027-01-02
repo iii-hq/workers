@@ -45,8 +45,8 @@ export fn bank_create as "bank::create"(
   description: String?,
   ..
 ): BankCreateResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { title: "Make a new place for memories" }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { title: "Make a new place for memories" }
 {
   human_only("memory::bank::create")
   const created = ensure_bank(name, description)
@@ -55,8 +55,8 @@ export fn bank_create as "bank::create"(
 }
 /// List every memory bank with memory/vector/rule/pin counts, its largest entity and how many entities pass 5 and 4 x recall_limit live memories; with the default bank, how many pinned memories a chat is told, and whether recall goes by meaning too.
 export fn bank_list as "bank::list"(): BankListResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { title: "List the places that hold memories" }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { title: "List the places that hold memories" }
 { return all_banks() }
 fn all_banks(): BankListResponse {
   const c = settings()
@@ -71,8 +71,8 @@ export fn bank_delete as "bank::delete"(
   name: String,
   ..
 ): BankDeleteResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { title: "Delete a place and what it holds" }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { title: "Delete a place and what it holds" }
 {
   human_only("memory::bank::delete")
   const trashed_to = trash_bank(name, settings().default_bank)
@@ -95,8 +95,8 @@ export fn rule_list as "rule::list"(
   bank: String?,
   ..
 ): RuleListResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { title: "Read the rules chats are given" }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { title: "Read the rules chats are given" }
 {
   const at = request_bank(bank)
   need_bank(at)
@@ -115,8 +115,8 @@ export fn rule_set as "rule::set"(
   expected: String?,
   ..
 ): RuleSetResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { title: "Write or remove a rule" }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { title: "Write or remove a rule" }
 {
   human_only("memory::rule::set")
   const at = request_bank(bank)

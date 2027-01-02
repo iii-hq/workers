@@ -16,15 +16,17 @@ type RowCall = { id: String, type: String, function: { name: String, arguments: 
 type Row = { role: String, content: Json?, reasoning_content: String?, tool_calls: RowCall[]?, tool_call_id: String? }
 fn texts(all: Block[], how: Dialect): String = all.map(b => b ?> { Words { text } => Some(text), Picture => how.picture_as, _ => None }).compact().join("\n")
 /// None of them where it takes only text.
-fn pictures_in(all: Block[], how: Dialect): String[] = if how.picture_as != None { [] } else { all.map(b => b ?> { Picture { mime, data } => Some("data:${mime};base64,${data}"), _ => None }).compact() }
+fn pictures_in(all: Block[], how: Dialect): Seen[] = if how.picture_as != None { [] } else { all.map(b => b ?> { Picture { mime, data } => Some(Seen { mime, data }), _ => None }).compact() }
+type Seen = { mime: String, data: String }
 fn text_part(text: String): Json = { type: "text", text }
-fn picture_part(url: String): Json = { type: "image_url", image_url: { url } }
+fn url_of(p: Seen): String = "data:${p.mime};base64,${p.data}"
+fn picture_part(p: Seen): Json = { type: "image_url", image_url: { url: url_of(p) } }
 
 fn row_of_user(all: Block[], how: Dialect): Row {
   const text = texts(all, how)
-  const urls = pictures_in(all, how)
-  if urls.is_empty() { return { role: "user", content: Some(text) } }
-  const parts: Json = (if text == "" { [] } else { [text_part(text)] }).concat(urls.map(picture_part))
+  const seen = pictures_in(all, how)
+  if seen.is_empty() { return { role: "user", content: Some(text) } }
+  const parts: Json = (if text == "" { [] } else { [text_part(text)] }).concat(seen.map(picture_part))
   return { role: "user", content: Some(parts) }
 }
 fn row_of_model(all: Block[], how: Dialect): Row {
@@ -58,12 +60,12 @@ fn results_of(all: Message[]): Map<String, Message> {
 }
 
 /// What a function gave, as it goes back to the model.
-type Given = { id: String, text: String, pictures: String[] }
+type Given = { id: String, text: String, pictures: Seen[], is_error: Bool }
 /// One message of a conversation as every service takes it.
 enum Turn {
   Asks { content: Block[] }
-  /// `given`: what each of its calls gave, in their order.
-  Answers { content: Block[], given: Given[] }
+  /// `by`: the provider whose model it is. `given`: what each of its calls gave, in their order.
+  Answers { content: Block[], by: String, given: Given[] }
 }
 /// The conversation, with each result right after its call: a word of the user, or news of something, can have come between
 /// them. A call without any result gets one that says so. A message of the model that says nothing and calls nothing, as an
@@ -72,16 +74,16 @@ fn turns_of(all: Message[], how: Dialect): Turn[] {
   const results = results_of(all)
   return all.indexed().map(m => m.value ?> {
     FromUser { content } => Some(Asks { content })
-    FromModel { content, provider: _ } => if texts(content, how) == "" && called_in(m.value).is_empty() { None } else { Some(Answers { content, given: called_in(m.value).map(id => given_to(id, results.get("${m.index} ${id}"), how)) }) }
+    FromModel { content, provider } => if texts(content, how) == "" && called_in(m.value).is_empty() { None } else { Some(Answers { content, by: provider, given: called_in(m.value).map(id => given_to(id, results.get("${m.index} ${id}"), how)) }) }
     _ => None
   }).compact()
 }
 fn given_to(id: String, result: Message?, how: Dialect): Given = result ?> {
-  Some(FromFunction { content, details }) => { id, text: said_by_function(content, details.or(null), how), pictures: pictures_in(content, how) }
-  _ => { id, text: INTERRUPTED, pictures: [] }
+  Some(FromFunction { content, details, is_error }) => { id, text: said_by_function(content, details.or(null), how), pictures: pictures_in(content, how), is_error }
+  _ => { id, text: INTERRUPTED, pictures: [], is_error: true }
 }
 /// A result takes only text, so the pictures that functions gave follow in a message of the user. None when there are none.
-fn shown(all: Given[], text: (String) => Json, picture: (String) => Json): Json[]? {
+fn shown(all: Given[], text: (String) => Json, picture: (Seen) => Json): Json[]? {
   const parts = all.filter(g => !g.pictures.is_empty()).flat_map(g => [text("[image result of tool call ${g.id}]")].concat(g.pictures.map(picture)))
   return if parts.is_empty() { None } else { Some(parts) }
 }
@@ -121,6 +123,6 @@ test "what a function was not allowed says so first" {
 }
 test "a picture goes as one, and as words where it is not taken" {
   const all = talk_of([{ role: "user", content: [{ type: "image", mime: "image/png", data: "AAAA" }] }])
-  expect rows_of(all, "", {})[0].content == Some([picture_part("data:image/png;base64,AAAA")])
+  expect rows_of(all, "", {})[0].content == Some([picture_part({ mime: "image/png", data: "AAAA" })])
   expect rows_of(all, "", { picture_as: "[no picture]" })[0].content == Some("[no picture]")
 }

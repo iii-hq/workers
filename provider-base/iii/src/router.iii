@@ -26,9 +26,9 @@ type Declaration = {
 
 type Registration = Declaration & { token: String? }
 
-/// A provider can join now: this worker started, or the router did.
+/// A provider can join now. Who observes it hears it at once, and again each time that the router starts.
 export event on_ready()
-fn start() { on_ready() }
+joins (id, _asked) => { on_ready() with { only: id } }
 /// The router started and knows no provider yet.
 export fn on_router_ready() metadata { internal: true } {
   for k in Tokens.keys() { Tokens.delete(k) }
@@ -85,6 +85,8 @@ type Access = {
   keyless: Bool = false,
   /// A header that takes the key too.
   key_header: String?,
+  /// The header that takes the key in the place of `authorization`. A sign-in goes in `authorization` all the same.
+  key_in: String?,
 }
 enum Credential by "type" {
   ApiKey "api_key" { key: String, .. }
@@ -105,8 +107,9 @@ fn access_from(r: Resolved, own: Access): Access {
     // No other key takes the place of a secret that somebody named and that is not there.
     None => if r.credential_source == Some("secret") { "" } else { "${own.key}" }
   }
+  const signed_in = r.credential ?> { Some(Oauth) => true, _ => false }
   const url = r.api_url.map(u => u.trim()).filter(u => u != "")
-  return { ..own, url: url.map(u => whole_url(u, own.url)).or(own.url), key: Secret(key.trim()), max_tokens: if r.max_tokens == None { own.max_tokens } else { r.max_tokens } }
+  return { ..own, key_in: own.key_in.filter(_ => !signed_in), url: url.map(u => whole_url(u, own.url)).or(own.url), key: Secret(key.trim()), max_tokens: if r.max_tokens == None { own.max_tokens } else { r.max_tokens } }
 }
 fn access_to(provider: String, own: Access): Access throws Refusal = access_from(resolved(provider), own)
 fn can_ask(a: Access): Bool = a.key != "" || a.keyless
@@ -130,17 +133,22 @@ export fn send(
   timeout_ms: Int = 60000,
   /// Refuse when the service is not on this machine.
   local_only: Bool = false,
+  /// As in `Dialect`.
+  renew: String?,
 ): Sent? execution { unobservable } throws Refusal {
   const a = access_to(provider, own)
-  return if can_ask(a) { Some(sent(a, route, body, form, headers, timeout_ms, local_only)) } else { None }
+  return if can_ask(a) { Some(sent(a, route, body, form, headers, timeout_ms, local_only, renew)) } else { None }
 }
+fn renewed(function_id: String, refused: Secret): Renewed = call(function_id, { refused }) ?> { Ok(v) => v.read<Renewed>().or({}), Err(e) => { why: Some(e.message) } }
 /// `json`: the answer when it is JSON, and otherwise it is in `text`.
 type Sent = { status: Int, json: Json?, text: String? }
 fn in_short(s: Sent): String = s.text.or(s.json.map(j => j.text()).or("")).chars().take(300).join("")
-fn sent(a: Access, route: String, body: Json?, form: Part[]?, headers: Header[], timeout_ms: Int, local_only: Bool = false): Sent throws Refusal {
+fn sent(a: Access, route: String, body: Json?, form: Part[]?, headers: Header[], timeout_ms: Int, local_only: Bool = false, renew: String? = None): Sent throws Refusal {
   const url = route_of(a.url, route)
   const all = headers_with(a, headers).filter(h => form == None || h.name != "content-type")
   const said = request({ method: if body == None && form == None { "GET" } else { "POST" }, url, headers: all, body: body.map(b => b.text()).or(""), form, timeout_ms, local_only }) ?> { Ok(s) => s, Err(e) if e.code == "http-client/not_local" => throw NotLocal, Err(e) => throw UpstreamUnavailable { why: "${route} fetch failed: ${e.message}" } }
+  const other = (if said.status == 401 { renew } else { None }).then(id => renewed(id, a.key)).then(r => r.key)
+  other ?> { Some(key) => { return sent({ ..a, key }, route, body, form, headers, timeout_ms, local_only) }, None => {} }
   const json = json_of(said.body)
   return { status: said.status, json, text: if json == None { Some(said.body) } else { None } }
 }
@@ -173,16 +181,16 @@ fn whole_url(said: String, own: String): String {
 fn beside(url: String, route: String): String? {
   const path = url.before("?").replace_match(r"/+$", "")
   const query = if url.contains("?") { "?${url.after("?")}" } else { "" }
-  const end = ["/chat/completions", "/responses"].find(e => path.ends_with(e))?
+  const end = ["/chat/completions", "/responses", "/messages"].find(e => path.ends_with(e))?
   const base = path.slice(0, path.len() - end.len())
   return Some(if route.starts_with("/") { "${base.replace_match(r"/v\d+$", "")}${route}${query}" } else { "${base}/${route}${query}" })
 }
-fn route_of(url: String, route: String): String throws Refusal = beside(url, route) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "no ${route} endpoint for the configured api_url: it must end in /chat/completions or /responses" } }
+fn route_of(url: String, route: String): String throws Refusal = beside(url, route) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "no ${route} endpoint for the configured api_url: it must end in /chat/completions, /responses or /messages" } }
 type Header = { name: String, value: String }
 fn headers_with(a: Access, more: Header[]): Header[] {
   let all: Header[] = [{ name: "content-type", value: "application/json" }]
   if a.key != "" {
-    all.push({ name: "authorization", value: "Bearer ${a.key}" })
+    all.push(a.key_in ?> { Some(name) => { name, value: "${a.key}" }, None => { name: "authorization", value: "Bearer ${a.key}" } })
     a.key_header ?> { Some(name) => { all.push({ name, value: a.key }) }, None => {} }
   }
   return all.concat(more)

@@ -86,3 +86,13 @@ fn closed_under(key: String, value: Json): Json throws Never {
   value ?> { Object(named) if NAMED_SCHEMAS.contains(key) => { return named.map_values(s => closed(s)) }, _ => {} }
   return if SCHEMAS.contains(key) { closed(value) } else { value }
 }
+
+test "a schema is closed, and its limits are told in words" {
+  const s: Json = { type: "object", properties: { n: { type: "integer", minimum: 1, maximum: 9 } } }
+  const f = format_of({ type: "json", schema: Some(s) })?
+  expect f.schema.get("additionalProperties") == Some(false)
+  expect f.schema.get("properties")?.get("n") == Some({ type: "integer", description: "(maximum: 9, minimum: 1)" })
+  expect refused_format(Some({ type: "json" }))?.contains("without a schema")
+  expect refused_format(Some({ type: "json", schema: Some({ type: "object", properties: { a: { type: "object" } } }) }))?.contains("at /properties/a")
+  expect refused_format(None) == None
+}

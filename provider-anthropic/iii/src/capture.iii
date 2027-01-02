@@ -1,0 +1,37 @@
+// Where each request is kept, for who wants to see what changes between two of them: only when the environment names a folder.
+
+resource Kept = folder(env "PROVIDER_ANTHROPIC_CAPTURE_DIR", "/dev/null")
+/// Internal: keeps one request of a conversation that has a name. Its key never comes here.
+export fn keep_request(session_id: String?, request: Json, betas: String[]) metadata { internal: true } {
+  const dir = env("PROVIDER_ANTHROPIC_CAPTURE_DIR").or("")
+  const id = session_id ?> { Some(s) => s, None => { return } }
+  if !dir.starts_with("/") {
+    if dir != "" { warn_once("PROVIDER_ANTHROPIC_CAPTURE_DIR is not an absolute path; capture is off", dir) }
+    return
+  }
+  const line: Json = { conversation_id: id, headers: { "anthropic-beta": if betas.is_empty() { None } else { Some(betas.join(",")) } }, request }
+  keep_line(file_name(id), "${line}\n") ?> { Ok(_) => {}, Err(e) => log.warn("a request could not be kept", { why: e.message }) }
+}
+/// What people wrote is in it: it is for this user only.
+fn keep_line(name: String, line: String) throws FileError {
+  Kept.make_folder()
+  Kept.allow(448)
+  const f = Kept.at(name)
+  if !f.exists() { f.write("".bytes(), mode: 384) }
+  f.allow(384)
+  f.append(line.bytes())
+}
+/// Any other character than these as its number, so that no two conversations share a file, and none leaves the folder.
+fn file_name(id: String): String = "${id.bytes().list().map(b => int(b)).map(b => if b.char().matches("[a-z0-9.-]") { b.char() } else { "_${b.text(16).pad_start(2, "0")}" }).join("")}.jsonl"
+
+/// What this process has told already, and does not say again.
+resource Warned = memory<Bool>() aside
+fn warn_once(what: String, said: String) {
+  if Warned.get(what) != None { return }
+  Warned.set(what, true)
+  log.warn(what, { said })
+}
+
+test "two conversations never share a file" {
+  expect file_name("s/../S 1") == "s_2f.._2f_53_201.jsonl"
+}

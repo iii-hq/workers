@@ -19,16 +19,11 @@ fn on_mismatch(): String? {
     "error" => Some("error")
     "off" | "0" | "false" | "none" => None
     _ => {
-      if Warned.get("mismatch") == None {
-        Warned.set("mismatch", true)
-        log.warn("PROVIDER_ANTHROPIC_PREFIX_MISMATCH is drop_block, error or off; using drop_block", { said })
-      }
+      warn_once("PROVIDER_ANTHROPIC_PREFIX_MISMATCH is drop_block, error or off; using drop_block", said)
       return Some("drop_block")
     }
   }
 }
-/// What this process has told already, and does not say again.
-resource Warned = memory<Bool>() aside
 
 /// Every effort this worker can put in order, the least first. Which model has which, the model says.
 const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"]
@@ -94,4 +89,17 @@ fn thinking_for(want: Wanted?, model: Known?): Thinks throws BadEffort {
       return { config: ask, effort, warnings }
     }
   }
+}
+
+test "an effort that the model lacks is the nearest one, and is told" {
+  const m = Known { id: "claude-opus-5", supports_thinking: Some(true), supports_thinking_off: Some(true), reasoning_efforts: Some(["low", "high", "max"].map(effort => ({ effort }))) }
+  const t = thinking_for(Some(ThinkAt("xhigh")), Some(m))
+  expect t.effort == Some("high")
+  expect t.warnings == ["reasoning effort xhigh degraded to high: not a level of this model"]
+  expect thinking_for(Some(ThinkAt("max")), Some(m)).effort == Some("max")
+  expect thinking_for(Some(ThinkAt("hihg")), Some(m)) throws NoSuchEffort
+  expect thinking_for(Some(ThinkNot), Some(m)).config?.type == "disabled"
+  // One that nobody knows is not asked to think on its own account.
+  expect thinking_for(None, None).config == None
+  expect wanted(Some(High), { reasoning_effort: " MAX " }) == Some(ThinkAt("max"))
 }

@@ -18,8 +18,8 @@ type ReloadResponse = {
 }
 /// Self-test memory end to end: data-dir writability, a scratch-bank write/read/delete roundtrip, sibling reachability (router, session-manager, state), whether embeddings answer, each bank's vector coverage and the embed error stalling its backfill, whether recent extraction passes failed, which model extraction calls and why, how many extraction jobs wait in the dead-letter queue, and what extraction spent (model calls, tokens, the router's cost) and wrote since boot. Reports degraded states explicitly, not a bare process-up health.
 export fn doctor(): DoctorResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { title: "Check that remembering works" }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { title: "Check that remembering works" }
 {
   const c = settings()
   const first = roundtrip("doctor-${now().mod(1000000)}")
@@ -110,8 +110,8 @@ fn dead_jobs(depth: Int?): DoctorCheck {
 
 /// Drop all in-RAM state and reload every bank from disk — the recovery hatch after editing bank files by hand.
 export fn reload(): ReloadResponse throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { title: "Read memories again from their files" }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { title: "Read memories again from their files" }
 {
   human_only("memory::reload")
   return { ok: true, banks: reload_banks() }

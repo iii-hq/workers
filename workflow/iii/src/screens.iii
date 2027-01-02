@@ -18,4 +18,3 @@ export fn ui_content as "ui-content"(path: String): { content: String, content_t
 }
 ade::ui::asset { kind: "style", path: "workflow/styles.css" } ~> ui_content
 ade::ui::asset { kind: "script", path: "workflow/page.js" } ~> ui_content
-

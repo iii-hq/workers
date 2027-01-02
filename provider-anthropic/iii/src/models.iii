@@ -1,30 +1,16 @@
 // The models: what `GET /v1/models` lists, with what each costs from `prices.iii`.
 
-type Model = {
-  id: String,
-  provider: String,
-  display_name: String?,
-  context_window: Int,
-  max_output_tokens: Int,
-  supports_thinking: Bool?,
-  supports_xhigh: Bool?,
-  supports_thinking_off: Bool?,
-  reasoning_efforts: { effort: String }[]?,
-  supports_tools: Bool,
-  supports_vision: Bool?,
-  supports_cache: Bool,
-  supports_structured_output: Bool?,
-  pricing: Pricing?,
-  speeds: SpeedCard[]?,
-}
+import { look, offer, Offered } from provider-base
+import { Model, ReasoningEffort } from router
+
 /// `capabilities.<path>.supported`, or None when the list does not say.
 fn can(row: Json, path: String): Bool? = path.split(".").fold(row.get("capabilities"), (at, p) => at.then(x => x.get(p))).then(x => x.get("supported")).then(s => s.bool())
 /// The efforts that it lists, the least first. Empty when it says that there are none, and None when it does not say.
-fn efforts_of(row: Json): { effort: String }[]? {
+fn efforts_of(row: Json): ReasoningEffort[]? {
   const all = row.get("capabilities").then(c => c.get("effort"))? ?> { Object(all) => all, _ => { return None } }
   if all.get("supported") == Some(false) { return Some([]) }
   const names = all.entries().filter(e => e.value.get("supported") == Some(true)).map(e => e.key).sorted_by(e => effort_rank(e))
-  return if names.is_empty() { None } else { Some(names.map(effort => ({ effort }))) }
+  return if names.is_empty() { None } else { Some(names.map(effort => ReasoningEffort { effort })) }
 }
 /// This provider only asks for adaptive thinking, so a model that thinks in another way is one that does not. It still
 /// answers.
@@ -61,34 +47,22 @@ fn models_of(list: Json): Model[] {
   const mixed = rows.any(r => model_of(r) != None && owner(r).map(is_anthropics).or(false))
   return rows.filter(r => !mixed || owner(r).map(is_anthropics).or(true)).map(model_of).compact()
 }
-/// `…/v1/messages` has its list at `…/v1/models`. For any other address there is none: a guess would send the key to where
-/// nobody meant it to go.
-fn list_url(u: Url): Url? {
-  const path = u.path.before("?").replace_match(r"/+$", "")
-  if !path.ends_with("/messages") { return None }
-  return Some(Url { ..u, path: "${path.slice(0, path.len() - 9)}/models?limit=1000" })
-}
-fn reconcile(models: Model[]) throws Refusal {
-  call("router::models::reconcile", { provider: PROVIDER, models, token: token() }) with { timeout: ROUTER_PATIENCE } ?> { Ok(_) => {}, Err(e) => throw RouterFailed { why: "router::models::reconcile failed: ${e.message}" } }
+/// Refresh the Anthropic catalog slice from the upstream models endpoint and reconcile it through the router; returns the model count written.
+export fn refresh_models(): Offered metadata { internal: true } {
+  const found = look({ provider: PROVIDER, route: "models?limit=1000", own: own(), headers: Some([{ name: "anthropic-version", value: "2023-06-01" }]) })
+  return offer({ provider: PROVIDER, look: found, models: models_of(found.list.or(null)) })
 }
 
-/// Refresh the Anthropic catalog slice from the upstream models endpoint and reconcile it through the router; returns the model count written.
-export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
-  const r = resolve()
-  const a = access(r, None) ?> {
-    Ok(a) => a
-    // Somebody took the key away, and its models go with it.
-    Err(NotConfigured) => { reconcile([]); return { ok: true, count: 0 } }
-    Err(e) => throw UpstreamUnavailable { why: e.message }
-  }
-  const url = list_url(a.url) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "no models endpoint for the configured api_url: it must end in /messages" } }
-  const said = ask({ method: "GET", url, headers: headers_for(a), body: "" }, silence()) ?> { Ok(s) => s, Err(e) => throw UpstreamUnavailable { why: "models fetch failed: ${e.message}" } }
-  // A key that is not good any more is none.
-  if said.head.status == 401 || said.head.status == 403 { reconcile([]); return { ok: true, count: 0 } }
-  // Anything else passes, and the list stays as it was.
-  if !is_good(said.head) { throw UpstreamUnavailable { why: "models fetch http ${said.head.status}" } }
-  const list = said.body.json() ?> { Some(j) => j, None => throw UpstreamUnavailable { why: "models response not json" } }
-  const models = models_of(list)
-  reconcile(models)
-  return { ok: true, count: models.len() }
+test "the list has Anthropic's models, and what each can do" {
+  const list: Json = { data: [
+    { id: "claude-opus-5", owned_by: "anthropic", max_tokens: 64000, capabilities: { thinking: { supported: true, types: { adaptive: { supported: true }, disabled: { supported: true } } }, effort: { supported: true, high: { supported: true }, low: { supported: true } } } },
+    { id: "gpt-x", owned_by: "openai" },
+    { owned_by: "anthropic" }
+  ] }
+  const all = models_of(list)
+  expect all.map(m => m.id) == ["claude-opus-5"]
+  expect all[0].supports_thinking == Some(true) && all[0].supports_thinking_off == Some(true)
+  expect all[0].reasoning_efforts?.map(e => e.effort) == ["low", "high"]
+  expect models_of({ data: [{ id: "x", owned_by: "my gateway" }] }).len() == 1
+  expect models_of({ error: "no" }).is_empty()
 }

@@ -10,8 +10,8 @@ export fn rest(
   body: Json?,
   ..
 ): { status_code: Int, body: Json } throws MemoryError
-  misread (why) => InvalidInput { why: unfit(why) }
-  metadata { internal: true }
+misread (why) => InvalidInput { why: unfit(why) }
+metadata { internal: true }
 {
   const id = (if path.starts_with("/") { path.slice(1, path.len()) } else { path }).replace("/", "::")
   if !PUBLIC.contains(id) { return { status_code: 404, body: error_body("not_found", "no memory function at ${path}") } }

@@ -7,9 +7,6 @@ import { chat, join, place_of, stop, ChatRequest, Access, Declaration, Dialect, 
 const PROVIDER = "openai"
 fn own(): Access = { url: "https://api.openai.com/v1/responses", key: env("OPENAI_API_KEY").or(""), max_tokens: 8192 }
 
-fn start() {
-  join_router() ?> { Ok(_) => {}, Err(e) => log.info("provider-base is not there yet", { why: e.message }) }
-}
 provider-base::on_ready ~> join_router
 /// Internal: registers this provider with the router, again each time that starts.
 export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provider: Declaration {

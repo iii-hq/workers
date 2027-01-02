@@ -132,7 +132,7 @@ fn converse(id: String, s: Session, out: Sink<ToCaller>): String throws TalkErro
       Opened => { say(id, { type: "session.start", event_id: "start", session: s.start }) }
       Text { text } => { on_message(id, json_of(text).or(null), out)? }
       Refused { status, body } => throw refusal_of(Some(status), json_of(body).then(b => b.get("error")).or(null))
-      Silence => {}
+      Quiet_ => {}
       _ => break
     }
     const t = Talks.get(id).or(fresh())

@@ -1,0 +1,87 @@
+// Anthropic behind the router. `provider-base` speaks Messages with it; what is Anthropic's own is here.
+
+import { chat, join, stop, refuse, known, count_messages, ChatRequest, Access, Declaration, Dialect, ClaudeWays, Keeping, Known, Level, Message, Callable, ReplyAs } from provider-base
+
+/// Its name with the router, in `provider::anthropic::..` and in the router's configuration.
+const PROVIDER = "anthropic"
+fn own(): Access = { url: "https://api.anthropic.com/v1/messages", key: env("ANTHROPIC_API_KEY").or("").trim(), max_tokens: 8192, key_in: "x-api-key" }
+
+provider-base::on_ready ~> join_router
+/// Internal: registers this provider with the router, again each time that starts.
+export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provider: Declaration {
+  id: PROVIDER,
+  display_name: "Anthropic",
+  credential_env_var: "ANTHROPIC_API_KEY",
+  defaults: { api_url: own().url, max_tokens: 8192 },
+  // The kinds in this order, and the newest of a kind.
+  default_models: ["claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6", "claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-haiku-4-5"],
+  default_thinking_level: Minimal,
+  worker_id: "provider-anthropic",
+  icon_svg: embed("icon.svg"),
+} })
+
+/// Stream an Anthropic chat completion: resolve credentials, call the upstream Messages API (a response_format schema as structured outputs), and relay AssistantMessageEvent frames to writer_ref.
+export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: true, chat_inputs: [{ route: "messages", kind: "text", transport: "inline" }, { route: "messages", kind: "image", transport: "inline" }] } {
+  refused_format(request.response_format) ?> { Some(why) => throw Unasked { why }, None => {} }
+  const model_meta = if request.model_meta != None { request.model_meta } else { known({ provider: PROVIDER, model: request.model }) }
+  const thinks = thinking_for(wanted(request.thinking_level, request.provider_options.or(null)), model_meta) ?> {
+    Ok(t) => t
+    Err(e) => { return refuse({ provider: PROVIDER, request, kind: Permanent, why: e.message }) }
+  }
+  const binding = if thinks.config.map(t => t.type == "adaptive").or(false) { on_mismatch() } else { None }
+  const thinking = thinks.config.map(t => Thinking { ..t, block_binding: binding.map(m => Binding { prefix_mismatch_behavior: m }) })
+  return chat({
+    provider: PROVIDER,
+    request: { ..request, model_meta },
+    own: own(),
+    warnings: thinks.warnings,
+    more: { thinking, output_config: output_config(thinks.effort, request.response_format) },
+    dialect: Dialect {
+      speaks: Messages,
+      name: "Anthropic",
+      // A beta is named exactly when the body has what needs it: one without the other is refused.
+      claude: ClaudeWays { keeps: keeping(), eager: true, betas: if binding == None { [] } else { ["thinking-binding-controls-2026-08-01"] }, fast_beta: fast_beta(request.model) },
+      watched_by: if env("PROVIDER_ANTHROPIC_CAPTURE_DIR").or("") == "" { None } else { Some("provider::anthropic::keep_request") },
+    },
+  })
+}
+enum Refusal {
+  Unasked "provider/invalid_request" { why: String } says "${why}"
+}
+fn output_config(effort: String?, as: ReplyAs?): { effort: String?, format: Format? }? {
+  const format = as.then(format_of)
+  return if effort == None && format == None { None } else { Some({ effort, format }) }
+}
+/// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
+export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })
+
+/// An hour costs twice the price of the input once, and a conversation that starts within it reads at a tenth or less. For the
+/// conversation itself it is five minutes, unless somebody asks for an hour: that pays for an agent that waits for others
+/// between its turns, and not for a chat.
+fn keeping(): Keeping? = if ["0", "false", "FALSE", "False"].contains(env("PROVIDER_ANTHROPIC_CACHE").or("")) { None } else {
+  Some({ shared: if env("PROVIDER_ANTHROPIC_CACHE_TTL") == Some("5m") { None } else { Some("1h") }, own: env("PROVIDER_ANTHROPIC_CACHE_MESSAGES_TTL").filter(t => t == "1h") })
+}
+
+/// Count prompt tokens for {model, system_prompt?, tools?, messages, response_format?} via the upstream count_tokens metering endpoint; never runs the model and costs nothing.
+export fn count_tokens(
+  /// Model id the prompt targets (required by the upstream endpoint).
+  model: String,
+  /// System prompt counted as the wire `system` field when present.
+  system_prompt: String?,
+  /// Function invocation schemas; mapped to the wire `tools` array.
+  tools: Callable[]?,
+  /// Wire agent messages, the same shape `provider::anthropic::stream` accepts. Must be non-empty.
+  messages: Message[],
+  /// The turn's response format: a schema is counted as the `output_config.format` the send carries (structured outputs add a system prompt the turn bills).
+  response_format: ReplyAs?,
+  ..
+): {
+  model: String,
+  /// Prompt tokens the upstream endpoint counted for the assembled request.
+  tokens: Int,
+  /// Always `provider`: the count came from the upstream metering API.
+  estimator: String,
+} metadata { internal: true } {
+  refused_format(response_format) ?> { Some(why) => throw Unasked { why }, None => {} }
+  return count_messages({ provider: PROVIDER, model, messages, system_prompt, tools: tools.or([]), own: own(), dialect: Dialect { claude: ClaudeWays { eager: true } }, more: { output_config: output_config(None, response_format) } })
+}
