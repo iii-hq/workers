@@ -1,8 +1,4 @@
 const AGENT = "grok"
-const ASKS = "grok::run "
-const NO_TEXT = "grok::run message content has no text blocks"
-const KEEPS_EMPTY_TEXT = true
-const KEEPS_FIRST_ERRORS = false
 
 /// Defaults for Grok CLI chats.
 config "Grok" metadata { ui_form: "grok" } {
@@ -22,5 +18,3 @@ type Defaults = {
   always_approve: Bool?,
   ..
 }
-
-fn stop() { stop_all() }

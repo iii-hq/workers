@@ -1,7 +1,9 @@
+import { Message } from agent-base
+import { Said } from programs
+
 /// The iii runtime context, for the `iii` CLI that the agent reaches through its shell.
 const CONTEXT = embed("context.md").trim_end()
 
-type Message = { role: String, content: Json, .. }
 type Milliseconds = Int where it > 0
 /// The arguments of `run` and `start`.
 type RunRequest = {
@@ -33,14 +35,11 @@ type SessionRecord = { session_id: String, opencode_session_id: String??, cwd: S
 
 /// What is no record of a session counts as none.
 fn load_session(session: String): SessionRecord? throws RunTrouble {
-  const v = load_record(session) ?> { Ok(v) => v.or(null), Err(e) => throw RunFailed { why: e.message } }
+  const v = agent-base::load({ agent: AGENT, session }) ?> { Ok(v) => v, Err(e) => throw RunFailed { why: e.message } }
   if v.get("session_id") == None { return None }
-  return v.read<SessionRecord>() ?> {
-    Some(r) => Some(r)
-    None => throw RunFailed { why: "corrupt session record for ${session}: ${v.misread<SessionRecord>().or("")}" }
-  }
+  return v.read<SessionRecord>() ?> { Some(r) => Some(r), None => throw RunFailed { why: "corrupt session record for ${session}: ${v.misread<SessionRecord>().or("")}" } }
 }
-fn keep(r: SessionRecord) throws RunTrouble { save_record(r.session_id, r) ?> { Ok(_) => {}, Err(e) => throw RunFailed { why: e.message } } }
+fn keep(r: SessionRecord) throws RunTrouble { agent-base::save({ agent: AGENT, session: r.session_id, record: r }) ?> { Ok(_) => {}, Err(e) => throw RunFailed { why: e.message } } }
 
 /// Run one OpenCode coding-agent turn and wait for the result. Accepts `prompt` or a `messages` array; delivers raw events on opencode::on-raw-event and AgentEvent frames on opencode::on-agent-event (observe with args { session_id }), and returns {session_id, result, usage, total_cost_usd}.
 export fn run(
@@ -64,7 +63,7 @@ export fn run(
 ): RunAnswer throws RunTrouble = turn_in(session_id.or_else(() => uuid()), RunRequest { session_id, prompt, messages, model, cwd, agent, iii_context })
 
 fn turn_in(session: String, r: RunRequest): RunAnswer throws RunTrouble {
-  const prompt = prompt_of(r.prompt, r.messages) ?> { Ok(p) => p, Err(e) => throw RunFailed { why: e.message } }
+  const prompt = agent-base::prompt({ asks: "opencode::run", prompt: r.prompt, messages: r.messages }) ?> { Ok(p) => p, Err(e) => throw RunFailed { why: e.message } }
   const run = reserve(session) ?> { Some(run) => run, None => { return { session_id: session, busy: true, reason: BUSY } } }
   using place = run then release(session, place)
   return opencode_turn(session, run, prompt, r)
@@ -93,27 +92,18 @@ fn opencode_turn(session: String, run: String, prompt: String, r: RunRequest): R
   // OpenCode has the context in its history after the first turn.
   const whole = if r.iii_context.or(c.iii_context) && resumed == None { "${CONTEXT}\n\n---\n\n${prompt}" } else { prompt }
 
-  using over = run then forget_program(over)
   let t = new_turn(record.model, resumed)
-  const opened = run_program(run, if c.opencode_executable == "" { "opencode" } else { c.opencode_executable }, args_of(r, c.defaults, whole, resumed), record.cwd, "") ?> {
-    Ok(reader) => Some(reader)
+  const opened = programs::open({ name: run, program: if c.opencode_executable == "" { "opencode" } else { c.opencode_executable }, args: args_of(r, c.defaults, whole, resumed), cwd: folder_of(record.cwd), input: "" }) ?> {
+    Ok(said) => Some(said)
     Err(e) => {
-      t.is_error = true
-      t.stop_reason = "error"
-      t.result = "Error: ${e.message}"
+      fail(mut t, "Error: ${e.message}")
       None
     }
   }
   record.status = Working
   record.updated_at_ms = now()
   keep(record)
-  opened ?> {
-    Some(reader) => {
-      let from = reader
-      follow(mut from, session, mut t)
-    }
-    None => {}
-  }
+  opened ?> { Some(said) => follow(said, session, mut t), None => {} }
 
   record.opencode_session_id = Some(t.opencode_session_id)
   record.turns += 1
@@ -131,30 +121,24 @@ fn opencode_turn(session: String, run: String, prompt: String, r: RunRequest): R
 }
 
 /// Tells what OpenCode writes until its end, also when somebody stops it.
-fn follow(mut reader: Reader, session: String, mut t: Turned) {
-  while true {
-    const line = next_line(mut reader) ?> {
-      Line(s) => s
-      NoText => {
-        log.warn("a line of opencode is no text, so it is left out", { session_id: session })
-        continue
+fn follow(said: Stream<Said>, session: String, mut t: Turned) {
+  for s in said {
+    s ?> {
+      Line { text } => {
+        const event = text.json() ?> { Some(e) => e, None => continue }
+        tell_raw(session, event)
+        for f in step(mut t, event) { tell_agent(session, f) }
       }
-      Over => break
+      Ended { well, code, lost, how, errors } if !well => fail(mut t, if errors != "" { errors } else if lost { "opencode exited with ${how}" } else { "opencode exited ${code.map(n => "${n}").or("null")}" })
+      _ => {}
     }
-    const event = line.json() ?> { Some(e) => e, None => continue }
-    tell_raw(session, event)
-    for f in step(mut t, event) { tell_agent(session, f) }
   }
-  const end = ending_of(mut reader)
-  if went_well(end) { return }
+}
+/// What it said stays.
+fn fail(mut t: Turned, why: String) {
   t.is_error = true
   t.stop_reason = "error"
-  if t.result == "" { t.result = ending_said(error_text(reader), end) }
-}
-fn ending_said(errors: String, end: Ending): String {
-  if errors != "" { return errors }
-  if end.lost { return "opencode exited with ${ending_text(end)}" }
-  return "opencode exited ${end.exit_code ?> { Some(n) => "${n}", None => "null" }}"
+  if t.result == "" { t.result = why }
 }
 
 /// Start an OpenCode turn and return immediately; observe opencode::on-agent-event with args { session_id } for progress and turn_end.
@@ -187,7 +171,7 @@ fn behind(session: String, request: RunRequest) {
     Ok(_) => {}
     Err(e) => {
       log.error("opencode::start background run failed", { session_id: session, error: e.message })
-      mark_error(session)
+      agent-base::fail({ agent: AGENT, session }) ?> { Ok(_) => {}, Err(e) => log.error("a failed session can not be marked", { session_id: session, error: e.message }) }
     }
   }
 }
@@ -211,7 +195,7 @@ export fn status(
 
 /// List every OpenCode session this worker has run.
 export fn list_sessions as "sessions::list"(): { sessions: SessionRecord[] } throws RunTrouble {
-  const all = list_records() ?> { Ok(all) => all, Err(e) => throw RunFailed { why: e.message } }
+  const all = agent-base::list({ agent: AGENT }) ?> { Ok(all) => all, Err(e) => throw RunFailed { why: e.message } }
   return { sessions: all.map(v => v.read<SessionRecord>()).compact() }
 }
 
@@ -220,19 +204,16 @@ test "the command line" {
   expect args_of({}, d, "-p", None) == ["run", "--format", "json", "--model", "p/d", "--dir", "/w", "-p"]
   expect args_of({ model: Some(""), agent: Some("build"), cwd: Some("/x") }, d, "hi", Some("ses_1")) == ["run", "--format", "json", "--session", "ses_1", "--agent", "build", "--dir", "/x", "hi"]
 }
-test "a turn without a prompt fails, also when the session is busy" {
-  const _run = reserve("s")
-  expect turn_in("s", {}) throws RunFailed
-  expect turn_in("s", { prompt: Some("x") }) == RunAnswer { session_id: "s", busy: true, reason: BUSY }
-}
+fn these(all: Said[]): Stream<Said> { for s in all { yield s } }
 test "what OpenCode writes becomes the turn" {
-  Live.set("s", "r")
-  test_piece(0, Some("stdout"), "null\nno json\n{\"type\":\"text\",\"sessionID\":\"ses_1\",\"part\":{\"text\":\"hi\"}}\n")
-  test_piece(1, None, "")
-  let reader = test_reader()
+  const lines = ["null", "no json", "{\"type\":\"text\",\"sessionID\":\"ses_1\",\"part\":{\"text\":\"hi\"}}"].map(text => Line { text })
   let t = new_turn("m", None)
-  follow(mut reader, "s", mut t)
+  follow(these(lines.concat([Ended { well: false, code: 3, how: "exit status: 3", lost: false, errors: "" }])), "s", mut t)
   // It ends with 3, which is a failure, and what it said stays.
   expect t.result == "hi" && t.is_error && t.stop_reason == "error" && t.opencode_session_id == Some("ses_1")
-  expect ending_said("", Ending { exit_code: Some(3), signal: None, lost: false }) == "opencode exited 3" && ending_said("no login", Ending { exit_code: None, signal: Some(15), lost: false }) == "no login"
+  let none = new_turn("m", None)
+  follow(these([Ended { well: false, code: 3, how: "exit status: 3", lost: false, errors: "" }]), "s", mut none)
+  let why = new_turn("m", None)
+  follow(these([Ended { well: false, how: "signal: 15 (SIGTERM)", lost: false, errors: "no login" }]), "s", mut why)
+  expect none.result == "opencode exited 3" && why.result == "no login"
 }

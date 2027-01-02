@@ -1,3 +1,38 @@
+// The two feeds of a session.
+
+const MOST_OBSERVERS = 256
+enum NotObserved { TooMany "OBSERVER_LIMIT" { feed: String } says "${feed}: observer limit (256) reached" }
+/// The session whose frames an observer of a feed hears.
+type FeedSession = String where it.char_count() >= 1 && it.char_count() <= 512
+/// By feed: who observes it.
+resource Observers = groups<Bool>() aside
+/// By feed and session: how many frames there were, heard or not.
+resource Frames = groups<Int>() aside
+/// One id for each run of this program: after a restart the frames count from 0 again.
+resource Epoch = memory<String>() aside
+
+fn admit(feed: String, id: String) throws NotObserved {
+  if Observers.get(feed, id) == None && Observers.len(feed) >= MOST_OBSERVERS { throw TooMany { feed } }
+  Observers.set(feed, id, true)
+}
+type Place = { event_id: String, seq: Int, epoch: String }
+/// The place of the next frame of a session in a feed.
+fn next_place(feed: String, session: String): Place {
+  const epoch = Epoch.get("epoch").or_else(() => uuid())
+  const seq = Frames.get(feed, session).or(0)
+  Epoch.set("epoch", epoch)
+  Frames.set(feed, session, seq + 1)
+  return { event_id: "${session}-${epoch}-${"${seq}".pad_start(8, "0")}", seq, epoch }
+}
+fn tell_agent(session: String, event: Json) {
+  const p = next_place("agent", session)
+  on_agent_event(session, p.event_id, p.seq, p.epoch, AGENT, event)
+}
+fn tell_raw(session: String, event: Json) {
+  const p = next_place("raw", session)
+  on_raw_event(session, p.event_id, p.seq, p.epoch, AGENT, event)
+}
+
 /// Translated AgentEvent frames of one OpenCode session. Private: observe it with args { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral: not stored or replayed.
 export event on_agent_event as "on-agent-event"(
   session_id: String,
@@ -16,7 +51,7 @@ export event on_agent_event as "on-agent-event"(
   session_id: FeedSession,
 ) if asked.session_id == session_id
 joins (id, asked) => { admit("opencode::on-agent-event", id) }
-leaves (id, asked) => { let_go("opencode::on-agent-event", id) }
+leaves (id, asked) => { Observers.delete("opencode::on-agent-event", id) }
 
 /// Raw OpenCode JSON events (verbatim `opencode run --format json` lines) of one session. Private: observe it with args { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral: not stored or replayed.
 export event on_raw_event as "on-raw-event"(
@@ -36,4 +71,13 @@ export event on_raw_event as "on-raw-event"(
   session_id: FeedSession,
 ) if asked.session_id == session_id
 joins (id, asked) => { admit("opencode::on-raw-event", id) }
-leaves (id, asked) => { let_go("opencode::on-raw-event", id) }
+leaves (id, asked) => { Observers.delete("opencode::on-raw-event", id) }
+
+test "frames count for each feed and session, and a feed has room for 256" {
+  const a = next_place("agent", "s1")
+  expect a.seq == 0 && a.event_id == "s1-${a.epoch}-00000000" && next_place("agent", "s1").seq == 1
+  expect next_place("raw", "s1").seq == 0 && next_place("agent", "s2").seq == 0
+  for i in 0..MOST_OBSERVERS { admit("f", "o${i}") }
+  expect admit("f", "more") throws TooMany
+  admit("f", "o0")
+}

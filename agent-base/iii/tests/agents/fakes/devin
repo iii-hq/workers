@@ -1,0 +1,13 @@
+#!/bin/sh
+# What `devin --print -- <prompt>` writes, as the end of the prompt asks for.
+for prompt; do :; done
+echo; echo "in $(basename "$PWD") with $#"
+case "$prompt" in
+  *session) printf 'done\r\n{"id":"devin-1","url":"https://app.devin.ai/1"}\n' ;;
+  *cut) printf 'done' ;;
+  *broken) printf 'a\377b\nc\n' ;;
+  *fails) echo "no login" >&2; exit 3 ;;
+  *killed) kill -9 $$ ;;
+  *waits) sleep 30 ;;
+  *) echo done ;;
+esac

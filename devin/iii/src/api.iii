@@ -1,9 +1,7 @@
 // The REST API of Devin. It has two shapes: personal tokens use the flat v1, and service keys the v3 below
 // `organizations/{org_id}`. Whether `org_id` is set says which.
 
-/// Where `base_url` leads, or a proxy of the environment. `DEVIN_HOSTS` makes it fewer.
-resource Machines = tls(env "DEVIN_HOSTS", "*")
-resource PlainMachines = tcp(env "DEVIN_HOSTS", "*")
+import { Header } from http-client
 
 const USER_AGENT = "iii-devin-worker/0.2.7"
 enum ApiTrouble { NoAnswer_ "DEVIN_API" { why: String } says "${why}" }
@@ -20,18 +18,18 @@ fn devin(method: String, path: String, query: Json, body: Json?): Json throws Ap
   if !verb.matches("^[A-Z0-9!#$%&'*+.^_`|~-]+$") { throw NoAnswer_ { why: "invalid HTTP method: ${method}" } }
   const rel = path.replace_match("^/+", "")
   const address = "${c.base_url.replace_match("/+$", "")}/${rel}"
-  const url = url_of(with_query(escaped(address), query)) ?> { Some(u) => u, None => throw NoAnswer_ { why: "devin api request to ${address} failed: it is no http URL" } }
-  const text_ = body.map(b => b.text()).or("")
+  const text = body.map(b => b.text()).or("")
   let headers = [Header { name: "authorization", value: "Bearer ${api_key()}" }, Header { name: "user-agent", value: USER_AGENT }]
   if body != None { headers.push({ name: "content-type", value: "application/json" }) }
-  if body != None && verb == "GET" { headers.push({ name: "content-length", value: "${text_.len()}" }) }
-  const r = Request { method: verb, url, headers, body: text_ }
-  const a = ask(r, int(min(max(c.request_timeout_secs, 1), 1000000000)) * 1000) ?> {
+  // A GET with a body has to say how long that is.
+  if body != None && verb == "GET" { headers.push({ name: "content-length", value: "${text.len()}" }) }
+  const timeout_ms = int(min(max(c.request_timeout_secs, 1), 1000000000)) * 1000
+  const a = http-client::request({ method: verb, url: with_query(escaped(address), query), headers, body: text, timeout_ms }) with { timeout: timeout_ms + 5000 } ?> {
     Ok(a) => a
     Err(e) => throw NoAnswer_ { why: "devin api request to ${address} failed: ${e.message}" }
   }
   const said: Json = if a.body.trim() == "" { null } else { a.body.json() ?> { Some(v) => v, None => { raw: a.body } } }
-  if !is_good(a.head) { throw NoAnswer_ { why: "devin api ${method.upper()} /${rel} -> ${a.head.status}: ${said.text()}" } }
+  if a.status < 200 || a.status > 299 { throw NoAnswer_ { why: "devin api ${method.upper()} /${rel} -> ${a.status}: ${said.canonical()}" } }
   return said
 }
 
@@ -102,7 +100,7 @@ export fn create_session as "session::create"(
   idempotent: Bool?,
   ..
 ): Json {
-  const task = prompt_of(prompt, messages) ?> { Ok(p) => p, Err(e) => { return { is_error: true, error: "${e.message}" } } }
+  const task = agent-base::prompt({ prompt, messages, no_text: NO_TEXT, empty_lines: true }) ?> { Ok(p) => p, Err(e) => { return { is_error: true, error: e.message } } }
   const body: Json = { prompt: task, title, tags, playbook_id, knowledge_ids, secret_ids, max_acu_limit, devin_mode, repos, attachment_urls, resumable, bypass_approval, snapshot_id, unlisted, idempotent }
   return asked("POST", sessions_path(), null, Some(body))
 }

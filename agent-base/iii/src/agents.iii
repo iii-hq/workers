@@ -1,0 +1,80 @@
+// What the workers that run a coding agent share: the prompt of a turn, and the record of a session.
+
+enum AgentError {
+  NoPrompt "INVALID_PROMPT" { why: String } says "${why}"
+  NoState "STATE_FAILED" { why: String } says "${why}"
+}
+type Message = {
+  role: String,
+  /// Either a plain string or an array of content blocks.
+  content: Json,
+  ..
+}
+
+/// The text of a turn: the prompt, also an empty one; without it, the text of the last message of the user.
+export fn prompt(
+  /// Who asks, such as `grok::run`, for the message of a failure.
+  asks: String = "",
+  prompt: String?,
+  messages: Message[]?,
+  /// Refuses a message without any text, and says this. Without it that is an empty prompt.
+  no_text: String?,
+  /// An empty block is an empty line of the prompt.
+  empty_lines: Bool = false,
+): String execution { unobservable } throws AgentError {
+  prompt ?> { Some(p) => { return p }, None => {} }
+  const last = messages.or([]).filter(m => m.role == "user").last() ?> {
+    Some(m) => m
+    None => throw NoPrompt { why: "${asks} requires `prompt` or a user message in `messages`".trim() }
+  }
+  const text = last.content ?> {
+    Text(s) => { return s }
+    List(blocks) => blocks.map(b => b.text_at("text")).compact().filter(t => empty_lines || t != "").join("\n")
+    _ => throw NoPrompt { why: "unsupported message content: expected a string or an array of content blocks" }
+  }
+  if text == "" { no_text ?> { Some(why) => throw NoPrompt { why }, None => {} } }
+  return text
+}
+
+const WITHIN = 5000
+fn scope(agent: String): String = "${agent}_sessions"
+fn failed(id: String, e: { code: String, message: String }): AgentError = NoState { why: "${id} failed: remote error (${e.code}): ${e.message}" }
+
+/// The record of a session, and null when there is none.
+export fn load(agent: String, session: String): Json execution { unobservable } throws AgentError =
+  state::get({ scope: scope(agent), key: session }) with { timeout: WITHIN } ?> { Ok(v) => v, Err(e) => throw failed("state::get", { code: e.code, message: e.message }) }
+/// Keeps the record of a session in place of the one before.
+export fn save(agent: String, session: String, record: Json) execution { unobservable } throws AgentError {
+  state::set({ scope: scope(agent), key: session, value: record }) with { timeout: WITHIN } ?> { Ok(_) => {}, Err(e) => throw failed("state::set", { code: e.code, message: e.message }) }
+}
+/// The records of all sessions of an agent.
+export fn list(agent: String): Json[] execution { unobservable } throws AgentError =
+  state::list({ scope: scope(agent) }) with { timeout: WITHIN } ?> { Ok(v) => v, Err(e) => throw failed("state::list", { code: e.code, message: e.message }) }
+
+/// For a turn in the background that broke off: what its record says to be `working` is an `error`.
+export fn fail(agent: String, session: String): { failed: Bool } execution { unobservable } throws AgentError {
+  const record = load(agent, session)?
+  if record.get("status") != Some("working") { return { failed: false } }
+  save(agent, session, record.and("status", "error").and("updated_at_ms", now()))?
+  return { failed: true }
+}
+
+test "the prompt" {
+  const first = Message { role: "user", content: [{ type: "text", text: "first" }, "no block", { type: "text", text: "" }] }
+  const reply = Message { role: "assistant", content: "reply" }
+  expect prompt("x::run", Some(""), Some([first])) == ""
+  expect prompt("x::run", None, Some([first, reply, { role: "user", content: "second" }])) == "second"
+  expect prompt("x::run", None, Some([first, reply])) == "first"
+  expect prompt("x::run", None, Some([first, reply]), None, true) == "first\n"
+  const none = Some([Message { role: "user", content: [] }])
+  expect prompt("x::run", None, none) == ""
+  expect prompt("x::run", None, none, Some("no text")) throws NoPrompt
+  expect prompt("x::run", None, Some([reply])) throws NoPrompt
+  expect prompt("x::run", None, Some([{ role: "user", content: { unexpected: "object" } }])) throws NoPrompt
+}
+test "the record of a session" {
+  save("x", "s", { status: "working", turns: 1 })?
+  expect fail("x", "s")?.failed && !fail("x", "s")?.failed && !fail("x", "other")?.failed
+  const r = load("x", "s")?
+  expect r.text_at("status") == Some("error") && r.int_at("turns") == Some(1) && list("x")?.len() == 1 && list("y")?.is_empty()
+}

@@ -1,8 +1,4 @@
 const AGENT = "hermes"
-const ASKS = "hermes::run "
-const NO_TEXT = ""
-const KEEPS_EMPTY_TEXT = false
-const KEEPS_FIRST_ERRORS = false
 
 /// Hermes worker: what a turn uses when it does not say, and where the gateway delivers.
 config "Hermes" {
@@ -31,4 +27,3 @@ fn default_tools(): String = config.defaults.tools.or("terminal,file,code_execut
 fn hermes(): String = if config.hermes_executable == "" { "hermes" } else { config.hermes_executable }
 
 fn start() { open_route() }
-fn stop() { stop_all() }

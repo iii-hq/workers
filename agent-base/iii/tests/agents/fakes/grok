@@ -1,0 +1,19 @@
+#!/bin/sh
+# What `grok --single .. --output-format streaming-json` writes, as the end of the prompt asks for.
+prompt=$2; shift 2
+say() { printf '{"type":"text","data":"%s"}\n' "$1"; }
+printf '{"type":"thought","data":"%s"}\n' "$(echo "$*" | tr '"' "'")"
+say "in $(basename "$PWD")"
+end='{"type":"end","stopReason":"EndTurn","sessionId":"g-1"}'
+case "$prompt" in
+  *crlf) printf 'no json\r\n\r\n%s\r\n' "$end" ;;
+  *cut) printf '%s' "$end" ;;
+  *broken) printf 'a\377b\n'; echo "$end" ;;
+  *fails) echo "no login" >&2; exit 3 ;;
+  *errors) echo '{"type":"error","message":"over the limit"}'; exit 1 ;;
+  *silent) exec sh -c 'echo "bad key" >&2; exit 2' ;;
+  *killed) kill -9 $$ ;;
+  *waits) sleep 30 ;;
+  *many) i=0; while [ $i -lt 300 ]; do say "$i "; i=$((i+1)); done; echo "$end" ;;
+  *) echo "$end" ;;
+esac

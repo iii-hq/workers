@@ -1,0 +1,9 @@
+iii: v1
+name: probe
+language: iii
+edition: 1
+license: Apache-2.0
+description: Runs turns of an agent for a test, and tells what its feeds said.
+scripts:
+  build: iiic build .
+  start: ./build/probe

@@ -1,0 +1,23 @@
+#!/bin/sh
+# What `codex exec --json` writes, as the end of the prompt asks for. The prompt is its input.
+prompt=$(cat)
+item() { printf '{"type":"item.%s","item":%s}\n' "$1" "$2"; }
+say() { item completed "{\"id\":\"i$1\",\"type\":\"agent_message\",\"text\":\"$2\"}"; }
+schema=$(echo "$*" | sed -n 's/.*--output-schema \([^ ]*\).*/\1/p')
+echo '{"type":"thread.started","thread_id":"th-1"}'
+item started '{"id":"c","type":"command_execution","command":"ls","status":"in_progress"}'
+item completed '{"id":"c","type":"command_execution","command":"ls","aggregated_output":"a\nb","exit_code":1,"status":"failed"}'
+item completed "{\"id\":\"r\",\"type\":\"reasoning\",\"text\":\"$(echo "$*" | sed 's/developer_instructions=.*is_the_end//; s/codex-schema-[^ ]*/SCHEMA/' | tr -d '\n' | tr '"\\' "'/" | cut -c1-300)\"}"
+[ -n "$schema" ] && say s "$(tr '"' "'" < "$schema")"
+say 1 "in $(basename "$PWD")"
+end='{"type":"turn.completed","usage":{"input_tokens":3,"cached_input_tokens":1,"output_tokens":2}}'
+case "$prompt" in
+  *crlf) printf 'no json\r\n\r\n%s\r\n' "$end" ;;
+  *broken) printf 'a\377b\n'; echo "$end" ;;
+  *fails) echo "no login" >&2; exit 3 ;;
+  *errors) echo '{"type":"turn.failed","error":{"message":"over the limit"}}'; exit 1 ;;
+  *refuses) echo '{"type":"error","message":""}'; echo "bad key" >&2; exit 2 ;;
+  *killed) kill -9 $$ ;;
+  *waits) sleep 30 ;;
+  *) say 2 "$prompt"; item completed '{"id":"m","type":"mcp_tool_call","server":"s","tool":"t","arguments":{"a":1},"result":{"content":[]},"status":"completed"}'; item completed '{"id":"w","type":"web_search","query":"q"}'; item completed '{"id":"f","type":"file_change","changes":[{"path":"x"}],"status":"completed"}'; echo "$end" ;;
+esac

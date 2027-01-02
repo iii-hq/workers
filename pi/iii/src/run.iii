@@ -1,6 +1,7 @@
 // The turns without a terminal: `pi --mode rpc`, one program for each.
 
-type Message = { role: String, content: Json, .. }
+import { Message } from agent-base
+
 type Milliseconds = Int where it > 0
 type TaskText = String where it != ""
 /// The arguments of `run` and `start`.
@@ -35,14 +36,11 @@ type SessionRecord = { session_id: String, pi_session_id: String??, session_file
 
 /// What is no record of a session counts as none.
 fn load_session(session: String): SessionRecord? throws PiTrouble {
-  const v = load_record(session) ?> { Ok(v) => v.or(null), Err(e) => throw PiFailed { why: e.message } }
+  const v = agent-base::load({ agent: AGENT, session }) ?> { Ok(v) => v, Err(e) => throw PiFailed { why: e.message } }
   if v.get("session_id") == None { return None }
-  return v.read<SessionRecord>() ?> {
-    Some(r) => Some(r)
-    None => throw PiFailed { why: "corrupt session record for ${session}: ${v.misread<SessionRecord>().or("")}" }
-  }
+  return v.read<SessionRecord>() ?> { Some(r) => Some(r), None => throw PiFailed { why: "corrupt session record for ${session}: ${v.misread<SessionRecord>().or("")}" } }
 }
-fn keep(r: SessionRecord) throws PiTrouble { save_record(r.session_id, r) ?> { Ok(_) => {}, Err(e) => throw PiFailed { why: e.message } } }
+fn keep(r: SessionRecord) throws PiTrouble { agent-base::save({ agent: AGENT, session: r.session_id, record: r }) ?> { Ok(_) => {}, Err(e) => throw PiFailed { why: e.message } } }
 
 /// Run one Pi coding-agent turn and wait for the result. Accepts `prompt` or a `messages` array; publishes raw Pi events on pi::on-raw-event and AgentEvent frames on pi::on-agent-event (observe with args { session_id }), and returns {session_id, result, usage, total_cost_usd}.
 export fn run(
@@ -72,7 +70,7 @@ export fn run(
 /// `messages`: all that the turn said, which the answer does not tell.
 type Done_ = { answer: RunAnswer, messages: Json[] }
 fn turn_in(session: String, r: RunRequest): Done_ throws PiTrouble {
-  const prompt = prompt_of(r.prompt, r.messages) ?> { Ok(p) => p, Err(e) => throw PiFailed { why: e.message } }
+  const prompt = agent-base::prompt({ asks: "pi::run", prompt: r.prompt, messages: r.messages }) ?> { Ok(p) => p, Err(e) => throw PiFailed { why: e.message } }
   const run = reserve(session) ?> { Some(run) => run, None => { return { answer: { session_id: session, busy: true, reason: BUSY }, messages: [] } } }
   using place = run then release(session, place)
   const parent = r.parent_session_id.or("")
@@ -117,18 +115,15 @@ fn pi_turn(session: String, run: String, prompt: String, r: RunRequest): Done_ t
   const context = if r.iii_context.or(c.iii_context) && file.or("") == "" { iii_context().text } else { "" }
   const whole = if context == "" { prompt } else { "${context}\n\n---\n\n${prompt}" }
 
-  using over = run then forget_program(over)
   const program = Some(host_now().executable).filter(x => x != "").or("pi")
-  let reader = open_program(run, program, args_of(file, record.model, r.thinking_level.or(c.defaults.thinking_level.or(Medium)), r.tools.or(c.defaults.tools.or([]))), record.cwd, own_env(c.defaults.agent_dir.or(""))) ?> {
-    Ok(o) => o
-    Err(e) => throw PiFailed { why: e.message }
-  }
+  const args = args_of(file, record.model, r.thinking_level.or(c.defaults.thinking_level.or(Medium)), r.tools.or(c.defaults.tools.or([])))
+  const said = programs::open({ name: run, program, args, cwd: folder_of(record.cwd), env: own_env(c.defaults.agent_dir.or("")) }) ?> { Ok(said) => said, Err(e) => throw PiFailed { why: e.message } }
   record.status = Working
   record.updated_at_ms = now()
   keep(record)
   let t = new_turn(record.model, record.usage.then(u => u))
-  const stats = converse(mut reader, session, whole, mut t)
-  close_pi(mut reader)
+  const stats = converse(said, run, session, whole, mut t)
+  close_pi(said, run)
 
   stats ?> {
     Some(s) => {
@@ -218,7 +213,7 @@ fn behind(session: String, r: RunRequest, task: String?) {
     }
     Err(e) => {
       log.error("a pi run in the background failed for ${session}: ${e.message}")
-      mark_error(session)
+      agent-base::fail({ agent: AGENT, session }) ?> { Ok(_) => {}, Err(e) => log.error("a failed session can not be marked", { session_id: session, error: e.message }) }
       if task != None { record_outcome({ ..o, status: "error", error: Some("Error: ${e.message}"), updated_at_ms: now() }) }
     }
   }
@@ -268,7 +263,7 @@ export fn status(
 
 /// List every Pi session this worker has run.
 export fn list_sessions as "sessions::list"(): { sessions: SessionRecord[] } throws PiTrouble {
-  const all = list_records() ?> { Ok(all) => all, Err(e) => throw PiFailed { why: e.message } }
+  const all = agent-base::list({ agent: AGENT }) ?> { Ok(all) => all, Err(e) => throw PiFailed { why: e.message } }
   return { sessions: all.map(v => v.read<SessionRecord>()).compact() }
 }
 
@@ -279,7 +274,9 @@ test "the command line" {
 }
 test "without a prompt, without a place and without a run" {
   const _run = reserve("s")
+  // Without the worker that takes it there is none.
   expect turn_in("s", {}) throws PiFailed
+  with agent-base::prompt = (prompt: String?) => prompt.or("")
   expect turn_in("s", { prompt: Some("x") }).answer == RunAnswer { session_id: "s", busy: true, reason: BUSY }
   expect steer("other", "x") == { session_id: "other", steered: false, reason: "no live run" } && stop_session("s").stopped == false
 }

@@ -1,31 +1,17 @@
 // The Hermes CLI: `-z` for one turn, `send` for a message to a platform, `sessions list`. It has its own login in `~/.hermes`.
 
-/// How a program ended, and all that it wrote.
-type Result = { well: Bool, code: String, out: String, errors: String }
-/// Runs it to its end, however long that takes. `run`: its name here.
-fn finished(run: String, args: String[], cwd: String, more_env: Map<String, String>, input: String): Result throws ProgramTrouble {
-  using over = run then forget_program(over)
-  let r = open_program(run, hermes(), args, cwd, more_env)?
-  const _told = tell_program(run, input, true)
-  const end = ending_of(mut r)
-  const code = end.exit_code ?> {
-    Some(n) => "${n}"
-    None => end.signal.or(null) ?> { Int(n) => "-${n}", Text(s) => s, _ => ending_text(end) }
+/// Runs it to its end, however long that takes, and gives what it wrote, or why it failed. `what`: the command, for a person.
+fn said_by(what: String, name: String, args: String[], cwd: String, env: Map<String, String>, input: String): String throws HermesTrouble {
+  let out: String[] = []
+  const said = programs::open({ name, program: hermes(), args, cwd: folder_of(cwd), env, input }) ?> { Ok(said) => said, Err(e) => throw HermesFailed { why: e.message } }
+  for s in said {
+    s ?> {
+      Line { text } | Broken { text } => { out.push(text) }
+      Ended { well, code, how, errors } if !well => throw HermesFailed { why: "${what} exited ${code.map(n => "${n}").or(how)}: ${if errors != "" { errors } else { out.join("\n").trim() }}" }
+      _ => {}
+    }
   }
-  return { well: went_well(end), code, out: r.lines.concat([r.rest]).map(l => l.lossy()).join("\n").trim(), errors: error_text(r) }
-}
-/// What it wrote, or why it failed. `what`: the command, for a person.
-fn said_by(what: String, run: String, args: String[], cwd: String, more_env: Map<String, String>, input: String): String throws HermesTrouble {
-  const r = finished(run, args, cwd, more_env, input) ?> { Ok(r) => r, Err(e) => throw HermesFailed { why: e.message } }
-  if !r.well { throw HermesFailed { why: "${what} exited ${r.code}: ${if r.errors != "" { r.errors } else { r.out }}" } }
-  return r.out
-}
-/// The same for a command that belongs to no session.
-fn answer_to(what: String, args: String[], input: String): String throws HermesTrouble {
-  const place = "command ${uuid()}"
-  const run = reserve(place).or("")
-  using r = run then release(place, r)
-  return said_by(what, run, args, "", map(), input)?
+  return out.join("\n").trim()
 }
 
 fn turn_args(prompt: String, session: String, tools: String): String[] =

@@ -1,0 +1,14 @@
+#!/bin/sh
+# What `hermes` writes, as the end of the prompt asks for. What a turn cost is in its database.
+case "$1" in
+  send) printf ' sent to %s: %s \n' "$3" "$(cat)"; [ "$3" = nowhere ] && exit 2; exit 0 ;;
+  sessions) printf 'id  title\n1   a\n'; exit 0 ;;
+esac
+prompt=$2; shift 2
+case "$prompt" in
+  *broken) printf 'a\377b\r\nc\n\n' ;;
+  *fails) echo half; echo "no login" >&2; exit 3 ;;
+  *errors) echo "said here"; exit 1 ;;
+  *waits) sleep 1; echo late ;;
+  *) echo; echo "in $(basename "$PWD") with $* and $HERMES_INFERENCE_MODEL"; echo more ;;
+esac

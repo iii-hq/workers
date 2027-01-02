@@ -9,8 +9,9 @@ scripts:
   build: iiic build .
   start: ./build/devin
 dependencies:
-  state: "latest"
+  agent-base: "latest"
+  http-client: "latest"
   configuration: "latest"
-  # shell::program runs the CLI.
-  ide: "latest"
+  # Runs the CLI.
+  programs: "latest"
 # session-manager is intentionally NOT a dependency: a turn is recorded there when it is installed.

@@ -8,11 +8,12 @@ iiic build .
 iiic test .     # its own tests: they start no program and no engine
 ```
 
-`src/agent.iii` is the same as in `codex`, `grok`, `devin`, `opencode` and `pi`.
+The worker `programs` runs the CLI, and `agent-base` holds what every agent does the same way. The side-by-side test in
+`../../agent-base/iii/tests/agents` gives the same turns to both workers and compares answers, records and feeds.
 
 What differs:
 
-- **The worker `ide` runs the Hermes CLI**, through `shell::program::*`. So `hermes` has to be on the `PATH` of that worker, with the
+- **The Hermes CLI runs where the worker `ide` is**, which `programs` starts it through. So `hermes` has to be on the `PATH` of that worker, with the
   login in `~/.hermes` of the same user.
 - **The settings are in the entry `hermes` of the configuration worker**, with the defaults of the shipped `config.yaml`. There is no
   `config.yaml`, no `HERMES_WORKER_CONFIG` and no `engine_url`: `III_URL` says where the engine is.
@@ -23,4 +24,4 @@ What differs:
 What is NOT there yet:
 
 - The Docker image that brings the Hermes CLI along.
-- The whole was never run against a real `hermes` or an engine.
+- It ran against a stand-in for the CLI, and not yet against the real one.

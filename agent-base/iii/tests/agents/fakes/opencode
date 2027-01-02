@@ -1,0 +1,17 @@
+#!/bin/sh
+# What `opencode run --format json` writes, as the end of the prompt asks for.
+for prompt; do :; done
+say() { printf '{"type":"text","sessionID":"ses_1","part":{"text":"%s"}}\n' "$1"; }
+args=$(echo "$*" | sed 's/---.*//' | tr -d '\n' | tr '"\\' "'/" | cut -c1-200)
+echo '{"type":"step_start","sessionID":"ses_1","part":{}}'
+echo '{"type":"tool_use","sessionID":"ses_1","part":{"tool":"mcp__github__list","callID":"c1","state":{"status":"completed","input":{"a":1},"output":"files","metadata":{"exit":2}}}}'
+end='{"type":"step_finish","part":{"tokens":{"input":5,"output":2,"cache":{"read":3}},"cost":0.25}}'
+case "$prompt" in
+  *crlf) say "$args"; printf 'no json\r\n\r\n%s\r\n' "$end" ;;
+  *broken) printf 'a\377b\n'; say x ;;
+  *fails) echo "no login" >&2; exit 3 ;;
+  *errors) say "half"; exit 1 ;;
+  *refuses) exit 4 ;;
+  *waits) say "in $(basename "$PWD")"; exec sleep 30 ;;
+  *) say "$args in $(basename "$PWD")"; echo "$end"; say more; echo "$end" ;;
+esac

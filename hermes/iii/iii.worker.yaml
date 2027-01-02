@@ -11,8 +11,8 @@ scripts:
   start: ./build/hermes
 
 dependencies:
-  state: "latest"
+  agent-base: "latest"
   configuration: "latest"
   http: "latest"
-  # shell::program::* runs the Hermes CLI.
-  ide: "latest"
+  # Runs the CLI.
+  programs: "latest"

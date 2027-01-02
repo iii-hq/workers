@@ -1,8 +1,4 @@
 const AGENT = "pi"
-const ASKS = "pi::run "
-const NO_TEXT = ""
-const KEEPS_EMPTY_TEXT = false
-const KEEPS_FIRST_ERRORS = false
 
 /// Pi coding agent worker: per-turn defaults (model, thinking level, working directory, tool allowlist, agent config dir) and whether to inject the iii runtime context.
 config "Pi" metadata { ui_form: "pi" } {
@@ -51,4 +47,3 @@ fn terminal_args(): String[] = config.terminal.args.or(["-a", "--use-theme", "da
 fn thinking_word(t: Thinking): String = t ?> { Off => "off", Minimal => "minimal", Low => "low", Medium => "medium", High => "high", Xhigh => "xhigh" }
 
 fn start() { prepare_soon() }
-fn stop() { stop_all() }

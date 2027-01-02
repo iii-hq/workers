@@ -1,8 +1,4 @@
 const AGENT = "opencode"
-const ASKS = "opencode::run "
-const NO_TEXT = ""
-const KEEPS_EMPTY_TEXT = false
-const KEEPS_FIRST_ERRORS = false
 
 /// OpenCode worker: per-turn defaults (model, working directory, agent), the opencode CLI path, and whether to inject the iii runtime context.
 config "OpenCode" metadata { ui_form: "opencode" } {
@@ -25,5 +21,3 @@ type Defaults = {
   /// Named OpenCode agent to run the turn as
   agent: String?,
 }
-
-fn stop() { stop_all() }

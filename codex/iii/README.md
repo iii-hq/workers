@@ -9,13 +9,13 @@ iiic build .
 iiic test .     # its own tests: they start no program and no engine
 ```
 
-`src/agent.iii` and `src/json.iii` are the same in `codex`, `grok`, `devin`, `opencode` and `pi`.
+The worker `programs` runs the CLI, and `agent-base` holds what every agent does the same way. The side-by-side test in
+`../../agent-base/iii/tests/agents` gives the same turns to both workers and compares answers, records and feeds.
 
 What differs:
 
-- **The worker `ide` runs the CLI**, through `shell::program::*`. So `codex` has to be on the `PATH` of that worker, it sees the
+- **The CLI runs where the worker `ide` is**, which `programs` starts it through. So `codex` has to be on the `PATH` of that worker, it sees the
   environment of that worker, and `OPENAI_API_KEY` belongs there, or a `codex login` of the same user.
-- The CLI has a function for its output while it runs, `codex::output::<id>`, marked as internal.
 - `codex::stop` ends the program at once, and does not wait for its next line.
 - When the worker that runs the CLI goes away, the turn ends with an error after half a minute of silence.
 - The record of a turn is saved before its session is free for the next one.
@@ -26,4 +26,4 @@ What differs:
 What is NOT there yet:
 
 - `--manifest`.
-- The whole was never run against a real `codex`: `shell::program::*` was not there when it was written.
+- It ran against a stand-in for the CLI, and not yet against the real one.

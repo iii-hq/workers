@@ -89,10 +89,10 @@ fn text_content(s: String): Json = if s == "" { [] } else { [{ type: "text", tex
 fn title_of(prompt: String): String {
   const line = prompt.trim().split_match(r"\s+").join(" ")
   if line == "" { return "devin run" }
-  return if line.char_count() > 60 { "${first_chars(line, 59)}…" } else { line }
+  return if line.char_count() > 60 { "${line.chars().take(59).join("")}…" } else { line }
 }
 /// The last line that says something.
-fn short_reason(s: String): String = first_chars(s.split("\n").map(l => l.trim()).filter(l => l != "").last().or("devin CLI run failed"), LONGEST_REASON)
+fn short_reason(s: String): String = s.split("\n").map(l => l.trim()).filter(l => l != "").last().or("devin CLI run failed").chars().take(LONGEST_REASON).join("")
 fn last_status(stop_reason: String, is_error: Bool, s: String): { status: String, reason: String? } {
   if is_error { return { status: "error", reason: Some(short_reason(s)) } }
   return { status: "done", reason: if stop_reason == "aborted" { Some("stopped") } else { None } }

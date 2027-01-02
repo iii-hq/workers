@@ -1,0 +1,12 @@
+iii: v1
+name: agent-base
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [coding-agent, session]
+description: What the workers that run a coding agent share. Takes the prompt of a turn from what the caller gave, and keeps the record of each session.
+scripts:
+  build: iiic build .
+  start: ./build/agent-base
+dependencies:
+  state: "latest"

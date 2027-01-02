@@ -1,3 +1,5 @@
+import { Said } from programs
+
 // A turn with `pi --mode rpc`: commands go in as lines of JSON, and answers and events come out as such.
 
 /// Between two looks whether pi is done.
@@ -11,19 +13,29 @@ type Stats = { tokens: Json?, cost: Float?, sessionId: String?, sessionFile: Str
 /// in its memory. So it is asked, and has to be idle twice in a row.
 type Progress = { accepted: Bool, settling: Bool, idle: Int }
 
-/// What somebody wants to know of a live run, by the id of the command. Null until pi has answered.
-resource Answers = memory<Json>() aside
+/// The commands of others whose answer somebody waits for, by their id.
+resource Waiting = memory<Bool>() aside
+fn answer_to(id: String): Mailbox<Json> = mailbox("answer ${id}")
 
-fn command_line(c: Json): String = "${c.text()}\n"
-fn look(run: String) { const _told = tell_program(run, command_line({ id: "state", type: "get_state" }), false) }
+/// False when pi does not take it.
+fn tell(run: String, command: Json): Bool = programs::write({ name: run, text: "${command.text()}\n" }) ?> { Ok(w) => w.taken, Err(_) => false }
+fn look(run: String) { const _told = tell(run, { id: "state", type: "get_state" }) }
 
 /// Gives pi the prompt and follows it to its end. None when the turn failed, and then `t` says why.
-fn converse(mut reader: Reader, session: String, prompt: String, mut t: Turned): Stats? throws PiTrouble {
-  const run = reader.run
+fn converse(said: Stream<Said>, run: String, session: String, prompt: String, mut t: Turned): Stats? throws PiTrouble {
   let p = Progress { accepted: false, settling: false, idle: 0 }
-  const _told = tell_program(run, command_line({ id: "prompt", type: "prompt", message: prompt }), false)
+  const _told = tell(run, { id: "prompt", type: "prompt", message: prompt })
+  let why = "pi ended before its turn was over"
   while true {
-    const line = next_line(mut reader) ?> { Line(s) => s, NoText => continue, Over => break }
+    const line = said.next() ?> {
+      Ok(Some(Line { text })) => text
+      Ok(Some(Ended { how, errors })) => {
+        why = "${why} (${how})${if errors == "" { "" } else { ": ${errors}" }}"
+        break
+      }
+      Ok(Some(_)) => continue
+      _ => break
+    }
     const e = line.json() ?> { Some(e) => e, None => continue }
     words(e, "type") ?> {
       "response" => {
@@ -37,14 +49,14 @@ fn converse(mut reader: Reader, session: String, prompt: String, mut t: Turned):
           "state" => {
             p.idle = if good && is_idle(e.get("data").or(null)) { p.idle + 1 } else { 0 }
             if p.idle >= 2 {
-              const _asked = tell_program(run, command_line({ id: "stats", type: "get_session_stats" }), false)
+              const _asked = tell(run, { id: "stats", type: "get_session_stats" })
             } else if p.idle == 1 || p.settling {
               sleep(LOOK_AGAIN)
               look(run)
             }
           }
           "stats" => { return if good { e.get("data").then(d => d.read<Stats>()) } else { failed(mut t, words(e, "error")) } }
-          other => { if Answers.get(other) != None { Answers.set(other, e) } }
+          other => { if Waiting.get(other) != None { answer_to(other).put(e) } }
         }
       }
       "extension_ui_request" => decline(run, e)
@@ -56,7 +68,6 @@ fn converse(mut reader: Reader, session: String, prompt: String, mut t: Turned):
       }
     }
   }
-  const why = "pi ended before its turn was over (${ending_text(ending_of(mut reader))})${Some(error_text(reader)).filter(s => s != "").map(s => ": ${s}").or("")}"
   if !p.accepted { throw PiFailed { why } }
   return failed(mut t, why)
 }
@@ -81,33 +92,29 @@ fn settle(mut p: Progress, kind: String, e: Json): Bool {
 /// Nobody is there to answer a question, and without an answer pi would wait for ever.
 fn decline(run: String, e: Json) {
   if ["select", "confirm", "input", "editor"].contains(words(e, "method")) {
-    const _told = tell_program(run, command_line({ type: "extension_ui_response", id: words(e, "id"), cancelled: true }), false)
+    const _told = tell(run, { type: "extension_ui_response", id: words(e, "id"), cancelled: true })
   }
 }
-/// pi ends when its input does.
-fn close_pi(mut reader: Reader) {
-  const _told = tell_program(reader.run, "", true)
+/// pi ends when its input does. One that does not is ended when nobody reads `said` any more.
+fn close_pi(said: Stream<Said>, run: String) {
+  programs::write({ name: run, last: true }) ?> { Ok(_) => {}, Err(_) => {} }
   const until = uptime() + CLOSES_WITHIN
-  while reader.ending == None && uptime() < until { hear(mut reader) }
-  if reader.ending == None { Programs.get(reader.run) ?> { Some(p) => end_program(p), None => {} } }
+  while uptime() < until {
+    said.next(within: until - uptime()) ?> { Ok(Some(Ended { how })) | Err(StreamBroke { why: how }) => break, Ok(None) => break, _ => {} }
+  }
 }
 
 enum Asked { Answered { answer: Json }, NotLive, Silent }
 /// A command for a run that goes on. The one who follows the run finds the answer among its events.
 fn ask_live(session: String, command: Json): Asked {
-  const run = Live.get(session) ?> { Some(r) => r, None => { return NotLive } }
-  if Programs.get(run) == None { return NotLive }
+  const run = run_of(session) ?> { Some(r) => r, None => { return NotLive } }
   const id = uuid()
-  using place = id then Answers.delete(place)
-  Answers.set(id, null)
-  const named: Json = { id }
-  if !tell_program(run, command_line(named.over(command)), false) { return NotLive }
+  using place = id then Waiting.delete(place)
+  Waiting.set(id, true)
+  if !tell(run, command.and("id", id)) { return NotLive }
   const until = uptime() + ANSWERS_WITHIN
   while uptime() < until {
-    const a = Answers.get(id).or(null)
-    if a != null { return Answered { answer: a } }
-    if Programs.get(run) == None { return NotLive }
-    sleep(LOOK)
+    answer_to(id).take(LOOK_AGAIN) ?> { Some(answer) => { return Answered { answer } }, None => { if run_of(session) != Some(run) { return NotLive } } }
   }
   return Silent
 }
@@ -118,25 +125,27 @@ fn queue_live(session: String, command: Json): Bool throws PiTrouble = ask_live(
   Silent => throw PiFailed { why: "pi did not answer" }
 }
 
+fn lines(all: String[]): Stream<Said> {
+  for text in all { yield Line { text } }
+  yield Ended { well: false, code: 1, how: "exit status: 1", lost: false, errors: "no login" }
+}
 test "a prompt is over when pi is idle twice" {
-  Live.set("s", "r")
-  test_piece(0, Some("stdout"), "{\"type\":\"response\",\"id\":\"prompt\",\"success\":true}\n{\"type\":\"response\",\"id\":\"state\",\"success\":true,\"data\":{\"isStreaming\":true}}\n{\"type\":\"agent_start\"}\n")
-  test_piece(1, Some("stdout"), "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"model\":\"m\",\"content\":\"hi\"}}\n{\"type\":\"agent_end\",\"willRetry\":false}\n")
-  const idle = "{\"type\":\"response\",\"id\":\"state\",\"success\":true,\"data\":{\"isStreaming\":false}}\n"
-  test_piece(2, Some("stdout"), "${idle}${idle}{\"type\":\"response\",\"id\":\"stats\",\"success\":true,\"data\":{\"sessionId\":\"p\",\"cost\":0.5,\"tokens\":{\"input\":3}}}\n")
-  let reader = test_reader()
+  with programs::write = (name) => { taken: true }
+  const idle = "{\"type\":\"response\",\"id\":\"state\",\"success\":true,\"data\":{\"isStreaming\":false}}"
+  const said = lines([
+    "{\"type\":\"response\",\"id\":\"prompt\",\"success\":true}", "{\"type\":\"response\",\"id\":\"state\",\"success\":true,\"data\":{\"isStreaming\":true}}", "{\"type\":\"agent_start\"}",
+    "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"model\":\"m\",\"content\":\"hi\"}}", "{\"type\":\"agent_end\",\"willRetry\":false}", idle, idle,
+    "{\"type\":\"response\",\"id\":\"stats\",\"success\":true,\"data\":{\"sessionId\":\"p\",\"cost\":0.5,\"tokens\":{\"input\":3}}}",
+  ])
   let t = new_turn("", None)
-  const stats = converse(mut reader, "s", "hello", mut t).or({})
+  const stats = converse(said, "r", "s", "hello", mut t).or({})
   expect stats.sessionId == Some("p") && stats.cost == Some(0.5) && t.result == "hi" && !t.is_error
 }
 test "a prompt that pi refuses, and a pi that does not start" {
-  Live.set("s", "r")
-  test_piece(0, Some("stdout"), "{\"type\":\"response\",\"id\":\"prompt\",\"success\":false,\"error\":\"No API key\"}\n")
-  let reader = test_reader()
+  with programs::write = (name) => { taken: true }
   let t = new_turn("", None)
-  expect converse(mut reader, "s", "hello", mut t) == None && t.result == "Error: No API key" && t.stop_reason == "error"
-  test_piece(1, None, "")
-  expect converse(mut reader, "s", "hello", mut t) throws PiFailed
+  expect converse(lines(["{\"type\":\"response\",\"id\":\"prompt\",\"success\":false,\"error\":\"No API key\"}"]), "r", "s", "hello", mut t) == None && t.result == "Error: No API key" && t.stop_reason == "error"
+  expect converse(lines([]), "r", "s", "hello", mut t) throws PiFailed
 }
 test "what can be the last event" {
   let p = Progress { accepted: true, settling: false, idle: 1 }

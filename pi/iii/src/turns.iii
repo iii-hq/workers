@@ -1,0 +1,39 @@
+// One turn at a time in a session.
+
+const BUSY = "a run is already active for this session"
+/// `run`: also the name of its program.
+type Turn = { run: String, stopped: Bool }
+resource Turns = memory<Turn>() aside
+fn place_of(session: String): String = "session ${session}"
+
+fn run_of(session: String): String? = Turns.get(place_of(session)).map(t => t.run)
+fn is_live(session: String): Bool = run_of(session) != None
+fn is_stopped(session: String): Bool = Turns.get(place_of(session)).map(t => t.stopped).or(false)
+/// Takes the one place of a session; None when it is taken.
+fn reserve(session: String): String? {
+  if is_live(session) { return None }
+  const run = uuid()
+  Turns.set(place_of(session), { run, stopped: false })
+  return Some(run)
+}
+fn release(session: String, run: String) { if run_of(session) == Some(run) { Turns.delete(place_of(session)) } }
+/// Ends the program of a turn, and does not wait for that. False when nothing runs there.
+fn stop_run(session: String): Bool {
+  const t = Turns.get(place_of(session)) ?> { Some(t) => t, None => { return false } }
+  Turns.set(place_of(session), { ..t, stopped: true })
+  programs::stop({ name: t.run }) with { wait: false }
+  return true
+}
+/// A folder as `programs` takes it, which runs in another one.
+fn folder_of(cwd: String): String = if cwd.starts_with("/") { cwd } else if cwd == "" { worker_folder() } else { "${worker_folder()}/${cwd}" }
+
+test "one turn at a time, until it is over" {
+  const run = reserve("s")?
+  with programs::stop = (name) => { stopped: name == run }
+  expect reserve("s") == None && is_live("s") && !is_live("") && !stop_run("other")
+  expect !is_stopped("s") && stop_run("s") && is_stopped("s")
+  release("s", "another")
+  expect is_live("s")
+  release("s", run)
+  expect !is_live("s") && reserve("s") != None && !is_stopped("s")
+}

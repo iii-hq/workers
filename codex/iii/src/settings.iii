@@ -1,8 +1,4 @@
 const AGENT = "codex"
-const ASKS = "codex::run "
-const NO_TEXT = ""
-const KEEPS_EMPTY_TEXT = true
-const KEEPS_FIRST_ERRORS = true
 
 /// Defaults for Codex chats.
 config "Codex" metadata { ui_form: "codex" } {
@@ -30,5 +26,3 @@ type Defaults = {
   skip_git_repo_check: Bool?,
   ..
 }
-
-fn stop() { stop_all() }

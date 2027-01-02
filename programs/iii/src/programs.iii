@@ -21,7 +21,7 @@ enum Said by "type" {
     well: Bool,
     code: Int?,
     signal: Json?,
-    /// `exit status: 1`, `signal: 9 (SIGKILL)`, or `unknown` when the worker that ran it is gone.
+    /// `exit status: 1`, `signal: 9 (SIGKILL)`, or `unknown, as ..`.
     how: String,
     /// The worker that ran it is gone, and it too.
     lost: Bool,
@@ -224,8 +224,8 @@ fn whole_text(b: Bytes): String {
   }
   return b.lossy().trim()
 }
-fn how_of(e: Ending): String = e.code ?> {
+fn how_of(e: Ending): String = if e.lost { "unknown, as the worker that ran it is gone" } else { e.code ?> {
   Some(n) => "exit status: ${n}"
   None => e.signal.or(null) ?> { Int(n) => "signal: ${n}${signal_name(n)}", Text(s) => "signal: ${s}", _ => "unknown" }
-}
+} }
 fn signal_name(n: Int): String = n ?> { 1 => " (SIGHUP)", 2 => " (SIGINT)", 6 => " (SIGABRT)", 9 => " (SIGKILL)", 11 => " (SIGSEGV)", 13 => " (SIGPIPE)", 15 => " (SIGTERM)", _ => "" }

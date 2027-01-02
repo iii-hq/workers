@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+"""`sqlite3 -readonly -json <file> <query>`, where the real one is not installed."""
+import json, sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[3]}?mode=ro", uri=True); db.row_factory = sqlite3.Row
+print(json.dumps([dict(r) for r in db.execute(sys.argv[4])]))

@@ -11,7 +11,7 @@ scripts:
   start: ./build/pi
 
 dependencies:
-  state: "latest"
+  agent-base: "latest"
   configuration: "latest"
   # shell::program runs the headless turns. The terminal half: shell::pty runs the CLI, shell::exec installs it and
   # equips the workspace, coder::read-file reads the files back.

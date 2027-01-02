@@ -2,8 +2,9 @@
 
 /// The iii runtime context, for the `iii` CLI that the agent reaches through its shell.
 const CONTEXT = embed("context.md").trim_end()
+import { Message } from agent-base
+
 enum HermesTrouble { HermesFailed "invocation_failed" { why: String } says "${why}" }
-type Message = { role: String, content: Json }
 
 /// A message as it comes, and what has no text or list in it counts as empty.
 fn message_of(m: Json): Message = {
@@ -47,19 +48,19 @@ fn session_of(given: String?): String = given.filter(s => s != "").or_else(() =>
 fn turn_in(session: String, q: RunRequest): RunAnswer throws HermesTrouble {
   const run = reserve(session) ?> { Some(r) => r, None => { return { session_id: session, busy: true, reason: BUSY } } }
   using place = run then release(session, place)
-  const prompt = prompt_of(q.prompt, q.messages.map(all => all.map(m => message_of(m)))) ?> { Ok(p) => p, Err(e) => throw HermesFailed { why: e.message } }
+  const prompt = agent-base::prompt({ asks: "hermes::run", prompt: q.prompt, messages: q.messages.map(all => all.map(m => message_of(m))) }) ?> { Ok(p) => p, Err(e) => throw HermesFailed { why: e.message } }
   const cwd = first_said(q.cwd, config.defaults.cwd)
   const model = first_said(q.model, config.defaults.model)
-  const prior = load_record(session) ?> { Ok(r) => r, Err(e) => throw HermesFailed { why: e.message } }
+  const prior = agent-base::load({ agent: AGENT, session }) ?> { Ok(r) => r, Err(e) => throw HermesFailed { why: e.message } }
   // Hermes has the context in its history after the first turn.
-  const whole = if q.iii_context.or(config.iii_context) && prior == None { "${CONTEXT}\n\n---\n\n${prompt}" } else { prompt }
+  const whole = if q.iii_context.or(config.iii_context) && prior == null { "${CONTEXT}\n\n---\n\n${prompt}" } else { prompt }
 
   let is_error = false
   const result = said_by("hermes -z", run, turn_args(whole, session, q.tools.or(default_tools())), cwd, model_env(model), "") ?> { Ok(s) => s, Err(e) => { is_error = true; e.message } }
   const spent = if is_error { None } else { latest_usage() }
   const costs = spent.map(s => costs_of(s)).or({})
-  const record: Json = { session_id: session, cwd, model, status: if is_error { "error" } else { "done" }, turns: prior.then(p => p.get("turns")).then(t => t.int()).or(0) + 1, updated_at_ms: now() }
-  save_record(session, costs.over(record)) ?> { Ok(_) => {}, Err(e) => throw HermesFailed { why: e.message } }
+  const record: Json = { session_id: session, cwd, model, status: if is_error { "error" } else { "done" }, turns: prior.int_at("turns").or(0) + 1, updated_at_ms: now() }
+  agent-base::save({ agent: AGENT, session, record: costs.over(record) }) ?> { Ok(_) => {}, Err(e) => throw HermesFailed { why: e.message } }
 
   const message: Json = { role: "assistant", content: [{ type: "text", text: result }], provider: "hermes" }
   tell_raw(session, { type: "result", text: result, is_error })
@@ -106,18 +107,18 @@ export fn send(
   ..
 ): { platform: String, sent: Bool, detail: String } throws HermesTrouble misread (_) => HermesFailed { why: "hermes::send requires `platform` and `message`" } {
   if platform == "" { throw HermesFailed { why: "hermes::send requires `platform` and `message`" } }
-  return { platform, sent: true, detail: answer_to("hermes send --to ${platform}", ["send", "--to", platform], message)? }
+  return { platform, sent: true, detail: said_by("hermes send --to ${platform}", uuid(), ["send", "--to", platform], "", map(), message)? }
 }
 
 /// List Hermes sessions this worker has run, plus the raw `hermes sessions list` output.
 export fn sessions_list as "sessions::list"(): { sessions: Json[], hermes_sessions_raw: String } throws HermesTrouble {
-  const sessions = list_records() ?> { Ok(all) => all, Err(e) => throw HermesFailed { why: e.message } }
-  return { sessions, hermes_sessions_raw: answer_to("hermes sessions list", ["sessions", "list"], "")? }
+  const sessions = agent-base::list({ agent: AGENT }) ?> { Ok(all) => all, Err(e) => throw HermesFailed { why: e.message } }
+  return { sessions, hermes_sessions_raw: said_by("hermes sessions list", uuid(), ["sessions", "list"], "", map(), "")? }
 }
 
 /// Check a Hermes session's status: live flag and stored record.
 export fn status(session_id: String = "", ..): { session_id: String, live: Bool, record: Json } throws HermesTrouble =
-  load_record(session_id) ?> { Ok(r) => { session_id, live: is_live(session_id), record: r.or(null) }, Err(e) => throw HermesFailed { why: e.message } }
+  agent-base::load({ agent: AGENT, session: session_id }) ?> { Ok(record) => { session_id, live: is_live(session_id), record }, Err(e) => throw HermesFailed { why: e.message } }
 
 /// Interrupt an interruptible live Hermes run. One-shot turns are not interruptible and return stopped: false.
 export fn stop_turn as "stop"(session_id: String = "", ..): { session_id: String, stopped: Bool, reason: String } =
@@ -137,12 +138,9 @@ fn is_nothing(v: Json): Bool = v == null || v == false || v == "" || v == 0 || v
 /// Said when this worker starts, as the route is a setting.
 fn open_route() { observe("hermes-inbound", "http::on-request", to: inbound, args: { method: "POST", path: config.inbound_api_path }) }
 
-test "the prompt comes from the last message of the user" {
-  const last: Json = { role: "user", content: [{ type: "text", text: "a" }, "no block", { type: "text", text: "b" }] }
-  const all: Json[] = [{ role: "user", content: "old" }, last, { role: "assistant", content: "x" }]
-  expect prompt_of(None, Some(all.map(m => message_of(m))))? == "a\nb"
-  expect prompt_of(None, Some([message_of({ role: "user" })]))? == ""
-  expect prompt_of(None, Some([])) throws NoPrompt
+test "what has no text or list in it counts as empty" {
+  expect message_of({ role: "user", content: [{ type: "text", text: "a" }, "no block"] }) == { role: "user", content: [{ type: "text", text: "a" }] }
+  expect message_of({ role: "user" }) == { role: "user", content: [] } && message_of({ content: "x" }).role == ""
 }
 test "a delivery is answered, whatever is in it" {
   expect inbound(Some({ chat_id: 7 }), None).statusCode == 200 && next_place("raw", "7").seq == 1

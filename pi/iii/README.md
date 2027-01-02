@@ -9,15 +9,16 @@ with either of them.
 iiic test .     # its own tests: they start no program and no engine
 ```
 
-`src/agent.iii` and `src/json.iii` are the same in `codex`, `grok`, `devin`, `opencode` and `pi`.
+The worker `programs` runs the CLI, and `agent-base` holds what every agent does the same way. The side-by-side test in
+`../../agent-base/iii/tests/agents` gives the same turns to both workers and compares answers, records and feeds.
 
 What differs:
 
-- **pi runs as a program of its own**, `pi --mode rpc`, through `shell::program::*` of the worker `ide`. The Node worker has pi's SDK
+- **pi runs as a program of its own**, `pi --mode rpc`, where the worker `ide` is. The Node worker has pi's SDK
   built in. So `pi` has to be on that machine: `terminal.executable`, or the one that the terminal found or installed, or `pi` on
   the `PATH`. Its login and sessions are those of that machine.
 - It is started with `-a`, because the SDK trusts the folder of a turn without asking, too.
-- A model that pi does not know can end the turn with an error. The Node worker takes the default of pi then.
+- A model that pi does not know is asked for all the same, where pi knows its provider. The Node worker takes the default of pi then.
 - `defaults.agent_dir` is given as `PI_CODING_AGENT_DIR`, and so holds the logins, the models and the sessions.
 - No message of pi says that it is done with a prompt. So it is asked after its last event, and has to be idle twice in a row.
 - A question of an extension (`confirm`, `select`) is answered as cancelled.
@@ -28,6 +29,4 @@ What differs:
 
 What is NOT there yet:
 
-- The marks on traces (`iii.session.id`, `iii.tag.kind` ..): see `/home/user/gaps/pi.md`. The console does not group the spans of a
-  turn by them.
-- The whole was never run against a real `pi`: `shell::program::*` was not there when it was written.
+- The marks on traces (`iii.session.id`, `iii.tag.kind` ..), by which the console groups the spans of a turn.

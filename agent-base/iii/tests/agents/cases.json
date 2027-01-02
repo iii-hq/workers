@@ -1,0 +1,85 @@
+{
+  "known": [
+    {"original": "stdout read error: invalid utf-8 sequence of 1 bytes from index 1", "iii": "stdout read error: stream did not contain valid UTF-8"},
+    {"original": "invocation_failed", "iii": "invalid_input"},
+    {"original": "serialization error: invalid type: integer `5`, expected a string", "iii": "`prompt`: a value of the type String is needed, and this is 5"},
+    {"original": "a�b\r\nc", "iii": "a�b\nc"},
+    {"original": "m", "iii": "none", "why": "A model that pi does not know: the original takes pi's own choice and says so only in its log, and pi as a program tries the one that was asked for."}
+  ],
+  "settings": {
+    "devin": {"api_key": "k", "base_url": "SERVICE/v1"},
+    "pi": {"defaults": {"model": "fake/m"}, "iii_context": false, "terminal": {"auto_install": false, "setup_workspace": false}}
+  },
+  "files": {
+    "pi": {".pi/agent/models.json": {"providers": {"fake": {"baseUrl": "SERVICE/v1", "api": "openai-completions", "apiKey": "k", "models": [{"id": "m", "name": "M", "reasoning": false, "input": ["text"], "contextWindow": 100000, "maxTokens": 1000, "cost": {"input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0}}]}}}}
+  },
+  "grok": {
+    "goes on": [{"request": {"prompt": "hi", "model": "m1"}}, {"request": {"messages": [{"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "crlf"}]}]}}],
+    "cut": [{"request": {"prompt": "cut", "iii_context": false}}],
+    "broken": [{"request": {"prompt": "broken"}}],
+    "fails": [{"request": {"prompt": "fails"}}],
+    "errors": [{"request": {"prompt": "errors"}}],
+    "silent": [{"request": {"prompt": "silent"}}],
+    "killed": [{"request": {"prompt": "killed"}}],
+    "stopped": [{"request": {"prompt": "waits"}, "stop_after": 400}],
+    "many": [{"request": {"prompt": "many"}}],
+    "started": [{"request": {"prompt": "hi"}, "do": "start"}, {"request": {"prompt": "fails"}, "do": "start"}],
+    "no prompt": [{"request": {}}, {"request": {"messages": [{"role": "user", "content": []}]}}, {"request": {"prompt": 5}}]
+  },
+  "codex": {
+    "goes on": [{"request": {"prompt": "hi", "model": "m1", "reasoning_effort": "high", "codex_config": {"a": {"b": [1, true]}}, "iii_context": false}}, {"request": {"messages": [{"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "crlf"}]}], "iii_context": false}}],
+    "with a schema": [{"request": {"prompt": "hi", "iii_context": false, "output_schema": {"type": "object"}}}],
+    "broken": [{"request": {"prompt": "broken"}}],
+    "fails": [{"request": {"prompt": "fails"}}],
+    "errors": [{"request": {"prompt": "errors"}}],
+    "refuses": [{"request": {"prompt": "refuses"}}],
+    "killed": [{"request": {"prompt": "killed"}}],
+    "stopped": [{"request": {"prompt": "waits"}, "stop_after": 400}],
+    "started": [{"request": {"prompt": "hi"}, "do": "start"}, {"request": {"prompt": "fails"}, "do": "start"}],
+    "no prompt": [{"request": {}}, {"request": {"messages": [{"role": "user", "content": []}]}}]
+  },
+  "devin": {
+    "goes on": [{"request": {"prompt": "session"}}, {"request": {"messages": [{"role": "user", "content": "cut"}]}}],
+    "no session": [{"request": {"prompt": "hi", "session_recording": false}}],
+    "broken": [{"request": {"prompt": "broken"}}],
+    "fails": [{"request": {"prompt": "fails"}}],
+    "killed": [{"request": {"prompt": "killed"}}],
+    "stopped": [{"request": {"prompt": "waits"}, "stop_after": 400}],
+    "started": [{"request": {"prompt": "hi"}, "do": "start"}, {"request": {"prompt": "fails"}, "do": "start"}],
+    "no prompt": [{"request": {}}, {"request": {"messages": [{"role": "user", "content": []}]}}],
+    "the API": [{"do": "api", "request": {"method": "get", "path": "/a b", "query": {"b": "1&2", "c": null, "d": 3}}}, {"do": "api", "request": {"method": "GET", "path": "x", "body": {"a": 1}}}, {"do": "api", "request": {"method": "post", "path": "x/404", "body": {"a": "é"}}}, {"do": "api", "request": {"method": "DELETE", "path": "text"}}, {"do": "api", "request": {"method": "POST", "path": "empty"}}, {"do": "api", "request": {"method": "A B", "path": "x"}}, {"do": "session::create", "request": {"prompt": "p", "tags": ["t"], "title": "é"}}, {"do": "session::create", "request": {"messages": []}}, {"do": "session::get", "request": {}}, {"do": "session::message", "request": {"message": "m"}}, {"do": "pr-review::status", "request": {"pr_url": "u"}}]
+  },
+  "opencode": {
+    "goes on": [{"request": {"prompt": "hi", "model": "p/m", "agent": "build", "iii_context": false}}, {"request": {"messages": [{"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": ""}, {"type": "text", "text": "crlf"}]}]}}],
+    "elsewhere": [{"request": {"prompt": "hi", "cwd": "/tmp", "iii_context": false}}],
+    "broken": [{"request": {"prompt": "broken"}}],
+    "fails": [{"request": {"prompt": "fails"}}],
+    "errors": [{"request": {"prompt": "errors"}}],
+    "refuses": [{"request": {"prompt": "refuses"}}],
+    "stopped": [{"request": {"prompt": "waits"}, "stop_after": 400}],
+    "started": [{"request": {"prompt": "hi"}, "do": "start"}, {"request": {"prompt": "fails"}, "do": "start"}],
+    "no prompt": [{"request": {}}, {"request": {"messages": [{"role": "user", "content": []}]}}]
+  },
+  "hermes": {
+    "goes on": [{"request": {"prompt": "hi", "model": "a/m", "tools": "web", "iii_context": false}}, {"request": {"messages": [{"role": "user", "content": [{"type": "text", "text": "a"}, 5, {"type": "text", "text": "crlf"}]}]}}],
+    "broken": [{"request": {"prompt": "broken"}}],
+    "fails": [{"request": {"prompt": "fails"}}],
+    "errors": [{"request": {"prompt": "errors"}}],
+    "stopped": [{"request": {"prompt": "waits"}, "stop_after": 300}],
+    "started": [{"request": {"prompt": "hi"}, "do": "start"}, {"request": {"prompt": "fails"}, "do": "start"}],
+    "no prompt": [{"request": {}}, {"request": {"messages": [{"role": "user", "content": []}]}}],
+    "sends": [{"do": "send", "request": {"platform": "slack", "message": "é"}}, {"do": "send", "request": {"platform": "nowhere", "message": "x"}}, {"do": "send", "request": {"platform": "x"}}, {"do": "sessions::list", "request": {}}],
+    "inbound": [{"do": "inbound", "request": {"body": {"session_id": "inbound", "a": 1}}}, {"do": "inbound", "request": {}}]
+  },
+  "pi": {
+    "goes on": [{"request": {"prompt": "hi"}}, {"request": {"messages": [{"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}]}}],
+    "runs a tool": [{"request": {"prompt": "tool"}}],
+    "refused": [{"request": {"prompt": "refused"}}],
+    "stopped": [{"request": {"prompt": "slow"}, "stop_after": 2000}],
+    "steered": [{"request": {"prompt": "slow"}, "meanwhile": {"after": 2000, "do": "steer", "request": {"prompt": "now this"}}}, {"request": {"prompt": "slow"}, "meanwhile": {"after": 2000, "do": "follow_up", "request": {"prompt": "then this"}}}],
+    "nobody there": [{"do": "stop", "request": {}}, {"do": "steer", "request": {"prompt": "x"}}, {"do": "status", "request": {}}],
+    "started": [{"request": {"prompt": "hi"}, "do": "start"}, {"do": "task", "request": {"task": "do it"}}],
+    "no model": [{"request": {"prompt": "hi", "model": "fake/none"}}],
+    "no prompt": [{"request": {}}, {"request": {"messages": [{"role": "user", "content": []}]}}]
+  }
+}

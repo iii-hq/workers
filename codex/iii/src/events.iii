@@ -4,13 +4,13 @@
 enum ThreadEvent by "type" {
   ThreadStarted "thread.started" { thread_id: String, .. }
   TurnCompleted "turn.completed" { usage: CodexUsage, .. }
-  TurnFailed "turn.failed" { error: Said, .. }
+  TurnFailed "turn.failed" { error: Fault, .. }
   ItemStarted "item.started" { item: Json, .. }
   ItemUpdated "item.updated" { item: Json, .. }
   ItemCompleted "item.completed" { item: Json, .. }
   Failed "error" { message: String, .. }
 }
-type Said = { message: String?, .. }
+type Fault = { message: String?, .. }
 type CodexUsage = { input_tokens: Int?, cached_input_tokens: Int?, output_tokens: Int?, reasoning_output_tokens: Int?, .. }
 enum ItemStatus { InProgress "in_progress", Completed "completed", Broken "failed", Declined "declined" }
 enum Item by "type" {
@@ -18,7 +18,7 @@ enum Item by "type" {
   Reasoning "reasoning" { id: String, text: String, .. }
   Command "command_execution" { id: String, command: String?, aggregated_output: String?, exit_code: Int?, status: ItemStatus?, .. }
   FileChange "file_change" { id: String, changes: Json?, status: ItemStatus?, .. }
-  McpToolCall "mcp_tool_call" { id: String, server: String?, tool: String?, arguments: Json?, result: Json?, error: Said?, status: ItemStatus?, .. }
+  McpToolCall "mcp_tool_call" { id: String, server: String?, tool: String?, arguments: Json?, result: Json?, error: Fault?, status: ItemStatus?, .. }
   WebSearch "web_search" { id: String, query: String?, .. }
 }
 

@@ -1,8 +1,5 @@
 const AGENT = "devin"
-const ASKS = ""
 const NO_TEXT = "message content has no text blocks"
-const KEEPS_EMPTY_TEXT = true
-const KEEPS_FIRST_ERRORS = false
 
 /// Devin account and CLI settings.
 config "Devin" metadata { ui_form: "devin" } {
@@ -24,10 +21,8 @@ config "Devin" metadata { ui_form: "devin" } {
   session_recording: Bool = true,
 }
 /// What is stored names the variable, and never holds its secret. The configuration worker puts the value in its place.
-fn from_env(name: String): String = "$" + "{${name}}"
+fn from_env(name: String): String = "$" + "{${name}:}"
 /// A value that nobody put in its place is none.
 fn filled(value: String, name: String): String = if value == from_env(name) { "" } else { value }
 fn api_key(): String = filled(config.api_key, "DEVIN_API_KEY")
 fn org(): String = filled(config.org_id, "DEVIN_ORG_ID")
-
-fn stop() { stop_all() }

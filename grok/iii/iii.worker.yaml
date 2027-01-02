@@ -9,7 +9,7 @@ scripts:
   build: iiic build .
   start: ./build/grok
 dependencies:
-  state: "latest"
+  agent-base: "latest"
   configuration: "latest"
-  # shell::program runs the CLI.
-  ide: "latest"
+  # Runs the CLI.
+  programs: "latest"

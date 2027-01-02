@@ -9,13 +9,13 @@ iiic build .
 iiic test .     # its own tests: they start no program and no engine
 ```
 
-`src/agent.iii` and `src/json.iii` are the same in `codex`, `grok`, `devin`, `opencode` and `pi`.
+The worker `programs` runs the CLI, and `agent-base` holds what every agent does the same way. The side-by-side test in
+`../../agent-base/iii/tests/agents` gives the same turns to both workers and compares answers, records and feeds.
 
 What differs:
 
-- **The worker `ide` runs the CLI**, through `shell::program::*`. So `opencode` has to be on the `PATH` of that worker, and it sees
+- **The CLI runs where the worker `ide` is**, which `programs` starts it through. So `opencode` has to be on the `PATH` of that worker, and it sees
   the environment of that worker.
-- The CLI has a function for its output while it runs, `opencode::output::<id>`, marked as internal.
 - `opencode::stop` also stops a program that is only about to start. The Node worker lets it run, and says that it stopped it.
 - When the worker that runs the CLI goes away, the turn ends with an error after half a minute of silence.
 - The record of a turn is saved before its session is free for the next one.
@@ -27,4 +27,4 @@ What differs:
 
 What is NOT there yet:
 
-- The whole was never run against a real `opencode`: `shell::program::*` was not there when it was written.
+- It ran against a stand-in for the CLI, and not yet against the real one.
