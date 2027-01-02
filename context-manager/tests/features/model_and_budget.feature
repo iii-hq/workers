@@ -56,7 +56,8 @@ Feature: model resolution and the usable token budget
     Given the router knows model "small" with context window 32000 and max output 16000
     And the router's limits are remembered ones
     When I assemble the history with model "small"
-    Then the response field "model_resolved" is "remembered"
+    Then the response field "model_resolved" is "fallback"
+    And the response field "limits_remembered" is true
     And the response field "usable" is 12800
 
   # Prevents: silent fallback — a caller must be able to detect that

@@ -1561,7 +1561,6 @@
         "enum": [
           "inline",
           "router",
-          "remembered",
           "fallback"
         ],
         "type": "string"
@@ -1711,6 +1710,10 @@
           "array",
           "null"
         ]
+      },
+      "limits_remembered": {
+        "description": "Present and `true` when the router has no limits for the model now and the ones it gave before stand in; `model_resolved` is `\"fallback\"` then, since the model may also be gone from the catalog.",
+        "type": "boolean"
       },
       "messages": {
         "description": "Budgeted, ready to send to llm-router.",

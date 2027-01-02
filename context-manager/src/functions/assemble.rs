@@ -252,7 +252,6 @@ pub struct AssembleRequest {
 pub enum ModelResolvedWire {
     Inline,
     Router,
-    Remembered,
     Fallback,
 }
 
@@ -386,6 +385,11 @@ pub struct AssembleResponse {
     /// router-resolved request limit, not the model catalog ceiling.
     pub effective_max_output_tokens: u64,
     pub model_resolved: ModelResolvedWire,
+    /// Present and `true` when the router has no limits for the model now and
+    /// the ones it gave before stand in; `model_resolved` is `"fallback"` then,
+    /// since the model may also be gone from the catalog.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limits_remembered: bool,
     pub applied: Applied,
     pub breakdown: AssembleBreakdown,
 }
@@ -770,9 +774,10 @@ pub async fn handle(deps: &Deps, req: AssembleRequest) -> Result<AssembleRespons
         model_resolved: match resolved.resolved {
             crate::core::budget::ModelResolved::Inline => ModelResolvedWire::Inline,
             crate::core::budget::ModelResolved::Router => ModelResolvedWire::Router,
-            crate::core::budget::ModelResolved::Remembered => ModelResolvedWire::Remembered,
-            crate::core::budget::ModelResolved::Fallback => ModelResolvedWire::Fallback,
+            crate::core::budget::ModelResolved::Remembered
+            | crate::core::budget::ModelResolved::Fallback => ModelResolvedWire::Fallback,
         },
+        limits_remembered: resolved.resolved == crate::core::budget::ModelResolved::Remembered,
         applied,
         breakdown: AssembleBreakdown {
             system_prompt_tokens: prompt_tokens,

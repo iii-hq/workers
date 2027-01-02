@@ -14,8 +14,9 @@
 use crate::config::WorkerConfig;
 use crate::types::{Model, ModelLimits, ThinkingLevel};
 
-/// How the limits in a [`ResolvedModel`] were obtained — echoed to
-/// callers as `model_resolved` so a silent fallback is detectable.
+/// How the limits in a [`ResolvedModel`] were obtained. Callers get it as
+/// `model_resolved`, so that a silent fallback is detectable; `Remembered` is
+/// `"fallback"` there, with `limits_remembered`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelResolved {
     Inline,
@@ -30,8 +31,7 @@ impl ModelResolved {
         match self {
             ModelResolved::Inline => "inline",
             ModelResolved::Router => "router",
-            ModelResolved::Remembered => "remembered",
-            ModelResolved::Fallback => "fallback",
+            ModelResolved::Remembered | ModelResolved::Fallback => "fallback",
         }
     }
 }

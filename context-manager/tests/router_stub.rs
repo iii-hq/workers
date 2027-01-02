@@ -4,7 +4,9 @@
 //! the wire `context::compact` and an inline `context::assemble` compaction
 //! send; and a usage-limit reply comes back as `failure.kind: "usage_limit"`
 //! with the router's `error_details`. Before the stub registers, the engine's
-//! own answer for a missing `router::chat` reads as `unavailable`.
+//! own answer for a missing `router::chat` reads as `unavailable`. And a
+//! router that leaves, or comes back with an empty catalog, costs a
+//! conversation nothing: the limits it gave stay.
 //!
 //! Needs `iii` on PATH; without it the test prints `[skip]` and passes. The
 //! engine runs on a free loopback port with a throwaway `HOME`, so no
@@ -19,7 +21,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use context_manager::adapters::router::RouterSummarizer;
+use context_manager::adapters::cache::CachingModelResolver;
+use context_manager::adapters::router::{RouterModelResolver, RouterSummarizer};
 use context_manager::config::WorkerConfig;
 use context_manager::functions::{assemble, compact};
 use context_manager::ports::{Deps, lease_cell};
@@ -89,6 +92,8 @@ struct Stub {
     mode: Arc<Mutex<Mode>>,
     /// Every request, without its `writer_ref`.
     requests: Arc<Mutex<Vec<Value>>>,
+    /// What `router::models::budget` answers: null for a model the catalog lacks.
+    budget: Arc<Mutex<Value>>,
 }
 
 impl Stub {
@@ -161,7 +166,16 @@ async fn start_stub(url: &str) -> (IIIClient, Stub) {
     let stub = Stub {
         mode: Arc::new(Mutex::new(Mode::Summary)),
         requests: Arc::new(Mutex::new(Vec::new())),
+        budget: Arc::new(Mutex::new(Value::Null)),
     };
+    let budget = stub.budget.clone();
+    iii.register_function(
+        "router::models::budget",
+        RegisterFunction::new_async(move |_input: Value| {
+            let answer = budget.lock().unwrap().clone();
+            async move { Ok::<_, Error>(answer) }
+        }),
+    );
     let handler = stub.clone();
     iii.register_function(
         "router::chat",
@@ -314,8 +328,59 @@ async fn run(url: String) {
     assert_eq!(out["compaction"]["failure"]["kind"], "usage_limit");
     assert_eq!(out["applied"]["compacted"], false);
 
+    limits_outlive_the_router(&url, &iii, deps, stub_client, stub).await;
     iii.shutdown_async().await;
-    stub_client.shutdown_async().await;
+}
+
+/// A conversation far above the guessed 8k window, with a model whose limits
+/// only the router knows. The router leaves, then is back without its catalog.
+async fn limits_outlive_the_router(
+    url: &str,
+    iii: &Arc<IIIClient>,
+    deps: Deps,
+    router: IIIClient,
+    stub: Stub,
+) {
+    let clock = Arc::new(FakeClock::new());
+    let deps = Deps {
+        resolver: Arc::new(CachingModelResolver::new(
+            Arc::new(RouterModelResolver::new(iii.clone())),
+            clock.clone(),
+        )),
+        ..deps
+    };
+    let ask = async || {
+        let request = serde_json::from_value(json!({
+            "messages": prose(8),
+            "model": { "id": "claude-x", "provider": "claude-code" },
+        }))
+        .unwrap();
+        // Past what the resolver keeps an answer for.
+        clock.advance(120_000);
+        serde_json::to_value(assemble::handle(&deps, request).await.unwrap()).unwrap()
+    };
+    *stub.budget.lock().unwrap() = json!({
+        "model": { "id": "claude-x", "provider": "claude-code",
+                   "context_window": 200_000, "max_output_tokens": 10_000 },
+        "effective_max_output_tokens": 10_000,
+    });
+    let known = ask().await;
+    assert_eq!(known["model_resolved"], "router", "{known}");
+    assert!(known.get("limits_remembered").is_none(), "{known}");
+    assert!(known["token_count"].as_u64().unwrap() > 8_192);
+
+    let kept = |out: Value, router: &str| {
+        assert_eq!(out["model_resolved"], "fallback", "{router}: {out}");
+        assert_eq!(out["limits_remembered"], true, "{router}");
+        for field in ["usable", "token_count", "messages"] {
+            assert_eq!(out[field], known[field], "{router}: {field}");
+        }
+    };
+    router.shutdown_async().await;
+    kept(ask().await, "away");
+    let (router, _empty) = start_stub(url).await;
+    kept(ask().await, "back without its catalog");
+    router.shutdown_async().await;
 }
 
 /// One test in this binary: it sets `HOME` before any runtime thread starts.
