@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::mine::{Ask, Engine, Holds, SETTINGS, settings_here};
+use super::mine::{Ask, Engine, Holds, SETTINGS, rows, settings_here};
 use super::mine_file::{
     Item, LARGEST_ITEM, SkillFile, is_hidden, is_plain_path, line_with_secret, open, seal,
 };
@@ -159,8 +159,11 @@ pub async fn everything(ask: &dyn Ask, cfg: &SkillsConfig) -> (Vec<Item>, Vec<St
             .iter()
             .map(|u| format!("{} did not answer.", u.worker)),
     );
-    for name in super::mine::secret_names(ask).await.unwrap_or_default() {
-        items.push(Item::Secret { name });
+    match super::mine::secret_names(ask).await {
+        Ok(names) => items.extend(names.into_iter().map(|name| Item::Secret { name })),
+        Err("not_installed") => {}
+        // No reason to stop a look: nothing is compared with them.
+        Err(_) => missed.push("The names of your secrets can't be read.".into()),
     }
     let (agents, skills) = (
         cfg.resolved_agents_roots(),
@@ -211,19 +214,24 @@ async fn from_memory(ask: &dyn Ask) -> (Vec<Item>, Vec<String>) {
         Err("not_installed") => return Default::default(),
         Err(_) => return (Vec::new(), silent()),
     };
-    let shared = banks["default_bank"].as_str().unwrap_or_default();
-    let all = banks["banks"].as_array().into_iter().flatten();
+    let (Some(shared), Ok(all)) = (banks["default_bank"].as_str(), rows(&banks, "banks")) else {
+        return (Vec::new(), silent());
+    };
     // Asking for one that is not there could make it.
-    if !all.into_iter().any(|bank| bank["name"] == shared) {
+    if !all.iter().any(|bank| bank["name"] == shared) {
         return Default::default();
     }
     let (mut items, mut missed) = (Vec::new(), Vec::new());
-    match ask
+    let rules = ask
         .ask("memory::rule::list", json!({ "bank": shared }))
-        .await
+        .await;
+    match rules
+        .as_ref()
+        .map_err(|e| *e)
+        .and_then(|r| rows(r, "rules"))
     {
         Ok(rules) => {
-            for rule in rules["rules"].as_array().into_iter().flatten() {
+            for rule in rules {
                 let (Some(name), Some(text)) = (rule["name"].as_str(), rule["content"].as_str())
                 else {
                     continue;
@@ -246,10 +254,10 @@ async fn from_memory(ask: &dyn Ask) -> (Vec<Item>, Vec<String>) {
             missed.extend(silent());
             break;
         };
-        let memories = answer["memories"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let Ok(memories) = rows(&answer, "memories") else {
+            missed.extend(silent());
+            break;
+        };
         let texts = memories.iter().filter_map(|memory| memory["text"].as_str());
         items.extend(texts.map(|text| Item::Memory { text: text.into() }));
         if memories.len() < PAGE {

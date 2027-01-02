@@ -265,6 +265,32 @@ async fn a_worker_that_does_not_answer_stops_the_look() {
     assert!(output.left_out[0].contains("needs the worker memory"));
 }
 
+// Prevents: everything shown as new, because an answer wasn't one.
+#[tokio::test]
+async fn an_answer_without_its_list_stops_the_look() {
+    let mut iii = Iii::new();
+    iii.memory(&[("tone", "Short.")], &[]);
+    let file = iii.save(&["instruction:tone"]).await.unwrap().file;
+    for (function, answer) in [
+        ("memory::bank::list", json!({ "default_bank": "main" })),
+        ("memory::rule::list", json!({})),
+        ("memory::list", json!({ "memories": null })),
+    ] {
+        let right = iii.answers.insert(function.into(), Ok(answer));
+        let said = iii.look(&file).await.unwrap_err();
+        assert!(
+            said.starts_with("memory did not answer."),
+            "{function}: {said}"
+        );
+        iii.answers.insert(function.into(), right.unwrap());
+    }
+    // Secrets are only named: that they can't be read stops nothing.
+    iii.says("secrets::list", json!({}));
+    assert!(iii.look(&file).await.is_ok());
+    let saved = iii.save(&["instruction:tone"]).await.unwrap();
+    assert_eq!(saved.left_out, ["The names of your secrets can't be read."]);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_skill_with_a_link_or_no_text_stays_and_is_named() {

@@ -352,18 +352,23 @@ fn unread(worker: &str, reason: &str) -> Vec<Unread> {
     }]
 }
 
+/// The list a worker answered with. An answer without it is none: taken for an
+/// empty one, it would say that the person has nothing there.
+pub(super) fn rows<'a>(answer: &'a Value, name: &str) -> Result<&'a [Value], &'static str> {
+    answer[name].as_array().map(Vec::as_slice).ok_or("failed")
+}
+
 /// The bank every chat reads. What a project's own bank has is the project's.
 async fn from_memory(ask: &dyn Ask) -> Found {
     let banks = match ask.ask("memory::bank::list", json!({})).await {
         Ok(banks) => banks,
         Err(reason) => return (Vec::new(), unread("memory", reason)),
     };
-    let Some(shared) = banks["default_bank"].as_str() else {
+    let (Some(shared), Ok(all)) = (banks["default_bank"].as_str(), rows(&banks, "banks")) else {
         return (Vec::new(), unread("memory", "failed"));
     };
     let mut items = Vec::new();
-    let all = banks["banks"].as_array().into_iter().flatten();
-    let bank = all.into_iter().find(|bank| bank["name"] == shared);
+    let bank = all.iter().find(|bank| bank["name"] == shared);
     let count = bank.and_then(|bank| bank["memories"].as_u64()).unwrap_or(0);
     if count > 0 {
         items.push(MineItem {
@@ -382,7 +387,11 @@ async fn from_memory(ask: &dyn Ask) -> Found {
         Ok(rules) => rules,
         Err(reason) => return (items, unread("memory", reason)),
     };
-    for rule in rules["rules"].as_array().into_iter().flatten() {
+    let rules = match rows(&rules, "rules") {
+        Ok(rules) => rules,
+        Err(reason) => return (items, unread("memory", reason)),
+    };
+    for rule in rules {
         let Some(name) = rule["name"].as_str() else {
             continue;
         };
@@ -422,7 +431,7 @@ pub(super) struct SettingHere {
 /// console finds a worker's settings page.
 async fn entries(ask: &dyn Ask) -> Result<Vec<(&'static [Setting], Value)>, &'static str> {
     let all = ask.ask("configuration::list", json!({})).await?;
-    let all = all["configurations"].as_array().ok_or("failed")?;
+    let all = rows(&all, "configurations")?;
     let mut found = Vec::new();
     for listed in SETTINGS.chunk_by(|a, b| a.entry == b.entry) {
         let worker = listed[0].entry;
@@ -537,7 +546,7 @@ async fn from_secrets(ask: &dyn Ask) -> Found {
 
 pub(super) async fn secret_names(ask: &dyn Ask) -> Result<Vec<String>, &'static str> {
     let answer = ask.ask("secrets::list", json!({})).await?;
-    let secrets = answer["secrets"].as_array().into_iter().flatten();
+    let secrets = rows(&answer, "secrets")?.iter();
     let theirs = secrets.filter(|secret| {
         let in_vault = secret["ref"]
             .as_str()

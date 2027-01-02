@@ -139,6 +139,21 @@ async fn a_worker_that_does_not_answer_is_named() {
     assert_eq!(names(&out, Kind::Skill), ["mine"]);
 }
 
+// Prevents: an answer that isn't one shown as "you have nothing there".
+#[tokio::test]
+async fn an_answer_without_its_list_is_no_empty_one() {
+    let main = json!({ "default_bank": "main", "banks": [{ "name": "main" }] });
+    for (banks, rules) in [
+        (json!({ "default_bank": "main" }), json!({ "rules": [] })),
+        (main, json!({ "rules": null })),
+    ] {
+        let workers = workers(&[("memory::bank::list", banks), ("memory::rule::list", rules)]);
+        assert_eq!(from_memory(&workers).await.1, unread("memory", "failed"));
+    }
+    let workers = workers(&[("secrets::list", json!({ "keys": [] }))]);
+    assert_eq!(from_secrets(&workers).await.1, unread("secrets", "failed"));
+}
+
 #[tokio::test]
 async fn only_listed_settings_of_the_right_kind() {
     let all = ["browser", "memory", "harness"].map(|worker| (worker, Value::Null));
