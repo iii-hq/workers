@@ -156,7 +156,7 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(render()).toContain('No conversations yet')
   })
 
-  it('shows a project chat by name without a kind tag', () => {
+  it('shows the chat title without a kind tag', () => {
     const html = render()
     expect(html).toContain('Webhook retries')
     expect(html).not.toContain('data-kind=')

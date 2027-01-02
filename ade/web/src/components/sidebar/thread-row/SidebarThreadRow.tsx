@@ -18,6 +18,7 @@ import {
 } from 'react'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import type { SidebarRowItemId } from '@/lib/sidebar-row-layout'
+import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 import { RowTitle } from '../RowTitle'
 import { CompactIcon, SidebarRowItems } from './SidebarRowItem'
@@ -96,9 +97,8 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
   }
 
   const title = (
-    <RowTitle
-      title={thread.title}
-      writing={props.titleWriting === true}
+    <span
+      data-row-title=""
       className={cn(
         'text-start text-sm',
         sidebarRowItemFlexClassName(
@@ -110,13 +110,20 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
         shouldRecede || titleWraps ? 'font-normal' : 'font-medium',
         titleWraps ? 'line-clamp-2 break-words whitespace-normal' : 'truncate',
         'group-hover/sidebar-row:text-ink group-focus-visible/sidebar-row:text-ink',
-        isSettled && !isActive && status !== 'input' && status !== 'action'
+        isSettled &&
+          !isActive &&
+          status !== 'input' &&
+          status !== 'action' &&
+          status !== 'approval'
           ? 'text-ink-faint'
           : shouldRecede
             ? 'text-ink/75'
             : 'text-ink',
       )}
-    />
+      dir={textDirection(thread.title)}
+    >
+      <RowTitle title={thread.title} writing={props.titleWriting ?? false} />
+    </span>
   )
   // The status takes the time's place, wherever the layout puts the time.
   const time = topStatus ? (
@@ -215,9 +222,6 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       : unsentDraft
         ? 'bg-warn/4 hover:bg-warn/8'
         : 'hover:bg-surface-hover',
-    shouldRecede &&
-      (status === 'preparing' || status === 'working') &&
-      'opacity-70 transition-opacity focus-within:opacity-100 hover:opacity-100 motion-reduce:transition-none',
     isFileDragOver && 'ring-1 ring-ring ring-inset',
     isFileDragOver && !isActive && 'bg-surface-hover',
     variant === 'slim' && 'flex items-center gap-2.5 px-2.5',

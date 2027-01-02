@@ -26,6 +26,7 @@ export interface SidebarRowProject {
 
 export interface SidebarThreadRowProps {
   thread: SidebarThreadSummary
+  titleWriting?: boolean
   variant: SidebarThreadRowVariant
   layout: SidebarRowLayout
   project: SidebarRowProject | null
@@ -36,7 +37,6 @@ export interface SidebarThreadRowProps {
   environmentLabel?: string | null
   /** The thread's running terminals; nothing without any. */
   terminals?: ReactNode
-  titleWriting?: boolean
   isActive?: boolean
   isPinned?: boolean
   /** Filed away: it steps back until it is pointed at. */
