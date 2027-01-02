@@ -311,6 +311,8 @@
 - **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
   chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
   chat picked before is still being read.
+- **Keep on a question's side chat writes only its own mark.** It wrote the side chat's whole
+  metadata back, so anything another writer stored in that moment was lost.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - **No "1 more" that hides a single chat.** Under a project a fourth chat stood behind a line as tall as

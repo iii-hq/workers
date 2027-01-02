@@ -14,9 +14,11 @@ import {
   sideChatMessages,
   sideChatQuotes,
 } from '@/lib/chat-aside'
+import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { withDecisionSideChatLock } from '@/lib/decision-side-chat-lifetime'
 import { getIiiClient } from '@/lib/iii-client'
+import { patchSessionMeta, setSessionMeta } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
 import type { DecisionChatRequest } from '@/types/injectable-ui'
 import { useDecisionChatBinding } from './host'
@@ -122,11 +124,19 @@ export function DecisionSideChat({
           { session_id: sessionId },
         )
         if (!latest) throw new Error('The side chat is no longer available.')
-        const metadata = { ...latest.meta.metadata, [SIDE_CHAT_KEEP_KEY]: true }
-        await iii.call('session::set-meta', {
-          session_id: sessionId,
-          metadata,
-        })
+        // One key, merged by the server: writing the whole map back would drop
+        // whatever another writer stored since the read.
+        if (getChatCapabilities().patchMeta) {
+          await patchSessionMeta({
+            session_id: sessionId,
+            set: { [SIDE_CHAT_KEEP_KEY]: true },
+          })
+        } else {
+          await setSessionMeta({
+            session_id: sessionId,
+            metadata: { ...latest.meta.metadata, [SIDE_CHAT_KEEP_KEY]: true },
+          })
+        }
         setKept(true)
       })
     } catch (error) {
