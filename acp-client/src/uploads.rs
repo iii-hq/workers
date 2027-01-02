@@ -498,6 +498,17 @@ impl Folder {
         Ok(link_file(saved.path(), folder, &safe_name(name))?)
     }
 
+    /// Writes `text` as a file `name`, for the agent to read; its absolute path.
+    pub(crate) fn text(&mut self, name: &str, text: &str) -> std::io::Result<PathBuf> {
+        let folder = self
+            .ensure()
+            .map_err(|_| std::io::Error::other("no folder"))?;
+        let path = folder.join(safe_name(name));
+        let mut file = std::fs::File::create_new(&path)?;
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
+        Ok(path)
+    }
+
     /// The oldest uploads go past the budget, never this turn's.
     pub fn trim(&self) {
         if let Some((root, folder)) = &self.dir {

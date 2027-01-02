@@ -10,9 +10,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use iii_helpers::observability::opentelemetry::trace::SpanContext;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,6 +29,7 @@ use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
+use crate::left_running::LeftRunning;
 use crate::manager::Manager;
 use crate::options::MOVED;
 use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
@@ -35,6 +38,7 @@ use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
 use crate::rpc::Inbound;
 use crate::subagents::Subagents;
 use crate::task::Task;
+use crate::trace;
 use crate::transcript::{StopReason, Write};
 use crate::turn;
 use crate::uploads;
@@ -53,6 +57,11 @@ pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// harness::handoff::render.
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(15);
+pub const TELL_AGAIN: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(10),
+    Duration::from_secs(60),
+];
 /// What the agent says between turns closes as one message after this long
 /// without a word: a burst of output with no message id of its own.
 pub const QUIET: Duration = Duration::from_secs(2);
@@ -100,6 +109,13 @@ pub struct SessionRow {
     /// which every resume gives again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub note_in_system: bool,
+    /// The mode the agent session started in, before any was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_mode: Option<String>,
+    /// The chat's permission mode set the session's mode, which goes back to
+    /// `start_mode` when that no longer does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mode_by_chat: bool,
     /// The `CODEX_HOME` the agent session was opened under (harness-hub
     /// W8, D468): an agent that keeps its sessions there finds it nowhere else.
     /// Absent: the agent's own (`~/.codex`), as every row before.
@@ -125,6 +141,8 @@ impl SessionRow {
             cwd: String::new(),
             adopted: false,
             note_in_system: false,
+            start_mode: None,
+            mode_by_chat: false,
             home: None,
             ..self
         }
@@ -150,6 +168,9 @@ pub struct RunTimings {
     pub quiet: Duration,
     pub shutdown: Duration,
     pub render_timeout: Duration,
+    /// The waits before each try to go on with a chat after a command it left
+    /// running: the harness can be away for a moment, as for an update.
+    pub tell_again: Vec<Duration>,
 }
 
 impl Default for RunTimings {
@@ -167,6 +188,7 @@ impl Default for RunTimings {
             quiet: QUIET,
             shutdown: SHUTDOWN,
             render_timeout: RENDER_TIMEOUT,
+            tell_again: TELL_AGAIN.to_vec(),
         }
     }
 }
@@ -407,6 +429,7 @@ impl Runs {
             live: Mutex::default(),
             stopping: Mutex::default(),
             turn: Mutex::default(),
+            stops: Arc::default(),
         });
         let replaced = convs.insert(session_id.to_string(), conv.clone());
         Ok((conv, replaced))
@@ -437,6 +460,9 @@ pub(crate) struct Conversation {
     /// Processes a turn found stopping for being idle, left to finish that.
     pub(crate) stopping: Mutex<Vec<Parked>>,
     pub(crate) turn: Mutex<Option<TurnHandle>>,
+    /// How often it was told to stop: what is still under way with no turn
+    /// goes no further once this grew.
+    pub(crate) stops: Arc<AtomicU64>,
 }
 
 /// An agent process with its ACP session open.
@@ -484,6 +510,11 @@ pub(crate) struct Live {
     /// What its running tool calls named, which a permission request may
     /// leave out.
     pub(crate) named: Named,
+    /// Whether this agent needs a turn after a command ends.
+    pub(crate) continues_commands: bool,
+    pub(crate) left_running: LeftRunning,
+    /// The conversation's count of stops.
+    pub(crate) stops: Arc<AtomicU64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -640,6 +671,7 @@ impl Manager {
             let (manager, conv, sender) = (self.clone(), conv.clone(), events.clone());
             let live = Arc::new(tokio::sync::Mutex::new(None));
             let held = live.clone();
+            let caller = trace::caller();
             let task = tokio::spawn(async move {
                 let row = row_rx.await;
                 // The last turn hands its process back as it ends.
@@ -651,7 +683,10 @@ impl Manager {
                     stop_idle(&[old]).await;
                 }
                 let Ok(row) = row else { return };
-                turn::run(manager, conv, entry, req, row, held, (sender, events_rx)).await;
+                let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
+                let message = trace::preview(&req.message);
+                let turn = turn::run(manager, conv, entry, req, row, held, (sender, events_rx));
+                trace::turn_span(caller, &session_id, &turn_id, message, turn).await;
             });
             *slot = Some(TurnHandle {
                 turn_id: turn_id.clone(),
@@ -962,6 +997,9 @@ impl Manager {
             .filter(|c| c.key == key)
             .cloned();
         conv.is_some_and(|conv| {
+            if event.stops() {
+                conv.stops.fetch_add(1, Ordering::SeqCst);
+            }
             lock(&conv.turn).as_ref().is_some_and(|h| {
                 h.phase == Phase::Running && h.turn_id == turn_id && h.events.send(event)
             })
@@ -1047,7 +1085,12 @@ impl Manager {
                 continue;
             };
             let manager = self.clone();
-            tokio::spawn(async move { manager.settle_restarted(row, turn_id).await });
+            tokio::spawn(async move {
+                let (session_id, turn) = (row.session_id.clone(), turn_id.clone());
+                let settled = manager.settle_restarted(row, turn_id);
+                // The call that started the turn went with the last worker.
+                trace::turn_span(SpanContext::NONE, &session_id, &turn, None, settled).await
+            });
         }
     }
 
@@ -1080,6 +1123,7 @@ impl Manager {
                 )
             }
         };
+        trace::ended(report.status);
         let backoff = &self.options.run.report_backoff;
         report::send_until_delivered(host.as_ref(), &report, backoff).await;
         clear_turn(host.as_ref(), session_id, &turn_id).await;
@@ -1142,7 +1186,10 @@ fn spawn_idle_stops(convs: &[Arc<Conversation>], stops: &mut JoinSet<()>) {
     }
 }
 
-async fn load_row(host: &dyn Host, session_id: &str) -> Result<Option<SessionRow>, String> {
+pub(crate) async fn load_row(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<Option<SessionRow>, String> {
     let Some(value) = state_get(host, SESSION_SCOPE, session_id).await? else {
         return Ok(None);
     };

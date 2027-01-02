@@ -6,7 +6,7 @@
 
 mod support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -31,6 +31,7 @@ const TABLE: &[Builtin] = &[Builtin {
     iii_cli_env: &[],
     protocol: 1,
     moves_sessions: false,
+    continues_commands: false,
     account_family: None,
     asks_in: &[],
 }];
@@ -303,6 +304,7 @@ async fn through_npx(agent: &Scripted, run: RunTimings) -> Lab {
 
 const MOVES: &[Builtin] = &[Builtin {
     moves_sessions: true,
+    continues_commands: false,
     ..TABLE[0]
 }];
 
@@ -334,9 +336,72 @@ async fn moved_turn(table: &'static [Builtin]) -> (Vec<Value>, usize, Lab) {
     run_turn(&lab.host, "found", other.path(), "s1", "t2").await;
     let log = agent.log().into_iter();
     let loads: Vec<Value> = log.filter(|f| f["method"] == "session/load").collect();
-    let there = json!(other.path());
+    let there = json!(named(table, other.path()));
     assert!(loads.iter().all(|f| f["params"]["cwd"] == there));
     (loads, opened(&agent) - before, lab)
+}
+
+/// `folder` as an agent of `table` is told it.
+fn named(table: &[Builtin], folder: &Path) -> PathBuf {
+    match cfg!(target_os = "macos") && table[0].moves_sessions {
+        true => folder.canonicalize().unwrap(),
+        false => folder.to_path_buf(),
+    }
+}
+
+/// Prevents: a Codex on macOS whose every command fails, because its sandbox
+/// takes no folder a link leads to, or that stays in the folder a link led to
+/// before.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_folder_is_named_to_codex_by_its_own_path_on_macos_alone() {
+    use std::os::unix::fs::symlink;
+    let hello = json!({"result": {"protocolVersion": 1, "agentCapabilities": {
+        "loadSession": true, "sessionCapabilities": {"additionalDirectories": {}}}}});
+    for table in [MOVES, TABLE] {
+        let place = tempfile::tempdir().unwrap();
+        let at = |name: &str| place.path().join(name);
+        for folder in ["cache", "one", "two"] {
+            std::fs::create_dir(at(folder)).unwrap();
+        }
+        symlink(at("cache"), at("linked-cache")).unwrap();
+        symlink(at("one"), at("link")).unwrap();
+        let mut script = says_ok();
+        script["answers"] = json!({ "initialize": hello });
+        let agent = Scripted::new(script);
+        let lab = Lab::unconfigured(Some(&agent), |dir| ManagerOptions {
+            builtins: table,
+            uploads_cache: Some(at("linked-cache")),
+            ..options(dir, fast_run())
+        });
+        let raw = RawConfig::from_value(&json!({"agents": {}}));
+        lab.manager.apply_config(raw).await;
+        lab.probed().await;
+        let opened = |method: &str| {
+            let log = agent.log().into_iter().filter(|f| f["method"] == method);
+            log.map(|frame| frame["params"].clone()).collect::<Vec<_>>()
+        };
+        let probes = opened("session/new").len();
+        for turn in ["t1", "t2"] {
+            run_turn(&lab.host, "found", &at("link"), "s1", turn).await;
+        }
+        // The second turn goes on in the session of the first.
+        let new = opened("session/new").split_off(probes);
+        assert_eq!((new.len(), opened("session/load").len()), (1, 0));
+        assert_eq!(new[0]["cwd"], json!(named(table, &at("link"))));
+        let uploads = named(table, &at("linked-cache/iii/acp/uploads"));
+        assert_eq!(new[0]["additionalDirectories"], json!([uploads]));
+
+        std::fs::remove_file(at("link")).unwrap();
+        symlink(at("two"), at("link")).unwrap();
+        let now = named(table, &at("link"));
+        run_turn(&lab.host, "found", &at("link"), "s1", "t3").await;
+        let again = opened("session/load");
+        match now == at("link") {
+            true => assert!(again.is_empty(), "{again:?}"),
+            false => assert_eq!(again[0]["cwd"], json!(now)),
+        }
+    }
 }
 
 fn has_no_resume_notice(lab: &Lab) -> bool {

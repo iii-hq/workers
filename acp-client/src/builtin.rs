@@ -27,6 +27,9 @@ pub struct Builtin {
     /// A session resumed in another folder runs there, as seen live: a chat
     /// that moves to another folder keeps its session.
     pub moves_sessions: bool,
+    /// Continue the chat when a command left running ends. Other agents
+    /// may already resume themselves when their commands finish.
+    pub continues_commands: bool,
     /// The account family its turns run on (harness-hub W8): the worker
     /// that holds the family names each account's folder, and the agent
     /// starts with it ([`account_home`]).
@@ -189,6 +192,13 @@ pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {
     row.is_some_and(|r| r.moves_sessions)
 }
 
+/// Whether this built-in needs the worker to continue after its commands.
+pub fn continues_commands(table: &[Builtin], entry: &AgentEntry) -> bool {
+    table
+        .iter()
+        .any(|row| entry.builtin && row.key == entry.key && row.continues_commands)
+}
+
 /// The command line a built-in runs, with its arguments; for an entry of the
 /// person's the command alone, as its arguments may hold a secret.
 pub fn command_line(entry: &AgentEntry) -> String {
@@ -224,6 +234,7 @@ pub const BUILTINS: &[Builtin] = &[
         iii_cli_env: CODEX_III_CLI_ENV,
         protocol: 2,
         moves_sessions: true,
+        continues_commands: true,
         account_family: Some(CODEX_FAMILY),
         // Its sandbox has no network there, so a command outside it is a
         // request; in `agent`, Codex reviews that itself.
@@ -291,6 +302,7 @@ const fn row(
         iii_cli_env: &[],
         protocol: 1,
         moves_sessions: false,
+        continues_commands: false,
         account_family: None,
         asks_in: &[],
     }
@@ -595,6 +607,7 @@ mod tests {
             iii_cli_env: &[],
             protocol: 1,
             moves_sessions: false,
+            continues_commands: false,
             account_family: None,
             asks_in: &[],
         },
@@ -607,6 +620,7 @@ mod tests {
             iii_cli_env: &[],
             protocol: 1,
             moves_sessions: false,
+            continues_commands: false,
             account_family: None,
             asks_in: &[],
         },
@@ -729,6 +743,7 @@ mod tests {
                     iii_cli_env: row.iii_cli_env,
                     protocol: row.protocol,
                     moves_sessions: row.moves_sessions,
+                    continues_commands: row.continues_commands,
                     account_family: row.account_family,
                     asks_in: row.asks_in,
                 }
@@ -847,6 +862,7 @@ mod tests {
                     iii_cli_env: &[],
                     protocol: 1,
                     moves_sessions: false,
+                    continues_commands: false,
                     account_family: None,
                     asks_in: &[],
                 })
@@ -1420,6 +1436,24 @@ mod tests {
         assert!(!own.agents["codex"].builtin);
         assert!(iii_cli_env(BUILTINS, &own.agents["codex"]).is_empty());
         assert!(!moves_sessions(BUILTINS, &own.agents["codex"]));
+    }
+
+    #[test]
+    fn only_builtin_codex_needs_command_continuations() {
+        let continuing: Vec<_> = BUILTINS
+            .iter()
+            .filter(|row| row.continues_commands)
+            .map(|row| row.key)
+            .collect();
+        assert_eq!(continuing, ["codex"]);
+        let mut entry = check_agent("codex", &json!({"command": "codex-acp"})).unwrap();
+        assert!(!continues_commands(BUILTINS, &entry));
+        entry.builtin = true;
+        assert!(continues_commands(BUILTINS, &entry));
+        for key in ["opencode", "antigravity", "muse"] {
+            entry.key = key.to_string();
+            assert!(!continues_commands(BUILTINS, &entry));
+        }
     }
 
     #[test]

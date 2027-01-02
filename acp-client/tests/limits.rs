@@ -28,6 +28,7 @@ const fn codex(protocol: u8) -> Builtin {
         iii_cli_env: &[],
         protocol,
         moves_sessions: false,
+        continues_commands: false,
         account_family: None,
         asks_in: &["workspace-write", "read-only"],
     }

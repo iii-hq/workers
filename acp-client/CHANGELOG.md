@@ -21,9 +21,6 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
     ACP agents, Permission requests: "Allow every request"), or put the chat
     on Full. Without that, a chat nobody watches, such as a delegated one,
     waits at its first permission request until someone answers the card.
-  - This covers the requests an agent sends, not whether it asks. Codex in
-    its default mode, Auto review, lets a second model decide and sends
-    none, so no card shows for it on Manual either.
   - `true`, `"edits"` and `false` mean what they did, and win over the chat's
     mode. A mode picked in the agent's own list still makes that chat ask.
   - The new value `"chat"` is the default written out. An acp-client from
@@ -31,6 +28,18 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   - The options view's `auto_allow_level` can be `"chat"`.
   - An ADE from before this change shows a missing `auto_allow` as "Allow
     every request" in the form, though it no longer does that.
+- **The chat's permission mode sets Codex's own mode.** Codex starts in Auto
+  review, where a second model decides and no card shows. With no
+  `auto_allow` in the entry, a chat on Manual now runs it in Workspace access,
+  where it asks before it writes outside the chat's folder or uses the
+  network, a chat on Auto in Auto review, and a chat on Full in the mode it
+  started in. So a Codex chat nobody watches, such as a delegated one, waits
+  for a card at its first use of the network, `iii call` included. A mode
+  picked in Codex's Mode list, a `mode` in its entry and an `auto_allow` of
+  `true`, `"edits"` or `false` leave its mode alone, and so does an engine
+  without approval-gate. If approval-gate goes away, a chat whose mode it had set
+  counts as Manual. Other agents
+  keep their own mode. The options view has a new `mode_follows`.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
@@ -67,6 +76,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **The agents' descriptions say that a file's name in the sentence is read**
   (`capabilities.attachment_mentions`), so an app can write
   `@attachment(id="…")` where the person put the file.
+- **Codex continues after a command it left running ends.** The built-in Codex
+  keeps its process and command card after the turn. Completion starts a new
+  turn with the command's result and the path of a file containing its output.
+  Commands of one turn that end together make one notice. After Stop the chat
+  does not go on for them, and one that still runs ends. Other agents are as
+  before.
 - **What a client says of a conversation** (`instructions` of a turn) ends the note
   on iii. The description declares `instructions` where the agent gets that note.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a
@@ -318,13 +333,27 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   saved when the original can't be fetched, or is a picture that agents don't
   open, such as a phone's HEIC that the app converted: `IMG_1.HEIC` is then
   `IMG_1.jpg` on the disk.
+- **The harness hears who ended a turn it did not stop.** When the agent ends its turn
+  as cancelled by itself, the report says `stopped_by: "agent"`, so a harness that reads
+  it goes on with the messages that wait. When the person said no to a card in that turn,
+  it says `person`, such a harness holds them, and the chat says that the agent ended the
+  turn after the no.
 - **A warning an agent gives twice in a row shows once.** Codex gives some for each
   session it opens, as a `/review` does.
+- **A turn shows under its chat in the console's Traces.** Turns of an agent
+  this worker runs were missing there. Each one now has a span of its own,
+  `acp turn`, with the chat, the turn, the first characters of the message and
+  how it ended, and the calls the worker makes for the turn hang under it.
+  Those calls now name the chat they are made for (`iii.session.id`), as the
+  calls of the harness's own turns do.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then
   uses the entry's own `env.III_URL` if it has one, else the project's compose
   file or the local default engine.
+- **Codex runs commands in a folder reached through a link on macOS.** Its sandbox
+  refuses every command there when it's told the link's path, so the built-in
+  Codex gets the folder's own.
 - **Text typed for a choice with no free text is no longer dropped.** A choice the agent
   gave no free-text field to (a dropdown, say) showed the card's "Something else" row, and
   what the person typed there never reached the agent. Such a question now takes only its
@@ -337,9 +366,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   card says `free_text: false`, and the row is gone, with a harness worker that knows the
   field.
 - **A turn the agent stops itself no longer says "stopped by user."** An agent that ends its
-  prompt as cancelled with no stop sent to it (omp after a declined or unanswered question)
-  left the chat's "stopped by user." line. The chat now says "The agent stopped the turn
-  itself."; the turn still ends as cancelled.
+  prompt as cancelled with no stop sent to it (omp after an unanswered question) left the
+  chat's "stopped by user." line. The chat now says "The agent stopped the turn itself.",
+  or that it ended the turn after the person's no; the turn still ends as cancelled.
 - **A command's output is shown once.** An agent that sends a tool call's result text and
   the same text again as the next content item (omp, for its shell tool) had the output
   twice in the call's card. A text that only repeats the item before it, give or take the

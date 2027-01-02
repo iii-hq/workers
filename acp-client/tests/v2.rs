@@ -1796,3 +1796,303 @@ async fn a_v2_agent_that_exits_right_after_its_idle_completes_the_turn() {
     let text = Value::Array(s.host.transcript("s1")).to_string();
     assert!(!text.contains("exited"), "{text}");
 }
+
+#[cfg(unix)]
+async fn commands_agent(script: Value, run: RunTimings) -> (Started, Scripted, tempfile::TempDir) {
+    use acp_client::agent_path::PathSources;
+    use acp_client::builtin::Builtin;
+    use acp_client::manager::ManagerOptions;
+    const TABLE: &[Builtin] = &[Builtin {
+        key: "commands",
+        name: "Commands",
+        command: "fake-commands",
+        args: &[],
+        fallback: None,
+        iii_cli_env: &[],
+        protocol: 2,
+        moves_sessions: false,
+        continues_commands: true,
+        account_family: None,
+        asks_in: &[],
+    }];
+    let agent = Scripted::new(script);
+    let path = tempfile::tempdir().unwrap();
+    agent.wrapper(path.path(), "fake-commands");
+    let options = ManagerOptions {
+        builtins: TABLE,
+        paths: PathSources {
+            worker: Some(path.path().to_str().unwrap().to_string()),
+            ..PathSources::default()
+        },
+        ..support::options(run, None)
+    };
+    let s = support::boot_with_options(json!({}), json!({}), json!({}), options).await;
+    eventually("command agent's probe ended", || async {
+        s.manager.cache("commands").await.is_some()
+    })
+    .await;
+    (s, agent, path)
+}
+
+#[cfg(unix)]
+async fn run_command_turn(s: &Started, turn: &str, extra: Value) -> Value {
+    s.turn_for("commands", "s1", turn, extra).await.unwrap();
+    s.completed("s1", turn).await
+}
+
+/// Codex's frames for the command `c1`, which goes on after the turn.
+fn left_running() -> Vec<Value> {
+    vec![
+        json!({"sessionUpdate": "terminal_update", "terminalId": "c1", "command": "make", "cwd": "/tmp"}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "name": "exec_command",
+            "kind": "execute", "title": "make", "status": "in_progress",
+            "content": [{"type": "terminal", "terminalId": "c1"}], "rawInput": {"command": "make"}}),
+        msg("It runs in the background."),
+    ]
+}
+
+fn command_ends() -> Vec<Value> {
+    vec![
+        // "the last line\r\n"
+        json!({"sessionUpdate": "terminal_output_chunk", "terminalId": "c1", "data": "dGhlIGxhc3QgbGluZQ0K"}),
+        json!({"sessionUpdate": "terminal_update", "terminalId": "c1",
+            "exitStatus": {"exitCode": 3, "signal": null}}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "name": "exec_command", "status": "failed"}),
+    ]
+}
+
+fn sends(s: &Started) -> Vec<Value> {
+    let calls = s.host.calls().into_iter();
+    let sends = calls.filter(|(id, _)| id == "harness::send");
+    sends.map(|(_, payload)| payload).collect()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_chat_goes_on_when_a_command_it_left_running_ends() {
+    let steps = json!([{"updates": left_running(), "later_delay_ms": 300, "later": command_ends()},
+        {"updates": [msg("It failed.")]}]);
+    // The process outlives its idle time while the command runs.
+    let run = RunTimings {
+        idle: Some(Duration::from_millis(100)),
+        ..fast_run()
+    };
+    let (s, agent, _path) = commands_agent(v2_steps(steps), run).await;
+    assert_eq!(
+        run_command_turn(&s, "t1", json!({})).await["status"],
+        "completed"
+    );
+    eventually("the chat goes on", || async { !sends(&s).is_empty() }).await;
+    let sent = sends(&s);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["session_id"], "s1");
+    assert_eq!(sent[0]["harness"], "acp-commands");
+    // The prefix stays: such a notice is known by it.
+    assert!(
+        sent[0]["idempotency_key"]
+            .as_str()
+            .unwrap()
+            .starts_with("acp_background_")
+    );
+    assert_eq!(sent[0]["options"]["require_existing_session"], true);
+    let message = &sent[0]["message"];
+    assert_eq!(message["role"], "custom");
+    let text = message["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("`make` failed with exit code 3."), "{text}");
+    let of = &message["details"]["background"];
+    assert_eq!(
+        (&of["turn_id"], &of["command_id"]),
+        (&json!("t1"), &json!("c1"))
+    );
+    assert_eq!(of["command_ids"], json!(["c1"]));
+    // The output is only in the file it names.
+    assert!(!message.to_string().contains("the last line"), "{message}");
+    let path = text
+        .split("Its output is in ")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap();
+    let output = std::fs::read_to_string(path).unwrap();
+    assert!(output.contains("the last line"), "{output}");
+    // Its card gets its own result, not one that says there was none.
+    let shown = s.host.transcript("s1");
+    let about = |entry: &&Value| entry["message"]["function_call_id"] == "c1";
+    let results: Vec<String> = shown.iter().filter(about).map(Value::to_string).collect();
+    assert_eq!(results.len(), 1, "{shown:?}");
+    assert!(results[0].contains("exit code 3"), "{results:?}");
+    // The turn the harness starts for it carries the words to the agent.
+    let turn = json!({"message": message});
+    assert_eq!(
+        run_command_turn(&s, "t2", turn).await["status"],
+        "completed"
+    );
+    let log = agent.log();
+    let prompts: Vec<&Value> = (log.iter())
+        .filter(|frame| frame["method"] == "session/prompt")
+        .collect();
+    let last = prompts.last().unwrap().to_string();
+    assert!(last.contains("Its output is in"), "{last}");
+}
+
+/// Prevents: a chat that goes on by itself after the person pressed Stop.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stopped_chat_does_not_go_on_when_its_command_ends() {
+    let steps = json!([{"updates": left_running(), "then": "stall",
+        "later_delay_ms": 300, "later": command_ends()}]);
+    let (s, _agent, _path) = commands_agent(v2_steps(steps), fast_run()).await;
+    s.turn_for("commands", "s1", "t1", json!({})).await.unwrap();
+    eventually("the command shows", || async {
+        let shown = s.host.transcript("s1");
+        shown
+            .iter()
+            .any(|e| e.to_string().contains("in the background"))
+    })
+    .await;
+    let stop = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-commands"});
+    let id = "acp-commands::harness::cancel";
+    s.host.invoke(id, stop).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    // Longer than the command's end and the second it waits for others.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(sends(&s), Vec::<Value>::new());
+}
+
+/// Prevents: a command that goes on after Stop. Codex ends its turn there and
+/// not the command, which its adapter reports as failed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_ends_a_command_that_is_reported_as_failed_there() {
+    let failed =
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "failed"});
+    for (before, ends) in [(vec![], true), (command_ends(), false)] {
+        let mut updates = left_running();
+        updates.extend(before);
+        updates.push(msg("And that's all."));
+        let at_cancel = if ends { json!([failed]) } else { json!([]) };
+        let steps = json!([{"updates": updates, "then": "stall", "at_cancel": at_cancel},
+            {"updates": [msg("Next.")]}]);
+        let run = RunTimings {
+            idle: Some(Duration::from_secs(60)),
+            ..fast_run()
+        };
+        let (s, agent, _path) = commands_agent(v2_steps(steps), run).await;
+        s.turn_for("commands", "s1", "t1", json!({})).await.unwrap();
+        eventually("the command shows", || async {
+            let shown = s.host.transcript("s1");
+            shown.iter().any(|e| e.to_string().contains("that's all"))
+        })
+        .await;
+        let started = |method: &str| agent.log().iter().filter(|f| f["method"] == method).count();
+        // The worker's first look at the agent counts here too.
+        let (before, opened) = (started("initialize"), started("session/new"));
+        let stop = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-commands"});
+        let id = "acp-commands::harness::cancel";
+        s.host.invoke(id, stop).await.unwrap();
+        assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+        // The next message goes on with the conversation, in a new process.
+        if ends {
+            agent.rewrite(v2_steps(json!([{"updates": [msg("Next.")]}])));
+        }
+        let next = run_command_turn(&s, "t2", json!({})).await;
+        assert_eq!(next["status"], "completed");
+        let anew = usize::from(ends);
+        assert_eq!(started("initialize"), before + anew);
+        assert_eq!(started("session/resume"), anew);
+        assert_eq!(started("session/new"), opened);
+    }
+}
+
+/// Speaking ACP v2 alone does not opt an agent into completion notices.
+#[tokio::test]
+async fn other_v2_agents_do_not_get_an_extra_turn_after_a_command() {
+    let steps = json!([{"updates": left_running(), "later_delay_ms": 100,
+        "later": command_ends()}]);
+    let s = boot(v2_steps(steps), wants_v2(), fast_run()).await;
+    assert_eq!(run_turn(&s, "t1", json!({})).await["status"], "completed");
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert!(sends(&s).is_empty());
+}
+
+/// Prevents: a chat that goes on after Stop, because the notice of a command
+/// did not reach the harness at first and is sent again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_ends_the_tries_to_go_on_with_the_chat() {
+    for stop in [true, false] {
+        let steps = json!([{"updates": left_running(), "later_delay_ms": 100, "later": command_ends()},
+            {"updates": [msg("At work.")], "then": "stall"}]);
+        let (s, _agent, _path) = commands_agent(v2_steps(steps), fast_run()).await;
+        // Away for the first try, as while it is updated.
+        let tries = std::sync::atomic::AtomicU32::new(0);
+        s.host.answer_with("harness::send", move |_| {
+            match tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Err("timeout".into()),
+                _ => Ok(json!({"accepted": true})),
+            }
+        });
+        run_command_turn(&s, "t1", json!({})).await;
+        eventually("the first try", || async { !sends(&s).is_empty() }).await;
+        if stop {
+            s.turn_for("commands", "s1", "t2", json!({})).await.unwrap();
+            eventually("the next turn works", || async {
+                let shown = s.host.transcript("s1");
+                shown.iter().any(|e| e.to_string().contains("At work."))
+            })
+            .await;
+            let stop = json!({"session_id": "s1", "turn_id": "t2", "harness": "acp-commands"});
+            let id = "acp-commands::harness::cancel";
+            s.host.invoke(id, stop).await.unwrap();
+            assert_eq!(s.completed("s1", "t2").await["status"], "cancelled");
+        }
+        // Longer than the wait before the second try.
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        let sent = sends(&s);
+        assert_eq!(sent.len(), if stop { 1 } else { 2 }, "{sent:?}");
+        assert_eq!(
+            sent.first().unwrap()["idempotency_key"],
+            sent.last().unwrap()["idempotency_key"]
+        );
+    }
+}
+
+/// Prevents: a command whose end nobody hears of, because the agent exited
+/// right after it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_that_ended_before_the_agent_exited_is_still_told() {
+    let steps = json!([{"updates": left_running(), "later_delay_ms": 100,
+        "later": command_ends(), "exit_after_later": 1}]);
+    let (s, _agent, _path) = commands_agent(v2_steps(steps), fast_run()).await;
+    run_command_turn(&s, "t1", json!({})).await;
+    eventually("the chat goes on", || async { !sends(&s).is_empty() }).await;
+    let sent = sends(&s);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let text = sent[0]["message"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("`make` failed with exit code 3."), "{text}");
+}
+
+/// Prevents: a chat that goes on after Stop, because a command had ended just
+/// before and its notice was not out yet.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_right_after_a_command_ended_keeps_the_chat_from_going_on() {
+    let steps =
+        json!([{"updates": left_running(), "later_delay_ms": 100, "later": command_ends()}]);
+    let (s, _agent, _path) = commands_agent(v2_steps(steps), fast_run()).await;
+    run_command_turn(&s, "t1", json!({})).await;
+    eventually("the command ended", || async {
+        let shown = s.host.transcript("s1");
+        shown.iter().any(|e| e.to_string().contains("exit code 3"))
+    })
+    .await;
+    assert_eq!(sends(&s), Vec::<Value>::new());
+    let stop = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-commands"});
+    let id = "acp-commands::harness::cancel";
+    s.host.invoke(id, stop).await.unwrap();
+    // Longer than the second it waits for others.
+    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    assert_eq!(sends(&s), Vec::<Value>::new());
+}

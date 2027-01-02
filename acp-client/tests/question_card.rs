@@ -20,6 +20,7 @@ use support::{
 const OPEN: &str = "harness::ask::open";
 const WITHDRAW: &str = "harness::ask::withdraw";
 const ANSWER: &str = "acp-fake::harness::answer";
+const STATE_SET: &str = "acp-client::state::compare-and-set";
 
 fn permission(options: Value) -> Value {
     json!({"toolCall": {"toolCallId": "t1", "title": "Run ls"}, "options": options})
@@ -249,6 +250,85 @@ async fn a_failed_ask_open_declines_with_a_notice() {
     );
 }
 
+// Prevents: the next message going out right after the person said no to a card and the
+// agent ended its turn for it, and the queue standing still when nobody said no.
+#[tokio::test]
+async fn an_agent_that_stops_after_a_no_was_stopped_by_the_person() {
+    let no = json!({"answers": [{"header": "Permission", "choice": "Reject"}]});
+    let dismissed = json!({"dismissed": true, "answers": []});
+    let yes = json!({});
+    for (said, by) in [(no, "person"), (dismissed, "person"), (yes, "agent")] {
+        let step = json!({"permission": permission(allow_reject()), "then": "end",
+            "stop_reason": "cancelled"});
+        let s = boot(json!({"prompts": [step]}), json!({}), fast_run()).await;
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        carded(&s).await;
+
+        assert_eq!(answer(&s, said.clone()).await, json!({"delivered": true}));
+
+        let completed = s.completed("s1", "t1").await;
+        assert_eq!(completed["status"], "cancelled");
+        assert_eq!(completed["stopped_by"], by, "{said}");
+        let notice = entry(&s, "e_t1_stopped").expect("the stopped notice");
+        let says = match by {
+            "person" => "The agent ended the turn after your no.",
+            _ => "The agent stopped the turn itself.",
+        };
+        assert_eq!(notice["custom"]["data"]["message"], says, "{said}");
+    }
+}
+
+// Prevents: the next message going out after a no, because another card of the same
+// turn got a yes, or never opened.
+#[tokio::test]
+async fn a_no_counts_to_the_end_of_the_turn() {
+    for opens in [true, false] {
+        // The agent waits for the answer to its second request, then ends.
+        let mut last = permission(allow_reject());
+        last["id"] = json!("last");
+        let mut script = asks_both(json!({"permission": last, "then": "end",
+            "stop_reason": "cancelled"}));
+        let raw = &mut script["prompts"][0]["raw"];
+        raw.as_array_mut().unwrap().truncate(1);
+        let s = boot(script, json!({}), fast_run()).await;
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let first = opened(&s, 1).await;
+        // The second waits behind the first by now.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if !opens {
+            s.host.answer_with(OPEN, |_| Err("stale_turn".into()));
+        }
+        let no = json!({"question_id": first,
+            "answers": [{"header": "Permission", "choice": "Reject"}]});
+        assert_eq!(answer(&s, no).await, json!({"delivered": true}));
+        if opens {
+            let yes = json!({"question_id": opened(&s, 2).await});
+            assert_eq!(answer(&s, yes).await, json!({"delivered": true}));
+        }
+
+        let completed = s.completed("s1", "t1").await;
+        assert_eq!(completed["status"], "cancelled");
+        assert_eq!(completed["stopped_by"], "person", "opens: {opens}");
+    }
+}
+
+// Prevents: a card that nobody saw counting as the person's no.
+#[tokio::test]
+async fn an_agent_that_stops_after_a_card_that_did_not_open_stopped_by_itself() {
+    let step = json!({"permission": permission(allow_reject()), "then": "end",
+        "stop_reason": "cancelled"});
+    let s = boot(json!({"prompts": [step]}), json!({}), fast_run()).await;
+    s.host
+        .answer_with(OPEN, |_| Err("stale_turn: not the running turn".into()));
+    s.turn("s1", "t1", json!({})).await.unwrap();
+
+    let completed = s.completed("s1", "t1").await;
+    assert_eq!(completed["status"], "cancelled");
+    assert_eq!(completed["stopped_by"], "agent");
+}
+
 #[tokio::test]
 async fn with_auto_allow_on_a_request_is_allowed_without_a_card() {
     let on = json!({"auto_allow": true});
@@ -331,8 +411,8 @@ async fn with_no_auto_allow_key_a_chat_on_full_is_allowed_without_a_card() {
     assert!(entry(&s, "e_t1_q_t1_1").is_none());
 }
 
-/// How requests are answered is the worker's; which mode the agent runs in
-/// stays the agent's own, such as one its environment started it in.
+/// How requests are answered is the worker's; an agent without Codex's modes
+/// keeps its own.
 #[tokio::test]
 async fn neither_the_default_nor_a_level_sets_the_agents_mode() {
     let levels = [
@@ -462,6 +542,7 @@ async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
         iii_cli_env: &[],
         protocol: 1,
         moves_sessions: false,
+        continues_commands: false,
         account_family: None,
         asks_in: &[],
     }];
@@ -556,6 +637,36 @@ async fn a_request_while_a_card_is_open_gets_its_own_card_next() {
     assert_eq!(answer_to(&s, "perm-2").await, selected("allow"));
     cancel_turn(&s).await;
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+}
+
+/// Prevents: a request that waits behind a later one, which came as the first
+/// card was answered.
+#[tokio::test]
+async fn a_new_request_waits_behind_those_that_wait() {
+    // Which of the two the turn sees first then is left to chance.
+    for _ in 0..4 {
+        let mut last = permission(allow_reject());
+        last["id"] = json!("last");
+        let text = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "on"}});
+        let step = json!({"updates": [text], "delay_ms": 600, "permission": last});
+        let s = boot(asks_both(step), json!({}), fast_run()).await;
+        ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let first = opened(&s, 1).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Storing that the first is over takes until the last one is there.
+        let slow = Duration::from_secs(1);
+        s.host.delay_state(STATE_SET, SESSION_SCOPE, slow, 1);
+        let req = json!({"question_id": first});
+        assert_eq!(answer(&s, req).await, json!({"delivered": true}));
+        for (n, id) in [(2, "perm-2"), (3, "last")] {
+            let req = json!({"question_id": opened(&s, n).await});
+            assert_eq!(answer(&s, req).await, json!({"delivered": true}));
+            assert_eq!(answer_to(&s, id).await, selected("allow"));
+        }
+        cancel_turn(&s).await;
+        s.completed("s1", "t1").await;
+    }
 }
 
 #[tokio::test]

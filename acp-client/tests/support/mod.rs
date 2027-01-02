@@ -479,6 +479,7 @@ pub fn fast_run() -> RunTimings {
         quiet: Duration::from_millis(300),
         shutdown: Duration::from_secs(8),
         render_timeout: Duration::from_millis(300),
+        tell_again: vec![Duration::ZERO, Duration::from_millis(1_500)],
     }
 }
 
