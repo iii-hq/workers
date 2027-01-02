@@ -215,6 +215,32 @@
       "effects": []
     },
     {
+      "id": "lang::lint",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "lang:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
       "id": "lang::mesh-changed",
       "grade": "self-declared",
       "laws": [],
