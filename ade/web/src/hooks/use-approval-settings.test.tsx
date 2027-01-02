@@ -6,7 +6,10 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { loadApprovalGateDefaults } from '@/lib/backend/approval-gate-config'
 import {
   type ApprovalSettings,
+  addAlwaysAllow,
+  approveAlways,
   getApprovalSettings,
+  removeAlwaysAllow,
   setApprovalMode,
 } from '@/lib/backend/approval-settings'
 import { engineReturned, notConnectedError } from '@/lib/engine-return'
@@ -30,6 +33,8 @@ vi.mock('@/lib/backend/approval-settings', async (orig) => ({
   ...(await orig<typeof import('@/lib/backend/approval-settings')>()),
   getApprovalSettings: vi.fn(async () => base),
   setApprovalMode: vi.fn(),
+  addAlwaysAllow: vi.fn(),
+  removeAlwaysAllow: vi.fn(),
   // Never settles: the test observes the optimistic state.
   approveAlways: vi.fn(() => new Promise(() => {})),
 }))
@@ -231,4 +236,72 @@ it('never seeds stored grants with a zero mode timestamp', async () => {
   })
   await mount()
   expect(loadApprovalGateDefaults).not.toHaveBeenCalled()
+})
+
+describe('a change that could not be saved', () => {
+  const kept = {
+    function_id: 'state::get',
+    granted_at: 1,
+    granted_by: 'user_click' as const,
+  }
+  const held = { ...base, mode: 'auto' as const, always_allow: [kept] }
+  const offline = new Error('offline')
+
+  async function open() {
+    vi.mocked(getApprovalSettings).mockReset().mockResolvedValue(held)
+    vi.mocked(setApprovalMode).mockReset()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    onTestFinished(() => error.mockRestore())
+    return mount()
+  }
+
+  // The answer can come before React has drawn the change, so each is awaited
+  // in the same step.
+  it('sets the mode back to what the gate said', async () => {
+    const get = await open()
+    vi.mocked(setApprovalMode).mockRejectedValueOnce(offline)
+    await act(async () => get().setMode('full'))
+    expect(get().settings).toEqual(held)
+  })
+
+  it('leaves a mode that was picked after it', async () => {
+    const get = await open()
+    vi.mocked(setApprovalMode)
+      .mockRejectedValueOnce(offline)
+      .mockResolvedValueOnce({ ...held, mode: 'manual' })
+    await act(async () => {
+      await Promise.all([get().setMode('full'), get().setMode('manual')])
+    })
+    expect(get().settings.mode).toBe('manual')
+  })
+
+  it('takes an added function out again', async () => {
+    const get = await open()
+    vi.mocked(addAlwaysAllow).mockRejectedValueOnce(offline)
+    await act(async () => get().addAlwaysAllow('state::list'))
+    expect(get().settings).toEqual(held)
+  })
+
+  it('puts a removed function back', async () => {
+    const get = await open()
+    vi.mocked(removeAlwaysAllow).mockRejectedValueOnce(offline)
+    await act(async () => get().removeAlwaysAllow('state::get'))
+    expect(get().settings).toEqual(held)
+  })
+
+  it('takes only its own yes for all out again', async () => {
+    const get = await open()
+    vi.mocked(approveAlways)
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockRejectedValueOnce(offline)
+    await act(async () => {
+      void get().approveAlways('state::list', 'other')
+      await expect(
+        get().approveAlways('state::list', 'laptop'),
+      ).rejects.toThrow('offline')
+    })
+    expect(
+      get().settings.approved_always.map((e) => [e.namespace, e.function_id]),
+    ).toEqual([['other', 'state::list']])
+  })
 })

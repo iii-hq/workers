@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { loadApprovalGateDefaults } from '@/lib/backend/approval-gate-config'
 import {
+  type AlwaysAllowEntry,
   type ApprovalSettings,
   DEFAULT_APPROVAL_SETTINGS,
   getApprovalSettings,
@@ -47,6 +48,14 @@ export function useApprovalSettings(
     isLoaded.current = now
     showLoaded(now)
   }, [])
+  /** What the gate said last: a change that fails goes back to it. */
+  const said = useRef(DEFAULT_APPROVAL_SETTINGS)
+  const take = useCallback((next: ApprovalSettings) => {
+    said.current = next
+    setSettings(next)
+  }, [])
+  /** Counts the picked modes: only the last one's failure changes the page. */
+  const picks = useRef(0)
   const activeRef = useRef(sessionId)
   const [reads, setReads] = useState(0)
   const retryDefaults = useRef(false)
@@ -95,6 +104,7 @@ export function useApprovalSettings(
     if (!refresh) {
       retryDefaults.current = false
       loadedSession.current = null
+      said.current = DEFAULT_APPROVAL_SETTINGS
       setLoaded(false)
     }
     let cancelled = false
@@ -155,9 +165,9 @@ export function useApprovalSettings(
               next = held ?? next
             }
           }
-          setSettings(next)
+          take(next)
         } else {
-          setSettings(fetched)
+          take(fetched)
         }
         loadedSession.current = sessionId
         setLoaded(true)
@@ -177,130 +187,117 @@ export function useApprovalSettings(
     return () => {
       cancelled = true
     }
-  }, [sessionId, enabled, reads, setLoaded])
+  }, [sessionId, enabled, reads, setLoaded, take])
 
   const setMode = useCallback(
     async (mode: PermissionMode) => {
       // Optimistic — flip the UI now so the click feels responsive even
       // when the backend round-trip is slow. Revert on failure.
-      let previous: ApprovalSettings | null = null
-      setSettings((s) => {
-        previous = s
-        return { ...s, mode, mode_set_at: Date.now() }
-      })
+      picks.current += 1
+      const pick = picks.current
+      setSettings((s) => ({ ...s, mode, mode_set_at: Date.now() }))
       try {
         const next = await change(() => setApprovalMode(sessionId, mode))
-        if (activeRef.current === sessionId) setSettings(next)
+        if (activeRef.current === sessionId) take(next)
       } catch (err) {
         console.error('[approval-settings] set_mode failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
+        if (activeRef.current === sessionId && picks.current === pick) {
+          const { mode: held, mode_set_at } = said.current
+          setSettings((s) => ({ ...s, mode: held, mode_set_at }))
         }
       }
     },
-    [sessionId, change],
+    [sessionId, change, take],
   )
 
   const addAlwaysAllow = useCallback(
     async (functionId: string) => {
-      let previous: ApprovalSettings | null = null
-      setSettings((s) => {
-        previous = s
-        if (s.always_allow.some((e) => e.function_id === functionId)) return s
-        return {
-          ...s,
-          always_allow: [
-            ...s.always_allow,
-            {
-              function_id: functionId,
-              granted_at: Date.now(),
-              granted_by: 'user_click',
-            },
-          ],
-        }
-      })
+      const entry: AlwaysAllowEntry = {
+        function_id: functionId,
+        granted_at: Date.now(),
+        granted_by: 'user_click',
+      }
+      setSettings((s) =>
+        s.always_allow.some((e) => e.function_id === functionId)
+          ? s
+          : { ...s, always_allow: [...s.always_allow, entry] },
+      )
       try {
         const next = await change(() =>
           rpcAddAlwaysAllow(sessionId, functionId),
         )
-        if (activeRef.current === sessionId) setSettings(next)
+        if (activeRef.current === sessionId) take(next)
       } catch (err) {
         console.error('[approval-settings] add_always_allow failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
-        }
+        if (activeRef.current === sessionId)
+          setSettings((s) => ({
+            ...s,
+            always_allow: s.always_allow.filter((e) => e !== entry),
+          }))
       }
     },
-    [sessionId, change],
+    [sessionId, change, take],
   )
 
   const removeAlwaysAllow = useCallback(
     async (functionId: string) => {
-      let previous: ApprovalSettings | null = null
-      setSettings((s) => {
-        previous = s
-        return {
-          ...s,
-          always_allow: s.always_allow.filter(
-            (e) => e.function_id !== functionId,
-          ),
-        }
-      })
+      const isIt = (e: AlwaysAllowEntry) => e.function_id === functionId
+      setSettings((s) => ({
+        ...s,
+        always_allow: s.always_allow.filter((e) => !isIt(e)),
+      }))
       try {
         const next = await change(() =>
           rpcRemoveAlwaysAllow(sessionId, functionId),
         )
-        if (activeRef.current === sessionId) setSettings(next)
+        if (activeRef.current === sessionId) take(next)
       } catch (err) {
         console.error('[approval-settings] remove_always_allow failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
-        }
+        const held = said.current.always_allow.filter(isIt)
+        if (activeRef.current === sessionId)
+          setSettings((s) =>
+            s.always_allow.some(isIt)
+              ? s
+              : { ...s, always_allow: [...s.always_allow, ...held] },
+          )
       }
     },
-    [sessionId, change],
+    [sessionId, change, take],
   )
 
   const approveAlways = useCallback(
     async (functionId: string, namespace?: string) => {
-      let previous: ApprovalSettings | null = null
-      setSettings((s) => {
-        previous = s
-        if (
-          s.approved_always.some(
-            (e) =>
-              (e.namespace ?? null) === (namespace ?? null) &&
-              e.function_id === functionId,
-          )
+      const entry: AlwaysAllowEntry = {
+        ...(namespace !== undefined ? { namespace } : {}),
+        function_id: functionId,
+        granted_at: Date.now(),
+        granted_by: 'user_click',
+      }
+      setSettings((s) =>
+        s.approved_always.some(
+          (e) =>
+            (e.namespace ?? null) === (namespace ?? null) &&
+            e.function_id === functionId,
         )
-          return s
-        return {
-          ...s,
-          approved_always: [
-            ...s.approved_always,
-            {
-              ...(namespace !== undefined ? { namespace } : {}),
-              function_id: functionId,
-              granted_at: Date.now(),
-              granted_by: 'user_click',
-            },
-          ],
-        }
-      })
+          ? s
+          : { ...s, approved_always: [...s.approved_always, entry] },
+      )
       try {
         const next = await change(() =>
           rpcApproveAlways(sessionId, functionId, namespace),
         )
-        if (activeRef.current === sessionId) setSettings(next)
+        if (activeRef.current === sessionId) take(next)
       } catch (err) {
         console.error('[approval-settings] approve_always failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
-        }
+        if (activeRef.current === sessionId)
+          setSettings((s) => ({
+            ...s,
+            approved_always: s.approved_always.filter((e) => e !== entry),
+          }))
         throw err
       }
     },
-    [sessionId, change],
+    [sessionId, change, take],
   )
 
   return {
