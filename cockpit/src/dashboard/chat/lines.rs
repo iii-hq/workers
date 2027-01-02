@@ -47,7 +47,7 @@ impl Default for Lines {
     }
 }
 
-const ARRANGE: [&str; 6] = [
+const ARRANGE: [&str; 7] = [
     // The ids that the chat is taught come first: the harness tells its model
     // of these in this order.
     "home::apply",
@@ -56,6 +56,7 @@ const ARRANGE: [&str; 6] = [
     "cockpit::dashboard::apply",
     "cockpit::dashboard::undo",
     "cockpit::dashboard::show",
+    "cockpit::open",
 ];
 
 /// Changes something on this engine that a person would not mind finding done
@@ -368,6 +369,8 @@ const DENIED: &[&str] = &[
     "cockpit::dashboard::import",
     "cockpit::dashboard::here",
     "cockpit::dashboard::on-*",
+    "cockpit::here",
+    "cockpit::on-open",
     "cockpit::context::*",
     "cockpit::state::*",
     // The same under the ids of before.
@@ -576,6 +579,7 @@ mod tests {
         for (id, is) in [
             ("cockpit::dashboard::apply", "self"),
             ("cockpit::dashboard::look", "self"),
+            ("cockpit::open", "self"),
             ("home::apply", "self"),
             ("home::look", "self"),
             ("session::mention::search", "self"),
@@ -744,6 +748,8 @@ mod tests {
                 "cockpit::dashboard::import",
                 "cockpit::dashboard::here",
                 "cockpit::dashboard::on-session-deleted",
+                "cockpit::here",
+                "cockpit::on-open",
                 "approval::let-through",
                 "approval::set-mode",
                 "configuration::set",

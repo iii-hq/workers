@@ -14,11 +14,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use iii_sdk::InvocationCtx;
 use serde_json::{Value, json};
 
 use crate::dashboard::bus::{Bus, Outgoing};
 use crate::dashboard::model::{By, DeviceName, Who};
-use crate::dashboard::refusal::{Refusal, bad_op};
+use crate::dashboard::refusal::{FORBIDDEN, Refusal, bad_op};
 
 /// What the harness writes in the metadata of a call it makes for an agent.
 const STAMP: &str = "__harness_session";
@@ -30,10 +31,14 @@ const APPS: [&str; 4] = ["ide-android-", "ide-apple-", "iii-desktop-", "browser:
 /// have a name of its own after a colon: `sandbox-code-runner:run`,
 /// `iii-cli:call`.
 const AGENTS: [&str; 3] = ["code-runner", "sandbox-code-runner", "iii-cli"];
+/// Who runs what somebody wrote down before, step by step or, as the engine for
+/// an observer, when something happens: nothing of that opens by itself in front
+/// of the person.
+const SCRIPTS: [&str; 4] = ["code-runner", "sandbox-code-runner", "fp", "iii-engine"];
 /// The digits a process id has at most.
 const PID: usize = 7;
 /// The harness of a chat is known quickly or not at all: nobody waits for it.
-const ASK: Duration = Duration::from_secs(2);
+pub const ASK: Duration = Duration::from_secs(2);
 /// How often, and how far apart, a connection is looked for that has not said
 /// its name yet: it does so right after it opens.
 const LOOKS: usize = 3;
@@ -51,14 +56,11 @@ pub struct Caller {
 }
 
 impl Caller {
-    /// An agent by its mark, or because it says its chat. `None`: neither.
+    /// An agent by its mark, or because it says its chat. `None`: neither. What
+    /// is no chat's id only says that it is one: the harness of its shell may
+    /// have filled it in, so a refusal would leave the agent without the call.
     fn marked(metadata: Option<&Value>, said: Option<&str>) -> Result<Option<Self>, Refusal> {
         let said = said.map(str::trim).filter(|said| !said.is_empty());
-        if said.is_some_and(|said| {
-            said.chars().count() > MAX_SESSION || said.contains(char::is_whitespace)
-        }) {
-            return Err(bad_op("session_id is no chat's id"));
-        }
         let stamp = metadata.map_or(&Value::Null, |metadata| &metadata[STAMP]);
         if let (Some(stamped), Some(said)) = (stamp.as_str(), said)
             && stamped != said
@@ -69,9 +71,44 @@ impl Caller {
         }
         Ok((!stamp.is_null() || said.is_some()).then(|| Self {
             who: Who::Agent,
-            session: stamp.as_str().or(said).map(str::to_string),
+            session: stamp
+                .as_str()
+                .or(said.filter(|said| is_id(said)))
+                .map(str::to_string),
             worker: None,
         }))
+    }
+
+    /// Who asks for something to be opened, over a connection called `name`. A
+    /// worker that says a chat does it for that one, and is still itself.
+    fn asking(
+        metadata: Option<&Value>,
+        name: Option<&str>,
+        said: Option<&str>,
+    ) -> Result<Self, Refusal> {
+        let marked = Self::marked(metadata, said)?;
+        let program = name.and_then(|name| name.split(':').next());
+        if program.is_some_and(|program| SCRIPTS.contains(&program)) {
+            return Err(forbidden("call it yourself, and not from a script"));
+        }
+        let stamped = metadata.is_some_and(|metadata| !metadata[STAMP].is_null());
+        if let Some(agent) = marked.clone().filter(|_| stamped) {
+            return Ok(agent);
+        }
+        let session = marked.as_ref().and_then(|marked| marked.session.clone());
+        match (who(name), name) {
+            (Who::Person, _) => Err(forbidden("the iii app opens what the person presses")),
+            (Who::Worker, Some(name)) => Ok(Self {
+                who: Who::Worker,
+                session,
+                worker: Some(name.to_string()),
+            }),
+            (who, _) => Ok(marked.unwrap_or(Self {
+                who,
+                session,
+                worker: None,
+            })),
+        }
     }
 
     /// The mark for a call made on this caller's behalf: a worker that keeps
@@ -80,6 +117,22 @@ impl Caller {
         let session = self.session.as_ref().map_or(json!(true), |id| json!(id));
         (self.who == Who::Agent).then(|| json!({ STAMP: session }))
     }
+}
+
+fn is_id(said: &str) -> bool {
+    said.chars().count() <= MAX_SESSION && !said.contains(char::is_whitespace)
+}
+
+fn forbidden(instead: &str) -> Refusal {
+    Refusal::new(
+        FORBIDDEN,
+        format!("cockpit::open is for agents and workers: {instead}"),
+    )
+}
+
+/// Whether the connection called `name` is one of the person's apps.
+pub fn is_an_app(name: &str) -> bool {
+    who(Some(name)) == Who::Person
 }
 
 /// Who a connection called `name` is.
@@ -122,17 +175,29 @@ impl Callers {
         if let Some(agent) = Caller::marked(metadata, said)? {
             return Ok(agent);
         }
-        let caller = call.and_then(|call| call.caller).unwrap_or_default();
-        let name = match (caller.worker_name, caller.worker_id) {
-            (None, Some(connection)) => self.name_of(&connection).await,
-            (name, _) => name,
-        };
+        let name = self.name_behind(call).await;
         let who = who(name.as_deref());
         Ok(Caller {
             who,
             session: None,
             worker: name.filter(|_| who == Who::Worker),
         })
+    }
+
+    /// Who asks for something to be opened, in the call being served.
+    pub async fn asking(&self, said: Option<&str>) -> Result<Caller, Refusal> {
+        let call = iii_sdk::current_invocation();
+        let metadata = call.as_ref().and_then(|call| call.metadata.clone());
+        let name = self.name_behind(call).await;
+        Caller::asking(metadata.as_ref(), name.as_deref(), said)
+    }
+
+    async fn name_behind(&self, call: Option<InvocationCtx>) -> Option<String> {
+        let caller = call.and_then(|call| call.caller).unwrap_or_default();
+        match (caller.worker_name, caller.worker_id) {
+            (None, Some(connection)) => self.name_of(&connection).await,
+            (name, _) => name,
+        }
     }
 
     /// The name of a connection that had none when it called: the first call of
@@ -235,8 +300,56 @@ mod tests {
         for nothing in [None, Some(""), Some(" ")] {
             assert_eq!(marked(json!({}), nothing).unwrap(), None);
         }
-        for wrong in ["two words".to_string(), "x".repeat(201)] {
-            assert!(marked(json!({}), Some(&wrong)).is_err());
+        for odd in ["two words".to_string(), "x".repeat(201)] {
+            let said = marked(json!({}), Some(&odd)).unwrap().unwrap();
+            assert_eq!((said.who, said.session), (Who::Agent, None));
+            assert!(marked(json!({ "__harness_session": "s-1" }), Some(&odd)).is_err());
+        }
+    }
+
+    #[test]
+    fn who_asks_for_something_to_be_opened_is_who_the_engine_says() {
+        let of = |metadata: Value, name: &str, said: Option<&str>| {
+            Caller::asking(Some(&metadata), Some(name), said)
+        };
+        let caller = |who, session: Option<&str>, worker: Option<&str>| Caller {
+            who,
+            session: session.map(str::to_string),
+            worker: worker.map(str::to_string),
+        };
+        let mark = json!({ "__harness_session": "s-1" });
+        let agent = Ok(caller(Who::Agent, Some("s-1"), None));
+        assert_eq!(of(mark.clone(), "harness", None), agent);
+        assert_eq!(of(mark.clone(), "harness", Some("s-1")), agent);
+        assert!(of(mark.clone(), "harness", Some("s-2")).is_err());
+        assert_eq!(of(json!({}), "iii-cli:call", Some("s-1")), agent);
+        let nobodys = Ok(caller(Who::Agent, None, None));
+        assert_eq!(of(json!({}), "iii-cli:call", None), nobodys);
+
+        for said in [None, Some("s-1")] {
+            let kanban = Ok(caller(Who::Worker, said, Some("kanban")));
+            assert_eq!(of(json!({}), "kanban", said), kanban);
+        }
+        let unnamed = Caller::asking(None, None, Some("s-1"));
+        assert_eq!(unnamed, agent);
+        let unnamed = Caller::asking(None, None, None);
+        assert_eq!(unnamed, Ok(caller(Who::Worker, None, None)));
+
+        for name in [
+            "iii-desktop-1a2b3c4d",
+            "code-runner",
+            "sandbox-code-runner:run",
+            "fp",
+            "iii-engine",
+        ] {
+            for metadata in [json!({}), mark.clone()] {
+                // An app carries no mark.
+                if name.starts_with("iii-desktop-") && metadata == mark {
+                    continue;
+                }
+                let refused = of(metadata, name, Some("s-1")).unwrap_err();
+                assert_eq!(refused.code, FORBIDDEN, "{name}");
+            }
         }
     }
 

@@ -2243,6 +2243,8 @@ pub(crate) mod tests {
                 "cockpit::dashboard::chat::set",
                 "cockpit::context::set",
                 "cockpit::state::compare-and-set",
+                "cockpit::open",
+                "cockpit::here",
                 "home::apply",
                 "home::undo",
                 "home::show",

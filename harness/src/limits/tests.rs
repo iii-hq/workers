@@ -2195,6 +2195,11 @@ async fn no_widget_rides_another_call() {
             "cron::schedules::create",
             json!({ "target": { "function_id": "cockpit::widgets::remove", "input": {} } }),
         ),
+        (
+            "queue::enqueue",
+            json!({ "function_id": "cockpit::open", "data": { "session_id": "another" } }),
+        ),
+        ("fp::pipe", pipe(&[step("cockpit::open", json!({}))])),
         ("shell::exec", json!({ "command": line })),
     ] {
         let reason = persons_only(carrier, &payload).unwrap_or_else(|| panic!("{carrier}"));
@@ -2227,6 +2232,19 @@ async fn no_widget_rides_another_call() {
         checked.function_id.as_deref(),
         Some("cockpit::widgets::write")
     );
+    // Of the Dashboard it is asked of none: what its shell fills in may be all it says.
+    for name in ["apply", "undo", "show"] {
+        for id in [
+            format!("cockpit::dashboard::{name}"),
+            format!("home::{name}"),
+        ] {
+            let checked = said(format!("iii call {id} --json '{{}}'")).await;
+            assert_ne!(checked.decision, check::Decision::Deny, "{checked:?}");
+        }
+    }
+    let open = format!("iii call cockpit::open address=iii://app/settings session_id={MAIN}");
+    let checked = said(open).await;
+    assert_eq!(checked.decision, check::Decision::Ask, "{checked:?}");
     let guide = said("iii call cockpit::widgets::guide".into()).await;
     assert_eq!(guide.decision, check::Decision::Ask, "{guide:?}");
     // It says it is another conversation, none, or what nobody can read.
@@ -2238,6 +2256,8 @@ async fn no_widget_rides_another_call() {
         "iii call cockpit::widgets::remove widget_id=w_1 session_id=7".into(),
         format!("iii call cockpit::widgets::read widget_id=w_1 session_id={MAIN}x"),
         format!("iii call cockpit::widgets::remove -n laptop session_id={MAIN}x"),
+        "iii call cockpit::open address=iii://app/settings".into(),
+        "iii call cockpit::open address=iii://app/settings session_id=another".into(),
     ] {
         let checked = said(command.clone()).await;
         assert_eq!(checked.decision, check::Decision::Deny, "{command}");
@@ -2256,4 +2276,54 @@ async fn no_widget_rides_another_call() {
         assert_eq!(checked.decision, check::Decision::Deny, "{command}");
         assert!(checked.reason.unwrap().contains("Write one `iii call`"));
     }
+}
+
+/// Prevents: a call that goes by its caller's word for the conversation, made from
+/// a shell by another call, where nobody compares that word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_command_has_another_call_speak_for_a_conversation() {
+    let (fake, mut turn) = limited().await;
+    let mut functions = with_pipes();
+    functions.allow.extend(["cockpit::*", SHIP].map(Into::into));
+    turn.options.functions = Some(functions);
+    fake.put_turn(&turn).await;
+    let said = async |function: &str, payload: &Value| {
+        let request = check::CheckRequest {
+            session_id: MAIN.to_string(),
+            command: format!("iii call {function} --json '{payload}'"),
+        };
+        check::check(&fake.deps, request).await.unwrap()
+    };
+    let batch = |function: &str, data: &Value| {
+        let calls = [step(LOOK, json!({})), step(function, data.clone())];
+        ("fp::batch", json!({ "calls": calls }))
+    };
+    let another = json!({ "session_id": "another" });
+    for function in ["cockpit::open", "cockpit::widgets::write"] {
+        let mut ways = queued_ways(function, another.clone());
+        ways.push(batch(function, &another));
+        let line = format!("iii call {function} session_id=another");
+        ways.push((SHELL, json!({ "command": line })));
+        let tangled = format!("III_URL=ws://127.0.0.1:1 {line}");
+        ways.push((SHELL, json!({ "command": tangled })));
+        for (carrier, payload) in ways {
+            let checked = said(carrier, &payload).await;
+            let which = format!("{carrier} {payload}: {checked:?}");
+            assert_eq!(checked.decision, check::Decision::Deny, "{which}");
+            assert!(checked.reason.unwrap().contains(function), "{which}");
+        }
+    }
+    // What speaks for none goes as it did.
+    let order = json!({ "id": 1 });
+    for function in [SHIP, LOOK, "cockpit::widgets::guide"] {
+        let mut ways = queued_ways(function, order.clone());
+        ways.push(batch(function, &order));
+        for (carrier, payload) in ways {
+            let checked = said(carrier, &payload).await;
+            let which = format!("{carrier} {payload}: {checked:?}");
+            assert_eq!(checked.decision, check::Decision::Allow, "{which}");
+        }
+    }
+    let asked = said("queue::enqueue", &json!({ "function_id": POST })).await;
+    assert_eq!(asked.decision, check::Decision::Ask, "{asked:?}");
 }
