@@ -1,0 +1,26 @@
+// What an agent can be told without asking anybody: who depends on what it changes, and what it may do instead of a refused call.
+import { connect, show, brief, sleep } from './lib.mjs';
+const by = { tool: 'iiic', method: 'compiled', language: 'iii', gaps: [] };
+const shop = await connect('shop'); await shop.register({ name: 'shop' });
+const fn = (id, list) => shop.fn(id, async () => ({ ok: true }), { request_format: { type: 'object', properties: {} }, effects: { list, earned_by: by } });
+await fn('shop::orders', [{ kind: 'read', name: 'shop:Order' }]);
+await fn('shop::wipe', [{ kind: 'delete', name: 'shop:Order' }]);
+await fn('shop::archive', [{ kind: 'write', name: 'shop:Order' }]);
+await fn('shop::stock', [{ kind: 'read', name: 'shop:Stock' }]);
+const bill = await connect('billing'); await bill.register({ name: 'billing' });
+await bill.fn('billing::month', async () => ({}), { request_format: { type: 'object', properties: {} }, effects: { list: [{ kind: 'call', function: 'shop::orders' }], earned_by: by } });
+const h = await connect('harness'); await h.register({ name: 'harness' });
+await sleep(500);
+const bounds = [{ name: 'bounds', grade: 'self-declared', effects: { read: 'all', write: ['shop:Order'], connects: 'all', io: true } }];
+const r = await h.call('engine::fx::call', { function_id: 'shop::wipe', payload: {}, allowed_effects: bounds });
+show('refused', { missing: r.error?.details?.missing });
+const t = performance.now();
+const listed = await h.call('engine::functions::list', {});
+const ids = (listed.result?.functions ?? []).map((f) => f.function_id ?? f.id).filter((i) => !i.startsWith('engine::'));
+const c = await h.call('engine::fx::check', { calls: ids.map((function_id) => ({ function_id, payload: {} })), allowed_effects: bounds, touches: true });
+const gone = r.error.details.missing.map((m) => m.name);
+const near = (c.result?.decisions ?? []).filter((d) => d.touches?.some((x) => gone.includes(x.name)));
+show('within the bounds, on the same thing', near.filter((d) => d.allowed).map((d) => [d.function_id, d.touches.filter((x) => gone.includes(x.name)).map((x) => x.text)]));
+show('reads what the call would delete', near.filter((d) => d.touches.some((x) => x.kind === 'read' && gone.includes(x.name))).map((d) => d.function_id));
+console.log('both found in', (performance.now() - t).toFixed(1), 'ms, of', ids.length, 'functions');
+process.exit(0);

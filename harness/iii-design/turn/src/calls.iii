@@ -2,16 +2,15 @@
 type Touch = { kind: String, name: String? }
 type Checked = { id: String, allowed: Bool = true, touches: Touch[]?, missing: Touch[] = [] }
 
-enum Verdict { Goes, Asks { grant: Touch[] }, Refused { why: String } }
+enum Verdict { Goes, Asks, Refused { why: String, missing: Touch[] } }
 
-/// What happens to a call: the lists of the conversation first, then what the engine says of its effects.
+/// What happens to a call. What is beyond the bounds does not happen, and the agent hears what was missing.
+/// A person is asked only about what the user said to ask about.
 fn judge(denied: Bool, listed: Bool, asks: Bool, someone_there: Bool, c: Checked): Verdict {
-  if denied { return Refused { why: "denied by the policy" } }
-  const beyond = !c.allowed
-  if listed && !asks && !beyond { return Goes }
-  if !listed && !asks { return Refused { why: "not in the policy" } }
-  if !someone_there { return Refused { why: "nobody can be asked" } }
-  return Asks { grant: if beyond { c.missing } else { [] } }
+  if denied { return Refused { why: "denied by the policy", missing: [] } }
+  if !c.allowed { return Refused { why: "beyond the bounds", missing: c.missing } }
+  if asks { return if someone_there { Asks } else { Refused { why: "nobody can be asked", missing: [] } } }
+  return if listed { Goes } else { Refused { why: "not in the policy", missing: [] } }
 }
 
 /// Two calls that may run at the same time: it is known what each touches, and neither changes what the other one touches.
@@ -60,9 +59,11 @@ test "reads go together, a write waits for them" {
   const write = Checked { id: "c", touches: [Touch { kind: "delete", name: "shop:Order" }] }
   expect groups_of([read, other, { ..read, id: "d" }, write]).map(g => g.len()) == [3, 1]
 }
-test "what goes beyond the limits is asked for by its effect" {
+test "what is beyond the bounds never waits for a person" (listed: Bool, asks: Bool, someone_there: Bool) {
   const wipe = Checked { id: "a", allowed: false, missing: [Touch { kind: "delete", name: "shop:Order" }] }
-  expect judge(false, true, false, true, wipe) == Asks { grant: wipe.missing }
-  expect judge(false, true, false, false, wipe) == Refused { why: "nobody can be asked" }
-  expect judge(true, true, true, true, wipe) == Refused { why: "denied by the policy" }
+  expect judge(false, listed, asks, someone_there, wipe) == Refused { why: "beyond the bounds", missing: wipe.missing }
+}
+test "a person is asked only where the user said so" (listed: Bool, someone_there: Bool) {
+  expect judge(false, listed, false, someone_there, Checked { id: "a" }) != Asks
+  expect judge(false, listed, true, true, Checked { id: "a" }) == Asks
 }
