@@ -1,6 +1,8 @@
 // The tailnet admin API: one request with a token, renewed once when it is refused, and its answer without credentials.
 
-type ApiCall = { method: String, path: String, query: Header[], body: Json?, status_is_enough: Bool }
+import { fetch, Header } from http-client
+
+type ApiCall = { method: String, path: String, query: Param[], body: Json?, status_is_enough: Bool }
 fn reading(path: String): ApiCall = { method: "GET", path, query: [], body: None, status_is_enough: false }
 fn posting(path: String, body: Json): ApiCall = { method: "POST", path, query: [], body: Some(body), status_is_enough: false }
 
@@ -19,25 +21,18 @@ fn api_once(s: ApiSettings, r: ApiCall, token: String): ApiAnswer throws Failed 
   const url = api_url(s.root, r.path, r.query)
   let headers = [Header { name: "authorization", value: "Bearer ${token}" }]
   if r.body != None { headers.push({ name: "content-type", value: "application/json" }) }
-  const until = uptime() + s.timeout
-  let a = opened({ method: r.method, url, headers, body: r.body.map(b => b.text()).or("").bytes() }, until) ?> {
+  const a = fetch(method: r.method, url: url.text(), headers: headers, body: r.body.map(b => b.text().bytes()), timeout_ms: s.timeout) ?> {
     Ok(a) => a
     Err(e) => throw Failed { why: "unavailable: the Tailscale admin API did not answer: ${e.message}" }
   }
-  const code = a.head.status
+  const code = a.status
+  const good = code >= 200 && code < 300
   // A change that applied must not look as if it failed because of what comes after its status.
-  if r.status_is_enough && is_good(a.head) {
-    a.c.close()
-    return { status: code, body: null }
-  }
-  const says_json = header(a.head, "content-type").map(t => t.contains("json") && !t.contains("hujson")).or(false)
-  const good = is_good(a.head)
-  const text = read_all(mut a, until, MOST_ANSWER) ?> {
-    Ok(b) => b.lossy()
-    // The status alone refuses a token.
-    Err(_) if code == 401 => ""
-    Err(e) => throw Failed { why: "unavailable: reading the admin API's answer failed: ${e.message}" }
-  }
+  if r.status_is_enough && good { return { status: code, body: null } }
+  const says_json = a.headers.any(h => h.name == "content-type" && h.value.contains("json") && !h.value.contains("hujson"))
+  // The status alone refuses a token.
+  if !a.whole && code != 401 { throw Failed { why: "unavailable: reading the admin API's answer failed" } }
+  const text = a.body.lossy()
   if text.trim() == "" { return { status: code, body: null } }
   return text.json() ?> {
     Some(body) => { status: code, body }
@@ -67,12 +62,11 @@ fn good_answer(a: ApiAnswer, token: String): Json throws Failed {
 }
 
 /// The URL of a path below `/api/v2`. A path that could lead elsewhere is refused.
-fn api_url(root: String, path: String, query: Header[]): Url throws Failed {
+fn api_url(root: String, path: String, query: Param[]): Url throws Failed {
   const why = if !path.starts_with("/") || path.starts_with("//") { "must start with a single `/` (relative to /api/v2)" } else if path.matches(r"[?#\\%\s]") { "must not contain a query, fragment, escape or whitespace" } else if path.split("/").any(s => s == "." || s == "..") { "must not contain `.` or `..` segments" } else { "" }
   if why != "" { throw Failed { why: "invalid_request: API path `${path}` ${why}" } }
-  const base = url_of(root) ?> { Some(u) => u, None => throw Failed { why: "invalid_config: ${root} is no URL" } }
-  const asked = query.map(q => "${q.name.url_encode()}=${q.value.url_encode()}").join("&")
-  return { ..base, path: "/api/v2${path}${if asked == "" { "" } else { "?${asked}" }}" }
+  const base = root.url() ?> { Some(u) => u, None => throw Failed { why: "invalid_config: ${root} is no URL" } }
+  return base.at("/api/v2${path}").with_params(query)
 }
 /// Whether it can stand between two slashes of a path as it is.
 fn is_segment(s: String): Bool = s.matches(r"^[a-zA-Z0-9_.@:-]{1,256}$") && s != "." && s != ".."
@@ -83,7 +77,7 @@ fn segment(what: String, raw: String): String throws Failed {
 }
 
 test "a path stays in the admin API" {
-  expect text(api_url("https://api.tailscale.com", "/device/n1", [{ name: "fields", value: "all" }])?) == "https://api.tailscale.com/api/v2/device/n1?fields=all"
+  expect (api_url("https://api.tailscale.com", "/device/n1", [{ name: "fields", value: "all" }])?).text() == "https://api.tailscale.com/api/v2/device/n1?fields=all"
   for p in ["device", "//evil.example", "/a/../b", "/a?b", "/a%2e", "/a b", "/a\\b"] { expect api_url("https://api.tailscale.com", p, []) throws Failed }
   for s in ["a/b", "..", "", "a%2f", "é"] { expect segment("device", s) throws Failed }
 }

@@ -12,4 +12,5 @@ dependencies:
   # Runs the tailscale command.
   shell: "latest"
   configuration: "latest"
+  http-client: "latest"
   ade: "latest"

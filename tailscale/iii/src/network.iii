@@ -222,7 +222,7 @@ type PrefsSetInput = {
   ..
 }
 /// Change only the given Tailscale preferences (`tailscale set`): accept routes or DNS, advertise routes or exit node, hostname, shields-up, SSH server, auto-update, LAN access with an exit node.
-export fn prefs_set as "prefs::set"(input: PrefsSetInput): Prefs throws Failed {
+export fn prefs_set as "prefs::set"(all input: PrefsSetInput): Prefs throws Failed {
   const args = set_args(input)
   const c = settings()
   run(c, args)

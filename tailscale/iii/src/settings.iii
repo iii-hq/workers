@@ -92,8 +92,8 @@ fn refused_root(raw: String, loopback: Bool): String? {
   if raw != raw.trim() { return Some("api.base_url must not have spaces around it") }
   const elsewhere = "api.base_url must be ${API_ROOT} (a loopback stand-in needs III_TAILSCALE_API_LOOPBACK=1 in the worker's environment)"
   if raw.matches(r"^[^/]*//[^/?#]*@") { return Some("api.base_url must not contain credentials") }
-  const u = url_of(raw) ?> { Some(u) => u, None => { return Some(elsewhere) } }
-  const good = u.tls && u.host == "api.tailscale.com" && u.port == 443 || loopback && ["127.0.0.1", "[::1]"].contains(u.host)
+  const u = raw.url() ?> { Some(u) => u, None => { return Some(elsewhere) } }
+  const good = u.scheme == "https" && u.host == "api.tailscale.com" && u.port == 443 || loopback && ["127.0.0.1", "[::1]"].contains(u.host)
   if !good { return Some(elsewhere) }
   if raw.matches(r"[?#]") || u.path != "/" { return Some("api.base_url must be an origin, without a path, query or fragment") }
   return None
@@ -102,8 +102,9 @@ fn refused_root(raw: String, loopback: Bool): String? {
 /// The root of a Console on this machine, as `http://127.0.0.1:3114/`.
 fn console_root(raw: String): String throws Failed {
   if raw.matches(r"^[^/]*//[^/?#]*@") { throw Failed { why: "console_url must not contain credentials" } }
-  const u = url_of(raw) ?> {
-    Some(u) => u
+  const u = raw.url() ?> {
+    Some(u) if u.scheme == "http" || u.scheme == "https" => u
+    Some(_) => throw Failed { why: "console_url must use http or https" }
     None if raw.trim().matches(r"^[a-zA-Z][a-zA-Z0-9+.-]*:") && !raw.trim().matches(r"^(?i)https?:") => throw Failed { why: "console_url must use http or https" }
     None => throw Failed { why: "console_url is not a valid URL" }
   }
@@ -111,7 +112,7 @@ fn console_root(raw: String): String throws Failed {
   if raw.matches(r"[?#]") { throw Failed { why: "console_url must not contain a query or fragment" } }
   if u.path != "/" { throw Failed { why: "console_url must point at the Console root path" } }
   // The port always stands there: `tailscale serve` refuses a target on this machine without one.
-  return "${if u.tls { "https" } else { "http" }}://${u.host}:${u.port}/"
+  return "${u.scheme}://${u.host}:${u.port}/"
 }
 
 fn plain_settings(): Config = Config { ..config, console_url: "", api: {} }
