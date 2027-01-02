@@ -8,6 +8,9 @@
 //! engine-only config on an ephemeral port. A test worker stands in for the
 //! state worker's `state::get` and `state::set`. Without an engine the tests skip;
 //! `III_E2E_REQUIRE=1` makes a missing or unreachable engine a failure.
+//!
+//! What depends on the state worker's own replies runs against the real one too:
+//! `III_STATE_BIN`, or this repository's own debug build. Without it that test skips.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
@@ -1898,6 +1901,120 @@ async fn run_changes_follow_visible_writes_once_each() {
     handle.dispose().await.unwrap();
     observer.shutdown_async().await;
     state.shutdown_async().await;
+    host.shutdown_async().await;
+}
+
+/// The repository's own state worker, keeping everything in memory.
+struct StateWorker(Child);
+
+impl Drop for StateWorker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `None`: there is no state worker to test with here.
+fn real_state(engine: &Engine) -> Option<StateWorker> {
+    let named = std::env::var_os("III_STATE_BIN").map(PathBuf::from);
+    let built = concat!(env!("CARGO_MANIFEST_DIR"), "/../state/target/debug/state");
+    let bin = named.clone().unwrap_or_else(|| built.into());
+    if !bin.is_file() {
+        assert!(named.is_none(), "III_STATE_BIN names no file: {bin:?}");
+        eprintln!("skipped: no state worker (III_STATE_BIN)");
+        return None;
+    }
+    let config = engine.dir.join("state.yaml");
+    let memory = json!({"adapter": {"name": "kv", "config": {"store_method": "in_memory"}}});
+    std::fs::write(&config, memory.to_string()).expect("the state worker's config");
+    let child = Command::new(&bin)
+        .args(["--url", &engine.url, "--config"])
+        .arg(&config)
+        .current_dir(&engine.dir)
+        .env("III_TELEMETRY_ENABLED", "false")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    Some(StateWorker(child.expect("start the state worker")))
+}
+
+/// Prevents: an event that hangs on replies only the stand-in gives.
+#[tokio::test]
+async fn run_changes_follow_visible_writes_of_the_real_state_worker() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let Some(_state) = real_state(&engine) else {
+        return;
+    };
+    let (host, _deps) = workflow_host(&engine.url);
+    for id in ["state::get", "state::set", "state::delete"] {
+        wait_registered(&host, id).await;
+    }
+    let observer = register_worker(&engine.url, named("workflow-test-real-changes"));
+    wait_registered(&observer, ON_RUN_CHANGED_FN).await;
+    let target = "test::real-run-changed";
+    let received = recorder(&observer, target);
+    let handle = observe(
+        &observer,
+        Source::function(ON_RUN_CHANGED_FN),
+        target,
+        ObserverOptions::default(),
+    )
+    .await
+    .expect("observe run changes");
+    wait_until("the change observer", || {
+        host.is_observed(ON_RUN_CHANGED_FN)
+    })
+    .await;
+
+    let save = workflow::state::put_run;
+    let mut run = record("r-real", RunStatus::Running);
+    save(&host, &run).await.unwrap();
+    // Housekeeping: nothing of it shows.
+    run.step += 1;
+    run.updated_at += 1;
+    save(&host, &run).await.unwrap();
+    let node = NodeCheckpoint {
+        state: NodeState::Running,
+        pending_at: Some(1),
+        ..Default::default()
+    };
+    run.nodes.insert("a".into(), node);
+    save(&host, &run).await.unwrap();
+    run.nodes.get_mut("a").unwrap().held_ms = 100;
+    save(&host, &run).await.unwrap();
+    run.paused = true;
+    save(&host, &run).await.unwrap();
+    save(&host, &run).await.unwrap();
+    run.paused = false;
+    run.status = RunStatus::Failed;
+    save(&host, &run).await.unwrap();
+
+    let expected = [
+        ("running", false),
+        ("running", false),
+        ("running", true),
+        ("failed", false),
+    ];
+    received
+        .wait_for("the visible writes", expected.len())
+        .await;
+    sleep(QUIET).await;
+    let mut events = received.all();
+    events.sort_by_key(|e| e["output"]["revision"].as_u64().unwrap());
+    let told: Vec<_> = events
+        .iter()
+        .map(|e| {
+            let output = &e["output"];
+            (output["status"].as_str(), output["paused"].as_bool())
+        })
+        .collect();
+    let expected = expected.map(|(status, paused)| (Some(status), Some(paused)));
+    assert_eq!(told, expected, "{events:?}");
+
+    handle.dispose().await.unwrap();
+    observer.shutdown_async().await;
     host.shutdown_async().await;
 }
 
