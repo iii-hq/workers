@@ -7,6 +7,7 @@
  * Details on a conversation the row doesn't recognise.
  */
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
   type AssistantMessage,
   CATALOG_MODEL_KEY_SEP,
@@ -26,7 +27,8 @@ export function importedConversation(c: ConversationModelFields): boolean {
 
 /**
  * Skips a reply another harness wrote: after a switch it names that
- * harness's model.
+ * harness's model. An agent names itself on its replies and iii doesn't, so
+ * once another harness has the chat, a reply without a name is iii's.
  */
 function lastReply(
   messages: readonly Message[],
@@ -36,6 +38,7 @@ function lastReply(
     const m = messages[i]
     if (m.role !== 'assistant' || !(m.model || m.provider)) continue
     if (harness && m.agent && m.agent !== harness) continue
+    if (harness && harness !== DEFAULT_HARNESS_ID && !m.agent) continue
     return m
   }
   return null

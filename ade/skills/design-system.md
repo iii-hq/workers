@@ -182,28 +182,30 @@ the first message moves it to the bottom. Attached files are chips in the draft 
 (`lexical/AttachmentNode`, 32px: a glyph tile, a hairline, the name, remove), inserted at the
 caret, selectable and deletable like the mention pills; a picture's chip shows a 150px
 thumbnail card on hover. The desktop toolbar reads left to right as what the message goes out
-as, then what you do with it: the model trigger (the provider's mark, the model, then the
-provider's own `display_name` and the effort in `ink-faint`, so an API key and a subscription
-for the same family tell apart), the agent, memory and permission pickers; then injected
-actions, the `+` attach button and send on the right. The model menu (`PinnedModelMenu`) is a
-360px shadcn-canon popover sized to its rows: a search over the whole catalog, the favorites
-(up to five starred models, `lib/pinned-models`; motion `Reorder` on the grip, so the list
-slides as a row is dragged; the current one checked; each with the effort it was last used
-at; the first is what a new chat starts on), the reasoning-effort slider for the current
-model (`ReasoningEffortSlider`, stacked: label and value above a full-width track, the
-model's own levels named under it, the current one in ink — a model with one level shows
-"Fixed for this model"), and a footer with All models and Add provider. All models opens the
-library dialog (`ModelLibraryDialog`): five slots across the top (the first is badged Default
-and is what a new chat starts on; the row is sticky, so it stays in view while the long
-catalog columns scroll under it and a drag always ends on screen), the providers' catalogs in
-columns below with drag-and-drop or click to pin, and a dashed Configure card for a provider that still needs
-setup. Typing a filter turns the list into the matching models grouped under the provider's
-mark and `display_name`, with a Configure link per provider. Every row carries a star
-(`Star`, filled for a favorite, hollow and revealed on hover otherwise) as its own button
-beside the select button, so starring never selects and selecting never stars; a sixth star
-does not swap a favorite out — it shows a `role="status"` notice naming the five-of-five
-limit. Add provider and Configure push the picker's provider pages into the same popover
-(the sheet does the same); the effort chord `⌘⇧/` still cycles levels from the composer. A harness's or a provider's logo comes from the one set in
+as, then what you do with it: the model trigger (the harness's mark, the model and its
+effort; how the model is paid for is the last line of its picker), the agent, memory and permission pickers; then injected
+actions, the `+` attach button and send on the right. The model picker (`ModelPicker`, over `components/chat/model-picker/`) is T3
+Code's inside, on iii's harnesses and models: the starred models and every harness, the open
+one's models beside them, and every option of the current model in a column of its own (effort
+levels as rows, any other choice as the model's row in the catalog lists it). `use-picker.ts` is
+that inside; a style in `looks/` draws it and keeps nothing itself. **Classic** is the default: a
+search over one list (the first five starred models with a grip, the effort each starts at and the
+current one checked, then "All models"), the effort slider (`ReasoningEffortSlider`) under it, context
+size and Fast as rows, any other option behind "More options", and a 44px column of harness logos on
+the left. It is 444px wide; its list has room for five rows and "All models", whichever harness is
+open, and in a short window gives way before the effort does. On a phone it is a sheet from below
+(`phone` in its look): who runs the chat as a row of names, every model under its provider with
+Configure beside it, the effort at the foot. **Line** makes its columns by space and
+says what is chosen by weight, with one line through harness, model and level. **T3 Code's** has a
+rail of logos and ticks. A new style is a folder there that exports an `OfferedLook` (`looks/look.ts`)
+and a place in `LOOKS` (`looks/index.ts`); the first of that list is the default. The picker knows no option by name, so a new one of a
+model or an agent shows without a change here. The popup has one size on every tab and in every
+search (Classic grows for all models and for more options); what a pick would do to the chat, or why nothing can be changed, stands under the list,
+so no row moves for it. A star makes a harness plus a model a favorite (`lib/pinned-models`) and
+never picks it. The search goes over all harnesses. On a phone the same rows are a page of the
+chat settings sheet, the options under them. It picks models and nothing else: iii's providers
+have a dialog of their own (`ModelLibraryDialog`, from the +, Settings and ⌘K);
+the effort chord `⌘⇧/` still cycles levels from the composer, `⌃⇧.` and `⌃⇧,` go one level up and down. A harness's or a provider's logo comes from the one set in
 `lib/logos`, in its own colours for light and dark, through `HarnessMark`, `ModelMark` or `ProviderIcon`; the
 harness's marks a chat, a model's stands only beside the model's name. Do not pair
 `ring-edge` with `ring-dashed`: tailwind-merge drops the colour and the ring turns ink —

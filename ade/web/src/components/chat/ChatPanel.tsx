@@ -157,12 +157,14 @@ export function ChatPanel({
     moveToProject,
     remove,
     setModel,
+    seatNewChat,
     setThinkingLevel,
     setSpeed,
     setWorkingDir,
     chooseNoProject,
     setSystemPrompt,
     setAgentProfile,
+    setHarness,
     setDraftAttachments,
     appendMessage,
     updateMessage,
@@ -592,12 +594,18 @@ export function ChatPanel({
     (draft: NewChatDraft, { send = true }: { send?: boolean } = {}) => {
       const id = createNew({ text: draft.text, title: draft.title })
       showInPane(id)
+      // Before the model: it clears the one the chat starts with.
+      if (draft.harness) setHarness(id, draft.harness, draft.model, true)
       setSystemPrompt(id, draft.systemPrompt)
       // The profile first: it sets its own model and effort, and the
       // dialog's pickers (which may have overridden them) apply after.
       if (draft.agentProfile) setAgentProfile(id, draft.agentProfile)
-      if (draft.model) setModel(id, draft.model)
-      setThinkingLevel(id, draft.thinkingLevel)
+      if (draft.start) {
+        seatNewChat(id, draft.start.from, draft.start.picked)
+      } else {
+        if (draft.model) setModel(id, draft.model)
+        setThinkingLevel(id, draft.thinkingLevel)
+      }
       // The dialog's folder choice is the default for the next new chat.
       if (draft.workingDir) {
         setWorkingDir(id, draft.workingDir)
@@ -617,9 +625,11 @@ export function ChatPanel({
     [
       createNew,
       showInPane,
+      setHarness,
       setSystemPrompt,
       setAgentProfile,
       setModel,
+      seatNewChat,
       setThinkingLevel,
       setWorkingDir,
       chooseNoProject,

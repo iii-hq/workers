@@ -2,8 +2,10 @@ import { AppWindow } from '@iii-workers/icons'
 import {
   type CSSProperties,
   Fragment,
+  lazy,
   type MutableRefObject,
   type DragEvent as ReactDragEvent,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -130,11 +132,9 @@ import {
   type WorkspaceTab,
   withPaneSplit,
 } from '@/lib/workspace-tabs'
-import { Configuration } from '@/pages/Configuration'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import { ExtPage } from '@/pages/Ext'
 import { TracesV2 } from '@/pages/TracesV2'
-import { Workers } from '@/pages/Workers'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -1941,14 +1941,22 @@ function ScreenBody({
   }
   if (screen === 'workers')
     return (
-      <Workers
-        onRequestClose={onClose}
-        commands={commands}
-        panelSide={panelSide}
-        tabId={tabId}
-        paneId={paneId}
-        setDirty={setDirty}
-      />
+      <Suspense
+        fallback={
+          <span className="sr-only" role="status">
+            Loading workers…
+          </span>
+        }
+      >
+        <Workers
+          onRequestClose={onClose}
+          commands={commands}
+          panelSide={panelSide}
+          tabId={tabId}
+          paneId={paneId}
+          setDirty={setDirty}
+        />
+      </Suspense>
     )
   return <TracesV2 onRequestClose={onClose} commands={commands} />
 }
@@ -2048,6 +2056,17 @@ function PaneScreens({
   )
 }
 
+// A new workspace opens chat and traces. Load the management pages on demand.
+const Workers = lazy(() =>
+  import('@/pages/Workers').then(({ Workers }) => ({ default: Workers })),
+)
+
+const Configuration = lazy(() =>
+  import('@/pages/Configuration').then(({ Configuration }) => ({
+    default: Configuration,
+  })),
+)
+
 interface ConfigurationOverlayProps {
   hasWorkspace?: boolean
   theme: ThemePreference
@@ -2063,7 +2082,22 @@ interface ConfigurationOverlayProps {
  * stays mounted underneath, so closing restores the panes exactly as they
  * were. Deep-linkable via `#/configuration` and its worker sub-routes.
  */
-export function ConfigurationOverlay({
+export function ConfigurationOverlay(props: ConfigurationOverlayProps) {
+  // Mount the dialog with its focus target once the settings have loaded.
+  return (
+    <Suspense
+      fallback={
+        <span className="sr-only" role="status">
+          Loading settings…
+        </span>
+      }
+    >
+      <SettingsDialog {...props} />
+    </Suspense>
+  )
+}
+
+function SettingsDialog({
   hasWorkspace,
   theme,
   onThemeChange,

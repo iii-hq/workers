@@ -73,6 +73,45 @@ describe("a conversation's effective model and provider", () => {
     expect(effectiveProvider({ model: 'claude-opus-5-5' })).toBeNull()
   })
 
+  it('ignores iii’s own replies once the chat left iii', () => {
+    const line = (to: string, moved = true): Message => ({
+      id: `sw-${to}`,
+      role: 'system',
+      kind: 'harness-switch',
+      content: '',
+      createdAt: 0,
+      harnessSwitch: {
+        from: 'iii',
+        to,
+        handover: {
+          state: moved ? 'handing_over' : 'failed',
+          moved,
+          oldAgent: {},
+          newAgent: {},
+          leftBehind: [],
+          approvalsEnded: false,
+        },
+      },
+    })
+    const own = reply({ model: 'claude-opus-5-5', provider: 'anthropic' })
+    const moved = {
+      harness: 'codex',
+      model: null,
+      messages: [own, line('codex')],
+    }
+    expect(effectiveModel(moved, CATALOG)).toBeNull()
+    expect(effectiveProvider(moved)).toBeNull()
+    // The line may come later than the move.
+    expect(effectiveModel({ ...moved, messages: [own] }, CATALOG)).toBeNull()
+    // A move that never happened leaves iii its model.
+    expect(
+      effectiveModel({
+        harness: 'iii',
+        messages: [own, line('codex', false)],
+      }),
+    ).toBe('claude-opus-5-5')
+  })
+
   it('ignores the replies of a harness the chat left', () => {
     const switched = {
       harness: 'claude-code',

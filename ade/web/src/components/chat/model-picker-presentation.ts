@@ -30,6 +30,17 @@ export function formatModelLabel(label: string): string {
     .replace(/^GPT (?=\d)/, 'GPT-')
 }
 
+/** A model's name from its id alone, for one no list in reach has:
+ *  `claude-opus-5-6` reads `Opus 5.6`, `opencode/big-pickle` `Big Pickle`. */
+export function modelNameOfId(id: string): string {
+  return formatModelLabel(
+    id
+      .replace(/^.*(?:\/|::)/, '')
+      .replace(/-\d{8}$/, '')
+      .replace(/(\d)-(?=\d{1,2}(?:-|$))/g, '$1.'),
+  )
+}
+
 export type ModelFamily = 'claude' | 'gpt'
 
 /**

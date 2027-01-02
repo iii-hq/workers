@@ -1,5 +1,6 @@
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { parseHarnessSwitch } from '@/lib/sessions/handover'
 import type {
   AssistantMessage,
   FunctionCallMessage,
@@ -72,6 +73,67 @@ function transcript(): Message[] {
     assistant('final', 'The update is complete.', 'end'),
   ]
 }
+
+describe('MessageList handover', () => {
+  it('draws one line with the recorded model and the new agent’s first reply model', async () => {
+    const stream = await renderToReadableStream(
+      <MessageList
+        messages={[
+          { ...assistant('a', 'First', 'end'), model: 'gpt-5' },
+          {
+            id: 'move',
+            role: 'system',
+            kind: 'harness-switch',
+            content: 'Handed over.',
+            createdAt: 1,
+            harnessSwitch:
+              parseHarnessSwitch('harness_switch', {
+                from: 'iii',
+                to: 'claude-code',
+                state: 'done',
+                old_agent: { name: 'iii', model: { name: 'Astra' } },
+              }) ?? undefined,
+          },
+          {
+            ...assistant('b', 'Second', 'end'),
+            model: 'claude-opus-5-6',
+            agent: 'claude-code',
+          },
+        ]}
+      />,
+    )
+    const html = await new Response(stream).text()
+    expect(html.match(/data-handover="done"/g)).toHaveLength(1)
+    expect(html).not.toContain('data-harness-switch')
+    expect(html).toContain(' · Astra')
+    expect(html).toContain(' · Opus 5.6')
+  })
+})
+
+describe('MessageList footer', () => {
+  it('stands under the last message, above the waiting indicator', () => {
+    const html = renderToStaticMarkup(
+      <MessageList
+        messages={[assistant('final', 'The last answer.', 'end')]}
+        footer={<p>The footer</p>}
+        isThinking
+      />,
+    )
+    const at = ['The last answer.', 'The footer', 'chat-waiting-slot'].map(
+      (part) => html.indexOf(part),
+    )
+    expect(at).not.toContain(-1)
+    expect(at).toEqual([...at].sort((a, b) => a - b))
+  })
+
+  it('shows in a chat without a message to show', () => {
+    expect(
+      renderToStaticMarkup(
+        <MessageList messages={[]} footer={<p>The footer</p>} />,
+      ),
+    ).toContain('The footer')
+  })
+})
 
 describe('MessageList function-call groups', () => {
   it('keeps an observe call visible with its antenna marker when collapsed', () => {

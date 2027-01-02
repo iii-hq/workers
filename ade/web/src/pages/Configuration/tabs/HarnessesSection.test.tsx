@@ -227,7 +227,7 @@ describe('Settings › Harnesses: signing in to an ACP agent and out of it', () 
     expect(gemini?.textContent).toContain('Run gemini on this computer')
     expect(gemini?.textContent).not.toContain('Signed out')
 
-    expect(button(row('iii'), 'Models and providers')).toBeDefined()
+    expect(button(row('iii'), 'Providers')).toBeDefined()
   })
 
   it('opens the dialog for that agent, and reads both lists again once it ended', async () => {

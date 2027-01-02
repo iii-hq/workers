@@ -84,7 +84,7 @@ describe('a reply an earlier harness wrote (harness switch)', () => {
         provider: 'removed-agent',
         model: 'm-1',
       }),
-    ).toBe('removed-agent · m-1')
+    ).toBe('Removed Agent · m-1')
     // No model reported: acp-client stores the harness id as the model.
     expect(
       replyRunsLabel(claude, {

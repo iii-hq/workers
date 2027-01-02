@@ -14,6 +14,7 @@ import {
   type SessionDirectoryHandlers,
   subscribeSessionDirectory,
 } from '@/lib/sessions/events'
+import { pendingHandoverOf } from '@/lib/sessions/pending-handover'
 import type { SessionMeta } from '@/lib/sessions/types'
 import {
   __resetWorktreeClaimsForTests,
@@ -245,6 +246,63 @@ describe('session metadata writes', () => {
     await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(1))
     expect(vi.mocked(setSessionMeta).mock.calls[0]?.[0].session_id).toBe(id)
   })
+})
+
+describe('the agent picked for the next message', () => {
+  const pick = () => {
+    const chat = api.conversations.find((c) => c.id === id)
+    return chat && pendingHandoverOf(chat)?.harness
+  }
+  const event = (metadata: Record<string, unknown>, timestamp: number) =>
+    handlers.onMetaUpdated?.({
+      session_id: id,
+      title: meta.title,
+      description: '',
+      metadata: { ...meta.metadata, ...metadata },
+      timestamp,
+    })
+
+  it('is the chat’s: another window’s pick shows here, and goes again', async () => {
+    expect(pick()).toBeUndefined()
+    await act(async () =>
+      event({ pending_handover: { harness: 'acp-codex' } }, 10),
+    )
+    expect(pick()).toBe('acp-codex')
+    await act(async () => event({}, 11))
+    expect(pick()).toBeUndefined()
+  })
+
+  it('shows what the harness answered at once, and writes nothing', async () => {
+    await act(async () =>
+      api.setPendingHandover(id, { harness: 'acp-codex', picked_at: 5 }, 2),
+    )
+    expect(pick()).toBe('acp-codex')
+    await act(async () => api.setPendingHandover(id, null, 2))
+    expect(pick()).toBeUndefined()
+    expect(setSessionMeta).not.toHaveBeenCalled()
+    expect(patchSessionMeta).not.toHaveBeenCalled()
+  })
+})
+
+it('lets an event that came during the call count before the late answer', async () => {
+  const picked = () =>
+    api.conversations.find((c) => c.id === id)?.sessionMetadata
+      ?.pending_handover
+  const askedAt = api.conversations.find(
+    (c) => c.id === id,
+  )?.serverMetadataUpdatedAt
+  // In one go: nothing was drawn in between.
+  await act(async () => {
+    handlers.onMetaUpdated?.({
+      session_id: id,
+      title: meta.title,
+      description: '',
+      metadata: { pending_handover: { harness: 'acp-opencode' } },
+      timestamp: 10,
+    })
+    api.setPendingHandover(id, { harness: 'acp-codex' }, askedAt)
+  })
+  expect(picked()).toEqual({ harness: 'acp-opencode' })
 })
 
 describe('the time of a conversation is its session updated_at (D50)', () => {

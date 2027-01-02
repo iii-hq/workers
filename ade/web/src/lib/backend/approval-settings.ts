@@ -5,7 +5,14 @@
  * (the gate hard-denies approval::* function ids).
  */
 
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
+import { storedSessionHarness } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
+import { getSession } from '@/lib/sessions/api'
+import {
+  canConfirmMove,
+  type HandoverQuestion,
+} from '@/lib/sessions/pending-handover'
 
 export type PermissionMode = 'manual' | 'auto' | 'full'
 
@@ -91,6 +98,57 @@ export async function setApprovalMode(
     mode,
   })
   return coerceSettings(raw)
+}
+
+/** The gate takes a yes for 24 hours at most, by its own clock. This much less
+ *  is asked for, since the clock of the device may be ahead of it. */
+const CLOCK_MARGIN_MS = 60 * 60 * 1000
+const LONGEST_YES_MS = 24 * 60 * 60 * 1000 - CLOCK_MARGIN_MS
+
+/** Only the approval gate can accept the question the person saw. */
+export async function confirmMove(
+  sessionId: string,
+  to: string,
+  question: HandoverQuestion,
+): Promise<'accepted' | 'changed' | 'refused'> {
+  if (!canConfirmMove(question)) return 'refused'
+  const until = Date.now() + Math.min(question.valid_for_ms, LONGEST_YES_MS)
+  if (!Number.isSafeInteger(until)) return 'refused'
+  try {
+    const session = await getSession(sessionId)
+    if (
+      !session ||
+      typeof session.title !== 'string' ||
+      !Number.isSafeInteger(session.created_at)
+    )
+      return 'refused'
+    const client = await getIiiClient()
+    const answer = await client.call<{
+      confirmed_at: number
+      until: number
+    } | null>('approval::confirm-move', {
+      session_id: sessionId,
+      title: session.title,
+      created_at: session.created_at,
+      from: storedSessionHarness(session),
+      to,
+      question_id: question.id,
+      sentence: question.sentence,
+      mode: question.mode,
+      until,
+    })
+    return answer &&
+      Number.isFinite(answer.confirmed_at) &&
+      Number.isFinite(answer.until) &&
+      answer.until > answer.confirmed_at
+      ? 'accepted'
+      : 'refused'
+  } catch (error) {
+    return errorCode(error) === 'approval/move_changed' ||
+      /^(?:handler error: )?approval\/move_changed:/.test(errorMessage(error))
+      ? 'changed'
+      : 'refused'
+  }
 }
 
 export async function addAlwaysAllow(

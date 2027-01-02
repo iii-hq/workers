@@ -275,15 +275,26 @@ export function Select<T extends string>({
         className={triggerClassName}
       >
         {leading ? (
-          <span aria-hidden className="flex shrink-0 items-center">
+          <span
+            aria-hidden
+            data-slot="select-leading"
+            className="flex shrink-0 items-center"
+          >
             {leading}
           </span>
         ) : null}
-        <span className="min-w-0 flex-1 truncate text-left">
+        <span
+          data-slot="select-label"
+          className="min-w-0 flex-1 truncate text-left"
+        >
           {selected?.label ?? placeholder}
         </span>
         {chevronVisible ? (
-          <span aria-hidden className="shrink-0 text-ink-faint">
+          <span
+            aria-hidden
+            data-slot="select-chevron"
+            className="shrink-0 text-ink-faint"
+          >
             <ChevronDown size={16} strokeWidth={1} />
           </span>
         ) : (
@@ -516,13 +527,6 @@ function SelectSheetPanel<T extends string>({
     return (
       <label
         key={option.value}
-        onClick={(event) => {
-          if (!selected || disabled || option.disabled) return
-          // Checked radios do not emit change. Dismiss on activation while
-          // preventing the label from forwarding another click to its input.
-          event.preventDefault()
-          onChange(option.value)
-        }}
         className={cn(
           'relative flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-left font-inter text-base text-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50',
           (disabled || option.disabled) &&
@@ -536,6 +540,10 @@ function SelectSheetPanel<T extends string>({
           checked={selected}
           disabled={disabled || option.disabled}
           onChange={() => onChange(option.value)}
+          onClick={() => {
+            // Activating a checked radio closes the sheet without a change.
+            if (selected) onChange(option.value)
+          }}
           className="sr-only"
         />
         <span className="flex min-w-0 flex-1 flex-col">

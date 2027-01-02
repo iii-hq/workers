@@ -18,11 +18,22 @@ export interface AgentOption {
   permission: boolean
   value: string | boolean | null
   values: AgentOptionChoice[]
+  /**
+   * The option of the model it is, where the agent has another name for it (its
+   * `fast-mode` is `fastMode`), and its value there; null when that isn't known.
+   */
+  modelOption?: { id: string; value: string | boolean | null }
 }
 
 export interface AgentOptionsView {
   /** Grows with each write: a view with a lower one is older. */
   rev: number
+  /**
+   * The model these are the options of, when the worker was asked for one's. An
+   * older one leaves it out and answers with the last list it saw of the agent,
+   * which may be another chat's in another model.
+   */
+  model?: string
   options: AgentOption[]
   /** The chat has its own record; without it the values are the defaults. */
   chosen: boolean
@@ -66,9 +77,14 @@ function parseChoice(raw: unknown): AgentOptionChoice[] {
     : []
 }
 
+const optionValue = (value: unknown) =>
+  typeof value === 'string' || typeof value === 'boolean' ? value : null
+
 function parseOption(raw: unknown): AgentOption[] {
   const r = record(raw)
   const id = str(r.id)
+  const modelOption = record(r.model_option)
+  const modelId = str(modelOption.id)
   // A type the ADE has no control for is left out, not guessed at.
   if (!id || (r.type !== 'select' && r.type !== 'boolean')) return []
   return [
@@ -78,11 +94,13 @@ function parseOption(raw: unknown): AgentOption[] {
       description: str(r.description),
       type: r.type,
       permission: r.permission === true,
-      value:
-        typeof r.value === 'string' || typeof r.value === 'boolean'
-          ? r.value
-          : null,
+      value: optionValue(r.value),
       values: list(r.values).flatMap(parseChoice),
+      ...(modelId
+        ? {
+            modelOption: { id: modelId, value: optionValue(modelOption.value) },
+          }
+        : {}),
     },
   ]
 }
@@ -91,8 +109,10 @@ function parseOption(raw: unknown): AgentOption[] {
 export function parseAgentOptions(raw: unknown): AgentOptionsView | null {
   const r = record(raw)
   if (typeof r.rev !== 'number' || !Number.isFinite(r.rev)) return null
+  const model = str(r.model)
   return {
     rev: r.rev,
+    ...(model ? { model } : {}),
     options: list(r.options).flatMap(parseOption),
     chosen: r.chosen === true,
     asks: r.asks === true,

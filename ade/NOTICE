@@ -1,4 +1,4 @@
-ADE third-party notices: the logos in the console
+ADE third-party notices: the logos, the model picker and the line of a handover
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -33,6 +33,17 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+web/src/components/chat/model-picker comes from T3 Code as well (commit
+72387102edd, its ModelListRow.tsx from 4deac15de1a) and is under the same license: the model picker, its search and
+the options of a model, changed to read this console's data.
+
+web/src/components/chat/HandoffRow.tsx, HandoffEndpoints.tsx and
+TimelineSystemDivider.tsx, the line of a chat that goes to another agent,
+come from T3 Code as well (commit
+a8c6b102f7541d272ce7facf9d161c5715225a38, V2LifecycleRow.tsx,
+TimelineSystemDivider.tsx and WorkLog.tsx in apps/web/src/components/chat),
+changed as each file says, under the same license.
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at
