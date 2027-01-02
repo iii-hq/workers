@@ -526,6 +526,13 @@ fn index_cost(entry: &SessionEntry) -> u64 {
     (node_share + committed + summary + id + custom_type + slack) as u64
 }
 
+/// As it is read out: a record from before drafts were counted starts at 0.
+/// The file and the cache keep it as it was written, which a trim compares.
+fn counted(mut meta: SessionMeta) -> SessionMeta {
+    meta.draft_revision.get_or_insert(0);
+    meta
+}
+
 /// Serialized JSON length of `value`, without building the string.
 fn json_len(value: &impl Serialize) -> u64 {
     struct Count(u64);
@@ -1742,12 +1749,21 @@ impl FsStore {
 
     async fn append_and_apply(&self, session_id: &str, record: Record) -> Result<(), StoreError> {
         let mut cache = self.loaded(session_id).await?;
+        self.append_loaded(&mut cache, session_id, record)
+    }
+
+    fn append_loaded(
+        &self,
+        cache: &mut Cache,
+        session_id: &str,
+        record: Record,
+    ) -> Result<(), StoreError> {
         let (loc, _) = self.append_record(session_id, &record)?;
         #[cfg(test)]
         if let Some(hook) = &self.after_mutation_write {
             hook(session_id);
         }
-        self.applied(&mut cache, session_id, record, loc);
+        self.applied(cache, session_id, record, loc);
         Ok(())
     }
 
@@ -2205,7 +2221,7 @@ async fn blocking<T: Send + 'static>(
 impl SessionStore for FsStore {
     async fn get_meta(&self, session_id: &str) -> Result<Option<SessionMeta>, StoreError> {
         if let Some(session) = self.lock().touch(session_id) {
-            return Ok(session.meta.clone());
+            return Ok(session.meta.clone().map(counted));
         }
         let path = self.file_path(session_id);
         let index = self.meta_index.clone();
@@ -2233,12 +2249,19 @@ impl SessionStore for FsStore {
         Ok(self
             .lock()
             .touch(session_id)
-            .map_or(meta, |s| s.meta.clone()))
+            .map_or(meta, |s| s.meta.clone())
+            .map(counted))
     }
 
     async fn put_meta(&self, meta: &SessionMeta) -> Result<(), StoreError> {
-        let record = Record::Meta { meta: meta.clone() };
-        self.append_and_apply(&meta.session_id, record).await
+        let mut meta = meta.clone();
+        let mut cache = self.loaded(&meta.session_id).await?;
+        if meta.draft_revision.is_none() {
+            // From an older session-manager that keeps its sessions here.
+            meta.count_draft_from(cache.session(&meta.session_id).meta.as_ref());
+        }
+        let session_id = meta.session_id.clone();
+        self.append_loaded(&mut cache, &session_id, Record::Meta { meta })
     }
 
     async fn delete_meta(&self, session_id: &str) -> Result<(), StoreError> {
@@ -2265,7 +2288,7 @@ impl SessionStore for FsStore {
         // Serialize cold scans without holding the transcript lock or occupying
         // blocking-pool threads while concurrent listings wait.
         metas.extend(self.scan_cold_metas(uncached, Self::last_meta).await?);
-        Ok(metas)
+        Ok(metas.into_iter().map(counted).collect())
     }
 
     async fn get_entry(
@@ -2877,10 +2900,44 @@ mod tests {
             forked_from: None,
             draft: None,
             draft_attachments: None,
+            draft_revision: Some(0),
+            draft_unchecked_revision: None,
             created_at: 1,
             updated_at: 1,
             message_count: 0,
         }
+    }
+
+    /// An older session-manager that keeps its sessions here sends whole
+    /// records without the count, for a new title as well.
+    #[tokio::test]
+    async fn a_record_without_the_drafts_count_goes_on_from_the_one_it_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let mut known = meta("s_1", "t");
+        known.draft = Some("from the phone".into());
+        known.draft_revision = Some(3);
+        known.draft_unchecked_revision = Some(1);
+        store.put_meta(&known).await.unwrap();
+
+        let mut old = known.clone();
+        old.title = "renamed".into();
+        old.draft_revision = None;
+        old.draft_unchecked_revision = None;
+        store.put_meta(&old).await.unwrap();
+        let after = store.get_meta("s_1").await.unwrap().unwrap();
+        assert_eq!(after.title, "renamed");
+        assert_eq!(after.draft_revision, Some(3));
+        assert_eq!(after.draft_unchecked_revision, Some(1));
+
+        old.draft = Some("from an old window".into());
+        store.put_meta(&old).await.unwrap();
+        // Read from the file again, not from the cache.
+        let again = FsStore::new(dir.path()).unwrap();
+        let after = again.get_meta("s_1").await.unwrap().unwrap();
+        assert_eq!(after.draft.as_deref(), Some("from an old window"));
+        assert_eq!(after.draft_revision, Some(4));
+        assert_eq!(after.draft_unchecked_revision, Some(4));
     }
 
     fn entry(id: &str, parent: Option<&str>, text: &str, revision: u64) -> SessionEntry {
@@ -6177,9 +6234,17 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let mut newer = serde_json::to_value(record).unwrap();
             newer["meta"]["later_field"] = "kept".into();
+            // Nor has it one that an older version didn't write.
+            newer["meta"]
+                .as_object_mut()
+                .unwrap()
+                .remove("draft_revision");
             std::fs::write(dir.path().join("s_1.jsonl"), format!("{newer}\n")).unwrap();
 
             let store = FsStore::new(dir.path()).unwrap();
+            let read = store.get_meta("s_1").await.unwrap().unwrap();
+            assert_eq!(read.draft_revision, Some(0));
+            assert_eq!(store.list_metas().await.unwrap(), [read]);
             // The second trim finds the meta where the first one put it.
             for trims in 1..=2 {
                 supersede(&store, "s_1").await;

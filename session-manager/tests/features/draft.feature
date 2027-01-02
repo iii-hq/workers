@@ -92,3 +92,106 @@ Feature: session::set-draft — park the unsent composer input
       { "session_id": "s_404", "draft": "x" }
       """
     Then the call fails with code "session/not_found"
+
+  # Prevents: two devices on one unsent message, where the one that saves
+  # last erases what the other one wrote without ever having seen it.
+  Scenario: a save built on an older draft writes nothing and returns the newer one
+    Given I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "from the laptop", "expected_revision": 0 }
+      """
+    Then the response field "updated" is true
+    And the response field "revision" is 1
+    And the response has no field "unchecked_revision"
+    When I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "from the phone", "expected_revision": 0 }
+      """
+    Then the call succeeds
+    And the response field "updated" is false
+    And the response field "revision" is 1
+    And the response field "draft" is "from the laptop"
+    When I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "from the laptop, from the phone", "expected_revision": 1 }
+      """
+    Then the response field "updated" is true
+    When I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.draft" is "from the laptop, from the phone"
+    And the response field "meta.draft_revision" is 2
+
+  # Prevents: a restarted worker counting from 0 again, where an old
+  # revision would fit by accident.
+  Scenario: the draft's revision survives a restart
+    Given I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "first" }
+      """
+    And I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "second", "expected_revision": 1 }
+      """
+    When the worker restarts with the same data directory
+    And I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "from before", "expected_revision": 0 }
+      """
+    Then the response field "updated" is false
+    And the response field "revision" is 2
+    And the response field "unchecked_revision" is 1
+    And the response field "draft" is "second"
+
+  # Prevents: a sent message's emptied composer taking along what another
+  # device wrote in the meantime.
+  Scenario: emptying is a save like any other
+    Given I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "written on elsewhere" }
+      """
+    When I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "", "expected_revision": 0 }
+      """
+    Then the response field "updated" is false
+    And the response field "draft" is "written on elsewhere"
+
+  # Prevents: a client whose answer was lost fighting its own save.
+  Scenario: the same draft saved again is no conflict
+    Given I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "arrived", "expected_revision": 0 }
+      """
+    When I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "arrived", "expected_revision": 0 }
+      """
+    Then the response field "updated" is true
+    And the response field "revision" is 1
+
+  # Prevents: breaking callers that do not know the field.
+  Scenario: a save without expected_revision goes over what is there, and counts
+    Given I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "first" }
+      """
+    When I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "second" }
+      """
+    Then the response field "updated" is true
+    And the response field "revision" is 2
+    And the response field "unchecked_revision" is 2
+    # A checked save after it leaves that number where it is.
+    When I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "draft": "third", "expected_revision": 2 }
+      """
+    And I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.draft_revision" is 3
+    And the response field "meta.draft_unchecked_revision" is 2

@@ -76,7 +76,7 @@ State per session (logical model, independent of backend):
   `session::set-harness` in the same record, copied by `fork`), optional app
   `metadata` (the tenancy hook), optional
   `forked_from`, optional `draft` (unsent composer input, written only by the
-  event-silent `session::set-draft`), `created_at`, `updated_at`,
+  event-silent `session::set-draft`) with its `draft_revision`, `created_at`, `updated_at`,
   `message_count`.
 - Entries — `SessionEntry::Message { id, parent_id, timestamp, revision, origin, message }`
   or `SessionEntry::Custom { ..., custom_type, data }`.

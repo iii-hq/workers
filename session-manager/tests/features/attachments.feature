@@ -305,6 +305,63 @@ Feature: session attachments — keep the original files a message was sent with
     Then the response has no field "meta.draft"
     And the response has no field "meta.draft_attachments"
 
+  # Prevents: a device that removes its own file from a shared draft also
+  # removing the one another device added, which it never saw.
+  Scenario: a file list built on an older draft writes nothing
+    Given I call "session::put-attachment" with:
+      """
+      { "session_id": "s_001", "name": "mine.png", "mime": "image/png", "data": "aGVsbG8=" }
+      """
+    And I call "session::put-attachment" with:
+      """
+      { "session_id": "s_001", "name": "theirs.txt", "mime": "text/plain", "data": "eHl6" }
+      """
+    And I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "attachment_ids": ["a_001"], "expected_revision": 0 }
+      """
+    And I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "attachment_ids": ["a_001", "a_002"], "expected_revision": 1 }
+      """
+    When I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "attachment_ids": [], "expected_revision": 1 }
+      """
+    Then the response field "updated" is false
+    And the response field "revision" is 2
+    And the response field "attachments" has length 2
+    # The parked list loses a deleted file, and that is a change as well.
+    When I call "session::delete-attachment" with:
+      """
+      { "session_id": "s_001", "attachment_id": "a_001" }
+      """
+    And I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.draft_attachments" has length 1
+    And the response field "meta.draft_revision" is 3
+
+  # Prevents: a client whose answer was lost being refused for its own save
+  # because it named a file twice.
+  Scenario: the same file list saved again is no conflict
+    Given I call "session::put-attachment" with:
+      """
+      { "session_id": "s_001", "name": "mock.png", "mime": "image/png", "data": "aGVsbG8=" }
+      """
+    And I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "attachment_ids": ["a_001", "a_001"], "expected_revision": 0 }
+      """
+    When I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "attachment_ids": ["a_001", "a_001"], "expected_revision": 0 }
+      """
+    Then the response field "updated" is true
+    And the response field "revision" is 1
+    And the response field "attachments" has length 1
+
   # Prevents: a draft pointing at bytes that were never stored (a chip that
   # can never be rebuilt).
   Scenario: parking an unknown attachment id is rejected
@@ -379,6 +436,39 @@ Feature: session attachments — keep the original files a message was sent with
       { "session_id": "s_404", "attachment_id": "a_001" }
       """
     Then the call fails with code "session/not_found"
+
+  # Prevents: a client that cleans up after its own save taking a file that
+  # another one has put back into the draft since.
+  Scenario: a file the draft names stays when the caller asks for that
+    Given I call "session::put-attachment" with:
+      """
+      { "session_id": "s_001", "name": "a.txt", "mime": "text/plain", "data": "aGVsbG8=" }
+      """
+    And I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "attachment_ids": ["a_001"] }
+      """
+    When I call "session::delete-attachment" with:
+      """
+      { "session_id": "s_001", "attachment_id": "a_001", "unless_in_draft": true }
+      """
+    Then the call succeeds
+    And the response field "deleted" is false
+    When I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.draft_attachments" has length 1
+    And the response field "meta.draft_revision" is 1
+    Given I call "session::set-draft" with:
+      """
+      { "session_id": "s_001", "attachment_ids": [], "expected_revision": 1 }
+      """
+    When I call "session::delete-attachment" with:
+      """
+      { "session_id": "s_001", "attachment_id": "a_001", "unless_in_draft": true }
+      """
+    Then the response field "deleted" is true
 
   # Prevents: deleting the bytes behind a sent message's file block — a chip
   # that could never be opened again.

@@ -26,13 +26,29 @@ pub struct SetDraftRequest {
     /// Omit to leave the parked attachments unchanged — a text-only save must
     /// not drop them — or send `[]` to clear them.
     pub attachment_ids: Option<Vec<String>>,
+    /// Optimistic concurrency: the `draft_revision` this save builds on. When
+    /// supplied and it does not match, nothing is written and
+    /// `{ updated: false, .. }` returns the draft as it is, for the caller to
+    /// join with its own. Only a draft that is there already is no mismatch.
+    /// Omit to save over whatever is there.
+    pub expected_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SetDraftResponse {
+    /// Whether the draft is now what was asked for; false only when
+    /// `expected_revision` did not match. Go on from `revision` together with
+    /// the draft and the attachments returned here.
+    pub updated: bool,
+    /// `SessionMeta.draft_revision` after this call (unchanged on a mismatch).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// `SessionMeta.draft_unchecked_revision` after this call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unchecked_revision: Option<u64>,
     /// The draft text as stored after this call (`null` when cleared).
     pub draft: Option<String>,
-    /// The parked attachments as stored after this call, in request order.
+    /// The parked attachments as stored after this call.
     pub attachments: Vec<AttachmentMeta>,
 }
 

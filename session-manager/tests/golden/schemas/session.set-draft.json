@@ -20,6 +20,15 @@
           "null"
         ]
       },
+      "expected_revision": {
+        "description": "Optimistic concurrency: the `draft_revision` this save builds on. When supplied and it does not match, nothing is written and `{ updated: false, .. }` returns the draft as it is, for the caller to join with its own. Only a draft that is there already is no mismatch. Omit to save over whatever is there.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       }
@@ -81,7 +90,7 @@
     },
     "properties": {
       "attachments": {
-        "description": "The parked attachments as stored after this call, in request order.",
+        "description": "The parked attachments as stored after this call.",
         "items": {
           "$ref": "#/definitions/AttachmentMeta"
         },
@@ -93,10 +102,33 @@
           "string",
           "null"
         ]
+      },
+      "revision": {
+        "description": "`SessionMeta.draft_revision` after this call (unchanged on a mismatch).",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "unchecked_revision": {
+        "description": "`SessionMeta.draft_unchecked_revision` after this call.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "updated": {
+        "description": "Whether the draft is now what was asked for; false only when `expected_revision` did not match. Go on from `revision` together with the draft and the attachments returned here.",
+        "type": "boolean"
       }
     },
     "required": [
-      "attachments"
+      "attachments",
+      "updated"
     ],
     "title": "SetDraftResponse",
     "type": "object"

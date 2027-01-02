@@ -113,6 +113,9 @@ type SessionMeta = {
   metadata?: Record<string, unknown>;     // app-defined; THE tenancy hook
   forked_from?: string;                   // set on sessions created by fork
   draft?: string;                         // unsent composer input (set-draft only)
+  draft_revision?: number;                // counts the draft's changes, its attachments' too;
+                                          // absent = kept by an older session-manager
+  draft_unchecked_revision?: number;      // the last one saved without expected_revision
   created_at: number; updated_at: number;
   message_count: number;                  // kind:"message" entries only
 };
@@ -205,8 +208,22 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // session::set-draft — text and attachment ids; park (or clear) the session's unsent composer input,
 // read back as SessionMeta.draft on get/list. Written at keystroke cadence,
 // so deliberately event-SILENT and updated_at-NEUTRAL (a save never re-orders
-// session::list). Empty / whitespace-only text clears.
-{ session_id, draft? } -> { draft: string | null }
+// session::list). Empty / whitespace-only text clears. Each change counts
+// SessionMeta.draft_revision up. With expected_revision set, a mismatch writes
+// nothing and returns { updated: false } with the draft as it is: the caller
+// joins its own with that and saves again, from the returned revision, draft
+// and attachments together. A draft that is there already is no mismatch.
+// Without expected_revision the save goes over whatever is there, and
+// draft_unchecked_revision names it: whoever saved before may have been saved
+// over by a client that never saw it.
+// The check holds while one session-manager writes the session: not across two
+// of them, nor for a save under way while its storage configuration changes. A
+// bridge whose main is older can't check: session::get and session::list give
+// no revision there (create, ensure and fork may still say 0), and a checked
+// change is refused. A session deleted and created again under
+// the same id counts from 0 again, so drop what waits on session::on-deleted.
+{ session_id, draft?, attachment_ids?, expected_revision? }
+  -> { updated: boolean, revision?, unchecked_revision?, draft: string | null, attachments: AttachmentMeta[] }
 
 // session::set-status — calls session::on-status-changed; same status AND reason
 // is a no-op, while a reason-only change re-emits. reason is retained with
@@ -438,9 +455,11 @@ type AttachmentMeta = { attachment_id, session_id, name, mime, size, sha256, cre
 
 // session::delete-attachment — remove one attachment no transcript entry
 // references (a chip removed from the composer); a referenced one is
-// session/attachment_in_use. Also dropped from the parked draft. No event;
-// deleted: false when already absent.
-{ session_id, attachment_id } -> { deleted: boolean }
+// session/attachment_in_use. Also dropped from the parked draft; with
+// unless_in_draft, one the draft names stays, in the draft and in the store.
+// No event; deleted: false when already absent or when it stayed. A message
+// that waits in a harness's queue is no entry yet: whoever deletes looks there.
+{ session_id, attachment_id, unless_in_draft? } -> { deleted: boolean }
 
 // session::read-attachment — the agent's read, by attachment id alone
 // (session_id optional). kind from the mime and the extension: pdf, then an

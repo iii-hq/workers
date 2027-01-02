@@ -842,6 +842,18 @@ pub struct SessionMeta {
     /// none are parked; never copied by `session::fork`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_attachments: Option<Vec<AttachmentMeta>>,
+    /// Counts the changes of the draft and its attachments, so a client can
+    /// save over exactly what it read (`session::set-draft`
+    /// `expected_revision`). 0 before the first one; a fork, and a session
+    /// deleted and created again, start over. Absent only where an older
+    /// session-manager keeps the record: it can't check a save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_revision: Option<u64>,
+    /// The `draft_revision` of the last save that changed the draft without an
+    /// `expected_revision`. A client whose own save is older may have been
+    /// saved over by one that never saw it. Absent before the first such save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_unchecked_revision: Option<u64>,
     /// Milliseconds since epoch.
     pub created_at: i64,
     /// Milliseconds since epoch.
@@ -852,6 +864,28 @@ pub struct SessionMeta {
 }
 
 impl SessionMeta {
+    /// The draft or its attachments changed; `checked` when the change was
+    /// built on the revision that was there. Stays uncounted where it is.
+    pub fn count_draft(&mut self, checked: bool) {
+        self.draft_revision = self.draft_revision.map(|revision| revision + 1);
+        if !checked {
+            self.draft_unchecked_revision = self.draft_revision;
+        }
+    }
+
+    /// For a record from a session-manager that doesn't know the count: goes
+    /// on from `before`, the record this one replaces.
+    pub fn count_draft_from(&mut self, before: Option<&SessionMeta>) {
+        self.draft_revision = Some(before.and_then(|b| b.draft_revision).unwrap_or(0));
+        self.draft_unchecked_revision = before.and_then(|b| b.draft_unchecked_revision);
+        let changed = before.is_some_and(|b| {
+            b.draft != self.draft || b.draft_attachments != self.draft_attachments
+        });
+        if changed {
+            self.count_draft(false);
+        }
+    }
+
     /// The harness that runs this session: [`SessionMeta::harness`] when it
     /// was recorded; else `metadata.agent`, which agent workers wrote on the
     /// sessions they made before the field existed (`claude-code`, `pi`,
@@ -1207,6 +1241,8 @@ mod tests {
             forked_from: None,
             draft: None,
             draft_attachments: None,
+            draft_revision: Some(0),
+            draft_unchecked_revision: None,
             created_at: 1,
             updated_at: 1,
             message_count: 0,

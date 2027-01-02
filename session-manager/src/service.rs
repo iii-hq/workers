@@ -393,6 +393,8 @@ impl SessionService {
             forked_from: None,
             draft: None,
             draft_attachments: None,
+            draft_revision: Some(0),
+            draft_unchecked_revision: None,
             created_at: now,
             updated_at: now,
             message_count: 0,
@@ -452,6 +454,8 @@ impl SessionService {
             forked_from: None,
             draft: None,
             draft_attachments: None,
+            draft_revision: Some(0),
+            draft_unchecked_revision: None,
             created_at: now,
             updated_at: now,
             message_count: 0,
@@ -1216,16 +1220,33 @@ impl SessionService {
         // Whitespace-only input is "nothing worth keeping" — normalize to a
         // cleared draft so an emptied composer removes the stored record.
         let draft = req.draft.filter(|d| !d.trim().is_empty());
+        let mut seen = HashSet::new();
+        let attachment_ids: Option<Vec<String>> = req.attachment_ids.map(|ids| {
+            ids.into_iter()
+                .filter(|id| seen.insert(id.clone()))
+                .collect()
+        });
+
+        // Optimistic concurrency: on mismatch nothing is written and the
+        // caller gets what another one saved meanwhile. The same draft saved
+        // again (its first answer was lost) is no conflict. Before the ids are
+        // resolved: one of them may be gone with the newer draft.
+        let checked = req.expected_revision.is_some();
+        if checked && req.expected_revision != meta.draft_revision {
+            let holds = holds_draft(&meta, draft.as_deref(), attachment_ids.as_deref());
+            return Ok((draft_response(&meta, holds), vec![]));
+        }
+
         // Attachments are parked by id and resolved here, so the stored
         // metadata is always the store's own (never client-supplied) and a
         // dangling reference is refused up front. `None` keeps what is parked:
         // a keystroke-cadence text save must not drop the chips.
-        let draft_attachments = match req.attachment_ids {
+        let draft_attachments = match attachment_ids {
             None => meta.draft_attachments.clone(),
             Some(ids) => self.resolve_draft_attachments(&req.session_id, ids).await?,
         };
         if meta.draft == draft && meta.draft_attachments == draft_attachments {
-            return Ok((draft_response(&meta), vec![]));
+            return Ok((draft_response(&meta, true), vec![]));
         }
 
         // Deliberately no `updated_at` bump and no event: drafts are saved at
@@ -1234,13 +1255,13 @@ impl SessionService {
         // from `session::get` / `session::list`.
         meta.draft = draft;
         meta.draft_attachments = draft_attachments;
+        meta.count_draft(checked);
         self.store.put_meta(&meta).await?;
-        Ok((draft_response(&meta), vec![]))
+        Ok((draft_response(&meta, true), vec![]))
     }
 
-    /// Stored metadata for each requested id, request order, duplicates
-    /// dropped; `None` for an empty list. Unknown ids are
-    /// `session/invalid_request`.
+    /// Stored metadata for each requested id, in request order; `None` for an
+    /// empty list. Unknown ids are `session/invalid_request`.
     async fn resolve_draft_attachments(
         &self,
         session_id: &str,
@@ -1252,9 +1273,6 @@ impl SessionService {
         let stored = self.store.list_attachments(session_id).await?;
         let mut out: Vec<AttachmentMeta> = Vec::with_capacity(ids.len());
         for id in ids {
-            if out.iter().any(|m| m.attachment_id == id) {
-                continue;
-            }
             let Some(meta) = stored.iter().find(|m| m.attachment_id == id) else {
                 return Err(SessionError::InvalidRequest(format!(
                     "unknown attachment {id}; upload it with session::put-attachment or \
@@ -2274,13 +2292,22 @@ impl SessionService {
     /// Remove one attachment nothing in the transcript points at. A `file`
     /// block that lost its bytes would be a dead chip forever, so a
     /// referenced attachment is refused (`session/attachment_in_use`); the
-    /// parked draft, being the only other holder, is updated in place.
+    /// parked draft, being the only other holder, is updated in place, or
+    /// keeps it (`unless_in_draft`).
     pub async fn delete_attachment(
         &self,
         req: DeleteAttachmentRequest,
     ) -> Result<DeleteAttachmentResponse, SessionError> {
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
+        let is_parked = meta
+            .draft_attachments
+            .iter()
+            .flatten()
+            .any(|parked| parked.attachment_id == req.attachment_id);
+        if req.unless_in_draft && is_parked {
+            return Ok(DeleteAttachmentResponse { deleted: false });
+        }
 
         // In id order, a chunk at a time: the first holder by id, as before.
         let mut ids: Vec<(String, u64)> = self
@@ -2313,10 +2340,8 @@ impl SessionService {
             )));
         }
 
-        let deleted = self
-            .store
-            .delete_attachment(&req.session_id, &req.attachment_id)
-            .await?;
+        // Out of the draft first: should one of the two writes fail, a file
+        // nobody parks can be deleted again, a draft without its file can't.
         if let Some(parked) = meta.draft_attachments.as_mut() {
             let before = parked.len();
             parked.retain(|m| m.attachment_id != req.attachment_id);
@@ -2324,9 +2349,14 @@ impl SessionService {
                 if parked.is_empty() {
                     meta.draft_attachments = None;
                 }
+                meta.count_draft(true);
                 self.store.put_meta(&meta).await?;
             }
         }
+        let deleted = self
+            .store
+            .delete_attachment(&req.session_id, &req.attachment_id)
+            .await?;
         Ok(DeleteAttachmentResponse { deleted })
     }
 
@@ -2513,6 +2543,8 @@ impl SessionService {
             // The draft is the SOURCE session's unsent input, not history.
             draft: None,
             draft_attachments: None,
+            draft_revision: Some(0),
+            draft_unchecked_revision: None,
             created_at: now,
             updated_at: now,
             message_count,
@@ -2691,9 +2723,20 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
     }
 }
 
+/// Whether `meta` already has this draft. `None` for the attachments leaves
+/// them out of it, as in the request.
+fn holds_draft(meta: &SessionMeta, draft: Option<&str>, attachment_ids: Option<&[String]>) -> bool {
+    let parked = meta.draft_attachments.as_deref().unwrap_or_default();
+    meta.draft.as_deref() == draft
+        && attachment_ids.is_none_or(|ids| parked.iter().map(|m| &m.attachment_id).eq(ids.iter()))
+}
+
 /// The `set-draft` echo of what is parked on `meta`.
-fn draft_response(meta: &SessionMeta) -> SetDraftResponse {
+fn draft_response(meta: &SessionMeta, updated: bool) -> SetDraftResponse {
     SetDraftResponse {
+        updated,
+        revision: meta.draft_revision,
+        unchecked_revision: meta.draft_unchecked_revision,
         draft: meta.draft.clone(),
         attachments: meta.draft_attachments.clone().unwrap_or_default(),
     }
