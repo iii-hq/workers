@@ -102,6 +102,21 @@ fn folder_contracts(o: Options, known: Map<String, String>): Contracts {
   return { ..nothing, found: kept, digests: all.digests.filter((id, _) => kept.any(c => c.id == id)) }
 }
 const FOLDER = "this conversation's folder"
+const TASK = "this sub-agent task"
+/// What a model finds other functions and skills with. A sub-agent that has them knows how to call them.
+const FINDS = LOOKS_UP.concat(["engine::functions::list", "directory::skills::get"])
+/// The contracts that a sub-agent starts with: of all that it may call when that is a short list of ids, and of what its task names.
+fn task_contracts(o: Options, known: Map<String, String>, task: String): Contracts {
+  const nothing = Contracts { found: [], missing: [], unread: [], digests: map() }
+  const p = o.functions.filter(p => exposes_one(Some(p))) ?> { Some(p) => p, None => { return nothing } }
+  const all = reach(p)
+  const listed = if all.len() <= MOST_CONTRACTS && !all.any(id => has_signs(id)) { all } else { [] }
+  const ids = listed.concat(ids_in(task)).unique().filter(id => may_call(Some(p), id) && !FINDS.contains(id) && !known.has(id)).take(MOST_CONTRACTS)
+  const read = contracts_of(ids, Some(p))
+  return { ..nothing, found: read.found, digests: read.digests.filter((id, _) => read.found.any(c => c.id == id)) }
+}
+/// Words with `::` in them, without the marks around them.
+fn ids_in(task: String): String[] = task.split_match(r"\s+").map(w => w.replace_match(r"^[^A-Za-z0-9_]+|[^A-Za-z0-9_]+$", _ => "")).filter(w => w.matches(r"^[A-Za-z0-9_.-]+(::[A-Za-z0-9_.-]+)+$")).unique()
 /// Three characters a token: contracts are code and schemas.
 fn size_in(text: String): Int = (text.char_count() + 2) / 3
 /// What the model can read at once. Of several providers that serve it, the smallest counts.
@@ -160,5 +175,14 @@ test "the prompt hears what changed in its contracts" {
   was.set("a::b", digest_of(other))
   expect stale(was, Some(all)).or("").contains("changed: `a::b`")
   expect stale(first.digests, Some({ allow: ["c::*"] })).or("").contains("not permitted in this session: `a::b`")
+}
+test "a child knows what it is given and what its task names" {
+  const schema: Json = { "type": "object" }
+  with engine::functions::info = (function_ids: String[]) => { functions: function_ids.map(id => info_for_test(id, schema)) }
+  const o = Options { model: "m", functions: Some({ allow: ["*"], deny: ["c::*"] }) }
+  expect ids_in("Call `a::b`, (c::d) and a::b. Not a:: or x:y") == ["a::b", "c::d"]
+  expect task_contracts(o, map(), "Call `a::b`, c::d and no::no").digests.keys() == ["a::b"]
+  expect task_contracts({ ..o, functions: Some({ allow: ["a::b", "directory::skills::get"] }) }, map(), "Go").found.len() == 1
+  expect task_contracts({ ..o, functions: Some({ allow: ["a::b"], expose: Some("native") }) }, map(), "Go").found.is_empty()
 }
 fn info_for_test(id: String, schema: Json): Json = if id == "a::b" { { function_id: id, request_schema: schema } } else { { function_id: id, error: "not found" } }

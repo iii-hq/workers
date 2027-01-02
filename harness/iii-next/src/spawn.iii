@@ -9,9 +9,18 @@ const OBSERVE = "harness::observe"
 const LEADS = [SPAWN, "harness::send", "harness::unobserve", "harness::stop", "engine::observers::*"]
 const REPORT_DEADLINE = 21600000
 
-enum Icon { Agent "agent", Code "code", Search "search", Terminal "terminal", Database "database", Test "test", Review "review", Docs "docs", Design "design" }
-enum Color { Neutral "neutral", Blue "blue", Purple "purple", Teal "teal", Green "green", Amber "amber", Rose "rose" }
-type Display = { name: String, icon: Icon?, color: Color? }
+const ICONS = ["agent", "code", "search", "terminal", "database", "test", "review", "docs", "design"]
+const COLORS = ["neutral", "blue", "purple", "teal", "green", "amber", "rose"]
+const LONGEST_NAME = 48
+/// How a sub-agent is shown. Looks that nobody knows never refuse a spawn.
+type Display = {
+  /// Short functional name such as `Frontend`; trimmed, and cut to its first 48 characters when longer.
+  name: String,
+  /// One of agent, code, search, terminal, database, test, review, docs, design. Any other is left out.
+  icon: String?,
+  /// One of neutral, blue, purple, teal, green, amber, rose. Any other is neutral.
+  color: String?,
+}
 export type SpawnOptions = SendOptions & {
   /// The child may start and lead agents itself.
   orchestrator: Bool = false,
@@ -51,7 +60,21 @@ fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws
   const o = options.or(SpawnOptions {})
   const from = if in_turn == None { None } else { parent }
   if from.map(p => p.leaf).or(false) { throw InvalidRequest { why: "a sub-agent starts no agents of its own, unless it was started with `options.orchestrator`" } }
-  const name = display.map(d => d.name.trim().take(48)).or(preview_of(text).take(48))
+  // All that can refuse the child comes before its parent knows of it.
+  const before = load(id)
+  const named_one = either(agent, o.agent)
+  if named_one != None && names_prompt(o) { throw InvalidRequest { why: "`agent` is the child's whole system prompt: it does not go with options.system_prompt or options.system_prompt_strategy" } }
+  const who = if before.map(t => is_running(t)).or(false) { None } else { named_one ?> {
+    Some(a) => Some(Self { profile: profile_of(a)?, more: [] })
+    None => if before != None || names_prompt(o) { None } else { from.then(p => p.options.profile) ?> { Some(a) => Some(same_as(a)?), None => None } }
+  } }
+  const own = who.map(w => w.profile.agent)
+  const shown = shown_as(display, own, text)?
+  const name = shown.name
+  const lasting = either(own, before.then(t => t.options.profile))
+  const wanted = either(model, if before != None && lasting.then(a => a.model) != None { None } else { from.map(p => p.options.model) })
+  const wanted_provider = either(provider, if model == None && wanted != None { from.then(p => p.options.provider) } else { None })
+  route_of(own, wanted, wanted_provider, before.map(t => t.options))?
 
   // The parent knows its child before the child begins, so that a stop in between finds it.
   let refused: String? = None
@@ -81,20 +104,33 @@ fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws
   }
 
   const a = Arrival { id: "e_task_${uuid().replace("-", "")}", entry_id: "e_task_${uuid().replace("-", "")}", session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
-  const made = SessionInit { title: Some(name), metadata: Some(marks(parent_id, parent, display)) }
+  const made = SessionInit { title: Some(name), metadata: Some(marks(parent_id, parent, shown)) }
   const as_child = Parentage {
     link: parent_id.map(p => { session_id: p, turn_id: parent.map(t => t.turn_id).or(""), function_call_id: call_id }),
     depth: parent.map(p => p.depth + 1).or(0), leaf: !o.orchestrator,
+    who, task: words_of(text),
   }
-  const before = load(id) != None
-  const own = child_options(o, from)
-  const same = if before || names_prompt(o) { None } else { from.then(p => p.options.profile).map(a => a.id) }
-  const given = { ..own, agent: either(either(agent, o.agent), same) }
-  const sent = arrive(id, a, preview_of(text), either(model, from.map(p => p.options.model)), either(provider, if model == None { from.then(p => p.options.provider) } else { None }), Some(made), Some(given), false, Some(as_child))?
+  const sent = arrive(id, a, preview_of(text), wanted, wanted_provider, Some(made), Some(child_options(o, from, lasting)), false, Some(as_child))?
   // A stop that came meanwhile holds for the child too.
   const now_ = parent_id.then(p => change(p, t => Some({ ..t, children: t.children.map(c => if c.session_id == id { { ..c, turn_id: sent.turn_id } } else { c }) })))
   if in_turn != None && now_.map(t => t.stopped || t.status == Cancelled).or(false) { stop_turn(id, None, quiet_deadlines: true) }
   return { child_session_id: id, child_turn_id: sent.turn_id, reused, report: kind }
+}
+/// A child of an agent that names no other goes on as the same one, with the profiles that joined it. All are read again, for the child's own limits.
+fn same_as(a: Agent): Self throws SendError {
+  const own = read_again(a.id)?
+  return { profile: { ..own, agent: { ..own.agent, extensions: a.extensions } }, more: a.extensions.map(id => read_again(id)?) }
+}
+fn read_again(id: String): Profile throws SendError = profile_of(id) ?> {
+  Ok(p) => p
+  Err(e) => throw InvalidRequest { why: "the sub-agent takes the profile `${id}` from its parent, and it can not be read now: ${e.message}. Name another `agent`, or give the child its own `options.system_prompt`" }
+}
+/// What the spawn says of it, then its profile, then its task.
+fn shown_as(d: Display?, a: Agent?, task: Json): Display throws SendError {
+  if d.map(d => d.name.trim() == "").or(false) { throw InvalidRequest { why: "`display.name` must not be empty" } }
+  const icon = [d.then(d => d.icon), a.then(a => a.icon)].compact().find(i => ICONS.contains(i))
+  const color = either(d.then(d => d.color), a.then(a => a.color)).map(c => if COLORS.contains(c) { c } else { "neutral" })
+  return { name: either(d.map(d => d.name), a.map(a => a.name)).or(one_line(preview_of(task))).trim().take(LONGEST_NAME).trim_end(), icon, color }
 }
 fn why_no_child(t: Talk, id: String, most: Int?, in_turn: Bool): String? {
   if in_turn && t.stopped { return Some("the turn was stopped, so it starts no sub-agent") }
@@ -111,13 +147,14 @@ fn belongs(id: String, parent: String, in_turn: Bool): Bool throws SendError {
   if in_turn && owner != Some(parent) { throw InvalidRequest { why: "session `${id}` already exists and ${owner ?> { Some(o) => "belongs to parent `${o}`", None => "is nobody's child" }}; omit session_id to start a new child, or name one that you started" } }
   return true
 }
-fn marks(parent_id: String?, parent: Talk?, display: Display?): Json {
+fn marks(parent_id: String?, parent: Talk?, shown: Display): Json {
   const m: Json = {}
-  const shown: Json? = display.map(d => { name: d.name.trim().take(48), icon: d.icon, color: d.color })
-  return m.also("parent_session_id", parent_id.map(p => p)).also("parent_turn_id", parent.map(p => p.turn_id)).also("subagent_display", shown)
+  const looks: Json = { name: shown.name }
+  return m.also("parent_session_id", parent_id.map(p => p)).also("parent_turn_id", parent.map(p => p.turn_id)).also("subagent_display", Some(looks.also("icon", shown.icon).also("color", shown.color)).filter(_ => shown.name != ""))
 }
 /// A child works within what its parent may do. It looks up the functions it is given, and does not lead others unless it was started for that.
-fn child_options(o: SpawnOptions, parent: Talk?): SendOptions {
+/// Its effort is that of the spawn, then of its profile, then of its parent.
+fn child_options(o: SpawnOptions, parent: Talk?, agent: Agent?): SendOptions {
   const theirs = parent.map(p => p.options)
   const limit = theirs.then(t => t.functions)
   const own = o.functions.or(limit.or(FunctionPolicy {}))
@@ -126,10 +163,12 @@ fn child_options(o: SpawnOptions, parent: Talk?): SendOptions {
     expose: either(own.expose, limit.then(l => l.expose)), deny: if o.orchestrator { own.deny } else { own.deny.concat(LEADS) }, looks_up: true,
   }
   const inherited = theirs.map(t => t.read_options()).or(SendOptions {})
+  const parents_effort = o.thinking_level == None && agent.then(a => effort_of(a)) == None
   const folder: Json? = o.filesystem_root.map(f => { fs_scope: { root: f } })
   return SendOptions {
     ..inherited, functions: Some(functions), metadata: merged(inherited.metadata, merged(o.metadata, folder)), max_output_tokens: either(o.max_output_tokens, inherited.max_output_tokens),
-    max_turns: o.max_turns, system_prompt: o.system_prompt, system_prompt_strategy: o.system_prompt_strategy, skills: o.skills, thinking_level: either(o.thinking_level, inherited.thinking_level),
+    max_turns: o.max_turns, system_prompt: o.system_prompt, system_prompt_strategy: o.system_prompt_strategy, skills: o.skills, thinking_level: if parents_effort { inherited.thinking_level } else { o.thinking_level },
+    provider_options: if parents_effort { inherited.provider_options } else { without_effort(inherited.provider_options) },
   }
 }
 
@@ -201,4 +240,20 @@ export fn session_tree as "session-tree"(root_session_id: String): { root_sessio
     next_ = below
   }
   return { root_session_id, sessions, complete }
+}
+
+test "how a child is shown" {
+  const a = Agent { id: "a", name: "Ann", icon: Some("rocket"), color: Some("teal") }
+  expect shown_as(None, Some(a), said("Look"))? == { name: "Ann", color: Some("teal") }
+  expect shown_as(Some({ name: " Bo ", icon: Some("code"), color: Some("orange") }), Some(a), said("Look"))? == { name: "Bo", icon: Some("code"), color: Some("neutral") }
+  expect shown_as(None, None, said("Look\nhere"))?.name == "Look here"
+  expect shown_as(Some({ name: " " }), None, said("Look")) throws InvalidRequest
+}
+test "the effort of a child" {
+  const p = Talk { session_id: "s", turn_id: "t", status: Running, options: { model: "m", thinking_level: Some("high"), provider_options: Some({ p: { reasoning_effort: "high", speed: "fast" } }) }, created_at: 0, updated_at: 0 }
+  const a = Agent { id: "a", name: "A", reasoning_effort: Some("low") }
+  expect child_options({}, Some(p), None).thinking_level == Some("high")
+  const own = with_effort(child_options({}, Some(p), Some(a)), a, Some("p"))
+  expect own.thinking_level == Some("low") && own.provider_options == Some({ p: { reasoning_effort: "low", speed: "fast" } })
+  expect with_effort(child_options({ thinking_level: Some("medium") }, Some(p), Some(a)), a, Some("p")).thinking_level == Some("medium")
 }
