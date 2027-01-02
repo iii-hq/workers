@@ -43,7 +43,7 @@ pub fn is_forbidden_source(function_id: &str) -> bool {
 /// Whether an observer of `function_id` hears what others asked of it and what
 /// they got: any function but an event. It goes by the name: a worker's events are
 /// called `W::on-<event>` and exist to be observed, as `publish` does. Of the
-/// harness's own there are only the timer and its child reports.
+/// harness's own there are only the timer, a session's end and its child reports.
 pub fn hears_others_calls(function_id: &str) -> bool {
     let name = function_id.rsplit("::").next().unwrap_or(function_id);
     !(name.starts_with("on-") || function_id == PUBLISH_FN || function_id.starts_with("harness::"))

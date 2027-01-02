@@ -2647,7 +2647,7 @@ pub(crate) async fn may_read(
     }
     let limited = policy.asks() || now.is_some_and(|now| now.asks());
     let arguments = json!({ "session_id": other, "verbose": true });
-    match approval_verdict(deps, read, None, session_id, &arguments, limited).await? {
+    match approval_verdict(deps, read, None, session_id, Some(&arguments), limited).await? {
         Verdict::Allow => Ok(()),
         Verdict::Withheld { verdict, reason } => {
             Err(format!("`{read}` is `{verdict}` for it: {reason}"))

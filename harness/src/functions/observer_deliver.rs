@@ -368,6 +368,7 @@ async fn hears_source(
         gate: SOURCE_GATE,
         reason,
         retire: false,
+        progress: None,
     };
     // Nothing of the call goes on the record.
     Err(record_stop(deps, binding, &Value::Null, skip, None).await)
