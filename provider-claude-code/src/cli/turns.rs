@@ -2278,6 +2278,7 @@ impl Worker {
                 if turn.left {
                     s.left_ended = Some(turn.id.clone());
                 }
+                s.cut.stays();
                 dropped =
                     status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
                 s.last_end = Some(LastEnd {

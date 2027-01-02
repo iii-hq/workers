@@ -349,6 +349,7 @@ impl Worker {
         // Already in the Chat, token by token, from the stream proxy.
         let Some(plan) = self
             .with(id, |s| {
+                s.cut.in_transcript(&msg_id);
                 for (call, function) in calls {
                     s.calls.insert(call, function);
                 }
@@ -380,6 +381,9 @@ impl Worker {
             return;
         };
         let (first, retry, entry_id, content) = plan;
+        // Claude Code can ask again without a stream.
+        self.with(id, |s| s.cut.next_reply(&msg_id));
+        self.replace_cut(id, &msg_id, &content).await;
         if first {
             let mut payload = json!({
                 "session_id": id, "entry_id": entry_id,
@@ -469,6 +473,7 @@ impl Worker {
         if text.is_empty() {
             return;
         }
+        self.with(id, |s| s.cut.stays());
         if text.starts_with("[Request interrupted by user") {
             // What Claude Code had queued runs right after this, or never.
             let before = self.with(id, |s| {

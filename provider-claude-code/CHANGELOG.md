@@ -275,6 +275,13 @@
 - **A `/command` sent with a file runs.** The list of its files made the message
   one that Claude Code reads as text, so the command did not run. The files are
   now the command's last arguments, as paths (`/review src /tmp/…/a.png`).
+- **A reply that broke off and was asked for again stands in the Chat once.**
+  When the connection to the API breaks in the middle of a reply, Claude Code
+  asks again by itself, keeps the parts that were finished and says the rest
+  again. The Chat kept the unfinished part, too: a beginning twice, once ending
+  in the middle of a sentence. It now goes as soon as the next reply says
+  something. Half a reply after a Stop, a message, or Claude Code's last try
+  stays.
 - **An answer on a card given right after a restart is no longer lost without a
   word.** In the first seconds the card is still open and its hook not back yet:
   the answer waits for it, up to 5 s. When none comes (Claude Code went away with

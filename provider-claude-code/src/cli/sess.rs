@@ -461,6 +461,8 @@ pub struct Sess {
     pub looks_until: Option<tokio::time::Instant>,
     /// Model messages the stream proxy wrote; the transcript fills in only what it missed.
     pub streamed: BoundedSet<String>,
+    /// Replies that broke off, until Claude Code asked again (`stream.rs`).
+    pub cut: crate::cli::stream::Cut,
     pub chain: Chain,
     /// Question cards waiting for the person, oldest first.
     pub asks: Vec<(String, Pending)>,
@@ -702,6 +704,7 @@ impl Sess {
             sends: BoundedMap::new(2_000),
             looks_until: None,
             streamed: BoundedSet::new(500),
+            cut: Default::default(),
             chain: Chain::new(),
             asks: Vec::new(),
             early_answers: Vec::new(),
