@@ -52,7 +52,7 @@ fn known_harness(id: String): HarnessCard throws Refusal = if id == III { BUILT_
 export fn harness_models as "harnesses::models"(harness: String = "iii", ..): { harness: String, providers: Json[], models: Json[] } throws Refusal metadata { internal: true } {
   const d = known_harness(harness)?
   const all: Json = if harness == III {
-    { providers: call("router::provider::list", {}) with { timeout: 10000 }.items_at("providers"), models: call("router::models::list", { capability: "chat" }) with { timeout: 10000 }.items_at("models") }
+    { providers: call("router::provider::list", {}) with { timeout: 10000 }.items_at("providers"), models: call("router::models::list", {}) with { timeout: 10000 }.items_at("models") }
   } else { if d.capabilities.model { call("${harness}::harness::models", {}) with { timeout: 10000 } } else { {} } }
   return { harness, providers: all.items_at("providers").filter(p => p.text_at("id") != None), models: all.items_at("models").filter(m => m.text_at("id") != None && m.text_at("provider") != None) }
 }

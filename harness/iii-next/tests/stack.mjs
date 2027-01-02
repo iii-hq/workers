@@ -54,7 +54,7 @@ export async function stack(_, replies) {
       const stop_reason = said.content.some((b) => b.type === 'function_call') ? 'function_call' : 'end';
       const message = { role: 'assistant', model: 'm', provider: 'p', timestamp: Date.now(), stop_reason, ...said };
       const w = d.writer_ref, ws = new WebSocket(`${url}/ws/channels/${w.channel_id}?key=${w.access_key}&dir=write`);
-      await new Promise((r) => (ws.onopen = r)); if (said.hangs) { ws.send(JSON.stringify({ type: 'text_end', partial: message })); await said.hangs; }
+      await new Promise((r) => (ws.onopen = r)); for (const f of said.frames ?? []) { ws.send(JSON.stringify(f)); await sleep(200); } if (said.hangs) { ws.send(JSON.stringify({ type: 'text_end', partial: message })); await said.hangs; }
       if (said.fails) { ws.send(JSON.stringify({ type: 'error', error: { ...message, stop_reason: 'error', error_kind: said.fails, error_message: 'cut' } })); await sleep(30); ws.close(); return { ok: false, error: { code: said.fails, message: 'cut' } }; }
       ws.send(JSON.stringify({ type: 'done', message })); await sleep(30); ws.close();
       return { ok: true };

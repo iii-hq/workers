@@ -13,7 +13,7 @@ type FoundPull = { repo: String, number: Int, created: Bool }
 type FoundFile = { attachment_id: String?, name: String, mime: String, size: Int?, path: String?, sent: Bool }
 type FoundImage = { attachment_id: String?, mime: String, block_index: Int, sent: Bool }
 /// What a call did to one file. `change_id` names what the ide knows of it.
-type Touch = { path: String, action: String, from: String?, change_id: String?, size: Int? }
+type Touch = { path: String, action: String, from: String?, change_id: String?, size: Int?, mtime: Int? }
 /// What one message names.
 type Found = { entry_id: String, at: Int, links: FoundLink[] = [], pulls: FoundPull[] = [], files: FoundFile[] = [], images: FoundImage[] = [], touches: Touch[] = [] }
 /// A call whose result says later if it came to anything.
@@ -125,7 +125,7 @@ fn touches_done(a: CallMade, details: Json, text: String): Touch[] {
   const rows = details.items_at("results").concat(if details.text_at("path") != None { [details] } else { [] })
   if rows.is_empty() { return a.touches }
   const done = rows.filter(r => r.bool_at("success") != Some(false) && (action != "read" || r.get("content") != None))
-  return done.map(r => either(r.text_at("path"), r.text_at("to")).map(path => Touch { path, action, from: r.text_at("from"), change_id: r.text_at("change_id") })).compact()
+  return done.map(r => either(r.text_at("path"), r.text_at("to")).map(path => Touch { path, action, from: r.text_at("from"), change_id: r.text_at("change_id"), mtime: r.int_at("mtime").map(s => s * 1000) })).compact()
 }
 const MIMES = [
   { end: "md", mime: "text/markdown" }, { end: "json", mime: "application/json" }, { end: "html", mime: "text/html" }, { end: "css", mime: "text/css" }, { end: "csv", mime: "text/csv" }, { end: "txt", mime: "text/plain" }, { end: "pdf", mime: "application/pdf" },

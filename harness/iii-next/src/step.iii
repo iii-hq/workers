@@ -112,6 +112,7 @@ fn take(t: Talk): Talk throws Lost {
 }
 fn think(t: Talk): Talk throws Lost {
   if t.step >= at_most_turns(t) { return out_of_steps(t)? }
+  files_told(t)
   const ready = with_setting(source_told(told(t)?)?)?
   const reply = vetoed(ready) ?> {
     Some(why) => Reply { calls: [], text: "", failure: Some(why) }
@@ -164,6 +165,7 @@ fn settle(t: Talk, c: Call, came: Came): Talk throws Lost {
   const moved = came.moved.filter(_ => may_move(t))
   const note = came.moved.map(r => if moved == None { "[harness] The conversation stays in its folder: another call waits for the person. ${r} is not its folder." } else { "[harness] The conversation works in ${r} from now on, and relative paths start there." })
   write_result(t, c, note ?> { Some(n) => with_note(came, n), None => came })
+  note_files(t, c, came)
   const failing = if c.came == None { t.failing } else { failing_after(t.failing, c, came) }
   const after = now_as(t, n => Some({ ..without_card(with_calls(n, [c.id], c => { ..c, stage: Done, came: None }), c.id), failing }))?
   moved ?> { Some(root) => { show_folder(t.session_id, root, folder_of(t.options)); return now_as(after, n => Some(in_folder(n, root)))? }, None => {} }
