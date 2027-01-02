@@ -66,6 +66,7 @@ pub mod functions;
 pub mod hook;
 pub mod kits;
 pub mod manifest;
+pub mod phrases;
 pub mod sources;
 pub mod surface;
 pub mod ui;
