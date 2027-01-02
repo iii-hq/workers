@@ -89,6 +89,9 @@ pub struct SearchHit {
     pub session_id: String,
     pub title: String,
     pub status: SessionStatus,
+    /// Short lifecycle detail retained on `working`, `done`, and `error`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_reason: Option<String>,
     pub kind: SessionKind,
     /// Milliseconds since epoch.
     pub updated_at: i64,

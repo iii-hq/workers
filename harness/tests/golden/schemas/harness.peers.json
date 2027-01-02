@@ -62,6 +62,13 @@
           "title": {
             "type": "string"
           },
+          "waits_for": {
+            "description": "Its turn ended, but it isn't finished: what it still waits for.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "working": {
             "type": "boolean"
           }

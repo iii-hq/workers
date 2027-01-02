@@ -13,7 +13,7 @@ const LIMIT: usize = 20;
 const LIMIT_MAX: usize = 50;
 
 pub const PEERS_DESC: &str = "The other chats whose agents you can write to with harness::tell, the last active \
-first: id, title, harness, folder, whether it is working now, and asks_first (the user is asked before your message is \
+first: id, title, harness, folder, whether it is working now, waits_for (it isn't finished: what it still waits for), and asks_first (the user is asked before your message is \
 delivered). Only the chats of your project; all: true lists the others too.";
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -43,6 +43,9 @@ pub struct Peer {
     pub folder: Option<String>,
     pub same_project: bool,
     pub working: bool,
+    /// Its turn ended, but it isn't finished: what it still waits for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<String>,
     /// The person is asked before a message is delivered.
     pub asks_first: bool,
 }
@@ -108,6 +111,7 @@ pub async fn handle(deps: &Deps, req: PeersRequest) -> Result<PeersResponse, Har
                 harness: to.harness,
                 folder: to.folder,
                 working: to.working,
+                waits_for: to.waits_for,
                 asks_first,
             }
         }

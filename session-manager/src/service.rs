@@ -566,6 +566,7 @@ impl SessionService {
                     session_id: meta.session_id.clone(),
                     title: meta.title.clone(),
                     status: meta.status,
+                    status_reason: meta.status_reason.clone(),
                     kind: meta.kind,
                     updated_at: meta.updated_at,
                     matched_in,
@@ -4301,6 +4302,25 @@ mod tests {
         assert_eq!(none, empty);
         assert_eq!(none.as_array().map(Vec::len), Some(2));
         assert!(!none.to_string().contains("\"origin\""), "{none}");
+    }
+
+    /// Prevents: a hit that says `done` of a chat whose own record says that it
+    /// still waits.
+    #[tokio::test]
+    async fn a_hit_says_the_reason_of_its_status() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "Walrus", json!({}), &[]).await;
+        let status = |reason: Option<&str>| SetStatusRequest {
+            session_id: id.clone(),
+            status: SessionStatus::Done,
+            reason: reason.map(str::to_string),
+        };
+        for reason in [Some("not finished: it waits for a sub-agent"), None] {
+            service.set_status(status(reason)).await.expect("status");
+            let hits = search_in(&service, "walrus", None, None).await;
+            assert_eq!(hits[0].status_reason.as_deref(), reason);
+        }
     }
 
     /// A session titled `title` with `metadata`, holding one message per

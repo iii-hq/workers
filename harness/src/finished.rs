@@ -128,6 +128,27 @@ pub enum WaitsFor {
     Queue,
 }
 
+/// Before what a session waits for, in the reason of its status `done`.
+const NOT_FINISHED: &str = "not finished: it waits for ";
+
+impl WaitsFor {
+    /// What the lists of sessions say beside `done`. Only of a wait whose end
+    /// starts the session again and which nothing else there shows.
+    fn in_lists(self) -> Option<&'static str> {
+        match self {
+            Self::Observer => Some("an event or a timer"),
+            Self::Subagent => Some("a sub-agent"),
+            _ => None,
+        }
+    }
+}
+
+/// What a stored status says its session waits for ([`show_wait`]).
+pub(crate) fn shown_wait(status: Option<&str>, reason: Option<&str>) -> Option<String> {
+    let waits = reason.filter(|_| status == Some("done"))?;
+    waits.strip_prefix(NOT_FINISHED).map(str::to_string)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum State {
     Finished(Box<SessionFinishedEvent>),
@@ -237,14 +258,48 @@ pub(crate) fn follow_observers(deps: &Deps) {
 }
 
 /// Something `session_id` may have waited for ended, or the session is gone:
-/// tell whoever observes it, if it finished with that. Detached: the caller may
-/// hold the session's lock.
+/// say so where sessions are listed, and tell whoever observes it, if it
+/// finished with that. Detached: the caller may hold the session's lock.
 pub(crate) fn look(deps: &Deps, session_id: &str) {
-    if deps.finished.of(session_id).is_empty() {
-        return;
-    }
     let (deps, session_id) = (deps.clone(), session_id.to_string());
-    tokio::spawn(async move { tell(&deps, &session_id, None).await });
+    tokio::spawn(async move {
+        if let Err(error) = show_wait(&deps, &session_id).await {
+            tracing::warn!(%session_id, %error, "a list of sessions may not say what this one waits for");
+        }
+        if !deps.finished.of(&session_id).is_empty() {
+            tell(&deps, &session_id, None).await;
+        }
+    });
+}
+
+/// Keep the reason of a `done` session up to what it waits for. `done` says
+/// that its turn ended, and whoever reads only that takes the session for
+/// finished. Another reason, such as `stopped`, stays.
+async fn show_wait(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    // Every status is written under it, so no turn that starts is called done.
+    let _status = deps.locks.guard(session_id).await;
+    let session = deps.session().await;
+    let Some(stored) = session.summary(session_id).await? else {
+        return Ok(());
+    };
+    let (status, reason) = (stored.status.as_deref(), stored.status_reason.as_deref());
+    let shown = shown_wait(status, reason);
+    let agents_own = crate::session_status::run_by_another_agent;
+    if status != Some("done")
+        || (reason.is_some() && shown.is_none())
+        || stored.metadata.as_ref().is_some_and(agents_own)
+    {
+        return Ok(());
+    }
+    let waits = waits_for(deps, session_id).await?;
+    let waits = waits.and_then(WaitsFor::in_lists);
+    if waits == shown.as_deref() {
+        return Ok(());
+    }
+    let reason = waits.map(|waits| format!("{NOT_FINISHED}{waits}"));
+    session
+        .set_status(session_id, "done", reason.as_deref())
+        .await
 }
 
 /// Tell every observer of `session_id` that it finished, if it did and they

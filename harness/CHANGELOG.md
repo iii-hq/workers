@@ -187,7 +187,9 @@
   last answer, and at once when the session had finished before. It replaces the
   recipe with `session::on-status-changed`, whose `done` also means "waits for
   your answer" and "waits for its own timer". `harness::status` says what a
-  session still waits for, as `waits_for`.
+  session still waits for, as `waits_for`. So does `harness::peers`, and a `done`
+  session that waits for an event, a timer or a sub-agent has that as its
+  `status_reason`.
   An agent that calls one of the harness's two events it may observe, instead of
   observing it, reads how it is observed.
 - **An observer says how far it is.** A row of `harness::observers::list` has

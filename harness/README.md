@@ -1311,6 +1311,10 @@ waits for an approval), `limit` (it tries again after a usage limit, or once its
 provider answers), `answer`, `observer` (a timer or anything else it observes once),
 `subagent`, `queue`, or `message` before its first turn. It is null once the
 session's work is over, which is when `harness::on-session-finished` comes.
+A session's own status is only that of its last turn: while it waits for an
+observer or a sub-agent it stays `done`, with the `status_reason` "not finished: it
+waits for …", which `session::list`, `session::get` and `session::search` return, and
+`harness::peers` as `waits_for`.
 
 At a blocking expiry, the entry moves to `expired` and the harness sends the
 agent a message that it must not decide for the person, using idempotency key

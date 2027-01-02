@@ -6,7 +6,7 @@
 //! of the end is what is tested.
 use std::time::Duration;
 
-use anyhow::ensure;
+use anyhow::{bail, ensure};
 use harness::finished::{ON_SESSION_FINISHED_FN, WaitsFor};
 use harness::functions::send::SendResponse;
 use harness::functions::status::StatusReport;
@@ -167,7 +167,23 @@ fn a_chat_that_still_waits<'a>(
             status.waits_for,
             status.observing
         );
-        Ok(())
+        // The lists say it a moment later.
+        let listed = async || {
+            let got: Value = context
+                .call("session::get", json!({ "session_id": other }))
+                .await?;
+            anyhow::Ok(got["meta"]["status_reason"].to_string())
+        };
+        for _ in 0..50 {
+            if listed().await?.contains("not finished") {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        bail!(
+            "session::get should say what the other chat waits for: {}",
+            listed().await?
+        )
     })
 }
 

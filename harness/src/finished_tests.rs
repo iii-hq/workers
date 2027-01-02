@@ -58,6 +58,59 @@ async fn store(stack: &Stack, binding: &Binding) {
         .unwrap();
 }
 
+/// Prevents: a list that says `done` of a session that still waits, so that an
+/// agent takes it for finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_lists_say_what_a_done_session_still_waits_for() {
+    let (stack, _) = ended().await;
+    // What the turn's end set going finds no `done` yet.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    store(&stack, &tests::binding(true, 0)).await;
+    let shown = async |status: &str, reason: Option<&str>| {
+        let before = stack.calls("session::set-status").len();
+        {
+            let mut data = stack.data.lock().unwrap();
+            let listed = json!({ "session_id": "s1", "status": status, "status_reason": reason,
+                "harness": data.harness.clone(), "metadata": {} });
+            data.sessions.insert("s1".into(), listed);
+        }
+        show_wait(&stack.deps, "s1").await.unwrap();
+        let written = stack.calls("session::set-status").split_off(before);
+        assert!(written.len() <= 1, "{written:?}");
+        written.into_iter().next()
+    };
+    let waits = "not finished: it waits for an event or a timer";
+    assert_eq!(
+        shown("done", None).await,
+        Some(json!({ "session_id": "s1", "status": "done", "reason": waits }))
+    );
+    for (status, reason) in [
+        ("done", Some(waits)),
+        ("done", Some("stopped")),
+        ("done", Some(crate::session_status::AWAITING_ANSWER_REASON)),
+        ("working", None),
+        ("error", Some("model unavailable")),
+    ] {
+        assert_eq!(shown(status, reason).await, None, "{status} {reason:?}");
+    }
+    let bindings = stack.deps.bindings().await;
+    bindings.delete("sub_1").await.unwrap();
+    assert_eq!(
+        shown("done", Some(waits)).await,
+        Some(json!({ "session_id": "s1", "status": "done" }))
+    );
+    assert_eq!(shown("done", None).await, None);
+
+    // What `harness::peers` reads from it.
+    let peer = |status, reason| shown_wait(Some(status), reason);
+    assert_eq!(
+        peer("done", Some(waits)).as_deref(),
+        Some("an event or a timer")
+    );
+    assert_eq!(peer("working", Some(waits)), None);
+    assert_eq!(peer("done", Some("stopped")), None);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dismissed_question_ends_the_wait() {
     let (stack, turn) = ended().await;
