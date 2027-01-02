@@ -104,6 +104,9 @@ interface ConversationsContextValue extends ConversationsApi {
   approvalGateAvailable: boolean
   /** The same for a message, which waits while nobody knows it yet. */
   approvalGateThere: GateThere
+  /** Nobody knows right now whether there is a gate: the engine does not
+      answer. */
+  approvalGateUnknown: boolean
   /**
    * Whether the optional `shell` worker is connected. Gates the chat
    * working-directory picker + status banner: the picker browses via the
@@ -179,6 +182,9 @@ export function ConversationsProvider({
   const approvalGateStatus = useApprovalGateStatus(backend.id === 'real')
   const approvalGateAvailable = isApprovalGateAvailable(approvalGateStatus)
   const approvalGateThere = useGateThere(approvalGateStatus)
+  const approvalGateUnknown =
+    approvalGateStatus.unsure ||
+    (approvalGateStatus.present && harnessStatus.loading)
   const shellStatus = useShellStatus(backend.id === 'real')
   const shellAvailable = isShellAvailable(shellStatus)
   const worktreeAvailable = isWorktreeAvailable(
@@ -450,6 +456,7 @@ export function ConversationsProvider({
     harnessStatus,
     approvalGateAvailable,
     approvalGateThere,
+    approvalGateUnknown,
     shellAvailable,
     shellLoading: shellStatus.loading,
     worktreeAvailable,

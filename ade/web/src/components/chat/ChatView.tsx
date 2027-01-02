@@ -17,6 +17,7 @@ import {
 import { flushSync } from 'react-dom'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
+import { PermissionModeUnknown } from '@/components/permissions/PermissionModeUnknown'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import {
@@ -2243,6 +2244,9 @@ export function ChatView({
     approvalEnabled,
     backend.id === 'real' ? conversationsCtx?.approvalGateThere : undefined,
   )
+  // Nobody knows whether iii asks: said in the message box, never left out.
+  const gateUnknown =
+    backend.id === 'real' && conversationsCtx?.approvalGateUnknown === true
   const { settled: modeSettled } = approvalSettings
 
   const handleApprovalEvent = useCallback(
@@ -4239,25 +4243,28 @@ export function ChatView({
       />
     ) : null
 
-  const refusedModePanel =
-    approvalSettings.refused !== undefined ? (
-      <StatusPanel
-        role="alert"
-        variant="alert"
-        className="mb-2"
-        headline="Permission mode not changed"
-        detail={approvalSettings.refused}
-        action={
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={approvalSettings.dismissRefused}
-          >
-            Dismiss
-          </Button>
-        }
-      />
-    ) : null
+  const saysGateUnknown =
+    gateUnknown && !readOnly && harnessId === DEFAULT_HARNESS_ID
+  const permissionModePanel = saysGateUnknown ? (
+    <PermissionModeUnknown key={conversation.id} />
+  ) : approvalSettings.refused !== undefined ? (
+    <StatusPanel
+      role="alert"
+      variant="alert"
+      className="mb-2"
+      headline="Permission mode not changed"
+      detail={approvalSettings.refused}
+      action={
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={approvalSettings.dismissRefused}
+        >
+          Dismiss
+        </Button>
+      }
+    />
+  ) : null
 
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.
@@ -5237,7 +5244,7 @@ export function ChatView({
           <footer className={footerPad}>
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
-              {refusedModePanel}
+              {permissionModePanel}
               {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
                   chips and monitor cards open. */}
@@ -5262,7 +5269,7 @@ export function ChatView({
             ) : null}
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
-              {refusedModePanel}
+              {permissionModePanel}
               {conversationsCtx ? (
                 <ActiveSubagentChips
                   className="mb-1 px-1"
@@ -5450,9 +5457,9 @@ export function ChatView({
                 onOpenFileMention={
                   workingDirEnabled ? handleOpenFileMention : undefined
                 }
-                permissionMode={approvalSettings.mode}
-                permissionModeLoading={approvalSettings.loading}
-                showPermissionMode={approvalEnabled}
+                permissionMode={gateUnknown ? undefined : approvalSettings.mode}
+                permissionModeLoading={gateUnknown || approvalSettings.loading}
+                showPermissionMode={approvalEnabled || gateUnknown}
                 thinkingLevel={thinkingLevel}
                 onThinkingLevelChange={handleThinkingLevelChange}
                 speed={speed}
@@ -5480,9 +5487,10 @@ export function ChatView({
                     ? { enabled: true, onPick: handlePickWorktree }
                     : undefined
                 }
-                onPermissionModeChange={(next) =>
-                  void approvalSettings.setMode(next)
-                }
+                onPermissionModeChange={(next) => {
+                  // Also confirmed in a dialog that was open before.
+                  if (!gateUnknown) void approvalSettings.setMode(next)
+                }}
                 initialText={composerInitialText}
                 onTextChange={handleComposerTextChange}
                 initialAttachments={composerInitialAttachments}

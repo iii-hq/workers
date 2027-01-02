@@ -265,7 +265,7 @@ export function ChatSettingsSheet({
                     value={
                       <span className="capitalize">
                         {permissionMode ??
-                          (permissionModeLoading ? '…' : 'Unknown')}
+                          (permissionModeLoading ? 'Checking…' : 'Unknown')}
                       </span>
                     }
                     icon={<ShieldCheck className="size-4.5" aria-hidden />}

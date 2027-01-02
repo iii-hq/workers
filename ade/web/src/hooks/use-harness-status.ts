@@ -4,7 +4,7 @@ import { addWorkersWithProgress, type StepProgress } from '@/lib/onboarding/api'
 import { awaitFunctions } from '@/lib/onboarding/functions'
 import { normalizeErrorMessage } from '@/lib/providers'
 import { followOperation } from '@/pages/Workers/follow-operation'
-import { workerListed } from './use-worker-presence'
+import { askAgainAfter, workerListed } from './use-worker-presence'
 import { useWorkersChanged } from './use-workers-changed'
 
 /**
@@ -231,11 +231,18 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
   // Overlapping reads can resolve out of order: a reply older than one
   // already applied is dropped so it never overwrites newer presence.
   const reads = useRef({ issued: 0, applied: 0, found: !enabled })
+  /** It is known whether the harness is there; until then it is asked again. */
+  const heard = useRef(false)
   const applyPresence = useCallback((seq: number, found: boolean) => {
     if (seq <= reads.current.applied) return
     reads.current.applied = seq
     reads.current.found = found
-    if (found) setError(null)
+    if (found) {
+      heard.current = true
+      setError(null)
+      // Whichever question was answered: the first one may be lost.
+      setLoading(false)
+    }
     setPresent(found)
   }, [])
 
@@ -314,7 +321,8 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
   }, [enabled, instanceId, recheckCompose])
 
   // Presence and declaration probes on mount; later changes arrive through
-  // the observers above. No polling, no focus re-checks.
+  // the observers above. No polling and no focus re-checks once the engine has
+  // answered; until then it is asked again.
   useEffect(() => {
     if (!enabled) {
       setLoading(false)
@@ -322,24 +330,44 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
       return
     }
     let cancelled = false
-    const seq = ++reads.current.issued
-    const composeSeq = ++composeReads.current.issued
-    void (async () => {
-      const client = await getIiiClient()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    heard.current = false
+    const probe = async () => {
+      const seq = ++reads.current.issued
+      const composeSeq = ++composeReads.current.issued
+      let client: IiiClient
       try {
-        const [found, declaration] = await Promise.all([
-          checkHarnessPresent(client).catch(() => false),
-          readHarnessDeclaration(client),
-        ])
-        if (cancelled) return
-        applyPresence(seq, found)
-        applyDeclaration(composeSeq, declaration)
-      } finally {
-        if (!cancelled) setLoading(false)
+        client = await getIiiClient()
+      } catch {
+        // No connection yet: nobody can say that it isn't there.
+        return
       }
-    })()
+      const [found, declaration] = await Promise.all([
+        checkHarnessPresent(client).catch(() => null),
+        readHarnessDeclaration(client),
+      ])
+      // Once it is known, later changes come through the observers: a slower
+      // question must not undo what the first answer said.
+      if (cancelled || heard.current) return
+      if (found !== null) {
+        heard.current = true
+        applyPresence(seq, found)
+      }
+      applyDeclaration(composeSeq, declaration)
+      setLoading(false)
+    }
+    const askAgain = (tries: number) => {
+      timer = setTimeout(() => {
+        if (heard.current) return
+        void probe()
+        askAgain(tries + 1)
+      }, askAgainAfter(tries))
+    }
+    void probe()
+    askAgain(0)
     return () => {
       cancelled = true
+      clearTimeout(timer)
     }
   }, [enabled, applyPresence, applyDeclaration])
 

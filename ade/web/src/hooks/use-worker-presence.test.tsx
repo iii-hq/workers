@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from 'react'
+import { act, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -288,4 +288,61 @@ describe('a declared but stopped harness', () => {
     expect(second.status()?.present).toBe(false)
     act(() => second.root.unmount())
   })
+})
+
+// Prevents: a chat without its controls for the five minutes that a lost answer takes.
+it('useHarnessStatus asks again while the first answer is missing', async () => {
+  reset()
+  vi.useFakeTimers()
+  let seen: { present: boolean; loading: boolean } | undefined
+  function Probe() {
+    seen = useHarnessStatus(true)
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  await act(async () => root.render(<Probe />))
+  expect(client.reads).toHaveLength(1)
+  await act(async () => void (await vi.advanceTimersByTimeAsync(2_000)))
+  expect(client.reads).toHaveLength(2)
+  expect(seen).toMatchObject({ present: false, loading: true })
+  await act(async () => client.reads[1]?.(listed('harness')))
+  expect(seen).toMatchObject({ present: true, loading: false })
+  await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)))
+  expect(client.reads).toHaveLength(2)
+  act(() => root.unmount())
+  vi.useRealTimers()
+})
+
+it('useHarnessStatus says that the harness is stopped although the first answer is missing', async () => {
+  reset()
+  vi.useFakeTimers()
+  let seen: { stopped: boolean; loading: boolean } | undefined
+  function Probe() {
+    seen = useHarnessStatus(true)
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  await act(async () =>
+    root.render(
+      <StrictMode>
+        <Probe />
+      </StrictMode>,
+    ),
+  )
+  // The first of the two mounts is answered, which is no answer to this one.
+  await act(async () => client.reads[0]?.(listed()))
+  expect(seen).toMatchObject({ loading: true })
+  // Compose knows it only for the repeat.
+  client.state.compose = {
+    projects: [{ containers: [{ container: 'harness', state: 'stopped' }] }],
+  }
+  await act(async () => void (await vi.advanceTimersByTimeAsync(2_000)))
+  expect(client.reads).toHaveLength(3)
+  await act(async () => client.reads[2]?.(listed()))
+  expect(seen).toMatchObject({ stopped: true, loading: false })
+  // The question from before is answered last, and undoes nothing.
+  await act(async () => client.reads[1]?.(listed()))
+  expect(seen).toMatchObject({ stopped: true, loading: false })
+  act(() => root.unmount())
+  vi.useRealTimers()
 })

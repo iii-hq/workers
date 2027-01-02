@@ -13,8 +13,9 @@ interface PermissionModePickerProps {
   value: PermissionMode | undefined
   /** Sets mode for THIS conversation; selecting full goes through a confirm. */
   onChange: (next: PermissionMode) => void
-  /** Disabled while the backend is still loading the initial value. */
   disabled?: boolean
+  /** It is being asked for right now: says so, and takes no pick. */
+  loading?: boolean
 }
 
 /**
@@ -26,8 +27,10 @@ interface PermissionModePickerProps {
 export function PermissionModePicker({
   value,
   onChange,
-  disabled,
+  disabled: locked,
+  loading = false,
 }: PermissionModePickerProps) {
+  const disabled = locked || loading
   const [pendingFull, setPendingFull] = useState(false)
 
   function handleSelect(next: PermissionMode) {
@@ -50,7 +53,7 @@ export function PermissionModePicker({
           onChange={handleSelect}
           disabled={disabled}
           aria-label="approval mode"
-          placeholder="Permissions"
+          placeholder={loading ? 'Checking…' : 'Permissions'}
           leading={<ShieldCheck className="size-4" />}
           appearance="pill"
           popupClassName="min-w-64"
@@ -88,7 +91,7 @@ export function PermissionModePicker({
         ) : null}
       </span>
       <FullModeConfirmDialog
-        open={pendingFull}
+        open={pendingFull && !disabled}
         onOpenChange={setPendingFull}
         onConfirm={() => onChange('full')}
         scope="conversation"

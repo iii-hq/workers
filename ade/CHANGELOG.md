@@ -127,6 +127,12 @@
   sent, the text goes back into the composer and the chat says why; the next message asks again.
   Without the approval gate nothing changes. When the gate refuses a mode you pick, a line above the
   composer says why. The default mode in Settings says "Loading" until it is read, not "Manual".
+- **The composer says when it doesn't know whether iii asks.** The console asked the engine once, when
+  the page loaded, whether the approval gate and the harness are connected. On a busy engine that
+  answer could take minutes or get lost, and the permission mode was missing for as long. Now it asks
+  again until there is an answer. Meanwhile the permission picker says "Checking…" (on a phone in the
+  chat's settings), and after 30 seconds a line above the composer says that iii can't tell right now
+  whether it asks first. A message sent then waits up to 10 seconds for it, as before.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
   `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
   the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies

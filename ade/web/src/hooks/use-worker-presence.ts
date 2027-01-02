@@ -35,6 +35,13 @@ export function workerListed(response: unknown, name: string): boolean {
   )
 }
 
+/** The engine is asked again after these waits while it does not answer; the
+    last one repeats. */
+const ASK_AGAIN_MS = [2_000, 5_000, 10_000, 20_000, 30_000]
+
+export const askAgainAfter = (tries: number): number =>
+  ASK_AGAIN_MS[Math.min(tries, ASK_AGAIN_MS.length - 1)]
+
 async function checkWorkerPresent(
   client: IiiClient,
   name: string,
