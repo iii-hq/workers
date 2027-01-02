@@ -7872,24 +7872,35 @@ mod provider_launch_tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let script = recorder(&dir);
-        // What chromiumoxide passes by itself holds every copied default.
-        let alone = BrowserConfig::builder()
-            .user_data_dir(dir.join("alone"))
-            .chrome_executable(&script)
-            .build()
-            .unwrap();
-        alone.launch().unwrap().wait().await.unwrap();
-        let alone = std::fs::read_to_string(script.with_extension("args")).unwrap();
-        for (name, values) in crate::chromium::provider::DEFAULT_ARGS {
-            let switch = match values {
-                [] => format!("--{name}"),
-                values => format!("--{name}={}", values.join(",")),
-            };
-            assert!(
-                alone.lines().any(|line| line == switch),
-                "{switch}: {alone}"
+        // What chromiumoxide adds when its defaults are on is the copied list,
+        // no more and no less: an update that changes them shows here.
+        let mut passed = Vec::new();
+        for defaults in [true, false] {
+            let mut alone = BrowserConfig::builder()
+                .user_data_dir(dir.join("alone"))
+                .chrome_executable(&script);
+            if !defaults {
+                alone = alone.disable_default_args();
+            }
+            let alone = alone.build().unwrap();
+            alone.launch().unwrap().wait().await.unwrap();
+            let args = std::fs::read_to_string(script.with_extension("args")).unwrap();
+            passed.push(
+                args.lines()
+                    .map(str::to_string)
+                    .collect::<std::collections::BTreeSet<_>>(),
             );
         }
+        let added: std::collections::BTreeSet<String> =
+            passed[0].difference(&passed[1]).cloned().collect();
+        let copied: std::collections::BTreeSet<String> = crate::chromium::provider::DEFAULT_ARGS
+            .iter()
+            .map(|(name, values)| match values {
+                [] => format!("--{name}"),
+                values => format!("--{name}={}", values.join(",")),
+            })
+            .collect();
+        assert_eq!(added, copied);
         let (stock, stock_env) = launched_with(&script, None).await;
         for (name, _) in crate::chromium::provider::DEFAULT_ARGS {
             let passed = stock

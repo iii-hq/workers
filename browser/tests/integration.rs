@@ -351,7 +351,12 @@ async fn quick_navigations_arrive_and_endless_ones_are_held_back() {
         json!({ "session_id": session_id, "expression": push(5_000) }),
     )
     .await;
-    assert_ne!(endless["value"], "#5000", "{endless}");
+    assert_eq!(endless["ok"], true, "{endless}");
+    let reached: u32 = endless["value"]
+        .as_str()
+        .and_then(|hash| hash.strip_prefix('#')?.parse().ok())
+        .unwrap_or_else(|| panic!("no entry reached: {endless}"));
+    assert!(reached < 5_000, "{endless}");
     let after = call(
         "browser::evaluate",
         json!({ "session_id": session_id, "expression": "1 + 2" }),
