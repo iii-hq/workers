@@ -48,6 +48,12 @@ const LINE_LOOK_MS: u64 = 100;
 const RELEASED_KEPT: usize = 32;
 /// The most a result of `SendMessage` waits for who got the message.
 const RECIPIENT_TIME: std::time::Duration = std::time::Duration::from_secs(1);
+/// What Claude Code says after who got a `SendMessage`, by name and by socket
+/// (570 of them read): anything else may be more of another's name.
+const AFTER: [&str; 2] = [
+    " (another Claude session on this machine; ",
+    "; in that session's inbox, ",
+];
 /// The marker of a turn a delivered message starts ([`Worker::on_turn`]
 /// follows it); the send's key and the entry's id come of it.
 const MARKER: &str = "peer_";
@@ -238,7 +244,7 @@ fn went_to(block: &Value, to: &str) -> bool {
     said["message"]
         .as_str()
         .and_then(|message| message.rsplit_once("→ ")?.1.strip_prefix(to))
-        .is_some_and(|after| after.starts_with(" (") || after.starts_with("; "))
+        .is_some_and(|after| AFTER.iter().any(|known| after.starts_with(known)))
 }
 
 /// What the daemon of the Claude Code folder `folder` runs, by background

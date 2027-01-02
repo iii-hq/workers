@@ -1165,6 +1165,8 @@ async fn what_claude_sent_says_who_got_it() {
         ("u4", NAME, with("success", json!(false))),
         ("u5", NAME, with("is_error", json!(true))),
         ("u6", NAME, went("Release checklist two")),
+        ("v9", NAME, went("Release checklist (two)")),
+        ("v10", NAME, went("Release checklist; two")),
         ("u7", NAME, went(&socket)),
         ("u8", NAME, json!("sent")),
         ("u9", "Release checklist [3c]", went(NAME)),
