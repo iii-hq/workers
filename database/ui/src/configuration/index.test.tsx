@@ -433,7 +433,7 @@ describe('DatabaseConfigForm', () => {
     it('explains the TLS mode and takes client certificates', () => {
       const html = renderDatabaseValue(shop({ tls: { mode: 'verify-ca', client_key: 'secret://K' } }), SHOP_FOCUS)
 
-      expect(html).toContain('Also checks your trusted CAs, not the host name.')
+      expect(html).toContain('Checks the same as Require.')
       expect(html).toContain('Client certificate')
       expect(html).toContain('secret://K')
       expect(html).toContain('Paste PEM')

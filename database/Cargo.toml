@@ -2,7 +2,7 @@
 
 [package]
 name = "database"
-version = "0.6.13"
+version = "0.6.16"
 edition = "2024"
 publish = false
 
@@ -18,7 +18,10 @@ path = "src/lib.rs"
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-helpers = "=0.27.0"
+# What a function that takes a private value says of itself.
+iii-private-values = { path = "../crates/private-values" }
 iii-console-ui = { path = "../crates/console-ui" }
+iii-native-ui = { path = "../crates/native-ui" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -82,6 +85,7 @@ mention-contract = { path = "../crates/mention-contract" }
 
 [dev-dependencies]
 tempfile = "3"
+tokio-tungstenite = "0.28"
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
 

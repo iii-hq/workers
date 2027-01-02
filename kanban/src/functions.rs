@@ -47,6 +47,7 @@ use crate::remote::Link;
 use crate::route::{self, Place};
 use crate::schedule;
 use crate::session_links::{self, Said};
+use crate::session_project;
 use crate::stages::Stage;
 use crate::store::{
     Activity, Board, BoardStore, Comment, ConfigCell, Pill, Refused, Ticket, config_snapshot,
@@ -54,7 +55,7 @@ use crate::store::{
 use crate::working::{AtWork, Moment};
 use crate::{backup, inbox, members, questions, remote, share, team};
 
-pub const FUNCTION_IDS: [&str; 66] = [
+pub const FUNCTION_IDS: [&str; 67] = [
     "kanban::config::info",
     "kanban::board::get",
     "kanban::board::rekey",
@@ -78,6 +79,7 @@ pub const FUNCTION_IDS: [&str; 66] = [
     "kanban::question::list",
     "kanban::question::record",
     "kanban::sessions::links",
+    session_project::PROJECT_FN,
     "kanban::agent::list",
     "kanban::project::list",
     "kanban::project::create",
@@ -136,7 +138,7 @@ const UNOBSERVABLE: [&str; 4] = [
 /// What only the person of this machine does. The permission files are advice
 /// to a gate, and a chat with full access has none, so an agent's turn is
 /// refused here ([`crate::session_links::by_agent`]). The workers that call for
-/// an agent (`fp`, `code-runner`, `home`) refuse the same ones; a test compares
+/// an agent (`fp`, `code-runner`, `cockpit`) refuse the same ones; a test compares
 /// them.
 pub const PERSONS: [&str; 10] = [
     "kanban::board::rekey",
@@ -150,6 +152,25 @@ pub const PERSONS: [&str; 10] = [
     "kanban::backup::create",
     "kanban::backup::restore",
 ];
+/// What takes the caller's own conversation in `session_id` ([`Said`], and a question an agent records), which it says
+/// in its metadata. `kanban::sessions::*` isn't here: the `session_id` it takes is anybody's.
+pub const SAYING: [&str; 14] = [
+    "kanban::comment::create",
+    "kanban::milestone::complete",
+    "kanban::milestone::create",
+    "kanban::milestone::delete",
+    "kanban::milestone::reopen",
+    "kanban::milestone::update",
+    "kanban::project::agents",
+    "kanban::question::record",
+    "kanban::ticket::claim",
+    "kanban::ticket::create",
+    "kanban::ticket::criterion",
+    "kanban::ticket::move",
+    "kanban::ticket::plan",
+    "kanban::ticket::update",
+];
+
 /// The code of one of [`PERSONS`] in an agent's turn, as `identity` has it.
 pub const PERSON_ONLY: &str = "PERSON_ONLY";
 
@@ -179,6 +200,8 @@ pub struct Ctx {
     pub inbox: tokio::sync::Mutex<()>,
     /// Who works on which ticket ([`crate::working`]): poked after every write.
     pub working: crate::working::Watch,
+    /// What was answered about the projects of conversations ([`crate::session_project`]).
+    pub session_projects: session_project::Watch,
     doors: RwLock<HashMap<&'static str, Door>>,
 }
 
@@ -192,6 +215,7 @@ impl Ctx {
             config_id: crate::configuration::config_id(),
             dispatch: Default::default(),
             working: Default::default(),
+            session_projects: Default::default(),
             remote: Default::default(),
             team: Default::default(),
             inbox: Default::default(),
@@ -2335,10 +2359,20 @@ fn register_here<I, O, F, Fut>(
     })
     .description(description)
     .observable(!UNOBSERVABLE.contains(&id));
-    if let Some(metadata) = metadata {
+    if let Some(metadata) = described(id, metadata) {
         function = function.metadata(metadata);
     }
     ctx.iii.register_function(id, function);
+}
+
+/// What a function says of itself besides its description.
+fn described(id: &str, metadata: Option<Value>) -> Option<Value> {
+    if !SAYING.contains(&id) {
+        return metadata;
+    }
+    let mut metadata = metadata.unwrap_or_else(|| serde_json::json!({}));
+    metadata[session_links::FIELD] = session_links::SAYS.into();
+    Some(metadata)
 }
 
 /// The answer of a function, on its way.
@@ -2508,6 +2542,18 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "kanban::sessions::links",
         "Which agent sessions changed which tickets: one row per ticket and session (first and latest change, how many, the latest kind and turn), recorded from the session of the agent turn that made each change. Filter by project (id or name; an empty string = no project), by ticket (uuid or key), by session, or by several sessions at once with session_ids (at most 50, e.g. a conversation and its subagents; each row names its session_id; more is invalid_request). An agent outside iii (Claude Code, Codex) is known by the session_id it gave with the change. A change by a person carries no session.",
         sessions_links,
+    );
+    register_here(
+        ctx,
+        session_project::PROJECT_FN,
+        "Which project a conversation works on, by its iii session id: the project of the ticket it changed last, on this machine's board or the team's. For the widget beside the conversation in the iii app: params has the project (its milestones with their counts, when it is due, the ticket the conversation is on) and more, the ones it changed before; line says it in a few words; quiet is true when nothing changed for days. null when the conversation changed no ticket of a project. kanban::sessions::links lists every ticket it changed.",
+        Some(json!({ "title": "See which project a conversation works on" })),
+        session_project::session_project,
+    );
+    register_door(
+        ctx,
+        session_project::PROJECT_FN,
+        session_project::for_the_team,
     );
     register_here(
         ctx,

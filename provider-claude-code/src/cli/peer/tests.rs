@@ -425,6 +425,8 @@ async fn a_message_says_who_let_it_through() {
             waits_ms: None,
             own_settings: true,
             limited: false,
+            auto_compact: None,
+            engine_url: None,
         })
     });
     w.on_peer("c1", &read, true).await;
@@ -1068,4 +1070,226 @@ async fn only_the_reply_to_a_message_waits_for_its_line() {
     );
     // Read: the next reply waits for nothing.
     assert_eq!(w.with("c1", |s| s.peer_prompt), Some(false));
+}
+
+/// What Claude Code answers to a `SendMessage` that went to `to`.
+fn went(to: &str) -> Value {
+    let after = match to.starts_with("uds:") {
+        true => "; in that session's inbox",
+        false => " (another Claude session on this machine; in that session's inbox",
+    };
+    json!({ "success": true, "message": format!("“x” → {to}{after}, not yet read"), "msg_id": "0b0e" })
+}
+
+/// The transcript's lines of a `SendMessage` of `c1` to `to`, made at `made`,
+/// which Claude Code answers with `said`; then the result's entry in the Chat.
+async fn sent(w: &Arc<Worker>, call: &str, to: &str, made: &str, said: Value) -> Value {
+    asks_to_send(w, call, to, made).await;
+    answered(w, call, said).await
+}
+
+/// The call alone.
+async fn asks_to_send(w: &Arc<Worker>, call: &str, to: &str, made: &str) {
+    w.on_assistant(
+        "c1",
+        &json!({ "type": "assistant", "uuid": call, "timestamp": made, "message": {
+            "id": format!("m_{call}"), "role": "assistant", "model": "claude-opus-5-6",
+            "content": [{ "type": "tool_use", "id": call, "name": "SendMessage",
+                "input": { "to": to, "summary": "x", "message": "Is the total ready?" } }],
+        } }),
+    )
+    .await;
+}
+
+/// Its result, as the Chat has it: who got the message.
+async fn answered(w: &Arc<Worker>, call: &str, said: Value) -> Value {
+    let over = json!([{ "type": "tool_result", "tool_use_id": call,
+        "is_error": said["is_error"] == true,
+        "content": [{ "type": "text", "text": said.to_string() }] }]);
+    w.on_tool_results("c1", &over).await;
+    let result = calls_to(w, "session::append").pop().unwrap();
+    assert_eq!(result["entry_id"], format!("cc_r_{call}"));
+    assert_eq!(result["message"]["function_id"], "claude-code::SendMessage");
+    result["message"]["details"]["recipient"].clone()
+}
+
+/// A worker of two conversations: `c1`, and `c2`, which this process runs in
+/// `folder`, by the name "Release checklist" since 21:22:10.
+fn with_a_second(root: &Path, folder: &Path) -> Arc<Worker> {
+    let w = worker(root);
+    let titled = json!({ "meta": { "title": "Phone checkout" } });
+    reply(&w, "session::get", move |_| titled.clone());
+    let pid = std::process::id();
+    let mut second = Sess::new("c2", "/w/acme-api");
+    second.claude_session_id = Some(ID.into());
+    second.bg = Some("ef56ab78".into());
+    second.config_dir = Some(folder.to_path_buf());
+    w.world().sessions.insert("c2".into(), second);
+    let since = ms(&at(10, 0));
+    session_file(
+        folder,
+        pid,
+        json!({ "startedAt": since, "nameSince": since }),
+    );
+    roster(folder, "ef56ab78", pid, started(pid).as_deref());
+    w
+}
+
+// Prevents: a message Claude Code sent shown as gone to a conversation that
+// did not get it, or that nothing says got it.
+#[tokio::test]
+async fn what_claude_sent_says_who_got_it() {
+    const NAME: &str = "Release checklist";
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("slot");
+    let w = with_a_second(root.path(), &folder);
+    let (socket, made) = (format!("uds:/run/{}.sock", std::process::id()), at(20, 0));
+    let c2 = json!({ "session_id": "c2", "name": "Phone checkout" });
+
+    // By its socket, and by the name Claude Code gives it.
+    for (call, to) in [("t1", socket.as_str()), ("t2", NAME)] {
+        assert_eq!(sent(&w, call, to, &made, went(to)).await, c2, "{to}");
+    }
+    // To nobody known, to a sub-agent, not gone, failed, sent elsewhere by a
+    // hook (to one whose name begins the same), in words not known, or to
+    // one of two of that name, where the other may have ended since.
+    let with = |key: &str, value: Value| {
+        let mut said = went(NAME);
+        said[key] = value;
+        said
+    };
+    for (call, to, said) in [
+        ("u1", "uds:/run/1.sock", went("uds:/run/1.sock")),
+        ("u2", "Release", went("Release")),
+        ("u3", NAME, with("msg_id", Value::Null)),
+        ("u4", NAME, with("success", json!(false))),
+        ("u5", NAME, with("is_error", json!(true))),
+        ("u6", NAME, went("Release checklist two")),
+        ("v9", NAME, went("Release checklist (two)")),
+        ("v10", NAME, went("Release checklist; two")),
+        ("u7", NAME, went(&socket)),
+        ("u8", NAME, json!("sent")),
+        ("u9", "Release checklist [3c]", went(NAME)),
+    ] {
+        assert_eq!(sent(&w, call, to, &made, said).await, Value::Null, "{call}");
+    }
+    // It began only since: another had its name, or its number and with it
+    // the socket, when the message went, and ended.
+    let before = at(5, 0);
+    for (call, to) in [("v1", NAME), ("v2", socket.as_str())] {
+        let late = sent(&w, call, to, &before, went(to)).await;
+        assert_eq!(late, Value::Null, "{to}");
+    }
+    // It ran, and has the name only since: the socket was its own.
+    let named = |since: &str, name: &str| {
+        let times = json!({ "startedAt": ms(since), "nameSince": ms(name) });
+        session_file(&folder, std::process::id(), times);
+    };
+    named(&at(1, 0), &at(10, 0));
+    let late = sent(&w, "v7", NAME, &before, went(NAME)).await;
+    assert_eq!(late, Value::Null);
+    assert_eq!(sent(&w, "v8", &socket, &before, went(&socket)).await, c2);
+    named(&at(10, 0), &at(10, 0));
+
+    // Two of that name: which one got it is not known.
+    let mut other = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let theirs = json!({ "sessionId": "6f2c1f0e-3f0b-4f5e-9a51-0d6f3a1f7b11" });
+    session_file(&folder, other.id(), theirs);
+    let two = sent(&w, "v3", NAME, &made, went(NAME)).await;
+    assert_eq!(two, Value::Null);
+    assert_eq!(sent(&w, "v4", &socket, &made, went(&socket)).await, c2);
+    let _ = other.kill();
+    let _ = other.wait();
+    assert_eq!(sent(&w, "v5", NAME, &made, went(NAME)).await, c2);
+
+    // A Claude Code that is no conversation here.
+    w.world().sessions.remove("c2");
+    let stranger = sent(&w, "v6", &socket, &made, went(&socket)).await;
+    assert_eq!(stranger, Value::Null);
+    assert_eq!(w.with("c1", |s| s.sends.newest(9).len()), Some(0));
+    // Nobody was asked for the accounts.
+    assert_eq!(calls_to(&w, "tmux::accounts::list").len(), 0);
+}
+
+// Prevents: a conversation of another account, which Claude Code does not
+// find by name, taken for the one that got the message.
+#[tokio::test]
+async fn a_name_is_looked_for_in_the_senders_own_folder() {
+    const NAME: &str = "Release checklist";
+    let root = tempfile::tempdir().unwrap();
+    let studio = root.path().join("studio");
+    let w = with_a_second(root.path(), &studio);
+    let (socket, made) = (format!("uds:/run/{}.sock", std::process::id()), at(20, 0));
+    let named = async |call: &str| sent(&w, call, NAME, &made, went(NAME)).await;
+    assert_eq!(named("t1").await, Value::Null);
+    let by_socket = sent(&w, "t2", &socket, &made, went(&socket)).await;
+    assert_eq!(by_socket["session_id"], "c2");
+    w.with("c1", |s| s.config_dir = Some(studio.clone()));
+    assert_eq!(named("t3").await["session_id"], "c2");
+
+    // The conversation moved between the call and its result: the name was
+    // looked for where it was.
+    let moves = async |call: &str, from: Option<&Path>, to: Option<&Path>| {
+        w.with("c1", |s| s.config_dir = from.map(Path::to_path_buf));
+        asks_to_send(&w, call, NAME, &made).await;
+        w.with("c1", |s| s.config_dir = to.map(Path::to_path_buf));
+        answered(&w, call, went(NAME)).await
+    };
+    let into = moves("t4", None, Some(studio.as_path())).await;
+    assert_eq!(into, Value::Null);
+    let out = moves("t5", Some(studio.as_path()), None).await;
+    assert_eq!(out["session_id"], "c2");
+}
+
+// Prevents: a reply in the Chat before the result it came after, while who
+// got a message is looked up.
+#[tokio::test(start_paused = true)]
+async fn a_reply_waits_for_who_got_the_message() {
+    use tokio::time::{Duration, Instant, sleep_until};
+    const NAME: &str = "Release checklist";
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("slot");
+    let w = with_a_second(root.path(), &folder);
+    w.with("c1", |s| s.config_dir = Some(folder.clone()));
+    let looks = |w: &Worker| w.with("c1", |s| s.looks_until.is_some());
+    let (seen, asked) = (Arc::new(std::sync::Mutex::new(None)), Arc::downgrade(&w));
+    let saw = seen.clone();
+    reply(&w, "session::get", move |_| {
+        *saw.lock().unwrap() = asked.upgrade().and_then(|w| looks(&w));
+        json!({ "meta": { "title": "Phone checkout" } })
+    });
+    let who = sent(&w, "t1", NAME, &at(20, 0), went(NAME)).await;
+    assert_eq!(who["session_id"], "c2");
+    assert_eq!(*seen.lock().unwrap(), Some(true), "while it is looked up");
+    assert_eq!(looks(&w), Some(false), "and not after");
+
+    // The reader is at it for `reads`, and looks up from `begins` to `ends`
+    // of that: also when that begins as the rest of the wait is about to end,
+    // and the result is still to be written.
+    for (reads, begins, ends, waits) in [
+        (2_500, 0, 2_500, 2_500),
+        (1_900, 990, 1_900, 1_900),
+        (2_500, 990, 1_900, 2_500),
+        (2_500, 0, 500, 1_500),
+        (600, 0, 0, 600),
+    ] {
+        let now = Instant::now();
+        let at = move |ms: u64| now + Duration::from_millis(ms);
+        w.with("c1", |s| s.busy = true);
+        let reader = w.clone();
+        let done = tokio::spawn(async move {
+            sleep_until(at(begins)).await;
+            reader.with("c1", |s| s.looks_until = Some(at(ends)));
+            sleep_until(at(reads)).await;
+            reader.with("c1", |s| s.busy = false);
+        });
+        tokio::task::yield_now().await;
+        w.catch_up("c1").await;
+        let waited = now.elapsed().as_millis() as u64;
+        assert!(waited.abs_diff(waits) <= 50, "{waited} of {waits} ms");
+        done.await.unwrap();
+    }
 }

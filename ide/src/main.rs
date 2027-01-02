@@ -5,6 +5,9 @@ use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use serde_json::Value;
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::prelude::*;
 
 mod background;
 mod calls;
@@ -20,6 +23,7 @@ mod functions;
 mod git_events;
 mod job_events;
 mod jobs;
+mod kept_secrets;
 mod observed;
 mod path;
 mod pty;
@@ -33,6 +37,7 @@ mod turn_snapshot;
 mod turns;
 mod ui;
 mod ui_state;
+mod worktree;
 mod worktree_follow;
 
 use configuration::AppState;
@@ -179,14 +184,27 @@ fn nofile_target(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t>
     (soft < target).then_some(target)
 }
 
+/// Logs what `filter` asks for, without the websocket library's own lines
+/// and the terminal library's, which stay off whatever it says: the first are
+/// whole messages, the second a command line that did not start.
+fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
+    let no_websocket = filter_fn(|meta| {
+        let library = meta.target().split("::").next();
+        !matches!(
+            library,
+            Some("tungstenite" | "tokio_tungstenite" | "portable_pty")
+        )
+    });
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .finish()
+        .with(no_websocket)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    log_subscriber(filter).init();
 
     #[cfg(unix)]
     raise_nofile_limit();
@@ -258,6 +276,9 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading shell configuration")?;
+
+    // The engine answered, so the SDK's tracer provider is in place.
+    iii_quiet_traces::install(&pty::TERMINALS_OWN);
 
     let runtime = configuration::build_runtime(&cfg, &iii)
         .map_err(anyhow::Error::msg)
@@ -483,6 +504,10 @@ async fn main() -> Result<()> {
     pty::register(&iii, pty_manager.clone());
     register_workspace(&iii, &state);
     register_scm(&iii, &state);
+    // Nobody waits for it, not at the worker's end either: a disk that is not
+    // there can take long to say so.
+    std::thread::spawn(worktree::bring_all_back);
+    register_worktree(&iii, &state, &pty_manager);
 
     // fs::* keep Value handlers (preserving S210) and read the live host backend
     // + sandbox toggle from AppState; the typed schema is attached separately.
@@ -757,6 +782,188 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
     }
 }
 
+/// Register `shell::worktree::*`. Console-only for now: an agent makes its own
+/// worktree with `git worktree add`, which its session follows.
+fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty::PtyManager) {
+    let st = state.clone();
+    let kept = iii_worker_paths::resolve_path("data/shell/worktree-checkouts");
+    let cache = std::sync::Arc::new(worktree::CheckoutCache::new(kept));
+    let setups = worktree::register_setups(iii);
+    let for_restore = cache.clone();
+    iii.register_function(
+        worktree::CREATE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::CreateRequest| {
+            let (st, cache) = (st.clone(), cache.clone());
+            let setups = setups.clone();
+            telemetry::record_call(worktree::CREATE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                let setup = req.setup.as_deref().map(|id| setups.begin(id));
+                let setup = setup.transpose().map_err(Error::from)?;
+                let cache = cfg.worktrees.fast_checkout.then_some(cache);
+                worktree::create(req, cfg, cache, setup)
+                    .await
+                    .map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: make a git worktree of the repository `path` is in, as a \
+             `<repo>.<branch>` folder beside its main checkout. A new `branch` (or a generated \
+             `chat-<id>`) starts from `base`, by default the default branch, fetched first so \
+             that it starts from the remote's newest commit; `from_remote: false` skips the \
+             fetch. An existing branch is checked out, or its worktree returned with `created: \
+             false`. Returns { path, folder, branch, created, base?, commit?, note?, disk? }; \
+             `folder` is the asked-for subfolder inside it, `disk` { bytes, shared } what its \
+             files take. With `setup`, an id of the caller's choice, \
+             shell::worktree::setup::* follow the call and can stop it (S225). S223: no worktree \
+             can be made of this folder. S227: too little disk \
+             space.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
+        worktree::LIST_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::ListRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::LIST_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::list(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: the worktrees shell::worktree::create made in the repository `path` \
+             is in. Returns { worktrees: [{ path, branch?, last_used_at, folder_gone? }] }; \
+             `last_used_at` is in milliseconds since 1970. Reads no files of theirs.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
+        worktree::USAGE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::UsageRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::USAGE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::usage(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: the disk space that removing the worktree at `path`, one that \
+             shell::worktree::create made, would free. Returns { frees_bytes, linked_bytes, \
+             at_most, complete }: `linked_bytes` also have a name outside the worktree and are \
+             not freed; `at_most` when the disk lets files share their space; `complete: false` \
+             when not all was looked at, as after 30 s.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let (st, open) = (state.clone(), terminals.clone());
+    iii.register_function(
+        worktree::FREE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::FreeRequest| {
+            let (st, open) = (st.clone(), Some(open.clone()));
+            telemetry::record_call(worktree::FREE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::free(req, cfg, open).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: give back the space of what a build makes again in the worktree at \
+             `path`, one that shell::worktree::create made: each `node_modules`, and each folder \
+             a build tool tagged as its cache, where git ignores them. Everything else stays. \
+             With `dry_run` it only says what would go, and less than `at_least_bytes` is left \
+             alone. Returns { path, folders, freed_bytes }. S224: something runs in it, or it is \
+             locked.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
+        worktree::RESTORE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::RestoreRequest| {
+            let (st, cache) = (st.clone(), for_restore.clone());
+            telemetry::record_call(worktree::RESTORE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                let cache = cfg.worktrees.fast_checkout.then_some(cache);
+                worktree::restore(req, cfg, cache)
+                    .await
+                    .map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: make the git worktree whose folder `path` (or a folder inside it) is \
+             gone again, in the same place and on the branch it was on: one that \
+             shell::worktree::remove or sweep took, or whose folder was deleted by hand. A branch \
+             that went with it is back at its last commit. `dry_run: true` gives the same answer \
+             and makes nothing. Answers as shell::worktree::create does. S223: nothing is known \
+             of a worktree there. S210: it can't come back right now, such as when its branch is \
+             checked out elsewhere.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let (st, open) = (state.clone(), terminals.clone());
+    iii.register_function(
+        worktree::REMOVE_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::RemoveRequest| {
+            let (st, open) = (st.clone(), Some(open.clone()));
+            telemetry::record_call(worktree::REMOVE_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::remove(req, cfg, open).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: remove the git worktree at `path`, one that this worker's \
+             shell::worktree::create made, with the branch it made for it. Only when nothing gets \
+             lost: S224 names uncommitted or untracked files, commits that neither a remote \
+             (asked when it matters, nothing is fetched) nor the default branch has, a stash made \
+             on its branch, a lock, a worktree or submodule inside, an unfinished rebase, merge \
+             or bisect, a program still running in it, or ignored files that are nowhere else. \
+             `node_modules`, folders tagged as a cache and copies of the main checkout's ignored \
+             files go. There is no force. `dry_run: true` gives the same answer and removes \
+             nothing. Returns { path, branch? }; `branch` is the one that went too.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let (st, open) = (state.clone(), terminals.clone());
+    iii.register_function(
+        worktree::SWEEP_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::SweepRequest| {
+            let (st, open) = (st.clone(), Some(open.clone()));
+            telemetry::record_call(worktree::SWEEP_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::sweep(req, cfg, open).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: remove every worktree of the repository `path` is in that \
+             shell::worktree::create made, that was last used more than `unused_days` days ago \
+             and that nothing gets lost with, as shell::worktree::remove judges it. `in_use` \
+             lists every folder a chat still works in, as absolute paths: a worktree that \
+             is one of them, or has one inside, stays. `dry_run: true` removes nothing. Returns \
+             { removed: [{ path, branch? }], kept: [{ path, why, unused? }] }. `unused` is true when it \
+             was not used for `unused_days` and only what would be lost keeps it.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
+        worktree::PACKAGES_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::PackagesRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::PACKAGES_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::packages(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Console-only: give the git worktree `path` is in the packages (`node_modules`) pnpm \
+             installed in the main checkout, when its pnpm-lock.yaml asks for the same ones. \
+             Runs nothing. `shell::worktree::create` starts this itself; a call waits for it. \
+             Returns { ready, copied, note? }; `note` says why packages are missing.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+}
+
 /// Detached task that prunes finished `JobRecord`s on a fixed cadence using the
 /// live retention from the config snapshot. Interval is `min(30s, retention/2)`
 /// so a short retention still gets timely eviction, but we never poll more
@@ -937,8 +1144,24 @@ async fn wait_for_shutdown_signal() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, ws_host_port};
+    use super::{Cli, EnvFilter, log_subscriber, ws_host_port};
     use clap::Parser;
+    use tracing::Level;
+
+    #[test]
+    fn the_websocket_librarys_lines_stay_off() {
+        let filter = EnvFilter::new(
+            "trace,tungstenite=trace,tungstenite::protocol=trace,tokio_tungstenite=trace",
+        );
+        tracing::subscriber::with_default(log_subscriber(filter), || {
+            assert!(!tracing::enabled!(target: "tungstenite", Level::ERROR));
+            assert!(!tracing::enabled!(target: "tungstenite::protocol", Level::TRACE));
+            assert!(!tracing::enabled!(target: "tungstenite::protocol::frame", Level::TRACE));
+            assert!(!tracing::enabled!(target: "tokio_tungstenite", Level::DEBUG));
+            assert!(!tracing::enabled!(target: "portable_pty::win::psuedocon", Level::ERROR));
+            assert!(tracing::enabled!(target: "ide", Level::TRACE));
+        });
+    }
 
     #[cfg(unix)]
     #[test]

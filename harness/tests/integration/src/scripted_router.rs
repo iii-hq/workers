@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::client::{Client, DEFAULT_CALL_TIMEOUT_MS};
 use crate::deadline::Deadline;
 use crate::matcher::{FieldMatchResult, evaluate};
+use crate::types::frames::AssistantMessageEvent;
 use crate::types::script::{
     ModelFixtureV1, RouterDispatchV1, RouterScriptV1, ScriptedGenerationV1, ServeEffectV1,
 };
@@ -201,6 +202,7 @@ impl ScriptedRouter {
                         let state = state.clone();
                         async move {
                             let model = fixture_model(&state);
+                            let input = split_composite_model(input, "id", &model);
                             let provider = input.get("provider").and_then(Value::as_str);
                             let id = input.get("id").and_then(Value::as_str).unwrap_or_default();
                             let provider_ok =
@@ -225,6 +227,7 @@ impl ScriptedRouter {
                         let state = state.clone();
                         async move {
                             let model = fixture_model(&state);
+                            let input = split_composite_model(input, "id", &model);
                             let provider = input
                                 .get("provider")
                                 .and_then(Value::as_str)
@@ -405,6 +408,21 @@ fn fixture_model(state: &Arc<Mutex<State>>) -> ModelFixtureV1 {
     state.lock().expect("router state").script.model.clone()
 }
 
+/// Split a composite `provider::model` under `key` as the real router does: a
+/// Console page names the model the way the composer shows it. A provider that
+/// contradicts the prefix is left for the matcher to refuse.
+fn split_composite_model(mut input: Value, key: &str, model: &ModelFixtureV1) -> Value {
+    let composite = format!("{}::{}", model.provider, model.id);
+    let provider = input.get("provider").and_then(Value::as_str);
+    if input.get(key).and_then(Value::as_str) == Some(composite.as_str())
+        && provider.is_none_or(|provider| provider == model.provider)
+    {
+        input[key] = json!(model.id);
+        input["provider"] = json!(model.provider);
+    }
+    input
+}
+
 /// Mirror of `model_supports` (`llm-router/src/catalog/queries.rs:7`):
 /// unknown capability or model → false.
 fn model_supports(model: &ModelFixtureV1, capability: &str) -> bool {
@@ -522,6 +540,7 @@ async fn chat(
     input: Value,
 ) -> Result<Value, Error> {
     let matched_input = without_advisory_tail_messages(&input);
+    let matched_input = split_composite_model(matched_input, "model", &fixture_model(&state));
     // Match under the lock; stream outside it.
     let (generation, writer_ref, request_id) = {
         let mut state = state.lock().expect("router state");
@@ -661,6 +680,10 @@ async fn chat(
         )));
     }
 
+    let mut generation = generation;
+    if let Some(after_ms) = generation.limit_resets_in_ms {
+        limit_resets_at(&mut generation, now_ms() + after_ms);
+    }
     let stream_result =
         stream_frames(&address, &writer_ref, &generation, &state, &request_id).await;
 
@@ -670,6 +693,29 @@ async fn chat(
     // Response only after terminal streaming has been relayed.
     serde_json::to_value(&generation.response)
         .map_err(|e| Error::Handler(format!("integration/response_serialize: {e}")))
+}
+
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
+}
+
+/// Both places a usage limit is told: the error frame and the RPC response.
+fn limit_resets_at(generation: &mut ScriptedGenerationV1, at_ms: u64) {
+    let of_frames = generation
+        .frames
+        .iter_mut()
+        .filter_map(|frame| match frame {
+            AssistantMessageEvent::Error { error } => error.error_details.as_mut(),
+            _ => None,
+        });
+    let of_response = generation.response.error.as_mut();
+    let of_response = of_response.and_then(|error| error.error_details.as_mut());
+    for details in of_frames.chain(of_response) {
+        details.resets_at_ms = Some(at_ms);
+    }
 }
 
 async fn await_gate(state: &Arc<Mutex<State>>, name: &str) {
@@ -821,6 +867,29 @@ mod tests {
                 {"type": "text", "text": format!("{RUNTIME_CONTEXT_NOTICE}x")}
             ]})
         ));
+    }
+
+    #[test]
+    fn a_composite_model_id_splits_as_the_real_router_splits_it() {
+        let model = fixture_model(&state());
+        let split = |input: Value| split_composite_model(input, "model", &model);
+        let expected = json!({ "provider": "scripted", "model": "fixture-model" });
+        assert_eq!(
+            split(json!({ "model": "scripted::fixture-model" })),
+            expected
+        );
+        assert_eq!(
+            split(json!({ "provider": "scripted", "model": "scripted::fixture-model" })),
+            expected
+        );
+        // Not this fixture's model, or a provider that says otherwise.
+        for untouched in [
+            json!({ "model": "scripted::other" }),
+            json!({ "provider": "other", "model": "scripted::fixture-model" }),
+            json!({ "model": "fixture-model" }),
+        ] {
+            assert_eq!(split(untouched.clone()), untouched);
+        }
     }
 
     fn state() -> Arc<Mutex<State>> {

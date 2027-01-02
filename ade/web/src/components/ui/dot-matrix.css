@@ -1,4 +1,4 @@
-/* The chat list's 5×5 status glyph (DotMatrix.tsx): 2px dots on a 3.5px
+/* The 5×5 status glyph (DotMatrix.tsx): 2px dots on a 3.5px
    pitch in a 16px box. The grid is always drawn dim in the state's tone; what
    moves lies over it as one strip of frames, seen one at a time. Only the strip
    slides, so a working chat costs no repaint and one layer. */
@@ -57,9 +57,6 @@
 }
 .dot-matrix[data-tone="green"] {
   --dm-tone: var(--success);
-}
-.dot-matrix[data-tone="violet"] {
-  --dm-tone: var(--skill);
 }
 .dot-matrix[data-tone="grey"] {
   --dm-tone: var(--color-ink-faint);

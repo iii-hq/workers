@@ -1908,7 +1908,7 @@ dependencies = [
 
 [[package]]
 name = "session-manager"
-version = "1.7.7"
+version = "1.7.10"
 dependencies = [
  "anyhow",
  "async-trait",

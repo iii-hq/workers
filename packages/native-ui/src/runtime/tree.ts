@@ -120,9 +120,10 @@ export function nodeById(id: unknown): ElementNode | undefined {
 
 /**
  * The catalogue version the app declared in `defineApp` (what its `ready`
- * says), and the one its widgets run at (0 without widgets): a widget's
- * declaration states its own minimum (at least 4), so what catalogue 4
- * added needs no newer catalogue for the app's pages.
+ * says), and the one its widgets and messages run at (0 without either):
+ * their declarations state their own minimum (at least 4, or 10 for a
+ * message), so what catalogue 4 or later added needs no newer catalogue for
+ * the app's pages.
  */
 export const appCatalog = { version: 1, widgets: 0 }
 
@@ -176,6 +177,11 @@ export function createNode(typeName: string): ElementNode {
   checkSince(typeName)
   return new ElementNode(typeName, spec)
 }
+
+const NO_SLOTS: NonNullable<TypeSpec['slots']> = {}
+
+/** The slots a node's type has: the table leaves them out where there are none. */
+export const slotsOf = (node: ElementNode): NonNullable<TypeSpec['slots']> => node.spec.slots ?? NO_SLOTS
 
 export function createText(value: string): TextNode {
   return { kind: TEXT, value, parent: null }
@@ -527,7 +533,7 @@ export function setNamedProp(node: ElementNode, name: string, value: unknown): v
     return
   }
   const event = EVENT_PROPS[name]
-  if (event !== undefined && node.spec.events & (1 << event)) {
+  if (event !== undefined && (node.spec.events ?? 0) & (1 << event)) {
     setHandler(node, event, typeof value === 'function' ? (value as (...args: any[]) => void) : undefined)
     return
   }
