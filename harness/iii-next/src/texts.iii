@@ -1,0 +1,42 @@
+// The long texts of a prompt. They never change and conversations share them, so each is written once under its digest, and a record,
+// which is read and written many times in a turn, only names it.
+
+const TEXTS = "harness_texts"
+const BY_DIGEST = "sha256:"
+/// Shorter ones stay in the record.
+const SHORT = 256
+resource Texts = memory<String>() aside
+const TEXTS_MOST = 500
+
+fn named_text(text: String): String {
+  if text.len() <= SHORT { return text }
+  const name = "${BY_DIGEST}${text.sha256().hex()}"
+  if Texts.get(name) == None {
+    put(TEXTS, name, text)
+    remember_text(name, text)
+  }
+  return name
+}
+/// None when `state` lost it.
+fn text_named(name: String): String? {
+  if !name.starts_with(BY_DIGEST) { return Some(name) }
+  Texts.get(name) ?> { Some(t) => { return Some(t) }, None => {} }
+  const text = owned(TEXTS, name).string() ?> { Some(t) => t, None => { log.error("the prompt of a conversation is gone from `state`", { name }); return None } }
+  remember_text(name, text)
+  return Some(text)
+}
+fn remember_text(name: String, text: String) {
+  if Texts.keys().len() >= TEXTS_MOST { for k in Texts.keys() { Texts.delete(k) } }
+  Texts.set(name, text)
+}
+fn brief(p: Prompt): Prompt = { ..p, text: named_text(p.text), preloaded: p.preloaded.map(t => named_text(t)) }
+/// Without its text a conversation goes on as the agent that everybody gets.
+fn spelled_out(p: Prompt): Prompt = { ..p, text: text_named(p.text) ?> { Some(t) => t, None => identity() }, preloaded: p.preloaded.then(t => text_named(t)) }
+
+test "a long text is named, and a short one stays" {
+  const long = "x".repeat(300)
+  remember_text("${BY_DIGEST}${long.sha256().hex()}", long)
+  const p = brief(Prompt { text: long, preloaded: Some("b"), context: "", told: "" })
+  expect p.text.starts_with(BY_DIGEST) && p.preloaded == Some("b")
+  expect spelled_out(p).text == long
+}

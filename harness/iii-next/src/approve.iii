@@ -30,6 +30,7 @@ fn allowed(c: Call, t: Talk): Pass {
 fn hooked(c: Call): HookedCall = { id: c.id, function_id: c.function_id, namespace: c.namespace.or("default"), implicit_namespace: "default", arguments: c.arguments }
 /// Nobody is asked about a function that is not there. The engine says so better.
 fn is_there(c: Call): Bool {
+  if c.namespace.or("default") == "default" && !known_contracts([c.function_id]).is_empty() { return true }
   const info: Json = call("engine::functions::info", { function_ids: [c.function_id], namespace: c.namespace }) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => { return true } }
   return info.items_at("functions").get(0).map(f => f.get("error") == None).or(true)
 }

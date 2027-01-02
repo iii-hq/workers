@@ -91,7 +91,7 @@ fn extend_talk(c: Call, t: Talk): Came {
     return Some({
       ..n,
       options: { ..n.options, profile: Some({ ..own, extensions: own.extensions.concat([profile]) }) },
-      prompt: n.prompt.map(p => { ..p, text: blocks([p.text, body.text]), contracts: with_all(p.contracts, body.contracts.digests) }),
+      prompt: n.prompt.map(p => { ..p, text: named_text(blocks([spelled_out(p).text, body.text])), contracts: with_all(p.contracts, body.contracts.digests) }),
     })
   })
   why ?> { Some(w) => { return failed(w, "invalid_request") }, None => {} }

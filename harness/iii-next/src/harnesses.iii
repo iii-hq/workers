@@ -32,7 +32,7 @@ fn tidy(d: Json): HarnessCard? = d.and("capabilities", d.get("capabilities").or(
   limits_detail: d.limits_detail.filter(_ => !d.capabilities.limits),
 })
 fn all_described(): HarnessCard[] {
-  const ids = ask("engine::functions::list", {}).items_at("functions").map(f => f.text_at("function_id")).compact().filter(id => id.ends_with(SAYS)).unique().sorted()
+  const ids = functions_ending(SAYS)
   const asked = ids.map(id => spawn one_described(id))
   const all = asked.map(a => a.join()).compact().filter(d => d.d.id != III)
   // Two that claim one id: the worker with that name has it, else the first.
@@ -52,7 +52,7 @@ fn known_harness(id: String): HarnessCard throws Refusal = if id == III { BUILT_
 export fn harness_models as "harnesses::models"(harness: String = "iii", ..): { harness: String, providers: Json[], models: Json[] } throws Refusal metadata { internal: true } {
   const d = known_harness(harness)?
   const all: Json = if harness == III {
-    { providers: call("router::provider::list", {}) with { timeout: 10000 }.items_at("providers"), models: call("router::models::list", { capability: "chat" }) with { timeout: 10000 }.items_at("models") }
+    { providers: call("router::provider::list", {}) with { timeout: 10000 }.items_at("providers"), models: call("router::models::list", {}) with { timeout: 10000 }.items_at("models") }
   } else { if d.capabilities.model { call("${harness}::harness::models", {}) with { timeout: 10000 } } else { {} } }
   return { harness, providers: all.items_at("providers").filter(p => p.text_at("id") != None), models: all.items_at("models").filter(m => m.text_at("id") != None && m.text_at("provider") != None) }
 }

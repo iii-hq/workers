@@ -125,7 +125,7 @@ export fn system_prompt_get as "system-prompt::get"(
   const built_in = PromptPart { kind: BuiltIn, name: Some(if stored != None { "stored default (system-prompts/default)" } else { "embedded harness default" }), body: stored.or(own_identity()) }
   if default_only { return { parts: [built_in] } }
   const t = load(session_id)
-  t.filter(_ => selected_prompt == None).then(t => t.prompt) ?> {
+  t.filter(_ => selected_prompt == None).then(t => t.prompt).map(p => spelled_out(p)) ?> {
     Some(p) => { return { parts: [
       PromptPart { kind: BuiltIn, name: Some("session (frozen at send)"), body: p.text },
       PromptPart { kind: Runtime, name: Some("preloaded functions"), body: p.preloaded.or("") },

@@ -122,7 +122,7 @@ fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: 
   const about = if before == None { Some(new_session(id, session.or(SessionInit {}), begun_with(options, if runner == None { Some(route) } else { None }), shown, runner)) } else { settings_of(id, old) }
   const language = if before == None || consults != None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
   const first = with_picks(over(own, old, route, agent), about)
-  const prompt = if runner == None && (before.then(t => t.prompt) == None || names_prompt(wants) || agent != None) { Some(new_prompt(id, first, wants, profile, language, child)) } else { None }
+  const prompt = if runner == None && (before.then(t => t.prompt) == None || names_prompt(wants) || agent != None) { Some(brief(new_prompt(id, first, wants, profile, language, child))) } else { None }
   options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")) ?> { Some(root) => join_project(id, root), None => {} }
   // The first limits wait for a turn that has them.
   if before.filter(t => asks(t.options.functions) || !asks(limits)).map(t => steered({ ..t, options: { ..t.options, functions: limits } }, a)).or(false) {
