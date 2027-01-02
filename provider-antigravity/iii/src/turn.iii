@@ -67,7 +67,7 @@ enum Reply {
 /// Takes one line. It gives the answer when it is the one to the request `waiting`.
 fn on_line(mut s: Session, line: String, waiting: Int): Reply? {
   // agy may write into its log here.
-  const m = json_of(line) ?> { Some(Object(m)) => m, _ => { return None } }
+  const m = line.json() ?> { Some(Object(m)) => m, _ => { return None } }
   m.get("method").then(x => x.string()) ?> {
     Some(method) => {
       const params = m.get("params").or(null)

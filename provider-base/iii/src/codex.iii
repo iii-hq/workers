@@ -1,0 +1,106 @@
+// Responses as the backend of OpenAI's Codex takes them. It keeps nothing of a conversation, so the reasoning of the model goes
+// back to it, sealed, and each text with its phase: whether the model went on after it.
+
+/// A piece of reasoning as the signature of a thought. It names its model, because no other one can open it.
+type Sealed = { type: String, model: String, id: String?, summary: Json, encrypted_content: String, .. }
+/// The router knows the models as `codex/..`, and the backend without that.
+fn bare_name(model: String): String = model.split("/").last().or(model)
+fn sealed(item: Json, model: String): String? {
+  const encrypted_content = dig_text(item, "encrypted_content")?
+  const s: Json = { type: "reasoning", model: bare_name(model), id: item.get("id").then(i => i.string()) ?> { Some(i) => i, None => null }, summary: item.get("summary").or(null).items(), encrypted_content }
+  return Some(s.text())
+}
+/// What goes back to the same model. The name of the piece is not sent: nothing of it is kept there.
+fn opened(b: Block, model: String): Json? {
+  const signature = b ?> { Thought { text: _, signature } => signature, _ => None }
+  const s = json_of(signature?)?.read<Sealed>()?
+  const is_ours = s.type == "reasoning" && s.model == bare_name(model) && s.encrypted_content != ""
+  return s.summary ?> { List(summary) if is_ours => Some({ type: "reasoning", summary, content: null, encrypted_content: s.encrypted_content }), _ => None }
+}
+
+fn sealed_items(all: Message[], prompt: String, model: String): Json[] {
+  let out: Json[] = if prompt == "" { [] } else { [message_item("system", [said_part(prompt)])] }
+  for t in turns_of(all, {}) {
+    t ?> {
+      Asks { content } => { out.push(message_item("user", parts_with(texts(content, {}), pictures_in(content, {})))) }
+      Answers { content, given } => { out = out.concat(reply_items(content, given, model)) }
+    }
+  }
+  return out
+}
+/// A text and its pictures. Something has to be in it.
+fn parts_with(text: String, seen: Seen[]): Json[] = (if text == "" && !seen.is_empty() { [] } else { [said_part(text)] }).concat(seen.map(shown_part))
+/// The reasoning that came first stands before the texts, and what came later before its call. What nothing follows is refused,
+/// so it is left out.
+fn reply_items(all: Block[], given: Given[], model: String): Json[] {
+  const lead = all.find_index(b => !thinks_in(b)).or(all.len())
+  const closing = closing_at(all)
+  let out = all.take(lead).map(b => opened(b, model)).compact()
+  for p in [{ phase: "commentary", of: all.take(closing) }, { phase: "final_answer", of: all.skip(closing) }] {
+    const text = texts(p.of, {})
+    if text != "" { out.push({ role: "assistant", phase: p.phase, content: [{ type: "output_text", text }] }) }
+  }
+  let pending: Json[] = []
+  for b in all.skip(lead) {
+    b ?> {
+      Thought => { opened(b, model) ?> { Some(r) => { pending.push(r) }, None => {} } }
+      Words => { pending = [] }
+      Calls { id, function_id, arguments } => {
+        out = out.concat(pending).concat([call_item(id, function_id, arguments)])
+        pending = []
+      }
+      _ => {}
+    }
+  }
+  // A word of the user after a result would end the turn there, so its pictures are in it.
+  return out.concat(given.map(g => output_item(g.id, if g.pictures.is_empty() { g.text } else { parts_with(g.text, g.pictures) })))
+}
+fn thinks_in(b: Block): Bool = b ?> { Thought => true, _ => false }
+/// Where the last word of the reply starts: its last text, and nowhere when it calls something.
+fn closing_at(all: Block[]): Int {
+  if all.any(b => b ?> { Calls => true, _ => false }) { return all.len() }
+  return all.indexed().filter(b => b.value ?> { Words { text } => text.trim() != "", _ => false }).last().map(b => b.index).or(0)
+}
+
+/// The sealed reasoning comes only when it is done. Without a summary, it is a thought with no text.
+fn on_thought_done(mut a: Answering, item: Json): Frame[] {
+  const signature = sealed(item, a.model)
+  const open = a.open.filter(k => a.parts[k].kind == IsThought)
+  if open == None && signature == None { return [] }
+  if open == None { a.parts.push({ kind: IsThought, index: 0, pieces: [], id: "", name: "", closed: true }) }
+  const k = open.or(a.parts.len() - 1)
+  const summary = item.get("summary").or(null).items().map(p => dig_text(p, "text")).compact().join("\n\n")
+  if summary != "" { a.parts[k].pieces = [summary] }
+  a.parts[k].signature = signature.or("")
+  a.parts[k].sealed = true
+  return if open == None { [] } else { close_part(mut a) }
+}
+
+fn sort_of(i: Json): String = ["type", "phase", "role"].map(k => dig_text(i, k)).compact().first().or("")
+test "what the model said, thought and called goes back in its order" {
+  const old = sealed({ type: "reasoning", id: "r1", encrypted_content: "one", summary: [] }, "codex/gpt-6-sol").or("")
+  const late = sealed({ type: "reasoning", encrypted_content: "two" }, "codex/gpt-6-sol").or("")
+  const all = talk_of([
+    { role: "assistant", provider: "p", content: [{ type: "thinking", text: "", signature: old }, { type: "text", text: "I look." }, { type: "thinking", text: "", signature: late }, { type: "function_call", id: "a", function_id: "x::y", arguments: {} }] },
+    user_row("and?"),
+    { role: "function_result", function_call_id: "a", content: [{ type: "text", text: "see" }, { type: "image", mime: "image/png", data: "AA==" }], is_error: false },
+    { role: "assistant", provider: "p", content: [{ type: "text", text: "a" }, { type: "text", text: "b" }] },
+    { role: "assistant", provider: "p", content: [{ type: "thinking", text: "", signature: old }] },
+  ])
+  const same = sealed_items(all, "be nice", "codex/gpt-6-sol")
+  expect same.map(sort_of) == ["system", "reasoning", "commentary", "reasoning", "function_call", "function_call_output", "user", "commentary", "final_answer"]
+  expect same[1].get("content") == Some(null) && same[1].get("id") == None
+  expect same[5].get("output")?.at(1)?.get("type") == Some("input_image")
+  // Another model can not open it.
+  expect !sealed_items(all, "", "codex/gpt-5.5").map(sort_of).contains("reasoning")
+}
+test "sealed reasoning is kept, and is no answer by itself" {
+  const item: Json = { type: "reasoning", encrypted_content: "x", summary: [{ text: "one" }, { text: "two" }] }
+  let a = answering("p", "codex/gpt-6-sol", [])
+  const all: Json = [{ type: "response.reasoning_summary_text.delta", delta: "on" }, { type: "response.output_item.done", item }, { type: "response.output_item.done", item: { type: "reasoning", encrypted_content: "y" } }]
+  for e in all.items() { on_event(mut a, e, { codex: true }) }
+  expect content(a).len() == 1
+  expect content(a)[0] ?> { Thought { text, signature } => text == "one\n\ntwo" && signature.or("").contains("gpt-6-sol"), _ => false }
+  on_event(mut a, { type: "response.output_text.delta", delta: "Hi" }, { codex: true })
+  expect content(a).len() == 3
+}

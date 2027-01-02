@@ -10,6 +10,8 @@ scripts:
   build: sh build.sh
   start: ./build/provider-openai-codex
 dependencies:
+  http-client: "latest"
+  llm-router: "latest"
+  provider-base: "latest"
   secrets: "latest"
   state: "latest"
-  llm-router: "latest"

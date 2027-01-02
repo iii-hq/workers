@@ -2,6 +2,7 @@ iii: v1
 name: provider-antigravity
 language: iii
 edition: 1
+functions: provider::antigravity
 license: Apache-2.0
 tags: [llm, provider, antigravity, agy, acp]
 description: POC llm-router provider `antigravity` that drives the Antigravity CLI (`agy acp`, Agent Client Protocol) on the host, reusing agy's own sign-in; the caller's functions reach the model as native tools.
@@ -11,5 +12,5 @@ scripts:
 dependencies:
   # Runs agy.
   shell: "latest"
-  state: "latest"
+  provider-base: "latest"
   llm-router: "latest"

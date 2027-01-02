@@ -1,0 +1,114 @@
+// How many tokens a text has. A text is cut into pieces, about a word each, and a piece into tokens: its bytes, joined pair by
+// pair in the order in which the vocabulary learned the pairs.
+
+/// The families of models that share a vocabulary: `o200k` since gpt-4o, and `cl100k` for gpt-4 and gpt-3.5 before it.
+enum Vocabulary { O200k "o200k", Cl100k "cl100k" }
+
+/// Count the tokens of each text. It costs nothing and asks nobody.
+export fn count(texts: String[], vocabulary: Vocabulary): Int[] {
+  const ranks = ranks_of(vocabulary)
+  return texts.map(t => pieces(vocabulary, t).map(p => tokens_in(ranks, p)).sum())
+}
+
+// ── the vocabulary
+
+/// When each token was learned: the lower, the sooner.
+type Ranks = Map<String, Int>
+resource Known = memory<Ranks>() aside
+/// It is read when it is first asked for, because it takes tens of megabytes.
+fn ranks_of(v: Vocabulary): Ranks = Known.get("${v}") ?> {
+  Some(known) => known
+  None => {
+    const ranks = ranks_in(v ?> { O200k => embed("vocabularies/o200k.txt"), Cl100k => embed("vocabularies/cl100k.txt") })
+    Known.set("${v}", ranks)
+    ranks
+  }
+}
+/// It has a token on each line, in the order of their ranks.
+fn ranks_in(lines: String): Ranks {
+  let ranks: Ranks = map()
+  for token in lines.lines() { ranks.set(token, ranks.len()) }
+  return ranks
+}
+/// The bytes of a text as the vocabulary writes them: each is one letter that can be seen.
+fn letters(text: String): String = if text.matches(r"^[!-~]*$") { text } else { text.bytes().list().map(b => letter(int(b))).join("") }
+fn letter(b: Int): String =
+  if b <= 32 { (256 + b).char() }
+else if b >= 127 && b <= 160 { (162 + b).char() }
+else if b == 173 { (323).char() }
+else { b.char() }
+
+// ── the tokens
+
+const NEVER = 1_000_000_000
+const UNKNOWN = -1
+/// It begins with a token for each byte. In each round the pair that was learned first becomes one, wherever it is.
+fn tokens_in(ranks: Ranks, piece: String): Int {
+  const all = letters(piece)
+  if ranks.has(all) { return 1 }
+  // Where each token ends, and when the pair was learned that it begins.
+  let ends: Int[] = []
+  let learned: Int[] = []
+  let end = 0
+  while end < all.len() {
+    end += if all.byte(end) < 128 { 1 } else { 2 }
+    ends.push(end)
+    learned.push(UNKNOWN)
+  }
+  let n = ends.len()
+  while true {
+    let first = NEVER
+    for i in 0..n {
+      if learned[i] == UNKNOWN {
+        learned[i] = if i + 1 == n { NEVER } else { ranks.get(all.slice(if i == 0 { 0 } else { ends[i - 1] }, ends[i + 1])).or(NEVER) }
+      }
+      first = min(first, learned[i])
+    }
+    if first == NEVER { return n }
+    let to = 0
+    let i = 0
+    while i < n {
+      if learned[i] == first {
+        if to > 0 { learned[to - 1] = UNKNOWN }
+        ends[to] = ends[i + 1]
+        learned[to] = UNKNOWN
+        i += 2
+      } else {
+        ends[to] = ends[i]
+        learned[to] = learned[i]
+        i += 1
+      }
+      to += 1
+    }
+    n = to
+  }
+}
+
+// ── the pieces
+
+/// As tiktoken cuts a text. Its patterns look ahead at one place: the last blank in front of a word belongs to the word. Here
+/// the text is cut before these blanks first.
+fn pieces(v: Vocabulary, text: String): String[] {
+  let cut: String[] = []
+  let at = 0
+  for m in text.match_all(r"\s(?<blank>[^\S\r\n])\S") {
+    const blank = m.end - m.text.chars().last().or("").len() - m.blank.len()
+    cut.push(text.slice(at, blank))
+    at = blank
+  }
+  return cut.flat_map(t => words(v, t, false)).concat(words(v, text.slice(at, text.len()), true))
+}
+fn words(v: Vocabulary, text: String, is_end: Bool): String[] = v ?> {
+  O200k => text.match_all(r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+").map(m => m.text)
+  Cl100k if is_end => text.match_all(r"'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s+$|\s*[\r\n]|\s+").map(m => m.text)
+  Cl100k => text.match_all(r"'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]|\s+").map(m => m.text)
+}
+
+test "it counts as tiktoken does" {
+  expect count(["", "hello world", "  two  blanks\n\n ", "Grüße, 世界 👋"], O200k) == [0, 2, 6, 7]
+  expect count(["hello world", "x"], Cl100k) == [2, 1]
+}
+test "a blank belongs to the word after it, and a line ends before the next one begins" {
+  expect pieces(O200k, "a   b\n  c  .d\t\te  ") == ["a", "  ", " b", "\n", " ", " c", " ", " .", "d", "\t", "\te", "  "]
+  expect pieces(Cl100k, "it's\n\n  12345 \n ") == ["it", "'s", "\n\n", " ", " ", "123", "45", " \n "]
+}

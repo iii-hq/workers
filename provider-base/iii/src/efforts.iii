@@ -1,5 +1,5 @@
-// How much a model thinks, as OpenAI's names for it, by the family of the model. A name that a model does not take fails the
-// whole request.
+// How much a GPT thinks, in OpenAI's names for it, by the family of the model. A name that a model does not take fails the whole
+// request.
 
 /// All of them, the least first.
 const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"]
@@ -30,16 +30,27 @@ fn effort_for(level: Level?, model: String): String? {
   const below = EFFORTS.take(at + 1).filter(e => all.contains(e)).last()
   return if below != None { below } else { EFFORTS.skip(at + 1).find(e => all.contains(e)) }
 }
-/// What goes out, with what has to be said of it.
-fn reasoning_for(level: Level?, model: String, known: Known?, mut warnings: String[]): String? {
-  if !reasons(model, known) {
-    if level != None { warnings.push("thinking_level ignored: ${model} is not a reasoning model") }
-    return None
-  }
+/// The effort that a model of OpenAI's takes for a level of thinking: the one of that name, or the nearest that it has.
+export fn gpt_effort(
+  /// Its name, without that of a provider in front.
+  model: String,
+  level: Level?,
+  /// What the catalog says of it.
+  known: Known?,
+): {
+  /// Whether it thinks at all.
+  reasons: Bool,
+  /// None: it is not told.
+  effort: String?,
+  /// Why the level counts for nothing.
+  warning: String?,
+} execution { unobservable } {
+  if !reasons(model, known) { return { reasons: false, warning: level.map(_ => "thinking_level ignored: ${model} is not a reasoning model") } }
   const effort = effort_for(level, model)
-  if level != None && effort == None { warnings.push("thinking_level ignored: ${model} does not accept reasoning_effort") }
-  return effort
+  return { reasons: true, effort, warning: if level != None && effort == None { Some("thinking_level ignored: ${model} does not accept reasoning_effort") } else { None } }
 }
+/// Which of these models of OpenAI's can be told not to think.
+export fn gpt_can_rest(models: String[]): String[] execution { unobservable } = models.filter(m => efforts_of(m).contains("none"))
 
 test "a level is the nearest effort that the model has" {
   expect effort_for(Some(Xhigh), "gpt-5.1") == Some("high")

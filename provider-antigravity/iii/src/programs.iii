@@ -12,6 +12,7 @@ type Program = {
 type Running = { id: String }
 type Output = { ok: Bool, code: Int?, out: String, err: String }
 
+const NO_SHELL = "the shell worker, which runs the Antigravity CLI, is not there"
 enum ProgramError {
   /// There is no such file.
   NoProgram "no_program" { bin: String } says "agy binary not found (${bin})"
@@ -19,7 +20,7 @@ enum ProgramError {
   NotUsable { bin: String, why: String } says "agy binary not usable: ${why} (${bin})"
   /// It was killed, because it took too long.
   TookTooLong { ms: Int } says "it took longer than ${ms / 1000} seconds"
-  CanNotRun "can_not_run" says "the shell worker, which runs the Antigravity CLI, is not there"
+  CanNotRun "can_not_run" says "${NO_SHELL}"
 }
 const SHELL_WITHIN = 30000
 const ERRORS_KEPT = 4096

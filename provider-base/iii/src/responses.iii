@@ -5,6 +5,8 @@
 fn message_item(role: String, parts: Json[]): Json = { role, content: parts }
 fn said_part(text: String): Json = { type: "input_text", text }
 fn shown_part(p: Seen): Json = { type: "input_image", image_url: url_of(p) }
+fn call_item(id: String, function_id: String, arguments: Json): Json = { type: "function_call", call_id: id, name: outside(function_id), arguments: arguments.text() }
+fn output_item(id: String, output: Json): Json = { type: "function_call_output", call_id: id, output }
 fn items_of(all: Message[], prompt: String, how: Dialect): Json[] {
   let out: Json[] = if prompt == "" { [] } else { [message_item("system", [said_part(prompt)])] }
   for t in turns_of(all, how) {
@@ -18,8 +20,8 @@ fn items_of(all: Message[], prompt: String, how: Dialect): Json[] {
       Answers { content, given } => {
         const text = texts(content, how)
         if text != "" { out.push(message_item("assistant", [{ type: "output_text", text }])) }
-        for b in content { b ?> { Calls { id, function_id, arguments } => { out.push({ type: "function_call", call_id: id, name: outside(function_id), arguments: arguments.text() }) }, _ => {} } }
-        for g in given { out.push({ type: "function_call_output", call_id: g.id, output: g.text }) }
+        for b in content { b ?> { Calls { id, function_id, arguments } => { out.push(call_item(id, function_id, arguments)) }, _ => {} } }
+        for g in given { out.push(output_item(g.id, g.text)) }
         shown(given, said_part, shown_part) ?> { Some(parts) => { out.push(message_item("user", parts)) }, None => {} }
       }
     }
@@ -54,10 +56,12 @@ fn text_format(as: ReplyAs?, mode: JsonMode, mut a: Answering): Json? = format_o
 fn items_body(r: ChatRequest, d: Dialect, most: Int?, mut a: Answering): Map<String, Json> {
   const sections = r.system_sections.filter(_ => d.marks_cache).or([])
   let body: Map<String, Json> = map()
-  body.set("input", if sections.is_empty() { items_of(r.messages, r.system_prompt.or(""), d) } else { marked_sections(sections).concat(items_of(r.messages, "", d)) })
+  body.set("input", if d.codex { sealed_items(r.messages, r.system_prompt.or(""), r.model) } else if sections.is_empty() { items_of(r.messages, r.system_prompt.or(""), d) } else { marked_sections(sections).concat(items_of(r.messages, "", d)) })
   // It keeps no copy.
   body.set("store", false)
-  most ?> { Some(n) => { body.set("max_output_tokens", n) }, None => {} }
+  // Codex has its own limit, and refuses another.
+  most.filter(_ => !d.codex) ?> { Some(n) => { body.set("max_output_tokens", n) }, None => {} }
+  if d.codex { body.set("include", ["reasoning.encrypted_content"]) }
   named_tools(r.tools.or([])) ?> { Some(t) => { body.set("tools", t) }, None => {} }
   text_format(r.response_format, d.json, mut a) ?> { Some(f) => { body.set("text", f) }, None => {} }
   return body
@@ -77,7 +81,7 @@ fn on_event(mut a: Answering, e: Json, d: Dialect): Frame[] {
     "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => dig_text(e, "delta").map(t => write_part(mut a, IsThought, t)).or([])
     "response.output_item.added" => on_item(mut a, e, e.get("item").or(null))
     "response.function_call_arguments.delta" => on_arguments(mut a, e)
-    "response.output_item.done" => on_item_done(mut a, e, e.get("item").or(null))
+    "response.output_item.done" => on_item_done(mut a, e, e.get("item").or(null), d)
     // What it searched with and what it cites has no place of its own in an answer.
     "response.custom_tool_call_input.done" => noted(mut a, "tools used: ", dig_text(e, "name").map(inside))
     "response.output_text.annotation.added" => noted(mut a, "citations: ", dig_text(e, "annotation.url"))
@@ -120,7 +124,8 @@ fn on_arguments(mut a: Answering, e: Json): Frame[] {
   return write_call(mut a, index, None, None, Some(delta))
 }
 /// What stands in an item that is done counts more than what came of it in pieces.
-fn on_item_done(mut a: Answering, e: Json, item: Json): Frame[] {
+fn on_item_done(mut a: Answering, e: Json, item: Json, d: Dialect): Frame[] {
+  if d.codex && item.get("type") == Some("reasoning") { return on_thought_done(mut a, item) }
   const kind = if item.get("type") == Some("message") { IsText } else if item.get("type") == Some("function_call") { IsCall } else { return [] }
   const whole = if kind == IsCall { dig_text(item, "arguments").or("") } else { item.get("content").or(null).items().map(p => dig_text(p, "text")).compact().join("") }
   const index = dig_count(e, "output_index")

@@ -1,7 +1,7 @@
 // OpenAI behind the router, in Responses, or in chat completions for a gateway that has not learned Responses: the end of its
 // address says which. `provider-base` speaks with it; what is OpenAI's own is here.
 
-import { chat, join, place_of, stop, ChatRequest, Access, Declaration, Dialect, Known, Level } from provider-base
+import { chat, gpt_effort, join, place_of, stop, ChatRequest, Access, Declaration, Dialect, Known, Level } from provider-base
 
 /// Its name with the router, in `provider::openai::..` and in the router's configuration.
 const PROVIDER = "openai"
@@ -24,8 +24,9 @@ export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provi
 export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: true, chat_inputs: [{ route: "chat_completions", kind: "text", transport: "inline" }, { route: "chat_completions", kind: "image", transport: "inline" }, { route: "responses", kind: "text", transport: "inline" }, { route: "responses", kind: "image", transport: "inline" }] } {
   const at = address()
   const model = request.model
-  let warnings: String[] = []
-  const effort = with_functions(request, at, reasoning_for(request.thinking_level, model, request.model_meta, mut warnings), mut warnings)
+  const thinks = gpt_effort({ model, level: request.thinking_level, known: request.model_meta })
+  let warnings = [thinks.warning].compact()
+  const effort = with_functions(request, at, thinks.effort, mut warnings)
   const prompt_cache_retention = if keeps_a_day(model, at) { retention() } else { None }
   const more: Json = if is_responses(at) { { prompt_cache_retention, reasoning: effort.map(effort => ({ effort })) } } else { { prompt_cache_retention, reasoning_effort: effort } }
   return chat({ provider: PROVIDER, request, own: own(), warnings, more, dialect: Dialect { most_in: "max_completion_tokens", cache_key_in: "prompt_cache_key", marks_cache: takes_marks(model, at) } })

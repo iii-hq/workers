@@ -1,11 +1,11 @@
-// How many tokens a prompt has, as OpenAI meters it. No model runs for it, and it costs nothing.
+// How many tokens a prompt has, as OpenAI meters it, and otherwise an estimate. No model runs for it, and it costs nothing.
 
-import { prompt_items, send, Callable, Message, ReplyAs } from provider-base
+import { gpt_tokens, prompt_items, send, Callable, Message, ReplyAs } from provider-base
 
 /// Who asks gives up after ten seconds.
 const METERING = 5000
 
-/// Count prompt tokens for {model, system_prompt?, tools?, messages, response_format?} with OpenAI's Responses input_tokens route, which a Chat Completions endpoint does not have; never runs the model and costs nothing.
+/// Count prompt tokens for {model, system_prompt?, tools?, messages, response_format?} with OpenAI's Responses input_tokens route, or with its vocabulary on this machine where that route is missing or fails; never runs the model and costs nothing.
 export fn count_tokens(
   /// Model id the prompt targets.
   model: String,
@@ -22,17 +22,20 @@ export fn count_tokens(
   model: String,
   /// Prompt tokens for the assembled request.
   tokens: Int,
-  /// Always `metered`: OpenAI's own route counted the request.
+  /// `metered` when OpenAI's own route counted the request, and `tiktoken` for an estimate made here.
   estimator: String,
 } metadata { internal: true } {
   if messages.is_empty() { throw NotCounted { why: "invalid_input: messages must not be empty" } }
-  // Not there yet: the vocabularies to count here.
-  if !is_responses(address()) { throw NotCounted { why: "provider/not_supported: only OpenAI's Responses route counts the tokens of ${model}" } }
-  const i = prompt_items({ messages, system_prompt, tools: tools.or([]), response_format })
+  metered(model, messages, system_prompt, tools.or([]), response_format) ?> { Some(tokens) => return { model, tokens, estimator: "metered" }, None => {} }
+  const tokens = gpt_tokens({ model, messages, system_prompt, tools: tools.or([]), response_format }) ?> { Ok(n) => n, Err(e) => throw NotCounted { why: e.message } }
+  return { model, tokens, estimator: "tiktoken" }
+}
+/// None when the service has no such route, or does not answer on it.
+fn metered(model: String, messages: Message[], system_prompt: String?, tools: Callable[], response_format: ReplyAs?): Int? {
+  if !is_responses(address()) { return None }
+  const i = prompt_items({ messages, system_prompt, tools, response_format }) ?> { Ok(i) => i, Err(_) => return None }
   const body: Json = { model, input: i.input, tools: i.tools, text: i.text }
-  const said = send({ provider: PROVIDER, route: "responses/input_tokens", body, own: own(), timeout_ms: METERING }) ?> { Ok(Some(s)) => s, Ok(None) => throw NotCounted { why: "provider/not_configured: no usable credential" }, Err(e) => throw NotCounted { why: e.message } }
-  const reply = said.json.or(null)
-  const tokens = reply.get("input_tokens").then(n => n.int()).filter(_ => said.status == 200) ?> { Some(n) => n, None => throw NotCounted { why: "provider/upstream_status: ${said.status}: ${said.text.or(reply.text()).take(300)}" } }
-  return { model, tokens, estimator: "metered" }
+  const said = send({ provider: PROVIDER, route: "responses/input_tokens", body, own: own(), timeout_ms: METERING }) ?> { Ok(s) => s?, Err(_) => return None }
+  return if said.status == 200 { said.json?.get("input_tokens")?.int() } else { None }
 }
 enum NoCount { NotCounted "provider/count" { why: String } says "${why}" }

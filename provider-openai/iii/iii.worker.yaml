@@ -11,6 +11,5 @@ scripts:
   start: ./build/provider-openai
 dependencies:
   http-client: "latest"
-  image-resize: "latest"
   llm-router: "latest"
   provider-base: "latest"

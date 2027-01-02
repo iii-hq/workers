@@ -24,6 +24,7 @@ real-command-code = { package = "provider-command-code", path = "../../../../pro
 real-elevenlabs = { package = "provider-elevenlabs", path = "../../../../provider-elevenlabs" }
 real-gemini = { package = "provider-gemini", path = "../../../../provider-gemini" }
 real-claude-code = { package = "provider-claude-code", path = "../../../../provider-claude-code" }
+real-openai-codex = { package = "provider-openai-codex", path = "../../../../provider-openai-codex", default-features = false }
 futures = "0.3"
 parking_lot = "0.12"
 reqwest = { version = "0.12", default-features = false }

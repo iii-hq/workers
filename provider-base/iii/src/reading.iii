@@ -41,8 +41,8 @@ enum Frame by "type" {
 fn is_last(f: Frame): Bool = f ?> { Done | Broke => true, _ => false }
 
 enum PartKind { IsText, IsThought, IsHidden, IsCall }
-/// A part of the answer. `pieces`: what came of it, put together where it is shown. `signature`: what its maker knows a thought by.
-type Written = { kind: PartKind, index: Int, pieces: String[], id: String, name: String, signature: String = "", closed: Bool = false }
+/// A part of the answer. `pieces`: what came of it, put together where it is shown. `signature`: what its maker knows a thought by. `sealed`: it is the thought itself.
+type Written = { kind: PartKind, index: Int, pieces: String[], id: String, name: String, signature: String = "", sealed: Bool = false, closed: Bool = false }
 /// The answer was asked for with priority. `pricing`: what that costs, when it is known.
 type Fast = { pricing: Rates?, .. }
 type Answering = {
@@ -74,7 +74,12 @@ fn answering(provider: String, model: String, warnings: String[], fast: Fast? = 
 
 // ── the parts
 
-fn content(a: Answering): Block[] = a.parts.map(block_of).compact()
+/// Sealed reasoning without a text is not shown at the end before something follows it: an answer of nothing else is empty.
+fn content(a: Answering): Block[] {
+  let shown = a.parts
+  while a.open == None && shown.last().map(p => p.sealed && p.pieces.all(t => t == "")).or(false) { shown.pop() }
+  return shown.map(block_of).compact()
+}
 fn block_of(p: Written): Block? {
   const text = p.pieces.join("")
   return p.kind ?> {

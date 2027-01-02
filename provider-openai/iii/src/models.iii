@@ -2,7 +2,7 @@
 //
 // Check prices and limits against https://developers.openai.com/api/docs/models before a release.
 
-import { look, offer, Offered } from provider-base
+import { gpt_can_rest, look, offer, Offered } from provider-base
 import { Model, Pricing, SpeedTier } from router
 
 /// What is read from the cache costs a tenth, and what is written to it nothing more.
@@ -53,7 +53,8 @@ fn fast_pricing(base: String): Pricing? = base ?> {
 }
 fn speeds_of(model: String): SpeedTier[]? = if has_fast(model) { Some([SpeedTier { speed: "fast", description: "Priority processing: faster responses at about 2x the token price", pricing: fast_pricing(base_of(model)) }]) } else { None }
 
-fn model_of(id: String): Model {
+/// `resting`: the models that can be told not to think.
+fn model_of(id: String, resting: String[]): Model {
   const healthcare = base_of(id).ends_with("-healthcare")
   const base = base_of(id).replace_match(r"-healthcare$", "")
   const f = family(base) ?> {
@@ -72,7 +73,7 @@ fn model_of(id: String): Model {
     input_limit: if ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"].contains(base) { Some(922000) } else { None },
     supports_thinking: Some(true),
     supports_xhigh: f.xhigh,
-    supports_thinking_off: Some(efforts_of(id).contains("none")),
+    supports_thinking_off: Some(resting.contains(id)),
     supports_tools: true,
     supports_vision: Some(true),
     supports_cache: true,
@@ -85,31 +86,32 @@ fn model_of(id: String): Model {
 /// What the name of a model has that does not chat.
 const OTHER_KINDS = ["embed", "whisper", "tts", "audio", "dall-e", "image", "moderation", "realtime", "gpt-live", "transcribe", "search", "babbage", "davinci", "ada", "curie"]
 fn may_chat(id: String): Bool = !OTHER_KINDS.any(w => id.lower().contains(w))
-fn is_current(id: String): Bool = id.lower().matches(r"^(gpt-|chatgpt|o\d)") && !starts_like(base_of(id).lower(), ["gpt-3", "gpt-4", "chatgpt", "o1", "o3", "o4"])
+fn is_current(id: String): Bool = id.lower().matches(r"^(gpt-|chatgpt|o\d)") && !["gpt-3", "gpt-4", "chatgpt", "o1", "o3", "o4"].any(s => base_of(id).lower().starts_with(s))
 /// The models that chat, of this generation. Other servers that speak the same have names of their own: when none looks like
 /// OpenAI's, all count. Where a model is there without a day too, the ones with a day go.
-fn models_of(all: String[]): Model[] {
+fn listed(all: String[]): String[] {
   const own = all.filter(id => is_current(id) && may_chat(id))
   const ids = if own.is_empty() { all.filter(may_chat) } else { own }
-  return ids.filter(id => base_of(id) == id || !ids.contains(base_of(id))).map(model_of)
+  return ids.filter(id => base_of(id) == id || !ids.contains(base_of(id)))
 }
 
 /// Refresh the OpenAI catalog slice from GET /v1/models and reconcile it through the router; returns the model count written.
 export fn refresh_models(): Offered metadata { internal: true } {
   const found = look({ provider: PROVIDER, own: own() })
-  const models = models_of(found.ids.or([]))
+  const ids = listed(found.ids.or([]))
+  const resting = gpt_can_rest(ids)
+  const models = ids.map(id => model_of(id, resting))
   return offer({ provider: PROVIDER, look: found, models: if is_official(address()) { models } else { models.map(m => Model { ..m, speeds: None }) } })
 }
-fn listed(ids: String[]): String[] = models_of(ids).map(m => m.id)
 test "the list has what chats, once, and of this generation" {
   expect listed(["gpt-5.1", "gpt-5.1-2025-11-13", "gpt-5.2-2026-01-01", "gpt-4o", "o3", "text-embedding-3-small", "gpt-live-1", "gpt-image-2.5-flare"]) == ["gpt-5.1", "gpt-5.2-2026-01-01"]
   // A server of somebody's own has names of its own.
   expect listed(["qwen3-8b", "nomic-embed-text"]) == ["qwen3-8b"]
 }
 test "a model is described as far as it is known" {
-  const m = model_of("gpt-5.1-2025-11-13")
+  const m = model_of("gpt-5.1-2025-11-13", ["gpt-5.1-2025-11-13"])
   expect m.display_name == Some("GPT-5.1") && m.pricing?.input == Some(1.25) && m.supports_thinking_off == Some(true)
-  const h = model_of("gpt-6.2-sol-healthcare")
+  const h = model_of("gpt-6.2-sol-healthcare", [])
   expect h.display_name == Some("GPT-6.2 Sol (Healthcare)") && h.input_limit == Some(922000) && h.speeds != None
-  expect model_of("qwen3-8b").context_window == 128000
+  expect model_of("qwen3-8b", []).context_window == 128000
 }

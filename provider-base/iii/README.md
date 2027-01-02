@@ -8,6 +8,7 @@ writer of the router. One call answers a chat, and no token passes through the p
 - `look`, `offer`: what a service lists as its models, and the list that the router gets
 - `send`, `ask`: one request to the service, with the provider's key and address
 - `prompt`, `prompt_items`: the messages and tools as Chat Completions and Responses get them, to count them
+- `gpt_tokens`: how many tokens a prompt has for a GPT, counted here with `tokenizer`
 - `vectors`: texts as vectors, on the `embeddings` route
 - `live`: a WebSocket beside the address, with the provider's key
 - `refuse`, `on_refused`: a chat that a provider ends itself, and the event of each one that a service refused

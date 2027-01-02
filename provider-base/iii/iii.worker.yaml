@@ -10,5 +10,7 @@ scripts:
   start: ./build/provider-base
 dependencies:
   http-client: "latest"
+  image-resize: "latest"
   llm-router: "latest"
   state: "latest"
+  tokenizer: "latest"

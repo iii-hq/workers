@@ -46,7 +46,7 @@ fn in_file(home: File): InFile {
     Err(NoFile) => { return keeps_in_file(home) ?> { Some(true) => NoSignIn, Some(false) => InKeyring, None => Unknown } }
     Err(_) => { return Unknown }
   }
-  return json_of(text) ?> { Some(Object(all)) => parsed(all), _ => Unknown }
+  return text.json() ?> { Some(Object(all)) => parsed(all), _ => Unknown }
 }
 fn parsed(all: Map<String, Json>): InFile {
   const mode = all.get("auth_mode").then(m => m.string())
@@ -74,7 +74,7 @@ fn bare(text: String): String = text.trim().replace_match("^[\"']+|[\"']+$", "")
 /// The CLI's own sign-in, only when it says itself that it is one of ChatGPT.
 fn cli_sign_in(): Json? {
   const text = cli_folder()?.at("auth.json").read_text() ?> { Ok(t) => t, Err(_) => { return None } }
-  const j = json_of(text)?
+  const j = text.json()?
   return if j.get("auth_mode") == Some("chatgpt") { j.get("tokens").then(sign_in_of) } else { None }
 }
 
@@ -99,7 +99,7 @@ fn listed(): Listed throws Trouble {
   return list_in(text)
 }
 fn list_in(text: String): Listed throws Trouble {
-  const j = json_of(text) ?> { Some(Object(all)) => all, _ => throw accounts_are_away() }
+  const j = text.json() ?> { Some(Object(all)) => all, _ => throw accounts_are_away() }
   const rows = j.get("accounts") ?> { None => [], Some(List(l)) => l, _ => throw accounts_are_away() }
   const default = j.get("default") ?> { None => BUILTIN, Some(Text(d)) => d, _ => throw accounts_are_away() }
   const ids = [BUILTIN].concat(rows.filter(r => ["id", "name", "color"].all(k => r.get(k).then(v => v.string()) != None)).map(r => dig_text(r, "id")).compact()).filter(is_id).unique()
@@ -130,7 +130,7 @@ fn place_with(id: String): Place = { account: id, builtin: id == BUILTIN, folder
 enum Who { OfProvider, OfCli { file: InFile } }
 fn who(): Who throws Trouble {
   const own = stored()
-  const through_cli = accounts_folder().then(r => r.at("default.signed-in.json").read_text() ?> { Ok(t) => json_of(t), Err(_) => None }).then(j => dig_count(j, "at_ms"))
+  const through_cli = accounts_folder().then(r => r.at("default.signed-in.json").read_text() ?> { Ok(t) => t.json(), Err(_) => None }).then(j => j.get("at_ms").then(n => n.int()).filter(n => n >= 0))
   const through_provider = own ?> { Own { session } => session.signed_in_ms, _ => None }
   const cli = cli_folder().map(in_file).or(NoSignIn)
   const nobody = cli ?> { NoSignIn | OnApiKey => true, _ => false }
@@ -138,27 +138,12 @@ fn who(): Who throws Trouble {
   return if cli_last && !nobody || own == Nobody { OfCli { file: cli } } else { OfProvider }
 }
 
-// ── one call
+// ── its sign-in
 
-/// Where a call gets its credential. It stays on its account although another one becomes the default meanwhile. `began_as`:
-/// whose the first one was, because one account of ChatGPT can be a whole workspace's.
-type CallAuth = { place: Place, began_as: Person? }
 /// The tokens that OpenAI refused, by account.
 resource RefusedTokens = memory<String>() aside
 
-fn auth_on(account: String?): CallAuth throws Trouble = { place: place_for(account) }
-/// The credential now, and None when nobody is signed in. `rejected`: the one that OpenAI just refused.
-fn credential_for(mut a: CallAuth, rejected: String?): Held? throws Trouble {
-  const held = at_place(a.place, rejected)
-  const h = held?
-  const now_ = person_of(h.cred)
-  if !goes_on_as(a.began_as.or(now_), now_) { throw another_person() }
-  a.began_as = Some(a.began_as.or(now_))
-  return Some(h)
-}
-/// Whether what came after a refusal is worth another call. An `auth` worker's is never renewed here.
-fn is_renewed(h: Held): Bool = h.source != Vault
-
+/// The sign-in there now, and None when nobody is signed in. `rejected`: the token that OpenAI just refused.
 fn at_place(p: Place, rejected: String?): Held? throws Trouble {
   let file = p.folder.map(in_file).or(NoSignIn)
   if p.builtin {
@@ -212,8 +197,8 @@ export fn auth_token as "auth::token"(
 }
 fn token_for(who_asks: String?, rejected: String?): String? throws Trouble {
   if who_asks != Some("judge-openai") { throw Stuck { what: "forbidden", text: "Only judge-openai in this namespace may read the Codex access token." } }
-  let a = auth_on(None)
-  const h = credential_for(mut a, None) ?> {
+  const place = place_for(None)
+  const h = at_place(place, None) ?> {
     Ok(h) => h
     // As good as signed out, for who asks for a token.
     Err(Stuck { what, text }) => if what == "not_signed_in" || what == "keyring_unreadable" { None } else { throw Stuck { what, text } }
@@ -224,9 +209,7 @@ fn token_for(who_asks: String?, rejected: String?): String? throws Trouble {
   // What the refused one was for would go on as somebody else.
   if token != Some(old) && !goes_on_as(person_of_token(old), person_of_token(token.or(""))) { throw another_person() }
   // The others cannot be renewed here, and saying so would stop this provider's own answers too.
-  if now_.source != Managed || token != Some(old) { return token }
-  const fresh = credential_for(mut a, Some(old))
-  return fresh.then(h => token_in(h.cred))
+  return if now_.source != Managed || token != Some(old) { token } else { renewed(place.account, old) }
 }
 /// The name of the worker that calls, when it is one of this namespace. The engine says who calls, and never the call itself.
 fn caller_name(): String? throws Refusal {

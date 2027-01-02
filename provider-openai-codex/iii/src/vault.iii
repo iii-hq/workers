@@ -38,7 +38,7 @@ fn read_vault(): Found? throws Trouble {
     Err(e) => if e.code == "SECRET_NOT_FOUND" { return None } else { throw no_storage() }
   }
   const raw = said.get("value").then(v => v.string()) ?> { Some(r) => r, None => throw no_storage() }
-  const j = json_of(raw) ?> { Some(j) => j, None => throw no_storage() }
+  const j = raw.json() ?> { Some(j) => j, None => throw no_storage() }
   const session = j.get("session") ?> { Some(s) => session_in(s), None => throw no_storage() }
   const e = j.read<Envelope>() ?> { Some(e) if e.version == 1 => e, _ => throw no_storage() }
   return Some({ raw, e: { ..e, session } })

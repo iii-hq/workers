@@ -25,7 +25,7 @@ export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: tr
   let warnings: String[] = []
   const reasoning_effort = effort_or_warning(request, mut warnings)
   // The same conversation goes to the same machine, where its start is in the cache.
-  return chat({ provider: PROVIDER, request, own: own(), warnings, more: { reasoning_effort }, dialect: Dialect { most_in: "max_completion_tokens", session_header: "x-grok-conv-id" } })
+  return chat({ provider: PROVIDER, request, own: own(), warnings, more: { reasoning_effort }, dialect: Dialect { most_in: "max_completion_tokens", session_headers: ["x-grok-conv-id"] } })
 }
 /// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
 export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })

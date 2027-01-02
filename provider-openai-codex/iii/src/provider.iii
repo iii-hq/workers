@@ -1,10 +1,7 @@
-// OpenAI's Codex on a ChatGPT subscription: where it is, who it is with the router, and what its errors mean.
+// OpenAI's Codex on a ChatGPT subscription. `provider-base` speaks with it, and what is Codex's own is here: whose sign-in a
+// call runs on, and what this says it is.
 
-/// Every machine, unless the environment names some: `chatgpt.com:443, auth.openai.com:443`. The address of the backend comes
-/// from the router's configuration. A proxy of this machine's environment has to be among them too.
-resource Machines = tls(env "PROVIDER_OPENAI_CODEX_HOSTS", "*")
-/// The same without TLS, for a gateway on this machine or in its network, and for the way to a proxy.
-resource PlainMachines = tcp(env "PROVIDER_OPENAI_CODEX_HOSTS", "*")
+import { chat, gpt_effort, join, known, refuse, stop, ChatRequest, Access, Declaration, Dialect, ErrorKind, Header, Known, Renewal, Renewed } from provider-base
 
 const PROVIDER = "openai-codex"
 const API = "https://chatgpt.com/backend-api/codex/responses"
@@ -12,58 +9,101 @@ const API = "https://chatgpt.com/backend-api/codex/responses"
 /// Codex app has a model that is missing here, raise it to the version of the CLI now.
 const COMPAT_VERSION = "0.177.3"
 
-fn backend_headers(a: Access): Header[] = [
-  bearer(a.secret),
-  { name: "chatgpt-account-id", value: a.account_id },
-  { name: "version", value: COMPAT_VERSION },
-  { name: "originator", value: "codex_cli_rs" },
-]
-fn headers_for(a: Access): Header[] = backend_headers(a).concat([{ name: "openai-beta", value: "responses=experimental" }, { name: "accept", value: "text/event-stream" }, AS_JSON])
+provider-base::on_ready ~> join_router
+/// Internal: registers this provider with the router, again each time that starts.
+export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provider: Declaration {
+  id: PROVIDER,
+  display_name: "Codex",
+  defaults: { api_url: API, max_tokens: 8192 },
+  default_models: ["terra", "sol", "astra", "luna"].flat_map(kind => ["6.1", "6", "5.6"].map(v => "codex/gpt-${v}-${kind}")),
+  default_thinking_level: Minimal,
+  // It is an account of a service, whatever the address says.
+  locality: "remote",
+  worker_id: "provider-openai-codex",
+  icon_svg: embed("icon.svg"),
+} })
+fn start() { spawn list_from_time_to_time() }
+
+// ── whose sign-in
+
+const SIGN_IN = "provider openai-codex not configured: sign in with ChatGPT in the console (Configuration → providers), or use an existing ~/.codex/auth.json before disconnecting"
+/// What a call goes out with. It stays on its account, although another one becomes the default meanwhile.
+type SignIn = { key: String, account: String, headers: Header[] }
+fn signed_in(account: String?): SignIn throws Trouble {
+  const place = place_for(account)
+  const held = at_place(place, None)
+  const cred = held ?> { Some(h) => h.cred, None => throw not_configured(SIGN_IN) }
+  const token = token_in(cred)
+  if cred.get("type") == Some("api_key") || token == None && cred.get("key").then(k => k.string()) != None { throw not_configured("provider openai-codex requires a ChatGPT OAuth login from the provider form; API keys belong on provider-openai under provider \"openai\"") }
+  const key = token ?> { Some(t) => t, None => throw not_configured(SIGN_IN) }
+  const id = account_of(cred) ?> { Some(a) => a, None => throw not_configured("provider openai-codex: missing ChatGPT account id — sign in again in the Codex provider form") }
+  return { key, account: place.account, headers: [{ name: "chatgpt-account-id", value: id }, { name: "version", value: COMPAT_VERSION }, { name: "originator", value: "codex_cli_rs" }] }
+}
+fn not_configured(why: String): Trouble = Stuck { what: "models_not_configured", text: why }
+/// The router has no key for this provider, and what it has under that name is none.
+fn own(s: SignIn): Access = { url: API, key: s.key, signs_in: true }
+fn renewal(s: SignIn): Renewal = { by: "provider::openai-codex::renew", account: s.account }
+
+/// Internal: another token for a call of an account whose last one OpenAI refused, or why there is none. Only for `provider-base`.
+export fn renew(account: String, refused: String): Renewed metadata { internal: true } execution { unobservable } {
+  if caller_name() != Some("provider-base") { throw Forbidden { why: "Only provider-base in this namespace may renew a Codex access token." } }
+  return renewed(account, refused) ?> { Ok(key) => Renewed { key }, Err(Stuck { what, text }) => { why: Some(text), kind: Some(kind_of(what)) } }
+}
+/// None: the refusal stands. The sign-in of an `auth` worker is never renewed here.
+fn renewed(account: String, refused: String): String? throws Trouble {
+  const held = at_place(place_with(account), Some(refused))
+  const h = held?
+  const token = token_in(h.cred).filter(t => t != refused && h.source != Vault)?
+  // One account of ChatGPT can be a whole workspace's.
+  if !goes_on_as(person_of_token(refused), person_of_token(token)) { throw another_person() }
+  return Some(token)
+}
+
+// ── a chat
+
+fn for_answers(s: SignIn): Header[] = s.headers.concat([{ name: "openai-beta", value: "responses=experimental" }, { name: "accept", value: "text/event-stream" }])
+
+/// Stream an OpenAI Codex completion: resolve a ChatGPT OAuth token from the provider session, call the upstream Responses API, and relay AssistantMessageEvent frames to writer_ref.
+export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: true } {
+  if request.local_only.or(false) { return refuse({ provider: PROVIDER, request, kind: Permanent, why: "provider/not_local: the call is local_only and this provider always uses a remote account service" }) }
+  const options = request.provider_options.or(null)
+  const s = signed_in(said_by(options.get("account"))) ?> { Ok(s) => s, Err(Stuck { what, text }) => { return refuse({ provider: PROVIDER, request, kind: kind_of(what), why: text }) } }
+  const model = upstream_id(request.model)
+  const model_meta = if request.model_meta != None { request.model_meta } else { known({ provider: PROVIDER, model: request.model }) }
+  const own_word = own_effort(options, model_meta) ?> { Ok(e) => e, Err(e) => { return refuse({ provider: PROVIDER, request, kind: Permanent, why: e.message }) } }
+  const thinks = gpt_effort({ model, level: request.thinking_level, known: model_meta })
+  const effort = if own_word != None { own_word } else { thinks.effort }
+  // This one refuses to sum up what it thought.
+  const summary = if thinks.reasons && model != "gpt-5.3-codex-spark" { Some("auto") } else { None }
+  // A call of its own is a conversation too.
+  const session_id = [request.session_id, request.resolution_key].compact().find(id => id.trim() != "")
+  return chat({
+    provider: PROVIDER,
+    request: { ..request, model_meta, session_id },
+    own: own(s),
+    headers: for_answers(s),
+    warnings: if own_word == None { [thinks.warning].compact() } else { [] },
+    more: { model, reasoning: if summary == None && effort == None { None } else { Some({ summary, effort }) } },
+    // The backend finds what it has in its cache by the headers.
+    dialect: Dialect { speaks: Responses, name: "Codex", codex: true, cache_key_in: "prompt_cache_key", session_headers: ["session-id", "thread-id", "x-client-request-id"], renew: renewal(s) },
+  })
+}
+/// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
+export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })
+
 /// The model as the backend names it. With the router all of them start with `codex/`, so that none is also one of `openai`.
 fn upstream_id(model: String): String = if model.starts_with("codex/") { model.slice(6, model.len()) } else { model }
-
-/// A provider says something all the time, and a line that is silent for this long is dead.
-fn silence(): Int = env("PROVIDER_READ_TIMEOUT_SECS").then(s => s.int()).filter(s => s >= 0).or(120) * 1000
-
-// ── how it goes wrong
-
-enum ErrorKind { AuthExpired "auth_expired", RateLimited "rate_limited", ContextOverflow "context_overflow", Transient "transient", Permanent "permanent" }
-fn code_means(code: String): ErrorKind? = code ?> {
-  "context_length_exceeded" => Some(ContextOverflow)
-  // A bill, and not a limit that passes: trying again helps nobody.
-  "insufficient_quota" | "credit_balance_exhausted" => Some(Permanent)
-  "invalid_api_key" | "account_deactivated" => Some(AuthExpired)
-  _ => None
+/// The caller's own word for how much it thinks, which the catalog has to know when there is one.
+enum BadEffort {
+  NoText says "reasoning_effort must be a non-empty string"
+  NotOfThis { effort: String, all: String } says "reasoning effort ${quoted(effort)} is not supported by this model; choose one of: ${all}"
 }
-fn type_means(type: String): ErrorKind? = type ?> {
-  "authentication_error" | "permission_error" => Some(AuthExpired)
-  "rate_limit_error" => Some(RateLimited)
-  // The plan is used up for hours.
-  "insufficient_quota" | "usage_limit_reached" => Some(Permanent)
-  "server_error" => Some(Transient)
-  _ => None
-}
-/// From its `error.code`, then its `error.type`, then the status. `status`: None when it came in the middle of an answer.
-fn kind_of_error(status: Int?, body: String): ErrorKind {
-  const e = json_of(body).then(j => j.get("error")).or(null)
-  const code = code_means(dig_text(e, "code").or(""))
-  if code != None { return code.or(Permanent) }
-  const type = dig_text(e, "type").or("")
-  const own = type_means(type)
-  if own != None { return own.or(Permanent) }
-  if type == "invalid_request_error" { return if status == Some(413) || is_too_long(dig_text(e, "message").or("")) { ContextOverflow } else { Permanent } }
-  const s = status ?> { Some(s) => s, None => { return Transient } }
-  return s ?> {
-    401 | 403 => AuthExpired
-    429 => RateLimited
-    413 => ContextOverflow
-    _ => if s >= 500 { Transient } else if is_too_long(body) { ContextOverflow } else { Permanent }
-  }
-}
-fn is_too_long(text: String): Bool = says_one_of(text, ["context length", "maximum context", "too many tokens", "exceeds context", "context window"])
-fn says_one_of(text: String, all: String[]): Bool {
-  const t = text.lower()
-  return all.any(w => t.contains(w))
+fn own_effort(options: Json, known: Known?): String? throws BadEffort {
+  const said = options.get("reasoning_effort")?
+  const effort = said_by(said) ?> { Some(e) => e, None => throw NoText }
+  const all = known.then(k => k.reasoning_efforts).map(all => all.map(e => e.effort)).or([effort])
+  if !all.contains(effort) { throw NotOfThis { effort, all: all.join(", ") } }
+  return Some(effort)
 }
 
 // ── what is in an object
@@ -72,9 +112,18 @@ fn says_one_of(text: String, all: String[]): Bool {
 fn dig(j: Json, path: String): Json? = path.split(".").fold(Some(j), (at, key) => at.then(x => x.get(key)))
 /// The text there, when there is some.
 fn dig_text(j: Json, path: String): String? = dig(j, path).then(x => x.string()).filter(s => s != "")
-fn dig_count(j: Json, path: String): Int? = dig(j, path).then(x => x.int()).filter(n => n >= 0)
 /// As JSON writes it, with its quotes.
 fn quoted(s: String): String {
   const j: Json = s
   return j.text()
+}
+
+test "the caller's own effort is one that the model has" {
+  const k: Json = { id: "m", reasoning_efforts: [{ effort: "low" }, { effort: "high" }] }
+  const known = k.read<Known>()
+  expect own_effort({ reasoning_effort: " low " }, known) == Some("low")
+  expect own_effort({ reasoning_effort: "odd" }, None) == Some("odd")
+  expect own_effort(null, known) == None
+  expect own_effort({ reasoning_effort: 3 }, None) throws NoText
+  expect own_effort({ reasoning_effort: "max" }, known) ?> { Err(e) => e.message.ends_with("choose one of: low, high"), Ok(_) => false }
 }

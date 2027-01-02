@@ -1,0 +1,10 @@
+iii: v1
+name: tokenizer
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [llm, tokens, tokenizer]
+description: Counts the tokens of texts with the vocabulary of a family of models, on this machine.
+scripts:
+  build: iiic build .
+  start: ./build/tokenizer

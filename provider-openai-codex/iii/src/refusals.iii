@@ -37,15 +37,8 @@ enum Refusal {
   MissingExpiry "provider/missing_expiry" { why: String } says "${why}"
   MissingAccountId "provider/missing_account_id" { why: String } says "${why}"
   AccountMismatch "provider/account_mismatch" { why: String } says "${why}"
-  /// The list of models stays as it was, after each of these.
   ModelsNotConfigured "provider/models_not_configured" { why: String } says "${why}"
-  ModelsAuthExpired "provider/models_auth_expired" { why: String } says "${why}"
-  ModelsFetchFailed "provider/models_fetch_failed" { why: String } says "${why}"
-  ModelsHttpError "provider/models_http_error" { why: String } says "${why}"
-  BadModels "provider/bad_models_response" { why: String } says "${why}"
-  EmptyModels "provider/empty_models_catalog" { why: String } says "${why}"
-  /// The router said something that is no answer.
-  BadAnswer "provider/bad_resolve_response" { why: String } says "${why}"
+  /// The list of models stays as it was.
   UpstreamUnavailable "provider/upstream_unavailable" { why: String } says "${why}"
   /// Everything else, with what it is in front of its text.
   NotDone "invocation_failed" { why: String } says "handler error: ${why}"
@@ -93,13 +86,14 @@ fn for_caller(what: String, text: String): Refusal = what ?> {
   "invalid_access_token" => InvalidAccessToken { why: text }
   "missing_expiry" => MissingExpiry { why: text }
   "missing_account_id" => MissingAccountId { why: text }
+  "models_not_configured" => ModelsNotConfigured { why: text }
   "account_mismatch" => AccountMismatch { why: text }
   // There are no others today.
   _ => NotDone { why: "provider/${what}: ${text}" }
 }
 /// What the router may do about it.
 fn kind_of(what: String): ErrorKind = what ?> {
-  "auth_expired" | "not_signed_in" | "account_changed" => AuthExpired
+  "auth_expired" | "models_not_configured" | "not_signed_in" | "account_changed" => AuthExpired
   "unknown_account" | "keyring_unreadable" => Permanent
   _ => Transient
 }

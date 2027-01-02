@@ -1,5 +1,7 @@
 // Signing in to ChatGPT with a code that the person types on a page, and renewing that. Nothing of it is kept here.
 
+import { request } from http-client
+
 const ISSUER = "https://auth.openai.com"
 const CLIENT = "app_EMoamEEZ73f0CkXaXp7hrann"
 const OAUTH_PATIENCE = 20000
@@ -17,14 +19,13 @@ fn ends_session(f: Failing): Bool = f.final && ["invalid_grant", "revoked", "tok
 
 type Reply = { status: Int, after: Int?, body: String }
 fn posted_to(path: String, form: Bool, body: String): Reply throws OauthError {
-  const url = url_of("${ISSUER}${path}") ?> { Some(u) => u, None => throw no_answer() }
   const type = if form { "application/x-www-form-urlencoded" } else { "application/json" }
-  const said = ask({ method: "POST", url, headers: [{ name: "content-type", value: type }], body }, OAUTH_PATIENCE) ?> {
+  const said = request({ method: "POST", url: "${ISSUER}${path}", headers: [{ name: "content-type", value: type }], body, timeout_ms: OAUTH_PATIENCE }) ?> {
     Ok(s) => s
-    Err(NoAnswer) => throw failing("request_timeout", "The OpenAI sign-in request timed out.", false)
+    Err(e) if e.code == "http-client/timeout" => throw failing("request_timeout", "The OpenAI sign-in request timed out.", false)
     Err(_) => throw failing("network_error", "Could not reach the OpenAI sign-in service.", false)
   }
-  return { status: said.head.status, after: header(said.head, "retry-after").then(seconds_until), body: said.body }
+  return { status: said.status, after: said.headers.find(h => h.name == "retry-after").then(h => seconds_until(h.value)), body: said.body }
 }
 /// `Retry-After` is a number of seconds, or a time such as `Wed, 21 Oct 2015 07:28:00 GMT`.
 fn seconds_until(v: String): Int? {
@@ -41,11 +42,11 @@ fn good_json(r: Reply): Json throws OauthError {
   if r.status >= 500 && r.status < 600 { throw failing("service_unavailable", "OpenAI sign-in is temporarily unavailable.", false, r.after) }
   if r.status == 408 { throw failing("request_timeout", "The OpenAI sign-in request timed out.", false, r.after) }
   if r.status < 200 || r.status >= 300 { throw refused_by(r) }
-  return json_of(r.body) ?> { Some(j) => j, None => throw no_answer() }
+  return r.body.json() ?> { Some(j) => j, None => throw no_answer() }
 }
 /// Neither its text nor a code that is not known goes on: a secret can stand in them.
 fn refused_by(r: Reply): OauthError {
-  const j = json_of(r.body).or(null)
+  const j = r.body.json().or(null)
   const said = [j.get("error").then(e => e.string()), dig(j, "error.code").then(c => c.string()), j.get("code").then(c => c.string())].compact().first().or("")
   if ["device_login_disabled", "device_auth_disabled", "device_code_login_disabled"].contains(said) { return login_is_off(r.after) }
   if ["invalid_grant", "revoked", "token_revoked", "refresh_token_revoked", "refresh_token_reused", "refresh_token_expired", "expired_token", "access_denied", "invalid_client"].contains(said) {

@@ -2,22 +2,26 @@
 
 Chats, pictures, models and the provider's own ChatGPT sign-in, with the same fields, errors and limits as the worker in Rust
 beside it. The session is kept in the same secret and the registration token at the same place in `state`, so it can take its
-place. What belongs to the accounts on this computer is only partly there: see below.
+place. What all providers share is in [`provider-base`](../../provider-base/iii), which it calls: speaking with the backend, the
+router, how much a GPT thinks for a level, and keeping pictures. What is here is this provider's own: whose sign-in a call runs
+on, signing in, and its list of models. What belongs to the accounts on this computer is only partly there: see below.
 
-`sh tests/run.sh` also runs the tests with a vault and a router that are made up.
+`sh tests/run.sh` also runs the tests with a vault that is made up. `provider-base/iii/tests/rust/tests/codex.rs` has the Rust
+worker and this one do the same side by side.
 
 ## What differs
 
-- `PROVIDER_OPENAI_CODEX_HOSTS` can name the machines it may reach. `auth.openai.com:443` has to be among them for signing in.
-  Without it every one is allowed, as before.
 - Redirects are not followed.
 - It reads `HOME`, `CODEX_HOME`, `III_CODEX_ACCOUNTS_DIR` and `XDG_DATA_HOME`, and writes into none of them.
-- Pictures are in `data/provider-openai-codex/images` of `III_COMPOSE_DIR`, and the worker may reach the whole folder of that
-  project. The size of a picture is read from its first bytes.
+- A plan that is used up is `rate_limited` with `error_details`, which say when it starts again. It was `permanent`.
+- An answer without its last event is cut off, and not a whole one. One that ends at the limit of the backend is an answer that
+  stopped with `length`.
+- `refresh_models` says how the look at the list went, as the other providers do, and the router hears it too. A list that could
+  not be read stays as it was.
 - The function that serves the page for the console is `provider::openai-codex::provider-openai-codex::ui-content`. Only its
   observers call it.
-- When the router does not take the list of models, the error is `invocation_failed`, with the router's own code in its text.
 - The list of models is not fetched at once when another account becomes the default one, but with the next turn of three minutes.
+- `provider::openai-codex::renew` is new. Only `provider-base` may call it, for a call whose token was refused.
 
 ## Not there yet
 
@@ -29,6 +33,3 @@ place. What belongs to the accounts on this computer is only partly there: see b
   no other Codex runs on that account, or the sign-in is lost. That can not be seen from here, so it is not started. Once such
   a token is over or refused, a turn fails with `auth_expired`, and its text says to run Codex once. The provider's own sign-in
   renews itself.
-- `count_tokens` says `provider/not_supported`: the vocabularies are missing. It gives no estimate.
-- A preview of a picture. `image::read` without `variant: "full"` says `provider/bad_image`, so the card in the console shows no
-  picture, and `inline: "preview"` says in its line that there is none.

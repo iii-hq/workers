@@ -6,7 +6,7 @@ const PING_EVERY = 25000
 enum BadCall { InvalidRequest "provider/invalid_request" { why: String } says "bad provider input: ${why}" }
 
 /// Stream a Antigravity (CLI) turn through the local agy over ACP.
-export fn stream as "provider::antigravity::stream"(
+export fn stream(
   writer_ref: Sink<Frame>,
   /// Stable conversation identity for provider cache affinity.
   session_id: String?,
@@ -56,7 +56,7 @@ fn ping_on(out: Sink<Frame>, run: Run) {
 // ── stopping one
 
 /// Cancel an in-flight Antigravity (CLI) turn.
-export fn abort as "provider::antigravity::abort"(request_id: String, ..): { aborted: Bool } metadata { internal: true } throws BadCall misread (why) => InvalidRequest { why } {
+export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } throws BadCall misread (why) => InvalidRequest { why } {
   // The router keeps the name when it tries again, so there can be two.
   const mine = Runs.keys().filter(id => Runs.get(id).map(r => r.key == Some(request_id) && !r.stopped).or(false))
   for id in mine { stop_run(id) }

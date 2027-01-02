@@ -31,13 +31,15 @@ type Dialect = {
   patient: Bool = false,
   /// The field for what brings conversations that start the same to the same cache.
   cache_key_in: String?,
-  /// The field, or the header, that says which conversation it is.
+  /// The field, or the headers, that say which conversation it is.
   session_in: String?,
-  session_header: String?,
+  session_headers: String[] = [],
   /// It holds back what the longest answer would cost, so `max_tokens` has to fit the window and the credits.
   holds_back: Bool = false,
   /// In Responses, its cache takes marks in the system prompt.
   marks_cache: Bool = false,
+  /// Responses of the backend of Codex, which keeps nothing of a conversation.
+  codex: Bool = false,
   /// What the caller reads in the place of an error.
   explains: Explained[] = [],
   /// What people call the provider.
@@ -159,8 +161,8 @@ fn call_of(r: ChatRequest, d: Dialect, to: Access, more: Json, headers: Header[]
   d.session_in ?> { Some(f) => { own_word(r, f).or(session.or("")) ?> { "" => {}, s => { body.set(f, s) } } }, None => {} }
   // What the provider says counts more: OpenRouter has its own names for models.
   more ?> { Object(all) => { for e in all.entries() { body.set(e.key, both_of(body.get(e.key), e.value)) } }, _ => {} }
-  const which = d.session_header.then(name => session.map(value => Header { name, value }))
-  const c = Call { out: r.writer_ref, url: speaks ?> { Completions => beside(to.url, "chat/completions").or(to.url), Responses => beside(to.url, "responses").or(to.url), Messages => beside(to.url, "messages").or(to.url), Interactions => beside(to.url, "interactions").or(to.url) }, to, headers: headers.concat([which].compact()), betas: if a.fast == None { ways.betas } else { ways.betas.concat([ways.fast_beta].compact()) }, body, local_only: r.local_only.or(false) }
+  const which = d.session_headers.map(name => session.map(value => Header { name, value })).compact()
+  const c = Call { out: r.writer_ref, url: speaks ?> { Completions => beside(to.url, "chat/completions").or(to.url), Responses => beside(to.url, "responses").or(to.url), Messages => beside(to.url, "messages").or(to.url), Interactions => beside(to.url, "interactions").or(to.url) }, to, headers: headers.concat(which), betas: if a.fast == None { ways.betas } else { ways.betas.concat([ways.fast_beta].compact()) }, body, local_only: r.local_only.or(false) }
   return if d.holds_back { in_window(c, r.model_meta.then(k => k.context_window)) } else { c }
 }
 /// Two objects are put together, and anything else takes the place of what was there.

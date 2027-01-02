@@ -53,7 +53,7 @@ type FamilyInfo = {
   runs: String[],
 }
 /// Which account families this worker holds and what can be done with them: {contract: 1, families: [{id, name, multi, sign_in, can, runs}], owner, can_own, via?}. The harness worker finds the owners of harness::accounts::* by this function.
-export fn describe as "provider::antigravity::accounts::describe"(): {
+export fn describe as "accounts::describe"(): {
   /// `1`.
   contract: Int,
   families: FamilyInfo[],
@@ -115,7 +115,7 @@ type AccountFamily = {
 }
 
 /// The family's accounts as harness::accounts::list answers them: who each is signed in as, its state (ok | signed_out | needs_sign_in | at_limit), its usage, the default one and the sign-ins under way (never their links or codes). Marks the accounts watched for 10 minutes, in which usage goes on being read.
-export fn list as "provider::antigravity::accounts::list"(harness: String?, ..): {
+export fn list as "accounts::list"(harness: String?, ..): {
   /// `1`.
   contract: Int,
   harnesses: AccountFamily[],
@@ -211,7 +211,7 @@ fn update_usage() {
 
 type AccountUsageRow = { id: String, usage: AccountUsage?? }
 /// The usage of the family's accounts, or of one. With refresh it is read now, at most once a minute for each account (or as often as this family is read anyway); one that takes too long is answered as it was read last.
-export fn usage_read as "provider::antigravity::accounts::usage::read"(
+export fn usage_read as "accounts::usage::read"(
   harness: String?,
   account: String?,
   /// Read now: at most once a minute per account (or as often as this family is read anyway, where that is more), never inside a rate-limit back-off.
@@ -274,7 +274,7 @@ enum InputAs { ACode "code", AnAddress "page_address", AKey "key", AChoice "choi
 const IS_OVER = Refuses { code: "gone", message: "This sign-in is over: start it again." }
 
 /// Sign an account in with the harness's own CLI, run in a hidden terminal: answers a SignIn with the page to open (and the code to type on it) once the CLI shows it, within 45 s. Without account it makes a new one, for which client_ref is required; that account goes again when the sign-in ends without done. For an account signing in already it replaces that sign-in; with the client_ref of one under way it answers that one. Errors: not_supported, not_installed, unknown_account, shape_unavailable (with next, the shape to offer), busy, failed.
-export fn sign_in_start as "provider::antigravity::accounts::sign_in::start"(
+export fn sign_in_start as "accounts::sign_in::start"(
   harness: String,
   /// Sign this account in again. Absent: a new account, made now.
   account: String?,
@@ -294,7 +294,7 @@ export fn sign_in_start as "provider::antigravity::accounts::sign_in::start"(
   return begin_sign_in(account, shape, browser, client_ref)
 }
 /// A sign-in now, or with version as soon as it is past that one, waiting at most wait_ms (up to 25000). One that ended is kept for 60 s, then the error is gone.
-export fn sign_in_status as "provider::antigravity::accounts::sign_in::status"(
+export fn sign_in_status as "accounts::sign_in::status"(
   harness: String,
   login_id: String,
   /// Answer once the sign-in's version is above this one.
@@ -309,7 +309,7 @@ export fn sign_in_status as "provider::antigravity::accounts::sign_in::status"(
   return sign_in_when(l.sign_in.login_id, l.sign_in, min(max(wait_ms.or(0), 0), 25000), x => x.sign_in.version > after || is_over(x.sign_in.state))
 }
 /// Give a sign-in the code its page shows, or the key, and answer once the CLI checked it (up to 60 s). Never logged, kept or sent back. Errors: invalid_code and invalid_key (retry: input, it still waits), rejected and expired (retry: new_link), gone, failed.
-export fn sign_in_input as "provider::antigravity::accounts::sign_in::input"(
+export fn sign_in_input as "accounts::sign_in::input"(
   harness: String,
   login_id: String,
   secret_value: String,
@@ -321,7 +321,7 @@ export fn sign_in_input as "provider::antigravity::accounts::sign_in::input"(
   return give_code(login_id, secret_value, as)
 }
 /// Stop a sign-in, its CLI and every process of its group, and remove the account made for it. Answers how it ended: done when it finished all the same.
-export fn sign_in_cancel as "provider::antigravity::accounts::sign_in::cancel"(harness: String, login_id: String, ..): {
+export fn sign_in_cancel as "accounts::sign_in::cancel"(harness: String, login_id: String, ..): {
   /// How the sign-in ended.
   state: SignInState,
 } metadata { internal: true } throws AccountError misread (why) => Misread { why } {
@@ -331,7 +331,7 @@ export fn sign_in_cancel as "provider::antigravity::accounts::sign_in::cancel"(h
 
 enum SwitchState { Switched "switched", WaitsFor "waiting", Unchanged "unchanged" }
 /// Make an account the one new runs use. Nothing that runs moves. state: switched | unchanged. Errors: not_signed_in (never for the built-in one), unknown_account, not_supported.
-export fn set_default as "provider::antigravity::accounts::set_default"(harness: String, account: String, ..): {
+export fn set_default as "accounts::set_default"(harness: String, account: String, ..): {
   state: SwitchState,
   /// The default account now (the old one while the switch waits).
   default: String,
@@ -346,7 +346,7 @@ export fn set_default as "provider::antigravity::accounts::set_default"(harness:
   throw only_one("change its default account")
 }
 /// Add an account, with a folder of its own, without signing it in.
-export fn add as "provider::antigravity::accounts::add"(
+export fn add as "accounts::add"(
   harness: String,
   /// Default `Account <n>`.
   name: String?,
@@ -358,7 +358,7 @@ export fn add as "provider::antigravity::accounts::add"(
   throw only_one("have another account")
 }
 /// Rename or recolour an account. Its id and folder stay.
-export fn update as "provider::antigravity::accounts::update"(
+export fn update as "accounts::update"(
   harness: String,
   account: String,
   name: String?,
@@ -371,7 +371,7 @@ export fn update as "provider::antigravity::accounts::update"(
   throw only_one("be changed")
 }
 /// Take an account off the list, with delete_files its folder too; where there is only one account, sign it out if the harness can. removed is false when it was gone already. Errors: is_builtin, is_default, signing_in, in_use (something runs on its folder), not_supported.
-export fn remove as "provider::antigravity::accounts::remove"(
+export fn remove as "accounts::remove"(
   harness: String,
   account: String,
   /// Delete its folder too.
@@ -399,7 +399,7 @@ export fn remove as "provider::antigravity::accounts::remove"(
 enum ChangeKind { Accounts "accounts", DefaultOne "default", ASignIn "sign_in", Pins "pins", Rules "rules", ItsUsage "usage" }
 resource Observers = memory<Bool>() aside
 /// Event: something about the family's accounts changed, read list again: {family, change: accounts | default | usage | sign_in, account?, login_id?, state?}. Never a link, a code or a key.
-export event on_changed as "provider::antigravity::accounts::on-changed"(
+export event on_changed as "accounts::on-changed"(
   family: String,
   change: ChangeKind,
   account: String?,
@@ -421,7 +421,7 @@ fn tell_change(change: ChangeKind) {
   Revision.set("", revision() + 1)
   on_changed(PROVIDER, change, Some(ONLY), None, None)
   // Another account has other models, and none has none.
-  if change == Accounts { redeclare() }
+  if change == Accounts { relist_soon() }
 }
 
 fn tell_sign_in(s: SignIn) {

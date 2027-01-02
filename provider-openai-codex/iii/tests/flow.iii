@@ -1,7 +1,7 @@
 // What this worker promises of sign-ins, with a vault that is made up.
 
 resource Vault = memory<String>()
-fn swapped(expected: Json, value: Json): Json {
+fn swapped(expected: Json, value: Json): { swapped: Bool } {
   const ok = Vault.get(SECRET) == expected.string()
   if ok { Vault.set(SECRET, value.string().or("")) }
   return { swapped: ok }
@@ -13,7 +13,7 @@ fn keep_for_test(s: Session) {
 }
 
 test "who is signed in is used, and a logout is no reason to take somebody else's" {
-  with secrets::resolve = (ref) => { value: Vault.get(SECRET).or("") }
+  with secrets::resolve = (ref) => { name: SECRET, value: Vault.get(SECRET).or("") }
   with secrets::compare-and-set = (name, expected, value) => swapped(expected, value)
   keep_for_test(connected_as(good_credential("acc", 3600), Some(5)))
   const own = own_sign_in(None)
@@ -27,18 +27,10 @@ test "who is signed in is used, and a logout is no reason to take somebody else'
   expect left.then(l => l.signed_in_ms) == Some(5)
 }
 test "a session that is over stays over" {
-  with secrets::resolve = (ref) => { value: Vault.get(SECRET).or("") }
+  with secrets::resolve = (ref) => { name: SECRET, value: Vault.get(SECRET).or("") }
   with secrets::compare-and-set = (name, expected, value) => swapped(expected, value)
   keep_for_test(Session { ..connected_as(good_credential("acc", 3600), None), needs_login: true })
   expect own_sign_in(None) throws Stuck
   expect auth_status().status == Over
   expect login_poll("gone").status == Canceled
 }
-test "the router is tried until it is there" {
-  with router::provider::register = (id) => { registration_token: "t" }
-  with state::set = (scope, key, value) => { ok: true }
-  with state::get = (scope, key) => null
-  declare()
-  expect token() == Some("t")
-}
-test "a router that is not there is a failure that can be caught" { expect declare() throws NotDone }

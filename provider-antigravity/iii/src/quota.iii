@@ -63,7 +63,7 @@ fn forget_quota() { Quota.set("", { reading: None, reads: false, account: quota_
 
 fn groups_from(at: String): QuotaGroup[] throws AgyError {
   const out = agy_says(at, ["usage", "--json"], 15000)
-  const answer = json_of(out.trim())
+  const answer = out.trim().json()
   const groups = groups_in(answer.or(null))
   if !groups.is_empty() { return groups }
   // It says why in `response`.

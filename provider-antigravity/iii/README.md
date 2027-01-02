@@ -3,7 +3,10 @@
 The `provider-antigravity` worker written in the iii language, with the functions, events, settings, texts and registration token
 of the Rust worker in the folder above, which stays the one that is released.
 
-**It has not run with a real `agy` yet.** Everything is tested with texts only.
+[`provider-base`](../../provider-base/iii) joins it to the router and takes its models there.
+
+**It has not run with a real `agy` yet.** `provider-base/iii/tests/rust/tests/antigravity.rs` has the Rust worker and this one do
+the same side by side, with the made-up `agy` of the Rust tests: answers, aborts, sign-ins and usage.
 
 ```bash
 ./build.sh      # copies the page to dist/ and builds

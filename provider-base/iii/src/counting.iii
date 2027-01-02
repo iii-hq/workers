@@ -1,0 +1,103 @@
+// How many tokens a prompt has for a GPT, where no service says it: the texts of it, counted with the vocabulary of the model,
+// and what stands around them.
+
+import { Vocabulary } from tokenizer
+
+/// What a prompt costs beside its texts, and the texts.
+type Cost = { around: Int, texts: String[] }
+
+/// The tokens of a conversation for a GPT, as an estimate made on this machine. `codex`: as its backend takes it, with what the
+/// bill of Responses puts on top of each item.
+export fn gpt_tokens(model: String, messages: Message[], system_prompt: String?, tools: Callable[] = [], response_format: ReplyAs?, codex: Bool = false): Int execution { unobservable } throws Refusal {
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad CountTokensRequest: ${why}" }, None => {} }
+  const prompt = system_prompt.or("")
+  const cost = if codex { cost_of_items(model, sealed_items(messages, prompt, model), tools) } else { cost_of_chat(messages, prompt, tools, response_format) }
+  return cost.around + tokenizer::count({ texts: cost.texts, vocabulary: vocabulary_of(model) }).sum()
+}
+fn vocabulary_of(model: String): Vocabulary = if bare_name(model).matches(r"^gpt-(3\.5|4$|4-)") { Cl100k } else { O200k }
+
+// ── as a chat
+
+/// A message costs four, and what begins the answer two.
+fn cost_of_chat(messages: Message[], prompt: String, tools: Callable[], format: ReplyAs?): Cost {
+  const rows = (if prompt == "" { [] } else { [prompt] }).concat(messages.map(text_of_row).compact())
+  const schemas = tools.map(t => { const s: Json = { description: t.description, name: outside(t.name), parameters: t.parameters }; s.text() })
+  let a = answering("", "", [])
+  const last = format_of(format, Schema, mut a) ?> { Some(f) => [f.text()], None => [] }
+  return { around: 2 + 4 * rows.len(), texts: rows.concat(schemas).concat(last) }
+}
+/// Neither thoughts nor pictures: the thoughts are not sent, and what a picture costs is up to the model.
+fn text_of_row(m: Message): String? {
+  const content = m ?> { FromUser { content } => content, FromModel { content } => content, FromFunction { content } => content, FromApp => return None }
+  return Some(content.flat_map(b => b ?> { Words { text } => [text], Calls { function_id, arguments } => [outside(function_id), arguments.text()], _ => [] }).join("\n"))
+}
+
+// ── as items
+
+/// What an item costs beside its text was measured on Responses. A call and its result are 20 together.
+fn cost_of_items(model: String, items: Json[], tools: Callable[]): Cost {
+  let all: Cost = { around: 2, texts: [] }
+  for item in items {
+    dig_text(item, "type").or("") ?> {
+      "function_call" => {
+        all.around += 10
+        all.texts.push(dig_text(item, "name").or(""))
+        all.texts.push(dig_text(item, "arguments").or(""))
+      }
+      "function_call_output" => {
+        all.around += 10
+        item.get("output").or(null) ?> { List(parts) => add_parts(mut all, model, parts), _ => { all.texts.push(dig_text(item, "output").or("")) } }
+      }
+      // About as many as the model wrote, and never less.
+      "reasoning" => { all.around += up(dig_text(item, "encrypted_content").or("").len(), 16) }
+      _ => {
+        all.around += if item.get("role") == Some("assistant") { 6 } else { 4 }
+        add_parts(mut all, model, item.get("content").or(null).items())
+      }
+    }
+  }
+  // All functions stand in one block.
+  if !tools.is_empty() { all.around += 16 }
+  for t in tools {
+    const s: Json = { description: t.description, name: outside(t.name), parameters: t.parameters, type: "function" }
+    all.texts.push(s.text())
+  }
+  return all
+}
+fn add_parts(mut all: Cost, model: String, parts: Json[]) {
+  for p in parts {
+    if p.get("type") == Some("input_image") { all.around += image_tokens(model, dig_text(p, "image_url").or("")) } else { all.texts.push(dig_text(p, "text").or("")) }
+  }
+}
+
+// ── pictures
+
+fn image_tokens(model: String, url: String): Int = image_cost(model, url.split_once(";base64,").then(u => u.after.from_base64()).then(measures))
+/// Older models bill tiles of 512 pixels, and the others patches of 32 up to a most. Who cannot read the size counts the most.
+fn image_cost(model: String, size: Measures?): Int {
+  const bare = model.split("/").last().or(model)
+  const minor = bare.find_match(r"^gpt-5\.(?<minor>\d+)").then(m => m.minor.int())
+  const early = bare == "gpt-5" || bare.starts_with("gpt-5-") || minor == Some(1)
+  const is_small = bare.contains("-mini") || bare.contains("-nano")
+  if early && !is_small { return 70 + 140 * size.map(tiles).or(8) }
+  const most = if early { 4096 } else if minor.map(m => m >= 2 && m <= 5).or(false) { 10000 } else { 30000 }
+  const patches = size.map(s => min(up(max(s.width, 1), 32) * up(max(s.height, 1), 32), most)).or(most)
+  return if early && bare.contains("-nano") { (3 * patches + 1) / 2 } else { 6 * patches / 5 + 1 }
+}
+fn up(n: Int, by: Int): Int = (n + by - 1) / by
+/// It is made to fit into 2048 by 2048, and then its short side into 768. It never grows.
+fn tiles(s: Measures): Int {
+  const w = float(max(s.width, 1))
+  const h = float(max(s.height, 1))
+  const fit = min(2048.0 / max(w, h), 1.0)
+  const short = min(768.0 / (min(w, h) * fit), 1.0)
+  return up(int((w * fit * short).round()), 512) * up(int((h * fit * short).round()), 512)
+}
+
+fn cost_at(model: String, width: Int, height: Int): Int = image_cost(model, Some({ width, height }))
+test "a picture costs what its model bills" {
+  expect cost_at("codex/gpt-5", 1024, 1024) == 70 + 140 * 4 && cost_at("gpt-5.1", 4096, 1024) == 70 + 140 * 4
+  expect image_cost("gpt-5", None) == 70 + 140 * 8
+  expect cost_at("gpt-6-sol", 1024, 1024) == 6 * 1024 / 5 + 1 && cost_at("gpt-5-nano", 32, 32) == 2
+  expect image_cost("gpt-5.4", None) == 12001
+}

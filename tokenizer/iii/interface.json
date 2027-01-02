@@ -1,0 +1,13 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "tokenizer",
+  "source": {
+    "iii.worker.yaml": "sha256:9c13c5f2d25f3d2c84cb24f85c064d107facf3ed19d08d94de515345f1cdbd64",
+    "src/tokenizer.iii": "sha256:6b996c57025d4f9ae7450f3aa821f88554b3e6201b9204a5f858f7ffaad4f3a4",
+    "vocabularies/cl100k.txt": "sha256:a9eadf421108dec53d2c2622b74d1b7d7954c24fd7286bff82678051568079cc",
+    "vocabularies/o200k.txt": "sha256:9b649a1c8f3d146fd58a23c4a6bc73896f58a850a42e6b711861ad20e41356bc"
+  },
+  "functions": [
+    {"id":"tokenizer::count","description":"Count the tokens of each text. It costs nothing and asks nobody.","request":{"type":"object","properties":{"texts":{"type":"array","items":{"type":"string"}},"vocabulary":{"title":"Vocabulary","type":"string","enum":["o200k","cl100k"]}},"required":["texts","vocabulary"],"title":"count input","x-iii-args":["texts","vocabulary"]},"response":{"type":"array","items":{"type":"integer"}},"earned_by":{"tool":"iiic 0.1.0","method":"compiled","language":"iii","gaps":[],"varies":false},"grade":"confirmed","laws":[],"effects":[{"kind":"read","name":"tokenizer:Known","place":{"memory":"Known"},"evidence":"in code"},{"kind":"write","name":"tokenizer:Known","place":{"memory":"Known"},"evidence":"in code"}]}
+  ]
+}

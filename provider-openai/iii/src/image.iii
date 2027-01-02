@@ -1,80 +1,8 @@
-// Pictures from words. The file is what counts: the answer names it, and holds the picture only when asked to.
+// Pictures from words. `provider-base` looks at what is asked for and keeps the files; here it is drawn.
 
-import { send } from provider-base
+import { picture_order, picture, picture_again, send, Shown, ShownAgain } from provider-base
 
-/// The project, which has the pictures in `data/provider-openai/images`.
-resource Project = folder(env "III_COMPOSE_DIR", ".")
-const PICTURES = "data/provider-openai/images"
-fn pictures(): File = Project.at(PICTURES)
-
-const IMAGE_MODELS = ["gpt-image-2.5-sunburst", "gpt-image-2.5-flare"]
-const MOST_PROMPT = 32000
 const PICTURE_PATIENCE = 180000
-
-/// One block of a viewable response: an image block plus a text line — the shape the harness renders inline (same as `browser::screenshot`).
-type Shows = { type: String, mime: String?, data: String?, text: String? }
-/// Token usage reported by the Images API (absent on gateways that omit it).
-type PictureUsage = { input_tokens: Int?, output_tokens: Int?, total_tokens: Int? }
-/// What the inline image block actually holds when it is a preview.
-type PreviewDetails = { mime: String, width: Int, height: Int, bytes: Int }
-type PictureDetails = {
-  /// Image model that produced the picture.
-  model: String,
-  /// Absolute path of the full-resolution file under `data/provider-openai/images/`.
-  path: String,
-  /// Mime of the saved file: `image/png`, `image/jpeg`, or `image/webp`.
-  mime: String,
-  /// Saved file size in bytes.
-  bytes: Int,
-  /// Requested size (`auto` when left to the model).
-  size: String,
-  /// Requested quality (`auto` when left to the model).
-  quality: String,
-  /// Pixel width of the saved file, when decodable.
-  width: Int?,
-  /// Pixel height of the saved file, when decodable.
-  height: Int?,
-  /// `preview`, `full`, or `none`: what the inline image block carries.
-  inline: String,
-  /// Present when `inline` is `preview` and the preview could be built.
-  preview: PreviewDetails?,
-  /// The prompt as the model actually rendered it, when upstream reports one.
-  revised_prompt: String?,
-  usage: PictureUsage?,
-}
-type ReadDetails = {
-  /// Absolute path of the file that was read.
-  path: String,
-  /// Mime of the saved file.
-  mime: String,
-  /// Saved file size in bytes.
-  bytes: Int,
-  width: Int?,
-  height: Int?,
-  /// `preview` or `full`: what the image block carries.
-  variant: String,
-  preview: PreviewDetails?,
-}
-
-enum PictureError { NotDone "invocation_failed" { why: String } says "handler error: ${why}" }
-fn quoted(s: String): String { const j: Json = s; return j.text() }
-fn bad(why: String): PictureError = NotDone { why: "invalid_input: ${why}" }
-/// One of these words, however it is written, or None when nothing is said.
-fn one_of(field: String, value: String?, allowed: String[]): String? throws PictureError {
-  const v = value.map(v => v.trim().lower()).filter(v => v != "")?
-  if !allowed.contains(v) { throw bad("${field} must be one of ${allowed.join(", ")}; got ${quoted(value.or(""))}") }
-  return Some(v)
-}
-/// A name for a file out of any text.
-fn stem_of(name: String?): String {
-  const clean = name.or("").replace_match(r"[^A-Za-z0-9._-]", "-").replace_match(r"^[._-]+|[._-]+$", "")
-  return if clean == "" { "image" } else { clean.take(48) }
-}
-fn mime_of(format: String): String = if format == "jpeg" { "image/jpeg" } else if format == "webp" { "image/webp" } else { "image/png" }
-fn mime_of_file(path: String): String {
-  const name = path.split("/").last().or("")
-  return mime_of(if name.contains(".") { name.split(".").last().or("").lower().replace_match(r"^jpg$", "jpeg") } else { "" })
-}
 
 /// Generate one image from a text prompt with gpt-image-2.5-sunburst or gpt-image-2.5-flare (OpenAI Images API, router-resolved credential). Returns viewable content blocks (image + caption) that render inline, and saves the file under data/provider-openai/images/ (details.path) for other processes to pick up.
 export fn generate_image as "image::generate"(
@@ -95,123 +23,17 @@ export fn generate_image as "image::generate"(
   /// Whether the result embeds image bytes: `none` (default — the file is saved, `details.path` names it, and the console fetches its own preview), `preview` (a JPEG at most 512px / ~80 KB, for an agent that must look at the picture; fits the harness result cap), or `full` (the original bytes — over a megabyte for a 1024px PNG).
   inline: String?,
   ..
-): {
-  /// `[image block, text line]` (`[text line]` with `inline: none`) — render `content` and the picture shows.
-  content: Shows[],
-  details: PictureDetails,
-} {
-  const w = wanted({ model, prompt, size, quality, output_format, background, file_name, inline })
-  const p = drawn(w)
-  const file = keep_picture(p.bytes, w.stem, w.format) ?> { Ok(f) => f, Err(e) => throw NotDone { why: "provider/persist: write ${pictures().path}: ${e.message}" } }
-  return shown_as(w, p, file.path)
-}
-type Order_ = { model: String, prompt: String, size: String?, quality: String?, output_format: String?, background: String?, file_name: String?, inline: String? }
-/// An order that was looked at.
-type Wanted = { model: String, prompt: String, size: String?, quality: String?, format: String, background: String?, stem: String, inline: String }
-fn wanted(o: Order_): Wanted throws PictureError {
-  const model = o.model.trim()
-  if !IMAGE_MODELS.contains(model) { throw bad("model must be one of ${IMAGE_MODELS.join(", ")}; got ${quoted(o.model)}") }
-  const prompt = o.prompt.trim()
-  if prompt == "" { throw bad("prompt must not be empty") }
-  if prompt.chars().len() > MOST_PROMPT { throw bad("prompt exceeds ${MOST_PROMPT} characters") }
-  const size = one_of("size", o.size, ["1024x1024", "1536x1024", "1024x1536", "auto"])
-  const quality = one_of("quality", o.quality, ["low", "medium", "high", "auto"])
-  const format = one_of("output_format", o.output_format, ["png", "jpeg", "webp"]).or("png")
-  const background = one_of("background", o.background, ["transparent", "opaque", "auto"])
-  if background == Some("transparent") && format == "jpeg" { throw bad("background=transparent requires output_format png or webp") }
-  const inline = one_of("inline", o.inline, ["preview", "full", "none"]).or("none")
-  return { model, prompt, size, quality, format, background, stem: stem_of(o.file_name), inline }
-}
-/// What is not said is left to the model. The format always is, so that it is known.
-type PictureBody = { model: String, prompt: String, n: Int, output_format: String, size: String?, quality: String?, background: String? }
-type Picture_ = { bytes: Bytes, revised_prompt: String?, usage: PictureUsage? }
-fn drawn(w: Wanted): Picture_ throws PictureError {
-  const body = PictureBody { model: w.model, prompt: w.prompt, n: 1, output_format: w.format, size: w.size, quality: w.quality, background: w.background }
-  const said = send({ provider: PROVIDER, route: "images/generations", body, own: own(), timeout_ms: PICTURE_PATIENCE }) ?> { Ok(Some(s)) => s, Ok(None) => throw NotDone { why: "provider/not_configured: no api_key in the llm-router entry for openai" }, Err(e) => throw NotDone { why: "provider/upstream: ${e.message}" } }
+): Shown {
+  const order = picture_order({ order: { model, prompt, size, quality, output_format, background, file_name, inline } })
+  const body: Json = { model: order.model, prompt: order.prompt, n: 1, output_format: order.output_format, size: order.size, quality: order.quality, background: order.background }
+  const said = send({ provider: PROVIDER, route: "images/generations", body, own: own(), timeout_ms: PICTURE_PATIENCE }) ?> { Ok(Some(s)) => s, Ok(None) => throw NotDrawn { why: "provider/not_configured: no api_key in the llm-router entry for openai" }, Err(e) => throw NotDrawn { why: "provider/upstream: ${e.message}" } }
   const reply = said.json.or(null)
-  if said.status != 200 { throw NotDone { why: "provider/upstream_status: ${said.status}: ${said.text.or(reply.text()).take(400)}" } }
-  return picture_in(reply) ?> { Ok(p) => p, Err(e) => throw NotDone { why: "provider/bad_response: ${e.message}" } }
+  if said.status != 200 { throw NotDrawn { why: "provider/upstream_status: ${said.status}: ${said.text.or(reply.text()).take(400)}" } }
+  const first = reply.get("data").then(d => d.at(0)) ?> { Some(f) => f, None => throw NotDrawn { why: "provider/bad_response: response has no data[0]" } }
+  const data = first.get("b64_json").then(b => b.string()).filter(b => b != "") ?> { Some(b) => b, None => throw NotDrawn { why: "provider/bad_response: response data[0] has no b64_json" } }
+  return picture({ provider: PROVIDER, order, data, revised_prompt: first.get("revised_prompt").then(r => r.string()), usage: reply.get("usage") })
 }
-enum NoPicture { NoPicture { why: String } says "${why}" }
-fn picture_in(reply: Json): Picture_ throws NoPicture {
-  const first = reply.get("data").then(d => d.at(0)) ?> { Some(f) => f, None => throw NoPicture { why: "response has no data[0]" } }
-  const text = first.get("b64_json").then(b => b.string()).filter(b => b != "") ?> { Some(t) => t.trim(), None => throw NoPicture { why: "response data[0] has no b64_json" } }
-  const bytes = text.from_base64() ?> { Some(b) => b, None => throw NoPicture { why: "b64_json is not valid base64" } }
-  if bytes.len() == 0 { throw NoPicture { why: "decoded image is empty" } }
-  return { bytes, revised_prompt: first.get("revised_prompt").then(r => r.string()), usage: usage_in(reply.get("usage").or(null)) }
-}
-fn count_in(u: Json, field: String): Int? = u.get(field).then(n => n.int())
-fn usage_in(u: Json): PictureUsage? {
-  const n = PictureUsage { input_tokens: count_in(u, "input_tokens"), output_tokens: count_in(u, "output_tokens"), total_tokens: count_in(u, "total_tokens") }
-  return if n.input_tokens == None && n.output_tokens == None && n.total_tokens == None { None } else { Some(n) }
-}
-/// The names sort by time.
-fn keep_picture(bytes: Bytes, stem: String, ext: String): File throws FileError {
-  const all = pictures()
-  all.make_folder()
-  const f = all.at("${stem}-${now()}-${uuid().replace("-", "").take(8)}.${ext}")
-  f.write(bytes)
-  return f.real()
-}
-
-fn picture_block(mime: String, b: Bytes): Shows = { type: "image", mime: Some(mime), data: Some(b.base64()) }
-fn line_block(text: String): Shows = { type: "text", text: Some(text) }
-fn by(s: Measures): String = "${s.width}x${s.height}"
-fn shown_as(w: Wanted, p: Picture_, path: String): { content: Shows[], details: PictureDetails } {
-  const mime = mime_of(w.format)
-  const m = measures(p.bytes)
-  const size = w.size.or("auto")
-  const line = "Image generated by ${w.model} (${m.map(by).or(size)}, ${p.bytes.len()} bytes, ${mime}) saved to ${path}"
-  let content: Shows[] = []
-  let preview: PreviewDetails? = None
-  const more = w.inline ?> {
-    "full" => { content.push(picture_block(mime, p.bytes)); "" }
-    "preview" => preview_of(p.bytes) ?> {
-      Ok(small) => {
-        preview = Some(details_of(small))
-        content.push(picture_block("image/jpeg", small.bytes))
-        "; inline preview ${small.width}x${small.height} jpeg"
-      }
-      Err(e) => "; inline preview unavailable (${e.message})"
-    }
-    _ => "; view with provider::openai::image::read { path }"
-  }
-  content.push(line_block("${line}${more}"))
-  return { content, details: { model: w.model, path, mime, bytes: p.bytes.len(), size, quality: w.quality.or("auto"), width: m.map(m => m.width), height: m.map(m => m.height), inline: w.inline, preview, revised_prompt: p.revised_prompt, usage: p.usage } }
-}
-
-/// A smaller JPEG of it: at most 512 pixels at its longer side and 80 KB, with white where it is transparent.
-type Preview = { bytes: Bytes, width: Int, height: Int }
-fn details_of(p: Preview): PreviewDetails = { mime: "image/jpeg", width: p.width, height: p.height, bytes: p.bytes.len() }
-/// Made by `image-resize`, when it is there.
-fn preview_of(full: Bytes): Preview throws NoPicture {
-  const picture: Channel<Bytes> = channel()
-  const small: Channel<Smaller> = channel()
-  send_all(picture.writer, full) with { wait: false }
-  const asked = spawn shrunk(picture.reader, small.writer)
-  let bytes = "".bytes()
-  for s in small.reader.stream() { s ?> { Part(b) => { bytes = bytes.concat(b) }, _ => {} } }
-  const m = asked.join()
-  return { bytes, width: m.get("width").then(n => n.int()).or(0), height: m.get("height").then(n => n.int()).or(0) }
-}
-fn shrunk(picture: Source<Bytes>, small: Sink<Smaller>): Json throws NoPicture {
-  const metadata: Json = { output_format: "jpeg", quality: 80, strategy: "scale-to-fit", target_width: 512, target_height: 512, max_bytes: 81920 }
-  return call("image_resize::resize", { input_channel: picture, output_channel: small, metadata }) ?> {
-    Ok(m) => m
-    Err(e) => {
-      // Nobody else ends it now, for who reads it.
-      small.close()
-      throw NoPicture { why: e.message }
-    }
-  }
-}
-/// It says what it made, and then gives it.
-enum Smaller by fields { Part(Bytes), Made { format: String, width: Int, height: Int } }
-fn send_all(to: Sink<Bytes>, all: Bytes) {
-  let at = 0
-  while at < all.len() && to.send_bytes(all.slice(at, min(at + 65536, all.len()))) { at += 65536 }
-  to.close()
-}
+enum NoDrawing { NotDrawn "invocation_failed" { why: String } says "handler error: ${why}" }
 
 /// Read back an image saved by image::generate (its details.path or bare file name under data/provider-openai/images/) as viewable content blocks: a JPEG preview (default, fits the harness result cap) or the full bytes. Refuses any path outside that folder.
 export fn read_image as "image::read"(
@@ -220,101 +42,4 @@ export fn read_image as "image::read"(
   /// `preview` (default; a JPEG at most 512px / ~80 KB that fits the harness result cap) or `full` (the saved bytes as they are).
   variant: String?,
   ..
-): {
-  /// `[image block, text line]` — the same viewable envelope as generate.
-  content: Shows[],
-  details: ReadDetails,
-} {
-  const how = one_of("variant", variant, ["preview", "full"]).or("preview")
-  const f = own_picture(path)
-  const b = f.read() ?> { Ok(b) => b, Err(e) => throw NotDone { why: "provider/read: ${f.path}: ${e.message}" } }
-  const mime = mime_of_file(f.path)
-  const m = measures(b)
-  const line = "${f.path} (${m.map(by).or("unknown size")}, ${b.len()} bytes, ${mime})"
-  const small = if how == "full" { None } else { Some(preview_of(b) ?> { Ok(p) => p, Err(e) => throw NotDone { why: "provider/bad_image: ${e.message}" } }) }
-  const content = small ?> {
-    Some(p) => [picture_block("image/jpeg", p.bytes), line_block("${line}; preview ${p.width}x${p.height} jpeg")]
-    None => [picture_block(mime, b), line_block(line)]
-  }
-  return { content, details: { path: f.path, mime, bytes: b.len(), width: m.map(m => m.width), height: m.map(m => m.height), variant: how, preview: small.map(details_of) } }
-}
-/// A file of the folder, and nothing else: `..` and links that lead out of it are refused.
-fn own_picture(said: String): File throws PictureError {
-  const path = said.trim()
-  if path == "" { throw bad("path must not be empty") }
-  const all = pictures().real() ?> { Ok(f) => f, Err(_) => throw bad("no generated images yet (${pictures().path} does not exist)") }
-  const inside_ = "${all.path}/"
-  if path.starts_with("/") && !path.starts_with(inside_) { throw bad("${quoted(path)} is outside ${all.path}") }
-  const name = if path.starts_with("/") { path.slice(inside_.len(), path.len()) } else { path }
-  const f = pictures().at(name).real() ?> {
-    Ok(f) => f
-    Err(Denied) => throw bad("${quoted(path)} is outside ${all.path}")
-    Err(_) => throw bad("${quoted(path)} does not exist under ${all.path}")
-  }
-  if !f.path.starts_with(inside_) { throw bad("${quoted(path)} is outside ${all.path}") }
-  if (f.info() ?> { Ok(i) => i.map(i => i.kind), Err(_) => None }) != Some(Plain) { throw bad("${quoted(path)} is not a file") }
-  return f
-}
-
-// ── how large a picture is, from its first bytes
-
-type Measures = { width: Int, height: Int }
-fn big(b: Bytes, at: Int, count: Int): Int {
-  let n = 0
-  for i in 0..count { n = n * 256 + b.at(at + i) }
-  return n
-}
-fn small_end(b: Bytes, at: Int, count: Int): Int {
-  let n = 0
-  for i in 0..count { n += b.at(at + i) << (8 * i) }
-  return n
-}
-fn is_at(b: Bytes, at: Int, text: String): Bool = b.slice(at, at + text.len()) == text.bytes()
-fn measures(b: Bytes): Measures? {
-  if b.len() < 30 { return None }
-  if is_at(b, 1, "PNG\r\n") { return Some({ width: big(b, 16, 4), height: big(b, 20, 4) }) }
-  if is_at(b, 0, "RIFF") && is_at(b, 8, "WEBP") { return webp_measures(b) }
-  return if b.at(0) == 255 && b.at(1) == 216 { jpeg_measures(b) } else { None }
-}
-fn webp_measures(b: Bytes): Measures? {
-  if is_at(b, 12, "VP8X") { return Some({ width: small_end(b, 24, 3) + 1, height: small_end(b, 27, 3) + 1 }) }
-  if is_at(b, 12, "VP8L") {
-    const bits = small_end(b, 21, 4)
-    return Some({ width: (bits & 16383) + 1, height: (bits >> 14 & 16383) + 1 })
-  }
-  return if is_at(b, 12, "VP8 ") { Some({ width: small_end(b, 26, 2) & 16383, height: small_end(b, 28, 2) & 16383 }) } else { None }
-}
-/// From one part to the next, up to the one that starts the picture.
-fn jpeg_measures(b: Bytes): Measures? {
-  let i = 2
-  while i + 9 <= b.len() && b.at(i) == 255 {
-    const kind = b.at(i + 1)
-    if kind >= 192 && kind <= 207 && ![196, 200, 204].contains(kind) { return Some({ width: big(b, i + 7, 2), height: big(b, i + 5, 2) }) }
-    i += if kind == 255 { 1 } else { 2 + big(b, i + 2, 2) }
-  }
-  return None
-}
-
-const DOT = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-fn order(model: String, prompt: String): Order_ = { model, prompt }
-test "an order is looked at before anything is sent" {
-  expect wanted(order("gpt-image-1", "x")) throws NotDone
-  expect wanted(order("gpt-image-2.5-flare", "  ")) throws NotDone
-  const w = wanted({ ..order(" gpt-image-2.5-flare ", " a lighthouse "), size: Some("AUTO"), file_name: Some("../etc/pass wd") })
-  expect w.format == "png" && w.size == Some("auto") && w.stem == "etc-pass-wd" && w.inline == "none" && w.prompt == "a lighthouse"
-  expect wanted({ ..order("gpt-image-2.5-flare", "x"), output_format: Some("jpeg"), background: Some("transparent") }) throws NotDone
-}
-test "a picture is kept, read again, and nothing beside it" {
-  const p = picture_in({ data: [{ b64_json: DOT }], usage: { total_tokens: 7 } })
-  expect measures(p.bytes) == Some({ width: 1, height: 1 }) && p.usage.then(u => u.total_tokens) == Some(7)
-  const f = keep_picture(p.bytes, "dot", "png")
-  const again = read_image(f.path, Some("full"))
-  expect again.content[0].data == Some(DOT) && again.details.width == Some(1)
-  expect read_image(f.name(), Some("full")).details.path == f.path
-  Project.at("secret.png").write(p.bytes)
-  expect read_image("../../../secret.png", Some("full")) throws NotDone
-  expect read_image("/etc/passwd", Some("full")) throws NotDone
-  pictures().at("link.png").link(Project.at("secret.png"))
-  expect read_image("link.png", Some("full")) throws NotDone
-  expect read_image("gone.png", Some("full")) throws NotDone
-}
+): ShownAgain = picture_again({ provider: PROVIDER, path, variant })

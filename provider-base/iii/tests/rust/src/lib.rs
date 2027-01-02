@@ -50,7 +50,13 @@ pub mod register {
         Ok(())
     }
     pub fn start_all(iii: &IIIClient, provider: &str) {
-        for worker in ["http-client", "provider-base", provider] {
+        start_these(
+            iii,
+            &["http-client", "provider-base", "tokenizer", provider],
+        );
+    }
+    pub fn start_these(iii: &IIIClient, workers: &[&str]) {
+        for worker in workers {
             start(worker, &iii.address());
         }
     }
