@@ -7,7 +7,8 @@
  * Changed here: the line is a text node and an offset, not a live Range (a
  * streamed word rewrites its text, which puts a Range back to the paragraph's
  * start); it holds against every change of height, not only of the width; and
- * a line inside something that scrolls by itself is never taken.
+ * a line inside something that scrolls by itself is never taken; and what
+ * somebody opens is held while it opens.
  */
 
 import { onReaderScroll, scrollsByItself } from './reader-scroll'
@@ -18,13 +19,20 @@ const FIRST_LINE_PX = 24
 const STEP_PX = 8
 
 interface Line {
-  node: Text
+  /** A line of text, or something the person opened. */
+  node: Text | HTMLElement
   offset: number
   /** Where it stands, from the top of the view. */
   top: number
 }
 
-function lineTop(scroller: HTMLElement, node: Text, offset: number) {
+function lineTop(scroller: HTMLElement, node: Line['node'], offset: number) {
+  if (node instanceof HTMLElement) {
+    const rect = node.getBoundingClientRect()
+    return rect.height > 0
+      ? rect.top - scroller.getBoundingClientRect().top
+      : null
+  }
   const range = document.createRange()
   range.setStart(node, Math.min(offset, node.data.length))
   range.collapse(true)
@@ -151,10 +159,29 @@ export function keepReadingLine({
     letGo()
   }
 
+  // A batch shows its latest call, and the earlier ones above it once it opens:
+  // the line held until now can be that call, and would take the list along. So
+  // what was pressed stays under the pointer.
+  const onPress = (event: MouseEvent) => {
+    const pressed = (event.target as Element | null)?.closest<HTMLElement>(
+      '[aria-expanded]',
+    )
+    if (!pressed || !scroller.contains(pressed)) return
+    if (scrollsByItself(scroller, pressed)) return
+    // Also makes the corrections taken over for the line before.
+    letGo()
+    const top = lineTop(scroller, pressed, 0)
+    if (top === null) return
+    if (timer !== null) clearTimeout(timer)
+    timer = null
+    line = { node: pressed, offset: 0, top }
+  }
+
   const observer = new ResizeObserver(hold)
   observer.observe(scroller)
   observer.observe(content)
   const stopListening = onReaderScroll(scroller, letGo)
+  scroller.addEventListener('click', onPress, { capture: true })
   scroller.addEventListener('scroll', onScroll, { passive: true })
   scroller.addEventListener('touchstart', onTouchStart, { passive: true })
   scroller.addEventListener('touchend', onTouchEnd, { passive: true })
@@ -169,6 +196,7 @@ export function keepReadingLine({
       observer.disconnect()
       if (timer !== null) clearTimeout(timer)
       stopListening()
+      scroller.removeEventListener('click', onPress, { capture: true })
       scroller.removeEventListener('scroll', onScroll)
       scroller.removeEventListener('touchstart', onTouchStart)
       scroller.removeEventListener('touchend', onTouchEnd)
