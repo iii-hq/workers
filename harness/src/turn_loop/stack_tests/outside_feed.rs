@@ -387,6 +387,8 @@ async fn the_gate_is_asked_again_when_its_rules_change() {
     )
     .await;
     assert_eq!(passed_on(&calls), changes.map(|function| json!(function)));
+    // Once as it was observed, and for each event: no yes runs out here.
+    assert_eq!(runs(&calls, EVALUATE), 1 + 2 * changes.len());
     let observed = told(&calls, "observe");
     for function in changes {
         let ours = format!("outside-rules-{function}");
@@ -635,20 +637,21 @@ async fn a_gate_that_is_away_for_a_moment_ends_nothing() {
                 AWAY.store(away, Ordering::SeqCst);
                 // The yes of before is over by then, however slow this machine is.
                 tokio::time::sleep(JUDGED_FOR).await;
+                let asked = runs(&now(&deps).await, EVALUATE);
                 if away {
                     hears_without_the_gate(&deps, event(json!(says))).await;
                 } else {
                     hears(&deps, &[event(json!(says))]).await;
                     until_passed_on(&deps, &json!(says)).await;
                 }
+                // Not how often: a yes that runs out meanwhile is asked for again.
+                assert!(runs(&now(&deps).await, EVALUATE) > asked, "{says}");
             }
             assert!(deps.iii.is_observed(FEED_ID));
         },
     )
     .await;
     assert_eq!(passed_on(&calls), [json!("before"), json!("after")]);
-    // Once as it was observed, and for each event.
-    assert_eq!(runs(&calls, EVALUATE), 4);
 }
 
 /// A source that is not an event: an observer hears what others ask of it.
