@@ -19,6 +19,10 @@
   once the CLI is there it shows the command that signs in, by the CLI's path. All three need a
   `provider-claude-code` that can install it; with an older one, or when the install fails, the ADE
   shows the command, now Anthropic's own installer instead of npm.
+- **A first visit asks for fewer files.** The console reads `/runtime` once instead of three times as
+  it opens, fetches its icons and its manifest when something shows them rather than ahead of time,
+  and loads PostHog's code only where telemetry runs. Offline, an icon that was never shown is
+  missing; the console itself opens as before.
 - **Sub-agents no longer push your chats off the list.** The sidebar lists the 200 newest
   conversations, and the sub-agents and side chats beside them no longer count, a workflow's
   included. Older ones come with "Load more" at the end of the list, and the number on a group counts
