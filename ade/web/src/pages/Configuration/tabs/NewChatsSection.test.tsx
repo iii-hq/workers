@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { loadOpenedParts } from '@/components/chat/model-picker/opened-parts'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import {
   resetChatSettingsForTests,
@@ -113,6 +114,8 @@ const click = async (selector: string) => {
 }
 const TRIGGER = '#settings-general-default-model [data-model-picker-trigger]'
 
+// Its own test is `opened-parts.test.tsx`.
+beforeAll(loadOpenedParts)
 beforeEach(() => {
   mocks.call.mockReset().mockResolvedValue({ person_only: [] })
   mocks.set.mockReset().mockImplementation(async ({ new_chats }) => ({

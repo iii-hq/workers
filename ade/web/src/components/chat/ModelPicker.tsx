@@ -5,9 +5,12 @@ import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
 import { cn } from '@/lib/utils'
 import { DEFAULT_SPEED } from '@/types/chat'
-import { DockedModelPicker } from './model-picker/DockedModelPicker'
 import { toggledFast } from './model-picker/lib/iii-models'
-import { ModelDetailsRow } from './model-picker/ModelDetailsRow'
+import {
+  DockedModelPicker,
+  ModelDetailsRow,
+  useOpenedParts,
+} from './model-picker/opened-parts'
 import { ProviderModelPicker } from './model-picker/ProviderModelPicker'
 import type { ModelPickerAutomatic } from './model-picker/types'
 import {
@@ -191,6 +194,7 @@ export function ModelPickerPanel({
   const searchInputRef = useRef<HTMLInputElement>(null)
   const { picker } = usePickerBridge(input, { open: true, onClose })
   const selected = input.options.find((option) => option.id === input.value)
+  if (!useOpenedParts(true)) return null
   return (
     <DockedModelPicker
       {...picker}

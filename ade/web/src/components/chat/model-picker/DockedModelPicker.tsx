@@ -12,13 +12,13 @@ import {
   useRef,
   useState,
 } from 'react'
-import { useChosenLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
 import { DockedPickerContext } from './docked-context'
 import { LookChoice } from './LookChoice'
 import type { ModelPick, ModelPickerContentProps } from './lib/picker-props'
 import { placeOfStar } from './lib/star-place'
 import { ModelPickerContent } from './ModelPickerContent'
+import { useChosenLook } from './use-chosen-look'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
@@ -78,7 +78,7 @@ export function DockedModelPicker({
   className,
   ...picker
 }: DockedModelPickerProps) {
-  const { id: lookId, look } = useChosenLook()
+  const { id: lookId, look, isSheet } = useChosenLook()
   const { classes, LastLine, Line, Manage } = look
   const [isManaging, setIsManaging] = useState(false)
   const [tab, setTab] = useState<string | null>(null)
@@ -145,8 +145,7 @@ export function DockedModelPicker({
         className={cn(
           'relative flex min-h-0 flex-col max-sm:overflow-y-auto max-sm:overscroll-contain',
           // A sheet is lower than what is in it on a phone that lies on its side.
-          look.sheet !== undefined &&
-            'min-w-0 overflow-y-auto overscroll-contain',
+          isSheet && 'min-w-0 overflow-y-auto overscroll-contain',
           className,
         )}
       >

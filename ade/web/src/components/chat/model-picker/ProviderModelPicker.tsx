@@ -21,17 +21,19 @@ import {
 } from '@/components/shadcn/popover'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { useChosenLook } from '@/lib/model-picker-look'
+import { useLookFrame } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
 import { HarnessMark } from '../HarnessMark'
 import { ComposerControl, type ComposerControlSize } from './ComposerControl'
-import {
-  DockedModelPicker,
-  type DockedModelPickerProps,
-} from './DockedModelPicker'
+import type { DockedModelPickerProps } from './DockedModelPicker'
 import type { PickerMemory } from './lib/picker-props'
 import type { ProviderInstanceId } from './lib/types'
 import { lockBackgroundScroll } from './lockBackgroundScroll'
+import {
+  DockedModelPicker,
+  loadOpenedParts,
+  useOpenedParts,
+} from './opened-parts'
 import { retainedModelWhileProviderLocked } from './ProviderModelPicker.logic'
 import {
   getDisplayModelName,
@@ -91,7 +93,9 @@ export function ProviderModelPicker({
   const [anchor, setAnchor] = useState(() => steadyAnchor(triggerRef))
   // Touch opens on the popup itself so the on-screen keyboard stays down until the search is tapped.
   const isCoarsePointer = useMediaQuery('(pointer: coarse)')
-  const { look } = useChosenLook()
+  const { sheet } = useLookFrame()
+  const isLoaded = useOpenedParts(isMenuOpen && !disabled)
+  const isShown = isMenuOpen && !disabled && isLoaded
   // Another style, or a phone that was turned, draws it in another frame.
   // Each opening has its own, also one by a command.
   const opening = `${visit}/${openedAt}`
@@ -99,7 +103,7 @@ export function ProviderModelPicker({
     () => ({ of: opening, current: null as PickerMemory | null }),
     [opening],
   )
-  const isSheet = look.sheet !== undefined
+  const isSheet = sheet !== undefined
   const wasSheet = useRef(isSheet)
 
   // The popup focuses its search when it opens. Starting the list afresh while
@@ -193,6 +197,8 @@ export function ProviderModelPicker({
       disabled={disabled}
       aria-label={`model: ${description.join(', ')}`}
       title={description.join(' · ')}
+      onPointerEnter={loadOpenedParts}
+      onFocus={loadOpenedParts}
       data-model-picker-trigger={activeEntry?.instanceId}
       className={cn(
         'group/model-trigger min-w-0 shrink justify-between whitespace-nowrap',
@@ -223,28 +229,25 @@ export function ProviderModelPicker({
         if (!picker.effortColumn) setIsMenuOpen(false)
       }}
       className={
-        look.sheet === undefined
-          ? 'max-h-(--available-height) max-w-(--available-width)'
-          : 'flex-1'
+        isSheet
+          ? 'flex-1'
+          : 'max-h-(--available-height) max-w-(--available-width)'
       }
     />
   )
 
-  if (look.sheet !== undefined)
+  if (isSheet)
     return (
       <>
         {buttonOf({
           'aria-haspopup': 'dialog',
-          'aria-expanded': isMenuOpen && !disabled,
+          'aria-expanded': isShown,
           onClick: () => setIsMenuOpen(true),
           children: label,
         })}
-        <BottomSheet
-          open={isMenuOpen && !disabled}
-          onOpenChange={setIsMenuOpen}
-        >
+        <BottomSheet open={isShown} onOpenChange={setIsMenuOpen}>
           <BottomSheetContent
-            heading={look.sheet}
+            heading={sheet}
             closeLabel="Close model picker"
             returnFocusTo={triggerRef}
             className="h-[min(82dvh,720px)]"
@@ -256,7 +259,7 @@ export function ProviderModelPicker({
     )
 
   return (
-    <Popover open={isMenuOpen && !disabled} onOpenChange={setIsMenuOpen}>
+    <Popover open={isShown} onOpenChange={setIsMenuOpen}>
       <SteadyLabel
         anchor={anchor}
         label={JSON.stringify([

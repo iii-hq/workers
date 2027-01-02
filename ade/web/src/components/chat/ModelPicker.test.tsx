@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { resetHarnessModelsForTests } from '@/hooks/use-harness-models'
 import { BUILT_IN_HARNESS } from '@/lib/harnesses'
@@ -19,6 +27,7 @@ import {
   type ModelPickerProps,
 } from './ModelPicker'
 import { EVERY, handOf } from './model-picker/looks/hands'
+import { loadOpenedParts } from './model-picker/opened-parts'
 import type { HarnessChoice } from './model-picker/types'
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn() }))
@@ -76,6 +85,8 @@ let root: Root
 const onChange = vi.fn()
 const onEffort = vi.fn()
 const onSpeed = vi.fn()
+// Its own test is `opened-parts.test.tsx`.
+beforeAll(loadOpenedParts)
 beforeEach(() => {
   localStorage.clear()
   savePinnedModels([])

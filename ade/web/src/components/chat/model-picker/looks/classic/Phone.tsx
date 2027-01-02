@@ -202,7 +202,6 @@ function Columns({ picker }: { picker: Picker }) {
 
 /** iii's sheet: every model under its provider, the effort at the foot. */
 export const phone: NonNullable<PickerLook['phone']> = {
-  sheet: 'Model',
   list: {
     starred: null,
     short: Number.POSITIVE_INFINITY,

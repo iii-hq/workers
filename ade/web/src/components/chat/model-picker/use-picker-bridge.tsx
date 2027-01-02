@@ -40,8 +40,6 @@ import {
 import { HarnessMark } from '../HarnessMark'
 import { ModelMark } from '../ModelMark'
 import { providerForModel } from '../model-picker-presentation'
-import { ComposerEffortColumn } from './ComposerEffortColumn'
-import { ComposerPickerFooter } from './ComposerPickerFooter'
 import type { DockedModelPickerProps } from './DockedModelPicker'
 import { describeComposerEffort } from './describeComposerEffort'
 import {
@@ -65,7 +63,11 @@ import {
 import { providerInstanceEntry } from './lib/instances'
 import { modelsUsedLast } from './lib/top-models'
 import type { ProviderOptionSelection } from './lib/types'
-import { PickerNote } from './PickerNote'
+import {
+  ComposerEffortColumn,
+  ComposerPickerFooter,
+  PickerNote,
+} from './opened-parts'
 import type { HarnessChoice, ModelPickerAutomatic } from './types'
 
 export interface PickerBridgeInput {

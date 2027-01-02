@@ -101,7 +101,9 @@ function editor(): LexicalEditor {
 async function edit(text: string) {
   await act(async () => {
     loadEditorText(editor(), text)
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    const later = new Promise((resolve) => setTimeout(resolve, 0))
+    if (vi.isFakeTimers()) vi.advanceTimersByTime(0)
+    await later
   })
 }
 

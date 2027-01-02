@@ -1,18 +1,17 @@
 import { allControls } from '../../effort-controls'
-import type { OfferedLook, PickerLook } from '../look'
+import type { PickerLook } from '../look'
 import { Columns } from './Columns'
 import { Effort } from './Effort'
 import { LastLine } from './LastLine'
 import { ManageModels } from './ManageModels'
 import { Options } from './Options'
 import { phone } from './Phone'
-import { Preview } from './Preview'
 
 // viewport: phone chrome — the max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, 16px text), not pane layout; see
 // viewport-breakpoint-conformance.test.ts.
 
-const look: PickerLook = {
+export const look: PickerLook = {
   list: { starred: null, stars: 5, short: 5, first: 5 },
   chromeUnits: 14,
   classes: {
@@ -43,13 +42,4 @@ const look: PickerLook = {
   Manage: ManageModels,
   Footer: null,
   phone,
-}
-
-/** The console's own: a search, the starred models, and the effort as a slider. */
-export const CLASSIC: OfferedLook = {
-  id: 'classic',
-  title: 'Classic',
-  description: 'Your starred models, and the effort as a slider',
-  Preview,
-  look,
 }

@@ -1,18 +1,17 @@
 import { allControls } from '../../effort-controls'
-import type { OfferedLook, PickerLook } from '../look'
+import type { PickerLook } from '../look'
 import { radioLevels } from '../RadioLevels'
 import { Columns } from './Columns'
 import { EffortHeading } from './EffortHeading'
 import { LevelRow } from './LevelRow'
 import { Options } from './OptionRows'
 import { PickerLine } from './PickerLine'
-import { Preview } from './Preview'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
 // pane layout; see viewport-breakpoint-conformance.test.ts.
 
-const look: PickerLook = {
+export const look: PickerLook = {
   list: { starred: 'Starred', short: 12, first: 8 },
   chromeUnits: 20.5,
   classes: {
@@ -37,13 +36,4 @@ const look: PickerLook = {
   ),
   Manage: null,
   Footer: null,
-}
-
-/** Columns by space, what is chosen by weight, one line through it. */
-export const LINE: OfferedLook = {
-  id: 'iii',
-  title: 'Line',
-  description: 'One line through harness, model and effort',
-  Preview,
-  look,
 }

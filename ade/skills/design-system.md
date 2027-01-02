@@ -197,8 +197,10 @@ open, and in a short window gives way before the effort does. On a phone it is a
 (`phone` in its look): who runs the chat as a row of names, every model under its provider with
 Configure beside it, the effort at the foot. **Line** makes its columns by space and
 says what is chosen by weight, with one line through harness, model and level. **T3 Code's** has a
-rail of logos and ticks. A new style is a folder there that exports an `OfferedLook` (`looks/look.ts`)
-and a place in `LOOKS` (`looks/index.ts`); the first of that list is the default. The picker knows no option by name, so a new one of a
+rail of logos and ticks. A new style is a folder there: `offer.ts` has its name, words and small picture
+(`OfferedLook`), which every page loads, and `index.tsx` the style itself (`PickerLook`), which loads
+with the first open picker, so nothing else may import it. It takes a place in `LOOKS` (`looks/index.ts`) and
+in `DRAWN` (`looks/drawn.ts`); the first of `LOOKS` is the default. The picker knows no option by name, so a new one of a
 model or an agent shows without a change here. The popup has one size on every tab and in every
 search (Classic grows for all models and for more options); what a pick would do to the chat, or why nothing can be changed, stands under the list,
 so no row moves for it. A star makes a harness plus a model a favorite (`lib/pinned-models`) and

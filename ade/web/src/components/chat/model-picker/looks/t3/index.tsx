@@ -3,20 +3,19 @@
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 import { columnControls } from '../../effort-controls'
-import type { OfferedLook, PickerLook } from '../look'
+import type { PickerLook } from '../look'
 import { radioLevels } from '../RadioLevels'
 import { Columns } from './Columns'
 import { EffortHeading } from './EffortHeading'
 import { LevelRow } from './LevelRow'
 import { Options } from './OptionRows'
 import { PickerFooter } from './PickerFooter'
-import { Preview } from './Preview'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
 // pane layout; see viewport-breakpoint-conformance.test.ts.
 
-const look: PickerLook = {
+export const look: PickerLook = {
   list: { starred: 'Favorites', short: 12, first: 8 },
   chromeUnits: 15.5,
   classes: {
@@ -44,13 +43,4 @@ const look: PickerLook = {
   ),
   Manage: null,
   Footer: PickerFooter,
-}
-
-/** T3 Code's: a rail of logos, a tick beside what is chosen, speed at the foot. */
-export const T3: OfferedLook = {
-  id: 't3',
-  title: 'T3 Code',
-  description: 'A rail of logos and ticks',
-  Preview,
-  look,
 }
