@@ -37,4 +37,4 @@ These work in part:
 - A dictation goes on with the service, address and key reference that it began with.
 - A recording that is too long for its model's answer fails after 300 seconds a sentence.
 - Error texts are checked for what was sent only where a program or a server writes them.
-- The worker may reach every file (`models_dir` and `path` are anywhere) and every machine. `VOICE_HOSTS` names the machines instead.
+- The worker may reach every file (`models_dir` and `path` are anywhere). The speech server and the models are asked through `http-client`.

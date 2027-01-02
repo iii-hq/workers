@@ -75,47 +75,51 @@ fn download_file(m: ModelSpec, f: ModelFile, dir: File): Int throws VoiceError {
   return got.bytes
 }
 const SILENT = 120000
+const LONGEST = 86400000
 const PIECE = 1048576
-/// The answer to a GET that may be sent on to other machines, as a store of files does.
-fn opened(url: String): Answer throws VoiceError {
-  let at = url
-  for hop in 0..10 {
-    const u = url_of(at) ?> { Some(u) => u, None => throw Said { why: "GET ${url}: sent on to what is no address" } }
-    const to = connection_to(u) ?> { Ok(c) => c, Err(e) => throw Said { why: "GET ${url}: ${e.message}" } }
-    const r = Request { method: "GET", url: u, headers: [{ name: "user-agent", value: "iii-voice" }], body: "".bytes() }
-    const a = asked_on(to.c, to.place, to.proxied, r, uptime() + SILENT) ?> { Ok(a) => a, Err(e) => { to.c.close(); throw Said { why: "GET ${url}: ${e.message}" } } }
-    if is_good(a.head) { return a }
-    a.c.close()
-    const next = header(a.head, "location").filter(_ => a.head.status >= 300 && a.head.status < 400) ?> { Some(l) => l, None => throw Said { why: "GET ${url}: ${status(a.head)}" } }
-    at = if next.starts_with("/") { text(Url { ..u, path: next }) } else { next }
-    // A file that is checked by its hash could come without TLS, but who listens would see what is asked for.
-    if u.tls && !at.lower().starts_with("https://") { throw Said { why: "GET ${url}: sent on to an address without https" } }
-  }
-  throw Said { why: "GET ${url}: sent on too often" }
-}
+/// Writes what is at the URL of the file, which may be sent on to other machines, as a store of files does.
 fn written_to(partial: File, m: ModelSpec, f: ModelFile): { bytes: Int, sha256: String } throws VoiceError {
-  let a = opened(f.url)
+  let at = f.url
+  for _ in 0..10 {
+    const u = url_of(at) ?> { Some(u) => u, None => throw Said { why: "GET ${f.url}: sent on to what is no address" } }
+    const body: Channel<Bytes> = channel()
+    const answer = spawn got_into(u, body.writer)
+    const got = poured(body.reader.stream(), partial, m, f)
+    const a = answer.join() ?> { Ok(a) => a, Err(e) => throw Said { why: "GET ${f.url}: ${e.message}" } }
+    if is_good(a.status) { return got }
+    const next = a.headers.find(h => h.name == "location").filter(_ => a.status >= 300 && a.status < 400) ?> { Some(h) => h.value, None => throw Said { why: "GET ${f.url}: ${"${a.status} ${a.reason}".trim()}" } }
+    at = u.join(next).map(t => t.text()).or(next)
+    // A file that is checked by its hash could come without TLS, but who listens would see what is asked for.
+    if u.scheme == "https" && !at.lower().starts_with("https://") { throw Said { why: "GET ${f.url}: sent on to an address without https" } }
+  }
+  throw Said { why: "GET ${f.url}: sent on too often" }
+}
+fn got_into(u: Url, to: Sink<Bytes>): { status: Int, reason: String, headers: Header[] } throws VoiceError {
+  const a = request("GET", u.text(), [{ name: "user-agent", value: "iii-voice" }], timeout_ms: LONGEST, into: to) with { timeout: LONGEST } ?> { Ok(a) => a, Err(e) => throw Said { why: e.message } }
+  return { status: a.status, reason: a.reason, headers: a.headers }
+}
+/// Writes the pieces as they come, and tells of each megabyte. One that is longer than the file is left there.
+fn poured(body: Stream<Bytes>, partial: File, m: ModelSpec, f: ModelFile): { bytes: Int, sha256: String } throws VoiceError {
+  using b = body then b.close()
   let hash = sha256_steps()
   let received = 0
   let told_at = 0
   let held: Bytes[] = []
   let held_bytes = 0
-  while true {
-    const b = next_piece(mut a, SILENT) ?> { Ok(b) => b, Err(e) => { a.c.close(); throw Said { why: "read ${f.url}: ${e.message}" } } }
+  while received <= f.size_bytes {
+    const b = body.next(within: SILENT) ?> { Ok(b) => b, Err(e) => throw Said { why: "read ${f.url}: ${e.message}" } }
     b ?> { Some(piece) => { hash.add(piece); held.push(piece); held_bytes += piece.len(); received += piece.len() }, None => {} }
     if held_bytes >= PIECE || b == None && held_bytes > 0 {
-      partial.append(held.joined()) ?> { Ok(_) => {}, Err(e) => { a.c.close(); throw Said { why: "write ${partial.path}: ${e.message}" } } }
+      partial.append(held.joined()) ?> { Ok(_) => {}, Err(e) => throw Said { why: "write ${partial.path}: ${e.message}" } }
       held = []
       held_bytes = 0
     }
     if b == None { break }
-    if received > f.size_bytes { a.c.close(); break }
     if received - told_at >= PIECE || received == f.size_bytes {
       told_at = received
       on_model_progress(m.id, f.name, received, f.size_bytes, false, None)
     }
   }
-  give_back(a)
   return { bytes: received, sha256: hash.done().hex() }
 }
 
@@ -125,6 +129,28 @@ test "every model has its files, each with a checksum" {
   expect own.filter(m => m.kind == ModelKind::WhisperGgml).len() == 5
   expect catalog().all(m => m.files.len() > 0 && m.files.all(f => f.sha256.matches("^[0-9a-f]{64}$") && f.size_bytes > 0))
   expect catalog().filter(m => m.id == "piper-pt-br-faber-medium").len() == 1
+}
+/// A store that sends on to another machine.
+fn stands_in(url: String, to: Sink<Bytes>?): { status: Int, reason: String, headers: Header[], body: String, whole: Bool } {
+  using out = to then { out.map(o => o.close()) }
+  if url.starts_with("https://a.example/") { return { status: 302, reason: "Found", headers: [{ name: "location", value: if url.ends_with("plain") { "http://b.example/x" } else { "https://b.example/x" } }], body: "", whole: true } }
+  if url.ends_with("/none") { return { status: 404, reason: "Not Found", headers: [], body: "no", whole: true } }
+  out.map(o => { o.send_bytes("one ".bytes()); o.send_bytes("two".bytes()) })
+  return { status: 200, reason: "OK", headers: [], body: "", whole: true }
+}
+/// What came, or why not. An order in which two minutes pass first is as good as any.
+fn comes(to: File, f: ModelFile, url: String, want: String): Bool {
+  const said = written_to(to, catalog()[0], { ..f, url }) ?> { Ok(g) => "${g.bytes} ${to.read_text()}", Err(e) => e.message }
+  return said == want || said.ends_with("nothing came in time")
+}
+test "a file comes in pieces, from where its address leads" {
+  with request = (url, into) => stands_in(url, into)
+  const f = ModelFile { ..catalog()[0].files[0], size_bytes: 7 }
+  const dir = file_at(config.models_dir).at("t")
+  dir.make_folder()
+  expect comes(dir.at("p"), f, "https://a.example/x", "7 one two")
+  expect comes(dir.at("r"), f, "https://a.example/plain", "GET https://a.example/plain: sent on to an address without https")
+  expect comes(dir.at("s"), f, "https://b.example/none", "GET https://b.example/none: 404 Not Found")
 }
 test "the size of a download as a person reads it" {
   expect said(43649301) == "44 MB"

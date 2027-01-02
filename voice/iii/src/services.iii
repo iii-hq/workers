@@ -119,28 +119,28 @@ fn key_of(s: Server): String throws VoiceError {
   return key
 }
 /// A bearer token may only travel over HTTPS or stay on this machine.
-fn may_carry(base_url: String, u: Url): Bool = u.tls || u.host == "localhost" || u.host == "[::1]" || u.host.matches(r"^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$")
+fn may_carry(base_url: String, u: Url): Bool = u.scheme == "https" || u.host == "localhost" || u.host == "[::1]" || u.host.matches(r"^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$")
 /// A question to it. It is never sent on to another address, which would get the key and the sound.
-fn ask_server(s: Server, path: String, kind: String, body: Bytes, sent: String, settings: String, within: Int): Got throws VoiceError {
+fn ask_server(s: Server, path: String, kind: String, body: Bytes, words: String, settings: String, within: Int): Got throws VoiceError {
   const url = "${s.base_url.replace_match("/+$", _ => "")}${path}"
   const u = url_of(url) ?> { Some(u) => u, None => throw Said { why: "base_url `${s.base_url}` is not a valid URL" } }
   const key = key_of(s).trim()
   if key != "" && !may_carry(s.base_url, u) { throw Said { why: "api_key is set but base_url `${s.base_url}` is not https; use https or leave api_key empty" } }
   const headers = [Header { name: "user-agent", value: "iii-voice" }, { name: "content-type", value: kind }].concat(if key == "" { [] } else { [{ name: "authorization", value: "Bearer ${key}" }] })
-  const got = fetch({ method: "POST", url: u, headers, body }, 67108864, 65536, within) ?> {
-    Ok(g) if g.broke == None => g
+  const got = sent(u, headers, body, within) ?> {
+    Ok(g) => g
     _ => { log.warn("a speech server could not be reached", { url }); throw fault_of(s, Fault::Offline) }
   }
-  if is_good(got.head) { return got }
+  if is_good(got.status) { return got }
   const fault = server_fault(got, key)
   const problem = service_problem(s.side, service_at(s.base_url), fault)
   // Its owner is the one who can mend it.
-  throw refusal(if fault == Fault::Failed { { ..problem, message: "${problem.message} ${service_error(url, got, sent, settings)}" } } else { problem })
+  throw refusal(if fault == Fault::Failed { { ..problem, message: "${problem.message} ${service_error(url, got, words, settings)}" } } else { problem })
 }
 fn error_field(got: Got, field: String): String = got.body.text().then(t => t.json()).then(j => j.get("error")).map(e => word(e, field)).or("")
 fn server_fault(got: Got, key: String): Fault {
   if ["code", "type"].any(f => ["insufficient_quota", "billing_hard_limit_reached"].contains(error_field(got, f))) { return Fault::CreditsOver }
-  return got.head.status ?> {
+  return got.status ?> {
     401 | 403 if key == "" => Fault::KeyMissing
     401 => Fault::KeyRefused
     403 => Fault::KeyPermission
@@ -154,7 +154,7 @@ fn server_fault(got: Got, key: String): Fault {
 fn service_error(url: String, got: Got, sent: String, settings: String): String {
   const names = ["type", "code", "param"].map(f => error_field(got, f)).filter(n => n.matches(r"^[A-Za-z0-9_.\[\]-]{1,64}$")).filter(n => ["file", "input", "language", "model", "response_format", "voice"].contains(n) || n.matches("[_.-]") && !sent.contains(n))
   const named_ = if names.len() == 0 { "" } else { " (${names.join(", ")})" }
-  return "${url} answered ${status(got.head)}${named_}; its message may repeat the request, so it is not here${if names.len() == 0 { "; check ${settings}" } else { "" }}"
+  return "${url} answered ${"${got.status} ${got.reason}".trim()}${named_}; its message may repeat the request, so it is not here${if names.len() == 0 { "; check ${settings}" } else { "" }}"
 }
 fn server_writes(s: Server, pcm: Bytes, language: String?, within: Int): Transcript throws VoiceError {
   const mark = uuid().replace("-", "")

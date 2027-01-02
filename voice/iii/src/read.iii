@@ -66,7 +66,7 @@ fn server_reads(s: Server, text: String, voice: String?): Spoken throws VoiceErr
   const got = ask_server(s, "/audio/speech", "application/json", body.text().bytes(), text, settings, 120000)
   if !got.whole { throw Said { why: "synthesized speech exceeds the 64 MiB audio limit" } }
   if got.body.len() == 0 { throw Said { why: "speech endpoint returned no audio" } }
-  return spoken("openai", got.body, header(got.head, "content-type").or("audio/mpeg"))
+  return spoken("openai", got.body, got.headers.find(h => h.name == "content-type").map(h => h.value).or("audio/mpeg"))
 }
 
 // ── the programs of this machine, which the shell worker runs: unobserved, since the text goes through
@@ -134,7 +134,7 @@ fn host_reads(text: String, asked: String?, rate_wpm: Int?): Spoken throws Voice
   // `say` is what macOS has, and nothing else has it.
   const say = program_at("/usr/bin/say")
   const espeak = program_at("espeak-ng") ?> { Some(p) => Some(p), None => program_at("espeak") }
-  const program = first_of(say, espeak) ?> { Some(p) => p, None => throw program_missing(HOST_MISSING) }
+  const program = [say, espeak].compact().find(p => p != "") ?> { Some(p) => p, None => throw program_missing(HOST_MISSING) }
   const voice = asked.or(config.tts.voice).trim()
   const rate = rate_wpm.or(config.tts.rate_wpm)
   const kept = config.tts.voice.trim()

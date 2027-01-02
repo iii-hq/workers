@@ -1,0 +1,16 @@
+// What goes to the speech server of the settings and to where the models are, through `http-client`.
+
+import { fetch, request, Header } from http-client
+
+fn url_of(text: String): Url? = text.trim().url().filter(u => u.scheme == "https" || u.scheme == "http")
+/// `whole`: false when it is longer than `MOST_ANSWER`.
+type Got = { status: Int, reason: String, headers: Header[], body: Bytes, whole: Bool }
+fn is_good(status: Int): Bool = status >= 200 && status < 300
+enum NoAnswerYet { NotSent { why: String } says "${why}" }
+const MOST_ANSWER = 67108864
+/// A POST, and its whole answer. `within`: milliseconds for all of it.
+fn sent(url: Url, headers: Header[], body: Bytes, within: Int): Got throws NoAnswerYet {
+  const a = fetch("POST", url.text(), headers, body, timeout_ms: within, most_bytes: MOST_ANSWER) with { timeout: within + 5000 } ?> { Ok(a) => a, Err(e) => throw NotSent { why: e.message } }
+  if !a.whole && a.body.len() < MOST_ANSWER { throw NotSent { why: "the answer broke off" } }
+  return { status: a.status, reason: a.reason, headers: a.headers, body: a.body, whole: a.whole }
+}
