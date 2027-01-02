@@ -423,6 +423,8 @@ interface ComposerProps {
    *  block that `holdSubmit` does not wait for, or because the composer went
    *  away. Say so: nothing went out. */
   onHeldDropped?: (why: HeldDropReason) => void
+  /** The person sent, and `holdSubmit` holds it: `onSubmit` comes later. */
+  onHeld?: () => void
   /**
    * While true, a send that `submitBlocked` stops is held instead of ignored:
    * it goes as soon as the composer can send, unless the draft was changed
@@ -750,6 +752,7 @@ export function Composer({
   insertsWait,
   dropHeld,
   onHeldDropped,
+  onHeld,
   heldSends,
   claimDraftSend,
   blockedPlaceholder = 'chat unavailable…',
@@ -1212,6 +1215,7 @@ export function Composer({
             // An edit goes back to its place in the queue, wherever the chat is.
             folder: browseId === null ? (workingDir ?? null) : null,
           })
+          onHeld?.()
         }
         return
       }
@@ -1264,6 +1268,7 @@ export function Composer({
     [
       submitDisabled,
       holdSubmit,
+      onHeld,
       heldSendsRef,
       attachments,
       onSubmit,
