@@ -117,6 +117,7 @@ fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: 
   const route = if runner != None && either(model, old.map(o => o.model)) == None { Route { model: "", provider } } else { route_of(agent, model, provider, old)? }
   const pick = picked(wants, route)?
   const budget = if before == None { budget_for(id, wants, route.model, route.provider, child.then(c => c.link))? } else { None }
+  const ledger = ledger_for(wants, before, child.then(c => c.link), route.model, route.provider)?
   const own = pick ?> { Some(p) => Some(p.options), None => options }
   const shown: Json? = agent.map(a => { agent_profile: card_of(a) })
   const about = if before == None { Some(new_session(id, session.or(SessionInit {}), begun_with(options, if runner == None { Some(route) } else { None }), shown, runner)) } else { settings_of(id, old) }
@@ -147,9 +148,9 @@ fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: 
         // New limits hold for the turn that runs, too.
         const held = if asks(wants.functions) { { ..told, options: { ..told.options, functions: o.functions } } } else { told }
         const heard = if person { answered_by(held, text_of(a.message.items_at("content")), a.queued_at) } else { held }
-        return Some(came_in(as_child(heard, child), late, o, preview))
+        return Some(came_in({ ..as_child(heard, child), ledger: either(ledger, t.ledger) }, late, o, preview))
       }
-      None => as_child(Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, budget, options: o, runner, prompt, inbox: [a], created_at: now(), updated_at: now() }, child)
+      None => as_child(Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, budget, ledger, options: o, runner, prompt, inbox: [a], created_at: now(), updated_at: now() }, child)
     }
     go_on(t, Some(preview))
     return Some(t)

@@ -42,6 +42,7 @@ fn put_plainly(f: TurnFailure): Plain = f.class.or(f.code) ?> {
   "llm.usage_limit" => { summary: "The account reached its usage limit.", action: "Wait until the limit resets, or continue with another account." }
   // A hook says itself what is wrong.
   _ if f.code == "hook_denied" => { summary: f.message, action: "Change what was refused, or the hook that refuses it." }
+  _ if f.code.starts_with("harness.budget_") => { summary: f.message, action: "Raise the limit, or go on in a new conversation." }
   _ if f.code.starts_with("harness_") => { summary: f.message, action: "Try again." }
   _ => { summary: "The turn could not be completed.", action: "Try again." }
 }
@@ -49,7 +50,7 @@ fn failure_entry(t: Talk, f: TurnFailure): Json {
   const p = put_plainly(f)
   const from_model = f.class != None
   const entry: Json = {
-    status: "error", code: f.code, class: f.class.or("harness.turn_internal"), phase: if from_model { "generation" } else { "turn" },
+    status: "error", code: f.code, class: f.class.or("harness.turn_internal"), phase: if from_model { "generation" } else if f.code.starts_with("harness.budget_") { "budget_preflight" } else { "turn" },
     summary: p.summary, detail: f.message, message: f.message, reason: f.message, next_actions: [p.action], retryable: f.retryable,
     provider: t.options.provider, model: t.options.model, partial_result_available: t.partial,
     recovery: { attempted: t.resumes, max_attempts: t.most_resumes, outcome: if t.resumes > 0 { "exhausted" } else { "not_attempted" } },

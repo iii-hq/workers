@@ -37,7 +37,7 @@ export fn side_chat_open as "side-chat::open"(session_id: String, entry_id: Stri
   const marks: Json = { side_chat_of: session_id, side_chat_from: from, side_chat_fork_point: point, side_chat_lock: lock.also("provider", o.provider).also("thinking_level", o.thinking_level).also("account", t.account.map(a => a.id)) }
   const done = ask("session::patch-meta", { session_id: id, description: "", set: marks.also("side_chat_quotes", quote.map(q => [q])), unset: NOT_MINE })
   // It goes on from what the conversation is now, with no turn of its own. So the model gets the same prompt, and the provider's cache holds.
-  const idle = { ..fresh(t, { ..o, metadata: folder_of(o).map(root => { fs_scope: { root } }) }, []), session_id: id, status: Completed, started: true, turn_count: 0, depth: 0, rev: 0, todo: None, side: Some({ of: session_id, account: t.account, from }), created_at: now() }
+  const idle = { ..fresh(t, { ..o, metadata: folder_of(o).map(root => { fs_scope: { root } }) }, []), session_id: id, status: Completed, started: true, turn_count: 0, depth: 0, rev: 0, todo: None, budget: None, ledger: None, reads: false, side: Some({ of: session_id, account: t.account, from }), created_at: now() }
   put(TALKS, id, idle)
   return { session_id: id, meta: done.get("meta").or({}) }
 }

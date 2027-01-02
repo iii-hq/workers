@@ -28,7 +28,10 @@ fn request_of(t: Talk, window: Window): Request {
 
 /// Asks the model, writes its reply into the conversation while it comes, and says how it ended.
 fn generate(t: Talk, r: Request): Reply {
-  claim_budget(t, r.fit) ?> { Some(failure) => { return { calls: [], text: "", failure: Some(failure) } }, None => {} }
+  const room = claim_shared(t, r.fit)
+  if room == HaltedHere { return { calls: [], text: "", halted: true } }
+  const short = room ?> { Never(why) => Some(why), _ => claim_budget(t, r.fit) }
+  short ?> { Some(failure) => { settle_shared(t, None, false); return { calls: [], text: "", failure: Some(failure) } }, None => {} }
   const entry_id = reply_id(t.turn_id, t.step)
   add_message(t.session_id, entry_id, { role: "assistant", content: [], stop_reason: "end", streaming: true, model: r.model, provider: r.provider.or(""), timestamp: now() }, origin_of(t, r))
   const c: Channel<Json> = channel()
@@ -70,7 +73,9 @@ fn generate(t: Talk, r: Request): Reply {
   const through = exposes_one(t.options.functions)
   const content = (if through { last.items_at("content").map(b => wrapped(b)) } else { last.items_at("content") }).filter(b => ended != "aborted" && ended != "error" || b.text_at("text").or("").trim() != "" && b.text_at("type") == Some("text"))
   write_reply(t.session_id, entry_id, { content, streaming: false, stop_reason: ended, usage: last.get("usage"), model: last.text_at("model").or(r.model), provider: last.text_at("provider").or(r.provider.or("")) })
-  settle_budget(t, last.get("usage"), failure == None)
+  const taken = was_taken(failure, last)
+  settle_shared(t, last.get("usage"), taken)
+  settle_budget(t, last.get("usage"), taken)
   count_usage(t, last.get("usage"), last.text_at("model").or(r.model)) with { wait: false }
   return { calls: if halted || failure != None { [] } else { calls_in(content) }, text: text_of(content), failure, halted, message: if halted { None } else { Some(last.and("content", content)) } }
 }

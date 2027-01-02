@@ -1,0 +1,202 @@
+// A budget that many conversations share. The workflow worker names one for a run (`wf:…`) or for an objective of several runs (`wfo:…`), and every
+// conversation that it starts with that name counts on it, with its sub-agents. A generation takes the most it may use and settles what it did use.
+
+const LEDGERS = "harness_budget_ledger"
+const WORKFLOW = "workflow"
+const OBJECTIVE = "wfo:"
+/// How often a generation that waits for room looks again.
+const ROOM_EVERY = 250
+/// A claim of this process that its turn can not settle any more is noticed after that long.
+const CLAIM_LOST = 10000
+
+/// A budget ledger several root sessions share, keyed by an opaque id (the workflow worker sends `wf:<run id>`, or `wfo:<objective>` for runs that share one). Created by the first send that names it; only `harness::budget::raise` changes its limits after that.
+export type BudgetLedger = {
+  /// 1 to 128 characters.
+  id: String,
+  /// USD cap shared by every session on the ledger; every model used must advertise catalog pricing.
+  max_cost_usd: Float?,
+  /// Objective ledgers (`wfo:`) only: how many generations of every session on the ledger, sub-agents included, may be in flight at once.
+  max_parallel: Int?,
+  /// Input-plus-output token cap shared by every session on the ledger.
+  max_total_tokens: Int?,
+}
+/// A generation in flight. `process`: the harness that runs it.
+type LedgerClaim = { session_id: String, turn_id: String, step: Int, process: String, at: Int, tokens: Int, cost_microusd: Int }
+/// `stranded`: what was counted in full because nobody could say what it used.
+type SharedLedger = {
+  id: String, max_total_tokens: Int?, max_cost_microusd: Int?, max_parallel: Int?, limits_rev: Int = 0,
+  used_tokens: Int = 0, used_cost_microusd: Int = 0, stranded_tokens: Int = 0, stranded_cost_microusd: Int = 0, open: Map<String, LedgerClaim> = {},
+}
+/// `total` and `remaining` are null without a cap.
+export type TokenAmounts = { total: Int??, used: Int, reserved: Int, remaining: Int?? }
+export type CostAmounts = { total: Float??, used: Float, reserved: Float, remaining: Float?? }
+export type StrandedAmounts = { tokens: Int, cost_usd: Float }
+/// `open`, on an objective only: how many generations run.
+export type BudgetReport = { id: String, tokens: TokenAmounts, cost_usd: CostAmounts, stranded: StrandedAmounts, max_parallel: Int?, open: Int? }
+
+fn is_objective(id: String): Bool = id.starts_with(OBJECTIVE)
+fn shared_ledger(id: String): SharedLedger? = owned(LEDGERS, id).read<SharedLedger>()
+/// What `by` makes of the ledger, and None when there is none.
+fn change_ledger(id: String, by: (SharedLedger) => SharedLedger): SharedLedger? {
+  let now_there: SharedLedger? = None
+  rewrite(LEDGERS, id, was => {
+    now_there = was.read<SharedLedger>().map(l => by(l))
+    return now_there ?> { Some(l) => l, None => was }
+  })
+  return now_there
+}
+fn usd_of(micro: Int): Float = float(micro) / 1000000.0
+
+// ── who is on it
+
+fn only_workflow(what: String) throws SendError {
+  const who = caller().then(c => c.worker_name)
+  if who != Some(WORKFLOW) || observer() != None { throw InvalidRequest { why: "${what} is reserved for the workflow worker (caller: ${who.or("unknown")})" } }
+}
+/// The ledger that a send puts its conversation on. None when it stays as it is.
+fn ledger_for(o: SendOptions, t: Talk?, parent: ParentLink?, model: String, provider: String?): String? throws SendError {
+  const l = o.budget_ledger ?> { Some(l) => l, None => { return if t == None { parent.then(p => load(p.session_id)).then(p => p.ledger) } else { None } } }
+  only_workflow("options.budget_ledger")?
+  misnamed(l) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  const fixed = t.map(t => t.ledger != Some(l.id) && (t.ledger != None || is_running(t) || t.owed)).or(false)
+  if fixed { throw InvalidRequest { why: "a session's budget ledger is fixed by the first send that names one: it cannot be changed, or added while the session's turn runs" } }
+  if l.max_cost_usd != None && price_of(model, provider) == None { throw InvalidRequest { why: unpriced(model) } }
+  const new = SharedLedger { id: l.id, max_total_tokens: l.max_total_tokens, max_cost_microusd: l.max_cost_usd.map(c => micro(c)), max_parallel: l.max_parallel }
+  const s = swap(LEDGERS, l.id, null, new)
+  if s.swapped { return Some(l.id) }
+  const there = s.current.then(c => c.read<SharedLedger>()).or(new)
+  if !joins(new, there) { throw InvalidRequest { why: "budget ledger ${l.id} already exists with other limits; a ledger's limits are frozen when it is created" } }
+  return Some(l.id)
+}
+fn misnamed(l: BudgetLedger): String? {
+  const n = l.id.chars().len()
+  if n < 1 || n > 128 { return Some("budget_ledger.id must be 1 to 128 characters") }
+  if l.max_cost_usd.map(c => c < 0.0).or(false) { return Some("max_cost_usd must be a finite non-negative number") }
+  if l.max_total_tokens.map(n => n < 0).or(false) { return Some("max_total_tokens must not be negative") }
+  wrong_parallel(l.id, l.max_parallel) ?> { Some(why) => { return Some(why) }, None => {} }
+  return if l.max_total_tokens == None && l.max_cost_usd == None && l.max_parallel == None { Some("budget_ledger needs max_total_tokens or max_cost_usd, or max_parallel on an objective ledger") } else { None }
+}
+fn wrong_parallel(id: String, n: Int?): String? {
+  if n == None { return None }
+  if !is_objective(id) { return Some("max_parallel is accepted only on an objective ledger (an id starting with ${OBJECTIVE}), not on ${id}") }
+  return if n.or(0) < 1 { Some("max_parallel must be at least 1") } else { None }
+}
+/// The same limits. Once they were raised, the older and lower ones too.
+fn joins(l: SharedLedger, there: SharedLedger): Bool {
+  if there.limits_rev == 0 { return l.max_total_tokens == there.max_total_tokens && l.max_cost_microusd == there.max_cost_microusd && l.max_parallel == there.max_parallel }
+  return at_most(l.max_total_tokens, there.max_total_tokens) && at_most(l.max_cost_microusd, there.max_cost_microusd)
+}
+fn at_most(a: Int?, b: Int?): Bool = a ?> { Some(a) => b.map(b => a <= b).or(false), None => b == None }
+
+// ── what a generation takes
+
+resource Mine = memory<String>() aside
+/// This process, among those that ran before it.
+fn this_process(): String = Mine.get("id") ?> { Some(id) => id, None => { const id = uuid(); Mine.set("id", id); id } }
+fn ledger_claim(t: Talk): String = "${claim_of(t)}:${this_process()}"
+
+enum Room { HasRoom, Later, Never(TurnFailure), HaltedHere }
+/// Takes room on the ledger of the conversation, and waits for it while others only hold it. A stop ends the wait.
+fn claim_shared(t: Talk, fit: Json): Room {
+  const id = t.ledger ?> { Some(id) => id, None => { return HasRoom } }
+  const tokens = number_at(fit, "token_count") + number_at(fit, "effective_max_output_tokens")
+  const heard = words_for(t.turn_id)
+  while true {
+    const l = counted_up(id) ?> { Some(l) => l, None => { return Never({ code: "harness.budget_unavailable", message: "budget ledger ${id} does not exist" }) } }
+    const cost = if l.max_cost_microusd == None { Some(0) } else { most_cost(t, number_at(fit, "token_count"), number_at(fit, "effective_max_output_tokens")) } ?> { Some(c) => c, None => { return Never({ code: "harness.budget_unavailable", message: unpriced(t.options.model) }) } }
+    const claim = LedgerClaim { session_id: t.session_id, turn_id: t.turn_id, step: t.step, process: this_process(), at: now(), tokens, cost_microusd: cost }
+    let room = Later
+    change_ledger(id, l => {
+      room = room_for(l, claim, ledger_claim(t))
+      if room != HasRoom { return l }
+      let open = l.open
+      open.set(ledger_claim(t), claim)
+      return { ..l, open }
+    })
+    if room != Later { return room }
+    if heard.take(ROOM_EVERY) == Some(Halt) || load(t.session_id).map(n => n.stopped || n.turn_id != t.turn_id).or(true) { return HaltedHere }
+  }
+}
+fn room_for(l: SharedLedger, c: LedgerClaim, key: String): Room {
+  const others = l.open.filter((k, _) => k != key).values()
+  if exceeds(l.max_total_tokens, l.used_tokens, c.tokens) { return Never({ code: "harness.budget_exceeded", message: too_many_tokens(c.tokens, max(l.max_total_tokens.or(0) - l.used_tokens, 0), l.max_total_tokens.or(0)) }) }
+  if exceeds(l.max_cost_microusd, l.used_cost_microusd, c.cost_microusd) { return Never({ code: "harness.budget_exceeded", message: too_dear(c.cost_microusd, max(l.max_cost_microusd.or(0) - l.used_cost_microusd, 0), l.max_cost_microusd.or(0)) }) }
+  const fits_now = !exceeds(l.max_total_tokens, l.used_tokens + others.map(o => o.tokens).sum(), c.tokens) && !exceeds(l.max_cost_microusd, l.used_cost_microusd + others.map(o => o.cost_microusd).sum(), c.cost_microusd)
+  return if fits_now && l.max_parallel.map(m => others.len() < m).or(true) { HasRoom } else { Later }
+}
+fn exceeds(most: Int?, used: Int, needs: Int): Bool = most.map(m => used + needs > m).or(false)
+/// What it used. One that was settled, or counted in full before, changes nothing.
+fn settle_shared(t: Talk, usage: Json?, taken: Bool) {
+  const id = t.ledger ?> { Some(id) => id, None => { return } }
+  change_ledger(id, l => {
+    const c = l.open.get(ledger_claim(t)) ?> { Some(c) => c, None => { return l } }
+    const u = used_of(usage, taken, { tokens: c.tokens, cost_microusd: c.cost_microusd })
+    return { ..l, open: l.open.filter((k, _) => k != ledger_claim(t)), used_tokens: l.used_tokens + u.tokens, used_cost_microusd: l.used_cost_microusd + u.cost_microusd }
+  })
+}
+/// The ledger. On an objective, which stays when its runs are over, a claim that nobody can settle any more is counted in full first.
+fn counted_up(id: String): SharedLedger? {
+  const l = shared_ledger(id)?
+  if !is_objective(id) { return Some(l) }
+  const lost = l.open.entries().filter(e => e.value.process != this_process() || now() - e.value.at > CLAIM_LOST && !load(e.value.session_id).map(t => t.turn_id == e.value.turn_id && t.step == e.value.step && is_running(t)).or(false)).map(e => e.key)
+  if lost.is_empty() { return Some(l) }
+  return change_ledger(id, l => {
+    const gone = l.open.filter((k, _) => lost.contains(k)).values()
+    const tokens = gone.map(c => c.tokens).sum()
+    const cost = gone.map(c => c.cost_microusd).sum()
+    return { ..l, open: l.open.filter((k, _) => !lost.contains(k)), used_tokens: l.used_tokens + tokens, used_cost_microusd: l.used_cost_microusd + cost, stranded_tokens: l.stranded_tokens + tokens, stranded_cost_microusd: l.stranded_cost_microusd + cost }
+  })
+}
+
+// ── for the workflow worker
+
+fn report_of(l: SharedLedger): BudgetReport {
+  const all = l.open.values()
+  const tokens = all.map(c => c.tokens).sum()
+  const cost = all.map(c => c.cost_microusd).sum()
+  return {
+    id: l.id,
+    tokens: { total: Some(l.max_total_tokens), used: l.used_tokens, reserved: tokens, remaining: Some(l.max_total_tokens.map(m => max(m - l.used_tokens - tokens, 0))) },
+    cost_usd: { total: Some(l.max_cost_microusd.map(m => usd_of(m))), used: usd_of(l.used_cost_microusd), reserved: usd_of(cost), remaining: Some(l.max_cost_microusd.map(m => usd_of(max(m - l.used_cost_microusd - cost, 0)))) },
+    stranded: { tokens: l.stranded_tokens, cost_usd: usd_of(l.stranded_cost_microusd) },
+    max_parallel: l.max_parallel, open: if is_objective(l.id) { Some(all.len()) } else { None },
+  }
+}
+/// What a run or an objective may use, has used and holds for generations in flight.
+export fn budget_get as "budget::get"(id: String): BudgetReport? metadata { internal: true } = counted_up(id).map(l => report_of(l))
+/// Raise the limits of a ledger. Only the workflow worker may.
+export fn budget_raise as "budget::raise"(id: String, max_total_tokens: Int?, max_cost_usd: Float?, max_parallel: Int?): BudgetReport? throws SendError metadata { internal: true } {
+  only_workflow("harness::budget::raise")?
+  if max_total_tokens == None && max_cost_usd == None && max_parallel == None { throw InvalidRequest { why: "a raise needs max_total_tokens, max_cost_usd or max_parallel" } }
+  const cost = max_cost_usd.map(c => int((c * 1000000.0).floor()))
+  const there = counted_up(id)?
+  const wrong = [not_raised("max_total_tokens", max_total_tokens, there.max_total_tokens), not_raised("max_cost_usd", cost, there.max_cost_microusd), wrong_parallel(id, max_parallel)]
+  wrong.compact().first() ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  // Another raise may have gone further meanwhile.
+  return change_ledger(id, l => { ..l, max_total_tokens: highest(max_total_tokens, l.max_total_tokens), max_cost_microusd: highest(cost, l.max_cost_microusd), max_parallel: either(max_parallel, l.max_parallel), limits_rev: l.limits_rev + 1 }).map(l => report_of(l))
+}
+fn highest(a: Int?, b: Int?): Int? = a ?> { Some(a) => Some(max(a, b.or(a))), None => b }
+fn not_raised(name: String, new: Int?, old: Int?): String? {
+  const n = new?
+  const o = old ?> { Some(o) => o, None => { return Some("${name} cannot be raised: the ledger has no ${name} cap") } }
+  return if n < o { Some("${name} cannot be lowered: a raise must be at least the stored limit") } else { None }
+}
+/// Delete a ledger, and its count with it. Only the workflow worker may.
+export fn budget_delete as "budget::delete"(id: String): { deleted: Bool } throws SendError metadata { internal: true } {
+  only_workflow("harness::budget::delete")?
+  const there = owned(LEDGERS, id) != null
+  if there { put(LEDGERS, id, null) }
+  return { deleted: there }
+}
+
+test "room on a ledger" {
+  const held = LedgerClaim { session_id: "s", turn_id: "t", step: 0, process: "p", at: 0, tokens: 60, cost_microusd: 0 }
+  const l = SharedLedger { id: "wfo:x", max_total_tokens: Some(100), open: { a: held } }
+  expect room_for(l, { ..held, tokens: 40 }, "b") == HasRoom && room_for(l, { ..held, tokens: 41 }, "b") == Later && room_for(l, { ..held, tokens: 100 }, "a") == HasRoom
+  expect room_for({ ..l, used_tokens: 61 }, { ..held, tokens: 40 }, "b") != Later && room_for({ ..l, max_parallel: Some(1) }, { ..held, tokens: 1 }, "b") == Later
+}
+test "which limits join a ledger" {
+  const l = SharedLedger { id: "wf:x", max_total_tokens: Some(100) }
+  expect joins(l, l) && !joins({ ..l, max_total_tokens: Some(99) }, l) && joins(l, { ..l, max_total_tokens: Some(200), limits_rev: 1 })
+  expect !joins({ ..l, max_total_tokens: Some(201) }, { ..l, max_total_tokens: Some(200), limits_rev: 1 }) && !joins({ ..l, max_cost_microusd: Some(1) }, { ..l, limits_rev: 1 })
+}
