@@ -1,6 +1,6 @@
 /**
  * iii Cloud through this ADE's worker (`ade/src/cloud.rs`): the device
- * sign-in, the team's computers, and a computer's engine socket.
+ * sign-in, the team's computers and projects, and a computer's engine socket.
  *
  * The worker holds the app session and relays the page's socket with it as
  * `Authorization: Bearer`, which a browser can't put on a WebSocket; the
@@ -60,6 +60,23 @@ export interface CloudComputer {
   state: ComputerState | string
   failure?: { message: string } | null
   can?: { open?: boolean; operate?: boolean; delete?: boolean }
+}
+
+/** One environment of a project, as iii Cloud's Projects page reads it. */
+export interface CloudEnvironment {
+  id: string
+  name: string
+  production?: boolean
+  status: 'active' | 'stopped' | 'deleting' | string
+  /** Its live deployment; null while nothing is live. */
+  current?: unknown
+}
+
+/** An app deployed on iii Cloud, which gives no address for its engine. */
+export interface CloudProject {
+  id: string
+  name: string
+  environments: CloudEnvironment[]
 }
 
 /** A size name iii Cloud takes, such as `small`. */
@@ -216,6 +233,12 @@ export const cloud = {
     ).computers,
   sizes: (teamId: string) =>
     request<ComputerSizes>(`cloud/teams/${team(teamId)}/computer-sizes`),
+  projects: async (teamId: string) =>
+    (
+      await request<{ projects: CloudProject[] }>(
+        `cloud/teams/${team(teamId)}/projects`,
+      )
+    ).projects,
   computer: (teamId: string, id: string) =>
     request<CloudComputer>(`cloud/teams/${team(teamId)}/computers/${team(id)}`),
   create: (teamId: string, name: string, size: ComputerSize) =>
@@ -285,6 +308,27 @@ export function computerStateLabel(c: CloudComputer): string {
       return c.failure?.message ? `Failed: ${c.failure.message}` : 'Failed'
     default:
       return c.state
+  }
+}
+
+/** A project's environments, production first. */
+export function projectEnvironments(p: CloudProject): CloudEnvironment[] {
+  return [...p.environments].sort(
+    (a, b) => Number(!!b.production) - Number(!!a.production),
+  )
+}
+
+/** An environment's state, in the words of iii Cloud's Projects page. */
+export function environmentStateLabel(e: CloudEnvironment): string {
+  switch (e.status) {
+    case 'active':
+      return e.current ? 'Running' : 'Nothing is live'
+    case 'stopped':
+      return 'Stopped'
+    case 'deleting':
+      return 'Deleting'
+    default:
+      return e.status
   }
 }
 

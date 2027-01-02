@@ -1,5 +1,5 @@
-//! iii Cloud from the ADE: sign in, see the team's computers, and open a
-//! computer's engine as the page's engine.
+//! iii Cloud from the ADE: sign in, see the team's computers and projects,
+//! and open a computer's engine as the page's engine.
 //!
 //! A computer is a team's Linux container with iii on it (iii-cloud's
 //! `contracts/openapi/cloud-v1.yaml`, `/teams/{team}/computers`): its console
@@ -800,6 +800,36 @@ async fn sizes_handler(
     }
 }
 
+/// The team's projects with their environments (`projects.summary`). iii Cloud
+/// gives no address for their engines, so the page can't connect to one. `1h`
+/// is the shortest traffic the summary reads, which the page doesn't show.
+async fn projects_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(team): Path<String>,
+) -> Response {
+    let cloud = guard!(state, headers);
+    ids!(team);
+    match cloud
+        .signed_call(
+            Method::GET,
+            &format!("teams/{team}/projects/summary?period=1h"),
+            None,
+        )
+        .await
+    {
+        Ok(v) => Json(v).into_response(),
+        // A 503 without the cloud's own words reads as "no computers".
+        Err(f) if f.code == "HTTP_503" => Failure::new(
+            503,
+            &f.code,
+            "iii Cloud can't list projects right now. Try again in a minute.",
+        )
+        .into_response(),
+        Err(f) => f.into_response(),
+    }
+}
+
 async fn computer_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1061,6 +1091,7 @@ pub fn routes() -> axum::Router<AppState> {
             get(computers_handler).post(create_handler),
         )
         .route("/cloud/teams/{team}/computer-sizes", get(sizes_handler))
+        .route("/cloud/teams/{team}/projects", get(projects_handler))
         .route(computer, get(computer_handler).delete(delete_handler))
         .route(&format!("{computer}/power/{{action}}"), post(power_handler))
         .route(&format!("{computer}/ws"), get(ws_handler))

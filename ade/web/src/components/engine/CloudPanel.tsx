@@ -15,7 +15,6 @@ import { Select } from '@/components/ui/Select'
 import { Skeleton } from '@/components/ui/Skeleton'
 import {
   type CloudComputer,
-  CloudError,
   type CloudSession,
   type CloudTeam,
   COMPUTER_NAME,
@@ -36,6 +35,8 @@ import {
   type SavedEngine,
   upsertSavedEngine,
 } from '@/lib/engines'
+import { CloudProjects } from './CloudProjects'
+import { cloudErrorText as errorText, PanelAlert } from './PanelAlert'
 
 /** How often the panel reads the sign-in, and a computer that is settling. */
 const POLL_MS = 2_000
@@ -69,16 +70,11 @@ function choiceOf(saved: SavedEngine): EngineChoice {
   }
 }
 
-function errorText(error: unknown): string {
-  return error instanceof CloudError
-    ? error.text
-    : 'Unable to reach iii Cloud. Try again.'
-}
-
 /**
  * iii Cloud in the Add engine dialog, as the iii app has it: sign in with
  * a code approved at the cloud, then open one of the team's computers (a
  * Linux machine with iii on it) as this tab's engine, or make a new one.
+ * The team's projects are listed too; iii Cloud can't connect to theirs yet.
  * The session stays with this ADE's worker; the page never holds it.
  */
 export function CloudPanel({ onDone }: { onDone: () => void }) {
@@ -235,34 +231,6 @@ function displayHost(uri: string): string {
   } catch {
     return uri
   }
-}
-
-function PanelAlert({
-  message,
-  onRetry,
-}: {
-  message: string
-  onRetry?: () => void
-}) {
-  return (
-    <div
-      role="alert"
-      className="flex flex-col gap-2 text-sm text-destructive text-pretty"
-    >
-      <p>{message}</p>
-      {onRetry ? (
-        <Button
-          type="button"
-          variant="link"
-          size="sm"
-          className="self-start"
-          onClick={onRetry}
-        >
-          Try again
-        </Button>
-      ) : null}
-    </div>
-  )
 }
 
 function SignedIn({
@@ -618,6 +586,10 @@ function SignedIn({
       ) : null}
       {error ? (
         <PanelAlert message={error} onRetry={() => void list()} />
+      ) : null}
+      {teamId ? (
+        // Keyed by team: another account's projects never show under this one.
+        <CloudProjects key={teamId} teamId={teamId} />
       ) : null}
     </div>
   )

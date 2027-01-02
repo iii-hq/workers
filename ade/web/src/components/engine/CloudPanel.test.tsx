@@ -83,9 +83,11 @@ beforeEach(() => {
       calls.push(key)
       const headers = (init?.headers ?? {}) as Record<string, string>
       expect(headers['x-iii-ade']).toBe('1')
-      const route = routes[key]
+      const route =
+        routes[key] ??
+        (/^GET .*\/projects$/.test(key) ? () => ({ projects: [] }) : undefined)
       if (!route) return json(404, { code: 'NOPE', message: key })
-      const out = route(init)
+      const out = await route(init)
       return out instanceof Response ? out : json(200, out)
     }),
   )
@@ -330,5 +332,119 @@ describe('CloudPanel', () => {
       [...host.querySelectorAll('[role="tab"]')].map((t) => t.textContent),
     ).toEqual(['Small2 GiB', 'Medium4 GiB', 'Large6 GiB'])
     expect(host.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  const signedIn = (team_id = 't1') => ({
+    signed_in: true,
+    teams: [
+      { id: 't1', name: 'Acme', slug: 'acme' },
+      { id: 't2', name: 'Ada', slug: 'ada', personal: true },
+    ],
+    team_id,
+  })
+
+  it('lists the projects beside the computers, with nothing that leaves the dialog', async () => {
+    routes = {
+      'GET /cloud/session': () => signedIn(),
+      'GET /cloud/teams/t1/computers': () => ({ computers: [] }),
+      'GET /cloud/teams/t1/projects': () => ({
+        projects: [
+          {
+            id: 'p1',
+            name: 'Registry',
+            environments: [
+              { id: 'e1', name: 'dev', status: 'active', current: null },
+              {
+                id: 'e2',
+                name: 'production',
+                production: true,
+                status: 'active',
+                current: { id: 'd1' },
+              },
+              { id: 'e3', name: 'old', status: 'stopped', current: null },
+            ],
+          },
+          { id: 'p2', name: 'Blank', environments: [] },
+        ],
+      }),
+    }
+    render(<CloudPanel onDone={() => undefined} />)
+    await settle()
+    const rows = [...host.querySelectorAll('[data-cloud-project]')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0]?.textContent).toContain(
+      'production: Running · dev: Nothing is live · old: Stopped',
+    )
+    expect(rows[1]?.textContent).toContain('No environments yet')
+    expect(rows.some((r) => r.querySelector('a, button'))).toBe(false)
+  })
+
+  it('shows only the chosen account’s projects, also when the last one answers late', async () => {
+    const project = (name: string) => ({
+      projects: [{ id: name, name, environments: [] }],
+    })
+    let answerLate: (r: Response) => void = () => undefined
+    routes = {
+      'GET /cloud/session': () => signedIn(),
+      'POST /cloud/team': () => signedIn('t2'),
+      'GET /cloud/teams/t1/computers': () => ({ computers: [] }),
+      'GET /cloud/teams/t2/computers': () => ({ computers: [] }),
+      'GET /cloud/teams/t1/projects': () =>
+        new Promise<Response>((resolve) => {
+          answerLate = resolve
+        }),
+      'GET /cloud/teams/t2/projects': () => project('ada-app'),
+    }
+    render(<CloudPanel onDone={() => undefined} />)
+    await settle()
+    expect(host.textContent).toContain('Loading projects')
+    click(host.querySelector('[role="combobox"]') as HTMLElement)
+    await settle()
+    const option = [
+      ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ].find((o) => o.textContent?.includes('Personal account'))
+    if (!option) throw new Error(`no option: ${document.body.innerHTML}`)
+    click(option)
+    await settle()
+    expect(calls).toContain('GET /cloud/teams/t2/projects')
+    answerLate(json(200, project('acme-app')))
+    await settle()
+    const rows = [...host.querySelectorAll('[data-cloud-project]')]
+    expect(rows.map((r) => r.getAttribute('data-cloud-project'))).toEqual([
+      'ada-app',
+    ])
+  })
+
+  it('keeps the computers when the projects fail, and reads them again', async () => {
+    let fails = true
+    routes = {
+      'GET /cloud/session': () => signedIn(),
+      'GET /cloud/teams/t1/computers': () => ({
+        computers: [
+          {
+            id: 'c1',
+            name: 'ada-dev',
+            url: 'https://ada-dev.iii.cloud',
+            engine_url: 'wss://ada-dev.iii.cloud/_iii/ws',
+            state: 'running',
+          },
+        ],
+      }),
+      'GET /cloud/teams/t1/projects': () =>
+        fails
+          ? json(503, { code: 'DOWN', message: 'Projects are not available.' })
+          : { projects: [] },
+    }
+    render(<CloudPanel onDone={() => undefined} />)
+    await settle()
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      'Projects are not available.',
+    )
+    expect(button('Open')).toBeTruthy()
+    fails = false
+    click(button('Try again'))
+    await settle()
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect(host.textContent).toContain('No projects yet.')
   })
 })
