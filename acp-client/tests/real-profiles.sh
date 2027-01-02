@@ -6,6 +6,7 @@ export III_URL=ws://127.0.0.1:9 III_ENGINE_WS_URL=ws://127.0.0.1:9 III_ENGINE_UR
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 case "$2" in
   qwen) package=@qwen-code/qwen-code version=0.31.1 ;;
+  kimi) package=@moonshot-ai/kimi-code version=2.11.0 ;;
   cline) package=cline version=3.0.77 ;;
   *) exit 2 ;;
 esac

@@ -526,7 +526,7 @@ The switch does not add rewind, fork, controls for background commands or a way 
 
 ## The models of a gateway
 
-With `gateway` set, Qwen Code, Cline, OpenCode 2, Kilo, fx, Goose and [pi without the adapter](#pi-without-the-adapter) offer the models of a gateway you run, such as [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI), beside the ones they have. They stand in the picker as `iii-gateway/<model>`.
+With `gateway` set, Qwen Code, Kimi Code, Cline, OpenCode 2, Kilo, fx, Goose and [pi without the adapter](#pi-without-the-adapter) offer the models of a gateway you run, such as [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI), beside the ones they have. They stand in the picker as `iii-gateway/<model>`.
 
 - `url` is its address, with or without `/v1`. `key_env` is the **name** of a variable in the worker's own environment that holds the key; the key itself never goes into the settings, which are plain text.
 - An agent doesn't know such a model: it would guess the window and the efforts. So the worker reads `GET /v1/models` as Codex, Grok's shell and Claude Code ask for it, joins the three lists by id, and hands the agent each model with its own window, efforts and whether it reads pictures. Models the gateway hides from Codex, such as those for pictures, and those with a window under 32,000 tokens are left out. Without these lists it adds no models, and the worker's log says why; the same when an entry's own `OPENCODE_CONFIG_CONTENT` or `KILO_CONFIG_CONTENT` is no plain JSON, or the list is longer than one variable may be (on Windows about 30,000 characters, some 90 models).
@@ -538,6 +538,7 @@ With `gateway` set, Qwen Code, Cline, OpenCode 2, Kilo, fx, Goose and [pi withou
 - An agent with a proxy of its own, from `HTTP_PROXY` in the entry's `env` or pi's `httpProxy` setting, needs `NO_PROXY=127.0.0.1` in that `env`, or it looks for the worker behind the proxy.
 - In a chat on Manual or Auto, OpenCode or Kilo shows once more that it goes by the chat's rules with the models added. If it doesn't, it starts with the rules and without the models.
 - **Qwen Code** uses the protocol on each model to select the matching route. Models with ambiguous routes stay out of the picker.
+- **Kimi Code** needs Kimi Code 2 with `KIMI_CODE_HOME` and `api_key_env` support. The older Python CLI uses another settings format. Only the Messages adapter takes a model’s output cap.
 - **Cline** (`cline --acp`) reads a separate provider registry. Its ACP prompt takes text only and has no effort selector.
 - **Full only** in the picker means the agent needs a chat on Full with `auto_allow` following the chat. The worker checks again before the prompt. These agents use a separate folder per chat under `data/acp-client/<agent>/<entry>/`. They leave personal sign-ins, MCP servers and global settings behind. Project rules can still apply. Switching gateway models restarts the process. Switching profiles starts a new session with earlier messages as text where available.
 - **Kilo** (`kilo acp` or `kilocode acp`, as in 7.11.5) reads the list alongside your own providers in `KILO_CONFIG_CONTENT`. It needs a longest answer for each model. If your inline settings already name a provider `iii-gateway`, yours keeps the name and the worker adds no models.

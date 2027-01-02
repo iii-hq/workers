@@ -27,6 +27,7 @@ mod files;
 pub(crate) mod fx;
 mod goose;
 mod kilo;
+mod kimi;
 pub(crate) mod opencode;
 pub(crate) mod pi;
 pub(crate) mod profile;

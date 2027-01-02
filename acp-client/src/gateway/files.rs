@@ -60,3 +60,8 @@ pub(super) fn remove(path: &Path) -> io::Result<()> {
         other => other,
     }
 }
+
+pub(super) fn toml(home: &Path, config: &serde_json::Value) -> Result<(), String> {
+    let text = toml::to_string(config).map_err(|e| e.to_string())?;
+    replace(home, "config.toml", text.as_bytes()).map_err(|e| e.to_string())
+}
