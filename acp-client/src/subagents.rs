@@ -920,14 +920,31 @@ impl Child {
     }
 }
 
+/// Gives the child's session the name and description the agent has for it now,
+/// except the ones a person typed (`title_manual`, `description_manual`): those
+/// stay, and so they do when it can't be read whether there are any.
 async fn patch_meta(host: &dyn Host, child: &Child) {
+    let get = json!({"session_id": child.session_id});
+    let stored = match host.call("session::get", get, WRITE_TIMEOUT_MS).await {
+        Ok(stored) => stored,
+        Err(error) => {
+            let session_id = &child.session_id;
+            tracing::warn!(%session_id, %error, "could not read a sub-agent's session; it keeps its name");
+            return;
+        }
+    };
+    let typed = |key: &str| stored["meta"]["metadata"][key] == true;
     let name = child.name();
-    let payload = json!({
+    let mut payload = json!({
         "session_id": child.session_id,
-        "title": single_line(&name, TITLE_CHARS),
-        "description": child.description.clone().unwrap_or_default(),
         "set": {"subagent_display": {"name": single_line(&name, NAME_CHARS), "icon": "agent"}},
     });
+    if !typed("title_manual") {
+        payload["title"] = json!(single_line(&name, TITLE_CHARS));
+    }
+    if !typed("description_manual") {
+        payload["description"] = json!(child.description.clone().unwrap_or_default());
+    }
     if let Err(error) = host
         .call("session::patch-meta", payload, WRITE_TIMEOUT_MS)
         .await
