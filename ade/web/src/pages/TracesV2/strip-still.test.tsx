@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TimelineStrip } from '../../../../../packages/traces-ui/src/components/timeline/TimelineStrip'
+import { PageHeldContext } from '../../../../../packages/traces-ui/src/host'
 
 type Span = React.ComponentProps<typeof TimelineStrip>['spans'][number]
 
@@ -26,14 +27,18 @@ let host: HTMLDivElement
 let frames: ReturnType<typeof vi.spyOn>
 
 const activity = { current: 0 }
+let covered = false
+const isCovered = () => covered
 const show = (spans: Span[]) =>
   act(async () =>
     root.render(
-      <TimelineStrip
-        spans={spans}
-        isPaused={false}
-        lastActivityRef={activity}
-      />,
+      <PageHeldContext value={isCovered}>
+        <TimelineStrip
+          spans={spans}
+          isPaused={false}
+          lastActivityRef={activity}
+        />
+      </PageHeldContext>,
     ),
   )
 /** How far the time axis is shifted, in pixels. */
@@ -81,6 +86,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(100)
   activity.current = 0
+  covered = false
   frames = vi.spyOn(globalThis, 'requestAnimationFrame')
   host = document.createElement('div')
   document.body.append(host)
@@ -146,6 +152,22 @@ it('moves nothing in a hidden tab', async () => {
     document.dispatchEvent(new Event('visibilitychange'))
   })
   expect(shift()).not.toBe(before)
+})
+
+it('rests behind another page, and goes on where the time is by then', async () => {
+  // Its end is held back with the rest of the feed, so it runs on here.
+  await show([span('new', 100)])
+  await framesIn(500)
+  covered = true
+  await framesIn(1_000)
+  const before = shift()
+  expect(await framesIn(12_000)).toBe(0)
+  expect(shift()).toBe(before)
+  // Seen again: within the next tick, and as smooth as ever from there.
+  covered = false
+  await framesIn(300)
+  expect(shift()).not.toBe(before)
+  expect(await framesIn(1_000)).toBeGreaterThan(40)
 })
 
 it('the live dot animates only what needs no painting', () => {

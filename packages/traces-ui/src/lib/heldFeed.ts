@@ -14,6 +14,8 @@ export interface HeldFeed {
   readonly onVisibilityChange: OnVisibilityChange
   /** `true`: the page hears of no change until it is `false` again. */
   hold(held: boolean): void
+  /** Whether it is held right now: nobody sees the page. */
+  isHeld(): boolean
 }
 
 /**
@@ -67,6 +69,7 @@ export function createHeldFeed(source: TraceSource): HeldFeed {
         stop()
       }
     },
+    isHeld: () => isHeld,
     hold(held) {
       if (isHeld === held) return
       isHeld = held

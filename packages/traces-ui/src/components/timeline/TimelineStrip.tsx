@@ -69,6 +69,7 @@ import {
   useState,
 } from 'react'
 import type { StoredSpan } from '../../api/traces'
+import { useIsOutOfSight } from '../../host'
 import type { SpanFilterControls } from '../../lib/spanFilters'
 import { storedSpansToTimelineSpans } from '../../lib/timelineSpans'
 import { formatDuration } from '../../lib/traceUtils'
@@ -796,18 +797,20 @@ function Timeline({
 
   const contentHeight = layout.lineCount * ROW_PITCH + CONTENT_PAD_Y * 2
 
+  const isOutOfSight = useIsOutOfSight()
+
   /**
    * Advance the virtual clock, position the tracks, and grow live bars.
    * Runs per animation frame; React state is only touched on long jumps
    * (re-base) — never on the steady path. Growth is WIDTH-only: the
    * hierarchy owns the left edge, the right edge rides `viewNow`.
-   * Returns whether the clock moved: parked, or in a hidden tab, there is
+   * Returns whether the clock moved: parked, or out of sight, there is
    * nothing to animate.
    */
   const applyMotion = useCallback((): boolean => {
     const m = motionRef.current
     const track = trackRef.current
-    if (!track || m.width <= 0 || document.hidden) return false
+    if (!track || m.width <= 0 || isOutOfSight()) return false
 
     const wallNow = Date.now()
     const clock = clockRef.current
@@ -859,7 +862,7 @@ function Timeline({
     // millisecond.)
     if (gap <= 0) clock.lastWall = 0
     return false
-  }, [lastActivity])
+  }, [lastActivity, isOutOfSight])
 
   // Measure the viewport (px-per-ms scale) before first paint.
   useLayoutEffect(() => {
@@ -919,9 +922,10 @@ function Timeline({
   // (identical state values bail out of re-rendering).
   useEffect(() => {
     const tick = () => {
-      // Timers go on in a hidden tab, where nobody sees the strip. Each tick
-      // would render it, and that moves the clock for the next one.
-      if (document.hidden) return
+      // Timers go on in a hidden tab and behind another page, where nobody
+      // sees the strip. Each tick would render it, and that moves the clock
+      // for the next one.
+      if (isOutOfSight()) return
       if (applyMotion()) wakeRef.current?.()
       setStructureNow(Math.round(clockRef.current.viewNow))
     }
@@ -932,7 +936,7 @@ function Timeline({
       clearInterval(interval)
       document.removeEventListener('visibilitychange', tick)
     }
-  }, [applyMotion])
+  }, [applyMotion, isOutOfSight])
 
   const registerLiveBar = useCallback(
     (id: string, left: number, el: HTMLElement | null) => {
@@ -1384,10 +1388,11 @@ export function TimelineStrip({
   // keeps advancing with the now-edge; once everything settles the strip
   // stops ticking and the view parks.
   const anyLive = useMemo(() => spans.some((s) => s.endTime == null), [spans])
+  const isOutOfSight = useIsOutOfSight()
   useEffect(() => {
     if (!anyLive) return
     const look = () => {
-      if (!document.hidden) setNow(Date.now())
+      if (!isOutOfSight()) setNow(Date.now())
     }
     const id = setInterval(look, LIVENESS_TICK_MS)
     document.addEventListener('visibilitychange', look)
@@ -1395,7 +1400,7 @@ export function TimelineStrip({
       clearInterval(id)
       document.removeEventListener('visibilitychange', look)
     }
-  }, [anyLive])
+  }, [anyLive, isOutOfSight])
 
   return (
     <div

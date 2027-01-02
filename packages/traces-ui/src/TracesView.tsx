@@ -87,6 +87,8 @@ import {
   TracesProvider,
   useOnVisibilityChange,
   useTraceSource,
+  PageHeldContext,
+  useIsOutOfSight,
   VisibilityChangeContext,
 } from './host'
 import { turnTracesFor } from './lib/followTurn'
@@ -246,7 +248,9 @@ export function TracesView({
       functionCallRenderers={functionCallRenderers}
     >
       <VisibilityChangeContext value={held.onVisibilityChange}>
-        <PageAsLastSeen {...page} visible={visible} />
+        <PageHeldContext value={held.isHeld}>
+          <PageAsLastSeen {...page} visible={visible} />
+        </PageHeldContext>
       </VisibilityChangeContext>
     </TracesProvider>
   )
@@ -664,6 +668,7 @@ function TracesPage({
   // (TimelineStrip.tsx) so an idle list renders exactly as often as its data
   // changes.
   const [listNow, setListNow] = useState(() => Date.now())
+  const isOutOfSight = useIsOutOfSight()
   const liveTraceIds = useMemo(() => {
     const ids = new Set<string>()
     for (const t of paged) {
@@ -676,9 +681,11 @@ function TracesPage({
   const anyRowLive = liveTraceIds.size > 0
   useEffect(() => {
     if (!anyRowLive) return
-    const id = setInterval(() => setListNow(Date.now()), 500)
+    const id = setInterval(() => {
+      if (!isOutOfSight()) setListNow(Date.now())
+    }, 500)
     return () => clearInterval(id)
-  }, [anyRowLive])
+  }, [anyRowLive, isOutOfSight])
 
   useEffect(() => {
     if (!isQueryLoading && filterState.page > totalPages) {
@@ -747,9 +754,11 @@ function TracesPage({
   // between stream frames (the transform measures pendings against "now").
   useEffect(() => {
     if (!hasPendingSpans || !selectedTraceId || isPaused) return
-    const timer = setInterval(() => rebuildDetail(selectedTraceId), 1000)
+    const timer = setInterval(() => {
+      if (!isOutOfSight()) rebuildDetail(selectedTraceId)
+    }, 1000)
     return () => clearInterval(timer)
-  }, [hasPendingSpans, selectedTraceId, isPaused, rebuildDetail])
+  }, [hasPendingSpans, selectedTraceId, isPaused, rebuildDetail, isOutOfSight])
 
   // One seed at a time: selecting another trace supersedes the sweep in
   // flight, which must neither clobber the new trace's spans nor surface

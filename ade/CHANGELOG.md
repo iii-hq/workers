@@ -30,7 +30,8 @@
 - **Traces asks the engine for nothing while its pane is covered.** Behind another tab of its pane,
   or in a phone's hidden column, it went on reading the list, the strip and the open trace up to
   once a second. It keeps what it shows, and catches up once it is back if anything changed. The
-  open trace is no longer read in a hidden browser tab either.
+  open trace is no longer read in a hidden browser tab either. The Activity strip rests as well: it
+  drew 60 times a second also when nothing moved, and now only while something does and is on screen.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **Update `ide` together with the ADE.** The chat's side panel asks the `ide` worker which repository
