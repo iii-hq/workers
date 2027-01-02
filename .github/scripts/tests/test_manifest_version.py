@@ -271,3 +271,109 @@ class TestSyncManifests:
         assert _lib.read_version(tmp_path / "snake/pyproject.toml") == "0.1.5"
 
         assert manifest_version.sync_manifests(catalog, tags, locks)[0] == []
+
+
+class TestPrepareManifest:
+    """`prepare`: the commit a release is built from carries the version it is published as."""
+
+    @staticmethod
+    def _repo(tmp_path: Path):
+        from types import SimpleNamespace
+
+        def write(relative: str, body: str) -> Path:
+            path = tmp_path / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+            return path
+
+        write("harness/Cargo.toml", '[package]\nname = "harness"\nversion = "1.23.3"\n')
+        write("harness/Cargo.lock", 'version = 4\n\n[[package]]\nname = "harness"\nversion = "1.23.3"\n')
+        write("eval/Cargo.toml", '[package]\nname = "eval"\nversion = "0.2.14"\n')
+        # eval depends on harness by path, so its lock pins harness as well.
+        write(
+            "eval/Cargo.lock",
+            'version = 4\n\n[[package]]\nname = "eval"\nversion = "0.2.14"\n\n'
+            '[[package]]\nname = "harness"\nversion = "1.23.3"\n',
+        )
+        write("hermes/pyproject.toml", '[project]\nname = "hermes"\nversion = "0.1.9"\n')
+        write("hermes/uv.lock", 'version = 1\n\n[[package]]\nname = "hermes"\nversion = "0.1.9"\nsource = { editable = "." }\n')
+        catalog = {
+            name: SimpleNamespace(path=tmp_path / name, manifest=manifest, publish=True)
+            for name, manifest in {"harness": "Cargo.toml", "eval": "Cargo.toml", "hermes": "pyproject.toml"}.items()
+        }
+        write("fixture/Cargo.toml", '[package]\nname = "fixture"\nversion = "0.1.0"\n')
+        catalog["fixture"] = SimpleNamespace(path=tmp_path / "fixture", manifest="Cargo.toml", publish=False)
+        tags = ["harness/v1.23.2", "harness/v1.23.3", "eval/v0.2.14", "hermes/v0.1.9"]
+        locks = [tmp_path / p for p in ("harness/Cargo.lock", "eval/Cargo.lock", "hermes/uv.lock")]
+        return catalog, tags, locks
+
+    def test_writes_the_release_version_into_the_manifest_and_every_lock(self, tmp_path):
+        import manifest_version
+
+        catalog, tags, locks = self._repo(tmp_path)
+        change = manifest_version.prepare_manifest(catalog, "harness", "1.23.4", tags, locks)
+
+        assert change == "harness 1.23.3 -> 1.23.4"
+        assert _lib.read_version(tmp_path / "harness/Cargo.toml") == "1.23.4"
+        assert 'name = "harness"\nversion = "1.23.4"' in (tmp_path / "harness/Cargo.lock").read_text()
+        eval_lock = (tmp_path / "eval/Cargo.lock").read_text()
+        assert 'name = "harness"\nversion = "1.23.4"' in eval_lock
+        # Only the prepared worker moves.
+        assert 'name = "eval"\nversion = "0.2.14"' in eval_lock
+        assert _lib.read_version(tmp_path / "eval/Cargo.toml") == "0.2.14"
+
+    def test_a_python_worker_gets_its_pep_440_spelling_in_uv_lock(self, tmp_path):
+        import manifest_version
+
+        catalog, tags, locks = self._repo(tmp_path)
+        manifest_version.prepare_manifest(catalog, "hermes", "0.2.0-rc.1", tags, locks)
+
+        assert _lib.read_version(tmp_path / "hermes/pyproject.toml") == "0.2.0-rc.1"
+        assert 'name = "hermes"\nversion = "0.2.0rc1"' in (tmp_path / "hermes/uv.lock").read_text()
+
+    def test_the_version_the_manifest_already_has_only_brings_the_locks_along(self, tmp_path):
+        import manifest_version
+
+        catalog, tags, locks = self._repo(tmp_path)
+        (tmp_path / "harness/Cargo.toml").write_text('[package]\nname = "harness"\nversion = "1.24.0"\n')
+        change = manifest_version.prepare_manifest(catalog, "harness", "1.24.0", tags, locks)
+
+        assert change == "harness 1.24.0 (manifest already at it; locks synced)"
+        assert 'name = "harness"\nversion = "1.24.0"' in (tmp_path / "eval/Cargo.lock").read_text()
+
+    @pytest.mark.parametrize(
+        ("worker", "version", "message"),
+        [
+            ("harness", "1.23.3", "already published"),
+            ("harness", "1.23.1", "behind existing 1.23.3"),
+            ("harness", "not-a-version", "must be MAJOR.MINOR.PATCH"),
+            ("harness", "1.23.4 ", "must be MAJOR.MINOR.PATCH"),
+            ("harness", " 1.23.4", "must be MAJOR.MINOR.PATCH"),
+            ("harness", "1.23.4\n", "must be MAJOR.MINOR.PATCH"),
+            ("fixture", "0.2.0", "not published"),
+            ("unlisted", "1.0.0", "not a worker in the catalog"),
+            ("hermes", "0.2.0-experimental", "no PEP 440 spelling"),
+        ],
+    )
+    def test_refuses_a_version_that_is_not_new_and_writes_nothing(self, tmp_path, worker, version, message):
+        import manifest_version
+
+        catalog, tags, locks = self._repo(tmp_path)
+        before = {path: path.read_text() for path in tmp_path.rglob("*") if path.is_file()}
+        with pytest.raises(ValueError, match=message):
+            manifest_version.prepare_manifest(catalog, worker, version, tags, locks)
+        assert {path: path.read_text() for path in tmp_path.rglob("*") if path.is_file()} == before
+
+    def test_refuses_a_version_behind_the_manifest(self, tmp_path):
+        import manifest_version
+
+        catalog, tags, locks = self._repo(tmp_path)
+        (tmp_path / "harness/Cargo.toml").write_text('[package]\nname = "harness"\nversion = "1.25.0"\n')
+        with pytest.raises(ValueError, match="behind its manifest's 1.25.0"):
+            manifest_version.prepare_manifest(catalog, "harness", "1.24.0", tags, locks)
+        assert _lib.read_version(tmp_path / "harness/Cargo.toml") == "1.25.0"
+
+    def test_the_cli_names_the_subcommand(self):
+        r = run_script("prepare", "--help")
+        assert r.returncode == 0
+        assert "exact version the release will publish" in r.stdout

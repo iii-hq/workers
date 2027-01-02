@@ -1,0 +1,101 @@
+name: Prepare Release
+run-name: Prepare Release · ${{ inputs.worker }} · ${{ inputs.version }}
+
+# A build compiles the package-manifest version into the worker's bytes (Rust
+# `CARGO_PKG_VERSION`), and Release Control chooses the version it publishes
+# after the build. Run this before releasing a worker: it writes the exact
+# version the release will publish into the worker's manifest and every lockfile
+# that records it, commits that to main, and refreshes the descriptor index, so
+# the commit to deploy (named in the run's summary) reports the version it is
+# published as. Deploy that commit with that exact version.
+
+on:
+  workflow_dispatch:
+    inputs:
+      worker:
+        description: Worker to release (descriptor index key)
+        required: true
+        type: string
+      version:
+        description: The exact version the release will publish (X.Y.Z, optionally -rc.N, -alpha, -beta or -experimental)
+        required: true
+        type: string
+
+permissions: {}
+
+# One preparation per worker at a time. GitHub keeps one pending run per group,
+# so a newer request for the same worker replaces a pending older one. A race
+# with Sync Manifest Versions or another worker's preparation is settled below:
+# each push attempt prepares again on main as it is then.
+concurrency:
+  group: prepare-release-${{ inputs.worker }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: main
+          # The prepare commit is pushed with the job token.
+          persist-credentials: true
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Install catalog reader
+        run: python -m pip install --disable-pip-version-check --quiet pyyaml
+
+      - name: Write the release version and push
+        env:
+          WORKER: ${{ inputs.worker }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          # The worker name goes into the commit subject: keep it to a catalog key's spelling.
+          if ! [[ "$WORKER" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+            echo "::error::worker must be a catalog key (lowercase letters, digits and dashes): '$WORKER'"
+            exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3; do
+            # Each attempt prepares on main as it is now, against the remote's tags,
+            # so a push that lost a race is never replayed onto a tree it was not checked on.
+            git fetch --quiet origin main
+            git reset --quiet --hard origin/main
+            # prepare refuses a version that is malformed, already published, behind the
+            # worker's published history or behind its manifest, and an unpublished worker.
+            python3 .github/scripts/manifest_version.py prepare -- "$WORKER" "$VERSION"
+            if git diff --quiet; then
+              break
+            fi
+            git commit --quiet --all --message "chore(release): prepare $WORKER v$VERSION"
+            if git push origin HEAD:main; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+          done
+          echo "SHA=$(git rev-parse HEAD)" >>"$GITHUB_ENV"
+
+      - name: Index the commit to deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKER: ${{ inputs.worker }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          # A job-token push starts no workflow, and Release Control resolves a commit
+          # through its descriptor index. Fails, saying what to do, when main moved on
+          # before the commit was indexed.
+          python3 .github/scripts/prepare_release_index.py wait "$SHA"
+          {
+            echo "### $WORKER v$VERSION prepared"
+            echo
+            echo "Deploy \`$SHA\` with the exact version \`$VERSION\`: its manifest and lockfiles carry it, so a worker that registers with its manifest version reports it."
+          } >>"$GITHUB_STEP_SUMMARY"

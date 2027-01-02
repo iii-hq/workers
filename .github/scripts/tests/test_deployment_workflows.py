@@ -121,6 +121,28 @@ def test_manifest_sync_pushes_the_subject_release_control_skips_and_indexes_it()
     assert "gh workflow run deploy-descriptor-index.yml --ref main" in text
 
 
+def test_prepare_release_writes_the_version_before_the_build_and_indexes_it():
+    text = body("prepare-release.yml")
+    workflow = yaml.safe_load(text)
+    assert set(workflow[True]) == {"workflow_dispatch"}
+    assert set(workflow[True]["workflow_dispatch"]["inputs"]) == {"worker", "version"}
+    # One per worker at a time; races with other pushes are settled by preparing again on fresh main.
+    assert workflow["concurrency"] == {"group": "prepare-release-${{ inputs.worker }}", "cancel-in-progress": False}
+    assert "git reset --quiet --hard origin/main" in text
+    assert "git pull" not in text
+    for job in workflow["jobs"].values():
+        for step in job.get("steps", []):
+            assert "${{ inputs." not in step.get("run", ""), step.get("name", "unnamed")
+            uses = step.get("uses")
+            if uses:
+                assert re.search(r"@[0-9a-f]{40}$", uses), f"mutable action {uses}"
+    # `--`: a dispatched value shaped like an option is still the worker or the version.
+    assert 'manifest_version.py prepare -- "$WORKER" "$VERSION"' in text
+    assert '--message "chore(release): prepare $WORKER v$VERSION"' in text
+    # The commit named for deployment has a successful descriptor index run on exactly it.
+    assert 'prepare_release_index.py wait "$SHA"' in text
+
+
 def test_release_build_validates_rust_targets_and_oci_platforms():
     text = body("_deploy-build.yml")
     assert '(.target // .platform // "none") == $target' in text
