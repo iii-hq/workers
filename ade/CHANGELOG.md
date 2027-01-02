@@ -169,6 +169,8 @@
   and in GitLab, and no longer folded away.
 - **An issue of Jira can be changed from the page,** where its worker lets you: moved, with what Jira
   asks for on the way, given to one person or nobody, and its title, text and comments written anew.
+- **The pull requests and issues pages say what was changed from them.** One quiet line names the last
+  change, and a click shows all of them, where a worker writes them down.
 - **A default merge method** in Settings, under "Repositories": merge, squash, rebase, or the one you
   selected last on this device. A project can have its own, in its dialog; the row names the projects
   that differ. A method the repository doesn't allow is never offered.

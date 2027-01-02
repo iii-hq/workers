@@ -40,6 +40,7 @@ import {
   sourceName,
   unsupportedLines,
 } from './words'
+import { YouChanged } from './YouChanged'
 
 const openRow = (row: ItemRow): OpenItem => ({
   worker: row.worker,
@@ -206,6 +207,12 @@ export function ItemsList({
           }}
         />
         <ProblemStrip lines={lines} />
+        <YouChanged
+          kind={kind}
+          visible={visible}
+          now={now}
+          onSelect={onSelect}
+        />
         {left.map((line) => (
           <p key={line} role="status" className="px-3 text-xs text-ink-faint">
             {line}
