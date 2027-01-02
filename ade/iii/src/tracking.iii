@@ -75,7 +75,7 @@ fn seen_by(v: Viewer): Tracking[] throws AgentError {
 }
 
 /// List saved Context sidebar tracking snapshots visible to a conversation, including its project tracking. Use ids to edit or remove existing items.
-export fn context_list as "context::list"(session_id: String): { items: Tracking[] } throws AgentError misread (why) => refused(why) = { items: seen_by(viewer(session_id)) }
+export fn context_list as "context::list"(session_id: String): { items: Tracking[] } = { items: seen_by(viewer(session_id)) }
 /// Create or replace a user-requested Context sidebar snapshot (title, summary, progress, checklist, source). Default conversation scope; project requires explicit user request. Omit id to create; same id edits or moves scope. No background monitoring. Harness stamps session_id.
 export fn context_save as "context::save"(
   session_id: String,
@@ -83,6 +83,7 @@ export fn context_save as "context::save"(
   id: String?,
   scope: TrackScope = Conversation,
   snapshot: Snapshot,
+  ..
 ): Tracking throws AgentError misread (why) => refused(why) {
   return save_for(viewer(session_id), id, scope, snapshot)
 }
@@ -100,7 +101,7 @@ fn save_for(v: Viewer, id: String?, scope: TrackScope, s: Snapshot): Tracking th
   return item
 }
 /// Remove a saved Context sidebar tracking item by id when the user asks. Limited to items visible in this conversation or its project. Harness stamps session_id.
-export fn context_remove as "context::remove"(session_id: String, id: String): { removed: Bool } throws AgentError misread (why) => refused(why) {
+export fn context_remove as "context::remove"(session_id: String, id: String): { removed: Bool } {
   const v = viewer(session_id)
   using t = store_turn() then t.give()
   let all = tracked()
