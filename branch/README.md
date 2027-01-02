@@ -34,7 +34,8 @@ It does not copy files back. It makes the calls of the branch once more.
 The live system can still move between the two. Then the branch is merged and its `trouble` says which call gave something else.
 
 `NOT_ALL_RAN` refuses a merge when something that a call needed did not run in the branch, because then nobody has seen what it does. A branch can not merge itself.
-`branch::merge` does not ask a person: whoever gives an agent functions leaves this one out, or puts it behind an approval.
+`branch::merge` does not ask a person. With `approval-gate`, allow an agent `branch::open`, `branch::run`, `branch::show` and `branch::list` and nothing else of it:
+then a merge waits for a person, who looks at `branch::show` first. `lang/bench/os/branch/agent.mjs` of iii-hq/iii does so with the harness.
 
 ## Settings
 
@@ -43,6 +44,7 @@ The live system can still move between the two. Then the branch is merged and it
 | `hold` | Functions that reach the outside world, as `{ function: "mail::send", answer: null }`, or `mail::*` for all of a worker. In a branch they are written down and get `answer`. |
 | `empty` | Workers whose copies start with nothing. `["queue"]`, because what it keeps is work on its way. |
 | `never` | Workers that are never copied. |
+| `closed` | Functions that `branch::run` does not call, such as `secrets::*`: what only reads runs live, so without this a branch would be a way around the rules for an agent. Workers inside a branch still call them. |
 
 ## What it needs, and what it can not do
 

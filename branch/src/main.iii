@@ -9,6 +9,8 @@ config "Branches" {
   empty: String[] = ["queue"],
   /// Workers that are never copied.
   never: String[] = ["branch", "compose", "configuration"],
+  /// Functions that `branch::run` does not call, by name or as `secrets::*`. What only reads runs live, and who may use a branch may not therefore read these. Workers in a branch still call them.
+  closed: String[] = ["approval::*", "compose::*", "configuration::*", "provider::*", "router::*", "secrets::*", "state::*", "stream::*"],
 }
 type Hold = { function: String, answer: Json? }
 
@@ -32,6 +34,7 @@ enum BranchError {
   BadName "INVALID_NAME" { name: String } says "`${name}` is no name for a branch: take up to 40 small letters, digits and `-`, and begin with a letter"
   NameTaken "BRANCH_EXISTS" { branch: String } says "there is a branch ${branch} already"
   NoCopy "NO_COPY" { worker: String, why: String } says "${worker} can not be copied: ${why}"
+  Closed "NOT_FROM_OUTSIDE" { function: String } says "${function} is not for who works in a branch: the setting `closed` names it"
   Unfinished "CALL_NOT_FINISHED" { n: Int, function: String } says "nobody knows how call ${n} ended, ${function}: throw this branch away and begin again"
   Incomplete "NOT_ALL_RAN" { function: String, why: String } says "something in this branch called ${function}, which did not run there: ${why}. So nobody has seen what the calls of this branch do, and it can not be merged"
   GoesOut "MOVED" { was: String, now: String } says "the calls would send out ${now} now, and in the branch it was ${was}. Nothing was merged"
@@ -111,6 +114,7 @@ fn start_branch(name: String, note: String): Branch throws BranchError {
 export fn run(branch: String, function: String, payload: Json): Outcome throws BranchError {
   const b = still(branch)?
   if b.status != Open { throw Busy { branch, status: word(b.status) } }
+  if config.closed.any(c => covers(c, function.split("/").last().or(""))) { throw Closed { function } }
   const n = next_number(branch)
   // It is written down first, so a merge knows when one is missing.
   const c = Call { n, function, payload, outcome: None }
@@ -119,6 +123,7 @@ export fn run(branch: String, function: String, payload: Json): Outcome throws B
   keep(calls_scope(branch), numbered(n), { ..c, outcome: Some(outcome) })
   return outcome
 }
+fn covers(name: String, function: String): Bool = name == function || name.ends_with("*") && function.starts_with(name.slice(0, name.len() - 1))
 fn made_in(branch: String, function: String, payload: Json): Outcome = call(function, payload) with { baggage: { "iii.branch": branch }, timeout: 120000 } ?> { Ok(answer) => gave(answer), Err(e) => failed(e.code, e.message) }
 fn made_live(function: String, payload: Json): Outcome = call(function, payload) with { timeout: 120000 } ?> { Ok(answer) => gave(answer), Err(e) => failed(e.code, e.message) }
 fn gave(answer: Json): Outcome = { answer: Some(answer), error: None }
@@ -188,7 +193,7 @@ export fn enter(branch: String, function_id: String?, data: Json?, refused: Stri
     no_way(branch, f, why)
     return { workers: b.workers, held: None }
   }, None => {} }
-  config.hold.find(h => h.function == f || h.function.ends_with("*") && f.starts_with(h.function.slice(0, h.function.len() - 1))) ?> { Some(h) => {
+  config.hold.find(h => covers(h.function, f)) ?> { Some(h) => {
     keep(held_scope(branch), in_order(), Held { function: f, payload: data.or(null) })
     return { workers: b.workers, held: Some({ answer: h.answer }) }
   }, None => {} }
@@ -354,4 +359,8 @@ fn tidied(b: Branch): Bool {
 test "a number keeps its place in the order of texts" {
   expect numbered(7) == "000007"
   expect numbered(12) > numbered(9)
+}
+test "a name covers a function" {
+  expect covers("secrets::*", "secrets::get") && covers("a::b", "a::b")
+  expect !covers("a::b", "a::bc") && !covers("secrets::*", "secret::get")
 }
