@@ -111,6 +111,7 @@ fn take(t: Talk): Talk throws Lost {
   return now_as(t, n => Some({ ..n, prompt, inbox: n.inbox.filter(a => a.written_at == None), answered: false, settled: false, result: None, asked: None, runner: n.runner.map(r => { ..r, entry_id: marked.inbox.first().map(a => a.entry_id), message: marked.inbox.first().map(a => a.message), person: marked.inbox.first().then(a => a.by_person).or(false) }) }))
 }
 fn think(t: Talk): Talk throws Lost {
+  if t.step >= at_most_turns(t) { return out_of_steps(t)? }
   const ready = with_setting(source_told(told(t)?)?)?
   const reply = vetoed(ready) ?> {
     Some(why) => Reply { calls: [], text: "", failure: Some(why) }
@@ -209,7 +210,7 @@ fn fresh(t: Talk, options: Options, inbox: Arrival[]): Talk = {
   ..t,
   turn_id: new_turn_id(), status: Running, step: 0, tries: 0, turn_count: t.turn_count + 1, options, calls: [],
   inbox: inbox.map(a => { ..a, after_stop: false }), replied: false, answered: false, stopped: false, failure: None, account: None, runner: t.runner.map(r => runner_again(r)), side: t.side.map(s => { ..s, sums: None }), owed: false, started: false, result: None, observed: false, parked: false, quiet: false,
-  resumes: 0, resumes_in_all: 0, cut: false, partial: false, wakes_at: None, failing: [], asked: None, sent_back: 0,
+  resumes: 0, resumes_in_all: 0, cut: false, partial: false, wakes_at: None, failing: [], asked: None, sent_back: 0, ended_by: None,
   setting: None, compacting: None, compaction_stopped: false, settled: false, no_inline: false,
 }
 fn new_turn_id(): String = "t_${uuid().replace("-", "")}"

@@ -53,9 +53,9 @@ fn ledger_of(rows: Row[]): Ledger {
 }
 fn said_at(r: Row): Int = either(r.message.then(m => m.int_at("timestamp")), r.custom.then(c => c.int_at("data.timestamp"))).or(0)
 
-type Read = { own: Ledger, copied: Ledger?, context: Snapshot?, is_over: Bool }
+type SessionRead = { own: Ledger, copied: Ledger?, context: Snapshot?, is_over: Bool }
 /// None when the conversation is gone.
-fn read_usage(session_id: String): Read? {
+fn read_usage(session_id: String): SessionRead? {
   const meta = ask("session::get", { session_id }).get("meta").filter(m => m != null)?
   const t = load(session_id)
   const rows = pages_of({ session_id, limit: 500, include_custom: true, content: "usage", custom_types: [REPLACED] })
@@ -72,17 +72,16 @@ export type TraceUsage = { session_id: String?, parent_session_id: String?, dept
 export type Metrics = { root_session_id: String, complete: Bool, totals: Usage, by_session: Usage[], traces: TraceUsage? }
 /// Aggregate durable model usage, function outcomes and traces over a session and its sub-agents. `complete: false` says that some of them still work.
 export fn metrics(
-  /// Any session in the tree: the answer is for the whole tree, unless `subtree` is set. One of both names.
-  root_session_id: String?, session_id: String?,
+  /// Any session in the tree: the answer is for the whole tree, unless `subtree` is set.
+  root_session_id: String also "session_id",
   /// Leave out how full each context is.
   omit_context: Bool = false,
   /// Only this session and those below it.
   subtree: Bool = false,
   /// Leave out the traces, which take the longest.
   omit_traces: Bool = false,
-): Metrics throws SendError {
-  const asked = either(root_session_id, session_id).filter(_ => root_session_id == None || session_id == None) ?> { Some(id) => id, None => throw InvalidRequest { why: "one of `root_session_id` and `session_id` says which session" } }
-  const root = if subtree { asked } else { topmost(asked) }
+): Metrics {
+  const root = if subtree { root_session_id } else { topmost(root_session_id) }
   const tree = session_tree(root)
   const nodes = tree.sessions.map(n => if n.depth == 0 { { ..n, parent_session_id: metadata_of(root).text_at("parent_session_id") } } else { n })
   const read = nodes.at_once(n => read_usage(n.session_id))

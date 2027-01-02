@@ -1,0 +1,139 @@
+// What a conversation gathered, for the drawer beside it: its sub-agents and side chats, and the pull requests, pages, pictures and files that
+// it or its sub-agents came by, the newest first.
+
+export type SubagentItem = { session_id: String, title: String, status: String, display: String?, started_at_ms: Int, ended_at_ms: Int?, descendants: Int }
+export type SideChatItem = { session_id: String, title: String, message_count: Int, created_at_ms: Int, updated_at_ms: Int, from_entry_id: String?, status: String, running: Bool }
+export type PullRequestItem = { repo: String, number: Int, url: String, title: String?, state: String?, checks: String?, entry_id: String, source: String }
+export type LinkItem = { url: String, host: String, title: String?, entry_id: String, count: Int, source: String, session_id: String? }
+export type AttachmentItem = { attachment_id: String?, name: String, mime: String, size: Int?, direction: String, entry_id: String, path: String? }
+export type ImageItem = { attachment_id: String?, mime: String, direction: String, entry_id: String, block_index: Int }
+export type Truncated = { links: Bool?, attachments: Bool?, images: Bool?, files: Int? }
+export type ContextItems = {
+  session_id: String, message_count: Int, generated_at_ms: Int, subagents: SubagentItem[], side_chats: SideChatItem[], pull_requests: PullRequestItem[], links: LinkItem[], attachments: AttachmentItem[], images: ImageItem[], files: FileItem[], truncated: Truncated,
+}
+const MOST_LINKS = 200
+const MOST_ATTACHMENTS = 100
+const MOST_IMAGES = 200
+/// Of how many sub-agents the messages are read: those that worked last.
+const MOST_READ = 32
+
+/// What a conversation gathered: sub-agents, side chats, pull requests, links, attachments, images and files, newest first.
+export fn context_items as "context-items"(session_id: String): ContextItems throws SendError metadata { internal: true } {
+  const c = ask("session::get", { session_id }).get("meta").then(m => m.read<Conversation>()) ?> { Some(c) => c, None => throw InvalidRequest { why: "session ${session_id} does not exist" } }
+  const below = all_below(c.session_id)
+  const found = scan_of(c)
+  const theirs = below.sorted_by(b => 0 - b.c.updated_at).take(MOST_READ).map(b => Read { by: b, found: scan_of(b.c) })
+  const root = c.metadata.then(m => m.text_at("fs_scope.root"))
+  const newest_ = found.reverse()
+  const links = links_of(newest_, theirs)
+  const attached = newest_.flat_map(f => f.files.filter(a => a.path == None || in_root(root, a.path.or("")) == None).reverse().map(a => AttachmentItem { attachment_id: a.attachment_id, name: a.name, mime: a.mime, size: a.size, direction: way(a.sent), entry_id: f.entry_id, path: a.path }))
+  const images = newest_.flat_map(f => f.images.map(i => ImageItem { attachment_id: i.attachment_id, mime: i.mime, direction: way(i.sent), entry_id: f.entry_id, block_index: i.block_index }))
+  const files = files_of(session_id, root, found, theirs)
+  return {
+    session_id, message_count: c.message_count, generated_at_ms: now(), side_chats: side_chats_of(session_id), pull_requests: pulls_of(newest_, c.metadata),
+    subagents: below.filter(b => b.above == session_id).sorted_by(b => 0 - b.c.created_at).map(b => subagent(b.c, below)),
+    links: links.take(MOST_LINKS), attachments: attached.take(MOST_ATTACHMENTS), images: images.take(MOST_IMAGES), files: files.kept,
+    truncated: { links: too_many(links.len(), MOST_LINKS), attachments: too_many(attached.len(), MOST_ATTACHMENTS), images: too_many(images.len(), MOST_IMAGES), files: files.left },
+  }
+}
+fn way(sent: Bool): String = if sent { "sent" } else { "received" }
+fn too_many(n: Int, most: Int): Bool? = if n > most { Some(true) } else { None }
+
+// ── who works for it, and beside it
+
+/// A conversation below this one. `entry_id` is where this one started it, or the one that it works under.
+type Below = { c: Conversation, above: String, entry_id: String? }
+fn all_below(session_id: String): Below[] {
+  let all: Below[] = []
+  let next: Below[] = [{ c: { session_id }, above: "" }]
+  while !next.is_empty() {
+    const children = next.flat_map(up => conversations(Some({ parent_session_id: up.c.session_id })).map(c => Below { c, above: up.c.session_id, entry_id: if up.above == "" { started_at(c) } else { up.entry_id } }))
+    next = children.filter(b => b.c.session_id != session_id && !all.any(a => a.c.session_id == b.c.session_id))
+    all = all.concat(next)
+  }
+  return all
+}
+fn started_at(c: Conversation): String? = meta_of(c, "parent_turn_id").then(turn => meta_of(c, "function_call_id").map(id => result_id(turn, id)))
+fn how_it_is(c: Conversation): String = c.status ?> { Some("working") => "running", Some("error") => "failed", _ => "done" }
+/// What it was started as, until somebody gave it a title.
+fn name_shown(c: Conversation): String {
+  const display = meta_of(c, "subagent_display.name")
+  const renamed = meta_of(c, "title_by") == Some("agent") || c.metadata.then(m => m.bool_at("title_manual")) == Some(true)
+  return if c.title.trim() != "" && (renamed || display == None) { c.title } else { display.or("") }
+}
+fn subagent(c: Conversation, all: Below[]): SubagentItem {
+  const status = how_it_is(c)
+  return { session_id: c.session_id, title: if c.title.trim() == "" { name_shown(c) } else { c.title }, status, display: meta_of(c, "subagent_display.name"), started_at_ms: c.created_at, ended_at_ms: if status == "running" { None } else { Some(c.updated_at) }, descendants: under(c.session_id, all) }
+}
+fn under(id: String, all: Below[]): Int throws Never = all.filter(b => b.above == id).map(b => 1 + under(b.c.session_id, all)).sum()
+fn side_chats_of(session_id: String): SideChatItem[] = conversations(Some({ side_chat_of: session_id }), side_chats: true).sorted_by(c => 0 - c.updated_at).map(c => {
+  const fork = c.metadata.then(m => m.get("side_chat_fork_point")).or({})
+  const status = how_it_is(c)
+  return SideChatItem { session_id: c.session_id, title: c.title, message_count: max(c.message_count - fork.int_at("message_count").or(0), 0), created_at_ms: c.created_at, updated_at_ms: c.updated_at, from_entry_id: fork.text_at("entry_id"), status, running: status == "running" }
+})
+
+// ── pages
+
+/// A page is there once: where it was named last, with the title that it has anywhere. What a sub-agent only named is its own.
+type Read = { by: Below, found: Found[] }
+type LinkSeen = { l: FoundLink, f: Found, session_id: String? }
+fn links_of(newest_: Found[], theirs: Read[]): LinkItem[] {
+  let all: Map<String, { item: LinkItem, at: Int, n: Int }> = map()
+  const own = newest_.flat_map(f => f.links.map(l => LinkSeen { l, f }))
+  const read = theirs.flat_map(t => t.found.reverse().flat_map(f => f.links.filter(l => l.fetched).map(l => LinkSeen { l, f, session_id: Some(t.by.c.session_id) })))
+  for x in own.concat(read) {
+    const old = all.get(x.l.url)
+    const first = old.or({ item: { url: x.l.url, host: host_of(x.l.url).or(""), entry_id: x.f.entry_id, count: 0, source: "text", session_id: x.session_id }, at: x.f.at, n: all.len() })
+    all.set(x.l.url, { ..first, item: { ..first.item, count: first.item.count + 1, title: either(first.item.title, x.l.title), source: if x.l.fetched { "fetched" } else { first.item.source } } })
+  }
+  return all.values().sorted_by(x => x.n).sorted_by(x => 0 - x.at).map(x => x.item)
+}
+
+// ── pull requests
+
+type PullState = { title: String?, state: String?, checks: String?, at: Int }
+resource Pulls = memory<PullState>() aside
+const PULL_FRESH = 120000
+
+fn pulls_of(newest_: Found[], metadata: Json?): PullRequestItem[] {
+  const dismissed = metadata.or({}).items_at("context_dismissed_prs").map(d => d.string()).compact().map(d => d.lower())
+  let all: Map<String, { item: PullRequestItem, n: Int }> = map()
+  for f in newest_ {
+    for p in f.pulls {
+      const key = "${p.repo}#${p.number}"
+      if dismissed.contains(key) { continue }
+      const old = all.get(key).or({ n: all.len(), item: { repo: p.repo, number: p.number, url: "https://github.com/${p.repo}/pull/${p.number}", entry_id: f.entry_id, source: "mentioned" } })
+      all.set(key, if p.created { { ..old, item: { ..old.item, source: "created" } } } else { old })
+    }
+  }
+  return all.values().sorted_by(x => x.n).map(x => x.item).at_once(p => {
+    const s = state_of(p.url)
+    return { ..p, title: s.then(s => s.title), state: s.then(s => s.state), checks: s.then(s => s.checks) }
+  })
+}
+/// As the worker for GitHub reads it. Without that worker a pull request is only an address.
+fn state_of(url: String): PullState? {
+  const known = Pulls.get(url).filter(s => now() - s.at < PULL_FRESH)
+  if known != None { return known }
+  const args = ["pr", "view", url, "--json", "number,title,state,isDraft,statusCheckRollup"]
+  const answer = call("github::exec", { args, timeout_ms: 20000 }) with { timeout: 3000 } ?> { Ok(a) => a, Err(_) => { return None } }
+  const read = answer.text_at("stdout").then(t => t.json()).or({})
+  const state = read.text_at("state").map(s => if s == "OPEN" && read.bool_at("isDraft") == Some(true) { "draft" } else { s.lower() })
+  const s = PullState { title: read.text_at("title"), state, checks: checks_of(read.items_at("statusCheckRollup")), at: now() }
+  for old in Pulls.keys().filter(k => Pulls.get(k).map(s => now() - s.at >= PULL_FRESH).or(false)) { Pulls.delete(old) }
+  Pulls.set(url, s)
+  return Some(s)
+}
+/// The worst of them.
+fn checks_of(all: Json[]): String? {
+  if all.is_empty() { return None }
+  const words = all.map(c => if c.text_at("status").or("COMPLETED") != "COMPLETED" { "PENDING" } else { either(c.text_at("conclusion"), c.text_at("state")).or("PENDING") })
+  const good = ["SUCCESS", "NEUTRAL", "SKIPPED"]
+  return Some(if words.any(w => !good.contains(w) && !["PENDING", "EXPECTED", ""].contains(w)) { "failing" } else if words.all(w => good.contains(w)) { "passing" } else { "pending" })
+}
+test "the worst check counts" {
+  const pass: Json = { status: "COMPLETED", conclusion: "SUCCESS" }
+  expect checks_of([]) == None && checks_of([pass, { status: "COMPLETED", conclusion: "SKIPPED" }]) == Some("passing")
+  expect checks_of([pass, { status: "IN_PROGRESS", conclusion: "" }]) == Some("pending") && checks_of([pass, { state: "PENDING" }]) == Some("pending")
+  expect checks_of([pass, { state: "PENDING" }, { state: "ERROR" }]) == Some("failing") && checks_of([pass, { status: "COMPLETED", conclusion: "FAILURE" }]) == Some("failing")
+}

@@ -27,6 +27,11 @@ fn topmost(session_id: String): String {
   }
 }
 
+/// Stop observing for a session and all below it, without deleting them.
+export fn teardown(root_session_id: String, ..): { removed: Int } metadata { internal: true } = {
+  removed: nodes_below(root_session_id).map(n => load(n.session_id).map(t => t.watches.map(w => drop_watch(n.session_id, w.id)).compact().len()).or(0)).sum(),
+}
+
 // ── deleting
 
 export enum DeletionStatus { Deleting "deleting", Deleted "completed", NotDeleted "failed" }
@@ -119,7 +124,7 @@ fn clear_kept(session_id: String) {
   load(session_id) ?> { Some(t) => { for w in t.watches { release(w.id) } }, None => {} }
   for q in ids_of(session_id) { ask_withdraw(q, session_id, None, None) ?> { Ok(_) => {}, Err(_) => {} } }
   for q in ids_of(session_id) { put(ASKS, "${session_id}/${q}", null) }
-  for scope in [ASKS, GRANTS, SETTLED, RAN, ALOUD, TALKS] { put(scope, session_id, null) }
+  for scope in [ASKS, GRANTS, SETTLED, RAN, ALOUD, BUDGETS, TALKS] { put(scope, session_id, null) }
 }
 /// Whoever deletes a conversation: what the harness has of it goes, and its side chats too.
 session::on-deleted ~> (gone: Gone) => {

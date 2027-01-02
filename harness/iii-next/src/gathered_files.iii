@@ -1,0 +1,142 @@
+// The files that a conversation and its sub-agents read and changed: by their calls, and by what the shell saw change while they worked.
+
+export type FileBy = { session_id: String, name: String? }
+export type FileItem = {
+  path: String, rel_path: String?, actions: String[], by: FileBy[], own: Bool, entry_id: String, last_at_ms: Int, read_at_ms: Int?, count: Int, added: Int?, removed: Int?, from: String?,
+}
+const MOST_FILES = 200
+/// How long the whole answer waits for what others know of the changes.
+const PATIENCE = 3000
+
+/// What one call did to one file, or what the shell saw. `by`: the sub-agent that did it.
+type Step = { touch: Touch, at: Int, entry_id: String, by: FileBy? }
+type FileRow = { item: FileItem, changes: String[], n: Int }
+fn files_of(session_id: String, root: String?, found: Found[], theirs: Read[]): { kept: FileItem[], left: Int? } {
+  const own = steps_of(found, None, None)
+  const read = theirs.flat_map(t => steps_of(t.found, Some({ session_id: t.by.c.session_id, name: Some(name_shown(t.by.c)).filter(n => n != "") }), t.by.entry_id))
+  let rows: Map<String, FileRow> = map()
+  for s in own.concat(read).sorted_by(s => s.at) {
+    const path = whole_path(root, s.touch.path)
+    const old = rows.get(path).or(new_row(root, path, s, rows.len()))
+    const item = with_step(old.item, s)
+    rows.set(path, {
+      item: { ..item, count: item.count + 1, entry_id: s.entry_id, last_at_ms: s.at, read_at_ms: if s.touch.action == "read" { Some(s.at) } else { item.read_at_ms }, from: either(s.touch.from.map(f => whole_path(root, f)), item.from) },
+      changes: old.changes.concat([s.touch.change_id].compact()), n: old.n
+    })
+  }
+  // The log adds what was done to a file that a call named, and a row for each that only a command changed.
+  for s in seen_by_shell(session_id) {
+    const path = whole_path(root, s.touch.path)
+    rows.set(path, rows.get(path) ?> { Some(r) => { ..r, item: with_step(r.item, s) }, None => { item: { ..with_step(new_row(root, path, s, 0).item, s), count: 1 }, changes: [], n: rows.len() } })
+  }
+  const all = rows.values().sorted_by(r => r.n).sorted_by(r => 0 - r.item.last_at_ms)
+  const kept = all.take(MOST_FILES)
+  read_changes(kept.flat_map(r => r.changes))
+  return { kept: kept.map(r => with_lines(r)), left: if all.len() > MOST_FILES { Some(all.len() - MOST_FILES) } else { None } }
+}
+fn steps_of(found: Found[], by: FileBy?, entry_id: String?): Step[] = found.flat_map(f => f.touches.map(touch => Step { touch, at: f.at, entry_id: entry_id.or(f.entry_id), by }))
+fn new_row(root: String?, path: String, s: Step, n: Int): FileRow = { item: { path, rel_path: in_root(root, path), actions: [], by: [], own: false, entry_id: s.entry_id, last_at_ms: s.at, count: 0 }, changes: [], n }
+fn with_step(f: FileItem, s: Step): FileItem = {
+  ..f, actions: if f.actions.contains(s.touch.action) { f.actions } else { f.actions.concat([s.touch.action]) }, own: f.own || s.by == None,
+  by: s.by ?> { Some(b) if !f.by.any(x => x.session_id == b.session_id) => f.by.concat([b]), _ => f.by }
+}
+/// What commands changed, by turn.
+fn seen_by_shell(session_id: String): Step[] {
+  const log = call("shell::turns::list", { session_id }) with { timeout: PATIENCE } ?> { Ok(l) => l, Err(_) => { return [] } }
+  return log.items_at("turns").flat_map(t => t.items_at("files").map(f => {
+    const kind = f.text_at("kind").or("")
+    const action = if ["created", "deleted"].contains(kind) { kind } else if kind == "renamed" { "moved" } else { "edited" }
+    const by = f.text_at("agent.session_id").filter(id => id != session_id).map(id => FileBy { session_id: id, name: f.text_at("agent.name") })
+    return f.text_at("path").map(path => Step { touch: { path, action, from: f.text_at("from") }, at: either(t.int_at("ended_at"), t.int_at("started_at")).or(0), entry_id: reply_id(t.text_at("turn_id").or(""), 0), by })
+  }).compact())
+}
+
+// ── paths
+
+fn plain_path(path: String): String {
+  let parts: String[] = []
+  for p in path.split("/") {
+    if p == "" || p == "." { continue }
+    if p == ".." && parts.last().map(l => l != "..").or(path.starts_with("/")) { parts.pop() } else { parts.push(p) }
+  }
+  return if path.starts_with("/") { "/${parts.join("/")}" } else if parts.is_empty() && path != "" { "." } else { parts.join("/") }
+}
+fn whole_path(root: String?, path: String): String = plain_path(if path.starts_with("/") { path } else { root.map(r => "${r}/${path}").or(path) })
+/// The path as the folder of the conversation sees it. None outside of that folder.
+fn in_root(root: String?, path: String): String? {
+  const at = plain_path(root.filter(r => r.starts_with("/"))?)
+  const p = plain_path(path)
+  const start = if at == "/" { "/" } else { "${at}/" }
+  return if p.starts_with(start) && p != at { Some(p.slice(start.len(), p.len())) } else { None }
+}
+
+// ── lines
+
+/// What a change added and took away, and None for one that the ide does not hold any more.
+type Lines = { added: Int, removed: Int }
+resource Diffs = memory<Lines ?> () aside
+const MOST_DIFFS = 5000
+const DIFF_CELLS = 4000000
+
+/// Reads what is not known yet, 50 at a time. What does not come in time is there for the next call.
+fn read_changes(ids: String[]) {
+  const until = uptime() + PATIENCE
+  let left = ids.unique().filter(id => Diffs.get(id) == None)
+  while !left.is_empty() && uptime() < until {
+    left.take(50).at_once(id => read_change(id))
+    left = left.skip(50)
+  }
+  for id in Diffs.keys().take(max(Diffs.keys().len() - MOST_DIFFS, 0)) { Diffs.delete(id) }
+}
+fn read_change(id: String) {
+  call("coder::change-diff", { change_id: id }) with { timeout: PATIENCE } ?> {
+    Ok(d) => { Diffs.set(id, d.text_at("old_contents").then(old => d.text_at("new_contents").map(new => lines_changed(old, new)))) }
+    Err(e) => { if !["function_not_found", "TIMEOUT"].contains(e.code) { Diffs.set(id, None) } }
+  }
+}
+fn with_lines(r: FileRow): FileItem {
+  const all = r.changes.map(id => Diffs.get(id).then(d => d)).compact()
+  return if r.changes.is_empty() || all.len() < r.changes.len() { r.item } else { { ..r.item, added: Some(all.map(d => d.added).sum()), removed: Some(all.map(d => d.removed).sum()) } }
+}
+/// Lines that are not in the longest row that both have. What begins and ends alike is set aside first.
+fn lines_changed(old: String, new: String): Lines {
+  const a = old.lines()
+  const b = new.lines()
+  const head = alike(a, b)
+  const tail = alike(a.skip(head).reverse(), b.skip(head).reverse())
+  const x = a.skip(head).take(a.len() - head - tail)
+  const y = b.skip(head).take(b.len() - head - tail)
+  const common = if x.len() * y.len() > DIFF_CELLS { 0 } else { longest_row(x, y) }
+  return { added: y.len() - common, removed: x.len() - common }
+}
+fn alike(a: String[], b: String[]): Int {
+  let n = 0
+  while n < min(a.len(), b.len()) && a[n] == b[n] { n += 1 }
+  return n
+}
+fn longest_row(a: String[], b: String[]): Int {
+  let best = b.map(_ => 0)
+  for line in a {
+    let corner = 0
+    let left = 0
+    for i in 0..b.len() {
+      const above = best[i]
+      left = if b[i] == line { corner + 1 } else { max(above, left) }
+      best[i] = left
+      corner = above
+    }
+  }
+  return best.last().or(0)
+}
+
+test "lines that changed" {
+  const all = [["a\nb\nc\n", "a\nb\nc\n"], ["a\nb\nc\n", "a\nB\nc\nd\n"], ["", "x\ny\n"], ["x\ny\n", ""], ["1\n2\n3\n4\n", "2\n3\n4\n1\n"]]
+  expect all.map(x => lines_changed(x[0], x[1])).map(d => "${d.added} ${d.removed}") == ["0 0", "2 1", "2 0", "0 2", "1 1"]
+}
+test "where a file is" {
+  expect ["/a/./b//c/../d", "/../..", "../a/./b", "a/..", ""].map(p => plain_path(p)) == ["/a/b/d", "/", "../a/b", ".", ""]
+  const r = Some("/work/api")
+  expect in_root(r, "/work/api") == None && in_root(r, "/work/apix/a") == None && in_root(r, "/work/api/../x") == None && in_root(r, "../x") == None && in_root(None, "/a") == None
+  expect in_root(r, "/work/api/../api/a.ts") == Some("a.ts") && in_root(Some("/work/api/"), "/work/api/a.ts") == Some("a.ts") && in_root(Some("/"), "/etc/hosts") == Some("etc/hosts")
+  expect whole_path(r, "src/./a.ts") == "/work/api/src/a.ts" && whole_path(None, "a.ts") == "a.ts"
+}

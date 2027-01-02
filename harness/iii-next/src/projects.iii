@@ -165,7 +165,7 @@ fn unknown_project(id: String): Refusal = refused("not_found", "no project ${id}
 
 // ── which conversations belong to one
 
-type Conversation = { session_id: String, status: String?, metadata: Json?, .. }
+type Conversation = { session_id: String, title: String = "", status: String?, metadata: Json?, message_count: Int = 0, created_at: Int = 0, updated_at: Int = 0, .. }
 fn meta_of(c: Conversation, key: String): String? = c.metadata.then(m => m.text_at(key))
 fn conversations(metadata: Json?, side_chats: Bool = false): Conversation[] {
   const ask_: Json = { limit: 500, archived: "any", side_chats }
