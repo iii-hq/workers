@@ -256,6 +256,22 @@ async fn put_turn_unboxed(
     written
 }
 
+/// Hold the stored turn of `session_id` to `at_most` too.
+pub async fn limit_turn(
+    iii: &IIIClient,
+    session_id: &str,
+    at_most: crate::types::turn::AtMost,
+    timeout_ms: u64,
+) -> Result<(), HarnessError> {
+    let Some(mut turn) = get_turn_unhydrated(iii, session_id, timeout_ms).await? else {
+        return Ok(());
+    };
+    if turn.limit(Some(at_most)) {
+        put_turn(iii, &turn, timeout_ms).await?;
+    }
+    Ok(())
+}
+
 /// `state::set`, retried ONCE when it times out (see [`put_turn`]).
 async fn set_retrying_timeout(
     iii: &IIIClient,
@@ -1034,8 +1050,10 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 20] = [
+const PRIVATE_SCOPES: [&str; 21] = [
     crate::ask_store::SCOPE,
+    // A public write could make an observer miss the end it waits for.
+    crate::finished::TOLD_SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
     BINDING_OWNER_SCOPE,
@@ -1082,6 +1100,7 @@ fn is_written_whole(scope: &str) -> bool {
         || matches!(
             scope,
             crate::ask_store::SCOPE
+                | crate::finished::TOLD_SCOPE
                 | IDEM_SCOPE
                 | crate::todo::SCOPE
                 | crate::chat_key::SCOPE
@@ -1194,6 +1213,10 @@ pub struct QueuedMessage {
     /// message that came with or after a stop from one that waited before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_at: Option<i64>,
+    /// What the turn that takes it in may do without asking: a send from a
+    /// limited turn, or a notification that limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<crate::types::turn::AtMost>,
     /// What the send named for the turn this message starts, on a session
     /// another harness runs; absent on iii's rows, which run on the
     /// session's turn options.
@@ -1932,6 +1955,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                at_most: None,
                 carry_on: false,
                 carry_on_at: None,
                 queued_at: at,
@@ -1977,6 +2001,7 @@ mod tests {
             crate::ask_store::SCOPE,
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
+            crate::finished::TOLD_SCOPE,
             crate::todo::SCOPE,
             crate::limit_wait::SCOPE,
             crate::chat_key::SCOPE,

@@ -536,3 +536,23 @@ async fn observing_asks_what_a_turns_own_observe_asks() {
         }
     }
 }
+
+/// The end of another session is for an agent to observe, in its turn: that is
+/// where the right to read the session is asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_end_of_a_session_is_observed_outside_a_turn() {
+    let engine = json!({ "turn_functions": { "allow": ["*"] } });
+    let (judged, _) = on(engine, |deps| async move {
+        let end = JudgeRequest {
+            session_id: "s".into(),
+            function_id: crate::finished::ON_SESSION_FINISHED_FN.into(),
+            arguments: json!({ "session_id": "s_other" }),
+            observe: true,
+            ..JudgeRequest::default()
+        };
+        judge(&deps, end).await.unwrap()
+    })
+    .await;
+    assert_eq!(judged.decision, Decision::Deny, "{judged:?}");
+    assert!(judged.reason.unwrap().contains("in a turn"));
+}

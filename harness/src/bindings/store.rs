@@ -317,6 +317,7 @@ impl BindingStore {
             let mut next = expected.clone();
             next.fires = expected.fires + 1;
             next.claimed_at = Some(now);
+            next.progress = None;
 
             match state::cas_binding(&self.iii, Some(&expected), &next, self.timeout_ms).await? {
                 None => {
@@ -349,6 +350,146 @@ impl BindingStore {
         // fire rather than spin.
         Err(HarnessError::State(format!(
             "binding {} lost {ATTEMPTS} claim attempts in a row",
+            binding.id
+        )))
+    }
+
+    /// Let `change` count in the binding's brake and store the result,
+    /// compare-and-set like [`Self::claim_fire`]: two events at once both
+    /// count. `None` when the binding is gone.
+    pub async fn update_brake<T>(
+        &self,
+        binding: &Binding,
+        change: impl Fn(&mut super::brake::Brake) -> T,
+    ) -> Result<Option<(T, Binding)>, HarnessError> {
+        self.update(binding, |next| change(next.brake.get_or_insert_default()))
+            .await
+    }
+
+    /// What `binding` collected goes out now, or why not. Nothing new does once
+    /// its last fire is taken; a batch on its way still arrives. `None` when
+    /// the binding is gone.
+    pub async fn release_collected(
+        &self,
+        binding: &Binding,
+        now: i64,
+        ending: bool,
+    ) -> Result<Option<(super::brake::Verdict, Binding)>, HarnessError> {
+        self.update(binding, |next| {
+            let spent = next.is_spent();
+            let brake = next.brake.get_or_insert_default();
+            match spent && brake.sending.is_none() {
+                true => super::brake::Verdict::Nothing,
+                false => brake.on_release(now, ending),
+            }
+        })
+        .await
+    }
+
+    /// Batch `number` of `binding` arrived at `now`: one fire, stored in one
+    /// write with that, so a batch is never told and not counted. True when
+    /// it was the last one. `None` when the binding is gone.
+    pub async fn batch_arrived(
+        &self,
+        binding: &Binding,
+        number: u64,
+        now: i64,
+        limits: super::brake::Limits,
+    ) -> Result<Option<(bool, Binding)>, HarnessError> {
+        let counted = self
+            .update(binding, |next| {
+                let brake = next.brake.get_or_insert_default();
+                let is_sent = brake.sending.as_ref().map(|batch| batch.number) == Some(number);
+                brake.sent(number, Some(now), limits);
+                // Its time ran out meanwhile: who ends it tells that.
+                if !is_sent || next.is_exhausted(now) {
+                    return false;
+                }
+                next.fires += 1;
+                next.claimed_at = Some(now);
+                next.retires_after_fire(next.fires)
+            })
+            .await?;
+        if counted.is_some() {
+            self.events
+                .emit_observers_changed(&binding.owner.session_id)
+                .await;
+        }
+        Ok(counted)
+    }
+
+    async fn update<T>(
+        &self,
+        binding: &Binding,
+        change: impl Fn(&mut Binding) -> T,
+    ) -> Result<Option<(T, Binding)>, HarnessError> {
+        const ATTEMPTS: usize = 8;
+        let mut expected = binding.clone();
+        for _ in 0..ATTEMPTS {
+            let mut next = expected.clone();
+            let answer = change(&mut next);
+            match state::cas_binding(&self.iii, Some(&expected), &next, self.timeout_ms).await? {
+                None => return Ok(Some((answer, next))),
+                Some(current) if current.is_null() => return Ok(None),
+                Some(current) => {
+                    let fresh = serde_json::from_value::<Binding>(current).map_err(|e| {
+                        HarnessError::State(format!(
+                            "binding {} is unreadable while its brake counts: {e}",
+                            binding.id
+                        ))
+                    })?;
+                    if retargeted(binding, &fresh) {
+                        return Ok(None);
+                    }
+                    expected = fresh;
+                }
+            }
+        }
+        Err(HarnessError::State(format!(
+            "the brake of binding {} lost {ATTEMPTS} writes in a row",
+            binding.id
+        )))
+    }
+
+    /// Keep how far the condition of `binding` is, for whoever reads its row.
+    /// Compare-and-set like [`Self::claim_fire`]: of two arrivals at once the
+    /// farther one stays, and one that comes after the delivery they led to
+    /// changes nothing.
+    pub async fn note_progress(
+        &self,
+        binding: &Binding,
+        progress: crate::conditions::Progress,
+    ) -> Result<(), HarnessError> {
+        const ATTEMPTS: usize = 8;
+        let mut expected = binding.clone();
+        for _ in 0..ATTEMPTS {
+            if !progresses(binding, &expected, progress) {
+                return Ok(());
+            }
+            let next = Binding {
+                progress: Some(progress),
+                ..expected.clone()
+            };
+            match state::cas_binding(&self.iii, Some(&expected), &next, self.timeout_ms).await? {
+                None => {
+                    self.events
+                        .emit_observers_changed(&binding.owner.session_id)
+                        .await;
+                    return Ok(());
+                }
+                Some(current) if current.is_null() => return Ok(()),
+                Some(current) => {
+                    expected = serde_json::from_value(current).map_err(|e| {
+                        HarnessError::State(format!(
+                            "binding {} is unreadable while its condition counts: {e}",
+                            binding.id
+                        ))
+                    })?;
+                }
+            }
+        }
+        Err(HarnessError::State(format!(
+            "the progress of binding {} lost {ATTEMPTS} writes in a row",
             binding.id
         )))
     }
@@ -501,6 +642,15 @@ fn retargeted(sent: &Binding, fresh: &Binding) -> bool {
     sent.source.as_ref().map(|s| &s.filters) != fresh.source.as_ref().map(|s| &s.filters)
 }
 
+/// Whether `progress`, of an event `sent` was asked about, is news for the
+/// record as it is now.
+fn progresses(sent: &Binding, now: &Binding, progress: crate::conditions::Progress) -> bool {
+    let known = now.progress.filter(|known| known.of == progress.of);
+    sent.fires == now.fires
+        && !retargeted(sent, now)
+        && known.is_none_or(|known| known.have < progress.have)
+}
+
 fn parse_owner_ids(value: Value, owner: &str) -> Result<Vec<String>, HarnessError> {
     serde_json::from_value(value)
         .map_err(|e| HarnessError::State(format!("binding owner index {owner} is unreadable: {e}")))
@@ -528,6 +678,10 @@ mod tests {
             dedup_key: dedup,
             fires: 0,
             claimed_at: None,
+            brake: None,
+            progress: None,
+            made_by: None,
+            at_most: None,
             created_at: 0,
         }
     }
@@ -538,6 +692,33 @@ mod tests {
         all.iter()
             .filter(|b| b.owner.session_id == session)
             .collect()
+    }
+
+    /// Prevents: a row that says "6 of 10" for good because two arrivals were
+    /// counted at once, or still "9 of 10" after the delivery.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_farthest_progress_stays_until_the_delivery() {
+        use crate::conditions::Progress;
+        let stack = crate::functions::ext_turn::tests::Stack::new().await;
+        let store = stack.deps.bindings().await;
+        let sent = binding("sub_1", "s1", None);
+        let stored = state::cas_binding(&stack.deps.iii, None, &sent, 1000).await;
+        assert_eq!(stored.unwrap(), None);
+        for have in [1, 3, 2] {
+            // Each arrival was asked about with the record as it was before all.
+            let progress = Progress { have, of: 4 };
+            store.note_progress(&sent, progress).await.unwrap();
+        }
+        let now = store.get("sub_1").await.unwrap().unwrap();
+        assert_eq!(now.progress, Some(Progress { have: 3, of: 4 }));
+        let Ok(ClaimOutcome::Claimed(claimed)) = store.claim_fire(&sent).await else {
+            panic!("the fourth is delivered");
+        };
+        assert_eq!(claimed.progress, None);
+        // The third one's answer comes only now.
+        let late = Progress { have: 3, of: 4 };
+        store.note_progress(&sent, late).await.unwrap();
+        assert_eq!(store.get("sub_1").await.unwrap(), Some(*claimed));
     }
 
     #[test]

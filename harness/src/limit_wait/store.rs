@@ -190,4 +190,6 @@ async fn written(deps: &Deps, session_id: &str, wait: Option<&Wait>) {
         provider_wait,
     };
     crate::events::emit_void(&deps.iii, ON_CHANGED_FN, json!(event)).await;
+    // A wait that is over without a turn is the chat's end.
+    crate::finished::look(deps, session_id);
 }

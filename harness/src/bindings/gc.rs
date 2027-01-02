@@ -758,6 +758,7 @@ pub async fn retire_binding(deps: &Deps, binding: &crate::bindings::Binding, why
         message,
         Some(&format!("e_stalespawn_{}", binding.id)),
         Some(&json!({ "notification": true, "binding": binding.id })),
+        crate::types::turn::Held::To(binding.limits_to()),
     )
     .await
     {
@@ -981,6 +982,10 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            brake: None,
+            progress: None,
+            made_by: None,
+            at_most: None,
             created_at: 0,
         }
     }

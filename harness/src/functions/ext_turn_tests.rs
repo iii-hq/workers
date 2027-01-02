@@ -96,6 +96,10 @@ pub(crate) struct Data {
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
+    /// Where `verdict` is unset, what the approval gate says of a function:
+    /// `allow` unless it is listed; `"down"`, it does not answer. Both unset,
+    /// there is no gate.
+    pub(crate) gate: Option<BTreeMap<String, &'static str>>,
     /// The connected workers `engine::workers::info` knows, by name: the
     /// connection's id and the functions it registered.
     pub(crate) workers: BTreeMap<String, (String, Vec<String>)>,
@@ -363,14 +367,22 @@ impl Data {
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
             })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
+            "approval::evaluate" if !self.verdict.is_null() => {
+                Ok(json!({"verdict": self.verdict, "reason": "a rule"}))
+            }
+            "approval::evaluate" => {
+                let gate = self.gate.as_ref().ok_or("function_not_found")?;
+                let function = p["function_id"].as_str().unwrap_or_default();
+                match gate.get(function).copied().unwrap_or("allow") {
+                    "down" => Err("the gate timed out".into()),
+                    verdict => Ok(json!({ "verdict": verdict })),
+                }
+            }
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
             | crate::events::ON_TURN_COMPLETED_FN
             | crate::limit_wait::ON_CHANGED_FN
             | crate::child_report::SOURCE_ID => Ok(json!({})),
-            "approval::evaluate" if !self.verdict.is_null() => {
-                Ok(json!({"verdict": self.verdict, "reason": "a rule"}))
-            }
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
@@ -2022,6 +2034,8 @@ async fn status_between_turns_keeps_the_last_record() {
     )
     .await
     .unwrap();
+    // The turn's end looks once what the session waits for.
+    crate::finished::end_tests::looked(&stack.deps).await;
     let reads = stack.calls("session::get").len();
 
     let answer = crate::functions::status::handle(
@@ -2915,6 +2929,40 @@ async fn a_direct_observer_for_a_foreign_session_starts_a_turn_in_its_worker() {
     assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
 }
 
+// Prevents: a program making an observer just after a turn that asks first, whose
+// turns then ask about nothing for as long as it lives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_observer_is_held_to_the_sessions_last_turn() {
+    use crate::types::turn::AtMost;
+    let asks = Some(AtMost::Ask);
+    for (last, elsewhere, held) in [(asks, false, asks), (None, false, None), (asks, true, None)] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        if elsewhere {
+            foreign_session(&stack);
+        }
+        let mut turn = crate::types::turn::tests::record();
+        turn.session_id = "s1".into();
+        turn.status = TurnStatus::Completed;
+        turn.options.functions = WorkerConfig::default().default_functions;
+        turn.at_most = last;
+        crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+            .await
+            .unwrap();
+        let observed = crate::functions::observe::direct_observe(
+            &stack.deps,
+            direct_observe_req(json!({
+                "session_id": "s1", "function_id": "state::on-changed", "namespace": "default",
+                "filters": { "input.scope": { "$eq": "run" } }, "label": "notes", "once": false
+            })),
+        )
+        .await
+        .unwrap();
+        let bindings = stack.deps.bindings().await;
+        let binding = bindings.get(&observed.observer_id).await.unwrap().unwrap();
+        assert_eq!(binding.at_most, held, "elsewhere: {elsewhere}");
+    }
+}
+
 // Prevents: a notification that lands mid-turn and never runs, or runs as if a person
 // typed it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2929,6 +2977,7 @@ async fn an_observer_notification_during_a_foreign_turn_runs_after_it() {
         AgentMessage::user_text("[notification] done"),
         Some("e_fire_1"),
         Some(&origin),
+        crate::types::turn::Held::default(),
     )
     .await
     .unwrap();
@@ -3038,6 +3087,7 @@ async fn try_notice(
         AgentMessage::user_text("[notification] condition failed"),
         Some(entry_id),
         Some(&json!({ "notification": true, "binding": "sub_1" })),
+        crate::types::turn::Held::default(),
     )
     .await
 }

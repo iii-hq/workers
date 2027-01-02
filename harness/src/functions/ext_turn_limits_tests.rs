@@ -695,3 +695,53 @@ fn no_agent_calls_the_limits_themselves() {
         assert!(agents_never_call(function), "{function}");
     }
 }
+
+/// Prevents: a rule's turn getting round its questions through a conversation
+/// that another harness runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_asks_first_starts_none_in_another_harness() {
+    use crate::types::turn::{AtMost, Held};
+    let stack = harness(json!({ "limits": true })).await;
+    let notify = async |at_most: Option<AtMost>| {
+        let message = AgentMessage::user_text("[notification] build: {}");
+        let origin = json!({ "notification": true });
+        let held = Held::To(at_most);
+        crate::functions::send::inject(&stack.deps, "s1", message, Some("e_1"), Some(&origin), held)
+            .await
+    };
+    let refused = notify(Some(AtMost::Ask)).await;
+    let code = refused.err().unwrap().rejected_code();
+    assert_eq!(code.as_deref(), Some("limits_not_held"));
+    assert!(stack.calls(TURN).is_empty());
+    notify(None).await.unwrap();
+    assert_eq!(stack.calls(TURN).len(), 1);
+}
+
+/// The answer of a turn that asked first, in a session this harness runs by
+/// now: it is not delivered, and not tried again either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_marked_answer_does_not_reach_another_harness() {
+    use crate::ask_store::{self, Outcome};
+    use crate::types::turn::AtMost;
+    for (at_most, outcome, turns) in [
+        (Some(AtMost::Ask), Outcome::NotDelivered, 0),
+        (None, Outcome::Answered, 1),
+    ] {
+        let stack = harness(json!({ "limits": true })).await;
+        let mut turn = crate::types::turn::tests::record();
+        turn.session_id = "s1".into();
+        turn.at_most = at_most;
+        let ask = json!({ "questions": [{ "header": "Builds", "question": "How?",
+            "options": [{ "label": "Isolate" }, { "label": "Allow-list" }] }] });
+        let ask = serde_json::from_value(ask).unwrap();
+        ask_store::accept_of(&stack.deps, &mut turn, "q", &ask)
+            .await
+            .unwrap();
+        let answer = json!({ "session_id": "s1", "question_id": "q", "by": { "channel": "chat" },
+            "answers": [{ "header": "Builds", "choice": "Isolate" }] });
+        let answer = serde_json::from_value(answer).unwrap();
+        let closed = ask_store::answer(&stack.deps, answer).await.unwrap();
+        assert_eq!(closed.outcome, Some(outcome));
+        assert_eq!(stack.calls(TURN).len(), turns);
+    }
+}

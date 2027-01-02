@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::context::E2eContext;
+use crate::suite::SubjectConfig;
 
 use super::assessment::{self, AssessmentSpec};
 use super::common;
@@ -128,7 +129,11 @@ fn function_id(run_id: &str) -> String {
 
 /// The temporary worker: register the validator on the suite's own engine
 /// connection. It lives exactly as long as this process.
-fn setup<'a>(context: &'a E2eContext, run_id: &'a str) -> CleanupFuture<'a> {
+fn setup<'a>(
+    context: &'a E2eContext,
+    _subject: &'a SubjectConfig,
+    run_id: &'a str,
+) -> CleanupFuture<'a> {
     Box::pin(async move {
         context.client().register_function(
             function_id(run_id),

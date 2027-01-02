@@ -18,9 +18,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::bindings::{Binding, ConditionSpec};
+use crate::bindings::brake::Stopped;
+use crate::bindings::{Binding, ConditionSpec, MadeBy};
+use crate::conditions::Progress;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::observe::Rule;
 use crate::subscriptions::fired;
 
 pub const OBSERVERS_LIST_ID: &str = "harness::observers::list";
@@ -62,17 +65,35 @@ pub struct ObserverRow {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<ConditionSpec>,
+    /// How far a condition that waits for several things is: 7 of 10 arrived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// Human-readable event text declared as `action`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// The rule the observer carries out, declared as `rule`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Rule>,
+    /// Events a busy rule has collected and delivers together, soon.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collected: Option<u64>,
+    /// Set when the rule set itself off again and again and was stopped: when,
+    /// and how many events it missed since. When the user wants it to go on, remove it and observe
+    /// again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<Stopped>,
     pub once: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_fires: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
     pub fires: u64,
+    /// `agent`: an iii agent observed it in its turn. `client`: an app, a
+    /// worker, code or another harness called `harness::observe` for the session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<MadeBy>,
     pub created_at: i64,
 }
 
@@ -120,12 +141,20 @@ fn row_from(binding: &Binding) -> ObserverRow {
         filters: source.and_then(|s| s.filters.clone()),
         target,
         conditions: binding.conditions.clone(),
+        progress: binding.progress,
         label,
         action: binding.event_action().map(str::to_string),
+        rule: binding.rule().map(|text| Rule {
+            text: text.into(),
+            how: binding.rule_how().map(str::to_string),
+        }),
+        collected: binding.brake.as_ref().and_then(|brake| brake.collected()),
+        stopped: binding.brake.as_ref().and_then(|brake| brake.stopped),
         once: binding.lifecycle.once,
         max_fires: binding.lifecycle.max_fires,
         expires_at: binding.lifecycle.expires_at,
         fires: binding.fires,
+        made_by: binding.made_by,
         created_at: binding.created_at,
     }
 }
@@ -175,7 +204,10 @@ fn waiting_sessions(mut bindings: Vec<Binding>) -> Vec<WaitingSession> {
     bindings.sort_by_key(|b| b.created_at);
     let mut sessions: Vec<WaitingSession> = Vec::new();
     for binding in &bindings {
-        if binding.target.function_id != crate::functions::SEND_ID || binding.is_spent() {
+        if binding.target.function_id != crate::functions::SEND_ID
+            || binding.is_spent()
+            || binding.is_stopped()
+        {
             continue;
         }
         let session_id = crate::bindings::expiry::notified_session(binding);
@@ -345,6 +377,10 @@ mod tests {
             })),
             fires: 3,
             claimed_at: None,
+            brake: None,
+            progress: None,
+            made_by: None,
+            at_most: None,
             created_at,
         }
     }
@@ -380,6 +416,18 @@ mod tests {
         assert_eq!(row.function_id.as_deref(), Some("state::on-changed"));
         assert!(row.label.is_none());
         assert!(row.action.is_none());
+    }
+
+    #[test]
+    fn a_row_says_how_far_it_is_and_who_made_it() {
+        let mut b = binding("sub_d", "state::set", 20);
+        let bare = json!(row_from(&b));
+        assert!(bare.get("progress").is_none() && bare.get("made_by").is_none());
+        b.progress = Some(Progress { have: 7, of: 10 });
+        b.made_by = Some(MadeBy::Client);
+        let row = json!(row_from(&b));
+        assert_eq!(row["progress"], json!({ "have": 7, "of": 10 }));
+        assert_eq!(row["made_by"], "client");
     }
 
     #[test]

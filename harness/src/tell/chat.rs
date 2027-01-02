@@ -26,6 +26,8 @@ pub struct Chat {
     /// As its title: None until [`told`].
     pub folder: Option<String>,
     pub working: bool,
+    /// What it still waits for, when its turn ended and it isn't finished.
+    pub waits_for: Option<&'static str>,
     /// Why nobody writes to it, nor it to others.
     pub closed: Option<&'static str>,
     pub(super) stored: Stored,
@@ -103,6 +105,10 @@ impl Chat {
                 .map(str::to_string),
             folder: None,
             working: summary.status.as_deref() == Some("working"),
+            waits_for: crate::finished::shown_wait(
+                summary.status.as_deref(),
+                summary.status_reason.as_deref(),
+            ),
             closed,
             stored: Stored {
                 title: summary.title.clone(),
@@ -242,6 +248,7 @@ mod tests {
             project: Some("prj".into()),
             folder: None,
             working: false,
+            waits_for: None,
             closed: None,
             stored: Stored::default(),
         };

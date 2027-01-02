@@ -2715,6 +2715,7 @@ async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
                         written_at,
                         turn_opts: None,
                         voice: None,
+                        at_most: None,
                         carry_on: false,
                         carry_on_at: None,
                         queued_at: n,
@@ -2757,6 +2758,7 @@ async fn a_message_after_a_stop_is_carried_on_by_its_own_word() {
                     written_at: Some(9),
                     turn_opts: None,
                     voice: None,
+                    at_most: None,
                     carry_on: next_one,
                     carry_on_at: None,
                     queued_at: 9,
@@ -2799,6 +2801,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                at_most: Some(crate::types::turn::AtMost::Ask),
                 carry_on: false,
                 carry_on_at: None,
                 queued_at: 1,
@@ -2824,13 +2827,15 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
     assert_eq!(completed[0]["turn_id"], "t1");
     assert_eq!(completed[0]["terminal"], false);
     // `harness::status` reads `continues` on every write of the finished turn,
-    // so it reports `observing` until the reseed replaces the record.
+    // so it reports `observing` until the reseed replaces the record. The one
+    // write before that notes what the notification limits.
     let finished: Vec<&Value> = calls
         .iter()
         .filter(|(function, data)| {
             function == "state::set"
                 && data["scope"] == "harness_turn"
                 && data["value"]["turn_id"] == "t1"
+                && data["value"]["status"] != "running"
         })
         .map(|(_, data)| &data["value"])
         .collect();
@@ -2845,6 +2850,10 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
     assert_ne!(
         turn["turn_id"], "t1",
         "the drained notification reseeds the session"
+    );
+    assert_eq!(
+        turn["at_most"], "ask",
+        "and the new turn is held as it says"
     );
     assert!(turn.get("continues").is_none(), "{turn}");
 }
@@ -3347,6 +3356,7 @@ async fn queue_three_messages(deps: &Deps) {
             written_at: None,
             turn_opts: None,
             voice: None,
+            at_most: None,
             carry_on: false,
             carry_on_at: None,
             queued_at,
@@ -3441,6 +3451,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             written_at: None,
             turn_opts: None,
             voice: None,
+            at_most: None,
             carry_on: false,
             carry_on_at: None,
             queued_at,
@@ -4334,6 +4345,7 @@ async fn finalize_t1_after_queueing_a_notification(
         origin: Some(json!({ "notification": true, "binding": "sub" })),
         sender: None,
         voice: None,
+        at_most: None,
         carry_on: false,
         carry_on_at: None,
         queued_at: 1,
@@ -5666,6 +5678,48 @@ fn todo_results(calls: &[(String, Value)]) -> Vec<&Value> {
         })
         .map(|(_, data)| &data["message"])
         .collect()
+}
+
+/// Prevents: a turn that asks first asking a question whose answer starts one
+/// that does not. The question itself needs no yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_marked_turns_question_says_what_its_turn_is_held_to() {
+    let reply = json!({"role": "assistant", "stop_reason": "function_call",
+        "model": "fake", "provider": "fake", "timestamp": 2, "usage": {"input": 10, "output": 2},
+        "content": [{"type": "function_call", "id": "call_ask", "function_id": "harness::ask",
+            "arguments": {"questions": [{"header": "Builds", "question": "How?",
+                "options": [{"label": "Isolate"}, {"label": "Allow-list"}]}]}}]});
+    for marked in [true, false] {
+        let (_, calls, turn) = run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(reply.clone()),
+            json!({}),
+            |deps| async move {
+                let mut turn = crate::state::get_turn_unhydrated(&deps.iii, "s", 1000)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                turn.at_most = marked.then_some(crate::types::turn::AtMost::Ask);
+                crate::state::put_turn(&deps.iii, &turn, 1000)
+                    .await
+                    .unwrap();
+                step_one(deps).await
+            },
+        )
+        .await;
+        let card = calls.iter().find(|(function, data)| {
+            function == "harness::state::compare-and-set" && data["scope"] == "harness_ask"
+        });
+        let card = card.expect("the card is stored").1.to_string();
+        let under = if marked {
+            r#""asked_under":{"at_most":"ask"}"#
+        } else {
+            r#""asked_under":{}"#
+        };
+        assert!(card.contains(under), "{card}");
+        assert_eq!(turn["asked_marked"] == true, marked, "{turn}");
+    }
 }
 
 /// The reply is appended marked `streaming`, so a reader never takes its

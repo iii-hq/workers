@@ -61,6 +61,16 @@ scenario through one global `allow: ["*"]` policy:
   binding, then notifies the original session from the mirrored state write.
 - `timer_observer`: parks the original session on a relative timer, verifies the
   turn its notification starts, and checks automatic binding retirement.
+- `standing_rule`: asks for "every time X, do Y" in plain words, naming no
+  function, and checks that one observer stands with the person's sentence as
+  its rule, `once: false` and an end.
+- `standing_rule_unasked`: asks about the same data once, and checks that
+  nothing is set up to watch it.
+- `another_session_finished`: asks to be told once another chat is really done,
+  naming no function. The other chat's only turn is over, but it still waits
+  for a timer, so its status looks done too early. Checks that one observer of
+  its end notifies the session, and that the answer comes after it, without
+  polling. The other chat's one small turn is not in the report's cost.
 - `receiving_operation`: runs three least-privilege database couriers, keeps a
   live ledger without model turns, and verifies a single database completion
   notification with no polling, surviving observers or database triggers.

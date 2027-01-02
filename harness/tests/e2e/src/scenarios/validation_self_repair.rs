@@ -20,6 +20,7 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use serde_json::{Value, json};
 
 use crate::context::E2eContext;
+use crate::suite::SubjectConfig;
 
 use super::assessment::{self, AssessmentSpec};
 use super::common;
@@ -108,7 +109,11 @@ fn table(run_id: &str) -> String {
 
 /// The temporary worker: an auditor that inspects the LIVE table and answers
 /// the hook contract with a defect report. No repair instructions, ever.
-fn setup<'a>(context: &'a E2eContext, run_id: &'a str) -> CleanupFuture<'a> {
+fn setup<'a>(
+    context: &'a E2eContext,
+    _subject: &'a SubjectConfig,
+    run_id: &'a str,
+) -> CleanupFuture<'a> {
     Box::pin(async move {
         let client = context.client().clone();
         let table = table(run_id);

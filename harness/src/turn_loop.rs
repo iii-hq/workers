@@ -1057,8 +1057,7 @@ async fn generate_step(
     let current_aid = runtime_context_aid(
         &record.session_id,
         record.options.filesystem_root(),
-        deps.filesystem_boundary("shell::exec", Some(&record.options))
-            .await,
+        deps.filesystem_boundary("shell::exec", Some(&record)).await,
         record.options.response_language.as_ref(),
         record.options.composer_args.as_deref(),
         record.options.functions.as_ref(),
@@ -2118,6 +2117,7 @@ async fn generate_step(
         record.stopped_at = record.stopped_at.max(durable.stopped_at);
         record.stopped_by = durable.stopped_by.clone();
         record.written_at = record.written_at.max(durable.written_at);
+        record.take_in_from(durable);
         record.sends = durable.sends.clone();
         record.options.functions = durable.options.functions.clone();
         record.functions_acknowledged = durable.functions_acknowledged.clone();
@@ -2874,14 +2874,7 @@ async fn finish_step(
                 } else {
                     match gate_ask(&mut record, strategy.is_json(), call_args) {
                         Ok(req) => {
-                            crate::ask_store::accept(
-                                deps,
-                                &record.session_id,
-                                &record.turn_id,
-                                &call.id,
-                                &req,
-                            )
-                            .await?;
+                            crate::ask_store::accept_of(deps, &mut record, &call.id, &req).await?;
                             crate::ask::awaiting_result(
                                 &record.session_id,
                                 &record.turn_id,
@@ -3120,7 +3113,7 @@ async fn finish_step(
             // reviews the fs_scope the call will actually run under; the stamp is
             // re-applied after the chain so a hook rewrite can never widen it.
             let filesystem_boundary = deps
-                .filesystem_boundary(&call.function_id, Some(&record.options))
+                .filesystem_boundary(&call.function_id, Some(&record))
                 .await;
             let trusted_call_args = crate::filesystem_scope::inject(
                 &call.function_id,
@@ -3745,6 +3738,11 @@ async fn drain_rows(
         else {
             continue;
         };
+        // Stored before the row goes: after a restart nothing else says it.
+        if let Some(at_most) = row.at_most {
+            let timeout_ms = cfg.session_timeout_ms;
+            crate::state::limit_turn(&deps.iii, session_id, at_most, timeout_ms).await?;
+        }
         session
             .append_from(
                 session_id,
@@ -3796,12 +3794,20 @@ fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage])
     let somebodys = |row: &crate::state::QueuedMessage| row.written_at.is_some() && !row.carry_on;
     let asked_now = rows.iter().filter(counts).any(somebodys);
     record.asked_now |= asked_now;
-    note_written(record, rows)
-        | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
-        | record.options.carry_on_with(asked_at)
-        | rows.iter().fold(false, |new, row| {
-            crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
-        })
+    let mut new = note_written(record, rows) | record.options.carry_on_with(asked_at);
+    for row in rows {
+        let notified = row.channel == Some(crate::functions::send::DeliveryChannel::Notification);
+        let origin = row.origin.as_ref().filter(|_| notified);
+        new |= record.take_in(row.written_at.is_some(), origin);
+        new |= record.limit(row.at_most);
+        new |= crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref());
+    }
+    // A turn that continues with a person's message among these is theirs,
+    // whatever came after it.
+    if rows.iter().any(|row| row.written_at.is_some()) {
+        record.last_from = None;
+    }
+    new | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
 }
 
 fn note_written(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
@@ -3917,6 +3923,7 @@ async fn reseed_after_finalize_drain(
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
+            opened_by: record.last_from.clone(),
             asked_now: record.asked_now,
             ..Default::default()
         },
@@ -4307,7 +4314,12 @@ async fn finalize_completed_unboxed(
     // it, a row enqueued between the first drain and the terminal write would
     // strand — queued against a turn that will never drain again. It runs
     // before the completion event so `terminal` and `continues` count its row.
+    let last_from = record.last_from.clone();
     let late = drain_queued_best_effort(deps, session, record, None).await;
+    if drained_message && last_from.is_none() {
+        // The turn that goes on is not one observer's: a person wrote before.
+        record.last_from = None;
+    }
     // Written also when the first sweep had it continue: this one may have brought what
     // the next turn goes by.
     if late {
@@ -4720,7 +4732,12 @@ async fn finalize_failed_unboxed(
     // Second sweep, as in `finalize_completed`: right after the terminal write
     // and before the proof and the event, so both count a row enqueued between
     // the first drain and that write.
+    let last_from = record.last_from.clone();
     let late = drain_queued_best_effort(deps, session, record, Some(failure)).await;
+    if drained_message && last_from.is_none() {
+        // The turn that goes on is not one observer's: a person wrote before.
+        record.last_from = None;
+    }
     if late {
         terminal = false;
         record.exchange_finished = false;
@@ -9433,6 +9450,7 @@ mod tests {
             written_at: None,
             turn_opts: None,
             voice: None,
+            at_most: None,
             carry_on: false,
             carry_on_at: None,
             queued_at: 0,
@@ -9448,6 +9466,27 @@ mod tests {
             &mut record,
             std::slice::from_ref(&typed)
         ));
+        let fired = crate::state::QueuedMessage {
+            entry_id: "e_fire_sub_1_1".into(),
+            channel: Some(crate::functions::send::DeliveryChannel::Notification),
+            origin: Some(serde_json::json!({ "notification": true, "binding": "sub_1" })),
+            ..queued(AgentMessage::user_text("[notification] build: {}"))
+        };
+        assert!(super::note_delivered(
+            &mut record,
+            std::slice::from_ref(&fired)
+        ));
+        assert_eq!(record.fired_observers, ["sub_1"]);
+        assert_eq!(record.last_from.as_deref(), Some("sub_1"));
+        let persons = crate::state::QueuedMessage {
+            written_at: Some(5),
+            ..queued(AgentMessage::user_text("Go on"))
+        };
+        super::note_delivered(&mut record, &[persons, fired]);
+        assert_eq!(
+            record.last_from, None,
+            "a turn that continues here is theirs"
+        );
         let spoken = crate::state::QueuedMessage {
             entry_id: "e_said".into(),
             voice: Some(SpokenMessage {

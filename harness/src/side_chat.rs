@@ -465,6 +465,7 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.length_cuts = 0;
     record.ask_step = None;
     record.ask_seen_step = None;
+    record.asked_marked = false;
     record.created_at = now;
     record.updated_at = now;
     // A side chat is a root of its own: unmetered unless it says otherwise.

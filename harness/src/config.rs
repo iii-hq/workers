@@ -63,6 +63,24 @@ pub struct WorkerConfig {
     #[serde(default = "default_max_transient_resumes")]
     pub max_transient_resumes: u32,
 
+    /// How often a standing rule (an observer with a `rule`) notifies its session
+    /// within an hour before it slows down to every five minutes, with what it
+    /// collected in between; 0 is no limit. A clock is not slowed down.
+    // Left out of the stored entry while default, like the next: an older
+    // harness refuses a key it does not know, and must still boot on it.
+    #[serde(
+        default = "default_rule_turns_per_hour",
+        skip_serializing_if = "is_default_per_hour"
+    )]
+    pub rule_turns_per_hour: u32,
+
+    /// The same within a day, before it slows down to every half hour.
+    #[serde(
+        default = "default_rule_turns_per_day",
+        skip_serializing_if = "is_default_per_day"
+    )]
+    pub rule_turns_per_day: u32,
+
     /// Capture-time byte cap on a function result (`content` + `details`);
     /// over it, an elision marker replaces the result. 0 disables, values
     /// under 1 KiB are raised to 1 KiB (MOT-4498).
@@ -651,6 +669,18 @@ fn default_handoff_budget_bytes() -> usize {
 fn is_default_handoff_budget_bytes(value: &usize) -> bool {
     *value == default_handoff_budget_bytes()
 }
+fn default_rule_turns_per_hour() -> u32 {
+    20
+}
+fn default_rule_turns_per_day() -> u32 {
+    100
+}
+fn is_default_per_hour(turns: &u32) -> bool {
+    *turns == default_rule_turns_per_hour()
+}
+fn is_default_per_day(turns: &u32) -> bool {
+    *turns == default_rule_turns_per_day()
+}
 fn default_max_transient_resumes() -> u32 {
     // Provider overloads can span several generations of the same turn.
     3
@@ -764,6 +794,8 @@ impl Default for WorkerConfig {
             max_children: default_max_children(),
             max_validation_retries: default_max_validation_retries(),
             max_transient_resumes: default_max_transient_resumes(),
+            rule_turns_per_hour: default_rule_turns_per_hour(),
+            rule_turns_per_day: default_rule_turns_per_day(),
             max_result_bytes: default_max_result_bytes(),
             prompt_cache_sections: default_prompt_cache_sections(),
             co_author: default_co_author(),

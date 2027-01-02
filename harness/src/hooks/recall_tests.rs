@@ -899,6 +899,7 @@ async fn recall_delivery_real_send_invoked_and_notification_ignore_claims() {
                     AgentMessage::user_text("Ledgerly PostgreSQL"),
                     Some("e-notice"),
                     Some(&json!({"kind":"direct","notification":false})),
+                    crate::types::turn::Held::default(),
                 )
                 .await
                 .unwrap();
@@ -916,6 +917,7 @@ async fn recall_delivery_real_send_invoked_and_notification_ignore_claims() {
                 AgentMessage::user_text("Different reused entry"),
                 Some("e-notice"),
                 None,
+                crate::types::turn::Held::default(),
             )
             .await
             .unwrap();
@@ -1232,6 +1234,7 @@ async fn recall_delivery_queue_drain_recovery_retains_internal_notification_chan
         AgentMessage::user_text("Ledgerly PostgreSQL finished"),
         Some("e-queued"),
         Some(&json!({"kind":"direct"})),
+        crate::types::turn::Held::default(),
     )
     .await
     .unwrap();
@@ -1281,6 +1284,7 @@ async fn recall_delivery_queue_drain_recovery_retains_internal_notification_chan
         AgentMessage::user_text("Old notification"),
         Some("e-edited"),
         None,
+        crate::types::turn::Held::default(),
     )
     .await
     .unwrap();
@@ -1348,6 +1352,7 @@ async fn recall_delivery_child_lineage_stays_agent_and_legacy_has_no_authority()
             inherits_prompt: false,
             budget_ledger: None,
             voice: None,
+            held: crate::types::turn::Held::default(),
         },
     )
     .await
@@ -1379,6 +1384,7 @@ async fn recall_receipt_purge_only_clears_the_selected_session() {
             AgentMessage::user_text("Sensitive topic"),
             Some("e1"),
             None,
+            crate::types::turn::Held::default(),
         )
         .await
         .unwrap();
@@ -1656,6 +1662,7 @@ async fn recall_ledger_conflict_retries_on_the_value_the_cas_returned() {
         AgentMessage::user_text("Mine"),
         Some("mine"),
         None,
+        crate::types::turn::Held::default(),
     )
     .await
     .unwrap();
@@ -1679,6 +1686,7 @@ async fn recall_ledger_burst_of_concurrent_notifications_keeps_every_receipt() {
             AgentMessage::user_text("Child finished"),
             Some(id),
             None,
+            crate::types::turn::Held::default(),
         )
     });
     for outcome in futures_util::future::join_all(sends).await {
@@ -1750,6 +1758,7 @@ async fn pre_generate_input_carries_the_turns_parent() {
         AgentMessage::user_text("go on"),
         Some("next"),
         None,
+        crate::types::turn::Held::default(),
     )
     .await
     .unwrap();
@@ -1804,6 +1813,7 @@ async fn recall_ledger_that_never_settles_gives_up_and_still_delivers() {
         AgentMessage::user_text("Mine"),
         Some("mine"),
         None,
+        crate::types::turn::Held::default(),
     );
     tokio::time::timeout(std::time::Duration::from_secs(10), send)
         .await

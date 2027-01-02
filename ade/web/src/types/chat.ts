@@ -1,5 +1,6 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
+import type { HeldCall } from '@/lib/backend/types'
 import type { MemoryNote } from '@/lib/memory-note'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
@@ -308,6 +309,9 @@ export interface FunctionCallMessage extends BaseMessage {
   identityInherited?: boolean
   /** awaiting user approval before execution; lifecycle: pending → running → done */
   pendingApproval?: boolean
+  /** The harness holds this call itself and asks about it on this card. The
+   *  row shows the card and nothing of its own. */
+  heldCall?: HeldCall
   /** iii function_call_id — set on pending entries so the approve/deny UI can resolve. */
   functionCallId?: string
   /** iii session_id owning this call — paired with functionCallId for approval::resolve. */

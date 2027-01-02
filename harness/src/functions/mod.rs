@@ -100,8 +100,9 @@ pub const STOP_DESC: &str =
     "Request cancellation of an in-flight turn (cascades to spawned children).";
 
 pub const STATUS_ID: &str = "harness::status";
-pub const STATUS_DESC: &str = "Read a session's current turn. Returns a lean summary by default; pass verbose: true for the \
-     full runtime report and untruncated result.";
+pub const STATUS_DESC: &str = "Read a session's current turn. While `waits_for` is there, the session isn't \
+     finished, also when its turn `completed`. Returns a lean summary by default; pass verbose: true \
+     for the full runtime report and untruncated result.";
 pub const CONTEXT_POLICY_ID: &str = "harness::context-policy";
 pub const CONTEXT_POLICY_DESC: &str = "Return the Harness context-pruning policy for a destination model without making a model request.";
 
@@ -298,6 +299,7 @@ fn register_with_metadata_meta<Req, Resp, F, Fut>(
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     crate::child_report::register(iii, deps);
+    crate::finished::register(iii, deps);
     crate::chat_key::register_functions(iii, deps);
     register_internal(
         iii,
@@ -524,7 +526,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         stop::handle_call(&d, r).await
     });
     register(iii, deps, STATUS_ID, STATUS_DESC, |d, r| async move {
-        status::handle(&d, r).await
+        status::answer(&d, r).await
     });
     register_internal(
         iii,

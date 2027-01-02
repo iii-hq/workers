@@ -23,6 +23,7 @@ use crate::functions::send::{self, StartOutcome};
 use crate::private_form::{Held, Reader, clean_value, for_the_log};
 use crate::stack::boxed;
 use crate::types::message::AgentMessage;
+use crate::types::turn::{AtMost, Held as HeldTo};
 use chat::Chat;
 
 pub const TELL_ID: &str = "harness::tell";
@@ -109,6 +110,10 @@ pub struct Message {
     pub shown: Value,
     pub name: String,
     pub text: String,
+    /// What the turn that wrote it may do without asking: the turn that reads it is held
+    /// to that too, also when the person let it through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<AtMost>,
 }
 
 /// Who calls: a chat with a turn running now.
@@ -117,6 +122,7 @@ pub struct Caller {
     /// The engine's word for it, not the caller's.
     pub verified: bool,
     pub turn_id: String,
+    pub at_most: Option<AtMost>,
 }
 
 fn invalid(message: impl Into<String>) -> HarnessError {
@@ -156,7 +162,7 @@ pub(crate) async fn caller(deps: &Deps, named: &str) -> Result<Caller, HarnessEr
             "this chat {why}, so it writes to no other chat"
         )));
     }
-    let turn_id = if chat.harness == III {
+    let (turn_id, at_most) = if chat.harness == III {
         if !verified {
             return Err(invalid(format!(
                 "`{id}` runs in iii's own harness: only its agent writes in its name, in its turn"
@@ -165,12 +171,11 @@ pub(crate) async fn caller(deps: &Deps, named: &str) -> Result<Caller, HarnessEr
         let timeout = deps.cfg().await.session_timeout_ms;
         crate::state::get_turn_unhydrated(&deps.iii, &id, timeout)
             .await?
-            .map(|turn| turn.turn_id)
+            .map_or((None, None), |turn| (Some(turn.turn_id), turn.at_most))
     } else {
-        ext_turn::get_record(deps, &id)
-            .await?
-            .filter(|record| !record.status.is_terminal())
-            .map(|record| record.turn_id)
+        let record = ext_turn::get_record(deps, &id).await?;
+        let running = record.filter(|record| !record.status.is_terminal());
+        (running.map(|record| record.turn_id), None)
     };
     let turn_id = turn_id.ok_or_else(|| {
         invalid(format!(
@@ -181,6 +186,7 @@ pub(crate) async fn caller(deps: &Deps, named: &str) -> Result<Caller, HarnessEr
         chat,
         verified,
         turn_id,
+        at_most,
     })
 }
 
@@ -283,6 +289,7 @@ fn written(from: &Caller, text: &str, reply_to: Option<&str>) -> Message {
         }),
         name: chat.name().to_string(),
         text: text.to_string(),
+        at_most: from.at_most,
     }
 }
 
@@ -357,6 +364,10 @@ async fn route(
     to: &Chat,
     message: Message,
 ) -> Result<(State, Option<String>), HarnessError> {
+    // Before the person is asked: their yes would not change it.
+    if to.harness != III {
+        send::held_by_iii_only(from.at_most, "another harness")?;
+    }
     let pair = held::pair(deps, &from.chat.session_id, &to.session_id).await?;
     if pair.allowed {
         return Ok((
@@ -391,6 +402,7 @@ async fn inject_once(
     message: AgentMessage,
     entry_id: &str,
     marks: Marks<'_>,
+    held: HeldTo,
 ) -> Result<StartOutcome, HarnessError> {
     let session = deps.session().await;
     let stored = session.stored(to).await?;
@@ -398,7 +410,7 @@ async fn inject_once(
     if own && let Some(before) = ext_turn::launched(deps, to, entry_id).await? {
         return Ok(StartOutcome::deduplicated(&before));
     }
-    let sent = boxed(|| send::inject_from(deps, to, message, Some(entry_id), marks)).await?;
+    let sent = boxed(|| send::inject_from(deps, to, message, Some(entry_id), marks, held)).await?;
     if own {
         ext_turn::mark_launched(deps, to, entry_id, &sent.turn_id).await;
     }
@@ -447,7 +459,15 @@ pub(crate) async fn deliver(
         sender: Some(&message.sender),
         at_once: true,
     };
-    let sent = inject_once(deps, to, AgentMessage::user_text(text), &entry_id, marks).await?;
+    let sent = inject_once(
+        deps,
+        to,
+        AgentMessage::user_text(text),
+        &entry_id,
+        marks,
+        HeldTo::Also(message.at_most),
+    )
+    .await?;
     tracing::info!(from = message.sender.session_id(), to, message_id = %message.id, how, "a message went to another chat");
     // A turn of iii's reads what waits at its next step; one of another
     // harness that did not take it reads it when it ends.

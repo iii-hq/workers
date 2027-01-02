@@ -79,6 +79,9 @@ pub struct ObserverFired<'a> {
     /// created. Unlike `label`, this says what happened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<&'a str>,
+    /// The rule the binding carries out, in the user's words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<&'a str>,
     /// The observed function and the observer's args and filters. Records of
     /// bindings without a source legitimately omit them.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -160,6 +163,7 @@ pub fn retirement_record<'a>(
         target: &binding.target.function_id,
         label,
         action: binding.event_action(),
+        rule: binding.rule(),
         function_id,
         args,
         filters,
@@ -307,6 +311,7 @@ mod tests {
             target: "harness::send",
             label: None,
             action: None,
+            rule: None,
             function_id: None,
             args: None,
             filters: None,
@@ -347,6 +352,7 @@ mod tests {
             target: "state::set",
             label: Some("heartbeat"),
             action: Some("scheduled heartbeat received"),
+            rule: None,
             function_id: Some("cron::on-tick"),
             args: Some(&args),
             filters: None,
@@ -423,6 +429,7 @@ mod tests {
             target: "receiving::check_completion",
             label: None,
             action: None,
+            rule: None,
             function_id: Some("database::on-row-changed"),
             args: None,
             filters: None,
@@ -450,6 +457,7 @@ mod tests {
             target: "receiving::check_completion",
             label: Some("lbl"),
             action: Some("record changed"),
+            rule: None,
             function_id: Some("state::on-changed"),
             args: None,
             filters: None,

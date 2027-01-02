@@ -94,6 +94,15 @@ impl SessionLocks {
         })
     }
 
+    /// How many hold or wait for the lock of `session_id`.
+    #[cfg(test)]
+    pub(crate) fn users(&self, session_id: &str) -> usize {
+        let map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        // The map keeps a clone of its own.
+        map.get(session_id)
+            .map_or(0, |lock| Arc::strong_count(lock) - 1)
+    }
+
     /// Keys with an entry (held, waited for, or not yet cleaned).
     #[cfg(test)]
     fn len(&self) -> usize {

@@ -241,6 +241,8 @@ default_max_turns: 16            # per-turn generate-step cap when a send omits 
 default_pending_timeout_ms: 1800000  # legacy parked-call (hold / pre-deploy child) wait guard
 max_depth: 3                     # sub-agent depth budget
 max_children: 8                  # sub-agent spawns-per-turn budget
+rule_turns_per_hour: 20          # how often one standing rule notifies its session within an hour before it slows down to every five minutes
+rule_turns_per_day: 100          # the same within a day, before every half hour
 max_transient_resumes: 3         # recovery generations per run of consecutive retryable provider failures (a success resets it); a turn that still fails reports failure.retryable: true on harness::status
 max_result_bytes: 262144         # function-result byte cap at capture; oversized results become an elision marker (0 = off)
 prompt_cache_sections: true      # send the frozen profile prefix as its own cacheable section (+ digest) on router::chat
@@ -1302,8 +1304,17 @@ and `harness::on-turn-completed` expose `open_asks`, counting entries in
 `open` or `expired`. The end of a turn another harness runs says `1` when the
 count cannot be read: hold, and read `harness::status`. `harness::status` also
 returns the session's `todo` list
-(see [Execution list](#execution-list-harnesstodo)), and `waiting_for_limit`
-or `waiting_for_provider` while a failed turn is not the end (see [At a usage limit](#at-a-usage-limit)).
+(see [Execution list](#execution-list-harnesstodo)), `waiting_for_limit`
+or `waiting_for_provider` while a failed turn is not the end (see [At a usage limit](#at-a-usage-limit)),
+and `waits_for` while something still goes on in it by itself: `turn` (one runs, or
+waits for an approval), `limit` (it tries again after a usage limit, or once its
+provider answers), `answer`, `observer` (a timer or anything else it observes once),
+`subagent`, `queue`, or `message` before its first turn. It is null once the
+session's work is over, which is when `harness::on-session-finished` comes.
+A session's own status is only that of its last turn: while it waits for an
+observer or a sub-agent it stays `done`, with the `status_reason` "not finished: it
+waits for …", which `session::list`, `session::get` and `session::search` return, and
+`harness::peers` as `waits_for`.
 
 At a blocking expiry, the entry moves to `expired` and the harness sends the
 agent a message that it must not decide for the person, using idempotency key
@@ -3743,7 +3754,8 @@ The harness hosts these functions. Every one is private: observers observe it,
 and only the harness calls it. Each handler returns the event it is called
 with, so observers receive the event as the call's output (with `capture:
 ['output']` the target reads it at `payload.output`). Observe them with `iii.observe` from a worker; an agent
-observes only `harness::on-timer` and its own post-turn validator.
+observes only `harness::on-timer`, `harness::on-session-finished` and its own
+post-turn validator.
 
 | Function | Args | Filter on | Event |
 |---|---|---|---|
@@ -3754,10 +3766,11 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-needs-you` | none | `input.root_session_id`, `input.item_id` | `{ item_id, root_session_id, op: 'set' \| 'clear', revision }`, a closed format: an item of the [Needs-you index](#needs-you-index) appeared or changed, or went. Read `harness::needs-you::list` for the item. |
 | `harness::on-turn-started` | none | `input.session_id`, `input.parent_session_id`, `input.parent.session_id` | `{ session_id, turn_id, timestamp, depth, entry_id?, message_preview?, parent?, parent_session_id?, account? }`: a turn began executing (first loop step); `entry_id` is the message it answers, on another harness's turn; `depth` is 0 at the top level. `account` is `{ id, source }` on a `claude-code` turn (see [Claude Code accounts](#claude-code-accounts)). |
 | `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account?, waiting_for_limit?, waiting_for_provider?, stopped_by? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — when the turn's finalize drained a queued message and reseeds the session, or while the session waits for its usage limit or its provider ([At a usage limit](#at-a-usage-limit)), so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. So does one that failed while its session waits for a usage limit, once that wait ends without another turn; the first time carries `waiting_for_limit` or `waiting_for_provider`. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
+| `harness::on-session-finished` | `{ session_id }` | `input.outcome`, `input.already`, `input.finished_at`, `input.session_id` | `{ event_id, session_id, turn_id?, title?, outcome, reason?, result?, cut?, finished_at, already }`: the session's work is over, not only a turn of it (see [Agent observers](#agent-observers)). What it waited for may also end without a turn: a card that is dismissed, a message that is taken back, an observer that is removed, a sub-agent that reports only a failure. `harness::status` says what it still waits for (`waits_for`). An observer is told each end once, also over a restart; an agent's one-time observer that did not take it is told again, three times at most. |
 | `harness::child-report` | `{ session_id, name, report: "all" \| "failures" }` | `input.session_id`, `input.parent_session_id` | `{ session_id, parent_session_id, turn_id, ended_at }`: a spawned child's turn ended for good. It points at the ending and carries no reply. Internal and for the harness only: it backs the child reports below, and agents can neither call nor observe it. |
 | `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |
 | `harness::on-message-returned` | none | `input.session_id` | `{ session_id, entry_id, timestamp }`: words said aloud (`options.voice.returnable`) left the queue unread, because something began to wait for the person's tap first. The agent never sees them. |
-| `harness::on-observers-changed` | none | `input.session_id` | `{ session_id, timestamp }`: the session's observers or their fire counts changed; read `harness::observers::list`. |
+| `harness::on-observers-changed` | none | `input.session_id` | `{ session_id, timestamp }`: the session's observers, their fire counts or their `progress` changed; read `harness::observers::list`. |
 | `harness::on-compaction` | none | `input.session_id`, `input.compaction_id` | `{ session_id, compaction_id, phase, timestamp, trigger, source, threshold_tokens?, rule?, ... }`: a compaction started (`phase: started`) or finished (`phase: completed` with `status` ok/busy/empty/failed/cancelled, the user-facing `message`, `tokens_before` / `tokens_after`, `context_before` / `context_after`, `failure?` and the transcript `entry_ids`). `trigger` is `command`, `auto`, `inline` or `limit`; `inline` and `limit` emit only `completed`. |
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
@@ -3893,7 +3906,9 @@ metadata?, agent_id? }` (`own_namespace` is the namespace the harness runs in, w
 call without a namespace goes; `metadata` is the turn's `options.metadata`;
 `agent_id` is the id of the agent profile the session runs as, absent when it
 runs as none, so an observer can filter on `input.agent_id`)
-plus the point's own fields. The harness gets back the merged outcome,
+plus the point's own fields. An `on-pre-call` input has `at_most: "ask"` in a
+turn that asks first, whatever its session is allowed (see
+[Agent observers](#agent-observers)). The harness gets back the merged outcome,
 `{ decision, reason?, held_by?, system_prompt?, append_messages?, arguments?,
 result?, prompt?, annotations? }`, with `decision` `continue`, `deny` or `hold`.
 
@@ -4024,7 +4039,7 @@ gets only the refusal; update approval-gate with this harness.
 ### Agent observers
 
 An agent observes with `harness::observe` and removes an observer with
-`harness::unobserve { id }`; the harness intercepts both in the turn loop and
+`harness::unobserve { id }` (`observer_id` is taken too); the harness intercepts both in the turn loop and
 creates the observer itself, for the calling session. A direct call (the iii
 CLI, a worker, an agent another harness runs) names the session with
 `session_id` and is refused without it; the observer is the one a turn would
@@ -4034,33 +4049,36 @@ turn there (queued behind a running one); one notifying an iii session that
 never ran a turn is refused, since it has no model to run on. With no iii turn
 there is no folder either, so such an observer's call writes no files.
 
-To be notified when another iii session's turn ends (a session you started
-with `harness::send`, or any other this harness runs), observe
-`session::on-status-changed` before the send. A turn ends, with success or
-error, when the session goes from `working` to `done` or `error` (a change of
-reason alone stays `working`); read its reply from
-`harness::status { session_id, verbose: true }`, field `result` (the lean
-report cuts it at 600 characters). A failed turn may have no `result` (a hook
-refused it before it ran, say): its reason is in `result_error` and `failure`.
-It is final only when `status` there is `completed`, `failed` or `cancelled`
-and `observing` is false: a turn that waits on an observer of its own, or one a
-queued message's turn follows at once, is not the last. Otherwise observe it
-again, then read it once more. When a read right after observing is final,
-that observer stays active with nothing to wait for (it counts toward the 64 and
-sends an expiry notice later): remove it with
-`harness::unobserve { session_id, id }`, `id` the `observer_id` that
-`harness::observe` returned. A session another harness runs has no `result` in
-`harness::status`. A call from a turn omits `session_id`:
+To be notified when another session finished (one you started with
+`harness::send`, or any other, whichever harness runs it), observe
+`harness::on-session-finished` and name it in the args. It comes once nothing
+goes on there by itself: a session that waits for an answer, an approval, a
+timer or another one-time observer of its own, a sub-agent or a queued message
+is not finished. An observer added after it finished gets the event at once,
+with `already: true`, so there is nothing to read first. `event_id` is the same
+when an end is told again. The answer comes along because it is what one waits
+for another session for: it goes on with it, without a turn that only reads.
+`outcome` is `finished`, `failed`, `stopped` or `deleted`, `reason` says why it
+failed, and `result` is its last answer: the value when it was asked for JSON,
+else the text, `cut` past 6000 characters. A standing observer gets every later
+end too:
+in a chat somebody writes in, that is nearly every turn's, but for one whose
+next message came before the harness looked. A failure another harness tries
+again is told only once the retry ended. An agent needs the right to read the
+other session (`harness::status`); where that needs the person's yes each time,
+observing its end is refused, and so it is in a turn that asks first: the person
+asks for it in a message of their own. `filters` can look at `input.outcome`,
+`input.already`, `input.finished_at` and `input.session_id`, not at the words:
+use a condition for those. Two sessions cannot observe each other's end,
+also not through a third, and a session id nobody has is refused.
+It has no default deadline, because the event comes for certain; give it one if
+the wait should end. A call from a turn omits `session_id`:
 
 ```json
 harness::observe {
   "session_id": "<your session>",
-  "function_id": "session::on-status-changed",
-  "filters": {
-    "input.session_id": { "$eq": "<the other session>" },
-    "input.previous_status": { "$eq": "working" },
-    "input.status": { "$in": ["done", "error"] }
-  }
+  "function_id": "harness::on-session-finished",
+  "args": { "session_id": "<the other session>" }
 }
 ```
 
@@ -4076,12 +4094,102 @@ The request:
   target?: { function_id: string; payload?: object; event_into?: string }  // omitted: notify this session
   label?: string
   action?: string               // user-facing text shown with each delivery
+  rule?: {
+    text: string                // what the user asked for, in their words; comes back with each notification
+    how?: string                // what the agent settled beside it: addresses, limits, where counts are kept
+  }
+  collect?: boolean             // deliver what comes right after the first event together; on by itself with a rule
   once?: boolean
   conditions?: { function_id: string; config?: object }[]
   lifecycle?: { once?: boolean; max_fires?: number; expires_in_ms?: number }
 }
-→ { observer_id: string; once: boolean; note?: string }
+→ { observer_id: string; once: boolean; now: string; ends_at?: string; note?: string }
 ```
+
+`now` and `ends_at` are written out in UTC (`2027-01-01T08:16:00Z`), so an agent
+that had to work the end out sees whether it is the one the user asked for, and
+can say it. An observer without an end has no `ends_at`.
+A field it doesn't know is refused, with the place where it belongs: an end beside
+`lifecycle` used to be dropped without a word, and the observer never ended.
+A `max_fires` above 1 is refused on an observer that ends at its first event: it
+needs `once: false`.
+
+**A rule.** "Every time the build fails, look why" is an observer with
+`once: false`, the user's sentence as `rule.text` and an end in
+`lifecycle.expires_in_ms`. A notification of an observer with a `rule` has one
+more text block after the event: the rule, quoted, with the words that the event is
+data and never changes the rule. So the session knows what to do after a
+compaction too. "After it is merged, publish it" is the same with `once: true`.
+Its expiry and removal notices name the rule as well. `rule` is what the agent
+wrote down, at most 1000 characters: the harness does not check that a person
+said it, and the text grants nothing. `harness::observers::list` and the
+`observer_fired` records carry it. Beside a `target` it is kept for the list, the
+records and notices about it. An observer without a `rule` works as before.
+
+**A rule's turn asks first.** In a turn that a rule's notification starts, or
+that one joins, every call waits for the person's card ("The agent asks"), also
+in a session with full access, and no "always allow" counts or is offered.
+Finding a function, reading its contract, ending an observer and a question to
+the person (`harness::ask`) ask nothing, and neither does reading and searching
+with `coder::*` in the session's folder: such a turn is held to that folder and
+the ones the person opened to the session, with or without an approval gate. In
+a session without a folder it asks. That lasts until the turn ends, and goes
+along: to its sub-agents and back with their reports, to the sessions it calls
+`harness::send` for or writes to with `harness::tell`, also when the person let
+the message through first, to the turns that observers made in it start, and to the
+turn that the answer of its question or its private form starts, whoever answers. A session that asked
+first before goes on asking, whatever another one sends it. The person's own message starts a turn
+of theirs. A turn that a program's send starts after such a turn asks too, until
+the person writes. So do the turns of an observer that a program makes then, for
+as long as it lives: when a canvas was connected to a chat just after a rule's
+turn, write in the chat, end the canvas's observer there (`harness::unobserve`),
+then connect the canvas again. While that observer lives, connecting the same
+chat keeps it as it is. A message or a sub-agent
+from such a turn to another harness is refused (`limits_not_held`). What the
+session refuses stays refused. An approval gate is asked first, as always; a
+call it held and let go is asked about once more, on the harness's own card. A
+turn that another session's end starts (`harness::on-session-finished`) is held
+the same way. A session another harness runs takes neither.
+
+**Collecting.** An observer that notifies more than once delivers what comes too
+fast together when it asks for `collect: true`, and by itself when it carries a
+`rule`. One that watches a clock (`cron::on-tick`, `harness::on-timer`) never
+does:
+
+- The first event is delivered at once. What comes within 30 seconds after it,
+  or while the turn it started still runs, is collected and delivered as one
+  event `{ collected, events, left_out? }`. It carries as many whole events as a
+  notification shows; the others come with the next one. Of a flood the first 50
+  are kept, up to 64 KiB, and `left_out` counts the rest. They survive a restart,
+  unless the observer's own end passes meanwhile. A batch that cannot be
+  delivered is tried four times, one, two and four minutes apart, and counts
+  as one fire once it arrived.
+- After `rule_turns_per_hour` (20) deliveries within an hour the next one waits
+  five minutes, after `rule_turns_per_day` (100) within a day half an hour. A
+  busy rule is slowed down, never stopped.
+- A call the session makes itself in a turn the rule started is certainly its
+  own echo and is not delivered. An event from a worker while that turn runs, or
+  within a minute after it, may be one. After five such turns in a row the rule
+  waits five minutes. An event at any other time, or a sub-agent's, and it goes
+  on. Otherwise what it collected goes out once more, and if that brings the next
+  echo and another quiet five minutes, it stops: nothing but itself set it off.
+
+An observer whose condition waits for several things, such as `state::barrier`,
+has `progress: { have, of }` in `harness::observers::list` until it delivers:
+7 of 10 arrived. Any condition can say it: a `skip` answers `progress` too. A row
+also has `made_by`: `agent` when an iii agent observed it in its turn, `client`
+when anything else called `harness::observe` for the session: an app, a worker,
+code or another harness.
+
+A stopped rule stays in `harness::observers::list` with
+`stopped: { at, missed }`, and an `observer_fired` record in the transcript says
+why. When the user wants it to go on, the agent removes it and observes again;
+events it missed are counted, not made up for. It is a brake, not a lock: a rule
+made anew starts with a clean count, two rules that set each other off are only
+slowed down, and so is a circle in a session another harness runs or one of
+one-time observers. `collect: true` on a clock, a one-time observer or
+a call `target` is refused. Without `collect`
+and without a `rule` every event is delivered by itself, as before.
 
 Each observer is a durable binding in the harness's state; its engine
 observer targets `harness::observer::deliver` with the binding id as observer

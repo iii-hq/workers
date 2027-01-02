@@ -170,6 +170,7 @@ fn summary(id: &str, parent: Option<&str>, index: usize, updated_at: i64) -> Ses
         session_id: id.into(),
         title: format!("perf {id}"),
         status: Some("idle".into()),
+        status_reason: None,
         metadata: Some(metadata),
         message_count: 0,
         created_at: 1,

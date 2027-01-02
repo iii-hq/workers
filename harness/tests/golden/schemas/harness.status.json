@@ -247,6 +247,18 @@
         ],
         "type": "string"
       },
+      "AtMost": {
+        "description": "What a turn may do without asking. Set by the harness, never by a caller.",
+        "oneOf": [
+          {
+            "description": "It asks as in the mode `manual`, and \"always allow\" does not count. A value this harness does not know counts as this one.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "ChildRef": {
         "properties": {
           "function_call_id": {
@@ -939,6 +951,17 @@
       "QueuedMessage": {
         "description": "One message parked while a step was streaming, waiting for the loop's drain to append it to the transcript (harness.md § Concurrency & steering).",
         "properties": {
+          "at_most": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AtMost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the turn that takes it in may do without asking: a send from a limited turn, or a notification that limits."
+          },
           "carry_on": {
             "description": "`options.carry_on` of its send, in iii's own loop; another harness's is in `turn_opts`.",
             "type": "boolean"
@@ -1533,6 +1556,18 @@
             ],
             "default": null,
             "description": "The same for a provider that gave no answer, or wants a new sign-in, when the send asked to be carried on (`options.carry_on`). Lean and verbose."
+          },
+          "waits_for": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WaitsFor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "What the session still waits for before its work is over: a turn, an answer to its question, something it observes once, a sub-agent or a queued message. Absent once nothing goes on by itself, which is when `harness::on-session-finished` comes."
           }
         },
         "required": [
@@ -1966,6 +2001,59 @@
           "until_ms"
         ],
         "type": "object"
+      },
+      "WaitsFor": {
+        "description": "What a session still waits for.",
+        "oneOf": [
+          {
+            "enum": [
+              "subagent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It has not begun.",
+            "enum": [
+              "message"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A turn runs, or waits for an approval.",
+            "enum": [
+              "turn"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It carries on by itself after its provider's usage limit, or once its provider answers.",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An answer to its question.",
+            "enum": [
+              "answer"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Something it observes once, a timer included.",
+            "enum": [
+              "observer"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A message in its queue.",
+            "enum": [
+              "queue"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "title": "Nullable_StatusReport"

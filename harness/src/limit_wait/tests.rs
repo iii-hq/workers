@@ -208,6 +208,40 @@ async fn whoever_asks_as_the_turn_fails_hears_that_the_chat_goes_on() {
     assert!(!report.unwrap().unwrap().observing, "now it is the end");
 }
 
+// Prevents: a chat that is told as finished while it waits for its usage limit and carries
+// on by itself; and, once nobody waits any more, one that never hears it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_waits_for_its_limit_is_not_finished() {
+    use crate::finished::{self, ON_SESSION_FINISHED_FN, WaitsFor};
+    let stack = Stack::new().await;
+    set_carry_on(&stack.deps, true).await;
+    finished::follow_observers(&stack.deps);
+    stack.deps.finished.add("s1", "watcher");
+    let failed = failed_at_limit("s1", "t1");
+    put_turn(&stack, &failed).await;
+    turn_ended(&stack.deps, &failed).await;
+    let waits_for = async || finished::waits_for(&stack.deps, "s1").await.unwrap();
+    assert_eq!(waits_for().await, Some(WaitsFor::Limit));
+    finished::look(&stack.deps, "s1");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(stack.calls(ON_SESSION_FINISHED_FN).is_empty());
+
+    let session_id = "s1".to_string();
+    let stop = DontWaitRequest {
+        session_id,
+        by: None,
+    };
+    dont_wait(&stack.deps, stop).await.unwrap();
+    assert_eq!(waits_for().await, None);
+    let told = async {
+        while stack.calls(ON_SESSION_FINISHED_FN).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let told = tokio::time::timeout(Duration::from_secs(10), told).await;
+    told.expect("whoever observes its end hears it");
+}
+
 // Prevents: a schedule that ends at an expired sign-in because the provider has a code
 // of its own for it, in iii's loop or from another harness's agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

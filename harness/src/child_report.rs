@@ -15,7 +15,7 @@ use crate::functions::observer_deliver::{
     self, DeliverResult, NOTIFICATION_TEXT_MAX, truncate_chars,
 };
 use crate::types::message::AgentMessage;
-use crate::types::turn::{ParentLink, TurnRecord, TurnStatus};
+use crate::types::turn::{AtMost, ParentLink, TurnRecord, TurnStatus};
 use iii_sdk::{CallAction, CallRequest, IIIClient, ObserveRejection, Observer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -45,15 +45,16 @@ pub fn mode(b: &Binding) -> Option<Mode> {
 }
 
 /// Observers of the parent's other work: none of them can carry a child's result.
-const UNRELATED_OBSERVERS: [&str; 4] = [
+const UNRELATED_OBSERVERS: [&str; 5] = [
     crate::timer::ON_TIMER_FN,
+    crate::finished::ON_SESSION_FINISHED_FN,
     "cron::on-tick",
     "workflow::on-run-completed",
     "shell::on-job-finished",
 ];
 
 /// An observer the parent created on the child's work; a deadline timer, a cron tick,
-/// a workflow run's end and a shell job's end are not one.
+/// another session's end, a workflow run's end and a shell job's end are not one.
 pub(crate) fn is_own_observer(b: &Binding) -> bool {
     mode(b).is_none()
         && b.source
@@ -134,7 +135,7 @@ impl ChildTurn {
     }
 
     /// The turn's terminal write: the `ended_at` its report event carries.
-    fn ended_at(&self) -> Option<i64> {
+    pub(crate) fn ended_at(&self) -> Option<i64> {
         match self {
             ChildTurn::Iii(r) => Some(r.updated_at),
             ChildTurn::Foreign(r) => r.ended_at,
@@ -143,7 +144,7 @@ impl ChildTurn {
 
     /// Ended, and nothing continues it. A foreign turn's failure held for
     /// a retry is continued by the retry.
-    fn ended_for_good(&self) -> bool {
+    pub(crate) fn ended_for_good(&self) -> bool {
         match self {
             ChildTurn::Iii(r) => r.status.is_terminal() && !r.continues,
             ChildTurn::Foreign(r) => {
@@ -175,10 +176,19 @@ impl ChildTurn {
 
     /// How it ended. A foreign turn's reply is read from its transcript; a
     /// failed read is an error, so the delivery retries.
-    async fn ending(&self, deps: &Deps) -> Result<Ending, HarnessError> {
+    pub(crate) async fn ending(&self, deps: &Deps) -> Result<Ending, HarnessError> {
         match self {
             ChildTurn::Iii(r) => Ok(Ending::of(r)),
             ChildTurn::Foreign(r) => Ok(Ending::foreign(r, foreign_reply(deps, r).await?)),
+        }
+    }
+
+    /// The turn's result as it was given: a value when it was asked for JSON.
+    /// A foreign turn has only the text of its reply.
+    pub(crate) fn result_value(&self, ending: &Ending) -> Option<Value> {
+        match self {
+            ChildTurn::Iii(r) => r.result.clone(),
+            ChildTurn::Foreign(_) => ending.reply.clone().map(Value::String),
         }
     }
 }
@@ -308,8 +318,20 @@ impl Ending {
         }
     }
 
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.status == "cancelled"
+    }
+
+    /// Why it did not complete.
+    pub(crate) fn reason(&self) -> Option<String> {
+        self.error
+            .clone()
+            .or_else(|| self.stop_reason.clone().filter(|_| self.failure()))
+    }
+
+    /// Whether a foreign turn's reply was cut when it was read.
+    pub(crate) fn shortened(&self) -> bool {
+        self.foreign && self.shortened
     }
 
     pub fn failure(&self) -> bool {
@@ -672,7 +694,12 @@ pub(crate) fn on_completed(
     terminal: bool,
     _status: &'static str,
 ) {
+    observer_deliver::turn_ended(deps, &record.session_id);
     use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
+    crate::finished::look(deps, &record.session_id);
+    if let Some(parent) = report_parent(record) {
+        crate::finished::look(deps, parent);
+    }
     let Some(event) = ended(record, terminal) else {
         return;
     };
@@ -683,6 +710,10 @@ pub(crate) fn on_completed(
 /// its terminal write, which holds the child's lock.
 pub(crate) fn on_foreign_completed(deps: &Deps, record: &ExtTurnRecord, terminal: bool) {
     use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
+    crate::finished::look(deps, &record.session_id);
+    if let Some(parent) = record.parent_session_id.as_deref() {
+        crate::finished::look(deps, parent);
+    }
     let Some(event) = foreign_ended(record, terminal) else {
         return;
     };
@@ -876,7 +907,7 @@ pub(crate) async fn owed(
 }
 
 /// The child a report watches.
-fn child_of(b: &Binding) -> Option<&str> {
+pub(crate) fn child_of(b: &Binding) -> Option<&str> {
     b.source.as_ref()?.args.as_ref()?["session_id"].as_str()
 }
 
@@ -1401,6 +1432,10 @@ pub(crate) async fn add_report(
         ),
         fires: 0,
         claimed_at: None,
+        brake: None,
+        progress: None,
+        made_by: None,
+        at_most: parent.and_then(|parent| parent.at_most),
         created_at: now,
     };
     match store.reserve(&binding).await {
@@ -1579,6 +1614,22 @@ pub(crate) async fn read_origin_report(deps: &Deps, b: &Binding) -> Option<Value
     serde_json::to_value(report).ok()
 }
 
+/// What `ended`, the turn a report tells of, was held to: a rule of the
+/// sub-agent's own may have notified it. `None` for any other binding, and for a
+/// turn of another harness. It asks when that turn can no longer be read: the
+/// person may have started the next one since.
+pub(crate) async fn mark(deps: &Deps, b: &Binding, ended: Option<&str>) -> Option<AtMost> {
+    mode(b)?;
+    let Some(child) = child_of(b) else {
+        return Some(AtMost::Ask);
+    };
+    match read_child(deps, child, ended).await {
+        Ok(Some(ChildTurn::Iii(turn))) if Some(turn.turn_id.as_str()) == ended => turn.at_most,
+        Ok(Some(ChildTurn::Foreign(_))) => None,
+        _ => Some(AtMost::Ask),
+    }
+}
+
 /// What a report on `child` for `owner` observes: the report event of that child for that owner.
 pub(crate) fn source(child: &str, owner: &str, name: &str, mode: Mode) -> SourceSpec {
     SourceSpec {
@@ -1681,6 +1732,10 @@ pub(crate) mod tests {
             dedup_key: Some(json!({ "label": "child Reader", "action": "child Reader ends" })),
             fires: 0,
             claimed_at: None,
+            brake: None,
+            progress: None,
+            made_by: None,
+            at_most: None,
             created_at: 1000,
         }
     }
@@ -1934,6 +1989,7 @@ pub(crate) mod tests {
         // Literal ids: the workers that own these events register them under these names.
         for unrelated in [
             "harness::on-timer",
+            "harness::on-session-finished",
             "cron::on-tick",
             "workflow::on-run-completed",
             "shell::on-job-finished",
@@ -2079,6 +2135,10 @@ pub(crate) mod tests {
             plain,
             json!({ "notification": true, "binding": "cr_t_p1_c_spawn" })
         );
+        let mut rule = b;
+        rule.dedup_key = Some(json!({ "rule": { "text": "Tell me when the build is done" } }));
+        let origin = crate::functions::observer_deliver::notification_origin(&rule, None);
+        assert_eq!(origin["rule"], true);
     }
 
     // Prevents: a Claude Code turn that did not fail read as one that failed

@@ -238,6 +238,20 @@ pub(crate) async fn policy_of(
     Ok(policy.filter(FunctionPolicy::asks))
 }
 
+/// What a conversation may call now, asking or not: `None` when nothing says
+/// so, as for one another harness runs without limits.
+pub(crate) async fn functions_now(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Option<Option<FunctionPolicy>>, HarnessError> {
+    if let Some(record) = crate::functions::ext_turn::get_record(deps, session_id).await? {
+        return Ok(record.limits.map(Some));
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+    Ok(turn.map(|turn| turn.options.functions))
+}
+
 /// Whether `function_id` is about the conversation its caller says it is: the
 /// guide of the widgets is the same for all.
 fn of_one(function_id: &str) -> bool {

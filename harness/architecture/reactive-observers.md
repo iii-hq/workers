@@ -21,17 +21,18 @@ calls one plain function. Outside a turn, a direct call names the session in
   "filters": { "input.scope": { "$eq": "run-x" } },   // which calls reach the observer
   "label": "explorer-messages",             // optional identity, echoed in the notification
   "action": "new Explorer message received",// optional user-facing text for each delivery
-  "once": true,                             // shorthand for lifecycle.once
+  "rule": { "text": "every time …, do …" }, // optional: the user's sentence, for a standing rule
+  "once": false,                            // shorthand for lifecycle.once
 
   //   omit `target`                         → notify me
   //   target: { function_id, payload?, event_into? }  → call a function
 
   "conditions": [ ],
-  "lifecycle":  { }
+  "lifecycle":  { "expires_in_ms": 2592000000 }   // the end of a standing rule: 30 days
 }
 ```
 
-Response: `{ observer_id, once, note? }`. `once` is the **effective** value
+Response: `{ observer_id, once, now, ends_at?, note? }`. `once` is the **effective** value
 after the per-function default — trust the echo. `note` is advisory: the
 observer was created, and the note says what applied by default (the 10-minute
 deadline of an observer that notifies) or what looks suspicious in its wiring (a key someone
@@ -42,6 +43,14 @@ identifies the observer. The action describes what a future delivery means;
 `harness::observers::list` returns it before the first delivery and every
 `observer_fired` record carries it. It must be non-empty text and never changes
 delivery.
+
+`rule.text` is the user's own sentence when the observer carries out a standing
+request. Unlike the label and the action it is for the model: every
+notification ends with it, quoted on a line of its own after the event, because
+the message that asked for it may be compacted away by then. A text event is
+quoted too, so it cannot write such a line itself. It is not checked and grants
+nothing: what a notified turn or a call may do is the session's policy, as
+without it.
 
 ### Args and filters
 
@@ -57,6 +66,7 @@ iii: explicit operators on the call's fields (`input.<field>`, `output.<field>`,
 | `state::on-changed` | none | `input.scope`, `input.key` — omit the key filter and every key in the scope reaches it |
 | `cron::on-tick` | `{ expression }` (6-field: sec min hour day month weekday) | — |
 | `harness::on-timer` | `{ in_ms }` or `{ at }` (epoch ms) | — |
+| `harness::on-session-finished` | `{ session_id }` | `input.outcome`, `input.already`, `input.finished_at`, `input.session_id` |
 | `database::on-row-changed` | `{ db, table?, ops? }` | `input.*` row fields |
 | `queue::on-message` | `{ topic, max_retries?, backoff_ms?, queue_config?, group? }` | `input.*` |
 | `publish` | none | `input.topic` |
@@ -77,7 +87,8 @@ function's worker rejecting the args (`INVALID_CRON_EXPRESSION`,
 `UNKNOWN_DB`) — is the observe call's error and leaves nothing behind.
 
 Two refusals of its own. **Harness functions are not agent-observable**, apart
-from `harness::on-timer` and the session's own post-turn validator: a session
+from `harness::on-timer`, `harness::on-session-finished` for another session, and
+the session's own post-turn validator: a session
 notified of its own turn ending would notify itself forever, and a child's end
 reaches its parent through the harness's own child report, so observe what the
 work *writes*.
@@ -114,7 +125,8 @@ The whole payload is never a list: an event that is one goes into a field, which
 Ordinary iii functions, evaluated in order before each delivery,
 short-circuiting on the first skip. Each receives
 `{ event, condition_config, binding, context }` and returns
-`{ decision: "allow" | "skip", payload?, reason? }`; a bare boolean also works.
+`{ decision: "allow" | "skip", payload?, reason?, progress? }`; a
+bare boolean also works.
 A returned `payload` **replaces the event** downstream — that is how a barrier
 hands its aggregate to the notification. A condition that errors **skips and records
 why**, and the owner gets one actionable notice per binding.
@@ -259,7 +271,10 @@ producer never arrived.
 
 ## What bounds a runaway
 
-Nothing throttles an observer. A standing observer delivers per matching call;
+A standing observer that notifies and has a `rule` or `collect: true` has a brake (README § Agent
+observers): it collects what comes too fast, and stops when nothing but itself sets it off. One
+that watches a clock (`cron::on-tick`, `harness::on-timer`) or calls a `target` has none.
+Nothing throttles any other observer. A standing observer delivers per matching call;
 a cycle routed through a state write re-enters, and every lap is a paid
 delivery (measured live: a reaction that kept observing itself again ran **22 paid turns in 70
 seconds** and would not have stopped on its own). The engine's loop guard bounds

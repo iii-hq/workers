@@ -130,6 +130,12 @@ pub struct StatusReport {
     /// verbose, so a parent watching a child sees it.
     #[serde(default)]
     pub todo: Option<crate::todo::TodoList>,
+    /// What the session still waits for before its work is over: a turn, an
+    /// answer to its question, something it observes once, a sub-agent or a
+    /// queued message. Absent once nothing goes on by itself, which is when
+    /// `harness::on-session-finished` comes.
+    #[serde(default)]
+    pub waits_for: Option<crate::finished::WaitsFor>,
 }
 
 const LEAN_RESULT_CHAR_LIMIT: usize = 600;
@@ -189,6 +195,7 @@ impl Serialize for StatusReport {
         // Deprecated alias of `observing`, kept for workers built before the rename.
         report.serialize_entry("expects_wake", &self.observing)?;
         report.serialize_entry("open_asks", &self.open_asks)?;
+        serialize_optional(&mut report, "waits_for", &self.waits_for)?;
         if verbose {
             serialize_optional(&mut report, "todo", &self.todo)?;
         } else if let Some(todo) = self.todo.as_ref().filter(|todo| !todo.items.is_empty()) {
@@ -291,6 +298,16 @@ fn lean_result(result: &Value) -> Result<Value, serde_json::Error> {
     Ok(Value::String(format!(
         "{truncated}{LEAN_RESULT_TRUNCATION_SUFFIX}"
     )))
+}
+
+/// `harness::status`: [`handle`], and what the session still waits for.
+pub async fn answer(deps: &Deps, req: StatusRequest) -> Result<Option<StatusReport>, HarnessError> {
+    let session_id = req.session_id.clone();
+    let Some(mut report) = handle(deps, req).await? else {
+        return Ok(None);
+    };
+    report.waits_for = crate::finished::waits_for(deps, &session_id).await?;
+    Ok(Some(report))
 }
 
 /// `null` for unknown sessions.
@@ -456,6 +473,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         observers,
         context,
         todo,
+        waits_for: None,
     }))
 }
 

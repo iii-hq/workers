@@ -207,6 +207,7 @@ async fn send(deps: Deps, news: News) {
             AgentMessage::user_text(news.text.clone()),
             Some(&news.entry_id),
             Some(&news.origin),
+            crate::types::turn::Held::default(),
         ))
         .await;
         let Err(error) = sent else {

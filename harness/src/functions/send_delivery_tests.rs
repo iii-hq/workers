@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 mod held;
 #[path = "send_line_tests.rs"]
 mod line;
+#[path = "send_marked_tests.rs"]
+mod marked;
 #[path = "send_sender_tests.rs"]
 mod sender;
 #[path = "stop_stopper_tests.rs"]
@@ -468,6 +470,7 @@ async fn ask_idempotency_keys_are_reserved_for_in_process_delivery() {
             Some("ask:ask-target/q"),
             None,
         ),
+        crate::types::turn::Held::default(),
     )
     .await
     .unwrap();
@@ -972,7 +975,8 @@ async fn a_refired_notice_with_new_text_delivers_after_its_first_append_failed()
             session,
             notice("condition timed out"),
             Some(id),
-            Some(&origin)
+            Some(&origin),
+            crate::types::turn::Held::default()
         )
         .await
         .is_err()
@@ -985,6 +989,7 @@ async fn a_refired_notice_with_new_text_delivers_after_its_first_append_failed()
         notice("condition function not found"),
         Some(id),
         Some(&origin),
+        crate::types::turn::Held::default(),
     )
     .await
     .unwrap();
@@ -1017,9 +1022,17 @@ async fn nobody_sits_in_front_of_a_turn_that_news_starts() {
         stack.reset(session, status).await;
         let news = AgentMessage::user_text("[notification] the build is done");
         let origin = json!({ "notification": true, "binding": "sub_1" });
-        inject(&stack.deps, session, news, Some("e_news"), Some(&origin))
-            .await
-            .unwrap();
+        let held = Held::default();
+        inject(
+            &stack.deps,
+            session,
+            news,
+            Some("e_news"),
+            Some(&origin),
+            held,
+        )
+        .await
+        .unwrap();
         assert_eq!(carries_on(session).await, expected, "{session}");
     }
 }
@@ -1262,6 +1275,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             inherits_prompt,
             budget_ledger: None,
             voice: None,
+            held: crate::types::turn::Held::default(),
         };
         seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d, false)
             .await
@@ -1304,6 +1318,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         inherits_prompt: true,
         budget_ledger: None,
         voice: None,
+        held: crate::types::turn::Held::default(),
     };
     seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d, false)
         .await
@@ -1353,6 +1368,7 @@ async fn a_stale_running_turn_cannot_queue_into_a_deleted_session() {
         AgentMessage::user_text("answer"),
         Some("answer-entry"),
         None,
+        crate::types::turn::Held::default(),
     )
     .await
     .err()
@@ -1380,6 +1396,7 @@ async fn inject_never_runs_iii_on_a_foreign_session() {
         AgentMessage::user_text("[notification] fired"),
         Some("e_notice"),
         None,
+        crate::types::turn::Held::default(),
     )
     .await
     .err()
@@ -1491,6 +1508,7 @@ async fn session_deleted_purges_asks_and_queued_answers() {
     handle_ask(
         &stack.deps,
         request("s", "queued answer", Some("ask:s/q"), None),
+        crate::types::turn::Held::default(),
     )
     .await
     .unwrap();
@@ -1755,6 +1773,71 @@ async fn a_session_whose_turn_finished_unmetered_joins_a_ledger_on_its_next_send
         .unwrap()
         .tokens;
     assert_eq!(tokens.reserved, 15);
+}
+
+/// Prevents: a notification that a waiting turn reads without the limits it
+/// brings, because the delivery broke off between the two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_turn_is_held_to_a_messages_limits_before_it_can_read_it() {
+    use crate::types::turn::{AtMost, Held};
+    for (status, at_most) in [
+        (TurnStatus::AwaitingFunctions, Some(AtMost::Ask)),
+        (TurnStatus::Completed, None),
+    ] {
+        let stack = Stack::new().await;
+        stack.reset("s", status).await;
+        stack.data.lock().unwrap().fail_appends = 1;
+        let tell = async || {
+            let message = AgentMessage::user_text("[notification] {}");
+            let held = Held::To(Some(AtMost::Ask));
+            inject(&stack.deps, "s", message, Some("e_1"), None, held).await
+        };
+        assert!(tell().await.is_err(), "the append failed");
+        let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+        assert_eq!(turn.unwrap().unwrap().at_most, at_most, "{status:?}");
+        tell().await.unwrap();
+        let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+        assert_eq!(turn.unwrap().unwrap().at_most, Some(AtMost::Ask));
+    }
+}
+
+/// A turn that asks first does so on whatever model it goes on, and the one the
+/// person starts next is as free as its session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_model_changes_nothing_about_a_turn_that_asks_first() {
+    use crate::types::turn::AtMost;
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    let read = async || {
+        let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+        turn.unwrap().unwrap()
+    };
+    let mut turn = read().await;
+    turn.at_most = Some(AtMost::Ask);
+    crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+        .await
+        .unwrap();
+    let say = async |text: &str| {
+        let request = json!({ "session_id": "s", "message": text, "model": "another",
+            "idempotency_key": text });
+        let request = serde_json::from_value::<SendRequest>(request).unwrap();
+        handle_call(&stack.deps, request).await.unwrap()
+    };
+    say("And the other one?").await;
+    let after = read().await;
+    assert_eq!(after.turn_id, turn.turn_id);
+    assert_eq!(after.asks_first(), Some(AtMost::Ask));
+
+    let mut ended = after;
+    ended.status = TurnStatus::Completed;
+    crate::state::put_turn(&stack.deps.iii, &ended, 1000)
+        .await
+        .unwrap();
+    let next = say("Now this.").await;
+    let fresh = read().await;
+    assert_eq!(fresh.turn_id, next.turn_id);
+    assert_ne!(fresh.turn_id, turn.turn_id);
+    assert_eq!(fresh.at_most, None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3415,6 +3498,7 @@ async fn deliver_on_ledger(
             inherits_prompt: false,
             budget_ledger: Some(id),
             voice: None,
+            held: crate::types::turn::Held::default(),
         },
     )
     .await
@@ -3722,6 +3806,98 @@ mod child_reports {
             fired[0].1
         );
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+    }
+
+    /// Prevents: a sub-agent's own rule waking the conversation above it, which
+    /// then goes on without asking.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_on_a_marked_turn_carries_its_mark() {
+        for at_most in [Some(crate::types::turn::AtMost::Ask), None] {
+            let stack = Stack::new().await;
+            park(&stack, "p").await;
+            observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+            let mut c = store_end(&stack, "p", "c", "completed", "42").await;
+            c.at_most = at_most;
+            put(&stack, &c).await;
+            observe_end(&stack, &c).await;
+            assert_eq!(fires(&stack, "p").len(), 1);
+            assert_eq!(stored(&stack, "p").await.at_most, at_most);
+        }
+    }
+
+    /// Prevents: the person writing to a sub-agent just before its report goes
+    /// out, and the report taking that turn's freedom.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reports_mark_is_that_of_the_turn_it_tells_of() {
+        use crate::types::turn::AtMost;
+        let stack = Stack::new().await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let report = stored_binding(&stack, "cr_t_call-1").await.unwrap();
+        let mark = async |ended: Option<&str>| {
+            crate::child_report::mark(&stack.deps, &report, ended).await
+        };
+        assert_eq!(mark(Some("t-c")).await, Some(AtMost::Ask), "no turn there");
+        let mut c = store_end(&stack, "p", "c", "completed", "42").await;
+        assert_eq!(mark(Some("t-c")).await, None);
+        c.at_most = Some(AtMost::Ask);
+        put(&stack, &c).await;
+        assert_eq!(mark(Some("t-c")).await, Some(AtMost::Ask));
+        c.turn_id = "t-next".into();
+        c.at_most = None;
+        put(&stack, &c).await;
+        assert_eq!(mark(Some("t-c")).await, Some(AtMost::Ask), "the next one");
+        assert_eq!(mark(None).await, Some(AtMost::Ask));
+        // An observer that is no report has none.
+        observe_own_session(&stack, "sub_own", "p").await;
+        let own = stored_binding(&stack, "sub_own").await.unwrap();
+        assert_eq!(
+            crate::child_report::mark(&stack.deps, &own, None).await,
+            None
+        );
+    }
+
+    /// What a rule collected while its turn ran goes out when that turn ends,
+    /// however it ends, and not before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collected_events_go_out_when_the_rules_turn_ends() {
+        let wait = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+        for status in [TurnStatus::Completed, TurnStatus::Failed] {
+            let stack = Stack::new().await;
+            stack.reset("s", TurnStatus::Running).await;
+            let mut turn = stored(&stack, "s").await;
+            turn.opened_by = Some("sub_1".into());
+            put(&stack, &turn).await;
+            let rule: crate::bindings::Binding = serde_json::from_value(json!({
+                "id": "sub_1", "owner": { "session_id": "s" }, "created_at": 0,
+                "target": { "function_id": crate::functions::SEND_ID },
+                "dedup_key": { "rule": { "text": "whenever it fails, look why" } },
+                "brake": { "held": { "events": ["{\"n\":1}", "{\"n\":2}"], "count": 2,
+                    "release_at": 1 } },
+            }))
+            .unwrap();
+            reserve(&stack, rule.clone()).await;
+            crate::functions::observer_deliver::schedule_release(&stack.deps, &rule);
+            for _ in 0..200 {
+                if stack.deps.turn_ends.waits("s", "sub_1") {
+                    break;
+                }
+                wait(10).await;
+            }
+            wait(200).await;
+            assert!(fires(&stack, "s").is_empty(), "its turn still runs");
+            assert!(
+                !stack.deps.collect_timers.is_armed("sub_1"),
+                "no timer asks"
+            );
+
+            turn.status = status;
+            turn.updated_at = AgentMessage::now_ms();
+            put(&stack, &turn).await;
+            crate::child_report::on_completed(&stack.deps, &turn, true, "completed");
+            let fired = fires_after_retry(&stack, "s", 1).await;
+            assert_eq!(fired.len(), 1, "{fired:?}");
+            assert!(fired[0].1.contains("\"collected\":2"), "{fired:?}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4989,8 +5165,18 @@ mod after_a_stop {
         // A new chat has no turn to take it from.
         req.model = Some("m".into());
         let direct = DeliveryChannel::Direct;
-        let send =
-            handle_with_delivery_lock(&stack.deps, req, false, direct, None, false, Some(at), None);
+        let held = Held::To(None);
+        let send = handle_with_delivery_lock(
+            &stack.deps,
+            req,
+            false,
+            direct,
+            None,
+            false,
+            Some(at),
+            None,
+            held,
+        );
         Box::pin(send).await.unwrap()
     }
 
@@ -5148,9 +5334,16 @@ mod after_a_stop {
         let fire = async |entry_id: &str, binding: &str| {
             let fired = AgentMessage::user_text("[notification] fired");
             let origin = json!({"notification": true, "binding": binding});
-            inject(&stack.deps, "s", fired, Some(entry_id), Some(&origin))
-                .await
-                .unwrap();
+            inject(
+                &stack.deps,
+                "s",
+                fired,
+                Some(entry_id),
+                Some(&origin),
+                crate::types::turn::Held::default(),
+            )
+            .await
+            .unwrap();
         };
         let report = "cr_1";
         assert!(crate::child_report::is_report_id(report));
@@ -5868,6 +6061,7 @@ mod sent_again_after_a_crash {
                 inherits_prompt: true,
                 budget_ledger: None,
                 voice: None,
+                held: crate::types::turn::Held::default(),
             };
             let (outcome, _) = deliver(&stack.deps, &cfg, "s", options, copy)
                 .await

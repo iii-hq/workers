@@ -286,6 +286,7 @@ pub(crate) async fn spawn(
             "{harness} resolved to the iii harness"
         )));
     };
+    send::held_by_iii_only(parent.asks_first(), &target.name)?;
     // Both, from the harness's own description: `permissions` (its agent's
     // questions reach the person) and `delegation` (its worker clamps a
     // sub-agent's permissions). A worker that predates H32 declares

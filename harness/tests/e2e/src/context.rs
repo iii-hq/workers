@@ -493,6 +493,7 @@ mod tests {
             waiting_for_provider: None,
             context: None,
             todo: None,
+            waits_for: None,
         }
     }
 

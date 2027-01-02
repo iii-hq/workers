@@ -200,6 +200,34 @@
         ],
         "type": "string"
       },
+      "AskedUnder": {
+        "description": "[`Entry::asked_under`].",
+        "properties": {
+          "at_most": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AtMost"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AtMost": {
+        "description": "What a turn may do without asking. Set by the harness, never by a caller.",
+        "oneOf": [
+          {
+            "description": "It asks as in the mode `manual`, and \"always allow\" does not count. A value this harness does not know counts as this one.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "Channel": {
         "enum": [
           "chat",
@@ -380,6 +408,17 @@
           "string",
           "null"
         ]
+      },
+      "asked_under": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/AskedUnder"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What the turn that asked was held to, for the turn its answer starts. Absent on a card from before it was kept, and on a worker's."
       },
       "by": {
         "anyOf": [
@@ -734,6 +773,34 @@
         ],
         "type": "string"
       },
+      "AskedUnder": {
+        "description": "[`Entry::asked_under`].",
+        "properties": {
+          "at_most": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AtMost"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AtMost": {
+        "description": "What a turn may do without asking. Set by the harness, never by a caller.",
+        "oneOf": [
+          {
+            "description": "It asks as in the mode `manual`, and \"always allow\" does not count. A value this harness does not know counts as this one.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "Channel": {
         "enum": [
           "chat",
@@ -914,6 +981,17 @@
           "string",
           "null"
         ]
+      },
+      "asked_under": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/AskedUnder"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What the turn that asked was held to, for the turn its answer starts. Absent on a card from before it was kept, and on a worker's."
       },
       "by": {
         "anyOf": [

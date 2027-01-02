@@ -5,6 +5,7 @@
     "description": "`harness::unobserve` called directly: the in-turn contract plus the owning session.",
     "properties": {
       "id": {
+        "description": "The `observer_id` that `harness::observe` returned; `observer_id` names it too.",
         "type": "string"
       },
       "session_id": {
