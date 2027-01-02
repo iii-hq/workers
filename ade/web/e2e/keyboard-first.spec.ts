@@ -80,12 +80,13 @@ test('the keyboard reaches the chat, the panes and every page command through ‚å
   ).toBeVisible()
   await page.keyboard.press('Escape')
 
-  // A second pane, then the modified braces move the keyboard between panes, and the
-  // palette's "open" lands the keyboard in the page it opened.
+  // The chat is alone at first. A second pane opens beside it, the modified
+  // braces move the keyboard between the two, and the palette's "open" lands
+  // the keyboard in the page it opened.
   await settle(page)
-  await expect(page.locator('[data-workspace-pane-id]')).toHaveCount(2)
+  await expect(page.locator('[data-workspace-pane-id]')).toHaveCount(1)
   await page.keyboard.press(`${paneModifier}+]`)
-  await expect(page.locator('[data-workspace-pane-id]')).toHaveCount(3)
+  await expect(page.locator('[data-workspace-pane-id]')).toHaveCount(2)
   // The new pane opens with its search focused, where `}` is a character.
   await pane(page, 0).focus()
   const focusedPane = page.locator('[data-workspace-pane-id]:focus-within')

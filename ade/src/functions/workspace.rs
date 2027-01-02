@@ -132,9 +132,12 @@ impl Tab {
             .position(|s| s.as_deref() == Some(screen))
     }
 
+    /// The chat alone, as a fresh workspace has it, or beside traces, as one
+    /// had it before.
     fn is_default_layout(&self) -> bool {
         self.screens.first().and_then(Option::as_deref) == Some(CHAT_SCREEN)
-            && self.screens.get(1).and_then(Option::as_deref) == Some("traces")
+            && (self.screens.len() == 1
+                || self.screens.get(1).and_then(Option::as_deref) == Some("traces"))
     }
 
     fn with_layout(
@@ -256,15 +259,15 @@ pub fn default_tabs() -> Vec<Tab> {
     vec![Tab {
         id: "tab-home".to_string(),
         name: None,
-        columns: Some(2),
-        screens: vec![Some(CHAT_SCREEN.to_string()), Some("traces".to_string())],
+        columns: Some(1),
+        screens: vec![Some(CHAT_SCREEN.to_string())],
         sizes: None,
         rest: Map::new(),
     }]
 }
 
-/// The SPA's `resolveActiveTab`: the pointed tab, else the chat + traces
-/// tab, else the first one.
+/// The SPA's `resolveActiveTab`: the pointed tab, else one with a default
+/// layout, else the first one.
 pub fn resolve_active<'a>(tabs: &'a [Tab], pointer: Option<&str>) -> Option<&'a Tab> {
     tabs.iter()
         .find(|t| Some(t.id.as_str()) == pointer)
@@ -1505,6 +1508,20 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_or_stale_pointer_lands_on_the_chat_alone() {
+        let home = default_tabs().remove(0);
+        let workers = Tab {
+            id: "tab-workers".to_string(),
+            screens: vec![Some("workers".to_string())],
+            ..home.clone()
+        };
+        let tabs = [workers, home];
+        for pointer in [None, Some("closed")] {
+            assert_eq!(resolve_active(&tabs, pointer).unwrap().id, "tab-home");
+        }
+    }
+
+    #[test]
     fn empty_layouts_never_panic() {
         assert!(resolve_active(&[], Some("x")).is_none());
         let opened = open_screen(
@@ -1536,10 +1553,8 @@ mod tests {
         let next = with_layout(value, &merge_tabs(&[], &default_tabs()), "tab-home", false);
         assert_eq!(next.pointer("/other"), Some(&json!(true)));
         assert_eq!(next.pointer("/activeTabId"), Some(&json!("tab-home")));
-        assert_eq!(
-            next.pointer("/tabs/0/screens"),
-            Some(&json!(["chat", "traces"]))
-        );
+        assert_eq!(next.pointer("/tabs/0/screens"), Some(&json!(["chat"])));
+        assert_eq!(next.pointer("/tabs/0/columns"), Some(&json!(1)));
         // The document is flat: no legacy `workspace` envelope is ever written.
         assert!(next.get("workspace").is_none());
     }
@@ -1614,10 +1629,7 @@ mod tests {
         assert_eq!(reloaded.active_tab_id, "tab-home");
         let doc = store.load().await.unwrap().unwrap();
         assert_eq!(doc["activeTabId"], "tab-home");
-        assert_eq!(
-            doc["tabs"][0]["screens"],
-            json!(["chat", "ext:ide", "traces"])
-        );
+        assert_eq!(doc["tabs"][0]["screens"], json!(["chat", "ext:ide"]));
         assert!(doc.get("workspace").is_none());
         let _ = std::fs::remove_dir_all(store.dir().await);
     }

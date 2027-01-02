@@ -20,6 +20,11 @@ test('shows two traces and exposes function arguments in trace events', async ({
     }),
   ).toHaveCount(1)
 
+  // A fresh workspace is the chat alone. Open before the second turn, so that
+  // the page sees that one arrive.
+  await stack.invoke('ade::workspace::open', { screen: 'traces' })
+  await expect(page.getByRole('region', { name: 'traces' })).toBeVisible()
+
   const composer = page.getByLabel('message composer')
   const secondCompleted = stack.waitForTurnCompleted()
   await composer.pressSequentially(SECOND_MESSAGE)

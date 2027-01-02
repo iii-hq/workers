@@ -5,8 +5,8 @@ import { expect, test } from './context-tracking-stack'
  * chat-projects §1.3.4 / §1.3.6: the header's pane button, Mod+Alt+0 and the
  * palette's "Show context pane" / "Hide context pane" open AND close the
  * pane in each of its three forms, and the button's name follows:
- * - the overlay drawer beside a chat under 900px (the default workspace at
- *   1440, the chat beside the traces pane, D48; or a narrower window),
+ * - the overlay drawer beside a chat under 900px (at 1440 the chat beside the
+ *   traces pane, D48; or a narrower window),
  * - the fixed column when the chat has room,
  * - the phone's right drawer.
  * The review of round 1 found the drawer's second press did nothing.
@@ -82,6 +82,8 @@ test('the context pane opens and closes as a drawer, a column and on a phone', a
   stack,
 }) => {
   await stack.create(TITLE)
+  // A fresh workspace is the chat alone.
+  await stack.call('ade::workspace::open', { screen: 'traces' })
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(stack.base)

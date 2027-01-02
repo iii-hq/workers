@@ -6,6 +6,7 @@ import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { type ISdk, registerWorker } from 'iii-browser-sdk'
 import type { ContextTrackingItem } from '../src/components/chat/ContextTracking'
+import { showTracking } from './context-tracking-stack'
 
 type RpcResults = {
   'ade::status': unknown
@@ -180,11 +181,7 @@ test('chat-owned tracking persists, changes scope and renders safely at every pa
       .getByRole('button', { name: 'open Tracking test A', exact: true })
       .getByText('Tracking test A', { exact: true })
       .click()
-    const contextButton = page.getByRole('button', {
-      name: /^(Context|Side panel|Show context pane)$/i,
-    })
-    if (await contextButton.count()) await contextButton.first().click()
-    const section = page.getByRole('region', { name: 'Tracking', exact: true })
+    const section = await showTracking(page)
     await expect(section.getByRole('progressbar')).toHaveAttribute(
       'aria-valuenow',
       '70',
@@ -201,12 +198,13 @@ test('chat-owned tracking persists, changes scope and renders safely at every pa
         document.documentElement.dataset.theme = t
       }, theme)
       // A phone may show chat first; switch to its Context screen if necessary.
-      const open = page.getByRole('button', {
-        name: /^(Context|Side panel|Show context pane)$/i,
-      })
-      if ((await open.count()) && !(await section.isVisible()))
-        await open.first().click()
-      await expect(section.getByRole('progressbar')).toBeVisible()
+      // Narrower, the pane's column becomes a closed drawer a moment later.
+      await expect(async () => {
+        await showTracking(page)
+        await expect(section.getByRole('progressbar')).toBeVisible({
+          timeout: 1_000,
+        })
+      }).toPass({ timeout: 15_000 })
       expect(
         await section.evaluate((el) => el.scrollWidth <= el.clientWidth),
       ).toBe(true)
@@ -251,10 +249,7 @@ test('chat-owned tracking persists, changes scope and renders safely at every pa
     await expect(
       page.locator(`[data-chat-session-id="${a.session_id}"]`),
     ).toHaveAttribute('data-chat-session-hydrated', 'true')
-    const reopen = page.getByRole('button', {
-      name: /^(Context|Side panel|Show context pane)$/i,
-    })
-    if (!(await section.isVisible())) await reopen.first().click()
+    await showTracking(page)
     await expect(section.getByRole('progressbar')).toHaveAttribute(
       'aria-valuenow',
       '80',
@@ -273,10 +268,7 @@ test('chat-owned tracking persists, changes scope and renders safely at every pa
     await expect(
       page.locator(`[data-chat-session-id="${a.session_id}"]`),
     ).toHaveAttribute('data-chat-session-hydrated', 'true')
-    const reopenEmpty = page.getByRole('button', {
-      name: /^(Context|Side panel|Show context pane)$/i,
-    })
-    if (!(await section.isVisible())) await reopenEmpty.first().click()
+    await showTracking(page)
     await expect(section).toContainText('Ask in chat')
   } finally {
     await sdk?.shutdown().catch(() => {})

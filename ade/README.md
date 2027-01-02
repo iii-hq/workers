@@ -117,7 +117,7 @@ Returns `{ http_port, engine_url, version }` — useful for liveness and readine
 ## Why `ade`
 
 - **One port, one binary.** The React UI is baked into the executable with [`rust-embed`](https://docs.rs/rust-embed), and the engine WebSocket is reverse-proxied at `/ws` on the same origin. No CORS preflight, no side-car static server, no `dist/` directory to deploy. See [`src/assets.rs`](src/assets.rs) and [`src/proxy.rs`](src/proxy.rs).
-- **Live engine, live UI.** Functions, models, traces, and chat sessions all stream over a single WebSocket via the iii browser SDK. Mention any registered function with `@`, switch models on the fly, and watch the trace appear in the panel next to you. See [`web/src/lib/iii-client.ts`](web/src/lib/iii-client.ts).
+- **Live engine, live UI.** Functions, models, traces, and chat sessions all stream over a single WebSocket via the iii browser SDK. Mention any registered function with `@`, switch models on the fly, open Traces beside the chat and watch the trace appear. See [`web/src/lib/iii-client.ts`](web/src/lib/iii-client.ts).
 - **Built for production.** SIGINT *and* SIGTERM graceful shutdown (so `docker stop` and `kubectl delete` actually drain), URL credentials redacted from logs, immutable cache headers on content-hashed assets, and a fully self-contained binary with no runtime filesystem deps. See [`src/main.rs`](src/main.rs).
 
 ## Features
@@ -383,7 +383,7 @@ from the host.
 The workspace layout itself (tabs, panes, active tab) is **not** part of the
 entry: it changes on every click, and the configuration YAML is meant to be
 committed. It lives in `<data_dir>/workspace.json` (atomic writes; a missing
-or unreadable file starts from the default chat + traces tab). Entries written
+or unreadable file starts from the default tab, the chat alone). Entries written
 by older ADE versions still carry a `workspace` section — on boot the
 worker imports it into the file once (unless the file already exists) and
 removes it from the entry.

@@ -148,12 +148,9 @@ test('an engine-side open or close reaches the console without waiting for the p
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.setViewportSize({ width: 1280, height: 800 })
   await openSession(page, stack)
-  // The home tab starts as chat + traces, and an `open` of a mounted screen
-  // writes nothing, so the check starts from a close. The ring binding went
-  // up when the console mounted, long before the session opened.
+  // The home tab starts as the chat alone. The ring binding went up when the
+  // console mounted, long before the session opened.
   const traces = page.locator('section[aria-label="traces"]')
-  await expect(traces).toBeVisible()
-  await stack.invoke('ade::workspace::close', { screen: 'traces' })
   await expect(traces).toHaveCount(0)
 
   // Nothing polls the layout: without the ring, each check fails every run.

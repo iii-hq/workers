@@ -18,6 +18,7 @@ type Results = {
   'session::create': { session_id: string }
   'session::append': unknown
   'session::set-meta': unknown
+  'ade::workspace::open': unknown
   'ade::context::save': ContextTrackingItem
   'ade::context::list': { items: ContextTrackingItem[] }
   'ade::context::remove': { removed: boolean }
@@ -54,6 +55,24 @@ async function freePort() {
     })
   })
 }
+/**
+ * The Tracking section on show. The context pane opens by itself where the
+ * chat has room, a moment after the chat: a button that said "Show" may say
+ * "Hide" by the time it is clicked, so look again until the section is there.
+ */
+export async function showTracking(page: Page) {
+  const section = page.getByRole('region', { name: 'Tracking', exact: true })
+  const open = page.getByRole('button', {
+    name: /^(Context|Side panel|Show context pane)$/i,
+  })
+  await expect(async () => {
+    if (!(await section.isVisible()) && (await open.count()))
+      await open.first().click({ timeout: 1_000 })
+    await expect(section).toBeVisible({ timeout: 1_000 })
+  }).toPass({ timeout: 15_000 })
+  return section
+}
+
 export const test = base.extend<{ stack: Stack }>({
   // biome-ignore lint/correctness/noEmptyPattern: Playwright requires destructured fixture dependencies; this fixture needs none.
   stack: async ({}, use, info) => {
@@ -191,18 +210,7 @@ export const test = base.extend<{ stack: Stack }>({
             .getByRole('button', { name: `open ${title}`, exact: true })
             .getByText(title, { exact: true })
             .click({ position: { x: 4, y: 4 } })
-          const section = page.getByRole('region', {
-            name: 'Tracking',
-            exact: true,
-          })
-          if (!(await section.isVisible()))
-            await page
-              .getByRole('button', {
-                name: /^(Context|Side panel|Show context pane)$/i,
-              })
-              .first()
-              .click()
-          await expect(section).toBeVisible()
+          await showTracking(page)
         },
         disk: async () => JSON.parse(await readFile(file, 'utf8')),
       })

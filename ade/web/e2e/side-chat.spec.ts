@@ -199,8 +199,8 @@ test.describe('side chats from the engine', () => {
       `[data-side-chat-mark="${made.session_id}"]`,
     )
     await expect(mark).toHaveText(`Sidechat from here · ${SIDE_MESSAGE}`)
-    // Beside the traces pane the context pane is an overlay drawer (D48):
-    // put it away to reach the transcript; the mark brings it back.
+    // Where the context pane is an overlay drawer (D48), it covers the
+    // transcript: put it away to reach that; the mark brings it back.
     const paneButton = page.locator('[data-context-pane-button]')
     if ((await paneButton.getAttribute('aria-label')) === 'Hide context pane') {
       await paneButton.click()
