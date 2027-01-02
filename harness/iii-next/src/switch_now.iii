@@ -1,0 +1,96 @@
+// A change of account that does not wait. Claude Code keeps the account that it was started with, so what runs on the old one is stopped first, by the harness that runs it.
+
+export type StoppedWork = { answer: Bool = false, sub_agents: Int = 0, commands: Int = 0 }
+export type MovedNow = { state: String, account: String?, stopped: StoppedWork }
+
+/// Move one conversation at once to the account that it is to run on. Its answer, its sub-agents and its commands stop.
+export fn switch_now as "accounts::switch_now"(harness: String, conversation: String, ..): MovedNow throws Refusal metadata { internal: true } {
+  if conversation.trim() == "" { throw refused("invalid_input", "`conversation` is the id of a conversation.") }
+  if harness != CLAUDE {
+    holder_of(harness)?
+    throw refused("not_supported", "These agents start on their account at each turn: nothing waits to be moved.")
+  }
+  const meta = ask("session::get", { session_id: conversation }).get("meta").filter(m => m != null) ?> { Some(m) => m, None => throw refused("unknown_target", "There is no conversation with this id.") }
+  const f = claude_now()
+  if f.state == Away { throw passed_on(f.error.or({})) }
+  const account = chosen(meta.get("metadata").or({}), CLAUDE, { ids: f.accounts.map(a => a.id), default: f.default.or("") })
+  account_in(f, account.id)?
+  const by = meta.text_at("harness").or(III)
+  if by == III { return { state: "unchanged", account: account.id, stopped: {} } }
+  const d = chats_on_claude().find(d => d.id == by) ?> { Some(d) => d, None => throw refused("not_supported", "This conversation's agent does not run on Claude Code's accounts.") }
+  const moved = call("${by}::accounts::switch-now", { session_id: conversation, account: { id: account.id, source: account.source } }) with { timeout: 60000 } ?> {
+    Ok(m) => m
+    Err(e) if e.code == "function_not_found" => throw refused("not_supported", "${d.name}'s worker can't do this yet: update it.")
+    Err(e) if NO_ANSWER.contains(e.code) => throw refused("owner_unavailable", "${d.name} did not answer. Try again in a moment.")
+    Err(e) => {
+      const why = refusal_in("failed", e.message)
+      // The conversation is there, so what its harness does not know is the account.
+      throw passed_on(if why.text_at("code") == Some("unknown_target") { why.and("code", "unknown_account") } else { why })
+    }
+  }
+  return moved.read<MovedNow>().or({ state: "unchanged", stopped: {} })
+}
+/// The other harnesses whose agents run on Claude Code's accounts.
+fn chats_on_claude(): HarnessCard[] = all_described().filter(d => d.account_family == Some(CLAUDE))
+
+// ── what a change of the default account waits for
+
+/// A session of Claude Code that holds the change, and the harness whose conversation it is.
+type Holder = { row: Json, harness: String?, conversation: String? }
+/// Who is not quick to say what it runs names nothing.
+fn holders_in(rows: Json[]): Holder[] {
+  if rows.is_empty() { return [] }
+  const asked = chats_on_claude().map(d => { const id = d.id; return spawn run_by(id) })
+  const all = asked.flat_map(a => a.join())
+  return rows.map(row => all.find(r => is_one(row, r.row)) ?> {
+    Some(r) => Holder {
+      harness: r.harness, conversation: r.row.text_at("session_id"),
+      row: row.also("conversation", r.row.get("session_id")).and("answering", r.row.text_at("turn_id") != None).and("sub_agents", r.row.int_at("sub_agents").or(0)).and("commands", r.row.int_at("commands").or(0)),
+    }
+    None => Holder { row }
+  })
+}
+fn run_by(harness: String): Holder[] = call("${harness}::sessions::list", {}) with { timeout: 1500 } ?> { Ok(l) => l.items_at("sessions").map(row => Holder { row, harness }), Err(_) => [] }
+/// Whether what `tmux` lists is the session that the harness runs.
+fn is_one(row: Json, run: Json): Bool = some(row.get("id")).filter(i => run.get("background_id") == Some(i)) != None || some(row.get("session_id")).filter(i => run.get("claude_session_id") == Some(i)) != None
+
+/// The family with the harnesses that run on it, and with the names of the conversations that a change of the default account waits for.
+fn with_chats(f: Family): Family {
+  if f.id != CLAUDE || f.state == Away { return f }
+  const pending = f.switch.then(s => s.get("pending"))
+  const named = pending.map(p => p.and("waiting_for_sessions", holders_in(p.items_at("waiting_for_sessions")).map(h => h.row)))
+  return { ..f, runs: [III].concat(chats_on_claude().map(d => d.id)).concat(["tmux"]), switch: f.switch.map(s => s.also("pending", named)) }
+}
+
+/// The change waits. When all that holds it is conversations of the Chat, their work is stopped and it goes through.
+fn without_waiting(account: String, waits: Switched, now_: Bool): Switched throws Refusal {
+  const held = holders_in(waits.waiting_for_sessions)
+  const named = Switched { ..waits, waiting_for_sessions: held.map(h => h.row) }
+  if !now_ || held.is_empty() || !waits.waiting_for.is_empty() || held.any(h => h.conversation == None) { return named }
+  for harness in held.map(h => h.harness).compact().unique() {
+    const conversations = held.filter(h => h.harness == Some(harness)).map(h => h.conversation).compact()
+    call("${harness}::accounts::stop-holders", { account, conversations }) with { timeout: 30000 } ?> { Ok(_) => {}, Err(e) => log.warn("what holds the account was not stopped", { harness, code: e.code, message: e.message }) }
+  }
+  // `tmux` is asked only how it is now: a newer choice of somebody else stays.
+  let last = named
+  for _ in 0..20 {
+    const t = to_tmux("accounts::list", {}, within: 5000)?
+    const global = t.text_at("global").or("")
+    const p = some(t.get("pending_global"))
+    if p == None && global == account { return { ..named, state: "switched", default: account, waiting_for: [], waiting_for_sessions: [] } }
+    const next = p.then(p => p.text_at("account"))
+    if next != Some(account) { throw replaced(t, global, next) }
+    const rows = p.map(p => p.items_at("waiting_for_sessions")).or([])
+    last = { ..named, waiting_for: p.map(p => p.items_at("waiting_for").map(w => w.read<String>()).compact()).or([]), waiting_for_sessions: rows }
+    // What began after the stop, nobody was shown: it goes on.
+    if !last.waiting_for.is_empty() || rows.any(r => !held.any(h => h.row.get("id") == r.get("id"))) { break }
+    sleep(250)
+  }
+  return { ..last, waiting_for_sessions: holders_in(last.waiting_for_sessions).map(h => h.row) }
+}
+fn account_name(t: Json, id: String): String = t.items_at("accounts").find(a => a.text_at("id") == Some(id)).then(a => a.text_at("name")).or(id)
+fn replaced(t: Json, default: String, pending: String?): Refusal {
+  const why = pending ?> { Some(p) => "the switch waits to make ${account_name(t, p)} the default account now", None => "${account_name(t, default)} is the default account now" }
+  const more: Json = { default, pending }
+  return refused("replaced", "Somebody chose another default account meanwhile: ${why}.", more)
+}

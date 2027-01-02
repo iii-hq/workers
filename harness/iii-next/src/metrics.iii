@@ -1,8 +1,8 @@
 // What a conversation and its sub-agents used, and what came of their calls. Every number is read from what the replies say.
 
 /// One generation: what the provider says of it, if it says anything. One that a later try replaced was billed, and is no step.
-type Spent = { provider: String, model: String, calls: Int = 0, usage: Json?, is_step: Bool = true }
-type Ledger = { spent: Spent[] = [], errors: Int = 0 }
+type Generation = { provider: String, model: String, calls: Int = 0, usage: Json?, is_step: Bool = true }
+type Ledger = { spent: Generation[] = [], errors: Int = 0 }
 /// The counters of a model, a conversation or all of them. A counter is missing when no generation has it, or more than one lacks it: a sum without them would say too little.
 export type Usage = {
   provider: String?, model: String?,
@@ -19,7 +19,7 @@ export type Usage = {
   forked: CopiedUsage?,
 }
 export type CopiedUsage = { turns: Int, function_calls: Int, input_tokens: Int, output_tokens: Int, cache_read_tokens: Int, cache_write_tokens: Int, cost_usd: Float }
-fn counter(all: Spent[], key: String): Float? {
+fn counter(all: Generation[], key: String): Float? {
   const told = all.map(s => s.usage).compact().map(u => u.get(key).then(n => n.float()))
   const there = told.compact()
   return if there.is_empty() || told.len() - there.len() > 1 { None } else { Some(there.fold(0.0, (a, b) => a + b)) }

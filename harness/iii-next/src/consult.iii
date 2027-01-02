@@ -111,6 +111,7 @@ export fn side_chat_said as "side-chat::said"(
   const words: Json = { content: said(text), timestamp: now() }
   const message = if by == Person { words.and("role", "user") } else { words.and("role", "assistant").and("stop_reason", "end").and("model", model.or("")).and("provider", provider.or("")) }
   const spoken: Json = { by }
+  if own && answers == None && load(session_id).then(t => t.runner) != None { heard_aloud(session_id, by, text) }
   add_message(session_id, entry_id, message, { spoken: spoken.also("answers", answers) })
   return { written: true, entry_id: Some(entry_id) }
 }

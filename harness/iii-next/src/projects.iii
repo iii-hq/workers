@@ -238,7 +238,7 @@ export fn projects_delete as "projects::delete"(id: String?, path: String?, ..):
     if !ps.projects.any(p => p.id == gone) { throw unknown_project(gone) }
     return was.and("revision", ps.revision + 1).and("projects", ps.projects.filter(p => p.id != gone))
   })?
-  const left = conversations(Some({ project_id: gone }))
+  const left = conversations(Some({ project_id: gone }), side_chats: true)
   for c in left { put_into(c.session_id, None) }
   on_projects_changed(all.int_at("revision").or(0), gone, "deleted")
   return { released: Some(left.len()) }
@@ -247,7 +247,7 @@ export fn projects_delete as "projects::delete"(id: String?, path: String?, ..):
 export fn projects_assign as "projects::assign"(session_ids: String[], project: String, ..): { updated: Int } throws Refusal metadata { internal: true } {
   if project != NO_PROJECT && project_of(Some(project)) == None { throw unknown_project(project) }
   if session_ids.is_empty() { return { updated: 0 } }
-  const all = conversations(None)
+  const all = conversations(None, side_chats: true)
   let ids = session_ids.unique()
   let at = 0
   while at < ids.len() {

@@ -66,6 +66,7 @@ fn generate(t: Talk, r: Request): Reply {
   const through = exposes_one(t.options.functions)
   const content = (if through { last.items_at("content").map(b => wrapped(b)) } else { last.items_at("content") }).filter(b => ended != "aborted" && ended != "error" || b.text_at("text").or("").trim() != "" && b.text_at("type") == Some("text"))
   write_reply(t.session_id, entry_id, { content, streaming: false, stop_reason: ended, usage: last.get("usage"), model: last.text_at("model").or(r.model), provider: last.text_at("provider").or(r.provider.or("")) })
+  count_usage(t, last.get("usage"), last.text_at("model").or(r.model)) with { wait: false }
   return { calls: if halted || failure != None { [] } else { calls_in(content) }, text: text_of(content), failure, halted, message: if halted { None } else { Some(last.and("content", content)) } }
 }
 /// Gives None when the model answered, and the error otherwise. The stream is over when this is.

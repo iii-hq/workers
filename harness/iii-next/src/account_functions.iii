@@ -67,7 +67,8 @@ export fn set_default as "accounts::set_default"(harness: String, account: Strin
     }
   }
   tell_accounts(harness, "default", Some(account))
-  return done.read<Switched>().or({ state: "switched", default: account })
+  const s = done.read<Switched>().or({ state: "switched", default: account })
+  return if s.state == "waiting" && harness == CLAUDE { without_waiting(account, s, now.or(false))? } else { s }
 }
 
 /// Name an account, or change its color or what its folder shares.
