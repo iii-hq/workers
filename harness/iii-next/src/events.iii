@@ -19,6 +19,8 @@ export event on_turn_completed as "on-turn-completed"(
   timestamp: Int,
   result: Json?,
   reason: String?,
+  /// How full the context is.
+  context: Snapshot?,
 )
 
 /// A message waits in the queue of a conversation while its turn runs.

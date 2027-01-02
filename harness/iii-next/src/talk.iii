@@ -57,6 +57,19 @@ type Talk = {
   started: Bool = false,
   result: Json?,
   todo: TodoList?,
+  /// How full the context is.
+  context: Snapshot?,
+  /// Where this turn compacts.
+  setting: Setting?,
+  /// The compaction that runs at the end of this turn.
+  compacting: String?,
+  compaction_stopped: Bool = false,
+  /// This reply was looked at: it is compacted, or needs none.
+  settled: Bool = false,
+  /// No step of this turn compacts by the threshold any more.
+  no_inline: Bool = false,
+  /// The next compaction waits until the context is this large.
+  compact_from: Int?,
   created_at: Int,
   updated_at: Int,
   ..

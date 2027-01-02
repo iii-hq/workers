@@ -1,7 +1,9 @@
 // How words come in, and how a person sees and stops what runs.
 
 type SessionInit = { title: String?, metadata: Json?, kind: String?, .. }
-export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool? }
+export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool?, compaction: CompactionStarted? }
+/// `/compact` was sent: no turn runs, and the compaction goes on by itself.
+export type CompactionStarted = { compaction_id: String, entry_id: String }
 enum SendError {
   InvalidRequest "invocation_failed" { why: String } says "harness/invalid_request: ${why}"
 }
@@ -34,6 +36,17 @@ export fn send(
     None => {}
   }
   const entry_id = idempotency_key ?> { Some(k) => "e_idem_${k.url_encode()}", None => "e_q_${uuid().replace("-", "")}" }
+  compact_command(text) ?> {
+    Some(command) => {
+      const t = load(id) ?> { Some(t) => t, None => throw InvalidRequest { why: "there is nothing to compact: no turn ran in this session yet" } }
+      const compaction_id = new_compaction_id()
+      const sent = Sent { session_id: id, turn_id: t.turn_id, compaction: CompactionStarted { compaction_id, entry_id } }
+      idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
+      compact_later(t, command, compaction_id, entry_id) with { wait: false }
+      return sent
+    }
+    None => {}
+  }
   const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
   const said = preview_of(text)
   const sent = arrive(id, arrival, said, model, provider, session, options)?
@@ -61,7 +74,7 @@ fn text_sent(message: Json): Json throws SendError = message ?> {
   Object(_) if !message.items_at("content").is_empty() => message.get("content").or([])
   _ => throw InvalidRequest { why: "`message` has no text" }
 }
-fn preview_of(content: Json): String = content.items().map(b => b.text_at("text").or("")).join(" ").trim().take(200)
+fn preview_of(content: Json): String = words_of(content).take(200)
 
 fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?): Sent throws SendError {
   const before = load(id)
@@ -114,13 +127,13 @@ export fn unqueue(session_id: String, entry_id: String): { removed: Bool } {
 export type Standing = {
   session_id: String, turn_id: String, status: Status, step: Int, turn_count: Int, depth: Int,
   pending_function_calls: String[], children: Json[] = [], observing: Bool = false, expects_wake: Bool = false, open_asks: Int = 0,
-  queued: Arrival[], result: Json?, reason: String?, todo: TodoList?, created_at: Int, updated_at: Int,
+  queued: Arrival[], result: Json?, reason: String?, todo: TodoList?, context: Snapshot?, created_at: Int, updated_at: Int,
 }
 /// Read a session's current turn. None for a session that never ran one.
 export fn status(session_id: String, verbose: Bool = false): Standing? = load(session_id).map(t => Standing {
   session_id, turn_id: t.turn_id, status: t.status, step: t.step, turn_count: t.turn_count, depth: t.depth,
   pending_function_calls: t.calls.filter(c => c.stage != Done).map(c => c.id),
-  queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, reason: t.failure.map(f => f.message), todo: t.todo,
+  queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, reason: t.failure.map(f => f.message), todo: (if verbose { t.todo } else { t.todo.filter(l => !l.items.is_empty()).map(l => { ..l, finished: None }) }), context: (if verbose { t.context } else { None }),
   created_at: t.created_at, updated_at: t.updated_at,
 })
 fn shortened(r: Json): Json = r ?> { Text(s) => s.take(2000), _ => r }
@@ -131,6 +144,8 @@ export fn stop_turn as "stop"(session_id: String, turn_id: String?): { stopping:
   const t = change(session_id, t => {
     stopping = is_running(t) && turn_id.or(t.turn_id) == t.turn_id
     if !stopping { return None }
+    // The reply is final while the turn compacts, so only that stops.
+    if t.compacting != None { return Some({ ..t, compaction_stopped: true }) }
     return Some({ ..t, stopped: true, inbox: t.inbox.map(a => { ..a, after_stop: false }) })
   })
   t.filter(_ => stopping) ?> {

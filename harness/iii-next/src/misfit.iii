@@ -36,7 +36,7 @@ fn misfit(c: Call, t: Talk): String? {
   })
 }
 /// The model asked for the contract before, so it has it in front of it.
-fn was_shown(id: String, session_id: String): Bool = rows_of(session_id).any(r => r.message.map(m =>
+fn was_shown(id: String, session_id: String): Bool = window_of(session_id).rows.any(r => r.message.map(m =>
     m.text_at("function_id") == Some("engine::functions::info") && m.bool_at("is_error") != Some(true) && m.text().contains("\"${id}\"")
 ).or(false))
 /// Only what is surely wrong. A part of a schema that is not known here says nothing.

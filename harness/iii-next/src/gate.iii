@@ -15,6 +15,7 @@ fn run_call(c: Call, t: Talk, to: Mailbox<Word>) {
   const came = judge(c, p) ?> {
     Refused { code, why } => failed(why, code)
     Goes if c.function_id == TODO => keep_todo(c, t)
+    Goes if c.function_id == DESCRIBE => keep_description(c, t)
     Goes => {
       const m = mended(c)
       const came = reached(m.call, p) ?> { Ok(v) => with_reason(came_of(v), m.call, t), Err(e) => went_wrong(m.call, t, e.code, e.message) }
