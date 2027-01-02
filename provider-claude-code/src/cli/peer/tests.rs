@@ -1254,10 +1254,12 @@ async fn a_reply_waits_for_who_got_the_message() {
     assert_eq!(looks(&w), Some(false), "and not after");
 
     // The reader is at it for `reads`, and looks up from `begins` to `ends`
-    // of that: also when that begins as the rest of the wait is about to end.
+    // of that: also when that begins as the rest of the wait is about to end,
+    // and the result is still to be written.
     for (reads, begins, ends, waits) in [
         (2_500, 0, 2_500, 2_500),
         (1_900, 990, 1_900, 1_900),
+        (2_500, 990, 1_900, 2_500),
         (2_500, 0, 500, 1_500),
         (600, 0, 0, 600),
     ] {
