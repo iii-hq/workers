@@ -16,6 +16,7 @@ function whoHasPage(holder: BrowserHolder | null | undefined) {
     const name = holder.conversation?.name?.trim()
     return name ? `An agent is using this page in “${name}”` : 'An agent is using this page'
   }
+  if (holder?.kind === 'unknown') return "This console can't tell who has the page. It may need an update"
   if (holder?.kind !== 'person') return ''
   const who = holder.viewer_id === VIEWER ? 'You have the page' : 'Someone on another screen has the page'
   return `${who}. Agents can still look`
@@ -43,6 +44,7 @@ export function ControlBar({
   // Use the answer immediately, but never over a newer list from a lifecycle event.
   const holder = reply?.session === session ? reply.holder : session.holder
   const person = holder?.kind === 'person'
+  const agent = holder?.kind === 'agent'
   const label = whoHasPage(holder)
   const [wasHeld, setWasHeld] = useState(false)
 
@@ -82,9 +84,9 @@ export function ControlBar({
       <HandoffBar host={host} sessionId={session.session_id} handoffs={handoffs} heldBy={person ? label : undefined}>
         {message ? (
           <div className={cn('br-ui-control', person && 'is-held')}>
-            {label ? <Icon size={16} aria-hidden /> : null}
+            {person || agent ? <Icon size={16} aria-hidden /> : null}
             <span aria-hidden>{message}</span>
-            {label && (person || !session.read_only) ? (
+            {person || (agent && !session.read_only) ? (
               <Button
                 variant="secondary"
                 size="sm"

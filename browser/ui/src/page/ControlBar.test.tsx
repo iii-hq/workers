@@ -114,6 +114,26 @@ describe('who has the page', () => {
     expect(button()).toBeNull()
   })
 
+  it('never calls a page free whose holder it can\'t read, and offers nothing to press', async () => {
+    const { update } = await show(here)
+    for (const strange of [{ kind: 'crowd' }, { since: 1 }, 'somebody']) {
+      await update(strange as unknown as BrowserHolder)
+      expect(line()).toContain("can't tell who has the page")
+      expect(status()).not.toContain('free')
+      expect(button()).toBeNull()
+    }
+    await update(null)
+    expect(status()).toBe('The page is free again')
+  })
+
+  it('reads an answer with a strange holder as taken by somebody', async () => {
+    const { call } = await show(agent)
+    call.mockResolvedValueOnce({ ok: false, holder: { kind: 'crowd' } })
+    call.mockRejectedValueOnce(new Error('Offline'))
+    await act(async () => button()?.click())
+    expect(line()).toContain("can't tell who has the page")
+  })
+
   it('takes the page on this screen and gives it back, as a person, without writing to chat', async () => {
     const { tab, call } = await show(agent)
     expect(status()).toBe('An agent is using this page')

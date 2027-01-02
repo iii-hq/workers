@@ -73,11 +73,14 @@ export const handoffSchema = z.object({
 export type BrowserHandoff = z.infer<typeof handoffSchema>
 
 const holderSchema = z.object({
-  kind: z.enum(['agent', 'asked', 'person']),
+  /** `unknown`: somebody has the page, and this console can't read who. */
+  kind: z.enum(['agent', 'asked', 'person', 'unknown']),
   viewer_id: z.string().optional(),
   conversation: z.object({ name: z.string().optional() }).optional(),
 })
 export type BrowserHolder = z.infer<typeof holderSchema>
+// An unfamiliar holder is somebody, and must not make the whole tab disappear.
+const holderNow = holderSchema.nullish().catch({ kind: 'unknown' })
 
 export const sessionInfoSchema = z.object({
   session_id: z.string(),
@@ -97,8 +100,7 @@ export const sessionInfoSchema = z.object({
   ttl_ms: z.number().optional(),
   /** What the tab waits for a person to do, oldest first. */
   handoffs: z.array(handoffSchema).optional(),
-  // An unfamiliar holder must not make the whole tab disappear.
-  holder: holderSchema.nullish().catch(undefined),
+  holder: holderNow,
 })
 export type BrowserSessionInfo = z.infer<typeof sessionInfoSchema>
 
@@ -482,7 +484,7 @@ export const VIEWER = `browser-ui-${Math.random().toString(36).slice(2, 10)}`
 
 const controlReply = z.object({
   ok: z.boolean(),
-  holder: holderSchema.nullish(),
+  holder: holderNow,
   detail: z.string().optional(),
 })
 
