@@ -67,6 +67,19 @@ async fn gateway_profile() {
             .find(|r| r["id"] == format!("iii-gateway/{id}"))
             .unwrap_or_else(|| panic!("{agent} left out {id}: {listed}"))
     };
+    if agent == "copilot" {
+        assert_eq!(row("messages")["reasoning_efforts"], json!([]));
+        for id in ["chat", "responses"] {
+            assert!(
+                row(id)["reasoning_efforts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["effort"] == "high"),
+                "missing high effort for copilot {id}"
+            );
+        }
+    }
     let gemini = agent == "gemini";
     let vision = agent != "cline";
     if matches!(agent.as_str(), "copilot" | "omp" | "fast-agent") {
@@ -160,7 +173,8 @@ async fn gateway_profile() {
                 ]
                 .iter()
                 .any(|p| body.pointer(p).and_then(Value::as_str) == Some("high")),
-                "missing effort for {agent} {id}"
+                "missing effort for {agent} {id}, request keys {:?}",
+                body.as_object().unwrap().keys().collect::<Vec<_>>()
             );
         }
         if turn == "idle" {

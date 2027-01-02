@@ -48,7 +48,7 @@ fn launch(env: &mut Env, home: String, _: &Model, _: &str) {
 }
 
 fn prepare(home: &Path, env: &Env, url: &str, models: &[Model]) -> Result<Vec<Model>, String> {
-    let models: Vec<_> = models
+    let mut models: Vec<_> = models
         .iter()
         .filter(|m| {
             !m.id.is_empty()
@@ -61,6 +61,14 @@ fn prepare(home: &Path, env: &Env, url: &str, models: &[Model]) -> Result<Vec<Mo
         })
         .cloned()
         .collect();
+    // ACP lists these levels, but Copilot does not forward the selected
+    // effort on the gateway's Anthropic Messages connection.
+    for model in &mut models {
+        if model.speaks == Speaks::Messages {
+            model.efforts.clear();
+            model.usual = None;
+        }
+    }
     let mut providers = Vec::new();
     for api in [Speaks::Chat, Speaks::Responses, Speaks::Messages] {
         if !models.iter().any(|m| m.speaks == api) {
@@ -101,6 +109,28 @@ fn prepare(home: &Path, env: &Env, url: &str, models: &[Model]) -> Result<Vec<Mo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_messages_loses_its_effort_choices() {
+        let folder = tempfile::tempdir().unwrap();
+        let models = [Speaks::Chat, Speaks::Responses, Speaks::Messages].map(|speaks| Model {
+            id: provider(speaks).into(),
+            speaks,
+            ..super::super::profile::example()
+        });
+        let rows = prepare(folder.path(), &Env::new(), "http://127.0.0.1:9", &models).unwrap();
+        assert_eq!(rows[..2], models[..2]);
+        assert!(rows[2].efforts.is_empty());
+        assert_eq!(rows[2].usual, None);
+        let file = std::fs::read(folder.path().join("providers.json")).unwrap();
+        let given: serde_json::Value = serde_json::from_slice(&file).unwrap();
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(
+                given["models"][i]["capabilities"]["supports"]["reasoning_effort"],
+                json!(row.efforts)
+            );
+        }
+    }
 
     #[test]
     fn the_provider_reads_the_process_environment_and_uses_the_wire_id() {
