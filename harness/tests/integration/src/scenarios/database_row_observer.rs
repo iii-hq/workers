@@ -68,7 +68,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     .terminal_turn_statuses(["completed", "completed"])
     // One transaction: DDL + the INSERT. The row event flushes post-commit,
     // fires the binding, and notifies the idle session.
-    .probe_after(
+    .probe_after_matching(
         1,
         "database::executeBatch",
         json!({
@@ -78,6 +78,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                 "INSERT INTO items (name) VALUES ('widget') RETURNING id, name"
             ]
         }),
+        json!({ "committed": true }),
     )
     .function(record.clone())
     .generation(
