@@ -7,7 +7,9 @@ tags: [mcp, model-context-protocol, bridge, http, agents]
 description: MCP 2025-06-18 Streamable HTTP server for the iii engine — iii_call / iii_observe gateway tools, per-session observers, skills from iii-directory. Runs behind rbac-proxy.
 scripts:
   build: iiic build .
-  start: ./build/mcp-server
+  # Everything goes through rbac-proxy, where `III_MCP_ENGINE_URL` says: compose sets `III_URL` to the engine itself. The
+  # folder is where the secrets worker keeps the token of its manager.
+  start: SECRETS_DATA_DIR="${SECRETS_DATA_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/iii/secrets}" ./build/mcp-server --url "${III_MCP_ENGINE_URL:-$III_URL}"
 dependencies:
   # Serves POST/GET/DELETE <api_path> through the http worker's http::on-request.
   http: "latest"

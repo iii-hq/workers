@@ -5,7 +5,7 @@
     "iii.worker.yaml": "sha256:f0213f4c660d356795a66139226043b7ee2c0facbe0b89cb29b89ce71fbc80af",
     "src/channels.iii": "sha256:0bebd72e46fa44aa7e7c0bbc7b589837ba6eaa3d072a0a39e8b984fd07e6ad23",
     "src/deliver.iii": "sha256:e412008dd8374ca3a42bd94817fe66328df157d8c37aaaa8f2c196cfd88979b0",
-    "src/door.iii": "sha256:dd128160bfeef775c130335d38ef21d3a8efd478fb948b2508fcdf02a3c9a7e2",
+    "src/door.iii": "sha256:89bd06d69c77c823851db229355f0c74a0dcfb9bc9cca2de8f166e9b8fadfdbd",
     "src/middleware.iii": "sha256:dde4c332bb9b10a29dfa4a6df8975a8417c582bd6985a33d13e2fe91c81b26e8",
     "src/routes.iii": "sha256:f572b91539b697db6f07b21fa9739c1a12fe64348f9c11465650456d9fb3a65a",
     "src/serve.iii": "sha256:9604bf7ee5096406976597e776c5733da2cb208b13e88d3085e00a642579ea13",

@@ -21,7 +21,6 @@ type Settings = {
 const DEFAULTS = Settings { tools: TOOL_NAMES, allow_void: true, api_path: "/mcp", middleware_function_ids: [], allowed_origins: [], session_idle_ttl_secs: 1800, max_sessions: 16, max_observers_per_session: 100, max_buffered_observations: 500, interface_only: false }
 enum Unfit { Unfit { why: String } says "${why}" }
 resource InForce = memory<Settings>() aside
-fn nothing(): Json = {}
 fn settings(): Settings = InForce.get("").or(DEFAULTS)
 fn allows(tool: String): Bool = settings().tools.contains(tool)
 

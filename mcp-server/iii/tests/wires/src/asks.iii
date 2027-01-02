@@ -1,0 +1,15 @@
+// An iii that is none: it answers from a list, and keeps what it was asked.
+resource Pretend = memory<Json>() aside
+type Call = { id: String, data: Json }
+resource Calls = memory<Call[]>() aside
+
+fn ask(id: String, data: Json, within: Int = 0): Heard {
+  Calls.set("", Calls.get("").or([]).concat([{ id, data }]))
+  return Pretend.get(id) ?> {
+    Some(r) if r.get("code") != None => Refused { why: { code: word_of(r, "code"), message: word_of(r, "message") } }
+    Some(value) => Said { value }
+    None => Refused { why: { code: "function_not_found", message: "Function ${id} not found" } }
+  }
+}
+fn tell(id: String, data: Json) { ask(id, data) }
+fn calls(): String[] = Calls.get("").or([]).map(c => c.id)

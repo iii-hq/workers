@@ -54,28 +54,26 @@ fn bind_for(status: Heard, public: Bool, path: String, middleware: String[]): Bi
 }
 fn host_in(status: Heard): String? = status ?> { Said { value } => value.get("host").then(h => h.string()), Refused { why: _ } => None }
 
-/// Whether an observation is one. iii puts the worker that calls into what it calls with, and nothing into what it delivers
-/// itself: so a call with a name in it is only true when that worker has the function that was observed.
-fn admit(delivery: Json): Json? {
-  const stamp = delivery.get("_caller_worker_id") ?> { Some(s) => s, None => { return Some(delivery) } }
-  const id = stamp.string()?
-  const function_id = delivery.get("function_id").then(f => f.string())?
-  const caller = field_of(ask("engine::workers::list", nothing()), "workers", "id", id, "name")?
-  const host = field_of(ask("engine::functions::list", { prefix: function_id }), "functions", "function_id", function_id, "worker_name")?
-  return if caller == host { Some(delivery ?> { Object(all) => all.filter((k, v) => k != "_caller_worker_id"), v => v }) } else { None }
+/// Whether an observation is one: an observer brings it, or the worker itself whose function was observed.
+fn is_true(delivery: Json): Bool {
+  if observer() != None { return true }
+  const from = caller().then(c => c.worker_name) ?> { Some(n) => n, None => { return false } }
+  const id = word_of(delivery, "function_id")
+  return field_of(ask("engine::functions::list", { prefix: id }), "functions", "function_id", id, "worker_name") == Some(from)
 }
 fn field_of(h: Heard, list: String, key: String, value: String, wanted: String): String? = h ?> {
   Said { value: all } => all.get(list).or(null).items().find(x => x.get(key) == Some(value)).then(x => x.get(wanted)).then(w => w.string())
   Refused { why: _ } => None
 }
 
+const LATE = Refused { why: { code: "TIMEOUT", message: "" } }
 test "it starts behind rbac-proxy, or when somebody says that it may do without" {
   const missing = Refused { why: { code: "function_not_found", message: "no" } }
   const url = "ws://127.0.0.1:49134"
   expect mode_for(missing, false, url) throws Unfit
   expect mode_for(missing, true, url).mode == Dangerous
   expect mode_for(Said { value: {} }, false, url) throws Unfit
-  expect mode_for(late(), true, url) throws Unfit
+  expect mode_for(LATE, true, url) throws Unfit
   const all: Json = { expose_functions: ["match(\"*\")"] }
   expect mode_for(Said { value: { proxied: true, policy: all } }, true, url).warning.or("").contains("exposes every function")
   expect mode_for(Said { value: { proxied: true, policy: all.over({ auth: "loopback" }) } }, true, url).note != None
@@ -86,7 +84,7 @@ test "it starts behind rbac-proxy, or when somebody says that it may do without"
 test "only an http worker of this machine serves it" {
   for h in ["127.0.0.1", "127.9.9.9", "localhost", "::1", "[::1]"] { expect bind_for(Said { value: { host: h } }, false, "/mcp", []) == Serve { warning: None } }
   for h in ["0.0.0.0", "::", "192.168.1.2", "127.0.0.1.evil.example", "", "127.1"] { expect refuses(bind_for(Said { value: { host: h } }, false, "/mcp", [])) }
-  expect refuses(bind_for(late(), false, "/mcp", [])) && refuses(bind_for(Said { value: null }, false, "/mcp", []))
-  expect !refuses(bind_for(late(), true, "/mcp", []))
+  expect refuses(bind_for(LATE, false, "/mcp", [])) && refuses(bind_for(Said { value: null }, false, "/mcp", []))
+  expect !refuses(bind_for(LATE, true, "/mcp", []))
 }
 fn refuses(b: Bind): Bool = b ?> { Refuse { why: _ } => true, Serve { warning: _ } => false }

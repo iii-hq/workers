@@ -5,6 +5,7 @@ they differ. The cases are in <worker>/iii/tests/beside.json, or are what `C` is
   both, iii  the workers that it needs: for both, and for the one in iii alone. `name` is a released one, `iii:name` one in iii, and
              `test:name` one in iii in the folder of the tests
   ready      a call that works once the worker is there
+  before     a function that gets the mesh before any worker is on it
   files, env, settings, known   its home folder, its variables, its settings, and the differences that are meant
   most       at most so many cases on one engine. `settings` can then be a function of the names of the cases
   apart      true: no case has to do with another, so eight run at a time
@@ -28,6 +29,7 @@ def play_some(kind, out, names):
     settings = C["settings"](names) if callable(C.get("settings")) else C.get("settings", {})
     m = Mesh(kind, C.get("files", {}), {}, lambda m, what: put(m, [what])[0]); m.env |= put(m, C.get("env", {}))
     try:
+        if "before" in C: C["before"](m)
         for n in C.get("both", []) + (C.get("iii", []) if kind == "iii" else []): m.in_iii(n[4:]) if n.startswith("iii:") else m.start(n[5:], [f"{tests}/{n[5:]}/build/{n[5:]}"]) if n.startswith("test:") else m.native(n)
         if kind == "iii": m.in_iii(worker)
         else: m.start(worker, put(m, C["original"]) if "original" in C else [bins + "/" + worker, "--url", m.url])

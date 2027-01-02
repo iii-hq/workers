@@ -4,7 +4,7 @@
   "source": {
     "iii.worker.yaml": "sha256:afb3f1ba9c7925357e601def0422453770cab38e30a0c1f88b5e13a243a41d12",
     "src/discovery.iii": "sha256:3959d6d4670273cadc0f81562577ca19c704a480359d0617d8bd744c03e38599",
-    "src/door.iii": "sha256:1319e36d40bc051010e84b774fa0ab8cb61e6a117a6a58270bbbc0c0e1c4bc2a",
+    "src/door.iii": "sha256:aca462653360ca2cf4a5a2cc853af18f5a262146d7d9f736f7b76170682142e8",
     "src/frames.iii": "sha256:aadd445241bc4e19d9eef93a9d4270818a55a247843f322d988b9160b5a06f4e",
     "src/gate.iii": "sha256:393596dc7c3b5c10631a2e9ad2385a5874d2db824800d957a338af803eb9140d",
     "src/gate_test.iii": "sha256:18ff6c4b264b3eaa693ea99600c658890d209d74abd62ca48892a1f1023cf9cf",

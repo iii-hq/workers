@@ -1,0 +1,28 @@
+// What a function of iii said, or why it did not, and how things are with an observer.
+
+/// What a call may take when it does not say.
+const ASK_WITHIN = 30000
+
+type Trouble = { code: String, message: String }
+enum Heard { Said { value: Json }, Refused { why: Trouble } }
+fn said_by(e: Trouble): String = if e.code == "TIMEOUT" { "ERROR: invocation timed out" } else { "${e.code}: ${e.message}" }
+fn is_missing(e: Trouble): Bool {
+  const m = e.message.lower()
+  return ["NOT_FOUND", "FUNCTION_NOT_FOUND"].contains(e.code.upper()) || ["function_not_found", "unknown function", "no such function"].any(w => m.contains(w)) || m.contains("function") && m.contains("not found")
+}
+fn word_of(v: Json, key: String): String = v.get(key).then(t => t.string()).or("")
+fn nothing(): Json = {}
+
+fn state_of(id: String): String = observer_state(id) ?> { Some(Pending) => "pending", Some(Observing) => "active", Some(Failed { code: _, message: _ }) => "error", _ => "disposed" }
+/// Waits until the observer is there or can not be: then it says why.
+fn trouble_of(id: String, within: Int): Trouble? {
+  const until = uptime() + within
+  while uptime() < until && state_of(id) == "pending" { sleep(20) }
+  return observer_state(id) ?> {
+    Some(Pending) => None
+    Some(Observing) => None
+    Some(Failed { code, message }) => Some(Trouble { code, message })
+    Some(Over { code, message }) => Some(Trouble { code, message })
+    None => Some(Trouble { code: "UNOBSERVED", message: "observer ${id} is disposed" })
+  }
+}

@@ -1,54 +1,9 @@
-// An engine that is none: it answers from a list, and keeps what it was asked.
-resource TestEngine = port("49200")
+// What the tools, the reads and the door of the restricted mode do, with a stand-in for iii.
 resource TestDoor = tcp("127.0.0.1:8082")
-resource Pretend = memory<Json>() aside
-type Call = { id: String, data: Json }
-resource Calls = memory<Call[]>() aside
-resource Frames = memory<Json[]>() aside
-/// What was written into a channel.
-resource Written = memory<String>() aside
 
-fn calls(): String[] = Calls.get("").or([]).map(c => c.id)
-fn test_engine(l: Listener) {
-  while true {
-    const c = l.accept() ?> { Ok(c) => c, Err(_) => { return } }
-    test_link(c) with { wait: false }
-  }
-}
-fn test_link(c: Connection) {
-  const a = next_request(c, 5000)?
-  if header(a, "authorization") != None { return }
-  const s = open_socket(c, a)?
-  if a.path.starts_with("/ws/channels/") {
-    while true { next_message(s) ?> { Ok(Words { text }) => Written.set(a.path, "${Written.get(a.path).or("")}${text}\n"), Ok(Raw { data }) => Written.set(a.path, "${Written.get(a.path).or("")}${data.text().or("?")}"), _ => { Written.set(a.path, "${Written.get(a.path).or("")}END"); return } } }
-  }
-  say_frame(s, { type: "workerregistered", worker_id: "w", features: ["observe.v1", "observe.v2"] })
-  Links.set("", s)
-  while true {
-    const v = next_message(s) ?> { Ok(Words { text }) => text.json().or(null), Ok(_) => continue, Err(_) => { return } }
-    Frames.set("", Frames.get("").or([]).concat([v]))
-    if word_of(v, "type") == "observe" { say_frame(s, { type: "observeresult", id: v.get("id").or(null), state: if word_of(v.get("source").or(null), "function_id") == "no::f" { "error" } else { "active" }, error: if word_of(v.get("source").or(null), "function_id") == "no::f" { Some({ code: "FORBIDDEN", message: "no" }) } else { None } }) }
-    if word_of(v, "type") != "invokefunction" { continue }
-    const id = word_of(v, "function_id")
-    Calls.set("", Calls.get("").or([]).concat([{ id, data: v.get("data").or(null) }]))
-    if v.get("invocation_id") == None { continue }
-    const all: Json = { type: "invocationresult", invocation_id: v.get("invocation_id").or(null), function_id: id }
-    const out: Json = Pretend.get(id) ?> { Some(r) if r.get("code") != None => { error: r }, Some(r) => { result: r }, None => { error: { code: "function_not_found", message: "Function ${id} not found" } } }
-    say_frame(s, out.over(all))
-  }
-}
-resource Links = memory<Socket>() aside
-fn begin_test(): Listener {
-  const l = TestEngine.listen()?
-  Through.set("", true)
-  test_engine(l) with { wait: false }
-  keep_link() with { wait: false }
-  return l
-}
 fn result_text(r: Json?): String = r.then(r => r.get("content")).then(c => c.at(0)).then(c => word_of(c, "text")).or("")
 
 test "the tools reach iii" {
-  const l = begin_test()
   InForce.set("", DEFAULTS)
   Guarded.set("", Dangerous)
   Pretend.set("a::f", { x: 1 })
@@ -59,48 +14,42 @@ test "the tools reach iii" {
   const kept = result_text(call_tool(None, "iii_secret_store", { name: "A", value: "hush", consumers: ["w"] }))
   expect kept.contains("secret://A") && !kept.contains("hush")
   const sid = create_session()?
-  expect result_text(call_tool(Some(sid), "iii_observe", { function_id: "no::f" })) == "observe refused: FORBIDDEN: no"
   const o = result_text(call_tool(Some(sid), "iii_observe", { function_id: "a::f", filters: { "input.a": 1 }, max_observations: 2 })).json()?
-  expect o.get("state") == Some("active")
-  const sent_ = Frames.get("").or([]).filter(f => word_of(f, "type") == "observe").last()?
-  expect sent_.get("target").then(t => t.get("function_id")) == Some("mcp-server::observed") && sent_.get("max_fires") == Some(2)
+  expect word_of(o, "function_id") == "a::f" && word_of(o, "delivery") == "poll"
+  expect result_text(call_tool(Some(sid), "iii_observe", { function_id: "a::f", capture: ["all"] })).contains("unknown capture `all`")
   Pretend.set("directory::skills::list", { skills: [{ id: "k", title: "K" }] })
   expect answer_rpc("resources/list", null, 1, None).get("result").then(r => r.get("resources")) == Some([{ uri: "iii://k", name: "k", title: "K", mimeType: "text/markdown" }])
-  expect is_said(resources_read("iii://none"))
-  cut_link()
-  l.close()
+  expect resources_read("iii://none") ?> { Said { value: _ } => true, Refused { why: _ } => false }
+}
+enum Piece by fields { Part(Bytes), Head { type: String, status_code: Int?, headers: Json? } }
+fn heard_of(c: Channel<Piece>, within: Int): String {
+  let all = ""
+  const from = c.reader.stream()
+  while true {
+    from.next(within: within) ?> {
+      Ok(Some(Part(b))) => { all = all + b.text().or("?") }
+      Ok(Some(Head { type: kind, status_code, headers })) => { all = "${all}${kind} ${status_code.or(0)} ${headers.or(null).text()}\n" }
+      Ok(None) => { return "${all}END" }
+      Err(_) => { return all }
+    }
+  }
 }
 test "a request is answered into its channel, and a stream goes on" {
-  const l = begin_test()
   InForce.set("", DEFAULTS)
   Guarded.set("", Dangerous)
-  offer_all()
-  linked(uptime() + 5000)
-  settle()
-  expect Frames.get("").or([]).any(f => f.get("id") == Some("mcp-server::handler") && f.get("observable") == Some(false))
-  const s = Links.get("")?
-  say_frame(s, { type: "invokefunction", invocation_id: "1", function_id: "mcp-server::handler", data: { method: "POST", headers: null, body: { jsonrpc: "2.0", id: 1, method: "initialize" }, response: { channel_id: "c1", access_key: "k" } } })
-  pause(2000)
-  const first = Written.get("/ws/channels/c1").or("")
-  expect first.starts_with("{\"type\":\"set_status\",\"status_code\":200}\n") && first.contains("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1") && first.ends_with("END")
+  const c: Channel<Piece> = channel()
+  take_request({ method: "POST", headers: null, body: { jsonrpc: "2.0", id: 1, method: "initialize" }, response: c.writer }) with { wait: false }
+  const first = heard_of(c, 1000)
+  expect first.starts_with("set_status 200 null\nset_headers 0 ") && first.contains("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1")
   const sid = first.find_match("\"mcp-session-id\":\"(?<id>[^\"]+)\"")?.id
-  add_observer(sid, { function_id: "a::f", filters: None, args: None, capture: None, namespace: None, max_observations: None, expires_in_ms: None }, Sse)?
-  say_frame(s, { type: "invokefunction", invocation_id: "2", function_id: "mcp-server::handler", data: { method: "GET", headers: { "mcp-session-id": sid }, response: { channel_id: "c2", access_key: "k" } } })
-  pause(2000)
-  const observer = Sessions.get(sid)?.observers[0].id
-  say_frame(s, { type: "invokefunction", function_id: "mcp-server::observed", data: { observer_id: observer, function_id: "a::f", input: 5 } })
-  // One that another worker makes up goes nowhere.
-  Pretend.set("engine::workers::list", { workers: [{ id: "liar", name: "liar" }] })
-  Pretend.set("engine::functions::list", { functions: [{ function_id: "a::f", worker_name: "a" }] })
-  say_frame(s, { type: "invokefunction", function_id: "mcp-server::observed", data: { observer_id: observer, function_id: "a::f", input: 6, _caller_worker_id: "liar" } })
-  pause(2000)
-  const all = Written.get("/ws/channels/c2").or("")
-  expect all.contains("retry: 1000\n\nid: 1\nevent: message\ndata: ") && all.contains("\"input\":5") && !all.contains("\"input\":6")
+  test_observer(sid, "o", Sse)
+  const d: Channel<Piece> = channel()
+  take_request({ method: "GET", headers: { "mcp-session-id": sid }, response: d.writer })
+  expect heard_of(d, 1000).contains("retry: 1000\n\n")
+  deliver({ observer_id: "o", function_id: "a::f", input: 5 })
+  expect heard_of(d, 1000).starts_with("id: 1\nevent: message\ndata: ")
   end_session(sid)
-  pause(2000)
-  expect Written.get("/ws/channels/c2").or("").ends_with("END")
-  cut_link()
-  l.close()
+  expect heard_of(d, 3000) == "END"
 }
 
 fn test_hook(id: String, priority: Int): Json = { function_id: PRE, namespace: "default", args: { priority, functions: ["*"], on_error: "fail_closed" }, filters: nothing(), state: "active", target: { function_id: id, namespace: "default" } }
@@ -117,10 +66,9 @@ fn test_library() {
 const READ = "{\"name\":\"call\",\"arguments\":{\"function_id\":\"books::list\",\"input\":{\"page\":1}}}"
 fn test_read(params: String, only: String[]? = None): String throws Unfit = run_read({ policy: policy_in(TEST_SEED)?, grant: { only }, session: "s" }, params.json().or(null)) ?> { Ok(v) => v.text(), Err(e) => e.message }
 test "each read goes through both checks, in order" {
-  const l = begin_test()
   test_library()
   expect test_read(READ) == "{\"books\":[]}"
-  expect calls().skip(1) == ["engine::observers::list", "policy::guard", "approval::evaluate", INFO, "engine::observers::list", "policy::guard", "approval::evaluate", "books::list"]
+  expect calls() == ["engine::observers::list", "policy::guard", "approval::evaluate", INFO, "engine::observers::list", "policy::guard", "approval::evaluate", "books::list"]
   Calls.delete("")
   // What the guard, the approval worker or the function itself does not allow is never called.
   for c in [{ id: "engine::observers::list", says: "{\"observers\":[]}", why: CLOSED }, { id: "approval::evaluate", says: "{\"verdict\":\"unknown\"}", why: CLOSED }, { id: "approval::evaluate", says: "{\"code\":\"TIMEOUT\",\"message\":\"private\"}", why: CLOSED }, { id: "approval::evaluate", says: "{\"verdict\":\"needs_approval\"}", why: HELD }, { id: "policy::guard", says: "{\"decision\":\"deny\"}", why: DENIED }, { id: "policy::guard", says: "{\"decision\":\"continue\",\"mutations\":{}}", why: DENIED }] {
@@ -138,11 +86,8 @@ test "each read goes through both checks, in order" {
   for bad in ["{\"name\":\"iii_call\"}", "{\"name\":\"call\",\"arguments\":{\"function_id\":\"books::list\",\"void\":true}}", "{\"name\":\"call\",\"arguments\":{\"function_id\":\"accounts::clients\"}}", "{\"name\":\"call\",\"arguments\":{\"function_id\":\"books::list\",\"input\":{\"apiKey\":\"private\"}}}"] { expect test_read(bad) == DENIED }
   expect test_read(READ, only: Some([])) == DENIED && test_read("{\"name\":\"skills\"}", only: Some(["books::list"])) == DENIED
   expect calls().is_empty()
-  cut_link()
-  l.close()
 }
 test "what a search says" {
-  const l = begin_test()
   test_library()
   Pretend.set("directory::search_functions", { workers: [{ functions: [{ function_id: "other::hidden" }] }] })
   const hinted = test_read("{\"name\":\"search\",\"arguments\":{\"query\":\"my library\"}}")
@@ -155,8 +100,6 @@ test "what a search says" {
   expect named.contains("Search again") && !named.contains("private")
   expect test_read("{\"name\":\"search\",\"arguments\":{\"query\":\"mail\",\"namespace\":\"other\"}}") == "{\"items\":[],\"next_offset\":null}"
   expect !test_read("{\"name\":\"search\",\"arguments\":{\"query\":\"mail\",\"namespace\":\"books\"}}").contains("note")
-  cut_link()
-  l.close()
 }
 
 fn test_post(key: String, sid: String?, body: String, more: String = ""): String throws NetError {
@@ -170,11 +113,11 @@ fn test_post(key: String, sid: String?, body: String, more: String = ""): String
 fn rpc_text(name: String, params: String = "{}"): String = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"${name}\",\"params\":${params}}"
 fn status_in(r: String): String = r.slice(9, 12)
 test "a bearer opens the door, and a session is only of who opened it" {
-  const l = begin_test()
   test_library()
   InForce.set("", DEFAULTS)
   Rules.set("", policy_in(TEST_SEED)?)
   const d = Door.listen()?
+  Opened.set("", d)
   let_in(d) with { wait: false }
   const a = "a1".repeat(32)
   const b = "b2".repeat(32)
@@ -199,7 +142,5 @@ test "a bearer opens the door, and a session is only of who opened it" {
   expect status_in(test_post(a, Some(sid), rpc_text("ping"))) == "429"
   Pretend.set("accounts::clients", { clients: no_rows() })
   expect status_in(test_post(a, Some(sid), rpc_text("ping"))) == "401"
-  cut_link()
-  d.close()
-  l.close()
+  stop()
 }

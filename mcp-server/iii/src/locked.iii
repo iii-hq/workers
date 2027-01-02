@@ -24,7 +24,6 @@ fn start_restricted(s: Settings, o: Options) throws Unfit {
   if Door.at != "${p.port}" { throw Unfit { why: "the policy asks for port ${p.port}, and this worker may only listen on ${Door.at} of this machine. Set MCP_RESTRICTED_PORT=${p.port} in its environment and add it again" } }
   InForce.set("", s)
   Rules.set("", p)
-  keep_link() with { wait: false }
   checked_mode()? ?> { Proxied { policy: _ } => {}, _ => throw Unfit { why: "restricted mode requires rbac-proxy" } }
   const l = Door.listen() ?> { Ok(l) => l, Err(e) => throw Unfit { why: "127.0.0.1:${p.port}: ${e.message}" } }
   Opened.set("", l)
@@ -33,7 +32,7 @@ fn start_restricted(s: Settings, o: Options) throws Unfit {
   let_in(l) with { wait: false }
 }
 fn let_in(l: Listener) {
-  while Cut.get("") == None {
+  while Opened.get("") != None {
     l.accept() ?> { Ok(c) => { visit(c) with { wait: false } }, Err(e) => { log.warn("a connection can not be taken", { code: e.code }); sleep(100) } }
   }
 }

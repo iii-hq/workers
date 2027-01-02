@@ -30,40 +30,19 @@ fn unknown(sid: String): SessionError = Says { why: "unknown session: ${sid}" }
 
 // ── a stream: what waits to be written, and who waits for it
 
-type Live = { items: Item[], bell: Turn?, closed: Bool }
-resource Lives = memory<Live>() aside
+/// The streams that are open.
+resource Lives = memory<Bool>() aside
 fn live_key(sid: String, generation: Int): String = "${sid}/${generation}"
+/// What comes for it. None is the end: what waits before it is still written.
+fn live_box(key: String): Mailbox<Item ?> = mailbox("live ${key}")
 fn is_open(sid: String, s: Session): Bool = s.streaming && Lives.get(live_key(sid, s.generation)) != None
 /// Puts it in the stream. One that is too far behind is closed: its client comes back and says what it has.
 fn push_live(sid: String, mut s: Session, item: Item) {
-  if !s.streaming { return }
+  if !is_open(sid, s) { s = Session { ..s, streaming: false }; return }
   const key = live_key(sid, s.generation)
-  const l = Lives.get(key) ?> { Some(l) => l, None => { s = Session { ..s, streaming: false }; return } }
-  if l.items.len() >= max(limits().buffered, 1) { close_live(key); s = Session { ..s, streaming: false }; return }
-  Lives.set(key, Live { ..l, items: l.items.concat([item]) })
-  ring(key)
+  if live_box(key).put(Some(item)) > max(limits().buffered, 1) { close_live(key); s = Session { ..s, streaming: false } }
 }
-fn ring(key: String) {
-  const l = Lives.get(key) ?> { Some(l) => l, None => { return } }
-  const bell = l.bell ?> { Some(b) => b, None => { return } }
-  Lives.set(key, Live { ..l, bell: None })
-  bell.give()
-}
-/// Nothing more comes; what waits is still written.
-fn close_live(key: String) {
-  Lives.get(key) ?> { Some(l) => Lives.set(key, Live { ..l, closed: true }), None => {} }
-  ring(key)
-}
-/// The next item, or None at the end.
-fn next_item(key: String): Item? {
-  while true {
-    const l = Lives.get(key) ?> { Some(l) => l, None => { return None } }
-    l.items.first() ?> { Some(i) => { Lives.set(key, Live { ..l, items: l.items.skip(1) }); return Some(i) }, None => {} }
-    if l.closed { return None }
-    Lives.set(key, Live { ..l, bell: Some(turn("bell ${key}")) })
-    turn("bell ${key}").give()
-  }
-}
+fn close_live(key: String) { if Lives.get(key) != None { live_box(key).put(None) } }
 
 // ── sessions
 
@@ -91,7 +70,7 @@ fn end_session(sid: String): Bool {
   const s = Sessions.get(sid) ?> { Some(s) => s, None => { return false } }
   Sessions.delete(sid)
   close_live(live_key(sid, s.generation))
-  for o in s.observers { unwatch(o.id) }
+  for o in s.observers { unobserve(o.id) }
   return true
 }
 fn end_idle(): Int {
@@ -122,12 +101,14 @@ fn add_observer(sid: String, r: Request, delivery: Delivery): Json throws Sessio
   if s.observers.len() >= limits().observers { throw Says { why: "this session already has ${limits().observers} observers (max_observers_per_session). Remove an observer if available or end the session to release all observers." } }
   r.capture.or([]).find(c => !CAPTURES.contains(c)) ?> { Some(c) => throw Says { why: "observe refused: INVALID_ARGS: unknown capture `${c}`; use ${CAPTURES.join(", ")}" }, None => {} }
   const limit = r.max_observations.filter(n => n > 0).map(n => int(n))
-  const id = watch(source_of(function_id, r), target_in(to).or(SINK), policy_of_watch(limit, r.expires_in_ms.filter(n => n > 0).map(n => int(n))))
+  const id = uuid()
+  const into = target_in(to).or(SINK)
+  observe(id, function_id, to: into, args: some_json(r.args), when: some_json(r.filters), namespace: r.namespace.filter(n => n != ""), capture: r.capture, times: limit, expires_in: r.expires_in_ms.filter(n => n > 0).map(n => int(n)))
   Sessions.set(sid, Session { ..s, observers: s.observers.concat([{ id, function_id, filters: some_json(r.filters), delivery: to, received: 0, dropped: 0, limit }]) })
   trouble_of(id, within: 5000) ?> {
     Some(e) if state_of(id) != "disposed" => {
       forget(sid, id)
-      unwatch(id)
+      unobserve(id)
       throw Says { why: "observe refused: ${said_by(e)}" }
     }
     _ => {}
@@ -136,16 +117,6 @@ fn add_observer(sid: String, r: Request, delivery: Delivery): Json throws Sessio
   const more: Json = { target_function_id: target_in(to) }
   return more.over(all)
 }
-fn source_of(function_id: String, r: Request): Json {
-  let all: Map<String, Json> = map()
-  all.set("function_id", function_id)
-  r.namespace.filter(n => n != "") ?> { Some(n) => all.set("namespace", n), None => {} }
-  some_json(r.args) ?> { Some(a) => all.set("args", a), None => {} }
-  some_json(r.filters) ?> { Some(f) => all.set("filters", f), None => {} }
-  r.capture ?> { Some(c) => all.set("capture", c), None => {} }
-  return all
-}
-fn policy_of_watch(limit: Int?, expires: Int?): Json = { max_fires: limit, expires_in_ms: expires }
 /// Takes it out of its session, and gives how much of it nobody read.
 fn forget(sid: String, id: String): Int? {
   const s = Sessions.get(sid) ?> { Some(s) => s, None => { return None } }
@@ -157,7 +128,7 @@ fn forget(sid: String, id: String): Int? {
 fn remove_observer(sid: String, id: String): Json throws SessionError {
   seen(sid)?
   const discarded = forget(sid, id) ?> { Some(n) => n, None => throw Says { why: "unknown observer: ${id}" } }
-  unwatch(id)
+  unobserve(id)
   return { observer_id: id, removed: true, discarded }
 }
 fn list_observers(sid: String): Json throws SessionError {
@@ -239,7 +210,7 @@ fn attach(sid: String, last: Int?): { backlog: Item[], generation: Int } throws 
   for k in s.buffer { if (k.seq > after || s.unsent.has(k.seq)) && is_sse(s, k.observer) { backlog.push(Event { id: k.seq, observation: k.observation }); ids.push(k.seq) } }
   close_live(live_key(sid, s.generation))
   const generation = s.generation + 1
-  Lives.set(live_key(sid, generation), { items: [], bell: None, closed: false })
+  Lives.set(live_key(sid, generation), true)
   Sessions.set(sid, Session { ..s, in_flight: s.in_flight.map(f => Flight { ..f, covered: ids.contains(f.id) }), streaming: true, generation })
   return { backlog, generation }
 }
@@ -290,7 +261,6 @@ fn test_session(buffered: Int = 500): String {
   return create_session() ?> { Ok(id) => id, Err(_) => "" }
 }
 fn test_observer(sid: String, id: String, delivery: Delivery) {
-  Watches.set(id, { id, frame: null, state: "active", code: "", why: "" })
   Sessions.get(sid) ?> { Some(s) => Sessions.set(sid, Session { ..s, observers: s.observers.concat([{ id, function_id: "a::f", filters: None, delivery, received: 0, dropped: 0, limit: None }]) }), None => {} }
 }
 fn test_seen(id: String, n: Int): Json = { observer_id: id, function_id: "a::f", input: n }
@@ -335,8 +305,7 @@ test "a write that fails is for the next stream" {
   const b = attach(sid, None)
   expect ids_of(b.backlog) == []
   finish(sid, a.generation, 1, false)
-  const got = next_item(live_key(sid, b.generation)).map(i => ids_of([i]))
-  expect got == Some([1])
+  expect live_box(live_key(sid, b.generation)).take(0) == Some(Some(Event { id: 1, observation: test_seen("s", 1) }))
   expect ids_of(attach(sid, None).backlog) == [1]
 }
 test "room for one more session" {

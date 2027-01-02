@@ -7,7 +7,7 @@
     "src/cloud.iii": "sha256:4cbb4cd1b824da38608386cafdb4e6d6e4808bc2b2090b32c92dfdd3b45c0a67",
     "src/compose.iii": "sha256:070e037df3fbfa5ecb75edb2b703452e1fd3fe23922ad97b76641a84c28127e9",
     "src/conversations.iii": "sha256:ed78b94cbb1ebe29b119f57d79fba192fea9e515c7a68c5db692a936b0c54682",
-    "src/door.iii": "sha256:53e986138e95b089c5555f79b70b82392552337ea9d2617977e0cb54b6a1f777",
+    "src/door.iii": "sha256:bb28a5beb126fd9151a0fed659b35509c11d0d25f08088c5784817fcc3383082",
     "src/fetch.iii": "sha256:a310d316f5076570cd72ee902f5fafa004d8231b24919023ae10353c1506f5ed",
     "src/folders.iii": "sha256:1819c820ddc5cd30276fe0e2de56a61f925954375e5fad265458c468ea0584b8",
     "src/history.iii": "sha256:374612841ee12464e8cfb81950f95115ca1f80301aef660e4eb416e4afb4c062",

@@ -1,0 +1,9 @@
+// What a client asks for, asked of iii: rbac-proxy decides what this worker may do. In a file of its own, as the tests that
+// stand in for iii have another one.
+
+fn ask(id: String, data: Json, within: Int = ASK_WITHIN): Heard = call(id, data) with { timeout: within } ?> {
+  Ok(value) => Said { value }
+  Err(e) => Refused { why: { code: e.code, message: e.message } }
+}
+/// Asks without waiting for an answer.
+fn tell(id: String, data: Json) { call(id, data) with { wait: false } }
