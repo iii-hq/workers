@@ -17,6 +17,7 @@
  * (unsaved work, editor memory) survives the pane growing a second tab.
  */
 
+import { neighborPane } from '@/lib/pane-stacks'
 import { moveItem } from '@/lib/reorder'
 import {
   CHAT_SCREEN,
@@ -114,7 +115,7 @@ export function findPaneTab(
   return null
 }
 
-/** Write `lists` back, dropping panes that are gone or hold a single tab. */
+/** Write `lists` back, omitting the default single-tab list. */
 function withPaneTabLists(
   tab: WorkspaceTab,
   lists: PaneTabsByPane,
@@ -122,19 +123,20 @@ function withPaneTabLists(
   const live = new Set(tabPaneIds(tab))
   const kept: PaneTabsByPane = {}
   for (const [paneId, list] of Object.entries(lists)) {
-    // One tab is what a pane shows anyway: nothing to remember.
-    if (live.has(paneId) && list.length > 1) kept[paneId] = list
+    // A remaining tab can have a different id from its frame after a move.
+    if (live.has(paneId) && (list.length > 1 || list[0]?.id !== paneId))
+      kept[paneId] = list
   }
   const { paneTabs: _previous, ...rest } = tab
   return Object.keys(kept).length > 0 ? { ...rest, paneTabs: kept } : rest
 }
 
-/** The normalized lists of every pane that has more than one tab. */
+/** Collect the live lists. Only the writer decides which ids need storing. */
 function normalizedLists(tab: WorkspaceTab): PaneTabsByPane {
   const lists: PaneTabsByPane = {}
   for (const paneId of tabPaneIds(tab)) {
     const list = paneTabsOf(tab, paneId)
-    if (list.length > 1) lists[paneId] = list
+    if (list.length) lists[paneId] = list
   }
   return lists
 }
@@ -254,11 +256,13 @@ export function resourcePaneFor(
       (anchor === CHAT_SCREEN && candidate !== null && isChatScreen(candidate)),
   )
   if (anchorIndex < 0) return null
-  const column = direction === 'right' ? anchorIndex + 1 : anchorIndex - 1
-  const screen = screens[column]
+  const ids = tabPaneIds(tab)
+  const paneId = neighborPane(tab, ids[anchorIndex], direction)
+  if (!paneId) return null
+  const screen = screens[ids.indexOf(paneId)]
   if (screen === undefined || screen === null || isChatScreen(screen))
     return null
-  return tabPaneIds(tab)[column] ?? null
+  return paneId
 }
 
 /** Whether a placement asks for anything a plain tab cannot honour. */

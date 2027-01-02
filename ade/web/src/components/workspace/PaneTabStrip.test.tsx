@@ -114,11 +114,35 @@ describe('PaneTabStrip', () => {
     expect(onActivate).not.toHaveBeenCalled()
   })
 
+  it('offers a move only toward an available neighbour', async () => {
+    render()
+    async function menu(id: string) {
+      await act(async () => {
+        tab(id).querySelector<HTMLButtonElement>('[data-tab-menu]')?.click()
+      })
+      return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    }
+    const first = await menu('a')
+    expect(first.map((item) => item.textContent)).toEqual(['Move right'])
+    await act(async () => first[0].click())
+    expect(onMove).toHaveBeenLastCalledWith(0, 1)
+    const last = await menu('c')
+    expect(last.map((item) => item.textContent)).toEqual(['Move left'])
+    await act(async () => last[0].click())
+    expect(onMove).toHaveBeenLastCalledWith(2, 1)
+    expect(onActivate).not.toHaveBeenCalled()
+    const middle = await menu('b')
+    expect(middle.map((item) => item.textContent)).toEqual([
+      'Move left',
+      'Move right',
+    ])
+  })
+
   it('names each close after its tab and keeps the label whole for hover', () => {
     render()
     expect(tab('a').title).toBe('traces')
     expect(
-      [...host.querySelectorAll('button')].map((button) =>
+      [...host.querySelectorAll('button[aria-label^="Close "]')].map((button) =>
         button.getAttribute('aria-label'),
       ),
     ).toEqual(['Close traces', 'Close IDE', 'Close Browser'])

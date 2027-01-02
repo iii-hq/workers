@@ -1,15 +1,18 @@
 import { type LucideIcon, X } from '@iii-workers/icons'
 import {
   type CSSProperties,
+  type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
+import { PaneTabMenu } from '@/components/workspace/PaneTabMenu'
 import { TAB_LABEL, tabIndexForKey } from '@/components/workspace/TabStrip'
+import { DESKTOP_POINTER_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import type { PaneTabTarget } from '@/lib/pane-tab-drop'
 import { cn } from '@/lib/utils'
 
 /** One tab as the strip draws it. */
@@ -17,9 +20,17 @@ export interface PaneTabView {
   id: string
   label: string
   icon: LucideIcon
+  moves?: { label: string; target: PaneTabTarget }[]
 }
 
-interface PaneTabStripProps {
+export interface PaneTabControls {
+  onDragStart?: (id: string, event: DragEvent<HTMLElement>) => void
+  onDragEnd?: () => void
+  onTransfer?: (id: string, target: PaneTabTarget) => void
+  gap?: number
+}
+
+interface PaneTabStripProps extends PaneTabControls {
   tabs: readonly PaneTabView[]
   activeId: string
   onActivate: (id: string) => void
@@ -28,30 +39,8 @@ interface PaneTabStripProps {
   onMove: (from: number, to: number) => void
 }
 
-/** Touch: hold a tab this long to pick it up (movement scrolls instead). */
-const TOUCH_PICKUP_MS = 500
-/** Pointer travel that starts a mouse drag, or cancels a touch pickup. */
-const PRESS_SLOP_PX = 6
 /** How wide the strip's edge fades are when tabs scroll past them. */
 const EDGE_FADE = '1.5rem'
-
-interface Press {
-  timer: number
-  pointerId: number
-  pointerType: string
-  x: number
-  index: number
-  el: HTMLElement
-}
-
-interface Drag {
-  from: number
-  to: number
-  dx: number
-  startX: number
-  pointerId: number
-  el: HTMLElement
-}
 
 function prefersReducedMotion(): boolean {
   return (
@@ -66,8 +55,8 @@ function prefersReducedMotion(): boolean {
  * quietly beside it.
  *
  * Click or the arrow keys switch (Home and End reach the ends); the close,
- * a middle click, or Delete closes; dragging a tab reorders it (a mouse
- * picks it up as it moves, a finger after a short hold), and so do
+ * a middle click, or Delete closes. Dragging uses the pane's native drag.
+ * Reordering also works with
  * Mod+Shift+Left and Mod+Shift+Right. Tabs shrink toward a floor that keeps
  * the glyph and the close; past it the strip scrolls sideways, with fades
  * at the edges it can scroll toward, and the tab on show is kept in view.
@@ -78,14 +67,15 @@ export function PaneTabStrip({
   onActivate,
   onClose,
   onMove,
+  onDragStart,
+  onDragEnd,
+  onTransfer,
+  gap,
 }: PaneTabStripProps) {
   const stripRef = useRef<HTMLDivElement>(null)
   const [edges, setEdges] = useState({ start: false, end: false })
-  const [drag, setDrag] = useState<{ from: number; to: number; dx: number }>()
-  const pressRef = useRef<Press | null>(null)
-  const dragRef = useRef<Drag | null>(null)
-  const rectsRef = useRef<DOMRect[]>([])
-  const suppressClickRef = useRef(false)
+  const pointer = useMediaQuery(DESKTOP_POINTER_QUERY)
+  const blockDrag = useRef(false)
   // A keyboard switch or close moves focus to the tab that ends up on show.
   const focusActiveRef = useRef(false)
 
@@ -172,76 +162,8 @@ export function PaneTabStrip({
     measure()
   }, [activeId, order, measure, reveal])
 
-  const cancelPress = useCallback(() => {
-    const press = pressRef.current
-    if (!press) return
-    window.clearTimeout(press.timer)
-    pressRef.current = null
-  }, [])
-
-  const beginDrag = useCallback(() => {
-    const press = pressRef.current
-    const strip = stripRef.current
-    pressRef.current = null
-    if (!press || !strip || dragRef.current) return
-    rectsRef.current = Array.from(
-      strip.querySelectorAll<HTMLElement>('[role="tab"]'),
-    ).map((el) => el.getBoundingClientRect())
-    dragRef.current = {
-      from: press.index,
-      to: press.index,
-      dx: 0,
-      startX: press.x,
-      pointerId: press.pointerId,
-      el: press.el,
-    }
-    setDrag({ from: press.index, to: press.index, dx: 0 })
-  }, [])
-
-  const endDrag = useCallback(
-    (commit: boolean) => {
-      const current = dragRef.current
-      if (!current) return
-      dragRef.current = null
-      try {
-        current.el.releasePointerCapture(current.pointerId)
-      } catch {
-        // Already released.
-      }
-      // The pointerup that drops a tab still clicks it: not an activation.
-      suppressClickRef.current = true
-      setDrag(undefined)
-      if (commit && current.to !== current.from)
-        onMove(current.from, current.to)
-    },
-    [onMove],
-  )
-
-  const dragging = drag !== undefined
-  useEffect(() => {
-    if (!dragging) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') endDrag(false)
-    }
-    // Non-passive so a touch drag moves the tab, not the page.
-    const onTouchMove = (event: TouchEvent) => event.preventDefault()
-    document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('touchmove', onTouchMove, { passive: false })
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      document.removeEventListener('touchmove', onTouchMove)
-    }
-  }, [dragging, endDrag])
-
-  useEffect(
-    () => () => {
-      if (pressRef.current) window.clearTimeout(pressRef.current.timer)
-    },
-    [],
-  )
-
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (dragRef.current) return
+    if ((event.target as HTMLElement).getAttribute('role') !== 'tab') return
     const id = (event.target as HTMLElement).closest<HTMLElement>(
       '[data-pane-tab-id]',
     )?.dataset.paneTabId
@@ -292,16 +214,10 @@ export function PaneTabStrip({
     >
       {tabs.map((tab, index) => {
         const active = tab.id === activeId
-        const isDragged = drag?.from === index
-        // The dragged tab follows the pointer; the ones between its old and
-        // new place slide one tab over to make room.
-        let shift = 0
-        if (drag) {
-          const width = rectsRef.current[drag.from]?.width ?? 0
-          if (isDragged) shift = drag.dx
-          else if (drag.from < index && index <= drag.to) shift = -width
-          else if (drag.to <= index && index < drag.from) shift = width
-        }
+        const menu = tabs.length > 1
+        const openMenu = (el: HTMLElement) =>
+          el.querySelector<HTMLButtonElement>('[data-tab-menu]')?.click()
+        const after = gap === tabs.length && index === tabs.length - 1
         const Icon = tab.icon
         return (
           <div
@@ -311,14 +227,37 @@ export function PaneTabStrip({
             aria-selected={active}
             tabIndex={active ? 0 : -1}
             title={tab.label}
-            onClick={() => {
-              if (suppressClickRef.current) {
-                suppressClickRef.current = false
+            draggable={pointer && !!onDragStart}
+            onDragStart={(event) => {
+              if (!pointer || !onDragStart || blockDrag.current) {
+                event.preventDefault()
                 return
               }
-              onActivate(tab.id)
+              onDragStart(tab.id, event)
+            }}
+            onDragEnd={onDragEnd}
+            onClick={(event) => {
+              if (
+                !(event.target as Element).closest('button, [role="menuitem"]')
+              )
+                onActivate(tab.id)
+            }}
+            onContextMenu={(event) => {
+              if (!menu) return
+              event.preventDefault()
+              openMenu(event.currentTarget)
             }}
             onKeyDown={(event) => {
+              if (event.target !== event.currentTarget) return
+              if (
+                menu &&
+                (event.key === 'ContextMenu' ||
+                  (event.shiftKey && event.key === 'F10'))
+              ) {
+                event.preventDefault()
+                openMenu(event.currentTarget)
+                return
+              }
               if (event.key !== 'Enter' && event.key !== ' ') return
               event.preventDefault()
               onActivate(tab.id)
@@ -330,85 +269,30 @@ export function PaneTabStrip({
             }}
             onPointerDown={(event) => {
               if (event.button === 1) event.preventDefault()
-              if (event.button !== 0 || dragRef.current) return
-              // A press on the close never picks the tab up.
-              if ((event.target as Element).closest('button')) return
-              suppressClickRef.current = false
-              cancelPress()
-              try {
-                event.currentTarget.setPointerCapture(event.pointerId)
-              } catch {
-                // Best effort: the press still works in place.
-              }
-              pressRef.current = {
-                pointerId: event.pointerId,
-                pointerType: event.pointerType,
-                x: event.clientX,
-                index,
-                el: event.currentTarget,
-                timer: window.setTimeout(
-                  beginDrag,
-                  event.pointerType === 'touch' ? TOUCH_PICKUP_MS : 2000,
-                ),
-              }
+              blockDrag.current =
+                event.pointerType === 'touch' ||
+                !!(event.target as Element).closest('button')
             }}
-            onPointerMove={(event) => {
-              const press = pressRef.current
-              if (press && Math.abs(event.clientX - press.x) > PRESS_SLOP_PX) {
-                // A finger scrolls the strip; a mouse starts the drag.
-                if (press.pointerType === 'touch') cancelPress()
-                else {
-                  window.clearTimeout(press.timer)
-                  beginDrag()
-                }
-              }
-              const current = dragRef.current
-              const rects = rectsRef.current
-              if (!current || rects.length === 0) return
-              const own = rects[current.from]
-              const dx = Math.max(
-                rects[0].left - own.left,
-                Math.min(
-                  rects[rects.length - 1].right - own.right,
-                  event.clientX - current.startX,
-                ),
-              )
-              // The drop slot follows the pointer: how many other tabs'
-              // middles sit to its left.
-              let to = 0
-              for (let i = 0; i < rects.length; i++) {
-                if (i === current.from) continue
-                if (event.clientX > rects[i].left + rects[i].width / 2) to++
-              }
-              current.dx = dx
-              current.to = to
-              setDrag({ from: current.from, to, dx })
-            }}
-            onPointerUp={() => {
-              cancelPress()
-              endDrag(true)
-            }}
-            onPointerCancel={() => {
-              cancelPress()
-              endDrag(false)
-            }}
-            onContextMenu={(event) => {
-              // A held finger is picking the tab up, not asking for a menu.
-              if (pressRef.current?.pointerType === 'touch' || dragRef.current)
-                event.preventDefault()
-            }}
-            style={{ '--pane-tab-shift': `${shift}px` } as CSSProperties}
             className={cn(
-              'group/pane-tab relative flex w-44 min-w-28 shrink cursor-pointer select-none items-center gap-2 border-r border-edge pr-1 pl-3 font-inter text-body whitespace-nowrap translate-x-(--pane-tab-shift) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset',
+              'group/pane-tab relative flex w-44 min-w-28 shrink cursor-pointer select-none items-center gap-2 border-r border-edge pr-1 pl-3 font-inter text-body whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset',
               active
                 ? // The tab on show is the page's own surface, so it opens
                   // into it: no foot line under it.
                   'z-10 -mb-px bg-panel text-ink'
                 : 'text-ink-faint hover:bg-surface-hover hover:text-ink',
-              dragging && !isDragged && 'transition-transform',
-              isDragged && 'z-20 cursor-grabbing shadow-floating',
+              pointer && onDragStart && 'cursor-grab active:cursor-grabbing',
             )}
           >
+            {gap === index || after ? (
+              <span
+                aria-hidden
+                data-tab-insertion=""
+                className={cn(
+                  'pointer-events-none absolute inset-y-0 z-20 w-0.5 bg-ring',
+                  after ? 'right-0' : 'left-0',
+                )}
+              />
+            ) : null}
             <Icon
               aria-hidden
               className={cn(
@@ -426,6 +310,16 @@ export function PaneTabStrip({
                   'opacity-0 group-hover/pane-tab:opacity-100 group-focus-within/pane-tab:opacity-100 pointer-coarse:opacity-100',
               )}
             >
+              {menu ? (
+                <PaneTabMenu
+                  tab={tab}
+                  active={active}
+                  index={index}
+                  count={tabs.length}
+                  onMove={onMove}
+                  onTransfer={onTransfer}
+                />
+              ) : null}
               <IconButton
                 label={`Close ${tab.label}`}
                 tooltip={false}
