@@ -3897,6 +3897,9 @@ export function ChatView({
         if (payload.attachments.length > 0) {
           restoreDraft({ ...payload, text: '' })
         }
+        // Nothing of it goes to this chat's agent: what is sent here meanwhile
+        // doesn't wait for the copy.
+        handedOverRef.current()
         if (!(await forkFromHere(fork.words))) {
           restoreDraft({ text: payload.text, attachments: [] })
         }

@@ -248,14 +248,11 @@ describe('the words behind /fork', () => {
     await open()
     await fork('one')
     await fork('two')
-    await vi.waitFor(() =>
-      expect(refused()).toEqual([
-        'A copy of this chat is being made. Send /fork again when it is there.',
-      ]),
-    )
-    await settle()
     expect(forks).toHaveLength(1)
     expect(editor()).toBe('/fork two')
+    expect(refused()).toEqual([
+      'A copy of this chat is being made. Send /fork again when it is there.',
+    ])
     // The first one's words are still known, whatever happens to the page.
     await reload()
     forgetForksForTests()
