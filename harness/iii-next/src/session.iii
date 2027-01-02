@@ -29,6 +29,8 @@ fn seen(r: Row): Json? {
   }
   return if m.text_at("role") == Some("assistant") && m.items_at("content").is_empty() { None } else { Some(m) }
 }
+/// What the model is asked about: all but its own reply, which is there when a run of this step ended in the middle of it.
+fn rows_before(t: Talk): Row[] = rows_of(t.session_id).filter(r => r.entry_id != reply_id(t.turn_id, t.step))
 fn add_message(session_id: String, entry_id: String, message: Json, origin: Json) {
   ask("session::append", { session_id, entry_id, message, origin })
 }

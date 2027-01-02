@@ -19,7 +19,8 @@ export const until = async (what, f, ms = 15000) => { for (const t = Date.now();
 export const text = (s) => ({ content: [{ type: 'text', text: s }] });
 export const calls = (...all) => ({ content: all.map(([id, function_id, args = {}]) => ({ type: 'function_call', id, function_id, arguments: args })) });
 
-/// `replies[n]` is what the model says to its n-th request: a reply, or a function that gives one.
+/// `replies[n]` is what the model says to its n-th request: a reply, or a function that gives one. A reply that `fails` ends with an error of that
+/// kind, and one that `hangs` stays open until that promise is over.
 export async function stack(port, replies) {
   const [engine, bins] = process.argv.slice(2);
   const dir = mkdtempSync(join(tmpdir(), 'harness-')), url = `ws://127.0.0.1:${port}`, procs = [];
@@ -50,7 +51,9 @@ export async function stack(port, replies) {
       const stop_reason = said.content.some((b) => b.type === 'function_call') ? 'function_call' : 'end';
       const message = { role: 'assistant', model: 'm', provider: 'p', timestamp: Date.now(), stop_reason, ...said };
       const w = d.writer_ref, ws = new WebSocket(`${url}/ws/channels/${w.channel_id}?key=${w.access_key}&dir=write`);
-      await new Promise((r) => (ws.onopen = r)); ws.send(JSON.stringify({ type: 'done', message })); await sleep(30); ws.close();
+      await new Promise((r) => (ws.onopen = r)); if (said.hangs) { ws.send(JSON.stringify({ type: 'text_end', partial: message })); await said.hangs; }
+      if (said.fails) { ws.send(JSON.stringify({ type: 'error', error: { ...message, stop_reason: 'error', error_kind: said.fails, error_message: 'cut' } })); await sleep(30); ws.close(); return { ok: false, error: { code: said.fails, message: 'cut' } }; }
+      ws.send(JSON.stringify({ type: 'done', message })); await sleep(30); ws.close();
       return { ok: true };
     });
     await t.fn('test::over', async (d) => { s.over.push(d); return {}; });

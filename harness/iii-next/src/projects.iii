@@ -118,7 +118,7 @@ fn free(p: Project, others: Project[]) throws Refusal {
   }
 }
 /// As clients see it, with what an older record does not say.
-fn shown(p: Project): Project = { ..p, account: Some(p.account.or({ mode: "global" })), autocompact: Some(p.autocompact.or({ mode: "inherit" })), skip_permissions: Some(p.skip_permissions.map(s => if ["inherit", "on", "off"].contains(s.text_at("mode").or("")) { s } else { { mode: "off" } }).or({ mode: "inherit" })) }
+fn as_shown(p: Project): Project = { ..p, account: Some(p.account.or({ mode: "global" })), autocompact: Some(p.autocompact.or({ mode: "inherit" })), skip_permissions: Some(p.skip_permissions.map(s => if ["inherit", "on", "off"].contains(s.text_at("mode").or("")) { s } else { { mode: "off" } }).or({ mode: "inherit" })) }
 
 type Patch = { name: String?, color: String?, folders: String[]?, account: Json?, accounts: Map<String, Json>?, autocompact: Json?, skip_permissions: Json? }
 fn patched(p: Project, c: Patch): Project throws Refusal {
@@ -196,10 +196,9 @@ fn bring(p: Project, folders: String[], all: Project[]): Int {
   return moved
 }
 /// A conversation belongs to the project of its folder, from its first message there on.
-fn join_project(session_id: String, metadata: Json?, folder: String?) {
-  if metadata.then(m => m.text_at("project_id")) != None { return }
-  const root = folder ?> { Some(f) => f, None => { return } }
-  project_at(root, projects_now().projects) ?> { Some(p) => put_into(session_id, Some(p.id)), None => {} }
+fn join_project(session_id: String, folder: String) {
+  const p = project_at(folder, projects_now().projects) ?> { Some(p) => p, None => { return } }
+  if metadata_of(session_id).text_at("project_id") == None { put_into(session_id, Some(p.id)) }
 }
 
 // ── the functions
@@ -214,20 +213,20 @@ enum ProjectsListed by fields {
 export fn projects_list as "projects::list"(version: Int?, ..): ProjectsListed metadata { internal: true } {
   if version != Some(2) { return OldList { projects: saved_folders() } }
   const all = projects_now()
-  return ProjectList { version: 2, revision: all.revision, projects: all.projects.map(p => shown(p)) }
+  return ProjectList { version: 2, revision: all.revision, projects: all.projects.map(p => as_shown(p)) }
 }
 /// Create a project. `bring_existing` also takes in the conversations that are in its folders already.
 export fn projects_create as "projects::create"(name: String, color: String, folders: String[], account: Json?, autocompact: Json?, skip_permissions: Json?, bring_existing: Bool?, ..): ProjectWritten throws Refusal metadata { internal: true } {
   const w = write_project(None, { name: Some(name), color: Some(color), folders: Some(folders), account, autocompact, skip_permissions })?
   on_projects_changed(w.all.revision, w.project.id, "created")
-  return { project: shown(w.project), moved: if bring_existing == Some(true) { bring(w.project, w.project.folders, w.all.projects) } else { 0 } }
+  return { project: as_shown(w.project), moved: if bring_existing == Some(true) { bring(w.project, w.project.folders, w.all.projects) } else { 0 } }
 }
 /// Change a project: only what is sent changes. `bring_existing` takes in the conversations of the folders that this adds.
 export fn projects_update as "projects::update"(id: String, name: String?, color: String?, folders: String[]?, account: Json?, accounts: Map<String, Json>?, autocompact: Json?, skip_permissions: Json?, bring_existing: Bool?, ..): ProjectWritten throws Refusal metadata { internal: true } {
   const w = write_project(Some(id), { name, color, folders, account, accounts, autocompact, skip_permissions })?
   if Some(w.project) != w.old { on_projects_changed(w.all.revision, id, "updated") }
   const added = w.project.folders.filter(f => !w.old.map(o => o.folders.contains(f)).or(false))
-  return { project: shown(w.project), moved: if bring_existing == Some(true) && !added.is_empty() { bring(w.project, added, w.all.projects) } else { 0 } }
+  return { project: as_shown(w.project), moved: if bring_existing == Some(true) && !added.is_empty() { bring(w.project, added, w.all.projects) } else { 0 } }
 }
 /// Delete a project. Its conversations stay, without one. `path` forgets a saved folder, for apps from before the projects.
 export fn projects_delete as "projects::delete"(id: String?, path: String?, ..): { released: Int?, deleted: Bool? } throws Refusal metadata { internal: true } {

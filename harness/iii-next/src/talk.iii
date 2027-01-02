@@ -24,7 +24,8 @@ type Came = { content: Json, is_error: Bool, details: Json }
 /// A message that waits until the loop takes it, in the form in which `harness::status` shows it.
 type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, .. }
 
-type TurnFailure = { code: String, message: String, retryable: Bool = false }
+/// `class` is there when the provider of the model failed.
+type TurnFailure = { code: String, message: String, retryable: Bool = false, class: String?, details: Json? }
 /// What the model is told in its system prompt. It stays as it is for the whole conversation, so that the provider's cache holds:
 /// what changes later is told in a notice, and `told` is what was said last.
 type Prompt = { text: String, context: String, told: String, language: String? }
@@ -43,6 +44,7 @@ type Talk = {
   turn_count: Int = 0,
   depth: Int = 0,
   options: Options,
+  account: AccountRef?,
   prompt: Prompt?,
   calls: Call[] = [],
   inbox: Arrival[] = [],
@@ -52,6 +54,18 @@ type Talk = {
   answered: Bool = false,
   stopped: Bool = false,
   failure: TurnFailure?,
+  /// How often the model is asked again: in a row, in this turn, and at most in a row.
+  resumes: Int = 0,
+  resumes_in_all: Int = 0,
+  most_resumes: Int = 0,
+  /// The last reply was cut off after its first words.
+  cut: Bool = false,
+  /// Words of a reply that was cut off are there, and nothing came after them.
+  partial: Bool = false,
+  /// No step runs until then.
+  wakes_at: Int?,
+  /// The calls of this turn that failed.
+  failing: Failing[] = [],
   /// The turn is over, and not everybody was told yet.
   owed: Bool = false,
   started: Bool = false,
@@ -67,11 +81,11 @@ const TALKS = "harness_turn"
 /// The harness's own writes say the same when they are said twice. So while the engine or a worker comes back, they are said again.
 const COMING_BACK = 120000
 const BACK_SOON = ["engine_lost", "not_connected", "function_not_found", "TIMEOUT"]
-fn ask(id: String, input: Json, within: Int = 5000): Json {
+fn ask(id: String, input: Json, within: Int = 5000, trace: String? = None): Json {
   const since = uptime()
   let pause = 50
   while true {
-    call(id, input) with { timeout: within } ?> {
+    call(id, input) with { timeout: within, trace: trace.or("") } ?> {
       Ok(v) => { return v }
       Err(e) if BACK_SOON.contains(e.code) && uptime() - since < COMING_BACK => {}
       Err(e) => throw e
@@ -90,7 +104,8 @@ fn change_or_new(session_id: String, by: (Talk?) => Talk?): Talk? {
   let old = ask("state::get", { scope: TALKS, key: session_id })
   while true {
     const t = old.read<Talk>()
-    const n = by(t) ?> { Some(n) => { ..n, rev: n.rev + 1, updated_at: now() }, None => { return t } }
+    const wanted = by(t)
+    const n = wanted ?> { Some(n) => { ..n, rev: n.rev + 1, updated_at: now() }, None => { return t } }
     const swap = ask("state::compare-and-set", { scope: TALKS, key: session_id, expected: old, value: n })
     // After a lost answer the write may be there already.
     if swap.bool_at("swapped") == Some(true) || swap.get("current").then(c => c.read<Talk>()) == Some(n) { return Some(n) }

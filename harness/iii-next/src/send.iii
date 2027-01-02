@@ -72,6 +72,7 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
     const s = session.or(SessionInit {})
     call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: s.metadata })
   }
+  options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")) ?> { Some(root) => join_project(id, root), None => {} }
   let waits = false
   const t = change_or_new(id, now_there => {
     waits = now_there.map(t => is_running(t) || t.owed).or(false)
@@ -111,16 +112,22 @@ export fn unqueue(session_id: String, entry_id: String): { removed: Bool } {
   return { removed }
 }
 
+export type WhyFailed = { code: String, retryable: Bool, details: Json? }
 export type Standing = {
   session_id: String, turn_id: String, status: Status, step: Int, turn_count: Int, depth: Int,
   pending_function_calls: String[], children: Json[] = [], observing: Bool = false, expects_wake: Bool = false, open_asks: Int = 0,
-  queued: Arrival[], result: Json?, reason: String?, todo: TodoList?, created_at: Int, updated_at: Int,
+  queued: Arrival[], result: Json?, result_error: String?, failure: WhyFailed?, account: AccountRef?,
+  transient_resumes: Int?, max_transient_resumes: Int?, partial_result_available: Bool?, todo: TodoList?, created_at: Int, updated_at: Int,
 }
 /// Read a session's current turn. None for a session that never ran one.
 export fn status(session_id: String, verbose: Bool = false): Standing? = load(session_id).map(t => Standing {
   session_id, turn_id: t.turn_id, status: t.status, step: t.step, turn_count: t.turn_count, depth: t.depth,
   pending_function_calls: t.calls.filter(c => c.stage != Done).map(c => c.id),
-  queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, reason: t.failure.map(f => f.message), todo: t.todo,
+  queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, result_error: t.failure.map(f => plain(f).summary),
+  failure: t.failure.filter(_ => t.status == Failed).map(f => WhyFailed { code: f.code, retryable: f.retryable, details: if verbose { f.details } else { None } }),
+  account: if verbose { t.account } else { None },
+  transient_resumes: if verbose { Some(t.resumes_in_all) } else { None }, max_transient_resumes: if verbose { Some(config.max_transient_resumes) } else { None },
+  partial_result_available: if verbose { Some(t.partial) } else { None }, todo: t.todo,
   created_at: t.created_at, updated_at: t.updated_at,
 })
 fn shortened(r: Json): Json = r ?> { Text(s) => s.take(2000), _ => r }
@@ -136,8 +143,8 @@ export fn stop_turn as "stop"(session_id: String, turn_id: String?): { stopping:
   t.filter(_ => stopping) ?> {
     Some(t) => {
       words_for(t.turn_id).put(Halt)
-      // No step runs while a call is held, so a new one ends the turn.
-      if t.calls.any(c => c.stage == Held) { go_on(t, None) }
+      // No step runs while a call is held or the next one waits, so a new one ends the turn.
+      if t.wakes_at != None || t.calls.any(c => c.stage == Held) { go_on(t, None) }
       call("router::abort", { request_id: "${t.turn_id}:${t.step}" }) ?> { Ok(_) => {}, Err(_) => {} }
     }
     None => {}
