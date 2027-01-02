@@ -985,7 +985,7 @@ async fn claim_private_namespace(iii: &IIIClient, timeout_ms: u64) -> Result<(),
 }
 
 /// Claim the private namespace once at boot, before the first private read
-/// (`limit_wait::recover`). Without it that read targets a
+/// (`held_queue::hold_at_boot`). Without it that read targets a
 /// `harness::state::*` accessor the state worker has not registered yet: the
 /// engine logs the miss as a `Function not found` ERROR before
 /// [`with_private_namespace`] claims and retries. Best-effort: on failure the
@@ -1034,7 +1034,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 20] = [
+const PRIVATE_SCOPES: [&str; 21] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1061,6 +1061,8 @@ const PRIVATE_SCOPES: [&str; 20] = [
     crate::limits::SCOPE,
     // It goes to an agent of another harness with the person's next message.
     crate::said::SCOPE,
+    // What a chat's agent has read of its messages: closed to other workers.
+    crate::steered::SCOPE,
     // Command lines, which `shell::list` keeps from agents.
     crate::background::SCOPE,
     // An agent that took its conversation out would have guesses repeated.
@@ -1088,6 +1090,7 @@ fn is_written_whole(scope: &str) -> bool {
                 | crate::chat_key::FINGERPRINT_SCOPE
                 | crate::limits::SCOPE
                 | crate::said::SCOPE
+                | crate::steered::SCOPE
                 | crate::background::SCOPE
                 | crate::private_form::LISTS_SCOPE
                 | crate::private_form::AWAY_SCOPE
@@ -1169,7 +1172,7 @@ fn parse_names(v: &Value, field: &str) -> Vec<String> {
 
 /// One message parked while a step was streaming, waiting for the loop's
 /// drain to append it to the transcript (harness.md § Concurrency & steering).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct QueuedMessage {
     pub id: String,
     pub session_id: String,
@@ -1189,7 +1192,8 @@ pub struct QueuedMessage {
     /// is not `direct` from the person's queued-messages strip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<crate::functions::send::DeliveryChannel>,
-    /// When a person's own message was queued, in ms; absent on any other row.
+    /// When a person's own message was queued, in ms, or released after it was
+    /// held; absent on any other row.
     /// Unlike `queued_at` it stays when the queue is reordered, and it tells a
     /// message that came with or after a stop from one that waited before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1202,6 +1206,40 @@ pub struct QueuedMessage {
     /// The person said it aloud, in a side chat: what its send said of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
+    /// Its send asked for it (`options.hold_on_restart`): the harness holds it
+    /// when it starts again and at `harness::stop_and_hold`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_on_restart: bool,
+    /// Held: it keeps its place, and no turn reads it until
+    /// `harness::resume_queued` or the person's next message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    /// What it is held for, or was before it was released. Absent on a message
+    /// that never was.
+    #[serde(flatten, with = "crate::held_queue::stored")]
+    #[schemars(with = "crate::held_queue::stored::Stored")]
+    pub held_for: Option<crate::held_queue::HeldFor>,
+    /// Who has it open to edit ([`crate::functions::hold_queued`]), while it is held for
+    /// that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub editors: Vec<String>,
+    /// It starts a fresh session, so no turn reads past it
+    /// ([`crate::stands_alone`]). Absent on an ordinary message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alone: Option<crate::stands_alone::Alone>,
+    /// It waits for the running turn to end instead of joining it, and gets a turn of
+    /// its own (`options.after_turn`). `harness::send_queued` takes the mark off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_turn: bool,
+    /// The model and the effort in `picks` or `turn_opts` are what the conversation was
+    /// set to (`options.model_follows` of its send), so `harness::repick_queued` changes
+    /// them. Without the mark they are the message's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_follows: bool,
+    /// What its send picked for that turn, in iii's own loop: any other queued message
+    /// runs on the session's turn options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picks: Option<crate::stands_alone::Picks>,
     /// `options.carry_on` of its send, in iii's own loop; another harness's is
     /// in `turn_opts`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1210,6 +1248,18 @@ pub struct QueuedMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carry_on_at: Option<i64>,
     pub queued_at: i64,
+}
+
+impl QueuedMessage {
+    /// When its send asked to be carried on (`options.carry_on`), if it did: as it was
+    /// queued, so delivered twice it asks for nothing anew. News asks for nothing.
+    pub(crate) fn carry_on_asked_at(&self) -> Option<i64> {
+        let (asks, at) = match &self.turn_opts {
+            Some(opts) => (opts.carry_on && !opts.news, opts.carry_on_at),
+            None => (self.carry_on, self.carry_on_at),
+        };
+        asks.then(|| at.unwrap_or(self.queued_at))
+    }
 }
 
 /// Enqueue a message under a fresh unique key — a blind write, safe without
@@ -1233,10 +1283,17 @@ pub async fn list_queued(
     session_id: &str,
     timeout_ms: u64,
 ) -> Result<Vec<QueuedMessage>, HarnessError> {
-    let mut rows: Vec<QueuedMessage> = parse_list(&state_list(iii, QUEUE_SCOPE, timeout_ms).await?)
-        .into_iter()
-        .filter(|r: &QueuedMessage| r.session_id == session_id)
-        .collect();
+    let mut rows = list_all_queued(iii, timeout_ms).await?;
+    rows.retain(|row| row.session_id == session_id);
+    Ok(rows)
+}
+
+/// The queued messages of every session, in arrival order.
+pub async fn list_all_queued(
+    iii: &IIIClient,
+    timeout_ms: u64,
+) -> Result<Vec<QueuedMessage>, HarnessError> {
+    let mut rows = parse_list(&state_list(iii, QUEUE_SCOPE, timeout_ms).await?);
     sort_queued(&mut rows);
     Ok(rows)
 }
@@ -1252,6 +1309,17 @@ pub async fn delete_queued(
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
     state_delete(iii, QUEUE_SCOPE, &queue_key(session_id, id), timeout_ms).await
+}
+
+/// Whether the row `id` of the session's queue waits there, held.
+pub(crate) async fn is_queued_held(
+    iii: &IIIClient,
+    session_id: &str,
+    id: &str,
+    timeout_ms: u64,
+) -> Result<bool, HarnessError> {
+    let stored = state_get(iii, QUEUE_SCOPE, &queue_key(session_id, id), timeout_ms).await?;
+    Ok(stored["held"] == true)
 }
 
 /// Swap a queued row for `next` (`None` takes it out) only while it is
@@ -1306,6 +1374,17 @@ pub(crate) async fn claim_queued(
         return Ok(None);
     }
     Ok(Some(guard))
+}
+
+/// `row` as the queue has it now, `None` once it left.
+pub(crate) async fn queued_now(
+    iii: &IIIClient,
+    row: &QueuedMessage,
+    timeout_ms: u64,
+) -> Result<Option<QueuedMessage>, HarnessError> {
+    let key = queue_key(&row.session_id, &row.id);
+    let stored = state_get(iii, QUEUE_SCOPE, &key, timeout_ms).await?;
+    Ok(serde_json::from_value(stored).ok())
 }
 
 fn queue_key(session_id: &str, id: &str) -> String {
@@ -1922,6 +2001,10 @@ mod tests {
     fn queued_messages_sort_by_arrival_then_id() {
         fn row(id: &str, at: i64) -> QueuedMessage {
             QueuedMessage {
+                alone: None,
+                after_turn: false,
+                model_follows: false,
+                picks: None,
                 id: id.into(),
                 session_id: "s_1".into(),
                 message: AgentMessage::user_text("hi"),
@@ -1935,6 +2018,10 @@ mod tests {
                 carry_on: false,
                 carry_on_at: None,
                 queued_at: at,
+                hold_on_restart: false,
+                held: false,
+                held_for: None,
+                editors: Vec::new(),
             }
         }
         let mut rows = vec![row("q_b", 2), row("q_c", 1), row("q_a", 2)];
@@ -1983,6 +2070,7 @@ mod tests {
             crate::chat_key::FINGERPRINT_SCOPE,
             crate::limits::SCOPE,
             crate::said::SCOPE,
+            crate::steered::SCOPE,
             crate::background::SCOPE,
             crate::private_form::LISTS_SCOPE,
             crate::private_form::AWAY_SCOPE,

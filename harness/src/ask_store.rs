@@ -355,14 +355,9 @@ pub(crate) async fn find(
 
 // ponytail: scan the private scope; index by session if retained history makes status reads expensive.
 pub(crate) async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
-    let timeout = deps.cfg().await.session_timeout_ms;
-    let rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
-    Ok(rows
+    Ok(stored_entries(deps)
+        .await?
         .into_iter()
-        // Before durable asks, this scope held arrays of the last 32 chat
-        // settlements, keyed by session. Those rows still serve old cards.
-        // The person-stamp marker ([`PERSON_STAMPS_KEY`]) is no entry either.
-        .filter(|row| !row.is_array() && row.get(PERSON_STAMPS_FIELD).is_none())
         .filter_map(|row| match serde_json::from_value(row) {
             Ok(entry) => Some(entry),
             Err(error) => {
@@ -371,6 +366,17 @@ pub(crate) async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
             }
         })
         .collect())
+}
+
+/// The entries as they are stored.
+async fn stored_entries(deps: &Deps) -> Result<Vec<Value>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let mut rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
+    // Before durable asks, this scope held arrays of the last 32 chat
+    // settlements, keyed by session. Those rows still serve old cards.
+    // The person-stamp marker ([`PERSON_STAMPS_KEY`]) is no entry either.
+    rows.retain(|row| !row.is_array() && row.get(PERSON_STAMPS_FIELD).is_none());
+    Ok(rows)
 }
 
 async fn cas(deps: &Deps, before: Option<&Entry>, after: &Entry) -> Result<bool, HarnessError> {
@@ -748,6 +754,9 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
                 announce(deps, crate::events::ON_ASK_SETTLED_FN, &closed).await;
             }
             crate::needs_you::note_ask(deps, &closed.session_id, &closed.question_id).await;
+            if !block {
+                crate::stands_alone::go_on_behind_question(deps, &closed.session_id).await;
+            }
             return Ok(closed);
         }
         let current = get(deps, &before.session_id, &before.question_id).await?;
@@ -915,6 +924,7 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
         .cancel(&format!("ask-expiry:{}", next.key()));
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+    crate::stands_alone::go_on_behind_question(deps, &next.session_id).await;
     Ok(next)
 }
 
@@ -1318,6 +1328,7 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     }
     // Its look may have met the lock that was held just now.
     deps.limit_waits.look_again();
+    crate::stands_alone::go_on_behind_question(deps, &next.session_id).await;
     Ok(next)
 }
 
@@ -1389,10 +1400,16 @@ fn is_formatted_answer(entry: &Entry, text: &str) -> bool {
     !entry.questions.is_empty()
         && lines.len() == entry.questions.len()
         && entry.questions.iter().zip(lines).all(|(question, line)| {
-            line.strip_prefix(question.header.as_str())
-                .and_then(|rest| rest.strip_prefix(": "))
-                .is_some_and(|answer| picks_options(question, answer))
+            answer_to(question, line).is_some_and(|answer| picks_options(question, answer))
         })
+}
+
+/// What `line` answers to `question`, as `Header: answer`. A header can begin with a
+/// space, which the ends of the message lose.
+fn answer_to<'a>(question: &AskQuestion, line: &'a str) -> Option<&'a str> {
+    let line = line.trim_start();
+    let rest = line.strip_prefix(question.header.trim_start())?;
+    rest.strip_prefix(": ")
 }
 
 /// Whether `answer` names options of `question` as its card sends them.
@@ -1416,6 +1433,100 @@ fn joins_in_order(labels: &[&str], answer: &str) -> bool {
                     .is_some_and(|rest| joins_in_order(&labels[at + 1..], rest))
         })
     })
+}
+
+/// Whether `text` has the form a card's answer is sent in: one
+/// `Header: answer` line per question, in order. Unlike
+/// [`is_formatted_answer`] it takes any answer: a skipped question, or an
+/// Other text over several lines.
+fn has_answer_form(entry: &Entry, text: &str) -> bool {
+    let answers = |line: &str, question: &AskQuestion| answer_to(question, line).is_some();
+    let text = text.trim();
+    let mut lines = text.lines();
+    let first = (entry.questions.first()).zip(text.lines().next());
+    first.is_some_and(|(question, line)| answers(line, question))
+        && (entry.questions.iter()).all(|question| lines.any(|line| answers(line, question)))
+}
+
+/// Whether the person's message `text` is their answer to an open card of
+/// `session_id`. Unreadable cards count as one it may answer: what is held
+/// stays held, and a later message or Resume still releases it.
+pub(crate) async fn answers_open_card(deps: &Deps, session_id: &str, text: &str) -> bool {
+    let rows = match stored_entries(deps).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not look for open cards");
+            return true;
+        }
+    };
+    let mut own = rows
+        .into_iter()
+        .filter(|row| row["session_id"] == session_id);
+    own.any(|row| {
+        let is_open = row["state"].as_str().is_none_or(|state| matches!(state, "open" | "expired"));
+        match serde_json::from_value::<Entry>(row) {
+            Ok(entry) => {
+                entry.is_open() && answered_by_next_message(&entry) && has_answer_form(&entry, text)
+            }
+            Err(error) => {
+                tracing::warn!(session_id, %error, is_open, "an unreadable card may be the one it answers");
+                is_open
+            }
+        }
+    })
+}
+
+/// Whether a card of `session_id` is open that the person's next message answers, whatever
+/// it says ([`settle_by_message`]). Unreadable cards count as none.
+pub(crate) async fn waits_for_next_message(deps: &Deps, session_id: &str) -> bool {
+    let entries = all(deps).await.unwrap_or_else(|error| {
+        tracing::warn!(session_id, %error, "could not look for open cards");
+        Vec::new()
+    });
+    entries.iter().any(|entry| {
+        entry.session_id == session_id && entry.is_open() && answered_by_next_message(entry)
+    })
+}
+
+/// Whether what waits for the end of a turn has to wait on in `session_id`: the question
+/// its last turn ended on is open or being answered, or one is that any next message
+/// answers. Unreadable cards count as one: the message shows as waiting, and the person
+/// can send it.
+pub(crate) async fn holds_the_queue(deps: &Deps, session_id: &str) -> bool {
+    let entries = async {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let turn_id = match crate::functions::ext_turn::get_record(deps, session_id).await? {
+            Some(record) => Some(record.turn_id),
+            None => crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout)
+                .await?
+                .map(|record| record.turn_id),
+        };
+        Ok::<_, HarnessError>((turn_id, all(deps).await?))
+    }
+    .await;
+    match entries {
+        Ok((turn_id, entries)) => entries.iter().any(|entry| {
+            entry.session_id == session_id
+                && (entry.is_open() || entry.state == AskState::Answering)
+                && (turn_id.as_ref() == Some(&entry.turn_id) || answered_by_next_message(entry))
+        }),
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not look for open cards");
+            true
+        }
+    }
+}
+
+/// Whether the message with the entry id `entry_id` answers a card of `session_id`: the
+/// harness delivers a card's answer, or a `person` typed it while one waits for that.
+pub(crate) async fn is_answer(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: Option<&str>,
+    person: bool,
+) -> bool {
+    entry_id.is_some_and(is_ask_delivery)
+        || (person && waits_for_next_message(deps, session_id).await)
 }
 
 /// `entry` closed as answered by the person's message `text`: no answers
@@ -1461,6 +1572,7 @@ async fn close_quietly(
                 .cancel(&format!("ask-expiry:{}", next.key()));
             announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
             crate::needs_you::note_ask(deps, session_id, question_id).await;
+            crate::stands_alone::go_on_behind_question(deps, session_id).await;
             return Ok(Some(next));
         }
     }
@@ -1697,7 +1809,7 @@ fn settle_legacy_later(deps: &Deps, settle: LegacySettle, wait: std::time::Durat
 /// Whether a transcript entry id is an answer or expiry notice the harness
 /// delivered for a card (`ask:` / `ask-expiry:` idempotency keys): an answer
 /// to that card, not the person's next message.
-fn is_ask_delivery(entry_id: &str) -> bool {
+pub(crate) fn is_ask_delivery(entry_id: &str) -> bool {
     ["ask:", "ask-expiry:"]
         .iter()
         .any(|key| entry_id.starts_with(&crate::ids::idem_user_entry_id(key)))

@@ -3,8 +3,9 @@
 /*
  * shadcn/ui tooltip, style base-nova, as `npx shadcn add tooltip` writes it.
  * The one tooltip for the ADE and every worker UI (console-ui re-exports
- * these four). Keep it stock; the only local line is `PortalScope`, which
- * keeps a worker's portalled tooltip under its `[data-iii-ui]` CSS scope.
+ * these four). Keep it stock but for two local lines: `PortalScope`, which
+ * keeps a worker's portalled tooltip under its `[data-iii-ui]` CSS scope, and
+ * `useFreeEscape`: Escape closes a tooltip and stays free for whoever wants it.
  *
  *   <Tooltip>
  *     <TooltipTrigger render={<Button … />} />
@@ -13,6 +14,7 @@
  */
 
 import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip'
+import { useFreeEscape } from '@/hooks/use-free-escape'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
@@ -29,8 +31,18 @@ function TooltipProvider({
   )
 }
 
-function Tooltip({ ...props }: TooltipPrimitive.Root.Props) {
-  return <TooltipPrimitive.Root data-slot="tooltip" {...props} />
+function Tooltip({
+  onOpenChange,
+  actionsRef,
+  ...props
+}: TooltipPrimitive.Root.Props) {
+  return (
+    <TooltipPrimitive.Root
+      data-slot="tooltip"
+      {...useFreeEscape(onOpenChange, actionsRef)}
+      {...props}
+    />
+  )
 }
 
 function TooltipTrigger({ ...props }: TooltipPrimitive.Trigger.Props) {

@@ -38,6 +38,7 @@ import {
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
   hashForWorkersConfiguration,
@@ -334,6 +335,8 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
+  const afterRestart =
+    useChatSettings(getDefaultBackend().id === 'real').goOnAfterRestart !== null
   const terminalSessions = useTerminalSessions().ask !== null
   const chatSearch = useMemo(
     () => ({
@@ -341,6 +344,7 @@ export function Configuration({
       descriptions: chatCaps.chatSettings && chatCaps.setDescription,
       claudeAccounts: chatCaps.harnessRetry,
       skipPermissions,
+      afterRestart,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
       terminalSessions,
@@ -351,6 +355,7 @@ export function Configuration({
       chatCaps.setDescription,
       chatCaps.harnessRetry,
       skipPermissions,
+      afterRestart,
       chatCaps.autocompact,
       chatCaps.harnesses,
       terminalSessions,

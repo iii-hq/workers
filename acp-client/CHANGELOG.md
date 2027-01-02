@@ -64,6 +64,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words
   unless the person knows (`unheld`).
+- **A message the agent never got is said to be so.** A turn that fails or is
+  stopped before its prompt went out ends with `undelivered: true`, so the
+  harness hands the message over again when the person goes on, instead of
+  telling the agent to continue something it never read.
 - **The agents' descriptions say that a file's name in the sentence is read**
   (`capabilities.attachment_mentions`), so an app can write
   `@attachment(id="…")` where the person put the file.
@@ -207,6 +211,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   or resumes on version 1 is not written, as it may be replayed history. A
   turn in which the agent sent only a notice no longer also gets the
   empty-turn line.
+- **`/clear` starts a fresh session in the same chat.** Every agent declares the
+  capability `clear`. The harness ends the agent's session with the same
+  `release` as before a switch, and the next message opens one that gets nothing
+  from before. The command itself never reaches the agent.
 - **Why a turn ended early.** A turn the agent ended because it refused the
   request, hit the token limit or hit its limit of model requests ends with a
   notice line that says which. Before, it looked like any other end.

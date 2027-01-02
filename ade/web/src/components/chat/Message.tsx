@@ -14,6 +14,7 @@ import {
   Trash2,
 } from '@iii-workers/icons'
 import {
+  type ReactNode,
   type RefObject,
   useContext,
   useEffect,
@@ -83,6 +84,7 @@ import { formatModelLabel, providerName } from './model-picker-presentation'
 import { PlacedChipsContext } from './PlacedChips'
 import { ReplyHarnessContext } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
+import { SteerMark } from './steer-mark'
 import { ThoughtMessage } from './ThoughtMessage'
 import { UploadStatus } from './UploadStatus'
 import { useSmoothText } from './use-smooth-text'
@@ -212,11 +214,13 @@ function MessageBody({
   switch (message.role) {
     case 'user':
       return message.notification ? (
-        <ObserverActivityCard
-          notification={message}
-          registration={registration}
-          defaultOpen={defaultOpenCalls}
-        />
+        <WithRuleMark notice={message}>
+          <ObserverActivityCard
+            notification={message}
+            registration={registration}
+            defaultOpen={defaultOpenCalls}
+          />
+        </WithRuleMark>
       ) : message.reaction ? (
         <ReactionTaskMessage message={message} />
       ) : message.spawn ? (
@@ -224,7 +228,11 @@ function MessageBody({
       ) : message.validation ? (
         <ValidationNudgeMessage message={message} />
       ) : (
-        <UserMessage message={message} sessionId={sessionId} />
+        // Always there, so a mark that comes later mounts nothing again.
+        <div className="flex flex-col gap-1">
+          <SteerMark messageId={message.id} />
+          <UserMessage message={message} sessionId={sessionId} />
+        </div>
       )
     case 'assistant':
       return (
@@ -316,16 +324,35 @@ function MessageBody({
       ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (
-        <ObserverActivityCard
-          record={message}
-          registration={registration}
-          notification={observerNotification}
-          defaultOpen={defaultOpenCalls}
-        />
+        <WithRuleMark notice={observerNotification}>
+          <ObserverActivityCard
+            record={message}
+            registration={registration}
+            notification={observerNotification}
+            defaultOpen={defaultOpenCalls}
+          />
+        </WithRuleMark>
       ) : (
         <SystemNotice message={message} />
       )
   }
+}
+
+/** The notice of a standing rule that joined the running turn has the mark of a message
+ *  that did. No other notice has one: the harness lists none. */
+function WithRuleMark({
+  notice,
+  children,
+}: {
+  notice: UserMessageType | undefined
+  children: ReactNode
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      {notice ? <SteerMark messageId={notice.id} side="start" /> : null}
+      {children}
+    </div>
+  )
 }
 
 /**

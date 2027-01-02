@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { $getRoot, type LexicalEditor } from 'lexical'
-import { act, type ComponentProps } from 'react'
+import { act, type ComponentProps, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { insertIntoComposer } from '@/lib/composer-insert'
+import type { Attachment } from '@/types/chat'
 import { Composer } from './Composer'
 import { loadEditorText } from './LexicalShell'
 
@@ -27,24 +28,38 @@ async function render(
   {
     submitBlocked = false,
     holdSubmit = false,
-    ...queue
-  }: Pick<
-    ComponentProps<typeof Composer>,
-    | 'submitBlocked'
-    | 'holdSubmit'
-    | 'insertsWait'
-    | 'dropHeld'
-    | 'onHeldDropped'
-    | 'queuedForEdit'
-    | 'onEditQueued'
-    | 'onReserveQueued'
-    | 'onAbandonQueued'
-    | 'initialText'
-  > = {},
+    workingDir = '/work/pears' as string | null,
+    initialAttachments = undefined as Attachment[] | undefined,
+    initialText = PROMPT,
+    chat = 'a',
+    ...others
+  }: Partial<
+    Pick<
+      ComponentProps<typeof Composer>,
+      | 'submitBlocked'
+      | 'holdSubmit'
+      | 'insertsWait'
+      | 'dropHeld'
+      | 'dropHeldSubmit'
+      | 'onHeldDropped'
+      | 'followUp'
+      | 'queuedForEdit'
+      | 'editQueuedRequest'
+      | 'onEditQueued'
+      | 'onReserveQueued'
+      | 'onAbandonQueued'
+    >
+  > & {
+    workingDir?: string | null
+    initialAttachments?: Attachment[]
+    initialText?: string
+    chat?: string
+  } = {},
 ) {
   await act(async () =>
     root?.render(
       <Composer
+        key={chat}
         model="anthropic::claude-sonnet-5-5"
         modelOptions={[]}
         permissionMode="manual"
@@ -53,17 +68,22 @@ async function render(
         onThinkingLevelChange={vi.fn()}
         onPermissionModeChange={vi.fn()}
         onSubmit={onSubmit}
-        initialText={PROMPT}
+        initialText={initialText}
+        initialAttachments={initialAttachments}
+        workingDir={workingDir}
         submitBlocked={submitBlocked}
         holdSubmit={holdSubmit}
-        {...queue}
+        {...others}
       />,
     ),
   )
 }
 
-const pressEnter = () => press('Enter')
-async function press(key: 'Enter' | 'ArrowUp') {
+const pressEnter = (modifiers?: KeyboardEventInit) => press('Enter', modifiers)
+async function press(
+  key: 'Enter' | 'ArrowUp',
+  modifiers: KeyboardEventInit = {},
+) {
   const editor = document.querySelector<HTMLElement>('[contenteditable="true"]')
   expect(editor).not.toBeNull()
   await act(async () => {
@@ -74,6 +94,7 @@ async function press(key: 'Enter' | 'ArrowUp') {
         keyCode: key === 'Enter' ? 13 : 38,
         bubbles: true,
         cancelable: true,
+        ...modifiers,
       }),
     )
   })
@@ -156,6 +177,20 @@ describe('an Enter while the chat cannot send yet', () => {
     expect(onSubmit).toHaveBeenCalledOnce()
   })
 
+  it('still does the opposite when it was asked to', async () => {
+    const onSubmit = vi.fn()
+    const loading = { submitBlocked: true, holdSubmit: true }
+    await render(onSubmit, { ...loading, followUp: 'steer' })
+    await pressEnter({ ctrlKey: true })
+    expect(onSubmit).not.toHaveBeenCalled()
+    await render(onSubmit, { followUp: 'steer' })
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: PROMPT,
+      attachments: [],
+      opposite: true,
+    })
+  })
+
   it('is still ignored when the block is not one to wait out', async () => {
     const onSubmit = vi.fn()
     await render(onSubmit, { submitBlocked: true })
@@ -165,6 +200,88 @@ describe('an Enter while the chat cannot send yet', () => {
   })
 
   const loading = { submitBlocked: true, holdSubmit: true }
+
+  it('stays in the box when what it was for is gone, until the next one', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    await render(onSubmit, { dropHeldSubmit: 1 })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain(PROMPT)
+    await pressEnter()
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: PROMPT,
+      attachments: [],
+    })
+  })
+
+  it('does not go into the chat that is opened next', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    // ChatPanel gives each chat a view of its own, by its id.
+    const other = vi.fn()
+    await render(other, { chat: 'b' })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(other).not.toHaveBeenCalled()
+  })
+
+  it('stays in the box when the chat has another folder by then', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    const onHeldDropped = vi.fn()
+    const moved = { workingDir: '/home/default', onHeldDropped }
+    await render(onSubmit, { ...loading, ...moved })
+    await render(onSubmit, moved)
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onHeldDropped).toHaveBeenCalledExactlyOnceWith('blocked')
+    await pressEnter()
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
+  it('goes when the folder only became known while the chat loaded', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, { ...loading, workingDir: null })
+    await pressEnter()
+    await render(onSubmit)
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
+  it('is held for a file without words, and for a click on Send', async () => {
+    const plan = { id: 'f', name: 'plan.txt', type: 'text/plain', size: 1 }
+    const draft = { initialText: '', initialAttachments: [plan] }
+    const onSubmit = vi.fn()
+    await render(onSubmit, { ...loading, ...draft })
+    const send = document.querySelector<HTMLButtonElement>(
+      '[aria-label="send message"]',
+    )
+    await act(async () => send?.click())
+    expect(onSubmit).not.toHaveBeenCalled()
+    await render(onSubmit, draft)
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: '',
+      attachments: [plan],
+    })
+  })
+
+  it('is over once a queued message is opened, whose edit it does not save', async () => {
+    const onEditQueued = vi.fn()
+    const onSubmit = vi.fn()
+    // With the draft's own words, so that only the opening ends it.
+    const queued = [{ id: 'q-1', text: PROMPT, attachments: [] }]
+    const editing = {
+      onEditQueued,
+      queuedForEdit: queued,
+      editQueuedRequest: { id: 'q-1', nonce: 1 },
+    }
+    await render(onSubmit, loading)
+    await pressEnter()
+    await render(onSubmit, { ...loading, ...editing })
+    await render(onSubmit, editing)
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onEditQueued).not.toHaveBeenCalled()
+  })
 
   it('an edit of a queued message goes back to the queue', async () => {
     const onSubmit = vi.fn()
@@ -191,9 +308,11 @@ describe('an Enter while the chat cannot send yet', () => {
   it('an edit is kept when its message turns out to be with the agent', async () => {
     const onSubmit = vi.fn()
     const onEditQueued = vi.fn()
+    const onAbandonQueued = vi.fn()
     let answer = (_reserved: boolean) => {}
     const queue = {
       onEditQueued,
+      onAbandonQueued,
       onReserveQueued: () =>
         new Promise<boolean>((resolve) => {
           answer = resolve
@@ -208,20 +327,23 @@ describe('an Enter while the chat cannot send yet', () => {
     await press('Enter')
     expect(onEditQueued).not.toHaveBeenCalled()
     await act(async () => answer(false))
-    expect(onEditQueued).toHaveBeenCalledExactlyOnceWith('q1', {
+    // The chat keeps the words as a draft.
+    expect(onAbandonQueued).toHaveBeenCalledExactlyOnceWith('q1', {
       text: 'the queued one, changed',
       attachments: [],
     })
     await render(onSubmit, queue)
-    expect(onEditQueued).toHaveBeenCalledOnce()
+    expect(onEditQueued).not.toHaveBeenCalled()
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
   it('an Enter on an unchanged message that went brings nothing back', async () => {
     const onEditQueued = vi.fn()
+    const onAbandonQueued = vi.fn()
     let answer = (_reserved: boolean) => {}
     const queue = {
       onEditQueued,
+      onAbandonQueued,
       onReserveQueued: () =>
         new Promise<boolean>((resolve) => {
           answer = resolve
@@ -235,12 +357,15 @@ describe('an Enter while the chat cannot send yet', () => {
     await press('Enter')
     await act(async () => answer(false))
     expect(onEditQueued).not.toHaveBeenCalled()
+    expect(onAbandonQueued).not.toHaveBeenCalled()
   })
 
   it('without an Enter, an edit of a message that went is not sent', async () => {
     const onEditQueued = vi.fn()
+    const onAbandonQueued = vi.fn()
     const queue = {
       onEditQueued,
+      onAbandonQueued,
       onReserveQueued: async () => false,
       queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
     }
@@ -248,7 +373,27 @@ describe('an Enter while the chat cannot send yet', () => {
     await edit('')
     await press('ArrowUp')
     expect(onEditQueued).not.toHaveBeenCalled()
+    expect(onAbandonQueued).not.toHaveBeenCalled()
     expect(document.body.textContent).not.toContain('the queued one')
+  })
+
+  it('an emptied message is removed although the box goes away first', async () => {
+    const onEditQueued = vi.fn()
+    const onAbandonQueued = vi.fn()
+    const queue = {
+      onEditQueued,
+      onAbandonQueued,
+      queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
+    }
+    await render(vi.fn(), queue)
+    await edit('')
+    await press('ArrowUp')
+    await edit('')
+    await render(vi.fn(), { ...queue, ...loading })
+    await press('Enter')
+    await act(async () => root?.render(null))
+    expect(onEditQueued).toHaveBeenCalledExactlyOnceWith('q1', null)
+    expect(onAbandonQueued).not.toHaveBeenCalled()
   })
 
   it('an edit stays an edit when what it waited for failed', async () => {
@@ -382,6 +527,44 @@ describe('an Enter while the chat cannot send yet', () => {
       'mine',
       'two',
     ])
+  })
+
+  // Prevents: a page's text in the chat before the message whose files still upload.
+  it('the next one waits while the chat gets the one before it ready', async () => {
+    const sent: string[] = []
+    let setBusy: (busy: boolean) => void = () => {}
+    const nothing = () => {}
+    function Chat() {
+      const [busy, set] = useState(true)
+      setBusy = set
+      return (
+        <Composer
+          model="anthropic::claude-sonnet-5-5"
+          modelOptions={[]}
+          permissionMode="manual"
+          thinkingLevel="default"
+          onModelChange={nothing}
+          onThinkingLevelChange={nothing}
+          onPermissionModeChange={nothing}
+          onSubmit={({ text }) => {
+            sent.push(text)
+            // As the chat does while the files of a message upload.
+            set(true)
+          }}
+          initialText={PROMPT}
+          submitBlocked={busy}
+          holdSubmit={busy}
+          insertsWait={busy}
+        />
+      )
+    }
+    await act(async () => root?.render(<Chat />))
+    await pressEnter()
+    await act(async () => insertIntoComposer('two', { submit: true }))
+    await act(async () => setBusy(false))
+    expect(sent).toEqual([PROMPT])
+    await act(async () => setBusy(false))
+    expect(sent).toEqual([PROMPT, 'two'])
   })
 
   it('an insert that sends itself goes when the chat has loaded', async () => {

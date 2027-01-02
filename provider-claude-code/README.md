@@ -359,6 +359,31 @@ What the Chat gets:
   their way are saved with the conversation, so a restart of the worker does
   not show them twice; one that cannot reach Claude Code any more (it started
   again, the worker stopped before typing it) is said in the Chat.
+- **Letting go.** `claude-code::harness::release { session_id }`, for the
+  harness, ends the conversation's background session between turns and forgets
+  which one it was: the next turn starts a new one, with none of what was said.
+  It answers `busy` with a `reason` (`turn`, `subagent`, `background`, `card`,
+  `message`) and changes nothing while something still needs the session, or
+  when Claude Code's daemon can't say. Nothing is deleted: the transcript stays,
+  and so does a session with a worktree of its own, in the daemon's list. The
+  folder, the account, the options and the sub-agents' conversations stay with
+  the conversation.
+- **No other session.** `/clear`, `/reset` and `/new` would start one in Claude
+  Code's window that the chat doesn't follow. The harness carries out a bare
+  `/clear` itself; what still reaches this worker ends the turn with that
+  reason, and a sentence that starts with one goes in with that word in quotes:
+  Claude Code runs a command behind a space too.
+- **What came before.** A Claude Code session that starts without a transcript
+  in a chat with earlier messages gets them in front of its first message, from
+  `harness::handoff::render`; behind the line of a fresh session that is only
+  what still runs. A command (`/name`, `!` or `&`) goes alone, and the next one
+  brings them. They stay owed until Claude Code goes on from the message, over a
+  restart too: one stopped before that is taken out of the conversation with
+  them, and the next one that starts a turn brings them again. If the harness
+  can't render them within 10 seconds, the chat says so, the turn goes on, and
+  the next message tries again. A harness that doesn't offer them, too old or
+  just starting again, is asked again at the next message, without a word in the
+  chat.
 - **The Enter of a message never chooses in a dialog.** The worker pastes a
   message, then presses Enter. When a dialog, such as a permission's, has the
   keys by then, because somebody at the terminal sent the text or cleared it,
@@ -370,18 +395,19 @@ What the Chat gets:
   later one's, or a retry's, while those words stand there. For one sent into a
   turn, the Chat says why. With no such message before it, one that waited only
   in the harness's queue is typed behind a draft of theirs.
-- **Stop** presses Escape. A message stopped before Claude answered anything
-  is put back in the prompt by Claude Code, and so is a `!` command that was not
+- **Stop** presses Escape. A message stopped before Claude answered anything is
+  put back in the prompt by Claude Code, and so is a `!` command that was not
   over. The Chat keeps it as sent, so the worker erases it there, and the next
-  message goes alone; the turn ends as it does. It goes only when it is all that
-  stands in the prompt: with the person's words beside it, or once they moved the
-  cursor in it, it stays, and the next message is typed behind it, as behind any
-  draft of theirs, unless a message waited for a dialog, as above. A long one is
-  there as `[Pasted text #2 +5 lines]`, and is told from a paste of theirs by its
-  number. An Escape pressed in the terminal leaves the message for whoever
-  pressed it, until the Chat sends another; one taller than the prompt, which
-  shows only its end, stays then too. A message typed in the terminal is never
-  erased.
+  message goes alone; the turn ends as it does, and Resume hands the message
+  over again instead of telling Claude to go on with what it doesn't have (not
+  a `!` command, which ran). It goes only when it is all that stands in the
+  prompt: with the person's words beside it, or once they moved the cursor in
+  it, it stays, and the next message is typed behind it, as behind any draft of
+  theirs, unless a message waited for a dialog, as above. A long one is there as
+  `[Pasted text #2 +5 lines]`, and is told from a paste of theirs by its number. An Escape pressed in the terminal leaves the
+  message for whoever pressed it, until the Chat sends another; one taller than
+  the prompt, which shows only its end, stays then too. A message typed in the
+  terminal is never erased.
 - **Slash commands** Claude Code runs from a prompt work from the Chat; a command
   that only opens a screen (such as `/status`) comes back as that screen's text,
   unless somebody at the terminal sent it or cleared it before the worker's Enter

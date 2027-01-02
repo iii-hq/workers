@@ -62,6 +62,8 @@ export interface HarnessCapabilities {
    * chips and the monitor cards, when the engine has those four functions.
    */
   background: boolean
+  /** A message sent while a turn runs can join it (H24). */
+  steer: boolean
 }
 
 export interface HarnessEntry {
@@ -102,6 +104,8 @@ export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
   switch_to: false,
   // Only a harness that declares it has background work to show (H26).
   background: false,
+  // An older harness worker doesn't say it, and has no message that waits either.
+  steer: false,
 }
 
 /**
@@ -156,6 +160,7 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
     background: row.background === true,
+    steer: row.steer === true,
   }
 }
 

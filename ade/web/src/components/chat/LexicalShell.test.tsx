@@ -100,7 +100,10 @@ async function renderComposer({
   functionEntries,
   slashCompact,
   slashHarness,
+  onSubmitOpposite,
 }: {
+  /** There is a turn the message could join. */
+  onSubmitOpposite?: () => void
   disabled?: boolean
   /** Offer `/compact` in the `/` menu; the shell's default (yes) when absent. */
   slashCompact?: boolean
@@ -123,6 +126,7 @@ async function renderComposer({
         disabled={disabled}
         onChange={onChange}
         onSubmit={onSubmit}
+        onSubmitOpposite={onSubmitOpposite}
         onHistoryNav={onHistoryNav}
         functionEntries={functionEntries}
         slashCompact={slashCompact}
@@ -230,6 +234,16 @@ describe('what the composer reports', () => {
 })
 
 describe('composer keyboard submission', () => {
+  it('Cmd+Enter does the opposite while a turn runs, and only sends otherwise', async () => {
+    const onSubmitOpposite = vi.fn()
+    const running = await renderComposer({ onSubmitOpposite })
+    await pressEnter(running.editable, { metaKey: true })
+    expect(onSubmitOpposite).toHaveBeenCalledOnce()
+    expect(running.onSubmit).not.toHaveBeenCalled()
+    await pressEnter(running.editable, {})
+    expect(running.onSubmit).toHaveBeenCalledOnce()
+  })
+
   it('Enter submits once without inserting a newline', async () => {
     const { editor, editable, onSubmit } = await renderComposer()
     const event = await pressEnter(editable, {})

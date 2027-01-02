@@ -10,7 +10,13 @@ Anthropic, Google Antigravity, Cursor, OpenCode, Pi, Kiro, Muse, fx, xAI and
 Grok, ElevenLabs, OpenRouter and Ollama. The drawings and their colours for
 light and dark are unchanged; Grok shows xAI's, where T3 Code shows Cursor's.
 OpenRouter, Ollama and Anthropic are Simple Icons' drawings
-(https://simpleicons.org, CC0 1.0). T3 Code is under this license:
+(https://simpleicons.org, CC0 1.0).
+
+web/src/components/chat/QueuedStrip.tsx, the messages that wait at the end of a
+chat, follows T3 Code's QueuedRunsControl (the same repository, commit
+9f4b2136750), changed for the ADE. web/src/components/chat/steer-mark.tsx, the
+mark on a message that joined a running turn, follows its
+UserMessageDeliveryMarker (commit b205febaab5). T3 Code is under this license:
 
 MIT License
 

@@ -222,6 +222,7 @@ const HARNESS_CAPS = {
   switch_from: false,
   switch_to: false,
   background: false,
+  steer: false,
 }
 const harness = (id: string, name: string) => ({
   id,

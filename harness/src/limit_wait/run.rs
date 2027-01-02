@@ -17,7 +17,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::decide::{self, LOOK_AGAIN_MS};
-use super::{AskedBy, Trier, Wait, WaitState, account, control, store, tell, turns};
+use super::{AskedBy, Trier, Wait, WaitState, account, control, queue, store, tell, turns};
 use crate::accounts::{RetryRequest, retry_locked};
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
@@ -165,10 +165,10 @@ async fn beside(deps: &Deps, wait: &Wait) -> Result<Beside, HarnessError> {
         return Ok(Beside::Runs);
     }
     if *turn_id != wait.shown.turn_id {
-        turns::missed_end(deps, &last).await;
+        let noted = turns::missed_end(deps, &last).await;
         // Nor could the conversation that started it as a sub-agent be told.
         crate::child_report::tell_held_end(deps, session_id, None);
-        return Ok(Beside::CaughtUp);
+        return noted.map(|()| Beside::CaughtUp);
     }
     Ok(Beside::Same(last, metadata))
 }
@@ -310,7 +310,7 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     if waits_on_person(deps, session_id).await? || shelved(deps, &wait, metadata).await? {
         return Ok(Look::Later);
     }
-    start(deps, session_id).await
+    start(deps, session_id, &wait.shown.turn_id).await
 }
 
 /// Why a chat that is due must not start by itself any more, if so. An error
@@ -412,7 +412,7 @@ pub(super) async fn archived(
 
 /// Run the failed answer again, as `harness::retry` does. Seeding the turn
 /// replaces the failed one, so a harness that goes down here starts it once.
-async fn start(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
+async fn start(deps: &Deps, session_id: &str, turn_id: &str) -> Result<Look, HarnessError> {
     let request = RetryRequest {
         session_id: session_id.to_string(),
         report_to_parent: None,
@@ -446,7 +446,12 @@ async fn start(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
         Some(crate::functions::ext_turn::LIMITS_NOT_HELD) => {
             leave(deps, session_id, WaitState::Off).await
         }
-        Some("nothing_to_retry") => drop_wait(deps, session_id).await,
+        // A fresh session, whose harness went down before it ended the wait.
+        Some("nothing_to_retry") => {
+            let dropped = drop_wait(deps, session_id).await?;
+            crate::child_report::tell_held_end(deps, session_id, Some(turn_id.to_string()));
+            Ok(dropped)
+        }
         _ => Err(error),
     }
 }
@@ -461,6 +466,7 @@ async fn leave(deps: &Deps, session_id: &str, state: WaitState) -> Result<Look, 
 
 async fn drop_wait(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     store::update(deps, session_id, |_| Ok(None)).await?;
+    queue::give_up(deps, session_id).await;
     Ok(Look::Settled)
 }
 

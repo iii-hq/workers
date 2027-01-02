@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   activateWorkingDir: vi.fn(),
   composerWorkingDir: undefined as string | null | undefined,
   composerModel: undefined as string | null | undefined,
+  composerHolds: undefined as [boolean?, boolean?, number?] | undefined,
+  composerRenders: [] as unknown[],
   composerSubmit: undefined as
     | undefined
     | ((payload: { text: string; attachments: [] }) => Promise<void>),
@@ -53,10 +55,19 @@ vi.mock('./Composer', () => ({
   Composer: (props: {
     workingDir?: string | null
     model?: string | null
+    submitBlocked?: boolean
+    holdSubmit?: boolean
+    dropHeldSubmit?: number
     onSubmit?: typeof mocks.composerSubmit
   }) => {
     mocks.composerWorkingDir = props.workingDir
     mocks.composerModel = props.model
+    mocks.composerHolds = [
+      props.submitBlocked,
+      props.holdSubmit,
+      props.dropHeldSubmit,
+    ]
+    mocks.composerRenders.push(mocks.composerHolds)
     mocks.composerSubmit = props.onSubmit
     return <textarea />
   },
@@ -163,6 +174,43 @@ it('still recovers a root chat whose folder is gone', async () => {
   await open(conversation())
   expect(mocks.activateWorkingDir).toHaveBeenCalledWith(WORKTREE)
   expect(onUpdateWorkingDir).toHaveBeenCalledWith('root', '/home/default')
+})
+
+it('holds an Enter while the folder is looked at, instead of dropping it', async () => {
+  let found = (_result: object) => {}
+  mocks.activateWorkingDir.mockReturnValue(
+    new Promise((resolve) => {
+      found = resolve
+    }),
+  )
+  await open(conversation())
+  // Nothing can go out yet, and what is sent now waits (`holdSubmit`).
+  expect(mocks.composerHolds).toEqual([true, true, 0])
+  await act(async () => found({ status: 'valid', path: WORKTREE }))
+  expect(mocks.composerHolds).toEqual([false, false, 0])
+})
+
+it.each([
+  { status: 'recovered', path: '/home/default' },
+  { status: 'unavailable', path: WORKTREE, missing: true },
+])('lets go of the Enter when the folder is gone: $status', async (result) => {
+  let found = (_result: object) => {}
+  mocks.activateWorkingDir.mockReturnValueOnce(
+    new Promise((resolve) => {
+      found = resolve
+    }),
+  )
+  mocks.activateWorkingDir.mockResolvedValue({
+    status: 'valid',
+    path: '/home/default',
+  })
+  await open(conversation())
+  expect(mocks.composerHolds).toEqual([true, true, 0])
+  mocks.composerRenders.length = 0
+  await act(async () => found(result))
+  expect(mocks.composerHolds).toEqual([false, false, 1])
+  // Not for one render could it have gone out first.
+  expect(mocks.composerRenders).not.toContainEqual([false, false, 0])
 })
 
 it('shows a profile plain router model as its catalog entry', async () => {

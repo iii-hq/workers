@@ -95,6 +95,9 @@ pub struct RestartLook {
     /// What it waits on is a permission prompt, as its row says
     /// ([`bg::AgentRow::waits_on_permission`]).
     pub on_permission: bool,
+    /// Only a command or a monitor runs in it ([`bg::AgentRow::runs_shell`]):
+    /// that holds no restart, but ends with the session.
+    pub shell: bool,
     /// The daemon answered (a row or none), in time.
     pub answered: bool,
 }
@@ -650,6 +653,7 @@ impl Worker {
                 busy: row.busy(),
                 only_waits: row.only_waits(),
                 on_permission: row.waits_on_permission(),
+                shell: row.runs_shell(),
                 cwd: row.cwd,
                 listed: true,
                 answered: true,
@@ -938,7 +942,7 @@ const ENDED_CHECKS: u32 = if cfg!(test) { 2 } else { 10 };
 const ENDED_PAUSE_MS: u64 = if cfg!(test) { 10 } else { 300 };
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // Prevents: a daemon answer read after the budget (its output decoded
@@ -1186,7 +1190,7 @@ mod tests {
 
     /// The daemon of `folder` lists `ab12cd34`, of the conversation in
     /// `cwd`, as ended (`agents --all`), with its job record there.
-    fn ended_in(folder: &Path, cwd: &str) {
+    pub(crate) fn ended_in(folder: &Path, cwd: &str) {
         write(
             &folder.join("listed-all"),
             &format!(
@@ -1199,7 +1203,7 @@ mod tests {
         );
     }
 
-    fn calls(root: &Path) -> Vec<String> {
+    pub(crate) fn calls(root: &Path) -> Vec<String> {
         std::fs::read_to_string(root.join("calls"))
             .unwrap_or_default()
             .lines()
@@ -1362,6 +1366,7 @@ mod tests {
                 cwd: None,
                 listed: true,
                 on_permission: false,
+                shell: false,
                 answered: true,
             }
         );
@@ -1376,7 +1381,7 @@ mod tests {
 
     /// A conversation in the slot with background session `ab12cd34` and
     /// a transcript, for a move.
-    fn moving(root: &Path, listing: &str) -> Arc<Worker> {
+    pub(crate) fn moving(root: &Path, listing: &str) -> Arc<Worker> {
         let w = fake_worker(root, listing);
         let cwd = "/home/dev/app";
         let mut s = crate::cli::sess::Sess::new("c1", cwd);

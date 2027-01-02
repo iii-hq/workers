@@ -150,6 +150,27 @@
         ],
         "description": "The canonical transcript message union. Untagged: the single-variant role tags disambiguate deserialization (assistant/function_result/custom are tried before user so their required fields gate the match)."
       },
+      "Alone": {
+        "properties": {
+          "command": {
+            "description": "Only the command (`/clear`, `/compact`): no turn follows from it.",
+            "type": "boolean"
+          },
+          "compact": {
+            "description": "The conversation is compacted ([`crate::compact_command`]).",
+            "type": "boolean"
+          },
+          "force": {
+            "description": "With `compact`: also when the conversation still fits.",
+            "type": "boolean"
+          },
+          "fresh_session": {
+            "description": "The agent starts a fresh session before it reads the message.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "AssistantMessage": {
         "properties": {
           "content": {
@@ -814,6 +835,46 @@
         ],
         "type": "string"
       },
+      "HeldFor": {
+        "description": "Why a message is held ([`QueuedMessage::held_for`]). It decides who releases it ([`Release`]).",
+        "oneOf": [
+          {
+            "description": "The harness, or the worker of the chat's agent, started again.",
+            "enum": [
+              "restart"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person stopped the session.",
+            "enum": [
+              "stop"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The answer before it ended at a usage limit: it goes on by itself once the session has.",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person sent it into a running turn, and the agent did not say whether it took it. Only they can tell, so only their Resume sends it again.",
+            "enum": [
+              "unconfirmed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person has it open to edit ([`crate::functions::hold_queued`]). It goes on where it was once they are done. A Stop and a restart meanwhile replace this.",
+            "enum": [
+              "edit"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "InheritedV1": {
         "description": "Where a side chat's context came from (chat-ux W1.5).",
         "properties": {
@@ -864,6 +925,52 @@
             "type": "string"
           }
         ]
+      },
+      "Picks": {
+        "description": "What the send of a message that waits for the turn to end picked for its own turn.",
+        "properties": {
+          "functions": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FunctionPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": true,
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_options": {
+            "additionalProperties": true,
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "thinking_level": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ThinkingLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
       },
       "PrefixDivergenceV1": {
         "description": "One generation that rewrote a row an earlier request of the session had already sent: a prefix-matching provider cache (DeepSeek) stops reusing at that row.",
@@ -939,6 +1046,21 @@
       "QueuedMessage": {
         "description": "One message parked while a step was streaming, waiting for the loop's drain to append it to the transcript (harness.md § Concurrency & steering).",
         "properties": {
+          "after_turn": {
+            "description": "It waits for the running turn to end instead of joining it, and gets a turn of its own (`options.after_turn`). `harness::send_queued` takes the mark off.",
+            "type": "boolean"
+          },
+          "alone": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Alone"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "It starts a fresh session, so no turn reads past it ([`crate::stands_alone`]). Absent on an ordinary message."
+          },
           "carry_on": {
             "description": "`options.carry_on` of its send, in iii's own loop; another harness's is in `turn_opts`.",
             "type": "boolean"
@@ -962,9 +1084,39 @@
             ],
             "description": "How the message reached the session: `direct` is a person (or a client acting as one), `notification` an observer or system notice, `invoked-agent` a sub-agent's opening task. Absent on rows parked by a harness that predates the field. The console hides every row that is not `direct` from the person's queued-messages strip."
           },
+          "editors": {
+            "description": "Who has it open to edit ([`crate::functions::hold_queued`]), while it is held for that.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "entry_id": {
             "description": "Deterministic transcript entry id the drain appends under, so a redelivered drain is a no-op.",
             "type": "string"
+          },
+          "goes_on": {
+            "description": "With `held_for: \"restart\"`: it goes on by itself once its agent is there (`queue.go_on_after_restart`).",
+            "type": "boolean"
+          },
+          "held": {
+            "description": "Held: it keeps its place, and no turn reads it until `harness::resume_queued` or the person's next message.",
+            "type": "boolean"
+          },
+          "held_for": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/HeldFor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it is held for, or was before it was released. Absent on a message that never was."
+          },
+          "hold_on_restart": {
+            "description": "Its send asked for it (`options.hold_on_restart`): the harness holds it when it starts again and at `harness::stop_and_hold`.",
+            "type": "boolean"
           },
           "id": {
             "type": "string"
@@ -972,7 +1124,22 @@
           "message": {
             "$ref": "#/definitions/AgentMessage"
           },
+          "model_follows": {
+            "description": "The model and the effort in `picks` or `turn_opts` are what the conversation was set to (`options.model_follows` of its send), so `harness::repick_queued` changes them. Without the mark they are the message's own.",
+            "type": "boolean"
+          },
           "origin": true,
+          "picks": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Picks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What its send picked for that turn, in iii's own loop: any other queued message runs on the session's turn options."
+          },
           "queued_at": {
             "format": "int64",
             "type": "integer"
@@ -1014,7 +1181,7 @@
             "description": "The person said it aloud, in a side chat: what its send said of it."
           },
           "written_at": {
-            "description": "When a person's own message was queued, in ms; absent on any other row. Unlike `queued_at` it stays when the queue is reordered, and it tells a message that came with or after a stop from one that waited before it.",
+            "description": "When a person's own message was queued, in ms, or released after it was held; absent on any other row. Unlike `queued_at` it stays when the queue is reordered, and it tells a message that came with or after a stop from one that waited before it.",
             "format": "int64",
             "type": [
               "integer",
@@ -1445,6 +1612,17 @@
           "status": {
             "$ref": "#/definitions/TurnStatus"
           },
+          "steered": {
+            "default": null,
+            "description": "The messages sent into a running turn, oldest first, and whether its agent has read them. In iii's own loop a message waits in `queued` until then. Verbose only.",
+            "items": {
+              "$ref": "#/definitions/SteeredMessage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "step": {
             "format": "uint64",
             "minimum": 0.0,
@@ -1543,6 +1721,55 @@
           "turn_count"
         ],
         "type": "object"
+      },
+      "SteeredMessage": {
+        "description": "A message sent into a running turn, as `harness::status` tells it.",
+        "properties": {
+          "entry_id": {
+            "description": "Its transcript entry.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/definitions/SteeredState"
+          }
+        },
+        "required": [
+          "entry_id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "SteeredState": {
+        "oneOf": [
+          {
+            "description": "The turn's worker has it, and does not tell when the agent reads it.",
+            "enum": [
+              "joined"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent has not read it yet.",
+            "enum": [
+              "waiting"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent has read it.",
+            "enum": [
+              "read"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The turn ended before the agent confirmed reading it, or its worker could not hand it over: the agent may not have got it.",
+            "enum": [
+              "unconfirmed"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "StopReason": {
         "enum": [

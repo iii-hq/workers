@@ -14,6 +14,11 @@
  * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
  * | `chatSettings`   | `harness::chat-settings::get` | no Auto-compact or Claude Code settings     |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
+ * | `stopAndHold`    | `harness::stop_and_hold`    | Stop takes queued messages back into the composer |
+ * | `sendQueued`     | `harness::send_queued`      | no Queue or Steer setting; a waiting message can only be moved to the front |
+ * | `holdQueued`     | `harness::hold_queued`      | a queued message is taken out of the queue while it is edited |
+ * | `repickQueued`   | `harness::repick_queued`    | a queued message keeps the model it was sent with |
+ * | `resume`         | `harness::resume`           | no Resume in the send button; held messages keep theirs |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
@@ -62,6 +67,17 @@ export interface ChatCapabilities {
   links: boolean
   chatSettings: boolean
   sideChats: boolean
+  /** `harness::stop_and_hold`: Stop leaves the queue where it is, paused. */
+  stopAndHold: boolean
+  /** `harness::send_queued`: a message can wait for the end of the turn, and one that
+   *  waits can be sent at once. */
+  sendQueued: boolean
+  /** `harness::hold_queued`: a queued message stays in the queue while it is edited. */
+  holdQueued: boolean
+  /** `harness::repick_queued`: a queued message runs on the model picked since. */
+  repickQueued: boolean
+  /** `harness::resume`: a chat that stopped can go on, in every harness. */
+  resume: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
@@ -126,6 +142,11 @@ export const CAPABILITY_FUNCTIONS = {
   links: 'harness::link',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
+  stopAndHold: 'harness::stop_and_hold',
+  sendQueued: 'harness::send_queued',
+  holdQueued: 'harness::hold_queued',
+  repickQueued: 'harness::repick_queued',
+  resume: 'harness::resume',
   harnessRetry: 'harness::retry',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
@@ -147,6 +168,11 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   links: false,
   chatSettings: false,
   sideChats: false,
+  stopAndHold: false,
+  sendQueued: false,
+  holdQueued: false,
+  repickQueued: false,
+  resume: false,
   harnessRetry: false,
   tmuxAccounts: false,
   tmuxCredential: false,
@@ -239,6 +265,11 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     links: ids.has(CAPABILITY_FUNCTIONS.links),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
+    stopAndHold: ids.has(CAPABILITY_FUNCTIONS.stopAndHold),
+    sendQueued: ids.has(CAPABILITY_FUNCTIONS.sendQueued),
+    holdQueued: ids.has(CAPABILITY_FUNCTIONS.holdQueued),
+    repickQueued: ids.has(CAPABILITY_FUNCTIONS.repickQueued),
+    resume: ids.has(CAPABILITY_FUNCTIONS.resume),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),

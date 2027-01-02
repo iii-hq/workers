@@ -375,7 +375,11 @@ impl Worker {
     pub async fn message_text(self: &Arc<Self>, id: &str, message: &Value) -> MessageText {
         let content = blocks(message);
         let words = words_of(&content);
-        if let Some(text) = self.named_text(id, &content, &words).await {
+        // A stopped message typed again as it was typed, what came before in front:
+        // the files named there are not its own.
+        let typed_again = words.iter().any(|text| crate::cli::earlier::brings(text))
+            && content.iter().all(|b| b["type"] == "text");
+        if !typed_again && let Some(text) = self.named_text(id, &content, &words).await {
             return text;
         }
         let mut files = Vec::new();

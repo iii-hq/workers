@@ -143,6 +143,17 @@
         },
         "type": "object"
       },
+      "QueueConfig": {
+        "description": "[`ChatEntry::queue`]: what a conversation's queued messages do. Read leniently, as [`ClaudeCodeConfig`] is.",
+        "properties": {
+          "go_on_after_restart": {
+            "default": false,
+            "description": "What waited behind a turn when the harness or the worker of its agent started again goes on by itself, instead of waiting for the person. Off by default.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "Titles": {
         "description": "[`ChatSettings::titles`].",
         "oneOf": [
@@ -209,6 +220,17 @@
           "carry_on": false
         },
         "description": "What a conversation does at its provider's usage limit: `carry_on`, false by default. Always in the answer: clients hide its control on a harness whose answer has no `limits`, which reads here as the default."
+      },
+      "queue": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/QueueConfig"
+          }
+        ],
+        "default": {
+          "go_on_after_restart": false
+        },
+        "description": "What a conversation's queued messages do after a restart: `go_on_after_restart`, false by default. Always in the answer: clients hide its control on a harness whose answer has no `queue`, which reads here as the default."
       },
       "titles": {
         "allOf": [

@@ -35,6 +35,11 @@ pub const STEER_DESC: &str = "Internal: a message sent while a Chat turn runs, t
      Code at once so its model reads it at its next step (chat-harnesses H24); refused, the \
      harness queues it for after the turn.";
 
+pub const RELEASE_ID: &str = "claude-code::harness::release";
+pub const RELEASE_DESC: &str = "Internal: between turns, ends the conversation's Claude Code \
+     background session and forgets it, so the next turn starts a new one; answers busy, and \
+     changes nothing, while something still needs it. Deletes nothing on disk.";
+
 pub const ADOPT_ID: &str = "claude-code::harness::adopt";
 pub const ADOPT_DESC: &str = "Internal: binds a new Chat conversation to a session of Claude \
      Code's own on this computer, which its next message resumes; until then the conversation \
@@ -468,6 +473,8 @@ pub struct Capabilities {
     pub stop: bool,
     /// `/compact` runs Claude Code's own (`harness.compact`).
     pub compact: bool,
+    /// The chat can start a fresh session (`claude-code::harness::release`).
+    pub clear: bool,
     /// Each turn runs on the conversation's Claude Code account: the stream
     /// proxy signs its requests.
     pub accounts: bool,
@@ -609,6 +616,38 @@ pub struct CancelRequest {
 pub struct CancelResponse {
     /// The turn was running and Escape was sent.
     pub cancelling: bool,
+}
+
+/// The conversation to let go of.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReleaseRequest {
+    pub session_id: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ReleaseResponse {
+    Released,
+    /// Nothing changed.
+    Busy {
+        reason: BusyReason,
+    },
+}
+
+/// What still needs the conversation's Claude Code session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BusyReason {
+    /// A turn, or Claude Code can't be asked.
+    Turn,
+    /// One of Claude Code's own sub-agents.
+    Subagent,
+    /// A command or a monitor in the background.
+    Background,
+    /// A question or a permission waits for the person.
+    Card,
+    /// A message that waits, the person's or another session's.
+    Message,
 }
 
 /// A question card's answer.
@@ -1049,6 +1088,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<NoInput, Description>(DESCRIBE_ID, DESCRIBE_DESC),
         spec::<TurnRequest, TurnResponse>(TURN_ID, TURN_DESC),
         spec::<CancelRequest, CancelResponse>(CANCEL_ID, CANCEL_DESC),
+        spec::<ReleaseRequest, ReleaseResponse>(RELEASE_ID, RELEASE_DESC),
         spec::<AnswerRequest, AnswerResponse>(ANSWER_ID, ANSWER_DESC),
         spec::<SteerRequest, SteerResponse>(STEER_ID, STEER_DESC),
         spec::<AdoptRequest, AdoptResponse>(ADOPT_ID, ADOPT_DESC),

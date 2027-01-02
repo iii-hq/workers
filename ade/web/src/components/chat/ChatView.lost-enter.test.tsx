@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
     attachments?: unknown[]
   },
   switchModel: async (_model: string): Promise<unknown> => null,
+  /** Until a message with files is written down as on its way. */
+  noted: null as Promise<void> | null,
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),
@@ -40,6 +42,17 @@ vi.mock('@/lib/attachments/store', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   uploadAttachments: mocks.uploadAttachments,
 }))
+vi.mock('@/lib/outbox', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/outbox')>()
+  return {
+    ...real,
+    keepMessage: (...message: Parameters<typeof real.keepMessage>) => {
+      const kept = real.keepMessage(...message)
+      const out = () => (message[0].attachments.length > 0 ? mocks.noted : null)
+      return Object.assign(Object.create(kept), { out })
+    },
+  }
+})
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   activateWorkingDir: mocks.activateWorkingDir,
@@ -210,6 +223,7 @@ beforeEach(() => {
   mocks.getTurnStatus.mockReset().mockResolvedValue({ turn_id: 't1' })
   mocks.uploadAttachments.mockReset().mockResolvedValue(EMPTY_UPLOAD)
   mocks.draft = {}
+  mocks.noted = null
   preview.mockReset().mockResolvedValue({ needsCompaction: false })
   updateModel.mockReset()
   said = []
@@ -407,6 +421,40 @@ it('a second message does not overtake one whose file still goes up', async () =
   })
   expect(turn).toHaveBeenCalledOnce()
   expect(queueMessage.mock.calls.map(([text]) => text)).toEqual(['second'])
+  expect(turn.mock.invocationCallOrder[0]).toBeLessThan(
+    queueMessage.mock.invocationCallOrder[0],
+  )
+})
+
+it('nor while that one is written down before it goes', async () => {
+  mocks.draft.attachments = [plan]
+  let written = () => {}
+  mocks.noted = new Promise((resolve) => {
+    written = resolve
+  })
+  const queueMessage = vi.fn(async (_text: string) => {})
+  const turn = vi.fn(async function* () {
+    await new Promise(() => {})
+  })
+  await show(done, {
+    queueMessage,
+    stream: turn as unknown as ChatBackend['stream'],
+  })
+  const write = (text: string) =>
+    act(async () => insertIntoComposer(text, { focus: false }))
+  await write('first')
+  await pressEnter()
+  await write('second')
+  await pressEnter()
+  // Long enough for the file to be read and the send to stand at that point.
+  for (let i = 0; i < 20; i += 1) await settle()
+  expect(turn).not.toHaveBeenCalled()
+  expect(queueMessage).not.toHaveBeenCalled()
+  await act(async () => written())
+  await vi.waitFor(async () => {
+    await settle()
+    expect(queueMessage).toHaveBeenCalled()
+  })
   expect(turn.mock.invocationCallOrder[0]).toBeLessThan(
     queueMessage.mock.invocationCallOrder[0],
   )

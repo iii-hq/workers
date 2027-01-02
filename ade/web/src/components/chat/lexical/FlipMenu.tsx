@@ -62,17 +62,12 @@ const GAP = 8
 const SAFE = 12
 
 /** Top of the composer's whole stack: the layers that sit above the card
- * (the folder tray, the queued messages) belong to the input too, so the
+ * (the folder tray) belong to the input too, so the
  * menu hangs above them instead of covering them. */
 function stackTop(frame: HTMLElement): number {
-  let top = frame.getBoundingClientRect().top
+  const { top } = frame.getBoundingClientRect()
   const shell = frame.closest('.composer-shell')
-  if (!shell) return top
-  top = Math.min(top, shell.getBoundingClientRect().top)
-  const queue = shell.previousElementSibling
-  if (queue?.classList.contains('composer-queue-layer'))
-    top = Math.min(top, queue.getBoundingClientRect().top)
-  return top
+  return shell ? Math.min(top, shell.getBoundingClientRect().top) : top
 }
 
 export function FlipMenu<T extends MenuOption>({

@@ -456,6 +456,8 @@ export interface SystemMessage extends BaseMessage {
   role: 'system'
   content: string
   tone?: 'info' | 'warn' | 'error'
+  /** It names files to attach again, and nothing else does: "New chat" leaves it there. */
+  namesFiles?: true
   /**
    * `notice` is the one-line operational status (compaction progress, an
    * attachment that could not be read, a worktree that landed). `turn-failure`

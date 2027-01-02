@@ -46,6 +46,7 @@ import {
   TableRow,
   TableViewport,
 } from '@/components/ui/Table'
+import { useFreeEscape } from '@/hooks/use-free-escape'
 import {
   CHIP_MARK_CLASS,
   OPEN,
@@ -633,6 +634,7 @@ function MarkdownImage({
 }) {
   const [failed, setFailed] = useState(false)
   const [previewFailed, setPreviewFailed] = useState(false)
+  const freeEscape = useFreeEscape()
   const [asked, setAsked] = useState<string>()
   const [refused, setRefused] = useState<string>()
   const slot = useContext(PictureButtonSlot)
@@ -725,7 +727,7 @@ function MarkdownImage({
   }
   if (!src) return chip
   return (
-    <PreviewCard.Root>
+    <PreviewCard.Root {...freeEscape}>
       <PreviewCard.Trigger
         render={<span />}
         className="chat-prose-image-chip-trigger"

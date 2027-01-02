@@ -8,6 +8,7 @@
  * Chat › Skip permission prompts).
  */
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { parseGoOnAfterRestart } from '@/lib/after-restart'
 import {
   type GlobalAutocompact,
   parseGlobalAutocompact,
@@ -211,6 +212,13 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
+  /**
+   * What was queued goes on by itself after a restart
+   * (`queue.go_on_after_restart`): null until the settings are read, and on a
+   * harness without it.
+   */
+  goOnAfterRestart: boolean | null
+  setGoOnAfterRestart: (on: boolean) => Promise<void>
   /** Where Claude Code compacts its chats: null as [`claudeCode`] is. */
   claudeAutoCompact: ClaudeAutoCompact | null
   /** A rejection is thrown back with the shown value restored. */
@@ -260,6 +268,18 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
+      goOnAfterRestart: parseGoOnAfterRestart(current.settings),
+      setGoOnAfterRestart: async (on: boolean) => {
+        const before = current.settings
+        const queue = { go_on_after_restart: on }
+        if (before) set({ ...before, queue })
+        try {
+          set(await setChatSettings({ queue }))
+        } catch (err) {
+          set(before)
+          throw err
+        }
+      },
       claudeAutoCompact: parseClaudeAutoCompact(current.settings),
       setClaudeAutoCompact,
     }),

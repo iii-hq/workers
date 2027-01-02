@@ -73,7 +73,9 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { AfterRestartRow } from './AfterRestartRow'
 import { DateTimeRows } from './DateTimeRows'
+import { FollowUpRow } from './FollowUpRow'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { TerminalSessionsRow } from './TerminalSessionsRow'
@@ -558,6 +560,8 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <FollowUpRow />
+          <AfterRestartRow />
         </SettingsList>
       </SettingsSection>
 

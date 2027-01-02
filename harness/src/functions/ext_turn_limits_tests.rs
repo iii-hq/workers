@@ -687,6 +687,80 @@ async fn the_message_that_brings_the_first_limits_waits_for_a_turn_that_has_them
     assert_eq!(stack.calls(STEER).len(), 2);
 }
 
+async fn waiting(stack: &Stack) -> Vec<QueuedMessage> {
+    crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap()
+}
+
+async fn send_now(
+    stack: &Stack,
+    entry_id: &str,
+) -> Result<crate::functions::send_queued::Sent, HarnessError> {
+    let req = crate::functions::send_queued::SendQueuedRequest {
+        session_id: "s1".into(),
+        entry_id: entry_id.into(),
+    };
+    let sent = crate::functions::send_queued::handle(&stack.deps, req).await;
+    sent.map(|answer| answer.sent)
+}
+
+/// A person's message that waits for the end of the turn.
+async fn for_later(stack: &Stack, text: &str, functions: Value) {
+    let options = json!({ "after_turn": true, "functions": functions });
+    let req = request(
+        json!({ "session_id": "s1", "message": text, "idempotency_key": text,
+        "options": options }),
+    );
+    crate::functions::send::handle_call(&stack.deps, req)
+        .await
+        .unwrap();
+}
+
+// Prevents: "Send now", or a message that passes one that waits, going into a turn that
+// began before the conversation had limits and asks nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_joins_a_turn_that_began_without_the_limits() {
+    const STEER: &str = "acp-fake::harness::steer";
+    let stack = harness(json!({ "limits": true, "steer": true })).await;
+    let stack = stack
+        .with_registry(&["acp-fake::harness::describe", TURN, STEER])
+        .await;
+    say(&stack, "hello", chats()).await;
+    for_later(&stack, "careful", limits()).await;
+
+    say(&stack, "and this", chats()).await;
+    let careful = waiting(&stack).await[0].entry_id.clone();
+    let sent = send_now(&stack, &careful).await.unwrap();
+
+    assert_eq!(sent, crate::functions::send_queued::Sent::Next);
+    assert!(stack.calls(STEER).is_empty());
+    assert_eq!(waiting(&stack).await.len(), 2);
+    end(&stack).await;
+    assert_eq!(last_turn(&stack)["limited"], true);
+}
+
+// Prevents: "Send now" to an agent that nothing holds to the limits any more, and a refused
+// message that is paused or lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_now_is_refused_where_nothing_holds_the_agent() {
+    const STEER: &str = "acp-fake::harness::steer";
+    let stack = harness(json!({ "limits": true, "steer": true })).await;
+    say(&stack, "hello", json!({ "functions": limits() })).await;
+    for_later(&stack, "later", chats()["functions"].clone()).await;
+    let before = waiting(&stack).await;
+    let stack = replaced(stack, Some(json!({ "steer": true }))).await;
+
+    let Err(HarnessError::Rejected(wire)) = send_now(&stack, &before[0].entry_id).await else {
+        panic!("it was not refused");
+    };
+
+    let refused: Value = serde_json::from_str(&wire).unwrap();
+    assert_eq!(refused["code"], LIMITS_NOT_HELD);
+    assert!(stack.calls(STEER).is_empty());
+    assert_eq!(waiting(&stack).await, before);
+}
+
 #[test]
 fn no_agent_calls_the_limits_themselves() {
     use crate::functions::observe::agents_never_call;

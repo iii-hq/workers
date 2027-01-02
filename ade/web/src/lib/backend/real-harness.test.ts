@@ -47,6 +47,77 @@ describe('harness::send names the conversation’s harness (chat harnesses M2)',
   })
 })
 
+describe('harness::send asks for a hold after a restart', () => {
+  const call = vi.fn()
+  const sent = () => call.mock.calls.find(([id]) => id === 'harness::send')?.[1]
+  const ids = { sessionId: 's-1', messageId: 'm-1' }
+  const model = 'anthropic::claude-x' as never
+
+  beforeEach(() => {
+    call.mockReset().mockResolvedValue({})
+    vi.mocked(getIiiClient).mockResolvedValue({
+      call,
+      browserId: 'b',
+      on: () => () => {},
+      observe: () => () => {},
+    } as never)
+  })
+
+  it.each([
+    ['a chat', {}],
+    ['a side chat', { sideChatLocked: true }],
+  ])('for a message of %s that is queued', async (_where, more) => {
+    await realBackend.queueMessage?.('hi', model, { ...ids, ...more })
+    expect(sent().options.hold_on_restart).toBe(true)
+  })
+
+  it.each([
+    ['a chat', {}],
+    ['a side chat', { sideChatLocked: true }],
+  ])(
+    'a message of %s waits for the end only when asked to',
+    async (_where, more) => {
+      await realBackend.queueMessage?.('hi', model, { ...ids, ...more })
+      expect(sent().options.after_turn).toBeUndefined()
+      call.mockClear()
+      await realBackend.queueMessage?.('hi', model, {
+        ...ids,
+        ...more,
+        afterTurn: true,
+      })
+      expect(sent().options.after_turn).toBe(true)
+    },
+  )
+
+  it('its model is the conversation’s, unless a lock holds it', async () => {
+    await realBackend.queueMessage?.('hi', model, ids)
+    expect(sent().options.model_follows).toBe(true)
+    call.mockClear()
+    await realBackend.queueMessage?.('hi', model, {
+      ...ids,
+      sideChatLocked: true,
+    })
+    expect(sent().options.model_follows).toBeUndefined()
+    call.mockClear()
+    await realBackend.sendCompactCommand?.('s-1', model, '/compact', 'm-1')
+    expect(sent().options.model_follows).toBe(true)
+  })
+
+  it('for a message that opens a stream', async () => {
+    call.mockRejectedValue(new Error('refused'))
+    for await (const _ of realBackend.stream('hi', model, {
+      ...ids,
+      approvalGateAvailable: false,
+    }));
+    expect(sent().options.hold_on_restart).toBe(true)
+  })
+
+  it('for a /compact, which can wait for the agent', async () => {
+    await realBackend.sendCompactCommand?.('s-1', model, '/compact', 'm-1')
+    expect(sent().options.hold_on_restart).toBe(true)
+  })
+})
+
 describe('harness::switch', () => {
   const call = vi.fn()
   beforeEach(() => {

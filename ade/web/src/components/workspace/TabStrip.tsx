@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/DropdownMenu'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
+import { claimEscape } from '@/lib/claim-escape'
 import { shortcutChord } from '@/lib/keybindings/chord'
 import { cn } from '@/lib/utils'
 import {
@@ -384,7 +385,7 @@ export function TabStrip({
   useEffect(() => {
     if (!dragging) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') endDrag(false)
+      if (claimEscape(e)) endDrag(false)
     }
     // Non-passive so a touch drag pans the tab, not the page.
     const onTouchMove = (e: TouchEvent) => e.preventDefault()
@@ -918,7 +919,7 @@ function TabContextMenu({
       onDismiss()
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onDismiss()
+      if (claimEscape(e)) onDismiss()
     }
     document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)

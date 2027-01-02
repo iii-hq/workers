@@ -1,3 +1,7 @@
+import {
+  AFTER_RESTART_DESCRIPTION,
+  AFTER_RESTART_TITLE,
+} from '@/lib/after-restart'
 import type { SettingsSearchField } from './settings-search'
 
 /**
@@ -17,6 +21,8 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  followUp: 'settings-general-follow-up',
+  afterRestart: 'settings-general-after-restart',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -127,6 +133,15 @@ const BASE_FIELDS: SettingsSearchField[] = [
     ],
     anchor: A.sendKey,
   },
+  {
+    key: 'follow-up',
+    label: 'Follow-up behavior',
+    trail: ['Chat'],
+    description:
+      'A message joins the running turn, or waits in the queue until it has ended.',
+    keywords: ['steer', 'queue', 'follow-up', 'interrupt', 'running', 'wait'],
+    anchor: A.followUp,
+  },
 ]
 
 /** Chat › Projects, on an engine with chat projects (chat-projects §1.3.7). */
@@ -201,6 +216,18 @@ const SKIP_PERMISSION_FIELDS: SettingsSearchField[] = [
       'yolo',
     ],
     anchor: A.skipPermissions,
+  },
+]
+
+/** Chat › Queue after a restart, where the harness reports `queue` in its chat settings. */
+const AFTER_RESTART_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'after-restart',
+    label: AFTER_RESTART_TITLE,
+    trail: ['Chat'],
+    description: AFTER_RESTART_DESCRIPTION.wait,
+    keywords: ['update', 'queued', 'resume', 'continue', 'hold', 'go on'],
+    anchor: A.afterRestart,
   },
 ]
 
@@ -373,6 +400,7 @@ export function generalSearchFields(
     descriptions?: boolean
     claudeAccounts?: boolean
     skipPermissions?: boolean
+    afterRestart?: boolean
     autocompact?: boolean
     harnesses?: boolean
     terminalSessions?: boolean
@@ -385,6 +413,7 @@ export function generalSearchFields(
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
+    ...(chat.afterRestart ? AFTER_RESTART_FIELDS : []),
     ...(chat.terminalSessions ? TERMINAL_SESSION_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),

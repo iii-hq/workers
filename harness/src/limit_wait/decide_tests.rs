@@ -27,6 +27,7 @@ fn ended(how: How) -> Ended {
         parent: None,
         why: None,
         worked: false,
+        stopped: false,
         known_since: None,
         how,
     }

@@ -163,6 +163,10 @@ interface MessageListProps {
  the `EmptyState` on an empty transcript (landing demo); `null` asks for
  nothing there (a side chat, whose fork strip says what it is). */
   header?: ReactNode
+  /** What waits for the agent, at the very end. */
+  queue?: ReactNode
+  /** How many wait there: said on the way back down while they are out of sight. */
+  queuedCount?: number
   /** Who started the chat, when no person did: said where it begins. */
   startedBy?: string
   onResolveApproval?: (
@@ -560,6 +564,8 @@ export function MessageList({
   turnKey,
   density = 'route',
   header,
+  queue,
+  queuedCount = 0,
   startedBy,
   onResolveApproval,
   onAlwaysAllow,
@@ -1189,7 +1195,7 @@ export function MessageList({
   )
 
   const hasScrollableContent =
-    messages.length > 0 || Boolean(header) || waitingMounted
+    messages.length > 0 || Boolean(header) || waitingMounted || Boolean(queue)
 
   /* Opening a session lands on the latest exchange before paint. ChatView is
  keyed by conversation id, so every open gets a fresh initializing state;
@@ -1430,13 +1436,14 @@ export function MessageList({
 
   const handleMouseDown = useCallback(() => {
     mouseHeldRef.current = true
-    window.addEventListener(
-      'mouseup',
-      () => {
-        mouseHeldRef.current = false
-      },
-      { once: true },
-    )
+    // A drag ends without a `mouseup`.
+    const release = () => {
+      mouseHeldRef.current = false
+      window.removeEventListener('mouseup', release)
+      window.removeEventListener('dragend', release)
+    }
+    window.addEventListener('mouseup', release)
+    window.addEventListener('dragend', release)
   }, [])
 
   const handleTouchStart = useCallback((event: TouchEvent<HTMLElement>) => {
@@ -1682,6 +1689,7 @@ export function MessageList({
   if (
     messages.length === 0 &&
     header === undefined &&
+    !queue &&
     !isThinking &&
     transcriptHydrated
   ) {
@@ -1957,6 +1965,23 @@ export function MessageList({
               </div>
             </div>
           ) : null}
+          {queue ? (
+            // While a reply comes in, the chat glides after what a reply adds, and
+            // the queue's buttons would move away from the pointer. Stuck to
+            // the edge they stand where they end up, and the text comes out
+            // from behind them. Otherwise, and scrolled up, it is in its place in
+            // the chat: what somebody looks for there is not covered.
+            <div
+              data-queue=""
+              className={cn(
+                turnVisualPhase !== 'idle' &&
+                  tailState !== 'paused' &&
+                  'sticky bottom-0 z-1 bg-panel',
+              )}
+            >
+              {queue}
+            </div>
+          ) : null}
         </div>
       </section>
       {opening ? (
@@ -1983,11 +2008,17 @@ export function MessageList({
             aria-label={
               hasPendingApproval
                 ? 'jump to action required'
-                : 'jump to latest message'
+                : queuedCount > 0
+                  ? `jump to latest message, ${queuedCount} queued`
+                  : 'jump to latest message'
             }
             icon={<ArrowDown aria-hidden="true" className="text-current" />}
           >
-            {hasPendingApproval ? 'action required' : 'latest'}
+            {hasPendingApproval
+              ? 'action required'
+              : queuedCount > 0
+                ? `latest · ${queuedCount} queued`
+                : 'latest'}
           </JumpPill>
         </div>
       ) : null}

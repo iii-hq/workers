@@ -198,6 +198,35 @@ async fn a_chat_at_work_reads_it_at_its_next_step_or_after_its_turn() {
     assert!(entry["origin"]["peer_message"].is_object());
 }
 
+// Prevents: a message in the other agent's hands twice, because its worker took it and the
+// answer to that was lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_was_read_though_nobody_answered_does_not_come_again() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    works(&stack, "api", "k2").await;
+    stack.data.lock().unwrap().steer = json!("error");
+
+    let told = tell(&stack, "shop", "api", "I change orders.rs now").await;
+    assert_eq!(told.state, State::Queued);
+    let turns = stack.calls(TURN).len();
+
+    let entry_id = format!("e_{}", told.message_id.unwrap());
+    let turn_id = stack.record("api").await.turn_id;
+    let read = json!({ "session_id": "api", "turn_id": turn_id, "kind": "progress",
+        "read": [entry_id] });
+    let read = serde_json::from_value(read).unwrap();
+    crate::functions::ext_turn::report(&stack.deps, read)
+        .await
+        .unwrap();
+    let (_, entry) = last(&stack, "api");
+    assert_eq!(entry["entry_id"], json!(entry_id));
+    assert_eq!(entry["sender"]["session_id"], "shop");
+
+    ends(&stack, "api").await;
+    assert_eq!(stack.calls(TURN).len(), turns, "nothing waited any more");
+}
+
 // Prevents: a message from another project read before the person allows it,
 // and a person asked again for two chats they already let talk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

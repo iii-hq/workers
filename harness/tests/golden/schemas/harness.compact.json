@@ -177,7 +177,7 @@
             "type": "string"
           },
           {
-            "description": "A Stop abandoned an automatic compaction: no record was written.",
+            "description": "A Stop ended it: no record was written.",
             "enum": [
               "cancelled"
             ],

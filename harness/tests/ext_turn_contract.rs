@@ -125,6 +125,7 @@ impl Store {
             "session::get" => Ok(Value::Null),
             "session::ensure" => Ok(json!({ "created": false, "meta": self.meta(session_id) })),
             "session::append" => Ok(json!({ "entry_id": data["entry_id"] })),
+            "session::get-message" => Ok(json!({ "entry": null })),
             "session::set-status" => Ok(json!({})),
             "session::list" => Ok(json!({ "sessions": [] })),
             DESCRIBE => Ok(json!({
@@ -452,6 +453,33 @@ async fn a_foreign_turn_runs_reports_and_ends_the_stream() {
         .map(|answer| answer["result"].clone())
         .collect();
     assert_eq!(answers, vec![json!({ "ok": true })]);
+}
+
+// Prevents: a message that one tab took out of the queue shown on in every other, since
+// nothing told them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_taken_out_of_the_queue_is_announced() {
+    let stack = Stack::new(ROUTABLE.to_vec(), false).await;
+    let (session_id, _) = first_send(&stack).await;
+    stack
+        .call(
+            "harness::send",
+            json!({ "session_id": session_id, "message": "not this one" }),
+        )
+        .await
+        .expect("the second send is accepted");
+    let queued = stack.events_until(&session_id, 2).await.remove(1).1;
+    let take_out = json!({ "session_id": session_id, "entry_id": queued["entry_id"] });
+
+    let first = stack.call("harness::unqueue", take_out.clone()).await;
+    let again = stack.call("harness::unqueue", take_out).await;
+
+    assert_eq!(first, Ok(json!({ "removed": true })));
+    assert_eq!(again, Ok(json!({ "removed": false })));
+    let events = stack.events_until(&session_id, 3).await;
+    let names: Vec<&str> = events.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["started", "queued", "queued"]);
+    assert_eq!(events[2].1["entry_id"], queued["entry_id"]);
 }
 
 // Prevents: a message sent mid-turn appended into the running transcript,

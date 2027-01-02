@@ -130,6 +130,8 @@ describe('lookup', () => {
     expect(shortcutClaimReason('Mod+Shift+P', 'mac')).toBeNull()
     expect(shortcutClaimReason('Ctrl+Q L', 'mac')).toBeNull()
     expect(shortcutClaimReason('Escape', 'mac')).toBeNull()
+    // The chat's own, in the chat only.
+    expect(shortcutClaimReason('Mod+Enter', 'other')).toBeNull()
     expect(shortcutClaimReason('F2', 'other')).toBeNull()
   })
 
