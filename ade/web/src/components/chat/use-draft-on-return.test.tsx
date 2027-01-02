@@ -3,12 +3,16 @@ import { act, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { KeptWorkspace } from '@/components/workspace/kept-workspaces'
+import type { Attachment } from '@/types/chat'
 import { useDraftOnReturn } from './use-draft-on-return'
 
 const drafts = new Map<string, string>()
+let files: Attachment[] = []
 const store = {
   getDraftText: (id: string) => drafts.get(id) || undefined,
-  getDraftAttachments: () => undefined,
+  // A new list at every read, as the chat's is once a file stands in the words.
+  getDraftAttachments: () =>
+    files.length > 0 ? files.map((file) => ({ ...file })) : undefined,
 }
 
 /** A composer as the chat has it: it reads the draft once, as it mounts. */
@@ -62,6 +66,7 @@ const type = (id: string, text: string) =>
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   drafts.clear()
+  files = []
   held = ''
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
@@ -98,4 +103,20 @@ it('shows an answer the chat put into its draft as it was left', async () => {
   await show('none')
   await show('one')
   expect(composer('one')?.value).toBe('an answer that waits')
+})
+
+it('leaves the composer alone while its files stand where they stood, and refills it when one moved', async () => {
+  files = [
+    { id: 'plan', name: 'plan.txt', type: 'text/plain', size: 1, offset: 4 },
+  ]
+  await show('one')
+  await type('one', 'see  here')
+  const field = composer('one')
+  await show('two')
+  await show('one')
+  expect(composer('one')).toBe(field)
+  await show('two')
+  files = [{ ...files[0], offset: 9 }]
+  await show('one')
+  expect(composer('one')).not.toBe(field)
 })
