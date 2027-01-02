@@ -230,6 +230,9 @@
   "unparseable url". The ADE's log no longer has the SDK's "iii connected" line, the debug lines of
   its telemetry connection or the trace lines of the WebSocket handshake, which repeat the address;
   the ADE's lines at the start name the engine.
+- **The mouse wheel works with the pointer on an open tooltip.** The tooltip took it, and the list under
+  it stood still until the pointer moved away. The first turn closes the tooltip now, and the list
+  scrolls on. The same goes for the tooltips in Traces and for a picture's preview in a message.
 - **A chat let go right after it was dragged stays where it was dropped.** Without a last move of the
   pointer it went back to its old place.
 - **What a page of the console observes goes to that page alone.** The functions a page registers
