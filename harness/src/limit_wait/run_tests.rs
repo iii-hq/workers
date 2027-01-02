@@ -9,6 +9,7 @@ use crate::limit_wait::tests::{
     HOUR, TURN, agent, at_limit, came, describe, end, failed_at_limit, hear_ends, hit,
     limit_failure, put_turn, set_carry_on, state, status, stored, told,
 };
+use crate::limit_wait::usage;
 use crate::limit_wait::{
     CarryOnRequest, CheckRequest, TryAccount, carry_on, check, foreign_turn_ended, starting,
     tell_moved, try_account, turn_ended,
@@ -2287,7 +2288,7 @@ async fn a_hung_usage_read_does_not_hold_a_stop_or_repeat_on_the_next_pass() {
     assert_eq!(round(&stack).await, Some(wait.met_at_ms() + 120_000));
     assert!(stack.calls("tmux::usage::read").is_empty());
     let at = wait.met_at_ms() + 120_000;
-    let reads = |now| super::super::usage::schedule(&stack.deps, std::slice::from_ref(&wait), now);
+    let reads = |now| usage::schedule(&stack.deps, std::slice::from_ref(&wait), now);
     assert_eq!(reads(at), Some(at + 300_000));
     assert_eq!(reads(at + 1), Some(at + 300_000));
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -2394,4 +2395,100 @@ async fn a_codex_wait_reads_only_its_own_account_from_its_owner() {
         [json!({"harness":"codex", "account":"default", "refresh":true})]
     );
     assert!(stack.calls("tmux::usage::read").is_empty());
+}
+
+const DEMO_READ: &str = "demo::accounts::usage::read";
+
+async fn demo_wait(can_read: bool, windows: Value) -> (Stack, tempfile::TempDir, Wait) {
+    let (stack, dir) = rule_chat().await;
+    let stack = stack
+        .with_registry(&[
+            "agent::harness::describe",
+            TURN,
+            "demo::accounts::describe",
+            "demo::accounts::list",
+            DEMO_READ,
+            "tmux::usage::read",
+        ])
+        .await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.describe.get_mut("agent").unwrap()["account_family"] = json!("agent");
+        data.demo_owner = codex_accounts(json!("default"));
+        let family = &mut data.demo_owner["harnesses"][0];
+        family["id"] = json!("agent");
+        family["name"] = json!("Agent");
+        family["owner"] = json!("demo");
+        family["runs"] = json!(["agent"]);
+        family["can"]["usage"] = json!(can_read);
+    }
+    hit(&stack).await;
+    let now = AgentMessage::now_ms();
+    let wait = store::update(&stack.deps, "s1", |wait| {
+        let mut wait = wait.cloned().unwrap();
+        wait.met_at_ms = Some(now - 180_000);
+        Ok(Some(wait))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(wait.shown.account.as_deref(), Some("default"));
+    stack.data.lock().unwrap().demo_owner["harnesses"][0]["accounts"][0]["usage"] =
+        json!({"as_of_ms": now, "windows": windows});
+    (stack, dir, wait)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_that_reports_usage_can_resume_its_waiting_chat() {
+    let windows = json!([{"kind":"five_hour","used_percent":12}]);
+    let (stack, _dir, wait) = demo_wait(true, windows).await;
+    usage::read(&stack.deps, vec![wait]).await;
+    round(&stack).await;
+    assert_eq!(
+        stack.calls(DEMO_READ),
+        [json!({"harness":"agent","account":"default","refresh":true})]
+    );
+    assert!(stack.calls("tmux::usage::read").is_empty());
+    assert_eq!(stack.calls(TURN)[1]["retry"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registered_read_without_the_usage_capability_is_not_called() {
+    let windows = json!([{"kind":"five_hour","used_percent":12}]);
+    let (stack, _dir, wait) = demo_wait(false, windows).await;
+    usage::read(&stack.deps, vec![wait.clone()]).await;
+    assert!(stack.calls(DEMO_READ).is_empty());
+    assert!(stack.calls("tmux::usage::read").is_empty());
+    assert_eq!(stored(&stack, "s1").await, Some(wait));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn windows_only_for_groups_or_models_are_read_once_for_the_same_wait() {
+    let windows = json!([
+        {"kind":"five_hour","group":{"id":"one","name":"One"},"used_percent":12},
+        {"kind":"week","model":"other","used_percent":10}
+    ]);
+    let (stack, _dir, wait) = demo_wait(true, windows).await;
+    usage::read(&stack.deps, vec![wait.clone()]).await;
+    let now = AgentMessage::now_ms();
+    for minutes in [5, 20] {
+        assert_eq!(
+            usage::schedule(
+                &stack.deps,
+                std::slice::from_ref(&wait),
+                now + minutes * 60_000
+            ),
+            None
+        );
+    }
+    assert_eq!(stack.calls(DEMO_READ).len(), 1);
+    assert_eq!(stored(&stack, "s1").await.as_ref(), Some(&wait));
+
+    let mut later = wait;
+    later.shown.turn_id = "another".into();
+    later.met_at_ms = Some(now);
+    assert_eq!(
+        usage::schedule(&stack.deps, &[later], now),
+        Some(now + 120_000)
+    );
 }

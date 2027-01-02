@@ -2754,8 +2754,9 @@ the turn fails with `harness.account_changed` and sends nothing.
 A chat can look early when another chat gets an answer on the same harness,
 account and model on a turn begun after the limit was met (any model for a limit of five hours
 except on Antigravity, and neither `/name` nor `!` counts).
-For Claude Code and Codex accounts the harness also checks usage after two
-minutes, then every five minutes for an hour and every fifteen after that.
+When the worker that holds the account can report its usage, the harness
+checks after two minutes, then every five minutes for an hour and every
+fifteen after that.
 If a newer reading shows room in the window that was full, the chat can try
 early even when every chat is waiting.
 

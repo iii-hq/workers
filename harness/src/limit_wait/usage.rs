@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use super::{Wait, decide, store};
-use crate::accounts_facade::{REFRESH_MS, refresh_usage, tmux};
+use crate::accounts_facade::{REFRESH_MS, refresh_usage, tmux_holds};
 use crate::child_report::{ChildTurn, read_child};
 use crate::deps::Deps;
 use crate::types::message::AgentMessage;
@@ -13,19 +13,36 @@ use crate::types::turn::TurnStatus;
 
 const MINUTE: i64 = 60_000;
 
+#[derive(Default)]
+pub(super) struct Readings {
+    next: HashMap<String, i64>,
+    // Only model or group windows were available for this failed turn.
+    scoped: HashMap<String, String>,
+}
+
 /// Reserve the next reading before asking, even if the worker never answers.
 pub(super) fn schedule(deps: &Deps, waits: &[Wait], now: i64) -> Option<i64> {
-    let mut accounts = HashMap::<&str, Vec<&Wait>>::new();
-    for wait in waits {
-        if let Some(id) = decide::reading_for(wait, now) {
-            accounts.entry(id).or_default().push(wait);
-        }
-    }
-    let mut times = deps
+    let mut readings = deps
         .limit_waits
         .readings
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    let mut scoped = std::mem::take(&mut readings.scoped);
+    let mut accounts = HashMap::<&str, Vec<&Wait>>::new();
+    for wait in waits {
+        let Some(id) = decide::reading_for(wait, now) else {
+            continue;
+        };
+        let shown = &wait.shown;
+        if let Some((session, turn)) = scoped.remove_entry(&shown.session_id)
+            && turn == shown.turn_id
+        {
+            readings.scoped.insert(session, turn);
+            continue;
+        }
+        accounts.entry(id).or_default().push(wait);
+    }
+    let times = &mut readings.next;
     times.retain(|id, _| accounts.contains_key(id.as_str()));
     let mut next = None;
     let mut due = Vec::new();
@@ -58,7 +75,7 @@ pub(super) fn schedule(deps: &Deps, waits: &[Wait], now: i64) -> Option<i64> {
 }
 
 // The wait keeps the id alone. Two families can both call an account "default".
-async fn family(deps: &Deps, wait: &Wait) -> Option<&'static str> {
+async fn family(deps: &Deps, wait: &Wait) -> Option<String> {
     let shown = &wait.shown;
     let last = read_child(deps, &shown.session_id, None).await.ok()??;
     if last.turn_id() != shown.turn_id {
@@ -74,31 +91,27 @@ async fn family(deps: &Deps, wait: &Wait) -> Option<&'static str> {
     {
         return None;
     }
-    match account.family() {
-        tmux::CLAUDE_CODE => Some(tmux::CLAUDE_CODE),
-        tmux::CODEX => Some(tmux::CODEX),
-        _ => None,
-    }
+    let family = account.family();
+    crate::accounts_facade::is_family(family).then(|| family.to_owned())
 }
 
-async fn read(deps: &Deps, due: Vec<Wait>) {
+pub(super) async fn read(deps: &Deps, due: Vec<Wait>) {
     let mut groups: HashMap<_, Vec<Wait>> = HashMap::new();
     for wait in due {
         let Some(family) = family(deps, &wait).await else {
             tracing::debug!(session_id = %wait.shown.session_id, "could not match a waiting chat to an account with usage");
             continue;
         };
-        // tmux refreshes every Claude account together.
-        let id = if family == tmux::CODEX {
-            wait.shown.account.clone()
-        } else {
+        let id = if tmux_holds(&family) {
             None
+        } else {
+            wait.shown.account.clone()
         };
         groups.entry((family, id)).or_default().push(wait);
     }
     let reads = groups
         .into_iter()
-        .map(|((family, id), waits)| read_group(deps, family, id, waits));
+        .map(|((family, id), waits)| async move { read_group(deps, &family, id, waits).await });
     futures_util::future::join_all(reads).await;
 }
 
@@ -147,6 +160,20 @@ async fn read_group(deps: &Deps, family: &str, id: Option<String>, waits: Vec<Wa
         };
         if usage.error.is_some() {
             failed.push(session_id);
+            continue;
+        }
+        if !usage.windows.is_empty()
+            && usage
+                .windows
+                .iter()
+                .all(|window| window.model.is_some() || window.group.is_some())
+        {
+            deps.limit_waits
+                .readings
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .scoped
+                .insert(session_id.into(), wait.shown.turn_id.clone());
             continue;
         }
         let mut after = wait.clone();

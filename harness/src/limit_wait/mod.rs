@@ -384,7 +384,7 @@ pub struct LimitWaits {
     /// that ends while the harness boots) is met by the write's
     /// compare-and-set, or when it is due.
     known: Arc<Mutex<Known>>,
-    readings: Arc<Mutex<HashMap<String, i64>>>,
+    readings: Arc<Mutex<usage::Readings>>,
     /// They could not be read at boot: any chat may have one until they are.
     unread: Arc<AtomicBool>,
     changed: Arc<tokio::sync::Notify>,

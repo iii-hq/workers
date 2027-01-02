@@ -500,12 +500,17 @@ enum Served {
     Owner(owners::Owned),
 }
 
+/// tmux reads all the accounts it holds together.
+pub(crate) fn tmux_holds(family: &str) -> bool {
+    family == tmux::CLAUDE_CODE
+}
+
 /// Who serves the family a request names. `codex` with no owner is only
 /// listed (its usage), and can't do `what` was asked.
 async fn served(deps: &Deps, harness: &str, what: &str) -> Result<Served, HarnessError> {
     let harness = harness.trim();
     match harness {
-        tmux::CLAUDE_CODE => return Ok(Served::Tmux),
+        family if tmux_holds(family) => return Ok(Served::Tmux),
         "" => {
             return Err(invalid_input(
                 "`harness` names the account family, e.g. claude-code.",
@@ -554,22 +559,17 @@ pub(crate) async fn refresh_usage(
         account,
         refresh: Some(true),
     };
-    match family {
-        tmux::CLAUDE_CODE if !deps.function_known_absent(tmux::USAGE_READ_ID).await => {
+    let registered = deps.functions().await;
+    let present = |id: &str| registered.internal_ids.contains(id) || registered.lists(id);
+    match served(deps, family, "usage::read").await {
+        Ok(Served::Tmux) if present(tmux::USAGE_READ_ID) => {
             handlers::usage_read(deps, request).await.map(Some)
         }
-        tmux::CODEX => {
-            let Some(owned) = owners::find(deps, family).await else {
-                return Ok(None);
-            };
-            if owned.prefix != "provider::openai-codex"
-                || !owned.info.can.usage
-                || deps
-                    .function_known_absent(&owned.function("usage::read"))
-                    .await
-            {
-                return Ok(None);
-            }
+        Ok(Served::Owner(owned))
+            if owned.info.can.usage
+                && owned.failing.is_none()
+                && present(&owned.function("usage::read")) =>
+        {
             owners::pass(deps, &owned, "usage::read", &request, REFRESH_MS)
                 .await
                 .map(Some)
