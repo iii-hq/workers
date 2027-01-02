@@ -17,7 +17,7 @@
     "src/partial_json.iii": "sha256:ba848b36c87279666f29c3eed1d2d535133ced726b3464779f02f4e23dc31495",
     "src/pipe.iii": "sha256:dfc34e574f1d4e68ad785285148ac10a81b8a8b2371e629d4f7eb2a3cdeaa6f0",
     "src/refresh.iii": "sha256:5334bb08c715c2dc6fd37bdb0593a5d6319b9578be6fc31351e9ca93544ee9a3",
-    "src/register.iii": "sha256:cfee23eaf079ea5cf6c02b1cc589c8e135eb842467dc536cd2a7dfc67a7a8d9b",
+    "src/register.iii": "sha256:97b0d59296eac8b9b9c7e9f94e0c94e8f9b0e1342b72c3137624f995f9473e90",
     "src/registry.iii": "sha256:7ee415cb754ddd7b6d1cc7bd86bb96fb11a18cb2ce8aee4ba9809b1be6e26f46",
     "src/resolve.iii": "sha256:e32dbb30b179bac844a107f3abd13f1db1f1fa12fb85e083e90ae5f36d415735",
     "src/routing.iii": "sha256:c050d8930b8eb27daa9788d9377c261e3794ee59ebfdf1f189492e5293b700e6",

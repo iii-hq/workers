@@ -53,8 +53,8 @@ export fn journal(
   ids: String[]?,
   ..
 ): JournalResponse throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { internal: true, trace_hidden: true }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true, trace_hidden: true }
 {
   human_only("memory::journal")
   if ids.map(l => l.len() > 500).or(false) { throw InvalidInput { why: "`ids` takes 500 memories at most" } }

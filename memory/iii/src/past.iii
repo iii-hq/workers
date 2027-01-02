@@ -44,8 +44,8 @@ export fn conversations(
   limit: Int?,
   ..
 ): ConversationsResponse throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { title: "Search what was said in past chats" }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Search what was said in past chats" }
 {
   const words = query.trim()
   // Some models fill every field.
