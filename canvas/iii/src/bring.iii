@@ -104,7 +104,7 @@ fn restore(mut c: Canvas, r: Restored, kept: String[], whole: Bool, old: Scene, 
   let source = kept_bytes(c, r.version.source.sha())?
   if !moved.is_empty() && r.version.source.page != None {
     let job = Job { ..new_job(Rename), moved }
-    source = walk_page(mut job, lossy(source)).html.bytes()
+    source = walk_page(mut job, source.lossy()).html.bytes()
   }
   const s = r.shown
   const known = c.file.boards.find_index(b => b.id == s.id)
@@ -142,7 +142,7 @@ fn restore_assets(c: Canvas, v: Version, kept: String[], mut coming: Coming): Ma
     more = false
     for a in all {
       if named_as(a.key).ext != "css" || moved.has(a.key) { continue }
-      if point_at(lossy(kept_bytes(c, a.value)?), folder_of(a.key), moved).changed {
+      if point_at(kept_bytes(c, a.value)?.lossy(), folder_of(a.key), moved).changed {
         here.set(a.key, a.value)
         moved.set(a.key, beside(a.key, a.value))
         more = true
@@ -152,7 +152,7 @@ fn restore_assets(c: Canvas, v: Version, kept: String[], mut coming: Coming): Ma
   for a in here.entries() {
     const place = if moved.has(a.key) { moved.get(a.key).or(a.key) } else { a.key }
     const b = kept_bytes(c, a.value)?
-    const is = if named_as(place).ext == "css" && !moved.is_empty() { point_at(lossy(b), folder_of(place), moved).text.bytes() } else { b }
+    const is = if named_as(place).ext == "css" && !moved.is_empty() { point_at(b.lossy(), folder_of(place), moved).text.bytes() } else { b }
     if !coming.has(place) { coming.set(place, is) }
   }
   return moved

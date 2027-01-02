@@ -149,7 +149,7 @@ fn version_of_page(mut c: Canvas, mut fresh: Map<String, String>, sha: String, f
     // A style names more files, and scripts have words too.
     const ext = named_as(place).ext
     if ext != "css" && ext != "js" && ext != "mjs" { continue }
-    const text = lossy(object(c.home, found.or(""))?.or("".bytes()))
+    const text = object(c.home, found.or(""))?.or("".bytes()).lossy()
     letters = letters.concat(letters_of(text)).unique()
     if ext == "css" {
       let inner = new_job(Gather)
@@ -171,7 +171,7 @@ fn with_fonts(mut c: Canvas, mut fresh: Map<String, String>, v: Version, styles:
       continue
     }
     assets.set(place, style.or(""))
-    for face in faces(lossy(object(c.home, style.or(""))?.or("".bytes()))).filter(f => f.serves(letters)) {
+    for face in faces(object(c.home, style.or(""))?.or("".bytes()).lossy()).filter(f => f.serves(letters)) {
       for file in face.files {
         file_sha(mut c, mut fresh, file_place(file))? ?> { Some(s) => { assets.set(file_place(file), s) }, None => { waiting.push(file) } }
       }
@@ -201,7 +201,7 @@ fn whole_page(home: String, v: Version): Whole throws Refusal {
   const sha = v.source.page ?> { Some(s) => s, None => throw Unsupported { why: "this screen is a picture" } }
   const page = object(home, sha)? ?> { Some(b) => b, None => throw too_old() }
   let job = Job { ..new_job(WriteWhole), version: v, home }
-  const done = walk_page(mut job, lossy(page))
+  const done = walk_page(mut job, page.lossy())
   job.failed ?> { Some(r) => throw r, None => {} }
   const weights = job.weights.values().sorted_by(w => w.place).sorted_by(w => -w.chars)
   return Whole { html: done.html, chars: done.html.char_count() + job.counted, weights, wont_load: job.wont_load }
@@ -253,7 +253,7 @@ fn written(mut job: Job, base: String, use: Use, address: String): Turned {
   const place = asset(base, address) ?> { Some(p) => p, None => { return wont(mut job, address, if has_scheme(address) || address.starts_with("//") { OUTSIDE } else { NOWHERE_ }) } }
   const b = bytes_at(mut job, place) ?> { Some(b) => b, None => { return wont(mut job, address, GONE_) } }
   if use == Style { return written_style(mut job, place, b) }
-  if use == Script { return if weigh(mut job, place, b.len()) { Inside { text: lossy(b) } } else { wont(mut job, address, HEAVY) } }
+  if use == Script { return if weigh(mut job, place, b.len()) { Inside { text: b.lossy() } } else { wont(mut job, address, HEAVY) } }
   const part = if address.contains("#") { "#${address.after("#")}" } else { "" }
   return data_of(mut job, place, b) ?> { Some(d) => Address { to: "${d}${part}" }, None => wont(mut job, address, HEAVY) }
 }
@@ -263,7 +263,7 @@ fn written_style(mut job: Job, place: String, b: Bytes): Turned {
   if job.open.contains(place) || job.styles > MOST_STYLES { return Drop }
   if !weigh(mut job, place, b.len()) { return wont(mut job, place, HEAVY) }
   job.open.push(place)
-  const text = rewrite_css(mut job, lossy(b), folder_of(place))
+  const text = rewrite_css(mut job, b.lossy(), folder_of(place))
   const last = job.open.pop()
   return Inside { text }
 }
@@ -277,7 +277,7 @@ fn written_font(mut job: Job, address: String): Turned {
   }
   const waiting = job.version.then(v => v.waiting).or([])
   let out: String[] = []
-  for face in faces(lossy(style.or("".bytes()))) {
+  for face in faces(style.or("".bytes()).lossy()) {
     if face.files.any(f => waiting.contains(f)) {
       const said = wont(mut job, address, NO_FONT)
       continue
@@ -306,26 +306,4 @@ fn other_name(job: Job, base: String, address: String): String? {
   const path = address.split_match(r"[?#]")[0]
   const folder = path.last_index_of("/").map(i => path.slice(0, i + 1)).or("")
   return Some("${folder}${name.replace("%", "%25").replace(" ", "%20").replace("#", "%23").replace("?", "%3F")}${address.slice(path.len(), address.len())}")
-}
-/// Bytes as text, with a mark in place of each that belongs to none.
-fn lossy(b: Bytes): String {
-  b.text() ?> { Some(t) => { return t }, None => {} }
-  let out: String[] = []
-  let i = 0
-  while i < b.len() {
-    let step = 0
-    for n in [64, 16, 4, 3, 2, 1] {
-      const t = if step == 0 && i + n <= b.len() { b.slice(i, i + n).text() } else { None }
-      if t != None {
-        out.push(t.or(""))
-        step = n
-      }
-    }
-    if step == 0 {
-      out.push("\u{fffd}")
-      step = 1
-    }
-    i += step
-  }
-  return out.join("")
 }

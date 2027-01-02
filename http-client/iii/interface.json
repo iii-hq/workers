@@ -3,9 +3,9 @@
   "worker": "http-client",
   "source": {
     "iii.worker.yaml": "sha256:4e2ea92b39990ea6701264e7fc935e5005425957e32a897f82f053ec1f9e654d",
-    "src/client.iii": "sha256:d5d1bf1468e7a21564cb0206402991ce5202c4c544ca94a2d008adaa896a6c9f",
-    "src/requests.iii": "sha256:8cffa3e4f95696f8aeb0d313ec36d18a7bb011b7847734025773a29c7b2191e9",
-    "src/sockets.iii": "sha256:bc73293fa01b900688a138331fd1a1769101ea5bead17485f5fdabac54a553ac"
+    "src/client.iii": "sha256:05b0c22f6074aa729b6923d946d19d427e978503174ba9d118ecab82ad5127bb",
+    "src/requests.iii": "sha256:9a7c475e425776d79cf112086064a509c75c7ede14267d3b1e6b048ba5a6a9b5",
+    "src/sockets.iii": "sha256:f585eba4ab4fa160735285227c0a83e810f798ffe8844b4ab42d63355f42e823"
   },
   "functions": [
     {"id":"http-client::cancel","description":"Ends a request of `http-client::events` or a socket by its name, at once. The service hears that nobody reads on.","request":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"title":"cancel input","x-iii-args":["id"]},"response":{"type":"object","properties":{"cancelled":{"type":"boolean"}},"required":["cancelled"]},"earned_by":{"tool":"iiic 0.1.0","method":"compiled","language":"iii","gaps":["`Machines` is every machine","`PlainMachines` is every machine"],"varies":false},"grade":"declared","laws":[],"effects":[{"kind":"read","name":"http-client:Sockets","place":{"memory":"Sockets"},"evidence":"in code"},{"kind":"read","name":"http-client:Streams","place":{"memory":"Streams"},"evidence":"in code"},{"kind":"delete","name":"http-client:Streams","place":{"memory":"Streams"},"evidence":"in code"},{"kind":"write","name":"http-client:Machines","place":{"protocol":"tls","env":"HTTP_CLIENT_REACHES","default":"*"},"evidence":"in code"},{"kind":"write","name":"http-client:PlainMachines","place":{"protocol":"tcp","env":"HTTP_CLIENT_REACHES","default":"*"},"evidence":"in code"}],"observable":false},

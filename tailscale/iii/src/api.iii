@@ -33,7 +33,7 @@ fn api_once(s: ApiSettings, r: ApiCall, token: String): ApiAnswer throws Failed 
   const says_json = header(a.head, "content-type").map(t => t.contains("json") && !t.contains("hujson")).or(false)
   const good = is_good(a.head)
   const text = read_all(mut a, until, MOST_ANSWER) ?> {
-    Ok(b) => lossy(b)
+    Ok(b) => b.lossy()
     // The status alone refuses a token.
     Err(_) if code == 401 => ""
     Err(e) => throw Failed { why: "unavailable: reading the admin API's answer failed: ${e.message}" }

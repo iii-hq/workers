@@ -88,7 +88,7 @@ fn take_output(mut l: Line, data: Bytes, mut out: Json[]) {
   if l.rest.len() > MAX_LINE { l.too_long = true; l.dropped += 1; l.rest = "".bytes() }
 }
 fn take_errors(mut l: Line, data: Bytes) {
-  const parts = lossy(l.error_rest.concat(data)).split("\n")
+  const parts = l.error_rest.concat(data).lossy().split("\n")
   l.error_rest = parts.last().or("").bytes()
   for p in parts.take(parts.len() - 1) {
     // Hidden first: a cut could leave the head of a secret that is not found any more.

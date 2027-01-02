@@ -81,8 +81,8 @@ fn fault_of_packet(body: Bytes): MyFault {
   const code = take_little(mut r, 2)
   const has_state = r.at < body.len() && body.at(r.at) == 35
   if has_state { take_bytes(mut r, 1) }
-  const state = if has_state { lossy(take_bytes(mut r, 5)) } else { "HY000" }
-  return { code, state, message: lossy(rest_of(r)) }
+  const state = if has_state { take_bytes(mut r, 5).lossy() } else { "HY000" }
+  return { code, state, message: rest_of(r).lossy() }
 }
 fn fault_text(f: MyFault): String = "Server error: `ERROR ${f.state} (${f.code}): ${f.message}'"
 
@@ -233,7 +233,7 @@ type MyColumn = { name: String, charset: Int, length: Int, kind: Int, flags: Int
 fn my_column(body: Bytes): MyColumn {
   let r = reader(body)
   for _ in 0..4 { take_sized(mut r) }
-  const name = lossy(take_sized(mut r).or("".bytes()))
+  const name = take_sized(mut r).or("".bytes()).lossy()
   take_sized(mut r)
   take_length(mut r)
   return { name, charset: take_little(mut r, 2), length: take_little(mut r, 4), kind: take_int(mut r, 1), flags: take_little(mut r, 2) }
@@ -383,7 +383,7 @@ fn my_row(b: Bytes, columns: MyColumn[]): Json[] {
 fn my_text_row(b: Bytes, columns: MyColumn[]): Json[] {
   let r = reader(b)
   let out: Json[] = []
-  for _ in columns { out.push(take_sized(mut r) ?> { Some(t) => lossy(t), None => null }) }
+  for _ in columns { out.push(take_sized(mut r) ?> { Some(t) => t.lossy(), None => null }) }
   return out
 }
 /// A cell as its column says: the binary form alone does not tell `binary(4)` from a text, or a `date` from a `datetime`.
@@ -399,7 +399,7 @@ fn my_value(c: MyColumn, mut r: Reader): Json {
   if [7, 10, 12, 14, 17, 18].contains(c.kind) { return my_date(mut r, c.kind == 10 || c.kind == 14) }
   if c.kind == 11 || c.kind == 19 { return my_time(mut r) }
   const raw = take_sized(mut r).or("".bytes())
-  if c.kind == 0 || c.kind == 246 { return lossy(raw) }
+  if c.kind == 0 || c.kind == 246 { return raw.lossy() }
   if c.kind == 245 { return json_or_text(raw) }
   if c.kind == 16 { return my_bits(raw, c.length) }
   if c.charset == BINARY_CHARSET && [15, 249, 250, 251, 252, 253, 254, 255].contains(c.kind) { return raw.base64() }

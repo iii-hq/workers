@@ -31,7 +31,7 @@ fn read_said(s: Imap, within: Int): Said throws ImapError {
   while true {
     const raw = s.c.read_until("\n".bytes(), most: 16777216, within) ?> { Ok(b) => b, Err(NoAnswer) => throw Quiet, Err(Disconnected { why: _ }) => throw Gone, Err(Unreachable { address: _, why }) => throw Lost { why } }
     if raw.len() == 0 { throw Gone }
-    let words = lossy(raw).replace_match(r"[\x01]", "").replace_match(r"\r?\n$", "")
+    let words = raw.lossy().replace_match(r"[\x01]", "").replace_match(r"\r?\n$", "")
     const literal = words.find_match(r"\{(?<n>\d+)\+?\}$")
     for q in words.match_all(r"\x22(?:[^\x22\\]|\\.)*\x22") {
       const bare = q.text.slice(1, q.text.len() - 1).replace_match(r"\\(?<c>.)", m => m.c)
@@ -50,21 +50,6 @@ fn told(a: Said, name: String): Bytes? {
   const rest = a.line.after("${name} ")
   if rest == a.line || !a.line.contains("${name} ") { return None }
   return rest.find_match(r"^\x01(?<n>\d+)\x01").then(m => m.n.int()).then(i => a.data.get(i))
-}
-/// Text, with a mark in place of each byte that belongs to none.
-fn lossy(b: Bytes): String {
-  b.text() ?> { Some(t) => { return t }, None => {} }
-  let out: String[] = []
-  let i = 0
-  while i < b.len() {
-    let step = 0
-    for n in [64, 16, 4, 3, 2, 1] {
-      if step == 0 && i + n <= b.len() { b.slice(i, i + n).text() ?> { Some(t) => { out.push(t); step = n }, None => {} } }
-    }
-    if step == 0 { out.push("\u{FFFD}"); step = 1 }
-    i += step
-  }
-  return out.join("")
 }
 
 // ── questions
@@ -95,7 +80,7 @@ fn is_end(a: Said, tag: String): Bool throws ImapError {
   const said = a.line.slice(tag.len() + 1, a.line.len())
   return said.before(" ").upper() ?> { "OK" => true, "NO" => throw Denied { why: with_quotes(a, said.after(" ")) }, _ => throw Unclear { why: with_quotes(a, said.after(" ")) } }
 }
-fn with_quotes(a: Said, text: String): String = text.replace_match(r"\x01(?<n>\d+)\x01", m => "\"${m.n.int().then(i => a.data.get(i)).map(b => lossy(b)).or("")}\"")
+fn with_quotes(a: Said, text: String): String = text.replace_match(r"\x01(?<n>\d+)\x01", m => "\"${m.n.int().then(i => a.data.get(i)).map(b => b.lossy()).or("")}\"")
 fn quoted(text: String): String throws ImapError {
   if text.matches(r"[\r\n\x00]") { throw Unfit { what: "line end" } }
   return "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\""
@@ -170,14 +155,14 @@ fn summary_of(s: Imap, uid: Int): HeaderSummary throws ImapError {
   const a = all.filter(a => a.line.matches(r"(?i)^\* \d+ FETCH ")).filter(a => uid_in(a.line).or(uid) == uid).fold(Said { line: "", data: [] }, (x, y) => joined_said(x, y))
   const flags = a.line.match_all(r"(?i)FLAGS \([^)]*\)").map(m => m.text.lower()).join(" ")
   const head = told(a, "RFC822.HEADER").map(b => headers_of(raw_of(b).text))
-  const start = [told(a, "BODY[TEXT]<0>"), told(a, "BODY[TEXT]")].compact().first().map(b => lossy(b).trim()).filter(t => t != "")
+  const start = [told(a, "BODY[TEXT]<0>"), told(a, "BODY[TEXT]")].compact().first().map(b => b.lossy().trim()).filter(t => t != "")
   return {
     uid: u32(uid),
     message_id: head.then(h => message_id_in(h)),
     from: head.then(h => addresses_in(h, "from").first()),
     subject: head.then(h => subject_in(h)),
     snippet: start.map(t => t.chars().take(200).join("")),
-    ts: told(a, "INTERNALDATE").then(b => server_date(lossy(b))),
+    ts: told(a, "INTERNALDATE").then(b => server_date(b.lossy())),
     seen: flags.contains("\\seen"),
     flagged: flags.contains("\\flagged"),
   }

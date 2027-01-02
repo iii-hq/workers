@@ -179,7 +179,7 @@ fn header_in(lines: String[], name: String): String? = lines.skip(1).find(l => l
 fn said_file(c: Connection, at: FileAddress, signed: String): FileHead throws NetError | FileHttpError {
   c.write_text("GET ${at.path} HTTP/1.1\r\nhost: ${at.host}\r\naccept: */*\r\nuser-agent: iii-github/${VERSION}\r\n${signed}connection: close\r\n\r\n", within: SILENCE)
   while true {
-    const lines = lossy(c.read_until("\r\n\r\n".bytes(), most: 262144, within: SILENCE)).split("\r\n")
+    const lines = c.read_until("\r\n\r\n".bytes(), most: 262144, within: SILENCE).lossy().split("\r\n")
     const status = lines[0].find_match(r"\AHTTP/1\.[01] (?<status>\d{3})(?: .*)?\z").then(m => m.status.int()) ?> { Some(s) => s, None => throw NotHttp }
     // `100 Continue` and its like come before the answer.
     if status < 200 { continue }

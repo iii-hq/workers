@@ -17,7 +17,7 @@ fn decoded_body(b: Bytes, label: String?): String throws BrowserError {
   const marked = marked_encoding(b)
   const name = marked.map(m => m.name) ?> { Some(n) => n, None => label.then(l => encoding_named(l)).or("utf-8") }
   const rest = marked ?> { Some(m) => b.slice(m.from, b.len()), None => b }
-  if name == "utf-8" { return lossy(rest) }
+  if name == "utf-8" { return rest.lossy() }
   if name == "utf-16le" || name == "utf-16be" { return utf16_text(rest, name == "utf-16be") }
   return ENCODINGS.tables.get(name) ?> {
     Some(t) => by_table(rest, t.chars())
@@ -55,7 +55,7 @@ fn charset_in(content_type: String?): String? = content_type.or("").split(";").m
 /// What the page says of itself in a `<meta>`.
 fn meta_charset(b: Bytes): String? {
   if marked_encoding(b) != None { return None }
-  const m = lossy(b.slice(0, min(b.len(), 4096))).find_match(r"(?i)<meta\s[^>]*?charset\s*=\s*[\x22']?\s*(?<label>[a-zA-Z0-9_.:-]+)")?
+  const m = b.slice(0, min(b.len(), 4096)).lossy().find_match(r"(?i)<meta\s[^>]*?charset\s*=\s*[\x22']?\s*(?<label>[a-zA-Z0-9_.:-]+)")?
   const name = encoding_named(m.label)?
   return Some(if name.starts_with("utf-16") || name == "replacement" { "utf-8" } else { name })
 }

@@ -170,17 +170,17 @@ fn pg_prove(c: Connection, plan: PgPlan, until: Int) throws ConnectError {
         tell(c, message("p", zero_ended("md5${inner.bytes().concat(rest.slice(0, 4)).md5().hex()}")))
       }
       10 => {
-        if !lossy(rest).split("\u{0}").contains("SCRAM-SHA-256") { throw no_login("unsupported SASL mechanism") }
+        if !rest.lossy().split("\u{0}").contains("SCRAM-SHA-256") { throw no_login("unsupported SASL mechanism") }
         const first = "n,,${scram.bare}".bytes()
         tell(c, message("p", zero_ended("SCRAM-SHA-256").concat(big4(first.len())).concat(first)))
       }
       11 => {
-        const a = scram_answer(scram, password, lossy(rest)) ?> { Some(a) => a, None => throw no_login("the server's SCRAM message is no such") }
+        const a = scram_answer(scram, password, rest.lossy()) ?> { Some(a) => a, None => throw no_login("the server's SCRAM message is no such") }
         expected = a.expects
         tell(c, message("p", a.says.bytes()))
       }
       12 => {
-        proved = expected != "" && lossy(rest).split(",").contains(expected)
+        proved = expected != "" && rest.lossy().split(",").contains(expected)
         if !proved { throw no_login("the server did not prove that it knows the password") }
       }
       _ => throw no_login("unsupported authentication method ${way}")
@@ -206,7 +206,7 @@ fn pg_simple(l: PgLink, sql: String, until: Int = 0 - 1): String? throws DbError
       "D" => {
         let r = Reader { b: m.body, at: 2, over: false }
         const size = signed(take_int(mut r, 4), 32)
-        first = if size < 0 { None } else { Some(lossy(take_bytes(mut r, size))) }
+        first = if size < 0 { None } else { Some(take_bytes(mut r, size).lossy()) }
       }
       "E" => { if wrong == None { wrong = Some(pg_refusal(m.body)) } }
       "Z" => { pg_ready(l, m); break }
@@ -281,7 +281,7 @@ fn pg_run(l: PgLink, p: Prepared, params: Json[], most: Int, until: Int, name: S
     m.kind ?> {
       "D" => rows.push(pg_row(m.body, p.columns))
       "s" => { more = true }
-      "C" => { const tag = lossy(m.body).replace("\u{0}", ""); count = tag.words().last().then(n => n.int()).or(0) }
+      "C" => { const tag = m.body.lossy().replace("\u{0}", ""); count = tag.words().last().then(n => n.int()).or(0) }
       "E" => { if wrong == None { wrong = Some(pg_refusal(m.body)) } }
       "Z" => { pg_ready(l, m); break }
       _ => {}

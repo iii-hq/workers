@@ -1,0 +1,231 @@
+// Programs that another worker talks with: an agent, an MCP server, a browser. The `ide` worker runs them, and here the pieces that they
+// write become lines, in one stream that says at last how the program ended.
+
+/// What comes of a program, in this order.
+enum Said by "type" {
+  /// It runs, and `write` can begin.
+  Opened "opened" { pid: Int? }
+  /// A line of its output, without its end.
+  Line "line" { text: String }
+  /// A line that is no UTF-8, with U+FFFD in place of each part that is none.
+  Broken "broken" { text: String }
+  /// With `pieces`: what it wrote, as it came.
+  Piece "piece" { data: Bytes }
+  /// With `error_lines`: a line of its error output.
+  ErrorLine "error" { text: String }
+  /// Nothing came for so long.
+  Quiet "silence" { ms: Int }
+  /// It is over, and nothing comes after this.
+  Ended "ended" {
+    /// Whether it ended by itself, with 0.
+    well: Bool,
+    code: Int?,
+    signal: Json?,
+    /// `exit status: 1`, `signal: 9 (SIGKILL)`, or `unknown` when the worker that ran it is gone.
+    how: String,
+    /// The worker that ran it is gone, and it too.
+    lost: Bool,
+    /// What it wrote to its error output, as far as that is kept.
+    errors: String,
+  }
+}
+enum ProgramError { NotStarted "PROGRAM_NOT_STARTED" { why: String } says "${why}" }
+
+const OPEN_WITHIN = 30000
+const WRITE_WITHIN = 30000
+/// So many pieces may wait to be read before the program is held back.
+const MOST_WAITING = 64
+/// How long a stop counts that comes before its program.
+const STOP_COUNTS = 60000
+
+/// By the name that the caller gave it.
+type Running = { program_id: String, access_key: String, .. }
+resource Programs = memory<Running>() aside
+/// Names whose program is to end as soon as it is there.
+resource Stopped = memory<Bool>() aside
+
+type Ending = { code: Int?, signal: Json?, lost: Bool }
+enum Part { Out { data: Bytes }, Err { data: Bytes }, End { ending: Ending } }
+type Numbered = { at: Int, part: Part }
+fn parts_of(name: String): Mailbox<Numbered> = mailbox("program ${name}")
+fn output_id(name: String): String = "programs::output::${name.sha256().hex()}"
+/// Each program has a function of its own, so that nothing is lost that comes before `shell::program::open` has answered. The next piece
+/// comes when this one has its answer.
+fn take_output(name: String, sequence: Int, stream: String?, data: String?, exit_code: Int?, signal: Json?, ..) execution { unobservable } {
+  const bytes = data.or("").from_base64().or("".bytes())
+  const part = stream ?> { None => End { ending: { code: exit_code, signal, lost: false } }, Some("stderr") => Err { data: bytes }, _ => Out { data: bytes } }
+  const waiting = parts_of(name).put({ at: sequence, part })
+  if waiting > MOST_WAITING { sleep(min(waiting, 1000)) }
+}
+
+/// Starts a program and streams what it writes: `opened`, then a `line` for each line of its output, and at last `ended`. `silence` comes while nothing does. The program ends with `programs::stop`, or when nobody reads the stream any more.
+export fn open(
+  /// The name for `programs::write` and `programs::stop`. Who knows it can use them, so it is one that nobody can guess.
+  name: String,
+  program: String,
+  args: String[] = [],
+  /// Its folder. Without one it is that of the shell worker.
+  cwd: String?,
+  env: Map<String, String> = {},
+  /// The names of the other variables that it sees. Without this it sees all that the shell worker gives.
+  keep_env: String[]?,
+  /// Its whole input. Without this the input stays open for `programs::write`.
+  input: String?,
+  /// `piece`s as they come in place of lines.
+  pieces: Bool = false,
+  /// Tells its error output too, line by line.
+  error_lines: Bool = false,
+  /// How many bytes of its error output `ended` tells.
+  errors_kept: Int = 8192,
+  /// Keeps the start of them, and not their end.
+  first_errors: Bool = false,
+  /// Milliseconds of silence after which it is told, again and again.
+  quiet_ms: Int = 30000,
+): Stream<Said> execution { unobservable } throws ProgramError {
+  const parts = parts_of(name)
+  using n = name then close_program(n)
+  offer(take_output, output_id(name), given: { name }, about: "Internal: takes what one program writes.", metadata: { internal: true, trace_hidden: true })
+  const asked: Json = { program, args, env, output_function_id: output_id(name) }
+  const cleaned = keep_env ?> { Some(names) => asked.and("program", "/bin/sh").and("args", ["-c", ONLY_THESE, "sh", names.concat(env.keys()).join(" "), program].concat(args)), None => asked }
+  const answer: Json = call("shell::program::open", cleaned.also("cwd", cwd)) with { timeout: OPEN_WITHIN } ?> { Ok(v) => v, Err(e) => throw NotStarted { why: not_there(e.code, e.message) } }
+  const p = answer.read<Running>() ?> { Some(p) => p, None => throw NotStarted { why: "the shell worker gave no program" } }
+  Programs.set(name, p)
+  if Stopped.get(name) != None { end_program(p) }
+  yield Opened { pid: answer.int_at("pid") }
+  input ?> { Some(text) => { put_in(p, text, true) ?> { Ok(_) => {}, Err(e) => log.debug("the program did not take its input", { error: e.message }) } }, None => {} }
+
+  let next = 0
+  let out = "".bytes()
+  let err = "".bytes()
+  let errors = "".bytes()
+  let heard = uptime()
+  let misses = 0
+  while true {
+    const came = parts.take(quiet_ms) ?> {
+      // A piece whose answer got lost comes twice.
+      Some(m) => if m.at < next { continue } else { m }
+      None => {
+        // Once can be a worker that comes back. Twice, and the program is gone.
+        misses = if is_known(p) { 0 } else { misses + 1 }
+        if misses < 2 { yield Quiet { ms: uptime() - heard }; continue }
+        { at: next, part: End { ending: { lost: true } } }
+      }
+    }
+    next = came.at + 1
+    heard = uptime()
+    misses = 0
+    came.part ?> {
+      Out { data } => {
+        if pieces { yield Piece { data } } else {
+          const c = cut(out, data)
+          out = c.rest
+          for l in c.lines { yield line_in(l) }
+        }
+      }
+      Err { data } => {
+        errors = kept(errors, data, errors_kept, first_errors)
+        if error_lines {
+          const c = cut(err, data)
+          err = c.rest
+          for l in c.lines { yield ErrorLine { text: l.lossy() } }
+        }
+      }
+      End { ending } => {
+        if out.len() > 0 { yield line_in(out) }
+        if err.len() > 0 { yield ErrorLine { text: err.lossy() } }
+        yield Ended { well: ending.code == Some(0), code: ending.code, signal: ending.signal, how: how_of(ending), lost: ending.lost, errors: whole_text(errors) }
+        return
+      }
+    }
+  }
+}
+
+/// Puts a text into the input of a program. False when it is over, or takes none any more.
+export fn write(
+  name: String,
+  text: String = "",
+  /// Closes the input after it.
+  last: Bool = false,
+): { taken: Bool } execution { unobservable } {
+  const p = Programs.get(name) ?> { Some(p) => p, None => { return { taken: false } } }
+  return put_in(p, text, last) ?> {
+    Ok(_) => { taken: true }
+    Err(e) => {
+      log.debug("a program did not take its input", { error: e.message })
+      { taken: false }
+    }
+  }
+}
+/// Ends a program and all that it started, and waits until they are gone: its stream still says how it ended. A stop that comes before its program ends that as soon as it is there.
+export fn stop_program as "stop"(name: String): { stopped: Bool } execution { unobservable } {
+  Programs.get(name) ?> { Some(p) => { return { stopped: end_program(p) } }, None => {} }
+  Stopped.set(name, true)
+  forget_later(name) with { wait: false }
+  return { stopped: false }
+}
+fn forget_later(name: String) {
+  sleep(STOP_COUNTS)
+  Stopped.delete(name)
+}
+
+fn put_in(p: Running, text: String, last: Bool) {
+  call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data: text.bytes().base64(), end: last }) with { timeout: WRITE_WITHIN }
+}
+fn end_program(p: Running): Bool = call("shell::program::stop", { program_id: p.program_id, access_key: p.access_key }) ?> {
+  Ok(v) => v.bool_at("stopped").or(false)
+  Err(e) => {
+    log.debug("a program could not be stopped", { error: e.message })
+    false
+  }
+}
+fn is_known(p: Running): Bool = call("shell::program::status", { program_id: p.program_id, access_key: p.access_key }) with { timeout: 5000 } ?> { Ok(v) => v.bool_at("running").or(true), Err(_) => false }
+fn close_program(name: String) {
+  const _gone = withdraw(output_id(name))
+  Programs.get(name) ?> { Some(p) => { end_program(p) }, None => {} }
+  Programs.delete(name)
+  parts_of(name).clear()
+}
+fn stop() { Programs.list().at_once(p => end_program(p)) }
+fn not_there(code: String, message: String): String = if code.lower() == "function_not_found" { "the shell worker, which runs it, is not there" } else { message }
+
+/// Takes away every variable that is not named, and then becomes the program. The values are never among the arguments, which everybody on
+/// the machine can read.
+const ONLY_THESE = "set -f; keep=\" $1 \"; shift; for n in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do case \"$keep\" in *\" $n \"*) ;; *) unset \"$n\" ;; esac; done; exec \"$@\""
+
+// ── lines
+
+/// `rest`: the start of a line whose end did not come yet.
+type Cut = { lines: Bytes[], rest: Bytes }
+fn cut(rest: Bytes, data: Bytes): Cut {
+  let lines: Bytes[] = []
+  let from = 0
+  let start = rest
+  for end in 0..data.len() {
+    if data.at(end) != 10 { continue }
+    const line = start.concat(data.slice(from, end))
+    lines.push(if line.len() > 0 && line.at(line.len() - 1) == 13 { line.slice(0, line.len() - 1) } else { line })
+    start = "".bytes()
+    from = end + 1
+  }
+  return { lines, rest: start.concat(data.slice(from, data.len())) }
+}
+fn line_in(b: Bytes): Said = b.text() ?> { Some(text) => Line { text }, None => Broken { text: b.lossy() } }
+fn kept(before: Bytes, data: Bytes, most: Int, first: Bool): Bytes {
+  const all = before.concat(data)
+  return if all.len() <= most { all } else if first { all.slice(0, most) } else { all.slice(all.len() - most, all.len()) }
+}
+/// A letter that was cut at either end is left out.
+fn whole_text(b: Bytes): String {
+  let from = 0
+  while from < b.len() && from < 4 && b.at(from) >= 128 && b.at(from) < 192 { from += 1 }
+  for short in 0..4 {
+    const to = b.len() - short
+    if to >= from { b.slice(from, to).text() ?> { Some(t) => { return t.trim() }, None => {} } }
+  }
+  return b.lossy().trim()
+}
+fn how_of(e: Ending): String = e.code ?> {
+  Some(n) => "exit status: ${n}"
+  None => e.signal.or(null) ?> { Int(n) => "signal: ${n}${signal_name(n)}", Text(s) => "signal: ${s}", _ => "unknown" }
+}
+fn signal_name(n: Int): String = n ?> { 1 => " (SIGHUP)", 2 => " (SIGINT)", 6 => " (SIGABRT)", 9 => " (SIGKILL)", 11 => " (SIGSEGV)", 13 => " (SIGPIPE)", 15 => " (SIGTERM)", _ => "" }

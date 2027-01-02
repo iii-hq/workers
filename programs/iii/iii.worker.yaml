@@ -1,0 +1,13 @@
+iii: v1
+name: programs
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [process, stdio, stream]
+description: Programs to talk with, for other workers. open starts one and gives its lines as a stream, write puts something into its input, and stop ends it.
+scripts:
+  build: iiic build .
+  start: ./build/programs
+dependencies:
+  # shell::program runs them.
+  ide: "latest"

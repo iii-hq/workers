@@ -189,7 +189,7 @@ fn page_text(c: Canvas, id: String): String throws Refusal {
   const b = board_at(c, id)?
   if is_picture(b) { throw Unsupported { why: "${id} is a picture: canvas::look shows it, and it has no text" } }
   const sha = b.seen ?> { Some(s) => s.sha, None => throw NotFound { why: "${id} isn't drawn yet: canvas::board::write draws it" } }
-  return lossy(object(c.home, sha)?.or("".bytes()))
+  return object(c.home, sha)?.or("".bytes()).lossy()
 }
 type Edited = { board: Board, changed: Int }
 /// Changes pieces of a page, all of them or none. When somebody saves the page in this very moment, the same is changed in what they

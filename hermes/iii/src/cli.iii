@@ -12,7 +12,7 @@ fn finished(run: String, args: String[], cwd: String, more_env: Map<String, Stri
     Some(n) => "${n}"
     None => end.signal.or(null) ?> { Int(n) => "-${n}", Text(s) => s, _ => ending_text(end) }
   }
-  return { well: went_well(end), code, out: r.lines.concat([r.rest]).map(l => lossy(l)).join("\n").trim(), errors: error_text(r) }
+  return { well: went_well(end), code, out: r.lines.concat([r.rest]).map(l => l.lossy()).join("\n").trim(), errors: error_text(r) }
 }
 /// What it wrote, or why it failed. `what`: the command, for a person.
 fn said_by(what: String, run: String, args: String[], cwd: String, more_env: Map<String, String>, input: String): String throws HermesTrouble {
@@ -26,21 +26,6 @@ fn answer_to(what: String, args: String[], input: String): String throws HermesT
   const run = reserve(place).or("")
   using r = run then release(place, r)
   return said_by(what, run, args, "", map(), input)?
-}
-/// Text, with a mark in place of each byte that belongs to none.
-fn lossy(b: Bytes): String {
-  b.text() ?> { Some(t) => { return t }, None => {} }
-  let out: String[] = []
-  let i = 0
-  while i < b.len() {
-    let step = 0
-    for n in [64, 16, 4, 3, 2, 1] {
-      if step == 0 && i + n <= b.len() { b.slice(i, i + n).text() ?> { Some(t) => { out.push(t); step = n }, None => {} } }
-    }
-    if step == 0 { out.push("\u{FFFD}"); step = 1 }
-    i += step
-  }
-  return out.join("")
 }
 
 fn turn_args(prompt: String, session: String, tools: String): String[] =
@@ -79,5 +64,5 @@ test "what a turn cost" {
   const s = spent_in("[{\"input_tokens\":3,\"output_tokens\":null,\"estimated_cost_usd\":0.5,\"actual_cost_usd\":0.0,\"cost_source\":\"table\"}]")
   expect s.map(s => s.total_cost_usd) == Some(0.5) && s.then(s => s.usage.get("input_tokens")) == Some(3) && s.then(s => s.usage.get("output_tokens")) == Some(0)
   expect spent_in("") == None && spent_in("[]") == None
-  expect lossy("61ff62".from_hex().or("".bytes())) == "a\u{FFFD}b"
+  expect "61ff62".from_hex().or("".bytes()).lossy() == "a\u{FFFD}b"
 }

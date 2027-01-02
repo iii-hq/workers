@@ -177,7 +177,7 @@ fn take_in(mut t: EventText, piece: Bytes, in_events: Bool = true): String[] {
   const all = t.bytes.concat(piece)
   const whole = whole_characters(all)
   t.bytes = all.slice(whole, all.len())
-  const more = lossy(all.slice(0, whole))
+  const more = all.slice(0, whole).lossy()
   t.text = "${t.text}${more}"
   if t.text.contains("\r\n") { t.text = t.text.replace("\r\n", "\n") }
   if !in_events || !t.text.contains("\n\n") { return [] }
@@ -185,7 +185,7 @@ fn take_in(mut t: EventText, piece: Bytes, in_events: Bool = true): String[] {
   t.text = blocks.pop().or("")
   return blocks
 }
-fn all_of(t: EventText): String = "${t.text}${lossy(t.bytes)}"
+fn all_of(t: EventText): String = "${t.text}${t.bytes.lossy()}"
 /// None for a block without data, such as a comment that only keeps the line open.
 fn event_in(block: String): Piece? {
   const fields = block.lines().filter(l => !l.starts_with(":"))

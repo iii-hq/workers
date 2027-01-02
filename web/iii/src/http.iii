@@ -73,7 +73,7 @@ fn request_text(r: Request): String throws HttpError {
 /// How the answer starts, once it does.
 fn begun(c: Connection, no_body: Bool, until: Int): Answer throws NetError | HttpError {
   while true {
-    const raw = lossy(c.read_until("\r\n\r\n".bytes(), most: 262144, within: max(until - uptime(), 0)))
+    const raw = c.read_until("\r\n\r\n".bytes(), most: 262144, within: max(until - uptime(), 0)).lossy()
     const lines = raw.split("\r\n")
     const m = lines[0].find_match(r"^HTTP/1\.[01] (?<status>\d{3})(?: .*)?$") ?> { Some(m) => m, None => throw NotHttp { why: lines[0].take(100) } }
     const code = m.status.int().or(0)
@@ -121,20 +121,4 @@ fn joined(all: Bytes[]): Bytes {
   let now_ = all
   while now_.len() > 1 { now_ = now_.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
   return now_.first().or("".bytes())
-}
-/// Text, with a mark in place of each byte that belongs to none.
-fn lossy(b: Bytes): String {
-  b.text() ?> { Some(t) => { return t }, None => {} }
-  let out: String[] = []
-  let i = 0
-  while i < b.len() {
-    // A character has four bytes at most. Most of what is around the bad byte is good, and goes in larger steps.
-    let step = 0
-    for n in [64, 16, 4, 3, 2, 1] {
-      if step == 0 && i + n <= b.len() { b.slice(i, i + n).text() ?> { Some(t) => { out.push(t); step = n }, None => {} } }
-    }
-    if step == 0 { out.push("\u{FFFD}"); step = 1 }
-    i += step
-  }
-  return out.join("")
 }

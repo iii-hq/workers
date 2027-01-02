@@ -33,13 +33,13 @@ fn watched(binary: String, args: String[], within: Int): Watched throws Failed {
 fn run_bytes(c: Config, args: String[]): Bytes throws Failed {
   const e = ended(c.tailscale_binary, args, int(c.command_timeout_ms))
   if e.code == 0 { return e.out }
-  const said = [lossy(e.err).trim(), lossy(e.out).trim(), "Tailscale CLI exited with exit status: ${e.code}"]
+  const said = [e.err.lossy().trim(), e.out.lossy().trim(), "Tailscale CLI exited with exit status: ${e.code}"]
   throw Failed { why: said.find(s => s != "").or("") }
 }
 fn run(c: Config, args: String[]) throws Failed { const _ = run_bytes(c, args) }
-fn run_text(c: Config, args: String[]): String throws Failed = lossy(run_bytes(c, args)).trim()
+fn run_text(c: Config, args: String[]): String throws Failed = run_bytes(c, args).lossy().trim()
 fn run_json(c: Config, args: String[]): Json throws Failed {
-  const out = lossy(run_bytes(c, args)).trim()
+  const out = run_bytes(c, args).lossy().trim()
   if out == "" { return {} }
   return out.json() ?> { Some(j) => j, None => throw Failed { why: "Tailscale returned invalid JSON: ${out.take(100)}" } }
 }

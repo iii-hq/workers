@@ -54,7 +54,7 @@ resource FactsInMind = memory<Facts>() aside
 fn facts_by(home: String, sha: String): Facts throws Refusal {
   const known = FactsInMind.get(sha)
   if known != None { return known.or(facts_of_page("")) }
-  const f = facts_of_page(lossy(object(home, sha)?.or("".bytes())))
+  const f = facts_of_page(object(home, sha)?.or("".bytes()).lossy())
   if FactsInMind.len() >= 2000 { for k in FactsInMind.keys() { FactsInMind.delete(k) } }
   FactsInMind.set(sha, f)
   return f
@@ -68,7 +68,7 @@ fn gate(id: String): Turn throws Refusal {
 }
 fn read_canvas(id: String): Canvas throws Refusal {
   const b = bytes_of(id, "canvas.json", MOST_JSON)? ?> { Some(b) => b, None => throw no_canvas(id) }
-  const raw = json_of(lossy(b))
+  const raw = json_of(b.lossy())
   const filled = raw.map(j => filled_canvas(j)).or(null)
   const file = filled.read<CanvasFile>() ?> {
     Some(f) => f
@@ -199,7 +199,7 @@ fn sweep_folders(): Unit {
 }
 
 /// `agreed.md`: what the person and the agents settled.
-fn agreed_of(c: Canvas): String throws Refusal = lossy(bytes_of(c.home, "agreed.md", MOST_AGREED * 4)?.or("".bytes()))
+fn agreed_of(c: Canvas): String throws Refusal = bytes_of(c.home, "agreed.md", MOST_AGREED * 4)?.or("".bytes()).lossy()
 /// `was` is what `text` was made of.
 fn agree(mut c: Canvas, was: String, text: String): Unit throws Refusal {
   if text.len() > MOST_AGREED { throw TooBig { why: "what was agreed is over ${MOST_AGREED} bytes" } }

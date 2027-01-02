@@ -57,7 +57,7 @@ fn pg_ask(l: PgLink, sql: String, params: Json[], until: Int): Json[][] throws D
 fn pg_value(t: PgType, b: Bytes): Json = known_value(t, b).or(text_or_hex(b))
 fn known_value(t: PgType, b: Bytes): Json? = t.shape ?> {
   ArrayOf { of } => array_value(of[0], b)
-  EnumOf => Some(lossy(b))
+  EnumOf => Some(b.lossy())
   DomainOver { of } => Some(pg_value(of[0], b))
   CompositeOf { fields } => composite_value(fields, b)
   RangeOf { of } => range_value(of[0], b)
@@ -90,7 +90,7 @@ fn simple_value(name: String, b: Bytes): Json? {
     "float8" => Some(real(take_int(mut r, 8), true))
     "numeric" => numeric_text(b).map(s => as_json(s))
     "money" => { const n = take_int(mut r, 8); Some("${if n < 0 { "-" } else { "" }}${n.abs() / 100}.${"${n.abs() % 100}".pad_start(2, "0")}") }
-    "text" | "varchar" | "bpchar" | "name" | "unknown" | "xml" | "cstring" => Some(lossy(b))
+    "text" | "varchar" | "bpchar" | "name" | "unknown" | "xml" | "cstring" => Some(b.lossy())
     "char" => Some(b.at(0).char())
     "json" => Some(json_or_text(b))
     "jsonb" => if b.len() < 1 { None } else { Some(json_or_text(b.slice(1, b.len()))) }
@@ -113,7 +113,7 @@ fn simple_value(name: String, b: Bytes): Json? {
 fn as_json(s: String): Json = s
 fn hex2(n: Int): String = n.text(16).pad_start(2, "0")
 fn json_or_text(b: Bytes): Json {
-  const s = lossy(b)
+  const s = b.lossy()
   return s.json().or(s)
 }
 /// `HH:MM:SS[.ffffff]` from microseconds; 24:00 and more are as they are.
@@ -375,9 +375,9 @@ test "values of PostgreSQL from their binary form" {
 }
 test "parameters for PostgreSQL" {
   const texts = PgType { oid: 1009, name: "_text", shape: ArrayOf { of: [simple_type("text")] } }
-  expect lossy(pg_param(texts, ["a\"b", null, "c\\d"]).data.or("".bytes())) == "{\"a\\\"b\",NULL,\"c\\\\d\"}"
-  expect lossy(pg_param(simple_type("bytea"), "/wA").data.or("".bytes())) == "\\xff00"
-  expect lossy(pg_param(simple_type("jsonb"), { a: 1 }).data.or("".bytes())) == "{\"a\":1}"
+  expect pg_param(texts, ["a\"b", null, "c\\d"]).data.or("".bytes()).lossy() == "{\"a\\\"b\",NULL,\"c\\\\d\"}"
+  expect pg_param(simple_type("bytea"), "/wA").data.or("".bytes()).lossy() == "\\xff00"
+  expect pg_param(simple_type("jsonb"), { a: 1 }).data.or("".bytes()).lossy() == "{\"a\":1}"
   expect pg_param(simple_type("money"), 5).binary
   expect needs_array_nulls(texts, ["a", null])
 }

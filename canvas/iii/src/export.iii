@@ -96,7 +96,7 @@ fn as_files(c: Canvas, b: Board): Item[] throws Refusal {
   const bytes = kept_bytes(c, v.source.sha())?
   if is_picture(b) { return [Item { name: "boards/${b.file.or(b.id)}", bytes }] }
   let job = new_job(OneDown)
-  let items = [Item { name: "boards/${b.id}.html", bytes: walk_page(mut job, lossy(bytes)).html.bytes() }]
+  let items = [Item { name: "boards/${b.id}.html", bytes: walk_page(mut job, bytes.lossy()).html.bytes() }]
   // Google still serves its own.
   for a in v.assets.or(map()).entries().filter(a => !a.key.starts_with("${FONTS}/")) { items.push(Item { name: a.key, bytes: kept_bytes(c, a.value)? }) }
   return items

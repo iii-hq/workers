@@ -41,7 +41,7 @@ fn ask_socket(c: Connection, u: Url, headers: Header[], most: Int, within: Int):
   let said: Bytes[] = []
   let came = 0
   while came < 65536 { next_piece(mut a, max(until - uptime(), 0)) ?> { Ok(Some(b)) => { came += b.len(); said.push(b) }, _ => break } }
-  return No { status: a.head.status, body: lossy(joined(said)) }
+  return No { status: a.head.status, body: joined(said).lossy() }
 }
 
 // ── what comes

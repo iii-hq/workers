@@ -277,27 +277,9 @@ fn sweep(mut s: Second) {
 }
 
 fn terminal_text(t: Terminal): String {
-  const text = shown(lossy(t.output))
+  const text = shown(t.output.lossy())
   const last = t.code ?> { Some(c) => if c != 0 { "exit code ${c}" } else { "" }, None => t.signal.map(s => "killed by ${s}").or("") }
   return if last == "" { text } else if text == "" || text.ends_with("\n") { "${text}${last}" } else { "${text}\n${last}" }
-}
-/// The text of bytes, with a mark for what is none.
-fn lossy(b: Bytes): String {
-  b.text() ?> { Some(t) => { return t }, None => {} }
-  let out = ""
-  let from = 0
-  // A piece is good as far as it is a text, and a byte that stops it is a mark.
-  while from < b.len() {
-    let size = min(b.len() - from, 4096)
-    while size > 0 && b.slice(from, from + size).text() == None { size = size / 2 }
-    if size == 0 {
-      const wide = [2, 3, 4].find(n => from + n <= b.len() && b.slice(from, from + n).text() != None)
-      size = wide.or(1)
-      out = out + b.slice(from, from + size).text().or("\u{fffd}")
-    } else { out = out + b.slice(from, from + size).text().or("") }
-    from += size
-  }
-  return out
 }
 /// What a terminal shows of a text: no escape sequences, and of a line that was written over only its last text.
 fn shown(text: String): String {

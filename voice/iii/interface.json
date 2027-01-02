@@ -17,7 +17,7 @@
     "src/settings.iii": "sha256:cfc05f2f6ca7735ba01262845f3ea0b8865091c24f766919fd5035efd60b3649",
     "src/sound.iii": "sha256:47e328709f9a28bb3f3bfa8f0da2b610159e2f023fb78e6a2ce0ca64466d5199",
     "src/steps.iii": "sha256:f62bad29fc4081969506c98e56b5dc69979af70731747edc797a6057b165249a",
-    "src/web.iii": "sha256:46e86762e0b640b971cf65aa7d64e36c52d9d2eb6a528498d435115ec873f14f",
+    "src/web.iii": "sha256:81effb594e2626fa4cfe6b8bfabdd5b383f637cbc31748883cbc2068be6e6e55",
     "dist/page.js": "sha256:f2817e84ac7e73f30dbfd8abcac97bb7766c6ddf97c5572590a854af8ac1945e",
     "dist/styles.css": "sha256:b3df598db48b3b6db76bdd758fb8c9ba2ec88b7f30c795cd8e0183a7e0fe4029",
     "models.json": "sha256:9d18473c9895dd2ccf301191d8f674f91d7952c8ad1d8b2773bb756d60b3b9d7",

@@ -24,7 +24,7 @@ fn round_of(mut c: Canvas, n: Int): Round throws Refusal {
   const known = c.rounds.get(n)
   if known != None { return known.or(new_round(Unannounced, Drawing, 0)) }
   const b = bytes_of(c.home, round_place(n), MOST_JSON)? ?> { Some(b) => b, None => throw NotFound { why: "there is no round ${n}. canvas::rounds::list has them all" } }
-  const raw = json_of(lossy(b))
+  const raw = json_of(b.lossy())
   const filled = raw.map(j => filled_round(j)).or(null)
   const r = filled.read<Round>() ?> { Some(r) => Round { ..r, n }, None => throw Broken { why: "${Data.at(c.home).path}/${round_place(n)} can't be read: ${filled.misread<Round>().filter(w => raw != None).or("it is no JSON")}. Correct it there, or take it away" } }
   c.rounds.set(n, r)

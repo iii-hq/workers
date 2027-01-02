@@ -97,9 +97,9 @@ fn logged_table(b: Bytes): LoggedTable {
   let r = reader(b)
   const id = take_little(mut r, 6)
   take_bytes(mut r, 2)
-  const schema = lossy(take_bytes(mut r, take_int(mut r, 1)))
+  const schema = take_bytes(mut r, take_int(mut r, 1)).lossy()
   take_bytes(mut r, 1)
-  const name = lossy(take_bytes(mut r, take_int(mut r, 1)))
+  const name = take_bytes(mut r, take_int(mut r, 1)).lossy()
   take_bytes(mut r, 1)
   const kinds = take_bytes(mut r, take_length(mut r).or(0)).list().map(k => int(k))
   let m = reader(take_sized(mut r).or("".bytes()))
@@ -128,7 +128,7 @@ fn with_note(columns: LoggedColumn[], what: Int, b: Bytes): LoggedColumn[] {
         if [1, 2, 3, 4, 5, 8, 9, 246].contains(columns[i].kind) { out[i] = { ..out[i], unsigned: has_bit_from_top(b, n) }; n += 1 }
       }
     }
-    4 => { for i in 0..columns.len() { out[i] = { ..out[i], name: lossy(take_sized(mut r).or("".bytes())) } } }
+    4 => { for i in 0..columns.len() { out[i] = { ..out[i], name: take_sized(mut r).or("".bytes()).lossy() } } }
     8 | 9 => {
       while !r.over && r.at < b.len() {
         const i = take_length(mut r).or(0)

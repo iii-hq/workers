@@ -98,7 +98,7 @@ fn in_charset(b: Bytes, name: String): String = name.lower().replace("_", "-") ?
   "windows-1252" | "cp1252" | "iso-8859-1" | "latin1" | "latin-1" | "l1" => b.list().map(x => western(int(x))).join("")
   "iso-8859-15" | "latin-9" => b.list().map(x => western_15(int(x))).join("")
   // Others are not in the library of the language.
-  _ => lossy(b)
+  _ => b.lossy()
 }
 fn western(x: Int): String = if x >= 128 && x < 160 { OF_WINDOWS[x - 128] } else { x.char() }
 fn western_15(x: Int): String = x ?> { 164 => "€", 166 => "Š", 168 => "š", 180 => "Ž", 184 => "ž", 188 => "Œ", 189 => "œ", 190 => "Ÿ", _ => x.char() }
@@ -165,7 +165,7 @@ fn read_part(r: Raw, text: String, mut a: Around, mut out: Read, depth: Int) thr
   // A text that is only in the view of the other kind is a file, too.
   if !is_text || !(to_html && is_html) && !(to_text && !is_html) { out.files.push(at) }
   const set = kind.then(k => k.with_.get("charset"))
-  out.parts.push({ headers, body: if is_text { Words { text: set.map(s => in_charset(data, s)).or(lossy(data)), is_html } } else { Other { size: data.len() } } })
+  out.parts.push({ headers, body: if is_text { Words { text: set.map(s => in_charset(data, s)).or(data.lossy()), is_html } } else { Other { size: data.len() } } })
 }
 fn read_pieces(r: Raw, pieces: String[], name: String, a: Around, mut out: Read, depth: Int) {
   const html_before = out.html.len()

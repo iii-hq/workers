@@ -177,23 +177,7 @@ fn rest_of(mut a: Answer, until: Int, most: Int?): { text: String, whole: Bool }
     }
   }
   give_back(a)
-  return { text: lossy(joined(all)), whole: left >= 0 }
-}
-/// Text, with a mark in place of each byte that belongs to none.
-fn lossy(b: Bytes): String {
-  b.text() ?> { Some(t) => { return t }, None => {} }
-  let out: String[] = []
-  let i = 0
-  while i < b.len() {
-    // A character has four bytes at most. Most of what is around the bad byte is good, and goes in larger steps.
-    let step = 0
-    for n in [64, 16, 4, 3, 2, 1] {
-      if step == 0 && i + n <= b.len() { b.slice(i, i + n).text() ?> { Some(t) => { out.push(t); step = n }, None => {} } }
-    }
-    if step == 0 { out.push("\u{FFFD}"); step = 1 }
-    i += step
-  }
-  return out.join("")
+  return { text: joined(all).lossy(), whole: left >= 0 }
 }
 type Header = { name: String, value: String }
 fn is_header(h: Header): Bool = h.name.matches(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$") && !h.value.matches(r"[\x00-\x08\x0a-\x1f\x7f]")

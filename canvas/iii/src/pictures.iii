@@ -152,7 +152,7 @@ fn page_to_draw(s: Screen): PageToDraw throws Refusal {
   using t = gate(s.canvas_id)? then t.give()
   const c = look_canvas(s.canvas_id)?
   const html = whole_page(c.home, s.version)?.html
-  return PageToDraw { html, lines: lossy(kept_bytes(c, s.version.source.sha())?).count("\n") == html.count("\n") }
+  return PageToDraw { html, lines: kept_bytes(c, s.version.source.sha())?.lossy().count("\n") == html.count("\n") }
 }
 /// Whether it could be written. Somebody waits for it, and it is here.
 fn keep_shot(s: Screen, place: String, b: Bytes, m: Measured?): Bool throws Refusal {

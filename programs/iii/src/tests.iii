@@ -1,0 +1,36 @@
+// Here the test is the shell worker: it says what the program writes.
+
+fn says(name: String, pieces: Json[]) {
+  for p in pieces.indexed() {
+    const v = p.value
+    take_output(name, p.index, v.text_at("stream"), v.text_at("text").map(t => t.bytes().base64()), v.int_at("code"), v.get("signal"))
+  }
+}
+fn all_of(s: Stream<Said>): Said[] {
+  let out: Said[] = []
+  for x in s { out.push(x) }
+  return out
+}
+test "lines come whole and in their order, and then the end" {
+  with shell::program::open = () => { program_id: "p", access_key: "k", pid: 7 }
+  with shell::program::stop = () => { stopped: false }
+  says("a", [{ stream: "stdout", text: "one\r\ntw" }, { stream: "stderr", text: " oh" }, { stream: "stdout", text: "o\nlast" }, { stream: "stderr", text: " no " }, { code: 3 }])
+  const heard = all_of(open({ name: "a", program: "x" })?)
+  expect heard == [Opened { pid: 7 }, Line { text: "one" }, Line { text: "two" }, Line { text: "last" }, Ended { well: false, code: 3, signal: None, how: "exit status: 3", lost: false, errors: "oh no" }]
+}
+test "a program that did not start" {
+  with shell::program::open = () => throw NotStarted { why: "no" }
+  expect open({ name: "b", program: "x" }) throws NotStarted
+}
+test "a letter in two pieces, and what is none" {
+  const b = "é\n".bytes()
+  const a = cut("".bytes(), b.slice(0, 1))
+  expect a.lines.is_empty() && cut(a.rest, b.slice(1, 3)).lines.map(l => line_in(l)) == [Line { text: "é" }]
+  expect line_in("61ff".from_hex()?) == Broken { text: "a\u{FFFD}" }
+  expect whole_text("xé".bytes().slice(0, 2)) == "x" && whole_text("éx".bytes().slice(1, 3)) == "x"
+  expect how_of({ signal: Some(9), lost: false }) == "signal: 9 (SIGKILL)" && how_of({ lost: true }) == "unknown"
+}
+test "errors are kept to a limit" {
+  const b = "abcdef".bytes()
+  expect kept(b, "gh".bytes(), 4, true).text() == Some("abcd") && kept(b, "gh".bytes(), 4, false).text() == Some("efgh")
+}

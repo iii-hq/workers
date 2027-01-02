@@ -232,10 +232,10 @@ fn shaped(p: Asked, got: Got, chain: String[], at: String): FetchResponse {
   return p.format ?> { Some(f) => page_answer(p, f, got, answer, at), None => raw_answer(p, got, answer) }
 }
 fn raw_answer(p: Asked, got: Got, answer: FetchResponse): FetchResponse = p.response_format ?> {
-  Text => { ..answer, body: lossy(got.body), response_format: "text" }
+  Text => { ..answer, body: got.body.lossy(), response_format: "text" }
   Base64 => { ..answer, body: got.body.base64(), response_format: "base64" }
   Json => {
-    const body = lossy(got.body)
+    const body = got.body.lossy()
     const said = if got.cut { None } else { body.json() }
     { ..answer, body, response_format: "json", json: said, parse_error: if got.cut || said != None { None } else { Some("the body is not JSON") } }
   }
@@ -256,7 +256,7 @@ fn page_answer(p: Asked, format: PageFormat, got: Got, answer: FetchResponse, at
 /// More than this many elements in each other are not converted.
 const MOST_DEPTH = 200
 fn page_read(p: Asked, format: PageFormat, got: Got, answer: FetchResponse, at: String): FetchResponse {
-  const raw = lossy(got.body)
+  const raw = got.body.lossy()
   const plain = { ..answer, body: raw, response_format: "text" }
   const enriched = is_enriched(p)
   if !is_html(answer.content_type.or("")) || format == Html && !enriched { return plain }

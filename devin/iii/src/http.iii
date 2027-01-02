@@ -165,29 +165,13 @@ fn rest_of(mut a: Answer, until: Int): String throws NetError | HttpError {
   let all: Bytes[] = []
   while true { next_piece(mut a, max(until - uptime(), 0))? ?> { Some(b) => { all.push(b) }, None => break } }
   give_back(a)
-  return lossy(joined(all))
+  return joined(all).lossy()
 }
 fn joined(all: Bytes[]): Bytes {
   // Two by two, so that many pieces do not cost their square.
   let now_ = all
   while now_.len() > 1 { now_ = now_.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
   return now_.first().or("".bytes())
-}
-/// Text, with a mark in place of each byte that belongs to none.
-fn lossy(b: Bytes): String {
-  b.text() ?> { Some(t) => { return t }, None => {} }
-  let out: String[] = []
-  let i = 0
-  while i < b.len() {
-    // A character has four bytes at most. Most of what is around the bad byte is good, and goes in larger steps.
-    let step = 0
-    for n in [64, 16, 4, 3, 2, 1] {
-      if step == 0 && i + n <= b.len() { b.slice(i, i + n).text() ?> { Some(t) => { out.push(t); step = n }, None => {} } }
-    }
-    if step == 0 { out.push("\u{FFFD}"); step = 1 }
-    i += step
-  }
-  return out.join("")
 }
 
 /// A short question and its whole answer.

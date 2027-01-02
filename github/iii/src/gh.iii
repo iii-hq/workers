@@ -64,29 +64,13 @@ fn gh(args: String[], input: String? = None, signed: Signed? = None, timeout_ms:
   const within = min(int(timeout_ms.or(c.default_timeout_ms)), int(c.max_timeout_ms))
   const e = program(gh_bin(), args, env, input, within, max(int(c.max_output_bytes), least))
   return {
-    stdout: lossy(e.out), stderr: lossy(e.err), exit_code: Some(e.code), duration_ms: uptime() - started,
+    stdout: e.out.lossy(), stderr: e.err.lossy(), exit_code: Some(e.code), duration_ms: uptime() - started,
     timed_out: e.late, stdout_truncated: e.out_cut, stderr_truncated: e.err_cut,
   }
 }
 fn gh_bin(): String = if config.gh_executable == "" { "gh" } else { settings().gh_executable }
 fn exit_of(o: GhOutcome): Int? = o.exit_code.then(c => c)
 fn timeout_of(o: GhOutcome): GhError = TimedOut { message: "gh timed out after ${o.duration_ms} ms" }
-/// Text, with a mark in place of each byte that belongs to none.
-fn lossy(b: Bytes): String {
-  b.text() ?> { Some(t) => { return t }, None => {} }
-  let out: String[] = []
-  let i = 0
-  while i < b.len() {
-    // A character has four bytes at most. Most of what is around the bad byte is good, and goes in larger steps.
-    let step = 0
-    for n in [64, 16, 4, 3, 2, 1] {
-      if step == 0 && i + n <= b.len() { b.slice(i, i + n).text() ?> { Some(t) => { out.push(t); step = n }, None => {} } }
-    }
-    if step == 0 { out.push("\u{FFFD}"); step = 1 }
-    i += step
-  }
-  return out.join("")
-}
 
 // ── arguments
 

@@ -64,22 +64,10 @@ fn zero_from(b: Bytes, from: Int): Int {
 }
 fn take_text(mut r: Reader): String {
   const end = zero_from(r.b, r.at)
-  const out = lossy(r.b.slice(r.at, end))
+  const out = r.b.slice(r.at, end).lossy()
   if end >= r.b.len() { r.over = true }
   r.at = min(end + 1, r.b.len())
   return out
-}
-/// As a text, with U+FFFD for what is none.
-fn lossy(b: Bytes): String = b.text() ?> { Some(s) => s, None => mended(b) }
-fn mended(b: Bytes): String {
-  let out: String[] = []
-  let i = 0
-  while i < b.len() {
-    const c = b.at(i)
-    const size = if c < 128 { 1 } else if c >= 194 && c < 224 { 2 } else if c >= 224 && c < 240 { 3 } else if c >= 240 && c < 245 { 4 } else { 1 }
-    b.slice(i, min(i + size, b.len())).text() ?> { Some(s) => { out.push(s); i += size }, None => { out.push("\u{fffd}"); i += 1 } }
-  }
-  return out.join("")
 }
 /// An IEEE 754 number of 4 or 8 bytes, the first one of `n` highest.
 fn real(n: Int, wide: Bool): Json {

@@ -218,7 +218,7 @@ fn tool_call(mut m: Mapper, u: Json): Write[] {
   const meta = u.get("_meta").or(null)
   const data = words(meta.get("terminal_output").or(null), "data")
   if !c.done && c.terminal == None && (data != None || meta.get("terminal_info") != None) { c.terminal = Some("") }
-  if data != None && c.terminal != None { c.terminal = Some(lossy(last_output("${c.terminal.or("")}${data.or("")}".bytes()))) }
+  if data != None && c.terminal != None { c.terminal = Some(last_output("${c.terminal.or("")}${data.or("")}".bytes()).lossy()) }
   if meta.get("terminal_exit") != None { c.exited = true }
   const lines = given.map(v => content_lines(v))
   if c.done && c.fallback {

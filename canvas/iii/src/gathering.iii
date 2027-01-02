@@ -45,7 +45,7 @@ fn font_bytes(address: String): AssetBytes throws Refusal {
   const style = font_style(address)
   if style != None {
     const b = fetch_font(style.or(""), MOST_STYLE)?
-    if faces(lossy(b)).is_empty() { throw Unsupported { why: "this isn't a font of Google's" } }
+    if faces(b.lossy()).is_empty() { throw Unsupported { why: "this isn't a font of Google's" } }
     return AssetBytes { place: style_place(style.or("")), bytes: b }
   }
   const file = font_file(address) ?> { Some(f) => f, None => throw Unsupported { why: "this isn't a font of Google's" } }
