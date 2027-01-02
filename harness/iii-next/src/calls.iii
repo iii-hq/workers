@@ -2,13 +2,13 @@
 
 /// The one tool through which the model reaches every function it may call.
 const AGENT_CALL = "agent_call"
-fn exposes_one(p: FunctionPolicy?): Bool = p.map(p => p.expose != "native").or(true)
+fn exposes_one(p: FunctionPolicy?): Bool = p.map(p => p.expose != Some("native")).or(true)
 
 fn is_call(b: Json): Bool = b.text_at("type") == Some("function_call")
 /// A model that names the function itself meant `agent_call`, and the conversation shows it like that.
 fn wrapped(b: Json): Json {
   const id = b.text_at("function_id").or("")
-  if !is_call(b) || id == AGENT_CALL || id == TODO { return b }
+  if !is_call(b) || id == AGENT_CALL || id == TODO || id == DESCRIBE { return b }
   return b.and("function_id", AGENT_CALL).and("arguments", { function: id, payload: b.get("arguments").or({}) })
 }
 fn calls_in(content: Json[]): Call[] = content.filter(b => is_call(b)).map(b => call_of(b.text_at("id").or(""), b.text_at("function_id").or(""), b.get("arguments").or({})))
@@ -32,7 +32,7 @@ fn first_of(plan: Json, i: Int): Int = plan.items_at("groups").find(g => g.items
 /// Says which calls can run side by side and which may run twice. The worker `effects` knows; without it every call runs alone and once.
 fn planned(calls: Call[], p: FunctionPolicy?): Call[] {
   const alone = calls.indexed().map(c => { ..c.value, group: c.index })
-  const sound = alone.filter(c => c.broken == None && may_call(p, c.function_id))
+  const sound = alone.filter(c => c.broken == None && may_call(p, c.function_id, c.namespace))
   if sound.is_empty() { return alone }
   const ask: Json = { calls: sound.map(c => { function_id: c.function_id, namespace: c.namespace, input: c.arguments }), allowed_effects: p.then(p => p.allowed_effects) }
   const plan: Json = call("effects::plan", ask) with { timeout: 3000 } ?> { Ok(v) => v, Err(_) => { return alone } }
@@ -43,7 +43,7 @@ fn planned(calls: Call[], p: FunctionPolicy?): Call[] {
     const between = alone.filter(a => a.group > first.group && a.group < c.value.group && !sound.any(s => s.id == a.id))
     out = out.map(o => if o.id == c.value.id { { ..o, again: plan.items_at("calls").get(c.index).map(x => x.bool_at("repeatable") == Some(true)).or(false), group: if between.is_empty() { first.group } else { o.group } } } else { o })
   }
-  return out
+  return out.map(c => if c.function_id == ASK || c.function_id == TODO { { ..c, again: true } } else { c })
 }
 
 fn reply_block(id: String, arguments: Json): Json = { "type": "function_call", id: "c", function_id: id, arguments }

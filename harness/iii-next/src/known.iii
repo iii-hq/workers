@@ -11,7 +11,7 @@ engine::on-functions-changed ~> () => {
 }
 
 /// The contracts of these functions in this order, without those that are gone.
-fn contracts_of(ids: String[]): Json[] {
+fn known_contracts(ids: String[]): Json[] {
   let all: Map<String, Json> = map()
   for id in ids { Known.get(id) ?> { Some(f) => { all.set(id, f) }, None => {} } }
   const before = changes()
@@ -33,7 +33,7 @@ fn look_up(ids: String[]): Json[] {
 fn some_contract(id: String): Json = { function_id: id, description: "d" }
 test "a contract is asked for once" {
   with engine::functions::info = (function_ids: String[]) => { functions: function_ids.map(id => some_contract(id)) }
-  expect contracts_of(["a", "b"]).len() == 2 && Known.get("a") != None
+  expect known_contracts(["a", "b"]).len() == 2 && Known.get("a") != None
   with engine::functions::info = (function_ids: String[]) => { functions: function_ids.map(id => { function_id: id, error: "asked again" }) }
-  expect contracts_of(["b", "c", "a"]) == [some_contract("b"), some_contract("a")]
+  expect known_contracts(["b", "c", "a"]) == [some_contract("b"), some_contract("a")]
 }

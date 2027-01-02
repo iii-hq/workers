@@ -14,8 +14,15 @@ config {
   max_transient_resumes: Int = 3,
   /// A result larger than this is left out, and the model hears what it was. 0 leaves out none.
   max_result_bytes: Int = 262144,
+  /// When conversations compact by themselves. Off when nothing is said.
+  autocompact: AutocompactConfig?,
+  descriptions: DescriptionsConfig?,
   /// Model calls in one turn.
   max_turns: Int = 1000,
+  /// What an agent profile may call when its first send does not say.
+  default_functions: FunctionPolicy? = Some({ allow: ["*"] }),
+  /// The functions whose contracts a conversation in a folder starts with.
+  folder_preload: String[] = ["coder::read-file", "coder::update-file", "coder::create-file", "coder::search", "coder::tree", "coder::list-folder", "shell::exec", "web::fetch"],
   /// Where the projects were kept before the `state` worker had them. They are read from there once.
   projects_file_path: String = "data/harness-projects.json",
   /// The same for the saved folders.

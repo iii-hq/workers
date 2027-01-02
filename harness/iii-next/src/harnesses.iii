@@ -6,7 +6,7 @@ export type HarnessCan = {
   limits: Bool = false, model: Bool = false, permissions: Bool = false, profiles: Bool = false, retry: Bool = false, said: Bool = false, side_chats: Bool = false, steer: Bool = false,
   stop: Bool = false, switch_from: Bool = false, switch_to: Bool = false, ..
 }
-export type Described = {
+export type HarnessCard = {
   id: String, name: String, description: String = "", worker: String = "", state: String = "soon", detail: String?, limits_detail: String?,
   /// The id of a provider whose mark the apps carry, and the harness's own.
   mark: String?, icon_svg: String?,
@@ -14,7 +14,7 @@ export type Described = {
   account_family: String?,
   capabilities: HarnessCan, ..
 }
-const BUILT_IN = Described {
+const BUILT_IN = HarnessCard {
   id: III, name: III, description: "Built in: any model, your functions and agents", worker: "harness", state: "ready", account_family: Some(CLAUDE),
   capabilities: { model: true, effort: true, profiles: true, attachments: true, compact: true, stop: true, accounts: true, retry: true, steer: true, said: true, side_chats: true, instructions: true, limits: true },
 }
@@ -23,15 +23,15 @@ const STATES = ["ready", "sign_in", "install", "soon"]
 const ICON_MOST = 32768
 
 /// What the worker of this harness says of it now. Only the worker with its name counts.
-fn described(id: String): Described? = call("${id}${SAYS}", {}) with { timeout: 3000 } ?> { Ok(d) => tidy(d).filter(d => d.id == id), Err(_) => None }
+fn harness_card(id: String): HarnessCard? = call("${id}${SAYS}", {}) with { timeout: 3000 } ?> { Ok(d) => tidy(d).filter(d => d.id == id), Err(_) => None }
 fn is_id(s: String): Bool = s != "" && s.len() <= 64 && s.chars().all(c => "abcdefghijklmnopqrstuvwxyz0123456789-_".contains(c))
-fn tidy(d: Json): Described? = d.and("capabilities", d.get("capabilities").or({})).read<Described>().filter(d => is_id(d.id)).map(d => {
+fn tidy(d: Json): HarnessCard? = d.and("capabilities", d.get("capabilities").or({})).read<HarnessCard>().filter(d => is_id(d.id)).map(d => {
   ..d, state: if STATES.contains(d.state) { d.state } else { "soon" }, worker: if d.worker == "" { d.id } else { d.worker },
   mark: d.mark.filter(m => is_id(m)), icon_svg: d.icon_svg.filter(i => i.trim().starts_with("<svg") && i.trim().ends_with("</svg>") && i.len() <= ICON_MOST),
   account_family: d.account_family.filter(f => f != CLAUDE && ["codex", "antigravity", d.id].contains(f)) ?> { Some(f) => Some(f), None => if d.capabilities.accounts { Some(CLAUDE) } else { None } },
   limits_detail: d.limits_detail.filter(_ => !d.capabilities.limits),
 })
-fn all_described(): Described[] {
+fn all_described(): HarnessCard[] {
   const ids = ask("engine::functions::list", {}).items_at("functions").map(f => f.text_at("function_id")).compact().filter(id => id.ends_with(SAYS)).unique().sorted()
   const asked = ids.map(id => spawn one_described(id))
   const all = asked.map(a => a.join()).compact().filter(d => d.d.id != III)
@@ -39,12 +39,12 @@ fn all_described(): Described[] {
   const one = all.map(d => d.d.id).unique().map(id => all.find(d => d.d.id == id && d.from == "${id}${SAYS}") ?> { Some(d) => Some(d), None => all.find(d => d.d.id == id) }).compact().map(d => d.d)
   return one.sorted_by(d => "${STATES.index_of(d.state).or(9)}${d.name.lower()}")
 }
-fn one_described(from: String): { d: Described, from: String }? = call(from, {}) with { timeout: 3000 } ?> { Ok(d) => tidy(d).map(d => { d, from }), Err(_) => None }
+fn one_described(from: String): { d: HarnessCard, from: String }? = call(from, {}) with { timeout: 3000 } ?> { Ok(d) => tidy(d).map(d => { d, from }), Err(_) => None }
 
 /// List the harnesses that a conversation can run in.
-export fn harnesses_list as "harnesses::list"(): { default: String, harnesses: Described[] } metadata { internal: true } = { default: III, harnesses: [BUILT_IN].concat(all_described()) }
+export fn harnesses_list as "harnesses::list"(): { default: String, harnesses: HarnessCard[] } metadata { internal: true } = { default: III, harnesses: [BUILT_IN].concat(all_described()) }
 
-fn known_harness(id: String): Described throws Refusal = if id == III { BUILT_IN } else { all_described().find(d => d.id == id) ?> {
+fn known_harness(id: String): HarnessCard throws Refusal = if id == III { BUILT_IN } else { all_described().find(d => d.id == id) ?> {
   Some(d) => d
   None => throw refused("unknown_harness", "no harness \"${id}\" on this engine; harness::harnesses::list names them", { harness: id })
 } }

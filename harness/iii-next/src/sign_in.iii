@@ -1,7 +1,7 @@
 // Signing in to a subscription from any device: open the link, and hand over the code that the page shows. The owner of the account does it
 // and keeps what the provider gives. What is kept here is only what a sign-in was started with, and how it ended. Its link and code never are.
 
-export enum SignInState { Starting "starting", Choosing "choosing", Asked "waiting", Checking "checking", Arrived "done", Broke "failed", Expired "expired", GivenUp "cancelled" }
+export enum SignInState { Starting "starting", Choosing "choosing", Asked "waiting", Checking "checking", Arrived "done", Broke "failed", TimedOut "expired", SignInLeft "cancelled" }
 /// `retry` says what helps: `input` the same again, `new_link` another sign-in of the same account, `none` nothing here.
 export type Problem = { code: String, message: String, retry: String }
 export type SignInResult = { account: String, created: Bool, default: Bool, email: String?, name: String, organization: String?, plan: String?, .. }
@@ -40,7 +40,7 @@ fn tmux_logins(): Json = to_tmux("accounts::list", {}, within: 10000)
 fn login_in(t: Json, login_id: String): Json? = t.items_at("logins").find(l => l.text_at("login_id") == Some(login_id))
 
 /// A sign-in that somebody else began, or that a harness began before this one, is taken up from `tmux`.
-fn begun(login_id: String): Begun throws Refusal {
+fn login_begun(login_id: String): Begun throws Refusal {
   ask("state::get", { scope: SIGN_INS, key: login_id }).read<Begun>() ?> { Some(b) => { return b }, None => {} }
   const l = login_in(tmux_logins()?, login_id) ?> { Some(l) => l, None => throw refused("gone", "This sign-in is over: start it again.") }
   const b = Begun { login_id, account: l.text_at("account").or(""), browser: l.text_at("browser"), expires_at_ms: l.int_at("expires_at_ms").or(0), began_at: now() }
@@ -51,12 +51,12 @@ fn state_from(l: Json): SignInState = l.text_at("state").or("") ?> {
   "checking" => Checking
   "done" => Arrived
   "failed" => Broke
-  "expired" => Expired
+  "expired" => TimedOut
   _ => Asked
 }
 
 /// The sign-in as it is now. When it came to its end, that is written down and told.
-fn settled(b: Begun): Begun throws Refusal {
+fn login_settled(b: Begun): Begun throws Refusal {
   if b.over != None { return b }
   const t = tmux_logins()?
   const held = t.items_at("accounts").find(a => a.text_at("id") == Some(b.account)).then(a => a.bool_at("signed_in")) == Some(true)
@@ -64,13 +64,13 @@ fn settled(b: Begun): Begun throws Refusal {
     Some(l) => state_from(l) ?> {
       Arrived => Some(signed_in(b, l))
       Broke if l.bool_at("unreadable") == Some(true) => Some(Over { state: Arrived, problem: Some({ code: "unreadable", message: "Somebody signed in, and it can't be told on which account.", retry: "none" }), at: now() })
-      Broke | Expired => Some(Over { state: state_from(l), problem: Some(problem_of(l.get("error").or({ code: "expired", message: "The link is too old: get a new one." }))), at: now() })
+      Broke | TimedOut => Some(Over { state: state_from(l), problem: Some(problem_of(l.get("error").or({ code: "expired", message: "The link is too old: get a new one." }))), at: now() })
       _ => None
     }
     None => b.given_up_at ?> {
       Some(_) if held && !b.had => Some(signed_in({ ..b, make_default: false }, {}))
       Some(at) if now() - at < MAY_STILL_SAVE => None
-      _ => Some(Over { state: GivenUp, at: now() })
+      _ => Some(Over { state: SignInLeft, at: now() })
     }
   }
   return if over == None { b } else { ended_as(b, over) }
@@ -111,10 +111,10 @@ fn sign_in_told(b: Begun): SignIn {
 fn watch_sign_in(login_id: String) {
   while true {
     const b = ask("state::get", { scope: SIGN_INS, key: login_id }).read<Begun>() ?> { Some(b) => b, None => { return } }
-    const n = settled(b) ?> { Ok(n) => n, Err(_) => b }
+    const n = login_settled(b) ?> { Ok(n) => n, Err(_) => b }
     n.over ?> {
       Some(o) => {
-        if n.new && o.state != Arrived { take_back(n, if o.state == GivenUp { 4000 } else { TOLD_FOR }) }
+        if n.new && o.state != Arrived { take_back(n, if o.state == SignInLeft { 4000 } else { TOLD_FOR }) }
         sleep(max(o.at + TOLD_FOR - now(), 0))
         ask("state::delete", { scope: SIGN_INS, key: login_id })
         return
@@ -161,7 +161,7 @@ export fn sign_in_start as "accounts::sign_in::start"(
   using one = turn("sign in") then one.give()
   client_ref.then(r => begun_all().find(b => b.client_ref == Some(r))) ?> {
     Some(b) if account.or(b.account) != b.account => throw refused("invalid_input", "This client_ref is another sign-in's: a new sign-in needs its own.")
-    Some(b) => { return sign_in_told(settled(b)?) }
+    Some(b) => { return sign_in_told(login_settled(b)?) }
     None => {}
   }
   const all = tmux_logins()?.items_at("accounts")
@@ -203,7 +203,7 @@ export fn sign_in_status as "accounts::sign_in::status"(harness: String, login_i
   }
   const until = uptime() + wait
   while true {
-    const s = sign_in_told(settled(begun(login_id)?)?)
+    const s = sign_in_told(login_settled(login_begun(login_id)?)?)
     if version.map(v => s.version > v).or(true) || uptime() >= until { return s }
     sleep(500)
   }
@@ -214,16 +214,16 @@ export fn sign_in_input as "accounts::sign_in::input"(harness: String, login_id:
   holder_of(harness)? ?> { Worker(o) => { return read_sign_in(to_owner(o, "sign_in::input", { login_id, secret_value }, within: 90000)?)? }, Tmux => {} }
   // A second one waits for the check of the first.
   using one = turn("code ${login_id}") then one.give()
-  const b = settled(begun(login_id)?)?
+  const b = login_settled(login_begun(login_id)?)?
   b.over ?> {
     Some(o) if o.state == Arrived => { return sign_in_told(b) }
     Some(o) => throw o.problem ?> { Some(p) => refused(p.code, p.message, { retry: p.retry }), None => refused("gone", "This sign-in is over: start it again.", { retry: "new_link" }) }
     None => {}
   }
   to_tmux("accounts::login_code", { login_id, secret_code: secret_value }, within: 90000) ?> {
-    Ok(_) => { return sign_in_told(settled(b)?) }
+    Ok(_) => { return sign_in_told(login_settled(b)?) }
     Err(e) => {
-      settled(b)?
+      login_settled(b)?
       const p = problem_of(refusal_in("failed", e.message))
       throw refused(p.code, p.message, { retry: p.retry })
     }
@@ -232,8 +232,8 @@ export fn sign_in_input as "accounts::sign_in::input"(harness: String, login_id:
 
 /// Give a sign-in up. An account that was made for it goes too.
 export fn sign_in_cancel as "accounts::sign_in::cancel"(harness: String, login_id: String, ..): { state: SignInState } throws Refusal metadata { internal: true } {
-  holder_of(harness)? ?> { Worker(o) => { return to_owner(o, "sign_in::cancel", { login_id })?.read<{ state: SignInState }>().or({ state: GivenUp }) }, Tmux => {} }
-  const b = settled(begun(login_id)?)?
+  holder_of(harness)? ?> { Worker(o) => { return to_owner(o, "sign_in::cancel", { login_id })?.read<{ state: SignInState }>().or({ state: SignInLeft }) }, Tmux => {} }
+  const b = login_settled(login_begun(login_id)?)?
   b.over ?> { Some(o) => { return { state: o.state } }, None => {} }
   const checks = sign_in_told(b).state == Checking
   to_tmux("accounts::login_cancel", { login_id })?
@@ -241,6 +241,6 @@ export fn sign_in_cancel as "accounts::sign_in::cancel"(harness: String, login_i
     keep_begun({ ..b, given_up_at: Some(b.given_up_at.or(now())) })
     return { state: Checking }
   }
-  ended_as(b, Some({ state: GivenUp, at: now() }))
-  return { state: GivenUp }
+  ended_as(b, Some({ state: SignInLeft, at: now() }))
+  return { state: SignInLeft }
 }

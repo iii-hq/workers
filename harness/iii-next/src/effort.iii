@@ -1,0 +1,56 @@
+// How much a model thinks: the effort that a send or a profile names, or that the harness picks.
+
+/// An effort that the harness picks from what the model offers.
+export enum ReasoningPreset { Lowest "lowest" }
+/// What a preset came to. Both are absent when the model offers no choice and the provider decides.
+type Effort = { thinking_level: String?, reasoning_effort: String? }
+
+const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh"]
+const EFFORT_KEYS = ["reasoning_effort", "thinking"]
+fn fields(j: Json?): Map<String, Json> = j ?> { Some(Object(m)) => m, _ => map() }
+fn level(effort: String): String? = Some(effort.trim().lower()).filter(e => EFFORTS.contains(e))
+fn names_effort(o: SendOptions, provider: String?): Bool {
+  const all = fields(o.provider_options)
+  const own = provider ?> { Some(p) => [all.get(p)].compact(), None => all.values() }
+  return o.thinking_level != None || own.any(s => EFFORT_KEYS.any(k => s.get(k) != None))
+}
+/// The provider also hears the effort in its own word.
+fn in_own_word(options: Json?, provider: String?, effort: String): Json? {
+  const all: Json = options.or({})
+  return provider ?> { Some(p) => Some(all.and(p, all.get(p).filter(s => s.is_object()).or({}).and("reasoning_effort", effort))), None => options }
+}
+/// The profile's effort, for a first send that names none.
+fn with_effort(o: SendOptions, a: Agent, provider: String?): SendOptions {
+  const effort = a.reasoning_effort.map(e => e.trim()).filter(e => e != "" && e != "default") ?> { Some(e) => e, None => { return o } }
+  if o.reasoning != None || names_effort(o, provider) { return o }
+  return { ..o, thinking_level: level(effort), provider_options: in_own_word(o.provider_options, provider, effort) }
+}
+
+/// The catalog lists the efforts from low to high. A model that only says that it thinks has the lowest level there is.
+fn lowest(m: Json): Effort = m.items_at("reasoning_efforts").map(e => e.text_at("effort").or("").trim()).find(e => !["", "none", "off"].contains(e)) ?> {
+  Some(e) => { thinking_level: level(e), reasoning_effort: Some(e) }
+  None if m.items_at("reasoning_efforts").is_empty() && m.bool_at("supports_thinking") == Some(true) => { thinking_level: Some("minimal") }
+  None => Effort {}
+}
+/// What a send with `options.reasoning` means for this model. The rest of the provider's options stays as it was sent.
+type Picked = { options: SendOptions, effort: Effort }
+fn picked(o: SendOptions, route: Route): Picked? throws SendError {
+  if o.reasoning == None { return None }
+  if names_effort(o, None) { throw InvalidRequest { why: "options.reasoning names the effort itself; send it without thinking_level or a provider_options reasoning_effort" } }
+  const m = model_row(route.model, route.provider) ?> { Some(m) => m, None => throw InvalidRequest { why: "options.reasoning: no catalog row for model ${route.model}" } }
+  const effort = lowest(m)
+  const provider = if route.provider != None { route.provider } else { m.text_at("provider") }
+  const own = Some(o.provider_options.or({}))
+  return Some({ effort, options: { ..o, thinking_level: effort.thinking_level, provider_options: effort.reasoning_effort ?> { Some(e) => in_own_word(own, provider, e), None => own } } })
+}
+
+test "the lowest effort is never off" {
+  expect lowest({ reasoning_efforts: [{ effort: "none" }, { effort: "Low" }, { effort: "high" }] }) == { thinking_level: Some("low"), reasoning_effort: Some("Low") }
+  expect lowest({ supports_thinking: true }) == { thinking_level: Some("minimal") } && lowest({ supports_thinking: false }) == Effort {}
+}
+test "a preset stands alone, and keeps what else the provider is told" {
+  with router::models::get = (id: String) => { model: { id, provider: "p", reasoning_efforts: [{ effort: "tiny" }] } }
+  const p = picked({ reasoning: Some(Lowest), provider_options: Some({ p: { speed: "fast" } }) }, { model: "m" })??
+  expect p.options.provider_options == Some({ p: { speed: "fast", reasoning_effort: "tiny" } }) && p.effort.thinking_level == None
+  expect picked({ reasoning: Some(Lowest), thinking_level: Some("low") }, { model: "m" }) throws InvalidRequest
+}

@@ -9,7 +9,7 @@ const HANDOFF_HEAD = "This is the earlier part of this conversation, given as da
 
 /// Give the conversation before an entry as text. None when nothing comes before it.
 export fn handoff_render as "handoff::render"(session_id: String, before_entry_id: String, ..): Handoff? metadata { internal: true } {
-  const all = rows_of(session_id)
+  const all = rows_from(session_id, null)
   const rows = all.take(all.find_index(r => r.entry_id == before_entry_id).or(all.len()))
   const items = rows.map(r => item_of(r, rows)).compact()
   if items.is_empty() { return None }

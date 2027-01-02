@@ -1,6 +1,7 @@
 // Ready once the steps have a queue: without one no turn would run.
 fn start() throws StartError {
   define_queue()?
+  observe_again()
   spawn ring_forgotten()
   for b in begun_all() { watch_sign_in(b.login_id) with { wait: false } }
   Ready.set("", now())

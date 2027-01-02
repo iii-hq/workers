@@ -19,6 +19,10 @@ export event on_turn_completed as "on-turn-completed"(
   timestamp: Int,
   result: Json?,
   reason: String?,
+  parent: ParentLink?,
+  parent_session_id: String?,
+  /// How full the context is.
+  context: Snapshot?,
   account: AccountRef?,
 )
 

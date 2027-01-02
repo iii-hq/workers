@@ -1,29 +1,28 @@
 // One reply of the model: what it is asked, and its words as they come.
 
 /// What a step that runs hears from outside: what came of its call, or that the person stopped the turn.
-enum Word { Answered { id: String, came: Came }, Halt }
+enum Word { Answered { id: String, came: Came }, Waits { call: Call, hold: Hold, card: Ask? }, Summarised { id: String, summed: Summed }, Halt }
 fn words_for(turn_id: String): Mailbox<Word> = mailbox("turn ${turn_id}")
 
 type Frame = { "type": String, partial: Json?, delta: String?, message: Json?, error: Json?, .. }
-type Request = { model: String, provider: String?, system_prompt: String, messages: Json[], tools: Json[] }
-/// How a reply ended. `calls` is what the model wants called.
-type Reply = { calls: Call[], text: String, failure: TurnFailure?, halted: Bool = false }
+type Request = { model: String, provider: String?, system_prompt: String, messages: Json[], tools: Json[], notes: Json?, window: Window, lines: Line[], fit: Json }
+/// How a reply ended. `calls` is what the model wants called, and `context` how full it was.
+type Reply = { calls: Call[], text: String, failure: TurnFailure?, halted: Bool = false, message: Json?, context: Snapshot?, no_inline: Bool = false }
 
 /// The words in between are written down at most this often.
 const WRITE_EVERY = 120
 
-fn request_of(t: Talk, rows: Row[]): Request {
-  const p = t.prompt.or({ text: "", context: "", told: "" })
+/// The prompt with what hooks add to it, which every conversation shares.
+fn prompt_of(t: Talk): Prompt? {
+  const added = added_prompt(t)
+  return if added == "" { t.prompt } else { t.prompt.map(p => { ..p, text: "${p.text}${added}".trim() }) }
+}
+fn request_of(t: Talk, window: Window): Request {
   const tools = tools_of(t.options.functions)
-  const system = "${p.text}\n\n${p.context}"
-  const fit: Json = ask("context::assemble", {
-    messages: rows.map(r => seen(r)).compact(),
-    model: { id: t.options.model, provider: t.options.provider },
-    system_prompt: system,
-    tools,
-    options: { lease_key: t.session_id },
-  }, within: config.router_timeout_ms)
-  return { model: t.options.model, provider: t.options.provider, system_prompt: fit.text_at("system_prompt").or(system), messages: fit.items_at("messages"), tools }
+  const lines = lines_of(t.session_id, window)
+  const budget: Json = {}
+  const fit = fitted(t, window, lines, tools, budget.also("compaction_budget", if t.no_inline { None } else { t.setting.then(s => threshold_of(s, 0).cap_tokens) }).also("compaction_instructions", to_keep()))
+  return { model: t.options.model, provider: t.options.provider, system_prompt: fit.text_at("system_prompt").or(""), messages: fit.items_at("messages"), tools, window, lines, fit }
 }
 
 /// Asks the model, writes its reply into the conversation while it comes, and says how it ended.
@@ -67,15 +66,15 @@ fn generate(t: Talk, r: Request): Reply {
   const through = exposes_one(t.options.functions)
   const content = (if through { last.items_at("content").map(b => wrapped(b)) } else { last.items_at("content") }).filter(b => ended != "aborted" && ended != "error" || b.text_at("text").or("").trim() != "" && b.text_at("type") == Some("text"))
   write_reply(t.session_id, entry_id, { content, streaming: false, stop_reason: ended, usage: last.get("usage"), model: last.text_at("model").or(r.model), provider: last.text_at("provider").or(r.provider.or("")) })
-  return { calls: if halted || failure != None { [] } else { calls_in(content) }, text: text_of(content), failure, halted }
+  return { calls: if halted || failure != None { [] } else { calls_in(content) }, text: text_of(content), failure, halted, message: if halted { None } else { Some(last.and("content", content)) } }
 }
 /// Gives None when the model answered, and the error otherwise. The stream is over when this is.
 fn put_to_model(t: Talk, r: Request, to: Sink<Json>): Json? {
   using out = to then out.close()
-  const text = "${t.prompt.map(p => p.text).or("")}"
-  const sections: Json = if text != "" && r.system_prompt.starts_with(text) {
-    { system_sections: [{ text, cache_boundary: true }, { text: r.system_prompt.slice(text.len(), r.system_prompt.len()) }], cache_intent: { surface_digest: "sha256:${text.sha256().hex()}" } }
-  } else { {} }
+  const shared = prompt_of(t).map(p => sections_of(p, r.system_prompt)).or([])
+  const sections: Json = if shared.is_empty() { {} } else {
+    { system_sections: shared, cache_intent: { surface_digest: "sha256:${shared[0].text_at("text").or("").sha256().hex()}" } }
+  }
   const o = t.options
   const body: Json = {
     request_id: "${t.turn_id}:${t.step}", session_id: t.session_id,
@@ -95,7 +94,8 @@ fn origin_of(t: Talk, r: Request): Json {
   const system: Json = r.system_prompt
   const tools: Json = r.tools
   const messages: Json = r.messages
-  return { turn_id: t.turn_id, step: t.step, build: embed("dist/commit.txt"), req: { system_sha: digest(system), tools_sha: digest(tools), messages_sha: digest(messages), n: r.messages.len() } }
+  const origin: Json = { turn_id: t.turn_id, step: t.step, build: embed("dist/commit.txt"), req: { system_sha: digest(system), tools_sha: digest(tools), messages_sha: digest(messages), n: r.messages.len() } }
+  return origin.over(r.notes.or({}))
 }
 fn digest(j: Json): String = j.canonical().sha256().hex()
 fn write_reply(session_id: String, entry_id: String, what: Json) {

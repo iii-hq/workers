@@ -12,7 +12,7 @@ type Side = {
 const UNTITLED = "Side chat"
 /// What a fork brings along and a side chat must not have: who started, named and ran the conversation.
 const NOT_MINE = ["parent_session_id", "parent_turn_id", "function_call_id", "parent_function_call_id", "depth", "spawned_by", "root_session_id", "title_manual", "title_by", "description_manual", "description_by", "account_in_use"]
-const MARKS = ["side_chat_of", "side_chat_from", "side_chat_lock", "side_chat_fork_point"]
+const SIDE_MARKS = ["side_chat_of", "side_chat_from", "side_chat_lock", "side_chat_fork_point"]
 
 export type SideChatQuote = { message_id: String, text: String, agent: String? }
 
@@ -21,11 +21,11 @@ export fn side_chat_open as "side-chat::open"(session_id: String, entry_id: Stri
   const meta = session_meta(session_id)?
   if meta.text_at("metadata.side_chat_of") != None { throw refused("nested_side_chat", "This is already a side chat. Ask in it directly.", { session_id }) }
   const t = load(session_id) ?> { Some(t) => t, None => throw refused("nothing_to_fork", "Nothing was said in this conversation yet.", { session_id }) }
-  const words = rows_of(session_id).filter(r => r.message.map(m => ["user", "assistant"].contains(m.text_at("role").or("")) && m.bool_at("streaming") != Some(true)).or(false))
+  const words = rows_from(session_id, null).filter(r => r.message.map(m => ["user", "assistant"].contains(m.text_at("role").or("")) && m.bool_at("streaming") != Some(true)).or(false))
   const at = entry_id ?> { Some(e) => e, None => words.last() ?> { Some(r) => r.entry_id, None => throw refused("nothing_to_fork", "Nothing was said in this conversation yet.", { session_id }) } }
   const forked = ask("session::fork", { session_id, entry_id: at, title: UNTITLED })
   const id = forked.text_at("session_id").or("")
-  const copied = rows_of(id)
+  const copied = rows_from(id, null)
   const from = copied.last().map(r => r.entry_id).or("")
   const o = t.options
   const lock: Json = { model: o.model }
@@ -85,7 +85,7 @@ export fn side_chat_keep as "side-chat::keep"(session_id: String, ..): { meta: J
   const s = side_chat_at(session_id)?.side
   const project = s.then(s => metadata_of(s.of).text_at("project_id"))
   const none: Json = {}
-  const done = ask("session::patch-meta", { session_id, touch: false, unset: MARKS, set: none.also("project_id", project) })
+  const done = ask("session::patch-meta", { session_id, touch: false, unset: SIDE_MARKS, set: none.also("project_id", project) })
   change(session_id, t => Some({ ..t, side: None }))
   return { meta: done.get("meta").or({}) }
 }
@@ -103,7 +103,7 @@ export fn side_chat_summarize as "side-chat::summarize"(session_id: String, item
   const t = side_chat_at(session_id)?
   if is_running(t) || t.owed { throw refused("side_chat_busy", "The side chat is still working. Try again when it stops.", { session_id }) }
   if t.turn_count == 0 { return { items: [] } }
-  const all = rows_of(session_id)
+  const all = rows_from(session_id, null)
   const since = all.find_index(r => Some(r.entry_id) == t.side.map(s => s.from)).or(-1) + 1
   const said_here = all.slice(since, all.len()).filter(r => r.message.map(m => m.text_at("role") != Some("function_result") && text_of(m.items_at("content")) != "").or(false))
   const own_ = said_here.slice(max(said_here.len() - 40, 0), said_here.len())
@@ -139,7 +139,7 @@ fn summary_of(session_id: String, turn_id: String): SideChatSummary {
 }
 /// What a summary says goes into the record of the side chat before its end is told. Each line names the message that it comes from.
 fn keep_summary(t: Talk, ids: String[]) {
-  const items = summed(t.result.then(r => r.read<String>()).or(""), ids)
+  const items = conclusions(t.result.then(r => r.read<String>()).or(""), ids)
   const entry_id = reply_id(t.turn_id, t.step)
   const m = metadata_of(t.session_id)
   const before = m.items_at("side_chat_summaries").map(s => s.read<String>()).compact().filter(s => s != entry_id)
@@ -149,8 +149,8 @@ fn keep_summary(t: Talk, ids: String[]) {
   for id in all { by_id = by_id.also(id, if id == entry_id { Some(one) } else { m.get("side_chat_summary_items").then(i => i.get(id)) }) }
   ask("session::patch-meta", { session_id: t.session_id, touch: false, set: { side_chat_summaries: all, side_chat_summary_items: by_id } })
 }
-fn summed(text: String, ids: String[]): SideChatSummaryItem[] = text.split("\n").map(l => l.trim()).filter(l => l != "").map(l => concluded(l, ids)).compact()
-fn concluded(line: String, ids: String[]): SideChatSummaryItem? {
+fn conclusions(text: String, ids: String[]): SideChatSummaryItem[] = text.split("\n").map(l => l.trim()).filter(l => l != "").map(l => conclusion_in(l, ids)).compact()
+fn conclusion_in(line: String, ids: String[]): SideChatSummaryItem? {
   const at = line.last_index_of("[").filter(_ => line.ends_with("]"))
   const n = at.then(a => line.slice(a + 1, line.len() - 1).int())
   if n == Some(0) { return None }
@@ -158,5 +158,5 @@ fn concluded(line: String, ids: String[]): SideChatSummaryItem? {
 }
 
 test "a line of a summary names its message" {
-  expect summed("We found X. [2]\n\nAnd Y.\nNothing. [0]", ["a", "b"]) == [{ text: "We found X.", entry_id: "b" }, { text: "And Y." }]
+  expect conclusions("We found X. [2]\n\nAnd Y.\nNothing. [0]", ["a", "b"]) == [{ text: "We found X.", entry_id: "b" }, { text: "And Y." }]
 }

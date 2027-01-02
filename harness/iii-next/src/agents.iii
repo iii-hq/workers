@@ -1,0 +1,126 @@
+// Agent profiles: who a conversation is. The directory keeps them, and a conversation takes one when it begins. It keeps what it took,
+// so a later edit of the profile does not reach it.
+
+/// The most that a conversation may call, whatever a send allows. Without `allow` it only denies.
+type Ceiling = { allow: String[]?, deny: String[] = [], .. }
+type Agent = {
+  id: String, name: String, icon: String?, color: String?, model: String?, reasoning_effort: String?,
+  skills: String[] = [], functions: String[] = [], functions_policy: Ceiling?, skills_index: Bool = true,
+  /// Profiles that joined later, by `harness::agent::extend`.
+  extensions: String[] = [],
+  ..
+}
+/// A profile with its own prompt, resolved through `extends` by the directory.
+type Profile = { agent: Agent, body: String, unknown_skills: String[] }
+
+fn profile_of(id: String): Profile throws SendError {
+  const got: Json = call("directory::agents::get", { id }) with { timeout: 10000 } ?> {
+    Ok(v) => v
+    Err(e) if e.message.contains("D41") => throw InvalidRequest { why: "agent profile resolution failed: ${e.message}" }
+    Err(e) => throw Dependency { why: "directory::agents::get: ${e.message}" }
+  }
+  got.text_at("inheritance_error").filter(w => w.trim() != "") ?> { Some(why) => throw InvalidRequest { why: "agent profile resolution failed: ${why}" }, None => {} }
+  const agent = got.read<Agent>() ?> { Some(a) => a, None => throw Dependency { why: "directory::agents::get: ${got.misread<Agent>().or("it can not be read")}" } }
+  const top = agent.functions_policy.or({})
+  misspelt(top.allow.or([]).concat(top.deny)) ?> { Some(why) => throw InvalidRequest { why: "agent profile `${id}` has a `functions_policy` that can not be held: ${why}" }, None => {} }
+  return { agent: { ..agent, id, name: if agent.name.trim() == "" { id } else { agent.name } }, body: got.text_at("system_prompt").or(""), unknown_skills: got.items_at("unknown_skills").map(s => s.string()).compact() }
+}
+/// What the session shows of its agent.
+fn card_of(a: Agent): Json {
+  const all: Json = a
+  const empty = ["skills", "functions"].filter(k => all.items_at(k).is_empty())
+  return empty.concat(["extensions", "skills_index"]).fold(all, (j, k) => j.without(k))
+}
+
+type Route = { model: String, provider: String? }
+/// The profile's model counts before that of the send. `provider::model` names both.
+fn route_of(a: Agent?, model: String?, provider: String?, old: Options?): Route throws SendError {
+  a.then(a => a.model).filter(m => m.trim() != "") ?> {
+    Some(m) => {
+      const at = m.index_of("::").filter(i => i > 0 && i + 2 < m.len()) ?> { Some(i) => i, None => { return { model: m, provider: if model == Some(m) { provider } else { None } } } }
+      return { model: m.slice(at + 2, m.len()), provider: Some(m.slice(0, at)) }
+    }
+    None => {}
+  }
+  model ?> { Some(m) => { return { model: m, provider } }, None => {} }
+  const o = old ?> { Some(o) => o, None => throw InvalidRequest { why: "a new conversation needs a `model`" } }
+  return { model: o.model, provider: if provider != None { provider } else { o.provider } }
+}
+
+const MOST_PICKS = 16
+/// What the person picked for this profile beside the message box, as `k=v` in order. It is in the session's metadata, and empty when all was cleared.
+fn picks_in(metadata: Json, profile: String): String? {
+  const own = fields(metadata.get("profile_args")).get(profile).filter(p => p.is_object())?
+  const good = fields(own).entries().filter(e => e.key.matches("^[a-z][a-z0-9_]{0,31}$") && e.value.string().map(v => v.matches("^[A-Za-z0-9_.,:/@+-]{0,64}$")).or(false))
+  return Some(good.sorted_by(e => e.key).take(MOST_PICKS).map(e => "${e.key}=${e.value.string().or("")}").join(" "))
+}
+fn picks_line(picks: String): String = if picks == "" { "Composer args: none (the person cleared their composer settings)." } else {
+  "Composer args: ${picks} (run settings the person picked in this chat's composer). Read them as an `args:` line on a message of theirs that starts a goal; an arg typed in that message wins. They change no work already running."
+}
+
+const EXTEND = "harness::agent::extend"
+const MOST_EXTENSIONS = 4
+type ExtendAnswer = { extended: Bool, profile: String, functions: Int, unavailable: String[], contracts_unread: String[]?, note: String }
+
+/// Adds the prompt of another agent profile, with the functions and skills that it preloads, to the conversation's own. Only for the model of a conversation.
+export fn extend_agent as "agent::extend"(
+  /// The directory agent profile id whose prompt joins this session's.
+  profile: String,
+): ExtendAnswer throws SendError {
+  throw InvalidRequest { why: "harness::agent::extend only works inside an agent turn, for the session the turn runs in: call it from a model turn, not directly" }
+}
+fn why_not_extend(a: Agent?, profile: String): String? {
+  const own = a ?> { Some(a) => a, None => { return Some("harness::agent::extend works only in a session that runs as an agent profile; this one runs as none") } }
+  if profile == "" { return Some("`profile` must name a directory agent profile id") }
+  if profile == own.id { return Some("`${profile}` is this session's own profile: its text is already the system prompt") }
+  if own.extensions.len() >= MOST_EXTENSIONS && !own.extensions.contains(profile) { return Some("this session already added ${MOST_EXTENSIONS} profiles (${own.extensions.join(", ")}), the most one session may add") }
+  return None
+}
+fn extend_talk(c: Call, t: Talk): Came {
+  const profile = c.arguments.text_at("profile").or("").trim()
+  const there = load(t.session_id).or(t)
+  why_not_extend(there.options.profile, profile) ?> { Some(why) => { return failed(why, "invalid_request") }, None => {} }
+  if there.options.profile.map(a => a.extensions.contains(profile)).or(false) { return told_extend({ extended: false, profile, functions: 0, unavailable: [], note: "The `${profile}` profile's text is already in your system prompt." }) }
+  const more = profile_of(profile) ?> { Ok(p) => p, Err(e) => { return failed(e.message, e.code) } }
+  const known = there.prompt.map(p => p.contracts).or(map())
+  const body = profile_text(more, there.options, more.agent.functions.filter(f => !known.has(f)), there.prompt.then(p => p.skills) != None)
+  // Two such calls may run side by side, so the record says again whether there is room.
+  let why: String? = None
+  change(t.session_id, n => {
+    why = why_not_extend(n.options.profile, profile)
+    const own = n.options.profile ?> { Some(a) if why == None => a, _ => { return None } }
+    if own.extensions.contains(profile) { return None }
+    return Some({
+      ..n,
+      options: { ..n.options, profile: Some({ ..own, extensions: own.extensions.concat([profile]) }) },
+      prompt: n.prompt.map(p => { ..p, text: blocks([p.text, body.text]), contracts: with_all(p.contracts, body.contracts.digests) }),
+    })
+  })
+  why ?> { Some(w) => { return failed(w, "invalid_request") }, None => {} }
+  return told_extend({
+    extended: true, profile, functions: body.contracts.found.len(), unavailable: body.contracts.missing,
+    contracts_unread: Some(body.contracts.unread).filter(u => !u.is_empty()), note: "The `${profile}` profile's text is in your system prompt from your next reply.",
+  })
+}
+fn told_extend(a: ExtendAnswer): Came {
+  const details: Json = a
+  return { content: said(details.text()), is_error: false, details }
+}
+
+test "a profile's model and effort" {
+  const a = Agent { id: "a", name: "A", model: Some("openai::gpt"), reasoning_effort: Some("High") }
+  expect route_of(Some(a), Some("x"), Some("y"), None) == { model: "gpt", provider: Some("openai") }
+  expect route_of(Some({ ..a, model: Some("x") }), Some("z"), Some("y"), None) == { model: "x" }
+  expect route_of(None, None, None, None) throws InvalidRequest
+  const o = with_effort(SendOptions {}, a, Some("openai"))
+  expect o.thinking_level == Some("high") && o.provider_options == Some({ openai: { reasoning_effort: "High" } })
+  expect with_effort(SendOptions { thinking_level: Some("low") }, a, None).thinking_level == Some("low")
+}
+test "only an agent takes another profile, and not its own" {
+  const a = Agent { id: "a", name: "A", extensions: ["b", "c", "d", "e"] }
+  expect why_not_extend(None, "b") != None && why_not_extend(Some(a), "a") != None && why_not_extend(Some(a), "f") != None && why_not_extend(Some(a), "b") == None
+}
+test "the picks of a profile, in order and only the valid ones" {
+  const m: Json = { profile_args: { p: { b: "2", a: "1", "B": "x", c: "no blank" }, q: {} } }
+  expect picks_in(m, "p") == Some("a=1 b=2") && picks_in(m, "q") == Some("") && picks_in(m, "r") == None && picks_in({}, "p") == None
+}

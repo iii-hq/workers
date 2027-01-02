@@ -2,10 +2,21 @@
 
 const CHANGED = "NOTE: the session context changed since the system prompt was written. It now reads as follows and replaces the session context there:\n"
 
-fn identity(): String {
+/// Who the agent is when no profile says it: the entry `default` of the directory, or else the prompt in this program.
+fn identity(): String = stored_identity().or(own_identity())
+fn own_identity(): String {
   const t = embed("dist/default-prompt.txt")
   return if t.ends_with("\n") { t.slice(0, t.len() - 1) } else { t }
 }
+/// It looks first whether the entry is there, since a call that fails would mark every new conversation as an error.
+fn stored_identity(): String? {
+  const all: Json = call("directory::system-prompts::list", {}) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => { return None } }
+  if !all.items_at("prompts").any(p => p.text_at("name") == Some("default")) { return None }
+  const got: Json = call("directory::system-prompts::get", { name: "default" }) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => { return None } }
+  return got.text_at("body").filter(b => b.trim() != "")
+}
+/// Texts one after the other, with a blank line between them.
+fn blocks(parts: String[]): String = parts.map(p => p.replace_match(r"\n+$", _ => "")).filter(p => p != "").join("\n\n")
 /// What holds for this conversation, and can change between two turns.
 fn context_of(session_id: String, o: Options, language: String?): String {
   let lines = ["Your session id is ${session_id}."]
@@ -14,18 +25,122 @@ fn context_of(session_id: String, o: Options, language: String?): String {
     Some(l) => lines.push("Response language: ${l} (from the user's first message). Write every user-facing text in it — progress messages, every agent_call `description`, harness::ask questions and the final answer — unless the user explicitly asks for another language. Never infer it from names, paths or the locale.")
     None => {}
   }
-  lines.push(policy_line(o.functions))
+  o.picks.filter(_ => o.profile != None) ?> { Some(p) => lines.push(picks_line(p)), None => {} }
+  const held = policy_line(o.functions)
+  if held != "" { lines.push(held) }
   if config.co_author { lines.push("End every git commit message you write with a blank line, then the trailer `Co-authored-by: iii harness (${o.model}) <noreply@iii.dev>`.") }
   return lines.join("\n")
 }
 fn policy_line(p: FunctionPolicy?): String {
   const names = allowed_names(p)
+  if names.contains("*") { return "" }
   if names.is_empty() { return "Function dispatch is entirely disabled this turn — do not call any function." }
-  const only = "Your dispatch policy allows ONLY these functions: ${names.join(", ")}. This narrowed-policy instruction OVERRIDES the general discovery requirement for this turn: call the listed target ids directly when the task already supplies their arguments. Anything else — including discovery (engine::functions::list / ::info) unless listed above — is denied. Do not probe: if the task genuinely needs an unlisted function or an unknown contract, report that blocker and finish."
+  const denied = p.map(p => p.deny).or([])
+  const but = if denied.is_empty() { "" } else { " Deny-listed on top: ${denied.sorted().join(", ")}." }
+  const only = "Your dispatch policy allows ONLY these functions: ${names.join(", ")}.${but} This narrowed-policy instruction OVERRIDES the general discovery requirement for this turn: call the listed target ids directly when the task already supplies their arguments. Anything else — including discovery (engine::functions::list / ::info) unless listed above — is denied. Do not probe: if the task genuinely needs an unlisted function or an unknown contract, report that blocker and finish."
   return if may_call(p, "harness::observe") { only } else { "${only} harness::observe is not available in this turn, so the guidance to observe future work and not to poll does not apply: if an outcome depends on future events, wait for it inside your allowed calls before you end the turn." }
 }
-fn new_prompt(session_id: String, o: Options, first_words: String): Prompt {
-  const language = language_of(first_words).map(l => l.name)
+
+/// A profile as the model reads it: its own words, the contracts of its functions and the text of its skills.
+type ProfileText = { text: String, contracts: Contracts }
+fn profile_text(p: Profile, o: Options, functions: String[], index: Bool): ProfileText {
+  const contracts = contracts_of(functions, o.functions)
+  const known = if functions.is_empty() { "" } else { functions_block(contracts, "this agent profile") }
+  const skills = if p.agent.skills.is_empty() { "" } else { skills_block(p.agent.skills, p.unknown_skills, index) }
+  return { text: blocks([p.body, known, skills]), contracts }
+}
+/// The prompt that a conversation keeps. What depends only on the profile comes first and is the same for all of its conversations, so that
+/// they share the provider's cache: `text`, then `preloaded`. What depends on this conversation comes last.
+fn new_prompt(session_id: String, o: Options, sent: SendOptions, profile: Profile?, language: String?): Prompt {
   const context = context_of(session_id, o, language)
-  return { text: identity(), context, told: context, language }
+  if sent.system_prompt_strategy == Some(Disabled) { return { text: "", context: "", told: "", language, off: true } }
+  const skills = skills_for(o)
+  const index = !skills.or([]).is_empty()
+  const own = profile ?> {
+    Some(p) => profile_text(p, o, p.agent.functions, index)
+    None => { text: identity_with(sent.system_prompt, sent.system_prompt_strategy), contracts: contracts_of([], None) }
+  }
+  const folder = folder_contracts(o, own.contracts.digests)
+  return {
+    text: blocks([own.text, skills_index(skills.or([]))]), context, told: context, language,
+    preloaded: if folder.found.is_empty() { None } else { Some(functions_block(folder, FOLDER)) },
+    contracts: with_all(own.contracts.digests, folder.digests), skills,
+  }
+}
+fn identity_with(text: String?, how: PromptStrategy?): String {
+  const t = text.filter(t => t.trim() != "") ?> { Some(t) => t, None => { return identity() } }
+  return if how == Some(Override) { t } else { blocks([identity(), t]) }
+}
+
+/// The whole system prompt, and the same in sections: a provider may keep each one that ends at a boundary.
+fn system_of(p: Prompt): String = blocks([p.text, p.preloaded.or(""), p.context])
+fn sections_of(p: Prompt, whole: String): Json[] {
+  let rest = whole
+  let out: Json[] = []
+  for part in [p.text, p.preloaded.or("")].filter(t => t != "") {
+    // Somebody wrote another prompt in its place, so there is nothing to share.
+    if !rest.starts_with("${part}\n\n") { return [] }
+    out.push({ text: part, cache_boundary: true })
+    rest = rest.slice(part.len() + 2, rest.len())
+  }
+  return if out.is_empty() { [] } else { out.concat([{ text: rest, cache_boundary: false }]) }
+}
+
+/// What the model has to hear because its prompt is no longer true, and the prompt with that as told.
+type News = { kind: String, text: String }
+type Told = { news: News[], prompt: Prompt }
+fn news_of(session_id: String, o: Options, p: Prompt): Told {
+  if p.off { return { news: [], prompt: p } }
+  const context = context_of(session_id, o, p.language)
+  const gone = stale(p.contracts, o.functions).or(p.stale)
+  const skills = skills_for(o) ?> { Some(s) => Some(s), None => p.skills }
+  const news = [
+    if context == p.told { None } else { Some(News { kind: "context", text: "${CHANGED}${context}" }) },
+    if gone == p.stale { None } else { Some(News { kind: "contracts", text: if gone == "" { "NOTE: the preloaded function contracts in your instructions are valid again." } else { gone } }) },
+    skills_news(p.skills.or([]), skills.or([])).map(text => News { kind: "skills", text }),
+  ]
+  return { news: news.compact(), prompt: { ..p, told: context, stale: gone, skills } }
+}
+
+enum PartKind { BuiltIn "built_in", Selected "selected", Skills "skills", Runtime "runtime", Injected "injected" }
+type PromptPart = { kind: PartKind, name: String?, body: String }
+type SelectedPrompt = { name: String, body: String, strategy: PromptStrategy = Enrich, .. }
+/// Shows of what the system prompt of a conversation is made, without asking a model.
+export fn system_prompt_get as "system-prompt::get"(
+  session_id: String,
+  /// Return only the built-in default layer, without session, runtime, registry, or hook layers.
+  default_only: Bool = false,
+  selected_prompt: SelectedPrompt?,
+  filesystem_root: String?,
+  ..
+): { parts: PromptPart[] } metadata { internal: true } {
+  const stored = stored_identity()
+  const built_in = PromptPart { kind: BuiltIn, name: Some(if stored != None { "stored default (system-prompts/default)" } else { "embedded harness default" }), body: stored.or(own_identity()) }
+  if default_only { return { parts: [built_in] } }
+  const t = load(session_id)
+  t.filter(_ => selected_prompt == None).then(t => t.prompt) ?> {
+    Some(p) => { return { parts: [
+      PromptPart { kind: BuiltIn, name: Some("session (frozen at send)"), body: p.text },
+      PromptPart { kind: Runtime, name: Some("preloaded functions"), body: p.preloaded.or("") },
+      PromptPart { kind: Runtime, body: p.told },
+    ].filter(part => part.body != "") } }
+    None => {}
+  }
+  const here: Json? = filesystem_root.map(root => { fs_scope: { root } })
+  const o = t.map(t => t.options).or(Options { model: "", functions: config.default_functions })
+  const now_ = { ..o, metadata: merged(o.metadata, here) }
+  const how = selected_prompt.map(s => s.strategy).or(Enrich)
+  return { parts: [
+    if how == Enrich { Some(built_in) } else { None },
+    selected_prompt.filter(_ => how != Disabled).map(s => PromptPart { kind: Selected, name: Some(s.name), body: s.body }),
+    skills_for(now_).filter(s => !s.is_empty()).map(s => PromptPart { kind: Skills, body: skills_index(s) }),
+    Some(PromptPart { kind: Runtime, body: context_of(session_id, now_, None) }),
+  ].compact() }
+}
+
+test "sections are the prompt, cut where it is shared" {
+  const p = Prompt { text: "a", preloaded: Some("b"), context: "c", told: "c" }
+  expect system_of(p) == "a\n\nb\n\nc"
+  expect sections_of(p, "a\n\nb\n\nc more") == [{ text: "a", cache_boundary: true }, { text: "b", cache_boundary: true }, { text: "c more", cache_boundary: false }]
+  expect sections_of(p, "other") == []
 }

@@ -32,12 +32,12 @@ fn contracts(came: Came, rows: Row[]): Came {
   return { ..came, content: said(content.canonical()) }
 }
 fn contract(f: Json, before: Json[]): Json {
-  const s = slim(f)
+  const s = lean(f)
   if s.get("request_schema") == None { return s }
   const there = before.find(m => items_of(first_text(m)).contains(s)) ?> { Some(m) => m, None => { return s } }
   return { contract_status: "unchanged_in_context", function_id: s.get("function_id"), namespace: s.get("namespace"), source_function_call_id: there.get("function_call_id") }
 }
-fn slim(f: Json): Json {
+fn lean(f: Json): Json {
   let s = f
   for name in ABOUT { s = s.without(name) }
   return s

@@ -7,8 +7,8 @@ fn holder(family: String): String? = family ?> { "codex" => Some("provider::open
 
 export enum AccountState { Fine "ok", SignedOut "signed_out", NeedsSignIn "needs_sign_in", AtLimit "at_limit" }
 export enum FamilyState { Usable "ready", NoSignIn "sign_in", Install "install", Away "unavailable" }
-export enum Window { FiveHour "five_hour", Week "week" }
-export type UsageWindow = { kind: Window, model: String?, group: Json?, used_percent: Float, resets_at_ms: Int?, reset_since_read: Bool?, .. }
+export enum UsageSpan { FiveHour "five_hour", Week "week" }
+export type UsageWindow = { kind: UsageSpan, model: String?, group: Json?, used_percent: Float, resets_at_ms: Int?, reset_since_read: Bool?, .. }
 export type AccountUsage = { as_of_ms: Int, plan: String?, windows: UsageWindow[], credits: Json?, extra: Json?, error: Json?, .. }
 export type Account = {
   id: String, name: String, color: String, builtin: Bool, email: String?, organization: String?, plan: String?, tier: String?,
@@ -25,10 +25,10 @@ type Owner = { id: String, name: String, prefix: String, fits: Bool, runs: Strin
 
 // ── who holds a family
 
-const DESCRIBE = "::accounts::describe"
+const TELLS_ACCOUNTS = "::accounts::describe"
 /// The workers are asked each time, so a family comes and goes with its worker.
 fn owners(): Owner[] {
-  const ids = call("engine::functions::list", {}).items_at("functions").map(f => f.text_at("function_id")).compact().filter(id => id.ends_with(DESCRIBE)).unique()
+  const ids = call("engine::functions::list", {}).items_at("functions").map(f => f.text_at("function_id")).compact().filter(id => id.ends_with(TELLS_ACCOUNTS)).unique()
   const asked = ids.map(id => spawn claims_of(id))
   const claims = asked.flat_map(a => a.join())
   const held = claims.map(o => o.id).unique().map(id => {
@@ -42,7 +42,7 @@ fn owners(): Owner[] {
 fn claims_of(id: String): Owner[] {
   const d = call(id, {}) with { timeout: 5000 } ?> { Ok(d) => d, Err(_) => { return [] } }
   if d.bool_at("owner") != Some(true) { return [] }
-  const prefix = id.slice(0, id.len() - DESCRIBE.len())
+  const prefix = id.slice(0, id.len() - TELLS_ACCOUNTS.len())
   return d.items_at("families").map(f => f.text_at("id").map(i => Owner {
     id: i, name: f.text_at("name").or(i), prefix, fits: d.int_at("contract") == Some(CONTRACT), runs: f.items_at("runs").map(r => r.read<String>()).compact(), multi: f.bool_at("multi").or(false),
     sign_in: f.items_at("sign_in").map(s => s.read<String>()).compact(), can: f.get("can").then(c => c.read<Can>()).or(Can {}),
@@ -144,7 +144,7 @@ fn usage_from(u: Json): AccountUsage = {
     _ => "The usage could not be read."
   } }),
 }
-fn window_from(kind: Window, model: String?, limit: Json?): UsageWindow? = limit.then(l => l.get("used_percent").then(x => x.float()).map(used_percent => UsageWindow {
+fn window_from(kind: UsageSpan, model: String?, limit: Json?): UsageWindow? = limit.then(l => l.get("used_percent").then(x => x.float()).map(used_percent => UsageWindow {
   kind, model, used_percent, resets_at_ms: l.int_at("resets_at_ms"), reset_since_read: l.bool_at("reset_since_read").filter(r => r),
 }))
 /// Codex without its worker: one account, for its usage, where `tmux` reads it.

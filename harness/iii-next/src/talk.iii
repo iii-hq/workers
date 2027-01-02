@@ -18,17 +18,34 @@ type Call = {
   came: Came?,
   /// Why it can not run as it was written.
   broken: String?,
+  /// Who held it. It stays when the call is let go, so that nobody is asked twice.
+  hold: Hold?,
 }
-type Came = { content: Json, is_error: Bool, details: Json }
+/// `by` is the hook that holds a call. Without it the call waits for the person's card.
+type Hold = { by: String? }
+type Came = { content: Json, is_error: Bool, details: Json, notes: Json? }
 
 /// A message that waits until the loop takes it, in the form in which `harness::status` shows it.
-type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, turn_opts: Options?, .. }
+type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, turn_opts: Options?, origin: Json?, .. }
 
 /// `class` is there when the provider of the model failed.
 type TurnFailure = { code: String, message: String, retryable: Bool = false, class: String?, details: Json? }
 /// What the model is told in its system prompt. It stays as it is for the whole conversation, so that the provider's cache holds:
 /// what changes later is told in a notice, and `told` is what was said last.
-type Prompt = { text: String, context: String, told: String, language: String? }
+type Prompt = {
+  /// The same for every conversation of a profile.
+  text: String,
+  /// Contracts that are there from the start, for a conversation in a folder.
+  preloaded: String?,
+  context: String, told: String, language: String?,
+  /// What was known of each preloaded function, as a digest, and what the model heard since. Empty for one that was not there.
+  contracts: Map<String, String> = {}, stale: String = "",
+  /// The skills that the model was told of last.
+  skills: Skill[]?,
+  /// The send asked for no system prompt.
+  off: Bool = false,
+  ..
+}
 
 type Talk = {
   session_id: String,
@@ -75,6 +92,39 @@ type Talk = {
   started: Bool = false,
   result: Json?,
   todo: TodoList?,
+  /// Who started this conversation, and the sub-agents that it started.
+  parent: ParentLink?,
+  children: Child[] = [],
+  /// A sub-agent that leads no others.
+  leaf: Bool = false,
+  watches: Watch[] = [],
+  /// In this turn it began to observe for itself, so its sub-agents only report when they fail.
+  observed: Bool = false,
+  /// Its turn is over and told so, and an observer will wake it.
+  parked: Bool = false,
+  /// The person stopped it: the end of an observer does not wake it.
+  quiet: Bool = false,
+  /// What waits on a person, and what was just answered and is not told yet.
+  cards: Ask[] = [],
+  /// The question that this step ends on.
+  asked: String?,
+  /// What the person always allows here.
+  always: Allowed[] = [],
+  /// How often a hook sent the turn back to work.
+  sent_back: Int = 0,
+  /// How full the context is.
+  context: Snapshot?,
+  /// Where this turn compacts.
+  setting: Setting?,
+  /// The compaction that runs at the end of this turn.
+  compacting: String?,
+  compaction_stopped: Bool = false,
+  /// This reply was looked at: it is compacted, or needs none.
+  settled: Bool = false,
+  /// No step of this turn compacts by the threshold any more.
+  no_inline: Bool = false,
+  /// The next compaction waits until the context is this large.
+  compact_from: Int?,
   created_at: Int,
   updated_at: Int,
   ..

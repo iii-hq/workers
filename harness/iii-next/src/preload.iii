@@ -1,0 +1,164 @@
+// What a conversation knows from its first step: the contracts of functions and the text of skills, which stand in its prompt.
+
+type Contract = { id: String, description: String?, schema: Json? }
+/// `missing` is what the engine does not know or the policy refuses. `unread`: nobody could say.
+type Contracts = { found: Contract[], missing: String[], unread: String[], digests: Map<String, String> }
+
+fn contracts_of(ids: String[], p: FunctionPolicy?): Contracts {
+  const wanted = ids.unique()
+  let found: Contract[] = []
+  let unread: String[] = []
+  for some in wanted.filter(id => may_call(p, id)).chunks(32) {
+    call("engine::functions::info", { function_ids: some }) with { timeout: 10000 } ?> {
+      Ok(v) => { for f in v.items_at("functions") { if f.get("error") == None { found.push(contract_in(f)) } } }
+      Err(e) => {
+        log.warn("contracts for the prompt could not be read", { functions: some, error: e.message })
+        unread = unread.concat(some)
+      }
+    }
+  }
+  let digests: Map<String, String> = map()
+  for id in wanted { if !unread.contains(id) { digests.set(id, found.find(c => c.id == id).map(c => digest_of(c)).or("")) } }
+  return { found: wanted.map(id => found.find(c => c.id == id)).compact(), missing: wanted.filter(id => digests.get(id) == Some("")), unread, digests }
+}
+fn with_all(a: Map<String, String>, b: Map<String, String>): Map<String, String> {
+  let out = a
+  for e in b.entries() { out.set(e.key, e.value) }
+  return out
+}
+fn contract_in(f: Json): Contract = {
+  id: f.text_at("function_id").or(""), description: f.text_at("description").map(d => one_line(d)).filter(d => d != ""),
+  schema: f.get("request_schema").filter(s => s.is_object()).map(s => slim(s)),
+}
+fn digest_of(c: Contract): String = "${c.description.or("")}\n${schema_text(c)}".sha256().hex()
+fn schema_text(c: Contract): String = c.schema.map(s => s.text()).or("(none published — call with an empty object `{}` unless the description says otherwise)")
+
+const NAMED_SCHEMAS = ["properties", "patternProperties", "definitions", "$defs"]
+/// A schema without what says nothing to a model. A field may be called `title` too, and stays.
+fn slim(s: Json): Json throws Never = s ?> {
+  List(l) => l.map(x => slim(x))
+  Object(o) => {
+    let out: Json = {}
+    for e in o.entries() {
+      if e.key == "$schema" || e.key == "title" || e.key == "default" && e.value == null { continue }
+      if ["enum", "const", "default", "examples", "required"].contains(e.key) { out = out.and(e.key, e.value) } else if NAMED_SCHEMAS.contains(e.key) { out = out.and(e.key, slim_fields(e.value)) } else { out = out.and(e.key, slim(e.value)) }
+    }
+    out
+  }
+  _ => s
+}
+fn slim_fields(fields: Json): Json throws Never {
+  let out: Json = {}
+  const all: Map<String, Json> = fields ?> { Object(o) => o, _ => map() }
+  for e in all.entries() { out = out.and(e.key, slim(e.value)) }
+  return out
+}
+
+fn ticked(ids: String[]): String = ids.map(id => "`${id}`").join(", ")
+/// `who` they are preloaded for.
+fn functions_block(c: Contracts, who: String): String {
+  const parts = [
+    "These functions are preloaded for ${who}: the contracts below are pre-verified and already in context. Call each one directly through `agent_call` with a `payload` object matching its request schema — skip `directory::search_functions` and `engine::functions::info` for these ids (fetch a contract again only after an `invalid_arguments` error or a registry-change notice). Every other function still goes through normal discovery.",
+  ].concat(c.found.map(f => "### `${f.id}`${f.description.map(d => "\n${d}").or("")}\nrequest_schema: ${schema_text(f)}")).concat([
+    if c.missing.is_empty() { "" } else { "Declared by the profile but NOT available in this session — do not call: ${ticked(c.missing)}. If the task needs one of them, say so rather than improvising a substitute." },
+    if c.unread.is_empty() { "" } else { "Declared by the profile, but their contracts could not be read when this session started (the lookup failed, which says nothing about the functions): ${ticked(c.unread)}. Before the first call of one, fetch its contract with `engine::functions::info`; call it without one only when your instructions give its exact payload." },
+  ])
+  return "<preloaded_functions>\n${blocks(parts)}\n</preloaded_functions>"
+}
+
+/// The text of each skill, as the directory has it now. It is not asked for the `unknown` ones: a call that fails would mark the send as an error.
+fn skills_block(ids: String[], unknown: String[], index: Bool): String {
+  const bodies = ids.unique().map(id => { id, body: if unknown.contains(id) { None } else { skill_body(id) } })
+  const gone = bodies.filter(s => s.body == None).map(s => s.id)
+  const others = if index { " Every other skill still goes through the skills index and `directory::skills::get`." } else { "" }
+  const parts = [
+    "These skills are preloaded for this agent profile: every `<skill id=\"...\">` block below is already in context — follow it directly and do not call `directory::skills::get` for these ids.${others}",
+  ].concat(bodies.map(s => s.body.map(b => "<skill id=\"${s.id}\">\n${b}\n</skill>")).compact()).concat([
+    if gone.is_empty() { "" } else { "Declared by the profile but NOT available right now — do not look for them: ${ticked(gone)}. If the task needs one of them, say so rather than improvising a substitute." },
+  ])
+  return "<preloaded_skills>\n${blocks(parts)}\n</preloaded_skills>"
+}
+/// The directory may answer with the nearest skill that it has. That is not the one that was named.
+fn skill_body(id: String): String? = call("directory::skills::get", { id }) with { timeout: 10000 } ?> {
+  Ok(s) => s.text_at("body").map(b => b.trim()).filter(b => b != "" && s.text_at("id") == Some(id))
+  Err(e) => {
+    log.warn("a skill for the prompt could not be read", { skill_id: id, error: e.message })
+    None
+  }
+}
+
+const MOST_CONTRACTS = 30
+/// The contracts that a conversation in a folder starts with. They take at most a tenth of what the model can read, and a model that
+/// reads little or that nobody knows starts without.
+fn folder_contracts(o: Options, known: Map<String, String>): Contracts {
+  const nothing = Contracts { found: [], missing: [], unread: [], digests: map() }
+  const ids = config.folder_preload.unique().filter(id => !known.has(id)).take(max(MOST_CONTRACTS - known.len(), 0))
+  if folder_of(o) == None || !exposes_one(o.functions) || ids.is_empty() || o.functions == None { return nothing }
+  const window = reach_of(o.model, o.provider).or(0)
+  if window < 32000 { return nothing }
+  const all = contracts_of(ids, o.functions)
+  let kept = all.found
+  while !kept.is_empty() && size_in(functions_block({ ..nothing, found: kept }, FOLDER)) > window / 10 { kept = kept.take(kept.len() - 1) }
+  return { ..nothing, found: kept, digests: all.digests.filter((id, _) => kept.any(c => c.id == id)) }
+}
+const FOLDER = "this conversation's folder"
+/// Three characters a token: contracts are code and schemas.
+fn size_in(text: String): Int = (text.char_count() + 2) / 3
+/// What the model can read at once. Of several providers that serve it, the smallest counts.
+fn reach_of(id: String, provider: String?): Int? {
+  model_row(id, provider) ?> { Some(m) => { return Some(window_in(m)) }, None => {} }
+  if provider != None { return None }
+  const all: Json = call("router::models::list", { modality: "any" }) with { timeout: 10000 } ?> { Ok(v) => v, Err(_) => { return None } }
+  return all.items_at("models").filter(m => m.text_at("id") == Some(id)).map(m => window_in(m)).sorted().get(0)
+}
+/// What the router's catalog says of a model.
+fn model_row(id: String, provider: String?): Json? {
+  const one: Json = { id }
+  const got: Json = call("router::models::get", one.also("provider", provider)) with { timeout: 10000 } ?> {
+    Ok(v) => v
+    Err(e) => {
+      log.warn("the catalog did not say what this model can do", { model: id, error: e.message })
+      return None
+    }
+  }
+  return got.get("model").filter(m => m.is_object())
+}
+fn window_in(m: Json): Int = m.int_at("input_limit").or(max(m.int_at("context_window").or(0) - m.int_at("max_output_tokens").or(0), 0))
+
+fn if_any(what: String, ids: String[]): String? = if ids.is_empty() { None } else { Some("${what}: ${ticked(ids.sorted())}") }
+/// What is no longer so of the contracts in a prompt. They stay there as they are, so that the provider's cache holds.
+fn stale(known: Map<String, String>, p: FunctionPolicy?): String? {
+  if known.is_empty() { return Some("") }
+  const now_ = contracts_of(known.keys(), p)
+  const was = known.keys().filter(id => known.get(id) != Some(""))
+  const parts = [
+    if_any("changed", was.filter(id => now_.digests.get(id).filter(d => d != "" && Some(d) != known.get(id)) != None)),
+    if_any("no longer registered", was.filter(id => now_.digests.get(id) == Some("") && may_call(p, id))),
+    if_any("now available", known.keys().filter(id => known.get(id) == Some("") && now_.digests.get(id).or("") != "")),
+    if_any("not permitted in this session", was.filter(id => !may_call(p, id))),
+  ].compact()
+  // Nobody could say: what was told last stands.
+  if parts.is_empty() && !now_.unread.is_empty() { return None }
+  if parts.is_empty() { return Some("") }
+  const how = if may_call(p, "engine::functions::info") { "Re-fetch the contracts you rely on with engine::functions::info before calling them." } else { "This session cannot re-fetch contracts; if you need one that changed, say so rather than guessing its schema." }
+  return Some("NOTE: preloaded function contracts in your instructions are out of date — ${parts.join("; ")}. ${how} Do not call removed or denied functions.")
+}
+
+test "a schema keeps its fields and loses its labels" {
+  const s: Json = { "$schema": "x", title: "T", "type": "object", properties: { title: { title: "Title", "type": "string", default: null } }, required: ["title"] }
+  expect slim(s) == { "type": "object", properties: { title: { "type": "string" } }, required: ["title"] }
+}
+test "the prompt hears what changed in its contracts" {
+  const all: FunctionPolicy = { allow: ["*"] }
+  const schema: Json = { "type": "object" }
+  with engine::functions::info = (function_ids: String[]) => { functions: function_ids.map(id => info_for_test(id, schema)) }
+  const first = contracts_of(["a::b", "no::no"], Some(all))
+  expect first.missing == ["no::no"] && stale(first.digests, Some(all)) == Some("")
+  expect functions_block(first, "x").contains("do not call: `no::no`.")
+  const other = contract_in(info_for_test("a::b", { "type": "object", properties: { n: {} } }))
+  let was = first.digests
+  was.set("a::b", digest_of(other))
+  expect stale(was, Some(all)).or("").contains("changed: `a::b`")
+  expect stale(first.digests, Some({ allow: ["c::*"] })).or("").contains("not permitted in this session: `a::b`")
+}
+fn info_for_test(id: String, schema: Json): Json = if id == "a::b" { { function_id: id, request_schema: schema } } else { { function_id: id, error: "not found" } }

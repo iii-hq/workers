@@ -1,0 +1,321 @@
+// Compaction: a summary takes the place of the older part of a conversation. context-manager writes it. Here is when, and what people
+// see of it: a notice when it starts, then the record, from which every later step goes on, or a notice that says why there is none.
+
+export enum Trigger {
+  /// A person or a caller asked.
+  Command "command"
+  /// The end of a turn past the threshold.
+  Auto "auto"
+  /// A step past it.
+  Inline "inline"
+  /// A step at the limit of the model.
+  Limit "limit"
+}
+export enum CompactStatus { Made "ok", Busy "busy", Nothing "empty", Unmade "failed", Halted "cancelled" }
+export type Outcome = {
+  session_id: String, compaction_id: String, status: CompactStatus,
+  /// The outcome as every client shows it.
+  message: String,
+  trigger: Trigger, source: String, threshold_tokens: Int?, rule: Rule?,
+  tokens_before: Int?, tokens_after: Int?,
+  /// The whole context's tokens before and after.
+  context_before: Int?, context_after: Int?,
+  summary: String?, failure: Json?,
+  /// The transcript rows it wrote, in order.
+  entry_ids: String[],
+}
+/// One compaction that somebody wants.
+type Wanted = {
+  id: String, session_id: String, model: String, provider: String?, trigger: Trigger = Command, force: Bool = false,
+  instructions: String?, provider_options: Json?, threshold: Int?, rule: Rule?, before: Int?,
+  /// The entries that it wrote so far.
+  entries: String[] = [],
+}
+type Concluded = { outcome: Outcome, context: Snapshot? }
+/// What context-manager said.
+enum Summed { Summary { text: String, from: String?, before: Int?, after: Int? }, Taken, Small, NotMade { failure: Json? }, GivenUp }
+
+const LIMIT_TOO_SMALL = "try again, or switch to a model with a larger context window"
+
+fn new_compaction_id(): String = "cmp_${uuid().replace("-", "")}"
+fn wanted_by_hand(t: Talk, id: String): Wanted = { id, session_id: t.session_id, model: t.options.model, provider: t.options.provider, provider_options: t.options.provider_options, before: t.context.map(c => weight(c)) }
+
+/// Compact a conversation now, and say how it ended: older messages become a summary that later turns go on from.
+export fn compact_now as "compact"(
+  session_id: String,
+  /// Compact even when the conversation still fits: everything but the last exchange is summarised. A conversation of one exchange still ends `empty`.
+  force: Bool?,
+  /// Guidance for the summariser: what to keep, drop, or emphasise. Steers this compaction only.
+  instructions: String?,
+  /// The model that writes the summary; omitted, the session's last turn's.
+  model: String?,
+  provider: String?,
+): Outcome throws SendError metadata { internal: true } {
+  const t = load(session_id) ?> {
+    Some(t) => t
+    None => {
+      const m = model ?> { Some(m) => m, None => throw InvalidRequest { why: "no turn ran in this session yet, so `model` has to say who writes the summary" } }
+      Talk { session_id, turn_id: "", status: Completed, options: Options { model: m, provider }, created_at: now(), updated_at: now() }
+    }
+  }
+  const w = wanted_by_hand(t, new_compaction_id())
+  return carried_out(t, { ..w, model: model.or(w.model), provider: (if model == None { w.provider } else { provider }), force: force.or(false), instructions }, None, None)
+}
+
+/// `/compact`, alone or with what the summary should keep. It is a command, so no model reads it.
+fn compact_command(content: Json): String? {
+  const blocks = content.items()
+  if blocks.len() != 1 { return None }
+  const text = blocks[0].text_at("text").or("").trim()
+  return if text == "/compact" || text.matches(r"^/compact\s") { Some(text) } else { None }
+}
+fn told_to_keep(command: String): String? = Some(command.slice("/compact".len(), command.len()).trim()).filter(s => s != "")
+fn compact_later(t: Talk, command: String, id: String, entry_id: String) {
+  carried_out(t, { ..wanted_by_hand(t, id), instructions: told_to_keep(command) }, command, entry_id)
+}
+
+/// A compaction that is not a part of a turn. `command` is what a person wrote, and its entry is `entry_id`.
+fn carried_out(t: Talk, w: Wanted, command: String?, entry_id: String?): Outcome {
+  const mine = free_turn("compact ${t.session_id}") ?> {
+    Some(m) => m
+    None => { return told_outcome(w, Busy, "compaction skipped — this conversation is already being compacted; its result will appear here.", entry_id) }
+  }
+  using held = mine then held.give()
+  const live = is_running(t)
+  let going = w
+  command ?> {
+    Some(text) => {
+      const id = entry_id.or("${w.id}_command")
+      const data: Json = { text, name: "compact", compaction_id: w.id, timestamp: now() }
+      add_custom(t.session_id, id, "command", data.also("instructions", w.instructions))
+      if !live { show_status(t.session_id, "working", "compacting context") }
+    }
+    None => {}
+  }
+  going = begun(going)
+  const window = window_of(t.session_id)
+  const lines = lines_of(t.session_id, window)
+  const ended_ = concluded(t, going, window, summed(going, window, lines))
+  ended_.context ?> { Some(c) => { change(t.session_id, n => Some({ ..n, context: Some({ ..c, turn_id: n.turn_id, step: n.step }), compact_from: None })) }, None => {} }
+  if command != None && !live && load(t.session_id).map(n => !is_running(n)).or(true) { show_status(t.session_id, "done", None) }
+  return ended_.outcome
+}
+
+fn begun(w: Wanted): Wanted {
+  const id = "e_${w.id}_started"
+  add_custom(w.session_id, id, "notice", notice_of(w, "compacting", started_text(w), "info"))
+  tell_compaction(w, "started", None)
+  return { ..w, entries: w.entries.concat([id]) }
+}
+fn notice_of(w: Wanted, reason: String, message: String, tone: String): Json {
+  const n: Json = { reason, message, tone, compaction_id: w.id }
+  return if w.trigger == Command { n } else { n.and("trigger", w.trigger).and("source", source_of(w.trigger)).also("threshold_tokens", w.threshold).also("rule", w.rule) }
+}
+
+/// Asks for the summary. It writes nothing, so whoever asked may give up on it.
+fn summed(w: Wanted, window: Window, lines: Line[]): Summed {
+  // One exchange is all that there is, so nothing is left of it that could be summarised.
+  if w.force && !lines.skip(1).any(l => !l.notice && l.message.text_at("role") == Some("user")) { return Small }
+  const notices = lines.indexed().filter(l => l.value.notice).map(l => l.index)
+  const options: Json = { lease_key: w.session_id, notice_indices: notices }
+  const forced = if w.force { options.and("tail_turns", 1).and("preserve_recent_tokens", 0) } else { options }
+  const a: Json = call("context::compact", {
+    messages: lines.map(l => l.message),
+    model: { id: w.model, provider: w.provider },
+    options: forced.also("previous_summary", window.summary).also("instructions", w.instructions).also("provider_options", w.provider_options),
+  }) with { timeout: config.router_timeout_ms } ?> { Ok(a) => a, Err(e) => { return NotMade { failure: Some({ kind: "other", message: e.message }) } } }
+  return a.text_at("status").or("") ?> {
+    "ok" => Summary { text: a.text_at("summary").or(""), from: a.int_at("tail_start_index").then(i => lines.get(i)).map(l => l.entry_id), before: a.int_at("tokens_before"), after: a.int_at("tokens_after") }
+    "busy" => Taken
+    "empty" => Small
+    _ => NotMade { failure: a.get("failure") }
+  }
+}
+
+/// Writes down what came of it. Each entry has an id that follows from the compaction, so that a repeated run adds nothing.
+fn concluded(t: Talk, w: Wanted, window: Window, s: Summed): Concluded = s ?> {
+  Summary { text, from, before, after } => {
+    const next = cut_at(window, from, text, before)
+    const context = measured(t, next)
+    const size = context.map(c => c.total)
+    const record = recorded(w, next, from, before, after, size)
+    const id = record_id(w.id)
+    add_custom(w.session_id, id, COMPACTION, record)
+    const o = { ..outcome_of(w, Made, marker(w.trigger, w.threshold, w.before, size, w.rule)), tokens_before: before, tokens_after: after, context_after: size, summary: Some(text), entry_ids: w.entries.concat([id]) }
+    tell_compaction(w, "completed", o)
+    context ?> { Some(c) => show_context(c), None => {} }
+    if w.trigger == Auto { log_outcome(o) }
+    { outcome: o, context }
+  }
+  Taken => { outcome: told_outcome(w, Busy, if w.trigger == Auto { "Auto-compact skipped: another compaction of this conversation is in progress." } else { "compaction skipped — another compaction of this conversation is in progress; try /compact again when it finishes." }, None) }
+  Small => { outcome: told_outcome(w, Nothing, "nothing to compact yet — the conversation still fits word for word.", None) }
+  GivenUp => { outcome: told_outcome(w, Halted, "Auto-compact stopped. The conversation goes on and compacts again after a later turn.", None) }
+  NotMade { failure } => {
+    const why = why_not(w, failure)
+    const after = if hit_a_limit(failure) { "The conversation goes on and compacts again after its next turn." } else { "The conversation goes on and compacts at the model's limit." }
+    const o = told_outcome({ ..w }, Unmade, if w.trigger == Auto { "Auto-compact failed: ${why}. ${after}" } else { "compaction failed — ${why}" }, None, failure)
+    { outcome: o }
+  }
+}
+fn record_id(compaction_id: String): String = "e_${compaction_id}"
+fn recorded(w: Wanted, next: Window, from: String?, before: Int?, after: Int?, size: Int?): Json {
+  const r: Json = { summary: next.summary, tail_start_entry_id: from, tokens_before: before, tokens_after: after, summarized_head_tokens: before, timestamp: now(), compaction_id: w.id, model: w.model, source: source_of(w.trigger), trigger: w.trigger }
+  const files: NamedFile[]? = Some(next.files).filter(f => !f.is_empty())
+  return r.also("threshold_tokens", w.threshold).also("rule", w.rule).also("context_before", w.before).also("context_after", size).also("file_names", files)
+}
+fn outcome_of(w: Wanted, status: CompactStatus, message: String): Outcome = Outcome {
+  session_id: w.session_id, compaction_id: w.id, status, message, trigger: w.trigger, source: source_of(w.trigger),
+  threshold_tokens: w.threshold, rule: w.rule, context_before: w.before, entry_ids: w.entries,
+}
+/// An end without a summary: a notice says why.
+fn told_outcome(w: Wanted, status: CompactStatus, message: String, entry_id: String?, failure: Json? = None): Outcome {
+  const id = entry_id.or("e_${w.id}_ended")
+  const reason = status ?> { Made => "compacted", Busy => "busy", Nothing => "empty", Unmade => "failed", Halted => "cancelled" }
+  add_custom(w.session_id, id, "notice", notice_of(w, reason, message, if status == Unmade { "error" } else { "info" }).also("failure", failure))
+  const o = { ..outcome_of(w, status, message), failure, entry_ids: w.entries.concat([id]) }
+  tell_compaction(w, "completed", o)
+  return o
+}
+fn tell_compaction(w: Wanted, phase: String, o: Outcome?) {
+  on_compaction(w.session_id, w.id, phase, now(), w.trigger, source_of(w.trigger), w.threshold, w.rule, o.map(o => o.status), o.map(o => o.message),
+    o.map(o => o.entry_ids), o.then(o => o.tokens_before), o.then(o => o.tokens_after), o.then(o => o.context_before), o.then(o => o.context_after), o.then(o => o.failure))
+}
+/// A compaction started (`phase: started`) or finished (`phase: completed`). One inside a step tells only its end.
+export event on_compaction as "on-compaction"(
+  session_id: String, compaction_id: String, phase: String, timestamp: Int, trigger: Trigger, source: String, threshold_tokens: Int?, rule: Rule?,
+  status: CompactStatus?, message: String?, entry_ids: String[]?, tokens_before: Int?, tokens_after: Int?, context_before: Int?, context_after: Int?, failure: Json?,
+)
+fn log_outcome(o: Outcome) {
+  const title = call("session::get", { session_id: o.session_id }) ?> { Ok(s) => s.text_at("meta.title").or(""), Err(_) => "" }
+  log_compaction({ session_id: o.session_id, title, at_ms: now(), trigger: o.trigger, threshold_tokens: o.threshold_tokens, context_before: o.context_before, context_after: o.context_after, rule: o.rule }) ?> { Ok(_) => {}, Err(e) => log.warn("a compaction was not logged", { code: e.code }) }
+}
+
+/// The end of a turn past the threshold. The reply is final, so nothing that goes wrong here fails the turn, and a stop ends only this.
+fn compact_at_end(t: Talk): Talk throws Lost {
+  const id = t.compacting.or(new_compaction_id())
+  const setting = setting_of(t)
+  const was = t.context ?> { Some(c) => c, None => { return settled(t, None, None) } }
+  const from = threshold_of(setting, was.usable).effective_tokens ?> { Some(n) => n, None => { return settled(t, None, None) } }
+  if weight(was) < from { return settled(t, None, None) }
+  const on = now_as(t, n => Some({ ..n, compacting: Some(id), setting: Some(setting) }))?
+  const done = compact_with(on, { ..wanted_by_hand(on, id), trigger: Auto, threshold: Some(from), rule: Some(setting.rule), instructions: to_keep() }) ?> {
+    Ok(d) => d
+    Err(TakenOver) => throw TakenOver
+    Err(e) => {
+      log.warn("a compaction failed", { session_id: t.session_id, code: e.code, message: e.message })
+      return settled(on, None, Some(weight(was) + from / 10))
+    }
+  }
+  const o = done.outcome
+  // A usage limit, a stop and another compaction say nothing of what there is to gain.
+  const again = o.status ?> {
+    Made if gained(weight(was), done.context.map(c => c.total).or(0)) => None
+    Made => Some(done.context.map(c => c.total).or(0) + from / 10)
+    Unmade if !hit_a_limit(o.failure) => Some(weight(was) + from / 10)
+    Nothing => Some(weight(was) + from / 10)
+    _ => None
+  }
+  return settled(on, done.context, again)
+}
+fn settled(t: Talk, context: Snapshot?, from: Int?): Talk throws Lost = now_as(t, n => Some({ ..n, compacting: None, settled: true, compact_from: from, context: if context == None { n.context } else { context } }))
+fn compact_with(t: Talk, w: Wanted): Concluded throws Lost | Never {
+  const window = window_of(t.session_id)
+  // The harness stopped after the record was written. The window starts from it already.
+  const there = rows_from(t.session_id, { latest_custom_type: COMPACTION }).first().filter(r => r.entry_id == record_id(w.id))
+  if there != None { return { outcome: outcome_of(w, Made, ""), context: measured(t, window) } }
+  const mine = free_turn("compact ${t.session_id}") ?> { Some(m) => m, None => { return { outcome: told_outcome(w, Busy, "Auto-compact skipped: another compaction of this conversation is in progress.", None) } } }
+  using held = mine then held.give()
+  const going = begun(w)
+  const box = words_for(t.turn_id)
+  // It runs by itself, so that a stop does not wait for it.
+  sum_up(going, window, t.turn_id) with { wait: false }
+  let said_: Summed? = None
+  while said_ == None {
+    box.take(3000) ?> {
+      // One that was given up may still answer.
+      Some(Summarised { id, summed }) if id == w.id => { said_ = Some(summed) }
+      Some(Halt) => { said_ = Some(GivenUp) }
+      Some(_) => {}
+      None => { if now_as(t, n => Some(n))?.compaction_stopped { said_ = Some(GivenUp) } }
+    }
+  }
+  return concluded(t, going, window, said_.or(GivenUp))
+}
+fn sum_up(w: Wanted, window: Window, turn_id: String) { words_for(turn_id).put(Summarised { id: w.id, summed: summed(w, window, lines_of(w.session_id, window)) }) }
+
+/// A step that context-manager had to compact to make it fit: the record is written before the model is asked.
+fn note_inline(t: Talk, r: Request): Window {
+  const fit = r.fit
+  if fit.bool_at("applied.compacted") != Some(true) { return r.window }
+  const at_limit = fit.text_at("compaction.trigger") != Some("budget")
+  const before = fit.int_at("applied.summarized_head_tokens")
+  const from = fit.int_at("applied.tail_start_index").then(i => r.lines.get(i)).map(l => l.entry_id)
+  const next = cut_at(r.window, from, fit.text_at("applied.summary").or(""), before)
+  const w: Wanted = {
+    ..wanted_by_hand(t, "cmp_${t.turn_id}_${t.step}"),
+    trigger: (if at_limit { Limit } else { Inline }), before: fit.int_at("applied.initial_token_count"),
+    threshold: (if at_limit { None } else { t.setting.then(s => s.tokens) }), rule: (if at_limit { None } else { t.setting.map(s => s.rule) }),
+  }
+  const size = fit.int_at("token_count")
+  const id = "e_${t.turn_id}_${t.step}_compaction"
+  add_custom(t.session_id, id, COMPACTION, recorded(w, next, from, before, None, size))
+  const o = { ..outcome_of(w, Made, marker(w.trigger, w.threshold, w.before, size, w.rule)), tokens_before: before, context_after: size, entry_ids: [id] }
+  tell_compaction(w, "completed", o)
+  if !at_limit { log_outcome(o) }
+  return next
+}
+/// Whether the rest of the turn goes on without a threshold: trying again at each step would cost more than it gives.
+fn gives_up_inline(fit: Json): Bool = fit.text_at("compaction.status").or("") ?> {
+  "compacted" => !gained(fit.int_at("applied.initial_token_count").or(0), fit.int_at("token_count").or(0))
+  "failed" | "busy" => true
+  _ => false
+}
+
+fn source_of(t: Trigger): String = t ?> { Command => "command", Auto => "auto", Inline => "auto_inline", Limit => "limit" }
+fn started_text(w: Wanted): String = if w.trigger == Command { "compacting the conversation…" } else { w.threshold ?> { Some(n) => "Auto-compacting at ${short_tokens(n)}…", None => "Auto-compacting…" } }
+/// What every client shows at the place of the summary.
+fn marker(t: Trigger, threshold: Int?, before: Int?, after: Int?, rule: Rule?): String {
+  const sizes = before.then(b => after.map(a => " · ${short_tokens(b)} → ${short_tokens(a)} tokens")).or("")
+  const at = threshold.map(n => " at ${short_tokens(n)}").or("")
+  const by = rule.map(r => " · ${rule_name(r)}").or("")
+  return t ?> {
+    Command => "Compacted${sizes}"
+    Auto => "Auto-compacted${at}${sizes}${by}"
+    Inline => "Auto-compacted during the turn${at}${sizes}${by}"
+    Limit => "Compacted at the model's limit${sizes}"
+  }
+}
+fn hit_a_limit(failure: Json?): Bool = failure.then(f => f.text_at("kind")) == Some("usage_limit")
+fn why_not(w: Wanted, failure: Json?): String {
+  if hit_a_limit(failure) { return "${if w.provider == Some("claude-code") { "The Claude Code account" } else { "The provider's plan" }} reached its usage limit" }
+  const none = "the summariser could not produce a summary with ${w.model}"
+  const f = failure ?> { Some(f) => f, None => { return "${none}; ${LIMIT_TOO_SMALL}" } }
+  if f.text_at("kind") == Some("input_too_large") { return "${none}; ${LIMIT_TOO_SMALL}" }
+  const message = f.text_at("message").or("").replace_match(r"[\s.]+$", _ => "").trim()
+  return if message == "" { none } else { message }
+}
+
+fn command_in(text: String): String? = compact_command(said(text))
+test "/compact is a command only as a whole message" {
+  expect command_in(" /compact ") == Some("/compact") && command_in("/compact keep the ids").then(c => told_to_keep(c)) == Some("keep the ids")
+  expect command_in("/compact").then(c => told_to_keep(c)) == None
+  expect command_in("/compacted") == None && command_in("please /compact") == None
+}
+test "the marker says what a compaction did" {
+  const r = Rule { scope: Project, project_name: "acme-web" }
+  expect marker(Auto, 160000, 161000, 34000, r) == "Auto-compacted at 160k · 161k → 34k tokens · acme-web rule"
+  expect marker(Limit, None, 161000, 34000, None) == "Compacted at the model's limit · 161k → 34k tokens"
+  expect marker(Command, None, None, None, None) == "Compacted"
+}
+test "a failure names a larger window only when the input did not fit" {
+  const w: Wanted = { id: "c", session_id: "s", model: "m" }
+  expect why_not(w, Some({ kind: "timeout", message: "The request timed out. " })) == "The request timed out"
+  expect why_not(w, Some({ kind: "input_too_large", message: "x" })).contains("larger context window")
+  expect why_not({ ..w, provider: Some("claude-code") }, Some({ kind: "usage_limit", message: "x" })) == "The Claude Code account reached its usage limit"
+}
+fn file_row(id: String, file: String): Row = Row { entry_id: id, message: Some({ role: "user", content: [{ "type": "file", attachment_id: file, name: "${file}.md", mime: "text/plain", size: 1 }] }) }
+test "what is cut away leaves its summary and the names of its files" {
+  const w = cut_at({ rows: [file_row("1", "a"), file_row("2", "b")] }, Some("2"), "before", Some(7))
+  expect w.rows.map(r => r.entry_id) == ["2"] && w.files.map(f => f.name) == ["a.md"] && w.summary == Some("before")
+  expect cut_at(w, None, "all", None).rows.is_empty()
+}

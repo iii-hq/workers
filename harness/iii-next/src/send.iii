@@ -1,9 +1,13 @@
 // How words come in, and how a person sees and stops what runs.
 
 type SessionInit = { title: String?, metadata: Json?, kind: String?, .. }
-export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool? }
+export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool?, reasoning: Effort?, compaction: CompactionStarted? }
+/// `/compact` was sent: no turn runs, and the compaction goes on by itself.
+export type CompactionStarted = { compaction_id: String, entry_id: String }
 enum SendError {
+  Forbidden "invocation_failed" { code: String, why: String } says "harness/${code}: ${why}"
   InvalidRequest "invocation_failed" { why: String } says "harness/invalid_request: ${why}"
+  Dependency "invocation_failed" { why: String } says "harness/dependency: ${why}"
 }
 
 const SENT = "harness_idem"
@@ -28,6 +32,7 @@ export fn send(
 ): Sent throws SendError | Refusal {
   const text = text_sent(message)?
   const id = session_id.or("s_${uuid()}")
+  if asks(options.then(o => o.functions)) && baggage("iii.session.id") != None { throw Forbidden { code: "limits_not_yours", why: "an agent sets no limits that ask the person" } }
   // Two sends with one key wait for each other, and the second finds what the first wrote.
   using one = turn("sent ${idempotency_key.or(uuid())}") then one.give()
   idempotency_key.then(k => sent_before(k, id)) ?> {
@@ -36,9 +41,20 @@ export fn send(
     None => {}
   }
   const entry_id = idempotency_key ?> { Some(k) => "e_idem_${k.url_encode()}", None => "e_q_${uuid().replace("-", "")}" }
+  compact_command(text) ?> {
+    Some(command) => {
+      const t = load(id) ?> { Some(t) => t, None => throw InvalidRequest { why: "there is nothing to compact: no turn ran in this session yet" } }
+      const compaction_id = new_compaction_id()
+      const sent = Sent { session_id: id, turn_id: t.turn_id, compaction: CompactionStarted { compaction_id, entry_id } }
+      idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
+      compact_later(t, command, compaction_id, entry_id) with { wait: false }
+      return sent
+    }
+    None => {}
+  }
   const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
   const said = preview_of(text)
-  const sent = arrive(id, arrival, said, model, provider, session, options, harness)?
+  const sent = arrive(id, arrival, said, model, provider, session, options, is_person(idempotency_key), None, harness)?
   idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
   return sent
 }
@@ -63,51 +79,101 @@ fn text_sent(message: Json): Json throws SendError = message ?> {
   Object(_) if !message.items_at("content").is_empty() => message.get("content").or([])
   _ => throw InvalidRequest { why: "`message` has no text" }
 }
-fn preview_of(content: Json): String = content.items().map(b => b.text_at("text").or("")).join(" ").trim().take(200)
+fn preview_of(content: Json): String = words_of(content).take(200)
 
-fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, harness: String?): Sent throws SendError | Refusal {
+type Parentage = { link: ParentLink?, depth: Int, leaf: Bool }
+/// `person`: a person wrote it, so it answers an open question.
+fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, person: Bool, child: Parentage?, harness: String?): Sent throws SendError | Refusal {
   const runner = runner_for(id, harness, preview)?
   const before = load(id)
   before.filter(t => t.side != None) ?> { Some(t) => locked_to(t, model, provider, options)?, None => {} }
   const old = before.map(t => t.options)
-  const named = model ?> { Some(m) => m, None => old.map(o => o.model) ?> { Some(m) => m, None if runner != None => "", None => throw InvalidRequest { why: "a new conversation needs a `model`" } } }
-  const group = if provider != None || model != None { provider } else { old.then(o => o.provider) }
-  if before == None {
-    const s = session.or(SessionInit {})
-    call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: with_folder(s.metadata, options, runner), harness: runner.map(r => r.harness).or(III) })
-  }
+  const wants = options.or(SendOptions {})
+  unfit(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  const profile = wants.agent ?> { Some(a) => Some(profile_of(a)?), None => None }
+  const agent = profile.map(p => p.agent)
+  const route = if runner != None { route_elsewhere(model, provider, old) } else { route_of(agent, model, provider, old)? }
+  const pick = if runner != None { None } else { picked(wants, route)? }
+  const own = pick ?> { Some(p) => Some(p.options), None => options }
+  const shown: Json? = agent.map(a => { agent_profile: card_of(a) })
+  const about = if before == None { Some(new_session(id, with_folder(session.or(SessionInit {}), options, runner), shown, runner)) } else { settings_of(id, old) }
+  const language = if before == None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
+  const first = with_picks(over(own, old, route, agent), about)
+  const prompt = if runner == None && (before == None || names_prompt(wants)) { Some(new_prompt(id, first, wants, profile, language)) } else { None }
   options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")) ?> { Some(root) => join_project(id, root), None => {} }
   if before.map(t => steered(t, a)).or(false) { return { session_id: id, turn_id: before.map(t => t.turn_id).or(""), merged: true } }
   before.filter(t => t.side != None && t.turn_count == 0) ?> { Some(t) => name_side_chat(t, preview), None => {} }
   let waits = false
   const t = change_or_new(id, now_there => {
     waits = now_there.map(t => is_running(t) || t.owed).or(false)
-    const o = over(options, now_there.map(t => t.options), named, group)
-    const late = { ..a, after_stop: now_there.map(t => t.stopped).or(false), turn_opts: runner.map(_ => o) }
-    if waits { return now_there.map(t => { ..t, inbox: t.inbox.concat([late]) }) }
-    if now_there.map(t => keeps_waiting(t)).or(false) && !runner.map(r => from_worker(r)).or(false) {
-      waits = true
-      const again = now_there.map(t => retried_elsewhere({ ..t, inbox: t.inbox.concat([late]) }))
-      again ?> { Some(t) => go_on(t, None), None => {} }
-      return again
-    }
-    const t = now_there ?> {
-      Some(t) => { ..fresh(t, o, [a]), runner }
-      None => Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, runner, prompt: if runner == None { Some(new_prompt(id, o, preview)) } else { None }, inbox: [a], created_at: now(), updated_at: now() }
+      const o = with_picks(over(own, now_there.map(t => t.options), route, if now_there == None { agent } else { None }), about)
+      const late = { ..a, after_stop: now_there.map(t => t.stopped).or(false) && waits, turn_opts: runner.map(_ => o) }
+      const t = now_there ?> {
+        Some(t) => {
+          const told = if !waits && names_prompt(wants) { { ..t, prompt } } else { t }
+          // New limits hold for the turn that runs, too.
+          const held = if asks(wants.functions) { { ..told, options: { ..told.options, functions: o.functions } } } else { told }
+          const heard = if person { answered_by(held, text_of(a.message.items_at("content")), a.queued_at) } else { held }
+          if !waits && keeps_waiting(t) && !runner.map(r => from_worker(r)).or(false) {
+            waits = true
+            const again = retried_elsewhere({ ..heard, inbox: heard.inbox.concat([late]) })
+            go_on(again, None)
+            return Some(again)
+          }
+          return Some(came_in(as_child(if waits { heard } else { { ..heard, runner } }, child), late, o, preview))
+        }
+        None => as_child(Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, runner, prompt, inbox: [late], created_at: now(), updated_at: now() }, child)
     }
     go_on(t, Some(preview))
     return Some(t)
   })
   const turn_id = t.map(t => t.turn_id).or("")
-  if !waits { return { session_id: id, turn_id } }
+  const effort = pick.map(p => p.effort)
+  if t.map(t => t.cards.any(c => !is_open(c))).or(false) { file_cards(id) with { wait: false } }
+  if !waits { return { session_id: id, turn_id, reasoning: effort } }
   on_message_queued(id, a.entry_id, a.queued_at, now())
-  return { session_id: id, turn_id, queued: true, merged: true }
+  return { session_id: id, turn_id, queued: true, merged: true, reasoning: effort }
+}
+
+/// A message joins the turn that runs. When none does, it begins the next one.
+fn came_in(t: Talk, a: Arrival, o: Options, preview: String): Talk {
+  if is_running(t) || t.owed { return { ..t, inbox: t.inbox.concat([a]) } }
+  const after = fresh(t, o, [a])
+  go_on(after, Some(preview))
+  return after
+}
+fn as_child(t: Talk, c: Parentage?): Talk = c ?> { Some(c) => { ..t, parent: c.link, depth: c.depth, leaf: c.leaf }, None => t }
+/// Makes the session, and gives its metadata. One that was there before keeps its own, and the agent is added.
+fn new_session(id: String, s: SessionInit, shown: Json?, runner: Runner?): Json {
+  const made: Json = call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: merged(s.metadata, shown), harness: runner.map(r => r.harness).or(III) })
+  shown.filter(_ => made.bool_at("created") != Some(true)) ?> { Some(set) => { call("session::patch-meta", { session_id: id, set }) }, None => {} }
+  return made.get("meta").then(m => m.get("metadata")).or({})
+}
+/// Only an agent profile has settings there, so nobody else waits for it.
+fn settings_of(id: String, o: Options?): Json? = o.then(o => o.profile).then(_ => call("session::get", { session_id: id }) ?> {
+  Ok(s) => Some(s.get("meta").then(m => m.get("metadata")).or({}))
+  Err(_) => None
+})
+/// Without an answer from the session, what was picked before stands.
+fn with_picks(o: Options, metadata: Json?): Options = metadata ?> { Some(m) => { ..o, picks: o.profile.then(a => picks_in(m, a.id)) }, None => o }
+/// What can not be asked of this conversation, or not now.
+fn unfit(o: SendOptions, t: Talk?): String? {
+  if o.agent != None && names_prompt(o) { return Some("options.agent is the whole system prompt: it does not go with options.system_prompt or options.system_prompt_strategy") }
+  const t = t?
+  if o.agent != None { return Some("options.agent is only for a new session: this one keeps the identity it began with") }
+  if o.skills == None { return None }
+  if !names_prompt(o) && t.options.profile.map(a => !a.skills_index).or(false) { return Some("options.skills: this session's agent profile has no skills index") }
+  return if is_running(t) && o.skills != t.options.skills { Some("options.skills can not change while a turn runs") } else { None }
 }
 
 /// A conversation of another harness keeps the folder that it began in.
-fn with_folder(metadata: Json?, options: SendOptions?, runner: Runner?): Json? {
-  const root = options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")).filter(_ => runner != None) ?> { Some(r) => r, None => { return metadata } }
-  return Some(metadata.or({}).and("fs_scope", { root }))
+fn with_folder(s: SessionInit, options: SendOptions?, runner: Runner?): SessionInit {
+  const root = options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")).filter(_ => runner != None) ?> { Some(r) => r, None => { return s } }
+  return { ..s, metadata: Some(s.metadata.or({}).and("fs_scope", { root })) }
+}
+/// Another harness may choose its model itself.
+fn route_elsewhere(model: String?, provider: String?, old: Options?): Route = {
+  model: either(model, old.map(o => o.model)).or(""), provider: if provider != None || model != None { provider } else { old.then(o => o.provider) },
 }
 
 fn waits_still(a: Arrival, entry_id: String): Bool = a.entry_id == entry_id && a.written_at == None
@@ -134,40 +200,56 @@ export fn unqueue(session_id: String, entry_id: String): { removed: Bool } {
 export type WhyFailed = { code: String, retryable: Bool, details: Json? }
 export type Standing = {
   session_id: String, turn_id: String, status: Status, step: Int, turn_count: Int, depth: Int,
-  pending_function_calls: String[], children: Json[] = [], observing: Bool = false, expects_wake: Bool = false, open_asks: Int = 0,
-  queued: Arrival[], result: Json?, result_error: String?, failure: WhyFailed?, context: WindowUse?, account: AccountRef?,
-  transient_resumes: Int?, max_transient_resumes: Int?, partial_result_available: Bool?, todo: TodoList?, created_at: Int, updated_at: Int,
+  pending_function_calls: String[], children: Child[], observing: Bool, observers: Observing_[], expects_wake: Bool, armed_wakes: Observing_[], open_asks: Int = 0,
+  queued: Arrival[], result: Json?, result_error: String?, failure: WhyFailed?, account: AccountRef?,
+  transient_resumes: Int?, max_transient_resumes: Int?, partial_result_available: Bool?, todo: TodoList?, context: Snapshot?, created_at: Int, updated_at: Int,
 }
 /// Read a session's current turn. None for a session that never ran one.
 export fn status(session_id: String, verbose: Bool = false): Standing? = load(session_id).map(t => Standing {
   session_id, turn_id: t.turn_id, status: t.status, step: t.step, turn_count: t.turn_count, depth: t.depth,
+  children: t.children, observing: is_parked(t), observers: parking(t), expects_wake: is_parked(t), armed_wakes: parking(t),
   pending_function_calls: t.calls.filter(c => c.stage != Done).map(c => c.id),
-  queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, result_error: t.failure.map(f => plain(f).summary),
+  open_asks: open_asks(t), queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, result_error: t.failure.map(f => put_plainly(f).summary),
   failure: t.failure.filter(_ => t.status == Failed).map(f => WhyFailed { code: f.code, retryable: f.retryable, details: if verbose { f.details } else { None } }),
-  context: if verbose { t.runner.then(r => r.context) } else { None }, account: if verbose { t.account } else { None },
+  account: if verbose { t.account } else { None },
   transient_resumes: if verbose { Some(t.resumes_in_all) } else { None }, max_transient_resumes: if verbose { Some(config.max_transient_resumes) } else { None },
-  partial_result_available: if verbose { Some(t.partial) } else { None }, todo: t.todo,
+  partial_result_available: if verbose { Some(t.partial) } else { None }, todo: if verbose { t.todo } else { t.todo.filter(l => !l.items.is_empty()).map(l => { ..l, finished: None }) },
+  context: if verbose { t.context } else { None },
   created_at: t.created_at, updated_at: t.updated_at,
 })
+fn parking(t: Talk): Observing_[] = t.watches.filter(w => holds(w)).map(w => shown(w))
 fn shortened(r: Json): Json = r ?> { Text(s) => s.take(2000), _ => r }
 
-/// Ask the running turn to end. What runs is not waited for.
-export fn stop_turn as "stop"(session_id: String, turn_id: String?): { stopping: Bool } {
-  let stopping = false
+/// Request cancellation of an in-flight turn (cascades to spawned children).
+export fn stop_turn as "stop"(
+  session_id: String,
+  /// Omit to stop the current turn.
+  turn_id: String?,
+  /// For a stop that means no more turns: a session parked while observing has no turn to cancel, so also record the stop on it. Its observer's deadline then retires it without starting a turn, and the last one ends the session as cancelled; a delivery still notifies it. Omit to leave a parked session to end on its observer's next notification, its deadline included.
+  quiet_deadlines: Bool = false,
+): { stopping: Bool } throws Never {
+  let runs = false
+  let heard = false
+  let reports: Watch[] = []
   const t = change(session_id, t => {
-    stopping = is_running(t) && turn_id.or(t.turn_id) == t.turn_id
-    if !stopping { return None }
-    return Some({ ..t, stopped: true, inbox: t.inbox.map(a => { ..a, after_stop: false }) })
-  })
-  t.filter(_ => stopping) ?> {
-    Some(t) => {
-      words_for(t.turn_id).put(Halt)
-      stop_elsewhere(t)
-      // No step runs while a call is held or the next one waits, so a new one ends the turn.
-      if t.wakes_at != None || t.calls.any(c => c.stage == Held) { go_on(t, None) }
-      if t.runner == None { call("router::abort", { request_id: "${t.turn_id}:${t.step}" }) ?> { Ok(_) => {}, Err(_) => {} } }
-    }
-    None => {}
+    runs = is_running(t)
+    heard = turn_id.or(t.turn_id) == t.turn_id && (runs || quiet_deadlines && t.parked)
+    if !heard { return None }
+    // The sub-agents are stopped too, so nobody waits for them.
+    reports = t.watches.filter(w => w.report != None)
+    const left = { ..t, quiet: true, watches: t.watches.filter(w => w.report == None) }
+    // The reply is final while the turn compacts, so only that stops.
+    if t.compacting != None { return Some({ ..left, compaction_stopped: true }) }
+    return Some(if runs { { ..left, stopped: true, inbox: t.inbox.map(a => { ..a, after_stop: false }) } } else { at_rest(left) })
+  }).filter(_ => heard) ?> { Some(t) => t, None => { return { stopping: false } } }
+  if runs {
+    words_for(t.turn_id).put(Halt)
+    // No step runs while a call is held or the next one waits, so a new one ends the turn.
+    if t.wakes_at != None || t.calls.any(c => c.stage == Held) { go_on(t, None) }
+    stop_elsewhere(t)
+    if t.runner == None { call("router::abort", { request_id: "${t.turn_id}:${t.step}" }) ?> { Ok(_) => {}, Err(_) => {} } }
   }
-  return { stopping }
+  for w in reports { release(w.id) }
+  for c in t.children { stop_turn(c.session_id, None, quiet_deadlines: true) }
+  return { stopping: true }
 }
