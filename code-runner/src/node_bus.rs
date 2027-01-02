@@ -296,6 +296,7 @@ impl Engine for IIIEngine {
     ) -> BoxFuture<'static, CallResult> {
         let iii = self.iii.clone();
         Box::pin(async move {
+            let payload = crate::agent_dispatch::guest_payload(&fn_id, payload);
             crate::agent_dispatch::validate_guest_call(&iii, &fn_id, &payload, timeout_ms).await?;
             let action = action.map(|raw| parse_call_action(&raw)).transpose()?;
             let answer = iii
@@ -329,6 +330,7 @@ impl Engine for IIIEngine {
             // here as it does for a direct call, and so does any
             // `harness::send` target, whose namespace is not disclosed.
             crate::agent_dispatch::validate_observer_call(observer.target())?;
+            let payload = crate::agent_dispatch::guest_payload(observer.target(), payload);
             let action = action.map(|raw| parse_call_action(&raw)).transpose()?;
             let mut request = CallRequest::observer(&observer, payload)
                 .timeout(Duration::from_millis(timeout_ms));

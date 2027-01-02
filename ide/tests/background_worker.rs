@@ -40,6 +40,8 @@ impl Engine {
             .args(["--url", &url, "--config", "none.yaml"])
             .current_dir(dir.path())
             .env("HOME", dir.path())
+            .env("III_ENGINE_WS_URL", &url)
+            .env("III_URL", &url)
             .env_remove("III_NAMESPACE")
             .env_remove("III_WORKER_NAME")
             .stdout(Stdio::null())
@@ -131,7 +133,8 @@ impl Engine {
         let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let id = format!("00000000-0000-4000-8000-{n:012}");
         self.send(json!({ "type": "invokefunction", "invocation_id": id,
-            "function_id": function, "data": data, "metadata": metadata }))
+            "function_id": function, "data": data, "metadata": metadata,
+            "caller": { "worker_id": "test-harness" } }))
             .await;
         loop {
             let next = tokio::time::timeout(Duration::from_secs(20), self.socket.next());
@@ -210,5 +213,65 @@ async fn a_worker_that_closes_says_how_its_jobs_ended() {
             .filter(|notice| notice["session_id"] == session);
         let last = of_it.next_back().expect("a notice");
         assert_eq!(last["state"], "stopped", "{last}");
+    }
+}
+
+#[tokio::test]
+async fn a_foreground_call_is_read_only_while_its_harness_is_connected() {
+    const RUNNING: &str = "shell::background::running";
+    const DISCONNECT: &str = "shell::background::on-disconnect";
+    let mut engine = Engine::with_worker().await;
+    for id in [RUNNING, DISCONNECT] {
+        let function = engine.registered.iter().find(|f| f["id"] == id).unwrap();
+        assert_eq!(function["metadata"]["internal"], true);
+        assert_eq!(function["observable"], false);
+        assert_eq!(function["metadata"]["trace_hidden"], true);
+    }
+    let command = "printf 'one\n'; i=0; while [ ! -f finish ] && [ $i -lt 200 ]; do sleep .02; i=$((i+1)); done";
+    let id = "10000000-0000-4000-8000-000000000001";
+    engine
+        .send(json!({
+            "type": "invokefunction", "invocation_id": id, "function_id": "shell::exec",
+            "data": {"command":"sh", "args":["-c",command], "timeout_ms":5000},
+            "metadata": {"__harness_session":"s", "__harness_call":"c", "__harness_run":"r"},
+            "caller": {"worker_id":"test-harness"}
+        }))
+        .await;
+    let request = json!({"session_id":"s", "call_id":"c", "run":"r"});
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let row = engine.call(RUNNING, request.clone(), Value::Null).await;
+            if row["output"]["text"] == "one\n" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("the command wrote while running");
+    assert_eq!(engine.jobs_of("s").await, 0);
+    assert!(engine.notices.is_empty());
+    let event = json!({
+        "function_id":"engine::on-workers-changed", "observer_id":"o", "activation_id":"a",
+        "invocation_id":"i", "status":"success", "started_at_ms":1, "duration_ms":0.1,
+        "output":{"event":"worker_disconnected", "worker_id":"test-harness"}
+    });
+    engine.call(DISCONNECT, event, Value::Null).await;
+    assert_eq!(engine.call(RUNNING, request, Value::Null).await, json!({}));
+    std::fs::write(engine._dir.path().join("finish"), "").unwrap();
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(6), engine.socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Ok(message) = serde_json::from_str::<Value>(message.to_text().unwrap_or("")) else {
+            continue;
+        };
+        if message["type"] == "invocationresult" && message["invocation_id"] == id {
+            assert_eq!(message["result"]["stdout"], "one\n");
+            assert_eq!(message["result"]["exit_code"], 0);
+            break;
+        }
     }
 }

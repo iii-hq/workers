@@ -74,6 +74,7 @@ home::state::compare-and-set
 iii::background::list
 iii::background::on-changed
 iii::background::read
+iii::background::running
 iii::background::stop
 kanban::question::answer
 laptop::gantry::middleware
@@ -99,7 +100,9 @@ provider::openai-codex::login::start
 security-scan::state::compare-and-set
 shell::background::list
 shell::background::on-changed
+shell::background::on-disconnect
 shell::background::read
+shell::background::running
 shell::background::stop
 shell::kill-session-jobs
 state::claim-namespace

@@ -4,6 +4,13 @@
     "additionalProperties": false,
     "description": "The args of an observer of a `harness::hook::on-<point>` function.",
     "properties": {
+      "changes_result": {
+        "description": "on-post-call only: false promises neither to change nor to withhold the result. No effect with `on_error: \"fail_closed\"`, which can withhold the result.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "functions": {
         "description": "on-pre-call / on-post-call only: called function id globs to consult on. A `<namespace>/<pattern>` entry matches one engine namespace; a bare pattern matches every namespace. A harness older than this one matches no call for a `<namespace>/<pattern>` entry and skips the hook; register one only after a hook input carried `own_namespace`.",
         "items": {

@@ -1824,3 +1824,20 @@ async fn after_an_outage_who_filters_hears_that_events_may_be_missing() {
     }
     assert_eq!(heard[0], heard[1]);
 }
+
+#[tokio::test]
+async fn a_command_waits_a_minute_when_secrets_has_never_been_here() {
+    let fake = crate::side_chat::tests::Fake::with_conversation().await;
+    fake.data.lock().unwrap().scrub_fails = Some("function_not_found");
+    the_list_is_old(&fake).await;
+    at_start(&Arc::new(fake.deps.clone())).await;
+    assert!(fake.deps.private_forms.never_here());
+    assert!(command_output(&fake.deps).await.is_none());
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(61)).await;
+    tokio::time::resume();
+    assert!(command_output(&fake.deps).await.is_some());
+    fake.data.lock().unwrap().says = vec![json!({ "state": "active" })];
+    reads(&fake).await;
+    assert!(fake.deps.private_forms.output_generation().is_none());
+}

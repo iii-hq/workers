@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
+use crate::background::running::{Running, StreamWriter};
 use crate::config::ShellConfig;
 use crate::exec::policy::ExecOverrides;
 use crate::exec::{ExecCallResult, ExecOutcome, backend::ExecBackend, error::ExecError};
@@ -458,15 +459,18 @@ pub async fn run_to_completion(
     overrides: &ExecOverrides,
 ) -> Result<ExecOutcome, String> {
     let idle = Duration::from_millis(OUTPUT_IDLE_MS);
+    // Reserve the call once. Only the requested command writes to its row.
+    let running = Running::current(Duration::from_millis(timeout_ms), overrides.no_live_output)
+        .unwrap_or_default();
     let Some(at) = quiet_git::look(argv) else {
-        return run_with_idle(argv, cfg, timeout_ms, overrides, idle).await;
+        return run_with_idle(argv, cfg, timeout_ms, overrides, idle, running).await;
     };
     let mut overrides = overrides.clone();
     let stdin = overrides.stdin.take();
     let env = overrides.env.get_or_insert_default();
     env.extend(quiet_git::QUIET_ENV.map(|(key, value)| (key.to_string(), value.to_string())));
     let list = quiet_git::listing(argv, at);
-    let listed = run_with_idle(&list, cfg, timeout_ms, &overrides, idle).await?;
+    let listed = run_with_idle(&list, cfg, timeout_ms, &overrides, idle, None).await?;
     // It fails where the read itself would: settings git cannot parse, a stop
     // at the timeout.
     if !matches!(listed.exit_code, Some(0 | 1)) {
@@ -479,11 +483,11 @@ pub async fn run_to_completion(
     // runs, until git has a setting that switches all of them off at once.
     let mut quiet = quiet_git::quieted(argv, at, &listed.stdout)?;
     if let Some(list) = quiet_git::submodules(argv, at, &listed.stdout) {
-        let modules = run_with_idle(&list, cfg, timeout_ms, &overrides, idle).await?;
+        let modules = run_with_idle(&list, cfg, timeout_ms, &overrides, idle, None).await?;
         quiet.extend(quiet_git::left_out(&listed.stdout, &modules.stdout));
     }
     overrides.stdin = stdin;
-    run_with_idle(&quiet, cfg, timeout_ms, &overrides, idle).await
+    run_with_idle(&quiet, cfg, timeout_ms, &overrides, idle, running).await
 }
 
 /// Run `argv` as it is, with the idle time as an argument, so a test picks
@@ -494,9 +498,12 @@ async fn run_with_idle(
     timeout_ms: u64,
     overrides: &ExecOverrides,
     idle: Duration,
+    running: Option<Running>,
 ) -> Result<ExecOutcome, String> {
     let started = std::time::Instant::now();
     let mut cmd = build_command(argv, cfg, overrides)?;
+    let timeout = Duration::from_millis(timeout_ms);
+    let writer = || running.as_ref().map(Running::writer).unwrap_or_default();
     let mut child = cmd.spawn().map_err(|e| {
         // Name the program: a bare "spawn: No such file or directory" hides
         // WHAT was missing (verify-wake-fix-3: a reviewer probing `python`).
@@ -513,21 +520,29 @@ async fn run_with_idle(
     let stderr_reader = child.stderr.take().ok_or("no stderr pipe")?;
 
     let limit = cfg.max_output_bytes;
-    let timeout = Duration::from_millis(timeout_ms);
 
     // Dropping `exited_tx` tells the readers the direct child is gone.
     let (exited_tx, exited) = tokio::sync::watch::channel(());
     let deadline = tokio::time::Instant::from_std(started) + timeout;
     let stdout_task = tokio::spawn(read_bounded(
         stdout_reader,
+        writer(),
         limit,
         exited.clone(),
         deadline,
         idle,
     ));
-    let stderr_task = tokio::spawn(read_bounded(stderr_reader, limit, exited, deadline, idle));
+    let stderr_task = tokio::spawn(read_bounded(
+        stderr_reader,
+        writer(),
+        limit,
+        exited,
+        deadline,
+        idle,
+    ));
 
     let wait_res = tokio::time::timeout(timeout, child.wait()).await;
+    drop(running);
 
     // A command that was killed and has not ended.
     let mut survivor = None;
@@ -601,6 +616,7 @@ fn still_running_note(pid: u32) -> String {
 /// whichever is later).
 async fn read_bounded<R: AsyncRead + Unpin + Send + 'static>(
     mut reader: R,
+    mut writer: StreamWriter,
     limit: usize,
     mut exited: tokio::sync::watch::Receiver<()>,
     deadline: tokio::time::Instant,
@@ -645,6 +661,7 @@ async fn read_bounded<R: AsyncRead + Unpin + Send + 'static>(
         match read {
             Ok(0) => break,
             Ok(n) => {
+                writer.write(&chunk[..n]);
                 if !truncated {
                     if buf.len() + n > limit {
                         let take = limit.saturating_sub(buf.len());
@@ -886,6 +903,7 @@ mod tests {
             10_000,
             &ExecOverrides::default(),
             Duration::from_millis(200),
+            None,
         )
         .await
         .unwrap();
@@ -912,6 +930,7 @@ mod tests {
             10_000,
             &ExecOverrides::default(),
             Duration::from_secs(5),
+            None,
         )
         .await
         .unwrap();

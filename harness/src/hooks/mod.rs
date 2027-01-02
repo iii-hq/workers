@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub(crate) mod gate;
+mod masking;
 mod point;
+pub use masking::MaskingHooks;
 pub use point::{
     HookAnswer, HookPoint, ON_POST_CALL_FN, ON_POST_GENERATE_FN, ON_POST_TURN_FN, ON_PRE_CALL_FN,
     ON_PRE_GENERATE_FN, ON_PRE_TURN_FN,
@@ -161,6 +163,10 @@ pub struct PostTurnInput {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HookArgs {
+    /// on-post-call only: false promises neither to change nor to withhold the result.
+    /// No effect with `on_error: "fail_closed"`, which can withhold the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_result: Option<bool>,
     /// on-pre-call / on-post-call only: called function id globs to consult on.
     /// A `<namespace>/<pattern>` entry matches one engine namespace; a bare
     /// pattern matches every namespace. A harness older than this one matches
@@ -227,6 +233,7 @@ pub struct HookBinding {
     /// The observer's target function id: the chain order's tie-break and
     /// the identity a hold names (`held_by`).
     pub target: String,
+    pub changes_result: bool,
     pub inject_prompt: Option<String>,
     pub functions: Option<Vec<String>>,
     pub sessions: Option<Vec<String>>,
@@ -264,6 +271,8 @@ impl HookBinding {
         Ok(HookBinding {
             observer_id: observer_id.to_string(),
             target: target.to_string(),
+            // Failing closed withholds the result.
+            changes_result: fail_closed || args.changes_result.unwrap_or(true),
             inject_prompt: args.inject_prompt.filter(|prompt| !prompt.is_empty()),
             functions: args.functions,
             sessions: args.sessions,
@@ -287,6 +296,7 @@ impl HookBinding {
         let HookBinding {
             observer_id: _,
             target,
+            changes_result,
             inject_prompt,
             functions,
             sessions,
@@ -299,6 +309,7 @@ impl HookBinding {
             input,
         } = self;
         *target == other.target
+            && *changes_result == other.changes_result
             && *inject_prompt == other.inject_prompt
             && *functions == other.functions
             && *sessions == other.sessions
@@ -372,6 +383,7 @@ pub fn has_function_binding(
 /// with. Cloned into [`crate::deps::Deps`].
 #[derive(Clone)]
 pub struct HookRegistry {
+    masking: masking::Masking,
     pub iii: Arc<IIIClient>,
     /// Agent-created post-turn validators: observer id → (owner session,
     /// handle). The `harness::observe` intercept records here so teardown
@@ -397,11 +409,23 @@ impl HookRegistry {
         for point in HookPoint::all() {
             let id = point.function_id();
             let gate = registry.gate.clone();
+            if point == HookPoint::PostCall {
+                let memory = registry.masking.clone();
+                iii.on_observer_removed_for(id, move |obs: Observer| {
+                    memory.removed(obs.target());
+                    async {}
+                });
+            }
+            let memory = registry.masking.clone();
             iii.on_observer_added_for(id, move |obs: Observer| {
+                let parsed = HookBinding::from_observer(point, &obs);
+                if point == HookPoint::PostCall {
+                    memory.added(parsed.as_ref().ok());
+                }
                 let gate = gate.clone();
                 async move {
-                    let binding = HookBinding::from_observer(point, &obs)
-                        .map_err(|message| ObserveRejection::new("CONFIG_ERROR", message))?;
+                    let binding =
+                        parsed.map_err(|message| ObserveRejection::new("CONFIG_ERROR", message))?;
                     if point == HookPoint::PreCall && binding.target == APPROVAL_GATE_ID {
                         gate.added().await;
                     }
@@ -432,6 +456,7 @@ impl HookRegistry {
     /// A registry over `iii` that registers nothing.
     pub fn new(iii: Arc<IIIClient>) -> Self {
         HookRegistry {
+            masking: Default::default(),
             iii,
             owned: Arc::new(Mutex::new(HashMap::new())),
             memory_owner: runner::MemoryOwnership::default(),

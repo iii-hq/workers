@@ -3770,6 +3770,32 @@ observes only `harness::on-timer` and its own post-turn validator.
 An observer whose target is `harness::spawn` is refused (`FORBIDDEN`) on the
 turn events.
 
+### Running commands in the Chat
+
+An open `shell::exec` row asks `iii::background::running` (internal) for the
+newest lines while a host command runs. While a hook may still change a command's result, its row waits for the end.
+
+Pass `{ session_id, call_id, after? }`. The answer is `{}` while waiting or
+`{ output: { text, next, started_at_ms, now_ms } }`. The text combines both
+streams in arrival order, up to 2,000 characters. Pass the byte offset `next`
+as `after` to get empty text when nothing has changed. Only the open chat page can read them. Stop ends the row.
+Commands with `secret_env` and consulting side chats wait for the finished result.
+While a value entered in a form is stored, running commands show their output at the end.
+A hook that declares `changes_result: false` promises to leave the result
+unchanged and let it through. A denial still withholds the result. If that
+promise is broken, the harness remembers the hook as a masking hook.
+
+`--masking-hooks watch` (the default) waits one minute after the first list
+of post-call observers. A hook seen for the first time later cannot hide
+lines already shown. The harness remembers masking hooks until restart,
+including while a worker is away. After an update, the harness may remember
+an older IDE or approval gate hook and wait for commands to finish until
+you restart the harness once. Use `--masking-hooks ''` to disable live
+output, `none` to skip the wait, or comma-separated hook function ids to
+require all of them to be present. With `none` or a list, add each new hook
+that masks command output to the list before installing it. No setting
+allows lines a known hook may mask.
+
 ### Background commands
 
 `iii::background::list|read|stop|on-changed` (internal; tech-specs/2026-12-chat-harnesses

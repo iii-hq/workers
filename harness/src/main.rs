@@ -60,6 +60,13 @@ struct Cli {
 
     #[arg(long)]
     manifest: bool,
+
+    /// Live command output: watch waits one minute after the first observer list.
+    /// A hook first seen later cannot hide lines already shown. Empty disables
+    /// live output. With none or comma-separated hook ids, add each new masking
+    /// hook to the list before installing it.
+    #[arg(long, default_value = "watch")]
+    masking_hooks: harness::hooks::MaskingHooks,
 }
 
 #[tokio::main]
@@ -137,6 +144,7 @@ async fn main() -> Result<()> {
     // hooks by id before it registers.
     let events = TurnEvents::register(&iii);
     let hooks = HookRegistry::register(&iii);
+    hooks.start_masking(cli.masking_hooks);
 
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg.clone())));
     let functions_cell = discovery::new_cell();

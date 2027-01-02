@@ -336,6 +336,8 @@ fn old_mesh_ids_stay_denied_by_the_root_rules() {
         "laptop::shell::config-status",
         "laptop::shell::kill-session-jobs",
         "laptop::shell::background::list",
+        "laptop::shell::background::running",
+        "laptop::iii::background::running",
         "laptop::shell::on-config-change",
     ] {
         assert!(
@@ -362,6 +364,9 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
             "shell::kill-session-jobs",
             "shell::background::list",
             "shell::background::read",
+            "shell::background::running",
+            "shell::background::on-disconnect",
+            "iii::background::running",
             "shell::background::stop",
             "shell::background::on-changed",
             "harness::background::on-job-changed",
@@ -386,6 +391,8 @@ fn background_commands_are_denied_to_agents() {
     for id in [
         "iii::background::list",
         "iii::background::read",
+        "iii::background::running",
+        "shell::background::running",
         "iii::background::stop",
         "iii::background::on-changed",
         "harness::background::on-job-changed",

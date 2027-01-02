@@ -51,6 +51,7 @@ pub async fn handle(
     // stdin needs no gating (opaque input bytes); it is host-only, enforced by
     // the sandbox backend's is_empty() rejection of any populated override.
     overrides.stdin = req.stdin;
+    overrides.no_live_output = req.has_secret_env;
 
     let timeout = cfg.resolve_timeout(req.timeout_ms);
     // `resolve_timeout` clamps a longer request down silently. Remember what

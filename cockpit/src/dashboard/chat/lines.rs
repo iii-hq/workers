@@ -368,6 +368,9 @@ const EACH_TIME: &[&str] = &[
 /// is asked, what the iii app itself keeps from a chat, and what a worker
 /// refuses to every agent, so that a yes would do nothing.
 const DENIED: &[&str] = &[
+    "iii::background::running",
+    "shell::background::running",
+    "shell::background::on-disconnect",
     "cockpit::dashboard::chat::*",
     "cockpit::dashboard::import",
     "cockpit::dashboard::here",

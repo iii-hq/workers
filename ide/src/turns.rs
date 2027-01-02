@@ -42,6 +42,7 @@ use crate::filesystem_access::{OwnFiles, own_files_refusal};
 use crate::turn_snapshot::{Body, Side, SnapshotRepo, ref_name, rel_under};
 
 mod maintenance;
+mod post_hook;
 
 const PRE_HOOK_FN_ID: &str = "shell::turns::on-pre-call";
 const POST_HOOK_FN_ID: &str = "shell::turns::on-post-call";
@@ -1963,14 +1964,19 @@ pub fn register(
         ("harness::hook::on-pre-call", PRE_HOOK_FN_ID),
         ("harness::hook::on-post-call", POST_HOOK_FN_ID),
     ] {
-        iii.observe(
-            Source::function(point).args(json!({
-                "functions": HOOK_FUNCTIONS,
-                "timeout_ms": HOOK_TIMEOUT_MS,
-                "on_error": "fail_open",
-            })),
-            function_id,
-        );
+        let mut args = json!({
+            "functions": HOOK_FUNCTIONS,
+            "timeout_ms": HOOK_TIMEOUT_MS,
+            "on_error": "fail_open",
+        });
+        let source = Source::function(point);
+        if function_id == POST_HOOK_FN_ID {
+            let legacy = source.clone().args(args.clone());
+            args["changes_result"] = json!(false);
+            post_hook::register(iii, source.args(args), legacy);
+        } else {
+            iii.observe(source.args(args), function_id);
+        }
     }
 
     {

@@ -35,6 +35,9 @@ use crate::observed::Delivered;
 use crate::observers::Kept;
 use crate::types::message::AgentMessage;
 
+pub(crate) mod running;
+pub use running::{RUNNING_DESC, RUNNING_ID, RunningAnswer, RunningRequest, page as running};
+
 pub const LIST_ID: &str = "iii::background::list";
 pub const LIST_DESC: &str = "Internal: the commands a conversation of the iii harness left \
      running with shell::exec_bg, its sub-agents' included (a sub-agent's session: its own), \
@@ -671,6 +674,7 @@ pub struct Background {
 
 #[derive(Default)]
 struct World {
+    running: HashMap<(String, String), running::Run>,
     /// Only those with a job.
     conversations: HashMap<String, Conversation>,
     /// The conversation a session belongs to, as looked up.

@@ -411,6 +411,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::background::READ_DESC,
         |d, r| async move { crate::background::read(&d, r).await },
     );
+    crate::quiet_traces::register(
+        iii,
+        deps,
+        crate::background::RUNNING_ID,
+        crate::background::RUNNING_DESC,
+        |d, r| async move { Ok(crate::background::running(&d, r).await) },
+    );
     register_internal(
         iii,
         deps,
@@ -1180,6 +1187,10 @@ mod tests {
         let mut callers = std::collections::BTreeSet::new();
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
+            if id == crate::background::RUNNING_ID {
+                assert_eq!(frame["observable"], false);
+                assert_eq!(frame["metadata"]["trace_hidden"], true);
+            }
             if frame["metadata"]["caller_session_field"] == "session_id" {
                 callers.insert(id.clone());
             }
@@ -1270,6 +1281,7 @@ mod tests {
             "harness::needs-you::list",
             "iii::background::list",
             "iii::background::read",
+            "iii::background::running",
             "iii::background::stop",
             "iii::background::on-changed",
             "harness::handoff::render",

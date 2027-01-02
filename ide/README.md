@@ -821,6 +821,18 @@ Observe and retrieve output within that window; a pruned record cannot be
 replayed and `shell::status` returns `S211`. Delivery is best effort, without
 retries or a durable event history.
 
+### Running host commands in the Chat
+
+Open a running `shell::exec` row to see its newest lines. The visible tab
+checks every two seconds. The finished result replaces those lines.
+While a hook may still change a command's result, its row waits for the end.
+
+The harness reads `shell::background::running` (internal) for that call.
+Live reads cannot be observed. Their payloads stay out of worker traces.
+A call carrying `secret_env` gets no live buffer.
+An unchanged read returns empty text. The command never joins the list
+of background jobs.
+
 ### Background jobs in the Chat (`shell::background::*`)
 
 The harness shows the person what a conversation's agents left running

@@ -331,6 +331,7 @@ mod tests {
         }));
         let b = backend(stub, Uuid::new_v4());
         let overrides = ExecOverrides {
+            no_live_output: false,
             cwd: Some(std::path::PathBuf::from("/tmp")),
             env: None,
             stdin: None,

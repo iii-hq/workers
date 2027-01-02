@@ -278,7 +278,11 @@ async fn main() -> Result<()> {
         .context("loading shell configuration")?;
 
     // The engine answered, so the SDK's tracer provider is in place.
-    iii_quiet_traces::install(&pty::TERMINALS_OWN);
+    const QUIET: [&str; 5] = {
+        let [open, write, attach, adopt] = pty::TERMINALS_OWN;
+        [open, write, attach, adopt, background::running::RUNNING]
+    };
+    iii_quiet_traces::install(&QUIET);
 
     let runtime = configuration::build_runtime(&cfg, &iii)
         .map_err(anyhow::Error::msg)

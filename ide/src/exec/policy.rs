@@ -172,6 +172,7 @@ pub fn is_invalid_env_key(key: &str) -> bool {
 /// fields are omitted, execution follows the configured command policy.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExecOverrides {
+    pub no_live_output: bool,
     /// Canonical, jail-confined working directory. `None` falls back to
     /// `cfg.working_dir` in `build_command`.
     pub cwd: Option<PathBuf>,
@@ -450,6 +451,7 @@ pub fn build_overrides(
     // `stdin` is set by the handler after this call (it needs no gating); leave
     // it None here so build_overrides stays the cwd/env confinement entry point.
     Ok(ExecOverrides {
+        no_live_output: false,
         cwd,
         env,
         stdin: None,

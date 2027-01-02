@@ -5740,8 +5740,22 @@ pub(crate) fn invoke_unless_stopped<'a>(
             .await;
             return Some(raw);
         }
+        // Stop may detach the dispatch. Its row ends with the wait.
+        let running = crate::background::running::start(
+            deps,
+            &record.session_id,
+            &call.id,
+            &call.function_id,
+            call.namespace.as_deref(),
+            arguments,
+            Some(record),
+        );
         let dispatch = {
-            let (deps, engine, policy) = (deps.clone(), engine.clone(), policy.clone());
+            let (deps, engine, policy) = (
+                deps.clone(),
+                engine.for_exec(running.as_ref()),
+                policy.clone(),
+            );
             let (call, arguments) = (call.clone(), arguments.clone());
             let (session_id, options) = (record.session_id.clone(), record.options.clone());
             boxed(|| async move {
@@ -8840,6 +8854,7 @@ mod tests {
         let hook = |inject_prompt: Option<&str>| crate::hooks::HookBinding {
             observer_id: "o_memory".into(),
             target: "memory::hook".into(),
+            changes_result: true,
             inject_prompt: inject_prompt.map(str::to_string),
             functions: None,
             sessions: None,

@@ -69,6 +69,14 @@ pub enum Pending {
 }
 
 impl Kept {
+    pub(crate) fn active(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|h| h.state() == ObserverState::Active)
+    }
+
     /// What the engine last said of it, while it is `pending` and not for another
     /// reason. Read off the connection in the order things came: whoever has an
     /// answer that came after a change of it finds the change here.

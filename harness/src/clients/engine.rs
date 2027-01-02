@@ -141,6 +141,7 @@ pub struct EngineClient {
     session: Option<String>,
     /// See [`Self::for_agent_call`].
     agent_call: bool,
+    exec: Option<(String, String)>,
 }
 
 impl EngineClient {
@@ -157,6 +158,7 @@ impl EngineClient {
             compose: ComposeScope::from_env(),
             session: None,
             agent_call: false,
+            exec: None,
         }
     }
 
@@ -180,6 +182,17 @@ impl EngineClient {
     pub fn for_session(&self, session_id: &str) -> Self {
         Self {
             session: Some(session_id.to_string()),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn for_exec(&self, dispatch: Option<&crate::background::running::Dispatch>) -> Self {
+        let exec = dispatch.map(|d| {
+            let (call, run) = d.stamp();
+            (call.to_string(), run.to_string())
+        });
+        Self {
+            exec,
             ..self.clone()
         }
     }
@@ -223,6 +236,12 @@ impl EngineClient {
             let mut stamp = session_stamp(session);
             if self.agent_call {
                 stamp[AGENT_STAMP] = json!(true);
+            }
+            if function_id == "shell::exec"
+                && let Some((call, run)) = &self.exec
+            {
+                stamp["__harness_call"] = json!(call);
+                stamp["__harness_run"] = json!(run);
             }
             request = request.metadata(stamp);
         }
@@ -1189,12 +1208,13 @@ mod tests {
                 if msg["type"] != "invokefunction" || msg["invocation_id"].is_null() {
                     continue;
                 }
-                let result = if msg["function_id"] == "svc::work" {
-                    seen.lock().unwrap().push(msg.clone());
-                    json!({})
-                } else {
-                    json!({ "workers": [] })
-                };
+                let result =
+                    if msg["function_id"] == "svc::work" || msg["function_id"] == "shell::exec" {
+                        seen.lock().unwrap().push(msg.clone());
+                        json!({})
+                    } else {
+                        json!({ "workers": [] })
+                    };
                 let reply = json!({ "type": "invocationresult", "function_id": msg["function_id"],
                     "invocation_id": msg["invocation_id"], "result": result });
                 if socket
@@ -1226,11 +1246,23 @@ mod tests {
             .dispatch("svc::work", None, json!({}))
             .await
             .unwrap();
+        let args = json!({"command":"pwd", "session_id":"other", "function_call_id":"other",
+            "call_id":"other", "__harness_call":"other", "__harness_run":"other", "__harness_session":"other"});
+        let mut live = engine.for_session("s_1");
+        live.exec = Some(("c_1".into(), "run".into()));
+        live.dispatch("shell::exec", None, args.clone())
+            .await
+            .unwrap();
         iii.shutdown();
         server.abort();
 
         let sent = sent.lock().unwrap();
-        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!(sent.len(), 4, "{sent:?}");
+        assert_eq!(sent[3]["data"], args);
+        assert_eq!(
+            sent[3]["metadata"],
+            json!({SESSION_STAMP:"s_1", "__harness_call":"c_1", "__harness_run":"run"})
+        );
         assert_eq!(sent[0]["metadata"], json!({ SESSION_STAMP: "s_1" }));
         assert_eq!(sent[0]["data"], forged, "{:?}", sent[0]);
         assert!(sent[1]["metadata"].is_null(), "{:?}", sent[1]);

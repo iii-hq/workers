@@ -117,6 +117,7 @@ async fn kill(req: KillRequest, by: StoppedBy) -> Result<KillResponse, ExecError
 /// sessions own, through the same per-job paths as `shell::kill`. The harness
 /// calls it when the person stops a conversation, so the stop is theirs.
 pub async fn handle_session(req: KillSessionJobsRequest) -> KillSessionJobsResponse {
+    crate::background::running::stop(&req.session_ids);
     let mut killed = Vec::new();
     for job_id in jobs::running_owned_by(&req.session_ids).await {
         // A job that finished or was pruned since the scan has nothing to kill.

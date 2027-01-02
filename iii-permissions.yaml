@@ -1255,6 +1255,7 @@ rules:
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'
   - '!*::shell::background::*'
+  - '!*::iii::background::*'
   - '!*::shell::on-config-change'
 
   # iii-cloud: the agent may call everything except what the person does on the
