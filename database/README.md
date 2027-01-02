@@ -359,7 +359,7 @@ The web console's snippet list, stored in the [`state`](https://github.com/iii-h
 | `database::saveQuery` | Save a named snippet to the console's list (not a file). Saving under an existing name replaces it. |
 | `database::listSavedQueries` | Saved queries for a database, sorted by name. |
 | `database::deleteSavedQuery` | Delete by id or by name. |
-| `database::history` | Recent queries, newest first. Best effort — recording never blocks or fails a query, so this is a convenience rather than an audit log. For an audit trail observe `database::on-row-changed`. Stored history is capped per database (`history_max_entries` / `history_max_bytes`, default 0 entries = off, 256KB — set `history_max_entries` above `0` to record; oldest dropped first) and holds metadata only: SQL text (truncated to 4000 chars), verb, timing, row count — never result rows. An oversized or unreadable stored value is replaced wholesale on the next write. |
+| `database::history` | Recent queries, newest first. Best effort — recording never blocks or fails a query, so this is a convenience rather than an audit log. For an audit trail observe `database::on-row-changed`. One write runs at a time per database, at most ten a second; queries that run meanwhile are stored together by the next one. Stored history is capped per database (`history_max_entries` / `history_max_bytes`, default 0 entries = off, 256KB — set `history_max_entries` above `0` to record; oldest dropped first) and holds metadata only: SQL text (truncated to 4000 chars), verb, timing, row count — never result rows. An oversized or unreadable stored value is replaced wholesale on the next write. |
 
 ### Chat mentions
 
