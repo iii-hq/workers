@@ -17,13 +17,7 @@ type ExposeEntry = {
 type Millis = Int where it >= 0
 type ForwardEntry = { local_function: String, remote_function: String, timeout_ms: Millis? }
 
-const VERSION = "0.2.5"
 const DEFAULT_TIMEOUT = 30000
-/// Where the settings say that the other engine is, and where it is when they say nothing.
-resource There = tcp(setting "url", "ws://0.0.0.0:49134")
-resource Legacy = tcp(env "III_URL", "ws://0.0.0.0:49134")
-/// The engine of this worker, for the functions that forward what they get as it came.
-resource Here = tcp(env "III_URL", "ws://127.0.0.1:49134")
 /// The last settings that fit.
 resource InForce = memory<Config>() aside
 
@@ -38,21 +32,25 @@ fn start() {
   if has_builtin(all) { throw CanNotStart { why: "cannot start the bridge worker: the built-in iii-bridge worker is active and already registers bridge.invoke / bridge.invoke_async (plus its forward and expose functions) on this engine — duplicate function registrations silently collide (last-write-wins). Remove iii-bridge from the engine config (a config.yaml that doesn't list it won't run it), then start this worker." } }
   const c = stored()?
   InForce.set("", c)
-  const url = c.url ?> { Some(u) if There.at != u => throw CanNotStart { why: "the settings name another url than the one that this worker may reach: add it again" }, _ => url_of(c) }
   offer(invoke, "bridge.invoke", about: INVOKE)
   offer(invoke_async, "bridge.invoke_async", about: INVOKE_ASYNC)
   offer_all(c)
-  keep("here", Here, Here.at) with { wait: false }
-  keep("there", if c.url == None { Legacy } else { There }, url) with { wait: false }
+  keep_link() with { wait: false }
   log.info("iii-bridge ready")
 }
-fn stop() { cut("there"); cut("here") }
+fn stop() { Wanted.delete(""); cut() }
 fn has_builtin(all: Json): Bool = all.get("workers").or([]).items().any(w => w.get("id") == Some("iii-bridge") || w.get("name") == Some("iii-bridge"))
-fn url_of(c: Config): String = c.url.or(Legacy.at)
+fn url_of(c: Config): String = c.url.or(env("III_URL").filter(u => u != "").or("ws://0.0.0.0:49134"))
 fn offer_all(c: Config) {
-  for f in c.forward { offer_there("here", f.local_function, "Forward to remote function ${f.remote_function}") }
-  for e in c.expose { offer_there("there", remote_name(e), "") }
+  for f in c.forward {
+    if Forwards.get(f.local_function) == None { offer(forwarded, f.local_function, given: { name: f.local_function }, about: "Forward to remote function ${f.remote_function}", request: RAW.json(), response: RAW.json()) }
+    Forwards.set(f.local_function, true)
+  }
+  for e in c.expose { offer_there(remote_name(e)) }
 }
+/// The functions here that go there.
+resource Forwards = memory<Bool>() aside
+const RAW = "{\"type\":[\"null\",\"boolean\",\"number\",\"string\",\"array\",\"object\"],\"description\":\"Raw JSON value returned or forwarded without validation.\"}"
 fn remote_name(e: ExposeEntry): String = e.remote_function.or(e.local_function)
 
 fn entry_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("bridge")
@@ -69,25 +67,25 @@ fn config_in(v: Json): Config throws BridgeError {
 }
 type Change = { id: String, event_type: String, .. }
 configuration::on-updated ~> (e: Change) if e.event_type == "configuration:updated" => { if e.id == entry_id() { reload() } }
-/// What is new is offered, and what is gone answers with an error until the next start. Another `url` takes a restart.
+/// What is new is offered, and what is gone answers with an error until the next start. With another `url` the bridge connects there.
 fn reload() {
   using t = turn("reload") then t.give()
   const c = stored() ?> { Ok(c) => c, Err(e) => { log.error("config-change: fetch failed; keeping previous config", { error: e.message }); return } }
   const was = InForce.get("").or(c)
-  if url_of(c) != url_of(was) { log.error("config-change: another url takes a restart; keeping previous config"); return }
   InForce.set("", c)
   offer_all(c)
+  if url_of(c) != url_of(was) { cut() }
 }
 
 /// What a call gives back, as it goes into the answer.
-fn exposed(name: String, input: Json): Json {
+fn exposed(name: String, input: Json, trace: String? = None): Json {
   // The last one counts when two have one name.
   const e = in_force().expose.reverse().find(e => remote_name(e) == name) ?> { Some(e) => e, None => { return bridge_failure("exposed function '${name}' was removed from the bridge config") } }
-  return call(e.local_function, input) ?> { Ok(v) => given(v), Err(e) => if e.code == "TIMEOUT" || e.code == "engine_lost" { bridge_failure(e.message) } else { failure(e.code, e.message) } }
+  return call(e.local_function, input) with { trace: trace.or("") } ?> { Ok(v) => given(v), Err(e) => if e.code == "TIMEOUT" || e.code == "engine_lost" { bridge_failure(e.message) } else { failure(e.code, e.message) } }
 }
-fn forwarded(name: String, input: Json): Json {
-  const f = in_force().forward.reverse().find(f => f.local_function == name) ?> { Some(f) => f, None => { return bridge_failure("forward '${name}' was removed from the bridge config") } }
-  return ask_there(f.remote_function, input, f.timeout_ms.map(t => int(t)).or(DEFAULT_TIMEOUT)) ?> { Ok(v) => given(v), Err(e) => failure(e.code, e.message) }
+fn forwarded(name: String, all input: Json): Json throws BridgeError {
+  const f = in_force().forward.reverse().find(f => f.local_function == name) ?> { Some(f) => f, None => throw BridgeError { why: "forward '${name}' was removed from the bridge config" } }
+  return ask_there(f.remote_function, input, f.timeout_ms.map(t => int(t)).or(DEFAULT_TIMEOUT))?
 }
 fn in_force(): Config = InForce.get("").or(config)
 fn given(v: Json): Json = { result: v }
@@ -146,5 +144,5 @@ test "the built-in bridge is found" {
 test "what is gone from the settings says so" {
   InForce.set("", config_in(null)?)
   expect exposed("a", 1) == { error: { code: "bridge_error", message: "exposed function 'a' was removed from the bridge config" } }
-  expect forwarded("a", 1) == { error: { code: "bridge_error", message: "forward 'a' was removed from the bridge config" } }
+  expect forwarded("a", 1) throws BridgeError
 }
