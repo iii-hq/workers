@@ -217,7 +217,7 @@ impl Habits {
     /// What the agent of `entry` starts with in a chat that asks. Settings the
     /// entry gives it the same way are the person's word.
     pub(crate) fn asks_by(entry: &AgentEntry) -> Option<AsksBy> {
-        if Self::kilo_acp(entry) {
+        if crate::process::kilo_command(&entry.command) {
             return Some(AsksBy::Rules);
         }
         let by = Habits::of(entry).asks_at_start;

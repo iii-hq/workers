@@ -282,6 +282,30 @@ async fn kilo_asks_before_commands_and_file_changes() {
             assert_eq!(std::fs::read_to_string(path).unwrap().trim(), written);
         }
     }
+    let task = format!("with a sub-agent\n{}", run(MAKE));
+    real.on("full");
+    let folder = real.folder("sub-full", json!({}));
+    real.say(("sub-full", "start"), &folder, &task, false).await;
+    eventually("the sub-agent runs on Full", || async { made(&folder) }).await;
+    real.on("manual");
+    let folder = real.folder("sub", json!({}));
+    real.say(("sub", "start"), &folder, &task, false).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!made(&folder), "the sub-agent ran the command");
+
+    let folder = real.folder("plan", json!({}));
+    let pick = json!({"session_id":"plan","id":"mode","value":"plan"});
+    real.s
+        .host
+        .invoke("acp-fake::harness::options::set", pick)
+        .await
+        .unwrap();
+    let write = format!("write marker: {}", folder.join("made.txt").display());
+    let asked = real.say(("plan", "write"), &folder, &write, true).await;
+    assert!(
+        asked.is_empty() && !made(&folder),
+        "Plan is read-only: {asked:?}"
+    );
     real.s.manager.shutdown().await;
     assert_eq!(kilo_settings(), own);
 }

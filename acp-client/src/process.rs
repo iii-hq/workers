@@ -303,6 +303,13 @@ fn told_at_start(spec: &SpawnSpec) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// Use the same client for both lists and the chat. Kilo offers different
+/// tools to other clients.
+pub(crate) fn kilo_asks(env: &mut BTreeMap<String, String>) {
+    env.retain(|name, _| !same_name(name, "KILO_CLIENT"));
+    env.insert("KILO_CLIENT".into(), "acp".into());
+}
+
 pub(crate) fn kilo_command(command: &str) -> bool {
     let program = Path::new(command)
         .file_name()

@@ -851,6 +851,9 @@ impl Turn {
         let mut once_only = false;
         let mut rules = None;
         let asks_by = Habits::asks_by(&self.entry).filter(|_| asks);
+        if asks && process::kilo_command(&self.entry.command) {
+            process::kilo_asks(&mut env);
+        }
         if asks_by == Some(AsksBy::Rules) || server {
             let version = self.manager.agent_version(&self.entry.key);
             let spec = SpawnSpec {

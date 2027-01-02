@@ -31,8 +31,8 @@ fn listed(given: bool, later: bool) -> Value {
 
 async fn kilo(later: bool) -> (tempfile::TempDir, Started) {
     let (dir, mut entry) = as_program("kilo");
-    entry["args"] = json!(["acp"]);
-    entry["env"] = json!({SETTINGS:OWN});
+    entry["args"] = json!(["acp", "--log-level", "WARN"]);
+    entry["env"] = json!({SETTINGS:OWN, "KILO_CLIENT":"cli"});
     let script = json!({
         "prints":listed(false,false),"prints_given":listed(true,later),
         "answers":{"initialize":{"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"Kilo","version":"7.11.5"}}}},
@@ -82,11 +82,21 @@ async fn each_agent_asks_on_manual_and_auto_and_keeps_its_own_rules_on_full() {
             }
         }
         assert_eq!(chats[1][SETTINGS], OWN);
+        assert_eq!(chats[0]["KILO_CLIENT"], "acp");
+        assert_eq!(chats[1]["KILO_CLIENT"], "cli");
         assert!(
             chats
                 .iter()
-                .all(|e| e["KILO_CLIENT"] == "acp" && e.get("OPENCODE_CONFIG_CONTENT").is_none())
+                .all(|e| e.get("OPENCODE_CONFIG_CONTENT").is_none())
         );
+        let lists: Vec<_> = envs
+            .iter()
+            .filter(|e| e.get("III_SESSION_ID").is_none())
+            .rev()
+            .take(2)
+            .collect();
+        assert_eq!(lists.len(), 2);
+        assert!(lists.iter().all(|e| e["KILO_CLIENT"] == "acp"));
         s.manager.shutdown().await;
     }
 }
