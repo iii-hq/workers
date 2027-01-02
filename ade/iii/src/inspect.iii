@@ -53,7 +53,7 @@ export fn compose_inspect as "compose::inspect"(
 fn holds(what: String, path: String): Bool = ran("test", [what, path], GIT_WITHIN).then(r => r.code) == Some(0)
 fn manifest_of(dir: String): WorkerManifest? = text_of("${dir}/iii.worker.yaml").then(t => manifest_in(dir, t))
 fn manifest_in(dir: String, text: String): WorkerManifest? {
-  const v = yaml_in(text) ?> { Ok(v) => v, Err(_) => { return None } }
+  const v = text.yaml()?
   return Some({ path: dir, name: v.text_at("name")?, language: v.text_at("language"), description: v.text_at("description"), dependencies: names_below(text, ["dependencies"], v.get("dependencies")), start: v.get("scripts").then(s => s.text_at("start")), bin: v.text_at("bin") })
 }
 fn workers_in(dir: String): WorkerManifest[] {

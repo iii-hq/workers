@@ -90,7 +90,7 @@ fn id_from(raw: String): String throws DirectoryError {
 /// Front matter that can not be read counts as none.
 fn skill_front(p: Parts): SkillFront {
   const none = SkillFront { title: None, name: None, type_: None, function_id: None, description: None, hidden: false }
-  const all = p.front ?> { Some(f) => yaml_in(f) ?> { Ok(v) => v, Err(_) => { return none } }, None => { return none } }
+  const all = p.front.then(f => f.yaml()) ?> { Some(v) => v, None => { return none } }
   if !type_fits(all) { return none }
   return SkillFront { title: all.text_at("title"), name: all.text_at("name"), type_: all.text_at("type"), function_id: all.text_at("function_id"), description: all.text_at("description"), hidden: all.get("disable-model-invocation") == Some(true) }
 }
