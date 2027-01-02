@@ -325,7 +325,8 @@ async fn what_ran_after_a_stop_is_followed_too() {
 /// `<root>/dialog` is there, that dialog has the keys unless words stand in the
 /// prompt, and with `<root>/hides` then too; what they chose in it is in
 /// `<root>/answered`. `<root>/next` becomes it with the next paste. With
-/// `<root>/late` the prompt is drawn a moment after the dialog went.
+/// `<root>/late` the prompt is drawn a moment after the dialog went, or as many
+/// seconds as it says.
 fn worker(root: &Path) -> Arc<Worker> {
     let script = format!(
         r#"#!/bin/bash
@@ -348,7 +349,7 @@ attach)
     printf '%s' "$box" > box.new; mv box.new box
     gone=$over; asks && over=1 || over=
     [ -z "$over" ] || {{ printf '%s' $'\033[2J\033[H'"$(<dialog)"; return; }}
-    [ -z "$gone" ] || [ ! -e late ] || {{ printf '\033[2J\033[H❯ first'; sleep 0.4; }}
+    [ -z "$gone" ] || [ ! -e late ] || {{ printf '\033[2J\033[H❯ first'; late=$(<late); sleep "${{late:-0.4}}"; }}
     printf '%s' $'\033[2J\033[H● done\r\n'"$rule"$'\r\n'"$mark $text"$'\r\n'"$rule"$'\r\n'"  $foot"
   }}
   printf '\033[?2004h'; draw
@@ -515,6 +516,84 @@ impl Rig {
         self.w.pane("c1").unwrap().write(b"\r").unwrap();
         self.until("not sent", |rig| rig.sent().len() > before)
             .await;
+    }
+
+    /// "first" was sent, and "second" waits for a dialog. Once that goes, the
+    /// prompt is drawn `seconds` later, with what `stands` there by then.
+    async fn drawn_late(seconds: &str, stands: &str) -> Self {
+        let mut rig = Self::new();
+        rig.send("first").await;
+        rig.w.end_turn("c1", "completed", json!({}), false).await;
+        let pane = rig.w.pane("c1").unwrap();
+        rig.ask();
+        rig.until("not asked", |_| pane.screen().contains("tab to amend"))
+            .await;
+        crate::cli::worker::tests_support::record_calls(&rig.w);
+        rig.start("second").await;
+        rig.until("waits for nothing", |rig| {
+            rig.w
+                .with("c1", |s| s.turn.as_ref().is_some_and(|t| t.dialog))
+                == Some(true)
+        })
+        .await;
+        std::fs::write(rig.root.join("late"), seconds).unwrap();
+        std::fs::write(rig.root.join("type"), stands).unwrap();
+        rig.until("not written", |rig| rig.read("box") == stands)
+            .await;
+        // Nothing comes back over the prompt once that is erased.
+        rig.answered();
+        rig
+    }
+
+    /// "first" was sent, and a dialog comes over `message` as it is typed. It goes
+    /// after `open_ms`, and the prompt is drawn `seconds` later.
+    async fn covered(&mut self, message: &str, open_ms: u64, seconds: &str) {
+        self.send("first").await;
+        self.w.end_turn("c1", "completed", json!({}), false).await;
+        let pane = self.w.pane("c1").unwrap();
+        std::fs::write(self.root.join("hides"), "").unwrap();
+        std::fs::write(self.root.join("late"), seconds).unwrap();
+        self.ask();
+        std::fs::rename(self.root.join("dialog"), self.root.join("next")).unwrap();
+        self.until("no empty prompt", |_| {
+            pane.draft().is_some_and(|draft| draft.is_empty())
+        })
+        .await;
+        crate::cli::worker::tests_support::record_calls(&self.w);
+        self.start(message).await;
+        self.until("not asked", |_| pane.screen().contains("tab to amend"))
+            .await;
+        sleep_ms(open_ms).await;
+        self.answered();
+        self.until("still asked", |_| !pane.screen().contains("tab to amend"))
+            .await;
+    }
+
+    /// [`Self::covered`] by a prompt that stays away for longer than the worker
+    /// waits: `message` `stands` in it, and nothing was sent once it is back.
+    async fn comes_over(&mut self, message: &str, stands: &str, open_ms: u64) {
+        self.covered(message, open_ms, "9").await;
+        let pane = self.w.pane("c1").unwrap();
+        self.until("not drawn", |_| pane.draft().is_some()).await;
+        // The turn ends by itself, and the Chat says that it did not go.
+        self.stopped().await;
+        assert_eq!(
+            (self.read("box"), self.sent(), self.read("answered")),
+            (stands.into(), vec!["first".into()], String::new())
+        );
+        let said = crate::cli::worker::tests_support::notices(&self.w);
+        assert_eq!(said, [crate::cli::steer::LOST]);
+    }
+
+    /// Why each turn that failed did, and whether its message can be sent again.
+    fn failed(&self) -> Vec<Value> {
+        crate::cli::worker::tests_support::calls(&self.w)
+            .into_iter()
+            .filter(|(function, end)| {
+                function == "harness::turn::report" && end["status"] == "failed"
+            })
+            .map(|(_, end)| json!([end["undelivered"], end["reason"]]))
+            .collect()
     }
 
     fn untyped(&self) -> bool {
@@ -983,6 +1062,141 @@ async fn a_message_that_waited_is_not_typed_behind_their_words() {
     std::fs::write(rig.root.join("type"), "first").unwrap();
     rig.until("not sent", |rig| rig.sent().len() == 2).await;
     assert_eq!(rig.sent(), ["first", "second"]);
+}
+
+// Prevents: words the person wrote but did not send, sent with the next message,
+// where Claude Code draws its prompt more than a second after the dialog.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn their_words_in_a_prompt_drawn_late_are_not_sent() {
+    let rig = Rig::drawn_late("1.6", "and th").await;
+    rig.until("says nothing", |rig| !rig.failed().is_empty())
+        .await;
+    assert_eq!(rig.sent(), ["first"]);
+    assert_eq!(rig.read("box"), "and th");
+    assert_eq!(
+        rig.failed(),
+        [json!([true, crate::cli::turns::THEIR_WORDS])]
+    );
+}
+
+// Prevents: the message glued to what Claude Code put back in such a prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_put_back_in_a_prompt_drawn_late_goes() {
+    let rig = Rig::drawn_late("1.6", "first").await;
+    rig.until("not sent", |rig| rig.sent().len() == 2).await;
+    assert_eq!(rig.sent(), ["first", "second"]);
+}
+
+// Prevents: the Enter of a message that a dialog came over, pressed where nobody
+// can say what stands there; or the next message typed behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_in_a_prompt_that_stays_away_gets_no_enter() {
+    let mut rig = Rig::new();
+    // The text has settled before the dialog goes.
+    rig.comes_over("second", "second", 500).await;
+    rig.start("third").await;
+    rig.until("not sent", |rig| rig.sent().len() == 2).await;
+    assert_eq!(rig.sent(), ["first", "third"]);
+}
+
+// Prevents: a command that got no Enter, said to be done with nothing said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_in_a_prompt_that_stays_away_is_said_to_be_lost() {
+    let mut rig = Rig::new();
+    rig.comes_over("/review now", "/review now", 500).await;
+}
+
+// Prevents: the same Enter after a dialog that was gone again before the text
+// had settled; or the next message glued to a long one that nobody can tell
+// from a paste of the person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nor_in_a_prompt_that_stays_away_after_a_short_dialog() {
+    let mut rig = Rig::new();
+    let long = long();
+    rig.comes_over(&long, "[Pasted text #1 +4 lines]", 200)
+        .await;
+    rig.start("third").await;
+    rig.until("says nothing", |rig| !rig.failed().is_empty())
+        .await;
+    let why = crate::cli::turns::THEIR_WORDS;
+    assert_eq!(rig.failed(), [json!([true, why])]);
+    assert_eq!(rig.sent(), ["first"]);
+    // The person clears it.
+    let pane = rig.w.pane("c1").unwrap();
+    pane.write(&[0x7f]).unwrap();
+    rig.until("not cleared", |_| {
+        pane.draft().is_some_and(|d| d.is_empty())
+    })
+    .await;
+    rig.send("fourth").await;
+    assert_eq!(rig.sent(), ["first", "fourth"]);
+}
+
+// Prevents: a message typed where nobody can say what stands there, or the next
+// one kept too, once the prompt is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_that_stays_away_gets_no_message() {
+    let mut rig = Rig::drawn_late("9", "and th").await;
+    rig.until("says nothing", |rig| !rig.failed().is_empty())
+        .await;
+    assert_eq!(rig.sent(), ["first"]);
+    assert_eq!(rig.failed(), [json!([true, crate::cli::turns::NO_PROMPT])]);
+    // Sent again, it is kept from the words that show there now.
+    let pane = rig.w.pane("c1").unwrap();
+    rig.until("not drawn", |_| pane.draft().is_some()).await;
+    rig.start("second").await;
+    rig.until("says nothing", |rig| rig.failed().len() == 2)
+        .await;
+    assert_eq!(
+        rig.failed()[1],
+        json!([true, crate::cli::turns::THEIR_WORDS])
+    );
+    assert_eq!((rig.read("box"), rig.sent().len()), ("and th".into(), 1));
+    // The person clears it.
+    pane.write(&[0x7f; 6]).unwrap();
+    rig.until("not cleared", |_| {
+        pane.draft().is_some_and(|d| d.is_empty())
+    })
+    .await;
+    rig.send("second").await;
+    assert_eq!(rig.sent(), ["first", "second"]);
+}
+
+// Prevents: the next message typed behind one that stands in such a prompt
+// without its Enter; or a chat that then takes nothing any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_more_is_kept_behind_a_message_in_a_prompt_that_cannot_be_read() {
+    let mut rig = Rig::new();
+    rig.covered("second", 500, "60").await;
+    rig.stopped().await;
+    rig.start("third").await;
+    rig.until("says nothing", |rig| !rig.failed().is_empty())
+        .await;
+    assert_eq!(rig.failed(), [json!([true, crate::cli::turns::NO_PROMPT])]);
+    rig.start("fourth").await;
+    rig.until("not typed", |rig| {
+        rig.w
+            .with("c1", |s| s.turn.as_ref().is_some_and(|t| !t.untyped))
+            == Some(true)
+    })
+    .await;
+    assert_eq!(rig.failed().len(), 1);
+}
+
+// Prevents: a chat that takes nothing any more, where the prompt can't be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_that_cannot_be_read_keeps_one_message_only() {
+    let mut rig = Rig::drawn_late("60", "").await;
+    rig.until("says nothing", |rig| !rig.failed().is_empty())
+        .await;
+    rig.start("third").await;
+    rig.until("not typed", |rig| {
+        rig.w
+            .with("c1", |s| s.turn.as_ref().is_some_and(|t| !t.untyped))
+            == Some(true)
+    })
+    .await;
+    assert_eq!(rig.failed(), [json!([true, crate::cli::turns::NO_PROMPT])]);
 }
 
 // Prevents: their words sent by the message behind one that was kept from them,

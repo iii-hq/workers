@@ -53,8 +53,12 @@ pub const RETRY_PROMPT: &str = "continue";
 const TURN_FAILED_CODE: &str = "harness_turn_failed";
 /// Why a message was not typed ([`Entered::Untyped`]).
 pub const THEIR_WORDS: &str = "Other words stand in the prompt of Claude Code's terminal since it showed a dialog, so your message was not typed behind them. Send or clear them there, then send your message again.";
+/// The same, where nobody can say whether words stand there.
+pub const NO_PROMPT: &str = "Claude Code's terminal did not show its prompt again after a dialog, so your message was not typed: words of yours may stand there. Look at the terminal, then send your message again.";
 /// The same, of one that the next turn types (`behind.rs`).
 const THEIR_WORDS_FIRST: &str = "Other words stand in the prompt of Claude Code's terminal since it showed a dialog, so your message was not typed behind them. Send or clear them there: it still waits, and goes before your next one.";
+/// [`NO_PROMPT`], of one that the next turn types.
+const NO_PROMPT_FIRST: &str = "Claude Code's terminal did not show its prompt again after a dialog, so your message was not typed: words of yours may stand there. Look at the terminal: it still waits, and goes before your next one.";
 const CANCEL_GRACE_MS: u64 = if cfg!(test) { 1_000 } else { 8_000 };
 /// How long a turn's end waits for its cards to be withdrawn. With
 /// `CANCEL_GRACE_MS` it stays under the harness's 15 s deadline for a Stop.
@@ -1953,17 +1957,20 @@ impl Worker {
                 tracing::info!(turn = %turn_id, "turn stopped before its prompt was sent")
             }
             Ok(Entered::Untyped) => {
-                tracing::info!(turn = %turn_id, "the person's words stand in the prompt since a dialog; the message is not typed behind them");
+                let kept = self.with(id, |s| s.kept.load(std::sync::atomic::Ordering::SeqCst))
+                    == Some(true);
+                tracing::info!(turn = %turn_id, kept, "the person's words stand in the prompt since a dialog, or it is not drawn; the message is not typed behind them");
                 self.save_state();
                 let waits = self.with(id, |s| {
                     let last = Some(crate::cli::behind::TRIES - 1);
                     let turn = s.turn.as_ref();
                     turn.is_some_and(|t| t.borrowed && t.waited < last)
                 }) == Some(true);
-                let reason = if waits {
-                    THEIR_WORDS_FIRST
-                } else {
-                    THEIR_WORDS
+                let reason = match (kept, waits) {
+                    (true, true) => THEIR_WORDS_FIRST,
+                    (true, false) => THEIR_WORDS,
+                    (false, true) => NO_PROMPT_FIRST,
+                    (false, false) => NO_PROMPT,
                 };
                 let extra = json!({ "reason": reason });
                 self.end_turn_of(id, Some(&turn_id), "failed", extra, false)
@@ -3276,7 +3283,8 @@ impl Worker {
     /// session sits idle, and so does one the worker did not press Enter for
     /// (`entered`): a screen that opens then is the person's at the terminal.
     /// A message that is no command is followed only then: when the transcript
-    /// does not show it, the person cleared it, and the Chat says it is lost.
+    /// does not show it, the person cleared it, and the Chat says it is lost. So
+    /// it does of a command that still stands in the prompt without its Enter.
     fn watch_slash(self: &Arc<Self>, id: &str, turn_id: &str, entered: bool) {
         let (me, id, turn_id) = (self.clone(), id.to_string(), turn_id.to_string());
         tokio::spawn(async move {
@@ -3318,7 +3326,18 @@ impl Worker {
                 // On two looks in a row: one may catch a dialog that just closed.
                 let was_idle = std::mem::replace(&mut idle, pane::idle_screen(&capture));
                 if now_ms() - started > SLASH_GRACE_MS && was_idle && idle {
-                    if !slash {
+                    // A command that nobody sent still stands there, as far as
+                    // anybody can see.
+                    let stands = || {
+                        me.pane(&id).is_some_and(|pane| {
+                            let found = |s: &mut Sess| {
+                                let texts = &s.typed.as_ref()?.texts;
+                                pane.find(texts, s.pasted)
+                            };
+                            pane.draft().is_none() || me.with(&id, found).flatten().is_some()
+                        })
+                    };
+                    if !slash || !entered && stands() {
                         me.notice(&id, crate::cli::steer::LOST).await;
                     }
                     me.end_turn_of(&id, Some(&turn_id), "completed", json!({}), false)
