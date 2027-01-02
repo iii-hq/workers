@@ -40,6 +40,7 @@ struct State {
     store: BTreeMap<(String, String), Value>,
     answers: HashMap<String, Value>,
     answer_fns: HashMap<String, AnswerFn>,
+    forwards: HashMap<String, Arc<dyn Host>>,
     calls: Vec<(String, Value)>,
     /// Each call's `timeout_ms`, beside `calls`.
     timeouts: Vec<(String, u64)>,
@@ -149,6 +150,11 @@ impl FakeHost {
         self.state()
             .answer_fns
             .insert(function_id.into(), Arc::new(f));
+    }
+
+    /// Send this function to a real worker, leaving the other calls in memory.
+    pub fn forward(&self, function_id: &str, host: Arc<dyn Host>) {
+        self.state().forwards.insert(function_id.into(), host);
     }
 
     /// The session's entries as `{id, message|custom}`, replayed from the
@@ -307,12 +313,18 @@ impl Host for FakeHost {
         payload: Value,
         timeout_ms: u64,
     ) -> Result<Value, String> {
-        let f = {
+        let (forward, f) = {
             let mut s = self.state();
             s.calls.push((function_id.into(), payload.clone()));
             s.timeouts.push((function_id.into(), timeout_ms));
-            s.answer_fns.get(function_id).cloned()
+            (
+                s.forwards.get(function_id).cloned(),
+                s.answer_fns.get(function_id).cloned(),
+            )
         };
+        if let Some(host) = forward {
+            return host.call(function_id, payload, timeout_ms).await;
+        }
         if let Some(f) = f {
             let answer = f(&payload);
             if answer.as_ref().is_err_and(|e| e == HANG) {

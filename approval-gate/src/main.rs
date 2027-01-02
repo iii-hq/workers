@@ -179,6 +179,7 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading approval-gate configuration")?;
+    approval_gate::deciders::warn_on_prefixes(&cfg.deciders);
     // A stored entry wins over a seed; on a restart a seed that asks for a
     // different floor or policy is not applied, and an operator should know.
     if let Some(seed) = &seed

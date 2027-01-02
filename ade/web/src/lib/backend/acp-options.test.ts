@@ -26,6 +26,7 @@ describe('parseAgentOptions', () => {
         chosen: true,
         asks: true,
         auto_allow: false,
+        mode_follows: true,
       }),
     ).toEqual({
       rev: 3,
@@ -55,6 +56,7 @@ describe('parseAgentOptions', () => {
       chosen: true,
       asks: true,
       autoAllow: false,
+      modeFollows: true,
     })
   })
 
@@ -74,6 +76,19 @@ describe('parseAgentOptions', () => {
     })
     expect(view?.options.map((option) => option.id)).toEqual(['mode'])
     expect(view?.autoAllow).toBe(true)
+    // An older acp-client doesn't say.
+    expect(view?.modeFollows).toBe(false)
+    expect(view?.modeSays).toBeUndefined()
+  })
+
+  it('reads what the permission modes mean for the agent', () => {
+    const says = 'Codex asks before it changes other files.'
+    const view = parseAgentOptions({
+      rev: 0,
+      options: [],
+      mode_says: { manual: says },
+    })
+    expect(view?.modeSays).toEqual({ manual: says })
   })
 
   it('reads the level acp-client allows on its own', () => {

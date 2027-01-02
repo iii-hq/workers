@@ -1,20 +1,51 @@
 import { Settings2, ShieldCheck } from '@iii-workers/icons'
 import { useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
+import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Select } from '@/components/ui/Select'
 import { SheetOptionList } from '@/components/ui/SheetNavigation'
+import type { ModeSays } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { GENERAL_ANCHOR } from '@/pages/Configuration/lib/general-settings-index'
 import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general-row'
 import { FullModeConfirmDialog } from './FullModeConfirmDialog'
 
+function modeOptions(says?: ModeSays) {
+  return [
+    {
+      value: 'manual' as const,
+      label: 'Manual',
+      description: says?.manual ?? 'Asks before each function.',
+    },
+    {
+      value: 'auto' as const,
+      label: 'Auto',
+      description: says?.auto ?? 'Allowed functions run, the rest ask.',
+    },
+    {
+      value: 'full' as const,
+      label: 'Full',
+      description: 'Every function runs, no prompts.',
+    },
+  ]
+}
+
+/** Why the mode is shown without a choice; `reason` is approval-gate's own. */
+function lockedHint(reason: string): string {
+  return `This console may not change the permission mode. ${reason}`
+}
+
 interface PermissionModePickerProps {
+  /** What a mode means in this chat, where the agent asks otherwise than iii's own. */
+  says?: ModeSays
   /** Backend-owned mode for THIS conversation. */
   value: PermissionMode
   /** Sets mode for THIS conversation; selecting full goes through a confirm. */
   onChange: (next: PermissionMode) => void
   /** Disabled while the backend is still loading the initial value. */
   disabled?: boolean
+  /** Why this console may not change it, when it may not. */
+  lockedReason?: string | null
 }
 
 /**
@@ -27,8 +58,21 @@ export function PermissionModePicker({
   value,
   onChange,
   disabled,
+  says,
+  lockedReason,
 }: PermissionModePickerProps) {
   const [pendingFull, setPendingFull] = useState(false)
+
+  if (lockedReason)
+    return (
+      <LockedModelLabel
+        name="approval mode"
+        label={
+          modeOptions(says).find((mode) => mode.value === value)?.label ?? value
+        }
+        hint={lockedHint(lockedReason)}
+      />
+    )
 
   function handleSelect(next: PermissionMode) {
     if (disabled || next === value) return
@@ -52,24 +96,8 @@ export function PermissionModePicker({
           aria-label="approval mode"
           leading={<ShieldCheck className="size-4" />}
           appearance="pill"
-          popupClassName="min-w-64"
-          options={[
-            {
-              value: 'manual',
-              label: 'Manual',
-              description: 'Asks before each function.',
-            },
-            {
-              value: 'auto',
-              label: 'Auto',
-              description: 'Allowed functions run, the rest ask.',
-            },
-            {
-              value: 'full',
-              label: 'Full',
-              description: 'Every function runs, no prompts.',
-            },
-          ]}
+          popupClassName="min-w-64 max-w-80"
+          options={modeOptions(says)}
         />
         {value === 'auto' ? (
           <span className="composer-fold-extra inline-flex">
@@ -99,10 +127,12 @@ export function PermissionModePicker({
 }
 
 interface PermissionModePickerPanelProps {
+  says?: ModeSays
   value: PermissionMode
   onChange: (next: PermissionMode) => void
   onRequestFull: () => void
   disabled?: boolean
+  lockedReason?: string | null
   className?: string
 }
 
@@ -112,34 +142,27 @@ export function PermissionModePickerPanel({
   onChange,
   onRequestFull,
   disabled,
+  lockedReason,
   className,
+  says,
 }: PermissionModePickerPanelProps) {
   return (
-    <SheetOptionList
-      value={value}
-      disabled={disabled}
-      className={className}
-      onChange={(next) => {
-        if (next === 'full') onRequestFull()
-        else onChange(next)
-      }}
-      options={[
-        {
-          value: 'manual',
-          label: 'Manual',
-          description: 'Asks before each function.',
-        },
-        {
-          value: 'auto',
-          label: 'Auto',
-          description: 'Allowed functions run, the rest ask.',
-        },
-        {
-          value: 'full',
-          label: 'Full',
-          description: 'Every function runs, no prompts.',
-        },
-      ]}
-    />
+    <>
+      {lockedReason ? (
+        <p className="mb-3 px-1 text-sm text-ink-faint">
+          {lockedHint(lockedReason)}
+        </p>
+      ) : null}
+      <SheetOptionList
+        value={value}
+        disabled={disabled || !!lockedReason}
+        className={className}
+        onChange={(next) => {
+          if (next === 'full') onRequestFull()
+          else onChange(next)
+        }}
+        options={modeOptions(says)}
+      />
+    </>
   )
 }

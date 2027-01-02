@@ -20,6 +20,12 @@ export interface AgentOption {
   values: AgentOptionChoice[]
 }
 
+/** A sentence for the person for each permission mode that means something else there. */
+export interface ModeSays {
+  manual?: string
+  auto?: string
+}
+
 export interface AgentOptionsView {
   /** Grows with each write: a view with a lower one is older. */
   rev: number
@@ -34,6 +40,10 @@ export interface AgentOptionsView {
    * says (`chat`: every request on Full, else nothing).
    */
   autoAllow: boolean | 'edits' | 'chat'
+  /** The chat's permission mode sets the agent's mode too, while none is picked. */
+  modeFollows: boolean
+  /** What a permission mode of the chat means for this agent, where that differs from iii's own. */
+  modeSays?: ModeSays
 }
 
 /** `<harness><suffix>`: `acp-codex::harness::options::get`, … */
@@ -87,6 +97,14 @@ function parseOption(raw: unknown): AgentOption[] {
   ]
 }
 
+function parseModeSays(raw: unknown): ModeSays {
+  const r = record(raw)
+  return {
+    manual: str(r.manual) ?? undefined,
+    auto: str(r.auto) ?? undefined,
+  }
+}
+
 /** The view `get`, `set` and `reset` answer and `on-changed` carries; null without a `rev`. */
 export function parseAgentOptions(raw: unknown): AgentOptionsView | null {
   const r = record(raw)
@@ -101,6 +119,8 @@ export function parseAgentOptions(raw: unknown): AgentOptionsView | null {
       r.auto_allow_level === 'edits' || r.auto_allow_level === 'chat'
         ? r.auto_allow_level
         : r.auto_allow === true,
+    modeFollows: r.mode_follows === true,
+    ...(r.mode_says ? { modeSays: parseModeSays(r.mode_says) } : {}),
   }
 }
 

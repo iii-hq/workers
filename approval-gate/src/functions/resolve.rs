@@ -653,6 +653,68 @@ mod tests {
         with_stack,
     };
 
+    /// A decision is accepted only from a caller the configuration's
+    /// `deciders` names: another worker is refused, and so is the
+    /// harness, whatever the list says. Nothing changes either way.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_named_decider_records_a_decision() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let allow =
+                json!({ "session_id": "s_1", "function_call_id": "c_1", "decision": "allow" });
+            let full = json!({ "session_id": "s_1", "mode": "full" });
+            let limits = json!({ "session_id": "s_1", "limits": true });
+            for (name, why) in [
+                ("some-worker", "is not in the gate's `deciders`"),
+                ("harness", "never decides"),
+                ("rbac-proxy:s_9:mcp-server", "never decides"),
+            ] {
+                // A list cannot admit it, by prefix either.
+                if why == "never decides" {
+                    let mut cfg = (*stack.config.read().await.clone()).clone();
+                    cfg.deciders = vec!["*".into(), format!("{name}:")];
+                    *stack.config.write().await = std::sync::Arc::new(cfg);
+                }
+                let other = iii_sdk::register_worker(&stack.url, crate::testkit::named(name));
+                // A first call, so the engine knows the connection's name.
+                crate::testkit::call(&other, "approval::list-pending", json!({}))
+                    .await
+                    .unwrap();
+                for (function_id, payload) in [
+                    ("approval::resolve", &allow),
+                    ("approval::set-mode", &full),
+                    ("approval::let-through", &limits),
+                ] {
+                    let refused = crate::testkit::call(&other, function_id, payload.clone())
+                        .await
+                        .unwrap_err()
+                        .to_string();
+                    assert!(
+                        refused.contains("approval/not_a_decider"),
+                        "{name}: {refused}"
+                    );
+                    assert!(refused.contains(why), "{name}: {refused}");
+                }
+                other.shutdown();
+            }
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_object()
+            );
+            let settings = state_get(&stack.iii, crate::settings::SETTINGS_SCOPE, "s_1").await;
+            assert!(settings.is_null(), "{settings}");
+
+            // The test client may decide.
+            let decided = crate::testkit::call(&stack.iii, "approval::resolve", allow)
+                .await
+                .unwrap();
+            assert_eq!(decided["resolved"], json!(true), "{decided}");
+        })
+        .await;
+    }
+
     async fn seed_record(iii: &iii_sdk::IIIClient) {
         let record = PendingApprovalRecord {
             session_id: "s_1".into(),

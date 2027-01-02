@@ -75,14 +75,21 @@
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
 - **An ACP agent's requests follow the permission mode in the composer.** With an acp-client
-  that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send. Codex in its
-  default mode, Auto review, sends none. Where
+  that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send, and set Codex's
+  own mode too. The agent's mode menu says whether the permission mode sets it, and the
+  permission picker says what Manual and Auto mean for such an agent. Where
   something else decides, acp-client's settings or a mode picked in the agent's list, the composer
   shows that ("Allows all", "Allows edits" or "Shows requests") in place of a permission mode that
   would not count. The acp-client form has the choice "Follow the chat's
   permission mode", its default. In a narrow composer the permission mode keeps its word; it folded
   to a shield before. An older acp-client with no `auto_allow` set still allows every
   request, though the form then shows the new default: update acp-client with the ADE.
+- **A permission mode this console may not change says so.** When approval-gate refuses a change,
+  a notice above the composer gives its reason and the picker shows the mode that holds; it went
+  back without a word. When the gate's `deciders` don't name the console, the mode is shown with a
+  lock and the reason, and no choice is offered. An older gate doesn't say so beforehand.
+  A message waits until a mode picked just before it holds. When that mode was refused, the
+  message stays in the box.
 - **Settings › Chat › Auto-compact: where Claude Code chats compact** while no size
   applies to all: at 400k, Claude Code's own size on models with a 1M window, or only
   at the model's limit. A size for all chats, a project or one chat now holds for

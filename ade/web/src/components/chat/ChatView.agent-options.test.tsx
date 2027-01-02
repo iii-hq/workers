@@ -24,6 +24,11 @@ const hook = vi.hoisted(() => ({
   }>,
   handle: null as AgentOptionsHandle | null,
   changes: null as Promise<void> | null,
+  mode: null as Promise<void> | null,
+}))
+vi.mock('@/hooks/use-approval-settings', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  modeChanges: () => hook.mode,
 }))
 vi.mock('./agent-options/use-agent-options', () => ({
   useAgentOptions: (args: (typeof hook.args)[number]) => {
@@ -128,7 +133,14 @@ function render(
 function withPending(pending: Promise<void> | null) {
   hook.changes = pending
   hook.handle = {
-    view: { rev: 1, options: [], chosen: true, asks: true, autoAllow: false },
+    view: {
+      rev: 1,
+      options: [],
+      chosen: true,
+      asks: true,
+      autoAllow: false,
+      modeFollows: false,
+    },
     error: null,
     refresh: vi.fn(),
     pick: vi.fn(),
@@ -140,6 +152,7 @@ beforeEach(() => {
   hook.args = []
   hook.handle = null
   hook.changes = null
+  hook.mode = null
   composer.props = null
   stream.mockClear()
   queueMessage.mockClear()
@@ -207,6 +220,34 @@ describe("a send and the agent's options", () => {
         tone: 'error',
         content:
           "the agent's option was not changed, so nothing was sent — unknown value",
+      }),
+    )
+  })
+
+  it('a_send_waits_for_the_permission_mode', async () => {
+    withPending(null)
+    let changed = () => {}
+    hook.mode = new Promise((resolve) => {
+      changed = resolve
+    })
+    const sending = render().onSubmit({ text: 'Go', attachments: [] })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(stream).not.toHaveBeenCalled()
+    changed()
+    await sending
+    expect(stream).toHaveBeenCalledTimes(1)
+  })
+
+  it('a_refused_permission_mode_keeps_the_message', async () => {
+    withPending(null)
+    hook.mode = Promise.reject(new Error('This caller may not decide.'))
+    await render().onSubmit({ text: 'Keep me', attachments: [] })
+    expect(stream).not.toHaveBeenCalled()
+    expect(appended).toHaveBeenCalledWith(
+      's_1',
+      expect.objectContaining({
+        content:
+          'the permission mode was not changed, so nothing was sent — This caller may not decide.',
       }),
     )
   })

@@ -28,7 +28,7 @@ Three surfaces, one worker:
    an iii trigger on the harness's `harness::hook::pre_trigger` trigger type. It evaluates
    per-session mode, allow-lists, and the yaml policy, and answers `continue`, `deny`, or `hold`.
 2. **The decision plane** — `approval::resolve` plus the per-session settings RPCs
-   (`set_mode`, `add_always_allow`, `approve_always`, …). Human/console-only.
+   (`set_mode`, `add_always_allow`, `approve_always`, …). Only for a caller `deciders` names.
 3. **The pending inbox** — a denormalized, **ephemeral** index of held calls
    (`approval::list-pending` / `approval::get-pending`) plus two trigger types
    (`approval::pending-created` / `approval::pending-resolved`) that notification workers and UIs
@@ -300,6 +300,27 @@ the gate calls `harness::function::resolve` *first*, then deletes, then emits �
 two leaks one record until the [sweep](#sweep-the-gc-backstop) collects it; it can never lose a
 decision.
 
+## Who decides
+
+The engine stamps every call with the name of the connection that made it
+(`caller.worker_name`). On iii 0.27.1 a call an agent makes through the harness arrives as `harness`,
+one through `mcp-server` as `mcp-server`, an observer's delivery as `iii-engine`, `iii call` as
+`iii-cli:call` (`<hostname>:<pid>` when the CLI's telemetry is off), and a page the console hosts as
+`browser:` and eight hex characters that change with every connection. `approval::resolve`,
+`approval::approve-always`, `approval::let-through`, `approval::set-mode`, `approval::add-always-allow`,
+`approval::remove-always-allow` and `approval::clear-settings` accept only a caller the
+configuration's `deciders` names, and refuse anyone else with `approval/not_a_decider` before they
+change anything. The default is `["*"]`,
+every caller but `harness`, `mcp-server`, `iii-engine` and names starting with `rbac-proxy:` (a worker
+behind that proxy, unless its auth function granted it its own name), which never decide: a list naming
+one is refused. A harness or MCP server under another name, such as `mcp-server-team` from compose, is
+not recognized: it decides under `*`, and only a list without `*` keeps it out. `["iii-cli:call"]` takes decisions only from `iii call`. An entry ending in `:` is a prefix;
+`browser:` lets the console decide, and with it every page the console hosts, and the gate logs a
+warning while one is set. A call that arrives without a caller name is refused.
+
+A name is a connection, not a person, and a connection chooses its own: an agent that runs `iii call` itself arrives as a person at a
+terminal does, and no list tells them apart. Name only connections agents cannot use.
+
 ## State lifecycle
 
 The sustainability contract. The state worker's interface is `{ scope, key, value }` — **no TTL,
@@ -427,7 +448,8 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
     "timeout_ms": 2000                 // default 2000, below 4000
   },
   "never": ["secrets::*"],             // denied in every mode; no grant lifts it (default [])
-  "always_ask": ["shell::*"]           // held in every mode unless approved_always (default [])
+  "always_ask": ["shell::*"],          // held in every mode unless approved_always (default [])
+  "deciders": ["*"]                    // who may decide (default); see Who decides
 }
 ```
 
@@ -439,6 +461,7 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 | `policy` | `{ function_id, timeout_ms? } \| null` | Optional policy function asked about a call no rule matched (see [Yaml policy dependency](#yaml-policy-dependency)). `function_id` must not be an `approval::*` function; `timeout_ms` defaults to `2000` and must be at least 1 and below `4000`. Absent or `null`: a call no rule matched holds. |
 | `never` | `string[]` (function patterns) | The floor: denied in every mode, whatever the grants, rules or policy. Patterns use the `rules` grammar without `!` and without whitespace (globs, the `<namespace>/` qualifier). Default `[]`. |
 | `always_ask` | `string[]` (function patterns) | The floor: held in every mode; only an `approved_always` grant for the exact function lets a call through, and a call whose first matching inline rule is a `deny`, or that no inline rule matches and the `policy` denies or cannot answer for, is still denied. Same grammar as `never`. Default `[]`. |
+| `deciders` | `string[]` (caller names) | Who may decide: the callers, by the engine-stamped `caller.worker_name`, that the decision functions accept (see [Who decides](#who-decides)). An entry ending in `:` is a prefix. `harness`, `mcp-server`, `iii-engine` and names starting with `rbac-proxy:` are refused. `*` admits every other caller. Default `["*"]`. |
 
 A `never` or `always_ask` list with an invalid pattern is refused as a whole (the schema refuses the
 common mistakes, the worker the rest): dropping it the way a bad `rules` list is dropped would lift
@@ -476,7 +499,8 @@ The gate (called by the harness only, via the `harness::hook::pre_trigger` trigg
 - `approval::gate` — the `pre_trigger` hook: evaluate the permission model, answer
   `continue` / `deny` / `hold`; writes the pending record on hold.
 
-Decision plane (human/console-only — see [Agent exposure](#agent-exposure)):
+Decision plane (only a caller `deciders` names, `approval::get-settings` aside; see
+[Who decides](#who-decides) and [Agent exposure](#agent-exposure)):
 
 - `approval::resolve` — apply a human decision to a held call: release it for execution (`allow`)
   or deliver a denial (`deny`); deletes the pending record and emits `pending_resolved`.
@@ -484,6 +508,8 @@ Decision plane (human/console-only — see [Agent exposure](#agent-exposure)):
 - `approval::add-always-allow` / `approval::remove-always-allow` — curate the session's auto-mode
   trust list (idempotent add / remove).
 - `approval::approve-always` — record a per-session "approve always" grant (honoured in every mode).
+- `approval::let-through` — say that the session's own limits do the asking: a call nothing else decided
+  on is not held while the harness says the session has limits.
 - `approval::get-settings` — read the session's *effective* settings (stored record or
   configuration defaults); never writes.
 - `approval::clear-settings` — drop the session's stored settings record.
@@ -704,7 +730,8 @@ type ResolveResponse = {
 };
 ```
 
-Errors: `approval/invalid_payload` (bad shape, or `/` in ids). An unknown
+Errors: `approval/invalid_payload` (bad shape, or `/` in ids); `approval/not_a_decider` (the
+caller is not in `deciders`, see [Who decides](#who-decides)). An unknown
 `{ session_id, function_call_id }` is **not** an error — it returns `{ resolved: false }`
 (duplicate decisions race benignly; see idempotency notes above).
 
@@ -789,6 +816,7 @@ type GetSettingsRequest = { session_id: string };
 type GetSettingsResponse = {
   settings: ApprovalSettings;
   source: "stored" | "defaults";   // whether a per-session record exists
+  not_a_decider?: string;          // why this caller may not change them; absent when it may, or has no name yet
 };
 ```
 

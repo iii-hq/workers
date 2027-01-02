@@ -361,6 +361,13 @@ own. A request made while the worker
 probes the agent or replays a loaded session is answered `cancelled`, as it
 is with the setting off.
 
+Where the chat's permission mode decides, it sets the mode of an agent with
+Codex's modes too, before each turn: `workspace-write` on Manual, `agent` on
+Auto, and on Full the one the session started in. A mode picked in the chat's
+options, the entry's `mode` and an `auto_allow` written out leave it alone,
+and so does a stricter start mode or a permission profile of the person's.
+When approval-gate goes away, a chat whose mode it had set counts as Manual.
+
 An agent's form question (ACP `elicitation/create`, form mode) becomes the
 same question card, and `auto_allow` never answers it. A question the person
 never sees (it cannot be a card, a card is already open, or the turn was
@@ -1239,7 +1246,7 @@ forget { session_id } -> { forgotten: number }
 // harness::hook::on-pre-call input, and approval::evaluate, gain
 limited?: true              // the conversation has limits: the harness judges the call by them too
 
-// approval::let-through (approval-gate, human only)
+// approval::let-through (approval-gate, only a caller its `deciders` names)
 { session_id, limits: boolean } -> { settings }   // `settings.limits_ask`; `false` takes it back
 
 // harness/rejected

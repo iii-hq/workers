@@ -34,7 +34,7 @@ import { PageHeader } from '@/components/ui/PageChrome'
 import { Pressable } from '@/components/ui/Pressable'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
-import { useApprovalSettings } from '@/hooks/use-approval-settings'
+import { modeChanges, useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import {
@@ -2918,16 +2918,27 @@ export function ChatView({
         onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
         return true
       }
-      const optionsChange = optionChanges(conversationId, harnessBefore)
-      if (optionsChange) {
+      const changes = [
+        {
+          what: "the agent's option",
+          out: () => optionChanges(conversationId, harnessBefore),
+        },
+        {
+          what: 'the permission mode',
+          out: () => modeChanges(conversationId),
+        },
+      ]
+      for (const { what, out } of changes) {
+        const change = out()
+        if (!change) continue
         try {
-          await optionsChange
+          await change
         } catch (err) {
           restoreDraft(payload)
           onAppendMessage(
             conversationId,
             makeSystemNotice(
-              `the agent's option was not changed, so nothing was sent — ${errText(err)}`,
+              `${what} was not changed, so nothing was sent — ${errText(err)}`,
               'error',
             ),
           )
@@ -4494,6 +4505,25 @@ export function ChatView({
       />
     ) : null
 
+  const permissionModePanel = approvalSettings.modeError ? (
+    <StatusPanel
+      role="alert"
+      variant="alert"
+      className="mb-2"
+      headline="Permission mode not changed"
+      detail={approvalSettings.modeError}
+      action={
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={approvalSettings.dismissModeError}
+        >
+          Dismiss
+        </Button>
+      }
+    />
+  ) : null
+
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.
   const [worktreeRefresh, setWorktreeRefresh] = useState(0)
@@ -5487,6 +5517,7 @@ export function ChatView({
           <footer className={footerPad}>
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
+              {permissionModePanel}
               {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
                   chips and monitor cards open. */}
@@ -5511,6 +5542,7 @@ export function ChatView({
             ) : null}
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
+              {permissionModePanel}
               {conversationsCtx ? (
                 <ActiveSubagentChips
                   className="mb-1 px-1"
@@ -5700,6 +5732,7 @@ export function ChatView({
                 }
                 permissionMode={approvalSettings.settings.mode}
                 permissionModeLoading={!approvalSettings.loaded}
+                permissionModeLocked={approvalSettings.lockedReason}
                 showPermissionMode={approvalEnabled}
                 thinkingLevel={thinkingLevel}
                 onThinkingLevelChange={handleThinkingLevelChange}
@@ -5729,7 +5762,10 @@ export function ChatView({
                     : undefined
                 }
                 onPermissionModeChange={(next) =>
-                  void approvalSettings.setMode(next)
+                  // It can set the agent's mode too, which the pill names.
+                  void approvalSettings
+                    .setMode(next)
+                    .then(() => agentOptions?.refresh())
                 }
                 initialText={composerInitialText}
                 onTextChange={handleComposerTextChange}

@@ -331,6 +331,8 @@ interface ComposerProps {
    * value here. While loading, the picker disables.
    */
   permissionMode: PermissionMode
+  /** Why this console may not change it, when it may not. */
+  permissionModeLocked?: string | null
   permissionModeLoading?: boolean
   /**
    * Whether to render the manual/auto/full permission-mode picker. Hidden when
@@ -665,6 +667,7 @@ export function Composer({
   modelLocked,
   lockedModel,
   permissionMode,
+  permissionModeLocked,
   permissionModeLoading,
   showPermissionMode = true,
   thinkingLevel,
@@ -1495,7 +1498,10 @@ export function Composer({
   const selectedOption = modelOptions.find((option) => option.id === model)
   const takesEffort = harnessControls.model && harnessControls.effort
   const permissionModeDecides =
-    showPermissionMode && !(agentOptions && requestsRule(agentOptions.view))
+    showPermissionMode &&
+    (!agentOptions ||
+      agentOptions.view.modeFollows ||
+      requestsRule(agentOptions.view) === null)
   const cycleEffort = useCallback(() => {
     if (!takesEffort || optionsDisabled || modelLocked || lockedModel) return
     const levels = effortOptionsFor(selectedOption).filter(
@@ -1961,7 +1967,9 @@ export function Composer({
                 >
                   <PermissionModePicker
                     value={permissionMode}
+                    says={agentOptions?.view.modeSays}
                     onChange={onPermissionModeChange}
+                    lockedReason={permissionModeLocked}
                     disabled={optionsDisabled || !!permissionModeLoading}
                   />
                 </span>
@@ -2037,6 +2045,7 @@ export function Composer({
         modelOptions={modelOptions}
         catalogLoading={catalogLoading}
         permissionMode={permissionMode}
+        permissionModeLocked={permissionModeLocked}
         permissionModeLoading={permissionModeLoading}
         showPermissionMode={permissionModeDecides}
         thinkingLevel={thinkingLevel}
