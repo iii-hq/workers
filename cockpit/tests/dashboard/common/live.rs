@@ -156,8 +156,14 @@ impl Live {
     }
 
     pub fn start_home(&mut self) {
+        self.start_home_as("");
+    }
+
+    /// As Compose starts the container `name`; it has none by itself.
+    pub fn start_home_as(&mut self, name: &str) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_cockpit"));
         command.arg("--url").arg(self.url());
+        command.env("III_WORKER_NAME", name);
         self.home = self.spawn("home", &mut command);
     }
 
@@ -209,16 +215,18 @@ impl Live {
 
     /// A client that has not said its name yet.
     pub fn client(&self, name: &str) -> Arc<IIIClient> {
-        Arc::new(register_worker(
-            &self.url(),
-            InitOptions {
-                metadata: Some(WorkerMetadata {
-                    name: name.to_string(),
-                    ..WorkerMetadata::default()
-                }),
-                ..InitOptions::default()
-            },
-        ))
+        self.client_as(WorkerMetadata {
+            name: name.to_string(),
+            ..WorkerMetadata::default()
+        })
+    }
+
+    pub fn client_as(&self, metadata: WorkerMetadata) -> Arc<IIIClient> {
+        let options = InitOptions {
+            metadata: Some(metadata),
+            ..InitOptions::default()
+        };
+        Arc::new(register_worker(&self.url(), options))
     }
 
     pub async fn connect(&self, name: &str) -> Arc<IIIClient> {

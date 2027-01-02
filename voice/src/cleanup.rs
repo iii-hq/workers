@@ -249,11 +249,12 @@ impl Leave {
     }
 
     /// The model that may tidy, and nobody else in its place.
-    async fn model(&self, iii: &IIIClient, pinned: &str) -> Result<Asked, String> {
+    async fn model(&self, iii: &IIIClient, chosen: &Pinned) -> Result<Asked, String> {
+        let pinned = chosen.model.as_str();
         let as_it_was = async || {
             Ok(Asked {
                 model: resolve_model(iii, pinned).await?,
-                provider: None,
+                provider: chosen.provider.clone(),
                 local_only: false,
             })
         };
@@ -530,7 +531,7 @@ pub struct Polished {
     pub model: String,
 }
 
-/// Clean `raw` up with the configured model, within `cfg.stt.cleanup.timeout_ms`.
+/// Clean `raw` up with the [`chosen`] model, within `cfg.stt.cleanup.timeout_ms`.
 /// `hints` are names and terms the speaker may have said ([`hints`]); `leave`
 /// says who may get the text.
 pub async fn polish(
@@ -546,7 +547,10 @@ pub async fn polish(
     }
     let budget = Duration::from_millis(cfg.stt.cleanup.timeout_ms);
     let started = std::time::Instant::now();
-    let asked = leave.model(iii, &cfg.stt.cleanup.model).await?;
+    let pinned = tokio::time::timeout(budget, chosen(iii, cfg))
+        .await
+        .map_err(|_| "clean-up timed out resolving a model".to_string())??;
+    let asked = leave.model(iii, &pinned).await?;
     let remaining = budget
         .checked_sub(started.elapsed())
         .ok_or_else(|| "clean-up timed out resolving a model".to_string())?;
@@ -657,6 +661,70 @@ pub fn extract_text(reply: &str) -> String {
         }
     }
     text.to_string()
+}
+
+/// Where llm-router says which model the person chose for all texts.
+const KINDS: &str = "router::kinds";
+/// It answers within 3 s, also when the engine doesn't name it the functions.
+const KINDS_TIMEOUT_MS: u64 = 4_000;
+pub(crate) const UNSAID: &str = "a model may be chosen for all texts, and llm-router can't say which now; the \
+                                 text goes to no other one. Update llm-router, or choose a model for the \
+                                 clean-up itself";
+
+/// A model somebody chose; empty when nobody did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pinned {
+    pub model: String,
+    /// Its provider where that is known, for the router to ask no other one.
+    provider: Option<String>,
+}
+
+/// The model that was chosen to tidy: Voice's own setting, else the one chosen
+/// for all texts in llm-router's; empty when neither is. The one that writes
+/// there without a choice does not count: nobody chose it to get dictations.
+/// An error when one may be chosen and nobody can tell which: the text goes to
+/// no other in its place.
+pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, String> {
+    let own = cfg.stt.cleanup.model.trim();
+    if !own.is_empty() {
+        // `::` may be a part of a model's own name here: the router looks.
+        return Ok(Pinned {
+            model: own.to_string(),
+            provider: None,
+        });
+    }
+    let asked = iii
+        .call(CallRequest {
+            function_id: KINDS.into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(KINDS_TIMEOUT_MS),
+        })
+        .await;
+    match asked {
+        Ok(reply) => {
+            let model = reply["chosen_model"].as_str().unwrap_or_default().trim();
+            match reply["model_chosen"].as_bool() {
+                // Always `provider::model`.
+                _ if !model.is_empty() => Ok(Pinned {
+                    model: model.to_string(),
+                    provider: model.split_once("::").map(|(id, _)| id.to_string()),
+                }),
+                // It says one was chosen but won't name it: the text goes to no
+                // other one.
+                Some(true) => Err(UNSAID.into()),
+                // Nobody chose one, or a router too old to carry `model_chosen`
+                // (it answers without the field, as main does before #2995): the
+                // clean-up stays on Voice's own, no error.
+                _ => Ok(Pinned::default()),
+            }
+        }
+        // A router that doesn't offer `router::kinds`: no model is chosen for all
+        // texts to follow, so the clean-up stays on Voice's own.
+        Err(e) if router::is_not_found(&e) => Ok(Pinned::default()),
+        // Late, or its settings can't be read: one may be chosen.
+        Err(_) => Err(UNSAID.into()),
+    }
 }
 
 /// The configured model, else the default model of the first provider that
