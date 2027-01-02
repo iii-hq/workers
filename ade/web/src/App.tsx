@@ -91,7 +91,7 @@ import {
   takePaneFocusRequest,
   usePaneFocus,
 } from '@/lib/pane-focus'
-import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
+import { findPaneTab, paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
@@ -424,6 +424,12 @@ export function App({
           if (!paneId)
             throw new Error('The calling workspace pane is unavailable.')
           return { tabId: tab.id, paneId }
+        },
+        hasColumn(id) {
+          const screen = chatSessionScreen(id)
+          return workspaceRef.current.tabs.some(
+            (tab) => findPaneTab(tab, screen) !== null,
+          )
         },
         open(id, caller) {
           const current = workspaceRef.current

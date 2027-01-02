@@ -104,6 +104,11 @@
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is
   cleared goes away too, also in the chat list, where the old one stayed until a reload.
+- **Each browser tab of the console has its own layout.** What you open, close, move or resize in one
+  no longer changes the others; messages, chat states, the chat list and settings stay live in all of
+  them. A new tab starts as the one used last. An agent's `ade::workspace::open` shows in the tab used
+  last, and once that one is closed in one that is on screen. A page can tell which tab it is in:
+  `host.windowId`.
 - **Another engine's worker pages load once you trust that engine.** Each saved engine or iii Cloud
   computer in Engines has a "Trust this engine" switch, off to begin with, also for the ones you
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers

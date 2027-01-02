@@ -563,8 +563,8 @@ Validate all four layers; a green build alone is not enough.
 
 **The page alone: `<url>/#/worker/<scope>[/<page-id>][?context=<json>]`, with `url` from `ade::status`.** The
 console renders that one page over the full viewport — no tab strip, chat or
-palette; the tab title is `iii - <scope>` — and never reads or writes the
-shared workspace layout, so a Playwright or `browser`-worker session can open
+palette; the tab title is `iii - <scope>` — and never reads or writes a
+workspace layout, so a Playwright or `browser`-worker session can open
 a worker's page directly for screenshots and drive-through. `scope` is the
 worker's asset namespace (`browser/page.js` → `browser`, the `data-iii-ui`
 value); omit the page id for the worker's first page. `context` replays a
