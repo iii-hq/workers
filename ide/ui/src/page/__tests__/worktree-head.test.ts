@@ -1,7 +1,7 @@
 import type { Host, ObserveSource } from '@iii-dev/console-ui'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { publishWorktree, WORKTREE_COALESCE_MS } from '../git-watch'
-import { parseHead, readHead, useHead } from '../worktree-head'
+import { parseHead, readHead, useHead, useHeadProbe } from '../worktree-head'
 import { mount } from './bare-hooks'
 
 vi.mock('react', async (original) => ({
@@ -207,6 +207,79 @@ describe('useHead', () => {
     expect(chip.result?.branch).toBe('main')
     expect(observed('shell::on-changed').map((o) => o.args)).toEqual([{ path: '/plain' }])
     chip.unmount()
+  })
+
+  it('says a folder it could not read is unread, never still loading, and asks again', async () => {
+    vi.useFakeTimers()
+    let up = false
+    const { host, calls } = engine(() => {
+      if (!up) throw new Error('function not found: shell::exec')
+      return { exit_code: 128, stdout: '' }
+    })
+    const chip = mount(() => useHeadProbe(host, '/cloud-boot', 'idle'), null)
+    expect(chip.result).toBeUndefined()
+    await settle()
+    expect(chip.result).toBe('unread')
+    // The worker came up: the folder turns out to be in no repository.
+    up = true
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(chip.result).toBeNull()
+    const read = calls.length
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(calls).toHaveLength(read)
+    chip.unmount()
+  })
+
+  it('stops asking about a folder it cannot read after a few times, and on unmount', async () => {
+    vi.useFakeTimers()
+    const { host, calls } = engine(() => {
+      throw new Error('spawn "git": program not found')
+    })
+    const chip = mount(() => useHeadProbe(host, '/no-git', 'idle'), null)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(chip.result).toBe('unread')
+    expect(calls).toHaveLength(4 * 3)
+    chip.unmount()
+
+    const gone = mount(() => useHeadProbe(host, '/no-git-2', 'idle'), null)
+    await settle()
+    gone.unmount()
+    calls.length = 0
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(calls).toEqual([])
+  })
+
+  it('drops the last folder’s branch when the next folder cannot be read', async () => {
+    vi.useFakeTimers()
+    let fails = false
+    const { host } = engine((args) => {
+      if (fails) throw new Error('timed out')
+      return args[0] === 'symbolic-ref' ? ok('refs/heads/main\n') : args.includes('rev-parse') ? MAIN : CLEAN
+    })
+    let dir = '/from-repo'
+    let key = 'idle'
+    const chip = mount(() => useHead(host, dir, key), null)
+    await settle()
+    expect(chip.result?.branch).toBe('main')
+    // The same folder failing to read says nothing about it: its branch stands.
+    fails = true
+    key = 'streaming'
+    await vi.advanceTimersByTimeAsync(2_000)
+    chip.rerender(null)
+    await settle()
+    expect(chip.result?.branch).toBe('main')
+    dir = '/to-unread'
+    chip.rerender(null)
+    await settle()
+    expect(chip.result).toBeNull()
+    chip.unmount()
+  })
+
+  it('takes a git killed at its timeout for a failed read, not for no repository', async () => {
+    const host = {
+      iii: { call: async () => ({ exit_code: null, stdout: '', timed_out: true }) },
+    } as unknown as Host
+    expect(await readHead(host, '/slow', 0, 0)).toBeUndefined()
   })
 
   it('takes the IDE page’s file events with no watch of its own', async () => {

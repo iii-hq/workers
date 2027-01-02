@@ -2,7 +2,8 @@
    shows it: three quick gits, read again when the ide worker says the
    repository moved (`shell::on-git-changed`), and only the dirty mark read
    again when the folder's files change (`shell::on-changed`). Nothing is read
-   on a timer or on focus. */
+   on a timer or on focus, but for a folder whose first read could not run,
+   which is asked about a few times more. */
 
 import type { Host } from '@iii-dev/console-ui'
 import { useEffect, useRef, useState } from 'react'
@@ -47,6 +48,11 @@ export function parseHead(ref: Exec | null, paths: Exec | null, status: Exec | n
 
 // A read younger than this answers for a new one.
 const SHARE_MS = 1_000
+
+/** The waits before a folder nothing is known of is read again after a read
+    that could not run (the worker was still starting). Longer than `SHARE_MS`,
+    or the failed read would answer. */
+const RETRY_MS = [2_000, 5_000, 15_000]
 
 const STATUS_ARGS = ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal']
 
@@ -93,7 +99,8 @@ export function readHead(host: Host, dir: string, epoch: number, maxAge: number)
       // Read-only: no index.lock, which a git writing there would fail on.
       git(host, dir, STATUS_ARGS, 10_000),
     ]).then(
-      (out) => parseHead(...out),
+      // Killed at its timeout, git said nothing about the folder.
+      (out) => (out[0].exit_code === null || out[1].exit_code === null ? undefined : parseHead(...out)),
       () => undefined,
     ),
   )
@@ -128,7 +135,8 @@ const onlyIndex = (changes: readonly string[]) => changes.length > 0 && changes.
     chip, with no change heard since, stands in for a new one. Only the
     newest read lands, and until it does the last one stands. */
 export function useHead(host: Host, dir: string | null, refreshKey: string): Head | null {
-  return useHeadProbe(host, dir, refreshKey) ?? null
+  const head = useHeadProbe(host, dir, refreshKey)
+  return head === undefined || head === 'unread' ? null : head
 }
 
 /** The last head each folder was read with, across mounts: a chip that
@@ -137,8 +145,9 @@ export function useHead(host: Host, dir: string | null, refreshKey: string): Hea
 const lastHeads = new Map<string, Head | null>()
 
 /** As `useHead`, telling a folder not read yet (`undefined`) from one in no
-    repository (`null`). */
-export function useHeadProbe(host: Host, dir: string | null, refreshKey: string): Head | null | undefined {
+    repository (`null`) and from one whose reads could not run (`'unread'`:
+    git is missing, the worker is away). */
+export function useHeadProbe(host: Host, dir: string | null, refreshKey: string): Head | null | undefined | 'unread' {
   const [probe, setProbeState] = useState<{ dir: string; head: Head | null } | null>(() =>
     dir !== null && lastHeads.has(dir) ? { dir, head: lastHeads.get(dir) ?? null } : null,
   )
@@ -148,6 +157,8 @@ export function useHeadProbe(host: Host, dir: string | null, refreshKey: string)
       if (next !== null) lastHeads.set(next.dir, next.head)
       return next
     })
+  // The folder whose read could not run; one read before keeps that head.
+  const [unread, setUnread] = useState<string | null>(null)
   const epoch = useWorktreeEpoch()
   const epochRef = useRef(epoch)
   epochRef.current = epoch
@@ -167,6 +178,8 @@ export function useHeadProbe(host: Host, dir: string | null, refreshKey: string)
     let dirtyWanted = 0
     let headLanded = 0
     let dirtyLanded = 0
+    let retries = 0
+    let retry: ReturnType<typeof setTimeout> | undefined
     const read = (what: 'head' | 'dirty') => {
       const mine = ++seq
       if (what === 'head') {
@@ -175,7 +188,14 @@ export function useHeadProbe(host: Host, dir: string | null, refreshKey: string)
           // A read that could not run (the engine hiccuped) says nothing
           // about the folder: the last head stands. Nor does one that finds
           // what the last one did re-render the chip.
-          if (cancelled || mine !== headWanted || head === undefined) return
+          if (cancelled || mine !== headWanted) return
+          clearTimeout(retry)
+          if (head === undefined) {
+            if (lastHeads.has(dir)) return
+            setUnread(dir)
+            if (retries < RETRY_MS.length) retry = setTimeout(() => read('head'), RETRY_MS[retries++])
+            return
+          }
           headLanded = mine
           // A dirty read that started after this one and landed first knows better.
           const keepDirty = dirtyLanded > mine
@@ -204,6 +224,7 @@ export function useHeadProbe(host: Host, dir: string | null, refreshKey: string)
     const offGit = watchGit(host, dir, (event) => read(onlyIndex(event.changes) ? 'dirty' : 'head'))
     return () => {
       cancelled = true
+      clearTimeout(retry)
       readRef.current = null
       offGit()
     }
@@ -227,10 +248,11 @@ export function useHeadProbe(host: Host, dir: string | null, refreshKey: string)
 
   // While a new folder is read the last head stays, so the switcher (its
   // open menu or dialog) does not vanish in between; a finished read that
-  // finds no repository is what hides it. A folder seen before answers with
-  // its last head straight away.
+  // finds no repository, or a read that could not run, is what hides it. A
+  // folder seen before answers with its last head straight away.
   if (dir === null) return null
   if (probe?.dir === dir) return probe.head
   if (lastHeads.has(dir)) return lastHeads.get(dir) ?? null
+  if (unread === dir) return 'unread'
   return probe === null ? undefined : probe.head
 }

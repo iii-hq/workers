@@ -168,9 +168,9 @@ function BranchPicker({
 }) {
   const [open, setOpen] = useState(false)
   // Undefined until the folder's first read lands (a folder seen before
-  // answers at once); null in no repository.
+  // answers at once); null in no repository; 'unread' when git could not say.
   const head = useHeadProbe(host, dir, rereadKey)
-  const hidden = dir === null || head == null
+  const hidden = dir === null || head == null || head === 'unread'
   // Read while the chip shows, not only while the picker is open: opening
   // paints the list it already has. No per-worktree status, no remote refs.
   const ops = useWorktreeOps(host, dir, page, !hidden, 'menu', false, false)
@@ -229,13 +229,14 @@ function BranchPicker({
     listRef.current?.querySelector('[data-active]')?.scrollIntoView({ block: 'nearest' })
   }, [active, open])
 
-  if (dir === null) return null
-  // Still reading: the chip's place, quietly, so it never pops in.
+  // A folder git could not be asked about shows no branch and offers none.
+  if (dir === null || head === 'unread') return null
+  // Still reading: the chip's place, quietly, so it never pops in. No branch
+  // icon: the folder may be in no repository.
   if (head === undefined) {
     return (
       <span className="shui-bp-root" aria-hidden>
         <span className="shui-bp-chip" data-loading="">
-          <GitBranch className="shui-bp-chip-icon" />
           <span className={`shui-bp-chip-skeleton ${uiClasses.pulse}`} />
         </span>
       </span>

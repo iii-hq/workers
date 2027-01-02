@@ -395,6 +395,12 @@
 
 ### Fixed
 
+- **The chat's branch chip shows only in a git repository.** A folder whose
+  first git read failed, as on iii cloud's images without git, kept a
+  branch placeholder for good, or the branch of the folder before it. The chip
+  now shows no branch until git names one, asks again up to three times, and
+  offers **Create repository** when the folder is in none. A git stopped at its
+  timeout no longer counts as "no repository".
 - **The preview of an HTML file shows what is in the file and loads nothing
   else.** Pictures, stylesheets, fonts, video and embedded pages the file links
   to, on the web or beside it, are left out, and the note above the preview says
