@@ -229,6 +229,8 @@ struct Turn {
     /// `Mapper::said` as the prompt went out: what came before it was not
     /// an answer to it.
     said_before_prompt: usize,
+    /// The prompt went out: the agent has the turn's message.
+    prompted: bool,
     /// The account and folder the turn's agent runs on (harness-hub W8).
     placed: crate::account::Placed,
     /// Why the turn runs on the built-in account, still to be said (D479).
@@ -303,6 +305,7 @@ pub(crate) async fn run(
         held_notice: None,
         early_stop: None,
         said_before_prompt: 0,
+        prompted: false,
         placed: Default::default(),
         fallback_notice: None,
         folder_notice: None,
@@ -1532,6 +1535,7 @@ impl Turn {
         }
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
         self.said_before_prompt = self.mapper.said();
+        self.prompted = true;
         let rpc = live.process.rpc.clone();
         // On v2 the answer only says the message was taken in: an idle state
         // ends the turn, and each answer is read at its fence, in order with
@@ -2522,6 +2526,7 @@ impl Turn {
             self.context,
         )
         .failing(failure)
+        .undelivered(!self.prompted && status != Completed)
         .ran_on(self.ran_on())
     }
 

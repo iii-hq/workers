@@ -5690,21 +5690,36 @@ export function useConversations(
     async (id: string, next?: { text: string; attachments: Attachment[] }) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
       if (!serverEnabled || !conv || conv.draft) return true
-      const text = getDraftText(id) ?? ''
-      const attachments = getDraftAttachments(id) ?? []
-      // This tab's own from here on: a session read would bring `next` back
-      // as the draft, before the composer has it.
-      draftTextsRef.current.set(id, text)
-      draftAttachmentsRef.current.set(id, attachments)
-      const draft = {
-        text: next ? next.text : text,
-        attachmentIds: draftAttachmentIds(next?.attachments ?? attachments),
+      const save = async () => {
+        const text = getDraftText(id) ?? ''
+        const live = getDraftAttachments(id) ?? []
+        // This tab's own from here on: a session read would bring `next` back
+        // as the draft, before the composer has it.
+        draftTextsRef.current.set(id, text)
+        draftAttachmentsRef.current.set(id, live)
+        const files = next?.attachments ?? live
+        const draft = {
+          text: next ? next.text : text,
+          attachmentIds: draftAttachmentIds(files),
+        }
+        queueDraftSave(id, draft)
+        flushDraft()
+        await draftSaveChainRef.current.get(id)
+        const saved = lastSavedDraftRef.current.get(id)
+        return {
+          saved: draftSaveIsRedundant(saved, { id, ...draft }),
+          whole: !hasUnstoredDraftAttachments(files),
+        }
       }
-      queueDraftSave(id, draft)
-      flushDraft()
-      await draftSaveChainRef.current.get(id)
-      const saved = lastSavedDraftRef.current.get(id)
-      return draftSaveIsRedundant(saved, { id, ...draft })
+      let result = await save()
+      // What there is has gone, and a file follows once it is stored. Not for
+      // `next`: it is out of date by then.
+      if (!next && !result.whole) {
+        if (!draftUploadChainRef.current.has(id)) storeDraftAttachments(id)
+        await draftUploadChainRef.current.get(id)?.catch(() => {})
+        result = await save()
+      }
+      return result.saved && result.whole
     },
     [
       serverEnabled,
@@ -5712,6 +5727,7 @@ export function useConversations(
       flushDraft,
       getDraftText,
       getDraftAttachments,
+      storeDraftAttachments,
     ],
   )
 

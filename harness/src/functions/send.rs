@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,6 +22,7 @@ use crate::side_chat::HELD_TO_READS;
 use crate::stack::boxed;
 use crate::turn_loop;
 use crate::types::attachment_names::words;
+use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
 use crate::types::model::{Model, ProviderDefaults, ThinkingLevel};
 use crate::types::output::OutputContract;
@@ -73,6 +75,13 @@ pub struct SendOptions {
     /// delivery uses this so an answer cannot resurrect a deleted session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_existing_session: bool,
+    /// Hold this message when the harness starts again, or the person stops
+    /// with `harness::stop_and_hold`, while it still waits in the queue:
+    /// `harness::resume_queued` or the person's next message releases it. For
+    /// a client that shows held messages (`harness::status` →
+    /// `queued[].held`). Only for a person's own message, not one said aloud.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_on_restart: bool,
     /// Explicit continuation of a user entry on this session's active path.
     /// Resolved and bounded by Harness; never inferred from message text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -599,6 +608,11 @@ async fn handle_with_delivery_lock(
             "ask: and ask-expiry: idempotency keys are reserved for harness ask delivery".into(),
         ));
     }
+    // Written, not spoken, by a person.
+    let writes = written_at.is_some() && !spoken(&req);
+    if let Some(options) = req.options.as_mut() {
+        options.hold_on_restart &= writes;
+    }
     // A program that asks for structured output isn't holding a conversation.
     let named_after_send = !req
         .options
@@ -660,17 +674,34 @@ async fn handle_with_delivery_lock(
                 serde_json::json!({ "harness": target.harness, "what": "compact" }),
             ));
         }
+        let text = message_text(&req.message);
+        let entry_id = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
         // Said aloud it answers no card there either.
         let person = channel == DeliveryChannel::Direct
             && !spoken(&req)
             && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
-        let sent =
-            boxed(|| super::ext_turn::send(deps, req, target, stored, person, asked_by, sender))
-                .await?;
-        if named_after_send {
-            crate::titles::after_send(deps, &sent.session_id);
+        let response = boxed(|| {
+            super::ext_turn::send(
+                deps, req, target, stored, person, written_at, asked_by, sender,
+            )
+        })
+        .await?;
+        // Read now: the Stop it was sent before may have come meanwhile.
+        let arrives_held =
+            entry_id.is_some_and(|id| deps.expected_held.has(&response.session_id, &id));
+        // One message per turn there: what was held follows the new one.
+        if let Some(at) = written_at.filter(|_| writes && !arrives_held)
+            && response.deduplicated.is_none()
+        {
+            let session_id = &response.session_id;
+            if let Err(error) = crate::held_queue::follow(deps, session_id, &text, at).await {
+                tracing::warn!(session_id, %error, "could not release the held messages");
+            }
         }
-        return Ok(sent);
+        if named_after_send {
+            crate::titles::after_send(deps, &response.session_id);
+        }
+        return Ok(response);
     }
     if let Some(command) = command_of(&req) {
         return boxed(|| start_compaction(deps, req, command)).await;
@@ -1576,6 +1607,10 @@ async fn start_with_delivery_lock(
                         .is_some_and(|options| options.skills.is_some()),
                     written_at,
                     keyed: req.idempotency_key.is_some(),
+                    hold_on_restart: req
+                        .options
+                        .as_ref()
+                        .is_some_and(|options| options.hold_on_restart),
                     inherits_prompt,
                     budget_ledger: req
                         .options
@@ -1583,6 +1618,10 @@ async fn start_with_delivery_lock(
                         .and_then(|options| options.budget_ledger.as_ref())
                         .map(|ledger| ledger.id.as_str()),
                     voice: voice.as_ref(),
+                    spoken: req
+                        .options
+                        .as_ref()
+                        .is_some_and(|options| options.voice.is_some()),
                 },
             )
         })
@@ -1731,9 +1770,11 @@ pub(crate) async fn inject_from(
                 skills_explicit: false,
                 written_at: None,
                 keyed: false,
+                hold_on_restart: false,
                 inherits_prompt: true,
                 budget_ledger: None,
                 voice: None,
+                spoken: false,
             },
         )
     })
@@ -1857,11 +1898,16 @@ async fn claim_parked(
 /// delete by the row's own id.
 pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let Some((row, _guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
+    let Some((row, guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
     else {
         return Ok(UnqueueResponse { removed: false });
     };
     crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
+    drop(guard);
+    // An idle chat's other views have nothing else to hear it by.
+    deps.events
+        .emit_queued(&req.session_id, &row.entry_id, row.queued_at)
+        .await;
     Ok(UnqueueResponse { removed: true })
 }
 
@@ -2061,7 +2107,24 @@ async fn try_enqueue(
         return Ok(None);
     };
     check_hold(&existing, options)?;
+    // Sent before a Stop that held the queue: it joins it, whether a turn
+    // runs or not. One the Stop did not name, from another tab or device, has
+    // to have come while the turn ran: the first message of an idle chat is
+    // the turn that Stop is for.
+    let ran_then = existing.status == TurnStatus::Running
+        || existing
+            .stopped_at
+            .is_some_and(|at| d.written_at.is_some_and(|came| came < at));
+    let expected_held = || {
+        let id = d.entry_id.filter(|_| d.hold_on_restart);
+        id.is_some_and(|id| {
+            deps.expected_held.has(session_id, id)
+                || (ran_then && deps.expected_held.came_before(session_id, d.written_at))
+        })
+    };
+    let arrives_held = expected_held();
     if existing.status != TurnStatus::Running
+        && !arrives_held
         && !crate::side_chat::voice::parks(d.voice, existing.status)
     {
         return Ok(None);
@@ -2097,6 +2160,8 @@ async fn try_enqueue(
         written_at: None,
         turn_opts: None,
         voice: d.voice.cloned(),
+        hold_on_restart: d.hold_on_restart,
+        held: arrives_held,
         carry_on: options.carry_on,
         carry_on_at: options.carry_on_at,
         queued_at: AgentMessage::now_ms(),
@@ -2110,13 +2175,46 @@ async fn try_enqueue(
     }
     let after_stop = |at| deps.cancels.later_than(at, existing.stopped_at);
     row.written_at = d.written_at.map(after_stop);
-    crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
+    // Again, after the wait for the lock.
+    let arrives_held = arrives_held || expected_held();
+    row.held = arrives_held;
+    // Before the new one is there, so the turn cannot read that one first.
+    let released = match d.releases_held().filter(|_| !arrives_held).map(after_stop) {
+        Some(at) if !d.takes_along(deps, session_id).await.is_empty() => {
+            crate::held_queue::release(deps, session_id, at).await?
+        }
+        _ => Vec::new(),
+    };
+    if let Err(error) = crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await
+    {
+        crate::held_queue::hold_again(deps, released).await;
+        return Err(error);
+    }
     drop(topology);
+    // The Stop may have come while the row was written: it names the message
+    // before it reads the queue, so one of the two sees the other.
+    let held_late = !arrives_held && expected_held();
+    if held_late {
+        let mut late = released.clone();
+        late.push(row.clone());
+        crate::held_queue::hold_again(deps, late).await;
+    }
     // Fire-and-forget: lets clients (e.g. the console's queued strip) refresh
     // `harness::status` → `queued` without polling.
     deps.events
         .emit_queued(session_id, &entry_id, row.queued_at)
         .await;
+    if arrives_held || held_late {
+        let outcome = StartOutcome {
+            session_id: session_id.to_string(),
+            turn_id: existing.turn_id,
+            merged: false,
+            queued: true,
+            deduplicated: false,
+            reasoning: None,
+        };
+        return Ok(Some((outcome, entry_id)));
+    }
     // It began to wait while the row was written: whoever announced it may
     // have looked at the queue before.
     if crate::side_chat::voice::refuse_waiting(deps, session_id, d.voice).is_err() {
@@ -2150,6 +2248,7 @@ async fn try_enqueue(
             // doesn't wait for it to read either.
             Err(refused @ HarnessError::InvalidRequest(_)) => {
                 if crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await? {
+                    crate::held_queue::hold_again(deps, released).await;
                     return Err(refused);
                 }
                 // It has read the message already, in the folder it is held to.
@@ -2338,6 +2437,8 @@ pub(crate) struct Delivery<'a> {
     pub written_at: Option<i64>,
     /// The send had an idempotency key: the turn that takes it in keeps it.
     pub keyed: bool,
+    /// See [`SendOptions::hold_on_restart`].
+    pub hold_on_restart: bool,
     /// The options carry the prior turn's prompt identity (the send named no
     /// prompt field): a seed re-takes it from the record it seeds over.
     pub inherits_prompt: bool,
@@ -2346,9 +2447,31 @@ pub(crate) struct Delivery<'a> {
     pub budget_ledger: Option<&'a str>,
     /// The person said it aloud, in a side chat.
     pub voice: Option<&'a crate::side_chat::voice::SpokenMessage>,
+    /// The person said it aloud, wherever: `voice` can be `None` all the same.
+    pub spoken: bool,
 }
 
 impl Delivery<'_> {
+    /// The person's own words, typed: what was held goes on with them.
+    fn releases_held(&self) -> Option<i64> {
+        self.written_at.filter(|_| !self.spoken)
+    }
+
+    /// The held messages that go on with it.
+    fn takes_along<'a>(
+        &'a self,
+        deps: &'a Deps,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Vec<crate::state::QueuedMessage>> {
+        Box::pin(async move {
+            let AgentMessage::User(user) = self.message else {
+                return Vec::new();
+            };
+            let text = ContentBlock::join_text(&user.content);
+            crate::held_queue::going_along(deps, session_id, &text).await
+        })
+    }
+
     /// What the turn that takes this send in keeps of it, `None` without a key.
     fn idem_record(&self, session_id: &str, turn_id: &str) -> Option<IdemRecord> {
         let entry_id = self.entry_id.filter(|_| self.keyed)?;
@@ -2446,68 +2569,113 @@ pub(crate) async fn deliver(
         ..d
     };
     record_recall_delivery(deps, session_id, &d).await?;
-    // These checks read the turn under the lock its seed or merge takes, so
-    // the message never lands on a turn they did not see.
-    let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
-    if d.skills_explicit || d.budget_ledger.is_some() || names_a_folder {
-        return with_delivery_guard(
+    let (at, held) = match d.releases_held() {
+        Some(at) => (at, d.takes_along(deps, session_id).await),
+        None => (0, Vec::new()),
+    };
+    let held_first = (!held.is_empty()).then_some(at);
+    // Only what this send brings into the chat is owed a turn should it fail.
+    let held = match held_first {
+        Some(_) => crate::held_queue::not_in_chat(deps, session_id, held).await,
+        None => held,
+    };
+    let delivered = append_and_seed(deps, cfg, session_id, options, &d, held_first).await;
+    if delivered.is_err() && held_first.is_some() {
+        Box::pin(with_delivery_guard(
             &deps.locks,
             session_id,
             d.caller_holds_session_lock,
-            || async move {
-                let topology = deps.topology.lock().await;
-                super::delete_session_tree::ensure_live(deps, session_id).await?;
-                let mut options = options;
-                let previous =
-                    crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-                if let Some(previous) = previous.as_ref() {
-                    refuse_other_ledger(previous, d.budget_ledger)?;
-                    check_hold(previous, &options)?;
-                }
-                let session = deps.session().await;
-                let append = || {
-                    session.append_from(session_id, d.message, d.entry_id, None, d.origin, d.sender)
-                };
-                let appended = if d.skills_explicit {
-                    boxed(|| {
-                        append_explicit_after_terminal_rebase(
-                            &mut options,
-                            previous.as_ref(),
-                            append,
-                        )
-                    })
-                    .await?
-                } else {
-                    append().await?
-                };
-                // As in ordinary delivery: topology guards liveness and the
-                // append, not the seed's enqueue retries.
-                drop(topology);
-                let outcome =
-                    boxed(|| seed_or_merge(deps, cfg, session_id, options, &d, false)).await?;
-                Ok((outcome, appended))
-            },
-        )
+            || crate::held_queue::answer_without(deps, session_id, at, &held),
+        ))
         .await;
     }
-    let topology = deps.topology.lock().await;
-    super::delete_session_tree::ensure_live(deps, session_id).await?;
-    let appended = deps
-        .session()
-        .await
-        .append_from(session_id, d.message, d.entry_id, None, d.origin, d.sender)
-        .await?;
-    drop(topology);
-    // Every whole-record seed/merge writer uses the turn loop's session lock.
-    // An in-turn send targeting its own session already holds that
-    // non-reentrant lock; every other target acquires it here.
-    let outcome = with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
-        // Boxed, as the others: a turn's records are large, and every send
-        // carries this future.
-        Box::pin(seed_or_merge(deps, cfg, session_id, options, &d, false))
+    delivered
+}
+
+/// The tail of [`deliver`] for a message no running turn takes: append it,
+/// after the held ones it takes along (`held_first`: when it was written), and
+/// seed or merge its turn.
+fn append_and_seed<'a>(
+    deps: &'a Deps,
+    cfg: &'a WorkerConfig,
+    session_id: &'a str,
+    options: TurnOptions,
+    d: &'a Delivery<'a>,
+    held_first: Option<i64>,
+) -> BoxFuture<'a, Result<(StartOutcome, String), HarnessError>> {
+    Box::pin(async move {
+        // These checks read the turn under the lock its seed or merge takes, so
+        // the message never lands on a turn they did not see. What was held promises
+        // that turn on the record, which only the lock's holder writes.
+        let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
+        let checks = d.skills_explicit || d.budget_ledger.is_some() || names_a_folder;
+        if checks || held_first.is_some() {
+            return with_delivery_guard(
+                &deps.locks,
+                session_id,
+                d.caller_holds_session_lock,
+                || async move {
+                    let topology = deps.topology.lock().await;
+                    super::delete_session_tree::ensure_live(deps, session_id).await?;
+                    let mut options = options;
+                    let previous =
+                        crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
+                            .await?;
+                    if let Some(previous) = previous.as_ref() {
+                        refuse_other_ledger(previous, d.budget_ledger)?;
+                        check_hold(previous, &options)?;
+                    }
+                    if let Some(at) = held_first {
+                        crate::held_queue::deliver_first(deps, session_id, at).await?;
+                    }
+                    let session = deps.session().await;
+                    let append = || {
+                        session.append_from(
+                            session_id, d.message, d.entry_id, None, d.origin, d.sender,
+                        )
+                    };
+                    let appended = if d.skills_explicit {
+                        boxed(|| {
+                            append_explicit_after_terminal_rebase(
+                                &mut options,
+                                previous.as_ref(),
+                                append,
+                            )
+                        })
+                        .await?
+                    } else {
+                        append().await?
+                    };
+                    // As in ordinary delivery: topology guards liveness and the
+                    // append, not the seed's enqueue retries.
+                    drop(topology);
+                    let outcome =
+                        boxed(|| seed_or_merge(deps, cfg, session_id, options, d, false)).await?;
+                    Ok((outcome, appended))
+                },
+            )
+            .await;
+        }
+        let topology = deps.topology.lock().await;
+        super::delete_session_tree::ensure_live(deps, session_id).await?;
+        let appended = deps
+            .session()
+            .await
+            .append_from(session_id, d.message, d.entry_id, None, d.origin, d.sender)
+            .await?;
+        drop(topology);
+        // Every whole-record seed/merge writer uses the turn loop's session lock.
+        // An in-turn send targeting its own session already holds that
+        // non-reentrant lock; every other target acquires it here.
+        let outcome =
+            with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
+                // Boxed, as the others: a turn's records are large, and every send
+                // carries this future.
+                boxed(|| seed_or_merge(deps, cfg, session_id, options, d, false))
+            })
+            .await?;
+        Ok((outcome, appended))
     })
-    .await?;
-    Ok((outcome, appended))
 }
 
 pub(crate) fn normalize_message(input: MessageInput) -> Result<AgentMessage, HarnessError> {
@@ -2705,19 +2873,21 @@ fn build_options(
 /// configured per-turn limits and none of the last send's own metadata, except
 /// that its words were said aloud (`seed_new` keeps its working folder and what
 /// marks a side chat that consults). `harness::retry` runs a failed turn again on
-/// them (chat-projects §4.2.4), with the failed turn's output contract, the
+/// them (chat-projects §4.2.4), and `harness::resume` a stopped one, on what the person
+/// has `picked` since; with the failed turn's output contract, the
 /// part of the exchange it re-runs. The Claude Code account is left for the
 /// turn's first step to resolve.
 pub(crate) async fn next_turn_options(
     deps: &Deps,
     cfg: &WorkerConfig,
     prev: &TurnRecord,
+    picked: &super::resume::Picked,
 ) -> Result<TurnOptions, HarnessError> {
     let req = SendRequest {
         session_id: Some(prev.session_id.clone()),
         message: MessageInput::Text(String::new()),
-        model: None,
-        provider: None,
+        model: picked.model.clone(),
+        provider: picked.provider.clone(),
         idempotency_key: None,
         session: None,
         options: None,
@@ -2730,7 +2900,12 @@ pub(crate) async fn next_turn_options(
     options.functions = functions;
     inherit_prior_system_prompt(&mut options, &prev.options);
     inherit_prior_reasoning(&mut options, &prev.options);
-    boxed(|| prepare_skill_context(deps, &mut options, Some(&prev.options), None, true)).await?;
+    // Together, as a send's: an effort left from before would beat the new level.
+    if picked.names_effort() {
+        options.thinking_level = picked.thinking_level;
+        options.provider_options = picked.provider_options.clone();
+    }
+    prepare_skill_context(deps, &mut options, Some(&prev.options), None, true).await?;
     options.response_language = prev.options.response_language.clone();
     options.composer_args = prev.options.composer_args.clone();
     options.output = prev.options.output.clone();
@@ -4319,12 +4494,56 @@ mod tests {
         prev.options.composer_args = Some("approve=on".into());
         let options = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            next_turn_options(&deps, &WorkerConfig::default(), &prev),
+            next_turn_options(&deps, &WorkerConfig::default(), &prev, &Default::default()),
         )
         .await
         .expect("no engine call")
         .unwrap();
         assert_eq!(options.composer_args.as_deref(), Some("approve=on"));
+    }
+
+    // Prevents: a chat that goes on with the old effort after the person picked another.
+    #[tokio::test]
+    async fn a_turn_that_goes_on_takes_the_effort_picked_since() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let effort = |level: &str| {
+            let options = serde_json::json!({ "openai": { "reasoning_effort": level } });
+            serde_json::from_value::<BTreeMap<String, Value>>(options).unwrap()
+        };
+        let mut prev = crate::types::turn::tests::record();
+        prev.options.thinking_level = Some(ThinkingLevel::High);
+        prev.options.provider_options = Some(effort("high"));
+        let picked = |value: Value| serde_json::from_value(value).unwrap();
+        for (picked, level, native) in [
+            (
+                serde_json::json!({}),
+                Some(ThinkingLevel::High),
+                Some(effort("high")),
+            ),
+            (
+                serde_json::json!({ "thinking_level": "low" }),
+                Some(ThinkingLevel::Low),
+                None,
+            ),
+            (
+                serde_json::json!({ "provider_options": effort("max") }),
+                None,
+                Some(effort("max")),
+            ),
+        ]
+        .map(|(value, level, native)| (picked(value), level, native))
+        {
+            let cfg = WorkerConfig::default();
+            let next = next_turn_options(&deps, &cfg, &prev, &picked);
+            let next = tokio::time::timeout(std::time::Duration::from_secs(2), next)
+                .await
+                .expect("no engine call")
+                .unwrap();
+            assert_eq!(
+                (next.thinking_level, next.provider_options),
+                (level, native)
+            );
+        }
     }
 
     #[test]
@@ -4759,6 +4978,8 @@ mod tests {
                 carry_on: false,
                 carry_on_at: None,
                 queued_at: 0,
+                hold_on_restart: false,
+                held: false,
             }
         }
         let rows = [row("q_aaa", "e_idem_msg-1"), row("q_bbb", "e_idem_msg-2")];
@@ -4784,6 +5005,8 @@ mod tests {
                 carry_on: false,
                 carry_on_at: None,
                 queued_at: at,
+                hold_on_restart: false,
+                held: false,
             }
         }
         let order = |rows: &[crate::state::QueuedMessage]| {
@@ -4830,6 +5053,8 @@ mod tests {
             carry_on: false,
             carry_on_at: None,
             queued_at: 4242,
+            hold_on_restart: false,
+            held: false,
         };
         let before = (
             row.id.clone(),

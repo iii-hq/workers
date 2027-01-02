@@ -1142,9 +1142,11 @@ async fn seed_child(
                 skills_explicit: requested_skills.is_some(),
                 written_at: None,
                 keyed: false,
+                hold_on_restart: false,
                 inherits_prompt: false,
                 budget_ledger: None,
                 voice: None,
+                spoken: false,
             },
         )
     })

@@ -147,6 +147,11 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **The send button goes on where a chat stopped.** After Stop, an error or the step limit, and
+  with nothing written, it shows a play sign: one click and the agent goes on, in every harness,
+  and paused messages follow. Write something and it is Send again. At a usage limit it tries
+  at once, with the model and account picked by then. It stays away while a question or an approval
+  waits. Needs a harness with `harness::resume`.
 - **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
   reads the whole chat and writes its name again. It keeps the name when that still fits, and says
   so. While a name is being written, the first one of a new chat included, a light runs over it in
@@ -200,6 +205,9 @@
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
+  order, marked Paused, and go out with Resume or your next message. With a harness that cannot
+  hold them, a restart sends them and a Stop puts them back into the composer, as before.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor

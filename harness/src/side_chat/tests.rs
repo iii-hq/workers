@@ -2163,7 +2163,9 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             budget_ledger: None,
             written_at: None,
             voice: Some(&voice),
+            spoken: true,
             keyed: false,
+            hold_on_restart: false,
         },
     )
     .await

@@ -64,6 +64,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words
   unless the person knows (`unheld`).
+- **A message the agent never got is said to be so.** A turn that fails or is
+  stopped before its prompt went out ends with `undelivered: true`, so the
+  harness hands the message over again when the person goes on, instead of
+  telling the agent to continue something it never read.
 - **The agents' descriptions say that a file's name in the sentence is read**
   (`capabilities.attachment_mentions`), so an app can write
   `@attachment(id="…")` where the person put the file.

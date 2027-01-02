@@ -52,8 +52,9 @@ vi.mock('./MessageList', async (importOriginal) => ({
 import { reloadReady } from '@/lib/reload-hold'
 import { ChatView } from './ChatView'
 import { loadEditorText } from './LexicalShell'
+import { testClock } from './test-clock'
 
-type Rows = { id: string; text: string }[]
+type Rows = { id: string; text: string; plain?: boolean }[]
 /** A message of its own in each test: one taken back never queues again. */
 let PLUMS: Rows[number]
 let count = 0
@@ -72,7 +73,10 @@ const queueMessage = vi.fn()
 const removeQueued = vi.fn()
 const abortRun = vi.fn()
 
+// Another test's Stop is long ago.
+const clock = testClock()
 beforeEach(() => {
+  clock.later(60_000)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   // Lexical measures the caret; jsdom has no layout.
   Range.prototype.getBoundingClientRect ??= () => new DOMRect()
@@ -420,26 +424,52 @@ it.each([
   },
 )
 
-// Prevents: an Enter during a Stop lost without a word, or sent with what the Stop took back.
-it('an Enter that waits while the Stop brings a message back stays in the box, and says so', async () => {
-  let back: () => void = () => {}
-  connected = () =>
+it.each([
+  ['found during the Stop', false],
+  ['known before', true],
+])(
+  'a Stop leaves a message whose files it does not have in the queue: %s',
+  async (_when, known) => {
+    const withFiles = [{ ...PLUMS, plain: false }]
+    await open()
+    await read(known ? withFiles : 'fail')
+    await stop()
+    if (!known) await read(withFiles)
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(mocks.draft).toBe('')
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(spoken()).toEqual([expect.stringContaining('could not pause')])
+  },
+)
+
+it('an Enter waits for the harness to answer the Stop', async () => {
+  let stopped: () => void = () => {}
+  abortRun.mockReturnValue(
     new Promise<void>((resolve) => {
-      back = resolve
-    })
-  await open('No, wait')
-  await read([PLUMS])
+      stopped = resolve
+    }),
+  )
+  await open('No, the pears')
+  await read([])
   await pressStop()
-  await enter()
-  await act(async () => back())
   await pass()
   expect(abortRun).toHaveBeenCalledOnce()
-  expect(queueMessage).not.toHaveBeenCalled()
-  expect(mocks.draft).toBe('And the plums\n\nNo, wait')
-  const texts = said.map((m) => ('content' in m ? m.content : ''))
-  expect(texts.filter((text) => text.includes('was replaced'))).toHaveLength(1)
-  // Theirs to send now.
   await enter()
+  expect(queueMessage).not.toHaveBeenCalled()
+  await act(async () => stopped())
+  await pass()
+  expect(queueMessage).toHaveBeenCalledOnce()
+})
+
+it('a Stop nobody answers does not hold back what is written for good', async () => {
+  abortRun.mockReturnValue(new Promise<void>(noop))
+  await open('No, the pears')
+  await read([])
+  await pressStop()
+  await enter()
+  await pass(29_000)
+  expect(queueMessage).not.toHaveBeenCalled()
+  await pass(1_000)
   expect(queueMessage).toHaveBeenCalledOnce()
 })
 
@@ -466,6 +496,86 @@ it('a Stop pressed while the connection is down waits for the queue until it is 
   cameBack()
 })
 
+const spoken = () => said.map((m) => ('content' in m ? m.content : ''))
+
+it('nobody can tell where the message is: it is in the box, and the chat says so', async () => {
+  await open()
+  await read([PLUMS])
+  removeQueued.mockRejectedValueOnce(new Error('timed out'))
+  await stop()
+  expect(mocks.draft).toBe(PLUMS.text)
+  expect(spoken()).toEqual([
+    expect.stringContaining('could not tell whether your queued message'),
+  ])
+  expect(abortRun).toHaveBeenCalledOnce()
+})
+
+it('it still waited after all: the next Stop takes it out, and it is in the box once', async () => {
+  await open()
+  await read([PLUMS])
+  removeQueued.mockRejectedValueOnce(new Error('timed out'))
+  await stop()
+  // Another view of the chat, where the turn still runs.
+  await open(mocks.draft, ['b'])
+  await read([PLUMS])
+  await pressStop()
+  await pass()
+  expect(removeQueued).toHaveBeenCalledTimes(2)
+  expect(mocks.draft).toBe(PLUMS.text)
+  expect(spoken().at(-1)).toContain('It is back in the composer')
+})
+
+it.each([
+  ['the same view, which knows the queue', ['a'], 'a', false],
+  ['the same view, which has to read the queue', ['a'], 'a', true],
+  ['another view of the chat', ['a', 'b'], 'b', false],
+])(
+  'Remove, then Stop before it has answered, in %s',
+  async (_where, views, view, isUnread) => {
+    let removed = (_removed: boolean) => {}
+    removeQueued.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          removed = resolve
+        }),
+    )
+    await open('', views)
+    for (const _ of views) await read([PLUMS])
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>('[aria-label="Remove from queue"]')
+        ?.click(),
+    )
+    if (isUnread) {
+      await act(async () => ring())
+      await read('fail')
+    }
+    await open('', [view])
+    await pressStop()
+    await pass()
+    if (isUnread) await read([PLUMS])
+    // Before that the harness would write the message into the chat.
+    expect(abortRun).not.toHaveBeenCalled()
+    await act(async () => removed(true))
+    await pass()
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(removeQueued).toHaveBeenCalledOnce()
+    expect(mocks.draft).toBe('')
+    expect(spoken()).toEqual([])
+  },
+)
+
+it('a Stop that could not read the queue says so', async () => {
+  await open()
+  await read('fail')
+  await stop()
+  await read('fail')
+  expect(abortRun).toHaveBeenCalledOnce()
+  expect(spoken()).toEqual([
+    expect.stringContaining('could not check for queued messages'),
+  ])
+})
+
 it('Stop does not wait for a queue that never answers', async () => {
   await open()
   await read('fail')
@@ -473,6 +583,7 @@ it('Stop does not wait for a queue that never answers', async () => {
   expect(abortRun).not.toHaveBeenCalled()
   await pass(2_000)
   expect(abortRun).toHaveBeenCalledOnce()
+  expect(spoken().join()).toContain('could not check for queued messages')
 })
 
 const typeOn = async (text: string) => {

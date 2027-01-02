@@ -11,8 +11,9 @@
 //!      events + the hook points), each with its observer hooks set by id
 //!      before it registers, so every observer is accepted through them.
 //!   5. Seed the function and skill catalog caches and observe their change
-//!      events, restore the Needs-you index's revision (required), and follow
-//!      the shells' background jobs.
+//!      events, restore the Needs-you index's revision and hold the messages
+//!      queued before the restart (both required), and follow the shells'
+//!      background jobs.
 //!   6. Register the `harness::*` functions and `harness::on-timer`.
 //!      Registering `harness::turn` allows restored queue deliveries to run,
 //!      but is not external readiness.
@@ -168,10 +169,13 @@ async fn main() -> Result<()> {
     harness::needs_you::restore_revision_at_boot(&deps)
         .await
         .context("restoring the Needs-you index's revision")?;
-    // Claim the private state namespace before its first read (the background
-    // jobs', then recover), so that read never misses the not-yet-registered
-    // `harness::state::*`.
+    // Claim the private state namespace before its first read (the next line), so
+    // that read never misses the not-yet-registered `harness::state::*`.
     harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
+    // Before `harness::turn` is there to read the queue.
+    let held = harness::held_queue::hold_at_boot(&deps)
+        .await
+        .context("holding the messages queued before the restart")?;
     // Before a Stop or a status asks for them, and before `harness::turn` is there
     // to end or start a turn of theirs.
     harness::limit_wait::recover(&deps).await;
@@ -186,6 +190,7 @@ async fn main() -> Result<()> {
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
     functions::harnesses::observe_router_changes(&iii);
+    functions::harnesses::announce_changes(&iii, functions_cell);
 
     // Injectable console UI: content function + one `ade::ui::asset`
     // observer per asset. Ordering doesn't matter for the console side (an
@@ -229,6 +234,7 @@ async fn main() -> Result<()> {
         .await
         .context("rebuilding the Needs-you index's cards")?;
     deps.events.emit_ready().await;
+    harness::held_queue::announce(&deps, &held).await;
     tracing::info!(
         "harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache"
     );

@@ -332,8 +332,8 @@ fn worker(root: &Path) -> Arc<Worker> {
 PATH=/usr/bin:/bin
 cd '{root}'
 case "$1" in
---bg) echo 'backgrounded · ab12cd34' ;;
-agents) echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}}]' ;;
+--bg | --resume) rm -f gone; echo 'backgrounded · ab12cd34' ;;
+agents) [ -e gone ] && echo '[]' || echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}}]' ;;
 attach)
   stty raw -echo 2>/dev/null; exec < <(exec cat)
   key() {{ k=; IFS= read -r -N1 -t $1 k; [ $? != 1 ] || exit 0; }}
@@ -1229,6 +1229,226 @@ async fn a_stop_pressed_later_takes_it_back_too() {
     rig.w.terminal_tick().await;
     rig.until("left there", |rig| rig.read("box").is_empty())
         .await;
+}
+
+impl Rig {
+    /// Whether the end of the last turn, once stopped, says that Claude never
+    /// got its message.
+    async fn undelivered(&self) -> bool {
+        self.stop().await;
+        self.stopped().await;
+        let turn = format!("t{}", self.turns);
+        let report = || {
+            let calls = crate::cli::worker::tests_support::calls(&self.w);
+            let mut reports = calls.into_iter().map(|(_, payload)| payload);
+            reports.find(|p| p["turn_id"] == turn.as_str() && p["kind"] == "completed")
+        };
+        self.until("no end", |_| report().is_some()).await;
+        let report = report().unwrap();
+        assert_eq!(report["status"], "cancelled");
+        report["undelivered"] == true
+    }
+
+    /// The person's Resume, as the harness hands it over: `entry`'s message
+    /// again when its turn's end said that Claude never got it.
+    async fn resume(&mut self, again: Option<(&str, &str)>) {
+        let before = self.sent().len();
+        self.turns += 1;
+        let mut payload = json!({
+            "session_id": "c1", "turn_id": format!("t{}", self.turns), "harness": "claude-code",
+            "cwd": self.root,
+        });
+        match again {
+            Some((entry, message)) => {
+                payload["message"] = json!({ "role": "user", "content": message });
+                payload["user_entry_id"] = json!(entry);
+            }
+            None => payload["retry"] = json!(true),
+        }
+        assert_eq!(self.w.on_turn(payload).await["accepted"], true);
+        self.until("not sent", |rig| rig.sent().len() > before)
+            .await;
+    }
+}
+
+// Prevents: Resume after a Stop that came before Claude answered anything telling
+// Claude to go on with a message it doesn't have, which the Chat shows as sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_claude_never_had_is_handed_over_again() {
+    let mut rig = Rig::new();
+    crate::cli::worker::tests_support::record_calls(&rig.w);
+    for message in ["first", "/plain a", &long()] {
+        rig.send(message).await;
+        let entry = format!("e{}", rig.turns);
+        assert!(rig.undelivered().await, "{message}");
+        rig.resume(Some((&entry, message))).await;
+        let sent = rig.sent();
+        let twice = &sent[sent.len() - 2..];
+        let lines = message.contains('\n');
+        assert!(lines || twice == [message; 2], "{twice:?}");
+        assert!(!lines || twice.iter().all(|t| t.ends_with(" +4 lines]")));
+        // Nor was it dropped by being stopped once more.
+        assert!(rig.undelivered().await, "{message}");
+    }
+    // The next message goes alone, and a retry has nothing of the stopped ones.
+    rig.send("next").await;
+    rig.w.end_turn("c1", "failed", json!({}), false).await;
+    rig.resume(None).await;
+    let sent = rig.sent();
+    assert_eq!(sent[sent.len() - 2..], ["next", "continue"]);
+}
+
+// Prevents: a command that ran for a while run a second time by Resume; or a
+// message handed over again that Claude Code kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_ran_or_was_kept_is_not_handed_over_again() {
+    let mut rig = Rig::new();
+    crate::cli::worker::tests_support::record_calls(&rig.w);
+    rig.send("!sleep 30").await;
+    assert!(!rig.undelivered().await);
+    rig.until("left there", |rig| rig.read("box").is_empty())
+        .await;
+    rig.resume(None).await;
+    assert_eq!(rig.sent(), ["!sleep 30", "continue"]);
+    rig.w.end_turn("c1", "completed", json!({}), false).await;
+
+    std::fs::write(rig.root.join("keeps"), "").unwrap();
+    rig.send("first").await;
+    rig.transcript(&[
+        line("user", "first"),
+        line("user", "[Request interrupted by user]"),
+    ]);
+    assert!(!rig.undelivered().await);
+}
+
+/// Where the message stands when the retry comes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Late {
+    /// Erased, its turn over before.
+    Erased,
+    /// Erased, and the worker started again.
+    Saved,
+    /// Still in the prompt, for a worker that started again.
+    InThePrompt,
+    /// Nowhere: Claude Code started again too.
+    Gone,
+}
+
+// Prevents: the same loss where no turn's end can say it: the message was back
+// after its turn was over, or the worker or Claude Code started again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_types_the_message_that_was_back_too_late() {
+    use Late::*;
+    for (late, then, sent) in [
+        (Erased, None, "first"),
+        (Saved, None, "first"),
+        (InThePrompt, None, "first"),
+        (Gone, None, "first"),
+        // The person's own word, and not the worker's.
+        (InThePrompt, Some("continue"), "continue"),
+        (Saved, Some("second"), "second"),
+    ] {
+        let mut rig = Rig::new();
+        rig.send("first").await;
+        rig.w.end_turn("c1", "cancelled", json!({}), false).await;
+        let pane = rig.w.pane("c1").unwrap();
+        pane.write(b"\x1b").unwrap();
+        rig.w.with("c1", stopped);
+        rig.until("not back", |rig| rig.read("box") == "first")
+            .await;
+        if matches!(late, Erased | Saved) {
+            // Drawn a moment after it is on the disk.
+            let end = Instant::now() + Duration::from_secs(20);
+            while !rig.w.take_back("c1", &pane, true).await {
+                assert!(Instant::now() < end, "{late:?}: not taken back");
+                sleep_ms(20).await;
+            }
+            rig.until("left there", |rig| rig.read("box").is_empty())
+                .await;
+        }
+        if late != Erased {
+            rig.w.save_now().await.unwrap();
+            let again = worker(&rig.root);
+            again.load_state().await;
+            pane.close();
+            if late == Gone {
+                std::fs::write(rig.root.join("box"), "").unwrap();
+                std::fs::write(rig.root.join("gone"), "").unwrap();
+            }
+            rig.w = again;
+        }
+        match then {
+            None => rig.resume(None).await,
+            Some(message) => rig.send(message).await,
+        }
+        assert_eq!(rig.sent(), ["first", sent], "{late:?} {then:?}");
+        rig.until("still kept", |rig| {
+            rig.w.with("c1", |s| s.put_aside.clone()) == Some(None)
+        })
+        .await;
+    }
+}
+
+// Prevents: a Stop that runs on for seconds, because the look at the terminal, once a
+// second, erased the message first: words, a command, or what was sent into the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_is_over_whoever_erases_the_message() {
+    for (message, sent_into_it) in [("first", false), ("!sleep 30", false), ("first", true)] {
+        let mut rig = Rig::new();
+        rig.send(message).await;
+        // The Stop itself never finds it.
+        std::fs::write(rig.root.join("keeps"), "").unwrap();
+        rig.stop().await;
+        rig.w.with("c1", |s| {
+            let mut typed = s.typed.take().unwrap();
+            typed.entry.take_if(|_| sent_into_it);
+            give_back(s, typed);
+        });
+        let erased = Instant::now();
+        rig.stopped().await;
+        // The Stop waits a second in tests.
+        let took = erased.elapsed();
+        assert!(took < Duration::from_millis(700), "{message}: {took:?}");
+    }
+}
+
+// Prevents: a stopped message lost that the harness has no turn for: one that
+// waited behind a card, or several sent into a turn, which are back together.
+#[tokio::test]
+async fn a_message_no_turn_names_is_put_aside() {
+    let stopped = |texts: &[&str], entry: Option<&str>| Typed {
+        texts: texts.iter().map(|text| text.to_string()).collect(),
+        stopped: Some(now_ms()),
+        entry: entry.map(str::to_string),
+        ..Typed::new("")
+    };
+    let aside = |typed: Typed, borrowed: bool, untyped: bool| {
+        let mut s = Sess::new("s1", "/work");
+        let mut turn = crate::cli::sess::Turn::new("t1", 1);
+        (turn.entry, turn.borrowed, turn.untyped) = (Some("e1".into()), borrowed, untyped);
+        s.turn = Some(turn);
+        s.typed_entry = Some("e1".into());
+        give_back(&mut s, typed);
+        let typed_again = s.typed_entry.is_none();
+        (s.put_aside, s.turn.unwrap().untyped, typed_again)
+    };
+    let own = stopped(&["one"], Some("e1"));
+    assert_eq!(aside(own.clone(), false, false), (None, true, true));
+    let kept = |text: &str| Some(text.to_string());
+    assert_eq!(aside(own, true, false), (kept("one"), false, true));
+    let two = stopped(&["one", "two"], None);
+    assert_eq!(
+        aside(two.clone(), false, false),
+        (kept("one\ntwo"), false, false)
+    );
+    // The next message is on its way: they are dropped.
+    assert_eq!(aside(two, false, true), (None, true, false));
+    // A command ran, whatever is behind it; and an Escape in the terminal is
+    // the person's.
+    let ran = stopped(&["!make", "two"], None);
+    assert_eq!(aside(ran, false, false), (None, false, false));
+    let theirs = Typed::new("one");
+    assert_eq!(aside(theirs, false, false), (None, false, false));
 }
 
 // Prevents: what the person wrote in the terminal erased with the message.

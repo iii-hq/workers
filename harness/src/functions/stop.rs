@@ -48,7 +48,9 @@ pub async fn handle_call(deps: &Deps, req: StopRequest) -> Result<StopResponse, 
     boxed(|| handle_by(deps, req, asked_at, by.as_ref())).await
 }
 
-async fn handle_by(
+/// [`handle`] of a stop asked for at `asked_at`, a
+/// [`crate::locks::TurnCancels::tick`], by the chat `by`.
+pub(crate) async fn handle_by(
     deps: &Deps,
     req: StopRequest,
     asked_at: i64,
@@ -56,8 +58,14 @@ async fn handle_by(
 ) -> Result<StopResponse, HarnessError> {
     // First: a foreign session has no `TurnRecord`, so the checks below
     // would answer `stopping: false` and start the repair.
-    if let Some(answer) = super::ext_turn::stop(deps, &req, by).await? {
-        return Ok(answer);
+    match super::ext_turn::stop(deps, &req, asked_at, by).await {
+        Ok(Some(answer)) => return Ok(answer),
+        Ok(None) => {}
+        Err(error) => {
+            // The turn goes on: a stop noted for it is off.
+            deps.cancels.forget_stop(&req.session_id, asked_at);
+            return Err(error);
+        }
     }
     let cfg = deps.cfg().await;
     if let Some(want) = &req.turn_id
@@ -109,6 +117,11 @@ async fn handle_by(
             Ok(Some(record)) => {
                 asked_at = deps.cancels.later_than(asked_at, record.written_at);
                 if !record.status.is_terminal() && !record.began_after(asked_at) {
+                    // For what is still on its way then. Not when the stop is about
+                    // a compaction: what waits for that goes on.
+                    if record.compacting.is_none() {
+                        deps.expected_held.note(&node.session_id, &[], asked_at);
+                    }
                     let first = first_stopper(&record, by);
                     deps.cancels.stop(&record.turn_id, asked_at, first);
                     // Said here: it may end, and the next one begin, before it
@@ -132,7 +145,7 @@ async fn handle_by(
                 turn_id: None,
                 quiet_deadlines: req.quiet_deadlines,
             };
-            match super::ext_turn::stop(deps, &foreign, by).await {
+            match super::ext_turn::stop(deps, &foreign, noted_at, by).await {
                 Ok(Some(answer)) => {
                     stopping |= answer.stopping;
                     // It ended the wait too, or the end of the turn it stops does.

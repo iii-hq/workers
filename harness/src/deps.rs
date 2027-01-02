@@ -28,6 +28,7 @@ pub struct Deps {
     pub hooks: HookRegistry,
     pub locks: SessionLocks,
     pub cancels: TurnCancels,
+    pub expected_held: crate::functions::stop_and_hold::ExpectedHeld,
     pub topology: Arc<tokio::sync::Mutex<()>>,
     /// Taken before `topology` by a takeover of a held observer id
     /// ([`crate::bindings::gc`]), so only one at a time queues for that lock.
@@ -133,6 +134,7 @@ impl Deps {
             hooks,
             locks: SessionLocks::new(),
             cancels,
+            expected_held: Default::default(),
             inflight: crate::inflight::InflightSteps::new(),
             deliveries: crate::inflight::InflightSteps::new(),
             titling: crate::inflight::InflightSteps::new(),

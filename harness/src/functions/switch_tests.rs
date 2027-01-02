@@ -380,6 +380,36 @@ async fn queued_messages_refuse_the_switch() {
     untouched(&stack);
 }
 
+// Prevents: a chat that can't be switched for a message no client shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notification_a_stop_held_does_not_refuse_it() {
+    let stack = switch_stack().await;
+    let turn = start(&stack, "first").await;
+    let text = AgentMessage::user_text("[notification] fired");
+    let origin = json!({ "notification": true, "binding": "sub_1" });
+    crate::functions::send::inject(&stack.deps, "s1", text, Some("e_fire_sub_1"), Some(&origin))
+        .await
+        .unwrap();
+    let stopped = crate::functions::stop::handle(&stack.deps, stop_req(None)).await;
+    assert!(stopped.unwrap().stopping);
+    let ended = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed",
+        "status": "cancelled" });
+    ext_turn::report(&stack.deps, report_req(ended))
+        .await
+        .unwrap();
+
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+
+    // Resume finds no turn to go on from yet, and leaves it to the person's next message.
+    let request = crate::held_queue::ResumeQueuedRequest {
+        session_id: "s1".into(),
+    };
+    let answer = crate::held_queue::resume(&stack.deps, request).await;
+    assert_eq!(answer.unwrap().resumed, 0);
+    let held = crate::state::is_queued_held(&stack.deps.iii, "s1", "e_fire_sub_1", 1000).await;
+    assert!(held.unwrap());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_open_card_refuses_the_switch() {
     let stack = switch_stack().await;

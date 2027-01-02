@@ -1119,6 +1119,12 @@
   stopped from the Chat, the worker adds a note for the model (`additionalContext`) that
   the person stopped it, it did not fail and it is not to be started again unless asked,
   and the Chat's line for that turn says the task was stopped from the Chat.
+- **A turn stopped before its message reached Claude says so.** Its end has
+  `undelivered: true`, as a failed one's, so Resume hands the message over again
+  instead of telling Claude Code to go on. That counts for a message Claude Code
+  took out of the conversation again too, as it does when it is stopped before
+  Claude answered. One the harness has no turn for (sent into a turn, or behind a
+  card) is typed again by the worker.
 - **Messages while Claude Code works** (chat-harnesses H24): the harness declares
   `capabilities.steer` and registers `claude-code::harness::steer`. A message the Chat
   sends while a turn runs is typed into the session at once, as Claude Code's terminal
@@ -1256,6 +1262,10 @@
 - The stream proxy still signs a pinned conversation's Messages API
   requests with its account's token, now a safety net for the moments its
   folder does not hold that account.
+- **The harness hears who stopped a turn.** One that nobody stopped in the Chat ends
+  with `stopped_by`: `switch` when "Switch now" stopped it, so the queue goes on, and
+  `person` when somebody pressed Escape in the terminal or Stop on a card, so it is
+  held.
 - The attach command the harness shows (`claude-code::sessions::list`, the
   notice a start writes) names the folder:
   `env CLAUDE_CONFIG_DIR=<dir> claude attach <id>`.

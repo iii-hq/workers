@@ -57,11 +57,15 @@ harness::outside::feed
 harness::outside::judge
 harness::outside::on-event
 harness::regenerate-title
+harness::resume
+harness::resume::get
+harness::resume_queued
 harness::retry
 harness::side-chat::said
 harness::state::compare-and-set
 harness::state::get
 harness::state::list
+harness::stop_and_hold
 harness::switch
 harness::teardown
 harness::turn::report

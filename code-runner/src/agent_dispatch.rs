@@ -165,6 +165,12 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::unqueue",
     "harness::edit_queued",
     "harness::move_queued",
+    // Hold the person's queue, and send what is held there.
+    "harness::stop_and_hold",
+    "harness::resume_queued",
+    // Goes on in any chat, also one the person stopped.
+    "harness::resume",
+    "harness::resume::get",
     "harness::teardown",
     "harness::child-report",
     "harness::observer::deliver",

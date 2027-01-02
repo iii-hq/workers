@@ -74,6 +74,7 @@ No provider key or network access is required.
 | INT-080 | `compaction-keeps-question` | direct | a forced compaction keeps the last question although the harness logged a notice right after it: only the turn before is summarised, and the next request has the question, the notice and the answer as they were sent |
 | INT-099 | `provider-wait-carries-on` | direct | a message sent with `options.carry_on` whose provider wants a new sign-in ends on a completion with `terminal: false`; `harness::status` and `harness::usage-limits::list` (`provider_waits`) say that it waits for one, and once `router::provider::on-changed` says that the provider is there, the failed answer runs again by itself, long before the next try is due, with one user message in the transcript |
 | INT-101 | `news-waits-for-a-known-limit` | direct | a message sent with `options.carry_on` fails at a usage limit that ends 20 s after it was served, and the conversation waits (`terminal: false`); a second one that comes meanwhile fails with the same time and without a call to the model, `harness::usage-limits::list` says `waiting` by `send`, and once the limit is over one reply answers both |
+| INT-103 | `held-queue-after-restart` | direct | a person's message with `options.hold_on_restart` waits behind a function call when the harness gets SIGKILL; the turn the new process goes on with ends without it, `harness::status` lists it as `held`, and only `harness::resume_queued` puts it in the chat and starts the turn that answers it |
 | INT-106 | `observer-real-approval-gate` | direct | with the real approval gate and a rule that allows `mail::search` only while a call names no `account`, the agent may observe it: another worker's search without an account notifies it, two with one are held back (no notification, one `observer_fired` record that says why, the observer stays) and the next search without one notifies it again. An observer of `state::get`, which the gate calls for the session's settings, hears the probe's read and none of the gate's |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
@@ -206,7 +207,7 @@ The fixture tests pin:
 
 - the streamed frame sequence and terminal response agreement;
 - function-call and function-result history for INT-002;
-- fault timing, held-response wiring, and restart deadlines for INT-010 and INT-043;
+- fault timing, held-response wiring, and restart deadlines for INT-010, INT-043 and INT-103;
 - the Console-specific system-prompt and `agent_call` tool matchers;
 - serialization round trips and the authoritative `harness::send` schema.
 

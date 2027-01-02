@@ -102,9 +102,10 @@ import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
 import { AgentOptionsMenu } from './agent-options/AgentOptionsMenu'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
-import { SendGlyph } from './ChatGlyphs'
+import { ResumeGlyph, SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { StarterPrompts } from './StarterPrompts'
+import { useStopLanded } from './use-stop-landed'
 import './conversation-design.css'
 import {
   Tooltip,
@@ -377,6 +378,11 @@ interface ComposerProps {
   onPermissionModeChange: (next: PermissionMode) => void
   onSubmit: (payload: ComposerSubmitPayload) => void
   onStop?: () => void
+  /** The chat stopped before it was done and can go on: with nothing written,
+   *  the send button does that. */
+  onResume?: () => void
+  /** Resume was pressed and is not answered yet. */
+  resuming?: boolean
   /** A stop was requested and the server hasn't finalized the turn yet. */
   stopping?: boolean
   isStreaming?: boolean
@@ -584,10 +590,13 @@ interface ComposerProps {
   /**
    * The composer is unmounting while it holds a browsed queued message (with
    * whatever the person typed): the host keeps it so the only copy is not lost.
+   * `delivered`: the chat has the message already, only a change is worth
+   * keeping.
    */
   onAbandonQueued?: (
     id: string,
     payload: { text: string; attachments: Attachment[] },
+    delivered?: boolean,
   ) => void
   /** Which queued message is being browsed (`null` = live draft), for highlight. */
   onBrowseChange?: (id: string | null) => void
@@ -688,6 +697,8 @@ export function Composer({
   onPermissionModeChange,
   onSubmit,
   onStop,
+  onResume,
+  resuming = false,
   stopping,
   isStreaming,
   queueWhileStreaming,
@@ -863,15 +874,6 @@ export function Composer({
     setClearToken((t) => t + 1)
   }, [setAttachments, setBrowse, onEditQueued])
 
-  // The message being browsed left the queue without this composer sending
-  // it: it drained into the chat. The host keeps a browsed message's row
-  // until its edit settles, so leaving means delivered.
-  useEffect(() => {
-    if (browseId !== null && !queuedForEdit?.some((m) => m.id === browseId)) {
-      dropBrowsed()
-    }
-  }, [queuedForEdit, browseId, dropBrowsed])
-
   // Unmounting mid-edit (another chat, a remount): a reserved message lives
   // only in this editor, so it goes to the host rather than vanish.
   const onAbandonQueuedRef = useRef(onAbandonQueued)
@@ -905,6 +907,24 @@ export function Composer({
     },
     [],
   )
+
+  // The message being browsed left the queue without this composer sending
+  // it: it drained into the chat. The host keeps a browsed message's row
+  // until its edit settles, so leaving means delivered; what was changed in
+  // it goes to the host first.
+  useEffect(() => {
+    if (browseId !== null && !queuedForEdit?.some((m) => m.id === browseId)) {
+      onAbandonQueuedRef.current?.(
+        browseId,
+        {
+          text: textRef.current.trim(),
+          attachments: attachmentsRef.current,
+        },
+        true,
+      )
+      dropBrowsed()
+    }
+  }, [queuedForEdit, browseId, dropBrowsed])
 
   // Apply the pure ↑/↓ decision (see queue-history): load the chosen message
   // (returning its text for LexicalShell to insert) or return null to let the
@@ -1559,6 +1579,15 @@ export function Composer({
   }, [])
 
   const reduceMotion = useReducedMotion()
+  const nothingWritten =
+    !hasText && attachments.length === 0 && browseId === null
+  const resumable = !!onResume && !isStreaming && !blocked
+  const showResume = resumable && nothingWritten
+  const { stopClicked, isForStop } = useStopLanded({
+    running: !!isStreaming,
+    resumable,
+    hasText: hasText || attachments.length > 0,
+  })
   const renderActionButton = () =>
     isStreaming &&
     !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
@@ -1573,7 +1602,9 @@ export function Composer({
               variants={actionPressVariants}
               transition={actionPressSpring}
               onClick={(event) => {
-                if (!isForSend(event, sessionId)) onStop?.()
+                if (isForSend(event, sessionId)) return
+                stopClicked()
+                onStop?.()
               }}
               disabled={stopping}
               aria-label={stopping ? 'stopping' : 'stop generating'}
@@ -1603,27 +1634,39 @@ export function Composer({
               variants={actionPressVariants}
               transition={actionPressSpring}
               onClick={(event) => {
+                if (isForStop(showResume)) return
+                // Resume starts the agent as Send does.
                 sendClicked(event, sessionId)
-                handleSubmit()
+                if (showResume) onResume?.()
+                else handleSubmit()
               }}
-              disabled={inputDisabled || (submitBlocked && !holdSubmit)}
-              aria-busy={waits || undefined}
+              // A click is held as an Enter is.
+              disabled={
+                (submitDisabled &&
+                  (inputDisabled || !holdSubmit || showResume)) ||
+                (resuming && nothingWritten)
+              }
+              aria-busy={resuming || waits || undefined}
               aria-label={
                 waits
                   ? 'waiting to send'
-                  : isStreaming
-                    ? 'queue message'
-                    : 'send message'
+                  : showResume
+                    ? 'resume'
+                    : isStreaming
+                      ? 'queue message'
+                      : 'send message'
               }
               className={cn(
                 actionButtonClass,
-                hasText || attachments.length > 0
+                showResume || hasText || attachments.length > 0
                   ? actionReadyClass
                   : actionIdleClass,
               )}
             >
-              {waits ? (
+              {waits || (resuming && nothingWritten) ? (
                 <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
+              ) : showResume ? (
+                <ResumeGlyph />
               ) : (
                 <SendGlyph />
               )}
@@ -1633,7 +1676,9 @@ export function Composer({
         <TooltipContent side="top">
           {waits
             ? WAITS_TO_SEND
-            : `${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}
+            : showResume
+              ? 'Resume'
+              : `${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}
         </TooltipContent>
       </Tooltip>
     )

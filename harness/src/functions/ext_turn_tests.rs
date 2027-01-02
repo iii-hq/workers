@@ -36,6 +36,12 @@ pub(crate) struct Data {
     pub(crate) metadata: Value,
     /// A compare-and-set of the foreign turn record answers an error.
     pub(crate) fail_record_swap: bool,
+    /// One that would undo a turn's start does too.
+    pub(crate) fail_record_undo: bool,
+    /// It lands, but its answer is lost, and from then on (`record_lost`) nobody can
+    /// read the record.
+    pub(crate) lose_record_swap: bool,
+    pub(crate) record_lost: bool,
     /// Every read of a row of the scope, and every write, answers an error; so does
     /// a list of the chats that wait for their usage limit.
     pub(crate) fail_scope: Option<&'static str>,
@@ -60,6 +66,8 @@ pub(crate) struct Data {
     pub(crate) fail_ask_list: bool,
     /// Listing the queued messages answers an error.
     pub(crate) fail_queue_list: bool,
+    /// So does writing one of them.
+    pub(crate) fail_queue_set: bool,
     /// Describe answers by namespace, in place of the built-in ones.
     pub(crate) describe: BTreeMap<String, Value>,
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
@@ -167,6 +175,9 @@ impl Data {
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
+            "state::get" | "harness::state::get" if self.record_lost && scope == SCOPE => {
+                Err("state unavailable".into())
+            }
             "state::get" | "harness::state::get" if self.fail_scope == Some(scope) => {
                 Err("state unavailable".into())
             }
@@ -180,6 +191,9 @@ impl Data {
             "state::set" | "state::delete" if crate::state::is_binding_scope(scope) => Err(
                 format!("RESERVED_SCOPE: `{scope}` is private worker bookkeeping"),
             ),
+            "state::set" if self.fail_queue_set && scope == crate::state::QUEUE_SCOPE => {
+                Err("state unavailable".into())
+            }
             "state::set" => {
                 self.state
                     .insert((scope.into(), key.into()), p["value"].clone());
@@ -227,12 +241,23 @@ impl Data {
             {
                 Err("state unavailable".into())
             }
+            "harness::state::compare-and-set"
+                if self.fail_record_undo
+                    && scope == SCOPE
+                    && p["expected"]["status"] == "running" =>
+            {
+                Err("state unavailable".into())
+            }
             "harness::state::compare-and-set" => {
                 let old = self.get(scope, key);
                 let swapped = old == p["expected"];
                 if swapped {
                     self.state
                         .insert((scope.into(), key.into()), p["value"].clone());
+                }
+                if self.lose_record_swap && scope == SCOPE {
+                    self.record_lost = true;
+                    return Err("the answer was lost".into());
                 }
                 Ok(json!({"swapped":swapped,"current":old}))
             }
@@ -365,6 +390,7 @@ impl Data {
             "state::claim-namespace" => Ok(json!({"claimed":true})),
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
+            | crate::events::ON_MESSAGE_RETURNED_FN
             | crate::events::ON_TURN_COMPLETED_FN
             | crate::limit_wait::ON_CHANGED_FN
             | crate::child_report::SOURCE_ID => Ok(json!({})),
@@ -478,6 +504,7 @@ impl Stack {
                     // reach this mock.
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
                         || request["id"] == crate::events::ON_TURN_STARTED_FN
+                        || request["id"] == crate::events::ON_MESSAGE_RETURNED_FN
                         || request["id"] == crate::events::ON_TURN_COMPLETED_FN
                         || request["id"] == crate::limit_wait::ON_CHANGED_FN
                         || request["id"] == crate::child_report::SOURCE_ID;
@@ -1087,6 +1114,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
             true,
             None,
             None,
+            None,
         )
     };
 
@@ -1150,6 +1178,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
         carry_on: false,
         news: false,
         carry_on_at: None,
@@ -1295,6 +1324,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
         carry_on: false,
         news: false,
         carry_on_at: None,
@@ -1637,6 +1667,16 @@ pub(crate) fn stop_req(turn_id: Option<&str>) -> StopRequest {
     }
 }
 
+/// A stop asked for now that ends the turn after `deadline_ms`.
+pub(super) async fn stop_with_deadline(
+    deps: &Deps,
+    req: &StopRequest,
+    by: Option<&crate::calling_chat::Sender>,
+    deadline_ms: i64,
+) -> Result<Option<StopResponse>, HarnessError> {
+    stop_within(deps, req, deps.cancels.tick(None), by, deadline_ms).await
+}
+
 fn stopped_notices(stack: &Stack, turn: &str) -> usize {
     let id = format!("e_{turn}_stopped");
     stack
@@ -1682,7 +1722,8 @@ async fn a_report_before_the_deadline_wins() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
-    stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
+    // Long enough for the queue to be held on a busy machine.
+    stop_with_deadline(&stack.deps, &stop_req(None), None, 1_000)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1705,7 +1746,7 @@ async fn a_report_before_the_deadline_wins() {
             .stop_timers
             .is_armed(&stop_timer_id("s1"))
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
     assert_eq!(stopped_notices(&stack, &turn), 1);
     let statuses = stack.calls("session::set-status");
     assert_eq!(statuses.len(), 2, "{statuses:?}");
@@ -2130,6 +2171,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
         carry_on: false,
         news: false,
         carry_on_at: None,
@@ -5306,6 +5348,8 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 
 #[path = "ext_turn_aloud_tests.rs"]
 mod aloud;
+#[path = "held_queue_ext_tests.rs"]
+mod held_queue;
 #[path = "ext_turn_limits_tests.rs"]
 mod limits;
 #[path = "ext_turn_steer_tests.rs"]
