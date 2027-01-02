@@ -2,10 +2,15 @@
 //!
 //! All of it is one record of State, which a compare-and-set writes whole. A
 //! change is made or it is not, wherever this worker, State or the engine stops:
-//! there is nothing in between. Each is told before the next one is written, so a
-//! worker that stops leaves one at most that was written and not told, and it is
-//! told at the next start. A note beside the list says which change was told
-//! last, so that a start with nothing to tell tells nothing.
+//! there is nothing in between.
+//!
+//! The newest change is always told, at the latest at the next start. Those before
+//! it mostly are: each goes to the engine before the next one is written. But when
+//! the engine does not take one and another follows, only that other is told, and
+//! one that the engine took as the worker was killed may not get to who observes.
+//! An event has the whole list, so nobody is left with an old one. A note beside
+//! the list says which change was told last, so that a start with nothing to tell
+//! tells nothing.
 
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -295,8 +300,8 @@ impl SideBar {
         Ok((mended, list))
     }
 
-    /// Tells the newest change, if it was not, and waits until it is out. A device
-    /// takes the list whole, so those before it say nothing that it does not.
+    /// Tells the newest change, if it was not, and waits until it is out. Older
+    /// ones that were not told are left: a device takes the list whole.
     /// `false`: the engine did not take it, and [`SideBar::tend`] tries again.
     async fn tell_rest(&self, held: &mut Held) -> bool {
         let list = held.doc.as_ref().and_then(|doc| doc.list.as_ref());

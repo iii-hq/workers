@@ -144,8 +144,9 @@ left it.
 - What was taken off stays off: nothing that comes by itself puts it back, which is what another device brings with
   `cockpit::sidebar::import` and an `apply` with `from: "get-started"`. Both pass over it and say so in `skipped`. Any
   other `add` puts it back.
-- `cockpit::sidebar::on-changed` has the whole list after each change, with who made it. After a crash of the worker the
-  last one may come again, with the same `rev`, and one just before it may be missed: what comes next makes up for it.
+- `cockpit::sidebar::on-changed` tells of a change with the whole list after it and who made it. Show the `items` of the
+  highest `rev` and count on no more: an event may be missing, so `rev` may jump, and the last one may come again with
+  the same `rev`. After a connection that was lost, read `cockpit::sidebar::get`.
 
 ## The Context of a conversation
 

@@ -47,9 +47,10 @@ const UNDO_DESCRIPTION: &str = "Takes back a change of the iii app's side bar: t
      taken back.";
 const IMPORT_DESCRIPTION: &str = "For the iii app: brings the side bar that a device had, once. The first device's is the list, in its \
      order; what another has and the list lacks comes to the end. Answers { rev, items, skipped }.";
-const ON_CHANGED_DESCRIPTION: &str = "The iii app's side bar changed: observe it. It has all of it, as cockpit::sidebar::get answers, and the \
-     change as cockpit::sidebar::apply does. One call for each change, and each has the whole bar; after a crash of the \
-     worker the last may come again, with the same `rev`. Only the cockpit worker calls it.";
+const ON_CHANGED_DESCRIPTION: &str = "The iii app's side bar changed: observe it. Each event has the whole bar, as cockpit::sidebar::get \
+     answers, and the change that made it, as cockpit::sidebar::apply does. Show the `items` of the highest `rev` and count \
+     on no more: an event may be missing, so `rev` may jump, and the last may come again with the same `rev`. After your \
+     connection was lost, read cockpit::sidebar::get. Only the cockpit worker calls it.";
 
 /// What calls them not: §1 of who may.
 const INSTEAD: &str = "is for the person, and for an agent that they ask. A worker, an observer, or a step of a script or a pipe \
@@ -179,9 +180,10 @@ pub struct Imported {
 /// `cockpit::sidebar::on-changed`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Changed {
-    /// The bar's revision after the change.
+    /// The bar's revision after the change. It may be more than one above that of
+    /// the event before.
     pub rev: u64,
-    /// The bar after it, from the top.
+    /// All of the bar after it, from the top.
     pub items: Vec<Entry>,
     pub change: Done,
 }
