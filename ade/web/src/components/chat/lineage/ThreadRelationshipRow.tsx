@@ -171,7 +171,11 @@ export function ThreadRelationshipRow({
       <span
         className={cn(
           'min-w-10 shrink-0 text-right text-meta font-normal tabular-nums',
-          failed ? 'text-alert-strong' : 'text-ink-faint',
+          failed
+            ? 'text-alert-strong'
+            : status === 'limited'
+              ? 'text-warn'
+              : 'text-ink-faint',
           // Only the menu takes its place, and not under a finger.
           !gone &&
             'pointer-fine:group-hover/lineage:opacity-0 pointer-fine:group-focus-within/lineage:opacity-0',
@@ -184,6 +188,7 @@ export function ThreadRelationshipRow({
         thread &&
         !gone &&
         !failed &&
+        status !== 'limited' &&
         status !== 'waiting' &&
         deriveSubagentElapsedMs(thread, 0) !== null ? (
           <AgentElapsed agent={thread} compact />

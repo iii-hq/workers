@@ -28,6 +28,7 @@ use crate::dashboard::said::Telling;
 use crate::dashboard::served::{Names, Served};
 use crate::dashboard::words::line;
 use crate::dashboard::{deeds, ideas};
+use crate::open::Opened;
 
 pub const GET_FN: &str = "cockpit::dashboard::get";
 pub const LOOK_FN: &str = "cockpit::dashboard::look";
@@ -263,7 +264,7 @@ pub struct HereRequest {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct HereAnswer {
-    ok: bool,
+    pub ok: bool,
 }
 
 /// `cockpit::dashboard::on-show`.
@@ -294,6 +295,7 @@ pub struct Home {
     pub callers: Callers,
     pub chats: Chats,
     pub contexts: Contexts,
+    pub opened: Opened,
 }
 
 impl Home {
@@ -305,6 +307,7 @@ impl Home {
             callers: Callers::new(bus.clone()),
             chats: Chats::new(bus.clone()),
             contexts: Contexts::new(bus.clone()),
+            opened: Opened::default(),
             gate: Gate::default(),
             bus,
         })
@@ -604,7 +607,7 @@ fn open_on<'a>(board: &'a Board, device: Option<&Looking>) -> Option<&'a View> {
 
 /// A device as it says it is, with a name for a sentence: one without a name
 /// has that of its form.
-fn itself(device: Device) -> Result<Device, Refusal> {
+pub fn itself(device: Device) -> Result<Device, Refusal> {
     let id = device.id.trim();
     let fits = !id.is_empty() && id.chars().count() <= MAX_DEVICE;
     if !fits || id.chars().any(char::is_control) {

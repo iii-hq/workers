@@ -47,14 +47,16 @@ impl Default for Lines {
     }
 }
 
-const ARRANGE: [&str; 6] = [
-    "cockpit::dashboard::apply",
-    "cockpit::dashboard::undo",
-    "cockpit::dashboard::show",
-    // The ids of before: a chat that began with them was told of no others.
+const ARRANGE: [&str; 7] = [
+    // The ids that the chat is taught come first: the harness tells its model
+    // of these in this order.
     "home::apply",
     "home::undo",
     "home::show",
+    "cockpit::dashboard::apply",
+    "cockpit::dashboard::undo",
+    "cockpit::dashboard::show",
+    "cockpit::open",
 ];
 
 /// Changes something on this engine that a person would not mind finding done
@@ -90,6 +92,7 @@ const EACH_TIME: &[&str] = &[
     "router::chat",
     "router::complete",
     "router::draft",
+    "router::goal-check",
     "router::title",
     "router::talk",
     "router::speak",
@@ -120,6 +123,7 @@ const EACH_TIME: &[&str] = &[
     "eval::reproduce",
     "judge*::evaluate",
     "harness::retry",
+    "harness::usage-limits::carry-on",
     "harness::turn*",
     "harness::side-chat::source::*",
     "harness::budget::raise",
@@ -366,6 +370,8 @@ const DENIED: &[&str] = &[
     "cockpit::dashboard::import",
     "cockpit::dashboard::here",
     "cockpit::dashboard::on-*",
+    "cockpit::here",
+    "cockpit::on-open",
     "cockpit::context::*",
     "cockpit::state::*",
     // The same under the ids of before.
@@ -574,6 +580,7 @@ mod tests {
         for (id, is) in [
             ("cockpit::dashboard::apply", "self"),
             ("cockpit::dashboard::look", "self"),
+            ("cockpit::open", "self"),
             ("home::apply", "self"),
             ("home::look", "self"),
             ("session::mention::search", "self"),
@@ -742,6 +749,8 @@ mod tests {
                 "cockpit::dashboard::import",
                 "cockpit::dashboard::here",
                 "cockpit::dashboard::on-session-deleted",
+                "cockpit::here",
+                "cockpit::on-open",
                 "approval::let-through",
                 "approval::set-mode",
                 "configuration::set",

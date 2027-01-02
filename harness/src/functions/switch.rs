@@ -377,19 +377,43 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
     } else {
         format!("The chat is still in {from_name}. Try the switch again.")
     };
-    // The old harness's key ends here; none is taken until the chat has moved.
-    let cleared = async {
-        let key = crate::chat_key::end(deps, id).await?;
-        super::ext_turn::forget(deps, id).await.map(|()| key)
-    };
-    let _key = cleared.await.map_err(|error| {
+    let not_cleared = |error: HarnessError| {
         tracing::warn!(session_id = id, %error, "harness switch: turn record not cleared");
         HarnessError::State(format!(
             "The switch to {to_name} did not finish: the harness could not clear its record of the chat's last turn. {tail}"
         ))
-    })?;
+    };
+    // The old harness's key ends here; none is taken until the chat has moved.
+    let _key = crate::chat_key::end(deps, id).await.map_err(not_cleared)?;
+    let waited = crate::child_report::waited_after(deps, id)
+        .await
+        .map_err(not_cleared)?;
+    if let Err(error) = super::ext_turn::forget(deps, id).await {
+        if let Some(waited) = &waited {
+            match crate::child_report::waited_after(deps, id).await {
+                // It waits on, as before.
+                Ok(Some(_)) => {}
+                // Without its wait or its turn, nothing carries the chat on any more.
+                Ok(None) => crate::child_report::say_over(deps, waited).await,
+                // Its turn is gone, so nobody could tell of it later.
+                Err(_) if matches!(super::ext_turn::get_record(deps, id).await, Ok(None)) => {
+                    crate::child_report::say_over(deps, waited).await;
+                }
+                Err(_) => {
+                    let over = Some(waited.turn_id().to_string());
+                    crate::child_report::tell_held_end(deps, id, over);
+                }
+            }
+        }
+        return Err(not_cleared(error));
+    }
     // What was said is in the transcript, which the next harness is given.
     crate::said::told(deps, id).await;
+    // It waited for the old agent's usage limit: nobody carries that turn on, also
+    // when the switch fails from here.
+    if let Some(waited) = &waited {
+        crate::child_report::say_over(deps, waited).await;
+    }
     if let Err(error) = session.set_harness(id, to, &CLEARED_META_KEYS).await {
         tracing::warn!(session_id = id, %error, "harness switch: new harness not saved");
         let detail = match &error {

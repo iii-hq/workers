@@ -841,6 +841,7 @@ fn forbidden_unprefixed_step(
         );
     }
     if function_id.starts_with("shell::scm::")
+        || function_id.starts_with("shell::worktree::")
         || function_id.starts_with("github::webhooks::")
         || function_id.starts_with("ade::conversations::")
         || matches!(
@@ -2092,6 +2093,7 @@ pub(crate) mod tests {
             "router::route",
             "router::count_tokens",
             "router::draft",
+            "router::goal-check",
             "router::title",
             "router::writing-places",
             "router::provider::resolve",
@@ -2242,6 +2244,8 @@ pub(crate) mod tests {
                 "cockpit::dashboard::chat::set",
                 "cockpit::context::set",
                 "cockpit::state::compare-and-set",
+                "cockpit::open",
+                "cockpit::here",
                 "home::apply",
                 "home::undo",
                 "home::show",
@@ -2412,6 +2416,7 @@ pub(crate) mod tests {
             ("slack::interactions", "console UI"),
             ("github::repo::options", "console UI"),
             ("shell::scm::commit-message", "policy denies"),
+            ("shell::worktree::create", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
             ("ade::conversations::import", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),

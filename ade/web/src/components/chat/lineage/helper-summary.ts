@@ -11,6 +11,7 @@ const WORDS = {
   waiting: 'waiting',
   completed: 'done',
   failed: 'failed',
+  limited: 'limited',
   interrupted: 'stopped',
   idle: 'idle',
   disconnected: 'disconnected',
@@ -55,6 +56,7 @@ export function helperSummary(lineage: Lineage): string | null {
         case 'waiting':
         case 'completed':
         case 'failed':
+        case 'limited':
         case 'interrupted':
         case 'idle':
         case 'disconnected':

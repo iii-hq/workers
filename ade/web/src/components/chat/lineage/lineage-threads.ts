@@ -173,7 +173,7 @@ function turnTimes(
   const says =
     status === 'running' || status === 'waiting'
       ? ended === null
-      : ['completed', 'failed', 'interrupted'].includes(status) &&
+      : ['completed', 'failed', 'limited', 'interrupted'].includes(status) &&
         ended !== null
   return turn && says
     ? { startedAt: turn.started_at_ms, completedAt: ended }
@@ -249,6 +249,7 @@ const THREAD_STATUS: Record<SubagentVisualStatus, string> = {
   waiting: 'waiting',
   completed: 'completed',
   failed: 'failed',
+  limited: 'limited',
   stopped: 'interrupted',
   disconnected: 'disconnected',
 }

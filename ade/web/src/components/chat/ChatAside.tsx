@@ -369,6 +369,7 @@ export function ChatAside({
     [watchedForkId, watchConversation],
   )
 
+  const alreadySideChat = isSideChat(conversation)
   const ensureFork = useCallback(async (): Promise<string | null> => {
     if (forkRef.current) return forkRef.current.id
     if (forkIdRef.current) return forkIdRef.current
@@ -376,7 +377,7 @@ export function ChatAside({
     // A side chat of a side chat is never wanted, and a loop that forks the
     // fork would fill the session list: refuse outright.
     if (
-      isSideChat(conversation) ||
+      alreadySideChat ||
       (conversation.title ?? '').startsWith('Side chat · ')
     ) {
       setForkError('This is already a side chat. Ask in it directly.')
@@ -443,7 +444,7 @@ export function ChatAside({
     })()
     forkingRef.current = run
     return run
-  }, [conversation.id, conversation.title])
+  }, [alreadySideChat, conversation.id, conversation.title])
 
   // ── engine side chats (chat-projects §2.3): several per conversation ──
   const engine = engineSideChats

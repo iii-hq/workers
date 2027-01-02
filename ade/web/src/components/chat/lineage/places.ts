@@ -16,7 +16,9 @@ type Rows = readonly ThreadRelationshipTreeRow[]
 
 /** T3 Code's `isFinishedAgentStatus`, in the words iii has. */
 export const isFinishedAgentStatus = (status: string | null) =>
-  ['completed', 'failed', 'interrupted', 'idle'].includes(status ?? '')
+  ['completed', 'failed', 'limited', 'interrupted', 'idle'].includes(
+    status ?? '',
+  )
 
 /** A finished agent with a chat still at work under it is not "previous". */
 const isPrevious = ({ edge, children }: ThreadRelationshipTreeRow): boolean =>

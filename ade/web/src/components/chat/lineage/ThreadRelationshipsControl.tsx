@@ -109,6 +109,9 @@ function ThreadLineageGroup({
   const [visibleCount, setVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT)
   if (rows.length === 0) return null
   const all = lineageRows(rows)
+  const limitedCount = all.filter(
+    ({ edge }) => edge.status === 'limited',
+  ).length
   const failedCount = all.filter(({ edge }) => edge.status === 'failed').length
   return (
     <div>
@@ -120,6 +123,11 @@ function ThreadLineageGroup({
         >
           <Bot aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
           <span className="min-w-0 flex-1 truncate">{label}</span>
+          {limitedCount > 0 ? (
+            <span className="shrink-0 text-meta font-normal text-warn">
+              {limitedCount} limited
+            </span>
+          ) : null}
           {failedCount > 0 ? (
             <span className="shrink-0 text-meta font-normal text-alert-strong">
               {failedCount} failed

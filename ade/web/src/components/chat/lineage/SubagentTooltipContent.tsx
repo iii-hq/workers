@@ -99,11 +99,13 @@ export function SubagentTooltipContent({
             'inline-flex items-center gap-1 font-medium',
             working
               ? 'text-accent-ink'
-              : status === 'failed'
-                ? 'text-alert-strong'
-                : status === 'completed'
-                  ? 'text-ok'
-                  : 'text-ink-faint',
+              : status === 'limited'
+                ? 'text-warn'
+                : status === 'failed'
+                  ? 'text-alert-strong'
+                  : status === 'completed'
+                    ? 'text-ok'
+                    : 'text-ink-faint',
           )}
         >
           <StatusIcon aria-hidden className={ICON} />

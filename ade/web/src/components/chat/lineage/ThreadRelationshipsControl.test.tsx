@@ -191,6 +191,24 @@ describe('a list in use', () => {
 })
 
 describe('previous agents', () => {
+  it('keeps usage limits distinct from failures, even when folded', () => {
+    draw(
+      { a1: 'error', a2: 'done' },
+      {},
+      {
+        statusFailure: { code: 'llm.usage_limit' },
+      },
+    )
+    expect(ids()).toEqual([])
+    expect(host.querySelector('p')?.textContent).toBe(
+      '2 helpers: 1 done, 1 limited',
+    )
+    const fold = pressable('Previous agents')
+    expect(fold?.textContent).toBe('Previous agents1 limited2')
+    act(() => fold?.click())
+    expect(row('a1').textContent).toContain('Limited')
+  })
+
   it('stay folded until asked for, with the failed ones counted', () => {
     draw({ a1: 'working', a2: 'done', a3: 'error' })
     expect(ids()).toEqual(['a1'])

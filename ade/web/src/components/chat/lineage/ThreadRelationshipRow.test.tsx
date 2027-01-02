@@ -118,6 +118,8 @@ describe('the end of a row', () => {
     expect(end()).toBe('14s')
     draw({ status: 'failed', thread: thread({ status: 'failed' }) })
     expect(end()).toBe('Failed')
+    draw({ status: 'limited', thread: thread({ status: 'limited' }) })
+    expect(end()).toBe('Limited')
     draw({ status: 'waiting', thread: thread({ status: 'waiting' }) })
     expect(end()).toBe('Waiting')
     draw({ status: 'pending', thread: thread({ startedAt: null }) })

@@ -21,6 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub const SOURCE_ID: &str = "harness::child-report";
 pub const EXPIRY_MS: i64 = 6 * 60 * 60 * 1000;
@@ -125,7 +126,7 @@ pub(crate) enum ChildTurn {
 }
 
 impl ChildTurn {
-    fn turn_id(&self) -> &str {
+    pub(crate) fn turn_id(&self) -> &str {
         match self {
             ChildTurn::Iii(r) => &r.turn_id,
             ChildTurn::Foreign(r) => &r.turn_id,
@@ -493,6 +494,64 @@ pub fn text(b: &Binding, child: &str, e: &Ending) -> String {
     out
 }
 
+/// What the parent of report `b` reads at `now` when `child` waits for the usage limit of
+/// its `model` until `until_ms`: the time its provider `named`, or its own next try.
+///
+/// Measured with two models (31 December 2026): without the last two sentences, a parent in a
+/// hurry had the task done twice, by itself or by a second sub-agent.
+pub(crate) fn waits_text(
+    b: &Binding,
+    child: &str,
+    model: Option<&str>,
+    until_ms: i64,
+    named: bool,
+    now: i64,
+) -> String {
+    let args = b.source.as_ref().and_then(|s| s.args.as_ref());
+    let name = args.and_then(|a| a["name"].as_str()).unwrap_or("child");
+    let model = model.map(|m| format!(" ({m})")).unwrap_or_default();
+    let left = time_left(until_ms - now);
+    let mut out = format!(
+        "[notification] child {name} waits: the model of session {child}{model} is at its usage limit"
+    );
+    out.push_str(&if named {
+        format!(
+            " for about {left} more, until {until_ms} (epoch ms). {name} goes on by itself then"
+        )
+    } else {
+        format!(
+            ", and its provider named no time. {name} tries again by itself in about {left}, at {until_ms} (epoch ms)"
+        )
+    });
+    let expires = b.lifecycle.expires_at;
+    out.push_str(&if expires.is_some_and(|at| at <= until_ms) {
+        // The report's own deadline comes first, and nothing follows that.
+        format!(
+            ", but its report to you expires before that: read harness::status {{\"session_id\":\"{child}\"}} once after that time for its result."
+        )
+    } else if mode(b) == Some(Mode::Failures) {
+        ", and its result still comes through your observer.".to_string()
+    } else {
+        ", and its result still comes to you.".to_string()
+    });
+    out.push_str(&format!(
+        " Until then, neither do its task yourself nor give it out again. If it can't wait, stop {name} first: harness::stop {{\"session_id\":\"{child}\"}}, or ask the person to if you may not call it."
+    ));
+    out
+}
+
+/// `2 days 3 h`, `3 h 20 min` or `12 min`.
+fn time_left(ms: i64) -> String {
+    let minutes = ms.max(0) / 60_000;
+    let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+    match (days, hours) {
+        (0, 0) => format!("{minutes} min"),
+        (0, _) => format!("{hours} h {minutes} min"),
+        (1, _) => format!("1 day {hours} h"),
+        _ => format!("{days} days {hours} h"),
+    }
+}
+
 /// How many of the parent's own active observers a report names one by one.
 const TAIL_OBSERVERS_MAX: usize = 3;
 
@@ -636,19 +695,156 @@ pub(crate) fn on_foreign_completed(deps: &Deps, record: &ExtTurnRecord, terminal
     tokio::spawn(emit(deps.clone(), event).with_context(Context::current()));
 }
 
-/// The report event, stamped for the parent: the deliver hop admits a call made for its owner.
-async fn emit(deps: Deps, event: ChildEnded) {
-    if !deps.iii.is_observed(SOURCE_ID) {
+/// `child` no longer waits for its usage limit, and no turn follows: the failure it
+/// waited after (`over`, that turn) is the end. It is told once more, now as the last
+/// one, to whoever follows the session, and to its parent, which was not told of it at
+/// all ([`gate`]). Without `over`, only to the parent.
+/// Nothing for a chat whose last turn runs. The wait is over only once, so this tries
+/// again until all were told or a parent's report has expired.
+pub(crate) fn tell_held_end(deps: &Deps, child: &str, over: Option<String>) {
+    let (deps, child) = (deps.clone(), child.to_string());
+    tokio::spawn(async move {
+        let expired = tokio::time::Instant::now() + Duration::from_millis(EXPIRY_MS as u64);
+        let mut pause = HELD_END_PAUSE;
+        while let Err(error) = held_end(&deps, &child, over.as_deref()).await {
+            tracing::warn!(child, %error, "could not tell a child's parent that it no longer waits for its usage limit; trying again");
+            if tokio::time::Instant::now() >= expired {
+                return;
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(60));
+        }
+    });
+}
+
+#[cfg(not(test))]
+const HELD_END_PAUSE: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const HELD_END_PAUSE: Duration = Duration::from_millis(20);
+
+async fn held_end(deps: &Deps, child: &str, over: Option<&str>) -> Result<(), HarnessError> {
+    // No turn starts meanwhile, and whoever ended the wait is through.
+    let _guard = deps.locks.guard(child).await;
+    let Some(last) = read_child(deps, child, None).await? else {
+        return Ok(());
+    };
+    // Someone had it wait again since.
+    if !last.ended_for_good() || crate::limit_wait::holds_report(deps, child).await? {
+        return Ok(());
+    }
+    if let Some(event) = last.event() {
+        send(deps, event).await?;
+    }
+    // A try that failed since has told its own end.
+    if over == Some(last.turn_id()) {
+        say_over(deps, &last).await;
+    }
+    Ok(())
+}
+
+/// The turn a session waits after for its usage limit, for a caller that drops the wait
+/// and the turn, and tells the end afterwards ([`say_over`]).
+pub(crate) async fn waited_after(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Option<ChildTurn>, HarnessError> {
+    match crate::limit_wait::holds_report(deps, session_id).await? {
+        true => read_child(deps, session_id, None).await,
+        false => Ok(None),
+    }
+}
+
+/// The failure of the session's `last` turn is its end after all.
+pub(crate) async fn say_over(deps: &Deps, last: &ChildTurn) {
+    let (session_id, status, reason, was_last) = match last {
+        ChildTurn::Iii(turn) => (
+            &turn.session_id,
+            turn.status,
+            &turn.result_error,
+            // Else it observes something too, whose end is told by itself.
+            turn.exchange_finished,
+        ),
+        ChildTurn::Foreign(turn) => (&turn.session_id, turn.status, &turn.reason, true),
+    };
+    if status != TurnStatus::Failed || !was_last {
         return;
+    }
+    // Agents can't observe a turn's end: they follow the session's status, from
+    // `working` to `error`, and it says `error` since the turn failed.
+    let session = deps.session().await;
+    for (status, reason) in [
+        ("working", Some("no longer waits for its usage limit")),
+        ("error", reason.as_deref()),
+    ] {
+        crate::session_status::write(&session, session_id, status, reason).await;
+    }
+    // As at the turn's own end: an unreadable count is not "none".
+    let asks = crate::ask_store::open_count(deps, session_id).await;
+    let asks = asks.unwrap_or(1);
+    match last {
+        ChildTurn::Iii(turn) => {
+            let error = turn.result_error.as_deref();
+            deps.events
+                .emit_completed(
+                    session_id,
+                    &turn.turn_id,
+                    "failed",
+                    turn.result.as_ref(),
+                    error,
+                    error,
+                    turn.parent.as_ref(),
+                    turn.display_parent_session_id.as_deref(),
+                    true,
+                    turn.context_snapshot.as_ref(),
+                    asks,
+                    turn.account.as_ref(),
+                    None,
+                    turn.stopped_by.as_ref(),
+                )
+                .await;
+        }
+        ChildTurn::Foreign(turn) => {
+            deps.events
+                .emit_completed(
+                    session_id,
+                    &turn.turn_id,
+                    "failed",
+                    None,
+                    turn.result_error.as_deref(),
+                    turn.reason.as_deref(),
+                    None,
+                    None,
+                    true,
+                    None,
+                    asks,
+                    None,
+                    None,
+                    turn.stopped_by.as_ref(),
+                )
+                .await;
+        }
+    }
+}
+
+async fn emit(deps: Deps, event: ChildEnded) {
+    if let Err(error) = send(&deps, event).await {
+        tracing::warn!(function_id = SOURCE_ID, %error, "harness event call failed");
+    }
+}
+
+/// The report event, stamped for the parent: the deliver hop admits a call made for its owner.
+async fn send(deps: &Deps, event: ChildEnded) -> Result<(), HarnessError> {
+    if !deps.iii.is_observed(SOURCE_ID) {
+        return Ok(());
     }
     let request = CallRequest::new(SOURCE_ID, json!(event))
         .metadata(crate::clients::engine::session_stamp(
             &event.parent_session_id,
         ))
         .action(CallAction::Void);
-    if let Err(error) = deps.iii.call(request).await {
-        tracing::warn!(function_id = SOURCE_ID, %error, "harness event call failed");
-    }
+    let sent = deps.iii.call(request).await;
+    sent.map(|_| ())
+        .map_err(|error| HarnessError::Dependency(error.to_string()))
 }
 
 /// The parent's unfired reports on `child`'s turn that ended at `ended_at`: one that
@@ -669,6 +865,20 @@ async fn reports_for(
         .collect();
     reports.sort_by_key(|b| (mode(b) == Some(Mode::Failures), b.created_at));
     Ok(reports)
+}
+
+/// The report `parent` is still owed on `child`, if it would hear a failure through it.
+pub(crate) async fn owed(
+    deps: &Deps,
+    parent: &str,
+    child: &str,
+) -> Result<Option<Binding>, HarnessError> {
+    let reports = reports_for(deps, parent, child, AgentMessage::now_ms()).await?;
+    let Some(first) = reports.into_iter().next() else {
+        return Ok(None);
+    };
+    let hears = mode(&first) != Some(Mode::Failures) || parent_waits(deps, parent).await;
+    Ok(hears.then_some(first))
 }
 
 /// The child a report watches.
@@ -718,6 +928,16 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
         && record.report_parent() == Some(owner);
     if !final_end {
         return Err(stop("not the child's final ending"));
+    }
+    match crate::limit_wait::holds_report(deps, child).await {
+        Ok(false) => {}
+        Ok(true) => return Err(stop("the child waits for its usage limit")),
+        Err(error) => {
+            return Err(DeliverResult::stopped(
+                "store",
+                format!("child limit read failed: {error}"),
+            ));
+        }
     }
     // A child parked on an observer of its own has not ended for good. Only
     // iii's loop parks a turn on an observer.
@@ -1572,6 +1792,31 @@ pub(crate) mod tests {
             "{t}"
         );
         assert!(t.ends_with("Reader left no reply."), "{t}");
+    }
+
+    // Prevents: a parent that hears of a limit, but not for how long, or that is promised
+    // a report which expires before it.
+    #[test]
+    fn a_wait_says_until_when_and_what_to_do() {
+        let (minute, now) = (60_000, 1_000);
+        let until = now + 200 * minute;
+        assert_eq!(
+            waits_text(&all(), "s_c", Some("m"), until, true, now),
+            "[notification] child Reader waits: the model of session s_c (m) is at its usage limit for about 3 h 20 min more, until 12001000 (epoch ms). Reader goes on by itself then, and its result still comes to you. Until then, neither do its task yourself nor give it out again. If it can't wait, stop Reader first: harness::stop {\"session_id\":\"s_c\"}, or ask the person to if you may not call it."
+        );
+        let failures = report_binding("cr_1", "s_p", "s_c", Mode::Failures);
+        let t = waits_text(&failures, "s_c", None, now + 15 * minute, false, now);
+        assert!(
+            t.contains("session s_c is at its usage limit, and its provider named no time. Reader tries again by itself in about 15 min, at 901000 (epoch ms), and its result still comes through your observer."),
+            "{t}"
+        );
+        let t = waits_text(&all(), "s_c", None, now + 3_000 * minute, true, now);
+        assert!(t.contains("for about 2 days 2 h more"), "{t}");
+        assert!(
+            t.contains("but its report to you expires before that: read harness::status {\"session_id\":\"s_c\"} once"),
+            "{t}"
+        );
+        assert!(!t.contains("still comes"), "{t}");
     }
 
     #[test]

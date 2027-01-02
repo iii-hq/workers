@@ -25,6 +25,8 @@ export function threadRelationshipStatusLabel(status: string | null): string {
       return 'Waiting'
     case 'completed':
       return 'Done'
+    case 'limited':
+      return 'Limited'
     case 'failed':
       return 'Failed'
     case 'interrupted':
@@ -60,10 +62,12 @@ export function ThreadRelationshipIcon({
           'absolute -bottom-1 left-3 size-2 rounded-full border-2 border-card',
           status === 'running' || status === 'pending' || status === 'waiting'
             ? 'bg-accent'
-            : status === 'failed'
-              ? 'bg-alert'
-              : // Also one that is done: a green dot would read as at work.
-                'bg-ink-ghost',
+            : status === 'limited'
+              ? 'bg-warn'
+              : status === 'failed'
+                ? 'bg-alert'
+                : // Also one that is done: a green dot would read as at work.
+                  'bg-ink-ghost',
         )}
         aria-hidden="true"
       />
