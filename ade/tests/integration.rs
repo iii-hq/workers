@@ -1403,6 +1403,77 @@ async fn an_agents_page_opens_in_its_own_chats_panels() {
     harness.client.shutdown_async().await;
 }
 
+/// An agent's filter goes to the Traces of the conversation the harness stamped
+/// on its call. A call without a stamp, or one that names another conversation,
+/// is refused and leaves the layout as it was.
+#[tokio::test]
+async fn an_agents_filter_opens_its_own_chats_traces_only() {
+    if !in_private_home("an_agents_filter_opens_its_own_chats_traces_only") {
+        return;
+    }
+    let Some(harness) = boot().await else {
+        return;
+    };
+    let client = &harness.client;
+    let call = async |name: &str, payload: Value, session: Option<&str>| {
+        let request = CallRequest {
+            function_id: format!("ade::workspace::{name}"),
+            payload,
+            action: None,
+            timeout_ms: Some(10_000),
+        };
+        match session {
+            Some(id) => {
+                let stamp = json!({ (iii_calling_chat::SESSION_STAMP): id });
+                client.call(request.metadata(stamp)).await
+            }
+            None => client.call(request).await,
+        }
+    };
+    let layout = async || {
+        let stored = call("get", json!({}), None).await;
+        stored.expect("ade::workspace::get failed")["value"].clone()
+    };
+    let filtered = |conversation: Option<&str>| {
+        let mut input = json!({
+            "screen": "traces",
+            "traces": { "status": "error", "last_minutes": 60 },
+        });
+        if let Some(id) = conversation {
+            input["conversation_id"] = json!(id);
+        }
+        input
+    };
+    write_layout(client).await;
+
+    let opened = call("open", filtered(None), Some("c1")).await;
+    let opened = opened.expect("a turn opens its own Traces");
+    assert_eq!(opened["placement"], "chat_panel", "{opened}");
+    let after = layout().await;
+    let panels = &after["chatPanels"]["c1"]["panels"];
+    assert_eq!(panels.as_array().map(Vec::len), Some(1), "{after}");
+    assert_eq!(panels[0]["screen"], "traces", "{after}");
+    assert_eq!(
+        panels[0]["asks"]["traces"],
+        json!({ "status": "error", "last_minutes": 60 }),
+        "{after}"
+    );
+    // The Traces every conversation shows has no filter.
+    assert!(!after["tabs"].to_string().contains("asks"), "{after}");
+
+    for (input, session, why) in [
+        (filtered(Some("c2")), Some("c1"), "names another one"),
+        (filtered(Some("c1")), None, "from outside"),
+        (filtered(None), None, "from outside"),
+    ] {
+        let error = call("open", input, session).await.expect_err(why);
+        assert!(error.to_string().contains(why), "{error}");
+        assert_eq!(layout().await, after, "{why}");
+    }
+
+    harness.client.shutdown_async().await;
+}
+
 fn parse_first_asset(html: &str) -> Option<String> {
     for attr in ["src=\"", "href=\""] {
         let mut search_from = 0;
