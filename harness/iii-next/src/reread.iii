@@ -1,0 +1,111 @@
+// The files that the agent of a conversation read, and who wrote each file last. A file that somebody else changed after that is told once:
+// to the page, and to the model before it goes on with what it knows.
+
+/// One ledger for each conversation, by its id.
+const READS = "harness_read_ledger"
+/// The last conversation that wrote a file, by the digest of its path.
+const WRITERS = "harness_file_writers"
+const MOST_FILES_READ = 200
+const MOST_LOOKED_AT = 50
+const MOST_LEDGERS = 500
+const MOST_WRITERS = 5000
+/// The worker for files tells the time of a write in whole seconds, and a write is noted a moment after it.
+const CLOCK_ROUGH = 2000
+
+export type ChangedBy = { session_id: String, title: String? }
+type FileRead = { path: String, read_at: Int, mtime: Int?, stale: Bool = false, by: ChangedBy? }
+type FileChange = { path: String, read_at: Int, mtime: Int, by: ChangedBy? }
+/// `files`: the newest read first. `news`: what nobody was told yet.
+type ReadLedger = { session_id: String, files: FileRead[] = [], news: FileChange[] = [] }
+type Writer = { session_id: String, at: Int, path: String }
+
+fn ledger_in(session_id: String, j: Json): ReadLedger = j.read<ReadLedger>().or({ session_id })
+fn reads_of(session_id: String): ReadLedger = ledger_in(session_id, owned(READS, session_id))
+fn keep_reads(session_id: String, by: (ReadLedger) => ReadLedger) { rewrite(READS, session_id, j => by(ledger_in(session_id, j))) }
+
+/// A call is over: what it read and wrote is noted.
+fn note_files(t: Talk, c: Call, came: Came) {
+  const action = action_of(c.function_id) ?> { Some(a) if !came.is_error && is_home(c) => a, _ => { return } }
+  const touches = touches_done({ entry_id: "", function_id: c.function_id, touches: touches_asked(c.function_id, c.arguments) }, came.details, "")
+  const root = folder_of(t.options)
+  const at = now()
+  if action != "read" {
+    touches.flat_map(x => [x.path].concat(x.from.map(f => [f]).or([]))).at_once(p => {
+      const path = whole_path(root, p)
+      put(WRITERS, path.sha256().hex(), Writer { session_id: t.session_id, at, path })
+    })
+    if seldom(WRITERS, 500) { drop_oldest(WRITERS, all_owned(WRITERS).map(j => j.read<Writer>()).compact().map(w => { key: w.path.sha256().hex(), at: w.at }), MOST_WRITERS) }
+    return
+  }
+  const read = touches.map(x => FileRead { path: whole_path(root, x.path), read_at: at, mtime: x.mtime }).filter(f => f.path.starts_with("/"))
+  if read.is_empty() { return }
+  keep_reads(t.session_id, l => { ..l, files: read.concat(l.files.filter(f => !read.any(r => r.path == f.path))).take(MOST_FILES_READ), news: l.news.filter(n => !read.any(r => r.path == n.path)) })
+  if seldom(READS, 200) { drop_oldest(READS, all_owned(READS).map(j => j.read<ReadLedger>()).compact().map(l => { key: l.session_id, at: l.files.first().map(f => f.read_at).or(0) }), MOST_LEDGERS) }
+}
+
+/// Before the agent goes on with what it read: looks at the files again, or at those of them that it is about to change.
+fn look_again(t: Talk, only: String[]?) {
+  const known = reads_of(t.session_id).files.filter(f => only.map(o => o.contains(f.path)).or(true)).take(MOST_LOOKED_AT)
+  if known.is_empty() { return }
+  const look = with_folder(part("coder::read-file", { paths: known.map(f => { path: f.path, stat: true }) }), t)
+  const seen: Json = call(look.function_id, look.arguments) with { timeout: PATIENCE } ?> { Ok(v) => v, Err(_) => { return } }
+  // The answers come in the order of the questions.
+  const times = seen.items_at("results").map(r => if r.bool_at("success") == Some(false) { None } else { r.int_at("mtime").map(s => s * 1000) })
+  const newer = known.indexed().map(f => times.get(f.index).then(m => m).filter(m => m > f.value.mtime.or(f.value.read_at)).map(mtime => FileChange { path: f.value.path, read_at: f.value.read_at, mtime })).compact()
+  if newer.is_empty() { return }
+  const judged = newer.at_once(c => judged_change(c, t.session_id))
+  const news = judged.compact()
+  keep_reads(t.session_id, l => {
+    ..l, news: l.news.filter(n => !news.any(x => x.path == n.path)).concat(news),
+    files: l.files.map(f => newer.find(c => c.path == f.path && c.read_at == f.read_at) ?> { Some(c) => news.find(n => n.path == c.path) ?> { Some(n) => { ..f, mtime: Some(c.mtime), stale: true, by: n.by }, None => { ..f, mtime: Some(c.mtime) } }, None => f })
+  })
+}
+/// None when the conversation, or one that works for it, wrote the file itself after it was read.
+fn judged_change(c: FileChange, session_id: String): FileChange? {
+  const w = owned(WRITERS, c.path.sha256().hex()).read<Writer>().filter(w => wrote(w, c)) ?> { Some(w) => w, None => { return c } }
+  if w.session_id == session_id { return None }
+  const meta = ask("session::get", { session_id: w.session_id }).get("meta").then(m => m.read<Conversation>())
+  let up = meta
+  for _ in 0..DEEPEST {
+    const above = up.then(c => meta_of(c, "parent_session_id")) ?> { Some(id) => id, None => { break } }
+    if above == session_id { return None }
+    up = ask("session::get", { session_id: above }).get("meta").then(m => m.read<Conversation>())
+  }
+  return { ..c, by: Some({ session_id: w.session_id, title: meta.map(m => m.title).filter(t => t != "") }) }
+}
+/// Whether the file is as this conversation left it after it was read. What somebody saved later is theirs.
+fn wrote(w: Writer, c: FileChange): Bool = w.at >= c.read_at && c.mtime <= w.at + CLOCK_ROUGH
+
+/// At the first step of a turn all that it read is looked at again. What changed is told before the model is asked.
+fn files_told(t: Talk) {
+  if t.step == 0 { look_again(t, None) }
+  const news = reads_of(t.session_id).news
+  if news.is_empty() { return }
+  const root = folder_of(t.options)
+  for n in news {
+    const data: Json = { reason: "file-changed", message: "${n.path.split("/").last().or(n.path)} changed since it was read", tone: "info", path: n.path, read_at_ms: n.read_at, mtime_ms: n.mtime }
+    add_custom(t.session_id, "e_${"${t.session_id} ${n.path} ${n.mtime}".sha256().hex().take(24)}", "notice", data.also("rel_path", in_root(root, n.path)).also("changed_by", n.by))
+  }
+  const text = news.map(n => "${in_root(root, n.path).or(n.path)} changed since you last read it; read it again before editing it.").join("\n")
+  add_custom(t.session_id, "e_${t.turn_id}_${t.step}_file-changed", "model_notice", { kind: "file-changed", text, at: now() })
+  keep_reads(t.session_id, l => { ..l, news: l.news.filter(n => !news.contains(n)) })
+}
+/// The paths that a call is about to change.
+fn files_to_change(c: Call, t: Talk): String[] = touches_asked(c.function_id, c.arguments).map(x => whole_path(folder_of(t.options), x.path))
+
+// ── how much is kept
+
+resource Written = memory<Int>() aside
+/// True at the first of every `n` writes.
+fn seldom(scope: String, n: Int): Bool {
+  const so_far = Written.get(scope).or(0)
+  Written.set(scope, so_far + 1)
+  return so_far % n == 0
+}
+type Aged = { key: String, at: Int }
+fn drop_oldest(scope: String, all: Aged[], most: Int) { for a in all.sorted_by(a => 0 - a.at).skip(most) { put(scope, a.key, null) } }
+
+test "who changed a file" {
+  const c = FileChange { path: "/a", read_at: 100000, mtime: 130000 }
+  expect [129500, 130400, 99999, 127000].map(at => wrote({ session_id: "s", at, path: "/a" }, c)) == [true, true, false, false]
+}

@@ -3,6 +3,8 @@
 export type FileBy = { session_id: String, name: String? }
 export type FileItem = {
   path: String, rel_path: String?, actions: String[], by: FileBy[], own: Bool, entry_id: String, last_at_ms: Int, read_at_ms: Int?, count: Int, added: Int?, removed: Int?, from: String?,
+  /// It changed after the agent read it. `changed_by`: the conversation that wrote it.
+  stale: Bool?, changed_by: ChangedBy?,
 }
 const MOST_FILES = 200
 /// How long the whole answer waits for what others know of the changes.
@@ -29,6 +31,7 @@ fn files_of(session_id: String, root: String?, found: Found[], theirs: Read[]): 
     const path = whole_path(root, s.touch.path)
     rows.set(path, rows.get(path) ?> { Some(r) => { ..r, item: with_step(r.item, s) }, None => { item: { ..with_step(new_row(root, path, s, 0).item, s), count: 1 }, changes: [], n: rows.len() } })
   }
+  for f in reads_of(session_id).files { if f.stale { rows.get(f.path) ?> { Some(r) => { rows.set(f.path, { ..r, item: { ..r.item, stale: Some(true), changed_by: f.by } }) }, None => {} } } }
   const all = rows.values().sorted_by(r => r.n).sorted_by(r => 0 - r.item.last_at_ms)
   const kept = all.take(MOST_FILES)
   read_changes(kept.flat_map(r => r.changes))

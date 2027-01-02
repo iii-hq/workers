@@ -41,6 +41,7 @@ fn dispatched(c: Call, t: Talk): Went {
   const whole = if c.function_id == WITHDRAW { { ..c, arguments: c.arguments.and("session_id", t.session_id) } } else { m.call }
   const may = allowed(whole, t) ?> { Runs(call) => as_its_conversation(call, t), other => other }
   const call = may ?> { Runs(call) => call, Stops(came) => { return Ran(came) }, Holds { call, hold, card } => { return Kept { call, hold, card } } }
+  if call.function_id == "coder::update-file" && is_home(call) { look_again(t, Some(files_to_change(call, t))) }
   const out = with_folder(call, t)
   const ran = if [SPAWN, OBSERVE].contains(c.function_id) { of_harness(call, t) } else { reached(out, t.session_id, t.options.functions) ?> { Ok(v) => with_reason(as_seen(came_of(v), c, t), call, t), Err(e) => went_wrong(call, t, e.code, e.message) } }
   const came = after_call(call, out.arguments, t, ran) ?> { Ran(came) => came, kept => { return kept } }

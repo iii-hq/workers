@@ -110,7 +110,7 @@ fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: 
   const pick = picked(wants, route)?
   const own = pick ?> { Some(p) => Some(p.options), None => options }
   const shown: Json? = agent.map(a => { agent_profile: card_of(a) })
-  const about = if before == None { Some(new_session(id, in_its_folder(session.or(SessionInit {}), options, runner), shown, runner)) } else { settings_of(id, old) }
+  const about = if before == None { Some(new_session(id, session.or(SessionInit {}), begun_with(options, if runner == None { Some(route) } else { None }), shown, runner)) } else { settings_of(id, old) }
   const language = if before == None || consults != None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
   const first = with_picks(over(own, old, route, agent), about)
   const prompt = if runner == None && (before.then(t => t.prompt) == None || names_prompt(wants) || agent != None) { Some(new_prompt(id, first, wants, profile, language, child)) } else { None }
@@ -161,12 +161,22 @@ fn came_in(t: Talk, a: Arrival, o: Options, preview: String): Talk {
   return after
 }
 fn as_child(t: Talk, c: Parentage?): Talk = c ?> { Some(c) => { ..t, parent: c.link, depth: c.depth, leaf: c.leaf }, None => t }
-/// Makes the session, and gives its metadata. One that was there before keeps its own, and the agent is added.
-fn new_session(id: String, s: SessionInit, shown: Json?, runner: Runner?): Json {
-  const made: Json = call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: merged(s.metadata, shown), harness: runner.map(r => r.harness).or(III) })
-  shown.filter(_ => made.bool_at("created") != Some(true)) ?> { Some(set) => { call("session::patch-meta", { session_id: id, set }) }, None => {} }
-  return made.get("meta").then(m => m.get("metadata")).or({})
+/// Makes the session, and gives its metadata. What it has or was given stands before how it `began`, and the agent is added.
+fn new_session(id: String, s: SessionInit, began: Json, shown: Json?, runner: Runner?): Json {
+  const made: Json = call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: merged(merged(began, s.metadata), shown), harness: runner.map(r => r.harness).or(III) })
+  const has = made.get("meta").then(m => m.get("metadata")).or({})
+  const nothing: Json = {}
+  const set = merged(["fs_scope", "model"].filter(k => has.get(k) == None).fold(nothing, (all, k) => all.also(k, began.get(k))), shown)
+  if made.bool_at("created") != Some(true) && set != Some(nothing) { call("session::patch-meta", { session_id: id, set }) }
+  return has
 }
+/// What a page shows of a conversation: the folder that it began in, and the model.
+fn begun_with(options: SendOptions?, route: Route?): Json {
+  const scope = options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")).map(root => FolderShown { root })
+  const none: Json = {}
+  return none.also("fs_scope", scope).also("model", route.map(r => r.provider ?> { Some(p) => "${p}::${r.model}", None => r.model }))
+}
+type FolderShown = { root: String }
 /// Only an agent profile has settings there, so nobody else waits for it.
 fn settings_of(id: String, o: Options?): Json? = o.then(o => o.profile).then(_ => call("session::get", { session_id: id }) ?> {
   Ok(s) => Some(s.get("meta").then(m => m.get("metadata")).or({}))
@@ -182,12 +192,6 @@ fn unfit(o: SendOptions, t: Talk?): String? {
   if o.skills == None { return None }
   if !names_prompt(o) && t.options.profile.map(a => !a.skills_index).or(false) { return Some("options.skills: this session's agent profile has no skills index") }
   return if is_running(t) && o.skills != t.options.skills { Some("options.skills can not change while a turn runs") } else { None }
-}
-
-/// A conversation of another harness keeps the folder that it began in.
-fn in_its_folder(s: SessionInit, options: SendOptions?, runner: Runner?): SessionInit {
-  const root = options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")).filter(_ => runner != None) ?> { Some(r) => r, None => { return s } }
-  return { ..s, metadata: Some(s.metadata.or({}).and("fs_scope", { root })) }
 }
 
 fn waits_still(a: Arrival, entry_id: String): Bool = a.entry_id == entry_id && a.written_at == None
