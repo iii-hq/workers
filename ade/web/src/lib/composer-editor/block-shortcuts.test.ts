@@ -108,6 +108,33 @@ describe('modified Backspace in a list', () => {
 
 describe('composer list normalization', () => {
   it.each([
+    ['@@ -1,2 +1,2 @@\n fn\n-before\n+after', '-  before\n+after'],
+    ['@@ -1,3 +1,3 @@\n fn\n\n-before\n+after', '-  before\n+after'],
+  ])('leaves a changed line of a diff alone: %j', (value, end) => {
+    const editor = createEditor(value)
+    let position = 0
+    editor.state.doc.descendants((node, pos) => {
+      if (node.text === '-before') position = pos + 1
+    })
+    editor.view.dispatch(editor.state.tr.insertText('  ', position))
+    const now = serializeEditorDoc(editor.state.doc).value
+    expect(now).toBe(value.replace('-before\n+after', end))
+    expectViewMatchesMarkdown(editor)
+  })
+
+  it('makes a list of a line behind a diff', () => {
+    const editor = createEditor('@@ -1 +1 @@\n-before\n+after\nitem\nprose')
+    let position = 0
+    editor.state.doc.descendants((node, pos) => {
+      if (node.text === 'item') position = pos
+    })
+    editor.view.dispatch(editor.state.tr.insertText('- ', position))
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(
+      '@@ -1 +1 @@\n-before\n+after\n- item\n\nprose',
+    )
+  })
+
+  it.each([
     ['- a\nb\n- c', '- '],
     ['1. a\nb', '2. '],
   ])(

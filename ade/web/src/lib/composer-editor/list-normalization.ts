@@ -6,6 +6,7 @@ import { isHistoryTransaction } from '@tiptap/pm/history'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
 import { canJoin, findWrapping } from '@tiptap/pm/transform'
+import { dropDiffHunkLines, paragraphText } from './diff-hunk'
 import { LIST_ITEM_NODE_NAMES, parseListPrefix } from './line-syntax'
 
 /** Only changed top-level paragraphs can acquire a literal list prefix outside an input rule. */
@@ -73,6 +74,8 @@ export function listNormalizationPlugin(isComposing: () => boolean) {
       )
         return null
 
+      if (pending.size === 0) return null
+      dropDiffHunkLines(state.doc, pending)
       const tr = state.tr
       for (const pos of [...pending].sort((a, b) => b - a)) {
         pending.delete(pos)
@@ -157,10 +160,6 @@ export function listNormalizationPlugin(isComposing: () => boolean) {
       return tr.setMeta(key, mapped)
     },
   })
-}
-
-function paragraphText(node: ProseMirrorNode): string {
-  return node.textBetween(0, node.content.size, undefined, '\ufffc')
 }
 
 /**

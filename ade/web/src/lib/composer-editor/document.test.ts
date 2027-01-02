@@ -56,6 +56,43 @@ describe('composer rich text document model', () => {
     )
   })
 
+  // Prevents: a pasted diff that git refuses, as its lines were read as a list.
+  it.each([
+    '@@ -20,3 +20,3 @@\n function cn() {\n-  return a;\n+  return b;\n }',
+    '@@ -1,5 +1,5 @@\n import a;\n\n function f() {\n-  return a;\n+  return b;\n }',
+    '@@ -1,3 +1,3 @@\n  - one\n-  - two\n+  - @fn(a::b)\n   1. three',
+  ])('keeps every line of a hunk as it is: %j', (value) => {
+    expect(roundTrip(value).value).toBe(value)
+  })
+
+  it('reads a list again right behind a hunk', () => {
+    const hunk = '@@ -1 +1 @@\n-  before\n+  after'
+    expect(roundTrip(`${hunk}\n- item\nprose`).value).toBe(
+      `${hunk}\n- item\n\nprose`,
+    )
+  })
+
+  it.each([
+    [
+      'with room for it',
+      '@@ -1,9 +1,9 @@\n fn\n\n- item\n- next',
+      'bulletList',
+    ],
+    [
+      'with no old lines',
+      '@@ -0,0 +1,5 @@\n+foo\n\n- item\n- next',
+      'bulletList',
+    ],
+    [
+      'straddling the old range',
+      '@@ -1,3 +1,5 @@\n fn\n\n- [ ] run\n- [ ] update',
+      'taskList',
+    ],
+  ])('reads a list below a cut-off hunk %s', (_kind, value, type) => {
+    const { content } = buildDocJson(value)
+    expect(content.at(-1)).toMatchObject({ type, content: [{}, {}] })
+  })
+
   it('rebuilds every chip when one sits inside italic or strikethrough', () => {
     for (const value of [
       'Plain @fn(a::b) ok, italic *@fn(a::b) is new*, strike @fn(a::b) end',

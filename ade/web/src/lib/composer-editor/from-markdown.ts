@@ -1,6 +1,7 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
+import { trackDiffHunk } from './diff-hunk'
 import {
   continuesListItem,
   findClosingFence,
@@ -163,6 +164,14 @@ export function buildTiptapContent(
       return joined + atomSources[atomIndex - 1]! + piece
     }, '')
 
+  // A hunk looks ahead of the line being built, so its lines get their tokens up front.
+  let sourceIndex = 0
+  const lineSources = blockSyntax
+    ? sourceLines.map((line) =>
+        line.replaceAll(sentinel, () => atomSources[sourceIndex++]!),
+      )
+    : sourceLines
+  const inHunk = trackDiffHunk((index) => lineSources[index])
   for (let index = 0; index < sourceLines.length; index += 1) {
     const line = sourceLines[index]!
     if (index === 0 && literal) {
@@ -172,6 +181,10 @@ export function buildTiptapContent(
           inline: [textJsonForSpan(literal, []), ...buildInline(line)],
         },
       })
+      continue
+    }
+    if (blockSyntax && inHunk(index)) {
+      entries.push({ line: { list: null, inline: buildInline(line) } })
       continue
     }
     const opening = blockSyntax ? parseOpeningFence(line) : null

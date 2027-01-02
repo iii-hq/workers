@@ -772,6 +772,17 @@ const paste = (text: string) =>
     view.someProp('handlePaste', (f) => f(view, event, Slice.empty, false))
   })
 
+it('sends a pasted diff as it was, also with words behind it', async () => {
+  const diff =
+    '--- a/x.ts\n+++ b/x.ts\n@@ -1,4 +1,4 @@\n function f() {\n\n-  return a\n+  return b\n }'
+  const editor = (await open()).editor()!
+  await paste(diff)
+  await act(async () => {
+    editor.view.dispatch(editor.state.tr.insertText(' ok'))
+  })
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(`${diff} ok`)
+})
+
 // Prevents: code pasted into a list or a quote read as its next lines. `|` is
 // the caret, before and after.
 it.each([
