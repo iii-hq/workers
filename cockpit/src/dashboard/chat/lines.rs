@@ -123,6 +123,7 @@ const EACH_TIME: &[&str] = &[
     "eval::reproduce",
     "judge*::evaluate",
     "harness::retry",
+    "harness::usage-limits::carry-on",
     "harness::turn*",
     "harness::side-chat::source::*",
     "harness::budget::raise",

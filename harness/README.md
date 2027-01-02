@@ -284,6 +284,8 @@ folder_preload:                  # contracts a conversation in a folder starts w
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
+limits:                          # what a chat does at its provider's usage limit (harness::chat-settings::set changes it)
+  carry_on: true                 # it waits and carries on by itself when the limit is back; absent: false
 ```
 
 ## Anonymous usage reporting
@@ -475,6 +477,10 @@ that may not start sub-agents (its policy denies `harness::spawn`, as a leaf
 child's does, or its depth is at `max_depth`) and on `/compact`; it applies to
 that send's turn only. The default prompt also treats a person's explicit
 request for sub-agents or parallel work as an instruction.
+
+`options.carry_on: true` says that nobody sits in front of the message: its turn
+runs again by itself after a usage limit, a provider that was away or an expired
+sign-in ([A message nobody sits in front of](#a-message-nobody-sits-in-front-of)).
 
 `options.voice: { heard?, returnable? }` says that the message was said aloud
 and that its reply will be read aloud (the voice worker's calls send it). In a
@@ -1296,7 +1302,8 @@ and `harness::on-turn-completed` expose `open_asks`, counting entries in
 `open` or `expired`. The end of a turn another harness runs says `1` when the
 count cannot be read: hold, and read `harness::status`. `harness::status` also
 returns the session's `todo` list
-(see [Execution list](#execution-list-harnesstodo)).
+(see [Execution list](#execution-list-harnesstodo)), and `waiting_for_limit`
+or `waiting_for_provider` while a failed turn is not the end (see [At a usage limit](#at-a-usage-limit)).
 
 At a blocking expiry, the entry moves to `expired` and the harness sends the
 agent a message that it must not decide for the person, using idempotency key
@@ -1831,13 +1838,13 @@ A project can have its own rules for titles: both calls send
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions, auto_compact } }`
+claude_code: { skip_permissions, auto_compact }, limits: { carry_on } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations; `descriptions.agent_writes` is always
 `false`, for older apps that read it: agents no longer write descriptions);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `autocompact` into the `harness` entry and
-`default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
+`default_model`, `claude_code` and `limits` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A `descriptions: { agent_writes }`
 patch from an older app is accepted and changes nothing. A `descriptions` key
@@ -1863,6 +1870,12 @@ the default): where a Claude Code conversation compacts by itself when no
 project or the global setting goes first, and "off" at the conversation or its
 project means the model's limit. Every `claude-code` turn carries the outcome as
 `auto_compact { tokens, default? }`; Claude Code does the compacting.
+
+`limits.carry_on` is whether a chat that hits its provider's usage limit
+carries on by itself (see [At a usage limit](#at-a-usage-limit)), `false` until
+someone turns it on. It is always in the answer, and is set, reset and refused
+as `claude_code.skip_permissions` is, with `field` `limits`, `limits.<key>` or
+`limits.carry_on`.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
@@ -2482,7 +2495,8 @@ message, or on the error of a call that could not be dispatched (its message
 then a JSON object carrying them). The turn is not resumed (no transient
 resume runs) and fails with `llm.usage_limit`, not retryable; the turn's
 `failure.details` and the transcript's error entry carry `{ usage_limit,
-window?, resets_at_ms?, account }`. The lean status leaves `details` out.
+window?, resets_at_ms?, account }`. The lean status leaves `details` out. What
+the chat does then: [At a usage limit](#at-a-usage-limit).
 
 | Function | Request | Response |
 |---|---|---|
@@ -2629,6 +2643,221 @@ tmux read it is at 0% with no segments; when tmux no longer knows its reset,
 it starts now. When tmux cannot measure the outside, `outside_measured` is false
 and the Chat's segments share the whole week. With no tmux worker the answer
 is `[]`; a failing tmux is `tmux_unavailable`.
+
+## At a usage limit
+
+A chat whose last answer failed with `llm.usage_limit`, in iii's loop or
+another harness, has a wait: one record in the state scope
+`harness_limit_wait`, gone once an answer gets through, the turn is stopped, or
+it fails for another reason. The harness waits, starts and gives up, so a chat
+carries on with every client closed, and all of them say the same.
+
+| Function | Request | Response |
+|---|---|---|
+| `harness::usage-limits::list` | `{ session_id? }` | `{ waits: [wait], provider_waits?: [wait] }` |
+| `harness::usage-limits::check` | `{ session_id?, provider?, model?, harness?, account?, answered_at_ms? }` | `{ ready, reason?, until_ms?, provider_named?, met_at_ms?, provider?, model?, account? }` |
+| `harness::usage-limits::carry-on` | `{ session_id, turn_id }` | the wait, `waiting` by `person` |
+| `harness::usage-limits::dont-wait` | `{ session_id, by? }` | the wait, `off`, or `null` |
+
+All four are internal, and agents are denied them. A wait is `{ session_id,
+turn_id, harness?, provider?, model?, account?, reason?, window?, since_ms,
+resets_at_ms?, state, by, due_at_ms?, step?, trying?, tries?, last_tried_at_ms?,
+can_carry_on }`; `harness::usage-limits::on-changed` carries it on every change
+as `{ session_id, wait }`. What else [a message nobody sits in front
+of](#a-message-nobody-sits-in-front-of) waits for has the same fields and a
+`reason`, `provider_away` or `signed_out`, and stands apart, so that nobody takes
+it for a limit: in `list` as `provider_waits`, in the event as `provider_wait`,
+with `wait: null`.
+
+`check` says whether a message sent now would meet a limit the harness knows of,
+so that a schedule doesn't run into it. While a chat waits, its own wait says
+so. Any other goes by the limits met with the same model, harness and account,
+in this chat or another one, as long as the time the provider named is ahead. A
+limit of five hours is the whole account's: it counts for every model there. A
+weekly one can be a single model's, so it counts for that model, and so does any
+limit at Antigravity: an account has one of five hours for each of its two groups
+of models there, and an error doesn't say which is used up.
+`provider` and `model` (with `harness` and `account`) say what the message would
+run on, `model` alone also as `provider::model`; a chat that failed at a limit
+is taken to run on the same as then where they are left out, any other chat
+without them is `ready`. A limit met by `answered_at_ms`, when the caller last
+saw an answer get through there, is lifted and doesn't count. `ready: true` also
+stands for "nothing known" and is no promise; with `met_at_ms`, a limit was met
+then and nobody said when it is back. With `ready: false`, ask again at
+`until_ms`; without one, nobody knows the time. `provider`, `model` and
+`account` are what stands at the limit: another model than you asked for is that
+of a chat that waits. `reason` is `limit`, or for a chat that waits for it
+`provider_away` or `signed_out`: treat one you don't know as not ready. Another
+chat's provider that is away, or its missing sign-in, holds nobody back, or no one
+would find out that it is back: `met_at_ms` with `ready: true` is only of limits.
+
+- **`waiting`**: the chat carries on at `due_at_ms`, once, as `harness::retry`
+  runs a failed turn again: no second message, and what was written stays. `by`
+  says who asked for it: the Chat setting `limits.carry_on`, or a `person`
+  (`carry-on`), or the `send` of the message (`options.carry_on`). The last two
+  outlast the setting being switched off. News that comes while the chat waits
+  changes nothing of that.
+- **`off`**: it starts only when a person starts it. So does every chat while
+  the setting is off, one the person told not to wait (`dont-wait`, or
+  `harness::stop`), one whose harness declares no `retry`, and a side chat that
+  consults another harness's conversation, which goes by what that conversation
+  holds and allows at the moment (`can_carry_on: false` for both).
+- **`gave_up`**: the limit held at the last of its tries.
+- **`late`**: it could not start within 24 hours of its time.
+
+A time the provider names (`resets_at_ms`) counts from two minutes ahead, and up
+to 32 days: no plan's limit lasts longer than a month. With
+none, or refused at it, the chat tries after 2, 5 and 15 minutes (`step` 0, 1,
+2) and then gives up; a new time named meanwhile counts instead, up to 20
+refusals in a row. A turn that wrote something and ran 15 minutes or more
+before it met the limit is no refusal: that limit is a new one, and the setting
+decides again whether the chat waits for it, unless the person asked for that
+while a turn they had started themselves before the reset ran (`carry-on`; with
+no reset ahead it answers `limit_is_back`). Their `dont-wait` or
+`harness::stop` holds until the wait is gone or they ask again. A
+`harness::stop` that can't end the wait fails, unless it stops a turn that
+still runs, whose end ends the wait too. A person's own try (`harness::retry`,
+a message) starts at once and uses up no `step`: refused, a waiting chat waits
+on, and one that did not wait does not start to. A turn the harness started
+that never left the machine (the router, the queue, the worker that holds the
+accounts or the one of another harness is away) is no try: it looks again every
+minute. One that wrote something and then failed is a failure of its own, and
+ends the wait; so does any failed one while the conversation can't be read,
+except one refused at the limit, which then counts as a refusal however long it
+ran. One that wrote nothing and failed for a passing reason (no connection, a
+busy provider, another harness's agent that says so or whose worker didn't
+answer in time) may have reached the provider, and an expired sign-in can look
+the same: that uses up a `step`, and after the last one the failure stands. So
+does one that another harness's worker refuses, though it is there. A `/name` or
+`!` command that another harness's agent carries out ends the wait: the chat's
+last turn is then no failed one, and there is nothing left to run again. The
+harness also looks again every minute, and starts nothing, while the chat or a
+conversation above it is archived (a sub-agent that a person told to `carry-on`
+goes by its own archive alone) or a question, a permission or a held call is
+open (another chat's message that waits to be let in holds nothing up), or approval-gate has not said since the harness started what it holds
+(without a gate, for the harness's first 30 seconds); after a closed card or a
+worker that comes back it usually looks sooner. A chat stops waiting when it would go on with another account
+by then, picked for the chat, its project or as the default. The exception is the
+person's automatic account rule: when it moved the default away from the account the chat
+waits with, and the chat's next turn would use the new one, the chat goes on there at once
+and says, for example, “Personal is at its limit. Carried on with Work.” The harness looks
+for that every minute while a chat waits, so no client has to be open. A switch back after
+a reset counts too. A chat with a pin keeps its account, and a sub-agent of iii's moves
+when its parent's next turn has. A switch that is undone before the chat starts gives it
+its old time back, and if the new account is at its limit too, the chat waits for that
+one's time. A choice made by hand ends the wait (except one a send asked for, as below).
+Of several switches since the chat's last turn, the last one says whether it was the rule.
+Should such a choice
+come between the look at the account and a turn's first step in iii's loop,
+the turn fails with `harness.account_changed` and sends nothing.
+
+A chat looks before its time when there is room again: another chat's turn on the
+same model (at a limit of five hours: on any, but for Antigravity), harness and account, begun after the limit was met here, got an
+answer (one to a `/name` or a `!` command says nothing). That happens where several
+accounts stand behind one. It does so every 30 minutes at most, and refused, it
+goes back to the time it waited for: no `step` is used up, and no refusal counted
+unless the provider names a later time. `check` is `ready` then too, but
+not for a chat that waits: that one starts by itself.
+
+The clock on the wall counts, at least once a minute, so a time that passed
+while the computer slept or the harness was down is noticed. A try the harness
+went down in (`trying`) is settled when it starts again, from how that turn
+ended. Several chats due at once start three seconds apart, the one that has
+waited longest first. A
+failed `/compact` makes no wait and changes none; one that can't be read counts
+in a waiting chat as any other message.
+
+`harness::status` carries `waiting_for_limit: { until_ms, provider_named, since_ms,
+tries }` on
+the failed turn of a chat that carries on by itself: when it starts next, and
+whether the provider named that time or it is a `step`. It answers `observing`
+as true beside it, so whoever polls a run and goes on while that holds follows it
+to its end. Without the field, the failure is the end: while the harness still
+decides about a turn that failed at a limit, the answer waits, or says
+`observing: true`. `harness::on-turn-completed` carries the same field, with
+`terminal: false`. Should the wait end without another turn (`dont-wait`,
+`harness::stop`, the setting, `late`, another account, a switch to another
+harness), the failed turn completes once more, now `terminal: true`, and the
+session's status goes from `working` to `error` again for the agents that observe
+it. A session that observes something as well is told as over once that is gone.
+
+A sub-agent waits like any chat. Its parent is not told of a failure while it
+waits, and hears once: the result, or the failure when it no longer waits. A
+report still expires after six hours: when the wait outlasts that, the parent
+hears that none came.
+
+When the wait has more than five minutes to go, the parent gets a notification
+that says so, once for each limit: until when, or that the provider named no time,
+that the sub-agent goes on by itself, and how to stop it. A later time for the same
+limit isn't told again; a limit after 15 minutes of work or more is a new one. It is
+no report: that one stays owed, and what is parked on it stays parked. Only a parent
+that is owed a report gets it, one that hears only of failures while it still waits.
+It is dropped for a parent that is stopped, archived or being deleted, that would run
+into the same limit, or that a limit of its own holds back. While a turn of another
+harness runs in the parent, the harness looks again every minute. The wait's record
+keeps that it was told, before it is sent, so a restart repeats nothing; a delivery
+that fails is tried three times within seconds.
+
+`carry-on` is refused with `limit_changed` when `turn_id` is not the wait's (or
+there is none), `limit_is_back` when `resets_at_ms` has passed or is unknown,
+and `unsupported_by_harness`. Switching the setting off ends the waits it
+started; switching it on starts those of chats whose limit is still ahead, but
+not where the person said no. A `set` that could not reach all of them fails with
+the setting saved: set it again.
+
+### A message nobody sits in front of
+
+`options.carry_on: true` on `harness::send` says that nobody is there to start the
+chat again, as with a schedule's message. A turn that answers it waits, whatever the
+setting says, and not only at a usage limit:
+
+| `reason` | The turn failed because |
+|---|---|
+| `limit` | of a usage limit, as above |
+| `provider_away` | the provider is down, busy or can't be reached, or the worker of another harness is away, after the turn's own retries |
+| `signed_out` | the provider or the agent wants a new sign-in or key (`llm.auth_expired`, `router/provider_auth_expired`, a report's `error_kind: "auth_required"`; with a code of the provider's own, the turn's `failure.details` say `signed_out: true`) |
+
+The same wait goes from one to the other as the tries meet them; `since_ms` stays.
+Without a time from the provider it tries after 2, 5, 15 and 30 minutes and then every
+hour, for 24 hours at most. Then the turn's failure stands. A chat that waits for a
+sign-in looks again at once when llm-router says that its provider was registered, is
+there again or could read its models. A new sign-in is a person's to do, so tell them at the first
+`signed_out`, not at the last.
+
+News that starts a turn of its own (an observer's notification, a sub-agent's end)
+counts as such a message too, and nobody needs to say so. News that joins the turn of a
+message goes by that message. In a chat that waits already because of the setting or a
+person, news that meets the limit too leaves the wait as it was, `by` included: switching
+the setting off, or picking another account, ends it as before.
+
+Where a usage limit is known, such a message isn't sent into it. This chat or another one
+met it on the same model, harness and account (a limit of five hours: on any model there, but for Antigravity),
+the provider named the time and nobody has
+had an answer there since: then the turn fails with `llm.usage_limit` and that time,
+without a call to the provider, and waits. That is no refusal and uses up no try. What a
+person writes, or asks for again (`harness::retry`), always goes to the provider at once,
+and news that waits before it goes first. In a chat somebody told not to wait
+(`harness::stop`, `dont-wait`) news goes to the provider too, and nothing starts by itself
+should that refuse it. A harness that can't run a failed answer again
+(`retry`) gets every message.
+
+Each try is `harness::retry`: no second message. At a usage limit the chat goes on from
+what it has. A turn that wrote something and then lost its provider is not run again, so
+no work is done twice. Nor is one whose failure names no reason
+(`llm.generation_failed`): a prompt that is too long never passes. "Run now" is `harness::retry` too:
+should it fail, the wait goes on, its time unchanged. An account the person picks
+meanwhile is the one it goes on with. `dont-wait { by: "send" }` ends only such a wait.
+What a send asked for counts for the turn that takes its message in. A person's message or
+a notification that comes while the chat waits is answered together with it, so the wait
+goes on should that turn fail too; once there was an answer, or `dont-wait`, they start
+none. A `harness::send` that itself answers with an error leaves no wait behind.
+What was sent before somebody ended the wait is over with it, also where it still stood
+in the queue then; what is sent after that has its own word.
+
+`harness::status` and `harness::on-turn-completed` carry `waiting_for_provider: {
+reason, until_ms, since_ms, tries }` while the chat waits for its provider or a
+sign-in, and `waiting_for_limit` at a limit, never both. As long as one is there,
+the failed turn is not the outcome.
 
 ## Accounts of every harness (`harness::accounts`)
 
@@ -3524,7 +3753,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-ask-relay` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | `{ session_id, question_id, relay: { state, at_ms, choice?, attach?, detail? }, root_session_id? }`: the worker an answered card's answer went to reported `applying`, `applied` or `failed` (`harness::ask::relay`). |
 | `harness::on-needs-you` | none | `input.root_session_id`, `input.item_id` | `{ item_id, root_session_id, op: 'set' \| 'clear', revision }`, a closed format: an item of the [Needs-you index](#needs-you-index) appeared or changed, or went. Read `harness::needs-you::list` for the item. |
 | `harness::on-turn-started` | none | `input.session_id`, `input.parent_session_id`, `input.parent.session_id` | `{ session_id, turn_id, timestamp, depth, entry_id?, message_preview?, parent?, parent_session_id?, account? }`: a turn began executing (first loop step); `entry_id` is the message it answers, on another harness's turn; `depth` is 0 at the top level. `account` is `{ id, source }` on a `claude-code` turn (see [Claude Code accounts](#claude-code-accounts)). |
-| `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account?, stopped_by? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
+| `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account?, waiting_for_limit?, waiting_for_provider?, stopped_by? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — when the turn's finalize drained a queued message and reseeds the session, or while the session waits for its usage limit or its provider ([At a usage limit](#at-a-usage-limit)), so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. So does one that failed while its session waits for a usage limit, once that wait ends without another turn; the first time carries `waiting_for_limit` or `waiting_for_provider`. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
 | `harness::child-report` | `{ session_id, name, report: "all" \| "failures" }` | `input.session_id`, `input.parent_session_id` | `{ session_id, parent_session_id, turn_id, ended_at }`: a spawned child's turn ended for good. It points at the ending and carries no reply. Internal and for the harness only: it backs the child reports below, and agents can neither call nor observe it. |
 | `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |
 | `harness::on-message-returned` | none | `input.session_id` | `{ session_id, entry_id, timestamp }`: words said aloud (`options.voice.returnable`) left the queue unread, because something began to wait for the person's tap first. The agent never sees them. |
@@ -3533,6 +3762,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
 | `harness::chat-settings::on-changed` | none | — | `{ settings }`: the Chat settings changed, from a device or the configuration entry. |
+| `harness::usage-limits::on-changed` | none | `input.session_id` | `{ session_id, wait, provider_wait? }`: a chat hit its [usage limit](#at-a-usage-limit), waits, tries again or stops waiting; `wait` is `null` once it stands at none. `provider_wait` is what else [a message nobody sits in front of](#a-message-nobody-sits-in-front-of) waits for, a provider that is away or a sign-in, and then `wait` is `null` too. |
 | `iii::background::on-changed` | none | `input.session_id`, `input.transcript_session_id` | a command an agent of iii left running was added, wrote (at most 4 times a second) or changed state: see [Background commands](#background-commands). |
 | `harness::harnesses::on-models-changed` | none | `input.harness` | `{ harness, provider? }`: a harness's model list changed (for `iii`, llm-router's models or providers); read `harness::harnesses::models { harness }` again. |
 | `harness::on-timer` | `{ at }` (epoch ms) | — | `{ scheduled_at, actual_at }`: called once at `at`; an observer receives the call for its own `at`. `at` more than 7 days out is refused (`CONFIG_ERROR`). An `at` already past (an observer added again after the harness was down) is called once, as soon as the observers of that instant added together are active. |
