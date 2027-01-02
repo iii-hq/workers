@@ -12,6 +12,14 @@
   be used: it is the one that was sent when nothing good comes of the clean-up.
   A text of over 5952 characters or 3000 words is not sent, and `cleanup_error`
   says so.
+- **The clean-up follows the model chosen for texts.** While `stt.cleanup.model` is
+  empty, a dictation is tidied by the model chosen for all texts in llm-router's
+  `writing` settings. Without a choice there nothing changes, and the clean-up stays
+  on Voice's own model. Only when the router names a choice but can't give it — or an
+  invalid `writing` block answers `router/no_model` — does the text stay as it was
+  heard and go to no other model. A router too old to carry that choice (its
+  `router::kinds` answers without it), or without `router::kinds` at all, leaves the
+  clean-up on Voice's own model.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what
