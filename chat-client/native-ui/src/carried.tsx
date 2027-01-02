@@ -15,13 +15,12 @@ import {
   Image,
   Meter,
   Row,
-  Spacer,
   Steps,
   Text,
   Waveform,
 } from '@iii-dev/native-ui'
 import { draws13 } from './drawn'
-import { tall } from './parts'
+import { isWide, tall } from './parts'
 import type { Asked, Choice, Row as MessageRow, Shown, Spoken } from './rows'
 
 type Press = (row: MessageRow) => void
@@ -37,15 +36,20 @@ const One = (p: { of: Bound<Choice>; all: Bound<Asked>; onPress: Press; onLongPr
       onPress={p.onPress}
       onLongPress={p.onLongPress}
     >
-      <Band fill={p.of.fill} height={tall()} padding={[10, 10, 12, 12]}>
+      {/* In the row of a List a share of the room is none, so what stands at the foot is spread from the top. */}
+      <Band fill={p.of.fill} height={tall()} padding={[10, 10, 12, 12]} justify="spaceBetween">
         <Text visible={p.of.hasFigure} size={p.of.large} fontWeight="semibold" maxLines={1} text={p.of.number} />
         <Text visible={p.of.isWords} role="heading" fontWeight="semibold" maxLines={3} text={p.of.text} />
-        <Spacer weight={1} />
-        <Row align="end">
-          <Text visible={p.of.hasFigure} role="strong" fontWeight="semibold" weight={1} maxLines={2} text={p.of.text} />
-          <Spacer visible={p.of.isWords} weight={1} />
-          <Image visible={p.of.hasCrew} src={p.of.crew} width={48} height={36} />
-        </Row>
+        <Column>
+          <Image
+            visible={p.of.hasCrew}
+            src={p.of.crew}
+            width={isWide() ? 48 : 40}
+            height={isWide() ? 36 : 30}
+            alignSelf="end"
+          />
+          <Text visible={p.of.hasFigure} role="strong" fontWeight="semibold" maxLines={2} text={p.of.text} />
+        </Column>
       </Band>
     </Card>
     <Text role="small" tone="muted" maxLines={2} padding={[0, 2]} text={p.of.who} />

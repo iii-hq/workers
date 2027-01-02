@@ -527,7 +527,8 @@ const asked = ({ ask, deleted }: Message, { me }: Around, most: number): Asked =
       number: number ?? '',
       figure,
       hasFigure: !!(draws13() ? number : figure),
-      large: largeOn(number ?? '', wide),
+      // Two lines of words under it leave it less room.
+      large: Math.min(largeOn(number ?? '', wide), o.text.length * 7 > wide - 22 ? 36 : 48),
       isWords: !number,
       crew,
       hasCrew: !!crew,

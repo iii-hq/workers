@@ -231,6 +231,8 @@ export function Composer(props: {
     changeAdded(key, { ask, from: { text: text(), left: rest } })
     // Behind a name there is room for the next word: nobody else is offered.
     change(rest && `${rest} `)
+    // The answers and the keyboard do not go together on a phone.
+    if (!isComputer() && field) iii.ui.focus(field, false)
   }
   /** The words it was made of come back, unless others were written since. */
   const dropAsk = () => {

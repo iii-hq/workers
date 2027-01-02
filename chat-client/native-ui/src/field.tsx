@@ -95,7 +95,12 @@ const ONE = 48
 /** Under a pointer. */
 const NEAR = 40
 const TWO = 56
-const most = () => (iii.env.height > 700 ? 312 : 216)
+const most = () => {
+  const { height } = iii.env
+  if (!draws13() || isComputer()) return height > 700 ? 312 : 216
+  // It lies over the messages, between the page's head and the field: on a phone the keyboard takes of that, too.
+  return height > 900 ? 312 : height > 800 ? 216 : 168
+}
 
 const Glyph = (props: { of: Choice }) => {
   const c = props.of
@@ -312,6 +317,43 @@ export const Words = (props: {
   </Show>
 )
 
+/** One text to write in a card: a newer app draws the words alone, an older one puts a line under them. */
+export const Line = (props: {
+  testTag: string
+  role: 'heading' | 'body'
+  placeholder: string
+  value: string
+  onChange: (text: string) => void
+  onSubmit?: () => void
+}) => (
+  <Show
+    when={draws13()}
+    fallback={
+      <TextField
+        testTag={props.testTag}
+        weight={1}
+        role={props.role}
+        placeholder={props.placeholder}
+        imeAction={props.onSubmit ? 'done' : 'default'}
+        value={props.value}
+        onChange={props.onChange}
+        onSubmit={props.onSubmit}
+      />
+    }
+  >
+    <MessageField
+      testTag={props.testTag}
+      weight={1}
+      maxLines={2}
+      placeholder={props.placeholder}
+      value={props.value}
+      look={props.role === 'heading' && props.value ? [{ from: 0, to: props.value.length, as: 'strong' }] : []}
+      onChange={(text) => props.onChange(text.replace(/\n/g, ' '))}
+      onSubmit={() => props.onSubmit?.()}
+    />
+  </Show>
+)
+
 /** How wide and tall one of the marks is. */
 const SIGN = 34
 /** Those of a letter look as what they make. In the groups they stand in. */
@@ -365,7 +407,7 @@ export const Signs = (props: { on: ReadonlySet<Mark>; onMark: (mark: Mark) => vo
                   onPress={() => props.onMark(mark)}
                 >
                   <Row justify="center">
-                    <Markdown size={15} text={letter ?? ''} />
+                    <Markdown width={12} size={15} text={letter ?? ''} />
                   </Row>
                 </Card>
               </Show>
@@ -472,9 +514,8 @@ export function AskCard(props: { of: Asking; room: number; onChange: (next: Aski
     <>
       <Card testTag="ask" padding={[8, 10, 10, 10]} gap={10}>
         <Row gap={6} align="center">
-          <TextField
+          <Line
             testTag="ask-question"
-            weight={1}
             role="heading"
             placeholder="What do you ask?"
             value={props.of.question}

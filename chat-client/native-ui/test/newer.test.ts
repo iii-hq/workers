@@ -204,6 +204,47 @@ describe.runIf(draws13)('the field of a newer app', () => {
     ])
   })
 
+  test('on a phone the keyboard goes when the answers are made, as they need its room', async () => {
+    const { host, field } = await general()
+    await field.type('When do we go, Thu 15:00, Fri 10:00 or Monday?')
+    await tap(host, 'make-it')
+    expect(host.focusRequests).toMatchObject([{ focused: false }])
+    const other = await general()
+    await computer(other.host)
+    const wide = other.host.field('message')
+    await wide.type('When do we go, Thu 15:00, Fri 10:00 or Monday?')
+    await other.host.tick(20)
+    await wide.key('tab')
+    await other.host.tick(20)
+    expect([has(other.host, 'ask'), other.host.focusRequests]).toEqual([true, []])
+  })
+
+  test('the list over the field stays under the head of the page, on a low phone too', async () => {
+    const { host, field } = await general()
+    const tall = async (height: number) => {
+      await host.env({ height })
+      await host.tick(20)
+      return host.findAll({ type: 'Scroll' }).map((s) => s.props?.height)
+    }
+    await field.type('@')
+    await host.tick(20)
+    const all = (await tall(1000))[0] as number
+    expect([all > 168, await tall(700), await tall(840)]).toEqual([true, [168], [Math.min(all, 216)]])
+  })
+
+  test('what is asked is one text with its mark, and a new line in it is a space', async () => {
+    const { host, field } = await general()
+    await field.type('When do we go, Thu 15:00, Fri 10:00 or Monday?')
+    await tap(host, 'make-it')
+    const question = host.field('ask-question')
+    await question.edit('When do\nwe leave?')
+    await host.tick(20)
+    expect(host.find('ask-question')?.props).toMatchObject({
+      value: 'When do we leave?',
+      look: [{ from: 0, to: 17, as: 'strong' }],
+    })
+  })
+
   test('a draft of another machine is written on at its end', async () => {
     const w = world()
     const { host, field, say } = await general(w)

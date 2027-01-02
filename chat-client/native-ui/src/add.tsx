@@ -24,6 +24,7 @@ import { lastWins } from '../../ui/src/reads'
 import type { Conversation, Thing, ThingItem, ThingKind } from './api'
 import { act, call, say } from './api'
 import { attach, attachStored, canAttach } from './attached'
+import { Line } from './field'
 import { isComputer, Loading } from './parts'
 import { namesOf } from './question'
 import { size, workerOf } from './rows'
@@ -198,12 +199,10 @@ export function Adding(props: { field: string; conversation: Conversation; onDon
           <Card selected padding={[7, 7, 7, 12]}>
             <Row gap={10} align="center">
               <Icon name="wand-sparkles" size={14} />
-              <TextField
+              <Line
                 testTag="make-text"
-                weight={1}
                 role="body"
                 placeholder="Thursday, Friday or Monday?"
-                imeAction="done"
                 value={text()}
                 onChange={setText}
                 onSubmit={make}
