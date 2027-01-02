@@ -23,6 +23,7 @@ use tempfile::TempDir;
 use crate::cache::AgentCache;
 
 pub(crate) mod fx;
+mod kilo;
 pub(crate) mod opencode;
 pub(crate) mod pi;
 mod relay;
@@ -265,13 +266,42 @@ impl Offer {
     pub(crate) fn to_opencode(&self, env: &mut BTreeMap<String, String>) -> Result<Handed, String> {
         let settings = env.get(crate::opencode::SETTINGS).map(String::as_str);
         let settings = opencode::with_models(settings, self.relay.url(), &self.models)?;
+        self.inline(env, crate::opencode::SETTINGS, settings, &self.models)
+    }
+
+    pub(crate) fn to_kilo(&self, env: &mut BTreeMap<String, String>) -> Result<Handed, String> {
+        let key = crate::opencode::KILO_SETTINGS;
+        let models: Vec<_> = self
+            .models
+            .iter()
+            .filter(|m| m.room().is_some())
+            .cloned()
+            .collect();
+        if models.len() != self.models.len() {
+            tracing::warn!(
+                omitted = self.models.len() - models.len(),
+                "Kilo needs a longest answer for each gateway model"
+            );
+        }
+        let settings =
+            kilo::with_models(env.get(key).map(String::as_str), self.relay.url(), &models)?;
+        self.inline(env, key, settings, &models)
+    }
+
+    fn inline(
+        &self,
+        env: &mut BTreeMap<String, String>,
+        key: &str,
+        settings: String,
+        models: &[Model],
+    ) -> Result<Handed, String> {
         if settings.len() > crate::opencode::MOST {
             return Err("the gateway has too many models to hand over".into());
         }
         let pass = self.relay.pass()?;
-        env.insert(crate::opencode::SETTINGS.into(), settings);
+        env.insert(key.into(), settings);
         env.insert(WORD.into(), pass.word.clone());
-        Ok(handed(pass, None, &self.models))
+        Ok(handed(pass, None, models))
     }
 
     /// Adds the models to what pi starts with.

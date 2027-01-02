@@ -129,6 +129,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   model comes with the window and the efforts the gateway says it has, for the
   one process, and nothing is written into the agents' own files. The key stays
   with the worker: the agents ask through it.
+- **Kilo offers your gateway's models beside your own.** Each process
+  gets the list in `KILO_CONFIG_CONTENT`, with the window and effort
+  levels for each model. Kilo checks the chat's rules with the list in place.
 - **On Manual, fx offers your gateway's models beside its own.** With `gateway` set,
   pick an `iii-gateway/` model to use a separate fx profile that keeps the
   session across gateway model changes, idle stops and worker restarts.

@@ -59,17 +59,6 @@ pub(crate) fn with_models(
     url: &str,
     models: &[Model],
 ) -> Result<String, String> {
-    let failed = |error: serde_json::Error| error.to_string();
-    let mut settings: AsWritten = match settings {
-        None => AsWritten::new(),
-        Some(text) => serde_json::from_str(text)
-            .map_err(|_| "OpenCode's own settings are no plain JSON object.".to_string())?,
-    };
-    let mut providers: AsWritten = match settings.get("providers") {
-        None => AsWritten::new(),
-        Some(own) => serde_json::from_str(own.get())
-            .map_err(|_| "OpenCode's own providers are no object.".to_string())?,
-    };
     let rows: Map<String, Value> = models
         .iter()
         .map(|model| (model.id.clone(), row(model)))
@@ -81,8 +70,39 @@ pub(crate) fn with_models(
         "settings": { "baseURL": format!("{url}/v1") },
         "models": rows,
     });
-    providers.insert(PROVIDER.into(), to_raw_value(&ours).map_err(failed)?);
+    add_provider(settings, Client::OpenCode, &ours)
+}
+
+pub(super) enum Client {
+    OpenCode,
+    Kilo,
+}
+
+pub(super) fn add_provider(
+    settings: Option<&str>,
+    client: Client,
+    ours: &impl serde::Serialize,
+) -> Result<String, String> {
+    let (agent, field) = match client {
+        Client::OpenCode => ("OpenCode", "providers"),
+        Client::Kilo => ("Kilo", "provider"),
+    };
+    let failed = |error: serde_json::Error| error.to_string();
+    let mut settings: AsWritten = match settings {
+        None => AsWritten::new(),
+        Some(text) => serde_json::from_str(text)
+            .map_err(|_| format!("{agent}'s own settings are no plain JSON object."))?,
+    };
+    let mut providers: AsWritten = match settings.get(field) {
+        None => AsWritten::new(),
+        Some(own) => serde_json::from_str(own.get())
+            .map_err(|_| format!("{agent}'s own providers are no object."))?,
+    };
+    if matches!(client, Client::Kilo) && providers.contains_key(PROVIDER) {
+        return Err(format!("{agent} already has a provider called {PROVIDER}."));
+    }
+    providers.insert(PROVIDER.into(), to_raw_value(ours).map_err(failed)?);
     let providers = to_raw_value(&providers).map_err(failed)?;
-    settings.insert("providers".into(), providers);
+    settings.insert(field.into(), providers);
     serde_json::to_string(&settings).map_err(failed)
 }

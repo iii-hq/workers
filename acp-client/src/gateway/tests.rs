@@ -329,3 +329,52 @@ async fn another_gateway_counts_at_once() {
     assert!(!reading.is_finished());
     reading.abort();
 }
+
+#[test]
+fn kilo_uses_each_models_package_and_starts_with_its_usual_effort() {
+    let own = r#"{"permission":{"bash":"allow","*":"ask"},"provider":{"mine":{"name":"Mine"}}}"#;
+    let text = kilo::with_models(Some(own), RELAY, &all()).unwrap();
+    assert!(text.contains(r#"{"bash":"allow","*":"ask"}"#));
+    let settings: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(settings["provider"]["mine"]["name"], "Mine");
+    let ours = &settings["provider"][PROVIDER];
+    assert_eq!(ours["options"]["apiKey"], "{env:III_GATEWAY_WORD}");
+    assert_eq!(ours["options"]["baseURL"], format!("{RELAY}/v1"));
+    let rows = &ours["models"];
+    let astra = &rows["gpt-6.3-astra"];
+    assert_eq!(astra["provider"]["npm"], "@ai-sdk/openai");
+    assert_eq!(astra["limit"], json!({"context":272000,"output":128000}));
+    assert_eq!(astra["modalities"]["input"], json!(["text", "image"]));
+    assert_eq!(astra["attachment"], true);
+    assert_eq!(astra["variants"]["high"]["reasoningEffort"], "high");
+    assert_eq!(astra["variants"].as_object().unwrap().len(), 3);
+    assert!(text.contains(r#""variants":{"medium":"#));
+    assert_eq!(rows["grok-4.7"]["limit"]["output"], 125000);
+    let claude = &rows["claude-opus-5-6"];
+    assert_eq!(claude["provider"]["npm"], "@ai-sdk/anthropic");
+    assert_eq!(claude["variants"]["max"]["effort"], "max");
+    assert_eq!(claude["variants"]["max"]["thinking"]["type"], "adaptive");
+    assert_eq!(
+        rows["made/up"]["provider"]["npm"],
+        "@ai-sdk/openai-compatible"
+    );
+    assert_eq!(rows["made/up"]["variants"], json!({}));
+    assert_eq!(rows["made/up"]["reasoning"], false);
+    assert_eq!(rows["made/up"]["attachment"], false);
+}
+
+#[test]
+fn kilo_needs_a_longest_answer_and_an_unused_provider_name() {
+    let mut models = all();
+    models[0].longest = None;
+    let text = kilo::with_models(None, RELAY, &models).unwrap();
+    assert!(!text.contains("gpt-6.3-astra"));
+    assert!(kilo::with_models(None, RELAY, &models[..1]).is_err());
+    for bad in [
+        "{",
+        r#"{"provider":[]}"#,
+        r#"{"provider":{"iii-gateway":{}}}"#,
+    ] {
+        assert!(kilo::with_models(Some(bad), RELAY, &models).is_err());
+    }
+}

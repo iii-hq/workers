@@ -370,6 +370,7 @@ impl Manager {
                 // Its list of models is another one.
                 let takes = crate::habits::Habits::fx_acp(entry)
                     || crate::habits::Habits::opencode_acp(entry)
+                    || crate::habits::Habits::kilo_acp(entry)
                     || matches!(direct, Some(crate::route::Direct::Pi(_)));
                 moved && takes
                     || direct.is_some_and(|direct| {
@@ -1160,7 +1161,8 @@ impl Manager {
         probe: bool,
     ) -> Option<crate::gateway::Handed> {
         let opencode = crate::habits::Habits::opencode_acp(entry);
-        if !opencode && !route.is_pi() {
+        let kilo = crate::habits::Habits::kilo_acp(entry);
+        if !opencode && !kilo && !route.is_pi() {
             return None;
         }
         let offer = self.offer(entry, probe).await?;
@@ -1184,6 +1186,7 @@ impl Manager {
         }
         let handed = match opencode {
             true => offer.to_opencode(env),
+            false if kilo => offer.to_kilo(env),
             false => offer.to_pi(env),
         };
         handed

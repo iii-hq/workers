@@ -22,6 +22,7 @@ mod server;
 mod session;
 mod stream;
 
+pub(crate) use kilo::SETTINGS as KILO_SETTINGS;
 pub(crate) use server::spawn;
 
 pub(crate) fn second(version: Option<&str>) -> bool {
