@@ -86,3 +86,4 @@ ide/pi-cli/
 
 # What iiic makes of a worker
 /*/iii/**/build/
+.iii/
