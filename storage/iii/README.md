@@ -3,6 +3,7 @@
 The storage worker of the folder above, written in iii. It has the same functions and the same configuration, and it reads and
 writes the same files in the local data folder.
 
+- `src/ask.iii`: what is asked of a store, through `http-client`.
 - `src/s3.iii`, `s3_parts.iii`, `s3_copy.iii`, `sigv4.iii`, `aws_keys.iii`, `xml.iii`: S3 and R2.
 - `src/gcs.iii`, `gcs_login.iii`: Google Cloud Storage.
 - `src/local.iii`, `local_http.iii`: buckets on the disk, and the server of their signed URLs.
@@ -13,8 +14,10 @@ writes the same files in the local data folder.
 
 `./build.sh` builds the native app and the worker.
 
-Its tests cover keys, signing, the configuration, events and local buckets. It was not yet run against S3, R2, GCS, SQS, Pub/Sub
-or Cloudflare, and never with a real service account. Moving a local object by a hard link and the server of signed URLs were not run either.
+Its tests cover keys, signing, the configuration, events and local buckets. `scripts/beside/calls.py storage` makes the same calls
+to this worker and to the Rust one: objects, signed URLs, uploads in parts and in chunks, versions and faults, on S3 and R2 as `moto`
+plays them (with each signature checked), on Google's store as `fake-gcs-server` does, and on the disk. Not run yet: object events from
+SQS, Pub/Sub and Cloudflare, and anything with a real account.
 
 ## What is not there yet
 

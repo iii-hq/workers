@@ -6,6 +6,7 @@ they differ. The cases are in <worker>/iii/tests/beside.json, or are what `C` is
              `test:name` one in iii in the folder of the tests
   ready      a call that works once the worker is there
   before     a function that gets the mesh before any worker is on it
+  after      the same, once the worker is there
   files, env, settings, known   its home folder, its variables, its settings, and the differences that are meant
   most       at most so many cases on one engine. `settings` can then be a function of the names of the cases
   apart      true: no case has to do with another, so eight run at a time
@@ -35,6 +36,7 @@ def play_some(kind, out, names):
         else: m.start(worker, put(m, C["original"]) if "original" in C else [bins + "/" + worker, "--url", m.url])
         m.wait_for(worker, *put(m, C["ready"]))
         if settings: m.settings(worker, put(m, settings))
+        if "after" in C: C["after"](m)
         def run(name):
             out[name] = []; last = "LAST"; said = None
             for s in cases[name]:

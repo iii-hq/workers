@@ -229,7 +229,7 @@ fn move_local(b: LocalBucket, r: MoveRequest): Moved? throws BackendError {
   check_open(b.folder)
   const source = stored_at(b.folder, r.source_key)
   const before = taken_by(b.folder, r.key, r.if_none_match)
-  data_at(b.folder, source.data_file).link(data) ?> { Ok(_) => {}, Err(e) => { log.debug("local move falls back to a copy: no hard link", { error: e.message }); return None } }
+  data_at(b.folder, source.data_file).twin(data) ?> { Ok(_) => {}, Err(e) => { log.debug("local move falls back to a copy: no hard link", { error: e.message }); return None } }
   const s = Stored { ..source, key: r.key, data_file, last_modified: stamp(now()) }
   write_meta(b.folder, s) ?> { Ok(_) => {}, Err(e) => { data.remove() ?> { Ok(_) => {}, Err(_) => {} }; throw e } }
   before ?> { Some(was) => retire(b.folder, was), None => {} }
@@ -270,14 +270,12 @@ test "a listing in pages" {
   expect read_cursor("WyJhIiwxXQ") == mark({ name: "a", rank: 1 })
   expect read_cursor("nonsense!") ?> { Ok(_) => false, Err(_) => true }
 }
-test "no move without hard links, a copy and a delete" {
+test "a move, a copy and a delete" {
   const b = LocalBucket { alias: "a", folder: "moves" }
   open_folder(b.folder)
   put_local(b, { key: "one", body: "1".bytes(), content_type: "text/plain", cache_control: Some("no-store"), metadata: map(), if_none_match: false })
-  // The files of a test have no hard links: then nothing is moved here, and the caller sends the bytes.
-  const moved = move_local(b, { source_key: "one", key: "two", if_none_match: true })
-  expect moved == None && meta_file(b.folder, "one").exists() && !meta_file(b.folder, "two").exists()
-  copy_local(b, b, { source_key: "one", key: "two", if_none_match: true })
+  expect move_local(b, { source_key: "one", key: "two", if_none_match: true }).map(m => m.source) == Some({ check: Conditional, kept: None })
+  expect !meta_file(b.folder, "one").exists() && read_local(b, { key: "two" }).body.text() == Some("1")
   copy_local(b, b, { source_key: "two", key: "three", if_none_match: false })
   expect read_local(b, { key: "three" }).headers.then(h => h.cache_control) == Some("no-store")
   expect remove_local(b, "two", None) && !remove_local(b, "two", None)

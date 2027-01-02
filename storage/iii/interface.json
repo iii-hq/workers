@@ -16,7 +16,7 @@
     "src/gcs.iii": "sha256:226154592bdfde19c307dbdb4e5bf782dc578cdfdfcd91674d863bc36959764f",
     "src/gcs_login.iii": "sha256:5d8cb6bf863871e8d70691847e8f450428b4d0b09c729a90f34736f03e17bf67",
     "src/keys.iii": "sha256:baa13eeed9e5abdd5b3175709f9d0069df3a6fc399ec8dfcc8b7dd03317a0197",
-    "src/local.iii": "sha256:0618c4dd8cf621dbfa3d6cf7e677c2b59432157b157814d392e906195eba2577",
+    "src/local.iii": "sha256:6294b0e54aefd0c6c14d0e0837f58142f905db84d0754374de9603f14478ab17",
     "src/local_http.iii": "sha256:792f261d3d0a804085d6d6d928c0bcda9e58389b9d5fbc13477273f895956e0e",
     "src/multipart.iii": "sha256:20c7f681dab78b4d7442be2436a5e328f5285f4bea96d42a6e1199e0298cce95",
     "src/normalize.iii": "sha256:aec5f29758afb4f447194292e0ace9f9e88c2686afd0a11926191117122b591a",
