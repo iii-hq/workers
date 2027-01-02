@@ -76,7 +76,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     // One transaction: DDL + the INSERT. Only the INSERT emits a row event;
     // it reaches the binding, the condition call fails, and the notice — not
     // a delivery — is what notifies the idle session.
-    .probe_after(
+    .probe_after_matching(
         1,
         "database::executeBatch",
         json!({
@@ -86,6 +86,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                 "INSERT INTO courier_done (supplier, done_at) VALUES ('acme', 1)"
             ]
         }),
+        json!({ "committed": true }),
     )
     .function(checker.clone())
     .generation(
