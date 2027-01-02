@@ -50,7 +50,7 @@ in the message. Close the tab to disconnect.
 From `crates/device-contract`, with Node 22, iii and Chromium installed:
 
 ```sh
-npm install --no-save --package-lock=false --prefix . @playwright/test@1.61.1 ajv@8 iii-browser-sdk@0.28.2
+npm install --no-save --package-lock=false --prefix . @playwright/test@1.61.1 ajv@8.21.0 iii-browser-sdk@0.28.2
 node tests/example.mjs
 ```
 
