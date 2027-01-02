@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import catalog from '../catalog.json'
+import * as rules from '../src/files.mjs'
 import { LIMITS } from '../src/generated/catalog'
 import { pkg } from './helpers'
 
@@ -64,6 +65,12 @@ const isControl = (letter: string) => {
   const code = letter.codePointAt(0) as number
   return code < 32 || (code >= 127 && code < 160)
 }
+
+it('is made with the limits of the catalogue', () => {
+  const numbers = Object.entries(rules).filter(([, v]) => typeof v === 'number')
+  expect(numbers.length).toBe(5)
+  expect(LIMITS).toMatchObject(Object.fromEntries(numbers))
+})
 
 describe('files.json: names', () => {
   it('never tells a path, a control character nor more than 255 characters', () => {

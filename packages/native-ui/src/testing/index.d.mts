@@ -1,5 +1,6 @@
 /** The test harness of @iii-dev/native-ui (design §10.5). */
 
+import type { FieldKey, TextLook } from '../generated/catalog'
 import type { PlacedTile } from '../parts.mjs'
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
@@ -27,6 +28,8 @@ export interface Env {
   hinge?: { at: number; size: number } | null
   /** Catalogue 12: the app sends files itself (`filesTo`, `?upload=files`), as on a computer. Sent only when the test gives it. */
   sendsFiles?: boolean
+  /** Catalogue 13: what the host draws after its `catalog`, while one between them is missing. Sent only when the test gives it. */
+  draws?: readonly number[]
 }
 
 export declare const DEFAULT_ENV: Readonly<Env>
@@ -238,6 +241,49 @@ export interface TestFiles {
   change(id: number): void
 }
 
+/** A key as it goes down in a MessageField. */
+export interface KeyPress {
+  shift?: boolean
+  alt?: boolean
+  /** Cmd or Ctrl. */
+  mod?: boolean
+  /** It is held down, and this is it again. */
+  repeat?: boolean
+  /** Of a keyboard drawn on the screen: Enter is its Return. */
+  screen?: boolean
+}
+
+/** What is on the clipboard, or dragged. */
+export interface Clip {
+  text?: string
+  files?: ChosenFile[]
+}
+
+/** What a person does in a MessageField (catalogue 13), with what the host has of it now. */
+export interface FieldActs {
+  readonly text: string
+  readonly caret: [from: number, to: number]
+  /** What is drawn over the text: the last look taken, moved along with what was typed since. */
+  readonly look: { from: number; to: number; as: TextLook }[]
+  /** How tall it is without its padding when its text takes `lines` lines (its line breaks alone, by default). */
+  size(lines?: number): { height: number; scrolls: boolean }
+  /** Types or pastes `text` where the caret is, over what is selected. */
+  type(text: string): Promise<void>
+  /** The whole text after a change, as `host.type` has it, and where the caret is then (after what came, by default). */
+  edit(text: string, caret?: readonly [number, number]): Promise<void>
+  /** Moves the caret, or selects from `from` to `to`. */
+  select(from: number, to?: number): Promise<void>
+  /** The keyboard composes a word: `word` is what it shows of it now. */
+  compose(word: string): Promise<void>
+  /** The composing ends with `word`, or with what stands there. */
+  composed(word?: string): Promise<void>
+  /** A key goes down. Resolves with what it did: it was the script's, it sent, it made a line, nothing, or it is the system's. */
+  key(key: FieldKey, how?: KeyPress): Promise<'key' | 'send' | 'line' | 'none' | 'system'>
+  /** A paste (a string is a text), or a drop on it or on its Card. Resolves with what became of it. */
+  paste(clip: string | Clip): Promise<'files' | 'text' | 'none'>
+  drop(clip: Clip): Promise<'files' | 'text' | 'none'>
+}
+
 /** Bytes the worker has, as Image, Video, HtmlView and Markdown name them (catalogue 6). */
 export interface FileSource {
   fn: string
@@ -287,6 +333,8 @@ export interface TestHost {
   readonly storage: Map<string, Json>
   readonly deck: Card[]
   readonly roots: Map<number, number>
+  /** Looks of a MessageField that were for another text. */
+  readonly droppedLooks: { node: number; count: number; hostCount: number; hostText: string }[]
   readonly droppedWrites: { node: number; text: string; count: number; hostCount: number; hostText: string }[]
   readonly failed: { kind: string; message: string } | null
   /** The deadlines in force: the options', else the catalogue's times `III_NATIVE_UI_BUDGET_SCALE`. */
@@ -376,9 +424,13 @@ export interface TestHost {
   press(target: Target, at?: number | string | null, x?: number, y?: number): Promise<void>
   /** On a Canvas (catalogue 7) `longPress(canvas, board, x, y)`, as its `press`. */
   longPress(target: Target, args?: Json[] | string | null, x?: number, y?: number): Promise<void>
+  /** The person changes the text of a TextField or a MessageField: each string is all of it after one edit. */
   type(target: Target, texts: string | string[]): Promise<void>
   typeWhileBusy(target: Target, text: string): void
+  /** The IME action of a TextField, Enter in a MessageField. Throws where that Enter doesn't send. */
   submit(target: Target): Promise<void>
+  /** Catalogue 13. What a person does in a MessageField. Throws on another node. */
+  field(target: Target): FieldActs
   /** A Switch or a Checkbox flipped (an indeterminate Checkbox turns checked): shown at once, then `change [checked]`. */
   toggle(target: Target): Promise<void>
   /**

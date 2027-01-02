@@ -2,15 +2,17 @@
 /**
  * vectors/words.json, vectors/region.json, vectors/chat.json,
  * vectors/surface.json, vectors/parts.json, vectors/screen.json,
- * vectors/message.json, vectors/files.json, vectors/face.json and
- * vectors/mosaic.json: what the hosts' own code for these rules of
+ * vectors/message.json, vectors/files.json, vectors/face.json,
+ * vectors/mosaic.json, vectors/field.json and vectors/layer.json: what the hosts' own code for these rules of
  * catalog.json must find, worked out by the reference implementations here
  * (region's and surface's are in src/surface.mjs, those of parts in
  * src/parts.mjs and its cases in parts-vectors.mjs, those of a screen in
  * screen-vectors.mjs, those of a message in src/messages.mjs and
  * message-vectors.mjs, those of the person's files in
- * src/testing/person-files.mjs and its cases in files-vectors.mjs, those of a
- * FileFace and a Mosaic in src/face.mjs, src/mosaic.mjs and face-vectors.mjs).
+ * src/files.mjs and its cases in files-vectors.mjs, those of a
+ * FileFace and a Mosaic in src/face.mjs, src/mosaic.mjs and face-vectors.mjs,
+ * those of a message field in src/field.mjs and field-vectors.mjs, those of
+ * what lies over a page in src/layer.mjs and layer-vectors.mjs).
  *
  *   node scripts/gen-vectors.mjs          write the files
  *   node scripts/gen-vectors.mjs --check  exit 1 when they are stale
@@ -293,6 +295,54 @@
  *   wrong: [{name, rule, why}], rules that are none; why is only words.
  *   held: [{name, was, next, shown, waiting}], mosaic.waits: the keys that
  *     were shown, those there are now, what is shown and how many wait.
+ * field.json, `field` (MessageField): an object, a list of cases for each
+ *   rule. A place in a text is a number of UTF-16 code units; a run is
+ *   [from, to, look], look by its name in enums.textLook. What nobody sees
+ *   is written \uXXXX; half a pair is in no text, as not every JSON reader
+ *   takes one.
+ *   places: [{name, text, at, place}], a place brought inside the text and
+ *     out of the middle of a pair.
+ *   changes: [{name, before, after, change}], change: {at, gone, come},
+ *     what makes after out of before: where it begins, how many go, what
+ *     comes; null: nothing.
+ *   moves: [{name, text, after, runs, moved}], field.moves: the runs of
+ *     text, and those the host has once the text is after.
+ *   looks: [{name, text, runs, drawn}], field.look: the runs as they came
+ *     on the wire (look by its index), and those that are drawn.
+ *   sizes: [{name, lines, maxLines?, padding?, scale?, height, scrolls}],
+ *     field.lines: lines, how many the text takes; padding, [above, below];
+ *     scale, the person's text size.
+ *   keys: [{name, key, shift?, alt?, mod?, repeat?, screen?, composing?,
+ *     field: {keys, hears, sends}, does}], field.keys. mod: Cmd or Ctrl;
+ *     repeat: it is held down; screen: of a keyboard drawn on the screen;
+ *     hears and sends: whether shortcut and submit are subscribed. does:
+ *     key (the script's), send (submit), line (a new line), none (taken,
+ *     and nothing) or system.
+ *   clips: [{name, text?, files?: [{name}], drop, takes, takesNone}],
+ *     field.files: what is pasted, or with drop let go over it, and what the
+ *     host does with it where the field takes files and where it doesn't:
+ *     files, text (it is put in) or none. A file's name is null where the
+ *     system has none.
+ *   fits: [{name, length, selected, comes, taken}], limits.maxFieldChars:
+ *     how long the text is, how much of it is selected, and what of comes
+ *     is put in its place.
+ *   stories: [{name, steps: [{<what happens>, says | lands, text, caret,
+ *     runs}]}], a field from new on (field.text, field.composing,
+ *     field.look). What happens: type, a text where the caret is; edit,
+ *     [the text after, its caret]; select, [from, to]; compose, what the
+ *     keyboard shows of a word that is composed; composed, what was chosen,
+ *     or true for what stands there; write and look, the props as they come
+ *     from the script. says: the text entry then, [count, text, caret], or
+ *     null; lands: whether the write or the look was taken. text, caret and
+ *     runs: the field after it.
+ * layer.json, `layer` (a Box's above and hover, Band.fill): an object, a list
+ *   of cases for each rule. In dp, x from the page's start.
+ *   above: [{name, page, box, wants, place}]. page: {width, top, bottom}, top
+ *     under its title and bottom over the keyboard; box: [x, y, w, h]; wants:
+ *     [w, h] of what is in the layer, w null for the Box's; place: [x, y, w, h].
+ *   hover: [{name, box, view, top}]. view: the top edge of the List or the
+ *     Scroll the Box is in; top: where its hover begins.
+ *   inks: [{name, fill, ink}]. ink: null, the fill is no colour.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -303,8 +353,10 @@ import * as surface from '../src/surface.mjs'
 export { placeRegion, readRegion } from '../src/surface.mjs'
 
 import { faceVectors, mosaicVectors } from './face-vectors.mjs'
+import { fieldVectors } from './field-vectors.mjs'
 import { filesVectors } from './files-vectors.mjs'
 import { formatJson } from './gen-conformance.mjs'
+import { layerVectors } from './layer-vectors.mjs'
 import { messageVectors } from './message-vectors.mjs'
 import { partsVectors } from './parts-vectors.mjs'
 import { screenVectors } from './screen-vectors.mjs'
@@ -1603,6 +1655,8 @@ export function generateVectors() {
     ['vectors/files.json', `${formatJson(filesVectors({ said, unique })).replace(UNSEEN, escaped)}\n`],
     ['vectors/face.json', `${formatJson(faceVectors({ unique }))}\n`],
     ['vectors/mosaic.json', `${formatJson(mosaicVectors({ unique }))}\n`],
+    ['vectors/field.json', `${formatJson(fieldVectors({ unique })).replace(UNSEEN, escaped)}\n`],
+    ['vectors/layer.json', `${formatJson(layerVectors({ unique }))}\n`],
   ]
 }
 

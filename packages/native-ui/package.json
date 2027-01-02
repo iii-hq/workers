@@ -35,6 +35,18 @@
       "types": "./src/parts.d.mts",
       "default": "./src/parts.mjs"
     },
+    "./files": {
+      "types": "./src/files.d.mts",
+      "default": "./src/files.mjs"
+    },
+    "./field": {
+      "types": "./src/field.d.mts",
+      "default": "./src/field.mjs"
+    },
+    "./layer": {
+      "types": "./src/layer.d.mts",
+      "default": "./src/layer.mjs"
+    },
     "./mosaic": {
       "types": "./src/mosaic.d.mts",
       "default": "./src/mosaic.mjs"

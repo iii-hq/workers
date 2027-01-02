@@ -30,6 +30,7 @@ const EVENT_ARGS = {
     Switch: 'checked: boolean',
     Checkbox: 'checked: boolean',
     TextField: 'text: string',
+    MessageField: 'text: string, caret: TextRange',
     Slider: 'value: number',
     TimePicker: 'value: string',
     Dial: 'minute: number',
@@ -69,7 +70,10 @@ const EVENT_ARGS = {
   },
   link: { '*': 'href: string' },
   // The SDK hands the source List over as its node (the object a `ref` gives), not the wire id.
-  drop: { '*': 'key: string | number, index: number, source: NodeRef | null' },
+  drop: {
+    MessageField: 'files: PickedFile[], refused: RefusedFile[]',
+    '*': 'key: string | number, index: number, source: NodeRef | null',
+  },
   commit: { Dial: 'minute: number', '*': 'value: number' },
   edit: { '*': 'path: ValuePath, value: JsonValue' },
   sort: { '*': 'column: string' },
@@ -77,7 +81,7 @@ const EVENT_ARGS = {
   open: { Markdown: 'href: string', Canvas: 'pin: string', Mosaic: 'key: string | number', '*': 'id: string' },
   play: { '*': 'board: string' },
   hold: { '*': 'phase: HoldPhase' },
-  shortcut: { '*': 'id: string' },
+  shortcut: { MessageField: 'key: FieldKey', '*': 'id: string' },
   region: {
     Canvas: 'x: number, y: number, w: number, h: number, zoom: number',
     '*': 'x: number, y: number, w: number, h: number',
@@ -89,7 +93,7 @@ const EVENT_ARGS = {
 }
 
 /** Enums that only an event or a prop typed by hand names. */
-const OTHER_ENUMS = ['blockState', 'dragWay', 'holdPhase']
+const OTHER_ENUMS = ['blockState', 'dragWay', 'fieldKey', 'holdPhase']
 
 /**
  * What each catalogue version added (catalog.json keeps no history): a type,
@@ -237,11 +241,36 @@ const ADDED = {
   10: ['Band', 'Crew', 'Head', 'Message', 'Places', 'Blocks.columns', 'Widget.text'],
   // 11 is iii.files: requests, and no type, prop or event.
   12: ['Band.ground', 'FileFace', 'FileView', 'Mosaic', 'Page.titleEnd'],
+  13: [
+    'MessageField',
+    'Text.fontWeight',
+    'Badge.solid',
+    'Avatar.solid',
+    'Chip.count',
+    'Markdown.size',
+    'Markdown.names',
+    'ListRow.compact',
+    'ListRow.titleWeight',
+    'Card.kind',
+    'Card.flush',
+    'ListDetail.listWidth',
+    'Page.onPress',
+    'Box.above',
+    'Box.hover',
+    'Box.onDismiss',
+    'Band.fill',
+  ],
 }
 
 /** Props an SDK component owns itself instead of passing straight through. */
 const HAND_TYPED = {
   TextField: { value: 'string | null' },
+  MessageField: {
+    value: 'string | MessageText | null',
+    look: 'Prop<readonly LookRun[]>',
+    keys: 'Prop<readonly FieldKey[]>',
+    takesFiles: 'Prop<boolean | PickOptions>',
+  },
   List: { keyField: null, kindField: null },
   CodeView: { highlight: 'Prop<LineMarks>', numbers: 'Prop<readonly (number | null)[]>' },
   Stat: { series: 'Prop<readonly (number | null)[]>' },
@@ -362,7 +391,9 @@ const HAND_IMPORTS = [
   'HostFile',
   'LaneMark',
   'LineMarks',
+  'LookRun',
   'MarkdownImages',
+  'MessageText',
   'MoreFiles',
   'MosaicRule',
   'PageResize',
@@ -376,6 +407,7 @@ const HAND_IMPORTS = [
   'SentencePart',
   'SpineItem',
   'StepItem',
+  'TextRange',
   'TilesLayout',
   'TimelineHighlight',
   'TimelineSpanTrack',
@@ -387,6 +419,9 @@ const HAND_IMPORTS = [
   'VideoMark',
 ]
 
+/** Those that iii.ts has: a file is the same whichever way it came. */
+const IMPORTS_OF_III = ['PickedFile', 'PickOptions', 'RefusedFile']
+
 /** Types whose component has props of its own over the generated ones (list.ts): they are generated as `<Type>BaseProps`. */
 const BASE_PROPS = new Set(['List', 'DataGrid', 'Mosaic'])
 
@@ -395,6 +430,8 @@ const TEXT_CHILDREN = new Set(['Text', 'Badge', 'Button', 'Chip', 'Markdown', 'C
 
 const pascal = (s) => s[0].toUpperCase() + s.slice(1)
 const handlerName = (event) => `on${pascal(event)}`
+/** What the SDK calls the handler of `event` on type `t`: a type can have a name of its own for one it shares (`handlers`). */
+const handlerOf = (t, event) => t.handlers?.[event] ?? handlerName(event)
 const q = (s) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
 
 function tsValueType(prop) {
@@ -576,7 +613,7 @@ function checkAdded(catalog, version, name) {
     (member === undefined ||
       type.props.some((p) => p.name === member) ||
       type.slots.some((s) => s.name === member) ||
-      type.events.some((e) => handlerName(e) === member))
+      type.events.some((e) => handlerOf(type, e) === member))
   if (!found) throw new Error(`catalog: ADDED names ${name}, which catalog.json does not have`)
 }
 
@@ -603,6 +640,7 @@ function genEvents(catalog) {
 function genProps(catalog) {
   const out = [HEADER]
   out.push("import type { JSX } from 'solid-js'")
+  out.push(...list('import type { ', IMPORTS_OF_III, " } from '../iii'"))
   const types = ['Binding', 'IconName', 'JsonValue', 'NodeRef', 'Padding', 'Prop', ...HAND_IMPORTS].sort()
   out.push(...list('import type { ', types, " } from '../types'"))
   const used = new Set(
@@ -647,7 +685,7 @@ function genProps(catalog) {
       const args = eventArgs(e, t.name)
       // Inside a List template the item comes first; an argument-less
       // handler takes it as an optional parameter.
-      out.push(`  ${handlerName(e)}?: ${args ? `(${args}) => void` : '(item?: any) => void'}`)
+      out.push(`  ${handlerOf(t, e)}?: ${args ? `(${args}) => void` : '(item?: any) => void'}`)
     }
     for (const s of t.slots) {
       if (s.template) continue

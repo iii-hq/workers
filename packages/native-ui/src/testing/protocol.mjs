@@ -108,7 +108,7 @@ export function createDecoder() {
           args: e[5],
         }
       case 4:
-        return { op: 'text', node: e[1], count: e[2], text: e[3] }
+        return { op: 'text', node: e[1], count: e[2], text: e[3], ...(e[4] !== undefined && { caret: e[4] }) }
       case 5:
         return { op: 'env', changes: e[1] }
       case 6:
@@ -146,6 +146,7 @@ export function checkValue(prop, value) {
   if (value === null) return null
   if (typeof value === 'object' && !Array.isArray(value) && typeof value[catalog.binding.key] === 'string') return null
   const isInt = (v) => Number.isInteger(v) && v >= -2147483648 && v <= 2147483647
+  const isStretch = (v) => Array.isArray(v) && v.length === 2 && v.every(isInt)
   switch (prop.type) {
     case 'bool':
       return typeof value === 'boolean' ? null : 'not a bool'
@@ -171,9 +172,23 @@ export function checkValue(prop, value) {
         ? null
         : `not an index of ${prop.enum}`
     case 'textWrite':
-      return Array.isArray(value) && value.length === 2 && typeof value[0] === 'string' && isInt(value[1])
+      return Array.isArray(value) &&
+        (value.length === 2 || (value.length === 3 && isStretch(value[2]))) &&
+        typeof value[0] === 'string' &&
+        isInt(value[1])
         ? null
-        : 'not [text, count]'
+        : 'not [text, count] or [text, count, [from, to]]'
+    case 'lookWrite':
+      return Array.isArray(value) &&
+        value.length === 2 &&
+        Array.isArray(value[0]) &&
+        value[0].length <= catalog.limits.maxFieldRuns &&
+        value[0].every(
+          (run) => Array.isArray(run) && run.length === 3 && isStretch(run.slice(0, 2)) && isInt(run[2]),
+        ) &&
+        isInt(value[1])
+        ? null
+        : 'not [[[from, to, look], …], count]'
     case 'value':
       return Array.isArray(value) && value.length === 1 ? null : 'not a boxed value ([v])'
     default:

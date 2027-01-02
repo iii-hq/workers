@@ -58,7 +58,7 @@ starts.
   `eval` and every function constructor, `importScripts` the bundle, then removes what a VM lacks (`fetch`,
   `XMLHttpRequest`, `WebSocket`, `URL`, `TextEncoder`, `atob`, `Intl`, …). A ping that goes unanswered for 4 s
   stops it (the watchdog), unless the tab is hidden.
-- **The host** (`WebHost`, `src/host/host.ts`) waits for `ready`, sends `init` (`HOST_CATALOG`, catalogue 8, its
+- **The host** (`WebHost`, `src/host/host.ts`) waits for `ready`, sends `init` (`HOST_CATALOG`, catalogue 13, its
   features, `host: "web 0.1.0"`, the env) and mounts the first page. A bundle that declares a newer catalogue fails
   to load with "Needs a newer iii app", as on an older iii app. Of catalogues 5 and 6 it draws HtmlView, Timeline,
   HeatGrid, Sentence, Countdown, Slider, a Meter's `tones` and `selected`, a Chart's `tones`, `zeros`, `ahead` and
@@ -66,14 +66,15 @@ starts.
   `file`, `aspect` and `anchor`, a Text's `size`, a Scroll's `snap` and `at`, a Button's `keys`, all of a ListRow and
   a held button (`onHold`), and nothing else: another of their types is a box with its name ("Dial: only in the iii
   app"), and what else they added to an older type (an Image's `region`, a Divider's `now`) is logged once and not
-  drawn. Look
+  drawn. So is what catalogue 9 added (a RemoteScreen's `foot`, an Image's `mark`). Of 10 and 12, which come in changes
+  of their own, there is nothing here yet. Look
   at the log before a picture of the preview goes anywhere. A Button's `keys` are drawn as on the desktop app: with a
   mouse and `windowClass: 'wide'`, or with `env: { platform: 'macos' }`, which also writes them as a Mac does (⇧C).
   It applies the ops to its tree (`HostTree`, the same rules as the SDK's test harness: violations are logged,
   never thrown; a List's and a DataGrid's rows come by `listSplice`), resolves `$item` bindings per List row,
   and sends events and item events only when the node's `events` mask has them. A TextField's text follows the
   handshake: the person's edits count up, a script write lands only at the host's count and not while an IME
-  composes. Switch, Checkbox, Segmented, Lanes, Sheet and ListDetail show the person's change at once (outside
+  composes. A MessageField's text, caret and looks are the SDK's own `Field` (`@iii-dev/native-ui/field`). Switch, Checkbox, Segmented, Lanes, Sheet and ListDetail show the person's change at once (outside
   templates).
 - **Requests:** `call`/`on`/`off` reach the caller's fakes (other namespaces get `forbidden`, unknown functions
   `function_not_found`, a call times out after `timeoutMs`); `nav.push`/`pop`/`replace`/`popToRoot` move a deck of
@@ -82,7 +83,8 @@ starts.
   `share` and `saveFile` use the browser's, with a file of the worker too, and answer what it did: `denied` when it
   refused, `cancelled` when the person closed the share sheet (nothing happened, so say nothing: the iii app answers as soon as
   its sheet is shown, whatever is done there), `unsupported` where it has none (no share sheet in most
-  browsers of a computer, no clipboard on a page that isn't https); storage lives in memory with the catalogue's quotas; a fatal
+  browsers of a computer, no clipboard on a page that isn't https); `filesPick` opens the browser's dialog, and
+  `filesSend` hands each file to the caller's fakes in pieces; storage lives in memory with the catalogue's quotas; a fatal
   `reportError` stops the app.
 - **A widget** is mounted in the cell it is given (`WIDGET_BOX`, or `w` and `h`) and hears of its body, what the app's
   frame leaves: 32 less across, 58 less down.
@@ -121,6 +123,14 @@ All of it is drawn: Ring, Road, Tiles, Spine, and what Blocks, Meter, Timeline, 
 Pin got. Where each thing stands is worked out with `@iii-dev/native-ui/parts`, the arithmetic of `vectors/parts.json`,
 so a page looks here as in the iii app. What is simpler here: the Tab key and a screen reader follow the
 layout of a Tiles only in a browser that has `reading-flow` (Chromium); in another they follow its `ids`.
+
+### Where a message is written (catalogue 13)
+
+All of it is drawn. A MessageField is a transparent `textarea` over the same text drawn with its look, so its letters
+have to stand where the browser puts the caret: no look changes the width of one here, and `strong` is a stroke around
+the letters, not another weight. `test/field-layout.test.ts` measures it in Chromium. What is simpler here than in the
+iii app: a browser doesn't say which keyboard a key is of, so where the finger is the only pointer every Return is a new
+line; and a photo goes as it is, a HEIC too.
 
 Three pieces are exported on their own, for a page that shows code or Markdown the way the host does (the docs
 site renders its pages with them on the server):

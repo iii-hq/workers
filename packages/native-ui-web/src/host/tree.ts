@@ -7,6 +7,7 @@
  * harness's `HostTree` (`@iii-dev/native-ui/testing`) that runs in a browser.
  */
 
+import { Field, LOOKS } from '@iii-dev/native-ui/field'
 import {
   BINDING_KEY,
   checkValue,
@@ -23,6 +24,9 @@ import {
 } from './catalog'
 
 const TEXT_FIELD = typesByName.get('TextField')!.tag
+/** Catalogue 13: its text, its caret and what is drawn over it are a {@link Field}, by the SDK's own rules. */
+const MESSAGE_FIELD = typesByName.get('MessageField')!.tag
+const LOOK = propByName(MESSAGE_FIELD, 'look')!.tag
 const LIST = typesByName.get('List')!.tag
 /** Catalogue 5: a DataGrid's rows come as a List's items do, by listSplice. */
 const DATA_GRID = typesByName.get('DataGrid')?.tag
@@ -55,6 +59,9 @@ export interface HostNode {
   count?: number
   /** A TextField in an IME composition: the script's writes are dropped meanwhile. */
   composing?: boolean
+  /** A MessageField's text, count, caret and runs, and how many writes of the script landed. */
+  field?: Field
+  writes?: number
   /** How many times the script asked for a Canvas's view or an HtmlView's page: each write is a request, the same value too. */
   asked?: number
   /** Bumped on every change of this node (its props, slots or items). */
@@ -76,8 +83,10 @@ export class HostTree {
   readonly nodes = new Map<number, HostNode>()
   /** Page instance → root node id. */
   readonly roots = new Map<number, number>()
-  /** Writes into a TextField the host dropped (the person typed after the script's count). */
+  /** Writes into a TextField or a MessageField the host dropped (the person typed after the script's count). */
   readonly droppedWrites: { node: number; text: string; count: number; hostCount: number; hostText: string }[] = []
+  /** Looks of a MessageField that were for another text. */
+  readonly droppedLooks: { node: number; count: number; hostCount: number; hostText: string }[] = []
   readonly violations: string[] = []
   private touched = new Set<number>()
   /** Nodes changed since the last `takeChanged()`. */
@@ -121,6 +130,7 @@ export class HostTree {
           n.text = ''
           n.count = 0
         }
+        if (type === MESSAGE_FIELD) n.field = new Field()
         if (holdsItems(type)) n.items = []
         this.nodes.set(id, n)
         this.touched.add(id)
@@ -145,8 +155,12 @@ export class HostTree {
           this.violation(`set: ${prop.name} of node ${id} is ${problem}: ${JSON.stringify(value)}`)
           return
         }
-        if (n.type === TEXT_FIELD && tag === 16) {
+        if ((n.type === TEXT_FIELD || n.field) && tag === 16) {
           this.writeText(n, value)
+          return
+        }
+        if (n.field && tag === LOOK) {
+          this.look(n, n.field, value as Parameters<Field['look']>[0])
           return
         }
         if (value === null) n.props.delete(tag)
@@ -311,6 +325,16 @@ export class HostTree {
   /** A script write into a TextField: applied only when its count is the host's (and not mid-composition). */
   private writeText(n: HostNode, value: Json): void {
     const [text, count] = value as [string, number]
+    if (n.field) {
+      const { field } = n
+      if (field.write(value as unknown as Parameters<Field['write']>[0])) {
+        n.writes = (n.writes ?? 0) + 1
+        this.bump(n)
+      } else {
+        this.droppedWrites.push({ node: n.id, text, count, hostCount: field.count, hostText: field.text })
+      }
+      return
+    }
     if (count === n.count && !n.composing) {
       if (n.text !== text) {
         n.text = text
@@ -319,6 +343,19 @@ export class HostTree {
     } else {
       this.droppedWrites.push({ node: n.id, text, count, hostCount: n.count ?? 0, hostText: n.text ?? '' })
     }
+  }
+
+  private look(n: HostNode, field: Field, look: Parameters<Field['look']>[0]): void {
+    if (field.look(look)) this.bump(n)
+    else if (look) {
+      this.droppedLooks.push({ node: n.id, count: look[1], hostCount: field.count, hostText: field.text })
+    }
+  }
+
+  /** Something happened to the field of a node: it is drawn again. */
+  touch(id: number): void {
+    const n = this.nodes.get(id)
+    if (n) this.bump(n)
   }
 
   /** The person edited a TextField: its count goes up; returns the new count. */
@@ -421,6 +458,7 @@ export class HostTree {
         n.text = typeof value === 'string' ? value : ''
         continue
       }
+      if (n.field && LOADED.has(name)) continue
       const prop = propByName(n.type, name)
       if (!prop) {
         this.violation(`load: ${view.type} has no prop ${name}`)
@@ -428,6 +466,7 @@ export class HostTree {
       }
       this.apply([2, n.id, prop.tag, wireValue(prop, value)])
     }
+    if (n.field) loadField(n.field, view.props ?? {})
     for (const [name, children] of Object.entries(view.slots ?? {})) {
       const slot = type.slots.find((s) => s.name === name)
       if (!slot) {
@@ -454,6 +493,11 @@ export class HostTree {
       props[prop?.name ?? tag] = readableValue(prop, value)
     }
     if (n.type === TEXT_FIELD) props.value = n.text
+    if (n.field) {
+      props.value = n.field.text
+      props.caret = [...n.field.caret]
+      props.look = n.field.runs.map(([from, to, look]) => ({ from, to, as: LOOKS[look] }))
+    }
     if (Object.keys(props).length) out.props = props
     const slots: Record<string, NodeView[]> = {}
     for (const [slot, list] of [...n.slots].sort((a, b) => a[0] - b[0])) {
@@ -463,6 +507,15 @@ export class HostTree {
     if (n.items) out.items = n.items
     return out
   }
+}
+
+/** What a MessageField's named form has of its text: its value, its caret (no prop) and its look. */
+const LOADED = new Set(['value', 'caret', 'look'])
+
+function loadField(field: Field, { value, caret, look }: Record<string, Json | undefined>): void {
+  field.write([typeof value === 'string' ? value : '', 0, caret as [number, number] | undefined])
+  const runs = (Array.isArray(look) ? look : []) as { from: number; to: number; as: string }[]
+  field.look([runs.map((r) => [r.from, r.to, LOOKS.indexOf(r.as)]), 0])
 }
 
 const EMPTY: number[] = []

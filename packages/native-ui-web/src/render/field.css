@@ -1,0 +1,151 @@
+/* ── MessageField (catalogue 13; catalog.json › field) ───────────────────── */
+
+/* The words alone: what one sees around them is the Card's. It scrolls past its lines, and no bar is drawn. */
+.nui-root .nui-msg {
+  min-width: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.nui-root .nui-msg::-webkit-scrollbar {
+  display: none;
+}
+.nui-root .nui-msg[data-disabled] {
+  opacity: 0.5;
+}
+
+/* What is drawn gives the height; the textarea lies over it, and both break their lines alike. */
+.nui-root .nui-msg-stage {
+  position: relative;
+  min-height: 100%;
+}
+.nui-root .nui-msg-text {
+  box-sizing: border-box;
+  margin: 0;
+  color: var(--nui-text);
+  font-family: var(--nui-font-sans);
+  font-feature-settings: "cv11", "ss01";
+  font-size: 16px;
+  font-weight: var(--font-weight-normal);
+  letter-spacing: 0;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  text-align: start;
+  white-space: pre-wrap;
+  word-break: normal;
+}
+.nui-root .nui-msg-drawn {
+  pointer-events: none;
+  unicode-bidi: plaintext;
+}
+.nui-root .nui-msg-area {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--nui-text);
+  overflow: hidden;
+  resize: none;
+  unicode-bidi: plaintext;
+}
+.nui-root .nui-msg-area:focus-visible {
+  outline: 0;
+}
+.nui-root .nui-msg-area::placeholder {
+  color: transparent;
+}
+.nui-root .nui-msg-area::selection {
+  background: color-mix(in srgb, var(--nui-blue) 35%, transparent);
+  color: transparent;
+}
+.nui-root .nui-msg-placeholder {
+  position: absolute;
+  inset: 0;
+  color: var(--nui-faint);
+  pointer-events: none;
+}
+.nui-root .nui-msg-placeholder > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The looks: none moves a letter, so the caret stands where the drawing has it. Of two colours the last here wins. */
+.nui-root .nui-msg-quote {
+  color: var(--nui-muted);
+}
+.nui-root .nui-msg-mark {
+  color: var(--nui-faint);
+}
+.nui-root .nui-msg-name,
+.nui-root .nui-md-name {
+  color: var(--nui-hue-teal-text);
+}
+.nui-root .nui-msg-strong {
+  -webkit-text-stroke: 0.6px currentColor;
+}
+.nui-root .nui-msg-em {
+  font-style: italic;
+}
+.nui-root .nui-msg-link {
+  text-decoration: underline 1px var(--nui-faint);
+  text-underline-offset: 3px;
+}
+.nui-root .nui-msg-strike {
+  text-decoration: line-through;
+}
+.nui-root .nui-msg-strike.nui-msg-link {
+  text-decoration: underline line-through;
+}
+.nui-root .nui-msg-drawn [data-fill] {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.nui-root .nui-msg-drawn [data-fill="code"] {
+  background: var(--nui-elevated);
+}
+.nui-root .nui-msg-drawn [data-fill="name"],
+.nui-root .nui-md-name {
+  background: color-mix(in srgb, var(--nui-hue-teal) 14%, transparent);
+}
+/* 2 px past the letters at each end of the run, and no room taken for them. */
+.nui-root .nui-msg-drawn [data-starts] {
+  margin-left: -2px;
+  padding-left: 2px;
+  border-radius: 5px 0 0 5px;
+}
+.nui-root .nui-msg-drawn [data-ends] {
+  margin-right: -2px;
+  padding-right: 2px;
+  border-radius: 0 5px 5px 0;
+}
+.nui-root .nui-msg-drawn [data-starts][data-ends],
+.nui-root .nui-md-name {
+  border-radius: 5px;
+}
+
+/* A name of a message that was sent is as it was while it was written. */
+.nui-root .nui-md-name {
+  margin-inline: -2px;
+  padding-inline: 2px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+/* Files it takes are over it: the edge of the innermost Card, or its own without one. */
+.nui-root .nui-msg[data-over]:not(.nui-card *) {
+  outline: 1px solid var(--nui-text);
+}
+.nui-root .nui-card:has(.nui-msg[data-over]):not(:has(.nui-card .nui-msg[data-over])) {
+  border-color: var(--nui-text);
+}

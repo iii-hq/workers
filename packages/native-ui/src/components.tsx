@@ -7,7 +7,9 @@
  */
 
 import { createRenderEffect, getOwner, type JSX, untrack } from 'solid-js'
+import { ENUMS } from './generated/catalog'
 import { EVENTS } from './generated/events'
+import * as LIMITS from './generated/limits'
 import type {
   AvatarProps,
   BadgeProps,
@@ -43,6 +45,7 @@ import type {
   ListDetailProps,
   ListRowProps,
   MarkdownProps,
+  MessageFieldProps,
   MessageProps,
   MeterProps,
   PageProps,
@@ -78,6 +81,7 @@ import type {
   WaveformProps,
   WidgetProps,
 } from './generated/props'
+import { type PickedFile, pickedFile } from './iii'
 import { insert } from './renderer'
 import { sameJson } from './runtime/diff'
 import {
@@ -95,7 +99,7 @@ import {
   slotsOf,
   warnOnce,
 } from './runtime/tree'
-import type { JsonValue, ValuePath } from './types'
+import type { JsonValue, LookRun, MessageText, TextRange, ValuePath } from './types'
 import { valueAt } from './value'
 
 type AnyProps = Record<string, unknown>
@@ -326,12 +330,17 @@ function defaultOf(node: ElementNode, tag: number): unknown {
 
 export const Column = /* @__PURE__ */ make<ColumnProps>('Column')
 export const Row = /* @__PURE__ */ make<RowProps>('Row')
+/**
+ * Its children on top of each other. Catalogue 13: `above` is what lies over
+ * the page on top of it, until `onDismiss`, and `hover` what shows at its end
+ * while a pointer is over it. Neither takes room.
+ */
 export const Box = /* @__PURE__ */ make<BoxProps>('Box')
 
 /**
  * A Column filled with the worker's own colour, its tile's (catalogue 10):
  * what is in it is drawn in the ink of that colour. A Band in a Band is a
- * shade deeper.
+ * shade deeper. Catalogue 13: `fill` is a colour of your own, #RRGGBB.
  */
 export const Band = /* @__PURE__ */ make<BandProps>('Band')
 
@@ -456,6 +465,92 @@ export function TextField(props: TextFieldProps): JSX.Element {
     })
   }
   return node as unknown as JSX.Element
+}
+
+const FIELD_OWN = new Set(['value', 'onChange', 'look', 'onSubmit', 'onKey', 'onFiles'])
+const LOOK = 19
+
+/**
+ * Where a message is written (catalogue 13): a text that grows with its
+ * words and has no box of its own; a `Card kind="raised"` around it is what
+ * one sees. The text is the host's, as a TextField's, and `onChange(text,
+ * caret)` says each edit and each move of the caret.
+ *
+ * `value` is a write: a string puts the caret at the end, `{ text, caret }`
+ * where it goes on, and `replaceRange` makes one that finishes a word in the
+ * middle of a sentence. Keep it in a signal that `onChange` sets. A text the
+ * field has already is not written, wherever its `caret` is.
+ *
+ * `look` says how parts of the text look, worked out by the script for the
+ * text it got; the app moves them along with what is typed until the next
+ * one. While a list of names is open, `keys` are its keys and `onKey` gets
+ * them. Enter on a keyboard with keys is `onSubmit`; on a phone's it is a new
+ * line, so a page has a button to send too. With `takesFiles`, files that are
+ * pasted or dropped are `onFiles`, each like one of `iii.files.pick`.
+ *
+ * An iii app of an older catalogue draws its neutral placeholder: ask
+ * `drawsCatalog(13)` and use a TextField there.
+ */
+export function MessageField(props: MessageFieldProps): JSX.Element {
+  const p = props as AnyProps
+  const node = createNode('MessageField')
+  applyProps(node, p, FIELD_OWN)
+  let count = 0
+  let hostText = ''
+  const runsSent = () => (node.props.get(LOOK) as [unknown[], number] | undefined)?.[0] ?? []
+  /** Calls the handler `name` as it is now. */
+  const tell = (name: string, ...args: unknown[]) => (p[name] as ((...args: unknown[]) => void) | undefined)?.(...args)
+  const takes = (key: string) => typeof p.onKey === 'function' && !!(p.keys as string[] | undefined)?.includes(key)
+  const hear = (name: string, event: number, handler: (...args: any[]) => void) =>
+    createRenderEffect(() => setHandler(node, event, typeof p[name] === 'function' ? handler : undefined))
+  // Subscribing to change turns the text entries on.
+  setHandler(node, EVENTS.change, () => {})
+  node.onText = (c, text, caret = [text.length, text.length]) => {
+    count = c
+    hostText = text
+    recordProp(node, VALUE, [text, c])
+    tell('onChange', text, caret)
+  }
+  // A list can open or close in the same moment as a key: what the script has now decides, and the host may not know it yet.
+  hear('onSubmit', EVENTS.submit, (text) => (takes('enter') ? tell('onKey', 'enter') : tell('onSubmit', text)))
+  hear('onKey', EVENTS.shortcut, (key) => {
+    if (takes(key)) tell('onKey', key)
+    else if (key === 'enter') tell('onSubmit', hostText)
+  })
+  hear('onFiles', EVENTS.drop, (files: PickedFile[], refused) => tell('onFiles', files.map(pickedFile), refused))
+  node.onRevive = () => {
+    // A new host node starts empty with no edits: it gets the text the last one had.
+    count = 0
+    recordProp(node, VALUE, [hostText, 0])
+    if (node.props.has(LOOK)) recordProp(node, LOOK, [runsSent(), 0])
+  }
+  // One effect for both: the host has to get a text before the look that is for it.
+  createRenderEffect<unknown>((before) => {
+    const value = p.value as string | MessageText | null | undefined
+    const look = (p.look ?? []) as readonly LookRun[]
+    if (value !== before && value !== undefined) {
+      const { text, caret } = typeof value === 'string' || !value ? { text: value ?? '' } : (value as MessageText)
+      const written = text.replace(/\r\n?/g, '\n')
+      if (written !== hostText) {
+        hostText = written
+        setProp(node, VALUE, caret ? [written, count, caret] : [written, count])
+      }
+    }
+    const runs = look.slice(0, LIMITS.maxFieldRuns).map((r) => [r.from, r.to, ENUMS.textLook.indexOf(r.as)])
+    // From nothing to nothing: a plain text sends no look with each letter.
+    if (runs.length || runsSent().length) setProp(node, LOOK, [runs, count])
+    return value
+  })
+  return node as unknown as JSX.Element
+}
+
+/**
+ * `text` with `by` in the place of `range`, and the caret after it: what a
+ * MessageField is given to finish `@bi` as `@Bia ` in the middle of a sentence.
+ */
+export function replaceRange(text: string, range: TextRange, by: string): Required<MessageText> {
+  const at = range[0] + by.length
+  return { text: text.slice(0, range[0]) + by + text.slice(range[1]), caret: [at, at] }
 }
 
 export function Switch(props: SwitchProps): JSX.Element {

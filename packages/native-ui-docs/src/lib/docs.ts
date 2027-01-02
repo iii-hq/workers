@@ -223,7 +223,7 @@ export function inlineExamples(md: string): string {
 function propRow(type: TypeSpec, p: PropSpec): string[] {
   const since = sinceOf(`${type.name}.${p.name}`)
   const doc = [p.doc ?? '', since > 1 ? `(catalogue ${since})` : ''].filter(Boolean).join(' ')
-  return [code(p.name), code(tsType(p)), tsDefault(p) === '—' ? '—' : code(tsDefault(p)), doc]
+  return [code(p.name), code(tsType(p, type.name)), tsDefault(p) === '—' ? '—' : code(tsDefault(p)), doc]
 }
 
 /** The Markdown of a component page, without its title (the HTML draws a header of its own). */
@@ -262,9 +262,9 @@ export function componentBody(type: TypeSpec): string {
         ['Handler', 'Arguments', 'When'],
         type.events.map((e) => {
           const args = eventArgs(type.name, e)
-          const s = sinceOf(`${type.name}.${handlerName(e)}`)
+          const s = sinceOf(`${type.name}.${handlerName(e, type)}`)
           return [
-            code(handlerName(e)),
+            code(handlerName(e, type)),
             args.length ? args.map(code).join(', ') : '—',
             `${eventSpec(e)?.doc ?? ''}${s > 1 ? ` (catalogue ${s})` : ''}`,
           ]

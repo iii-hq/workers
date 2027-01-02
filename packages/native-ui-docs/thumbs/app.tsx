@@ -43,6 +43,7 @@ import {
   ListDetail,
   ListRow,
   Markdown,
+  MessageField,
   Meter,
   Page,
   type Part,
@@ -406,6 +407,30 @@ const TextFieldThumb = () => (
   <Thumb name="TextField" gap={10}>
     <TextField label="Name" value="Ada Lovelace" />
     <TextField placeholder="Search the catalogue" leadingIcon="search" />
+  </Thumb>
+)
+
+const WRITTEN = '**0.9.3** goes out on the 14th, @Bia'
+
+const MessageFieldThumb = () => (
+  <Thumb name="MessageField">
+    <Card kind="raised">
+      <MessageField
+        padding={[14, 18, 8, 18]}
+        value={WRITTEN}
+        look={[
+          { from: 0, to: 2, as: 'mark' },
+          { from: 2, to: 7, as: 'strong' },
+          { from: 7, to: 9, as: 'mark' },
+          { from: WRITTEN.length - 4, to: WRITTEN.length, as: 'name' },
+        ]}
+      />
+      <Row gap={4} padding={[2, 10, 10, 10]}>
+        <IconButton icon="plus" label="Add" />
+        <Spacer weight={1} />
+        <IconButton icon="arrow-up" label="Send" active />
+      </Row>
+    </Card>
   </Thumb>
 )
 
@@ -1046,6 +1071,7 @@ const INLINE = {
   Button: ButtonThumb,
   IconButton: IconButtonThumb,
   TextField: TextFieldThumb,
+  MessageField: MessageFieldThumb,
   Switch: SwitchThumb,
   Segmented: SegmentedThumb,
   Chip: ChipThumb,
@@ -1088,7 +1114,7 @@ const INLINE = {
 const PAGES = { Page: PageThumb, ListDetail: ListDetailThumb, Sheet: SheetThumb }
 
 defineApp({
-  catalog: 8,
+  catalog: 13,
   // Declared so the thumbnails may draw a Widget.
   widgets: {
     machine: defineWidget({ title: 'Machine', icon: 'cpu', sizes: ['S', 'M', 'L'], view: WidgetScene }),

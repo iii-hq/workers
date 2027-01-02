@@ -28,6 +28,7 @@ functions (`<ns>::…`).
 | Catalogue 6 (`Video`, `HtmlView`, pictures by file and region, held buttons, the Chat, the microphone, …), a page per piece, with the functions that serve it | `packages/native-ui/examples/catalog6`; the rules they share: `catalog.json` › `media` |
 | Catalogue 7 (`Canvas`, `Compare`, `Blocks`, `Pin`, an `HtmlView` at a width of its own, files to the clipboard and to other apps), a page per piece, with the functions that serve it | `packages/native-ui/examples/catalog7`; the rules they share: `catalog.json` › `surface` |
 | Catalogue 8 (`Ring`, `Road`, `Tiles`, `Spine`, a `Timeline` with `spans`, a `Chart` with its way ahead, …), five pages of a kanban, then a page per piece | `packages/native-ui/examples/catalog8`; the rules they share: `catalog.json` › `parts` |
+| Catalogue 13 (`MessageField`, and what a conversation around it needs of older pieces), two examples | `packages/native-ui-docs/examples/message-field.tsx` and `message-field-chat.tsx`; the rules of the field: `catalog.json` › `field` |
 | Home widgets (catalogue 4): the design, sizes, parameters, the protocol | `tech-specs/2026-11-worker-widgets/README.md`; the SDK in `packages/native-ui/README.md` (Home widgets) |
 | Three widgets with every parameter kind | `packages/native-ui/examples/widgets` |
 
@@ -301,9 +302,10 @@ pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
   a `Sentence` that counts; catalogue 9: a `RemoteScreen` with `foot`, `mark`
   and `onDrag`, `Image.mark`; catalogue 10: `Band`; catalogue 11:
   `iii.files`; catalogue 12: `FileFace`, `FileView`, `Mosaic`, `Band.ground`,
-  `Page.titleEnd`); an iii app with an older catalogue then shows
+  `Page.titleEnd`; catalogue 13: `MessageField`, `Card.kind`, `Box.above`,
+  `Band.fill`); an iii app with an older catalogue then shows
   "Needs a newer iii app" in the hub (from the descriptor) and on opening
-  (from `ready`). An app that asks `iii.env.catalog` and has another way where
+  (from `ready`). An app that asks `drawsCatalog(n)` and has another way where
   a piece is missing keeps the lower number (the SDK's README, "The catalogue
   an app needs").
 
@@ -525,7 +527,8 @@ the person's own files. All are plain functions of its namespace; register them
   - `$last` is true in the last one, which may be empty. When a device goes
     away it never comes: drop a session that has been quiet for a while.
   - Answer when the chunk is stored or queued, not when it is transcribed.
-- **The person's files** (`iii.files`, catalogue 11) arrive at the function in
+- **The person's files** (`iii.files`, catalogue 11, and what is pasted into a
+  `MessageField` or dropped on it, catalogue 13) arrive at the function in
   `to`, a piece of at most 768 KiB in each call, in order and one at a time for
   a file, with `args` filled in: `$data` its base64, `$offset` where it begins,
   `$more` whether others follow, `$name`, `$mime` and `$size` the file's.

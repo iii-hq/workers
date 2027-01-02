@@ -285,18 +285,20 @@ async function ownCode(options) {
 
 /**
  * Whether the app may ask for the person's files. Nobody calls `iii.files.pick` without writing `files` and `pick`
- * somewhere, so a bundle without both can do without that part; one that has them for something else keeps it, unless
- * it says so (`dropFiles`).
+ * somewhere, nor takes them in a MessageField without `takesFiles`, so a bundle without those can do without that part;
+ * one that has them for something else keeps it, unless it says so (`dropFiles`).
  */
-const mayPickFiles = (code) => code === null || (/\bfiles\b/.test(code) && /\bpick\b/.test(code))
+const mayPickFiles = (code) =>
+  code === null || (/\bfiles\b/.test(code) && /\bpick\b/.test(code)) || /\btakesFiles\b/.test(code)
 
 /** `.name`, `?.name`, `['name']`, as far as the name. */
 const INTO = String.raw`(?:\s*\??\.\s*|\s*(?:\?\.\s*)?\[\s*["'\x60])`
-/** What is written to ask for them, and for nothing else: `iii.files`, `{ files } = iii`, `files.pick`. */
+/** What is written to ask for them, and for nothing else: `iii.files`, `{ files } = iii`, `files.pick`, or `takesFiles`. */
 const PICKS_FILES = new RegExp(
   [
     String.raw`\biii${INTO}files\b`,
     String.raw`\bfiles\b[^;={}]*\}\s*=\s*iii\b`,
+    String.raw`\btakesFiles\b`,
     String.raw`\bfiles(?:["'\x60]\s*\])?${INTO}pick\b`,
   ].join('|'),
 )
@@ -305,7 +307,7 @@ const PICKS_FILES = new RegExp(
 function withoutFiles(source) {
   const parts = /^ *\/\/ <files>[\s\S]*?\/\/ <\/files>\r?\n/gm
   if (source.match(parts)?.length !== 2) throw new Error('iii.ts has not the two <files> parts')
-  return source.replace(parts, '')
+  return `${source.replace(parts, '')}\nexport const pickedFile = (told) => told\n`
 }
 
 /**

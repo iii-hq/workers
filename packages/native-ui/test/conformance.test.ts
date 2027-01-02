@@ -238,6 +238,8 @@ describe('conformance files', () => {
         'catalog8-time',
         'catalog9-screen',
         'catalog11-files',
+        'catalog13-field',
+        'catalog13-pieces',
         'catalog8-tiles',
         'chart-style',
         'counter',

@@ -1,0 +1,191 @@
+{
+  "name": "catalog13-field",
+  "description": "Catalogue 13, where a message is written. A MessageField (60) says each change as the text entry with the caret, [4, node, count, text, [from, to]], and a move of the caret alone with the count it had. The script answers with the look for that text, [runs, count] (19), and with the keys that are its own while a list of names is open (20): arrowdown and enter come as shortcut (24), and the name goes in as a write with its caret, [text, count, [from, to]] (16), before the look that is for it. The person types while the script is busy: the look for the count before is dropped (host.droppedLooks), and the runs the host has move along. To replay the text entries: one with the count the host has moves the caret, one with a higher count is an edit to its text. Shift and Enter is a new line, Enter submits (4) with the text, and the script empties the field. Two files are pasted: drop (15) with [files, refused], as filesPick answers. In tree, value, caret and look of the field are what the host has at the end. The page has press on its title, a Card of kind raised (19), rows that are compact (33) with a title of another weight (34), Markdown with size (20) and names (21), and Text with fontWeight (25).",
+  "catalog": 13,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog13-field.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":13,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[4,4,1,\"ask @b about **it**\",[19,19]]]",
+    "[[4,4,1,\"ask @b about **it**\",[6,6]]]",
+    "[[2,4,24,[\"arrowdown\"]]]",
+    "[[2,4,24,[\"enter\"]]]",
+    "[[4,4,2,\"ask @Bianca, and about **it**\",[16,16]]]",
+    "[[4,4,3,\"ask @Bianca, and\\n about **it**\",[17,17]]]",
+    "[[4,4,4,\"ask @Bianca, and\\n@ about **it**\",[18,18]]]",
+    "[[4,4,5,\"ask @Bianca, and\\n@ca about **it**\",[20,20]]]",
+    "[[2,4,24,[\"tab\"]]]",
+    "[[4,4,6,\"ask @Bianca, and\\n@Caio 😀 about **it**\",[25,25]]]",
+    "[[4,4,7,\"so ask @Bianca, and\\n@Caio about **it** and `x`\",[46,46]]]",
+    "[[2,4,15,[[{\"id\":1,\"name\":\"plan.pdf\",\"mime\":\"application/pdf\",\"size\":2000}],[{\"name\":\"film.mp4\",\"why\":\"too_big\"}]]]]",
+    "[[2,4,4,[\"so ask @Bianca, and\\n@Caio about **it** and `x`\"]]]",
+    "[[4,4,8,\"@Bia **a**\",[10,10]]]",
+    "[[4,4,8,\"@Bia **a**\",[0,0]]]",
+    "[[4,4,9,\"to @Bia **a**\",[3,3]]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":13,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[1,1,40],[2,1,16,\"General\"],[2,1,2,2],[1,2,1],[1,3,32],[2,3,19,2],[1,4,60],[2,4,17,\"Message to General\"],[2,4,21,{\"max\":10,\"preview\":true}],[2,4,2,16810008],[2,4,3,\"field\"],[2,4,4,\"Message to General\"],[2,4,8,[14,18,8,18]],[3,3,0,0,4],[1,5,2],[1,6,21],[2,6,16,\"arrow-up\"],[2,6,17,\"Send\"],[2,6,2,2],[2,6,3,\"send\"],[3,5,0,0,6],[3,3,0,1,5],[3,2,0,0,3],[3,1,0,0,2],[7,1,1]]",
+    "[[2,4,19,[[[13,15,0],[15,17,1],[17,19,0]],1]]]",
+    "[[1,7,31],[2,7,16,\"Bia\"],[2,7,19,true],[2,7,33,true],[2,7,34,1],[2,7,2,2],[3,2,0,0,7],[1,8,31],[2,8,16,\"Bianca\"],[2,8,33,true],[2,8,34,1],[2,8,2,2],[3,2,0,1,8],[2,4,20,[\"arrowup\",\"arrowdown\",\"enter\",\"tab\",\"escape\"]]]",
+    "[[2,7,19,false],[2,8,19,true]]",
+    "[[5,2,0,0],[2,4,16,[\"ask @Bianca about **it**\",1,[11,11]]],[2,4,19,[[[4,11,6],[18,20,0],[20,22,1],[22,24,0]],1]],[6,7]]",
+    "[[2,4,19,[[[4,11,6],[23,25,0],[25,27,1],[27,29,0]],2]],[5,2,0,0],[2,4,20,null],[6,8]]",
+    "[[2,4,19,[[[4,11,6],[24,26,0],[26,28,1],[28,30,0]],3]]]",
+    "[[2,4,19,[[[4,11,6],[25,27,0],[27,29,1],[29,31,0]],4]],[1,9,31],[2,9,16,\"Bia\"],[2,9,19,true],[2,9,33,true],[2,9,34,1],[2,9,2,2],[3,2,0,0,9],[1,10,31],[2,10,16,\"Bianca\"],[2,10,33,true],[2,10,34,1],[2,10,2,2],[3,2,0,1,10],[1,11,31],[2,11,16,\"Caio\"],[2,11,33,true],[2,11,34,1],[2,11,2,2],[3,2,0,2,11],[2,4,20,[\"arrowup\",\"arrowdown\",\"enter\",\"tab\",\"escape\"]]]",
+    "[[5,2,0,0],[5,2,0,0],[2,4,19,[[[4,11,6],[27,29,0],[29,31,1],[31,33,0]],5]],[2,11,19,true],[6,9],[6,10]]",
+    "[[2,4,16,[\"ask @Bianca, and\\n@Caio about **it**\",5,[22,22]]],[2,4,19,[[[4,11,6],[17,22,6],[29,31,0],[31,33,1],[33,35,0]],5]]]",
+    "[[5,2,0,0],[2,4,19,[[[4,11,6],[17,22,6],[32,34,0],[34,36,1],[36,38,0]],6]],[2,4,20,null],[6,11]]",
+    "[[2,4,19,[[[7,14,6],[20,25,6],[32,34,0],[34,36,1],[36,38,0],[43,44,0],[44,45,4],[45,46,0]],7]]]",
+    "[[1,12,10],[2,12,16,\"plan.pdf\"],[2,12,25,1],[3,5,0,0,12],[1,13,10],[2,13,16,\"too_big\"],[2,13,25,1],[3,5,0,1,13]]",
+    "[[1,14,19],[2,14,16,\"so ask @Bianca, and\\n@Caio about **it** and `x` + plan.pdf + too_big\"],[2,14,20,15],[2,14,21,\"person:\"],[3,2,0,0,14],[5,5,0,0],[5,5,0,0],[2,4,16,[\"\",7,[0,0]]],[2,4,19,[[],7]],[6,12],[6,13]]",
+    "[[2,4,19,[[[0,4,6],[5,7,0],[7,8,1],[8,10,0]],8]]]",
+    "[[2,4,19,[[[3,7,6],[8,10,0],[10,11,1],[11,13,0]],9]]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "events": ["press"],
+        "title": "General"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Column",
+            "id": 2,
+            "slots": {
+              "children": [
+                {
+                  "type": "Markdown",
+                  "id": 14,
+                  "props": {
+                    "text": "so ask @Bianca, and\n@Caio about **it** and `x` + plan.pdf + too_big",
+                    "size": 15,
+                    "names": "person:"
+                  }
+                },
+                {
+                  "type": "Card",
+                  "id": 3,
+                  "props": {
+                    "kind": "raised"
+                  },
+                  "slots": {
+                    "children": [
+                      {
+                        "type": "MessageField",
+                        "id": 4,
+                        "props": {
+                          "events": ["change", "submit", "drop", "shortcut"],
+                          "testTag": "field",
+                          "a11yLabel": "Message to General",
+                          "padding": [14, 18, 8, 18],
+                          "placeholder": "Message to General",
+                          "takesFiles": {
+                            "max": 10,
+                            "preview": true
+                          },
+                          "value": "to @Bia **a**",
+                          "caret": [3, 3],
+                          "look": [
+                            {
+                              "from": 3,
+                              "to": 7,
+                              "as": "name"
+                            },
+                            {
+                              "from": 8,
+                              "to": 10,
+                              "as": "mark"
+                            },
+                            {
+                              "from": 10,
+                              "to": 11,
+                              "as": "strong"
+                            },
+                            {
+                              "from": 11,
+                              "to": 13,
+                              "as": "mark"
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "Row",
+                        "id": 5,
+                        "slots": {
+                          "children": [
+                            {
+                              "type": "IconButton",
+                              "id": 6,
+                              "props": {
+                                "events": ["press"],
+                                "testTag": "send",
+                                "icon": "arrow-up",
+                                "label": "Send"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "host": {
+    "droppedLooks": [
+      {
+        "node": 4,
+        "count": 6,
+        "hostCount": 7,
+        "hostText": "so ask @Bianca, and\n@Caio about **it** and `x`"
+      }
+    ]
+  }
+}

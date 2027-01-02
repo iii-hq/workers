@@ -1,4 +1,14 @@
 {
+ "Smile": {
+  "file": "smile",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language — the disc of circle-check with two eyes and a mouth cut out"
+ },
+ "FolderSearch": {
+  "file": "folder-search",
+  "source": "custom",
+  "note": "drawn: filled, Iconly Bold language — the folder of folder-x with the glass of file-search"
+ },
  "SquareHelp": {
   "file": "square-help",
   "source": "iconly",

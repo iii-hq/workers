@@ -12,6 +12,7 @@ import {
   common,
   dotColor,
   hueColor,
+  hueSolid,
   hueText,
   Icon,
   mix,
@@ -32,11 +33,14 @@ const SIZES: Record<string, number> = {
 
 /** Text.size (catalogue 6): the role's face and weight, larger; from 32 up the lines and the letters are closer. */
 function sizeCss(size: number, role: string): CSSProperties {
-  const px = Math.min(120, Math.max(16, size))
+  const px = Math.min(120, Math.max(10, size))
   if (px >= 32) return { fontSize: px, lineHeight: 1.1, letterSpacing: '-0.02em' }
   const lines = LINES as Record<string, number>
   return { fontSize: px, lineHeight: (lines[role] ?? lines.body) / (SIZES[role] ?? SIZES.body) }
 }
+
+/** enums.textWeight. */
+export const WEIGHTS: Record<string, number> = { regular: 400, medium: 500, semibold: 600 }
 
 /** Text roles whose class is `nui-t-<role>`. */
 const ROLES = new Set(catalog.enums.textRole)
@@ -80,6 +84,8 @@ function Text({ p, parent }: NodeProps): ReactNode {
   }
   const size = p.num('size')
   if (size !== null) Object.assign(style, sizeCss(size, role))
+  const weight = p.en('fontWeight')
+  if (weight) style.fontWeight = WEIGHTS[weight]
   let cls = `nui-text ${roleClass(role)}`
   if (maxLines === 1) cls += overflow === 'clip' ? ' nui-one-line nui-clip' : ' nui-one-line'
   else if (maxLines > 1) {
@@ -140,6 +146,18 @@ function Badge({ p, parent }: NodeProps): ReactNode {
   const hue = p.en('hue')
   const color = hueText(hue) ?? badgeColor(p.en('variant'))
   const attrs = common(p, parent, 'nui-natural nui-badge')
+  const solid = p.bool('solid') ? hueSolid(hue) : null
+  if (solid) {
+    const icon = p.str('icon')
+    return (
+      <span {...attrs}>
+        <span className="nui-badge-solid" style={{ background: solid }}>
+          {icon ? <Icon name={icon} size={12} color="var(--nui-on-solid)" /> : null}
+          <span className="nui-one-line">{p.text('text')}</span>
+        </span>
+      </span>
+    )
+  }
   return (
     <span {...attrs} style={attrs.style}>
       <Pill

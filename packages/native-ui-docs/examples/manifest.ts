@@ -285,6 +285,23 @@ export const EXAMPLES: ExampleMeta[] = [
     height: 600,
   },
   {
+    id: 'message-field',
+    title: 'MessageField',
+    component: 'MessageField',
+    description:
+      'Marks and names that look as they will, a list of names at an @, a sign around what is selected, files.',
+    height: 460,
+  },
+  {
+    id: 'message-field-chat',
+    title: 'In a conversation',
+    component: 'MessageField',
+    description:
+      'What came with it for the other pieces: compact rows, full badges and faces, names in a Markdown, a quiet card, reactions with a number.',
+    height: 640,
+    wide: true,
+  },
+  {
     id: 'switch',
     title: 'Switch',
     component: 'Switch',

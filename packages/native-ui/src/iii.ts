@@ -72,9 +72,18 @@ export interface Env {
    * older one asks before it uses a newer piece (`iii.env.catalog >= 9`), to
    * have another way where the app can't draw it. It never changes while the
    * script runs. Every iii app has always sent it, with `init`: while the
-   * bundle loads it is still 1, so read it in a component or a handler.
+   * bundle loads it is still 1, so read it in a component or a handler. For a
+   * piece that one of the apps drew before all that came earlier, ask
+   * `drawsCatalog(13)`.
    */
   catalog: number
+  /**
+   * Catalogues after `catalog` that the iii app draws already, while one
+   * between them is missing: `drawsCatalog` looks here too. Empty where
+   * nothing is out of order, and on an older iii app. As `catalog`, it never
+   * changes and is there once `init` came.
+   */
+  draws: readonly number[]
 }
 
 export interface CallOptions {
@@ -99,6 +108,8 @@ export interface MenuAction {
   hint?: string
   /** A check mark (On/Off); on the Mac, the NSMenuItem state. */
   checked?: boolean
+  /** Catalogue 13: a line before it, between two groups, where the menu has lines. */
+  divider?: boolean
 }
 
 export type KeyboardType = 'text' | 'url' | 'search' | 'email' | 'number' | 'password'
@@ -120,7 +131,7 @@ export interface Ui {
   toast(text: string, options: ToastOptions): Promise<boolean>
   /**
    * A list of actions: an action sheet on the phone, a context menu (NSMenu)
-   * on the Mac. Resolves with the index, or -1: dismissed, or gone with the
+   * on the Mac, at the anchor, or where the pointer is without one. Resolves with the index, or -1: dismissed, or gone with the
    * page it was over (from the iii app that draws catalogue 6 on). It listens
    * as `confirm` does. From a widget this, `confirm` and `prompt` reject with
    * `forbidden`, as `iii.openUrl`, `share` and `saveFile`: open a page that
@@ -523,6 +534,7 @@ const ENV_DEFAULTS: Env = {
   hinge: null,
   sendsFiles: false,
   catalog: 1,
+  draws: [],
 }
 type EnvKey = keyof Env
 const envSetters = {} as Record<EnvKey, Setter<unknown>>
@@ -598,10 +610,19 @@ function fileOf(asked: string, file: HostFile): JsonObject {
   return args({ fn: file.fn, payload: file.payload, key: file.key })
 }
 
-/** Why the iii app that runs this one can't do `what`, whatever this app declares: it draws a catalogue before `version`. */
+/**
+ * Whether the iii app that runs this one draws catalogue `version`: it is `iii.env.catalog` or an older one, or one of
+ * those it drew before their turn (`iii.env.draws`). What an app that declares an older catalogue asks before it uses
+ * a newer piece, to have another way where the iii app can't draw it.
+ */
+export function drawsCatalog(version: number): boolean {
+  return env.catalog >= version || env.draws.includes(version)
+}
+
+/** Why the iii app that runs this one can't do `what`, whatever this app declares: it doesn't draw catalogue `version`. */
 function older(version: number, what: string): IiiError | null {
   const draws = hostInfo?.catalog
-  if (Number(draws) >= version) return null
+  if (Number(draws) >= version || env.draws.includes(version)) return null
   return new IiiError('unsupported', `${what} is catalogue ${version}, this iii app draws ${draws}`)
 }
 
@@ -659,7 +680,14 @@ const ui: Ui = {
   }) as Ui['toast'],
   actionMenu(anchor, menu) {
     const actions = (menu?.actions ?? []).map((a) =>
-      args({ label: String(a.label), icon: a.icon, destructive: a.destructive, hint: a.hint, checked: a.checked }),
+      args({
+        label: String(a.label),
+        icon: a.icon,
+        destructive: a.destructive,
+        hint: a.hint,
+        checked: a.checked,
+        divider: a.divider,
+      }),
     )
     return request(
       METHOD.actionMenu,
@@ -796,13 +824,13 @@ const mic: Mic = {
   },
 }
 
-// <files> Left out of the bundle of an app that never asks for files (build.mjs).
+// <files> Left out of the bundle of an app that never asks for files, nor takes them in a MessageField (build.mjs).
 
 /** The engine was away for a moment: sending goes on after it. */
 const AWAY = /^(connection_lost|timeout|not_connected)$/
 
 /** A file as the host told of it, with what the script does with it. No name in what it says: that goes in the log. */
-function pickedFile(told: PickedFile): PickedFile {
+export function pickedFile(told: PickedFile): PickedFile {
   const { id, size } = told
   /** Where the next piece begins, as the host said last. */
   let sent = 0

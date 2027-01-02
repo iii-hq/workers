@@ -7,6 +7,7 @@ import { COLLECTIONS_COMPONENTS } from './collections'
 import { CONTENT_COMPONENTS } from './content'
 import { COUNT_COMPONENTS } from './count'
 import { DATA_COMPONENTS } from './data'
+import { FIELD_COMPONENTS } from './field'
 import { HEAT_COMPONENTS } from './heat'
 import { INPUTS_COMPONENTS } from './inputs'
 import { LAYOUT_COMPONENTS } from './layout'
@@ -24,6 +25,7 @@ export const ALL_COMPONENTS: Record<string, NodeComponent> = {
   ...LAYOUT_COMPONENTS,
   ...CONTENT_COMPONENTS,
   ...INPUTS_COMPONENTS,
+  ...FIELD_COMPONENTS,
   ...COLLECTIONS_COMPONENTS,
   ...RICH_COMPONENTS,
   ...DATA_COMPONENTS,

@@ -63,11 +63,12 @@ describe('WebHost', () => {
   })
 
   it('fails to load an app of a newer catalogue, as an older iii app does', async () => {
-    const bundle = await bundleOf(COUNTER.replace('defineApp({', 'defineApp({ catalog: 8,'))
+    const bundle = await bundleOf(COUNTER.replace('defineApp({', `defineApp({ catalog: ${HOST_CATALOG},`))
     const vm: VmFactory = (source, onMessage, options) =>
       createInlineVm(
         source,
-        (m) => onMessage(m.t === 'send' ? { ...m, text: m.text.replace('"catalog":8', '"catalog":9') } : m),
+        (m) =>
+          onMessage(m.t === 'send' ? { ...m, text: m.text.replace(`"catalog":${HOST_CATALOG}`, '"catalog":99') } : m),
         options,
       )
     const host = new WebHost({ bundle, ns: 'test', vm, watchdogMs: 0 })
@@ -75,7 +76,7 @@ describe('WebHost', () => {
     await settle()
     expect(host.getState().failure).toEqual({
       kind: 'catalog',
-      message: 'Needs a newer iii app: the bundle needs catalogue 9',
+      message: 'Needs a newer iii app: the bundle needs catalogue 99',
     })
     expect(host.wire.filter((w) => w.dir === 'toVm')).toEqual([])
     host.dispose()
