@@ -20,8 +20,8 @@ What differs:
 - When the worker that runs the CLI goes away, the turn ends with an error after half a minute of silence.
 - The record of a turn is saved before its session is free for the next one.
 - The fields under `defaults` are optional in the schema of the settings. Without one, its default counts.
-- A turn that fails in a way that nobody thought of breaks off its call, and its session can stay `working`. The Rust worker
-  marks it as `error` for `codex::start`.
+- A turn can be stopped, and keeps its place in the session, also while another process takes over from the worker. When the worker
+  that runs it is gone, its session is an `error` and no longer `working`.
 
 What is NOT there yet:
 

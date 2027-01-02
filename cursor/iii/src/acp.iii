@@ -217,7 +217,7 @@ fn safe_words(s: String): String =
   .chars().take(500).join("")
 
 fn told(all: Said[]): Stream<Said> { for s in all { yield s } }
-fn over_with(code: Int): Said = Ended { well: code == 0, code, signal: None, how: "exit status: ${code}", lost: false, errors: "" }
+fn over_with(code: Int): Said = Ended { well: code == 0, code, signal: None, how: "exit status: ${code}", lost: false, stopped: false, errors: "" }
 test "what the CLI says is an answer, an update, or nothing for us" {
   with programs::write = (name) => { taken: true }
   const lines = ["no json", "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"session/request_permission\"}", "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"x\",\"update\":{\"sessionUpdate\":\"a\"}}}", "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":7,\"message\":\"token=abc\"}}"]

@@ -4,9 +4,11 @@ language: iii
 edition: 1
 license: Apache-2.0
 tags: [coding-agent, session]
-description: What the workers that run a coding agent share. Takes the prompt of a turn from what the caller gave, and keeps the record of each session.
+description: What the workers that run a coding agent share. Takes the prompt of a turn from what the caller gave, keeps the record of each session, and lets one turn at a time run in it.
 scripts:
   build: iiic build .
   start: ./build/agent-base
 dependencies:
+  # Runs the program of a turn.
+  programs: "latest"
   state: "latest"

@@ -32,7 +32,7 @@
     "src/http_tier.iii": "sha256:f9f03c249586206ed73e58eab941cf60feb63602ee962bcf9575a6acae03d8d2",
     "src/installs.iii": "sha256:abca7205d5eb97a42d3e19e55fb778eee472d6f48d3cee0afa9d200efa38d068",
     "src/judging.iii": "sha256:a03587429319349d55c31ce39099317753c3adb0293b394cff80bf2497f67cd8",
-    "src/launches.iii": "sha256:898a18e0313df797092664f5beecd4de16f9b4640536dcfc8f4d8d0c0a0fc30d",
+    "src/launches.iii": "sha256:034c48651feff1b38dff8760ec38db2f97251224241a6512b79d182434f71d26",
     "src/links.iii": "sha256:7e49fdb1f5f7ad70e3c60ea01f02954a80355e3e043c652984ad7f29a7dbf824",
     "src/looks.iii": "sha256:bfb3a647c962a1ea36fff00742b4a458934b48d28e15a4c14b299617939404dd",
     "src/markdown.iii": "sha256:adcc39ba4c7a6968ef33e029db7d42ffebb4f6b5688379d4da99dfd475f454b3",

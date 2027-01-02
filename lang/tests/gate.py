@@ -169,7 +169,11 @@ class Mesh:
                 if self.up.poll() is not None: break
             else: raise AssertionError("the mesh does not start: " + open(self.log).read()[-4000:])
             assert self.up.poll() is None, open(self.log).read()[-4000:]
-            why = self.settled(); assert why is True, f"not ready: {why}\n{self.logs()}"; self.before(); return self
+            why = self.settled(); assert why is True, f"not ready: {why}\n{self.logs()}"
+            for _ in range(50): # Compose knows that it runs, and not that its functions are there
+                if isinstance(self.call("engine::functions::info", function_id="load::halt"), dict): break
+                time.sleep(.1)
+            self.before(); return self
         except BaseException: self.__exit__(1); raise
     def rust(self): return not self.held and os.path.exists(f"{rust_bin}/{self.worker}")
     def settled(self, within=30):

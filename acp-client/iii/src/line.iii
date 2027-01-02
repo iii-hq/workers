@@ -62,8 +62,8 @@ fn run_agent(line: String, a: Launch) {
   }
 }
 /// How one ended that nobody hears any more, and one that never was.
-const GONE = Said::Ended { well: false, code: None, signal: None, how: "", lost: true, errors: "" }
-const NOT_THERE = Said::Ended { well: false, code: 127, signal: None, how: "", lost: false, errors: "" }
+const GONE = Said::Ended { well: false, code: None, signal: None, how: "", lost: true, stopped: false, errors: "" }
+const NOT_THERE = Said::Ended { well: false, code: 127, signal: None, how: "", lost: false, stopped: false, errors: "" }
 /// False when it is over.
 fn hear_agent(line: String, s: Said): Bool {
   let l = Lines.get(line) ?> { Some(l) => l, None => { return false } }
@@ -323,7 +323,7 @@ test "lines, errors and the end" {
   Lines.set("b", { ..new_line(["topsecret"]), waiting })
   hears("b", [{ id: 4, result: { protocolVersion: 1 } }])
   expect hear_agent("b", Said::Line { text: "noise" }) && hear_agent("b", ErrorLine { text: "a topsecret b" }) && hear_agent("b", ErrorLine { text: "last" })
-  expect !hear_agent("b", Said::Ended { well: false, code: 1, signal: None, how: "", lost: false, errors: "" })
+  expect !hear_agent("b", Said::Ended { well: false, code: 1, signal: None, how: "", lost: false, stopped: false, errors: "" })
   expect next_inbound("b") == Some(Fence { id: 4 }) && refused_second("b") && speaks("b") == 1
   expect answer_now("b", 4) ?> { Some(Bad { fault }) => fault.message.ends_with("with version 1"), _ => false }
   expect is_closed("b") && error_tail("b", 2) == "a [redacted] b\nlast" && Lines.get("b").map(l => l.dropped) == Some(1)

@@ -19,5 +19,6 @@ case "$prompt" in
   *refuses) echo '{"type":"error","message":""}'; echo "bad key" >&2; exit 2 ;;
   *killed) kill -9 $$ ;;
   *waits) sleep 30 ;;
+  *slow) sleep 3; say 2 "$prompt"; echo "$end" ;;
   *) say 2 "$prompt"; item completed '{"id":"m","type":"mcp_tool_call","server":"s","tool":"t","arguments":{"a":1},"result":{"content":[]},"status":"completed"}'; item completed '{"id":"w","type":"web_search","query":"q"}'; item completed '{"id":"f","type":"file_change","changes":[{"path":"x"}],"status":"completed"}'; echo "$end" ;;
 esac

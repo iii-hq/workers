@@ -1,0 +1,80 @@
+// One turn at a time in a session. The places are in `state`, so they outlive this worker and the one that runs the turn: who takes
+// over from that one still finds the turn, and can stop it.
+
+const PLACES = "agent_turns"
+/// `run`: also the name of its program. `by`: the connection of the worker that runs it. Without that one the turn is over.
+type Turn = { agent: String, session: String, run: String, by: String }
+fn place_of(agent: String, session: String): String = "${agent} ${session}"
+fn turn_of(agent: String, session: String): Turn? throws AgentError = state::get({ scope: PLACES, key: place_of(agent, session) }) with { timeout: WITHIN } ?> { Ok(v) => v.or(null).read<Turn>(), Err(e) => throw failed("state::get", { code: e.code, message: e.message }) }
+fn leave(t: Turn) throws AgentError { state::delete({ scope: PLACES, key: place_of(t.agent, t.session) }) with { timeout: WITHIN } ?> { Ok(_) => {}, Err(e) => throw failed("state::delete", { code: e.code, message: e.message }) } }
+
+type Workers = { workers: { id: String?, .. }[], .. }
+/// The connections that there are, and None when the engine does not say.
+fn connections(): String[]? = call("engine::workers::list", {}) with { timeout: WITHIN } ?> { Ok(v) => v.read<Workers>().map(w => w.workers.map(x => x.id).compact()), Err(_) => None }
+fn is_on(t: Turn): Bool = connections().map(all => all.contains(t.by)).or(true)
+
+/// Takes the one place of a session for a turn of the caller. No `run` when another turn has it.
+export fn begin(agent: String, session: String): {
+  /// The name of the turn, which nobody can guess, and for its program.
+  run: String?,
+} execution { unobservable } throws AgentError {
+  const mine = Turn { agent, session, run: uuid(), by: caller().then(c => c.worker_id).or("") }
+  let before: Json? = None
+  while true {
+    const r = state::compare-and-set({ scope: PLACES, key: place_of(agent, session), expected: before, value: mine }) with { timeout: WITHIN } ?> { Ok(r) => r, Err(e) => throw failed("state::compare-and-set", { code: e.code, message: e.message }) }
+    if r.swapped { return { run: Some(mine.run) } }
+    before = r.current
+    if before.or(null).read<Turn>().map(t => is_on(t)).or(false) { return { run: None } }
+  }
+}
+/// Gives the place back, when this turn still has it.
+export fn end(agent: String, session: String, run: String) execution { unobservable } throws AgentError {
+  turn_of(agent, session)? ?> { Some(t) if t.run == run => leave(t)?, _ => {} }
+}
+/// The turn that goes on in a session.
+export fn running(agent: String, session: String): { run: String? } execution { unobservable } throws AgentError = { run: turn_of(agent, session)?.filter(t => is_on(t)).map(t => t.run) }
+/// Ends the program of the turn that goes on in a session, and does not wait for that. False when none does.
+export fn stop_turn as "stop"(agent: String, session: String): { stopped: Bool } execution { unobservable } throws AgentError {
+  const run = running(agent, session)?.run ?> { Some(run) => run, None => { return { stopped: false } } }
+  programs::stop({ name: run }) with { wait: false }
+  return { stopped: true }
+}
+
+/// The turns of these are over: a session that one of them left `working` is an `error`.
+fn settle(turns: Turn[]) {
+  for t in turns {
+    // The next turn may have its place already.
+    const is_last = turn_of(t.agent, t.session) ?> { Ok(now_) => now_ == Some(t), Err(_) => false }
+    if !is_last { continue }
+    fail(t.agent, t.session) ?> { Ok(_) => {}, Err(e) => log.warn("a session that was left can not be settled", { agent: t.agent, error: e.message }) }
+    end(t.agent, t.session, t.run) ?> { Ok(_) => {}, Err(_) => {} }
+  }
+}
+fn all_turns(): Turn[] = state::list({ scope: PLACES }) with { timeout: WITHIN } ?> { Ok(all) => all.map(v => v.read<Turn>()).compact(), Err(_) => [] }
+engine::on-workers-changed ~> (c: { event: String?, worker_id: String?, .. }) if c.event == Some("worker_disconnected") => { settle(all_turns().filter(t => Some(t.by) == c.worker_id)) }
+/// Who left while this worker was not there.
+fn settle_left() {
+  const there = connections() ?> { Some(all) => all, None => { return } }
+  settle(all_turns().filter(t => !there.contains(t.by)))
+}
+fn start() { spawn settle_left() }
+
+test "one turn at a time, until it is over" {
+  let on = ["", "w"]
+  with engine::workers::list = () => { workers: on.map(id => { id }) }
+  with programs::stop = (name) => { stopped: true }
+  const run = begin("x", "s")?.run?
+  expect begin("x", "s")?.run == None && begin("y", "s")?.run != None && running("x", "s")?.run == Some(run)
+  expect stop_turn("x", "s")?.stopped && !stop_turn("x", "other")?.stopped
+  end("x", "s", "another")?
+  expect running("x", "s")?.run == Some(run)
+  end("x", "s", run)?
+  expect running("x", "s")?.run == None && begin("x", "s")?.run != None
+}
+test "a turn whose worker is gone is over" {
+  with engine::workers::list = () => { workers: [] }
+  save("x", "s", { status: "working" })?
+  expect begin("x", "s")?.run != None && running("x", "s")?.run == None && !stop_turn("x", "s")?.stopped
+  settle_left()
+  expect load("x", "s")?.text_at("status") == Some("error") && all_turns().is_empty() && begin("x", "s")?.run != None && begin("x", "s")?.run != None
+}

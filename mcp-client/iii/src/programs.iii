@@ -38,7 +38,7 @@ fn not_started(l: Launch, code: String, why: String): String = code ?> {
   _ => "could not start `${l.command}`: ${why}"
 }
 /// How a program ended that nobody hears any more.
-const GONE = Said::Ended { well: false, code: None, signal: None, how: "", lost: true, errors: "" }
+const GONE = Said::Ended { well: false, code: None, signal: None, how: "", lost: true, stopped: false, errors: "" }
 /// False when it is over.
 fn hear_program(conn: String, s: Said): Bool {
   const p = Pipes.get(conn) ?> { Some(p) => p, None => { return false } }
@@ -168,6 +168,6 @@ test "what a program writes" {
   expect answer_box("c 1").take(0).then(v => v.get("result")) == Some({ a: "é" })
   expect hear_program("c", ErrorLine { text: "one" }) && hear_program("c", ErrorLine { text: "key s3cr3t" })
   expect ring_of("s").lines.len() == 2 && ring_of("s").lines[0].text == "one" && !ring_of("s").lines[1].text.contains("s3cr3t")
-  expect !hear_program("c", Said::Ended { well: false, code: 3, signal: None, how: "", lost: false, errors: "" })
+  expect !hear_program("c", Said::Ended { well: false, code: 3, signal: None, how: "", lost: false, stopped: false, errors: "" })
   expect ended_as("c").map(t => t.starts_with("exited with code 3: key ")) == Some(true) && is_closed("c")
 }
