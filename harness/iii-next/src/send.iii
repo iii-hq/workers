@@ -102,7 +102,7 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   const about = if before == None { Some(new_session(id, with_folder(session.or(SessionInit {}), options, runner), shown, runner)) } else { settings_of(id, old) }
   const language = if before == None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
   const first = with_picks(over(own, old, route, agent), about)
-  const prompt = if runner == None && (before == None || names_prompt(wants)) { Some(new_prompt(id, first, wants, profile, language)) } else { None }
+  const prompt = if runner == None && (before.then(t => t.prompt) == None || names_prompt(wants)) { Some(new_prompt(id, first, wants, profile, language)) } else { None }
   options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")) ?> { Some(root) => join_project(id, root), None => {} }
   if before.map(t => steered(t, a)).or(false) { return { session_id: id, turn_id: before.map(t => t.turn_id).or(""), merged: true } }
   let waits = false
@@ -118,7 +118,7 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
     }
     const t = now_there ?> {
       Some(t) => {
-        const told = if waits { t } else { { ..t, runner, prompt: if names_prompt(wants) { prompt } else { t.prompt } } }
+        const told = if waits { t } else { { ..t, runner, prompt: either(prompt, t.prompt) } }
         // New limits hold for the turn that runs, too.
         const held = if asks(wants.functions) { { ..told, options: { ..told.options, functions: o.functions } } } else { told }
         const heard = if person { answered_by(held, text_of(a.message.items_at("content")), a.queued_at) } else { held }

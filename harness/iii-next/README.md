@@ -4,10 +4,9 @@ The harness worker, designed anew in the iii language. It is not finished: the t
 use until the rest is. The design says what comes next.
 
 What is here: `harness::send`, `status`, `stop`, `edit_queued`, `unqueue`, `todo`, `set-description`, `compact`, `chat-settings::get` and `set`, `autocompact::log` and `models`, `ask` with `answer`, `dismiss`, `withdraw` and `list`,
-`spawn`, `session-tree`, `observe`, `unobserve`, `observers::list`, `agent::extend`, `system-prompt::get`, `function::resolve`, `limits::get`, `always` and `forget`, `hooks::list`, the internal `harness::turn`, the six hook points, and the events
+`spawn`, `session-tree`, `observe`, `unobserve`, `observers::list`, `agent::extend`, `system-prompt::get`, `function::call`, `function::resolve`, `limits::get`, `always` and `forget`, `hooks::list`, the internal `harness::turn`, the six hook points, and the events
 `on-ready`, `on-turn-started`, `on-turn-completed`, `on-message-queued`, `on-compaction`, `on-ask` and `on-ask-settled`. Options of `send` that belong to later parts are not read yet.
-56 of the 58 integration scenarios pass. INT-046 and 051 wait for the parts that they test: conversations that another harness runs, and
-`function::call`.
+57 of the 58 integration scenarios pass. INT-046 waits for side chats.
 
 How it holds together:
 
@@ -61,7 +60,7 @@ lets the provider fail, and ends the harness, stops the turn or sends a message 
 the middle of a turn. These need `effects/build/effects`.
 
 Not here yet, of cards and hooks: `ask::open` and `ask::relay` for the cards of other harnesses, `limits::check` for their shells, the Needs-you
-index, `function::call`, the move of the working folder by a `post_call` hook, and the folder grants of `function::resolve`, which are
+index, the move of the working folder by a `post_call` hook, and the folder grants of `function::resolve`, which are
 not read.
 Not here yet: the autocompact setting of a project (the conversation's own and the global one are), titles that the harness gives after the first
 turn, and the exact token counts of a provider for each part of the context (the total that decides is the billed one).

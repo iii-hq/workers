@@ -103,3 +103,22 @@ fn write_result(t: Talk, c: Call, came: Came) {
   const origin: Json = { turn_id: t.turn_id, step: t.step }
   add_message(t.session_id, result_id(t.turn_id, c.id), { role: "function_result", function_call_id: c.id, function_id: c.function_id, content: came.content, details: came.details, is_error: came.is_error, timestamp: now() }, origin.over(came.notes.or({})))
 }
+
+export type CallAsked = { id: String, function_id: String, arguments: Json, namespace: String? }
+export type CallAnswer = { function_call_id: String, function_id: String, content: Json, is_error: Bool, details: Json, duration_ms: Int }
+/// Calls a function for a conversation, within its limits and past its hooks, and gives what the model would read. Another worker uses this
+/// to act for a conversation. Without a turn nothing is allowed. A call that waits for somebody does not run: no turn is there to go on with it.
+export fn call_for as "function::call"(session_id: String, call: CallAsked): CallAnswer metadata { internal: true } {
+  const from = now()
+  const c = { ..call_of(call.id, call.function_id, call.arguments), namespace: call.namespace }
+  const t = load(session_id)
+  const came = judge(c, t.then(t => t.options.functions)) ?> {
+    Refused { code, why } => failed(why, code)
+    Goes => t.map(t => dispatched(c, t) ?> {
+      Ran(came) => came
+      Kept { call, hold, card } => failed("`${call.function_id}` waits for somebody to let it run, and only a turn can wait. It was not called.", "held")
+    }).or(failed("this conversation has no turn", "policy_denied"))
+  }
+  const ended = capped(came)
+  return { function_call_id: c.id, function_id: c.function_id, content: ended.content, is_error: ended.is_error, details: ended.details, duration_ms: now() - from }
+}

@@ -29,13 +29,19 @@ fn cut_short(id: String, a: Json): String? = if is_cut(a) { Some("${id} did not 
 
 /// The first call of the group that a call is in.
 fn first_of(plan: Json, i: Int): Int = plan.items_at("groups").find(g => g.items().any(x => x.int() == Some(i))).then(g => g.items().get(0)).then(x => x.int()).or(i)
+resource Warned = memory<Bool>() aside
+fn no_plan(code: String, message: String) {
+  if Warned.get("effects") != None { return }
+  Warned.set("effects", true)
+  log.warn("the worker `effects` does not answer, so every call runs alone", { code, message })
+}
 /// Says which calls can run side by side and which may run twice. The worker `effects` knows; without it every call runs alone and once.
 fn planned(calls: Call[], p: FunctionPolicy?): Call[] {
   const alone = calls.indexed().map(c => { ..c.value, group: c.index })
   const sound = alone.filter(c => c.broken == None && may_call(p, c.function_id, c.namespace))
   if sound.is_empty() { return alone }
   const ask: Json = { calls: sound.map(c => { function_id: c.function_id, namespace: c.namespace, input: c.arguments }), allowed_effects: p.then(p => p.allowed_effects) }
-  const plan: Json = call("effects::plan", ask) with { timeout: 3000 } ?> { Ok(v) => v, Err(_) => { return alone } }
+  const plan: Json = call("effects::plan", ask) with { timeout: 3000 } ?> { Ok(v) => v, Err(e) => { no_plan(e.code, e.message); return alone } }
   // A call that is not in the plan stays between its neighbours, so a group never reaches across it.
   let out = alone
   for c in sound.indexed() {

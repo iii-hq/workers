@@ -9,11 +9,11 @@ type TodoAnswer = { ok: Bool, total: Int, completed: Int, in_progress: String[]?
 const MOST_STEPS = 50
 const FINISHED_KEPT = 20
 
-/// Replace the list of the steps of the work, and say where it stands. Only for the model of a conversation.
+/// Replace the list of the steps of the work, and say where it stands. Called from a turn, for the conversation of that turn.
 export fn todo(
   /// The whole list, in order, up to 50 items; it replaces the previous one.
   items: TodoItem[],
-): TodoAnswer throws SendError { throw InvalidRequest { why: "harness::todo only works inside an agent turn: the harness answers it for the turn's own session" } }
+): TodoAnswer throws SendError = plain_answer(keep_todo(call_of(uuid(), TODO, { items }), turn_that_asks(TODO)?))?.read<TodoAnswer>().or(TodoAnswer { ok: true, total: items.len(), completed: 0 })
 
 fn keep_todo(c: Call, t: Talk): Came {
   const items = steps_in(c.arguments) ?> { Ok(i) => i, Err(e) => { return { content: said(e.message), is_error: true, details: {} } } }
