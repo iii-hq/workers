@@ -17,7 +17,12 @@ import { ChoicePicker } from './ChoicePicker'
 
 const FROM_CHOICES: Partial<
   Record<NonNullable<Need['of']>, ChoicesRequest['field']>
-> = { people: 'assignee', labels: 'label', milestone: 'milestone' }
+> = {
+  people: 'assignee',
+  person: 'assignee',
+  labels: 'label',
+  milestone: 'milestone',
+}
 
 /** One thing an action needs before it can be done. */
 export function ActionField({
@@ -73,7 +78,7 @@ export function ActionField({
       </Label>
     )
   if (from) {
-    const several = from !== 'milestone'
+    const several = of === 'people' || of === 'labels'
     const picked = several ? ((value as string[]) ?? []) : value ? [value] : []
     return (
       <div className="flex min-w-0 items-center gap-2 text-sm">
@@ -128,6 +133,19 @@ export function ActionField({
       </div>
     )
   }
+  if (of === 'date')
+    return (
+      <div className="space-y-1.5">
+        <Label htmlFor={id}>{label}</Label>
+        <Input
+          id={id}
+          type="date"
+          required={required}
+          value={(value as string | undefined) ?? ''}
+          onChange={(event) => onChange(event.target.value || undefined)}
+        />
+      </div>
+    )
   if (of === 'number')
     return (
       <div className="space-y-1.5">

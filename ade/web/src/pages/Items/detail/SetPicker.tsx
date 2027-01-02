@@ -34,8 +34,15 @@ export function SetPicker({
   if (!action) return null
   const add = action.needs?.find((need) => !takesAway(need))
   const remove = action.needs?.find(takesAway)
+  // One person only: another one takes their place, and nobody is an action of
+  // its own.
+  const isOne = add?.of === 'person'
+  const nobody = isOne
+    ? answer.can.find((one) => one.action === name && !one.needs?.length)
+    : undefined
   const has = (id: string) => held.some((one) => one.id === id)
-  const isPicked = ({ id }: Choice) => picks.get(id) ?? has(id)
+  const isPicked = ({ id }: Choice) =>
+    picks.get(id) ?? (has(id) && !(isOne && picks.size > 0))
 
   const send = () => {
     const changed = [...picks].filter(([id, picked]) => picked !== has(id))
@@ -45,12 +52,16 @@ export function SetPicker({
     const removed = ids(false)
     setPicks(new Map())
     if (changed.length === 0) return
+    const then = isOne && added.length === 0 ? nobody : action
+    if (!then) return
     const extra = {
-      ...(add && added.length > 0 ? { [add.field]: added } : {}),
+      ...(add && added.length > 0
+        ? { [add.field]: isOne ? added[0] : added }
+        : {}),
       ...(remove && removed.length > 0 ? { [remove.field]: removed } : {}),
     }
     const clear = () => setPicks(new Map())
-    void save(action, extra, undefined, clear).then((outcome) => {
+    void save(then, extra, undefined, clear).then((outcome) => {
       // Still chosen when somebody looks again, instead of chosen anew.
       if (!outcome || outcome.became === 'refused') setPicks(picks)
     })
@@ -65,8 +76,8 @@ export function SetPicker({
       isPicked={isPicked}
       onPick={(choice) => {
         const next = !isPicked(choice)
-        if (!next && has(choice.id) && !remove) return
-        setPicks(new Map(picks).set(choice.id, next))
+        if (!next && has(choice.id) && !remove && !nobody) return
+        setPicks(new Map(isOne ? [] : picks).set(choice.id, next))
       }}
       onOpenChange={(open) => {
         if (!open) send()

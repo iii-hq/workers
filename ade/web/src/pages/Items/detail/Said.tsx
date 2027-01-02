@@ -11,7 +11,7 @@ import { findAction } from './allowed-actions'
 import { CommentBody } from './CommentBody'
 import { EditButton } from './EditButton'
 import { useEdit } from './edits'
-import { textField } from './files/actions'
+import { asEdited, editableText, textField } from './files/actions'
 import { InternalMark } from './InternalMark'
 import { useItemActions } from './item-actions'
 import { TextEditor } from './TextEditor'
@@ -63,20 +63,17 @@ export function SaidBody({
 }) {
   const { busy, drafts, save, ask } = useItemActions()
   const { edit: typed, ...typing } = useEdit(drafts, entry.id)
-  // Saving a cut text would lose its rest; other markup would open raw.
-  const edit =
-    entry.body?.markup === 'markdown' && !entry.body.cut
-      ? findAction(entry.can, 'edit')
-      : undefined
+  const change = findAction(entry.can, 'edit')
+  const words = editableText(entry.body, change, change && textField(change))
+  const edit = words === undefined ? undefined : change
   const remove = findAction(entry.can, 'delete')
-  const value = entry.body?.value ?? ''
   if (typed)
     return (
       <div className={className}>
         <TextEditor
           {...typed}
           label="Edit the comment"
-          now={entry.body}
+          now={asEdited(entry.body, words)}
           edit={edit}
           onChange={typing.write}
           onCancel={typing.cancel}
@@ -99,7 +96,7 @@ export function SaidBody({
       <EditButton
         action={edit}
         label="Edit the comment"
-        onClick={() => typing.begin(value)}
+        onClick={() => typing.begin(words ?? '')}
       />
       {remove ? (
         <span className="shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none">

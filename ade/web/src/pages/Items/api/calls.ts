@@ -64,6 +64,35 @@ export async function callWorker<Answer>(
   return answer
 }
 
+type Fields = Record<string, unknown>
+
+const isFields = (value: unknown): value is Fields =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** Nothing filled in may change what it is about: what is fixed counts. */
+function beside(filled: Fields, fixed: Fields): Fields {
+  const both = { ...filled, ...fixed }
+  for (const [name, value] of Object.entries(filled))
+    if (isFields(value) && isFields(fixed[name]))
+      both[name] = beside(value, fixed[name])
+  return both
+}
+
+/**
+ * What was filled in, beside the fixed part. A field with dots is one within
+ * another: `fields.resolution.name` is `{ fields: { resolution: { name } } }`.
+ */
+export function inputOf(filled: Fields, fixed: Fields): Fields {
+  let input: Fields = {}
+  for (const [field, value] of Object.entries(filled)) {
+    const one = field
+      .split('.')
+      .reduceRight<unknown>((within, name) => ({ [name]: within }), value)
+    input = beside(one as Fields, input)
+  }
+  return beside(input, fixed)
+}
+
 /**
  * Does what an answer's `can` offers. Never repeated by itself: after a
  * failure the caller reads the item again and says what became of it.
@@ -73,6 +102,5 @@ export async function runAction<Answer = unknown>(
   extra: Record<string, unknown> = {},
 ): Promise<Answer> {
   const client = await getIiiClient()
-  // The fixed part last: nothing filled in may change what it is about.
-  return client.call<Answer>(function_id, { ...extra, ...input })
+  return client.call<Answer>(function_id, inputOf(extra, input))
 }

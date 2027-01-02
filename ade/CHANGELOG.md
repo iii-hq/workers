@@ -162,6 +162,8 @@
   Jira stand among your saved views. An issue that is moved to another project stays open under its
   new key, with what you had begun. A comment only the team may read is marked "Internal", in Jira
   and in GitLab, and no longer folded away.
+- **An issue of Jira can be changed from the page,** where its worker lets you: moved, with what Jira
+  asks for on the way, given to one person or nobody, and its title, text and comments written anew.
 - **From a pull request or an issue into a chat.** "Start a chat about this" opens a new chat with its
   address, and "Watch this for me" one that is told what happens to it. Nothing is sent before you
   send it.

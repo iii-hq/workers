@@ -1,5 +1,5 @@
 import { gotNoAnswer, problemOf } from '../../api/calls'
-import type { ItemAction } from '../../types'
+import type { ItemAction, ItemText, Need } from '../../types'
 import { findAction } from '../allowed-actions'
 
 const textsOf = ({ needs }: ItemAction) =>
@@ -14,12 +14,42 @@ export function textField(action: ItemAction): string {
 /** Whether it takes any words. One that doesn't may refuse them. */
 export const takesText = (action: ItemAction) => textsOf(action).length > 0
 
+/** Jira calls the title of an issue its summary. */
+const isTitle = ({ field }: Need) => field === 'title' || field === 'summary'
+
+export const titleField = ({ needs }: ItemAction): string | undefined =>
+  needs?.find(isTitle)?.field
+
 /** The field for an item's own text: each service has its name for it. */
-export const descriptionField = ({ needs }: ItemAction): string | undefined =>
-  needs?.find(
-    ({ field, of, values }) =>
-      field !== 'title' && !values && (of ?? 'text') === 'text',
-  )?.field
+export const descriptionField = (action: ItemAction): string | undefined =>
+  textsOf(action).find((need) => !isTitle(need))?.field
+
+/**
+ * What a text is changed from: itself, or, where it is no Markdown, the plain
+ * words its worker gives for it. Without any it can't be changed here: a cut
+ * text would lose its rest, and other markup would open raw.
+ */
+export function editableText(
+  text: ItemText | null | undefined,
+  action: ItemAction | undefined,
+  field: string | undefined,
+): string | undefined {
+  if (!action || !field) return undefined
+  if (text?.markup === 'markdown') return text.cut ? undefined : text.value
+  const plain = action.needs?.find((need) => need.field === field)?.value
+  return typeof plain === 'string' ? plain : undefined
+}
+
+/** It as the editor compares it: `null` where it is no text to edit by now. */
+export const asEdited = (
+  text: ItemText | null | undefined,
+  words: string | undefined,
+): ItemText | null | undefined =>
+  !text || text.markup === 'markdown'
+    ? text
+    : words === undefined
+      ? null
+      : { markup: 'markdown', value: words }
 
 /** A service can have one `edit` for the title and another for the text. */
 export const editOf = (
@@ -29,9 +59,7 @@ export const editOf = (
   can?.find(
     (one) =>
       one.action === 'edit' &&
-      (what === 'text'
-        ? !!descriptionField(one)
-        : one.needs?.some(({ field }) => field === 'title')),
+      (what === 'text' ? !!descriptionField(one) : !!titleField(one)),
   )
 
 /** How comments on lines reach the service. */

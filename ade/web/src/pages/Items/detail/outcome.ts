@@ -1,8 +1,14 @@
 import { refusal } from '@/lib/merge-button'
 import { gotNoAnswer, problemOf } from '../api/calls'
-import type { ItemAction, ItemAnswer, Problem } from '../types'
+import type { ItemAction, ItemAnswer, ItemText, Problem } from '../types'
 import { findAction, isQueued, wordsOf } from './allowed-actions'
-import { descriptionField, textField } from './files/actions'
+import {
+  descriptionField,
+  editableText,
+  editOf,
+  textField,
+  titleField,
+} from './files/actions'
 import {
   areNew,
   type Before,
@@ -19,6 +25,21 @@ export interface Outcome {
   problem?: Problem
   /** What became of the words that went along. */
   note?: 'posted' | 'missing' | 'unknown'
+}
+
+/** Whether a text says these words now; `null` where it can't be compared. */
+function says(
+  there: ItemText | null | undefined,
+  edit: ItemAction | undefined,
+  field: string,
+  words: unknown,
+): boolean | null {
+  const now =
+    !there || there.markup === 'markdown'
+      ? there?.value
+      : editableText(there, edit, field)
+  if (there && now === undefined) return null
+  return now?.trim() === text(words)
 }
 
 /** Whether the item shows it now; `null` when it can't be told from it. */
@@ -69,13 +90,20 @@ export function showsIt(
       return beforeOf(after).approved && !before.approved ? true : null
     }
     case 'edit': {
+      const field = textField(whole)
       if (about)
-        return entry?.body?.value.trim() === text(extra[textField(whole)])
-      const words = extra[descriptionField(whole) ?? 'body']
-      return (
-        (extra.title === undefined || after.item.title === text(extra.title)) &&
-        (words === undefined || after.body.value.trim() === text(words))
-      )
+        return says(
+          entry?.body,
+          findAction(entry?.can, 'edit'),
+          field,
+          extra[field],
+        )
+      const title = extra[titleField(whole) ?? 'title']
+      if (title !== undefined && after.item.title !== text(title)) return false
+      const own = descriptionField(whole) ?? 'body'
+      return extra[own] === undefined
+        ? true
+        : says(after.body, editOf(after.can, 'text'), own, extra[own])
     }
     case 'resolve': {
       const thread = after.talk.find(({ id }) => id === about)
