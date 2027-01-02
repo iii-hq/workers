@@ -46,8 +46,7 @@ The live system can still move between the two. Then the branch is merged and it
 
 ## What it needs, and what it can not do
 
-- `state` and `queue`, and somebody who serves `compose::copy`, `compose::copy-changes` and `compose::drop-copies`. **Compose does not do that yet.**
-  Until it does, `lang/bench/os/branch/copies.mjs` of iii-hq/iii stands in for it, and only calls that change nothing work without.
+- `state` and `queue`, and a project that Compose runs: it starts the copies, in `.iii/branches` of the project.
 - The engine written in iii, which sends each call where it belongs (`engine/iii/src/branches.iii`). The engine in Rust does not know branches.
 - A copy has what the worker keeps in files. What it keeps only in memory is not there.
 - A worker that connects to something outside by itself, and not in `hold`, is not copied, and the call is refused.

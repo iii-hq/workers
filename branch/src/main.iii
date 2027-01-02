@@ -69,7 +69,7 @@ fn change(name: String, from: Status[], to: (Branch) => Branch): Branch {
     if r.bool_at("swapped").or(false) { return is }
   }
 }
-fn entries<T>(scope: String): T[] {
+fn rows<T>(scope: String): T[] {
   let out: T[] = []
   let cursor: String? = None
   while true {
@@ -127,7 +127,7 @@ fn failed(code: String, message: String): Outcome = { answer: None, error: Some(
 resource Numbers = memory<Int>() aside
 fn next_number(b: String): Int {
   if Numbers.get(b) == None {
-    const all: Call[] = entries(calls_scope(b))
+    const all: Call[] = rows(calls_scope(b))
     const last = all.map(c => c.n).max().or(0)
     if Numbers.get(b) == None { Numbers.set(b, last) }
   }
@@ -138,7 +138,7 @@ fn next_number(b: String): Int {
 
 /// The branches that there are.
 export fn list(): Branch[] {
-  const all: Branch[] = entries(ALL)
+  const all: Branch[] = rows(ALL)
   return all.filter(b => !b.name.contains(CHECK))
 }
 
@@ -149,9 +149,11 @@ type Change = { worker: String, what: String, was: Json?, now: Json? }
 /// Shows what was done in a branch, and what it changed
 export fn show(branch: String): View throws BranchError {
   const b = known(branch)?
-  const files: Change[] = if is_over(b) || b.workers.is_empty() { [] } else { call("compose::copy-changes", { namespace: "branch-${branch}" }) with { timeout: 30000 } }
+  const files: Change[] = if is_over(b) || b.workers.is_empty() { [] } else { call("compose::copy-changes", { branch }) with { timeout: 30000 } }
   const records = if is_over(b) || !b.workers.contains("state") { [] } else { changed_records("branch-${branch}") }
-  return { branch: b, calls: entries(calls_scope(branch)), held: entries(held_scope(branch)), refused: entries(refused_scope(branch)), changes: files.concat(records) }
+  // What `state` keeps is shown by its records, and the files of work on its way say nothing.
+  const said = files.filter(f => f.worker != "state" && !config.empty.contains(f.worker))
+  return { branch: b, calls: rows(calls_scope(branch)), held: rows(held_scope(branch)), refused: rows(refused_scope(branch)), changes: said.concat(records) }
 }
 /// What `state` has otherwise in a branch than the live system has now.
 fn changed_records(namespace: String): Change[] {
@@ -206,7 +208,10 @@ fn copied(b: Branch, f: String): String[] throws BranchError {
   if worker == "" || config.never.contains(worker) { throw NoCopy { worker: if worker == "" { f } else { worker }, why: "a branch never has one of it" } }
   using t = turn("${branch} ${worker}") then t.give()
   const namespace = "branch-${branch}"
-  call("compose::copy", { worker, namespace, empty: config.empty.contains(worker) }) with { timeout: 50000 } ?> { Ok(_) => {}, Err(e) => throw NoCopy { worker, why: e.message } }
+  call("compose::copy", { worker, branch, empty: config.empty.contains(worker), unset_connections: config.empty.contains(worker) }) with { timeout: 50000 } ?> { Ok(_) => {}, Err(e) => throw NoCopy { worker, why: e.message } }
+  // Who ends a branch says so before it looks for copies, so the one or the other sees this copy.
+  if branch_row(branch).then(b => if is_over(b) { None } else { Some(b) }) == None { call("compose::drop-copies", { branch }) with { timeout: 120000 } }
+  still(branch)?
   const is = if b.workers.contains(worker) { b } else { change(branch, [Open, Checking], b => { ..b, workers: b.workers.concat([worker]).unique() })? }
   for n in 0..600 {
     const there: Bool = call("engine::functions::info", { function_id: f, namespace }) ?> { Ok(_) => true, Err(_) => false }
@@ -224,13 +229,21 @@ export fn drop(branch: String): Branch throws BranchError {
   clear(b)
   return b
 }
-fn clear(b: Branch) {
-  call("compose::drop-copies", { namespace: "branch-${b.name}" }) with { timeout: 30000 } ?> { Ok(_) => {}, Err(e) => log.warn("the copies of a branch are still there", { branch: b.name, why: e.message }) }
+/// Gives whether its copies are gone. A branch stays known until they are.
+fn clear(b: Branch): Bool {
+  if !is_over(b) { change(b.name, [Open, Checking], b => { ..b, status: Dropped }) }
+  const gone: Bool = call("compose::drop-copies", { branch: b.name }) with { timeout: 120000 } ?> { Ok(_) => true, Err(e) => {
+    log.warn("the copies of a branch are still there, and go later", { branch: b.name, why: e.message })
+    false
+  } }
+  if !gone { return false }
+  if !b.workers.is_empty() { change(b.name, [Merged, Dropped], b => { ..b, workers: [] }) }
   if b.name.contains(CHECK) {
     drop_scope(held_scope(b.name))
     drop_scope(refused_scope(b.name))
     call("state::delete", { scope: ALL, key: b.name })
   }
+  return true
 }
 /// Makes a branch real. Its calls are made once more, first on a fresh copy of how things are now. When one of them gives something else there than
 /// in the branch, nothing happens and the error says what. Then they are made on the live system, as a job that goes on until it is done and makes none of them twice.
@@ -248,11 +261,11 @@ export fn merge(branch: String): Branch throws BranchError {
   return known(branch)?
 }
 fn check(branch: String) throws BranchError {
-  const all: Call[] = entries(calls_scope(branch))
+  const all: Call[] = rows(calls_scope(branch))
   all.find(c => c.outcome == None) ?> { Some(c) => throw Unfinished { n: c.n, function: c.function }, None => {} }
   const real = all.filter(c => ran(c))
   // What a call of the branch itself asked for and did not get is left out. What was missing further down is not known to those who look.
-  let missing: Refused[] = entries(refused_scope(branch))
+  let missing: Refused[] = rows(refused_scope(branch))
   for c in all.filter(c => !ran(c)) { missing.find(m => m.function == c.function) ?> { Some(m) => { missing = missing.without_one(m) }, None => {} } }
   missing.get(0) ?> { Some(m) => throw Incomplete { function: m.function, why: m.why }, None => {} }
   const again = start_branch("${branch}${CHECK}${uuid().slice(0, 8)}", "how ${branch} would go now")?
@@ -272,10 +285,18 @@ fn without_one(all: Refused[], m: Refused): Refused[] {
 }
 fn ran(c: Call): Bool = c.outcome.then(o => o.error).map(e => e.code) != Some("NOT_IN_BRANCH")
 fn going_out(branch: String): String[] {
-  const all: Held[] = entries(held_scope(branch))
+  const all: Held[] = rows(held_scope(branch))
   return all.map(h => "${h.function} ${h.payload.canonical()}").sorted()
 }
-fn clear_check(name: String) { branch_row(name) ?> { Some(b) => clear(b), None => {} } }
+fn clear_check(name: String) { spawn cleared(name) }
+fn cleared(name: String) {
+  for n in 1..31 {
+    const gone: Bool = tidied_row(name) ?> { Ok(gone) => gone, Err(_) => false }
+    if gone { return }
+    sleep(n * 1000)
+  }
+}
+fn tidied_row(name: String): Bool = branch_row(name) ?> { Some(b) => clear(b), None => true }
 fn same(c: Call, now: Outcome) throws BranchError {
   const was = c.outcome.or({ answer: None, error: None })
   if shown(was) != shown(now) { throw Moved { n: c.n, function: c.function, was: shown(was), now: shown(now) } }
@@ -287,7 +308,7 @@ export fn apply(branch: String): Int throws BranchError {
   const b = known(branch)?
   if b.status != Merging { return 0 }
   let trouble: String? = None
-  const all: Call[] = entries(calls_scope(branch))
+  const all: Call[] = rows(calls_scope(branch))
   for c in all.filter(c => ran(c)) {
     const now = made_live(c.function, c.payload)
     const expected = c.outcome.then(o => o.error) != None
@@ -310,18 +331,24 @@ fn last(function: String, payload: Json, key: String) {
 }
 
 fn start() { spawn tidy() }
-/// What an earlier run of this worker left behind: a check that nobody waits for any more.
+/// What an earlier run of this worker left behind: a check that nobody waits for any more. What can not go yet, because Compose starts too, goes later.
 fn tidy() {
   while true {
     const all: Branch[]? = every_branch() ?> { Ok(all) => Some(all), Err(_) => None }
-    for b in all.or([]) { tidied(b) ?> { Ok(_) => {}, Err(e) => log.warn("a branch could not be tidied up", { branch: b.name, why: e.message }) } }
+    let left = all.or([])
+    while !left.is_empty() {
+      left = left.filter(b => tidied(b) ?> { Ok(gone) => !gone, Err(_) => true })
+      if !left.is_empty() { sleep(1000) }
+    }
     if all != None { return }
     sleep(100)
   }
 }
-fn every_branch(): Branch[] = entries(ALL)
-fn tidied(b: Branch) {
-  if b.name.contains(CHECK) { clear(b) } else if b.status == Checking { change(b.name, [Checking], b => { ..b, status: Open }) }
+fn every_branch(): Branch[] = rows(ALL)
+fn tidied(b: Branch): Bool {
+  if b.name.contains(CHECK) || is_over(b) && !b.workers.is_empty() { return clear(b) }
+  if b.status == Checking { change(b.name, [Checking], b => { ..b, status: Open }) }
+  return true
 }
 
 test "a number keeps its place in the order of texts" {
