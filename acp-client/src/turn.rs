@@ -468,11 +468,35 @@ impl Turn {
         *slot = parked.and_then(|parked| parked.take(conv));
         let asks = self.asks_from_start().await;
         self.begun = self.begins_in().await;
+        if self.fx_model.is_some() {
+            if !self.manager.fx_manual(&self.req.session_id).await
+                || self.begun.is_some_and(|b| b.mode != "ask")
+                || self
+                    .entry
+                    .env
+                    .get("FX_PERMISSION_MODE")
+                    .is_some_and(|mode| mode != "ask")
+            {
+                return Err(Failure::Other(crate::gateway::fx::MANUAL.into()));
+            }
+            if self.begun.is_none() {
+                self.begun = Some(Begun {
+                    variable: "FX_PERMISSION_MODE",
+                    mode: "ask",
+                    by_chat: true,
+                });
+            }
+        }
         if self.begun.is_some_and(|begun| begun.by_chat) && !self.row.mode_by_chat {
             self.row.mode_by_chat = true;
             self.save().await;
         }
         self.reuse(slot, &cwd, asks).await;
+        if self.fx_model.is_some() && slot.is_some() {
+            crate::gateway::fx::check_reuse(&self.entry)
+                .await
+                .map_err(Failure::Other)?;
+        }
         let started = slot.is_none();
         let live = match slot {
             Some(kept) => {
@@ -533,6 +557,9 @@ impl Turn {
             return Err(failure);
         }
         let model = if let Some(id) = &self.fx_model {
+            if live.values.mode().and_then(|m| m.current).as_deref() != Some("ask") {
+                return Err(Failure::Other(crate::gateway::fx::MANUAL.into()));
+            }
             let provider = Self::fx_provider(live, id)?;
             if !crate::gateway::fx::selected(&live.values, provider, id) {
                 return Err(Failure::Other(
@@ -2351,6 +2378,9 @@ impl Turn {
         };
         match checked {
             Ok(false) => {}
+            Ok(true) if self.fx_model.is_some() => {
+                return Err(Failure::Other(crate::gateway::fx::MANUAL.into()));
+            }
             Ok(true) => {
                 // Its next process gets a mode for the chat as it is then.
                 let habits = Habits::of(&self.entry);
@@ -3046,6 +3076,7 @@ impl Turn {
                     let said = limits::say(manager.host().as_ref(), session_id, &params);
                     (AutoAllow::Off, said.await)
                 }
+                false if self.fx_model.is_some() => (AutoAllow::Off, None),
                 false => (manager.level_now(session_id, key).await, None),
             }
         };
@@ -3136,6 +3167,10 @@ impl Turn {
     /// True when the chat asks more by now than the mode the agent has, or than
     /// what it started with. The next turn puts that right.
     async fn asks_too_little(&self) -> bool {
+        if self.fx_model.is_some() {
+            // The process already reported ask. Only Manual can use it.
+            return !self.manager.fx_manual(&self.req.session_id).await;
+        }
         if !self.row.asks_from_start && self.asks_from_start().await {
             return true;
         }
@@ -3249,6 +3284,9 @@ impl Turn {
     /// turn is told to stop, which it reads no event of meanwhile.
     async fn mode_waits(&self) -> bool {
         let waits = async {
+            if self.fx_model.is_some() {
+                return !self.manager.fx_manual(&self.req.session_id).await;
+            }
             if self.asks_from_start().await != self.row.asks_from_start
                 || self.begins_in().await != self.begun
             {

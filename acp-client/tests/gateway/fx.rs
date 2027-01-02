@@ -83,6 +83,12 @@ async fn only_a_gateway_turn_uses_the_private_profile_and_manual_still_asks() {
     assert_eq!(listed["models"][0]["id"], "own/m");
     let row = &listed["models"][1];
     assert_eq!(row["id"], ASTRA);
+    assert!(
+        row["display_name"]
+            .as_str()
+            .unwrap()
+            .contains("Manual only")
+    );
     assert_eq!(row["context_window"], 272_000);
     assert_eq!(row["reasoning_efforts"][1]["effort"], "high");
     assert_eq!(row["option_descriptors"][0]["options"][0]["id"], "low");
@@ -220,3 +226,57 @@ async fn switching_back_to_an_own_model_leaves_the_gateway_profile() {
 
 #[path = "fx_sessions.rs"]
 mod sessions;
+
+#[tokio::test]
+async fn gateway_chats_need_manual_even_after_a_turn_on_manual() {
+    let (_dir, s) = start_fx(script(RESPONSES), gateway()).await;
+    s.turn("s1", "first", json!({"model":ASTRA})).await.unwrap();
+    assert_eq!(s.completed("s1", "first").await["status"], "completed");
+    for (session, mode) in [("s1", "full"), ("s2", "auto"), ("s3", "unknown")] {
+        s.host.answer_with(GATE, move |_| {
+            Ok(json!({"settings":{"mode":mode},"source":"stored"}))
+        });
+        s.turn(session, mode, json!({"model":ASTRA})).await.unwrap();
+        let done = s.completed(session, mode).await;
+        assert_eq!(done["status"], "failed");
+        assert!(done["reason"].as_str().unwrap().contains("Manual"));
+    }
+    assert_eq!(
+        s.log()
+            .iter()
+            .filter(|f| f["method"] == "session/prompt")
+            .count(),
+        1
+    );
+    assert!(
+        !s.agent
+            .envs()
+            .iter()
+            .any(|e| e["III_SESSION_ID"] == "s2" || e["III_SESSION_ID"] == "s3")
+    );
+    s.manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_running_gateway_chat_reads_the_experimental_switches_again() {
+    let (dir, s) = start_fx(script(RESPONSES), gateway()).await;
+    s.turn("s1", "first", json!({"model":ASTRA})).await.unwrap();
+    assert_eq!(s.completed("s1", "first").await["status"], "completed");
+    std::fs::write(
+        dir.path().join("settings.json"),
+        r#"{"experimental":{"hooks":true}}"#,
+    )
+    .unwrap();
+    s.turn("s1", "second", json!({"model":ASTRA}))
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s1", "second").await["status"], "failed");
+    assert_eq!(
+        s.log()
+            .iter()
+            .filter(|f| f["method"] == "session/prompt")
+            .count(),
+        1
+    );
+    s.manager.shutdown().await;
+}

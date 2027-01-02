@@ -1,8 +1,6 @@
 //! The three gateway connections in one fx profile. Preserve the order
 //! within permission rules and the gateway's order of effort levels.
 use std::collections::BTreeMap;
-use std::io::{ErrorKind, Read};
-use std::path::PathBuf;
 
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::value::{RawValue, to_raw_value};
@@ -15,41 +13,15 @@ const MODELS: usize = 256;
 const LEVELS: usize = 16;
 type Object = BTreeMap<String, Box<RawValue>>;
 
-pub(super) fn profile(env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    if let Some(root) = env.get("FX_HOME").filter(|root| !root.is_empty()) {
-        return Some(PathBuf::from(root));
-    }
-    let home = env
-        .get("HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))?;
-    Some(home.join(".fx"))
-}
-
 fn read(env: &BTreeMap<String, String>) -> Result<Object, String> {
-    let Some(root) = profile(env) else {
+    let Some(bytes) = super::profile::read_file(env, "settings.json", BYTES)? else {
         return Ok(Object::new());
     };
-    if !root.is_absolute() {
-        return Err("fx needs an absolute profile folder.".into());
-    }
-    let path = root.join("settings.json");
-    let too_long = "fx's settings must be a regular file of at most 64 KiB.";
-    let meta = match path.symlink_metadata() {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Object::new()),
-        other => other.map_err(|e| e.to_string())?,
-    };
-    if !meta.is_file() || meta.len() > BYTES as u64 {
-        return Err(too_long.into());
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(BYTES as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > BYTES {
-        return Err(too_long.into());
-    }
     serde_json::from_slice(&bytes).map_err(|_| "fx's settings are no JSON object.".into())
+}
+
+pub(super) fn check(env: &super::Env) -> Result<(), String> {
+    preferences(read(env)?).map(|_| ())
 }
 
 /// fx reads levels in declaration order. A JSON Value would sort them by name.
@@ -107,6 +79,22 @@ fn metadata(model: &Model) -> Option<Box<RawValue>> {
 /// overrides. A lasting profile must not inherit endpoints, credentials,
 /// saved routes or models, even inside a workspace.
 fn preferences(mut settings: Object) -> Result<Object, String> {
+    let check = |layer: &Object| -> Result<(), String> {
+        let Some(raw) = layer.get("experimental") else {
+            return Ok(());
+        };
+        let switches: Object = serde_json::from_str(raw.get())
+            .map_err(|_| "fx's experimental settings must be an object.")?;
+        for name in ["hooks", "sandbox_execution"] {
+            if switches.get(name).is_some_and(|v| v.get() != "false") {
+                return Err(format!(
+                    "fx's gateway profile needs experimental.{name} off in every workspace."
+                ));
+            }
+        }
+        Ok(())
+    };
+    check(&settings)?;
     let workspaces = settings.remove("workspaces");
     let retain = |obj: &mut Object| {
         obj.retain(|name, _| {
@@ -158,7 +146,10 @@ fn preferences(mut settings: Object) -> Result<Object, String> {
     if let Some(raw) = workspaces {
         let mut overrides: BTreeMap<String, Object> = serde_json::from_str(raw.get())
             .map_err(|_| "fx's workspace settings are no object.")?;
-        overrides.values_mut().for_each(retain);
+        for workspace in overrides.values_mut() {
+            check(workspace)?;
+            retain(workspace);
+        }
         settings.insert(
             "workspaces".into(),
             to_raw_value(&overrides).map_err(|e| e.to_string())?,

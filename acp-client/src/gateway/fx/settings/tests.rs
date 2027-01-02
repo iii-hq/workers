@@ -146,3 +146,30 @@ fn all_connections_share_one_size_limit_with_a_default_per_connection() {
         build(&env(home.path()), URL, &models).unwrap().text
     );
 }
+
+#[test]
+fn hooks_and_sandbox_execution_must_be_off_in_every_workspace() {
+    let home = tempfile::tempdir().unwrap();
+    let accepts = |value: Value| {
+        std::fs::write(home.path().join("settings.json"), value.to_string()).unwrap();
+        build(&env(home.path()), URL, &[example("new")]).map(|_| ())
+    };
+    for name in ["hooks", "sandbox_execution"] {
+        for value in [
+            json!(true),
+            json!({"enabled":false}),
+            json!(null),
+            json!("false"),
+        ] {
+            let layer = json!({"experimental":{(name):value}});
+            for file in [
+                layer.clone(),
+                json!({"workspaces":{"/one":{},"/two":layer}}),
+            ] {
+                assert!(accepts(file).unwrap_err().contains(name));
+            }
+        }
+    }
+    assert!(accepts(json!({"experimental":[]})).is_err());
+    assert!(accepts(json!({"experimental":{"hooks":false},"workspaces":{"/work":{"experimental":{"sandbox_execution":false}}}})).is_ok());
+}

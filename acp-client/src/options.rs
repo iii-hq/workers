@@ -315,16 +315,23 @@ pub(crate) enum ChatMode {
     Full,
 }
 
+async fn read_mode(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<Result<Value, String>, tokio::time::error::Elapsed> {
+    let payload = json!({"session_id": session_id});
+    let call = host.call(CHAT_MODE_FN, payload, CHAT_MODE_TIMEOUT_MS);
+    let limit = std::time::Duration::from_millis(CHAT_MODE_TIMEOUT_MS);
+    tokio::time::timeout(limit, call).await
+}
+
 /// The chat's permission mode; none without a chat or without approval-gate.
 /// A gate that is there and gives no clear answer counts as `Manual`.
 async fn chat_mode(host: &dyn Host, session_id: &str) -> Option<ChatMode> {
     if session_id.is_empty() {
         return None;
     }
-    let payload = json!({"session_id": session_id});
-    let call = host.call(CHAT_MODE_FN, payload, CHAT_MODE_TIMEOUT_MS);
-    let limit = std::time::Duration::from_millis(CHAT_MODE_TIMEOUT_MS);
-    match tokio::time::timeout(limit, call).await {
+    match read_mode(host, session_id).await {
         Ok(Ok(answer)) => Some(
             match answer.pointer("/settings/mode").and_then(Value::as_str) {
                 Some("full") => ChatMode::Full,
@@ -524,6 +531,12 @@ impl Manager {
             AutoAllow::Chat => level,
             changed => changed,
         }
+    }
+
+    pub(crate) async fn fx_manual(&self, session_id: &str) -> bool {
+        !session_id.is_empty()
+            && matches!(read_mode(self.host().as_ref(),session_id).await,
+            Ok(Ok(answer)) if answer.pointer("/settings/mode").and_then(Value::as_str)==Some("manual"))
     }
 
     /// The chat's permission mode where the settings leave the agent's to it.

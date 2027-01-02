@@ -126,7 +126,7 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   model comes with the window and the efforts the gateway says it has, for the
   one process, and nothing is written into the agents' own files. The key stays
   with the worker: the agents ask through it.
-- **fx offers your gateway's models beside its own.** With `gateway` set,
+- **On Manual, fx offers your gateway's models beside its own.** With `gateway` set,
   pick an `iii-gateway/` model to use a separate fx profile that keeps the
   session across gateway model changes, idle stops and worker restarts.
   Your own sign-ins and settings stay where they are.

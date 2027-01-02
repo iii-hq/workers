@@ -17,7 +17,18 @@ use crate::config::AgentEntry;
 use crate::options::OptionValue;
 use crate::probe::{ProbeTimings, probe};
 
+pub(crate) const MANUAL: &str =
+    "To use a gateway model with fx, set the chat to Manual and fx to ask.";
 type Env = BTreeMap<String, String>;
+
+/// A running process may have started before the latest settings change.
+pub(crate) async fn check_reuse(entry: &AgentEntry) -> Result<(), String> {
+    let env = entry.env.clone();
+    tokio::task::spawn_blocking(move || settings::check(&env))
+        .await
+        .map_err(|_| "fx's settings could not be read.")?
+        .inspect_err(|why| tracing::warn!(%why, "fx left the gateway model out"))
+}
 
 pub(crate) fn picked(model: &str) -> Option<&str> {
     model.strip_prefix(PROVIDER)?.strip_prefix('/')
@@ -64,6 +75,7 @@ impl Offer {
             return Ok(None);
         };
         let pass = self.relay.pass()?;
+        env.insert("FX_PERMISSION_MODE".into(), "ask".into());
         env.insert("FX_HOME".into(), path);
         env.insert("FX_PROVIDER".into(), settings::name(model.speaks).into());
         env.insert("FX_MODEL".into(), model.id.clone());
@@ -83,7 +95,8 @@ impl Offer {
         id: &str,
     ) -> Result<Handed, String> {
         self.start_fx(env, home, Pick::Model(id))
-            .await?
+            .await
+            .inspect_err(|why| tracing::warn!(%why, "fx left the gateway model out"))?
             .map(|(handed, _)| handed)
             .ok_or_else(|| "The gateway no longer offers this model to fx.".into())
     }
@@ -109,7 +122,7 @@ impl Offer {
                 Ok(None) => continue,
                 Err(why) => {
                     tracing::warn!(%why, "fx starts without the gateway's models");
-                    break;
+                    return Vec::new();
                 }
             };
             let cache = probe(entry, &env, Default::default(), None, &[], path, timings).await;
@@ -166,7 +179,7 @@ pub(crate) fn append(list: &mut Value, entry: &AgentEntry, models: &[Model]) {
         }
         rows.push(json!({
             "provider": entry.harness_id(), "id": id,
-            "display_name": format!("Gateway · {}", model.name),
+            "display_name": format!("Gateway · {} (Manual only)", model.name),
             "context_window": model.window, "supports_vision": model.sees,
             "supports_thinking": !efforts.is_empty(),
             "supports_thinking_off": model.efforts.iter().any(|e| e == "none"),
