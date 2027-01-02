@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""calls.py <worker> [case..]: the same calls to the worker that is released and to the one in iii, each on an engine of its own. Says where
+they differ. The cases are in <worker>/iii/tests/beside.json:
+  original   the command of the released worker, when it is not `<III_BINS>/<worker> --url <engine>`
+  both, iii  the workers that it needs: for both, and for the one in iii alone. `name` is a released one, `iii:name` one in iii
+  ready      a call that works once the worker is there
+  files, env, settings, known   its home folder, its variables, its settings, and the differences that are meant
+  cases      by name a list of steps: [function, input], {"sleep": ms}, {"settings": ..}, {"until": [function, input], "has": text}
+"""
+import json, shutil, sys, time
+from mesh import *
+worker = sys.argv[1]; C = json.load(open(f"{workers}/{worker}/iii/tests/beside.json")); cases = {n: c for n, c in C["cases"].items() if len(sys.argv) < 3 or n in sys.argv[2:]}
+def put(m, v): return json.loads(json.dumps(v).replace("SERVICE", HOST).replace("BINS", bins).replace("HERE", m.d).replace("TESTS", f"{workers}/{worker}/iii/tests"))
+def play(kind, out):
+    m = Mesh(kind, C.get("files", {}), {}); m.env |= put(m, C.get("env", {}))
+    try:
+        for n in C.get("both", []) + (C.get("iii", []) if kind == "iii" else []): m.in_iii(n[4:]) if n.startswith("iii:") else m.native(n)
+        if kind == "iii": m.in_iii(worker)
+        else: m.start(worker, put(m, C["original"]) if "original" in C else [bins + "/" + worker, "--url", m.url])
+        m.wait_for(worker, *put(m, C["ready"]))
+        if "settings" in C: m.settings(worker, put(m, C["settings"]))
+        for name, steps in cases.items():
+            out[name] = []
+            for s in steps:
+                if isinstance(s, list): out[name].append(plain(m.call(*put(m, s)), C.get("vary", [])))
+                elif "sleep" in s: time.sleep(s["sleep"] / 1000)
+                elif "settings" in s: m.settings(worker, put(m, C.get("settings", {}) | s["settings"]))
+                else:
+                    end = time.time() + 15
+                    while s["has"] not in json.dumps(said := m.call(*put(m, s["until"]))) and time.time() < end: time.sleep(.2)
+                    if time.time() >= end: out[name].append({"never": s["has"], "said": plain(said, C.get("vary", []))})
+    finally: m.end(); out["(logs)"] = m.logs(); shutil.rmtree(m.d)
+tell(worker, cases, *both(play), C.get("known", []))

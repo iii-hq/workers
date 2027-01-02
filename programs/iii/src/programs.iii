@@ -13,7 +13,7 @@ enum Said by "type" {
   TooLong "too_long" { most: Int }
   /// With `pieces`: what it wrote, as it came.
   Piece "piece" { data: Bytes }
-  /// With `error_lines`: a line of its error output.
+  /// With `error_lines`: a line of its error output, or the first 65,536 bytes of it.
   ErrorLine "error" { text: String }
   /// Nothing came for so long.
   Quiet "silence" { ms: Int }
@@ -29,11 +29,13 @@ enum Said by "type" {
     lost: Bool,
     /// What it wrote to its error output, as far as that is kept.
     errors: String,
-    /// There is no such program.
-    missing: Bool?,
   }
 }
-enum ProgramError { NotStarted "PROGRAM_NOT_STARTED" { why: String } says "${why}" }
+enum ProgramError {
+  NotFound "PROGRAM_NOT_FOUND" { why: String } says "${why}",
+  NoFolder "PROGRAM_NO_FOLDER" { why: String } says "${why}",
+  NotStarted "PROGRAM_NOT_STARTED" { why: String } says "${why}",
+}
 
 const OPEN_WITHIN = 30000
 const WRITE_WITHIN = 30000
@@ -93,11 +95,16 @@ export fn open(
   const parts = parts_of(name)
   using n = name then close_program(n)
   offer(take_output, output_id(name), given: { name }, about: "Internal: takes what one program writes.", metadata: { internal: true, trace_hidden: true })
-  const answer = call("shell::program::open", asked({ program, args, cwd, env, keep_env, path }).and("output_function_id", output_id(name))) with { timeout: OPEN_WITHIN } ?> { Ok(v) => v, Err(e) => throw NotStarted { why: not_there(e.code, e.message) } }
+  const a = Asked { program, args, cwd, env, keep_env, path }
+  const answer = call("shell::program::open", asked(a).and("output_function_id", output_id(name))) with { timeout: OPEN_WITHIN } ?> { Ok(v) => v, Err(e) => throw trouble(e.code, e.message) }
   const p = answer.read<Running>() ?> { Some(p) => p, None => throw NotStarted { why: "the shell worker gave no program" } }
   Programs.set(name, p)
   if Stopped.get(name) != None { end_program(p) }
-  yield Opened { pid: answer.int_at("pid") }
+  const opened = Opened { pid: answer.int_at("pid") }
+  // Under `ONLY_THESE` its error output starts with a word that says that the program is there.
+  let word: Bytes? = if is_plain(a) { None } else { Some("".bytes()) }
+  let is_open = is_plain(a)
+  if is_open { yield opened }
   input ?> { Some(text) => { put_in(p, text, true) ?> { Ok(_) => {}, Err(e) => log.debug("the program did not take its input", { error: e.message }) } }, None => {} }
 
   const most = longest_line.or(1073741824)
@@ -107,6 +114,7 @@ export fn open(
   let errors = "".bytes()
   // The line that comes now is too long already.
   let skips = false
+  let skips_errors = false
   let heard = uptime()
   let misses = 0
   while true {
@@ -116,6 +124,7 @@ export fn open(
       None => {
         // Once can be a worker that comes back. Twice, and the program is gone.
         misses = if is_known(p) { 0 } else { misses + 1 }
+        if misses < 2 && !is_open { continue }
         if misses < 2 { yield Quiet { ms: uptime() - heard }; continue }
         { at: next, part: End { ending: { lost: true } } }
       }
@@ -123,7 +132,22 @@ export fn open(
     next = came.at + 1
     heard = uptime()
     misses = 0
-    came.part ?> {
+    let part = came.part
+    word ?> {
+      Some(before) => part ?> {
+        Err { data } => {
+          const all = before.concat(data)
+          if all.len() < HERE.len() { word = Some(all); continue }
+          word = None
+          part = Err { data: all.slice(HERE.len(), all.len()) }
+        }
+        End { ending } => { if ending.code == Some(127) { throw NotFound { why: "no program `${program}`" } } }
+        _ => {}
+      }
+      None => {}
+    }
+    if !is_open { is_open = true; yield opened }
+    part ?> {
       Out { data } => {
         if pieces { yield Piece { data } } else {
           const c = cut(out, data)
@@ -143,15 +167,18 @@ export fn open(
         if error_lines {
           const c = cut(err, data)
           err = c.rest
-          for l in c.lines { yield ErrorLine { text: l.lossy() } }
+          for l in c.lines { if skips_errors { skips_errors = false } else { yield ErrorLine { text: first_of(l).lossy() } } }
+          if err.len() > MOST_ERROR_LINE && !skips_errors {
+            yield ErrorLine { text: first_of(err).lossy() }
+            skips_errors = true
+          }
+          if skips_errors { err = "".bytes() }
         }
       }
       End { ending } => {
         if out.len() > 0 { yield line_in(out) }
         if err.len() > 0 { yield ErrorLine { text: err.lossy() } }
-        const said = whole_text(errors)
-        const missing = ending.code == Some(127) && said == NO_PROGRAM
-        yield Ended { well: ending.code == Some(0), code: ending.code, signal: ending.signal, how: how_of(ending), lost: ending.lost, errors: if missing { "" } else { said }, missing }
+        yield Ended { well: ending.code == Some(0), code: ending.code, signal: ending.signal, how: how_of(ending), lost: ending.lost, errors: whole_text(errors) }
         return
       }
     }
@@ -171,11 +198,13 @@ export fn run(
   path: String?,
   timeout_ms: Int = 30000,
 ): Ran execution { unobservable } throws ProgramError {
-  const v = call("shell::program::run", asked({ program, args, cwd, env, keep_env, path }).and("timeout_ms", timeout_ms)) with { timeout: timeout_ms + OPEN_WITHIN } ?> { Ok(v) => v, Err(e) => throw NotStarted { why: not_there(e.code, e.message) } }
+  const a = Asked { program, args, cwd, env, keep_env, path }
+  const v = call("shell::program::run", asked(a).and("timeout_ms", timeout_ms)) with { timeout: timeout_ms + OPEN_WITHIN } ?> { Ok(v) => v, Err(e) => throw trouble(e.code, e.message) }
   const ending = Ending { code: v.int_at("exit_code"), signal: v.get("signal"), lost: false }
   const errors = v.text_at("stderr").or("")
-  const missing = ending.code == Some(127) && errors.trim() == NO_PROGRAM
-  return { well: ending.code == Some(0), code: ending.code, how: how_of(ending), timed_out: v.bool_at("timed_out").or(false), output: v.text_at("stdout").or(""), errors: if missing { "" } else { errors }, missing }
+  const is_there = is_plain(a) || errors.starts_with(HERE)
+  if !is_there && ending.code == Some(127) { throw NotFound { why: "no program `${program}`" } }
+  return { well: ending.code == Some(0), code: ending.code, how: how_of(ending), timed_out: v.bool_at("timed_out").or(false), output: v.text_at("stdout").or(""), errors: if is_plain(a) { errors } else { errors.after(HERE) } }
 }
 type Ran = {
   /// Whether it ended by itself, with 0.
@@ -185,8 +214,6 @@ type Ran = {
   timed_out: Bool,
   output: String,
   errors: String,
-  /// There is no such program.
-  missing: Bool,
 }
 
 /// Puts a text into the input of a program. False when it is over, or takes none any more.
@@ -235,21 +262,26 @@ fn close_program(name: String) {
   parts_of(name).clear()
 }
 fn stop() { Programs.list().at_once(p => end_program(p)) }
-fn not_there(code: String, message: String): String = if code.lower() == "function_not_found" { "the shell worker, which runs it, is not there" } else { message }
+fn trouble(code: String, message: String): ProgramError = code ?> {
+  "function_not_found" | "FUNCTION_NOT_FOUND" => NotStarted { why: "the shell worker, which runs it, is not there" }
+  "S211" => NoFolder { why: message }
+  "S216" if message.contains("No such file") => NotFound { why: message }
+  _ => NotStarted { why: message }
+}
 
 type Asked = { program: String, args: String[], cwd: String?, env: Map<String, String>, keep_env: String[]?, path: String? }
+fn is_plain(a: Asked): Bool = a.keep_env == None && a.path == None
 fn asked(a: Asked): Json {
-  const plain = a.keep_env == None && a.path == None
   const names = a.keep_env ?> { Some(names) => names.concat(a.env.keys()).join(" "), None => "*" }
-  const q: Json = if plain { { program: a.program, args: a.args } } else { { program: "/bin/sh", args: ["-c", ONLY_THESE, "sh", names, a.program].concat(a.args) } }
+  const q: Json = if is_plain(a) { { program: a.program, args: a.args } } else { { program: "/bin/sh", args: ["-c", ONLY_THESE, "sh", names, a.program].concat(a.args) } }
   let env = a.env
   a.path ?> { Some(p) => { env.set("III_PROGRAM_PATH", p) }, None => {} }
   return q.and("env", env).also("cwd", a.cwd)
 }
 /// Takes away every variable that is not named, and then becomes the program. The values are never among the arguments, which everybody on
 /// the machine can read.
-const ONLY_THESE = "set -f; iii_k=\" $1 \"; shift; iii_p=$III_PROGRAM_PATH; for iii_n in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do case \"$iii_k\" in ' * '|*\" $iii_n \"*) ;; *) unset \"$iii_n\" ;; esac; done; unset III_PROGRAM_PATH; if [ -n \"$iii_p\" ]; then PATH=$iii_p; export PATH; fi; command -v \"$1\" >/dev/null 2>&1 || { echo ${NO_PROGRAM} >&2; exit 127; }; exec \"$@\""
-const NO_PROGRAM = "__iii_no_program__"
+const ONLY_THESE = "set -f; iii_k=\" $1 \"; shift; iii_p=$III_PROGRAM_PATH; for iii_n in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do case \"$iii_k\" in ' * '|*\" $iii_n \"*) ;; *) unset \"$iii_n\" ;; esac; done; unset III_PROGRAM_PATH; if [ -n \"$iii_p\" ]; then PATH=$iii_p; export PATH; fi; command -v \"$1\" >/dev/null 2>&1 || exit 127; echo ${HERE.trim()} >&2; exec \"$@\""
+const HERE = "__iii_here__\n"
 
 // ── lines
 
@@ -268,6 +300,8 @@ fn cut(rest: Bytes, data: Bytes): Cut {
   }
   return { lines, rest: start.concat(data.slice(from, data.len())) }
 }
+const MOST_ERROR_LINE = 65536
+fn first_of(b: Bytes): Bytes = b.slice(0, min(b.len(), MOST_ERROR_LINE))
 fn line_in(b: Bytes): Said = b.text() ?> { Some(text) => Line { text }, None => Broken { text: b.lossy() } }
 fn kept(before: Bytes, data: Bytes, most: Int, first: Bool): Bytes {
   const all = before.concat(data)

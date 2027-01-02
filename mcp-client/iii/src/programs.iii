@@ -1,30 +1,15 @@
-// A server that is a program on this machine. The shell worker runs it, and nobody can observe those calls, since its environment
-// holds secrets. What it writes comes to a function of its own, under an id that nobody can guess.
+// A server that is a program on this machine. `programs` runs it, under a name that nobody can guess: the id of its connection.
+
+import { Said } from programs
 
 const START_WITHIN = 60000
-const SHELL_WITHIN = 30000
 const LINES_KEPT = 500
 const LINE_BYTES = 4096
-const LINE_READ = 65536
-/// After so long without a word the shell worker is asked whether it still runs.
-const STILL_THERE = 30000
 /// The only names that it gets from the environment of the shell worker.
 const BASE_ENV = ["HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER", "LANG", "LC_ALL", "TMPDIR"]
-/// Takes away every other variable, and then becomes the program: the values are never among the arguments, which everybody on
-/// the machine can read.
-const ONLY_THESE = "set -f; keep=\" $1 \"; shift; for n in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do case \"$keep\" in *\" $n \"*) ;; *) unset \"$n\" ;; esac; done; exec \"$@\""
 
-type Pipe = {
-  server: String, program_id: String, access_key: String,
-  /// Pieces that came before their turn.
-  early: Map<Int, PipePiece>, next: Int,
-  /// The starts of lines whose ends did not come yet. `skips`: the rest of a line that is too long.
-  out: Bytes, err: Bytes, skips: Bool,
-  /// The last line of its error output.
-  last: String?,
-  exit: ExitInfo?, heard_at: Int,
-}
-type PipePiece = { stream: String, data: Bytes, exit: ExitInfo? }
+/// `last`: the last line of its error output.
+type Pipe = { server: String, last: String?, exit: ExitInfo? }
 resource Pipes = memory<Pipe>() aside
 type LogLine = { ts: Int, text: String }
 /// What the programs of a server wrote to their error output, over all starts.
@@ -32,50 +17,51 @@ type Ring = { lines: LogLine[], dropped: Int }
 resource Rings = memory<Ring>() aside
 fn ring_of(server: String): Ring = Rings.get(server).or({ lines: [], dropped: 0 })
 
-fn pipe_function(conn: String): String = "mcp-client::program-output::${conn}"
-/// What one program wrote, and its end.
-fn program_output(conn: String, program_id: String, sequence: Int, stream: String?, data: String?, exit_code: Int??, signal: Json??) {
-  let p = Pipes.get(conn) ?> { Some(p) => p, None => { return } }
-  const exit = if stream == None { Some(ExitInfo { code: Some(exit_code.or(None)), signal: Some(signal.or(None).then(s => signal_number(s))) }) } else { None }
-  p.early.set(sequence, { stream: stream.or(""), data: data.or("").from_base64().or("".bytes()), exit })
-  p.heard_at = uptime()
-  let said: String[] = []
-  while p.early.has(p.next) {
-    const piece = p.early.get(p.next) ?> { Some(x) => x, None => break }
-    p.early.delete(p.next)
-    p.next += 1
-    if piece.exit != None { p.exit = piece.exit } else if piece.stream == "stderr" { take_errors(mut p, piece.data) } else { said = said.concat(take_answers(mut p, piece.data)) }
+/// Whether the program of a connection runs, told once.
+enum Up { Running { pid: Int? }, NotUp_ { why: String } }
+fn up_of(conn: String): Mailbox<Up> = mailbox("program ${conn}")
+/// That it is over, told once.
+fn over_of(conn: String): Mailbox<Bool> = mailbox("program over ${conn}")
+const END_WITHIN = 2000
+type Launch = { command: String, args: String[], env: Map<String, String>, path: String?, cwd: String? }
+/// Starts the program of a connection and hears it until it ends.
+fn run_program(conn: String, l: Launch) {
+  const said = programs::open({ name: conn, program: l.command, args: l.args, cwd: l.cwd, env: l.env, keep_env: BASE_ENV, path: l.path, error_lines: true }) ?> { Ok(said) => said, Err(e) => { up_of(conn).put(NotUp_ { why: not_started(l, e.code, e.message) }); return } }
+  while true {
+    const s = said.next() ?> { Ok(Some(s)) => s, _ => GONE }
+    if !hear_program(conn, s) { return }
   }
-  Pipes.set(conn, p)
-  for line in said { heard_line(conn, p.server, line) }
-  p.exit ?> { Some(e) => program_over(conn, p, e), None => {} }
+}
+fn not_started(l: Launch, code: String, why: String): String = code ?> {
+  "PROGRAM_NOT_FOUND" => "command `${l.command}` not found on PATH${l.path.map(p => " `${p}`").or("")}"
+  "PROGRAM_NO_FOLDER" => "working directory `${l.cwd.or("")}` does not exist"
+  _ => "could not start `${l.command}`: ${why}"
+}
+/// How a program ended that nobody hears any more.
+const GONE = Said::Ended { well: false, code: None, signal: None, how: "", lost: true, errors: "" }
+/// False when it is over.
+fn hear_program(conn: String, s: Said): Bool {
+  const p = Pipes.get(conn) ?> { Some(p) => p, None => { return false } }
+  s ?> {
+    Opened { pid } => { up_of(conn).put(Running { pid }) }
+    Line { text } | Broken { text } => { heard_line(conn, p.server, text) }
+    // A line is made clean before it is cut: a cut can leave the start of a secret that nobody knows again.
+    ErrorLine { text } => { Pipes.set(conn, Pipe { ..p, last: Some(keep_line(p.server, text)) }) }
+    Ended { code, signal } => {
+      const exit = ExitInfo { code: Some(code), signal: Some(signal.then(s => signal_number(s))) }
+      const over = Pipe { ..p, exit: Some(exit) }
+      Pipes.set(conn, over)
+      over_of(conn).put(true)
+      program_over(conn, over, exit)
+      return false
+    }
+    _ => {}
+  }
+  return true
 }
 fn signal_number(s: Json): Int? = s.int() ?> {
   Some(n) => Some(n)
   None => s.string() ?> { Some("SIGHUP") => 1, Some("SIGINT") => 2, Some("SIGQUIT") => 3, Some("SIGILL") => 4, Some("SIGABRT") => 6, Some("SIGBUS") => 7, Some("SIGFPE") => 8, Some("SIGKILL") => 9, Some("SIGSEGV") => 11, Some("SIGPIPE") => 13, Some("SIGTERM") => 15, _ => None }
-}
-fn take_answers(mut p: Pipe, data: Bytes): String[] {
-  const end = last_line_end(data)
-  if end == 0 { p.out = p.out.concat(data); return [] }
-  const whole = p.out.concat(data.slice(0, end))
-  p.out = data.slice(end, data.len())
-  return readable(whole).split("\n").filter(l => l.trim() != "")
-}
-/// A line is made clean before it is cut: a cut can leave the start of a secret that nobody knows again.
-fn take_errors(mut p: Pipe, data: Bytes) {
-  const end = last_line_end(data)
-  const whole = if end == 0 { "".bytes() } else { p.err.concat(data.slice(0, end)) }
-  p.err = if end == 0 { p.err.concat(data) } else { data.slice(end, data.len()) }
-  if end > 0 {
-    let lines = readable(whole).split("\n").drop_last_()
-    if p.skips { lines = lines.skip(1); p.skips = false }
-    for l in lines { p.last = Some(keep_line(p.server, if l.ends_with("\r") { l.slice(0, l.len() - 1) } else { l })) }
-  }
-  if p.skips { p.err = "".bytes() } else if p.err.len() > LINE_READ {
-    p.last = Some(keep_line(p.server, readable(p.err.slice(0, LINE_READ))))
-    p.err = "".bytes()
-    p.skips = true
-  }
 }
 fn keep_line(server: String, line: String): String {
   let text = clean(server, line).take(LINE_BYTES)
@@ -87,6 +73,7 @@ fn keep_line(server: String, line: String): String {
   return text
 }
 fn heard_line(conn: String, server: String, line: String) {
+  if line.trim() == "" { return }
   const c = Conns.get(conn) ?> { Some(c) => c, None => { return } }
   line.json() ?> { Some(v) if is_message(v) => heard_from(c, v), _ => log.debug("a line of an MCP server is no message", { server }) }
 }
@@ -108,49 +95,41 @@ fn ended_as(conn: String): String? = Pipes.get(conn).then(p => p.exit.map(e => e
 
 // ── starting and speaking
 
-type Opened_ = { program_id: String, access_key: String, pid: Int?, .. }
 /// Starts the program and says hello. What goes wrong is the state of the server already.
 fn program_up(name: String, run: Int, command: String, args: Word[], vars: Named[], cwd: String?, r: Resolved): Greeting throws NotUp {
   progress(name, run, AtConnect)
   const conn = uuid()
   const url = web_of("http://program.invalid/") ?> { Some(u) => u, None => throw NotUp { wait: None } }
   const c = Conn { id: conn, server: name, url, headers: [], signer: "", session: "", protocol: "", generation: None }
-  Pipes.set(conn, { server: name, program_id: "", access_key: "", early: map(), next: 0, out: "".bytes(), err: "".bytes(), skips: false, last: None, exit: None, heard_at: uptime() })
+  Pipes.set(conn, { server: name, last: None, exit: None })
   Conns.set(conn, c)
-  offer(program_output, pipe_function(conn), given: { conn }, about: "Internal: what an MCP server of this worker writes.", metadata: { internal: true, trace_hidden: true })
   let env_: Map<String, String> = map()
   for v in vars { env_.set(v.name, text_of(r, v.value)) }
-  const keep = BASE_ENV.concat(vars.map(v => v.name)).unique().join(" ")
-  const all = ["-c", ONLY_THESE, "sh", keep, command].concat(args.map(a => text_of(r, a)))
-  const p = call("shell::program::open", { program: "/bin/sh", args: all, cwd, env: env_, output_function_id: pipe_function(conn) }) with { timeout: SHELL_WITHIN } ?> {
-    Ok(v) => v.read<Opened_>()
-    Err(e) => {
-      const why = if e.code.lower() == "function_not_found" { "the shell worker, which runs it, is not there" } else { e.message }
+  const path = env_.get("PATH")
+  env_.delete("PATH")
+  run_program(conn, { command, args: args.map(a => text_of(r, a)), env: env_, path, cwd }) with { wait: false }
+  up_of(conn).take(START_WITHIN).or(NotUp_ { why: "could not start `${command}`: the shell worker did not answer" }) ?> {
+    Running { pid } => { if ended_as(conn) == None && is_run(name, run) { note_start(name, pid) } }
+    NotUp_ { why } => {
       close_conn(conn) with { wait: false }
-      fail(name, run, Unavailable, AtConnect, SpawnFailed, "could not start `${command}`: ${why}")
+      fail(name, run, Unavailable, AtConnect, SpawnFailed, why)
       throw NotUp { wait: None }
     }
   }
-  const made = p ?> { Some(p) => p, None => { close_conn(conn) with { wait: false }; fail(name, run, Unavailable, AtConnect, SpawnFailed, "could not start `${command}`: the shell worker gave no program"); throw NotUp { wait: None } } }
-  Pipes.get(conn) ?> { Some(x) => Pipes.set(conn, Pipe { ..x, program_id: made.program_id, access_key: made.access_key }), None => {} }
-  if ended_as(conn) == None && is_run(name, run) { note_start(name, made.pid) }
-  const g = greet_program(c, uptime() + START_WITHIN) ?> {
+  return greet_program(c, uptime() + START_WITHIN) ?> {
     Ok(g) => g
     Err(e) => {
+      // When it takes no more it is over, and how comes a moment later.
+      if e.code == "OtherError" && ended_as(conn) == None { over_of(conn).take(END_WITHIN) ?> { _ => {} } }
       const over = ended_as(conn)
-      const not_found = Pipes.get(conn).then(p => p.exit).then(e => e.code.or(None)) == Some(127)
       close_conn(conn) with { wait: false }
-      if not_found { fail(name, run, Unavailable, AtConnect, SpawnFailed, "command `${command}` not found on PATH") } else {
-        over ?> {
-          Some(text) => fail(name, run, Unavailable, AtConnect, Exited, text)
-          None => fail(name, run, Unavailable, AtConnect, HandshakeFailed, if e.code == "Silent" { "no MCP handshake after ${START_WITHIN / 1000} s" } else { "MCP handshake failed: ${e.message}" })
-        }
+      over ?> {
+        Some(text) => fail(name, run, Unavailable, AtConnect, Exited, text)
+        None => fail(name, run, Unavailable, AtConnect, HandshakeFailed, if e.code == "Silent" { "no MCP handshake after ${START_WITHIN / 1000} s" } else { "MCP handshake failed: ${e.message}" })
       }
       throw NotUp { wait: None }
     }
   }
-  watch_pipe(conn) with { wait: false }
-  return g
 }
 fn note_start(name: String, pid: Int?) {
   Servers.get(name) ?> { Some(s) => { Servers.set(name, Server { ..s, facts: Facts { ..s.facts, pid, started_at: Some(now()) } }); emit(name, ProcessOf) }, None => {} }
@@ -169,48 +148,27 @@ fn greet_program(c: Conn, until: Int): Greeting throws McpError {
 }
 /// One message on a line.
 fn tell_program(c: Conn, message: Json, until: Int) throws McpError {
-  const p = Pipes.get(c.id).filter(p => p.exit == None && p.program_id != "") ?> { Some(p) => p, None => throw OtherError { why: "Transport closed" } }
-  call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data: "${message.text()}\n".bytes().base64() }) with { timeout: max(min(until - uptime(), SHELL_WITHIN), 1) } ?> { Ok(_) => {}, Err(_) => throw OtherError { why: "Transport closed" } }
+  const taken = programs::write({ name: c.id, text: "${message.text()}\n" }) with { timeout: max(until - uptime(), 1) } ?> { Ok(w) => w.taken, Err(_) => false }
+  if !taken { throw OtherError { why: "Transport closed" } }
 }
-/// The shell worker can go away, and its programs with it, and then nobody says that they ended.
-fn watch_pipe(conn: String) {
-  let misses = 0
-  while true {
-    pause(STILL_THERE)
-    const p = Pipes.get(conn).filter(p => p.exit == None) ?> { Some(p) => p, None => { return } }
-    if uptime() - p.heard_at < STILL_THERE { misses = 0; continue }
-    const there = call("shell::program::status", { program_id: p.program_id, access_key: p.access_key }) with { timeout: SHELL_WITHIN } ?> { Ok(_) => true, Err(_) => false }
-    misses = if there { 0 } else { misses + 1 }
-    if misses < 2 { continue }
-    const e = ExitInfo { code: Some(None), signal: Some(None) }
-    Pipes.get(conn) ?> { Some(p) if p.exit == None => { Pipes.set(conn, Pipe { ..p, exit: Some(e) }); program_over(conn, p, e) }, _ => {} }
-    return
-  }
-}
-/// Closes its input and ends it, with all that it started.
+/// Ends it, with all that it started.
 fn end_pipe(conn: String) {
   const p = Pipes.get(conn) ?> { Some(p) => p, None => { return } }
-  if p.exit == None && p.program_id != "" {
-    call("shell::program::stop", { program_id: p.program_id, access_key: p.access_key }) with { timeout: SHELL_WITHIN } ?> { Ok(_) => {}, Err(e) => log.warn("an MCP server could not be stopped", { server: p.server, error: e.message }) }
-    Servers.get(p.server) ?> { Some(s) if s.conn == conn || s.conn == "" => note_exit(p.server, { code: Some(None), signal: Some(Some(15)) }), _ => {} }
-  }
   Pipes.delete(conn)
-  const gone = withdraw(pipe_function(conn))
+  if p.exit != None { return }
+  const ended = programs::stop({ name: conn }) ?> { Ok(s) => s.stopped, Err(e) => { log.warn("an MCP server could not be stopped", { server: p.server, error: e.message }); false } }
+  Servers.get(p.server) ?> { Some(s) if ended && (s.conn == conn || s.conn == "") => note_exit(p.server, { code: Some(None), signal: Some(Some(15)) }), _ => {}}
 }
 
 test "what a program writes" {
-  Pipes.set("c", { server: "s", program_id: "p", access_key: "k", early: map(), next: 0, out: "".bytes(), err: "".bytes(), skips: false, last: None, exit: None, heard_at: 0 })
+  Pipes.set("c", { server: "s", last: None, exit: None })
   Conns.set("c", { id: "c", server: "s", url: web_of("http://x/")?, headers: [], signer: "", session: "", protocol: "", generation: None })
   Waited.set("c 1", true)
   hide("s", "s3cr3t")
-  const all = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"a\":\"é\"}}\nno".bytes()
-  const cut = 38
-  program_output("c", "p", 1, Some("stdout"), Some(all.slice(cut, all.len()).base64()), None, None)
-  expect Arrived.get("c 1") == None
-  program_output("c", "p", 0, Some("stdout"), Some(all.slice(0, cut).base64()), None, None)
+  expect hear_program("c", Line { text: "no" }) && hear_program("c", Line { text: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"a\":\"é\"}}" })
   expect Arrived.get("c 1").then(v => v.get("result")) == Some({ a: "é" })
-  program_output("c", "p", 2, Some("stderr"), Some("one\r\nkey s3cr3t\nth".bytes().base64()), None, None)
+  expect hear_program("c", ErrorLine { text: "one" }) && hear_program("c", ErrorLine { text: "key s3cr3t" })
   expect ring_of("s").lines.len() == 2 && ring_of("s").lines[0].text == "one" && !ring_of("s").lines[1].text.contains("s3cr3t")
-  program_output("c", "p", 3, None, None, Some(Some(3)), Some(None))
+  expect !hear_program("c", Said::Ended { well: false, code: 3, signal: None, how: "", lost: false, errors: "" })
   expect ended_as("c").map(t => t.starts_with("exited with code 3: key ")) == Some(true) && is_closed("c")
 }

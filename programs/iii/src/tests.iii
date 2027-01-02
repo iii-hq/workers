@@ -16,7 +16,7 @@ test "lines come whole and in their order, and then the end" {
   with shell::program::stop = () => { stopped: false }
   says("a", [{ stream: "stdout", text: "one\r\ntw" }, { stream: "stderr", text: " oh" }, { stream: "stdout", text: "o\nlast" }, { stream: "stderr", text: " no " }, { code: 3 }])
   const heard = all_of(open({ name: "a", program: "x" })?)
-  expect heard == [Opened { pid: 7 }, Line { text: "one" }, Line { text: "two" }, Line { text: "last" }, Ended { well: false, code: 3, signal: None, how: "exit status: 3", lost: false, errors: "oh no", missing: false }]
+  expect heard == [Opened { pid: 7 }, Line { text: "one" }, Line { text: "two" }, Line { text: "last" }, Ended { well: false, code: 3, signal: None, how: "exit status: 3", lost: false, errors: "oh no" }]
 }
 test "a program that did not start" {
   with shell::program::open = () => throw NotStarted { why: "no" }
@@ -37,10 +37,9 @@ test "errors are kept to a limit" {
 test "a line that is too long is told once and left out" {
   with shell::program::open = () => { program_id: "p", access_key: "k" }
   with shell::program::stop = () => { stopped: false }
-  says("l", [{ stream: "stdout", text: "abcdef" }, { stream: "stdout", text: "gh" }, { stream: "stdout", text: "i\nok\nabcde\n" }, { stream: "stderr", text: "${NO_PROGRAM}\n" }, { code: 127 }])
+  says("l", [{ stream: "stdout", text: "abcdef" }, { stream: "stdout", text: "gh" }, { stream: "stdout", text: "i\nok\nabcde\n" }, { code: 0 }])
   const heard = all_of(open({ name: "l", program: "x", longest_line: 4 })?)
   expect heard.take(4) == [Opened { pid: None }, TooLong { most: 4 }, Line { text: "ok" }, TooLong { most: 4 }]
-  expect heard.last() ?> { Some(Ended { missing, errors }) => missing == Some(true) && errors == "", _ => false }
 }
 test "what the shell worker is asked" {
   let env: Map<String, String> = map()
@@ -48,4 +47,24 @@ test "what the shell worker is asked" {
   expect asked({ program: "x", args: ["y"], env }) == { program: "x", args: ["y"], env: { A: "1" } }
   const q = asked({ program: "x", args: ["y"], cwd: "/w", env, keep_env: ["HOME"], path: "/b" })
   expect q.get("args") == Some(["-c", ONLY_THESE, "sh", "HOME A", "x", "y"]) && q.get("env") == Some({ A: "1", III_PROGRAM_PATH: "/b" }) && q.text_at("cwd") == Some("/w")
+}
+test "the start of an error line without an end" {
+  with shell::program::open = () => { program_id: "p", access_key: "k" }
+  with shell::program::stop = () => { stopped: false }
+  const many = "x".repeat(70000)
+  says("e", [{ stream: "stderr", text: many }, { stream: "stderr", text: many }, { stream: "stderr", text: "\nok\n" }, { code: 0 }])
+  const heard = all_of(open({ name: "e", program: "x", error_lines: true })?)
+  expect heard.slice(1, 3) == [ErrorLine { text: "x".repeat(65536) }, ErrorLine { text: "ok" }]
+}
+test "only these variables, and whether the program is there" {
+  with shell::program::open = () => { program_id: "p", access_key: "k" }
+  with shell::program::stop = () => { stopped: false }
+  says("w", [{ stream: "stderr", text: HERE.slice(0, 5) }, { stream: "stderr", text: "${HERE.slice(5, HERE.len())}oh" }, { stream: "stdout", text: "a\n" }, { code: 0 }])
+  expect all_of(open({ name: "w", program: "x", path: "/b" })?).slice(0, 2) == [Opened { pid: None }, Line { text: "a" }]
+  says("m", [{ code: 127 }])
+  expect open({ name: "m", program: "x", path: "/b" }) throws NotFound
+  with shell::program::run = () => { exit_code: 127, stdout: "", stderr: "" }
+  expect run({ program: "x", path: "/b" }) throws NotFound
+  with shell::program::run = () => { exit_code: 127, stdout: "", stderr: "${HERE}no" }
+  expect run({ program: "x", path: "/b" })?.errors == "no"
 }

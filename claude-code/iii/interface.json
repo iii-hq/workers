@@ -23,7 +23,7 @@
     "src/terminal.iii": "sha256:87cfbc3c9ec16f611d8936ce719f57f72a9a513575732c9875975edc00d97499",
     "src/transcript.iii": "sha256:dc0e63fbc8602e16a9b9f27783a7b71bf9cee597cf0b293bbf587ee6b07e5b14",
     "src/translate.iii": "sha256:8d2680f5361ab6b7557404a31124233e35b6f40f28469035bfc56b9eb7ee2562",
-    "src/turn_test.iii": "sha256:aee4c6cfe8e55bd468cb4918503933bf1a60f9ffb732bea161b938d09c1dee83",
+    "src/turn_test.iii": "sha256:dd3bd51abb257f490de9b51e372a69b0bb0984b8496c9b607099c59e7f0aba14",
     "src/types.iii": "sha256:38aa53c1aa8c6c75a0c39cfb7407f209e02dea0814ae487ec07aa2fba8a93153",
     "dist/page.js": "sha256:ecf5e32e5dd71896edc9a00765cdc418f79f0ca572b9426e8108af5e6baf3773",
     "dist/styles.css": "sha256:4456cc28aafc2ef95f8873f974649eeff94f84e7c712683acadfe6b648184127"

@@ -1,0 +1,379 @@
+{
+ "both": [
+  "state",
+  "iii:secrets",
+  "iii:http"
+ ],
+ "iii": [
+  "ide",
+  "iii:programs"
+ ],
+ "ready": [
+  "mcp-client::servers::list",
+  {}
+ ],
+ "vary": [
+  "pid",
+  "since",
+  "started_at",
+  "next_restart_at",
+  "ts",
+  "fingerprint",
+  "restarts",
+  "callback_url"
+ ],
+ "settings": {
+  "mcpServers": {}
+ },
+ "known": [],
+ "cases": {
+  "servers": [
+   {
+    "settings": {
+     "mcpServers": {
+      "fake": {
+       "command": "BINS/fake-mcp-stdio",
+       "env": {
+        "MINE": "my s3cret-value-1",
+        "PATH": "/usr/bin:/bin",
+        "FAKE_MCP_STDERR_BANNER": "hello my s3cret-value-1",
+        "FAKE_MCP_STDOUT_BANNER": "no json"
+       }
+      },
+      "cwd": {
+       "command": "BINS/fake-mcp-stdio",
+       "env": {},
+       "cwd": "/usr"
+      },
+      "nowhere": {
+       "command": "BINS/fake-mcp-stdio",
+       "env": {},
+       "cwd": "/not/there"
+      },
+      "missing": {
+       "command": "no-such-program",
+       "args": [
+        "a"
+       ],
+       "env": {
+        "PATH": "/bin"
+       }
+      },
+      "dies": {
+       "command": "sh",
+       "args": [
+        "-c",
+        "echo bye >&2; exit 7"
+       ]
+      },
+      "both": {
+       "command": "x",
+       "url": "http://127.0.0.1:1/"
+      },
+      "web": {
+       "url": "SERVICE/mcp"
+      },
+      "off": {
+       "command": "BINS/fake-mcp-stdio",
+       "env": {},
+       "disabled": true
+      },
+      "unseen": {
+       "command": "BINS/fake-mcp-stdio",
+       "env": {}
+      }
+     }
+    }
+   },
+   [
+    "mcp-client::servers::approve",
+    {
+     "server": "fake"
+    }
+   ],
+   [
+    "mcp-client::servers::approve",
+    {
+     "server": "cwd"
+    }
+   ],
+   [
+    "mcp-client::servers::approve",
+    {
+     "server": "nowhere"
+    }
+   ],
+   [
+    "mcp-client::servers::approve",
+    {
+     "server": "missing"
+    }
+   ],
+   [
+    "mcp-client::servers::approve",
+    {
+     "server": "dies"
+    }
+   ],
+   [
+    "mcp-client::servers::approve",
+    {
+     "server": "both"
+    }
+   ],
+   [
+    "mcp-client::servers::approve",
+    {
+     "server": "web"
+    }
+   ],
+   [
+    "mcp-client::servers::approve",
+    {
+     "server": "off"
+    }
+   ],
+   {
+    "until": [
+     "mcp::fake::echo",
+     {
+      "text": "x"
+     }
+    ],
+    "has": "content"
+   },
+   {
+    "sleep": 1500
+   },
+   [
+    "mcp-client::servers::list",
+    {}
+   ]
+  ],
+  "tools": [
+   [
+    "mcp::fake::echo",
+    {
+     "text": "é\nx"
+    }
+   ],
+   [
+    "mcp::fake::env",
+    {
+     "name": "MINE"
+    }
+   ],
+   [
+    "mcp::fake::env",
+    {
+     "name": "PATH"
+    }
+   ],
+   [
+    "mcp::fake::env",
+    {
+     "name": "III_URL"
+    }
+   ],
+   [
+    "mcp::fake::env",
+    {
+     "name": "LANG"
+    }
+   ],
+   [
+    "mcp::cwd::cwd",
+    {}
+   ],
+   [
+    "mcp::fake::fail",
+    {}
+   ],
+   [
+    "mcp::fake::big",
+    {
+     "bytes": 300000
+    }
+   ],
+   [
+    "mcp::fake::nothing",
+    {}
+   ],
+   [
+    "mcp::fake::echo",
+    {
+     "text": 5
+    }
+   ]
+  ],
+  "error lines": [
+   [
+    "mcp::fake::stderr",
+    {
+     "text": "oh my s3cret-value-1"
+    }
+   ],
+   [
+    "mcp::fake::stderr",
+    {
+     "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+    }
+   ],
+   {
+    "sleep": 200
+   },
+   [
+    "mcp-client::process::logs",
+    {
+     "server": "fake"
+    }
+   ],
+   [
+    "mcp-client::process::logs",
+    {
+     "server": "web"
+    }
+   ],
+   [
+    "mcp-client::process::logs",
+    {
+     "server": "nobody"
+    }
+   ]
+  ],
+  "resources and prompts": [
+   [
+    "mcp::fake::resources::list",
+    {}
+   ],
+   [
+    "mcp::fake::resources::read",
+    {
+     "uri": "file:///a.txt"
+    }
+   ],
+   [
+    "mcp::fake::prompts::list",
+    {}
+   ],
+   [
+    "mcp::fake::prompts::get",
+    {
+     "name": "code_review",
+     "arguments": {
+      "language": "iii"
+     }
+    }
+   ]
+  ],
+  "lists change": [
+   [
+    "mcp::fake::mutate",
+    {
+     "what": "add_tool"
+    }
+   ],
+   {
+    "sleep": 1500
+   },
+   [
+    "mcp-client::servers::list",
+    {}
+   ]
+  ],
+  "ends and comes back": [
+   [
+    "mcp::fake::exit",
+    {
+     "code": 3
+    }
+   ],
+   {
+    "sleep": 200
+   },
+   {
+    "until": [
+     "mcp::fake::echo",
+     {
+      "text": "back"
+     }
+    ],
+    "has": "content"
+   },
+   [
+    "mcp-client::servers::list",
+    {}
+   ]
+  ],
+  "reconnect": [
+   [
+    "mcp-client::servers::reconnect",
+    {
+     "server": "fake"
+    }
+   ],
+   [
+    "mcp-client::servers::reconnect",
+    {
+     "server": "off"
+    }
+   ],
+   {
+    "until": [
+     "mcp::fake::echo",
+     {
+      "text": "back"
+     }
+    ],
+    "has": "content"
+   }
+  ],
+  "gone": [
+   {
+    "settings": {
+     "mcpServers": {
+      "cwd": {
+       "command": "BINS/fake-mcp-stdio",
+       "env": {},
+       "cwd": "/usr"
+      }
+     }
+    }
+   },
+   [
+    "mcp-client::servers::list",
+    {}
+   ],
+   [
+    "mcp::fake::echo",
+    {
+     "text": "x"
+    }
+   ]
+  ],
+  "checks": [
+   [
+    "mcp-client::config::validate",
+    {
+     "mcpServers": {
+      "a b": {
+       "command": "x"
+      },
+      "c": {
+       "url": "ftp://x"
+      },
+      "d": {
+       "command": ""
+      },
+      "good": {
+       "command": "x",
+       "env": {
+        "PATH": "/bin"
+       }
+      }
+     }
+    }
+   ]
+  ]
+ }
+}

@@ -22,4 +22,4 @@ can use it: take one that nobody can guess. The program ends when nobody reads i
     }
 
 A program sees all variables that the `ide` worker gives. `keep_env` names the only ones that it is to see beside those in `env`, and `path` is its `PATH`. With
-either of them a program that is not there ends with `missing`. `longest_line` leaves out a line that is longer, and tells it as `too_long`.
+either of them too a program that is not there is `PROGRAM_NOT_FOUND`, before anything is streamed. `longest_line` leaves out a line that is longer, and tells it as `too_long`.

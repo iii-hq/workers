@@ -3,7 +3,7 @@
   "worker": "cursor",
   "source": {
     "iii.worker.yaml": "sha256:481d7c259dd8f81c4bc5fdab534db8c8fb4e14fd262be5c4e75cfb9607974d16",
-    "src/acp.iii": "sha256:1f5060f820af094cfbac6d50a24c525a97c398a96c4467174aae9f0c7684d41c",
+    "src/acp.iii": "sha256:3f8aa0346dd5a05f6d3df003b696f88d654947935923d947f751917a2c7ce71a",
     "src/bridge.iii": "sha256:113b1f187cff1427840ecd90082e4052db23ed1b27e637800f6de377d156fb5e",
     "src/cloud.iii": "sha256:76ef1c4f6726355493d034bf795c57f7045625005dce0742742ea86a5d5ee182",
     "src/control.iii": "sha256:df374b9875803bd48753082558c6d298e063e2889fd377b358150b31fcfd5d7c",
