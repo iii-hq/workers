@@ -548,7 +548,7 @@ pub(crate) async fn refresh_usage(
     deps: &Deps,
     family: &str,
     account: Option<String>,
-) -> Option<wire::UsageReadResponse> {
+) -> Result<Option<wire::UsageReadResponse>, HarnessError> {
     let request = wire::UsageReadRequest {
         harness: Some(family.into()),
         account,
@@ -556,23 +556,25 @@ pub(crate) async fn refresh_usage(
     };
     match family {
         tmux::CLAUDE_CODE if !deps.function_known_absent(tmux::USAGE_READ_ID).await => {
-            handlers::usage_read(deps, request).await.ok()
+            handlers::usage_read(deps, request).await.map(Some)
         }
         tmux::CODEX => {
-            let owned = owners::find(deps, family).await?;
+            let Some(owned) = owners::find(deps, family).await else {
+                return Ok(None);
+            };
             if owned.prefix != "provider::openai-codex"
                 || !owned.info.can.usage
                 || deps
                     .function_known_absent(&owned.function("usage::read"))
                     .await
             {
-                return None;
+                return Ok(None);
             }
             owners::pass(deps, &owned, "usage::read", &request, REFRESH_MS)
                 .await
-                .ok()
+                .map(Some)
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 

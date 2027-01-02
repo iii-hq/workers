@@ -85,6 +85,7 @@ async fn read(deps: &Deps, due: Vec<Wait>) {
     let mut groups: HashMap<_, Vec<Wait>> = HashMap::new();
     for wait in due {
         let Some(family) = family(deps, &wait).await else {
+            tracing::debug!(session_id = %wait.shown.session_id, "could not match a waiting chat to an account with usage");
             continue;
         };
         // tmux refreshes every Claude account together.
@@ -95,46 +96,91 @@ async fn read(deps: &Deps, due: Vec<Wait>) {
         };
         groups.entry((family, id)).or_default().push(wait);
     }
-    let reads = groups.into_iter().map(|((family, id), waits)| async move {
-        let reading = refresh_usage(deps, family, id);
-        let Ok(Some(answer)) =
-            tokio::time::timeout(Duration::from_millis(REFRESH_MS), reading).await
-        else {
-            return;
-        };
-        let rows = answer
-            .harnesses
-            .iter()
-            .filter(|row| row.id == family)
-            .flat_map(|row| &row.accounts);
-        for wait in waits {
-            let mut matched = rows
-                .clone()
-                .filter(|row| Some(&row.id) == wait.shown.account.as_ref());
-            let Some(usage) = matched.next().and_then(|row| row.usage.as_ref()) else {
-                continue;
-            };
-            if matched.next().is_some() {
-                continue;
-            }
-            let mut after = wait.clone();
-            decide::read_usage(&mut after, usage, AgentMessage::now_ms());
-            if after == wait {
-                continue;
-            }
-            let session_id = &wait.shown.session_id;
-            if let Err(error) = store::update(deps, session_id, |current| {
-                Ok(if current == Some(&wait) {
-                    Some(after.clone())
-                } else {
-                    current.cloned()
-                })
-            })
-            .await
-            {
-                tracing::warn!(session_id, %error, "could not tell a waiting chat about its usage");
-            }
-        }
-    });
+    let reads = groups
+        .into_iter()
+        .map(|((family, id), waits)| read_group(deps, family, id, waits));
     futures_util::future::join_all(reads).await;
+}
+
+async fn read_group(deps: &Deps, family: &str, id: Option<String>, waits: Vec<Wait>) {
+    let reading = refresh_usage(deps, family, id);
+    let sessions = || {
+        waits
+            .iter()
+            .map(|wait| wait.shown.session_id.as_str())
+            .collect::<Vec<_>>()
+    };
+    let answer = match tokio::time::timeout(Duration::from_millis(REFRESH_MS), reading).await {
+        Err(_) => {
+            tracing::warn!(family, session_ids = ?sessions(), "usage reading timed out");
+            return;
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(family, session_ids = ?sessions(), code = error.code(), "usage reading failed");
+            return;
+        }
+        Ok(Ok(None)) => {
+            tracing::debug!(family, session_ids = ?sessions(), "no worker can read usage for these chats");
+            return;
+        }
+        Ok(Ok(Some(answer))) => answer,
+    };
+    let rows = answer
+        .harnesses
+        .iter()
+        .filter(|row| row.id == family)
+        .flat_map(|row| &row.accounts);
+    let mut failed = Vec::new();
+    for wait in &waits {
+        let session_id = wait.shown.session_id.as_str();
+        let mut matched = rows
+            .clone()
+            .filter(|row| Some(&row.id) == wait.shown.account.as_ref());
+        let usage = matched.next().and_then(|row| row.usage.as_ref());
+        let Some(usage) = usage.filter(|_| matched.next().is_none()) else {
+            tracing::debug!(
+                family,
+                session_id,
+                "no usage for the waiting chat's account"
+            );
+            continue;
+        };
+        if usage.error.is_some() {
+            failed.push(session_id);
+            continue;
+        }
+        let mut after = wait.clone();
+        decide::read_usage(&mut after, usage, AgentMessage::now_ms());
+        if after == *wait {
+            continue;
+        }
+        let mut changed = false;
+        let result = store::update(deps, session_id, |current| {
+            changed = current == Some(wait);
+            Ok(if changed {
+                Some(after.clone())
+            } else {
+                current.cloned()
+            })
+        })
+        .await;
+        match result {
+            Err(error) => tracing::warn!(
+                session_id,
+                family,
+                code = error.code(),
+                "could not tell a waiting chat about its usage"
+            ),
+            Ok(_) if changed => tracing::info!(
+                session_id,
+                family,
+                window = wait.shown.window.as_deref(),
+                "usage shows room for an early try"
+            ),
+            Ok(_) => {}
+        }
+    }
+    if !failed.is_empty() {
+        tracing::warn!(family, session_ids = ?failed, kind = "account_usage_error", "usage reading failed");
+    }
 }
