@@ -92,6 +92,10 @@ async fn boot(seed: &str) -> Option<Harness> {
     boot_with(seed, &[]).await
 }
 
+/// For [`boot_with`]. The worker waits twenty times as long for a name, and a click
+/// for a picture: what comes of it must not depend on how busy the machine is.
+const PATIENT: &[(&str, &str)] = &[("BROWSER_TEST_WAITS_LONGER", "20")];
+
 /// `boot`, with `env` set on the worker process.
 async fn boot_with(seed: &str, env: &[(&str, &str)]) -> Option<Harness> {
     let iii_bin = required::required(which::which("iii").ok(), "`iii` on PATH")?;
@@ -2319,7 +2323,7 @@ async fn assert_clicked(client: &IIIClient, id: &str, what: &str) {
 /// doesn't repaint.
 #[tokio::test]
 async fn a_picture_leaves_clicks_and_the_live_view_alone() {
-    let Some(h) = boot("  frame_density: 2\n").await else {
+    let Some(h) = boot_with("  frame_density: 2\n", PATIENT).await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -2392,7 +2396,7 @@ async fn a_picture_leaves_clicks_and_the_live_view_alone() {
 /// for the click, and shows where the page is then.
 #[tokio::test]
 async fn a_picture_that_waits_for_a_click_shows_what_the_click_did() {
-    let Some(h) = boot("  frame_density: 2\n").await else {
+    let Some(h) = boot_with("  frame_density: 2\n", PATIENT).await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };

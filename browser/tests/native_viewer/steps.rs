@@ -29,10 +29,6 @@ const SECRETS: [&str; 9] = [
     "ana@", "Bia", "Tuesday", "4242", "divorce", "Not yet", "holiday", "token", "document",
 ];
 
-/// The worker waits twenty times as long for a name, and a click for a picture: on a
-/// busy machine too each act is told as it is.
-const PATIENT: &[(&str, &str)] = &[("BROWSER_TEST_WAITS_LONGER", "20")];
-
 async fn shop_at(url: &str) -> Option<Shop> {
     Shop::at(url, "  max_sessions: 40\n", PATIENT).await
 }
