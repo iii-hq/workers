@@ -154,6 +154,7 @@ mod tests {
             sentence: "Two may ask less.".into(),
             mode: Manual,
             until: 1 + DAY_MS,
+            _engine: Default::default(),
         }
     }
 
@@ -162,6 +163,7 @@ mod tests {
             session_id: session_id.into(),
             to: to.into(),
             end,
+            _engine: Default::default(),
         }
     }
 

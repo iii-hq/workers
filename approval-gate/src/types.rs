@@ -4,6 +4,7 @@
 //! serde + `JsonSchema` so the SDK publishes request/response schemas.
 
 use schemars::JsonSchema;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -510,6 +511,9 @@ pub struct ConfirmMoveRequest {
     pub mode: PermissionMode,
     /// Expiry in epoch milliseconds, at most 24 hours from now.
     pub until: i64,
+    #[serde(default, rename = "_caller_worker_id")]
+    #[schemars(skip)]
+    pub _engine: IgnoredAny,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -529,6 +533,9 @@ pub struct ConfirmedMoveRequest {
     /// Take the confirmation once, just before release.
     #[serde(default)]
     pub end: bool,
+    #[serde(default, rename = "_caller_worker_id")]
+    #[schemars(skip)]
+    pub _engine: IgnoredAny,
 }
 
 #[derive(Debug, Clone, Default, Serialize, JsonSchema)]
