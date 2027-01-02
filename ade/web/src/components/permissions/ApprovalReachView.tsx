@@ -1,5 +1,39 @@
 import type { ApprovalReach } from '@/types/iii-agent-event'
 
+const REST = /^and \d+ more$/
+const FAR = ['delete', 'write', 'io', 'connect', 'unknown', 'observe', 'read']
+
+/**
+ * What a call touches, in as few lines as it takes: the most far-reaching
+ * first, and the things of one worker that the same happens to on one line.
+ */
+export function touchLines(
+  touches: NonNullable<ApprovalReach['touches']>,
+): { text: string; warn?: boolean }[] {
+  const lines = new Map<string, { kind: string; text: string; of: string[] }>()
+  for (const { kind, text } of touches) {
+    const [, verb, what, rest] =
+      /^(reads|changes|deletes) (.+?)( of .+)$/.exec(text) ?? []
+    const key = verb ? `${verb}${rest}` : text
+    const line = lines.get(key)
+    if (line) line.of.push(what)
+    else lines.set(key, { kind, text, of: verb ? [what] : [] })
+  }
+  return [...lines]
+    .sort(
+      ([, a], [, b]) =>
+        Number(REST.test(a.text)) - Number(REST.test(b.text)) ||
+        FAR.indexOf(a.kind) - FAR.indexOf(b.kind),
+    )
+    .map(([key, { kind, text, of }]) => ({
+      text:
+        of.length > 1
+          ? key.replace(' of ', ` ${new Intl.ListFormat('en').format(of)} of `)
+          : text,
+      warn: kind === 'unknown',
+    }))
+}
+
 /**
  * What a held call can touch, for the one who decides: the call itself, and
  * from then on each worker that it starts. The engine worked it out from what
@@ -46,12 +80,7 @@ export function ApprovalReachView({ reach }: { reach?: ApprovalReach }) {
           className="flex flex-col gap-1"
         >
           <p className="font-inter text-body text-ink">This call</p>
-          <Lines
-            lines={own.map((touch) => ({
-              text: touch.text,
-              warn: touch.kind === 'unknown',
-            }))}
-          />
+          <Lines lines={touchLines(own)} />
         </section>
       ) : null}
       {touches?.length === 0 && grants.length === 0 ? (

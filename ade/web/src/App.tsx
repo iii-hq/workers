@@ -80,6 +80,7 @@ import {
   type InjectableUiRuntime,
   useConversationsCtx,
 } from '@/lib/conversations-context'
+import { later } from '@/lib/later'
 import { registerPageCommands } from '@/lib/page-commands'
 import { onPaletteOpenRequest } from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
@@ -128,12 +129,19 @@ import {
   type WorkspaceTab,
   withPaneSplit,
 } from '@/lib/workspace-tabs'
-import { Configuration } from '@/pages/Configuration'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import { ExtPage } from '@/pages/Ext'
-import { TracesV2 } from '@/pages/TracesV2'
-import { Workers } from '@/pages/Workers'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+
+const Configuration = later(() =>
+  import('@/pages/Configuration').then((page) => page.Configuration),
+)
+export const TracesV2 = later(() =>
+  import('@/pages/TracesV2').then((page) => page.TracesV2),
+)
+const Workers = later(() =>
+  import('@/pages/Workers').then((page) => page.Workers),
+)
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),

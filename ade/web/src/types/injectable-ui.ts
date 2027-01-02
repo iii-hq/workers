@@ -1088,8 +1088,9 @@ declare global {
       ReactDOMClient: unknown
       JsxRuntime: unknown
       /** `lucide-react`, served as /vendor/lucide-react.js for worker pages
-       *  built outside this repo. Nothing in this repo imports it. */
-      Lucide: unknown
+       *  built outside this repo, which reads it only when one imports it.
+       *  Nothing in this repo does. */
+      Lucide: () => Promise<unknown>
       /** `@iii-workers/icons`, served as /vendor/icons.js. */
       Icons: unknown
       api: ConsoleApi | null

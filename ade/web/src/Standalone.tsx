@@ -24,8 +24,7 @@ import { requestPanelOpen } from '@/lib/panel-context'
 import { useExtPages } from '@/lib/ui-slots'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import { ExtPage } from '@/pages/Ext'
-import { TracesV2 } from '@/pages/TracesV2'
-import { ConfigurationOverlay, usePaneCommandsApi } from './App'
+import { ConfigurationOverlay, TracesV2, usePaneCommandsApi } from './App'
 
 /** The one pane root: a page's keyed commands dispatch to the focused pane. */
 const PANE_ID = 'standalone'

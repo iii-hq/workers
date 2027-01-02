@@ -344,9 +344,37 @@ export function wrapSdk(
     })
   }
 
-  async function call<T>(
+  // Parts of the page that open together ask the engine the same question: one
+  // call answers those still waiting. Any word from the engine in between may
+  // be news the running call missed, so it starts a new one.
+  const asked = new Map<string, Promise<unknown>>()
+
+  function call<T>(
     functionId: string,
     payload: Record<string, unknown> = {},
+    options?: CallOptions,
+  ): Promise<T> {
+    if (!SHARED_READS.has(functionId)) {
+      const answer = send<T>(functionId, payload, options)
+      const forget = () => asked.clear()
+      answer.then(forget, forget)
+      return answer
+    }
+    const key = JSON.stringify([functionId, payload, options])
+    const running = asked.get(key)
+    if (running) return running as Promise<T>
+    const answer = send<T>(functionId, payload, options)
+    asked.set(key, answer)
+    const done = () => {
+      if (asked.get(key) === answer) asked.delete(key)
+    }
+    answer.then(done, done)
+    return answer
+  }
+
+  async function send<T>(
+    functionId: string,
+    payload: Record<string, unknown>,
     options?: CallOptions,
   ): Promise<T> {
     const timeoutMs = options?.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS
@@ -403,6 +431,7 @@ export function wrapSdk(
       // Promise<unknown>). We never want to send a result back, and one
       // listener's failure must not starve the others.
       const wrapped: RemoteFunctionHandler = async (data: unknown) => {
+        asked.clear()
         const delivered = project(data)
         await Promise.allSettled(
           [...listeners].map(async (fn) => fn(delivered)),
@@ -609,6 +638,12 @@ function controlPlaneNamespace(functionId: string): string | undefined {
     ? 'default'
     : undefined
 }
+
+/** What the engine has registered, which most of the page asks as it opens. */
+const SHARED_READS = new Set([
+  'engine::functions::list',
+  'engine::workers::list',
+])
 
 /** Compose writes that land in one project: `file` picks which. */
 const PROJECT_SCOPED_COMPOSE = new Set(['compose::add', 'compose::remove'])

@@ -40,7 +40,13 @@ const SHIMS = [
   },
   // Compatibility only: worker pages built outside this repo (the starter
   // templates) import `lucide-react`. Nothing in this repo does.
-  { file: 'lucide-react.js', global: 'Lucide', specifier: 'lucide-react' },
+  // Large, so the page reads it only when one of them does.
+  {
+    file: 'lucide-react.js',
+    global: 'Lucide',
+    specifier: 'lucide-react',
+    later: true,
+  },
   // The repo's own icon set (packages/icons, Iconly Bold). Its source is
   // TSX, which Node cannot import, so the names come from its manifests.
   {
@@ -146,7 +152,7 @@ async function validateShim(file, content) {
       ReactDOMClient: {},
       JsxRuntime: {},
       Icons: {},
-      Lucide: {},
+      Lucide: async () => ({}),
       api: {
         iii: {},
         components: {},
@@ -178,7 +184,7 @@ for (const shim of SHIMS) {
   }
   const content =
     HEADER(shim.specifier) +
-    `const M = window.__III_CONSOLE__.${shim.global}\n` +
+    `const M = ${shim.later ? 'await ' : ''}window.__III_CONSOLE__.${shim.global}${shim.later ? '()' : ''}\n` +
     `export default M.default ?? M\n` +
     `export const {\n  ${names.join(',\n  ')},\n} = M\n`
   await validateShim(shim.file, content)

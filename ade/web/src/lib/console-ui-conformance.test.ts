@@ -227,11 +227,10 @@ import { TerminalCommandLine } from '@/components/ui/TerminalCommandLine'
 import { TerminalStream } from '@/components/ui/TerminalStream'
 import { StatusBar, Toolbar } from '@/components/ui/Toolbar'
 import { Wordmark } from '@/components/ui/Wordmark'
-import { components } from '@/lib/console-api'
+import { components, WorkerConfigurationPanel } from '@/lib/console-api'
 import { Markdown } from '@/lib/markdown'
 import { CodeHighlight, JsonHighlight } from '@/lib/syntax'
 import { WorkerConfigurationDialog } from '@/pages/Workers/components/WorkerConfigurationDialog'
-import { WorkerConfigurationPanel } from '@/pages/Workers/components/WorkerConfigurationPanel'
 import type {
   DecisionChatHandle,
   DecisionChatRequest,

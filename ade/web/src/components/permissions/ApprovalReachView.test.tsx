@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { ApprovalReachView } from './ApprovalReachView'
+import { ApprovalReachView, touchLines } from './ApprovalReachView'
 
 const text = (html: string) => html.replace(/<[^>]+>/g, '|')
 
@@ -46,5 +46,26 @@ describe('ApprovalReachView', () => {
     expect(of({ touches: [] })).toContain('touches nothing')
     expect(of({})).toBe('')
     expect(of()).toBe('')
+  })
+
+  it('puts what the same happens to on one line, the most far-reaching first', () => {
+    expect(
+      touchLines([
+        { kind: 'read', text: 'reads Heads of session-manager' },
+        { kind: 'read', text: 'reads Entry of state, through state::get' },
+        { kind: 'write', text: 'changes Heads of session-manager' },
+        { kind: 'delete', text: 'deletes Data of session-manager' },
+        { kind: 'delete', text: 'deletes Heads of session-manager' },
+        { kind: 'unknown', text: 'and 6 more' },
+        { kind: 'unknown', text: 'calls a::b, and nobody says what that does' },
+      ]),
+    ).toEqual([
+      { text: 'deletes Data and Heads of session-manager', warn: false },
+      { text: 'changes Heads of session-manager', warn: false },
+      { text: 'calls a::b, and nobody says what that does', warn: true },
+      { text: 'reads Heads of session-manager', warn: false },
+      { text: 'reads Entry of state, through state::get', warn: false },
+      { text: 'and 6 more', warn: true },
+    ])
   })
 })

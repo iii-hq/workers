@@ -2,9 +2,6 @@
 import './boot-engine'
 import * as Icons from '@iii-workers/icons'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-// Compatibility only: worker pages built outside this repo (the starter
-// templates) still import `lucide-react`; nothing in this repo does.
-import * as Lucide from 'lucide-react'
 import * as React from 'react'
 import { StrictMode } from 'react'
 import * as JsxRuntime from 'react/jsx-runtime'
@@ -23,6 +20,7 @@ import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
 import { getIiiClient } from '@/lib/iii-client'
+import { readLater } from '@/lib/later'
 import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
 import { reloadOnStaleChunk } from '@/lib/reload-on-stale-chunk'
@@ -63,8 +61,9 @@ const bootGlobal: NonNullable<Window['__III_CONSOLE__']> = {
   // The icon set (packages/icons, Iconly Bold), so `@iii-workers/icons`
   // stays external in worker builds (/vendor/icons.js).
   Icons,
-  // /vendor/lucide-react.js, for worker pages built outside this repo only.
-  Lucide,
+  // /vendor/lucide-react.js, for worker pages built outside this repo (the
+  // starter templates) only: read when one of them imports it.
+  Lucide: () => import('lucide-react'),
   api: null,
 }
 window.__III_CONSOLE__ = bootGlobal
@@ -158,3 +157,5 @@ createRoot(root).render(
     </QueryClientProvider>
   </StrictMode>,
 )
+
+readLater()

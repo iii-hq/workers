@@ -22,7 +22,7 @@
  * media. An exception keeps only its error type and stack frames: its message
  * can hold what a user typed.
  */
-import posthog, { type CaptureOptions, type CaptureResult } from 'posthog-js'
+import type { CaptureOptions, CaptureResult, PostHog } from 'posthog-js'
 import { isChatScreen, type TabScreen } from '@/lib/workspace-tabs'
 
 const MIN = 60_000
@@ -48,6 +48,8 @@ interface RuntimeTelemetry {
 type ScreenUsage = Record<string, { opens: number; ms: number }>
 
 let enabled = false
+/** Read only when telemetry runs. */
+let posthog: PostHog | null = null
 /** Setup finished before the settings arrived. */
 let setupPending = false
 let commands: string[] = []
@@ -78,6 +80,7 @@ export function screenKind(screen: TabScreen): string {
 export async function initTelemetry(): Promise<void> {
   const settings = await fetchSettings()
   if (!settings?.enabled || !settings.api_key) return
+  posthog = (await import('posthog-js')).default
   posthog.init(settings.api_key, {
     api_host: settings.host,
     persistence: 'localStorage',
@@ -264,7 +267,7 @@ function capture(
   properties: Record<string, unknown>,
   options?: CaptureOptions,
 ): void {
-  if (enabled) posthog.capture(name, properties, options)
+  if (enabled) posthog?.capture(name, properties, options)
 }
 
 async function fetchSettings(): Promise<RuntimeTelemetry | null> {

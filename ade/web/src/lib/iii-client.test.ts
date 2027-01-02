@@ -124,6 +124,44 @@ describe('wrapSdk on() fan-out', () => {
   })
 })
 
+describe('the same question asked at once', () => {
+  const list = 'engine::functions::list'
+
+  it('asks the engine once while the answer is on its way, then again', async () => {
+    const { sdk, calls } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+    await Promise.all([client.call(list, {}), client.call(list, {})])
+    expect(calls).toHaveLength(1)
+    await client.call(list, {})
+    expect(calls).toHaveLength(2)
+  })
+
+  it('keeps other questions, and every other function, apart', async () => {
+    const { sdk, calls } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+    await Promise.all([
+      client.call(list, {}),
+      client.call(list, { include_internal: true }),
+      client.call('session::list', {}),
+      client.call('session::list', {}),
+    ])
+    expect(calls).toHaveLength(4)
+  })
+
+  it('asks anew after the engine said something changed', async () => {
+    const { sdk, calls, functions } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+    client.on('changed', () => {})
+    const before = client.call(list, {})
+    await Promise.all([
+      functions.get(`changed::${BROWSER_ID}`)?.({}),
+      client.call(list, {}),
+      before,
+    ])
+    expect(calls).toHaveLength(2)
+  })
+})
+
 describe('namespaced browser connection', () => {
   afterEach(() => {
     __resetIiiClientForTests()
