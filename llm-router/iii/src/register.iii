@@ -32,17 +32,17 @@ export fn provider_register as "provider::register"(
   ..
 ): { ok: Bool, id: String, registration_token: String }
 metadata { internal: true }
-throws RouterError execution { unobservable } misread (why) => InvalidRequest { why } {
-  const d = Declaration { id, display_name, credential_env_var, defaults, config_schema, supports_model_listing, supports_voice_listing, models: models.map(ms => ms.map(readable)), worker_id, icon_svg: icon_svg.then(renderable), default_models, default_thinking_level, context_overflow_hint, credential_optional, locality }
-  sound(d)
-  const done = declared(d, token)
-  on_provider_changed(id, "register")
-  // Whoever follows `available` would otherwise stay with the last `unavailable`.
-  if done.is_back { on_provider_changed(id, "available") }
-  const count = models.or([]).len()
-  if count > 0 { on_models_changed(id, Count(count)) }
-  return { ok: true, id, registration_token: done.token }
-}
+  throws RouterError execution { unobservable } misread (why) => InvalidRequest { why } {
+    const d = Declaration { id, display_name, credential_env_var, defaults, config_schema, supports_model_listing, supports_voice_listing, models: models.map(ms => ms.map(readable)), worker_id, icon_svg: icon_svg.then(renderable), default_models, default_thinking_level, context_overflow_hint, credential_optional, locality }
+    sound(d)
+    const done = declared(d, token)
+    on_provider_changed(id, "register")
+    // Whoever follows `available` would otherwise stay with the last `unavailable`.
+    if done.is_back { on_provider_changed(id, "available") }
+    const count = models.or([]).len()
+    if count > 0 { on_models_changed(id, Count(count)) }
+    return { ok: true, id, registration_token: done.token }
+  }
 
 /// An icon that is none costs the icon, and not the provider.
 fn renderable(svg: String): String? {
@@ -143,13 +143,13 @@ export fn models_reconcile as "models::reconcile"(
   ..
 ): { provider: String, count: Count }
 metadata { internal: true }
-throws RouterError execution { unobservable } misread (why) => InvalidRequest { why } {
-  const count = reconciled(discovery, provider, token, models.map(readable))
-  // Also when nothing changed: that the provider answered is the news.
-  if discovery != None { on_provider_changed(provider, "discovery") }
-  on_models_changed(provider, Count(count))
-  return { provider, count: Count(count) }
-}
+  throws RouterError execution { unobservable } misread (why) => InvalidRequest { why } {
+    const count = reconciled(discovery, provider, token, models.map(readable))
+    // Also when nothing changed: that the provider answered is the news.
+    if discovery != None { on_provider_changed(provider, "discovery") }
+    on_models_changed(provider, Count(count))
+    return { provider, count: Count(count) }
+  }
 fn reconciled(report: DiscoveryReport?, provider: String, token: String?, models: Model[]): Int throws RouterError {
   using t = turn("entry") then t.give()
   const r = proven(provider, token)

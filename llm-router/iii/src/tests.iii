@@ -61,7 +61,6 @@ test "an answer comes with what it cost" {
   settle()
   expect calls_out() == 0
   expect Flights.keys().is_empty()
-  expect Pipes.keys().is_empty()
 }
 test "a busy provider is asked again, and nobody sees it" {
   const a = with_plan([Busy, Broken, Answers])

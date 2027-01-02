@@ -1,0 +1,36 @@
+# The tests of the Rust worker, as they are, against the worker in iii. `src/lib.rs` hands on the crate `llm_router`, except for
+# `register::register_router`, which starts the built program.
+[workspace]
+
+[package]
+name = "llm-router-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "llm_router"
+path = "src/lib.rs"
+
+[dependencies]
+real = { package = "llm-router", path = "../../..", default-features = false }
+iii-sdk = "=0.27.0"
+iii-helpers = "=0.27.0"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "0.8"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+base64 = "0.22"
+futures = "0.3"
+uuid = { version = "1", features = ["v4"] }
+
+[[test]]
+name = "integration"
+path = "../../../tests/integration.rs"
+
+[[test]]
+name = "request_retry"
+path = "../../../tests/request_retry.rs"

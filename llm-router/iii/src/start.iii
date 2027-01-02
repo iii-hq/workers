@@ -9,8 +9,7 @@ fn start() {
   // Somebody can have saved between the reading and the first event. The same as an event does, so that nothing is left out.
   if !on_config_changed(None).ok { log.warn("boot config reconcile kept the snapshot; authoritative re-read failed") }
   show_screens()
-  Started.set("", true)
-  tell_all_ready()
+  spawn tell_all_ready()
   // Nobody waits for the keys here. When the secrets worker is not there yet, they are read when it comes.
   warm_up() with { wait: false }
 }

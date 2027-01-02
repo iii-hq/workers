@@ -3,10 +3,10 @@
 
 fn seconds_of(b: Bytes, mime: String): Float? {
   const s = if has_at(b, 0, "RIFF") { wav_seconds(b) }
-    else if has_at(b, 0, "OggS") { opus_seconds(b) }
-    else if is_mime(mime, ["audio/pcm", "audio/l16"]) { pcm_seconds(b, mime) }
-    else if has_at(b, 0, "ID3") || mp3_frame(b, 0) != None || is_mime(mime, ["audio/mpeg", "audio/mp3"]) { mp3_seconds(b) }
-    else { None }
+  else if has_at(b, 0, "OggS") { opus_seconds(b) }
+  else if is_mime(mime, ["audio/pcm", "audio/l16"]) { pcm_seconds(b, mime) }
+  else if has_at(b, 0, "ID3") || mp3_frame(b, 0) != None || is_mime(mime, ["audio/mpeg", "audio/mp3"]) { mp3_seconds(b) }
+  else { None }
   return s.filter(s => s.is_finite() && s >= 0.0)
 }
 fn is_mime(mime: String, names: String[]): Bool = names.contains(mime.before(";").trim().lower())

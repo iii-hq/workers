@@ -54,7 +54,7 @@ export fn count_tokens(
   /// Function invocation schemas the turn would carry; their serialized schemas count toward the total (optional).
   tools: AgentFunction[]?,
   /// Wire agent messages, the same shape `router::chat` accepts. Must be non-empty.
-  messages: AgentMessage[],
+  messages: Json,
   /// The turn's `router::chat` thinking level (optional). Providers whose prompt template depends on it (a reasoning-effort line, a chat vs thinking transition) count the prompt that level renders.
   thinking_level: ThinkingLevel?,
   /// The turn's `router::chat` response format (optional), for providers that render it into the prompt they bill.
@@ -68,8 +68,9 @@ export fn count_tokens(
   /// `provider` when a provider metering API produced the count, `tiktoken` when a local tokenizer estimated it.
   estimator: String,
 } metadata { internal: true } throws RouterError {
-  if messages.is_empty() { throw InvalidRequest { why: "messages must not be empty" } }
-  refused_media(messages) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  if messages.items().is_empty() && is_list(messages) { throw InvalidRequest { why: "messages must not be empty" } }
+  const wrong = misshapen(messages) ?> { None => refused_media(messages), Some(w) => Some(w) }
+  wrong ?> { Some(why) => throw InvalidRequest { why }, None => {} }
   if model.or("") == "" && provider == None { throw InvalidRequest { why: "model or provider is required" } }
   const w = meant(provider, model.or(""))
   const chosen = decide(wish(w))

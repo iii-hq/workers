@@ -10,6 +10,8 @@ iiic test .     # its own tests
 
 ## What differs
 
+- A router that starts while an older one is still connected did not reach every observer with `router::on-ready` in a trial. Whether the
+  Rust worker does there was not tried.
 - `router::read_pipe` is new and internal. The router reads what a provider writes through it. Only who knows the key of the
   pipe, which is random and lives as long as one answer, can write there.
 - When the caller of `router::chat` goes away, the provider hears it one frame later.
@@ -20,6 +22,14 @@ iiic test .     # its own tests
   only at the text.
 - The schemas say `object` for `inputs` of a model and for `error_details` of a message. What is in them is read and kept as before.
 
-## Not there yet
+The integration tests of the Rust worker run against this one too, as they are:
 
-- The facts on the spans (`gen_ai.*`, `error.type`, `iii.tag.outcome`). Calls are traced, without them.
+```bash
+cd tests/rust && III_ENGINE_BIN=.. III_STATE_BIN=.. cargo test
+```
+
+One of them can not pass: `resolve_precedence_config_over_env_over_none` sets a variable in its own process, where the Rust router runs,
+and this one is a program of its own.
+
+`a_talk_goes_to_the_provider_it_names_and_to_no_other` does not wait until its provider is registered. On a busy machine it fails now and
+then, with either router: 4 of 18 runs each, six at a time.

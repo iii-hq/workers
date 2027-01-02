@@ -13,25 +13,6 @@ type AgentFunction = {
   execution_mode: String?,
   ..
 }
-enum AgentMessage by "role" {
-  Asked "user" { content: Block[], timestamp: Int, .. }
-  Answered "assistant" {
-    content: Block[],
-    stop_reason: StopReason,
-    native_stop_reason: String?,
-    error_message: String?,
-    error_kind: ErrorKind?,
-    error_details: Json?,
-    warnings: String[]?,
-    usage: Usage?,
-    model: String,
-    provider: String,
-    timestamp: Int,
-    ..
-  }
-  Result "function_result" { function_call_id: String, function_id: String, content: Block[], details: Json, is_error: Bool, timestamp: Int, .. }
-  Custom "custom" { custom_type: String, content: Block[], display: String?, details: Json?, timestamp: Int, .. }
-}
 
 // ── what no provider takes yet. It is refused here, before one can be asked.
 
