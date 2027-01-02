@@ -192,7 +192,9 @@ impl Aside {
             .unwrap_or_else(|e| Err(io::Error::other(e)))
             .map_err(|e| {
                 let folder = self.folder.display();
-                FsError::new("S216", format!("not all of {folder} could be deleted: {e}"))
+                let why = format!("not all of {folder} could be deleted: {e}");
+                let how = "Run `git restore .` there to bring back missing tracked files.";
+                FsError::new("S216", format!("{why}. {how}"))
             })
     }
 }

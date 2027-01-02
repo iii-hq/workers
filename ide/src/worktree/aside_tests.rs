@@ -402,3 +402,26 @@ fn what_cannot_be_deleted_can_still_go_back() {
     delete(&folder).unwrap();
     assert!(gone(&folder));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_partial_deletion_says_how_to_restore_tracked_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let r = repos();
+    ignore(&r, "node_modules/\n");
+    let folder = made(&r, "a").await;
+    let sub = folder.join("node_modules/pkg");
+    write(&sub.join("file"), "x");
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(sub.join("probe"), "").is_err() {
+        let err = remove::remove(take(&folder, false), cfg(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "S216");
+        assert!(err.message.contains("git restore ."), "{}", err.message);
+        sh(&folder, &["restore", "."]);
+        assert_eq!(fs::read_to_string(folder.join("base.txt")).unwrap(), "base");
+    }
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+}
