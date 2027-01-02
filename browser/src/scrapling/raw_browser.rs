@@ -61,11 +61,10 @@ const PLAYWRIGHT_ARGS: &[&str] = &[
     "--no-default-browser-check",
     "--disable-dev-shm-usage",
     "--disable-edgeupdater",
-    "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,Translate,AutoDeElevate,RenderDocument,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
+    "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,Translate,AutoDeElevate,RenderDocument,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
     "--enable-features=CDPScreenshotNewSurface",
     "--allow-pre-commit-input",
     "--disable-hang-monitor",
-    "--disable-ipc-flooding-protection",
     "--disable-prompt-on-repost",
     "--disable-renderer-backgrounding",
     "--force-color-profile=srgb",
@@ -92,7 +91,7 @@ const PATCHRIGHT_ARGS: &[&str] = &[
     "--no-default-browser-check",
     "--disable-dev-shm-usage",
     "--disable-edgeupdater",
-    "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,Translate,AutoDeElevate,RenderDocument,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
+    "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,Translate,AutoDeElevate,RenderDocument,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
     "--enable-features=CDPScreenshotNewSurface",
     "--disable-hang-monitor",
     "--disable-prompt-on-repost",
@@ -150,7 +149,6 @@ const STEALTH_ARGS: &[&str] = &[
     "--enable-surface-synchronization",
     "--disable-image-animation-resync",
     "--disable-renderer-backgrounding",
-    "--disable-ipc-flooding-protection",
     "--prerender-from-omnibox=disabled",
     "--safebrowsing-disable-auto-update",
     "--disable-offer-upload-credit-cards",
@@ -166,11 +164,12 @@ const STEALTH_ARGS: &[&str] = &[
     "--disable-component-extensions-with-background-pages",
     "--enable-features=NetworkService,NetworkServiceInProcess,TrustTokens,TrustTokensAlwaysAllowIssuance",
     "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
-    "--disable-features=AudioServiceOutOfProcess,TranslateUI,BlinkGenPropertyTrees",
+    "--disable-features=TranslateUI,BlinkGenPropertyTrees",
 ];
 
 // CPython 3.12 set order with PYTHONHASHSEED=0, retained as an independent
-// frozen transcript assertion for the default stealth launch.
+// transcript assertion for the default stealth launch: the frozen worker's,
+// without the switches that turned defaults of Chrome's off.
 #[cfg(test)]
 const STEALTH_DEFAULT_ARGS: &[&str] = &[
     "--homepage=about:blank",
@@ -191,7 +190,6 @@ const STEALTH_DEFAULT_ARGS: &[&str] = &[
     "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
     "--accept-lang=en-US",
     "--use-mock-keychain",
-    "--disable-ipc-flooding-protection",
     "--no-first-run",
     "--disable-threaded-scrolling",
     "--safebrowsing-disable-auto-update",
@@ -201,11 +199,11 @@ const STEALTH_DEFAULT_ARGS: &[&str] = &[
     "--disable-client-side-phishing-detection",
     "--hide-scrollbars",
     "--enable-simple-cache-backend",
-    "--disable-features=AudioServiceOutOfProcess,TranslateUI,BlinkGenPropertyTrees",
     "--prerender-from-omnibox=disabled",
     "--test-type",
     "--disable-dev-shm-usage",
     "--metrics-recording-only",
+    "--disable-features=TranslateUI,BlinkGenPropertyTrees",
     "--disable-session-crashed-bubble",
     "--mute-audio",
     "--aggressive-cache-discard",
@@ -3002,6 +3000,24 @@ mod tests {
             without.retain(|switch| switch != "--no-sandbox");
             assert_eq!(switches(false), without, "stealth {stealth}");
             assert_eq!(switches(true).len(), without.len() + 1);
+        }
+    }
+
+    #[test]
+    fn both_starts_leave_these_defaults_of_chrome_alone() {
+        let options = RawBrowserOptions::from_payload(&json!({})).unwrap();
+        let path = Path::new("chromium");
+        for stealth in [false, true] {
+            let command = launch_command(path, path, &options, stealth, None, false);
+            for switch in command.get_args().map(|value| value.to_string_lossy()) {
+                for default in [
+                    "ThirdPartyStoragePartitioning",
+                    "AudioServiceOutOfProcess",
+                    "disable-ipc-flooding-protection",
+                ] {
+                    assert!(!switch.contains(default), "stealth {stealth}: {switch}");
+                }
+            }
         }
     }
 

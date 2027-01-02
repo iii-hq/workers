@@ -1191,7 +1191,9 @@ exceed it. Compat mode keeps the frozen worker's unbounded behavior.
 Safe HTTP uses the bounded native engine. Compat HTTP is linked to the frozen
 curl-impersonate archive; compat browser calls use the certified Chrome build
 through raw pipe/WebSocket CDP and reproduce the frozen Playwright/Patchright
-sequences, but pass `--no-sandbox` only where Chromium has no sandbox.
+sequences, but pass `--no-sandbox` only where Chromium has no sandbox, and
+leave Chrome's defaults for embedded pages' storage, its audio process and its
+limit on quick navigations on.
 Persistent browser sessions, proxy rotation, remote CDP,
 Cloudflare handling and screenshot transforms use that same private runtime.
 Certified builds fail when pinned artifacts are absent or mismatched; there is

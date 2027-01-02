@@ -5736,6 +5736,10 @@ fn reap_orphan_server(name: &str, profile: &std::path::Path) {
     }
 }
 
+/// A default of chromiumoxide's that is never passed: Chrome's own default is
+/// to limit how often a page may navigate by itself, and this turns that off.
+const LEFT_OUT_DEFAULT: &str = "disable-ipc-flooding-protection";
+
 /// One profile for the whole browser, like a browser: Chromium holds a
 /// process singleton per profile, which is exactly why every tab shares one
 /// process instead of getting its own.
@@ -5753,21 +5757,19 @@ fn build_browser_config(
     // Certificates are checked, but a dev server on localhost may sign its own.
     let mut builder = BrowserConfig::builder()
         .respect_https_errors()
-        .arg("allow-insecure-localhost");
-    // A provider that leaves default switches out gets chromiumoxide's
-    // defaults without them; otherwise chromiumoxide adds its defaults
-    // itself, exactly as without a provider.
-    if let Some(launch) = provided.filter(|launch| !launch.drop.is_empty()) {
-        builder = builder.disable_default_args();
-        for (name, values) in crate::chromium::provider::DEFAULT_ARGS {
-            if launch.drop.iter().any(|dropped| dropped == name) {
-                continue;
-            }
-            builder = match values {
-                [] => builder.arg(*name),
-                values => builder.arg((*name, *values)),
-            };
+        .arg("allow-insecure-localhost")
+        .disable_default_args();
+    // chromiumoxide's own defaults, without the one left out here and those a
+    // provider leaves out.
+    let dropped: &[String] = provided.map_or(&[], |launch| launch.drop.as_slice());
+    for (name, values) in crate::chromium::provider::DEFAULT_ARGS {
+        if *name == LEFT_OUT_DEFAULT || dropped.iter().any(|dropped| dropped == name) {
+            continue;
         }
+        builder = match values {
+            [] => builder.arg(*name),
+            values => builder.arg((*name, *values)),
+        };
     }
     // Every page opens with an explicit device scale factor of 1, so
     // screenshots, PDFs, picks and `act` coordinates stay in CSS pixels even
@@ -7870,11 +7872,44 @@ mod provider_launch_tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let script = recorder(&dir);
+        // What chromiumoxide adds when its defaults are on is the copied list,
+        // no more and no less: an update that changes them shows here.
+        let mut passed = Vec::new();
+        for defaults in [true, false] {
+            let mut alone = BrowserConfig::builder()
+                .user_data_dir(dir.join("alone"))
+                .chrome_executable(&script);
+            if !defaults {
+                alone = alone.disable_default_args();
+            }
+            let alone = alone.build().unwrap();
+            alone.launch().unwrap().wait().await.unwrap();
+            let args = std::fs::read_to_string(script.with_extension("args")).unwrap();
+            passed.push(
+                args.lines()
+                    .map(str::to_string)
+                    .collect::<std::collections::BTreeSet<_>>(),
+            );
+        }
+        let added: std::collections::BTreeSet<String> =
+            passed[0].difference(&passed[1]).cloned().collect();
+        let copied: std::collections::BTreeSet<String> = crate::chromium::provider::DEFAULT_ARGS
+            .iter()
+            .map(|(name, values)| match values {
+                [] => format!("--{name}"),
+                values => format!("--{name}={}", values.join(",")),
+            })
+            .collect();
+        assert_eq!(added, copied);
         let (stock, stock_env) = launched_with(&script, None).await;
-        assert!(stock.contains("--enable-automation"), "{stock:?}");
+        for (name, _) in crate::chromium::provider::DEFAULT_ARGS {
+            let passed = stock
+                .iter()
+                .any(|arg| arg.trim_start_matches("--").split('=').next() == Some(*name));
+            assert_eq!(passed, *name != LEFT_OUT_DEFAULT, "{name}: {stock:?}");
+        }
         assert_eq!(stock_env, "unset");
-        // Dropping one default rebuilds the rest from DEFAULT_ARGS: they must
-        // be exactly what chromiumoxide passes by itself.
+        // A provider that leaves one default out gets all the others.
         let provided = launch(&["enable-automation"]);
         let (mine, env) = launched_with(&script, Some(&provided)).await;
         assert_eq!(env, "key-value-5678");
