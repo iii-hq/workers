@@ -93,6 +93,13 @@ async fn the_lists_say_what_a_done_session_still_waits_for() {
     ] {
         assert_eq!(shown(status, reason).await, None, "{status} {reason:?}");
     }
+    // Where there is nothing to say it stays away from the lock, or a wait for
+    // a usage limit takes the chat for one whose turn runs.
+    let step = stack.deps.locks.guard("s1").await;
+    let limited = shown("error", Some("usage limit"));
+    let limited = tokio::time::timeout(std::time::Duration::from_secs(5), limited).await;
+    assert_eq!(limited.expect("no lock for it"), None);
+    drop(step);
     let bindings = stack.deps.bindings().await;
     bindings.delete("sub_1").await.unwrap();
     assert_eq!(

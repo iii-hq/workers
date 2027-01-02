@@ -281,30 +281,45 @@ pub(crate) fn look(deps: &Deps, session_id: &str) {
 /// that its turn ended, and whoever reads only that takes the session for
 /// finished. Another reason, such as `stopped`, stays.
 async fn show_wait(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
-    // Every status is written under it, so no turn that starts is called done.
-    let _status = deps.locks.guard(session_id).await;
-    let session = deps.session().await;
-    let Some(stored) = session.summary(session_id).await? else {
-        return Ok(());
-    };
-    let (status, reason) = (stored.status.as_deref(), stored.status_reason.as_deref());
-    let shown = shown_wait(status, reason);
-    let agents_own = crate::session_status::run_by_another_agent;
-    if status != Some("done")
-        || (reason.is_some() && shown.is_none())
-        || stored.metadata.as_ref().is_some_and(agents_own)
-    {
+    // Read first without the lock: who only tries for it, as a wait for a usage
+    // limit does, takes a held one for a turn that runs.
+    if shown_now(deps, session_id).await?.is_none() {
         return Ok(());
     }
+    // Every status is written under it, so no turn that starts is called done,
+    // and one that is ending has ended.
+    let _status = deps.locks.guard(session_id).await;
+    let Some(shown) = shown_now(deps, session_id).await? else {
+        return Ok(());
+    };
     let waits = waits_for(deps, session_id).await?;
     let waits = waits.and_then(WaitsFor::in_lists);
     if waits == shown {
         return Ok(());
     }
     let reason = waits.map(|waits| format!("{NOT_FINISHED}{waits}"));
+    let session = deps.session().await;
     session
         .set_status(session_id, "done", reason.as_deref())
         .await
+}
+
+/// What the lists say that `session_id` waits for, if that is for [`show_wait`]
+/// to say: it is `done`, for no other reason, and no other agent's own.
+async fn shown_now(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Option<Option<&'static str>>, HarnessError> {
+    let Some(stored) = deps.session().await.summary(session_id).await? else {
+        return Ok(None);
+    };
+    let (status, reason) = (stored.status.as_deref(), stored.status_reason.as_deref());
+    let shown = shown_wait(status, reason);
+    let agents_own = crate::session_status::run_by_another_agent;
+    let others = status != Some("done")
+        || (reason.is_some() && shown.is_none())
+        || stored.metadata.as_ref().is_some_and(agents_own);
+    Ok((!others).then_some(shown))
 }
 
 /// Tell every observer of `session_id` that it finished, if it did and they
