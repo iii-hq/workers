@@ -3,5 +3,6 @@
 //! widgets that agents write ([`widgets`]). It draws nothing; the iii app does.
 
 pub mod dashboard;
+pub mod identity;
 pub mod settings;
 pub mod widgets;
