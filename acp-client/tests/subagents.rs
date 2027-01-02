@@ -639,6 +639,28 @@ async fn a_working_child_keeps_the_process_until_it_stops_then_is_lost() {
 }
 
 #[tokio::test]
+async fn deleting_the_parent_stops_the_process_even_while_a_child_works() {
+    let script = json!({"prompts": [{"updates": [announce("child-1", "Explore")]}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let id = child("child-1");
+    assert_eq!(statuses(&s, &id), [working()]);
+    s.host.answer("session::get", Value::Null);
+    let event = json!({"output":{"session_id":"s1","timestamp":42}});
+    s.manager
+        .session_deleted(serde_json::from_value(event).unwrap())
+        .await
+        .unwrap();
+    assert!(s.methods().iter().any(|m| m == "session/close"));
+    assert_eq!(
+        statuses(&s, &id),
+        [working(), ("error".into(), Some(LOST.into()))]
+    );
+    s.manager.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_nested_child_nests_under_its_parent_and_has_its_card_there() {
     let script = json!({"prompts": [{"updates": [
         announce("child-1", "Explore"),

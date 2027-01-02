@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 
 use crate::settings::{MAX_RETRY_MAX, MODEL_MANIFEST_URL};
+use crate::small;
 use crate::types::errors::{RouterCode, RouterError};
 use crate::writing::WritingConfig;
 use serde_json::{Value, json};
@@ -114,10 +115,12 @@ pub fn compose_entry_schema(provider_schemas: &BTreeMap<String, Value>) -> Value
                 }
             },
             // No `default`: a form would save the built-in order, and later
-            // versions of it would never arrive.
+            // versions of it would never arrive. The settings page shows the
+            // example while nothing is saved.
             "small_models": {
                 "type": "array",
                 "items": { "type": "string" },
+                "examples": [small::built_in()],
                 "description": SMALL_MODELS_DESCRIPTION
             },
             "writing": WritingConfig::json_schema(),
@@ -201,6 +204,17 @@ mod tests {
         ] {
             assert_eq!(block["additionalProperties"], false, "{block}");
         }
+    }
+
+    /// The settings page shows both while nothing is saved.
+    #[test]
+    fn the_schema_says_what_counts_without_a_setting() {
+        let schema = compose_entry_schema(&BTreeMap::new());
+        let order = &schema["properties"]["small_models"];
+        assert_eq!(order["examples"][0], json!(small::built_in()));
+        assert_eq!(order.get("default"), None);
+        let writing = &schema["properties"]["writing"]["properties"];
+        assert_eq!(writing["thinking"]["default"], "low");
     }
 
     #[test]

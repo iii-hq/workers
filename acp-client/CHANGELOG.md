@@ -186,6 +186,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Auto it gets one line, once, for each known agent whose real program we haven't
   seen ask, and for omp, which asks before only some of what it does. The
   README's table of agents says it for each.
+- **The agents know when and how to use a canvas.** The note on iii says that
+  screens are shown on a canvas of the `canvas` worker before they are built,
+  where the guide to pulling what one has and saving to it is
+  (`directory::skills::get id=canvas`, then `id=canvas/craft`), and to give the
+  session id in every `canvas::` call: without it the call counts as the
+  person's, and their notes don't reach the conversation. Codex, Antigravity and
+  every other agent that gets the note have it.
 - **An `iii call` from an agent's shell says whose conversation it is for.** Some
   functions take the caller's own conversation and say so in their metadata
   (`caller_session_field`), such as `kanban`'s writes: the agent no longer has
@@ -467,6 +474,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **A command of Codex that does several things shows without its shell.** Its row and card read
   `cat a.txt && rg todo`, not `/bin/zsh -lc 'cat a.txt && rg todo'`. A command that is more than a
   shell and its script stays whole.
+- **Deleting a chat stops its agent process.** A running turn is cancelled
+  and an open question is withdrawn. Previously the process could stay up
+  until the idle timeout, longer while a sub-agent worked.
 - **A Codex chat follows your trust in its folder.** Codex uses a folder's own
   settings (`.codex`) once you trust the folder there. A chat now looks that
   answer up and gives it to the adapter: in a folder you have not trusted, Codex

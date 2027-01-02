@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use iii_chat_protocol::api::Stored;
-use iii_chat_protocol::conversation::{Conversation, Op};
+use iii_chat_protocol::conversation::{Conversation, Kind, Op, is_unnamed};
 use iii_chat_protocol::entry::{Body, Content, Entry, Preview, Text};
 use iii_chat_protocol::{ChatError, MAX_TIME, Res, check_id, is_moment};
 
@@ -288,6 +288,20 @@ impl Core {
             doubt: doubt.map(str::to_owned),
             ..blank(stored, &entry.id, &entry.person)
         })?;
+        // By a version that told the server.
+        if next.kind == Kind::Private {
+            match change {
+                Op::Rename { name } => {
+                    self.store
+                        .set_called(&next.id, Some(name), None, stored.seq)?;
+                }
+                Op::Topic { topic } => {
+                    self.store
+                        .set_called(&next.id, None, Some(topic), stored.seq)?;
+                }
+                _ => {}
+            }
+        }
         talk.conversation = Some(next);
         Ok(Touched::message(&entry.id).when(added))
     }
@@ -441,8 +455,56 @@ impl Core {
                     ..Touched::default()
                 })
             }
+            Content::Called { name, topic } => self.read_called(checked, name, topic),
             Content::Unknown => self.keep(checked, plain),
         }
+    }
+
+    /// What its people call a private channel. It is shown as the same change of an open one is, but for what the channel
+    /// begins with.
+    fn read_called(
+        &self,
+        checked: &Checked,
+        name: Option<String>,
+        topic: Option<String>,
+    ) -> Res<Touched> {
+        let (stored, entry) = (checked.stored, checked.entry);
+        let id = entry.conversation.as_str();
+        // One that comes to be read late does not undo what was changed since.
+        let mut renames = !self.store.changed_later(id, "rename", stored.seq)?;
+        let mut tells = !self.store.changed_later(id, "topic", stored.seq)?;
+        let begins = name.is_some() && topic.is_some();
+        if begins {
+            self.store.called_first(id, &entry.id)?;
+            // One of before began with the name it was made with.
+            if self
+                .store
+                .made_as(id)?
+                .is_some_and(|name| !is_unnamed(&name))
+            {
+                return Ok(Touched::default());
+            }
+            let (name, topic) = self.store.called_at(id)?;
+            renames &= name == 0;
+            tells &= topic == 0;
+        }
+        let changed = self.store.set_called(
+            id,
+            name.as_deref().filter(|_| renames),
+            topic.as_deref().filter(|_| tells),
+            stored.seq,
+        )?;
+        let change = match (name, topic) {
+            _ if begins => return Ok(Touched::lists().when(changed)),
+            (Some(name), _) => Op::Rename { name },
+            (None, Some(topic)) => Op::Topic { topic },
+            (None, None) => return Ok(Touched::default()),
+        };
+        let added = self.store.add_message(&Message {
+            change: Some(change),
+            ..blank(stored, &entry.id, &entry.person)
+        })?;
+        Ok(Touched::message(&entry.id).when(added || changed))
     }
 
     fn read_text(&self, checked: &Checked, text: Text) -> Res<Touched> {

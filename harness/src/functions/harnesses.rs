@@ -783,6 +783,9 @@ pub struct ModelsChangedEvent {
 pub struct RouterChange {
     #[serde(default)]
     pub provider: Option<String>,
+    /// Only of a provider: `register`, `discovery`, `available` or `unavailable`.
+    #[serde(default)]
+    pub op: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -990,7 +993,14 @@ pub async fn on_router_changed(
     deps: &Deps,
     delivered: Delivered<RouterChange>,
 ) -> Result<RouterChangeAck, HarnessError> {
-    let provider = delivered_event(delivered).and_then(|change| change.provider);
+    let change = delivered_event(delivered).unwrap_or_default();
+    let provider = change.provider;
+    // A list of models that was read again, as some are every few minutes, is no sign-in.
+    if let (Some(provider), Some(op)) = (&provider, &change.op)
+        && op != "unavailable"
+    {
+        crate::limit_wait::sign_in_changed(deps, provider, op).await;
+    }
     let event = ModelsChangedEvent {
         harness: III.into(),
         provider,

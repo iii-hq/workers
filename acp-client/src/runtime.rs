@@ -8,7 +8,7 @@
 //! one's process first. Also the stop of a removed agent, the shutdown, and
 //! the boot sweep that settles the turns a stopped worker left.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -42,6 +42,9 @@ use crate::transcript::{StopReason, Write};
 use crate::turn;
 use crate::uploads;
 use crate::writer::{STREAM_BATCH, TranscriptWriter, WRITE_TIMEOUT_MS};
+
+mod deleted;
+pub use deleted::SessionDeleted;
 
 pub const SESSION_SCOPE: &str = "acp_client_session";
 
@@ -420,8 +423,8 @@ pub struct Runs {
     /// Held by `Manager::adopt` from its check that the chat never ran to its
     /// write: two imports of one agent session at once would both pass.
     adopting: tokio::sync::Mutex<()>,
-    /// The chats an adopt is preparing; their turns are refused until it ends.
-    preparing: Mutex<HashSet<String>>,
+    /// A chat cannot start a turn during its adoption or deletion.
+    preparing: Mutex<HashMap<String, Preparation>>,
     /// The tasks `<ns>::task` sent, by session id, until their turn ends.
     pub(crate) tasks: Mutex<HashMap<String, Task>>,
 }
@@ -431,12 +434,12 @@ impl Runs {
     /// conversation it replaced.
     fn conversation(
         &self,
+        convs: &mut HashMap<String, Arc<Conversation>>,
         session_id: &str,
         key: &str,
     ) -> Result<(Arc<Conversation>, Option<Arc<Conversation>>), String> {
-        let mut convs = lock(&self.conversations);
         // Under the conversations lock, where adopt marks the chat.
-        if lock(&self.preparing).contains(session_id) {
+        if lock(&self.preparing).contains_key(session_id) {
             return Err(PREPARING.to_string());
         }
         if let Some(conv) = convs.get(session_id).filter(|c| c.key == key) {
@@ -562,6 +565,8 @@ pub(crate) struct TurnHandle {
     pub(crate) turn_id: String,
     pub(crate) phase: Phase,
     events: TurnSender,
+    /// Closed when accept has finished writing this turn's initial row.
+    accepting: Option<oneshot::Receiver<()>>,
     task: JoinHandle<()>,
     /// The turn's process, which outlives the task when it is aborted.
     live: Arc<tokio::sync::Mutex<Option<Live>>>,
@@ -680,16 +685,21 @@ impl Manager {
             ));
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
-        let (conv, replaced) = self.runs.conversation(&session_id, key)?;
+        let conv;
         let (events, events_rx) = TurnSender::channel();
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
         let (go, row_rx) = oneshot::channel();
-        let old_turn = replaced
-            .as_ref()
-            .and_then(|old| lock(&old.turn).take())
-            .map(superseded);
+        let (_accepting, accepted) = oneshot::channel();
         {
+            // A deletion that finds this conversation must also find its turn.
+            let mut convs = lock(&self.runs.conversations);
+            let replaced;
+            (conv, replaced) = self.runs.conversation(&mut convs, &session_id, key)?;
+            let old_turn = replaced
+                .as_ref()
+                .and_then(|old| lock(&old.turn).take())
+                .map(superseded);
             let mut slot = lock(&conv.turn);
             // The harness starts a turn only once it ended the last one, so a
             // turn still running here outlived the harness's Stop deadline,
@@ -725,6 +735,7 @@ impl Manager {
                 turn_id: turn_id.clone(),
                 phase: Phase::Running,
                 events,
+                accepting: Some(accepted),
                 task,
                 live,
             });
@@ -753,6 +764,9 @@ impl Manager {
         };
         match saved.await {
             Ok(row) => {
+                if lock(&self.runs.preparing).get(&session_id) == Some(&Preparation::Delete) {
+                    return Err("The chat was deleted.".into());
+                }
                 let _ = go.send(row);
                 Ok(TurnResponse { accepted: true })
             }
@@ -914,12 +928,12 @@ impl Manager {
         // Until adopt ends no turn starts in the chat, so none runs on a new agent session meanwhile.
         let _preparing = {
             let convs = lock(&self.runs.conversations);
-            if convs.contains_key(session_id)
-                || !lock(&self.runs.preparing).insert(session_id.clone())
-            {
+            let mut preparing = lock(&self.runs.preparing);
+            if convs.contains_key(session_id) || preparing.contains_key(session_id) {
                 return Ok(started(name));
             }
-            Preparing(&self.runs, session_id.clone())
+            preparing.insert(session_id.clone(), Preparation::Adopt);
+            Preparing(&self.runs, session_id.clone(), Preparation::Adopt)
         };
         let loaded = if req.history {
             if let Some(refused) = self.taken_elsewhere(key, name, session_id, id).await? {
@@ -933,6 +947,10 @@ impl Manager {
             None
         };
         let _adopting = self.runs.adopting.lock().await;
+        // Deletion can overtake the history read.
+        if lock(&self.runs.preparing).get(session_id) != Some(&Preparation::Adopt) {
+            return Ok(started(name));
+        }
         if let Some(refused) = self.taken_elsewhere(key, name, session_id, id).await? {
             return Ok(refused);
         }
@@ -1008,6 +1026,10 @@ impl Manager {
                 || row.acp_session_id.as_deref() != Some(id)
             {
                 continue;
+            }
+            // Its last cancel or close may still be on the way.
+            if lock(&self.runs.preparing).get(&row.session_id) == Some(&Preparation::Delete) {
+                return Ok(true);
             }
             let chat = host
                 .call(
@@ -1183,12 +1205,20 @@ impl Manager {
     }
 }
 
-/// Takes the chat out of `Runs::preparing` when its adopt ends, however it ends.
-struct Preparing<'a>(&'a Runs, String);
+#[derive(Clone, Copy, PartialEq)]
+enum Preparation {
+    Adopt,
+    Delete,
+}
+
+struct Preparing<'a>(&'a Runs, String, Preparation);
 
 impl Drop for Preparing<'_> {
     fn drop(&mut self) {
-        lock(&self.0.preparing).remove(&self.1);
+        let mut preparing = lock(&self.0.preparing);
+        if preparing.get(&self.1) == Some(&self.2) {
+            preparing.remove(&self.1);
+        }
     }
 }
 
