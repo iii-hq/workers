@@ -48,13 +48,14 @@ export function isInactiveToggle(row: TreeRow): row is InactiveToggleRow {
 
 /**
  * A sub-agent that still wants a look: one working, one waiting on the
- * person's answer or on an observer, or one that failed. Everything else is
+ * person or on an observer, or one that failed. Everything else is
  * inactive: done for now, but the main agent can start it again.
  */
 export function isLiveConversation(c: Conversation): boolean {
   return (
     c.status === 'working' ||
     c.status === 'error' ||
+    c.needsYou !== undefined ||
     isAwaitingAnswer(c) ||
     isWaitingOnObserver(c)
   )

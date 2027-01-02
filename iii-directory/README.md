@@ -555,17 +555,18 @@ skill (`<handle>/<kit>/claude-code/<name>`) and copied as a skill folder to:
 | Setting | Default folder | Who reads it | Install path |
 |---|---|---|---|
 | `claude_skills_folder` | `~/.claude/skills` | Claude Code | `claude-skills/<name>/…` |
-| `kit_agents_skills_folder` | `~/.agents/skills` | Codex, OpenCode, Gemini CLI, GitHub Copilot CLI, pi | `agents-skills/<name>/…` |
+| `kit_agents_skills_folder` | `~/.agents/skills` | Codex, OpenCode, Gemini CLI, Antigravity, GitHub Copilot CLI, pi | `agents-skills/<name>/…` |
 
 Every session of those agents on the machine that runs this worker loads it
 (`~` is the worker process's home).
 
 - **Only for agents that are there.** A default folder is used when an agent
   that reads it is found on the machine: `~/.claude` for Claude Code;
-  `~/.codex`, `~/.config/opencode`, `~/.gemini`, `~/.copilot`, `~/.pi` or
-  `~/.agents` itself for the other. An agent that is not there is not listed
-  and gets no copy. When one arrives later, the kits already installed copy
-  their skills for it by themselves within a minute, only into free folders.
+  `~/.codex`, `~/.config/opencode`, `~/.gemini`, `~/.gemini/antigravity-cli`,
+  `~/.copilot`, `~/.pi` or `~/.agents` itself for the other. An agent that is
+  not there is not listed and gets no copy. When one arrives later, the kits
+  already installed copy their skills for it by themselves within a minute, only
+  into free folders.
 - **Settings.** `null` (or `""`) turns a copy off. A folder you set yourself is
   always used; a relative path such as `.claude/skills` makes it
   project-scoped. When both settings lead to the same folder (one is a link to

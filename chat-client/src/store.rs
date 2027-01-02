@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use iii_chat_protocol::api::{ReadMark, Stored, ThreadRead};
 use iii_chat_protocol::conversation::{Conversation, Op};
 use iii_chat_protocol::entry::{App, Bookmark, Content, FileRef, Forward, Preview};
+use iii_chat_protocol::parts::{self, Ask, Thing, Voice};
 use iii_chat_protocol::{ChatError, Res, check_id};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
@@ -106,6 +107,26 @@ CREATE TABLE copies (original TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (orig
 CREATE TABLE taken_here (conversation TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;
 INSERT INTO meta (key, value) SELECT 'activity_from', unixepoch() * 1000 FROM meta WHERE key = 'ready';
 ",
+    // What agents wrote for the person to send, and which message each of them was given.
+    "
+CREATE TABLE offers (
+  id TEXT PRIMARY KEY, conversation TEXT NOT NULL, thread TEXT, message TEXT, text TEXT NOT NULL,
+  by TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE given (
+  session TEXT PRIMARY KEY, conversation TEXT NOT NULL, message TEXT NOT NULL, agent TEXT NOT NULL,
+  at INTEGER NOT NULL) WITHOUT ROWID;
+",
+    // Who may hear the person, outside this machine.
+    "
+CREATE TABLE agreed (service TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+",
+    // What private channels are called, which their server does not know, and the number of what said it last: none when
+    // it is only what the channel begins with here. `entry` is what that goes out as, until it did.
+    "
+CREATE TABLE called (
+  conversation TEXT PRIMARY KEY, name TEXT, name_seq INTEGER NOT NULL DEFAULT 0, topic TEXT,
+  topic_seq INTEGER NOT NULL DEFAULT 0, entry TEXT) WITHOUT ROWID;
+",
 ];
 
 /// Everything here but whose keys are known: what goes when this machine goes ([`Store::wipe`]).
@@ -120,6 +141,7 @@ const PRIVATE: &[&str] = &[
     "reaction_times",
     "pinned",
     "bookmarks",
+    "called",
     "emoji",
     "personal",
     "superseded",
@@ -132,6 +154,9 @@ const PRIVATE: &[&str] = &[
     "outbox",
     "uploads",
     "reminded",
+    "offers",
+    "given",
+    "agreed",
 ];
 
 /// The data is of a version of the chat after this one.
@@ -251,6 +276,20 @@ pub struct More {
     pub forward: Option<Forward>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<App>,
+    // Kept as they were sent. Whoever shows them goes by [`crate::core::Core::parts_of`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub things: Vec<Thing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<Voice>,
+}
+
+impl More {
+    /// What stands at the end of the text for the question, the cards and the voice.
+    pub fn ending(&self) -> String {
+        parts::ending(self.ask.as_ref(), &self.things, self.voice.as_ref())
+    }
 }
 
 /// A change of a message by who wrote it.
@@ -275,6 +314,8 @@ pub struct Pinned {
 /// What waits to be sent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
+// Nearly all that waits is a message: a box would save nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum Item {
     Content {
         content: Content,
@@ -533,7 +574,8 @@ impl Store {
 
     pub fn talks(&self) -> Res<Vec<Talk>> {
         self.rows(
-            "SELECT id, state, trust, cursor, seen, muted, gone FROM conversations",
+            "SELECT id, state, trust, cursor, seen, muted, gone, name, topic
+             FROM conversations LEFT JOIN called ON conversation = id",
             [],
             talk,
         )
@@ -541,7 +583,8 @@ impl Store {
 
     pub fn talk(&self, id: &str) -> Res<Option<Talk>> {
         self.row(
-            "SELECT id, state, trust, cursor, seen, muted, gone FROM conversations WHERE id = ?1",
+            "SELECT id, state, trust, cursor, seen, muted, gone, name, topic
+             FROM conversations LEFT JOIN called ON conversation = id WHERE id = ?1",
             [id],
             talk,
         )
@@ -872,14 +915,19 @@ impl Store {
         .map(drop)
     }
 
+    /// Each reaction with who gave it, in the order they came.
+    pub fn given(&self, target: &str) -> Res<Vec<(String, String)>> {
+        self.rows(
+            "SELECT emoji, person FROM reactions WHERE target = ?1 ORDER BY seq",
+            [target],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    }
+
     /// Each emoji with who gave it, in the order it first came.
     pub fn reactions(&self, target: &str) -> Res<Vec<(String, Vec<String>)>> {
         let mut found: Vec<(String, Vec<String>)> = Vec::new();
-        for (emoji, person) in self.rows(
-            "SELECT emoji, person FROM reactions WHERE target = ?1 ORDER BY seq",
-            [target],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )? {
+        for (emoji, person) in self.given(target)? {
             match found.iter_mut().find(|(e, _)| *e == emoji) {
                 Some((_, people)) => people.push(person),
                 None => found.push((emoji, vec![person])),
@@ -939,6 +987,103 @@ impl Store {
             params![conversation, to_json(&items)?, seq],
         )
         .map(|n| n > 0)
+    }
+
+    /// What its people call a private channel. Answers whether anything is another.
+    pub fn set_called(
+        &self,
+        conversation: &str,
+        name: Option<&str>,
+        topic: Option<&str>,
+        seq: u64,
+    ) -> Res<bool> {
+        self.run(
+            "INSERT OR IGNORE INTO called (conversation) VALUES (?1)",
+            [conversation],
+        )?;
+        let mut changed = 0;
+        for (column, value) in [("name", name), ("topic", topic)] {
+            if value.is_some() {
+                changed += self.run(
+                    &format!(
+                        "UPDATE called SET {column} = ?2, {column}_seq = ?3
+                         WHERE conversation = ?1 AND {column}_seq < ?3"
+                    ),
+                    params![conversation, value, seq],
+                )?;
+            }
+        }
+        Ok(changed > 0)
+    }
+
+    /// The numbers of what said last what a private channel is called and what it is for; 0 when nobody did yet.
+    pub fn called_at(&self, conversation: &str) -> Res<(u64, u64)> {
+        let found = self.row(
+            "SELECT name_seq, topic_seq FROM called WHERE conversation = ?1",
+            [conversation],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(found.unwrap_or_default())
+    }
+
+    /// The name that stands in a channel's creation.
+    pub fn made_as(&self, conversation: &str) -> Res<Option<String>> {
+        self.row(
+            "SELECT json_extract(change, '$.name') FROM messages
+             WHERE conversation = ?1 AND json_extract(change, '$.op') = 'create' ORDER BY seq LIMIT 1",
+            [conversation],
+            |r| r.get(0),
+        )
+    }
+
+    /// Writes down what a private channel begins with, to go out as `entry`.
+    pub fn call_first(&self, conversation: &str, entry: &str, name: &str, topic: &str) -> Res<()> {
+        self.run(
+            "INSERT OR REPLACE INTO called (conversation, name, topic, entry) VALUES (?1, ?2, ?3, ?4)",
+            [conversation, name, topic, entry],
+        )
+        .map(drop)
+    }
+
+    /// It went out.
+    pub fn called_first(&self, conversation: &str, entry: &str) -> Res<()> {
+        self.run(
+            "UPDATE called SET entry = NULL WHERE conversation = ?1 AND entry = ?2",
+            [conversation, entry],
+        )
+        .map(drop)
+    }
+
+    /// The channel was not made.
+    pub fn call_nothing(&self, conversation: &str) -> Res<()> {
+        self.run("DELETE FROM called WHERE conversation = ?1", [conversation])
+            .map(drop)
+    }
+
+    /// What private channels begin with that did not go out yet: the channel, the id of the entry, and what it says.
+    /// One that is not known here may come: the server may have made it without this machine hearing the answer.
+    pub fn to_be_called(&self) -> Res<Vec<(String, String, Content)>> {
+        self.rows(
+            "SELECT conversation, entry, name, topic FROM called JOIN conversations ON id = conversation
+             WHERE NOT gone AND entry IS NOT NULL",
+            [],
+            |r| {
+                let (name, topic) = (r.get(2)?, r.get(3)?);
+                Ok((r.get(0)?, r.get(1)?, Content::Called { name, topic }))
+            },
+        )
+    }
+
+    /// Whether a later change of this kind, `rename` or `topic`, is among the messages. One of the version before this
+    /// is only there.
+    pub fn changed_later(&self, conversation: &str, op: &str, seq: u64) -> Res<bool> {
+        let found = self.row(
+            "SELECT 1 FROM messages
+             WHERE conversation = ?1 AND seq > ?2 AND json_extract(change, '$.op') = ?3 LIMIT 1",
+            params![conversation, seq, op],
+            |_| Ok(()),
+        )?;
+        Ok(found.is_some())
     }
 
     pub fn bookmarks(&self, conversation: &str) -> Res<Vec<Bookmark>> {
@@ -1240,6 +1385,31 @@ impl Store {
         )
     }
 
+    /// The conversation a file was put into that is not sent yet.
+    pub fn upload_to(&self, id: &str) -> Res<Option<String>> {
+        self.row(
+            "SELECT conversation FROM uploads WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn uploads_before(&self, at: i64) -> Res<Vec<String>> {
+        self.rows("SELECT id FROM uploads WHERE at < ?1", [at], |r| r.get(0))
+    }
+
+    /// Whether a message has this file, also one that waits to go out.
+    pub fn is_sent(&self, file: &str) -> Res<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages WHERE files <> '[]' AND instr(files, ?1))
+                     OR EXISTS (SELECT 1 FROM outbox WHERE instr(item, ?1))",
+                [file],
+                |r| r.get(0),
+            )
+            .map_err(broken)
+    }
+
     pub fn drop_upload(&self, id: &str) -> Res<()> {
         self.run("DELETE FROM uploads WHERE id = ?1", [id])
             .map(drop)
@@ -1247,9 +1417,15 @@ impl Store {
 }
 
 fn talk(r: &Row<'_>) -> rusqlite::Result<Talk> {
+    let mut conversation: Option<Conversation> = maybe(r, 1)?;
+    if let Some(known) = &mut conversation {
+        let (name, topic): (Option<String>, Option<String>) = (r.get(7)?, r.get(8)?);
+        known.name = name.unwrap_or(std::mem::take(&mut known.name));
+        known.topic = topic.unwrap_or(std::mem::take(&mut known.topic));
+    }
     Ok(Talk {
         id: r.get(0)?,
-        conversation: maybe(r, 1)?,
+        conversation,
         trust: maybe(r, 2)?.unwrap_or_default(),
         cursor: r.get(3)?,
         seen: r.get(4)?,

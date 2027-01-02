@@ -45,6 +45,23 @@ pub enum ChatEvent {
         thread: Option<String>,
         person: PersonRef,
     },
+    /// Somebody speaks into this machine for a message (`chat-client::voice::begin`).
+    Voice {
+        id: String,
+        /// Rises with each event of a recording. The engine may bring them in another order: one that is lower than
+        /// the last came late, and says what is over.
+        seq: u64,
+        /// What was heard so far. Empty when nobody listens.
+        words: String,
+        seconds: u32,
+        /// How loud it is now, 0 to 100.
+        level: u8,
+    },
+    /// What agents wrote there for the person to send is another: read `chat-client::held::list` again.
+    Held {
+        conversation: String,
+        thread: Option<String>,
+    },
     /// These came or went, or say something else of themselves: put them in the place of those with the same names.
     /// Nothing else changed.
     People { people: Vec<PersonView> },
@@ -70,7 +87,7 @@ pub enum ChatEvent {
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
 struct EventArgs {
-    /// Of `status`, `lists`, `messages`, `reload`, `machine`, `emoji`, `personal`, `typing`, `people`, `arrived`, `reminded`. Left out: every one.
+    /// Of `status`, `lists`, `messages`, `reload`, `machine`, `emoji`, `personal`, `typing`, `voice`, `held`, `people`, `arrived`, `reminded`. Left out: every one.
     #[serde(default)]
     types: Option<Vec<String>>,
 }
@@ -91,7 +108,7 @@ pub fn register(iii: &IIIClient) {
     iii.register_function(
         ON_EVENT,
         RegisterFunction::new(Ok::<Value, Error>)
-            .description("What is new in the team's chat on this machine. Observe it with args { types? }: status, lists, messages, reload, machine, emoji, personal, typing, people, arrived, reminded. The event is in `input`.")
+            .description("What is new in the team's chat on this machine. Observe it with args { types? }: status, lists, messages, reload, machine, emoji, personal, typing, voice, held, people, arrived, reminded. The event is in `input`.")
             .request_format(format.clone())
             .response_format(format)
             .args_format::<EventArgs>()

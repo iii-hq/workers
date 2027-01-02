@@ -422,6 +422,12 @@ def sync_lock_self_version(lock_path: Path, name: str, new_version: str) -> bool
     return lock_path.read_text() != before
 
 
+# Not published yet, and linted and tested like the workers that are. Every other
+# unpublished one is deprecated, and no longer tested. `home`: 0.3 comes after the
+# first release of `cockpit`, which it depends on.
+UNRELEASED_WORKERS = frozenset({"cockpit", "home"})
+
+
 @dataclass(frozen=True)
 class WorkerSpec:
     """One entry from the private release catalog.

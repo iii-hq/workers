@@ -3095,6 +3095,13 @@ mod tests {
         assert_eq!(agents, Some(h.path().join(".agents/skills")));
         assert_eq!(readers, vec!["Codex", "OpenCode"]);
 
+        // Antigravity keeps its folder inside Gemini CLI's.
+        let (h, cfg) = home(&[".gemini/antigravity-cli"]);
+        let (claude, agents, readers) = agent_folders(&cfg, Some(h.path()));
+        assert_eq!(claude, None);
+        assert_eq!(agents, Some(h.path().join(".agents/skills")));
+        assert_eq!(readers, vec!["Gemini CLI", "Antigravity"]);
+
         // `~/.agents` alone: someone uses the convention, nobody to name.
         let (h, cfg) = home(&[".agents"]);
         let (_, agents, readers) = agent_folders(&cfg, Some(h.path()));

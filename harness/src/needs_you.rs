@@ -4,9 +4,9 @@
 //!
 //! - **Asks.** An open (or `answering`) question card is an item: a
 //!   `permission`, `trust`, `terminal` or held-message (`message`) card by
-//!   its v2 object, any other a `question`. An answered card whose answer
-//!   the worker's agent did not take (`relay.state: failed`) is a
-//!   `relay_failed` item.
+//!   its v2 object, a private form a `form`, any other a `question`. An
+//!   answered card whose answer the worker's agent did not take
+//!   (`relay.state: failed`) is a `relay_failed` item.
 //! - **Approvals.** A call approval-gate holds for a person is an `approval`
 //!   item from `approval::on-pending-created` until
 //!   `approval::on-pending-resolved` ([`approvals`]).
@@ -23,6 +23,7 @@
 pub mod approvals;
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use schemars::JsonSchema;
@@ -39,7 +40,7 @@ use crate::types::message::AgentMessage;
 pub const LIST_ID: &str = "harness::needs-you::list";
 pub const LIST_DESC: &str = "Internal: what waits on a person across every session of this \
      harness, for the apps' Needs-you counts, rows and notifications: open question cards \
-     (permission, question, trust, terminal, message), answers a worker's agent did not take \
+     (permission, question, trust, terminal, message, form), answers a worker's agent did not take \
      (relay_failed) and calls approval-gate holds (approval). Filter by root_session_id or \
      session_id; items are ordered by since_ms. A permission item's quick holds two \
      harness::ask::answer call templates: the caller adds by before it calls. \
@@ -82,6 +83,9 @@ pub enum ItemKind {
     Message,
     RelayFailed,
     Approval,
+    /// A private form: a key, a password or an address the person types where
+    /// no agent reads it. Never answered from a notification.
+    Form,
 }
 
 /// Whether a notification may carry actions (`normal`) or the person must
@@ -370,6 +374,15 @@ pub(crate) fn ask_draft(entry: &Entry, agent: Option<&str>) -> Option<Draft> {
             entry.asked_at,
         ));
     }
+    if let Some(form) = &card.form {
+        let title = text(form, &["title"]).unwrap_or("Private form");
+        return Some(base(
+            ItemKind::Form,
+            title.to_owned(),
+            Risk::High,
+            entry.asked_at,
+        ));
+    }
     let lead = entry
         .questions
         .first()
@@ -600,7 +613,14 @@ pub struct NeedsYou {
     /// One write of the revision's high-water mark at a time, so the kept
     /// value only grows.
     persist: Arc<tokio::sync::Mutex<()>>,
+    /// The gate said once what it holds, or there is none: until then an index
+    /// without a held call says nothing.
+    approvals_read: Arc<AtomicBool>,
+    since: std::time::Instant,
 }
+
+/// How long an engine without a gate may only be one whose gate is still starting.
+const GATE_STARTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 struct Index {
     revision: u64,
@@ -657,7 +677,22 @@ impl NeedsYou {
             })),
             locks: SessionLocks::new(),
             persist: Arc::new(tokio::sync::Mutex::new(())),
+            approvals_read: Arc::default(),
+            since: std::time::Instant::now(),
         }
+    }
+
+    pub(crate) fn approvals_read(&self) -> bool {
+        self.approvals_read.load(Ordering::SeqCst)
+    }
+
+    /// The gate said what it holds, or there is none (`absent`), which counts only
+    /// once it had the time to start. True the first time.
+    pub(crate) fn note_approvals_read(&self, absent: bool) -> bool {
+        if absent && self.since.elapsed() < GATE_STARTS_WITHIN {
+            return false;
+        }
+        !self.approvals_read.swap(true, Ordering::SeqCst)
     }
 
     /// Count on past `persisted`, the high-water mark a previous run kept:
@@ -1010,6 +1045,9 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
             crate::side_chat::voice::give_back(deps, &event.root_session_id).await;
         }
         deps.events.emit_needs_you(event).await;
+    }
+    if events.iter().any(|event| event.op == NeedsYouOp::Clear) {
+        deps.limit_waits.look_again();
     }
     persist_revision(deps).await;
 }

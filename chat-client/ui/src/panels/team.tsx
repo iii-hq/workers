@@ -26,7 +26,7 @@ export function Team({ onClose }: { onClose: () => void }) {
     }
   }, [model, server, invites])
   return (
-    <Panel onClose={onClose} title="Team">
+    <Panel about={status.team?.host ? `${status.team.host}'s team` : undefined} onClose={onClose} title="People">
       {invites ? <Invites changed={active.length} model={model} server={server} /> : <TeamLink team={team} />}
       <Group title={`${active.length} ${active.length === 1 ? 'person' : 'people'}`}>
         <ul className="tc-people">

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { askDeep } from '../src/lib/ask.mjs';
 import {
+  awaitTurn,
   citationUrl,
   generatePageViaHarness,
   lineWindow,
@@ -131,6 +132,32 @@ test('deep ask creates an automation session', async () => {
   assert.equal(await askDeep(w, { id: 'w', q: 'how?', model: 'm', blocks: [] }), 'the answer');
   assert.ok(!('session_id' in w.sends[0]));
   assert.deepEqual(w.sends[0].session, { kind: 'automation' });
+});
+
+test('a turn that waits for its usage limit is not over, until the deadline stops it', async () => {
+  const limited = {
+    status: 'failed',
+    result_error: 'usage limit',
+    observing: true,
+    waiting_for_limit: { until_ms: 1, provider_named: true },
+  };
+  const worker = (statuses) => {
+    const stops = [];
+    return {
+      stops,
+      async call({ function_id, payload }) {
+        if (function_id === 'harness::stop') return stops.push(payload);
+        return statuses.length > 1 ? statuses.shift() : statuses[0];
+      },
+    };
+  };
+  const goesOn = worker([limited, { status: 'completed', result: 'done' }]);
+  assert.equal(await awaitTurn(goesOn, 's', { intervalMs: 1 }), 'done');
+  const waits = worker([limited]);
+  await assert.rejects(awaitTurn(waits, 's', { timeoutMs: 5, intervalMs: 1 }), /timed out/);
+  assert.deepEqual(waits.stops, [{ session_id: 's' }]);
+  const over = worker([{ status: 'failed', result_error: 'usage limit' }]);
+  await assert.rejects(awaitTurn(over, 's', { intervalMs: 1 }), /failed: usage limit/);
 });
 
 test('harness::send has one call site and a run mints its root once', () => {

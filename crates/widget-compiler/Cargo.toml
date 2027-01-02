@@ -1,0 +1,43 @@
+[workspace]
+
+[package]
+name = "iii-widget-compiler"
+version = "0.1.0"
+edition = "2024"
+description = "The compiler of the widgets that agents write for the iii app: TSX to one script, without Node"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# A worker's dependency, by path; never published.
+publish = false
+
+[lib]
+name = "iii_widget_compiler"
+path = "src/lib.rs"
+
+[[bin]]
+name = "widget-compiler"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+# OXC reads TSX, takes the types off and prints. One release of all of them,
+# pinned: its tree changes between minors.
+oxc_allocator = "=0.158.0"
+oxc_ast = "=0.158.0"
+oxc_ast_visit = "=0.158.0"
+oxc_codegen = "=0.158.0"
+oxc_diagnostics = "=0.158.0"
+oxc_parser = "=0.158.0"
+oxc_semantic = "=0.158.0"
+oxc_span = "=0.158.0"
+oxc_syntax = "=0.158.0"
+oxc_transformer = { version = "=0.158.0", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+# How much a compilation may take of the machine.
+rustix = { version = "1", features = ["process"] }
+
+[dev-dependencies]
+tempfile = "3"

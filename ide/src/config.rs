@@ -100,6 +100,11 @@ pub struct ShellConfig {
     #[serde(default)]
     pub commit_messages: CommitMessagesConfig,
 
+    /// Git worktrees made by `shell::worktree::create`. Read live on every
+    /// call.
+    #[serde(default)]
+    pub worktrees: WorktreesConfig,
+
     #[serde(default, skip)]
     #[schemars(skip)]
     pub compiled_denylist: Vec<Regex>,
@@ -138,6 +143,36 @@ impl TurnsConfig {
     /// `data_dir` resolved against the Compose project directory.
     pub fn resolved_data_dir(&self) -> PathBuf {
         iii_worker_paths::resolve_path(&self.data_dir)
+    }
+}
+
+/// Settings for `shell::worktree::create`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default)]
+pub struct WorktreesConfig {
+    /// Keep up to three checkouts per repository, and let the files of a new
+    /// worktree share their disk space with one of them until they change
+    /// (APFS, Btrfs, XFS). Any other disk gets an ordinary checkout. Default
+    /// true.
+    pub fast_checkout: bool,
+    /// How much of the disk a new worktree has to leave free, in MB. One that
+    /// would leave less is refused before anything is fetched or written. `0`
+    /// turns this off. Default 10240 (10 GB).
+    pub keep_free_mb: u64,
+    /// Give a new worktree the packages pnpm installed in the main checkout,
+    /// when its lockfile asks for the same ones. They share their disk space
+    /// until they change (APFS, Btrfs, XFS); on any other disk nothing is
+    /// copied. Default true.
+    pub packages: bool,
+}
+
+impl Default for WorktreesConfig {
+    fn default() -> Self {
+        Self {
+            fast_checkout: true,
+            keep_free_mb: 10_240,
+            packages: true,
+        }
     }
 }
 
@@ -516,6 +551,8 @@ pub struct FsConfig {
     /// Absolute path prefixes that are hard-rejected (S215) by every fs
     /// operation and per-call exec `cwd`, even inside a jail root. A separate
     /// layer from `code.non_accessible_globs` (glob-based, show-but-lock).
+    /// The folders where the `secrets` worker keeps its values, their keys and
+    /// the manager token are denied without being listed.
     #[serde(default)]
     pub denylist_paths: Vec<PathBuf>,
     /// Permit setuid/setgid/sticky bits (the top octal digit, `mode & 0o7000`)
@@ -593,6 +630,14 @@ impl FsConfig {
         self.host_roots.clone()
     }
 
+    /// `denylist_paths`, and always where the `secrets` worker keeps what it
+    /// holds ([`crate::kept_secrets`]). Every check reads this one.
+    pub fn denied_paths(&self) -> Vec<PathBuf> {
+        let mut paths = self.denylist_paths.clone();
+        paths.extend(crate::kept_secrets::folders());
+        paths
+    }
+
     /// True when a jail boundary is configured (at least one root).
     pub fn is_jailed(&self) -> bool {
         !self.host_roots.is_empty()
@@ -639,6 +684,7 @@ impl Default for ShellConfig {
             code: crate::code::config::CoderConfig::default(),
             turns: TurnsConfig::default(),
             commit_messages: CommitMessagesConfig::default(),
+            worktrees: WorktreesConfig::default(),
             compiled_denylist: Vec::new(),
         }
     }
@@ -752,7 +798,7 @@ impl ShellConfig {
         let mut c = self.code.clone();
         c.base_paths = self.fs.roots();
         c.unjailed = self.fs.allow_unjailed && self.fs.host_roots.is_empty();
-        c.denylist_paths = self.fs.denylist_paths.clone();
+        c.denylist_paths = self.fs.denied_paths();
         c
     }
 }
@@ -1487,13 +1533,13 @@ sandbox:
 
     /// The unjailed opt-in and `fs.denylist_paths` ride the same wiring hop
     /// as the roots: unjailed only when `allow_unjailed` AND empty
-    /// `host_roots`; the denylist is copied verbatim in every mode.
+    /// `host_roots`; the denied paths are the same in every mode.
     #[test]
     fn code_resolver_config_threads_unjailed_and_denylist() {
         let seed = ShellConfig::seed_default();
         let resolved = seed.code_resolver_config();
         assert!(resolved.unjailed, "seed (allow_unjailed + empty roots)");
-        assert_eq!(resolved.denylist_paths, seed.fs.denylist_paths);
+        assert_eq!(resolved.denylist_paths, seed.fs.denied_paths());
 
         let mut pinned = ShellConfig::seed_default();
         pinned.fs.host_roots = vec!["/tmp".into()];
