@@ -18,7 +18,7 @@ path = "src/lib.rs"
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-console-ui = { path = "../crates/console-ui" }
-iii-device-control = { path = "../crates/device-control", features = ["picture"] }
+iii-device-control = { path = "../crates/device-control", features = ["picture", "observe"] }
 # Keeps what is typed on an emulator out of the errors and off the traces.
 iii-quiet-traces = { path = "../crates/quiet-traces" }
 arc-swap = "1"

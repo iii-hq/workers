@@ -25,7 +25,7 @@ fn input(holder: Option<&str>) -> Value {
     let mut input = json!({
         "udid": UDID, "kind": "tap", "phase": "down", "x": 1, "y": 1, "button": "home",
         "text": "x", "keys": ["enter"], "bundle_id": "com.example.app",
-        "url": "https://example.com", "seconds": 30,
+        "url": "https://example.com", "seconds": 30, "ref": "e1",
     });
     if let Some(holder) = holder {
         input["holder"] = json!(holder);

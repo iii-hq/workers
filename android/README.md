@@ -38,6 +38,12 @@ iii call android::devices::boot udid=Pixel_7 --timeout-ms 180000
 iii call android::screenshot udid=Pixel_7
 iii call android::gesture --json '{"udid":"Pixel_7","kind":"tap","x":540,"y":1200}'
 iii call android::type --json '{"udid":"Pixel_7","text":"hello"}'
+
+# Or read the screen as text, and tap what a line names
+iii call android::observe udid=Pixel_7
+# -> … [ref=e4k2] button "Network & internet" …
+iii call android::tap udid=Pixel_7 ref=e4k2
+
 iii call android::button udid=Pixel_7 button=back
 
 iii call android::open-url udid=Pixel_7 url=http://10.0.2.2:3000
@@ -61,6 +67,31 @@ iii call android::devices::shutdown udid=Pixel_7
   which would bring old data back and take gigabytes. Apps and data on the
   device stay.
 
+## The screen as text
+
+`android::observe` gives what an app says of its screen to a screen reader: an
+element per line, each with a ref. The app's words come in their own text block
+after a warning. `android::tap` taps the element of a ref. A change of control
+cancels a tap in progress, even if control comes back during the reading.
+
+- **A ref belongs to whoever read the screen**, a chat or a person, and only the
+  newest reading counts, for 10 minutes.
+- **Before the tap the screen is read again.** Nothing is tapped when any of its
+  words have changed, when a keyboard or another window lies over the element,
+  when Android doesn't say what lies there, or when something else is being done
+  on the device. The error says why, and
+  `android::gesture` taps by coordinate all the same.
+- **It takes seconds**: 2 to 4 for a reading on an emulator, and a tap needs one.
+  Android reads only a screen that rests. One that keeps moving, such as a
+  running timer, takes longer or can't be read.
+- **What is typed into a field is never told**, only whether there is something.
+- **A locked device is neither read nor tapped** this way.
+- **On a screen that is turned**, refs can't be tapped yet.
+- **Before Android 16** more taps are refused, and a field named only by its hint
+  has no name: Android tells less there. How Android says what lies
+  over a screen is taken from the sources of 16 and 17; where another version
+  says it differently, nothing is tapped by ref.
+
 ## What it can't do yet
 
 | | |
@@ -69,6 +100,8 @@ iii call android::devices::shutdown udid=Pixel_7
 | A screen that forbids pictures (a PIN, a payment) | no picture, and the live view stands still while it is shown: Android keeps it from this worker, too |
 | Creating, erasing and deleting devices | not there; use Android Studio |
 | Tenants | one, `default` |
+| A tap by ref on a screen that changes in the last moment | between the second reading and the tap an app can still change its screen, and the tap lands on what is there then |
+| A tap by ref when the emulator hangs just then | it can arrive after the caller was told that there was no answer |
 
 The live view takes whole pictures, a few a second, and sends one only when the
 screen changed.

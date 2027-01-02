@@ -38,6 +38,11 @@ case "$*" in
       echo "WARNING: linker: something Android says by itself"
       echo "iii-done ${id%% *} 0"
     done ;;
+  # What reads the screen runs as it is, over programs that answer as Android's.
+  "shell iii_open()"* | "shell dumpsys window policy"*)
+    line=$(printf '%s' "$2" | sed "s#/data/local/tmp#$here#g")
+    here=$here sh -c "$(cat "$here/android.sh")
+$line" ;;
   "shell getprop"*) cat "$here/up" 2>/dev/null || echo ;;
   "exec-out screencap 2>/dev/null") cat "$here/screen" ;;
   "shell wm size"*)
@@ -69,6 +74,27 @@ echo $$ > "$here/pid"
 touch "$here/server-knows"
 echo 'INFO         | Android emulator version 36.3.10.0'
 exec sleep 600
+"#;
+
+/// Android's own programs, as far as a reading of the screen asks them. A file
+/// says what each answers; `lock-later` is the lock from the second question on.
+const ANDROID: &str = r#"
+dumpsys() { case "$1 $2" in
+  "window policy")
+    if [ -f "$here/asked" ] && [ -f "$here/lock-later" ]; then cat "$here/lock-later"
+    else cat "$here/lock"; fi
+    touch "$here/asked" ;;
+  "window displays") echo "mCurrentRotation=ROTATION_$(cat "$here/turned" 2>/dev/null || echo 0)" ;;
+  "trust "*) echo ' User "Owner" (id=0, flags=0x4c13) (current): trusted=0, deviceLocked=0' ;;
+  "input "*) cat "$here/windows" ;;
+esac; }
+uiautomator() {
+  if [ -f "$here/slow" ]; then touch "$here/reading"; while [ -f "$here/slow" ]; do sleep 0.05; done; fi
+  cat "$here/says" 2>/dev/null
+  [ ! -f "$here/xml" ] || cp "$here/xml" "$2"
+}
+wm() { [ ! -f "$here/cut-off" ] || exit 1; echo 'Physical size: 1080x2400'; }
+input() { echo "input $*" >> "$here/typed"; }
 "#;
 
 pub struct Sdk {
@@ -120,6 +146,7 @@ impl Sdk {
             )
             .unwrap();
         }
+        write_program(&dir.path().join("android.sh"), ANDROID);
         let adb_port = server(dir.path().join("server-knows"));
         let emulators = worker(dir.path().to_path_buf(), adb_port);
         Self {

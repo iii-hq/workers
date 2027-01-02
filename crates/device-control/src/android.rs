@@ -3,8 +3,15 @@
 //! starts a program.
 
 pub mod input;
+pub mod lock;
+#[cfg(feature = "observe")]
+pub mod observe;
+#[cfg(feature = "observe")]
+pub mod over;
 #[cfg(feature = "picture")]
 pub mod picture;
+#[cfg(feature = "observe")]
+pub mod reading;
 
 /// What an adb server, and an emulator, are told, so that they find each other
 /// and nobody else.

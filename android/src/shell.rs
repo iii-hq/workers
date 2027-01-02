@@ -16,6 +16,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{Mutex, oneshot};
 
 use crate::adb::{Adb, GONE, serial};
+use crate::reading::{Activity, Running};
 
 /// What our own answers begin with; `input` itself is told to be quiet.
 const DONE: &str = "iii-done";
@@ -34,10 +35,13 @@ pub struct Shell {
     next_id: AtomicU64,
     alive: AtomicBool,
     last_used: AtomicI64,
+    activity: Arc<Activity>,
+    /// While a finger is down, between two calls too.
+    finger: StdMutex<Option<Running>>,
 }
 
 impl Shell {
-    pub fn open(adb: &Adb, port: u16) -> Result<Arc<Self>, String> {
+    pub fn open(adb: &Adb, port: u16, activity: Arc<Activity>) -> Result<Arc<Self>, String> {
         // -T: no terminal, so nothing is echoed.
         let mut child = adb
             .command(&["-s", &serial(port), "shell", "-T"])
@@ -58,6 +62,8 @@ impl Shell {
             next_id: AtomicU64::new(1),
             alive: AtomicBool::new(true),
             last_used: AtomicI64::new(now_ms()),
+            activity,
+            finger: StdMutex::default(),
         });
         tokio::spawn(shell.clone().read(stdout));
         Ok(shell)
@@ -74,6 +80,20 @@ impl Shell {
 
     fn pressed(&self) -> std::sync::MutexGuard<'_, Pressed> {
         self.pressed.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    // Change the activity guard in the same order as the presses. An old
+    // release ignored by Pressed must leave the new finger's guard alone.
+    fn note(&self, pressed: &mut Pressed, cmd: &Value, turn: u64) {
+        pressed.note(cmd, turn);
+        if cmd["op"] == "touch" {
+            let mut finger = self.finger.lock().unwrap_or_else(|p| p.into_inner());
+            match cmd["phase"].as_str() {
+                Some("down") => *finger = Some(self.activity.begin()),
+                Some("up") => *finger = None,
+                _ => {}
+            }
+        }
     }
 
     async fn read(self: Arc<Self>, stdout: ChildStdout) {
@@ -112,7 +132,7 @@ impl Shell {
             if cmd["phase"] == "up" && pressed.is_later(cmd, turn) {
                 return Ok(None);
             }
-            pressed.note(cmd, turn);
+            self.note(&mut pressed, cmd, turn);
         }
         self.last_used.store(now_ms(), Ordering::Relaxed);
         let Some(line) = line else { return Ok(None) };
@@ -132,6 +152,7 @@ impl Shell {
     /// Send, and wait until Android took it. `turn`: the one of the act it is a
     /// part of.
     pub async fn call(&self, cmd: Value, turn: u64) -> Result<(), String> {
+        let _running = self.activity.begin();
         let touch = cmd["op"] == "touch";
         if !touch || (cmd.get("x2").is_none() && self.two.lock().await.is_none()) {
             return self.one(cmd, turn).await;
@@ -162,7 +183,7 @@ impl Shell {
         // move would press them again.
         let Some(upright) = *two else { return Ok(()) };
         if cmd["phase"] != "up" {
-            self.pressed().note(cmd, turn);
+            self.note(&mut self.pressed(), cmd, turn);
         }
         let events = input::fingers(cmd, &upright);
         let words = ["event", "send"].into_iter();
@@ -172,7 +193,7 @@ impl Shell {
             // Up only once the emulator said so.
             let mut held = cmd.clone();
             held["phase"] = json!(if sent.is_ok() { "up" } else { "down" });
-            self.pressed().note(&held, turn);
+            self.note(&mut self.pressed(), &held, turn);
             if sent.is_ok() {
                 *two = None;
             }
@@ -196,6 +217,7 @@ impl Shell {
     /// because somebody takes control or Android refuses a step, it lifts what
     /// it holds down.
     pub async fn play(self: &Arc<Self>, steps: Vec<Step>, act: &Act) -> Result<(), String> {
+        let _running = self.activity.begin();
         let played = run_steps(steps, || act.check(), |cmd, _| self.call(cmd, act.turn())).await;
         if played.is_err() {
             self.let_go(act.turn()).await;

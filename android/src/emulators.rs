@@ -20,6 +20,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use iii_device_control::android::environment;
 use iii_device_control::android::picture::Picture;
+use iii_device_control::android::reading;
 use iii_device_control::room::{self, DeviceStorage, GB, LeftOver, MB, Needs, Storage};
 use iii_device_control::{Act, Asked, Chats, Controls, called_by_a_chat, event_id, now_ms};
 use schemars::JsonSchema;
@@ -33,6 +34,7 @@ use crate::config::SharedConfig;
 use crate::events::{ActivityEvent, DeviceChangedEvent, Events, FrameEvent, MediaChangedEvent};
 use crate::media::{Kind, Media, MediaInfo};
 use crate::process::{PORTS, free_port, gone_within, is_alive, open_log, signal, why};
+use crate::reading::Readings;
 use crate::recording::Recordings;
 use crate::sdk::Sdk;
 use crate::shell::Shell;
@@ -138,6 +140,7 @@ pub struct Emulators {
     shells: StdMutex<HashMap<String, Arc<Shell>>>,
     screens: StdMutex<HashMap<String, Arc<Screen>>>,
     pub recordings: Recordings,
+    pub readings: Readings,
     /// The devices as last told. `None` until the first look, which tells
     /// nothing: a restart must not announce every device as new.
     seen: Mutex<Option<HashMap<String, Device>>>,
@@ -167,6 +170,7 @@ impl Emulators {
             shells: StdMutex::default(),
             screens: StdMutex::default(),
             recordings: Recordings::default(),
+            readings: Readings::default(),
             seen: Mutex::new(None),
             quiet_boots: StdMutex::default(),
             poke: Notify::new(),
@@ -450,6 +454,12 @@ impl Emulators {
     async fn release(&self, udid: &str) {
         self.end_recording(udid).await;
         lock(&self.screens).remove(udid);
+        self.readings.forget(udid);
+        // A reading that broke off may have left the screen's text there.
+        if let Ok((adb, port)) = self.reach(udid) {
+            let gone = adb.quietly(port, reading::FORGET);
+            let _ = tokio::time::timeout(Duration::from_secs(3), gone).await;
+        }
         let shell = lock(&self.shells).remove(udid);
         if let Some(shell) = shell {
             shell.close().await;
@@ -568,7 +578,7 @@ impl Emulators {
         if let Some(shell) = open(&shells) {
             return Ok(shell);
         }
-        let shell = Shell::open(&adb, port)?;
+        let shell = Shell::open(&adb, port, self.readings.activity(udid))?;
         shells.insert(udid.to_string(), shell.clone());
         Ok(shell)
     }
@@ -577,6 +587,7 @@ impl Emulators {
     pub async fn run(&self, udid: &str, line: &str, act: &Act) -> Result<String, String> {
         let (adb, port) = self.reach(udid)?;
         act.check()?;
+        let _running = self.readings.activity(udid).begin();
         adb.shell(port, line).await
     }
 

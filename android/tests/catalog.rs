@@ -43,6 +43,8 @@ fn device_calls_require_a_udid() {
         "android::open",
         "android::devices::shutdown",
         "android::screenshot",
+        "android::observe",
+        "android::tap",
         "android::recording::start",
         "android::recording::stop",
         "android::gesture",
@@ -86,11 +88,13 @@ fn ui_plumbing_is_marked_internal() {
 #[test]
 fn every_function_says_whether_it_brings_back_what_is_on_the_screen() {
     let brings = [
+        "android::observe",
         "android::screenshot",
         "android::frame",
         "android::media::read",
     ];
     let brings_nothing = [
+        "android::tap",
         "android::tenants::list",
         "android::devices::list",
         "android::devices::boot",
@@ -147,6 +151,10 @@ fn what_ios_simulator_has_too_takes_the_same_fields() {
     let theirs = std::fs::read_to_string(source).expect("ios-simulator, beside this worker");
     for spec in catalog() {
         let name = spec.id.strip_prefix("android::").unwrap();
+        // Android alone gives its screen as text.
+        if matches!(name, "observe" | "tap") {
+            continue;
+        }
         assert!(
             theirs.contains(&format!("\"ios-simulator::{name}\"")),
             "{name}"

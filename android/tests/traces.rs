@@ -155,6 +155,8 @@ async fn no_payload_goes_to_the_traces_or_the_log() {
         ("type", json!({ "udid": "U1", "text": TYPED })),
         // Sent wrong: the error does not repeat it.
         ("type", json!(TYPED)),
+        ("observe", json!(TYPED)),
+        ("tap", json!({ "udid": "U1", "ref": TYPED })),
         ("key", json!(TYPED)),
         ("key", json!({ "udid": "U1", "keys": [TYPED] })),
     ]
@@ -178,7 +180,11 @@ async fn no_payload_goes_to_the_traces_or_the_log() {
         refused.push(answer["error"]["message"].as_str().unwrap().to_string());
     }
     let spans = ["execute android::type", "execute android::key"];
-    let all_ended = || spans.iter().all(|span| ended(&wire, span) >= 2);
+    let all_ended = || {
+        spans.iter().all(|span| ended(&wire, span) >= 2)
+            && ended(&wire, "execute android::observe") >= 1
+            && ended(&wire, "execute android::tap") >= 1
+    };
     for _ in 0..1200 {
         if all_ended() {
             break;

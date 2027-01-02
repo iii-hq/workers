@@ -159,6 +159,22 @@ impl Adb {
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
+    /// [`Self::shell`] for a line that answers with what an app shows: no error
+    /// repeats any of it, however adb ends.
+    pub async fn quietly(&self, port: u16, line: &str) -> Result<String, String> {
+        self.meet(port).await?;
+        self.quietly_after_meet(port, line).await
+    }
+
+    /// After the last check of the caller's turn, send without waiting for adb again.
+    pub async fn quietly_after_meet(&self, port: u16, line: &str) -> Result<String, String> {
+        let out = self.output(&["-s", &serial(port), "shell", line]).await?;
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+        Err("the emulator went away, or Android did not run it to the end".into())
+    }
+
     /// The screen as it is, uncompressed. What `screencap` warns of would land
     /// in the middle of it.
     pub async fn screen(&self, port: u16) -> Result<Vec<u8>, String> {
