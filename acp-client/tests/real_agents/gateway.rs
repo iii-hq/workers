@@ -1,4 +1,4 @@
-//! The real fx with the worker's relay and a gateway on a free loopback port.
+//! The real fx and Kilo with the worker's relay and a gateway on a free loopback port.
 #[path = "streams.rs"]
 mod streams;
 
@@ -59,11 +59,19 @@ async fn reply(state: Shared, req: Request<Incoming>) -> Result<Response<Body>, 
     }
     let mut state = state.lock().unwrap();
     let key = std::env::var("TOLD_GATEWAY_KEY").unwrap();
-    assert_eq!(
-        head.headers["authorization"].to_str().unwrap(),
-        format!("Bearer {key}")
-    );
-    assert!(!head.headers.contains_key("x-api-key"));
+    if head.method == Method::POST
+        && path.starts_with("/v1/messages")
+        && std::env::var("REAL_AGENT").as_deref() == Ok("kilo")
+    {
+        assert_eq!(head.headers["x-api-key"].to_str().unwrap(), key);
+        assert!(!head.headers.contains_key("authorization"));
+    } else {
+        assert_eq!(
+            head.headers["authorization"].to_str().unwrap(),
+            format!("Bearer {key}")
+        );
+        assert!(!head.headers.contains_key("x-api-key"));
+    }
     let response = Response::builder();
     if head.method == Method::GET {
         assert_eq!(path, "/v1/models");
@@ -116,12 +124,15 @@ async fn serve(listener: TcpListener, state: Shared) {
     }
 }
 
-async fn boot(url: String) -> Real {
+async fn boot(agent: &str, url: String) -> Real {
     let folders = tempfile::tempdir().unwrap();
-    // Check the boundary before replacing this script with the actual program.
-    let script = support::fake_shell(
-        folders.path(),
-        r#"
+    let entry = if agent == "kilo" {
+        kilo_entry()
+    } else {
+        // Check the boundary before replacing this script with the actual program.
+        let script = support::fake_shell(
+            folders.path(),
+            r#"
 test -z "${TOLD_GATEWAY_KEY+x}" || exit 21
 if [ -n "${FX_PROVIDER:-}" ]; then
   case "$III_GATEWAY_WORD" in iii-*) ;; *) exit 22 ;; esac
@@ -129,10 +140,11 @@ if [ -n "${FX_PROVIDER:-}" ]; then
 fi
 exec fx "$@"
 "#,
-    );
-    let fx = folders.path().join("fx");
-    std::fs::rename(script, &fx).unwrap();
-    let entry = json!({"command":fx,"args":["acp"]});
+        );
+        let fx = folders.path().join("fx");
+        std::fs::rename(script, &fx).unwrap();
+        json!({"command":fx,"args":["acp"]})
+    };
     let top = json!({"auto_allow":"chat","login_shell_path":false,"gateway":{"url":url,"key_env":"TOLD_GATEWAY_KEY"}});
     let mut options = ManagerOptions {
         fx_profiles: Some(folders.path().join("profiles")),
@@ -143,7 +155,7 @@ exec fx "$@"
     ask_open_echo(&s.host);
     Real {
         s,
-        agent: "fx".into(),
+        agent: agent.into(),
         folders,
     }
 }
@@ -162,101 +174,9 @@ async fn fx_uses_the_gateway_connections_in_one_session() {
     ) {
         return;
     }
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let state = Shared::default();
-    let server = tokio::spawn(serve(listener, state.clone()));
-    let real = boot(url).await;
+    let (real, state, server) = start("fx").await;
+    connections(&real, &state).await;
     let s = &real.s;
-    real.on("manual");
-    let listed = s.manager.models("fake").await.unwrap();
-    let rows = listed["models"].as_array().unwrap();
-    for (id, _) in MODELS {
-        let row = rows
-            .iter()
-            .find(|r| r["id"] == format!("iii-gateway/{id}"))
-            .unwrap_or_else(|| panic!("missing {id}: {listed}"));
-        assert_eq!(row["context_window"], 128000);
-        let levels: Vec<_> = row["reasoning_efforts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["effort"].as_str().unwrap())
-            .collect();
-        assert_eq!(levels, ["low", "high"]);
-    }
-    let queries = state.lock().unwrap().lists.clone();
-    assert!(
-        queries.iter().any(|q| q.starts_with("client_version="))
-            && queries.iter().any(String::is_empty)
-            && queries.iter().any(|q| q == "limit=1000")
-    );
-    let profile = real.folders.path().join("profiles/fake/settings.json");
-    let text = std::fs::read_to_string(profile).unwrap();
-    assert!(!text.contains(&std::env::var("TOLD_GATEWAY_KEY").unwrap()));
-    assert!(text.contains("III_GATEWAY_WORD"));
-    let session = || s.host.state_value(SESSION_SCOPE, "chat").unwrap()["acp_session_id"].clone();
-    let mut saved = None;
-    for (turn, id, path, effort, answer) in [
-        (
-            "first",
-            "chat",
-            "/v1/chat/completions",
-            "/reasoning_effort",
-            "Chat answered.",
-        ),
-        (
-            "idle",
-            "chat",
-            "/v1/chat/completions",
-            "/reasoning_effort",
-            "Chat answered.",
-        ),
-        (
-            "switch",
-            "responses",
-            "/v1/responses",
-            "/reasoning/effort",
-            "Responses answered.",
-        ),
-        (
-            "other",
-            "messages",
-            "/v1/messages",
-            "/output_config/effort",
-            "Messages answered.",
-        ),
-    ] {
-        if turn == "idle" {
-            eventually("fx stopped after idle", || async {
-                s.manager.list().await.agents[0].live_sessions == 0
-            })
-            .await;
-        }
-        let before = state.lock().unwrap().posts.len();
-        send(&real, "chat", turn, id, turn).await;
-        let done = s.completed("chat", turn).await;
-        assert_eq!(done["status"], "completed", "{turn}: {done}");
-        let now = session();
-        assert!(now.as_str().is_some_and(|v| !v.is_empty()));
-        assert_eq!(*saved.get_or_insert(now.clone()), now);
-        let shown = json!(s.host.transcript("chat")).to_string();
-        assert!(
-            shown.contains(answer) && !shown.contains("no_resume"),
-            "{turn}: {shown}"
-        );
-        let gateway = state.lock().unwrap();
-        let body = &gateway.posts[before..]
-            .iter()
-            .find(|(at, _)| at == path)
-            .unwrap_or_else(|| panic!("no {path} on {turn}"))
-            .1;
-        assert_eq!(body["model"], id);
-        assert_eq!(body.pointer(effort).and_then(Value::as_str), Some("high"));
-        if turn == "idle" {
-            assert!(body["messages"].to_string().contains("Chat answered."));
-        }
-    }
     send(&real, "tool", "run", "chat", "run the marker").await;
     eventually("fx asks before the shell", || async {
         !real.cards("tool").is_empty() || real.end("tool", "run").is_some()
@@ -301,4 +221,132 @@ async fn fx_uses_the_gateway_connections_in_one_session() {
     real.saved_nothing();
     s.manager.shutdown().await;
     server.abort();
+}
+
+#[tokio::test]
+#[ignore = "needs a real program: tests/real-agents.sh pinned kilo or latest kilo"]
+async fn kilo_uses_the_gateway_connections_in_one_session() {
+    if std::env::var("REAL_AGENT").as_deref() != Ok("kilo") {
+        return;
+    }
+    let own = kilo_settings();
+    let (real, state, server) = start("kilo").await;
+    connections(&real, &state).await;
+    real.s.manager.shutdown().await;
+    server.abort();
+    assert_eq!(kilo_settings(), own);
+}
+
+async fn start(agent: &str) -> (Real, Shared, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let state = Shared::default();
+    let server = tokio::spawn(serve(listener, state.clone()));
+    let real = boot(agent, url).await;
+    let s = &real.s;
+    real.on("manual");
+    let listed = s.manager.models("fake").await.unwrap();
+    let rows = listed["models"].as_array().unwrap();
+    for (id, _) in MODELS {
+        let row = rows
+            .iter()
+            .find(|r| r["id"] == format!("iii-gateway/{id}"))
+            .unwrap_or_else(|| panic!("missing {id}: {listed}"));
+        assert_eq!(row["context_window"], 128000);
+        // Kilo lists the efforts only after selecting the model.
+        if agent == "kilo" {
+            continue;
+        }
+        let levels: Vec<_> = row["reasoning_efforts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["effort"].as_str().unwrap())
+            .collect();
+        assert_eq!(levels, ["low", "high"]);
+    }
+    let queries = state.lock().unwrap().lists.clone();
+    assert!(
+        queries.iter().any(|q| q.starts_with("client_version="))
+            && queries.iter().any(String::is_empty)
+            && queries.iter().any(|q| q == "limit=1000")
+    );
+    if agent == "fx" {
+        let profile = real.folders.path().join("profiles/fake/settings.json");
+        let text = std::fs::read_to_string(profile).unwrap();
+        assert!(!text.contains(&std::env::var("TOLD_GATEWAY_KEY").unwrap()));
+        assert!(text.contains("III_GATEWAY_WORD"));
+    }
+    (real, state, server)
+}
+
+async fn connections(real: &Real, state: &Shared) {
+    let s = &real.s;
+    let session = || s.host.state_value(SESSION_SCOPE, "chat").unwrap()["acp_session_id"].clone();
+    let mut saved = None;
+    for (turn, id, path, effort, answer) in [
+        (
+            "first",
+            "chat",
+            "/v1/chat/completions",
+            "/reasoning_effort",
+            "Chat answered.",
+        ),
+        (
+            "idle",
+            "chat",
+            "/v1/chat/completions",
+            "/reasoning_effort",
+            "Chat answered.",
+        ),
+        (
+            "switch",
+            "responses",
+            "/v1/responses",
+            "/reasoning/effort",
+            "Responses answered.",
+        ),
+        (
+            "other",
+            "messages",
+            "/v1/messages",
+            "/output_config/effort",
+            "Messages answered.",
+        ),
+    ] {
+        if turn == "idle" {
+            eventually("the agent stopped after idle", || async {
+                s.manager
+                    .list()
+                    .await
+                    .agents
+                    .iter()
+                    .any(|a| a.agent == "fake" && a.live_sessions == 0)
+            })
+            .await;
+        }
+        let before = state.lock().unwrap().posts.len();
+        send(real, "chat", turn, id, turn).await;
+        let done = s.completed("chat", turn).await;
+        assert_eq!(done["status"], "completed", "{turn}: {done}");
+        let now = session();
+        assert!(now.as_str().is_some_and(|v| !v.is_empty()));
+        assert_eq!(*saved.get_or_insert(now.clone()), now);
+        let shown = json!(s.host.transcript("chat")).to_string();
+        assert!(
+            shown.contains(answer) && !shown.contains("no_resume"),
+            "{turn}: {shown}"
+        );
+        let gateway = state.lock().unwrap();
+        let body = &gateway.posts[before..]
+            .iter()
+            .find(|(at, _)| at == path)
+            .unwrap_or_else(|| panic!("no {path} on {turn}"))
+            .1;
+        assert_eq!(body["model"], id);
+        assert_eq!(body.pointer(effort).and_then(Value::as_str), Some("high"));
+        if turn == "idle" {
+            assert!(body["messages"].to_string().contains("Chat answered."));
+        }
+    }
 }

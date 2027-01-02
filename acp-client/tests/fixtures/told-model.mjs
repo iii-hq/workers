@@ -1,6 +1,6 @@
 // A model that does as it is told, for tests/real_agents.rs. "run: <command>"
 // in the person's last message becomes a call of the shell tool, or of a
-// sub-agent when the message says so. Anything else gets "Done.".
+// sub-agent when the message says so. "write marker" asks the file tool.
 import { createServer } from 'node:http'
 
 const text = (content) => (typeof content === 'string' ? content : (content ?? []).map((part) => part.text ?? '').join('\n'))
@@ -27,6 +27,11 @@ function reply({ messages, tools = [] }) {
   let command = [...said.matchAll(/run: ([^\n"<]+)/g)].at(-1)?.[1]?.trim()
   const done = messages.slice(at + 1).some((message) => message.role === 'tool')
   const names = tools.map((tool) => tool.function?.name)
+  const filePath = said.match(/write marker: ([^\n"<]+made\.txt)/)?.[1]
+  if (filePath && !done && names.includes('write')) {
+    const write = { name: 'write', arguments: JSON.stringify({ filePath, content: 'written' }) }
+    return { role: 'assistant', tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: 'function', function: write }] }
+  }
   const shell = names.find((name) => ['bash', 'shell'].includes(name))
   // The first two calls launch a background command and finish the turn.
   // The next pair happens only if OpenCode continues on its own.

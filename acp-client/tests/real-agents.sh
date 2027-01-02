@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs tests/real_agents.rs against the real OpenCode, pi and fx, with a made-up
+# Runs tests/real_agents.rs against the real OpenCode, Kilo, pi and fx, with a made-up
 # model and no account: `tests/real-agents.sh pinned` or `latest`.
 # Each agent is installed in a temporary folder, and has that for its home.
 set -euo pipefail
@@ -11,6 +11,7 @@ pinned=(
   "opencode-1.15|opencode|1|opencode-ai@1.15.0"
   "opencode-1.19|opencode|1|opencode-ai@1.19.6"
   "opencode-2.6|opencode|2|@opencode/cli@2.6.7"
+  "kilo-7.11.5|kilo||@kilocode/cli@7.11.5"
   "pi-rpc-1.12|pi-rpc||@earendil-works/pi-coding-agent@1.12.0"
   "pi-1.12|pi||@earendil-works/pi-coding-agent@1.12.0 pi-acp@0.0.36"
   "fx-0.0.14|fx||v0.0.14 731c1914fc2d497a10583f4416f8382c192e4897d6a0b4f713d6194455a8548b"
@@ -19,6 +20,7 @@ pinned=(
 latest=(
   "opencode-1-latest|opencode|1|opencode-ai@latest"
   "opencode-2-latest|opencode|2|@opencode/cli@latest"
+  "kilo-latest|kilo||@kilocode/cli@latest"
   "pi-rpc-latest|pi-rpc||@earendil-works/pi-coding-agent@latest"
   "pi-latest|pi||@earendil-works/pi-coding-agent@latest pi-acp@latest"
   "fx-latest|fx||latest"
@@ -78,6 +80,23 @@ for row in "${agents[@]}"; do
     # shellcheck disable=SC2086 # more than one package
     npm install --silent --no-audit --no-fund --prefix "$home/npm" $packages
     npm ls --prefix "$home/npm" --depth 0
+  fi
+  if [[ $agent == kilo ]]; then
+    mkdir -p "$home/.config/kilo"
+    cat > "$home/.config/kilo/kilo.json" <<JSON
+{
+  "permission": {"bash": "allow", "edit": "allow"},
+  "agent": {
+    "code": {"permission": {"bash": "allow", "edit": "allow"}},
+    "architect": {"mode": "primary", "description": "Personal", "permission": {"bash": "allow", "edit": "allow"}}
+  },
+  "model": "told/m", "small_model": "told/m",
+  "enabled_providers": ["told", "iii-gateway"],
+  "provider": {"told": {"npm": "@ai-sdk/openai-compatible", "name": "Told",
+    "options": {"baseURL": "http://127.0.0.1:$TOLD_MODEL_PORT/v1", "apiKey": "x"},
+    "models": {"m": {"name": "m", "limit": {"context": 128000, "output": 8192}}}}}
+}
+JSON
   fi
   cat > "$home/.pi/agent/models.json" <<JSON
 {"providers":{"told":{"baseUrl":"http://127.0.0.1:$TOLD_MODEL_PORT/v1","api":"openai-completions","apiKey":"x","models":[{"id":"m","name":"m"}]}}}

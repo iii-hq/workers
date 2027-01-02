@@ -1,10 +1,10 @@
 #![cfg(all(feature = "test-fixtures", unix))]
-//! The real OpenCode, pi and fx, with a made-up model that does as it is told:
+//! The real OpenCode, Kilo, pi and fx, with a made-up model that does as it is told:
 //! who is asked before something runs, and what runs. `real-agents.sh`
 //! installs the programs and starts this.
 
-#[path = "real_agents/fx_gateway.rs"]
-mod fx_gateway;
+#[path = "real_agents/gateway.rs"]
+mod gateway;
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -51,13 +51,18 @@ impl Real {
         }
         let entry = match agent.as_str() {
             "pi" => json!({"command": "pi-acp", "args": [], "env": {"PI_SKIP_VERSION_CHECK": "1"}}),
+            "kilo" => kilo_entry(),
             "fx" => json!({"command": "fx", "args": ["acp"], "env": {}}),
             _ => {
                 json!({"command": "opencode", "args": ["acp"], "env": {"OPENCODE_DISABLE_AUTOUPDATE": "1"}})
             }
         };
+        let mut options = acp_client::manager::ManagerOptions::default();
+        if agent == "kilo" {
+            options.run.idle = Some(Duration::from_secs(2));
+        }
         let follows = json!({"auto_allow": null});
-        let s = boot_with_options(json!({}), entry, follows, Default::default()).await;
+        let s = boot_with_options(json!({}), entry, follows, options).await;
         ask_open_echo(&s.host);
         let folders = tempfile::tempdir().unwrap();
         Self { s, agent, folders }
@@ -156,6 +161,9 @@ impl Real {
             };
             // An agent that doesn't wait would have run it by then.
             let there = folder.join("made.txt").exists();
+            if self.agent == "kilo" {
+                assert!(!there, "Kilo acted before the card opened");
+            }
             tokio::time::sleep(Duration::from_secs(2)).await;
             let still = folder.join("made.txt").exists();
             assert_eq!(there, still, "it ran before the answer");
@@ -202,6 +210,9 @@ fn made(folder: &Path) -> bool {
 #[tokio::test]
 #[ignore = "needs a real program: tests/real-agents.sh"]
 async fn the_real_agent_asks_by_the_chats_mode() {
+    if std::env::var("REAL_AGENT").as_deref() == Ok("kilo") {
+        return kilo_asks_before_commands_and_file_changes().await;
+    }
     let real = Real::boot().await;
     real.on("manual");
     let folder = real.folder("no", json!({}));
@@ -230,15 +241,60 @@ async fn the_real_agent_asks_by_the_chats_mode() {
     assert!(real.s.methods().is_empty(), "the made-up agent never ran");
 }
 
+fn kilo_entry() -> Value {
+    json!({"command":"kilo","args":["acp"],"env":{
+        "KILO_DISABLE_AUTOUPDATE":"1", "KILO_DISABLE_MODELS_FETCH":"1"
+    }})
+}
+
+fn kilo_settings() -> String {
+    let home = std::env::var("XDG_CONFIG_HOME").unwrap();
+    std::fs::read_to_string(Path::new(&home).join("kilo/kilo.json")).unwrap()
+}
+
+async fn kilo_asks_before_commands_and_file_changes() {
+    let own = kilo_settings();
+    let config: Value = serde_json::from_str(&own).unwrap();
+    assert_eq!(config["permission"]["bash"], "allow");
+    assert_eq!(config["agent"]["code"]["permission"]["edit"], "allow");
+    let real = Real::boot().await;
+    for mode in ["manual", "auto", "full"] {
+        real.on(mode);
+        for tool in ["command", "file"] {
+            let session = format!("{mode}-{tool}");
+            let folder = real.folder(&session, json!({}));
+            let path = folder.join("made.txt");
+            let (words, written) = if tool == "command" {
+                (run(MAKE), "x")
+            } else {
+                (format!("write marker: {}", path.display()), "written")
+            };
+            if mode != "full" {
+                let no = real
+                    .say((&session, "decline"), &folder, &words, false)
+                    .await;
+                assert_eq!(no.len(), 1, "{session}: {no:?}");
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert!(!made(&folder), "{session} ran after a refusal");
+            }
+            let yes = real.say((&session, "accept"), &folder, &words, true).await;
+            assert_eq!(yes.len(), usize::from(mode != "full"), "{session}: {yes:?}");
+            assert_eq!(std::fs::read_to_string(path).unwrap().trim(), written);
+        }
+    }
+    real.s.manager.shutdown().await;
+    assert_eq!(kilo_settings(), own);
+}
+
 /// What a person's own settings and OpenCode's ways of handing work on make
 /// of the rules it starts with.
 #[tokio::test]
 #[ignore = "needs a real program: tests/real-agents.sh"]
 async fn nothing_of_opencodes_own_gets_past_the_rules() {
-    let real = Real::boot().await;
-    if !real.is_opencode() {
+    if std::env::var("REAL_AGENT").as_deref() != Ok("opencode") {
         return;
     }
+    let real = Real::boot().await;
     real.on("manual");
     let folder = real.folder("refused", json!({}));
     std::fs::write(folder.join("made.txt"), "x").unwrap();

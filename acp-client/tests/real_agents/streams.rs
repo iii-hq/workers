@@ -57,22 +57,22 @@ pub(super) fn responses() -> String {
     let item = json!({"type":"message","role":"assistant","id":"msg_told","status":"completed",
         "content":[{"type":"output_text","text":text,"annotations":[]}]});
     events(&[
-        json!({"type":"response.created","response":{"object":"response","id":"resp_told","model":"responses","status":"in_progress","output":[]}}),
+        json!({"type":"response.created","response":{"object":"response","created_at":1,"id":"resp_told","model":"responses","status":"in_progress","output":[]}}),
         json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","role":"assistant","id":"msg_told","content":[],"status":"in_progress"}}),
         json!({"type":"response.output_text.delta","item_id":"msg_told","output_index":0,"content_index":0,"delta":text}),
         json!({"type":"response.output_text.done","item_id":"msg_told","output_index":0,"content_index":0,"text":text}),
         json!({"type":"response.output_item.done","output_index":0,"item":item}),
-        json!({"type":"response.completed","response":{"object":"response","id":"resp_told","model":"responses","status":"completed","output":[item],"usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14}}}),
+        json!({"type":"response.completed","response":{"object":"response","created_at":1,"id":"resp_told","model":"responses","status":"completed","output":[item],"usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14}}}),
     ])
 }
 
 pub(super) fn messages() -> String {
     events(&[
-        json!({"type":"message_start","message":{"type":"message","id":"msg_told","role":"assistant","model":"messages","content":[],"usage":{"input_tokens":10,"output_tokens":0}}}),
+        json!({"type":"message_start","message":{"type":"message","id":"msg_told","role":"assistant","model":"messages","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Messages answered."}}),
         json!({"type":"content_block_stop","index":0}),
-        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}),
         json!({"type":"message_stop"}),
     ])
 }
