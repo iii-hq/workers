@@ -37,7 +37,7 @@ fn ask(r: Running, a: Ask): Json throws WaError {
   }
   if got.body.len() > MOST_ANSWER || got.cut && got.body.len() >= MOST_ANSWER { throw answer_lost(a.verb, "Cloud API response exceeds the size limit") }
   if got.cut { throw answer_lost(a.verb, "Could not read Cloud API response") }
-  return judged(a.verb, got.status, got.body.text().then(t => json_in(t)).filter(v => is_object(v)))
+  return judged(a.verb, got.status, got.body.text().then(t => t.json()).filter(v => is_object(v)))
 }
 fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
 /// Meta's words may hold a credential in any spelling, so only its numbers are told.

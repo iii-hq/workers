@@ -195,7 +195,7 @@ type Cursor = { scope: String, query: String, timestamp_ms: Int, key: String }
 const LAST_MS = 9223372036854775807
 fn cursor_in(text: String?, scope: String, query: String): Cursor? throws WaError {
   const t = told(text) ?> { Some(t) => t, None => { return None } }
-  const c = if t.len() > 2048 { None } else { t.replace("-", "+").replace("_", "/").pad_end((t.len() + 3) / 4 * 4, "=").from_base64().then(b => b.text()).then(s => json_in(s)).then(j => j.read<Cursor>()) }
+  const c = if t.len() > 2048 { None } else { t.replace("-", "+").replace("_", "/").pad_end((t.len() + 3) / 4 * 4, "=").from_base64().then(b => b.text()).then(s => s.json()).then(j => j.read<Cursor>()) }
   const k = c ?> { Some(k) => k, None => throw plain("invalid cursor") }
   if k.scope != scope || k.query != query { throw plain("cursor belongs to another chat or search") }
   return Some(k)

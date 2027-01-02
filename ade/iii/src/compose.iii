@@ -240,7 +240,7 @@ fn registry_json(address: String): Json throws ComposeError {
   const url = web_of(address) ?> { Some(u) => u, None => throw compose_error("REGISTRY_ERROR", "${address}: no address") }
   const r = fetch({ method: "GET", url, headers: [head("accept", "*/*")], body: None }, REGISTRY_WITHIN, MOST_REGISTRY) ?> { Ok(r) => r, Err(e) => throw compose_error("REGISTRY_ERROR", "${address}: ${e.message}") }
   if r.status < 200 || r.status > 299 { throw compose_error("REGISTRY_ERROR", "${address}: HTTP ${r.status}") }
-  return json_in(text_in(r.body)) ?> { Some(v) if !r.cut => v, _ => throw compose_error("REGISTRY_ERROR", "${address}: error decoding response body") }
+  return text_in(r.body).json() ?> { Some(v) if !r.cut => v, _ => throw compose_error("REGISTRY_ERROR", "${address}: error decoding response body") }
 }
 fn package_versions(p: Package): PackageVersion[] throws ComposeError {
   const v = registry_json("https://${p.host}/w/${p.name}/versions")?

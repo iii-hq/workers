@@ -70,8 +70,7 @@ fn read_board(stages: Stages): ReadBoard throws Refusal {
     Err(NoFile { path: gone }) => { return ReadBoard { board: empty_board(), unknown: nothing(), stored: BOARD_VERSION } }
     Err(e) => throw refuse("cannot read board file ${path}: ${e.message}")
   }
-  if !is_json(text) { throw refuse("board file ${path} is not valid JSON: it breaks off or has something else in it") }
-  const raw = text.json().or(null)
+  const raw = text.json() ?> { Some(v) => v, None => throw refuse("board file ${path} is not valid JSON: it breaks off or has something else in it") }
   const stored = raw.get("version").then(v => v.int()).or(1)
   if stored > BOARD_VERSION { throw refuse("board file ${path} is version ${stored}, newer than the version ${BOARD_VERSION} this worker understands; update the kanban worker (the file was left untouched)") }
   const filled = filled_board(raw)
@@ -122,8 +121,7 @@ fn read_plans(): KeptPlans {
     Err(NoFile { path }) => { return KeptPlans { seen: at, plans: map(), unknown: nothing() } }
     Err(e) => { return no_plans(at, e.message) }
   }
-  if !is_json(text) { return no_plans(at, "it is not valid JSON") }
-  const raw = text.json().or(null)
+  const raw = text.json() ?> { Some(v) => v, None => { return no_plans(at, "it is not valid JSON") } }
   const version = raw.get("version").then(v => v.int()).or(0)
   if raw.get("version") == None { return no_plans(at, "it is no file of plans") }
   if version > PLANS_VERSION { return no_plans(at, "it is version ${version}, of a newer kanban worker") }

@@ -24,7 +24,7 @@ fn post_signup(email: String): SignupOutcome {
   const url = web_of(env("III_CONSOLE_SIGNUP_URL").or(SIGNUP)).filter(u => may_have_address(u)) ?> { Some(u) => u, None => { log.warn("III_CONSOLE_SIGNUP_URL must be an https URL, or http to this machine"); return RetryLater } }
   const body: Json = { email, source: SIGNUP_SOURCE }
   const r = fetch({ method: "POST", url, headers: [head("content-type", "application/json")], body: body.text() }, SIGNUP_WITHIN, MOST_SIGNUP_ANSWER) ?> { Ok(r) => r, Err(e) => { log.warn("the signup API could not be reached; asking again on a later run", { error: e.message }); return RetryLater } }
-  const error = json_in(text_in(r.body)).then(v => text_field(v, "error"))
+  const error = text_in(r.body).json().then(v => text_field(v, "error"))
   log.info("signup API answered", { status: r.status, error })
   return signup_outcome(r.status, error)
 }

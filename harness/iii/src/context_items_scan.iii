@@ -98,7 +98,7 @@ type RealTarget = { id: String, arguments: Json }
 fn real_target(function_id: String, arguments: Json): RealTarget {
   const target = arguments.text_at("function").filter(_ => is_agent_call(function_id)) ?> { Some(t) => t, None => { return { id: function_id, arguments } } }
   const payload = arguments.get("payload").or(null)
-  return { id: target, arguments: payload.string() ?> { Some(text) => json_in(text).or(null), None => payload } }
+  return { id: target, arguments: payload.string() ?> { Some(text) => text.json().or(null), None => payload } }
 }
 /// Only writes on the host: a path in a sandbox opens nothing on the engine's computer.
 fn written_files(id: String, arguments: Json): WrittenFile[] {

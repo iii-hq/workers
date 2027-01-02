@@ -19,7 +19,7 @@ fn json_reply(status_code: Int, body: Json): Reply = { status_code, headers: hea
 fn problem(status_code: Int, error: String): Reply = json_reply(status_code, { error })
 fn empty(): Json = {}
 /// A body comes read already, or as its text. What is no JSON counts as empty.
-fn given(body: Json?): Json = body.or(null) ?> { Text(t) => json_in(t).or(empty()), Null => empty(), other => other }
+fn given(body: Json?): Json = body.or(null) ?> { Text(t) => t.json().or(empty()), Null => empty(), other => other }
 fn text_at(v: Json, key: String): String? = v.get(key).then(t => t.string()).filter(t => t != "")
 fn id_in(path_params: Params?): String = path_params.then(p => p.get("id")).or("")
 

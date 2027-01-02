@@ -93,7 +93,7 @@ fn settings_text(o: Json): String? throws Trouble {
   const base: Json = own ?> {
     Some(s) => {
       if !s.trim().starts_with("{") { throw Trouble { why: "Cannot use both a settings file path and the sandbox option. Include the sandbox configuration in your settings file instead." } }
-      json_in(s) ?> { Some(j) => j, None => throw Trouble { why: "Invalid JSON provided to the settings option." } }
+      s.json() ?> { Some(j) => j, None => throw Trouble { why: "Invalid JSON provided to the settings option." } }
     }
     None => no_fields()
   }

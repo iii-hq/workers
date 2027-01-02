@@ -105,7 +105,7 @@ fn from_page(text: String, way: Upstream): String? {
   const here = way ?> { Worker => true, _ => false }
   // Nearly every message is none of these, and is not read.
   if !registers && !(here && (text.contains("engine::workers::register") || text.contains("secrets::"))) { return Some(text) }
-  const v = json_in(text) ?> { Some(v) => v, None => { return Some(text) } }
+  const v = text.json() ?> { Some(v) => v, None => { return Some(text) } }
   const kind = v.get("type").then(t => t.string()).or("")
   if kind == "registerfunction" {
     if is_ours_to_serve(v) { log.warn("dropped a browser registerfunction for a function the console hosts (the console's own functions cannot be registered through the /ws proxy)"); return None }

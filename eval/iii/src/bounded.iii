@@ -53,7 +53,7 @@ fn visible_message(m: Json): Json {
 fn fields_of(j: Json): Map<String, Json> = j ?> { Object(all) => all, _ => map() }
 fn without(j: Json, name: String): Json = j ?> { Object(all) => all.filter((k, v) => k != name), _ => j }
 fn opened(j: Json): Json = j ?> {
-  Text(t) => if t.trim().starts_with("{") || t.trim().starts_with("[") { json_of(t).map(x => opened(x)).or(j) } else { j }
+  Text(t) => if t.trim().starts_with("{") || t.trim().starts_with("[") { t.json().map(x => opened(x)).or(j) } else { j }
   List(all) => all.map(x => opened(x))
   Object(all) => all.map_values(x => opened(x))
   _ => j

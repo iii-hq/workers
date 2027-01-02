@@ -20,7 +20,7 @@ fn store_turn(): Turn = turn("workspace store")
 fn load_document(): Json? throws StoreError {
   const f = Data.at(WORKSPACE_FILE)
   const b = f.read() ?> { Ok(b) => b, Err(NoFile { path: _ }) => { return None }, Err(e) => throw StoreFailed { why: "cannot read workspace layout ${f.path}: ${e.message}" } }
-  const v = b.text().then(t => json_in(t)) ?> { Some(v) => v, None => { log.warn("workspace layout is not valid JSON; starting from the default layout", { path: f.path }); return None } }
+  const v = b.text().then(t => t.json()) ?> { Some(v) => v, None => { log.warn("workspace layout is not valid JSON; starting from the default layout", { path: f.path }); return None } }
   return v ?> { Object(_) => Some(v), _ => { log.warn("workspace layout is not a JSON object; starting from the default layout", { path: f.path }); None } }
 }
 /// Puts it in place of what is there, with the next revision. Who calls has the turn.

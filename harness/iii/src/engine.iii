@@ -68,17 +68,17 @@ type Said = { code: String?, message: String }
 /// The `{code, message}` that a failure ends with, as JSON, which can be in a text of its own.
 fn error_within(raw: String): Said? {
   for m in raw.match_all("[{\"]") {
-    const found = json_in(raw.slice(m.start, raw.len())).then(j => error_in(j))
+    const found = raw.slice(m.start, raw.len()).json().then(j => error_in(j))
     if found != None { return found }
   }
   return None
 }
 fn error_in(j: Json): Said? throws Never = j ?> {
-  Text(s) => json_in(s).then(inner => error_in(inner))
+  Text(s) => s.json().then(inner => error_in(inner))
   Object(_) => {
     const message = j.text_at("message")?
     const code = j.text_at("code")
-    if code != None { Some({ code, message }) } else { json_in(message) ?> { Some(inner) => error_in(inner), None => Some({ message }) } }
+    if code != None { Some({ code, message }) } else { message.json() ?> { Some(inner) => error_in(inner), None => Some({ message }) } }
   }
   _ => None
 }

@@ -153,7 +153,7 @@ fn follow(mut reader: Reader, mut record: SessionRecord): Turned {
       Over => break
     }
     if line.trim() == "" { continue }
-    const raw = json_in(line) ?> {
+    const raw = line.json() ?> {
       Some(v) => v
       None => {
         log.debug("a line of codex exec is no JSON, so it is left out", { session_id: record.session_id })

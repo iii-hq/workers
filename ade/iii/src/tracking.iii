@@ -43,7 +43,7 @@ fn check_snapshot(s: Snapshot) throws AgentError {
 }
 fn tracked(): Tracking[] throws AgentError {
   const text = Data.at(TRACKING_FILE).read_text() ?> { Ok(t) => t, Err(NoFile { path: _ }) => { return [] }, Err(e) => throw refused(e.message) }
-  const v = json_in(text) ?> { Some(v) => v, None => throw refused("cannot read context tracking; existing data was not replaced: it is no JSON") }
+  const v = text.json() ?> { Some(v) => v, None => throw refused("cannot read context tracking; existing data was not replaced: it is no JSON") }
   return v.read<Tracking[]>() ?> { Some(all) => all, None => throw refused("cannot read context tracking; existing data was not replaced: ${v.misread<Tracking[]>().or("it does not fit")}") }
 }
 fn keep_tracked(all: Tracking[]) throws AgentError {

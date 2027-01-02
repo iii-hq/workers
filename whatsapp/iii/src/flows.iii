@@ -111,7 +111,7 @@ export fn upload_flow_asset as "cloud::flows::assets::upload"(flow_id: FlowId, d
   const form = form_of("flow.json", "application/json", b, [pair("name", "flow.json"), pair("asset_type", "FLOW_JSON")])
   return flow_done(r, { verb: Post, path: "${flow_id}/assets", query: [], body: None, form: Some(form) })
 }
-fn is_flow_json(b: Bytes): Bool = b.text().then(t => json_in(t)).map(v => is_object(v)).or(false)
+fn is_flow_json(b: Bytes): Bool = b.text().then(t => t.json()).map(v => is_object(v)).or(false)
 /// Download the configured-account Flow JSON through a checked Meta origin; no redirects or retries.
 export fn download_flow_asset as "cloud::flows::assets::download"(flow_id: FlowId): { name: String, asset_type: String, mimetype: String, file_length: Int, data_base64: String } throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
   const r = usable()

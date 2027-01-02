@@ -104,7 +104,7 @@ fn list_cli(all: Bool): Listing {
     Err(e) => { return { rows: [], detail: "claude agents --json failed: ${e.message}" } }
   }
   if r.exit_code == 0 {
-    const rows = json_in(r.stdout).filter(j => is_list(j))
+    const rows = r.stdout.json().filter(j => is_list(j))
     return rows ?> { Some(l) => { rows: l.items().filter(x => is_object(x)), detail: "" }, None => { rows: [], detail: failed_listing("output is not a JSON array", r) } }
   }
   return { rows: [], detail: failed_listing("exit ${r.exit_code}", r) }

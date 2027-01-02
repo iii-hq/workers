@@ -82,7 +82,7 @@ fn summarised(a: SummaryAsk): SummaryAnswer throws ContextError {
 fn failure_in(error: String): CompactFailure? {
   const marked = error.split_once("; compaction failed: ").map(p => p.after)
   const raw = if marked != None { marked } else { error.index_of("{").map(i => error.slice(i, error.len())) }
-  const j = json_in(raw?.trim())?
+  const j = (raw?.trim()).json()?
   return j.get("failure").or(j).read<CompactFailure>()
 }
 

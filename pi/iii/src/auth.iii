@@ -10,7 +10,7 @@ fn auth_unknown(provider: String): AuthStatus = { billing: NotKnown, label: "bil
 
 /// The answer of `pi auth check --provider X --json`. pi says `oauth` for a subscription and `api_key` for a key.
 fn read_provider(raw: String, provider: String): ProviderStatus {
-  const v = json_in(raw) ?> { Some(v) => v, None => { return { provider, ready: false, kind: Unsaid, reason: "unreadable answer" } } }
+  const v = raw.json() ?> { Some(v) => v, None => { return { provider, ready: false, kind: Unsaid, reason: "unreadable answer" } } }
   const said = [v.get("credential").then(c => c.get("type")), v.get("type"), v.get("authType")].map(k => k.then(x => x.string())).compact().first().or("")
   return {
     provider: v.get("provider").then(p => p.string()).or(provider),
@@ -46,7 +46,7 @@ fn summary_of(all: ProviderStatus[]): AuthStatus {
 /// The names in pi's store, which is the only list of what a person set up. Nothing else of it leaves the terminal host's answer.
 fn providers_of(h: Prepared, otherwise: String): String[] {
   const r = exec("sh -c \"cat \\\"\\$HOME/.pi/agent/auth.json\\\"\"", h.env, 15000) ?> { Ok(r) => r, Err(_) => { return [otherwise] } }
-  const names = json_in(r.stdout) ?> { Some(Object(o)) => o.keys().filter(k => k != ""), _ => [] }
+  const names = r.stdout.json() ?> { Some(Object(o)) => o.keys().filter(k => k != ""), _ => [] }
   return if names.is_empty() { [otherwise] } else { names }
 }
 fn check_provider(h: Prepared, name: String): ProviderStatus = exec("${quoted(h.executable)} auth check --provider ${quoted(name)} --json", h.env, 20000) ?> {

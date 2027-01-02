@@ -70,7 +70,7 @@ fn rows_in(b: Bytes): Rows throws HistoryError {
   const lines = text.split("\n")
   for l in lines.indexed() {
     if l.value.trim() == "" { continue }
-    json_in(l.value) ?> {
+    l.value.json() ?> {
       Some(v) => rows.push(v)
       None if l.index == lines.len() - 1 => { return { rows, cut: true } }
       None => throw broken("Invalid history at line ${l.index + 1}")
@@ -114,7 +114,7 @@ fn codex_plan(mut c: Codex, row: Json, p: Json) {
   if text_field(p, "type") == Some("function_call") && text_field(p, "name") == Some("update_plan") {
     const when = at ?> { Some(t) => t, None => { return } }
     const raw = text_field(p, "arguments")
-    const arguments: Json = raw ?> { Some(t) => json_in(t).or(t), None => null }
+    const arguments: Json = raw ?> { Some(t) => t.json().or(t), None => null }
     c.plans.set(call_id, { call: { id: call_id, function_id: "update_plan", arguments }, at: when })
   }
   if text_field(p, "type") != Some("function_call_output") { return }

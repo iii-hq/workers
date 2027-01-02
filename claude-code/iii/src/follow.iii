@@ -10,7 +10,7 @@ fn follow(mut p: Progress, talk: String, gated: Bool): Unit throws Trouble {
   while true {
     hear(talk, rest.until) ?> {
       Line { text } => {
-        const m = json_in(text).filter(j => is_object(j)) ?> { Some(m) => m, None => continue }
+        const m = text.json().filter(j => is_object(j)) ?> { Some(m) => m, None => continue }
         if is_control(talk, m, p.session_id, gated) { continue }
         const hidden = watch_rest(mut rest, m, talk, gated)
         if !hidden { take_message(mut p, m) }

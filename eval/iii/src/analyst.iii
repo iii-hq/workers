@@ -17,7 +17,7 @@ fn analyst_prompt(root: String?, scenarios: Bool): String = ANALYST
   .replace("{scenarios}", if scenarios { SCENARIOS_OFFERED } else { "" })
 /// The output contract without references, as some providers refuse them. Code is cited only where there is code to read.
 fn answer_schema(code: Bool): Json {
-  const all = json_of(embed("investigation-schema.json")).or({})
+  const all = embed("investigation-schema.json").json().or({})
   if code { return all }
   const suggestions = seek(all, "properties/suggestions")
   const item = seek(suggestions, "items")

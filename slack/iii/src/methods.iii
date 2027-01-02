@@ -3,7 +3,6 @@
 // The Rust worker hands on any field that it does not know. Here each one that Slack documents has its name, and a field that
 // nobody knows is refused instead of being dropped: `slack::call` takes those.
 
-
 // ── messages
 
 /// Post a message to a channel, DM, or thread.

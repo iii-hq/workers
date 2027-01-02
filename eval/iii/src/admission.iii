@@ -155,7 +155,7 @@ fn is_user_chat(session_id: String): Bool = ask("session::get", { session_id }) 
 /// whatever it rewrites.
 fn is_chat(meta: Json): Bool =
   text_at(meta, "kind").or("user") == "user" && ["console", "slack", "telegram"].contains(text_at(meta, "metadata/surface").or("")) &&
-    !fields_of(seek(meta, "metadata")).keys().any(k => k.starts_with("e2e_"))
+  !fields_of(seek(meta, "metadata")).keys().any(k => k.starts_with("e2e_"))
 
 harness::on-turn-completed ~> on_turn_completed
 

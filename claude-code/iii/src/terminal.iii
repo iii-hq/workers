@@ -180,7 +180,7 @@ fn no_status(): AuthStatus = { billing: NotKnown, label: "billing unknown", deta
 
 /// With an API key the CLI still names the login as its method, while the key is what is billed. So the key is looked at first.
 fn auth_in(raw: String): AuthStatus {
-  const v = json_in(raw).filter(j => is_object(j)) ?> { Some(v) => v, None => { return no_status() } }
+  const v = raw.json().filter(j => is_object(j)) ?> { Some(v) => v, None => { return no_status() } }
   const key = words(v, "apiKeySource").or("")
   const plan_type = words(v, "subscriptionType").or("")
   const email = words(v, "email").or("")

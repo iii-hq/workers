@@ -204,7 +204,7 @@ fn expire_interrupted() {
   const rows = stored_reviews() ?> { Ok(all) => all, Err(_) => { return } }
   for row in rows { for r in row.reproductions.or([]).filter(r => r.state == ReproductionState::Running && !is_running(r.id)) {
     update({ evaluation_id: row.evaluation_id, index: row.suggestion_index, id: r.id }, x =>
-      if x.state == ReproductionState::Running && !is_running(x.id) { ended_badly(x, "interrupted: the eval worker restarted while it ran") } else { x }) ?> { Ok(_) => {}, Err(_) => {} }
+        if x.state == ReproductionState::Running && !is_running(x.id) { ended_badly(x, "interrupted: the eval worker restarted while it ran") } else { x }) ?> { Ok(_) => {}, Err(_) => {} }
   } }
 }
 
@@ -228,7 +228,7 @@ fn texts_of(message: Json, kind: String): String = items_at(message, "content").
 /// A rule is worked out from the reply and from what the model had seen. None for a question, which Jev answers later.
 fn rule_signal(s: Signal, context: Seen[], reply: Json): Bool? {
   const calls = reply_calls(reply)
-  return s.rule?  ?> {
+  return s.rule? ?> {
     ContractRediscovery => {
       const known = context.flat_map(m => contracts_in(m.message)).unique()
       Some(calls.filter(c => c.target == CONTRACT_INFO).map(c => asked_contracts(c.payload)).any(ids => !ids.is_empty() && ids.all(i => known.contains(i))))
@@ -239,11 +239,11 @@ fn rule_signal(s: Signal, context: Seen[], reply: Json): Bool? {
 /// The functions whose contract this result told.
 fn contracts_in(m: Json): String[] {
   if text_at(m, "role") != Some("function_result") || text_at(m, "function_id") != Some(CONTRACT_INFO) || seek(m, "is_error") == true { return [] }
-  return items_at(m, "content").map(b => text_at(b, "text").then(t => json_of(t))).compact().flat_map(j => seek(j, "functions") ?> { List(all) => all, _ => [j] }).map(i => text_at(i, "function_id")).compact()
+  return items_at(m, "content").map(b => text_at(b, "text").then(t => t.json())).compact().flat_map(j => seek(j, "functions") ?> { List(all) => all, _ => [j] }).map(i => text_at(i, "function_id")).compact()
 }
 /// `function_ids` is sometimes sent as a text.
 fn asked_contracts(payload: Json): String[] {
-  const list: Json = seek(payload, "function_ids") ?> { Text(t) => json_of(t).or(null), j => j }
+  const list: Json = seek(payload, "function_ids") ?> { Text(t) => t.json().or(null), j => j }
   return [text_at(payload, "function_id")].compact().concat(list.items().map(i => i.string()).compact()).unique()
 }
 fn last_failed(context: Seen[]): { target: String, payload: Json }? {

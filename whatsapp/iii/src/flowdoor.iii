@@ -20,7 +20,7 @@ export fn flow_endpoint as "cloud::flows::endpoint"(headers: Map<String, String>
   const body = read_up_to(request_body, MOST_ENVELOPE) ?> { Some(b) => b, None => { return web_answer(413, "Flow payload exceeds the size limit") } }
   if !is_signed(c.app_secret, body, signature) { return web_answer(403, "Invalid signature") }
   if !is_private_key(c.flow_private_key) { return web_answer(503, "Flow encryption is not configured") }
-  const envelope = body.text().then(t => json_in(t)).filter(v => is_object(v)) ?> { Some(v) => v, None => { return web_answer(400, "Invalid Flow envelope") } }
+  const envelope = body.text().then(t => t.json()).filter(v => is_object(v)) ?> { Some(v) => v, None => { return web_answer(400, "Invalid Flow envelope") } }
   const opened = unsealed(c, envelope) ?> { Some(o) => o, None => { return web_answer(421, NO_DECRYPTION) } }
   return flow_answer(c, opened.plain) ?> {
     Ok(answer) => web_answer(200, sealed_answer(opened, "${answer}"))
@@ -50,7 +50,7 @@ fn turned_over(iv: Bytes): Bytes = iv.list().map(b => (255 - int(b)).text(16).pa
 enum FlowRefusal { Turned { status: Int, why: String } }
 fn turned(status: Int, why: String): FlowRefusal = Turned { status, why }
 fn flow_answer(c: Cloud, plain_: Bytes): Json throws FlowRefusal {
-  const v = plain_.text().then(t => json_in(t)).filter(v => is_object(v) && text_at(v, "version") == "3.0") ?> { Some(v) => v, None => throw turned(400, "Unsupported Flow payload or data API version") }
+  const v = plain_.text().then(t => t.json()).filter(v => is_object(v) && text_at(v, "version") == "3.0") ?> { Some(v) => v, None => throw turned(400, "Unsupported Flow payload or data API version") }
   const action = text_at(v, "action")
   if action == "ping" { return { data: { status: "active" } } }
   if !["INIT", "BACK", "data_exchange"].contains(action) { throw turned(400, "Unsupported Flow action") }

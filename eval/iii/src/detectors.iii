@@ -49,7 +49,7 @@ fn unwrapped(id: String, function_id: String, arguments: Json): Made {
   const named = text_at(arguments, "function")
   const target = named.or(function_id)
   let payload: Json = arguments.get("payload") ?> {
-    Some(Text(t)) => json_of(t).filter(j => is_object(j)).or(t)
+    Some(Text(t)) => t.json().filter(j => is_object(j)).or(t)
     Some(p) => p
     // The arguments lie beside `function`.
     None => fields_of(arguments).filter((k, v) => k != "function" && (named == None || (k != "description" && k != "namespace")))
@@ -104,10 +104,10 @@ fn source_of(item: Json, r: Came, earlier: Came[]): Source? {
 /// Many contracts lie under `functions`; a single one is the answer itself.
 fn contracts(j: Json): Json[] = seek(j, "functions") ?> { List(all) => all, _ => if is_object(j) { [j] } else { [] } }
 fn raw_contract(details: Json, function_id: String): Json? = contracts(details).find(i =>
-  text_at(i, if i.get("function_id") == None { "id" } else { "function_id" }) == Some(function_id) && i.get("error") == None &&
+    text_at(i, if i.get("function_id") == None { "id" } else { "function_id" }) == Some(function_id) && i.get("error") == None &&
     ["request_schema", "request_format", "parameters"].any(k => seek(i, k) != null))
 /// What the model saw: the first text that is a JSON object.
-fn shown_object(content: Json): Json? = content.items().map(b => text_at(b, "text").then(t => json_of(t)).filter(j => is_object(j))).compact().first()
+fn shown_object(content: Json): Json? = content.items().map(b => text_at(b, "text").then(t => t.json()).filter(j => is_object(j))).compact().first()
 
 // ── calls that failed twice
 

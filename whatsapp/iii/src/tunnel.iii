@@ -20,7 +20,7 @@ fn intent_on_disk(): Intent? throws WaError {
   const broken = plain("invalid tunnel state file")
   const info = intent_file().info() ?> { Ok(Some(i)) => i, Ok(None) => { return None }, Err(_) => throw broken }
   if info.kind != Plain || info.size > 4096 { throw broken }
-  const v = intent_file().read_text() ?> { Ok(t) => json_in(t), Err(_) => throw broken }
+  const v = intent_file().read_text() ?> { Ok(t) => t.json(), Err(_) => throw broken }
   return v.then(j => saved_intent(j)) ?> { Some(i) => Some(i), None => throw broken }
 }
 fn saved_intent(v: Json): Intent? {
@@ -176,8 +176,8 @@ test "what is wanted is on the disk, and only ours counts" {
 }
 test "a tunnel that comes and goes" {
   with config = { ..config, cloud: CloudSettings { enabled: Some(true), business_account_id: Some("1"), phone_number_id: Some("2"), access_token: Some("token-123456"), app_secret: Some("s"), verify_token: Some("v") } }
-  with http::webhook-listener::status = () => { applied: { host: "127.0.0.1", port: 3112 } }
-  with tunnel::status = (tunnel_id: String) => { tunnel_id, status: "ready", public_url: "https://x.trycloudflare.com", leases: [{ lease_id: "l1", consumer_id: consumer_id(), tunnel_id: "webhooks", expires_at: (now() + 290000).iso() }] }
+  with http::webhook-listener::status = () => { applied: Some({ host: Some("127.0.0.1"), port: Some(3112) }) }
+  with tunnel::status = () => { tunnel_id: "webhooks", status: Ready, generation: "g", public_url: "https://x.trycloudflare.com", leases: [{ lease_id: "l1", consumer_id: consumer_id(), tunnel_id: "webhooks", expires_at: (now() + 290000).iso() }] }
   with tunnel::release = (lease_id: String) => { released: lease_id == "l1" }
   expect tunnel_start().status == TunnelReady && intent().lease_id == Some("l1")
   expect tunnel_stop().status == TunnelStopped && intent().lease_id == None && !intent().enabled

@@ -28,7 +28,7 @@ fn wizard_state(): WizardState {
   const fresh = WizardState { status: New, updated_at: 0, completed_at: None, summary: None }
   const text = Data.at(WIZARD_FILE).read_text() ?> { Ok(t) => t, Err(_) => { return fresh } }
   const base: Json = { status: "new", updated_at: 0 }
-  return json_in(text).then(v => v.over(base).read<WizardState>()) ?> { Some(s) => s, None => { log.warn("onboarding state is not valid JSON; treating setup as new"); fresh } }
+  return text.json().then(v => v.over(base).read<WizardState>()) ?> { Some(s) => s, None => { log.warn("onboarding state is not valid JSON; treating setup as new"); fresh } }
 }
 fn says_no(v: String?): Bool = v.map(t => ["false", "0", "off", "no"].contains(t.trim().lower())).or(false)
 fn may_open(settings: Json?, from_env: String?): Bool = !says_no(from_env) && settings.then(s => s.get("onboarding")).then(o => o.get("auto_open")) != Some(false)
@@ -206,7 +206,7 @@ fn short_path(path: String): String = env("HOME").filter(h => h != "" && path.st
 /// As the worker that uses the file looks at it, and nothing of it is kept.
 fn local_login(tool: String, f: File): SignIn {
   const text = f.read_text() ?> { Ok(t) => t, Err(_) => { return Missing } }
-  return json_in(text) ?> { Some(v) => verdict(tool, v), None => Unusable { why: "the sign-in file is not valid JSON" } }
+  return text.json() ?> { Some(v) => verdict(tool, v), None => Unusable { why: "the sign-in file is not valid JSON" } }
 }
 fn verdict(tool: String, v: Json): SignIn {
   if tool == "codex" {
@@ -225,7 +225,7 @@ fn keychain_has_login(): Bool {
 fn keychain_login(who: String[]): Bool? {
   const r = ran("security", ["find-generic-password", "-s", "Claude Code-credentials"].concat(who).concat(["-w"]), TOOL_WITHIN) ?> { Some(r) => r, None => { return Some(false) } }
   if r.code == Some(44) { return None }
-  return Some(r.code == Some(0) && json_in(r.out).map(v => verdict("claude-code", v) == SignedIn).or(false))
+  return Some(r.code == Some(0) && r.out.json().map(v => verdict("claude-code", v) == SignedIn).or(false))
 }
 
 test "the examples of a project" {

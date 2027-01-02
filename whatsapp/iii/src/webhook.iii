@@ -85,7 +85,7 @@ fn message_id_in(v: Json): String throws NotMeta {
 fn moment_in(v: Json): Int throws NotMeta = text_at(v, "timestamp").int().filter(s => s >= 0 && s <= 9223372036854775) ?> { Some(s) => s * 1000, None => throw wrong("invalid timestamp") }
 
 fn delivery_in(c: Cloud, body: Bytes): Delivery throws NotMeta {
-  const v = body.text().then(t => json_in(t)) ?> { Some(v) => v, None => throw wrong("no JSON") }
+  const v = body.text().then(t => t.json()) ?> { Some(v) => v, None => throw wrong("no JSON") }
   if text_at(v, "object") != "whatsapp_business_account" { throw wrong("unexpected webhook object") }
   let d = Delivery { messages: [], receipts: [], events: [] }
   for raw in all_in(v.get("entry")) {

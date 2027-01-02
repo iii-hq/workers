@@ -45,7 +45,7 @@ fn read_meta(id: String): SessionMeta throws WaError {
   const f = Data.at(id).at("metadata.json")
   const usual = f.info() ?> { Ok(Some(i)) => i.kind == Plain, _ => false }
   if !usual || (f.allow(384) ?> { Ok(_) => false, Err(_) => true }) { throw plain("session metadata is missing or unsafe; use a new Go data_dir") }
-  const m = f.read_text() ?> { Ok(t) => json_in(t).then(j => j.read<SessionMeta>()), Err(_) => None }
+  const m = f.read_text() ?> { Ok(t) => t.json().then(j => j.read<SessionMeta>()), Err(_) => None }
   return m.filter(m => m.backend == "whatsmeow" && m.session_id == id && m.next_sequence >= 1) ?> { Some(m) => m, None => throw plain("incompatible session storage; whatsmeow requires a new data_dir and pairing") }
 }
 /// The sessions of the last time, all of them stopped.

@@ -282,7 +282,7 @@ fn answer_of(id: String, function_id: String, path: String, payload: Json): Json
 }
 fn result_of(line: String?, well: Bool, stderr: String): Json throws RunnerError {
   const raw = line ?> { Some(l) => l, None => throw HandlerError { why: "the runner produced no result (interpreter crash?); stderr: ${tail(stderr)}" } }
-  const v = json_in(raw)
+  const v = raw.json()
   if !well { throw HandlerError { why: v.then(v => v.get("error")).then(e => e.string()).or(raw) } }
   return v ?> { Some(v) => v, None => throw HandlerError { why: "handler result is not valid JSON — return only JSON-serializable values" } }
 }

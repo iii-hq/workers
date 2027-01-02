@@ -156,7 +156,7 @@ fn session_ref(output: String): { id: String?, url: String? } {
   for line in output.split("\n").reverse() {
     const t = line.trim()
     if !t.starts_with("{") { continue }
-    const v = json_in(t).or(null)
+    const v = t.json().or(null)
     const id = v.get("id").then(x => x.string())
     const url = v.get("url").then(x => x.string())
     if id != None || url != None { return { id, url } }

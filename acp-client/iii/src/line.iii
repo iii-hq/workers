@@ -102,7 +102,7 @@ fn take_line(mut l: Line, bytes: Bytes, mut out: Json[]) {
   const text = bytes.text().or("")
   if bytes.len() > 0 && text == "" { l.dropped += 1; return }
   if text.trim() == "" { return }
-  const frame = json_in(text).filter(j => is_object(j)) ?> { Some(f) => f, None => { l.dropped += 1; return } }
+  const frame = text.json().filter(j => is_object(j)) ?> { Some(f) => f, None => { l.dropped += 1; return } }
   const params = frame.get("params").or(null)
   words(frame, "method") ?> {
     Some(method) => {

@@ -280,7 +280,7 @@ fn blank_field(j: Json, field: String): Bool = j.get(field) ?> { None | Some(Nul
 /// The object in a payload that came as a text. What comes after it marks it as one that is not run. A text that begins with no object stays a text, which is not run either.
 fn payload_in(s: String): Json {
   const end = first_object_end(s) ?> { Some(n) => n, None => { return s } }
-  const value = json_in(s.slice(0, end)).filter(v => is_object(v)) ?> { Some(v) => v, None => { return s } }
+  const value = s.slice(0, end).json().filter(v => is_object(v)) ?> { Some(v) => v, None => { return s } }
   const rest = s.slice(end, s.len())
   const after_ = end + rest.len() - rest.replace_match(r"^[ \t\n\r]+", m => "").len()
   if after_ >= s.len() { return value }

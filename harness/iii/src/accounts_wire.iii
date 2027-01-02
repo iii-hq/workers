@@ -251,5 +251,5 @@ fn told_of(message: String): Told {
 fn refusal_in(text: String): Json? {
   const from = text.index_of("{")?
   const to = text.last_index_of("}")?
-  return if from < to { json_in(text.slice(from, to + 1)).filter(o => is_object(o) && o.text_at("code") != None) } else { None }
+  return if from < to { text.slice(from, to + 1).json().filter(o => is_object(o) && o.text_at("code") != None) } else { None }
 }

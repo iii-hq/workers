@@ -1,4 +1,4 @@
-// JSON as Rust writes it, and text that may be none.
+// JSON as Rust writes it.
 
 /// A value has one text: without spaces, and the names of an object in their order.
 fn written(j: Json): String throws Never = j ?> {
@@ -30,60 +30,3 @@ fn float_text(x: Float): String {
 }
 /// The same value, whatever the order of its names.
 fn is_same(a: Json, b: Json): Bool = written(a) == written(b)
-
-// What others send as JSON is looked at before it is read: `json()` of the library also takes a text that is none, or that was
-// cut off. The same file is in all judges that read such a text.
-
-const JSON_PIECES = "\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"|-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false|null|[{}\\[\\],:]|[ \\t\\r\\n]+"
-enum Next { Value, FirstValue, Name, FirstName, Colon, End }
-/// `twins`: an object has a name twice.
-type Looked = { whole: Bool, twins: Bool }
-fn look_at(text: String): Looked {
-  const none = Looked { whole: false, twins: false }
-  const all = text.match_all(JSON_PIECES).map(m => m.text)
-  if all.map(p => p.len()).sum() != text.len() { return none }
-  let open: { end: String, names: Map<String, Bool> }[] = []
-  let next = Value
-  let twins = false
-  for piece in all.map(p => p.trim()).filter(p => p != "") {
-    const inside = open.last()
-    if piece == "}" || piece == "]" {
-      if inside.map(i => i.end != piece).or(true) || !(next == End || next == FirstName || next == FirstValue) { return none }
-      open.pop()
-      next = End
-    } else if piece == "," {
-      if next != End { return none }
-      next = inside ?> { Some(i) => if i.end == "}" { Name } else { Value }, None => { return none } }
-    } else if piece == ":" {
-      if next != Colon { return none }
-      next = Value
-    } else if next == Name || next == FirstName {
-      if !piece.starts_with("\"") { return none }
-      if inside.map(i => i.names.has(piece)).or(false) { twins = true }
-      open[open.len() - 1].names.set(piece, true)
-      next = Colon
-    } else if next == Value || next == FirstValue {
-      if piece == "{" { open.push({ end: "}", names: map() }) } else if piece == "[" { open.push({ end: "]", names: map() }) }
-      next = if piece == "{" { FirstName } else if piece == "[" { FirstValue } else { End }
-    } else {
-      return none
-    }
-  }
-  return { whole: next == End && open.is_empty(), twins }
-}
-/// None when it is no JSON.
-fn json_of(text: String): Json? = if look_at(text).whole { text.json() } else { None }
-/// An answer, in which a name that is there twice would leave open what was meant.
-fn reply_of(body: Bytes): Json? {
-  const text = body.text()?
-  const l = look_at(text)
-  return if l.whole && !l.twins { text.json() } else { None }
-}
-
-test "a text that was cut off is no JSON" {
-  const whole = "{\"a\": [1, -2.5e3, {}], \"b\\\"\": {\"a\": null}, \"d\": []}"
-  expect look_at(whole) == { whole: true, twins: false }
-  for n in 0..whole.len() { expect !look_at(whole.slice(0, n)).whole }
-  for bad in ["{\"a\":1,}", "[1 2]", "<html>", "busy", "{a:1}", "{\"a\":tru}", "01", "\"\\q\"", "[1}", "1,2"] { expect !look_at(bad).whole }
-  expect look_at("{\"a\":1,\"b\":{\"a\":1,\"a\":2}}") == { whole: true, twins: true }
-}

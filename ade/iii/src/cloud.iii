@@ -29,7 +29,7 @@ fn cloud_base(): String = env("III_CLOUD_URL").filter(u => u.trim() != "").or(CL
 /// Who is signed in. The file is read once, when somebody asks first.
 fn account(): Account? {
   if Accounts.get("read") == None && Accounts.get("") == None {
-    const kept = Home.at(SESSION_FILE).read_text() ?> { Ok(t) => json_in(t).then(v => account_in(v)), Err(_) => None }
+    const kept = Home.at(SESSION_FILE).read_text() ?> { Ok(t) => t.json().then(v => account_in(v)), Err(_) => None }
     Accounts.set("read", Account { token: "", expires_at: None, user: null, teams: [], team_id: None })
     kept ?> { Some(k) => { Accounts.set("", k) }, None => {} }
   }
@@ -77,7 +77,7 @@ fn cloud_call(method: String, path: String, body: Json?, token: String?): Json t
   if method == "POST" { headers.push(head("content-type", "application/json")) }
   const sent_ = if method == "POST" { Some(body.or({}).text()) } else { None }
   const r = fetch({ method, url, headers, body: sent_ }, CLOUD_WITHIN, MOST_CLOUD) ?> { Ok(r) => r, Err(e) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: ${e.message}") }
-  const v = r.body.text().then(t => json_in(t)).or(null)
+  const v = r.body.text().then(t => t.json()).or(null)
   if r.status >= 200 && r.status < 300 { return v }
   if r.status == 401 && token != None { forget(token) }
   throw cloud_failure(r.status, v)

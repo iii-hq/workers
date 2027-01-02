@@ -236,7 +236,7 @@ fn raw_answer(p: Asked, got: Got, answer: FetchResponse): FetchResponse = p.resp
   Base64 => { ..answer, body: got.body.base64(), response_format: "base64" }
   Json => {
     const body = lossy(got.body)
-    const said = if got.cut { None } else { json_of(body) }
+    const said = if got.cut { None } else { body.json() }
     { ..answer, body, response_format: "json", json: said, parse_error: if got.cut || said != None { None } else { Some("the body is not JSON") } }
   }
 }

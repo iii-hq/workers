@@ -87,7 +87,7 @@ export fn registry_workers as "registry::workers::list"(
   before ?> { Some(p) => { return p }, None => {} }
   const said = ask_registry("/w", query) ?> { Ok(s) => s, Err(_) => throw refused("D320 registry_error: could not reach the registry. Next: retry shortly.") }
   if !is_fine(said.status) { throw refused("D320 registry_error: registry returned HTTP ${said.status}. Next: retry shortly.") }
-  const body = json_in(said.body) ?> { Some(b) => b, None => throw refused("D320 registry_error: could not decode the registry response.") }
+  const body = said.body.json() ?> { Some(b) => b, None => throw refused("D320 registry_error: could not decode the registry response.") }
   const page = worker_page(body)
   keep(key, page)
   return page
@@ -148,7 +148,7 @@ fn fetched(path: String, query: Param[], w: Wanted): Json throws DirectoryError 
   const said = ask_registry(path, query) ?> { Ok(s) => s, Err(_) => throw worker_failure("could not reach the registry") }
   if said.status == 404 { throw not_found("D310", "registry worker", "${w.name}@${w.value}", [], REGISTRY_NEXT) }
   if !is_fine(said.status) { throw worker_failure("registry returned HTTP ${said.status}") }
-  return json_in(said.body) ?> { Some(b) => b, None => throw worker_failure("could not decode the registry response") }
+  return said.body.json() ?> { Some(b) => b, None => throw worker_failure("could not decode the registry response") }
 }
 fn worker_failure(why: String): DirectoryError = refused("D320 registry_error: ${why}. Next: retry shortly, or call directory::registry::workers::list to browse worker names.")
 fn worker_card(name: String, detail_body: Json, skills_body: Json): WorkerCard {

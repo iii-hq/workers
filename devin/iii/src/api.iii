@@ -30,7 +30,7 @@ fn devin(method: String, path: String, query: Json, body: Json?): Json throws Ap
     Ok(a) => a
     Err(e) => throw NoAnswer_ { why: "devin api request to ${address} failed: ${e.message}" }
   }
-  const said: Json = if a.body.trim() == "" { null } else { json_in(a.body) ?> { Some(v) => v, None => { raw: a.body } } }
+  const said: Json = if a.body.trim() == "" { null } else { a.body.json() ?> { Some(v) => v, None => { raw: a.body } } }
   if !is_good(a.head) { throw NoAnswer_ { why: "devin api ${method.upper()} /${rel} -> ${a.head.status}: ${said.text()}" } }
   return said
 }

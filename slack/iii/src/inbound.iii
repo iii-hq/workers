@@ -56,7 +56,7 @@ export fn interactions(headers: Map<String, String>, request_body: Stream<String
   clicked(p) with { wait: false }
   return web_answer(200, "")
 }
-fn object_of(text: String): Json? = json_of(text).filter(j => is_object(Some(j)))
+fn object_of(text: String): Json? = text.json().filter(j => is_object(Some(j)))
 /// `observe` takes no function that reads a stream, so a route goes through one of these.
 fn hand_in_event(request: Json): Json = call("slack::events", request) with { timeout: 8000 }
 fn hand_in_click(request: Json): Json = call("slack::interactions", request) with { timeout: 8000 }

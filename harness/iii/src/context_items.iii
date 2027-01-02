@@ -379,7 +379,7 @@ fn read_pr(url: String): Bool {
   return found != None
 }
 fn pr_view_in(stdout: String): PrView? {
-  const v = json_in(stdout.trim())?
+  const v = stdout.trim().json()?
   const state = v.text_at("state")?.upper()
   const shown = if state == "MERGED" { "merged" } else if state == "CLOSED" { "closed" } else if v.bool_at("isDraft") == Some(true) { "draft" } else { "open" }
   return Some({ title: v.text_at("title"), state: shown, checks: checks_in(v.items_at("statusCheckRollup")) })

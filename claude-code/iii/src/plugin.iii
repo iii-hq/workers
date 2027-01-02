@@ -29,7 +29,7 @@ fn not_loaded(folder: String, why: String): PluginStatus = { state: NotLoaded, f
 fn ensure_plugin(claude: String, folder: String): PluginStatus {
   using t = turn("plugin ${folder}") then t.give()
   const markets = run_in(claude, ["plugin", "marketplace", "list", "--json"], folder)
-  const known = if markets.exit_code == 0 { json_in(markets.stdout).or(null) } else { null }
+  const known = if markets.exit_code == 0 { markets.stdout.json().or(null) } else { null }
   let notes: String[] = []
   if known.items().any(m => is(m, "name", MARKET)) {
     const again = run_in(claude, ["plugin", "marketplace", "update", MARKET], folder)
@@ -40,7 +40,7 @@ fn ensure_plugin(claude: String, folder: String): PluginStatus {
   }
   const listed = run_in(claude, ["plugin", "list", "--json"], folder)
   if listed.exit_code != 0 { return not_loaded(folder, "`claude plugin list` failed (${last_words(listed)})") }
-  const list = json_in(listed.stdout) ?> { Some(l) => l, None => { return not_loaded(folder, "`claude plugin list --json` printed something that is not JSON") } }
+  const list = listed.stdout.json() ?> { Some(l) => l, None => { return not_loaded(folder, "`claude plugin list --json` printed something that is not JSON") } }
   const state = coverage_in(list, folder)
   if state == Absent {
     const installed = run_in(claude, ["plugin", "install", PLUGIN, "--scope", "local", "--json"], folder)

@@ -38,7 +38,7 @@ fn closes_cleanly(schema: Json): Bool throws Never = schema ?> {
 }
 enum Judged { Good { value: Json }, Bad { why: String } }
 /// The JSON value that the last text of a turn is.
-fn json_result(text: String): Judged = json_in(text.trim()) ?> { Some(value) => Good { value }, None => Bad { why: "result is not valid JSON: ${if text.trim() == "" { "EOF while parsing a value" } else { "the text is no JSON value, or not only one" }}" } }
+fn json_result(text: String): Judged = text.trim().json() ?> { Some(value) => Good { value }, None => Bad { why: "result is not valid JSON: ${if text.trim() == "" { "EOF while parsing a value" } else { "the text is no JSON value, or not only one" }}" } }
 /// Why a value does not fit its schema. None when it does.
 fn misfit_of(value: Json, schema: Json?): String? {
   const why = misfits(schema, value)

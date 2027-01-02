@@ -105,7 +105,7 @@ fn take_event(mut d: Draft, kind: String, event: Json): Bool {
     "content_block_stop" => {
       if !d.stopped.contains(at) { d.stopped.push(at) }
       d.streamed.get(at) ?> {
-        Some(FunctionCall { id, function_id }) => { d.partial.get(at).then(p => json_in(p)) ?> { Some(arguments) => d.streamed.set(at, FunctionCall { id, function_id, arguments }), None => {} } }
+        Some(FunctionCall { id, function_id }) => { d.partial.get(at).then(p => p.json()) ?> { Some(arguments) => d.streamed.set(at, FunctionCall { id, function_id, arguments }), None => {} } }
         _ => {}
       }
     }

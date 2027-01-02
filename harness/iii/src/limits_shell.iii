@@ -35,13 +35,13 @@ type IiiCall = { function_id: String, namespace: String?, json: String?, pairs: 
 fn namespace_of(c: IiiCall): String = c.namespace.or(COMMAND_LINE_NAMESPACE)
 /// What the function gets, as the command line makes it. One that this can't read, the command line refuses: `null`.
 fn payload_of(c: IiiCall): Json {
-  const base: Json = c.json.map(text => json_in(text).or(null)).or({})
+  const base: Json = c.json.map(text => text.json().or(null)).or({})
   if c.pairs.is_empty() { return base }
   if !is_object(base) { return null }
   let payload = base
   for p in c.pairs.map(p => p.split_once("=")).compact() {
     const plain: Json = p.after
-    payload = payload.and(p.before, json_in(p.after).or(plain))
+    payload = payload.and(p.before, p.after.json().or(plain))
   }
   return payload
 }

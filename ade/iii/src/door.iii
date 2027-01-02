@@ -169,7 +169,7 @@ fn posted(way: Way, a: Asked, parts: String[], body: Bytes): Page {
   const needs = way ?> { Account => cloud_reads(parts), _ => true }
   if !needs { return page_of(way, a, parts, null) }
   if !kind.matches(r"^application/([^+;]+\+)?json$") { return plain(415, "Expected request with `Content-Type: application/json`") }
-  return body.text().then(t => json_in(t)) ?> { Some(v) => page_of(way, a, parts, v), None => plain(400, "Failed to parse the request body as JSON") }
+  return body.text().then(t => t.json()) ?> { Some(v) => page_of(way, a, parts, v), None => plain(400, "Failed to parse the request body as JSON") }
 }
 
 // ── sockets

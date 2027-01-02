@@ -24,7 +24,7 @@ fn converse(mut reader: Reader, session: String, prompt: String, mut t: Turned):
   const _told = tell_program(run, command_line({ id: "prompt", type: "prompt", message: prompt }), false)
   while true {
     const line = next_line(mut reader) ?> { Line(s) => s, NoText => continue, Over => break }
-    const e = json_in(line) ?> { Some(e) => e, None => continue }
+    const e = line.json() ?> { Some(e) => e, None => continue }
     words(e, "type") ?> {
       "response" => {
         const good = e.get("success") == Some(true)

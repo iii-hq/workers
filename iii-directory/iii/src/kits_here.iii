@@ -8,7 +8,7 @@ type KitUpdate = {
 }
 type UpdatesCache = { checked_at: String?, kits: Map<String, KitUpdate>, error: String?, .. }
 fn updates_file(): File = Project.at(".iii/directory/kit-updates.json")
-fn known_updates(): UpdatesCache = (updates_file().read_text() ?> { Ok(t) => json_in(t).then(j => j.read<UpdatesCache>()), Err(_) => None }).or({ checked_at: None, kits: map(), error: None })
+fn known_updates(): UpdatesCache = (updates_file().read_text() ?> { Ok(t) => t.json().then(j => j.read<UpdatesCache>()), Err(_) => None }).or({ checked_at: None, kits: map(), error: None })
 fn keep_updates(c: UpdatesCache) {
   const whole: Json = c
   put(updates_file(), whole.text()) ?> { Ok(_) => {}, Err(e) => log.warn("could not cache kit update check", { error: e.message }) }

@@ -98,7 +98,7 @@ fn docker_names(answer: Bytes): Map<String, String>? {
   const parts = answer.text()?.split_once("\r\n\r\n")?
   if parts.before.split(" ").get(1) != Some("200") { return None }
   const body = if parts.before.lower().contains("transfer-encoding: chunked") { unchunked(parts.after)? } else { parts.after }
-  const list = json_in(body)?.read<Named[]>()?
+  const list = body.json()?.read<Named[]>()?
   let names: Map<String, String> = map()
   for c in list { c.Names.first() ?> { Some(n) => names.set(c.Id, n.replace_match("^/+", "")), None => {} } }
   return Some(names)

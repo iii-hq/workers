@@ -42,7 +42,7 @@ test "a long event stays JSON and says what is missing" {
   const event: Json = { table: "orders", rows }
   const text = render_bounded(event, 1000)
   expect text.char_count() <= 1000
-  const back = json_in(text)?
+  const back = text.json()?
   expect back.text_at("table") == Some("orders")
   const last = back.items_at("rows").last().then(x => x.string()).or("")
   expect last == "…${500 - back.items_at("rows").len() + 1} more entries omitted (array shortened for this notification; JSON is complete)"

@@ -141,7 +141,7 @@ fn follow(mut reader: Reader, session: String, mut t: Turned) {
       }
       Over => break
     }
-    const event = json_in(line) ?> { Some(e) => e, None => continue }
+    const event = line.json() ?> { Some(e) => e, None => continue }
     tell_raw(session, event)
     for f in step(mut t, event) { tell_agent(session, f) }
   }

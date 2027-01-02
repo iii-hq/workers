@@ -37,7 +37,7 @@ fn request_schema(namespace: String, id: String): Json? {
 
 /// The value in a text, when it is no text itself. `3.0` is the number 3.
 fn embedded(value: Json): Json? {
-  const inner = json_in(value.string()?.trim())?
+  const inner = (value.string()?.trim()).json()?
   return inner ?> {
     Text(_) => None
     Float(x) if x.round() == x && x < 9007199254740992.0 && x > -9007199254740992.0 => Some(int(x))

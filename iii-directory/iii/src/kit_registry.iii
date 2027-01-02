@@ -78,7 +78,7 @@ fn kit_answer(path: String, query: Param[], version: String?): Json? throws Dire
   const own = if query.any(p => p.name == "iii_version") { None } else { version.map(v => Param { name: "iii_version", value: v }) }
   const said = ask_registry(path, query.concat([own].compact())) ?> { Ok(s) => s, Err(_) => throw refused("D520 registry_error: could not reach the registry. Next: retry shortly.") }
   if said.status == 404 { return None }
-  const body = json_in(said.body)
+  const body = said.body.json()
   if said.status == 409 && body.then(b => words(b, "code")) == Some("incompatible_engine") {
     // The engine may be another one since its version was read.
     EngineVersion.delete("")

@@ -41,7 +41,7 @@ fn plan_with_model(j: Job, files: Source[]): Plan throws WikiError {
   const ask = "Plan a wiki for the repository below. Return JSON with this exact shape:\n{\n  \"summary\": string,   // 2–4 sentences describing what the repo is\n  \"categories\": [ { \"id\": kebab-case, \"title\": string, \"description\": string } ],   // 3–7 categories\n  \"outline\": [ { \"slug\": kebab-case, \"title\": string, \"category\": category.id, \"source_paths\": [relPath,...], \"brief\": string } ]   // 6–12 items, each with ≥1 source_path drawn from the file tree\n}\n\nTypical categories: overview, architecture, api, workflows, data-model, integrations, operations, decisions.\nEnsure every outline item has category ∈ categories[].id.\n\n---\nREPO: ${j.repo} (${j.url})\n\nFILE TREE (priority desc):\n${tree}\n\nKEY DOCS:\n${key_docs(j.id, files)}"
   const text = complete(j.model, PLAN_ONCE, ask, 4000, "medium").trim()
   const bare = text.find_match(r"(?is)^```(?:json)?\s*\n?(?<inner>.*?)\n?```\s*$").map(m => m.inner.trim()).or(text)
-  const d = json_in(bare).then(v => v.read<Drawn>()) ?> { Some(d) => d, None => throw failed("Model returned invalid JSON: ${bare.take(200).replace_match(r"\s+", m => " ")}") }
+  const d = bare.json().then(v => v.read<Drawn>()) ?> { Some(d) => d, None => throw failed("Model returned invalid JSON: ${bare.take(200).replace_match(r"\s+", m => " ")}") }
   const summary = d.summary.or("").trim()
   const categories = d.categories.or([])
   if summary == "" { throw failed("planWiki: missing summary") }
@@ -88,7 +88,7 @@ fn plan_from_files(j: Job, files: Source[]): Plan {
   const readmes = ["README.md", "README.mdx"].filter(p => there.contains(p))
   const has_package = there.contains("package.json")
   const readme = first_words(readmes.first().map(p => text_of(j.id, files, p)).or(""), 400, NO_TEXT)
-  const about = json_in(text_of(j.id, files, "package.json")).then(v => v.get("description")).then(v => v.string()).or("")
+  const about = text_of(j.id, files, "package.json").json().then(v => v.get("description")).then(v => v.string()).or("")
   const summary = if readme != "" { readme } else if about != "" { about } else { "Source-grounded wiki for ${j.repo}." }
   const packages = if has_package { ["package.json"] } else { [] }
   const sources = readmes.take(1).concat(packages)

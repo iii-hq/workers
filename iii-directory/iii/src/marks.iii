@@ -9,6 +9,6 @@ type Mark = {
   files: Map<String, String>?,
   ..
 }
-fn mark_in(folder: File): Mark? = folder.at(MARK_FILE).read_text() ?> { Ok(t) => json_in(t).then(j => j.read<Mark>()), Err(_) => None }
+fn mark_in(folder: File): Mark? = folder.at(MARK_FILE).read_text() ?> { Ok(t) => t.json().then(j => j.read<Mark>()), Err(_) => None }
 /// Of all workers, by their names.
 fn all_marks(): Mark[] = listed(skills_root()).filter(f => is_folder(f)).map(f => mark_in(f)).compact().sorted_by(m => m.worker)

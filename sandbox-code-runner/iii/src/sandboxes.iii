@@ -38,7 +38,7 @@ fn failure(code: String, message: String): Heard {
 fn object_in(raw: String): Json? {
   const from = raw.index_of("{")?
   const to = raw.last_index_of("}")?
-  return if to < from { None } else { json_in(raw.slice(from, to + 1)) }
+  return if to < from { None } else { raw.slice(from, to + 1).json() }
 }
 fn text_at(v: Json, key: String): String = v.get(key).then(x => x.string()).or("")
 

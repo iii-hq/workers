@@ -252,7 +252,7 @@ test "an older version's file is not passed over" {
   check_legacy(b, f)
   f.write("SQLite".bytes())
   expect fingerprint(f) == Some("SQLite".sha256().hex())
-  with database::query = (db: String, sql: String, params: Json) => { rows: [{ n: 1, source_sha256: "SQLite".sha256().hex() }] }
+  with database::query = (db: String, sql: String, params: Json) => { rows: [{ n: 1, source_sha256: "SQLite".sha256().hex() }], row_count: 1, columns: [], truncated: false, elapsed_ms: 0 }
   check_legacy(b, f)
   f.write("SQLite2".bytes())
   expect check_legacy(b, f) throws Uncoded

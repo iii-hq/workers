@@ -298,7 +298,7 @@ test "pieces of a file" {
   expect piece_of({ offset: 3, data: "", attachment: { size: 9 } }, 3) throws SaveFailed
 }
 test "a message with a file and its name in the text" {
-  with session::get-attachment = (attachment_id: String) => ({ offset: 0, data: "QUJD", attachment: { name: "r.txt", size: 3, sha256: "h" } })
+  with session::get-attachment = (attachment_id: String) => Some({ offset: Some(0), data: Some("QUJD"), attachment: { attachment_id, session_id: "s", name: "r.txt", mime: "text/plain", size: 3, sha256: "h", created_at: 0 } })
   with shell::program::run = (args: String[]) => {
     const s = args[1]
     const stdout = if s.contains("date -u") { "/c/uploads\nf" } else if s.contains("sha256sum") { "h\n414243" } else if s.contains("no free name") { args[4] } else { "" }

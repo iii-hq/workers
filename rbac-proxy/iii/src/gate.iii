@@ -70,7 +70,7 @@ fn vouched(x: Conn, v: Json): Json {
 // ── from the worker
 
 fn from_worker(x: Conn, text: String): Out {
-  const v = json_in(text) ?> { Some(v) => v, None => { log.debug("dropping a downstream frame that is not JSON"); return nothing() } }
+  const v = text.json() ?> { Some(v) => v, None => { log.debug("dropping a downstream frame that is not JSON"); return nothing() } }
   const kind = text_of(v, "type") ?> { Some(k) => k, None => { log.debug("dropping a downstream frame with no type"); return nothing() } }
   REMOVED_FRAMES.find(f => f.kind == kind) ?> {
     Some(f) => {
@@ -306,7 +306,7 @@ fn on_stats(x: Conn, frame: Json): Out {
 // ── from the engine
 
 fn from_engine(x: Conn, text: String): Out {
-  const v = json_in(text) ?> { Some(v) => v, None => { log.debug("dropping an upstream frame that is not JSON"); return nothing() } }
+  const v = text.json() ?> { Some(v) => v, None => { log.debug("dropping an upstream frame that is not JSON"); return nothing() } }
   const kind = text_of(v, "type").or("")
   if !FROM_ENGINE.contains(kind) { log.debug("dropping an upstream frame type rbac-proxy does not forward", { frame_type: kind }); return nothing() }
   return kind ?> {

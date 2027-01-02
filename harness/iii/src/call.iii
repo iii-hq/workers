@@ -143,7 +143,7 @@ fn cap_result(r: ResultData, most: Int): ResultData {
 }
 fn without_keys_in(b: ContentBlock): ContentBlock {
   const text = text_in(b).filter(t => t.contains("access_key")) ?> { Some(t) => t, None => { return b } }
-  const j = json_in(text) ?> { Some(j) => j, None => { return b } }
+  const j = text.json() ?> { Some(j) => j, None => { return b } }
   const clean = without_stream_keys(j)
   return if clean == j { b } else { said(clean.text()) }
 }

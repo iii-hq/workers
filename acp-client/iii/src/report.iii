@@ -15,7 +15,7 @@ fn is_stale(answer: Json): Bool = answer.get("ok") == Some(false) && answer.get(
 fn is_rejection(message: String): Bool {
   if message.starts_with("harness.") { return true }
   const at = message.index_of("{") ?> { Some(i) => i, None => { return false } }
-  return json_in(message.slice(at, message.len())).map(b => words(b, "code") != None).or(false)
+  return message.slice(at, message.len()).json().map(b => words(b, "code") != None).or(false)
 }
 /// `turn_id`: ends without an answer once the conversation runs another turn. The sweep at the start has none.
 fn report_until_heard(report: Json, turn_id: String?) {

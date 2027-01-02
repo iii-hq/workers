@@ -157,12 +157,12 @@ test "a page of events, and what fell out" {
   expect event_page(Phone { ..p, events: [] }, 0, 9) == { events: [], next_sequence: 7, truncated: true }
 }
 test "a phone that is linked, hears a message, and is logged out" {
-  with database::listDatabases = () => { databases: [{ name: running().database, driver: "postgres" }] }
-  with database::query = (sql: String) => { rows: [] }
-  with database::execute = (sql: String) => { affected_rows: 0 }
-  with database::transactionQuery = (sql: String) => { rows: [] }
-  with database::transactionExecute = (sql: String) => { affected_rows: 0 }
-  with database::beginTransaction = (db: String) => { transaction: { id: "t" } }
+  with database::listDatabases = () => { databases: [{ name: running().database, driver: "postgres", url: "", pool: { max: 1, idle_timeout_ms: 1, acquire_timeout_ms: 1 }, tls: { mode: Disable, ca_cert_present: false, client_cert_present: false, trust_native: false }, uses_secrets: false }], count: 1, config_id: "database" }
+  with database::query = (sql: String) => { rows: [], row_count: 0, columns: [], truncated: false, elapsed_ms: 0 }
+  with database::execute = (sql: String) => { affected_rows: 0, returned_rows: [], elapsed_ms: 0 }
+  with database::transactionQuery = (sql: String) => { rows: [], row_count: 0, columns: [], truncated: false, elapsed_ms: 0 }
+  with database::transactionExecute = (sql: String) => { affected_rows: 0, returned_rows: [] }
+  with database::beginTransaction = (db: String) => { transaction: { id: "t", expires_at: "" } }
   with database::commitTransaction = (transaction_id: String) => { committed: true }
   with whatsapp-link::close = (run: String, logout: Bool) => { unlinked: if logout { false } else { true } }
   with whatsapp-link::clear = (device: String) => { ok: true }

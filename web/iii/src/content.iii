@@ -183,7 +183,7 @@ fn media_of(p: Page, address: String): Media {
 }
 /// The address stands at the element, or at its first `<source>`.
 fn played(p: Page, name: String, base: Web?): MediaItem[] = p.nodes.filter(n => n.name == name).map(n =>
-  [attr(n, "src")].concat(n.kids.filter(k => p.nodes[k].name == "source").map(k => attr(p.nodes[k], "src"))).compact().find(s => s.trim() != "")
+    [attr(n, "src")].concat(n.kids.filter(k => p.nodes[k].name == "source").map(k => attr(p.nodes[k], "src"))).compact().find(s => s.trim() != "")
 ).compact().map(s => MediaItem { src: resolved(s, base).text, alt: None })
 
 test "selectors" {

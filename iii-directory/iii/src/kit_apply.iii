@@ -30,7 +30,7 @@ fn save_plan(r: PlanRecord) throws DirectoryError {
 fn plan_saved(id: String): PlanRecord? throws DirectoryError {
   const f = plan_place(id) ?> { Some(f) => f, None => { return None } }
   const text = f.read_text() ?> { Ok(t) => t, Err(NoFile { path: _ }) => { return None }, Err(e) => throw refused("read ${f.path}: ${e.message}") }
-  return json_in(text).then(j => j.read<PlanRecord>()) ?> { Some(r) => Some(r), None => throw refused("plan ${id} is unreadable: it does not fit") }
+  return text.json().then(j => j.read<PlanRecord>()) ?> { Some(r) => Some(r), None => throw refused("plan ${id} is unreadable: it does not fit") }
 }
 fn drop_plan(id: String): Bool throws DirectoryError {
   const f = plan_place(id) ?> { Some(f) => f, None => { return false } }
@@ -43,7 +43,7 @@ fn saved_plans(): PlanRecord[] {
   let all: PlanRecord[] = []
   for f in listed(plans_folder()).filter(f => f.name().ends_with(".json")) {
     const text = f.read_text() ?> { Ok(t) => t, Err(_) => { continue } }
-    const r = json_in(text).then(j => j.read<PlanRecord>()).filter(r => !is_over(r.plan))
+    const r = text.json().then(j => j.read<PlanRecord>()).filter(r => !is_over(r.plan))
     r ?> { Some(r) => all.push(r), None => { f.remove() ?> { Ok(_) => {}, Err(e) => log.warn("an old kit plan was not removed", { path: f.path, error: e.message }) } } }
   }
   return all.sorted_by(r => r.plan.created_at).reverse()

@@ -50,7 +50,7 @@ fn slack_with(x: Credentials, method: String, params: Json): Json throws Failed 
     body: (if as_form { form(params) } else { params.text() }).bytes(),
   }
   const a = ask(r, max(x.within, 1000)) ?> { Ok(a) => a, Err(e) => throw Failed { why: "slack http ${method}: ${e.message}" } }
-  const said = a.body.text().then(t => json_of(t)) ?> {
+  const said = a.body.text().then(t => t.json()) ?> {
     Some(j) => j
     None => throw Failed { why: if is_good(a.head) { "slack json ${method}: the answer is no JSON" } else { "slack ${method} failed: HTTP ${a.head.status}" } }
   }

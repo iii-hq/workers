@@ -134,7 +134,7 @@ fn bundle_of(w: Wanted): Fetch throws DirectoryError {
 }
 fn bundle_in(text: String, worker: String): Bundle throws DirectoryError {
   const unread = refused("D320 registry_error: could not decode the registry response.")
-  const body = json_in(text) ?> { Some(b) => b, None => throw unread }
+  const body = text.json() ?> { Some(b) => b, None => throw unread }
   const files = body.get("skills") ?> { Some(s) => s.read<BundleFile[]>() ?> { Some(f) => f, None => throw unread }, None => [] }
   const name = words(body, "name")
   if name.map(n => n != worker).or(false) { throw refused("registry returned worker name ${quoted(name.or(""))}, expected ${quoted(worker)}") }

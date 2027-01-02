@@ -108,7 +108,7 @@ fn ask_title_once(r: TurnRecord, x: Exchange): NamedChat throws HarnessError {
   return title_in(reply) ?> { Some(n) => n, None => throw Dependency { why: "the answer held no title (${reply.char_count()} characters)" } }
 }
 fn title_in(text: String): NamedChat? {
-  const v = json_in(text.slice(text.index_of("{")?, text.last_index_of("}")? + 1))?
+  const v = text.slice(text.index_of("{")?, text.last_index_of("}")? + 1).json()?
   const bare = one_line(v.text_at("title")?).replace_match("^[\"\u{201c}\u{201d}]+|[\"\u{201c}\u{201d}]+$", _ => "").replace_match(r"\.+$", _ => "")
   const title = short_words(bare, MOST_TITLE)
   return if title == "" { None } else { Some({ title, description: v.text_at("description").map(d => short_words(d, 200)).filter(d => d != "") }) }

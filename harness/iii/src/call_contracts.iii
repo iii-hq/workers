@@ -38,7 +38,7 @@ fn prepare_info_result(call_id: String, arguments: Json, r: ResultData, ledger: 
   const source_content_digest = content_digest(result.content)
   return { result, updates: updates.map_values(u => if u.source_function_call_id == call_id { { ..u, source_content_digest } } else { u }) }
 }
-fn whole_json(content: ContentBlock[]): Json? = if content.len() == 1 { text_in(content[0]).then(t => json_in(t)).filter(j => is_object(j)) } else { None }
+fn whole_json(content: ContentBlock[]): Json? = if content.len() == 1 { text_in(content[0]).then(t => t.json()).filter(j => is_object(j)) } else { None }
 fn contract_target(contract: Json, id: String): String = contract.text_at("namespace").filter(n => n != resolve_namespace(id)).map(n => "${id} in namespace `${n}`").or(id)
 fn contract_marker(contract: Json, id: String, source: String, repeats: Int): Json {
   const marker = also({ function_id: id, contract_status: "unchanged_in_context", source_function_call_id: source }, "namespace", contract.text_at("namespace"))

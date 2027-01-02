@@ -69,7 +69,7 @@ fn place(e: Entry, account: TurnAccount?): Placed throws Unplaced {
 }
 /// The owner's own words when it refused, else ours, and never the error itself, which a transport may have filled.
 fn refused_account(agent: String, named: String, message: String): Unplaced {
-  const own = message.index_of("{").then(at => json_in(message.slice(at, message.len()))).then(b => words(b, "message")).filter(m => m != "")
+  const own = message.index_of("{").then(at => message.slice(at, message.len()).json()).then(b => words(b, "message")).filter(m => m != "")
   return own ?> {
     Some(m) => Unplaced { why: "The ${agent} account ${named} can't be used now. ${m}", retryable: false }
     None => Unplaced { why: "${agent}'s accounts didn't answer in time. Try again.", retryable: true }
