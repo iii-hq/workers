@@ -77,3 +77,22 @@ it('stays while text in it is marked', async () => {
   await turnWheel(hint)
   expect(changed).not.toHaveBeenCalled()
 })
+
+it('stays while a mark that began on the page ends in it', async () => {
+  const hint = await show('Rename this chat')
+  const page = document.body.insertBefore(
+    document.createElement('p'),
+    document.body.firstChild,
+  )
+  page.textContent = 'A chat'
+  window.getSelection()?.setBaseAndExtent(page, 0, hint, 1)
+  await turnWheel(hint)
+  expect(changed).not.toHaveBeenCalled()
+})
+
+it('closes while the whole page is marked', async () => {
+  const hint = await show('Rename this chat')
+  window.getSelection()?.selectAllChildren(document.body)
+  await turnWheel(hint)
+  expect(changed).toHaveBeenCalledExactlyOnceWith(false)
+})

@@ -10,7 +10,13 @@ export function wheelLeaves(event: WheelEvent<HTMLElement>): boolean {
   if (event.ctrlKey) return false
   const hint = event.currentTarget
   const marked = window.getSelection()
-  if (marked && !marked.isCollapsed && hint.contains(marked.anchorNode))
+  // Either end: a mark can start on the page. Not `containsNode`, which is also
+  // true once the whole page is marked.
+  if (
+    marked &&
+    !marked.isCollapsed &&
+    (hint.contains(marked.anchorNode) || hint.contains(marked.focusNode))
+  )
     return false
   let node = event.target instanceof Element ? event.target : null
   while (node && hint.contains(node)) {
