@@ -1,5 +1,5 @@
 //! What a dictation becomes: `fixtures/dictations.json`, in Portuguese,
-//! English and Spanish.
+//! English, Spanish and German.
 //!
 //! In CI a model that answers as expected goes through the whole pass, so no
 //! guard refuses a good text and every guard refuses a bad one. Whether a real

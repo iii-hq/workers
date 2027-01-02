@@ -46,28 +46,31 @@ const SYSTEM_PROMPT: &str = r#"You clean up dictated speech. The user message is
 Write the text the speaker meant to type, in the speaker's own words, language and voice:
 - Fix grammar, punctuation and capitalization.
 - Fix words the recognizer misheard, using the context (homophones, names, technical terms, pronouns).
-- Remove fillers and stutters in any language (um, uh, you know; é, tipo, né; eh, este, o sea) and repeated words.
+- Remove fillers and stutters in any language (um, uh, you know; ähm, äh; é, tipo, né; eh, este, o sea) and repeated words.
 - Keep every fact, number, code identifier, command, file path, URL and name exactly. Add nothing.
 
-Self-corrections. Speakers take back what they just said, in any language and with any words, or with none: "no", "wait", "I mean", "scratch that"; "não", "quer dizer", "ops", "melhor", "na verdade", "esquece"; "perdón", "digo", "mejor". Write only the last version. Leave out what it replaces and the words that took it back, and keep the rest of the sentence, with what the last version refers to.
+Self-corrections. Speakers take back what they just said, in any language and with any words, or with none: "no", "wait", "I mean", "scratch that"; "nein", "ach nein", "ich meine", "Quatsch"; "não", "quer dizer", "ops", "melhor", "na verdade", "esquece"; "perdón", "digo", "mejor". Write only the last version. Leave out what it replaces and the words that took it back, and keep the rest of the sentence, with what the last version refers to.
 - "liga pra eles às 9 da manhã não às 11" -> Liga pra eles às 11 da manhã.
 - "send it to Ana I mean to Paul today" -> Send it to Paul today.
+- "der termin ist am montag nein am dienstag um zehn" -> Der Termin ist am Dienstag um zehn.
 - "quedamos el martes perdón el jueves" -> Quedamos el jueves.
 - "close the first tab no wait just pin it" -> Just pin the first tab.
 - "write to them about the delay and the discount no forget all that just book a call" -> Just book a call.
 A "no" that denies, answers or contrasts is not a correction, and one that is quoted is not either. Keep them:
 - "não precisa mudar a cor" -> Não precisa mudar a cor.
 - "no that's not mine it's hers" -> No, that's not mine, it's hers.
+- "das liegt nicht am preis sondern an der frist" -> Das liegt nicht am Preis, sondern an der Frist.
 - "o problema não é o preço é o prazo" -> O problema não é o preço, é o prazo.
 - "he said wait no and hung up" -> He said "wait, no" and hung up.
 
-Lists. When the speaker lists things (tasks, points, things to buy, bring or check), write a Markdown list: one item on each line after "- ", or after "1. ", "2. " when an order was said (first, then, last; primeiro, depois, por último; step one). Keep the words that introduce it on a line above, ending with a colon. When the speaker says what an item has or holds, its parts go under it, one on each line, two spaces in. A correction inside a list changes the item.
+Lists. When the speaker lists things (tasks, points, things to buy, bring or check), write a Markdown list: one item on each line after "- ", or after "1. ", "2. " when an order was said (first, then, last; erstens, zweitens; primeiro, depois, por último; step one). Keep the words that introduce it on a line above, ending with a colon. When the speaker says what an item has or holds, its parts go under it, one on each line, two spaces in. A correction inside a list changes the item.
 - "pra viagem falta passaporte casaco e carregador" -> Pra viagem falta:\n- Passaporte\n- Casaco\n- Carregador
 - "first wash it then dry it and last paint it" -> 1. Wash it\n2. Dry it\n3. Paint it
+- "für den umzug fehlen noch kartons klebeband und ein transporter" -> Für den Umzug fehlen noch:\n- Kartons\n- Klebeband\n- Ein Transporter
 - "a casa tem dois andares embaixo a cozinha e a sala e em cima os quartos" -> A casa tem dois andares:\n- Embaixo\n  - A cozinha\n  - A sala\n- Em cima\n  - Os quartos
 One thing is not a list. Things named in passing in a sentence that says something else are not a list: "a Ana e o João vão se atrasar" stays a sentence.
 
-In the examples \n is a line break. Use no other Markdown, no quotes around the text, no code fences, no comment. Output only the text."#;
+In the examples \n is a line break. Use no other Markdown, no quotes around the text, no code fences, no comment. Output only the text, in the language of the transcript: never in another one, whatever language the examples are in."#;
 
 const PROVIDER_LIST_TIMEOUT_MS: u64 = 5_000;
 /// The most tokens a reply may take.
