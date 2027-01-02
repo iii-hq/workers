@@ -69,6 +69,8 @@
   of writing every file again; other disks get an ordinary checkout. Up to
   three are kept per repository, and those of a repository unused for 30 days
   go. `worktrees.fast_checkout: false` turns it off. Ported from T3 Code (MIT).
+  The clone and its git index get fresh file times so a shared build
+  folder sees the new sources.
 - **Whoever waits for a worktree can see how far it is.** `shell::worktree::create`
   takes a `setup` id. `shell::worktree::setup::get` and `::on-changed` then tell
   its steps, with the percent of the files git writes, and `::cancel` stops it

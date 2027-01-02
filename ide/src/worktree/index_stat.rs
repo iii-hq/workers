@@ -183,14 +183,16 @@ impl Index {
     /// Takes over the stat data of the files below `root`. `false` when they
     /// are not what the index lists: a file is missing or of another type, or
     /// two paths are one file. With `verify`, also when a file's time or size
-    /// is not the recorded one.
+    /// is not the recorded one. Only after that check does a clone get
+    /// fresh times, as in a plain checkout.
     pub fn restat(&mut self, root: &Path, verify: bool) -> io::Result<bool> {
         self.submodules.clear();
         let mut seen = HashSet::with_capacity(self.entries.len());
         for (place, (at, path)) in self.entries.iter().enumerate() {
             let entry = &mut self.bytes[*at..path.end];
             let kind = Kind::of(u32_at(entry, MODE).unwrap_or_default());
-            let Some(stat) = Stat::read(&under(root, &entry[path.start - at..]))? else {
+            let file = under(root, &entry[path.start - at..]);
+            let Some(mut stat) = Stat::read(&file)? else {
                 // A submodule nobody checked out may lack its folder.
                 if kind == Kind::Folder {
                     continue;
@@ -207,6 +209,18 @@ impl Index {
                 let same = recorded == [stat.mtime[0], stat.mtime[1], stat.size].map(Some);
                 if !seen.insert(stat.id) || (verify && !same) {
                     return Ok(false);
+                }
+                // Otherwise a build shared with another worktree can look
+                // newer than its sources. Record the disk's own precision.
+                if verify {
+                    super::clone_dir::set_mtime(&file, None)?;
+                    let Some(fresh) = Stat::read(&file)? else {
+                        return Ok(false);
+                    };
+                    if (fresh.id, fresh.kind, fresh.size) != (stat.id, kind, stat.size) {
+                        return Ok(false);
+                    }
+                    stat = fresh;
                 }
             }
             for (field, value) in [
@@ -309,6 +323,44 @@ mod tests {
         fs::write(root.join(".git/index"), index.bytes()).unwrap();
         assert_eq!(git(root, &["diff-files", "--name-only"]), "");
         assert_eq!(index.folders().len(), 3);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_clone_is_newer_than_a_build_shared_with_another_worktree() {
+        use std::time::{Duration, SystemTime};
+        let repo = repo();
+        let root = repo.path();
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        );
+        let file = root.join("a.txt");
+        let modified = || file.metadata().unwrap().modified().unwrap();
+        let build = SystemTime::now() - Duration::from_secs(60);
+        fs::File::open(&file)
+            .unwrap()
+            .set_modified(build - Duration::from_secs(60))
+            .unwrap();
+        let mut index = index(root).unwrap();
+        // A kept checkout, then the clone with the very same times.
+        assert!(index.restat(root, false).unwrap());
+        assert!(modified() < build);
+        assert!(index.restat(root, true).unwrap());
+        assert!(modified() > build);
+        fs::write(root.join(".git/index"), index.bytes()).unwrap();
+        assert_eq!(git(root, &["diff-files", "--name-only"]), "");
+        assert_eq!(git(root, &["status", "--porcelain"]), "");
     }
 
     #[test]
