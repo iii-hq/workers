@@ -1,0 +1,136 @@
+// A side chat of a conversation that another harness runs. It copies nothing: an iii conversation with a model of its own reads that one,
+// and may do what that one may. Nothing that it does reaches the other agent.
+
+/// The conversation is in `Side.of`.
+type Consults = {
+  harness: String, name: String,
+  /// The companies that the person lets read the conversation.
+  agreed: String[] = [],
+  /// What the person always allows in this side chat: rules in the words of the other harness, and functions by their name.
+  rules: String[] = [], functions: String[] = [],
+  /// What its model was told of the conversation last, and the entry that holds the outline.
+  told: Position?, outline: String?,
+  /// The entry of words that the person may still be saying.
+  half: String?,
+}
+const CONSULT_MODEL = "gpt-6-luna"
+const CONSULT_PROVIDER = "openai"
+/// It answers no card, writes into no conversation and starts no agent.
+const NOT_FOR_IT = ["harness::*", "approval::*", "*::harness::*", "*::permissions::*", "tmux::*", "session::append*", "session::create", "session::ensure", "session::fork", "session::delete*", "session::patch-meta", "session::set-*", "session::update-message", "session::archive", "session::unarchive", "session::put-attachment", "session::upload-*", "session::store::*"]
+
+fn consulting_as(t: Talk, by: (Consults) => Consults): Talk = { ..t, side: t.side.map(s => { ..s, consults: s.consults.map(x => by(x)) }) }
+fn consults_of(t: Talk): Consults? = t.side.then(s => s.consults)
+type Consulting = { t: Talk, x: Consults, of: String }
+fn consulting_at(session_id: String): Consulting throws Refusal {
+  const t = load(session_id) ?> { Some(t) => t, None => throw not_consulting(session_id) }
+  const x = consults_of(t) ?> { Some(x) => x, None => throw not_consulting(session_id) }
+  return { t, x, of: t.side.map(s => s.of).or("") }
+}
+fn not_consulting(session_id: String): Refusal = refused("not_a_consulting_side_chat", "This is not a side chat of another harness's conversation.", { session_id })
+
+fn open_consulting(of: String, meta: Json, harness: String): { session_id: String, meta: Json } throws Refusal {
+  const d = harness_card(harness).filter(d => d.capabilities.side_chats) ?> { Some(d) => d, None => throw refused("side_chat_unsupported", "A conversation in ${harness} can't have a side chat.", { harness }) }
+  const last = rows_from(of, null).filter(r => r.message != None).last().map(r => r.entry_id)
+  const id = "s_${uuid().replace("-", "")}"
+  const m = meta.get("metadata").or({})
+  const scope: Json? = m.text_at("fs_scope.root").map(root => { { root } })
+  const marks: Json = { side_chat_of: of, side_chat_consults: { harness, name: d.name }, side_chat_fork_point: { entry_id: last.or(""), message_count: 0 } }
+  const made: Json = ask("session::ensure", { session_id: id, title: UNTITLED, harness: III, metadata: marks.also("fs_scope", scope).also("project_id", m.text_at("project_id")) })
+  add_custom(id, "e_opened_${id}", "side_chat_opened", { conversation_id: of, harness })
+  const options = Options { model: CONSULT_MODEL, provider: Some(CONSULT_PROVIDER), functions: Some({ allow: ["*"], deny: NOT_FOR_IT }), metadata: scope.map(s => { { fs_scope: s } }), skills: Some([]) }
+  put(TALKS, id, Talk { session_id: id, turn_id: new_turn_id(), status: Completed, options, started: true, side: Some({ of, from: "", consults: Some({ harness, name: d.name }) }), created_at: now(), updated_at: now() })
+  return { session_id: id, meta: made.get("meta").or({}) }
+}
+fn stays_with(x: Consults): Refusal = refused("side_chat_unsupported", "A side chat of a ${x.name} conversation stays with it: it may do what that conversation may.", { harness: x.harness })
+
+/// What the person says with a send to a side chat.
+export type ConsultOptions = {
+  /// The provider whose company may read the conversation.
+  agreed: String?,
+  ..
+}
+export type VoiceOptions = {
+  /// The words may not be whole yet: until `harness::side-chat::settle` the turn reads, and neither acts nor asks.
+  settles: Bool = false,
+  ..
+}
+export type Consulted = { model: String, provider: String, display_name: String, is_default: Bool, available: Bool, needs_yes: Bool, harness: String, harness_name: String }
+/// The model that reads the conversation for this side chat, or the one that is named, and whether the person has to agree first.
+export fn side_chat_consult as "side-chat::consult"(session_id: String, model: String?, provider: String?, ..): Consulted throws Refusal metadata { internal: true } {
+  const here = consulting_at(session_id)?
+  const x = here.x
+  const r = reader_of(here.t, model, provider)
+  const row = model_row(r.model, Some(r.provider))
+  if row == None && model != None { throw no_model(r) }
+  return {
+    model: r.model, provider: r.provider, display_name: row.then(m => m.text_at("display_name")).or("${r.provider}/${r.model}"), is_default: r == Reader { model: CONSULT_MODEL, provider: CONSULT_PROVIDER },
+    available: row != None, needs_yes: !may_read(x, r.provider), harness: x.harness, harness_name: x.name,
+  }
+}
+type Reader = { model: String, provider: String }
+fn reader_of(t: Talk, model: String?, provider: String?): Reader = { model: model.or(t.options.model), provider: (if model == None && provider == None { t.options.provider } else { provider }).or("") }
+/// A company that has the conversation already needs no yes.
+fn may_read(x: Consults, provider: String): Bool = x.agreed.contains(provider) || provider == x.harness || x.harness == CLAUDE && provider == "anthropic"
+fn no_model(r: Reader): Refusal = refused("side_chat_no_model", "The model that looks things up in this side chat, ${r.provider}/${r.model}, is not available. Set up its provider, or choose another model.", { model: r.model, provider: r.provider })
+
+/// Before anything of a send is written: its model is there and may read the conversation, and the rest is no setting.
+fn agreed_to(t: Talk, x: Consults, model: String?, provider: String?, options: SendOptions?, entry_id: String?) throws Refusal {
+  const o = options.or(SendOptions {})
+  const field = [
+    o.functions.map(_ => "functions"), o.agent.map(_ => "agent"), if names_prompt(o) { Some("system_prompt") } else { None },
+    if o.metadata.then(m => m.text_at("fs_scope.root")).map(r => Some(r) != folder_of(t.options)).or(false) { Some("fs_scope") } else { None },
+  ].compact().first()
+  field ?> { Some(field) => throw refused("side_chat_locked", "A side chat of this conversation keeps its own instructions, functions and folder.", { field }), None => {} }
+  const r = reader_of(t, model, provider)
+  const yes = o.consult.then(c => c.agreed)
+  if !may_read(x, r.provider) && yes != Some(r.provider) { throw refused("not_agreed", "${r.provider}/${r.model} would read this conversation, and nobody agreed to that yet.", { "for": "consult", model: r.model, provider: r.provider }) }
+  if model_row(r.model, Some(r.provider)) == None { throw no_model(r) }
+  const half = entry_id.filter(_ => o.voice.map(v => v.settles).or(false))
+  if yes != None && !x.agreed.contains(r.provider) || half != None { change(t.session_id, t => Some(consulting_as(t, x => { ..x, agreed: x.agreed.concat([r.provider]).unique(), half: either(half, x.half) }))) }
+  if model != None { ask("session::patch-meta", { session_id: t.session_id, touch: false, set: { side_chat_consults: { harness: x.harness, name: x.name, model: r.model, provider: r.provider } } }) }
+}
+/// Its first send writes the instructions, in the language of the person.
+fn with_instructions(o: SendOptions, x: Consults): SendOptions = { ..o, system_prompt: Some(embed("consult-prompt.txt").replace("{agent}", x.name).trim()), system_prompt_strategy: Some(Override) }
+
+// What is said aloud: a live voice talks with the person, and this side chat looks things up for it.
+
+export enum SaidBy { Person "person", Voice "voice" }
+/// Write down what the person or the voice said, when no turn runs. Said twice, it is written once.
+export fn side_chat_said as "side-chat::said"(
+  session_id: String, id: String, by: SaidBy, text: String, model: String?, provider: String?,
+  /// The entry that it answers.
+  answers: String?,
+  /// The talk is one of this conversation itself, and not of a side chat.
+  own: Bool = false,
+  ..
+): { written: Bool, entry_id: String? } throws Refusal metadata { internal: true } {
+  if !id.matches(r"^[A-Za-z0-9_.-]{1,128}$") || text.trim() == "" { throw refused("invalid_request", "`id` is a short name of letters and digits, and `text` is not empty.", { session_id, id }) }
+  if !own { consulting_at(session_id)? }
+  if load(session_id).map(t => is_running(t) || t.owed).or(false) { return { written: false } }
+  const entry_id = "e_said_${id}"
+  const words: Json = { content: said(text), timestamp: now() }
+  const message = if by == Person { words.and("role", "user") } else { words.and("role", "assistant").and("stop_reason", "end").and("model", model.or("")).and("provider", provider.or("")) }
+  const spoken: Json = { by }
+  add_message(session_id, entry_id, message, { spoken: spoken.also("answers", answers) })
+  return { written: true, entry_id: Some(entry_id) }
+}
+/// The words are whole now, so the turn may act and ask.
+export fn side_chat_settle as "side-chat::settle"(session_id: String, key: String, ..): { settled: Bool } throws Refusal metadata { internal: true } {
+  consulting_at(session_id)?
+  change(session_id, t => if consults_of(t).then(x => x.half) == Some(entry_of_key(key)) { Some(consulting_as(t, x => { ..x, half: None })) } else { None })
+  return { settled: true }
+}
+/// The person went on speaking: the turn stops, and the words and what was answered to them leave the conversation.
+export fn side_chat_take_back as "side-chat::take-back"(session_id: String, key: String, ..): { taken: Bool } throws Refusal metadata { internal: true } {
+  const x = consulting_at(session_id)?.x
+  const entry_id = entry_of_key(key)
+  if x.half != Some(entry_id) { return { taken: false } }
+  stop_turn(session_id, None) ?> { Ok(_) => {}, Err(_) => {} }
+  const until = uptime() + 10000
+  while uptime() < until && load(session_id).map(t => is_running(t) || t.owed).or(false) { sleep(30) }
+  const rows = rows_from(session_id, null)
+  rows.find_index(r => r.entry_id == entry_id).filter(i => i > 0).then(i => rows.get(i - 1)) ?> { Some(before) => { ask("session::set-active-leaf", { session_id, entry_id: before.entry_id }) }, None => {} }
+  const t = change(session_id, t => Some({ ..consulting_as(t, x => { ..x, half: None }), turn_count: max(t.turn_count - 1, 0), inbox: t.inbox.filter(a => a.entry_id != entry_id) }))
+  if t.map(t => t.turn_count == 0).or(false) && metadata_of(session_id).bool_at("title_manual") != Some(true) { ask("session::patch-meta", { session_id, title: UNTITLED, touch: false }) }
+  return { taken: true }
+}

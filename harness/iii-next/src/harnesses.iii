@@ -65,8 +65,9 @@ export fn harness_commands as "harnesses::commands"(harness: String = "iii", ..)
 }
 /// The models of a harness changed: read `harnesses::models` again.
 export event on_models_changed as "harnesses::on-models-changed"(harness: String, provider: String?)
-router::models::on-changed ~> (provider: String?) => { on_models_changed(III, provider) }
-router::provider::on-changed ~> (provider: String?) => { on_models_changed(III, provider) }
+type OfProvider = { provider: String? }
+router::models::on-changed ~> (c: OfProvider) => { on_models_changed(III, c.provider) }
+router::provider::on-changed ~> (c: OfProvider) => { on_models_changed(III, c.provider) }
 
 // ── a conversation that goes to another harness
 

@@ -109,7 +109,7 @@ fn take(t: Talk): Talk throws Lost {
   }))
 }
 fn think(t: Talk): Talk throws Lost {
-  const ready = with_setting(told(t)?)?
+  const ready = with_setting(source_told(told(t)?)?)?
   const reply = vetoed(ready) ?> {
     Some(why) => Reply { calls: [], text: "", failure: Some(why) }
     None => hooked_reply(ready) ?> {

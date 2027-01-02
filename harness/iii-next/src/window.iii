@@ -79,7 +79,7 @@ fn snapshot_of(t: Talk, w: Window, fit: Json, usage: Json?): Snapshot {
   }
 }
 /// The context as it will be at the next step, without asking a model. None when nobody can say it.
-fn measured(t: Talk, w: Window): Snapshot? = fitted(t, w, lines_of(t.session_id, w), tools_of(t.options.functions), { preview_only: true }) ?> {
+fn measured(t: Talk, w: Window): Snapshot? = fitted(t, w, lines_of(t.session_id, w), tools_for(t), { preview_only: true }) ?> {
   Ok(fit) => Some(snapshot_of(t, w, fit, None))
   Err(_) => None
 }

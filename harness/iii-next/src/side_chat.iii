@@ -6,6 +6,8 @@ type Side = {
   account: AccountRef?,
   /// The last entry that the fork brought along, by the id that it has here.
   from: String,
+  /// The conversation runs in another harness, so this one only reads it.
+  consults: Consults?,
   /// This turn sums up what these messages say.
   sums: String[]?,
 }
@@ -20,6 +22,8 @@ export type SideChatQuote = { message_id: String, text: String, agent: String? }
 export fn side_chat_open as "side-chat::open"(session_id: String, entry_id: String?, quote: SideChatQuote?, ..): { session_id: String, meta: Json } throws Refusal metadata { internal: true } {
   const meta = session_meta(session_id)?
   if meta.text_at("metadata.side_chat_of") != None { throw refused("nested_side_chat", "This is already a side chat. Ask in it directly.", { session_id }) }
+  const harness = meta.text_at("harness").or(III)
+  if harness != III { return open_consulting(session_id, meta, harness)? }
   const t = load(session_id) ?> { Some(t) => t, None => throw refused("nothing_to_fork", "Nothing was said in this conversation yet.", { session_id }) }
   const words = rows_from(session_id, null).filter(r => r.message.map(m => ["user", "assistant"].contains(m.text_at("role").or("")) && m.bool_at("streaming") != Some(true)).or(false))
   const at = entry_id ?> { Some(e) => e, None => words.last() ?> { Some(r) => r.entry_id, None => throw refused("nothing_to_fork", "Nothing was said in this conversation yet.", { session_id }) } }
@@ -44,7 +48,8 @@ fn side_chat_at(session_id: String): Talk throws Refusal {
 }
 
 /// A side chat runs as the conversation does. A send that names the same is fine.
-fn locked_to(t: Talk, model: String?, provider: String?, options: SendOptions?) throws Refusal {
+fn locked_to(t: Talk, model: String?, provider: String?, options: SendOptions?, key: String?) throws Refusal {
+  consults_of(t) ?> { Some(x) => { return agreed_to(t, x, model, provider, options, key)? }, None => {} }
   const o = t.options
   const n = options.or(SendOptions {})
   same_as("model", model, Some(o.model))?
@@ -52,6 +57,8 @@ fn locked_to(t: Talk, model: String?, provider: String?, options: SendOptions?) 
   same_as("thinking_level", n.thinking_level, o.thinking_level)?
   same_as("provider_options", n.provider_options, o.provider_options)?
   same_as("functions", n.functions, o.functions)?
+  same_as("system_prompt", n.system_prompt, None)?
+  same_as("agent", n.agent, None)?
   same_as("fs_scope", n.metadata.then(m => m.text_at("fs_scope.root")), folder_of(o))?
 }
 fn same_as<T>(field: String, sent: T?, locked: T?) throws Refusal {
@@ -78,11 +85,12 @@ fn forget(session_id: String) {
   put(TALKS, session_id, null)
 }
 /// The side chats of a conversation go with it.
-session::on-deleted ~> (session_id: String) => { for c in conversations(Some({ side_chat_of: session_id })) { forget(c.session_id) } }
+session::on-deleted ~> (gone: Gone) => { for c in conversations(Some({ side_chat_of: gone.session_id }), side_chats: true) { forget(c.session_id) } }
 
 /// Make an ordinary conversation of a side chat, in the project of the one that it came from.
 export fn side_chat_keep as "side-chat::keep"(session_id: String, ..): { meta: Json } throws Refusal metadata { internal: true } {
   const s = side_chat_at(session_id)?.side
+  s.then(s => s.consults) ?> { Some(x) => throw stays_with(x), None => {} }
   const project = s.then(s => metadata_of(s.of).text_at("project_id"))
   const none: Json = {}
   const done = ask("session::patch-meta", { session_id, touch: false, unset: SIDE_MARKS, set: none.also("project_id", project) })

@@ -18,7 +18,7 @@ fn prompt_of(t: Talk): Prompt? {
   return if added == "" { t.prompt } else { t.prompt.map(p => { ..p, text: "${p.text}${added}".trim() }) }
 }
 fn request_of(t: Talk, window: Window): Request {
-  const tools = tools_of(t.options.functions)
+  const tools = tools_for(t)
   const lines = lines_of(t.session_id, window)
   const budget: Json = {}
   const fit = fitted(t, window, lines, tools, budget.also("compaction_budget", if t.no_inline { None } else { t.setting.then(s => threshold_of(s, 0).cap_tokens) }).also("compaction_instructions", to_keep()))

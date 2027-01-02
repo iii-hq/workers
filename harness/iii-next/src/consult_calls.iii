@@ -1,0 +1,212 @@
+// What a consulting side chat may do is what its conversation may do at that moment. Each call is put to that harness in its own words, and
+// what is not wholly understood is for the person.
+
+type Judged = { tool: String, input: Json }
+/// `sure`: the words say all that the call does.
+type Meant = { calls: Judged[], arguments: Json, sure: Bool }
+enum Meaning {
+  Means(Meant)
+  /// A line for a shell, where there is none.
+  ForShell
+  /// The other harness has no word for it.
+  NoWord
+  /// It only asks what functions there are.
+  OfIii
+}
+const OF_III = ["engine::functions::list", "engine::functions::info", "directory::search_functions", "directory::skills::list", "directory::skills::get"]
+
+fn meaning(c: Call, folder: String): Meaning {
+  if c.namespace.or("default") != "default" { return NoWord }
+  const a = c.arguments.without("fs_scope")
+  const files = a.items_at("files")
+  const path = a.text_at("path").or(".")
+  return c.function_id ?> {
+    "shell::exec" | "shell::exec_bg" => command_of(c, a, folder)
+    "coder::read-file" => read_files(a, folder)
+    "shell::fs::read" => on_files(a, ["path"], [path], ["Read"], folder)
+    "shell::fs::stat" => on_files(a, ["path"], [path], ["Read"], folder)
+    "shell::fs::ls" | "coder::list-folder" => on_files(a, ["path", "page", "page_size"], [path], ["Glob"], folder)
+    "coder::tree" => on_files(a, ["path", "max_depth", "per_folder_limit", "use_default_excludes", "include_hidden"], [path], ["Glob"], folder)
+    "coder::info" => on_files(a, [], ["."], ["Read"], folder)
+    "coder::search" => on_files(a, ["path", "query", "pattern", "regex", "ignore_case", "fuzzy_paths", "include_globs", "exclude_globs", "include_hidden", "use_default_excludes", "respect_gitignore", "search_paths", "search_content", "max_matches", "max_line_bytes", "context_lines_before", "context_lines_after"], [path], ["Grep", "Glob"], folder)
+    "shell::fs::grep" => on_files(a, ["path", "pattern", "recursive", "ignore_case", "include_glob", "exclude_glob", "max_matches", "max_line_bytes"], [path], ["Grep"], folder)
+    "coder::create-file" if !files.is_empty() => on_files(a, ["files"], paths_of(files, ["path"]), ["Edit"], folder, files.all(f => only(f, ["path", "content", "overwrite", "parents", "expected_revision"])))
+    "coder::update-file" if !files.is_empty() => on_files(a, ["files"], paths_of(files, ["path"]), ["Read", "Edit"], folder, files.all(f => only(f, ["path", "ops"])))
+    "shell::fs::write" if !files.is_empty() => on_files(a, ["files"], paths_of(files, ["path"]), ["Edit"], folder, files.all(f => only(f, ["path", "content", "parents"])))
+    "shell::fs::write" if a.get("path") != None => on_files(a, ["path", "content", "parents"], [path], ["Edit"], folder)
+    "shell::fs::sed" if !files.is_empty() => on_files(a, ["files", "pattern", "replacement", "regex", "ignore_case", "first_only"], files.map(f => f.string()), ["Read", "Edit"], folder)
+    "shell::fs::sed" => on_files(a, [], [path], ["Read", "Edit"], folder, false)
+    "shell::fs::chmod" => on_files(a, [], [path], ["Edit"], folder, false)
+    "shell::fs::mkdir" => on_files(a, ["path", "parents"], [path], ["Edit"], folder)
+    "coder::move" if !files.is_empty() => moved(a, files.map(f => { from: f.text_at("from"), to: f.text_at("to") }), only(a, ["files"]) && files.all(f => only(f, ["from", "to", "overwrite", "parents"])), folder)
+    "shell::fs::mv" => moved(a, [{ from: a.text_at("src"), to: a.text_at("dst") }], only(a, ["src", "dst", "overwrite"]), folder)
+    "coder::delete-file" => removed(a, a.items_at("paths").map(p => p.string()), only(a, ["paths", "recursive", "include_protected"]), folder)
+    "shell::fs::rm" => removed(a, [a.text_at("path")], only(a, ["path", "recursive"]), folder)
+    "web::fetch" => a.text_at("url") ?> {
+      // The next address is a call of its own.
+      Some(url) => Means({ calls: [{ tool: "WebFetch", input: { url } }], arguments: a.and("follow_redirects", false), sure: only(a, ["url", "method", "format", "follow_redirects", "timeout_ms", "max_bytes"]) && ["GET", "HEAD"].contains(a.text_at("method").or("GET")) })
+      None => NoWord
+    }
+    id if OF_III.contains(id) => OfIii
+    _ => NoWord
+  }
+}
+fn only(a: Json, names: String[]): Bool = fields(a).keys().all(k => names.contains(k))
+fn paths_of(all: Json[], names: String[]): String?[] = all.flat_map(f => names.map(n => f.text_at(n)))
+/// A path as the function will open it. What is between its ends is for the other harness to follow.
+fn in_folder(path: String, folder: String): String {
+  const p = path.replace_match(r"^(?:\./)+", _ => "")
+  return if p.starts_with("/") { p } else if p == "." || p == "" { folder } else { "${folder}/${p}" }
+}
+/// Each tool on each file. Without a path for one of them nobody can say what it does.
+fn on_files(a: Json, names: String[], paths: String?[], tools: String[], folder: String, sure: Bool = true): Meaning {
+  const all = paths.compact()
+  if all.len() != paths.len() || all.is_empty() { return NoWord }
+  return Means({ calls: all.flat_map(p => tools.map(tool => Judged { tool, input: { file_path: in_folder(p, folder) } })), arguments: a, sure: sure && only(a, names) })
+}
+fn read_files(a: Json, folder: String): Meaning {
+  const more = a.items_at("paths")
+  const paths = (if a.get("path") == None { [] } else { [a.text_at("path")] }).concat(more.map(p => p.string() ?> { Some(s) => Some(s), None => p.text_at("path") }))
+  const how = ["path", "numbered", "line_from", "line_to", "stat"]
+  return on_files(a, how.concat(["paths", "encoding", "max_output_bytes"]), paths, ["Read"], folder, more.all(p => p.string() != None || only(p, how)))
+}
+fn moved(a: Json, all: { from: String?, to: String? }[], sure: Bool, folder: String): Meaning {
+  if all.any(m => m.from == None || m.to == None) { return NoWord }
+  const calls = all.flat_map(m => [["Read", m.from.or("")], ["Edit", m.from.or("")], ["Edit", m.to.or("")]]).map(x => Judged { tool: x[0], input: { file_path: in_folder(x[1], folder) } })
+  return Means({ calls, arguments: a, sure })
+}
+fn removed(a: Json, paths: String?[], sure: Bool, folder: String): Meaning {
+  const all = paths.compact()
+  if all.is_empty() || all.len() != paths.len() { return NoWord }
+  return Means({ calls: [{ tool: "Bash", input: { argv: ["rm", "-r"].concat(all.map(p => in_folder(p, folder))), cwd: folder } }], arguments: a, sure })
+}
+/// The line is split once: these words are judged, and they run.
+fn command_of(c: Call, a: Json, folder: String): Meaning {
+  const line = a.text_at("command") ?> { Some(l) => l, None => { return NoWord } }
+  if a.get("target").map(t => t.text_at("kind") != Some("host")).or(false) { return NoWord }
+  const argv = if a.get("args") != None { Some([line].concat(a.items_at("args").map(w => w.string().or(w.text())))) } else { argv_of(line) }
+  const words = argv.filter(w => !w.is_empty()) ?> { Some(w) => w, None => { return ForShell } }
+  const input: Json = { argv: words, cwd: in_folder(a.text_at("cwd").or("."), folder) }
+  return Means({
+    calls: [{ tool: "Bash", input: if c.function_id == "shell::exec_bg" { input.and("run_in_background", true) } else { input } }],
+    arguments: a.and("command", words[0]).and("args", words.slice(1, words.len())), sure: only(a, ["command", "args", "cwd", "timeout_ms", "target", "job_id"]),
+  })
+}
+/// The words of a line, without quotes. None when a shell would do more with it than split it.
+fn argv_of(line: String): String[]? {
+  let all: String[] = []
+  let word: String? = None
+  let quote = ""
+  let bare = false
+  for ch in line.chars() {
+    if bare { word = Some(word.or("") + ch); bare = false; continue }
+    if quote == "'" { if ch == "'" { quote = "" } else { word = Some(word.or("") + ch) }; continue }
+    if ch == "\\" { bare = true; continue }
+    if quote == "\"" {
+      if ch == "$" || ch == "`" { return None }
+      if ch == "\"" { quote = "" } else { word = Some(word.or("") + ch) }
+      continue
+    }
+    if ch == "'" || ch == "\"" { quote = ch; word = Some(word.or("")); continue }
+    if "|&;<>()$`\n".contains(ch) { return None }
+    if ch == " " || ch == "\t" { all = all.concat([word].compact()); word = None; continue }
+    word = Some(word.or("") + ch)
+  }
+  return if quote != "" || bare { None } else { Some(all.concat([word].compact())) }
+}
+
+// The judgement.
+
+const ALLOW_IN_SIDE_CHAT = "Always allow in this side chat"
+const NO_SHELL = "`shell::exec` runs one program and has no shell: it would take the operators of this line (| & ; < > ( ) $ `) as words of the first program. Make a call for each program, or quote what is meant as text. When only a shell will do, call `bash` with `args` [\"-c\", \"<line>\"]: the person is asked about it."
+/// Their names say all that they do, so a yes can be for every call of them.
+const ONLY_TELL = [
+  "kanban::ticket::list", "kanban::ticket::get", "kanban::project::list", "kanban::board::get", "github::pr::list", "github::pr::view", "github::issue::list", "github::issue::view", "github::run::list", "github::run::view", "cron::schedules::list", "cron::schedules::get",
+]
+/// What the person is asked: with the card of the other harness when one thing is asked, and that says it all.
+type Asked = { card: Json?, rule: String? }
+
+/// It is judged again when the person said yes: a refusal that was written since wins.
+fn as_its_conversation(c: Call, t: Talk): Pass {
+  const s = t.side ?> { Some(s) => s, None => { return Runs(c) } }
+  const x = s.consults ?> { Some(x) => x, None => { return Runs(c) } }
+  const where = c.namespace.filter(n => n != "default") ?> { Some(n) => "${c.function_id} on ${n}", None => c.function_id }
+  return meaning(c, folder_of(t.options).or("/")) ?> {
+    OfIii => Runs(c)
+    ForShell => Stops(failed(NO_SHELL, "hook_denied"))
+    NoWord if x.functions.contains(where) && ONLY_TELL.contains(c.function_id) => Runs(c)
+    NoWord => by_person(c, t, { rule: if ONLY_TELL.contains(c.function_id) { Some(where) } else { None } })
+    Means(m) => judged_there(c, t, x, s.of, m)
+  }
+}
+fn judged_there(c: Call, t: Talk, x: Consults, of: String, m: Meant): Pass {
+  let args = m.arguments
+  let reads = m.sure
+  let asked: Asked[] = []
+  for q in m.calls {
+    const nothing: Json = {}
+    const v: Json = call("${x.harness}::permissions::check", { session_id: of, tool: q.tool, input: q.input, allow: x.rules }) with { timeout: 10000 } ?> { Ok(v) => v, Err(_) => nothing }
+    const says = v.text_at("decision").or("ask")
+    if says == "deny" { return Stops(failed(v.text_at("reason").or("${x.name} does not allow this in the conversation."), "hook_denied")) }
+    if says != "allow" { asked.push({ card: v.get("card").filter(c => c.is_object()), rule: v.text_at("rule") }) }
+    reads = reads && v.bool_at("reads") == Some(true)
+    const runs = v.items_at("runs").map(w => w.string()).compact()
+    if !runs.is_empty() { args = args.and("command", runs[0]).and("args", runs.slice(1, runs.len())) }
+    const out = v.items_at("leaves_out").map(w => w.string()).compact()
+    if !out.is_empty() { args = leaving_out(c.function_id, args, q.input.text_at("file_path").or("/"), out) ?> { Some(a) => a, None => { return Stops(failed("This search has to leave out files that the conversation may not read, and its own list of what to leave out is not a list. Give a list of patterns.", "hook_denied")) } } }
+  }
+  const call_ = { ..c, arguments: c.arguments.get("fs_scope") ?> { Some(s) => args.and("fs_scope", s), None => args } }
+  if asked.is_empty() && m.sure {
+    if !reads && !is_whole(t) { return Stops(failed("The person went on speaking, so this did not run.", "interrupted")) }
+    return Runs(call_)
+  }
+  return by_person(call_, t, if asked.len() == 1 && m.sure { asked[0] } else { {} })
+}
+/// A search is told of every file that it has to leave out. None when its own list is none.
+fn leaving_out(function_id: String, args: Json, root: String, files: String[]): Json? {
+  const key = if function_id == "shell::fs::grep" { "exclude_glob" } else { "exclude_globs" }
+  const own = args.get(key) ?> { Some(List(all)) => all, None => [], _ => { return None } }
+  const globs = files.flat_map(f => {
+    const g = "**/" + (if f.starts_with("${root}/") { f.slice(root.len() + 1, f.len()) } else { f.split("/").filter(p => p != "").last().or("") + (if f.ends_with("/") { "/" } else { "" }) }).replace_match(r"[*\[\]{}!\\]", _ => "?")
+    return if g.ends_with("/") { [g.slice(0, g.len() - 1), "${g}**"] } else { [g] }
+  })
+  return Some(args.and(key, own.concat(globs.map(g => g))))
+}
+/// Words that the person may still be saying decide nothing. True when they are whole, and false when the turn was stopped.
+fn is_whole(t: Talk): Bool {
+  while true {
+    const n = load(t.session_id).filter(n => n.turn_id == t.turn_id && !n.stopped && is_running(n)) ?> { Some(n) => n, None => { return false } }
+    if consults_of(n).then(x => x.half) == None { return true }
+    sleep(100)
+  }
+}
+fn by_person(c: Call, t: Talk, asked: Asked): Pass {
+  if c.hold.map(h => h.by == None).or(false) { return Runs(c) }
+  if !is_whole(t) { return Stops(failed("The person went on speaking, so this did not run.", "interrupted")) }
+  return if is_there(c) { Holds { call: c, hold: {}, card: Some(side_chat_card(c, t, asked)) } } else { Runs(c) }
+}
+fn side_chat_card(c: Call, t: Talk, asked: Asked): Ask {
+  const own = permission_card(c, t, false, [])
+  const p = own.permission.or({})
+  const plain = asked.card.then(k => k.text_at("plain")).or(p.text_at("plain").or(""))
+  const rule: Json? = asked.rule.map(r => { { text: r, plain: if asked.card == None { "every call of ${r}" } else { r } } })
+  const here: Json? = rule.map(rule => { id: "always_side_chat", label: ALLOW_IN_SIDE_CHAT, kind: "allow_always", scope: "side_chat", rule })
+  const ends = p.items_at("choices")
+  const permission = asked.card.or(p).and("v", 2).and("plain", plain).and("choices", ends.take(1).concat(here.map(h => [h]).or([])).concat(ends.skip(1))).and("always", if rule == None { "none" } else { "side_chat_only" })
+    .and("request_id", c.id).and("tool_use_id", c.id).and("asked_ms", own.asked_at).also("side_chat_rule", asked.rule)
+  const options = [AskOption { label: ALLOW_ONCE, description: Some("This time only") }].concat(rule.map(r => [AskOption { label: ALLOW_IN_SIDE_CHAT, description: r.text_at("plain") }]).or([])).concat([AskOption { label: DENY, description: Some("The side chat goes on without it") }])
+  return { ..own, question_id: "sc_${t.session_id}_${t.turn_id}_${c.id}", about: { ..own.about, why: Some(plain) }, questions: [{ header: "Permission", question: "The side chat asks: ${plain}", options, free_text: Some(false) }], permission: Some(permission) }
+}
+/// "Always" holds for this side chat alone, and is no rule of the conversation.
+fn always_in_side_chat(t: Talk, a: Ask): Talk {
+  const rule = a.permission.then(p => p.text_at("side_chat_rule")) ?> { Some(r) => r, None => { return t } }
+  const by_name = a.permission.then(p => p.text_at("kind")) == Some("function")
+  return consulting_as(t, x => if by_name { { ..x, functions: x.functions.concat([rule]).unique() } } else { { ..x, rules: x.rules.concat([rule]).unique() } })
+}
+
+test "a line is split as a shell would, and no further" {
+  expect argv_of("find . -name '*.ts' \"a b\"c d\\ e ''") == Some(["find", ".", "-name", "*.ts", "a bc", "d e", ""])
+  expect ["a | b", "a; b", "a > b", "a $(b)", "a `b`", "a \"$b\"", "a\nb", "a 'b", "a && b"].all(l => argv_of(l) == None) && argv_of("echo '| > $x'") == Some(["echo", "| > $x"])
+}
+/// What a call read goes to the company of the model, without what looks like a secret.
+fn came_masked(came: Came): Came = { ..came, content: came.content.items().map(b => b.text_at("text") ?> { Some(text) => b.and("text", masked(text)), None => b }) }

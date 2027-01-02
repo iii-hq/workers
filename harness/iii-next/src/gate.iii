@@ -13,6 +13,8 @@ fn failed_with(text: String, details: Json): Came = { content: said(text), is_er
 /// Runs a call and leaves what came of it where the step waits.
 fn run_call(c: Call, t: Talk, to: Mailbox<Word>) {
   const p = t.options.functions
+  const source = consults_of(t).filter(_ => is_source(c.function_id)).map(x => looked_up(c, x, t.side.map(s => s.of).or("")))
+  source ?> { Some(came) => { to.put(Answered { id: c.id, came }); return }, None => {} }
   const came = judge(c, p) ?> {
     Refused { code, why } => failed(why, code)
     Goes => failed_enough(c, t) ?> {
@@ -26,7 +28,7 @@ fn run_call(c: Call, t: Talk, to: Mailbox<Word>) {
       }
     }
   }
-  to.put(Answered { id: c.id, came: capped(came) })
+  to.put(Answered { id: c.id, came: capped(if consults_of(t) == None { came } else { came_masked(came) }) })
 }
 /// What came of a call, or who keeps it waiting.
 enum Went { Ran(Came), Kept { call: Call, hold: Hold, card: Ask? } }
@@ -37,7 +39,8 @@ fn dispatched(c: Call, t: Talk): Went {
   if c.function_id == EXTEND { return Ran(extend_talk(c, t)) }
   const m = mended(c)
   const whole = if c.function_id == WITHDRAW { { ..c, arguments: c.arguments.and("session_id", t.session_id) } } else { m.call }
-  const call = allowed(whole, t) ?> { Runs(call) => call, Stops(came) => { return Ran(came) }, Holds { call, hold, card } => { return Kept { call, hold, card } } }
+  const may = allowed(whole, t) ?> { Runs(call) => as_its_conversation(call, t), other => other }
+  const call = may ?> { Runs(call) => call, Stops(came) => { return Ran(came) }, Holds { call, hold, card } => { return Kept { call, hold, card } } }
   const ran = if [SPAWN, OBSERVE].contains(c.function_id) { of_harness(call, t) } else { reached(call, t.session_id, t.options.functions) ?> { Ok(v) => with_reason(as_seen(came_of(v), c, t), call, t), Err(e) => went_wrong(call, t, e.code, e.message) } }
   const came = after_call(call, t, ran)
   return Ran(if m.notes.is_empty() { came } else { with_note(came, "[harness] The arguments were reconciled with the request schema: ${m.notes.join(", ")}.") })

@@ -41,7 +41,7 @@ export fn send(
     Some(before) => { return { ..before, deduplicated: true } }
     None => {}
   }
-  const entry_id = idempotency_key ?> { Some(k) => "e_idem_${k.url_encode()}", None => "e_q_${uuid().replace("-", "")}" }
+  const entry_id = idempotency_key ?> { Some(k) => entry_of_key(k), None => "e_q_${uuid().replace("-", "")}" }
   compact_command(text) ?> {
     Some(command) if runner_for(id, harness, preview_of(text))? == None => {
       const t = load(id) ?> { Some(t) => t, None => throw InvalidRequest { why: "there is nothing to compact: no turn ran in this session yet" } }
@@ -84,12 +84,14 @@ fn preview_of(content: Json): String = words_of(content).take(200)
 
 type Parentage = { link: ParentLink?, depth: Int, leaf: Bool }
 /// `person`: a person wrote it, so it answers an open question.
+fn entry_of_key(key: String): String = "e_idem_${key.url_encode()}"
 fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, person: Bool, child: Parentage?, harness: String?): Sent throws SendError | Refusal {
   const runner = runner_for(id, harness, preview)?
   const before = load(id)
-  before.filter(t => t.side != None) ?> { Some(t) => locked_to(t, model, provider, options)?, None => {} }
+  before.filter(t => t.side != None) ?> { Some(t) => locked_to(t, model, provider, options, if a.entry_id.starts_with("e_idem_") { Some(a.entry_id) } else { None })?, None => {} }
   const old = before.map(t => t.options)
-  const wants = options.or(SendOptions {})
+  const consults = before.filter(t => t.turn_count == 0).then(t => consults_of(t))
+  const wants = consults ?> { Some(x) => with_instructions(options.or(SendOptions {}), x), None => options.or(SendOptions {}) }
   unfit(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
   const profile = wants.agent ?> { Some(a) => Some(profile_of(a)?), None => None }
   const agent = profile.map(p => p.agent)
@@ -98,7 +100,7 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   const own = pick ?> { Some(p) => Some(p.options), None => options }
   const shown: Json? = agent.map(a => { agent_profile: card_of(a) })
   const about = if before == None { Some(new_session(id, with_folder(session.or(SessionInit {}), options, runner), shown, runner)) } else { settings_of(id, old) }
-  const language = if before == None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
+  const language = if before == None || consults != None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
   const first = with_picks(over(own, old, route, agent), about)
   const prompt = if runner == None && (before == None || names_prompt(wants)) { Some(new_prompt(id, first, wants, profile, language)) } else { None }
   options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")) ?> { Some(root) => join_project(id, root), None => {} }
