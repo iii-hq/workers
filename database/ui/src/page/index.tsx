@@ -55,7 +55,7 @@ import {
   uiClasses,
   useConfirm,
 } from '@iii-dev/console-ui'
-import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
+import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import {
   Activity,
   ChevronLeft,
@@ -79,13 +79,12 @@ import { ChangesPanel } from './ChangesPanel'
 import { commonSchema, type DbInfo, driverLabel, listDbs, listTables, PAGE_SIZE, quoteTableRef } from './db-data'
 import { ErdPanel } from './ErdPanel'
 import { HealthPanel } from './HealthPanel'
+import { type PanelMode, parsePageView, parseTableLook, type TableLook } from './kept-view'
 import { parseDatabasePanelContext } from './panel-context'
 import { SchemaTree } from './SchemaTree'
 import { SqlPanel, type SqlPanelHandle } from './SqlPanel'
 import { TableDataPanel } from './TableDataPanel'
 import { useDatabaseRead } from './useDatabaseRead'
-
-type PanelMode = 'data' | 'sql' | 'diagram' | 'health' | 'changes'
 
 /**
  * Modes whose function the worker may not have. A panel whose function is
@@ -126,17 +125,34 @@ interface Hop {
   value: unknown
 }
 
+/** The newest open request each pane has answered. The console hands it in
+ * again when the page comes back, and it must not win twice. */
+const answered = new Map<string, number>()
+/** The newest any pane has. One that comes back to its own place later, in
+ * another workspace tab, is not who it was meant for. */
+let newestAnswered = 0
+function answer(paneKey: string, id: number) {
+  answered.set(paneKey, id)
+  newestAnswered = Math.max(newestAnswered, id)
+}
+
 export function DatabasePage({
   host,
   panelSide = 'left',
   tabId = '',
+  paneId = '',
   onRequestClose,
   panelContext,
   commands,
 }: { host: Host } & Partial<PageRenderProps>) {
-  const [selectedDb, setSelectedDb] = useState<string | undefined>(undefined)
-  const [selectedTable, setSelectedTable] = useState<string | null>(null)
-  const [mode, setMode] = useState<PanelMode>('data')
+  const paneKey = paneId || tabId
+  const [kept, keep] = usePaneState<unknown>(`database:${paneKey}:view`, null)
+  const [left] = useState(() => parsePageView(kept))
+  const [meantForOthers] = useState(left.table === null ? 0 : newestAnswered)
+  const [keptLook, keepLook] = usePaneState<unknown>(`database:${paneKey}:table`, null)
+  const [selectedDb, setSelectedDb] = useState(left.db)
+  const [selectedTable, setSelectedTable] = useState(left.table)
+  const [mode, setMode] = useState(left.mode)
   const [seedSql, setSeedSql] = useState<string | undefined>(undefined)
   const [bump, setBump] = useState(0)
   const [caps, setCaps] = useState<Capabilities>(ALL)
@@ -144,10 +160,24 @@ export function DatabasePage({
   // filter the current table opens with.
   const [trail, setTrail] = useState<Hop[]>([])
 
+  // The filters and the sort the page was left with, for the table it comes
+  // back to. A table opened from here on starts afresh.
+  const [firstLook] = useState(() =>
+    left.db && left.table ? parseTableLook(keptLook, left.db, left.table) : undefined,
+  )
+  const lookUsed = useRef(false)
+  const onLook = useCallback(
+    (look: TableLook) => {
+      lookUsed.current = true
+      keepLook(look)
+    },
+    [keepLook],
+  )
+
   const { ref: rootRef, narrow } = useContainerNarrow({ below: NARROW_BELOW })
   // Narrow drill-in: false shows the tree, true the active panel. Wide mode
   // shows both and ignores it.
-  const [drilled, setDrilled] = useState(false)
+  const [drilled, setDrilled] = useState(left.drilled)
   const { confirm, dialog } = useConfirm()
 
   // The SQL panel reports whether it holds a statement worth guarding — a
@@ -254,12 +284,31 @@ export function DatabasePage({
   // rather than letting the highlight imply navigation everywhere.
   const passiveAside = mode === 'sql' || mode === 'health'
 
-  // Keep the selected table valid when the db or its table list changes.
+  // Keep the selected table valid when the db or its table list changes. A
+  // list that is still on its way says nothing about it.
+  const tablesKnown = !!activeDb && tablesRead.data?.db === activeDb.name
   useEffect(() => {
-    if (selectedTable && !tables.some((t) => t.name === selectedTable)) {
+    if (selectedTable && tablesKnown && !tables.some((t) => t.name === selectedTable)) {
       setSelectedTable(null)
     }
-  }, [tables, selectedTable])
+  }, [tables, tablesKnown, selectedTable])
+  // A database that is gone leaves the page on the first one, without the table.
+  useEffect(() => {
+    if (!activeDb || !selectedDb || activeDb.name === selectedDb) return
+    setSelectedDb(undefined)
+    setSelectedTable(null)
+  }, [activeDb, selectedDb])
+
+  // The first database is only where the page starts. With a table open it is
+  // the chosen one: another may come first tomorrow, with a table of that name.
+  useEffect(() => {
+    if (activeDb && selectedTable && !selectedDb) setSelectedDb(activeDb.name)
+  }, [activeDb, selectedTable, selectedDb])
+
+  useEffect(
+    () => keep({ db: selectedDb, table: selectedTable, mode, drilled }),
+    [keep, selectedDb, selectedTable, mode, drilled],
+  )
 
   /**
    * A statement the SQL panel can offer that runs here. Prefers the selected
@@ -290,34 +339,36 @@ export function DatabasePage({
   // table" affordance) selects a table once its database's list has loaded.
   // Left unapplied rather than clearing selectedTable while it loads — the
   // db/table pair only becomes valid once both requests settle.
-  const appliedContextRef = useRef(0)
   const shellRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (!panelContext || panelContext.id === appliedContextRef.current) return
+    if (!panelContext || panelContext.id === answered.get(paneKey) || panelContext.id <= meantForOthers) return
     const context = parseDatabasePanelContext(panelContext.context)
     if (!context) {
-      appliedContextRef.current = panelContext.id
+      answer(paneKey, panelContext.id)
       return
     }
     const targetDb = context.db ?? activeDb?.name
     if (!targetDb) return
     if (targetDb !== activeDb?.name) {
-      if (dbs.some((d) => d.name === targetDb)) setSelectedDb(targetDb)
+      if (dbs.some((d) => d.name === targetDb)) {
+        setSelectedDb(targetDb)
+        setSelectedTable(null)
+      }
       return
     }
     // A connection without a table (a mention, say): showing it is all.
     if (!context.table) {
-      appliedContextRef.current = panelContext.id
+      answer(paneKey, panelContext.id)
       return
     }
     const table = context.table
     if (!tables.some((t) => t.name === table)) return
-    appliedContextRef.current = panelContext.id
+    answer(paneKey, panelContext.id)
     setTrail([])
     setSelectedTable(table)
     setMode('data')
     if (narrow) setDrilled(true)
-  }, [panelContext, activeDb, dbs, tables, narrow])
+  }, [panelContext, paneKey, meantForOthers, activeDb, dbs, tables, narrow])
 
   // The page's verbs, for the palette and for the keyboard while this pane
   // has the focus. The keys stay clear of the console's own.
@@ -695,6 +746,12 @@ export function DatabasePage({
                         // worker would ignore `raw` and fail on the empty column.
                         canRawFilter={caps.has(DB.distinctValues)}
                         initialFilters={arrival}
+                        left={
+                          !lookUsed.current && firstLook?.db === activeDb.name && firstLook.table === selectedTable
+                            ? firstLook
+                            : undefined
+                        }
+                        onLook={onLook}
                         onFollow={follow}
                         enabled
                         refreshToken={bump}

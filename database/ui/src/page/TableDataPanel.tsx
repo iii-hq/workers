@@ -52,6 +52,7 @@ import { CellInspector } from './CellInspector'
 import { ColumnStatsPanel } from './ColumnStatsPanel'
 import { browseTableRef, type DbDriver, distinctValuesRef, type TableSort, tableColumns } from './db-data'
 import { FilterBar, type SuggestFn } from './FilterBar'
+import type { TableLook } from './kept-view'
 import { NewRowDialog } from './NewRowDialog'
 import { Pagination } from './pagination'
 import { RowDetail } from './RowDetail'
@@ -90,6 +91,10 @@ interface TableDataPanelProps {
   canRawFilter?: boolean
   /** `database::distinctValues` is registered. */
   canSuggest?: boolean
+  /** How the table was left, when the page comes back to it. */
+  left?: TableLook
+  /** Its filters and sort, after every change. */
+  onLook?: (look: TableLook) => void
 }
 
 type InspectorTab = 'row' | 'cell' | 'stats'
@@ -114,6 +119,8 @@ export function TableDataPanel({
   canInsert,
   canRawFilter,
   canSuggest,
+  left,
+  onLook,
 }: TableDataPanelProps) {
   const [page, setPage] = useState(0)
   const [newRowOpen, setNewRowOpen] = useState(false)
@@ -124,10 +131,12 @@ export function TableDataPanel({
     return () => clearTimeout(timer)
   }, [insertedNote])
   const [pageSize, setPageSize] = useState(PAGE_SIZE)
-  const [sort, setSort] = useState<TableSort | null>(null)
+  const [sort, setSort] = useState<TableSort | null>(left?.sort ?? null)
   const [selectedRow, setSelectedRow] = useState<number | null>(null)
-  const [filters, setFilters] = useState<FilterSpec[]>(initialFilters ?? [])
+  const [filters, setFilters] = useState<FilterSpec[]>(initialFilters ?? left?.filters ?? [])
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('row')
+
+  useEffect(() => onLook?.({ db, table, filters, sort }), [onLook, db, table, filters, sort])
 
   // Only complete, enabled chips are sent. Serialising them into the fetcher's
   // dependency key means a half-typed value does not trigger a read, and the

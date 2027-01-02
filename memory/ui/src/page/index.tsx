@@ -43,6 +43,7 @@ import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { ArrowLeft, Brain, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BankRail } from './BankRail'
+import { parseView } from './kept-view'
 import { MemoriesPanel } from './MemoriesPanel'
 import { MemoryGraph } from './MemoryGraph'
 import {
@@ -79,14 +80,29 @@ const PANEL_OPTIONS: { value: Panel; label: string }[] = [
 const isPanel = (v: string | null): v is Panel =>
   v === 'rules' || v === 'memories' || v === 'graph' || v === 'recall'
 
+/** The newest open request each pane has answered. The console hands it in
+ * again when the page comes back, and it must not win twice. */
+const answered = new Map<string, number>()
+/** The newest any pane has. One that comes back to its own place later, in
+ * another workspace tab, is not who it was meant for. */
+let newestAnswered = 0
+
 export function MemoryPage({
   host,
   panelSide = 'left',
   tabId = '',
+  paneId = '',
   onRequestClose,
   panelContext,
   commands,
 }: { host: Host } & Partial<PageRenderProps>) {
+  const paneKey = paneId || tabId || 'page'
+  const storageKey = `memory-ui:${paneKey}`
+  const [kept, keep] = usePaneState<unknown>(`${storageKey}:view`, null)
+  const [left] = useState(() => parseView(kept))
+  const [meantForOthers] = useState(left.bank === null ? 0 : newestAnswered)
+  // Narrow drill-in position: the bank list until the user opens one.
+  const [drilled, setDrilled] = useState(left.drilled)
   const {
     banks,
     selected,
@@ -106,9 +122,12 @@ export function MemoryPage({
     error,
     live,
     refresh,
-  } = useMemoryLive(host)
+  } = useMemoryLive(host, left, () => setDrilled(false))
+  useEffect(
+    () => keep({ bank: selected, tag, includeSuperseded, drilled }),
+    [keep, selected, tag, includeSuperseded, drilled],
+  )
 
-  const storageKey = `memory-ui:${tabId || 'page'}`
   const [storedPanel, setPanelState] = usePaneState<string>(
     `${storageKey}:panel`,
     'rules',
@@ -118,8 +137,6 @@ export function MemoryPage({
   const [actionError, setActionError] = useState<string | null>(null)
 
   const { ref: rootRef, narrow } = useContainerNarrow({ below: NARROW_BELOW })
-  // Narrow drill-in position: the bank list until the user opens one.
-  const [drilled, setDrilled] = useState(false)
 
   // Open editors report unsaved edits up as +1/−1 deltas (several can be
   // dirty at once); navigating away asks before discarding them.
@@ -172,19 +189,28 @@ export function MemoryPage({
   // Palette rows for a bank/memory (see palette.ts) select it here once the
   // page is open. `panelContext.id` is monotonic, so a repeated identical
   // click still re-applies.
-  const appliedContextRef = useRef(0)
   const shellRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (!panelContext || panelContext.id === appliedContextRef.current) return
-    appliedContextRef.current = panelContext.id
+    if (
+      !panelContext ||
+      panelContext.id === answered.get(paneKey) ||
+      panelContext.id <= meantForOthers
+    )
+      return
+    answered.set(paneKey, panelContext.id)
+    newestAnswered = Math.max(newestAnswered, panelContext.id)
     const context = panelContext.context as {
       type?: string
       bank?: string
     } | null
     if (!context || typeof context.bank !== 'string') return
     openBank(context.bank)
-    if (context.type === 'memory') setPanel('memories')
-  }, [panelContext, openBank, setPanel])
+    if (context.type === 'memory') {
+      // The tag it was filtered by may not be that memory's.
+      setTag(null)
+      setPanel('memories')
+    }
+  }, [panelContext, paneKey, meantForOthers, openBank, setPanel, setTag])
 
   // The page's primary verbs, for the palette and for the keyboard while
   // this pane has the focus.

@@ -14,6 +14,10 @@ iii app's Chat.
 - A connection to Postgres that finished a read less than 500 ms ago is not
   asked whether it still answers. The README says what that means when the
   network drops it without a word.
+- The Database page comes back the way you left it after a reload, or when you
+  come back to its workspace tab: the table, the panel, the filters and the
+  sort. The browser keeps this for each panel, not the rows. A SQL statement
+  that you did not run is not kept.
 
 - The form for a connection's password says in the `Server` field that a server on
   this computer is connected to without TLS.
