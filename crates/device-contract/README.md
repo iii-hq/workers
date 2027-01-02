@@ -1,14 +1,15 @@
 # device-contract
 
 What an app offers of the device it runs on, so that an agent can use it: where
-the device is, a photo, a notification, opening an app. A person writes "take
-the file from the downloads here" or "take a picture of this", and the agent
-reaches "here".
+the device is, whether somebody is there, a photo, a notification, opening an
+app. A person writes "take the file from the downloads here" or "take a
+picture of this", and the agent reaches "here".
 
 The Rust programs in this repo use this crate; the apps in other languages read
 `schemas/`, one JSON file for each function, and test themselves on
 `fixtures/cases.json`: requests and answers that every app reads the same way,
-the limits of a photo, a place and a text among them.
+the limits of a photo, a place and a text among them. Try the [example
+page](example) on a laptop.
 
 ## How a device joins
 
@@ -39,26 +40,72 @@ of a device has one provider.
 | --- | --- | --- |
 | `location` | `location::current` | `{ max_age_ms? }` → `{ latitude, longitude, accuracy_m, measured_at_ms }` |
 | `movement` | `location::on-changed` | event, the same `Location`, when the device moved noticeably |
-| `camera` | `camera::capture` | `{ camera?: "back" \| "front" }` → `{ content: [image], details: { width, height, taken_at_ms } }` |
+| `presence` | `presence::current` | `{}` → `{ here, since_ms, verified }` |
+| | `presence::on-changed` | event, the same `Presence`, once at each change |
+| `camera` | `camera::list` | `{}` → `{ cameras: [{ id, name, facing?, connected }] }` |
+| | `camera::capture` | `{ camera?, require_person?, upload?, include_location? }` → `{ content: [image], details: { camera_id, width, height, taken_at_ms } }` or `{ camera_id, width, height, taken_at_ms, size_bytes, sha256, has_location }` |
 | `notifications` | `notification::show` | `{ id, revision?, title, body?, silent?, session_id? }` → `{ shown }` |
 | | `notification::withdraw` | `{ id, revision? }` → `{ withdrawn }` |
 | `apps` | `apps::open` | `{ app }` or `{ url }` → `{ opened }` |
 
-- **Private.** Register `location::current`, `camera::capture` and
-  `notification::show` with `observable: false`: the answers go to the caller
-  alone, and the words to the person. `location::on-changed` gives the position
+- **Private.** Register `location::current`, `presence::current`, `camera::list`,
+  `camera::capture` and `notification::show` with `observable: false`. The
+  answers go to the caller alone, and the words to the person.
+  `location::on-changed` gives the position
   to everyone who may observe it, which is why it is an ability of its own. Keep
-  the payloads of all four out of traces with the SDK's switch for one function
-  (`trace_payloads(false)` in Rust); a caller records its side by its own
-  settings.
+  the payloads of these calls and both events out of traces with the SDK's
+  switch for one function (`trace_payloads(false)` in Rust). A caller records
+  its side by its own settings.
+- **Presence** is off at first. A person gave input in the last five minutes,
+  the screen is unlocked and a display is on. Then `here` is true. The lid can
+  be shut with another display on. An agent moving the mouse doesn't count.
+  If the device can't tell the two apart, it gives its estimate with
+  `verified: false`. `since_ms` is when `here` last changed, in Unix milliseconds.
+  The app calls `presence::on-changed` once when `here` or `verified` changes.
+  Whoever may observe it learns when somebody is there, never what they do.
+  Both functions share a switch because asking again and again tells as much
+  as observing, and unlike location, presence never says where.
+- **Which camera.** A built-in camera under a closed lid has `connected: false`.
+  Omit `camera` for the first connected one in the order the person set.
+  An unmatched `back` uses that one too. An unmatched `front` has no fallback.
+- **One picture.** Give an id, `front`, `back` or a list of those. Try in the
+  caller's order, skipping disconnected or failed cameras and all-black
+  pictures. Show each use. Only the first picture that fits leaves the device.
+  The answer names its camera. If another app has the camera, or this device
+  refuses photos while sharing its screen, give `NOT_AVAILABLE`.
+- **A person in the picture.** With `require_person: true` (off by default)
+  check on the device before anything leaves it. Keep trying until somebody
+  is in the picture. If none fits, give `NOBODY_THERE` if at least one check
+  found nobody, otherwise `NOT_AVAILABLE`, also when the device can't check.
 - **A photo** comes as an image block, as from `computer::screenshot`, so an
   agent sees it: a JPEG, upright, without the place it was taken, and at most
   200,000 characters of base64. The app lowers the quality, then the size,
   until it fits.
+- **Waiting for a person.** The device decides which photos need a button
+  press on the device. `WAITS_FOR_PERSON` means a picture was taken and
+  nothing left the device. Don't retry. Only the device shows why. While one
+  picture waits, another call gets the same code without taking a second one.
+  Keep the link short-lived even then. If the person agrees in time, upload
+  to the original address. The caller checks the key with `storage::headObject`.
+  On refusal or expiry the device deletes the picture and sends nothing.
+  This often loses a waiting picture by design. A device with this rule asks
+  for `upload`. Without it, delete the picture at once because there's no way
+  to deliver it later.
+- **A limit for everyone.** The person can allow, for example, one photo in
+  30 minutes across all callers. An earlier call gets `NOT_ALLOWED_YET` with
+  `retry_after_ms`, how long to wait in milliseconds, at least one. Without
+  that field a person must allow the photo on the device first. Don't retry
+  on a timer. Leave the field out when no time is known. Never send `null`.
+  Only pictures that left or may have left count. A lost upload answer counts.
+  A waiting photo, a failed camera and `NOBODY_THERE` don't.
+  For a yes to one caller the device trusts only an identity the engine stamps
+  from a sign-in. Without a signed-in identity the device never remembers a
+  yes for one caller. It asks the person each time or refuses.
 - **When the device can't,** the error's `code` says why, and its message says
   what the person can do: `PERMISSION_MISSING`, `DEVICE_LOCKED`,
-  `APP_NOT_IN_FRONT`, `LINK_NOT_ALLOWED`, `TOO_MANY` or `NOT_AVAILABLE`. No
-  function unlocks a device.
+  `APP_NOT_IN_FRONT`, `LINK_NOT_ALLOWED`, `TOO_MANY`, `NOT_AVAILABLE` or one
+  of `NOBODY_THERE`, `UPLOAD_NOT_ALLOWED`, `NOT_ALLOWED_YET` and
+  `WAITS_FOR_PERSON`. No function unlocks a device.
 - **A notification never rings twice.** The app remembers each `id` it showed,
   with its highest `revision`, for a day at least, also after the person put it
   away. The same or a lower `revision` changes nothing and rings nothing; a
@@ -92,6 +139,37 @@ of a device has one provider.
   `_caller_worker_id` to the calls workers make, so an app that refuses unknown
   fields refuses nearly every call. A request that is none (`invalid` in the
   cases) gets an error in words.
+
+## An original photo
+
+The caller asks [storage](../../storage) for `storage::presignUrl` with a
+`bucket`, a new `key`, `method: "PUT"`, `content_type: "image/jpeg"` and
+`if_none_match: "*"`. The last one prevents replacing a file. Keep the link's
+life short. Pass the answer's `url` and `headers` as `upload`.
+
+The device checks the address with `is_upload_allowed` before sending anything.
+The person sets the allowed origins on the device. At first only the engine's
+origin is allowed, with `wss` read as `https` and `ws` as `http`. Scheme, host
+and port must all match. Only loopback may use HTTP. No user name or password.
+Otherwise the device refuses with `UPLOAD_NOT_ALLOWED`.
+
+The original JPEG names the camera and gives the date with its UTC offset
+in EXIF `DateTimeOriginal` and `OffsetTimeOriginal`. Remove the place unless
+`include_location: true` and the device's `location` switch is on.
+
+A signed link can be used again until it expires. Send one JPEG by PUT with
+the headers as given. Accept only `Content-Type: image/jpeg`, `If-None-Match: *`
+and `x-goog-if-generation-match: 0`. Send no credentials or cookies. Never log
+the link or follow a redirect.
+
+After a successful PUT return the size and SHA-256 of the bytes sent (lower
+case hex), dimensions, time, camera id and whether the place is in the file.
+No image block. A 412 means the file is there already. Return that receipt
+only on a retry of the same bytes to the same key in this call after a lost
+PUT answer. Otherwise a failed upload gives `NOT_AVAILABLE`.
+
+The file may be there even after `NOT_AVAILABLE`. Before asking for another
+photo, the caller checks the bucket and key with `storage::headObject`.
 
 ## What a phone doesn't allow
 

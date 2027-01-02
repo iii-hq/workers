@@ -1,0 +1,42 @@
+{
+  "ability": "presence",
+  "description": "Whether somebody is at this device and since when.",
+  "error_codes": [
+    "PERMISSION_MISSING",
+    "NOT_AVAILABLE"
+  ],
+  "function_id": "presence::current",
+  "observable": false,
+  "private": false,
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "NoArguments",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "here": {
+        "description": "A person gave input in the last five minutes, the screen is unlocked and a display is on. A closed lid alone says nothing.",
+        "type": "boolean"
+      },
+      "since_ms": {
+        "description": "When `here` last changed, in Unix milliseconds.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "verified": {
+        "description": "False when the device can't tell a person's input from an agent's.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "here",
+      "since_ms",
+      "verified"
+    ],
+    "title": "Presence",
+    "type": "object"
+  },
+  "title": "Is somebody here?"
+}

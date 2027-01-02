@@ -1,13 +1,14 @@
 {
-  "_comment": "Every app and this crate read these the same way. `result` is ok, the code of the refusal, or invalid: that is no request of this function, and the app answers with an error in words. `means` is what an ok request says, with what was left out filled in. `{ \"repeat\": \"A\", \"times\": 3 }` stands for the text `AAA`: write it out before you read the case.",
+  "_comment": "Every app and this crate read these the same way. `result` is ok, the code of the refusal, or invalid: that is no request of this function, and the app answers with an error in words. `means` is what an ok request says, with what was left out filled in. `{ \"repeat\": \"A\", \"times\": 3 }` stands for the text `AAA`: write it out before you read the case. `origins` are the upload addresses set on the device.",
   "requests": [
     {
       "function_id": "camera::capture",
-      "name": "nothing said means the back camera",
+      "name": "nothing said means the first connected camera",
       "request": {},
       "result": "ok",
       "means": {
-        "camera": "back"
+        "require_person": false,
+        "include_location": false
       }
     },
     {
@@ -19,7 +20,9 @@
       },
       "result": "ok",
       "means": {
-        "camera": "front"
+        "camera": "front",
+        "require_person": false,
+        "include_location": false
       }
     },
     {
@@ -30,14 +33,278 @@
       },
       "result": "ok",
       "means": {
-        "camera": "back"
+        "require_person": false,
+        "include_location": false
       }
     },
     {
       "function_id": "camera::capture",
-      "name": "a camera nobody knows",
+      "name": "a camera by id",
       "request": {
         "camera": "left"
+      },
+      "result": "ok",
+      "means": {
+        "camera": "left",
+        "require_person": false,
+        "include_location": false
+      }
+    },
+    {
+      "function_id": "camera::list",
+      "name": "the cameras on this device",
+      "request": {
+        "_caller_worker_id": "test"
+      },
+      "result": "ok",
+      "means": {}
+    },
+    {
+      "function_id": "camera::list",
+      "name": "no object",
+      "request": null,
+      "result": "invalid"
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "the back camera",
+      "request": {
+        "camera": "back"
+      },
+      "result": "ok",
+      "means": {
+        "camera": "back",
+        "require_person": false,
+        "include_location": false
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "try these in order",
+      "request": {
+        "camera": [
+          "desk",
+          "front",
+          "back"
+        ],
+        "require_person": true
+      },
+      "result": "ok",
+      "means": {
+        "camera": [
+          "desk",
+          "front",
+          "back"
+        ],
+        "require_person": true,
+        "include_location": false
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an empty list",
+      "request": {
+        "camera": []
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an empty id",
+      "request": {
+        "camera": ""
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an empty id in a list",
+      "request": {
+        "camera": [
+          "front",
+          ""
+        ]
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a list in a list",
+      "request": {
+        "camera": [
+          [
+            "back"
+          ]
+        ]
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no camera name",
+      "request": {
+        "camera": null
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a check in words",
+      "request": {
+        "require_person": "yes"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an original without a place",
+      "request": {
+        "upload": {
+          "url": "https://photos.example/v1/objects/upload?token=abc",
+          "headers": {
+            "Content-Type": "image/jpeg"
+          }
+        }
+      },
+      "result": "ok",
+      "means": {
+        "require_person": false,
+        "include_location": false,
+        "upload": {
+          "url": "https://photos.example/v1/objects/upload?token=abc",
+          "headers": {
+            "Content-Type": "image/jpeg"
+          }
+        }
+      },
+      "origins": [
+        "https://photos.example"
+      ]
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an original with a place if allowed",
+      "request": {
+        "upload": {
+          "url": "https://photos.example/v1/objects/upload?token=abc",
+          "headers": {
+            "Content-Type": "image/jpeg",
+            "If-None-Match": "*"
+          }
+        },
+        "include_location": true,
+        "require_person": true
+      },
+      "result": "ok",
+      "means": {
+        "require_person": true,
+        "include_location": true,
+        "upload": {
+          "url": "https://photos.example/v1/objects/upload?token=abc",
+          "headers": {
+            "Content-Type": "image/jpeg",
+            "If-None-Match": "*"
+          }
+        }
+      },
+      "origins": [
+        "https://photos.example"
+      ]
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "create only by generation",
+      "request": {
+        "upload": {
+          "url": "https://photos.example/v1/objects/upload?token=abc",
+          "headers": {
+            "Content-Type": "image/jpeg",
+            "x-goog-if-generation-match": "0"
+          }
+        }
+      },
+      "result": "ok",
+      "means": {
+        "require_person": false,
+        "include_location": false,
+        "upload": {
+          "url": "https://photos.example/v1/objects/upload?token=abc",
+          "headers": {
+            "Content-Type": "image/jpeg",
+            "x-goog-if-generation-match": "0"
+          }
+        }
+      },
+      "origins": [
+        "https://photos.example"
+      ]
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no signed headers",
+      "request": {
+        "upload": {
+          "url": "https://photos.example/v1/objects/upload?token=abc"
+        }
+      },
+      "result": "invalid",
+      "origins": [
+        "https://photos.example"
+      ]
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no URL",
+      "request": {
+        "upload": {
+          "headers": {
+            "Content-Type": "image/jpeg"
+          }
+        }
+      },
+      "result": "invalid",
+      "origins": [
+        "https://photos.example"
+      ]
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a different type",
+      "request": {
+        "upload": {
+          "url": "https://photos.example/v1/objects/upload?token=abc",
+          "headers": {
+            "Content-Type": "text/html"
+          }
+        }
+      },
+      "result": "invalid",
+      "origins": [
+        "https://photos.example"
+      ]
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a caller cannot set the host",
+      "request": {
+        "upload": {
+          "url": "https://photos.example/v1/objects/upload?token=abc",
+          "headers": {
+            "Content-Type": "image/jpeg",
+            "Host": "other.example"
+          }
+        }
+      },
+      "result": "invalid",
+      "origins": [
+        "https://photos.example"
+      ]
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a place in words",
+      "request": {
+        "include_location": "yes"
       },
       "result": "invalid"
     },
@@ -575,6 +842,85 @@
         "url": null
       },
       "result": "invalid"
+    },
+    {
+      "function_id": "presence::current",
+      "name": "whoever asks",
+      "request": {
+        "_caller_worker_id": "test"
+      },
+      "means": {},
+      "result": "ok"
+    },
+    {
+      "function_id": "presence::current",
+      "name": "no object",
+      "request": "here",
+      "result": "invalid"
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "another port",
+      "origins": [
+        "https://photos.example"
+      ],
+      "request": {
+        "upload": {
+          "url": "https://photos.example:8443/upload",
+          "headers": {
+            "Content-Type": "image/jpeg"
+          }
+        }
+      },
+      "result": "UPLOAD_NOT_ALLOWED"
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "another host",
+      "origins": [
+        "https://photos.example"
+      ],
+      "request": {
+        "upload": {
+          "url": "https://other.example/upload",
+          "headers": {
+            "Content-Type": "image/jpeg"
+          }
+        }
+      },
+      "result": "UPLOAD_NOT_ALLOWED"
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a user name",
+      "origins": [
+        "https://photos.example"
+      ],
+      "request": {
+        "upload": {
+          "url": "https://user@photos.example/upload",
+          "headers": {
+            "Content-Type": "image/jpeg"
+          }
+        }
+      },
+      "result": "UPLOAD_NOT_ALLOWED"
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no TLS",
+      "origins": [
+        "https://photos.example"
+      ],
+      "request": {
+        "upload": {
+          "url": "http://photos.example/upload",
+          "headers": {
+            "Content-Type": "image/jpeg"
+          }
+        }
+      },
+      "result": "UPLOAD_NOT_ALLOWED"
     }
   ],
   "responses": [
@@ -624,7 +970,8 @@
         "details": {
           "width": 1024,
           "height": 768,
-          "taken_at_ms": 1798380000000
+          "taken_at_ms": 1798380000000,
+          "camera_id": "desk"
         }
       },
       "valid": true
@@ -754,7 +1101,8 @@
         "details": {
           "width": 1024,
           "height": 768,
-          "taken_at_ms": 1798380000000
+          "taken_at_ms": 1798380000000,
+          "camera_id": "desk"
         }
       },
       "valid": true
@@ -776,7 +1124,8 @@
         "details": {
           "width": 1024,
           "height": 768,
-          "taken_at_ms": 1798380000000
+          "taken_at_ms": 1798380000000,
+          "camera_id": "desk"
         }
       },
       "valid": false
@@ -795,7 +1144,8 @@
         "details": {
           "width": 1024,
           "height": 768,
-          "taken_at_ms": 1798380000000
+          "taken_at_ms": 1798380000000,
+          "camera_id": "desk"
         }
       },
       "valid": false
@@ -814,7 +1164,8 @@
         "details": {
           "width": 1024,
           "height": 768,
-          "taken_at_ms": 1798380000000
+          "taken_at_ms": 1798380000000,
+          "camera_id": "desk"
         }
       },
       "valid": false
@@ -838,7 +1189,8 @@
         "details": {
           "width": 1024,
           "height": 768,
-          "taken_at_ms": 1798380000000
+          "taken_at_ms": 1798380000000,
+          "camera_id": "desk"
         }
       },
       "valid": false
@@ -851,10 +1203,497 @@
         "details": {
           "width": 1024,
           "height": 768,
+          "taken_at_ms": 1798380000000,
+          "camera_id": "desk"
+        }
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::list",
+      "name": "two cameras in order",
+      "response": {
+        "cameras": [
+          {
+            "id": "desk",
+            "name": "Desk",
+            "connected": true
+          },
+          {
+            "id": "rear",
+            "name": "Rear",
+            "facing": "back",
+            "connected": false
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::list",
+      "name": "no cameras",
+      "response": {
+        "cameras": []
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::list",
+      "name": "no id",
+      "response": {
+        "cameras": [
+          {
+            "id": "",
+            "name": "Desk",
+            "connected": true
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::list",
+      "name": "no word on the connection",
+      "response": {
+        "cameras": [
+          {
+            "id": "desk",
+            "name": "Desk"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::list",
+      "name": "an unknown direction",
+      "response": {
+        "cameras": [
+          {
+            "id": "desk",
+            "name": "Desk",
+            "connected": true,
+            "facing": "right"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no camera on the picture",
+      "response": {
+        "content": [
+          {
+            "type": "image",
+            "mime": "image/jpeg",
+            "data": "/9j/"
+          }
+        ],
+        "details": {
+          "width": 1024,
+          "height": 768,
           "taken_at_ms": 1798380000000
         }
       },
       "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an original",
+      "response": {
+        "camera_id": "desk",
+        "width": 4096,
+        "height": 3072,
+        "taken_at_ms": 1798380000000,
+        "size_bytes": 3000000,
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "has_location": false
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a place in the file",
+      "response": {
+        "camera_id": "desk",
+        "width": 4096,
+        "height": 3072,
+        "taken_at_ms": 1798380000000,
+        "size_bytes": 3000000,
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "has_location": true
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an original with a field added later",
+      "response": {
+        "camera_id": "desk",
+        "width": 4096,
+        "height": 3072,
+        "taken_at_ms": 1798380000000,
+        "size_bytes": 3000000,
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "has_location": false,
+        "lens": "wide"
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a short checksum",
+      "response": {
+        "camera_id": "desk",
+        "width": 4096,
+        "height": 3072,
+        "taken_at_ms": 1798380000000,
+        "size_bytes": 3000000,
+        "sha256": "abcd",
+        "has_location": false
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a checksum outside hexadecimal",
+      "response": {
+        "camera_id": "desk",
+        "width": 4096,
+        "height": 3072,
+        "taken_at_ms": 1798380000000,
+        "size_bytes": 3000000,
+        "sha256": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "has_location": false
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no bytes",
+      "response": {
+        "camera_id": "desk",
+        "width": 4096,
+        "height": 3072,
+        "taken_at_ms": 1798380000000,
+        "size_bytes": 0,
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "has_location": false
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no word on the place",
+      "response": {
+        "camera_id": "desk",
+        "width": 4096,
+        "height": 3072,
+        "taken_at_ms": 1798380000000,
+        "size_bytes": 3000000,
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "valid": false
+    },
+    {
+      "function_id": "presence::current",
+      "name": "somebody is here",
+      "response": {
+        "here": true,
+        "since_ms": 1798380000000,
+        "verified": true
+      },
+      "valid": true
+    },
+    {
+      "function_id": "presence::current",
+      "name": "the device cannot tell whose input",
+      "response": {
+        "here": true,
+        "since_ms": 1798380000000,
+        "verified": false
+      },
+      "valid": true
+    },
+    {
+      "function_id": "presence::current",
+      "name": "no word on whose input",
+      "response": {
+        "here": true,
+        "since_ms": 1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "presence::on-changed",
+      "name": "nobody here now",
+      "response": {
+        "here": false,
+        "since_ms": 1798380000000,
+        "verified": true
+      },
+      "valid": true
+    },
+    {
+      "function_id": "presence::on-changed",
+      "name": "no time",
+      "response": {
+        "here": false,
+        "verified": true
+      },
+      "valid": false
+    },
+    {
+      "function_id": "presence::on-changed",
+      "name": "a word instead of a boolean",
+      "response": {
+        "here": "yes",
+        "since_ms": 1798380000000,
+        "verified": true
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a picture with a field added later",
+      "response": {
+        "content": [
+          {
+            "type": "image",
+            "mime": "image/jpeg",
+            "data": "/9j/"
+          }
+        ],
+        "details": {
+          "width": 1024,
+          "height": 768,
+          "taken_at_ms": 1798380000000,
+          "camera_id": "desk"
+        },
+        "lens": "wide"
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::list",
+      "name": "a closed lid and a camera on the desk",
+      "response": {
+        "cameras": [
+          {
+            "id": "lid",
+            "name": "Built in",
+            "connected": false,
+            "facing": "front"
+          },
+          {
+            "id": "desk",
+            "name": "Desk",
+            "connected": true
+          }
+        ]
+      },
+      "valid": true
+    }
+  ],
+  "errors": [
+    {
+      "function_id": "camera::capture",
+      "name": "Nobody is in the picture.",
+      "error": {
+        "code": "NOBODY_THERE",
+        "message": "Nobody is in the picture."
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "This device cannot check for a person.",
+      "error": {
+        "code": "NOT_AVAILABLE",
+        "message": "This device cannot check for a person."
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "Choose a storage address on this device.",
+      "error": {
+        "code": "UPLOAD_NOT_ALLOWED",
+        "message": "Choose a storage address on this device."
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a wait of 3000",
+      "error": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Wait before taking another photo.",
+        "retry_after_ms": 3000
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no wait given",
+      "error": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Allow the photo on the device first."
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "null instead of leaving out the wait",
+      "error": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Wait before taking another photo.",
+        "retry_after_ms": null
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "the shortest wait",
+      "error": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Wait before taking another photo.",
+        "retry_after_ms": 1
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a wait of -1",
+      "error": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Wait before taking another photo.",
+        "retry_after_ms": -1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a wait of 0",
+      "error": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Wait before taking another photo.",
+        "retry_after_ms": 0
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a wait of later",
+      "error": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Wait before taking another photo.",
+        "retry_after_ms": "later"
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a failed camera and a picture with nobody in it",
+      "error": {
+        "code": "NOBODY_THERE",
+        "message": "Nobody was in a picture."
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "every frame was black",
+      "error": {
+        "code": "NOT_AVAILABLE",
+        "message": "Check the camera shutter."
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no front camera",
+      "error": {
+        "code": "NOT_AVAILABLE",
+        "message": "Choose another camera."
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "the PUT answer was lost",
+      "error": {
+        "code": "NOT_AVAILABLE",
+        "message": "Check the key before taking another photo."
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "the device took a picture and sent nothing",
+      "error": {
+        "code": "WAITS_FOR_PERSON",
+        "message": "Check the device."
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "another call while one picture waits",
+      "error": {
+        "code": "WAITS_FOR_PERSON",
+        "message": "Check the device."
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "the reason stays on the device",
+      "error": {
+        "code": "WAITS_FOR_PERSON",
+        "message": "Check the device.",
+        "reason": "private"
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no retry while a picture waits",
+      "error": {
+        "code": "WAITS_FOR_PERSON",
+        "message": "Check the device.",
+        "retry_after_ms": 500
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no picture leaves the device",
+      "error": {
+        "code": "WAITS_FOR_PERSON",
+        "message": "Check the device.",
+        "content": []
+      },
+      "valid": false
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "another app has the camera",
+      "error": {
+        "code": "NOT_AVAILABLE",
+        "message": "The camera is busy."
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no pictures during screen sharing",
+      "error": {
+        "code": "NOT_AVAILABLE",
+        "message": "Try after screen sharing ends."
+      },
+      "valid": true
     }
   ]
 }

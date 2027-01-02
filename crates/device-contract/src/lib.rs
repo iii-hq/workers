@@ -12,12 +12,22 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::{Value, json};
 
+mod camera;
+mod upload;
+
+pub use camera::*;
+pub use upload::*;
+
 use Refusal::{
-    AppNotInFront, DeviceLocked, LinkNotAllowed, NotAvailable, PermissionMissing, TooMany,
+    AppNotInFront, DeviceLocked, LinkNotAllowed, NobodyThere, NotAllowedYet, NotAvailable,
+    PermissionMissing, TooMany, UploadNotAllowed, WaitsForPerson,
 };
 
 pub const LOCATION_CURRENT: &str = "location::current";
 pub const LOCATION_CHANGED: &str = "location::on-changed";
+pub const PRESENCE_CURRENT: &str = "presence::current";
+pub const PRESENCE_CHANGED: &str = "presence::on-changed";
+pub const CAMERA_LIST: &str = "camera::list";
 pub const CAMERA_CAPTURE: &str = "camera::capture";
 pub const NOTIFICATION_SHOW: &str = "notification::show";
 pub const NOTIFICATION_WITHDRAW: &str = "notification::withdraw";
@@ -37,15 +47,17 @@ pub enum Ability {
     Location,
     /// Being told each time it moves, which is more than answering once.
     Movement,
+    Presence,
     Camera,
     Notifications,
     Apps,
 }
 
 impl Ability {
-    pub const ALL: [Ability; 5] = [
+    pub const ALL: [Ability; 6] = [
         Ability::Location,
         Ability::Movement,
+        Ability::Presence,
         Ability::Camera,
         Ability::Notifications,
         Ability::Apps,
@@ -78,7 +90,7 @@ fn schema<T: JsonSchema>() -> Value {
     serde_json::to_value(root).unwrap_or(Value::Null)
 }
 
-pub const FUNCTIONS: [FunctionSpec; 6] = [
+pub const FUNCTIONS: [FunctionSpec; 9] = [
     FunctionSpec {
         id: LOCATION_CURRENT,
         ability: Ability::Location,
@@ -102,15 +114,57 @@ pub const FUNCTIONS: [FunctionSpec; 6] = [
         response: schema::<Location>,
     },
     FunctionSpec {
+        id: PRESENCE_CURRENT,
+        ability: Ability::Presence,
+        title: "Is somebody here?",
+        description: "Whether somebody is at this device and since when.",
+        private: false,
+        observable: false,
+        refusals: &[PermissionMissing, NotAvailable],
+        request: schema::<NoArguments>,
+        response: schema::<Presence>,
+    },
+    FunctionSpec {
+        id: PRESENCE_CHANGED,
+        ability: Ability::Presence,
+        title: "Presence changed",
+        description: "Called once by the app at each change of presence. Only the app calls it.",
+        private: true,
+        observable: true,
+        refusals: &[],
+        request: schema::<Presence>,
+        response: schema::<Presence>,
+    },
+    FunctionSpec {
+        id: CAMERA_LIST,
+        ability: Ability::Camera,
+        title: "List the cameras",
+        description: "The cameras in the order set on this device, including those disconnected.",
+        private: false,
+        observable: false,
+        refusals: &[PermissionMissing, AppNotInFront, NotAvailable],
+        request: schema::<NoArguments>,
+        response: schema::<Cameras>,
+    },
+    FunctionSpec {
         id: CAMERA_CAPTURE,
         ability: Ability::Camera,
         title: "Take a photo",
-        description: "Takes one photo with this device's camera and returns it. The device shows that its camera is in use.",
+        description: "Tries the cameras in order and returns one picture or uploads its original. The device shows that its camera is in use.",
         private: false,
         observable: false,
-        refusals: &[PermissionMissing, DeviceLocked, AppNotInFront, NotAvailable],
+        refusals: &[
+            PermissionMissing,
+            DeviceLocked,
+            AppNotInFront,
+            NotAvailable,
+            NobodyThere,
+            UploadNotAllowed,
+            NotAllowedYet,
+            WaitsForPerson,
+        ],
         request: schema::<CaptureRequest>,
-        response: schema::<Photo>,
+        response: schema::<Capture>,
     },
     FunctionSpec {
         id: NOTIFICATION_SHOW,
@@ -159,6 +213,20 @@ pub fn registers(abilities: &[Ability]) -> Vec<&'static str> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NoArguments {}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Presence {
+    /// A person gave input in the last five minutes, the screen is unlocked
+    /// and a display is on. A closed lid alone says nothing.
+    pub here: bool,
+    /// When `here` last changed, in Unix milliseconds.
+    pub since_ms: i64,
+    /// False when the device can't tell a person's input from an agent's.
+    pub verified: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LocationRequest {
     /// Take a measurement no older than this, in milliseconds. Left out, the
     /// device measures now.
@@ -202,77 +270,6 @@ fn longitude<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error
 
 fn accuracy<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     between("accuracy_m", f64::deserialize(deserializer)?, 0.0, f64::MAX)
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Camera {
-    /// The one that looks away from the person, or the only one there is.
-    #[default]
-    Back,
-    Front,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct CaptureRequest {
-    #[serde(default)]
-    pub camera: Camera,
-}
-
-/// As `computer::screenshot` answers, so that an agent sees the picture.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Photo {
-    /// One block: the photo.
-    #[serde(deserialize_with = "one_block")]
-    #[schemars(length(min = 1, max = 1))]
-    pub content: Vec<PhotoBlock>,
-    pub details: PhotoDetails,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum PhotoBlock {
-    Image {
-        mime: PhotoMime,
-        /// The JPEG in base64, upright, and without where it was taken. At
-        /// most 200000 characters.
-        #[serde(deserialize_with = "photo_data")]
-        #[schemars(length(min = 1, max = 200_000))]
-        data: String,
-    },
-}
-
-/// A JPEG and nothing else, so that every caller can show it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum PhotoMime {
-    #[serde(rename = "image/jpeg")]
-    Jpeg,
-}
-
-fn one_block<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PhotoBlock>, D::Error> {
-    let content = Vec::deserialize(deserializer)?;
-    match content.len() {
-        1 => Ok(content),
-        _ => Err(D::Error::custom("`content` has one block, the photo")),
-    }
-}
-
-fn photo_data<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    sized(
-        "data",
-        String::deserialize(deserializer)?,
-        1,
-        MAX_PHOTO_BASE64,
-    )
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct PhotoDetails {
-    /// In pixels, as sent.
-    pub width: u32,
-    pub height: u32,
-    /// When it was taken, in Unix milliseconds.
-    pub taken_at_ms: i64,
 }
 
 /// The most a whole number is in JSON for every language: 2^53 - 1.
@@ -547,7 +544,16 @@ pub enum Refusal {
     /// The app rang as often as it does in a minute. The same call may ring
     /// later.
     TooMany,
-    /// This device or its system has no such thing: a computer without a
-    /// camera.
+    /// No picture fit and at least one check found nobody.
+    NobodyThere,
+    /// The person hasn't allowed uploads to this origin.
+    UploadNotAllowed,
+    /// Give `retry_after_ms` for a timed limit. Without it a person must
+    /// allow the photo on the device first. See [`CaptureDelay`].
+    NotAllowedYet,
+    /// The device took a picture but sent nothing. Don't ask again.
+    WaitsForPerson,
+    /// The device couldn't do it. A PUT whose answer was lost may have
+    /// succeeded. Check the key with `storage::headObject` before asking again.
     NotAvailable,
 }

@@ -1,12 +1,76 @@
 {
   "ability": "camera",
-  "description": "Takes one photo with this device's camera and returns it. The device shows that its camera is in use.",
+  "description": "Tries the cameras in order and returns one picture or uploads its original. The device shows that its camera is in use.",
   "error_codes": [
     "PERMISSION_MISSING",
     "DEVICE_LOCKED",
     "APP_NOT_IN_FRONT",
-    "NOT_AVAILABLE"
+    "NOT_AVAILABLE",
+    "NOBODY_THERE",
+    "UPLOAD_NOT_ALLOWED",
+    "NOT_ALLOWED_YET",
+    "WAITS_FOR_PERSON"
   ],
+  "error_schemas": {
+    "NOT_ALLOWED_YET": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "A limit the person set for all callers together. Count only pictures that left the device or may have left it, including a lost PUT answer.",
+      "oneOf": [
+        {
+          "properties": {
+            "code": {
+              "enum": [
+                "NOT_ALLOWED_YET"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "retry_after_ms": {
+              "description": "How long to wait. If absent, a person must allow the photo on the device first. Don't retry on a timer.",
+              "format": "uint64",
+              "minimum": 1.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "CaptureDelay"
+    },
+    "WAITS_FOR_PERSON": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "The device decides which pictures need a button press on the device. Nothing left it. Don't retry or count the picture toward a limit yet. Only one picture waits. Another call gets the same code without a new photo. Keep the link short-lived. On approval upload only while it is valid. On refusal or expiry delete the picture without sending it. Without an upload address delete it at once.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "WAITS_FOR_PERSON"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "description": "Give no reason here. Only the device shows it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "CaptureWait"
+    }
+  },
   "function_id": "camera::capture",
   "observable": false,
   "private": false,
@@ -14,21 +78,91 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
       "Camera": {
-        "oneOf": [
+        "anyOf": [
           {
-            "enum": [
-              "front"
-            ],
-            "type": "string"
+            "$ref": "#/definitions/CameraId"
           },
           {
-            "description": "The one that looks away from the person, or the only one there is.",
-            "enum": [
-              "back"
-            ],
+            "items": {
+              "$ref": "#/definitions/CameraId"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        ],
+        "description": "An id, `front`, `back` or a list of them. Try in order, skipping cameras that are disconnected, fail or give an all-black picture. At most one picture leaves the device."
+      },
+      "CameraId": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "CreateOnly": {
+        "enum": [
+          "*"
+        ],
+        "type": "string"
+      },
+      "FirstGeneration": {
+        "enum": [
+          "0"
+        ],
+        "type": "string"
+      },
+      "PhotoMime": {
+        "description": "A JPEG and nothing else, so that every caller can show it.",
+        "enum": [
+          "image/jpeg"
+        ],
+        "type": "string"
+      },
+      "Upload": {
+        "properties": {
+          "headers": {
+            "$ref": "#/definitions/UploadHeaders"
+          },
+          "url": {
+            "description": "The signed URL from `storage::presignUrl`. Check the origin, then PUT one JPEG without credentials or redirects. If the answer is lost, retry only those bytes in this call.",
             "type": "string"
           }
-        ]
+        },
+        "required": [
+          "headers",
+          "url"
+        ],
+        "type": "object"
+      },
+      "UploadHeaders": {
+        "additionalProperties": false,
+        "description": "Send only these headers. A caller must not set Host or send credentials.",
+        "properties": {
+          "Content-Type": {
+            "$ref": "#/definitions/PhotoMime"
+          },
+          "If-None-Match": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/CreateOnly"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-goog-if-generation-match": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FirstGeneration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "Content-Type"
+        ],
+        "type": "object"
       }
     },
     "properties": {
@@ -38,7 +172,28 @@
             "$ref": "#/definitions/Camera"
           }
         ],
-        "default": "back"
+        "description": "Left out, or when `back` has no match, use the first connected camera in the order set on the device. An unmatched `front` has no fallback."
+      },
+      "include_location": {
+        "default": false,
+        "description": "Put the place in the original only when location is also on.",
+        "type": "boolean"
+      },
+      "require_person": {
+        "default": false,
+        "description": "Check on the device before anything leaves it. Try the next camera if nobody is there. If none fits, give NOBODY_THERE if any picture was checked and showed nobody, otherwise NOT_AVAILABLE.",
+        "type": "boolean"
+      },
+      "upload": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Upload"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "PUT the original JPEG here instead of answering with an image block. Keep the camera, DateTimeOriginal and OffsetTimeOriginal in the file."
       }
     },
     "title": "CaptureRequest",
@@ -46,7 +201,41 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "anyOf": [
+      {
+        "$ref": "#/definitions/Photo"
+      },
+      {
+        "$ref": "#/definitions/UploadedPhoto"
+      }
+    ],
     "definitions": {
+      "CameraId": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "Photo": {
+        "description": "As `computer::screenshot` answers, so that an agent sees the picture.",
+        "properties": {
+          "content": {
+            "description": "One block: the photo.",
+            "items": {
+              "$ref": "#/definitions/PhotoBlock"
+            },
+            "maxItems": 1,
+            "minItems": 1,
+            "type": "array"
+          },
+          "details": {
+            "$ref": "#/definitions/PhotoDetails"
+          }
+        },
+        "required": [
+          "content",
+          "details"
+        ],
+        "type": "object"
+      },
       "PhotoBlock": {
         "oneOf": [
           {
@@ -78,6 +267,9 @@
       },
       "PhotoDetails": {
         "properties": {
+          "camera_id": {
+            "$ref": "#/definitions/CameraId"
+          },
           "height": {
             "format": "uint32",
             "minimum": 0.0,
@@ -96,6 +288,7 @@
           }
         },
         "required": [
+          "camera_id",
           "height",
           "taken_at_ms",
           "width"
@@ -108,29 +301,54 @@
           "image/jpeg"
         ],
         "type": "string"
-      }
-    },
-    "description": "As `computer::screenshot` answers, so that an agent sees the picture.",
-    "properties": {
-      "content": {
-        "description": "One block: the photo.",
-        "items": {
-          "$ref": "#/definitions/PhotoBlock"
-        },
-        "maxItems": 1,
-        "minItems": 1,
-        "type": "array"
       },
-      "details": {
-        "$ref": "#/definitions/PhotoDetails"
+      "UploadedPhoto": {
+        "description": "No image block and no signed link. A 412 counts as success only on a retry of the same bytes in this call after the PUT's answer was lost.",
+        "properties": {
+          "camera_id": {
+            "$ref": "#/definitions/CameraId"
+          },
+          "has_location": {
+            "type": "boolean"
+          },
+          "height": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "sha256": {
+            "description": "Of the bytes sent, in lower case hexadecimal.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "uint64",
+            "minimum": 1.0,
+            "type": "integer"
+          },
+          "taken_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "width": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "camera_id",
+          "has_location",
+          "height",
+          "sha256",
+          "size_bytes",
+          "taken_at_ms",
+          "width"
+        ],
+        "type": "object"
       }
     },
-    "required": [
-      "content",
-      "details"
-    ],
-    "title": "Photo",
-    "type": "object"
+    "title": "Capture"
   },
   "title": "Take a photo"
 }
