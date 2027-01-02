@@ -79,7 +79,7 @@ pub(super) fn gateway_entry(root: &Path) -> Value {
 /// Auto decline it. On Full record what Goose itself lets the tool do.
 pub(super) async fn check_settings(real: &Real) {
     let root = real.folders.path();
-    let providers = root.join("profiles/fake/config/custom_providers");
+    let providers = root.join("profiles/goose/fake/config/custom_providers");
     for name in ["chat", "responses", "messages"] {
         let text =
             std::fs::read_to_string(providers.join(format!("custom_iii_{name}.json"))).unwrap();
@@ -90,7 +90,7 @@ pub(super) async fn check_settings(real: &Real) {
     for mode in ["manual", "auto", "full"] {
         real.on(mode);
         let mut outcomes = Vec::new();
-        for (profile, model) in [("own", None), ("profiles/fake", Some("iii-gateway/chat"))] {
+        for (profile, model) in [("own", None), ("profiles/goose/fake", Some("iii-gateway/chat"))] {
             let path = root.join(profile).join("config/config.yaml");
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "{}\n").unwrap();
@@ -121,7 +121,7 @@ pub(super) async fn shared_profile(real: &Real) {
     use std::fs;
     use std::os::unix::fs::MetadataExt;
 
-    let config = real.folders.path().join("profiles/fake/config/config.yaml");
+    let config = real.folders.path().join("profiles/goose/fake/config/config.yaml");
     let session = || {
         real.s
             .host

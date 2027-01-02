@@ -49,7 +49,7 @@ async fn start_fx(script: Value, gateway: Value) -> (tempfile::TempDir, Started)
 
 fn worker(dir: &Path, run: RunTimings) -> ManagerOptions {
     ManagerOptions {
-        fx_profiles: Some(dir.join("profiles")),
+        gateway_profiles: Some(dir.join("profiles")),
         ..options(run, None)
     }
 }
@@ -116,7 +116,7 @@ async fn only_a_gateway_turn_uses_the_private_profile_and_manual_still_asks() {
     let settings: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(settings["permission_mode"], "full-access");
     assert!(settings["providers"].get("mine").is_none());
-    assert_eq!(home, dir.path().join("profiles/fake"));
+    assert_eq!(home, dir.path().join("profiles/fx/fake"));
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(home), 0o700);
     assert_eq!(mode(&home.join("settings.json")), 0o600);

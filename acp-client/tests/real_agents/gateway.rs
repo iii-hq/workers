@@ -138,8 +138,7 @@ exec fx "$@"
     };
     let top = json!({"auto_allow":"chat","login_shell_path":false,"gateway":{"url":url,"key_env":"TOLD_GATEWAY_KEY"}});
     let mut options = ManagerOptions {
-        fx_profiles: Some(folders.path().join("profiles")),
-        goose_profiles: Some(folders.path().join("profiles")),
+        gateway_profiles: Some(folders.path().join("profiles")),
         ..Default::default()
     };
     options.run.idle = idle;
@@ -268,7 +267,7 @@ async fn start(agent: &str) -> (Real, Shared, tokio::task::JoinHandle<()>) {
             && queries.iter().any(|q| q == "limit=1000")
     );
     if agent == "fx" {
-        let profile = real.folders.path().join("profiles/fake/settings.json");
+        let profile = real.folders.path().join("profiles/fx/fake/settings.json");
         let text = std::fs::read_to_string(profile).unwrap();
         assert!(!text.contains(&std::env::var("TOLD_GATEWAY_KEY").unwrap()));
         assert!(text.contains("III_GATEWAY_WORD"));
@@ -360,7 +359,7 @@ async fn connections(real: &Real, state: &Shared) {
             })
             .await;
             if real.agent == "goose" {
-                let config = real.folders.path().join("profiles/fake/config");
+                let config = real.folders.path().join("profiles/goose/fake/config");
                 std::fs::write(config.join("config.yaml"), "previous_setting: true\n").unwrap();
                 std::fs::write(config.join("permission.yaml"), "previous_permission: {}\n")
                     .unwrap();
@@ -399,7 +398,7 @@ async fn connections(real: &Real, state: &Shared) {
         }
         if turn == "idle" {
             if real.agent == "goose" {
-                let config = real.folders.path().join("profiles/fake/config");
+                let config = real.folders.path().join("profiles/goose/fake/config");
                 assert!(
                     !std::fs::read_to_string(config.join("config.yaml"))
                         .unwrap()

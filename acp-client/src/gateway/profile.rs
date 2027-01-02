@@ -20,11 +20,12 @@ type Prepare = fn(&Path, &Env, &str, &[Model]) -> Result<Vec<Model>, String>;
 pub(crate) struct Kind {
     pub(crate) name: &'static str,
     pub(super) matches: fn(&AgentEntry) -> bool,
-    pub(super) root: fn(&ManagerOptions) -> Option<PathBuf>,
     pub(super) prepare: Prepare,
     pub(super) launch: fn(&mut Env, String, &Model, &str),
     /// None when the agent lists all models together.
     pub(super) provider: Option<fn(Speaks) -> &'static str>,
+    /// An independent profile can open without a provider in the ordinary one.
+    /// Split these choices if an agent needs only one of them.
     pub(crate) temporary_probe: bool,
     pub(super) check_efforts: bool,
     pub(crate) mode_env: Option<&'static str>,
@@ -39,10 +40,11 @@ impl Kind {
     }
 
     pub(crate) fn home(&self, options: &ManagerOptions, entry: &AgentEntry) -> PathBuf {
-        (self.root)(options)
-            .unwrap_or_else(|| {
-                iii_worker_paths::resolve_path(format!("data/acp-client/{}", self.name))
-            })
+        options
+            .gateway_profiles
+            .clone()
+            .unwrap_or_else(|| iii_worker_paths::resolve_path("data/acp-client"))
+            .join(self.name)
             .join(&entry.key)
     }
 

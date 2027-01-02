@@ -27,7 +27,6 @@ pub(crate) async fn check_reuse(entry: &AgentEntry) -> Result<(), String> {
 pub(super) static PROFILE: super::profile::Kind = super::profile::Kind {
     name: "fx",
     matches: crate::habits::Habits::fx_acp,
-    root: |options| options.fx_profiles.clone(),
     prepare,
     launch,
     provider: Some(provider),

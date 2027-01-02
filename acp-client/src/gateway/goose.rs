@@ -15,7 +15,6 @@ type Env = BTreeMap<String, String>;
 pub(super) static PROFILE: super::profile::Kind = super::profile::Kind {
     name: "goose",
     matches: |entry| crate::habits::Habits::of(entry).is_goose() && entry.args == ["acp"],
-    root: |options| options.goose_profiles.clone(),
     prepare,
     launch,
     provider: Some(provider),

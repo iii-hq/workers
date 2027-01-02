@@ -105,10 +105,8 @@ pub struct ManagerOptions {
     /// The cache folder the files of a person's message are written under
     /// for the agent (`iii/acp/uploads`); `None` is the worker's user's.
     pub uploads_cache: Option<PathBuf>,
-    /// Parent of the fx gateway profiles. Tests give each worker its own.
-    pub fx_profiles: Option<PathBuf>,
-    /// Parent of Goose's gateway profiles.
-    pub goose_profiles: Option<PathBuf>,
+    /// Parent of the agent folders for gateway profiles. Tests give each worker its own.
+    pub gateway_profiles: Option<PathBuf>,
     pub sign_in: SignInTimings,
     /// Where Codex keeps the person's own command rules (`rules.rs`). The
     /// default names no folder, so a test never reads the person's.

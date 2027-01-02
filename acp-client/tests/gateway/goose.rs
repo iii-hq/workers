@@ -42,7 +42,7 @@ async fn start_goose(answer: &str, own_session: bool) -> (tempfile::TempDir, Sta
             json!({"error":{"code":-32603,"message":"No provider"}});
     }
     let opts = ManagerOptions {
-        goose_profiles: Some(dir.path().join("profiles")),
+        gateway_profiles: Some(dir.path().join("profiles")),
         ..options(fast_run(), None)
     };
     let setting = if own_session {
@@ -80,7 +80,7 @@ async fn goose_has_only_the_efforts_both_sides_list_and_keeps_its_own_profile() 
             .unwrap()
             .contains("Manual only")
     );
-    let home = dir.path().join("profiles/fake");
+    let home = dir.path().join("profiles/goose/fake");
     assert!(!home.exists());
     for (turn, model) in [("gateway", ASTRA), ("own", ID), ("again", ASTRA)] {
         s.turn("s1", turn, json!({"model":model})).await.unwrap();
@@ -147,7 +147,7 @@ async fn gateway_uses_approve_without_a_session_in_the_ordinary_profile() {
 #[tokio::test]
 async fn each_start_refreshes_goose_settings_and_keeps_sessions() {
     let (dir, s) = start_goose(PROVIDER, true).await;
-    let home = dir.path().join("profiles/fake");
+    let home = dir.path().join("profiles/goose/fake");
     let extra = [
         "config/permission.yaml",
         "config/permissions/tool_permissions.json",
