@@ -38,6 +38,8 @@ fn plain(f: TurnFailure): Plain = f.class.or("") ?> {
   "llm.auth_expired" => { summary: "The provider did not accept the sign-in.", action: "Sign in to the provider again, or check its key, then try again." }
   "llm.context_overflow" => { summary: "The conversation is too long for this model.", action: "Compact the conversation or choose a model with a larger context, then try again." }
   "llm.usage_limit" => { summary: "The account reached its usage limit.", action: "Wait until the limit resets, or continue with another account." }
+  // A hook says itself what is wrong.
+  _ if f.code == "hook_denied" => { summary: f.message, action: "Change what was refused, or the hook that refuses it." }
   _ => { summary: "The turn could not be completed.", action: "Try again." }
 }
 fn failure_entry(t: Talk, f: TurnFailure): Json {

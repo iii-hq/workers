@@ -10,6 +10,7 @@ scripts:
 dependencies:
   state: "latest"
   queue: "latest"
+  cron: "latest"
   configuration: "latest"
   llm-router: "latest"
   session-manager: "latest"

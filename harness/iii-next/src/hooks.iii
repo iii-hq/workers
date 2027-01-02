@@ -1,0 +1,196 @@
+// Hooks: functions of other workers that have a say before and after a turn, a reply and a call. Each point is an event that the
+// harness never tells. It asks the observers one after the other, each with what the one before it left.
+
+enum OnError { FailClosed "fail_closed", FailOpen "fail_open" }
+type HookArgs = {
+  functions: String[]?, sessions: String[]?, priority: Int?, timeout_ms: Int?, on_error: OnError?, inject_prompt: String?,
+  input: String[]?, payload: Json?, result_into: String?, retry_prompt: String?, ..
+}
+type Hook = { id: String, point: String, target: String, when: Json, args: HookArgs }
+resource Hooks = memory<Hook>() aside
+
+type HookedCall = { id: String, function_id: String, namespace: String, implicit_namespace: String, arguments: Json, description: String? }
+
+/// Before a turn asks the model for the first time. An observer may veto the turn.
+export event pre_turn as "hook::on-pre-turn"(point: String, session_id: String, turn_id: String, step: Int, depth: Int, metadata: Json?, own_namespace: String?, agent_id: String?)
+for (sessions: String[]?, priority: Int?, timeout_ms: Int?, on_error: OnError?, input: String[]?)
+joins (id, asked, to, when) => { hook("pre_turn", id, to, when, asked) }
+leaves (id, _asked) => { Hooks.delete(id) }
+
+/// Before each request to the model. An observer may add to the prompt and the messages, or veto.
+export event pre_generate as "hook::on-pre-generate"(point: String, session_id: String, turn_id: String, step: Int, depth: Int, metadata: Json?, own_namespace: String?, agent_id: String?, generate: Json)
+for (sessions: String[]?, priority: Int?, timeout_ms: Int?, on_error: OnError?, inject_prompt: String?, input: String[]?)
+joins (id, asked, to, when) => { hook("pre_generate", id, to, when, asked) }
+leaves (id, _asked) => { Hooks.delete(id) }
+
+/// After each whole reply of the model. An observer only watches.
+export event post_generate as "hook::on-post-generate"(point: String, session_id: String, turn_id: String, step: Int, depth: Int, metadata: Json?, own_namespace: String?, agent_id: String?, generated: Json)
+for (sessions: String[]?, priority: Int?, timeout_ms: Int?, on_error: OnError?, input: String[]?)
+joins (id, asked, to, when) => { hook("post_generate", id, to, when, asked) }
+leaves (id, _asked) => { Hooks.delete(id) }
+
+/// Before a call that the policy allows. An observer may refuse it, hold it, or change its arguments.
+export event pre_call as "hook::on-pre-call"(point: String, session_id: String, turn_id: String, step: Int, depth: Int, metadata: Json?, own_namespace: String?, agent_id: String?, call: HookedCall, limited: Bool?)
+for (functions: String[]?, sessions: String[]?, priority: Int?, timeout_ms: Int?, on_error: OnError?, input: String[]?)
+joins (id, asked, to, when) => { hook("pre_call", id, to, when, asked) }
+leaves (id, _asked) => { Hooks.delete(id) }
+
+/// After a call, before its result is written down. An observer may change the result.
+export event post_call as "hook::on-post-call"(point: String, session_id: String, turn_id: String, step: Int, depth: Int, metadata: Json?, own_namespace: String?, agent_id: String?, call: HookedCall, result: Json)
+for (functions: String[]?, sessions: String[]?, priority: Int?, timeout_ms: Int?, on_error: OnError?, input: String[]?)
+joins (id, asked, to, when) => { hook("post_call", id, to, when, asked) }
+leaves (id, _asked) => { Hooks.delete(id) }
+
+/// Before a turn completes. An observer that denies sends the model back to work, with what it says.
+export event post_turn as "hook::on-post-turn"(point: String, session_id: String, turn_id: String, step: Int, depth: Int, metadata: Json?, own_namespace: String?, agent_id: String?, result: Json?)
+for (sessions: String[]?, priority: Int?, timeout_ms: Int?, on_error: OnError?, input: String[]?, payload: Json?, result_into: String?, retry_prompt: String?)
+joins (id, asked, to, when) => { hook("post_turn", id, to, when, asked) }
+leaves (id, _asked) => { Hooks.delete(id) }
+
+fn hook(point: String, id: String, target: String, when: Json, args: Json) {
+  Hooks.set(id, Hook { id, point, target, when, args: args.read<HookArgs>().or(HookArgs {}) })
+}
+
+/// What the observers of a point left: the input, and who refused or holds it.
+/// `notes` is what they tell whoever reads the conversation.
+type Heard = { input: Json, denied: String?, prompt: String?, held_by: String?, notes: Json? }
+const HOOK_TIMEOUT = 5000
+
+fn hooks_at(point: String): Hook[] = Hooks.list().filter(h => h.point == point).sorted_by(h => h.target).sorted_by(h => h.args.priority.or(0))
+/// Asks who observes a point. `after` is the holder that let a call go: the others behind it still have their say.
+fn hear(point: String, t: Talk, more: Json, after: String? = None): Heard execution { in_order } {
+  const about: Json = { point, session_id: t.session_id, turn_id: t.turn_id, step: t.step, depth: t.depth, own_namespace: "default" }
+  let heard = Heard { input: more.over(about.also("metadata", t.options.metadata)) }
+  const all = hooks_at(point)
+  const from = after.then(a => all.indexed().find(h => h.value.target == a)).map(h => h.index + 1).or(0)
+  for h in all.skip(from) {
+    if h.args.inject_prompt != None || !is_heard_by(h, heard.input) { continue }
+    const closed = h.args.on_error.or(if point.starts_with("pre_") || point == "post_turn" { FailClosed } else { FailOpen }) == FailClosed
+    const said: Json = call("harness::hook::on-${point.replace("_", "-")}", wanted(h, heard.input)) with { through: h.id, timeout: h.args.timeout_ms.or(HOOK_TIMEOUT) } ?> {
+      Ok(v) => v
+      Err(e) => {
+        log.warn("a hook did not answer", { point, target: h.target, session_id: t.session_id, code: e.code, message: e.message })
+        if closed { return { ..heard, denied: Some("`${h.target}` has a say here and did not answer: ${e.message}") } }
+        continue
+      }
+    }
+    said.get("annotations") ?> { Some(n) => { heard.notes = Some(n.over(heard.notes.or({}))) }, None => {} }
+    const no = said.text_at("decision") == Some("deny") || h.args.payload != None && (said.bool_at("valid") == Some(false) || said.bool_at("short_circuited") == Some(true))
+    if no && point != "post_generate" && point != "post_call" {
+      const why = said.text_at("reason").or("refused by `${h.target}`")
+      const again = h.args.retry_prompt.map(p => p.replace("{value}", said.text_at("value_preview").or("")).replace("{reason}", why))
+      return { ..heard, denied: Some(why), prompt: said.text_at("prompt") ?> { Some(p) => Some(p), None => again } }
+    }
+    heard.input = changed_by(point, heard.input, said.get("mutations").or({}))
+    if point == "pre_call" && said.text_at("decision") == Some("hold") { return { ..heard, held_by: Some(h.target) } }
+  }
+  return heard
+}
+fn is_heard_by(h: Hook, input: Json): Bool {
+  const of_call = input.get("call")
+  const in_session = h.args.sessions.map(s => named(s, input.text_at("session_id").or(""))).or(true)
+  const ids = h.args.functions.or([])
+  const for_call = of_call.map(c => h.args.functions == None || ids.any(p => fits_call(p, c.text_at("namespace").or(""), c.text_at("function_id").or("")))).or(true)
+  return in_session && for_call && h.when.takes({ input })
+}
+/// `shop::*` is for every namespace, and `laptop/shop::*` for one.
+fn fits_call(pattern: String, namespace: String, id: String): Bool {
+  const at = pattern.index_of("/") ?> { Some(i) => i, None => { return fits(pattern, id) } }
+  const where = pattern.slice(0, at)
+  const rest = pattern.slice(at + 1, pattern.len())
+  return if where == "" || where.contains("*") { fits(rest, id) } else { where == namespace && fits(rest, id) }
+}
+/// Only the points that may change something, and only what belongs to them.
+fn changed_by(point: String, input: Json, m: Json): Json = point ?> {
+  "pre_call" => m.get("arguments") ?> { Some(a) => input.and("call", input.get("call").or({}).and("arguments", a)), None => input }
+  "post_call" => m.get("result") ?> { Some(r) => input.and("result", r.over(input.get("result").or({}))), None => input }
+  "pre_generate" => {
+    const g = input.get("generate").or({})
+    const messages = g.items_at("messages").concat(m.items_at("append_messages"))
+    input.and("generate", g.and("messages", messages).also("system_prompt", m.get("system_prompt")))
+  }
+  _ => input
+}
+const ENVELOPE = ["point", "session_id", "turn_id", "step", "depth", "metadata", "own_namespace", "agent_id"]
+/// What a hook is sent: all, the fields that it asked for, or a payload of its own with the result in it.
+fn wanted(h: Hook, input: Json): Json {
+  h.args.payload ?> { Some(p) => { return put_at(p, h.args.result_into.or("/value"), input.get("result").or({})) }, None => {} }
+  const paths = h.args.input ?> { Some(p) => ENVELOPE.concat(p), None => { return input } }
+  let out: Json = {}
+  for p in paths { out = with_part(out, input, p.split(".")) }
+  return out
+}
+/// `a.b` takes one field along, and `a[].b` that field of each in a list.
+fn with_part(out: Json, from: Json, path: String[]): Json {
+  const name = path.get(0) ?> { Some(n) => n, None => { return from } }
+  const key = name.replace("[]", "")
+  const v = from.get(key) ?> { Some(v) => v, None => { return out } }
+  const rest = path.skip(1)
+  const had = out.get(key)
+  if !name.ends_with("[]") { return out.and(key, with_part(had.or({}), v, rest)) }
+  const before = had.map(h => h.items()).or([])
+  return out.and(key, v.items().indexed().map(x => with_part(before.get(x.index).or({}), x.value, rest)))
+}
+/// What hooks add to the prompt of this conversation without being asked each time.
+fn added_prompt(t: Talk): String {
+  const input: Json = { point: "pre_generate", session_id: t.session_id, turn_id: t.turn_id, step: t.step, depth: t.depth }
+  return hooks_at("pre_generate").filter(h => is_heard_by(h, input.also("metadata", t.options.metadata))).map(h => h.args.inject_prompt).compact().map(p => "\n\n${p}").join("")
+}
+
+// The points of the model step and of the end.
+
+fn vetoed(t: Talk): TurnFailure? = if t.step == 0 { hear("pre_turn", t, {}).denied.map(why => TurnFailure { code: "hook_denied", message: why }) } else { None }
+/// How often the functions of the mesh changed, as far as this process saw.
+resource Changes = memory<Int>() aside
+engine::on-functions-changed ~> () => { Changes.set("", Changes.get("").or(0) + 1) }
+
+/// One reply of the model, with what the hooks add to the question and with those who watch the answer.
+fn hooked_reply(t: Talk): Reply {
+  let r = request_of(t, rows_before(t))
+  if hooks_at("pre_generate").any(h => h.args.inject_prompt == None) {
+    const heard = hear("pre_generate", t, { generate: { system_prompt: r.system_prompt, messages: r.messages, model: r.model, provider: r.provider, functions_generation: Changes.get("").or(0), tools: r.tools, expose: t.options.functions.map(p => p.expose).or("agent_call") } })
+    heard.denied ?> { Some(why) => { return { calls: [], text: "", failure: Some({ code: "hook_denied", message: why }) } }, None => {} }
+    r = { ..r, system_prompt: heard.input.text_at("generate.system_prompt").or(r.system_prompt), messages: heard.input.items_at("generate.messages"), notes: heard.notes }
+  }
+  const reply = generate(t, r)
+  reply.message ?> { Some(m) => { hear("post_generate", t, { generated: { message: m } }) }, None => {} }
+  return reply
+}
+const MOST_SENT_BACK = 3
+/// A hook that denies the end of a turn sends the model back to work. None when the turn may end.
+fn sent_back(t: Talk, s: Status): Talk? throws Lost {
+  if s != Completed || t.asked != None || hooks_at("post_turn").is_empty() { return None }
+  const heard = hear("post_turn", t, { result: t.result })
+  const why = heard.denied ?> { Some(why) => why, None => { return None } }
+  if t.sent_back >= MOST_SENT_BACK { return Some(now_as(t, n => Some({ ..n, failure: Some({ code: "hook_denied", message: why }) }))?) }
+  const text = heard.prompt.or("The result was not accepted: ${why}\nCorrect it and answer again.")
+  add_custom(t.session_id, "e_${t.turn_id}_${t.step}_sent_back", "model_notice", { kind: "sent_back", text, at: now() })
+  return Some(now_as(t, n => Some({ ..n, answered: false, sent_back: n.sent_back + 1 }))?)
+}
+
+export type HookObserver = { target: String, priority: Int, on_error: OnError, functions: String[]?, sessions: String[]?, static_prompt: Bool }
+export type HookRow = { point: String, function_id: String, answers: String[], on_error: OnError, observers: HookObserver[] }
+/// The hook points in the order in which a turn comes to them, and who has a say there now.
+export fn hooks_list as "hooks::list"(): { hooks: HookRow[] } metadata { internal: true } = {
+  hooks: [row("pre_turn", ["deny"], FailClosed), row("pre_generate", ["deny", "mutate"], FailClosed), row("post_generate", [], FailOpen), row("pre_call", ["deny", "hold", "mutate"], FailClosed), row("post_call", ["mutate"], FailOpen), row("post_turn", ["deny"], FailClosed)],
+}
+fn row(point: String, answers: String[], on_error: OnError): HookRow = {
+  point, function_id: "harness::hook::on-${point.replace("_", "-")}", answers, on_error,
+  observers: hooks_at(point).map(h => HookObserver { target: h.target, priority: h.args.priority.or(0), on_error: h.args.on_error.or(on_error), functions: h.args.functions, sessions: h.args.sessions, static_prompt: h.args.inject_prompt != None }),
+}
+
+test "a hook is sent the fields that it asked for" {
+  const input: Json = { point: "pre_generate", session_id: "s", generate: { tools: [{ name: "a", x: 1 }, { name: "b" }], model: "m" } }
+  const h = Hook { id: "1", point: "pre_generate", target: "a::b", when: {}, args: HookArgs { input: Some(["generate.tools[].name"]) } }
+  expect wanted(h, input) == { point: "pre_generate", session_id: "s", generate: { tools: [{ name: "a" }, { name: "b" }] } }
+  expect wanted({ ..h, args: HookArgs { payload: Some({ steps: 1 }), result_into: Some("/in/value") } }, { result: 7 }) == { steps: 1, "in": { value: 7 } }
+}
+test "a hook names functions of every namespace, or of one" {
+  expect fits_call("shop::*", "laptop", "shop::order") && fits_call("laptop/shop::*", "laptop", "shop::order") && fits_call("*/shop::*", "laptop", "shop::order")
+  expect !fits_call("laptop/shop::*", "default", "shop::order")
+}
+test "what a hook changes stays within its point" {
+  const input: Json = { call: { id: "1", arguments: { a: 1 } } }
+  expect changed_by("pre_call", input, { arguments: { a: 2 }, result: 3 }) == { call: { id: "1", arguments: { a: 2 } } }
+  expect changed_by("post_turn", input, { arguments: { a: 2 } }) == input
+}

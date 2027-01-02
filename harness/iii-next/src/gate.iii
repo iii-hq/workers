@@ -17,17 +17,29 @@ fn run_call(c: Call, t: Talk, to: Mailbox<Word>) {
     Refused { code, why } => failed(why, code)
     Goes => failed_enough(c, t) ?> {
       Some(came) => came
-      None => dispatched(c, t)
+      None => dispatched(c, t) ?> {
+        Ran(came) => came
+        Kept { call, hold, card } => {
+          to.put(Waits { call, hold, card })
+          return
+        }
+      }
     }
   }
   to.put(Answered { id: c.id, came: capped(came) })
 }
-fn dispatched(c: Call, t: Talk): Came {
-  if c.function_id == TODO { return keep_todo(c, t) }
-  if c.function_id == EXTEND { return extend_talk(c, t) }
+/// What came of a call, or who keeps it waiting.
+enum Went { Ran(Came), Kept { call: Call, hold: Hold, card: Ask? } }
+fn dispatched(c: Call, t: Talk): Went {
+  if c.function_id == TODO { return Ran(keep_todo(c, t)) }
+  if c.function_id == ASK { return Ran(keep_ask(c, t)) }
+  if c.function_id == EXTEND { return Ran(extend_talk(c, t)) }
   const m = mended(c)
-  const came = if [SPAWN, OBSERVE].contains(c.function_id) { of_harness(m.call, t) } else { reached(m.call, t.session_id, t.options.functions) ?> { Ok(v) => with_reason(as_seen(came_of(v), c, t), m.call, t), Err(e) => went_wrong(m.call, t, e.code, e.message) } }
-  return if m.notes.is_empty() { came } else { with_note(came, "[harness] The arguments were reconciled with the request schema: ${m.notes.join(", ")}.") }
+  const whole = if c.function_id == WITHDRAW { { ..c, arguments: c.arguments.and("session_id", t.session_id) } } else { m.call }
+  const call = allowed(whole, t) ?> { Runs(call) => call, Stops(came) => { return Ran(came) }, Holds { call, hold, card } => { return Kept { call, hold, card } } }
+  const ran = if [SPAWN, OBSERVE].contains(c.function_id) { of_harness(call, t) } else { reached(call, t.session_id, t.options.functions) ?> { Ok(v) => with_reason(as_seen(came_of(v), c, t), call, t), Err(e) => went_wrong(call, t, e.code, e.message) } }
+  const came = after_call(call, t, ran)
+  return Ran(if m.notes.is_empty() { came } else { with_note(came, "[harness] The arguments were reconciled with the request schema: ${m.notes.join(", ")}.") })
 }
 fn as_seen(came: Came, c: Call, t: Talk): Came = if c.function_id == INFO && !came.is_error { contracts(came, rows_of(t.session_id)) } else { came }
 /// Every call says for which conversation it is made. So the harness's own functions know who asks, and an observer whose calls it hears.
@@ -87,5 +99,6 @@ fn closed(how: How): Came = how ?> {
   Stopped => failed("cancelled: stopped by the user; the call may have run", "cancelled")
 }
 fn write_result(t: Talk, c: Call, came: Came) {
-  add_message(t.session_id, result_id(t.turn_id, c.id), { role: "function_result", function_call_id: c.id, function_id: c.function_id, content: came.content, details: came.details, is_error: came.is_error, timestamp: now() }, { turn_id: t.turn_id, step: t.step })
+  const origin: Json = { turn_id: t.turn_id, step: t.step }
+  add_message(t.session_id, result_id(t.turn_id, c.id), { role: "function_result", function_call_id: c.id, function_id: c.function_id, content: came.content, details: came.details, is_error: came.is_error, timestamp: now() }, origin.over(came.notes.or({})))
 }

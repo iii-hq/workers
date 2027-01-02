@@ -1,0 +1,352 @@
+// Cards: what waits on a person. An open card is in the record of its conversation, so an answer and what follows from it are one
+// write. The scope `harness_ask` shows every card, also those that are over.
+
+enum AskClass { Security "security", Publish "publish", ExternalCost "external_cost", DataUse "data", Scope "scope", RunHealth "run_health", Routine "routine" }
+type AskAbout = {
+  /// The card this question concerns.
+  ticket: String?,
+  /// Cards whose work waits on this answer.
+  blocks: String[]?,
+  /// Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions.
+  class: AskClass = Scope,
+  /// One paragraph explaining why the answer is needed.
+  why: String?,
+  ..
+}
+type AskOption = {
+  /// The choice as the user sees and sends it, 1-80 characters, unique within its question.
+  label: String,
+  /// Optional one-line explanation shown under the label.
+  description: String?,
+  /// Marks the agent's preferred choice. At most one option per question.
+  recommended: Bool?,
+}
+type AskQuestion = {
+  /// Short label such as `Approach`, shown above the question; prefixes the answer line (`Approach: <label>`).
+  header: String,
+  /// The question, shown as a heading above the options. Lead with one complete question the user can answer without reading anything else.
+  question: String,
+  /// Let the user pick several options (checkboxes) instead of one.
+  multi_select: Bool = false,
+  /// 2-4 discrete choices; do not add an "Other" or "Something else" option, the UI adds a free-text one.
+  options: AskOption[],
+  free_text: Bool?,
+}
+enum AskState { Open "open", Answering "answering", Replied "answered", Dismissed "dismissed", Withdrawn "withdrawn", Expired "expired" }
+enum AnswerChannel { Chat "chat", ControlPlane "control-plane", Kanban "kanban", ByExpiry "expiry", Notification "notification", ByMessage "message" }
+type AnswerBy = { channel: AnswerChannel, user: String?, .. }
+type Answer = { header: String, choice: String?, choices: String[]?, other: String?, skipped: Bool? }
+type Withdrawal = { reason: String?, detail: String? }
+/// `on_expiry` is "block", or an answer: `{ "answer": "<label>" }`.
+export type Ask = {
+  session_id: String, question_id: String, turn_id: String, questions: AskQuestion[], about: AskAbout,
+  asked_at: Int, asked_by: String?, state: AskState, on_expiry: Json, expires_in_min: Int?, expires_at: Int?,
+  answers: Answer[]?, answer_text: String?, by: AnswerBy?, outcome: String?, settled_at: Int?,
+  permission: Json?, trust: Json?, terminal: Json?, held_message: Json?, deliver_to: String?, relay: Json?, withdraw: Withdrawal?, ..
+}
+
+const ASK = "harness::ask"
+const WITHDRAW = "harness::ask::withdraw"
+const ASKS = "harness_ask"
+/// Cards with a time at which they expire, in the order of that time.
+const DUE = "harness_ask_due"
+
+/// A question waits on a person: the card as it is shown.
+export event on_ask as "on-ask"(
+  session_id: String, question_id: String, turn_id: String, questions: AskQuestion[], about: AskAbout, asked_at: Int, asked_by: String?,
+  state: AskState, on_expiry: Json, expires_in_min: Int?, expires_at: Int?, permission: Json?, deliver_to: String?, root_session_id: String?,
+)
+/// A card is over: the person answered or dismissed it, nobody needs it any more, or its time came.
+export event on_ask_settled as "on-ask-settled"(
+  session_id: String, question_id: String, turn_id: String, questions: AskQuestion[], about: AskAbout, asked_at: Int, asked_by: String?,
+  state: AskState, on_expiry: Json, expires_in_min: Int?, expires_at: Int?, permission: Json?, deliver_to: String?, root_session_id: String?,
+  answers: Answer[]?, answer_text: String?, by: AnswerBy?, outcome: String?, settled_at: Int?, withdraw: Withdrawal?,
+)
+/// The root of a conversation that no other started is itself.
+fn root_of(t: Talk): String? = if t.depth == 0 { Some(t.session_id) } else { None }
+
+fn is_open(a: Ask): Bool = a.state == Open || a.state == Expired
+fn open_asks(t: Talk): Int = t.cards.filter(a => is_open(a)).len()
+/// A question of the agent, and not whether a call may run.
+fn is_question(a: Ask): Bool = a.permission == None && a.trust == None && a.terminal == None && a.held_message == None && a.deliver_to == None
+
+// Asking.
+
+type AskRequest = { questions: AskQuestion[], about: AskAbout?, expires_in_min: Int?, on_expiry: Json? }
+
+/// Put a decision with discrete options to the user as a card. The turn ends on the question, and the answer arrives as the user's next message. Only for the model of a conversation.
+export fn ask_person as "ask"(
+  /// 1-4 questions shown together on one card; the answer arrives as the user's next message, one line per question.
+  questions: AskQuestion[],
+  /// What this decision concerns and what it blocks.
+  about: AskAbout?,
+  /// Minutes until the expiry action runs. Omitted asks wait forever.
+  expires_in_min: Int?,
+  /// What to do at expiry: `block`, which leaves the question open and tells the agent that it must not decide for the user, or `{ "answer": "<option label>" }` for a `run_health` or `routine` question.
+  on_expiry: Json?,
+): Json throws SendError { throw InvalidRequest { why: "harness::ask only works inside an agent turn: call it from a model turn, not directly" } }
+
+/// The harness answers `harness::ask` itself: the card is the answer, and the turn ends on it.
+fn keep_ask(c: Call, t: Talk): Came {
+  if t.depth > 0 { return unasked("harness::ask needs a human to answer and none is attached to this turn (sub-agent or structured-output turn); report blocked with your question instead") }
+  const r = c.arguments.read<AskRequest>() ?> { Some(r) => r, None => { return unasked("invalid harness::ask arguments: ${c.arguments.misread<AskRequest>().or("not what it takes")}") } }
+  fault_of(r) ?> { Some(why) => { return unasked(why) }, None => {} }
+  const at = now()
+  const card = Ask {
+    session_id: t.session_id, question_id: c.id, turn_id: t.turn_id, questions: r.questions, about: r.about.or(AskAbout {}),
+    asked_at: at, asked_by: t.options.metadata.then(m => m.text_at("agent_profile.id")), state: Open, on_expiry: r.on_expiry.or("block"),
+    expires_in_min: r.expires_in_min, expires_at: r.expires_in_min.map(m => at + m * 60000),
+  }
+  const kept = change(t.session_id, n => if n.asked == None { Some({ ..n, asked: Some(c.id), cards: n.cards.concat([card]) }) } else { None })
+  if kept.then(k => k.asked) != Some(c.id) { return unasked("only one harness::ask per step; put all your questions (up to 4) in one call") }
+  // After a crash the card is there already, as it was asked first.
+  show(kept.then(k => k.cards.find(a => a.question_id == c.id)).or(card), t)
+  const details: Json = { status: "awaiting_answer", question_id: c.id, session_id: t.session_id, turn_id: t.turn_id, questions: r.questions }
+  return {
+    content: said("The questions are shown to the user. The answer arrives as the user's next message, one line per question, or a note that they left it to you. Do not repeat the questions in text. You may go on with work that does not depend on the answer; if you no longer need it, call ${WITHDRAW} with question_id \"${c.id}\"."),
+    is_error: false, details: details.also("about", r.about).also("expires_in_min", r.expires_in_min).also("on_expiry", r.on_expiry),
+  }
+}
+fn unasked(why: String): Came = failed(why, "invalid_arguments")
+fn fault_of(r: AskRequest): String? {
+  if r.questions.is_empty() || r.questions.len() > 4 { return Some("questions must have 1 to 4 items (got ${r.questions.len()})") }
+  for q in r.questions.indexed() {
+    const at = "questions[${q.index}]"
+    for x in [{ name: "header", text: q.value.header }, { name: "question", text: q.value.question }] { if x.text.trim() == "" { return Some("${at}.${x.name} must not be empty") } }
+    if q.value.header.contains("\n") { return Some("${at}.header must not contain line breaks") }
+    const n = q.value.options.len()
+    if n < 2 || n > 4 { return Some("${at}.options must have 2 to 4 items (got ${n})") }
+    let seen: String[] = []
+    for o in q.value.options.indexed() {
+      const label = o.value.label.trim()
+      const here = "${at}.options[${o.index}].label"
+      if label == "" { return Some("${here} must not be empty") }
+      if o.value.label.len() > 80 { return Some("${here} must be at most 80 characters (got ${o.value.label.len()})") }
+      if label.contains("\n") { return Some("${here} must not contain line breaks") }
+      if seen.contains(label) { return Some("${here} must be unique within its question") }
+      seen.push(label)
+    }
+    if q.value.options.filter(o => o.recommended == Some(true)).len() > 1 { return Some("${at}.options may recommend at most one") }
+  }
+  if r.expires_in_min.map(m => m < 1).or(false) { return Some("expires_in_min must be a positive number of minutes") }
+  const e = r.on_expiry ?> { Some(e) if e.string() != Some("block") => e, _ => { return None } }
+  const label = e.text_at("answer") ?> { Some(l) => l, None => { return Some("on_expiry must be \"block\" or { \"answer\": \"<option label>\" }") } }
+  const class = r.about.map(a => a.class).or(Scope)
+  if class != RunHealth && class != Routine { return Some("on_expiry.answer is only allowed for run_health or routine questions") }
+  if r.questions.len() != 1 || r.questions[0].multi_select { return Some("on_expiry.answer needs exactly one single-select question") }
+  if !r.questions[0].options.any(o => o.label == label) { return Some("on_expiry.answer must be one of the question's labels") }
+  return if r.expires_in_min == None { Some("on_expiry.answer needs expires_in_min") } else { None }
+}
+
+// The cards as others see them.
+
+fn place(a: Ask): String = "${a.session_id}/${a.question_id}"
+/// Shows an open card. Nothing happens when it is shown already, or when it is over by now.
+fn show(a: Ask, t: Talk) {
+  a.expires_at ?> { Some(at) => { ask("state::set", { scope: DUE, key: "${at}/${place(a)}", value: { at, session_id: a.session_id, question_id: a.question_id } }) }, None => {} }
+  if ask("state::compare-and-set", { scope: ASKS, key: place(a), value: a }).bool_at("swapped") != Some(true) { return }
+  on_ask(a.session_id, a.question_id, a.turn_id, a.questions, a.about, a.asked_at, a.asked_by, a.state, a.on_expiry, a.expires_in_min, a.expires_at, a.permission, a.deliver_to, root_of(t))
+}
+/// Takes the cards that are over out of the record, shows them as they ended, and tells so. Who settles a card does it, and after a
+/// crash the next step or answer.
+fn file_cards(session_id: String) execution { in_order } {
+  const t = load(session_id) ?> { Some(t) => t, None => { return } }
+  for a in t.cards.filter(a => !is_open(a)) {
+    ask("state::set", { scope: ASKS, key: place(a), value: a })
+    let mine = false
+    change(session_id, n => {
+      mine = n.cards.any(c => c.question_id == a.question_id)
+      return if mine { Some({ ..n, cards: n.cards.filter(c => c.question_id != a.question_id) }) } else { None }
+    })
+    if mine { on_ask_settled(a.session_id, a.question_id, a.turn_id, a.questions, a.about, a.asked_at, a.asked_by, a.state, a.on_expiry, a.expires_in_min, a.expires_at, a.permission, a.deliver_to, root_of(t), a.answers, a.answer_text, a.by, a.outcome, a.settled_at, a.withdraw) }
+  }
+}
+fn filed(session_id: String, question_id: String): Ask? = ask("state::get", { scope: ASKS, key: "${session_id}/${question_id}" }).read<Ask>()
+
+/// The cards of a conversation, or of all, also those that are over.
+export fn ask_list as "ask::list"(
+  session_id: String?, state: AskState?, limit: Int?,
+  /// The last key returned by the previous page (exclusive).
+  cursor: String?,
+): { entries: Ask[], cursor: String? } {
+  const most = max(1, min(limit.or(100), 200))
+  let found: Ask[] = []
+  let after = cursor
+  while true {
+    const q: Json = { scope: ASKS, limit: most }
+    const page = ask("state::entries", q.also("prefix", session_id.map(s => "${s}/")).also("cursor", after))
+    for e in page.items_at("entries") {
+      after = e.text_at("key")
+      const a = e.get("value").then(v => v.read<Ask>()) ?> { Some(a) => a, None => { continue } }
+      if state != None && state != Some(a.state) { continue }
+      found.push(a)
+      if found.len() == most { return { entries: found, cursor: after } }
+    }
+    if page.text_at("next_cursor") == None { return { entries: found } }
+  }
+}
+
+// What a person does with a card.
+
+/// A call that comes from a turn carries its conversation along, however many functions it went through.
+fn not_an_agent() throws SendError { if baggage("iii.session.id") != None { throw InvalidRequest { why: "only a person answers a card, and this call comes from an agent's turn" } } }
+
+/// Answer a card, or leave it to the agent with `dismissed`. Only for people.
+export fn ask_answer as "ask::answer"(session_id: String, question_id: String, answers: Answer[]?, dismissed: Bool = false, by: AnswerBy): Ask throws SendError {
+  not_an_agent()?
+  if by.channel == ByMessage { throw InvalidRequest { why: "`message` is the harness's own channel" } }
+  return settle_card(session_id, question_id, a => {
+    if dismissed {
+      if !is_question(a) || ![Scope, Routine, RunHealth].contains(a.about.class) { return Stays(if is_question(a) { "a ${a.about.class} question cannot be left to the agent" } else { "this card takes only its choices" }) }
+      const words = left_to_you(a)
+      return Settled { card: { ..a, state: Dismissed, outcome: Some("dismissed"), answer_text: Some(words), by: Some(by) }, words: Some(words) }
+    }
+    const given = answers.or([])
+    misanswered(a, given) ?> { Some(why) => { return Stays(why) }, None => {} }
+    const words = answer_text(a, given)
+    return Settled { card: { ..a, state: Replied, outcome: Some("answered"), answers: Some(given), answer_text: Some(words), by: Some(by) }, words: Some(words) }
+  })
+}
+/// Clear a question that is out of date. The agent is not told. Only for people.
+export fn ask_dismiss as "ask::dismiss"(session_id: String, question_id: String, by: AnswerBy): Ask throws SendError {
+  not_an_agent()?
+  const a = settle_card(session_id, question_id, a => if is_question(a) { Settled { card: { ..a, state: Dismissed, outcome: Some("dismissed"), by: Some(by) } } } else { Stays("a call waits for this card; answer it") })?
+  no_longer_waits(session_id)
+  return a
+}
+/// Take back a question of this conversation whose answer is no longer needed.
+export fn ask_withdraw as "ask::withdraw"(
+  question_id: String,
+  /// Stamped by the harness for an agent call; operators supply it explicitly.
+  session_id: String = "",
+  reason: String?, detail: String?,
+): Ask throws SendError {
+  const from = baggage("iii.session.id")
+  const id = if session_id == "" { from.or("") } else { session_id }
+  if from != None && from != Some(id) { throw InvalidRequest { why: "an agent takes back only the questions of its own conversation" } }
+  const a = settle_card(id, question_id, a => if is_question(a) { Settled { card: withdrawn(a, reason, detail) } } else { Stays("only the person answers this card") })?
+  no_longer_waits(id)
+  return a
+}
+const REASONS = ["answered_in_terminal", "turn_stopped", "hook_gone", "expired"]
+fn withdrawn(a: Ask, reason: String?, detail: String?): Ask = {
+  ..a, state: Withdrawn, outcome: Some("withdrawn"),
+  withdraw: if reason == None && detail == None { None } else { Some({ reason: reason.map(r => if REASONS.contains(r) { r } else { "other" }), detail: detail.map(d => d.take(2048)) }) },
+}
+/// The conversation ended on a question that nobody has to answer any more.
+fn no_longer_waits(session_id: String) {
+  let over = false
+  change(session_id, t => {
+    over = !is_running(t) && t.asked != None && open_asks(t) == 0
+    return if over { Some({ ..t, asked: None }) } else { None }
+  })
+  if over { show_status(session_id, "done", None) }
+}
+
+/// How a card ends, with the words that the agent gets, or why it does not.
+enum Settling { Settled { card: Ask, words: String? }, Stays(String) }
+/// Settles an open card, and in the same write does what follows: an answer is the next message of the person, and a held call goes on or not.
+fn settle_card(session_id: String, question_id: String, how: (Ask) => Settling): Ask {
+  let done: Ask? = None
+  let why = ""
+  change(session_id, t => {
+    done = None
+    const a = t.cards.find(a => a.question_id == question_id) ?> { Some(a) => a, None => { return None } }
+    if !is_open(a) { why = over_already(a); return None }
+    how(a) ?> {
+      Stays(w) => { why = w; return None }
+      Settled { card, words } => {
+        const ended = if is_open(card) { card } else { { ..card, settled_at: Some(now()) } }
+        done = Some(ended)
+        const n = { ..t, cards: t.cards.map(c => if c.question_id == question_id { ended } else { c }) }
+        if ended.permission != None { return Some(answered_call(n, ended)) }
+        return Some(words ?> { Some(w) => with_words(n, "ask${if is_open(ended) { "-expiry" } else { "" }}:${place(ended)}", w), None => n })
+      }
+    }
+  })
+  file_cards(session_id)
+  done ?> { Some(a) => { return a }, None => {} }
+  if why == "" { why = filed(session_id, question_id) ?> { Some(a) => over_already(a), None => "no question `${question_id}` in this conversation" } }
+  throw InvalidRequest { why }
+}
+fn over_already(a: Ask): String = if a.state == Replied { "already answered by ${a.by.map(b => "${b.channel}").or("someone")}" } else { "already ${a.state}" }
+
+/// Words that come from a card, as the next message. The same words come once.
+fn with_words(t: Talk, key: String, text: String): Talk {
+  const id = "e_idem_${key.url_encode()}"
+  const a = Arrival { id, entry_id: id, session_id: t.session_id, message: { role: "user", content: said(text), timestamp: now() }, queued_at: now() }
+  return came_in(t, { ..a, after_stop: t.stopped }, t.options, text.take(200))
+}
+
+fn answer_text(a: Ask, given: Answer[]): String = given.map(g => "${g.header}: ${words_of(g)}").join("\n")
+fn words_of(g: Answer): String {
+  if g.skipped == Some(true) { return "(skipped)" }
+  return [g.choice.map(c => [c]).or([]), g.choices.or([]), g.other.map(o => [o.trim()]).or([])].flat_map(x => x).join(", ")
+}
+fn misanswered(a: Ask, given: Answer[]): String? {
+  if given.len() != a.questions.len() { return Some("`answers` needs one row per question (${a.questions.len()}), in their order") }
+  for g in given.indexed() {
+    const q = a.questions[g.index]
+    const x = g.value
+    if x.header != q.header { return Some("answers[${g.index}].header must be `${q.header}`") }
+    if x.skipped == Some(true) { if is_question(a) { continue } else { return Some("this card takes only its choices") } }
+    const chosen = x.choice.map(c => [c]).or([]).concat(x.choices.or([]))
+    chosen.find(c => !q.options.any(o => o.label == c)) ?> { Some(c) => { return Some("`${c}` is no choice of `${q.header}`") }, None => {} }
+    const own = x.other.map(o => o.trim() != "").or(false)
+    if own && q.free_text == Some(false) { return Some("`${q.header}` takes only its choices") }
+    const n = chosen.len() + (if own { 1 } else { 0 })
+    if n == 0 { return Some("`${q.header}` has no answer") }
+    if n > 1 && !q.multi_select { return Some("`${q.header}` takes one answer") }
+  }
+  return None
+}
+fn left_to_you(a: Ask): String {
+  const lines = a.questions.map(q => "- ${q.header}: \"${first_question(q.question)}\"")
+  return "I dismissed your question card without answering it:\n${lines.join("\n")}\nGo on with your best judgement on these; ask again later only if you really must."
+}
+fn first_question(text: String): String {
+  const t = one_line(text)
+  return t.slice(0, t.index_of("?").map(i => i + 1).or(t.len())).take(120)
+}
+
+/// The next message of a person answers the questions that were open when it was sent.
+fn answered_by(t: Talk, text: String, at: Int): Talk = {
+  ..t,
+  cards: t.cards.map(a => if is_open(a) && is_question(a) && a.asked_at < at { { ..a, state: Replied, outcome: Some("answered"), by: Some({ channel: ByMessage }), answer_text: Some(text.take(4096)), settled_at: Some(at) } } else { a }),
+}
+/// These workers send messages on their own.
+const SENDERS = ["a2ui", "acp-client", "code-runner", "control-plane", "eval", "iii-cloud", "kanban", "security-scan", "sentinel", "workflow"]
+fn is_person(key: String?): Bool = key != None && baggage("iii.session.id") == None && !SENDERS.contains(caller().then(c => c.worker_name).or(""))
+
+// Expiry. A tick looks at what is due, so it does not matter which process asked.
+
+cron::on-tick { expression: "0 * * * * *" } ~> () => { expire_cards() }
+
+fn expire_cards() execution { in_order } {
+  const page = ask("state::entries", { scope: DUE, limit: 100 })
+  for e in page.items_at("entries") {
+    const v = e.get("value").or({})
+    if v.int_at("at").or(0) > now() { return }
+    expire_card(v.text_at("session_id").or(""), v.text_at("question_id").or(""))
+    ask("state::delete", { scope: DUE, key: e.text_at("key") })
+  }
+}
+fn expire_card(session_id: String, question_id: String) {
+  settle_card(session_id, question_id, a => {
+    const waited = a.expires_in_min.or(0)
+    if a.state == Expired { return Stays("expired before") }
+    a.on_expiry.text_at("answer") ?> {
+      Some(label) => {
+        const given = [Answer { header: a.questions[0].header, choice: Some(label) }]
+        const words = "${answer_text(a, given)} (no answer within ${waited} min; default applied)"
+        return Settled { card: { ..a, state: Replied, outcome: Some("expired_default"), answers: Some(given), by: Some({ channel: ByExpiry }), answer_text: Some(words) }, words: Some(words) }
+      }
+      None => { return Settled { card: { ..a, state: Expired }, words: Some("Nobody answered your question card within ${waited} min:\n${a.questions.map(q => "- ${q.header}: \"${first_question(q.question)}\"").join("\n")}\nDo not decide this for the user. The question stays open. Go on with work that does not depend on it, or say what is blocked.") } }
+    }
+  }) ?> { Ok(a) => { if a.state == Expired { show_expired(session_id, question_id) } }, Err(_) => {} }
+}
+/// The card stays open for a late answer, and is shown as expired as long as nobody gave one.
+fn show_expired(session_id: String, question_id: String) {
+  const was = ask("state::get", { scope: ASKS, key: "${session_id}/${question_id}" })
+  if was.text_at("state") == Some("open") { ask("state::compare-and-set", { scope: ASKS, key: "${session_id}/${question_id}", expected: was, value: was.and("state", "expired") }) }
+}

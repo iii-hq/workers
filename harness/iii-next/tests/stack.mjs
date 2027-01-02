@@ -27,7 +27,7 @@ export async function stack(port, replies) {
     start('engine', engine, ['--config', 'engine.yaml']);
     const t = s.t = await until('the engine', () => connect('test', url).catch(() => null));
     await t.register({ name: 'test' });
-    for (const w of ['queue', 'state', 'session-manager', 'context-manager']) start(w, join(bins, w));
+    for (const w of ['queue', 'state', 'session-manager', 'context-manager', 'cron']) start(w, join(bins, w));
     start('effects', here('../../../effects/build/effects'));
     await t.fn('router::models::get', async () => ({ model: { id: 'm', provider: 'p', context_window: 200000, max_output_tokens: 8000, capabilities: ['tools', 'streaming'] } }));
     await t.fn('router::abort', async () => ({ aborted: false }));
@@ -46,7 +46,7 @@ export async function stack(port, replies) {
     s.ask = async (id, d) => { const r = await t.call(id, d); return r.error ? null : r.result ?? true; };
     s.old = s.harness(1);
     await until('the harness', () => s.ask('harness::status', { session_id: 'none' }));
-    const needs = ['context::assemble', 'session::append', 'state::compare-and-set', 'effects::plan'];
+    const needs = ['cron::schedules::list', 'context::assemble', 'session::append', 'state::compare-and-set', 'effects::plan'];
     await until('the other workers', async () => (await t.call('engine::functions::info', { function_ids: needs })).result?.functions.every((f) => !f.error));
     t.raw({ type: 'observe', id: 'over', source: { function_id: 'harness::on-turn-completed' }, target: { function_id: 'test::over' } });
     s.send = async (d) => { const r = await t.call('harness::send', { model: 'm', ...d }); assert(r.result, JSON.stringify(r.error)); return r.result; };

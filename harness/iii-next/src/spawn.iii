@@ -90,7 +90,7 @@ fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws
   const own = child_options(o, from)
   const same = if before || names_prompt(o) { None } else { from.then(p => p.options.profile).map(a => a.id) }
   const given = { ..own, agent: either(either(agent, o.agent), same) }
-  const sent = arrive(id, a, preview_of(text), either(model, from.map(p => p.options.model)), either(provider, if model == None { from.then(p => p.options.provider) } else { None }), Some(made), Some(given), Some(as_child))?
+  const sent = arrive(id, a, preview_of(text), either(model, from.map(p => p.options.model)), either(provider, if model == None { from.then(p => p.options.provider) } else { None }), Some(made), Some(given), false, Some(as_child))?
   // A stop that came meanwhile holds for the child too.
   const now_ = parent_id.then(p => change(p, t => Some({ ..t, children: t.children.map(c => if c.session_id == id { { ..c, turn_id: sent.turn_id } } else { c }) })))
   if in_turn != None && now_.map(t => t.stopped || t.status == Cancelled).or(false) { stop_turn(id, None, quiet_deadlines: true) }
@@ -184,7 +184,7 @@ fn report_end(t: Talk, w: Watch, r: Report) {
 
 type SessionNode = { session_id: String, parent_session_id: String?, parent_turn_id: String?, depth: Int }
 /// Read the durable root-and-descendant session tree for one harness run.
-export fn session_tree(root_session_id: String): { root_session_id: String, sessions: SessionNode[], complete: Bool } {
+export fn session_tree as "session-tree"(root_session_id: String): { root_session_id: String, sessions: SessionNode[], complete: Bool } {
   let complete = true
   let sessions: SessionNode[] = []
   let next_: SessionNode[] = [{ session_id: root_session_id, depth: 0 }]

@@ -3,6 +3,7 @@
 type SessionInit = { title: String?, metadata: Json?, kind: String?, .. }
 export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool? }
 enum SendError {
+  Forbidden "invocation_failed" { code: String, why: String } says "harness/${code}: ${why}"
   InvalidRequest "invocation_failed" { why: String } says "harness/invalid_request: ${why}"
   Dependency "invocation_failed" { why: String } says "harness/dependency: ${why}"
 }
@@ -27,6 +28,7 @@ export fn send(
 ): Sent throws SendError {
   const text = text_sent(message)?
   const id = session_id.or("s_${uuid()}")
+  if asks(options.then(o => o.functions)) && baggage("iii.session.id") != None { throw Forbidden { code: "limits_not_yours", why: "an agent sets no limits that ask the person" } }
   // Two sends with one key wait for each other, and the second finds what the first wrote.
   using one = turn("sent ${idempotency_key.or(uuid())}") then one.give()
   idempotency_key.then(k => sent_before(k, id)) ?> {
@@ -37,7 +39,7 @@ export fn send(
   const entry_id = idempotency_key ?> { Some(k) => "e_idem_${k.url_encode()}", None => "e_q_${uuid().replace("-", "")}" }
   const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
   const said = preview_of(text)
-  const sent = arrive(id, arrival, said, model, provider, session, options, None)?
+  const sent = arrive(id, arrival, said, model, provider, session, options, is_person(idempotency_key), None)?
   idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
   return sent
 }
@@ -65,7 +67,8 @@ fn text_sent(message: Json): Json throws SendError = message ?> {
 fn preview_of(content: Json): String = content.items().map(b => b.text_at("text").or("")).join(" ").trim().take(200)
 
 type Parentage = { link: ParentLink?, depth: Int, leaf: Bool }
-fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, child: Parentage?): Sent throws SendError {
+/// `person`: a person wrote it, so it answers an open question.
+fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, person: Bool, child: Parentage?): Sent throws SendError {
   const before = load(id)
   const old = before.map(t => t.options)
   const wants = options.or(SendOptions {})
@@ -89,7 +92,10 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
     const t = now_there ?> {
       Some(t) => {
         const own = if !waits && names_prompt(wants) { { ..t, prompt } } else { t }
-        return Some(came_in(as_child(own, child), { ..a, after_stop: waits && t.stopped }, o, preview))
+        // New limits hold for the turn that runs, too.
+        const held = if asks(wants.functions) { { ..own, options: { ..own.options, functions: o.functions } } } else { own }
+        const heard = if person { answered_by(held, text_of(a.message.items_at("content")), a.queued_at) } else { held }
+        return Some(came_in(as_child(heard, child), { ..a, after_stop: waits && t.stopped }, o, preview))
       }
       None => as_child(Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, prompt, inbox: [a], created_at: now(), updated_at: now() }, child)
     }
@@ -97,6 +103,7 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
     return Some(t)
   })
   const turn_id = t.map(t => t.turn_id).or("")
+  if t.map(t => t.cards.any(c => !is_open(c))).or(false) { file_cards(id) with { wait: false } }
   if !waits { return { session_id: id, turn_id } }
   on_message_queued(id, a.entry_id, a.queued_at, now())
   return { session_id: id, turn_id, queued: true, merged: true }
@@ -153,7 +160,7 @@ export fn status(session_id: String, verbose: Bool = false): Standing? = load(se
   session_id, turn_id: t.turn_id, status: t.status, step: t.step, turn_count: t.turn_count, depth: t.depth,
   children: t.children, observing: is_parked(t), observers: parking(t), expects_wake: is_parked(t), armed_wakes: parking(t),
   pending_function_calls: t.calls.filter(c => c.stage != Done).map(c => c.id),
-  queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, result_error: t.failure.map(f => plain(f).summary),
+  open_asks: open_asks(t), queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, result_error: t.failure.map(f => plain(f).summary),
   failure: t.failure.filter(_ => t.status == Failed).map(f => WhyFailed { code: f.code, retryable: f.retryable, details: if verbose { f.details } else { None } }),
   transient_resumes: if verbose { Some(t.resumes_in_all) } else { None }, max_transient_resumes: if verbose { Some(config.max_transient_resumes) } else { None },
   partial_result_available: if verbose { Some(t.partial) } else { None }, todo: t.todo,

@@ -136,6 +136,10 @@ fn may_observe(t: Talk, function_id: String, target: Target?, conditions: Condit
     }
     None => {}
   }
+  // Nobody is there to ask when the event comes.
+  for id in conditions.map(c => c.function_id).filter(id => !id.starts_with("state::barrier")).concat(target.map(f => [f.function_id]).or([])) {
+    if p.filter(p => asks(Some(p))).map(p => word_on(p, part(id, {}), t.always) != Yes).or(false) { throw InvalidRequest { why: "`${id}` asks the person each time, so an observer can not call it. Omit `target` and call it in the turn that follows" } }
+  }
   for c in conditions { if !may_call(p, c.function_id) && !c.function_id.starts_with("state::barrier") { throw InvalidRequest { why: "`${c.function_id}` is not allowed in this conversation, so it can not be a condition" } } }
 }
 /// The harness's own namespace first, then the common one, then Compose's: the first that has the function.
@@ -247,7 +251,7 @@ const LONGEST_TIMER = 604800000
 export event on_timer as "on-timer"(scheduled_at: Int, actual_at: Int) for (at: Int)
 joins (id, asked) => {
   if asked.at - now() > LONGEST_TIMER { throw InvalidRequest { why: "`at` is more than 7 days away" } }
-  spawn ring_at(id, asked.at)
+  ring_at(id, asked.at) with { wait: false }
 }
 fn ring_at(id: String, at: Int) {
   sleep(max(0, at - now()))

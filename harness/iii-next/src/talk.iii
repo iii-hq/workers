@@ -18,8 +18,12 @@ type Call = {
   came: Came?,
   /// Why it can not run as it was written.
   broken: String?,
+  /// Who held it. It stays when the call is let go, so that nobody is asked twice.
+  hold: Hold?,
 }
-type Came = { content: Json, is_error: Bool, details: Json }
+/// `by` is the hook that holds a call. Without it the call waits for the person's card.
+type Hold = { by: String? }
+type Came = { content: Json, is_error: Bool, details: Json, notes: Json? }
 
 /// A message that waits until the loop takes it, in the form in which `harness::status` shows it.
 type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, origin: Json?, .. }
@@ -95,6 +99,14 @@ type Talk = {
   parked: Bool = false,
   /// The person stopped it: the end of an observer does not wake it.
   quiet: Bool = false,
+  /// What waits on a person, and what was just answered and is not told yet.
+  cards: Ask[] = [],
+  /// The question that this step ends on.
+  asked: String?,
+  /// What the person always allows here.
+  always: Allowed[] = [],
+  /// How often a hook sent the turn back to work.
+  sent_back: Int = 0,
   created_at: Int,
   updated_at: Int,
   ..
