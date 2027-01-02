@@ -10,6 +10,7 @@
  * via `getConfiguration(id, { raw: false })` on demand.
  */
 
+import { errorCode } from '@iii-dev/console-ui/format'
 import { getIiiClient } from '@/lib/iii-client'
 
 /* ------------------------------------------------------------------ */
@@ -107,14 +108,38 @@ export async function getConfiguration(
 export interface SetConfigurationPayload {
   id: string
   value: JsonValue
+  /**
+   * The raw value `value` was built on. An engine that knows the field saves
+   * only while that is still stored (`isValueChanged`); an older one ignores
+   * it and saves.
+   */
+  expected?: JsonValue
+}
+
+/** Reads and writes one save may take while others keep being faster. */
+export const MAX_SAVE_ATTEMPTS = 3
+
+/** The engine saved nothing, because another value is stored by now. */
+export function isValueChanged(error: unknown): boolean {
+  return errorCode(error) === 'VALUE_CHANGED'
 }
 
 export async function setConfiguration(
   payload: SetConfigurationPayload,
 ): Promise<SetResponse> {
   const client = await getIiiClient()
-  return client.call<SetResponse>(
-    'configuration::set',
-    payload as unknown as Record<string, unknown>,
-  )
+  const set = (input: SetConfigurationPayload) =>
+    client.call<SetResponse>(
+      'configuration::set',
+      input as unknown as Record<string, unknown>,
+    )
+  try {
+    return await set(payload)
+  } catch (error) {
+    // The engine passes the entry on to one that cannot compare: save as with
+    // an engine that does not know the field.
+    if (errorCode(error) !== 'EXPECTED_UNSUPPORTED') throw error
+    const { expected: _, ...plain } = payload
+    return set(plain)
+  }
 }

@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type FocusEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { configurationFormFamily } from '@/lib/configuration-family'
 import {
@@ -12,13 +19,26 @@ import {
   SettingsPageHeader,
 } from '../../components/primitives'
 import { isObjectSchema } from '../../lib/schema/guard'
-import { type Path, pathToDomId } from '../../lib/schema/path'
+import { type Path, pathToDomId, pathToPointer } from '../../lib/schema/path'
 import { validateConfig } from '../../lib/schema/validate'
-import type { ConfigurationSchemaView, JsonValue } from './api'
-import { isDirty } from './dirty'
+import {
+  type ConfigurationSchemaView,
+  isValueChanged,
+  type JsonValue,
+  MAX_SAVE_ATTEMPTS,
+  type SetResponse,
+} from './api'
+import { ConflictNotice } from './ConflictNotice'
+import { isDirty, jsonEqual } from './dirty'
 import { EditorEmptyState } from './EmptyState'
 import { parseSetError } from './errors'
-import { useConfigurationValue, useSetConfiguration } from './hooks'
+import {
+  useConfigurationValue,
+  useReadForSave,
+  useSetConfiguration,
+} from './hooks'
+import { mergeDraft, openConflicts, takeStored } from './merge'
+import { describeReplaced, replacedValue, takeInReplaced } from './replaced'
 import { SaveBar, type SaveStatus } from './SaveBar'
 import { wt } from './typography'
 
@@ -48,9 +68,11 @@ interface WorkerEditorProps {
  * draft but never generates a visual fallback.
  *
  * Draft state: the editor holds the working copy locally so field edits
- * are responsive (no round-trip per keystroke). The draft is re-seeded
- * whenever a fresh value lands from the cache (mutation success, external
- * file edit, list refresh).
+ * are responsive (no round-trip per keystroke). `stored` is the entry as last
+ * read. When a newer one lands (a save, an edit from an agent, a terminal or
+ * another device), what the operator changed goes on top of it, and Save
+ * reads the entry once more before it writes. A setting changed on both
+ * sides is shown with both values, and Save waits for the choice.
  *
  * Error mapping: server-side validation errors from `configuration::set`
  * come back as strings; `parseSetError` extracts a JSON Pointer when
@@ -71,6 +93,7 @@ export function WorkerEditor({
 }: WorkerEditorProps) {
   const valueQuery = useConfigurationValue(entry.id)
   const setMutation = useSetConfiguration(entry.id)
+  const readForSave = useReadForSave()
   // Injectable-UI configForms slot: a worker-registered form replaces the
   // FORM REGION only — the save lifecycle below stays host-owned either way.
   const formFamily = configurationFormFamily(entry)
@@ -94,21 +117,74 @@ export function WorkerEditor({
     setCommitted(next)
   }, [])
   const draft = committed?.value
+  // The entry as last read: what the draft is compared with.
+  const [stored, setStored] = useState<JsonValue>()
+  const latestStored = useRef<JsonValue>(undefined)
+  const [conflicts, setConflicts] = useState<Path[]>([])
+  const latestConflicts = useRef<Path[]>([])
+  const updateConflicts = useCallback((next: Path[]) => {
+    latestConflicts.current = next
+    setConflicts(next)
+  }, [])
   const [status, setStatus] = useState<SaveStatus>({ kind: 'idle' })
   const [errors, setErrors] = useState<Map<string, string>>(new Map())
 
-  // Seed / re-seed the draft from the loaded value. We track equality
-  // against the previously-seeded reference so a re-render with the same
-  // cached value doesn't wipe out the operator's in-progress edits.
+  // Take a newer stored value: the first one seeds the draft, a later one
+  // goes under the operator's edits. Returns the draft to write and every
+  // conflict still open, also one an earlier read found.
+  const rebase = useCallback(
+    (next: JsonValue) => {
+      const base = latestStored.current
+      const current = latestDraft.current
+      latestStored.current = next
+      setStored(next)
+      if (base === undefined || current === undefined) {
+        setDraft(next)
+        return { value: next, conflicts: [] }
+      }
+      const merged = mergeDraft(base, current.value, next)
+      const open = openConflicts(
+        latestConflicts.current,
+        merged.conflicts,
+        merged.value,
+        next,
+      )
+      setDraft(merged.value)
+      updateConflicts(open)
+      return { value: merged.value, conflicts: open }
+    },
+    [setDraft, updateConflicts],
+  )
+
+  // A read that crosses a write may show the entry from before it, which
+  // would pass for a change from elsewhere: it waits for the write to end.
+  const writing = useRef(false)
+  const [failedWrites, setFailedWrites] = useState(0)
+  // `dataUpdatedAt`: a read counts also when the cache held that value
+  // already. `failedWrites`: what landed during the write is due then.
   useEffect(() => {
-    if (valueQuery.data === undefined) return
-    setDraft(valueQuery.data)
-    setStatus((cur) => (cur.kind === 'saving' ? cur : { kind: 'idle' }))
-  }, [setDraft, valueQuery.data])
+    void valueQuery.dataUpdatedAt
+    void failedWrites
+    if (valueQuery.data === undefined || writing.current) return
+    const changed = !jsonEqual(latestStored.current, valueQuery.data)
+    rebase(valueQuery.data)
+    if (changed) {
+      // A failed save keeps its message: this read says nothing about it.
+      setStatus((cur) => (cur.kind === 'saved' ? { kind: 'idle' } : cur))
+    }
+  }, [rebase, valueQuery.data, valueQuery.dataUpdatedAt, failedWrites])
 
   const dirty = useMemo(
-    () => isDirty(valueQuery.data ?? null, draft ?? null),
-    [valueQuery.data, draft],
+    () => isDirty(stored ?? null, draft ?? null),
+    [stored, draft],
+  )
+  // An edit in the form can settle a conflict too.
+  const unresolved = useMemo(
+    () =>
+      draft === undefined || stored === undefined
+        ? []
+        : openConflicts(conflicts, [], draft, stored),
+    [conflicts, draft, stored],
   )
 
   // Client-side schema validation that mirrors the engine: env templates are
@@ -135,6 +211,14 @@ export function WorkerEditor({
   // near the save bar so a disabled Save button always has a visible reason.
   const rootError = displayErrors.get('')
   const fullForm = formOverride?.layout === 'full'
+
+  // Nothing unsaved any more: a word about unsaved changes is over for good.
+  useEffect(() => {
+    if (dirty) return
+    setStatus((cur) =>
+      cur.kind === 'warning' && cur.onlyWhileDirty ? { kind: 'idle' } : cur,
+    )
+  }, [dirty])
 
   // Bubble dirty changes up so the page shell can gate navigation.
   useEffect(() => {
@@ -191,14 +275,52 @@ export function WorkerEditor({
   )
 
   const handleReset = useCallback(() => {
-    if (valueQuery.data === undefined) return
-    setDraft(valueQuery.data)
+    if (latestStored.current === undefined) return
+    setDraft(latestStored.current)
+    updateConflicts([])
     setErrors(new Map())
     setStatus({ kind: 'idle' })
-  }, [setDraft, valueQuery.data])
+  }, [setDraft, updateConflicts])
 
-  const handleSave = useCallback(() => {
-    if (draft === undefined) return
+  const settle = useCallback(
+    (path: Path) => {
+      const pointer = pathToPointer(path)
+      updateConflicts(
+        latestConflicts.current.filter(
+          (other) => pathToPointer(other) !== pointer,
+        ),
+      )
+    },
+    [updateConflicts],
+  )
+
+  // Typing the saved value settles a conflict for good, but only once the
+  // field is left: `95` passes `9` on the way.
+  const settleTyped = useCallback(
+    (event: FocusEvent) => {
+      // Another window came to the front; the field keeps the keyboard.
+      if (event.target === document.activeElement) return
+      const current = latestDraft.current
+      const saved = latestStored.current
+      const open = latestConflicts.current
+      if (open.length === 0 || !current || saved === undefined) return
+      updateConflicts(openConflicts(open, [], current.value, saved))
+    },
+    [updateConflicts],
+  )
+
+  const handleTakeStored = useCallback(
+    (path: Path) => {
+      const current = latestDraft.current
+      if (!current || latestStored.current === undefined) return
+      handleDraftChange(takeStored(current.value, latestStored.current, path))
+      settle(path)
+    },
+    [handleDraftChange, settle],
+  )
+
+  const handleSave = useCallback(async () => {
+    if (draft === undefined || unresolved.length > 0) return
     // Defensive: the Save button is disabled while client errors exist, but
     // guard here too in case a draft change races the click.
     if (clientErrors.size > 0) {
@@ -211,31 +333,94 @@ export function WorkerEditor({
     }
     setStatus({ kind: 'saving' })
     setErrors(new Map())
-    setMutation.mutate(
-      { id: entry.id, value: draft },
-      {
-        onSuccess: (response) => {
-          setStatus({ kind: 'saved', savedAtMs: Date.now() })
-          onSaved?.(response.new_value)
-          // The cache invalidation triggered by `useSetConfiguration`
-          // will re-seed `draft` via the loaded-value effect; nothing
-          // else to do here.
-        },
-        onError: (err) => {
-          const parsed = parseSetError(err)
-          setStatus({ kind: 'error', message: parsed.message })
-          if (parsed.pointer) {
-            setErrors(new Map([[parsed.pointer, parsed.message]]))
-          }
-        },
-      },
-    )
-  }, [draft, entry.id, setMutation, clientErrors, onSaved])
+    try {
+      let read: JsonValue
+      let merged: ReturnType<typeof rebase>
+      let response: SetResponse
+      for (let attempt = 1; ; attempt++) {
+        read = await readForSave(entry.id)
+        merged = rebase(read)
+        if (merged.conflicts.length > 0) {
+          setStatus({ kind: 'idle' })
+          return
+        }
+        // Two changes that are fine alone can be invalid together. The form
+        // shows the merged draft, so its own errors say what to fix.
+        if (
+          isObjectSchema(entry.schema) &&
+          validateConfig(merged.value, entry.schema).size > 0
+        ) {
+          setStatus({
+            kind: 'error',
+            message:
+              'these settings do not fit together any more, check the marked ones',
+          })
+          return
+        }
+        writing.current = true
+        try {
+          response = await setMutation.mutateAsync({
+            id: entry.id,
+            value: merged.value,
+            expected: read,
+          })
+          break
+        } catch (err) {
+          // Somebody saved between the read and the write: merge with that.
+          if (attempt >= MAX_SAVE_ATTEMPTS || !isValueChanged(err)) throw err
+        } finally {
+          writing.current = false
+        }
+      }
+      // This write is no change from elsewhere: what was typed while it ran
+      // stays, on top of it.
+      latestStored.current = merged.value
+      rebase(response.new_value)
+      // This engine saved over somebody: what they changed goes into the
+      // form, and the operator is told.
+      let warning: SaveStatus | undefined
+      const replaced = replacedValue(response, read)
+      const current = latestDraft.current
+      if (replaced !== undefined && current) {
+        const written = response.new_value
+        const form = takeInReplaced(read, written, replaced, current.value)
+        setDraft(form)
+        warning = describeReplaced({
+          read,
+          written,
+          replaced,
+          form,
+          schema: isObjectSchema(entry.schema) ? entry.schema : null,
+        })
+      }
+      setStatus(warning ?? { kind: 'saved', savedAtMs: Date.now() })
+      onSaved?.(response.new_value)
+    } catch (err) {
+      setFailedWrites((count) => count + 1)
+      const parsed = parseSetError(err)
+      setStatus({ kind: 'error', message: parsed.message })
+      if (parsed.pointer) {
+        setErrors(new Map([[parsed.pointer, parsed.message]]))
+      }
+    }
+  }, [
+    draft,
+    unresolved,
+    clientErrors,
+    entry.id,
+    entry.schema,
+    rebase,
+    readForSave,
+    setDraft,
+    setMutation,
+    onSaved,
+  ])
 
   return (
     <section
       className="flex min-h-0 min-w-0 flex-1 flex-col"
       aria-label={`configuration ${entry.id}`}
+      onBlur={settleTyped}
     >
       <div
         className={cn(
@@ -248,7 +433,8 @@ export function WorkerEditor({
           <EditorHeader entry={entry} dirty={dirty} onBack={onBack} />
         )}
         {valueQuery.isLoading ? <EditorLoading embedded={embedded} /> : null}
-        {valueQuery.isError ? (
+        {/* A later read that fails must not take the edits away. */}
+        {valueQuery.isError && draft === undefined ? (
           <EditorError
             embedded={embedded}
             message={
@@ -256,7 +442,7 @@ export function WorkerEditor({
             }
           />
         ) : null}
-        {!valueQuery.isLoading && !valueQuery.isError && draft !== undefined ? (
+        {!valueQuery.isLoading && draft !== undefined ? (
           isFormOverrideLoading ? (
             <EditorLoading embedded={embedded} />
           ) : formOverride ? (
@@ -300,10 +486,22 @@ export function WorkerEditor({
               <SaveBar
                 dirty={dirty}
                 status={status}
-                onSave={handleSave}
+                onSave={() => void handleSave()}
                 onReset={handleReset}
-                saveDisabled={clientErrors.size > 0}
-              />
+                saveDisabled={clientErrors.size > 0 || unresolved.length > 0}
+              >
+                {stored !== undefined ? (
+                  <ConflictNotice
+                    conflicts={unresolved}
+                    draft={draft}
+                    stored={stored}
+                    schema={isObjectSchema(entry.schema) ? entry.schema : null}
+                    disabled={status.kind === 'saving'}
+                    onKeepMine={settle}
+                    onTakeStored={handleTakeStored}
+                  />
+                ) : null}
+              </SaveBar>
             </>
           ) : (
             <EditorEmptyState

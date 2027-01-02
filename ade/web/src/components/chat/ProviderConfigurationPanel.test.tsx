@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { secretRef } from '@/lib/secrets'
 import { registerExtProviderConfigForm } from '@/lib/ui-slots'
 import type {
   JsonSchema,
@@ -25,6 +26,9 @@ const transport = vi.hoisted(() => ({
   schemaErrors: new Map<string, unknown>(),
   valueErrors: new Map<string, unknown>(),
   setError: null as unknown,
+  /** An engine that knows `expected`, and what happens right before a write. */
+  compares: false,
+  beforeSet: undefined as undefined | (() => void),
   pendingSet: null as { promise: Promise<unknown> } | null,
   pendingGets: new Map<string, { promise: Promise<unknown> }>(),
   call: vi.fn(),
@@ -40,6 +44,13 @@ const conversationContext = vi.hoisted(() => ({
 
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtxOptional: () => conversationContext.current,
+}))
+
+// The secrets worker runs and holds nothing.
+vi.mock('@/lib/secrets', async (original) => ({
+  ...(await original<object>()),
+  getSecret: async () => null,
+  detectKeys: async () => [],
 }))
 
 vi.mock('@/lib/iii-client', () => ({
@@ -102,6 +113,8 @@ function resetTransport() {
   transport.schemaErrors.clear()
   transport.valueErrors.clear()
   transport.setError = null
+  transport.compares = false
+  transport.beforeSet = undefined
   transport.pendingSet = null
   transport.pendingGets.clear()
   transport.call.mockReset()
@@ -132,6 +145,14 @@ function resetTransport() {
       }
       if (functionId === 'configuration::set') {
         if (transport.setError) throw transport.setError
+        transport.beforeSet?.()
+        if (
+          transport.compares &&
+          JSON.stringify(payload.expected) !==
+            JSON.stringify(transport.values.get(id))
+        ) {
+          throw { code: 'VALUE_CHANGED', message: 'changed' }
+        }
         const apply = () => {
           const oldValue = transport.values.get(id) ?? null
           transport.values.set(id, payload.value as JsonValue)
@@ -513,6 +534,16 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
           },
         },
       },
+      // What the save had read, so that a change in between is noticed.
+      expected: {
+        providers: {
+          'openai-codex': {
+            api_url: 'https://server.example',
+            max_tokens: 3,
+            api_key: 'B-KEY',
+          },
+        },
+      },
     })
     expect(JSON.stringify(writes[0]?.[1])).not.toContain('A-SECRET')
     expect(JSON.stringify(writes[0]?.[1])).not.toContain(
@@ -598,17 +629,346 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     expect(view.textContent).not.toContain('unsaved changes')
   })
 
+  it('keeps what changed elsewhere while the panel was open', async () => {
+    const view = mount()
+    await waitForText('Provider settings')
+    const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
+    if (!url) throw new Error('no address field')
+    changeInput(url, 'https://mine.example')
+    // An agent adds a provider and changes another setting of this one.
+    transport.values.set('team-blue-router', {
+      providers: {
+        'openai-codex': { api_url: 'https://old.example', max_tokens: 9 },
+        other: { api_url: 'https://other.example' },
+      },
+    })
+    await clickButton('save')
+    await flush()
+    expect(transport.values.get('team-blue-router')).toEqual({
+      providers: {
+        'openai-codex': { api_url: 'https://mine.example', max_tokens: 9 },
+        other: { api_url: 'https://other.example' },
+      },
+    })
+  })
+
+  it('merges once more when somebody saves between its read and its write', async () => {
+    transport.compares = true
+    const view = mount()
+    await waitForText('Provider settings')
+    const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
+    if (!url) throw new Error('no address field')
+    changeInput(url, 'https://mine.example')
+    transport.beforeSet = () => {
+      transport.beforeSet = undefined
+      transport.values.set('team-blue-router', {
+        providers: {
+          'openai-codex': { api_url: 'https://old.example', max_tokens: 9 },
+        },
+      })
+    }
+    await clickButton('save')
+    await flush()
+    await flush()
+    expect(callsFor('configuration::set')).toHaveLength(2)
+    expect(transport.values.get('team-blue-router')).toEqual({
+      providers: {
+        'openai-codex': { api_url: 'https://mine.example', max_tokens: 9 },
+      },
+    })
+    // The bar fades out with its last text; a save that hangs keeps it.
+    await vi.waitFor(() => expect(view.textContent).not.toContain('Saving'))
+  })
+
+  it('says what it replaced on an engine that does not compare', async () => {
+    const view = mount()
+    await waitForText('Provider settings')
+    const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
+    if (!url) throw new Error('no address field')
+    changeInput(url, 'https://mine.example')
+    transport.beforeSet = () => {
+      transport.beforeSet = undefined
+      transport.values.set('team-blue-router', {
+        providers: {
+          'openai-codex': { api_url: 'https://old.example', max_tokens: 9 },
+          other: { api_key: 'theirs', api_url: 'https://other.example' },
+        },
+      })
+    }
+    await clickButton('save')
+    // This provider's setting is in the form, the other provider is named.
+    await waitForText('Part of it is back in the form')
+    expect(view.textContent).toContain('providers.other (')
+    expect(view.textContent).toContain('https://other.example')
+    expect(view.textContent).not.toContain('theirs')
+    await clickButton('save changes')
+    await flush()
+    expect(transport.values.get('team-blue-router')).toEqual({
+      providers: {
+        'openai-codex': { api_url: 'https://mine.example', max_tokens: 9 },
+      },
+    })
+  })
+
+  it('says what a save and storing a key alone replaced, one beside the other', async () => {
+    const mine = { max_tokens: 3, api_key: secretRef('KEY') }
+    const saveElsewhere = (others: { [id: string]: JsonValue }) => {
+      transport.beforeSet = () => {
+        transport.beforeSet = undefined
+        const { providers } = transport.values.get('team-blue-router') as {
+          providers: { [id: string]: JsonValue }
+        }
+        transport.values.set('team-blue-router', {
+          providers: { ...providers, ...others },
+        })
+      }
+    }
+    transport.values.set('team-blue-router', {
+      providers: { 'openai-codex': mine },
+    })
+    conversationContext.current = {
+      presentProviders: [
+        { id: 'openai-codex', credential_env_var: 'KEY', configured: true },
+      ],
+      modelOptions: [],
+      refreshModels: async () => {},
+    }
+    const view = mount()
+    await waitForText('Remove')
+    const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
+    if (!url) throw new Error('no address field')
+    changeInput(url, 'https://mine.example')
+    saveElsewhere({ one: { api_url: 'https://one.example' } })
+    await clickButton('save')
+    await waitForText('Replaced: providers.one (')
+
+    saveElsewhere({
+      two: { api_key: 'theirs', api_url: 'https://two.example' },
+    })
+    await clickButton('remove')
+    await waitForText('Replaced: providers.two (')
+    expect(view.textContent).toContain('Replaced: providers.one (')
+    expect(view.textContent).not.toContain('theirs')
+    expect(view.textContent).not.toContain('back in the form')
+
+    await clickButton('reset')
+    await vi.waitFor(() => expect(view.textContent).not.toContain('Replaced:'))
+  })
+
+  it('names the settings one by one when the provider had none before', async () => {
+    transport.values.set('team-blue-router', { providers: {} })
+    const view = mount()
+    await waitForText('Provider settings')
+    const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
+    if (!url) throw new Error('no address field')
+    changeInput(url, 'https://mine.example')
+    transport.beforeSet = () => {
+      transport.beforeSet = undefined
+      transport.values.set('team-blue-router', {
+        providers: { 'openai-codex': { max_tokens: 9 } },
+      })
+    }
+    await clickButton('save')
+    await waitForText('It is back in the form')
+    expect(view.textContent).not.toContain('Replaced:')
+    expect(
+      view.querySelector<HTMLInputElement>('input[inputmode="numeric"]')?.value,
+    ).toBe('9')
+  })
+
+  it('writes nothing until one of two values is chosen', async () => {
+    const view = mount()
+    await waitForText('Provider settings')
+    const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
+    if (!url) throw new Error('no address field')
+    changeInput(url, 'https://mine.example')
+    transport.values.set('team-blue-router', {
+      providers: {
+        'openai-codex': { api_url: 'https://theirs.example', max_tokens: 3 },
+      },
+    })
+    await clickButton('save')
+    await flush()
+    expect(callsFor('configuration::set')).toHaveLength(0)
+    expect(view.textContent).toContain('https://theirs.example')
+    expect(button('save changes').disabled).toBe(true)
+
+    await clickButton('keep yours')
+    await clickButton('save changes')
+    await flush()
+    expect(transport.values.get('team-blue-router')).toEqual({
+      providers: {
+        'openai-codex': { api_url: 'https://mine.example', max_tokens: 3 },
+      },
+    })
+  })
+
+  /** What somebody else stores for this provider. */
+  const storeElsewhere = (api_url: string) =>
+    transport.values.set('team-blue-router', {
+      providers: { 'openai-codex': { api_url, max_tokens: 3 } },
+    })
+  const address = () => {
+    const input = container?.querySelector<HTMLInputElement>(
+      'input[inputmode="url"]',
+    )
+    if (!input) throw new Error('no address field')
+    return input
+  }
+  const readAgain = async () => {
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: configurationKeys.rawValue('team-blue-router'),
+      })
+    })
+    await flush()
+  }
+
+  it('does not ask again about a conflict that typing has settled', async () => {
+    mount()
+    await waitForText('Provider settings')
+    changeInput(address(), 'https://mine.example')
+    storeElsewhere('https://theirs.example')
+    await clickButton('save')
+    await flush()
+    expect(button('save changes').disabled).toBe(true)
+    const leave = () =>
+      act(
+        () =>
+          void address().dispatchEvent(
+            new FocusEvent('focusout', { bubbles: true }),
+          ),
+      )
+    // Passed on the way, also with another window in front for a moment.
+    act(() => address().focus())
+    changeInput(address(), 'https://theirs.example')
+    leave()
+    changeInput(address(), 'https://theirs.example.org')
+    expect(button('save changes').disabled).toBe(true)
+
+    changeInput(address(), 'https://theirs.example')
+    act(() => address().blur())
+    leave()
+    changeInput(address(), 'https://third.example')
+    expect(button('save changes').disabled).toBe(false)
+  })
+
+  const listAs = async (entries: typeof transport.entries) => {
+    transport.entries = entries
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: configurationKeys.list(),
+      })
+    })
+    await flush()
+  }
+
+  it('puts a draft on top of what changed while the router was away', async () => {
+    const view = mount()
+    await waitForText('Provider settings')
+    changeInput(address(), 'https://mine.example')
+    const entries = transport.entries
+    await listAs([])
+    transport.values.set('team-blue-router', {
+      providers: {
+        'openai-codex': { api_url: 'https://old.example', max_tokens: 9 },
+      },
+    })
+    await listAs(entries)
+    await waitForText('Provider settings')
+    expect(address().value).toBe('https://mine.example')
+    expect(view.textContent).toContain('Unsaved changes')
+    await clickButton('save')
+    await flush()
+    expect(transport.values.get('team-blue-router')).toEqual({
+      providers: {
+        'openai-codex': { api_url: 'https://mine.example', max_tokens: 9 },
+      },
+    })
+  })
+
+  it('keeps a draft when the router goes away again before it was read', async () => {
+    mount()
+    await waitForText('Provider settings')
+    changeInput(address(), 'https://mine.example')
+    const entries = transport.entries
+    await listAs([])
+    const pendingGet = deferred<unknown>()
+    transport.pendingGets.set('team-blue-router', pendingGet)
+    await listAs(entries)
+    await listAs([])
+    transport.pendingGets.clear()
+    await act(async () => pendingGet.resolve(undefined))
+    await listAs(entries)
+    await waitForText('Provider settings')
+    expect(address().value).toBe('https://mine.example')
+  })
+
+  it('still asks after the router was away for a moment', async () => {
+    const view = mount()
+    await waitForText('Provider settings')
+    changeInput(address(), 'https://mine.example')
+    storeElsewhere('https://theirs.example')
+    await clickButton('save')
+    await flush()
+    const entries = transport.entries
+    await listAs([])
+    await listAs(entries)
+    await waitForText('Provider settings')
+    expect(address().value).toBe('https://mine.example')
+    expect(view.textContent).toContain('https://theirs.example')
+    expect(button('save changes').disabled).toBe(true)
+    expect(callsFor('configuration::set')).toHaveLength(0)
+  })
+
+  it('does not show an older read again once the save is through', async () => {
+    const view = mount()
+    await waitForText('Provider settings')
+    changeInput(address(), 'https://mine.example')
+    // Read while the form had edits, so the form left it alone.
+    storeElsewhere('https://older.example')
+    await readAgain()
+    storeElsewhere('https://old.example')
+    const pendingSet = deferred<unknown>()
+    transport.pendingSet = pendingSet
+    await clickButton('save')
+    await flush()
+    transport.pendingGets.set('team-blue-router', deferred<unknown>())
+    await act(async () => pendingSet.resolve(undefined))
+    await flush()
+    expect(address().value).toBe('https://mine.example')
+    expect(view.textContent).not.toContain('Unsaved changes')
+  })
+
+  it('does not show an older read again when somebody saved the same', async () => {
+    mount()
+    await waitForText('Provider settings')
+    changeInput(address(), 'https://mine.example')
+    storeElsewhere('https://older.example')
+    await readAgain()
+    storeElsewhere('https://mine.example')
+    transport.pendingSet = deferred<unknown>()
+    await clickButton('save')
+    await flush()
+    expect(address().value).toBe('https://mine.example')
+  })
+
   it('keeps the saved value visible while invalidation GET is pending', async () => {
     const view = mount()
     await waitForText('Provider settings')
     const pendingGet = deferred<unknown>()
-    transport.pendingGets.set('team-blue-router', pendingGet)
+    const pendingSet = deferred<unknown>()
+    transport.pendingSet = pendingSet
     const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
     expect(url).not.toBeNull()
     if (!url) return
     changeInput(url, 'https://saved.example')
     await flush()
     await clickButton('save')
+    await flush()
+    // Save has read the entry; the read after its write is the one that waits.
+    transport.pendingGets.set('team-blue-router', pendingGet)
+    await act(async () => pendingSet.resolve(undefined))
     await flush()
     expect(
       view.querySelector<HTMLInputElement>('input[inputmode="url"]')?.value,

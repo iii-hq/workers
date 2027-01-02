@@ -41,6 +41,7 @@ vi.mock('./tabs/WorkersTab/hooks', () => ({
   useConfigurationsList: () => ({ data: [entry] }),
   useWorkerRegistryReactivity: () => undefined,
   useConfigurationValue: () => ({ data: 'saved' }),
+  useReadForSave: () => async () => 'saved',
   useSetConfiguration: () => ({}),
 }))
 vi.mock('@/lib/ui-slots', () => ({

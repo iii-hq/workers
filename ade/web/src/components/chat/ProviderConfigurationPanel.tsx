@@ -1,5 +1,12 @@
 import { RefreshCw } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type FocusEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { Button } from '@/components/ui/Button'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusPanel } from '@/components/ui/StatusPanel'
@@ -11,20 +18,36 @@ import { checkProviderKey, type ProviderKeyCheck } from '@/lib/onboarding/api'
 import { useExtProviderConfigForm } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import { isObjectSchema } from '@/pages/Configuration/lib/schema/guard'
+import { type Path, pathToPointer } from '@/pages/Configuration/lib/schema/path'
 import { validateConfig } from '@/pages/Configuration/lib/schema/validate'
 import {
   getConfiguration,
+  isValueChanged,
   type JsonSchema,
   type JsonValue,
+  MAX_SAVE_ATTEMPTS,
+  type SetResponse,
 } from '@/pages/Configuration/tabs/WorkersTab/api'
-import { isDirty, jsonEqual } from '@/pages/Configuration/tabs/WorkersTab/dirty'
+import { ConflictNotice } from '@/pages/Configuration/tabs/WorkersTab/ConflictNotice'
+import { isDirty } from '@/pages/Configuration/tabs/WorkersTab/dirty'
 import { parseSetError } from '@/pages/Configuration/tabs/WorkersTab/errors'
 import {
   useConfigurationSchema,
   useConfigurationsList,
   useConfigurationValue,
+  useReadForSave,
   useSetConfiguration,
 } from '@/pages/Configuration/tabs/WorkersTab/hooks'
+import {
+  mergeDraft,
+  openConflicts,
+  takeStored,
+} from '@/pages/Configuration/tabs/WorkersTab/merge'
+import {
+  describeReplaced,
+  replacedValue,
+  takeInReplaced,
+} from '@/pages/Configuration/tabs/WorkersTab/replaced'
 import {
   SaveBar,
   type SaveStatus,
@@ -302,6 +325,9 @@ export function ProviderConfigurationPanel({
   const schemaQuery = useConfigurationSchema(effectiveConfigurationId)
   const valueQuery = useConfigurationValue(effectiveConfigurationId)
   const setMutation = useSetConfiguration(effectiveConfigurationId)
+  const readForSave = useReadForSave()
+  // Its own: a key can be stored while the form saves.
+  const keyMutation = useSetConfiguration(effectiveConfigurationId)
 
   const editorIdentity = effectiveConfigurationId
     ? `${effectiveConfigurationId}\u0000${providerId}`
@@ -311,12 +337,16 @@ export function ProviderConfigurationPanel({
   const seededIdentityRef = useRef<string | null>(null)
   const hydratedDataUpdatedAtRef = useRef<number | null>(null)
   const draftsByIdentityRef = useRef(
-    new Map<string, { draft: JsonValue; baseline: JsonValue | undefined }>(),
+    new Map<
+      string,
+      { draft: JsonValue; baseline: JsonValue; conflicts: Path[] }
+    >(),
   )
   const pendingRestoreRef = useRef<{
     identity: string
     draft: JsonValue
-    baseline: JsonValue | undefined
+    baseline: JsonValue
+    conflicts: Path[]
   } | null>(null)
   const activeEditorIdentityRef = useRef<string | null>(editorIdentity)
   const dataUpdatedAtRef = useRef(valueQuery.dataUpdatedAt)
@@ -324,13 +354,20 @@ export function ProviderConfigurationPanel({
   const [draft, setDraft] = useState<JsonValue | undefined>(undefined)
   const [baseline, setBaseline] = useState<JsonValue | undefined>(undefined)
   const [status, setStatus] = useState<SaveStatus>({ kind: 'idle' })
+  // What storing a key alone replaced: shown beside what a save of the form
+  // says, until the next save or reset.
+  const [keyWarning, setKeyWarning] = useState<string>()
   const [serverErrors, setServerErrors] = useState<Map<string, string>>(
     new Map(),
   )
+  // Settings changed here and elsewhere, found when Save reads them again.
+  const [conflicts, setConflicts] = useState<Path[]>([])
   const draftRef = useRef<JsonValue | undefined>(draft)
   draftRef.current = draft
   const baselineRef = useRef<JsonValue | undefined>(baseline)
   baselineRef.current = baseline
+  const conflictsRef = useRef(conflicts)
+  conflictsRef.current = conflicts
 
   const providerValue = useMemo(
     () => providerSliceFromValue(valueQuery.data, providerId),
@@ -344,6 +381,9 @@ export function ProviderConfigurationPanel({
   useEffect(() => {
     generationRef.current += 1
     const previousIdentity = activeEditorIdentityRef.current
+    // Gone again before the entry was read: the draft stays parked.
+    const waiting = pendingRestoreRef.current
+    if (waiting) draftsByIdentityRef.current.set(waiting.identity, waiting)
     if (
       previousIdentity !== null &&
       previousIdentity !== editorIdentity &&
@@ -354,6 +394,7 @@ export function ProviderConfigurationPanel({
       draftsByIdentityRef.current.set(previousIdentity, {
         draft: draftRef.current,
         baseline: baselineRef.current,
+        conflicts: conflictsRef.current,
       })
     }
 
@@ -366,16 +407,18 @@ export function ProviderConfigurationPanel({
       : undefined
     if (preserved && editorIdentity) {
       // Consume the parked entry immediately. It is restored only after the
-      // current server value has been read and its baseline is revalidated.
+      // current server value has been read, and on top of that one.
       draftsByIdentityRef.current.delete(editorIdentity)
-      pendingRestoreRef.current = { identity: editorIdentity, ...preserved }
+      pendingRestoreRef.current = { ...preserved, identity: editorIdentity }
     } else {
       pendingRestoreRef.current = null
     }
     setDraft(undefined)
     setBaseline(undefined)
+    setConflicts([])
     setServerErrors(new Map())
     setStatus({ kind: 'idle' })
+    setKeyWarning(undefined)
   }, [editorIdentity])
 
   const hydrated =
@@ -387,8 +430,8 @@ export function ProviderConfigurationPanel({
     isDirty(baseline, draft)
 
   // Hydrate once per identity. A background refetch updates a clean editor,
-  // but never overwrites a dirty draft. A parked draft is restored only when
-  // its baseline still matches the current server value.
+  // but never overwrites a dirty draft. A parked draft goes on top of what is
+  // stored now, as in a save.
   useEffect(() => {
     if (
       editorIdentity === null ||
@@ -404,22 +447,24 @@ export function ProviderConfigurationPanel({
       hydratedDataUpdatedAtRef.current = dataUpdatedAtRef.current
       const pendingRestore = pendingRestoreRef.current
       pendingRestoreRef.current = null
-      if (
-        pendingRestore?.identity === editorIdentity &&
-        jsonEqual(pendingRestore.baseline, providerValue.value)
-      ) {
-        setBaseline(providerValue.value)
-        setDraft(pendingRestore.draft)
+      setBaseline(providerValue.value)
+      if (pendingRestore?.identity === editorIdentity) {
+        const merged = mergeDraft(
+          pendingRestore.baseline,
+          pendingRestore.draft,
+          providerValue.value,
+        )
+        setDraft(merged.value)
+        setConflicts(
+          openConflicts(
+            pendingRestore.conflicts,
+            merged.conflicts,
+            merged.value,
+            providerValue.value,
+          ),
+        )
       } else {
-        setBaseline(providerValue.value)
         setDraft(providerValue.value)
-        if (pendingRestore?.identity === editorIdentity) {
-          setStatus({
-            kind: 'error',
-            message:
-              'Unsaved changes were discarded because the server value changed.',
-          })
-        }
       }
       setServerErrors(new Map())
       return
@@ -442,6 +487,14 @@ export function ProviderConfigurationPanel({
     valueQuery.isFetching,
   ])
 
+  // Nothing unsaved any more: a word about unsaved changes is over for good.
+  useEffect(() => {
+    if (dirty) return
+    setStatus((cur) =>
+      cur.kind === 'warning' && cur.onlyWhileDirty ? { kind: 'idle' } : cur,
+    )
+  }, [dirty])
+
   useEffect(() => {
     onDirtyChange?.(dirty)
   }, [dirty, onDirtyChange])
@@ -450,6 +503,13 @@ export function ProviderConfigurationPanel({
       onDirtyChange?.(false)
     },
     [onDirtyChange],
+  )
+  // Closed: a save that is refused now is not tried again.
+  useEffect(
+    () => () => {
+      generationRef.current += 1
+    },
+    [],
   )
 
   const providerSchema = useMemo(
@@ -484,9 +544,45 @@ export function ProviderConfigurationPanel({
     if (editorIdentity) draftsByIdentityRef.current.delete(editorIdentity)
     pendingRestoreRef.current = null
     setDraft(baseline)
+    setConflicts([])
     setServerErrors(new Map())
     setStatus({ kind: 'idle' })
+    setKeyWarning(undefined)
   }, [baseline, hydrated, editorIdentity])
+
+  // An edit in the form can settle a conflict too.
+  const unresolved = useMemo(
+    () =>
+      draft === undefined || baseline === undefined
+        ? []
+        : openConflicts(conflicts, [], draft, baseline),
+    [baseline, conflicts, draft],
+  )
+  // For good only once the field is left: `95` passes `9` on the way.
+  const settleTyped = useCallback((event: FocusEvent) => {
+    // Another window came to the front; the field keeps the keyboard.
+    if (event.target === document.activeElement) return
+    const mine = draftRef.current
+    const stored = baselineRef.current
+    if (mine === undefined || stored === undefined) return
+    setConflicts((open) =>
+      open.length === 0 ? open : openConflicts(open, [], mine, stored),
+    )
+  }, [])
+  const settle = useCallback((path: Path) => {
+    const pointer = pathToPointer(path)
+    setConflicts((open) =>
+      open.filter((other) => pathToPointer(other) !== pointer),
+    )
+  }, [])
+  const handleTakeStored = useCallback(
+    (path: Path) => {
+      if (draft === undefined || baseline === undefined) return
+      handleChange(takeStored(draft, baseline, path))
+      settle(path)
+    },
+    [baseline, draft, handleChange, settle],
+  )
 
   const schemaMatchesId = schemaQuery.data?.id === effectiveConfigurationId
   const schemaMissing = schemaMatchesId && schemaQuery.data?.schema === null
@@ -502,9 +598,10 @@ export function ProviderConfigurationPanel({
     draft !== undefined &&
     valueQuery.data !== undefined &&
     clientErrors.size === 0 &&
+    unresolved.length === 0 &&
     status.kind !== 'saving'
 
-  const handleSave = useCallback(() => {
+  const save = async () => {
     if (
       !canSave ||
       editorIdentity === null ||
@@ -512,83 +609,135 @@ export function ProviderConfigurationPanel({
     ) {
       return
     }
-    const mergedValue = mergeProviderConfigurationValue(
-      valueQuery.data,
-      providerId,
-      draft,
-    )
-    if (mergedValue === null) {
-      setStatus({
-        kind: 'error',
-        message: 'The raw router value cannot safely preserve its shape.',
-      })
-      return
-    }
-
     const saveIdentity = editorIdentity
     const saveId = effectiveConfigurationId
     const saveGeneration = generationRef.current
-    const savedDraft = draft
+    const left = () =>
+      identityRef.current !== saveIdentity ||
+      generationRef.current !== saveGeneration
     setStatus({ kind: 'saving' })
+    setKeyWarning(undefined)
     setServerErrors(new Map())
-    setMutation.mutate(
-      { id: saveId, value: mergedValue },
-      {
-        onSuccess: (response) => {
-          if (
-            identityRef.current !== saveIdentity ||
-            generationRef.current !== saveGeneration
+    try {
+      let read: JsonValue
+      let written: JsonValue
+      let response: SetResponse
+      for (let attempt = 1; ; attempt++) {
+        // The router's entry holds every provider, and a write replaces all
+        // of it: read it again, so that only what was edited here changes.
+        const current = await readForSave(saveId)
+        if (
+          left() ||
+          baselineRef.current === undefined ||
+          draftRef.current === undefined
+        )
+          return
+        const slice = providerSliceFromValue(current, providerId)
+        if (slice.kind !== 'ready') throw new Error(slice.message)
+        const merged = mergeDraft(
+          baselineRef.current,
+          draftRef.current,
+          slice.value,
+        )
+        setBaseline(slice.value)
+        setDraft(merged.value)
+        if (merged.conflicts.length > 0) {
+          setConflicts(merged.conflicts)
+          setStatus({ kind: 'idle' })
+          return
+        }
+        if (
+          providerSchema &&
+          validateConfig(merged.value, providerSchema).size > 0
+        ) {
+          throw new Error(
+            'these settings do not fit together any more, check the marked ones',
           )
-            return
-          const savedSlice = providerSliceFromValue(
-            response.new_value,
-            providerId,
+        }
+        const whole = mergeProviderConfigurationValue(
+          current,
+          providerId,
+          merged.value,
+        )
+        if (whole === null) {
+          throw new Error(
+            'The raw router value cannot safely preserve its shape.',
           )
-          if (savedSlice.kind !== 'ready') {
-            setStatus({ kind: 'error', message: savedSlice.message })
-            return
-          }
-          const draftChangedDuringSave = isDirty(savedDraft, draftRef.current)
-          draftsByIdentityRef.current.delete(saveIdentity)
-          pendingRestoreRef.current = null
-          setBaseline(savedSlice.value)
-          if (draftChangedDuringSave) {
-            setStatus({ kind: 'idle' })
-          } else {
-            setDraft(savedSlice.value)
-            setStatus({ kind: 'saved', savedAtMs: Date.now() })
-          }
-          void ctx?.refreshModels()
-        },
-        onError: (error) => {
-          if (
-            identityRef.current !== saveIdentity ||
-            generationRef.current !== saveGeneration
-          )
-            return
-          const parsed = parseSetError(error)
-          setStatus({ kind: 'error', message: parsed.message })
-          setServerErrors(
-            new Map([
-              [
-                relativeProviderPointer(parsed.pointer, providerId),
-                parsed.message,
-              ],
-            ]),
-          )
-        },
-      },
-    )
-  }, [
-    canSave,
-    ctx,
-    draft,
-    editorIdentity,
-    effectiveConfigurationId,
-    providerId,
-    setMutation,
-    valueQuery.data,
-  ])
+        }
+        read = current
+        written = merged.value
+        try {
+          response = await setMutation.mutateAsync({
+            id: saveId,
+            value: whole,
+            expected: current,
+          })
+          break
+        } catch (error) {
+          // Somebody saved between the read and the write: merge with that.
+          if (left() || attempt >= MAX_SAVE_ATTEMPTS || !isValueChanged(error))
+            throw error
+        }
+      }
+      if (left()) return
+      const saved = providerSliceFromValue(response.new_value, providerId)
+      if (saved.kind !== 'ready') {
+        setStatus({ kind: 'error', message: saved.message })
+        return
+      }
+      draftsByIdentityRef.current.delete(saveIdentity)
+      pendingRestoreRef.current = null
+      setBaseline(saved.value)
+      setConflicts([])
+      // Edited while the save ran, or not.
+      const typed = draftRef.current
+      const edited = isDirty(written, typed)
+      if (!edited) setDraft(saved.value)
+      // This engine saved over somebody: what they changed for this provider
+      // goes into the form, and the operator is told about all of it.
+      let warning: SaveStatus | undefined
+      const replaced = replacedValue(response, read)
+      if (replaced !== undefined) {
+        const before = providerSliceFromValue(read, providerId)
+        const theirs = providerSliceFromValue(replaced, providerId)
+        let form = edited && typed !== undefined ? typed : saved.value
+        if (before.kind === 'ready' && theirs.kind === 'ready') {
+          form = takeInReplaced(before.value, saved.value, theirs.value, form)
+          setDraft(form)
+        }
+        // A block that is missing on one side counts as an empty one, so that
+        // its settings are named one by one.
+        const entry = (value: JsonValue, slice: ProviderSliceResult) =>
+          slice.kind === 'ready'
+            ? (mergeProviderConfigurationValue(
+                value,
+                providerId,
+                slice.value,
+              ) ?? value)
+            : value
+        warning = describeReplaced({
+          read: entry(read, before),
+          written: response.new_value,
+          replaced: entry(replaced, theirs),
+          form: entry(response.new_value, { kind: 'ready', value: form }),
+          schema: schemaQuery.data?.schema ?? null,
+        })
+      }
+      if (warning) setStatus(warning)
+      else if (edited) setStatus({ kind: 'idle' })
+      else setStatus({ kind: 'saved', savedAtMs: Date.now() })
+      void ctx?.refreshModels()
+    } catch (error) {
+      if (left()) return
+      const parsed = parseSetError(error)
+      setStatus({ kind: 'error', message: parsed.message })
+      setServerErrors(
+        new Map([
+          [relativeProviderPointer(parsed.pointer, providerId), parsed.message],
+        ]),
+      )
+    }
+  }
 
   // A key change from the credential field lands at once, alone: read the
   // authoritative value, change only this provider's `api_key`, write it, and
@@ -599,31 +748,63 @@ export function ProviderConfigurationPanel({
       if (effectiveConfigurationId === null) {
         throw new Error('The router configuration is not resolved yet.')
       }
-      const current = await getConfiguration(effectiveConfigurationId, {
-        raw: true,
-      })
-      const slice = providerSliceFromValue(current, providerId)
-      if (slice.kind !== 'ready') throw new Error(slice.message)
-      const merged = mergeProviderConfigurationValue(
-        current,
-        providerId,
-        withApiKey(slice.value, next),
-      )
-      if (merged === null) {
-        throw new Error(
-          'The raw router value cannot safely preserve its shape.',
+      const identity = identityRef.current
+      let read: JsonValue
+      let response: SetResponse
+      for (let attempt = 1; ; attempt++) {
+        const current = await getConfiguration(effectiveConfigurationId, {
+          raw: true,
+        })
+        const slice = providerSliceFromValue(current, providerId)
+        if (slice.kind !== 'ready') throw new Error(slice.message)
+        const merged = mergeProviderConfigurationValue(
+          current,
+          providerId,
+          withApiKey(slice.value, next),
         )
+        if (merged === null) {
+          throw new Error(
+            'The raw router value cannot safely preserve its shape.',
+          )
+        }
+        try {
+          read = current
+          response = await keyMutation.mutateAsync({
+            id: effectiveConfigurationId,
+            value: merged,
+            expected: current,
+          })
+          break
+        } catch (error) {
+          if (attempt >= MAX_SAVE_ATTEMPTS || !isValueChanged(error)) {
+            throw error
+          }
+        }
       }
-      await setMutation.mutateAsync({
-        id: effectiveConfigurationId,
-        value: merged,
-      })
+      // Stored for the provider it was typed for; another one may show by now.
+      if (identityRef.current !== identity) return
       setBaseline((value) =>
         value === undefined ? value : withApiKey(value, next),
       )
       setDraft((value) =>
         value === undefined ? value : withApiKey(value, next),
       )
+      const replaced = replacedValue(response, read)
+      const warning =
+        replaced === undefined
+          ? undefined
+          : describeReplaced({
+              read,
+              written: response.new_value,
+              replaced,
+              form: response.new_value,
+              schema: schemaQuery.data?.schema ?? null,
+            })
+      if (warning) {
+        setKeyWarning((earlier) =>
+          [earlier, warning.message].filter(Boolean).join(' '),
+        )
+      }
       // Then, in the background, what the wizard does after a key: wait for
       // the router to resolve it and ask the provider for its models — a key
       // the upstream refuses lists none.
@@ -640,7 +821,13 @@ export function ProviderConfigurationPanel({
         if (result && result.models > 0) void ctx?.refreshModels()
       })()
     },
-    [ctx, effectiveConfigurationId, providerId, setMutation],
+    [
+      ctx,
+      effectiveConfigurationId,
+      keyMutation,
+      providerId,
+      schemaQuery.data?.schema,
+    ],
   )
 
   const shownProvider = freshProvider ?? provider
@@ -670,11 +857,13 @@ export function ProviderConfigurationPanel({
   const loadError = schemaQuery.error ?? valueQuery.error
 
   return (
-    <div
+    <section
+      aria-label="Provider configuration"
       className={cn(
         'configuration-surface flex min-h-0 flex-1 flex-col',
         className,
       )}
+      onBlur={settleTyped}
     >
       <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 font-inter">
         {providerId === CLAUDE_CODE_PROVIDER ? (
@@ -778,10 +967,23 @@ export function ProviderConfigurationPanel({
       <SaveBar
         dirty={dirty}
         status={status}
-        onSave={handleSave}
+        note={keyWarning}
+        onSave={() => void save()}
         onReset={handleReset}
         saveDisabled={!canSave}
-      />
-    </div>
+      >
+        {draft !== undefined && baseline !== undefined ? (
+          <ConflictNotice
+            conflicts={unresolved}
+            draft={draft}
+            stored={baseline}
+            schema={providerSchema}
+            disabled={status.kind === 'saving'}
+            onKeepMine={settle}
+            onTakeStored={handleTakeStored}
+          />
+        ) : null}
+      </SaveBar>
+    </section>
   )
 }

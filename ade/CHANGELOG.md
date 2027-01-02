@@ -316,6 +316,13 @@
 - **No "1 more" that hides a single chat.** Under a project a fourth chat stood behind a line as tall as
   itself. It shows now; from the fifth on it is "2 more".
 - The context pane names a sub-agent once when its title is its display name.
+- **Saving a worker's settings keeps what changed elsewhere.** The form wrote back the whole entry
+  as it was when it opened, so a value an agent, a terminal or another device had changed since was
+  put back without a word. Save now reads the entry again and writes only what was edited in the
+  form. A setting changed on both sides shows both values, and nothing is written until one is
+  chosen. If another save lands in the very same moment and yours replaces it, the save bar says
+  what was replaced. In Settings an open form also takes in such a change at once, and keeps the
+  edits in it. The provider settings beside the model picker save the same way.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.

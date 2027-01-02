@@ -12,7 +12,8 @@ const harness = vi.hoisted(() => ({
     refetch: vi.fn(),
   },
   value: { model: 'jev-latest' } as unknown,
-  mutate: vi.fn(),
+  stored: { model: 'jev-latest' } as unknown,
+  save: vi.fn(),
 }))
 
 vi.mock('@/pages/Configuration/tabs/WorkersTab/hooks', () => ({
@@ -22,7 +23,9 @@ vi.mock('@/pages/Configuration/tabs/WorkersTab/hooks', () => ({
     isLoading: false,
     isError: false,
   }),
-  useSetConfiguration: () => ({ mutate: harness.mutate }),
+  // What the engine holds when Save reads the entry again.
+  useReadForSave: () => async () => harness.stored,
+  useSetConfiguration: () => ({ mutateAsync: harness.save }),
 }))
 
 /** The worker's own form, as its UI script registers it. */
@@ -33,7 +36,9 @@ function ModelForm({ value, onChange, requestCloseSettings }: ConfigFormProps) {
       aria-label="model"
       data-can-close-settings={!!requestCloseSettings}
       value={model}
-      onChange={(event) => onChange({ model: event.target.value })}
+      onChange={(event) =>
+        onChange({ ...(value as object), model: event.target.value })
+      }
     />
   )
 }
@@ -57,7 +62,12 @@ beforeEach(() => {
   root = createRoot(container)
   harness.schema = { data: undefined, error: null, refetch: vi.fn() }
   harness.value = { model: 'jev-latest' }
-  harness.mutate.mockReset()
+  harness.stored = harness.value
+  harness.save.mockReset()
+  harness.save.mockImplementation(async ({ value }) => ({
+    new_value: value,
+    old_value: null,
+  }))
 })
 
 afterEach(async () => {
@@ -96,9 +106,6 @@ describe('WorkerConfigurationPanel', () => {
     harness.schema.data = ENTRY
     const onDirtyChange = vi.fn()
     const onSaved = vi.fn()
-    harness.mutate.mockImplementation((_payload, options) =>
-      options.onSuccess({ new_value: { model: 'jev-2' }, old_value: null }),
-    )
     await render({ onDirtyChange, onSaved })
     // The surface around it titles the page: no Settings header here.
     expect(container.querySelector('header')).toBeNull()
@@ -113,11 +120,31 @@ describe('WorkerConfigurationPanel', () => {
       (button) => button.textContent === 'Save changes',
     )
     await act(async () => save?.click())
-    expect(harness.mutate.mock.calls[0]?.[0]).toEqual({
+    expect(harness.save.mock.calls[0]?.[0]).toEqual({
       id: 'judge-typesafe',
       value: { model: 'jev-2' },
+      // What Save read, so that the engine can tell whether it changed.
+      expected: { model: 'jev-latest' },
     })
     expect(onSaved).toHaveBeenCalledWith({ model: 'jev-2' })
+  })
+
+  it('keeps a setting changed elsewhere while the panel was open', async () => {
+    harness.schema.data = ENTRY
+    await render()
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="model"]',
+    )
+    await act(async () => setInput(input as HTMLInputElement, 'jev-2'))
+    harness.stored = { model: 'jev-latest', timeout: 9 }
+    const save = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Save changes',
+    )
+    await act(async () => save?.click())
+    expect(harness.save.mock.calls[0]?.[0].value).toEqual({
+      model: 'jev-2',
+      timeout: 9,
+    })
   })
 
   it('shows a skeleton until the entry loads, and a retry when it cannot', async () => {

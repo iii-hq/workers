@@ -16,6 +16,8 @@
  * than not attaching them at all.
  */
 
+import { isValueChanged } from './api'
+
 export interface ParsedSetError {
   message: string
   /** JSON Pointer of the offending field, when extractable. */
@@ -48,6 +50,12 @@ const REQUIRED_PROPERTY_RE = /"([^"]+)" is a required property/
 
 export function parseSetError(err: unknown): ParsedSetError {
   if (!err) return { message: 'unknown error' }
+  if (isValueChanged(err)) {
+    return {
+      message: 'somebody else keeps changing these settings, try again',
+      code: 'VALUE_CHANGED',
+    }
+  }
 
   let code: string | undefined
   let raw: string

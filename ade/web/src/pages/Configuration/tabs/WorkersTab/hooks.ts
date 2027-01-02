@@ -5,7 +5,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useCallback, useEffect } from 'react'
 import { useWorkersChanged } from '@/hooks/use-workers-changed'
 import { getDefaultBackend } from '@/lib/backend'
 import { configurationFormFamily } from '@/lib/configuration-family'
@@ -17,6 +17,7 @@ import {
   getConfigurationSchema,
   type JsonValue,
   listConfigurations,
+  MAX_SAVE_ATTEMPTS,
   type SetConfigurationPayload,
   type SetResponse,
   setConfiguration,
@@ -84,7 +85,7 @@ export function useWorkerRegistryReactivity(): void {
     let dispose: (() => void) | undefined
     // No configuration id in the filters: a per-id observer would hold that
     // entry's TTL slot (see waitForConfiguration).
-    subscribeObserved(
+    subscribeObserved<{ id?: string } | undefined>(
       'configuration::on-updated',
       {
         filters: {
@@ -93,8 +94,14 @@ export function useWorkerRegistryReactivity(): void {
           },
         },
       },
-      () => {
+      (event) => {
         qc.invalidateQueries({ queryKey: configurationKeys.list() })
+        // An open form takes the change in under its own edits.
+        if (event?.id) {
+          qc.invalidateQueries({
+            queryKey: configurationKeys.rawValue(event.id),
+          })
+        }
       },
       { handler: CONFIGURATION_WATCH_FN },
     )
@@ -126,6 +133,44 @@ export function useConfigurationValue(id: string | null | undefined) {
   })
 }
 
+/**
+ * The entry as it is right now, for a save. The answer goes into the cache
+ * `useConfigurationValue` shows, and a read of the page still under way is
+ * dropped: it is older, and landing late it would pass for a change.
+ */
+export function useReadForSave(): (id: string) => Promise<JsonValue> {
+  const qc = useQueryClient()
+  return useCallback(
+    async (id) => {
+      const queryKey = configurationKeys.rawValue(id)
+      const reads = () => qc.getQueryState(queryKey)?.dataUpdateCount
+      let dropped = false
+      try {
+        for (let attempt = 1; ; attempt++) {
+          dropped ||= qc.isFetching({ queryKey, exact: true }) > 0
+          await qc.cancelQueries({ queryKey, exact: true })
+          const before = reads()
+          const value = await getConfiguration(id, { raw: true })
+          if (reads() === before) {
+            qc.setQueryData(queryKey, value)
+            return value
+          }
+          // A read that began later answered first, so this one may be older.
+          if (attempt >= MAX_SAVE_ATTEMPTS) {
+            throw Object.assign(new Error('the value keeps changing'), {
+              code: 'VALUE_CHANGED',
+            })
+          }
+        }
+      } catch (error) {
+        if (dropped) void qc.invalidateQueries({ queryKey, exact: true })
+        throw error
+      }
+    },
+    [qc],
+  )
+}
+
 /* ------------------------------------------------------------------ */
 /*  Mutations                                                          */
 /* ------------------------------------------------------------------ */
@@ -134,7 +179,7 @@ export function useSetConfiguration(id: string | null | undefined) {
   const qc = useQueryClient()
   return useMutation<SetResponse, Error, SetConfigurationPayload>({
     mutationFn: (payload) => setConfiguration(payload),
-    onSuccess: (_data, variables) => {
+    onSuccess: (data, variables) => {
       const targetId = variables.id ?? id ?? ''
       if (targetId) {
         const entry =
@@ -147,6 +192,8 @@ export function useSetConfiguration(id: string | null | undefined) {
         notifyHarnessConfigSaved(
           entry ? configurationFormFamily(entry) : targetId,
         )
+        // Until the read below answers, the cache would show the old value.
+        qc.setQueryData(configurationKeys.rawValue(targetId), data.new_value)
         qc.invalidateQueries({
           queryKey: configurationKeys.rawValue(targetId),
         })
