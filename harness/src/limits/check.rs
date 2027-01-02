@@ -5,7 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::judged::{Called, Judged, OTHER_WAY, UNNAMED, itself, judged, links_a_card};
+use super::judged::{Called, Judged, OTHER_WAY, UNNAMED, carried, itself, judged, links_a_card};
 use super::shell::{self, COMMAND_LINE_NAMESPACE, Call, Reading};
 use super::{always, always_here, forget, keep_always, never, never_called};
 use crate::call_card::function_name;
@@ -251,11 +251,19 @@ fn of_one(function_id: &str) -> bool {
 }
 
 /// Why a call typed in a shell of the conversation `session_id` doesn't run, when
-/// it says that it is another's. Its function gets the agent's word alone; here it
-/// is known who asks.
+/// it says that it is another's, or has another call say whose it is. Its function
+/// gets the agent's word alone; here it is known who asks.
 fn anothers(call: &Call, session_id: &str) -> Option<String> {
     let id = &call.function_id;
-    let said = of_one(id).then(|| call.payload()["session_id"].take())?;
+    if !of_one(id) {
+        let payload = call.payload();
+        let id = carried(called(call, &payload), of_one)?;
+        return Some(format!(
+            "{id} was not called: a call inside another doesn't say which conversation makes it. Make it a \
+             command of its own, with `\"session_id\": \"{session_id}\"` in its payload."
+        ));
+    }
+    let said = call.payload()["session_id"].take();
     (said != session_id).then(|| {
         format!(
             "{id} was not called: in a command it has to say which conversation makes it, and yours is \
@@ -268,12 +276,16 @@ fn name_of(call: &Call) -> String {
     function_name(&call.function_id, call.namespace())
 }
 
-fn judge(policy: &FunctionPolicy, call: &Call, always: &[String]) -> Judged {
-    let payload = call.payload();
-    let called = Called {
+fn called<'a>(call: &'a Call, payload: &'a serde_json::Value) -> Called<'a> {
+    Called {
         function_id: &call.function_id,
         namespace: call.namespace(),
-        payload: &payload,
-    };
-    judged(&CompiledPolicy::from(Some(policy)), called, always, true)
+        payload,
+    }
+}
+
+fn judge(policy: &FunctionPolicy, call: &Call, always: &[String]) -> Judged {
+    let payload = call.payload();
+    let policy = CompiledPolicy::from(Some(policy));
+    judged(&policy, called(call, &payload), always, true)
 }

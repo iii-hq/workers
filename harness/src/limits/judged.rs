@@ -242,6 +242,26 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
     })
 }
 
+/// The first function that `call` has another call make and `is` says yes to, at
+/// every depth that [`judged`] doesn't refuse, as far as they can be read.
+pub(super) fn carried(call: Called, is: fn(&str) -> bool) -> Option<String> {
+    fn at(call: Called, is: fn(&str) -> bool, depth: usize) -> Option<String> {
+        let made = (depth < DEEPEST).then(|| makes(call));
+        made.into_iter().flatten().find_map(|inner| {
+            let call = Called {
+                function_id: &inner.function_id,
+                namespace: &inner.namespace,
+                payload: &inner.payload,
+            };
+            match is(&inner.function_id) {
+                true => Some(inner.function_id.clone()),
+                false => at(call, is, depth + 1),
+            }
+        })
+    }
+    at(call, is, 0)
+}
+
 /// A call that another one makes on this engine.
 pub(super) struct Made {
     pub inner: Inner,

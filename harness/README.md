@@ -2080,7 +2080,8 @@ not be taken for a command of the agent's (`!ls`, `/login`) or for the answer to
 that declares `limits` lets its agent skip none of its own permission questions in such
 a conversation and puts every shell command to `harness::limits::check` before it runs
 (a call of `cockpit::widgets::*` or `cockpit::open` in one has to say this
-conversation's `session_id`: its function gets no more than the agent's word). One that
+conversation's `session_id`, and runs inside no other call: its function gets no more
+than the agent's word). One that
 does not declare it gets no message under a policy that asks: `limits_not_held`, whose
 message says which harnesses do.
 That is by what its worker declares when the message would reach it, so an older worker put
