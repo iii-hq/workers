@@ -247,7 +247,7 @@ A mode picked in the agent's own list wins in that chat, also on Full: from then
 - These win over it, each leaving Codex's mode alone: a mode picked in its Mode list, a `mode` in the agent's entry, and an `auto_allow` written out (`true`, `"edits"` or `false`). Writing `auto_allow` out later puts a session whose mode the chat had set back into its start mode, once. An `auto_allow` that is mistyped or can't be read again doesn't count as written out: the chat's mode then sets Codex's, whatever was set before.
 - Without approval-gate Codex keeps its own mode. But a chat whose permission mode had set it counts as Manual from then on, so that a gate that restarts never leaves it asking nobody. When approval-gate is there and fails or gives no answer within 2 s, the chat counts as Manual for that turn.
 - When Codex does not take the mode, the turn fails and says so.
-- Codex is told by its modes: any agent that offers both `workspace-write` and `agent`, so an entry of your own that runs its adapter too. Another agent keeps its own mode, and one whose mode does not ask runs its commands with no card, on Manual too, but for the four below.
+- Codex is told by its modes: any agent that offers both `workspace-write` and `agent`, so an entry of your own that runs its adapter too. Another agent keeps its own mode, and one whose mode does not ask runs its commands with no card, on Manual too, but for the five below.
 
 fx and Kiro follow the chat's mode by the same rules. fx is told by its program, `fx`, so in an entry of your own too. Behind a wrapper of another name it isn't recognised, and keeps the mode it starts in, whatever the chat's is. Kiro is told by its program, `kiro-cli`, and its Autopilot also by itself (below):
 
@@ -274,6 +274,8 @@ fx and Kiro follow the chat's mode by the same rules. fx is told by its program,
 - An `auto_allow` written out, or an `OPENCODE_CONFIG_CONTENT` in the entry's `env`, leaves OpenCode's rules alone. Without approval-gate it keeps its own rules, as above.
 - **What never asks.** In OpenCode 1, a tool you or a plugin add to OpenCode itself (`.opencode/tool/`) asks only if it was written to ask, and its shell tool asks about the commands it finds: `> file` alone, which empties a file, is none.
 - OpenCode is told by its program, `opencode`: behind a wrapper of another name it keeps its own rules.
+
+**Kilo** (`kilo acp` or `kilocode acp`) follows the same rule as OpenCode on Manual and Auto. The worker reads each agent's rules with `kilo agent list` in the chat's folder. It turns permission to act into a question, keeps refusals and gives Kilo the rules in `KILO_CONFIG_CONTENT` for this process alone. Plan stays read-only and Explore runs no shell commands. A yes on a card is for once. The worker lists the agents again and sends the message only if every agent has taken the rules. Full and an explicit `auto_allow` leave Kilo's rules alone.
 
 **pi** has neither a mode nor rules, so in a chat that asks it starts with an extension of the worker's: see [Approving pi's tools](#approving-pis-tools).
 

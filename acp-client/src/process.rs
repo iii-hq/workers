@@ -294,7 +294,17 @@ pub(crate) fn env_of(spec: &SpawnSpec) -> (Vec<(String, String)>, Folder) {
 /// Kilo offers its model the question tool. That tool asks no ACP client, and
 /// the turn waits for an answer nobody can give.
 fn told_at_start(spec: &SpawnSpec) -> &'static [(&'static str, &'static str)] {
-    let program = Path::new(spec.command)
+    let kilo = kilo_command(spec.command)
+        // `npx`, or Node itself, runs the package named in its arguments.
+        || spec.args.iter().any(|arg| names_package(arg, "@kilocode/cli"));
+    match kilo {
+        true => &[("KILO_CLIENT", "acp")],
+        false => &[],
+    }
+}
+
+pub(crate) fn kilo_command(command: &str) -> bool {
+    let program = Path::new(command)
         .file_name()
         .and_then(|name| name.to_str());
     let program = program.unwrap_or_default();
@@ -302,13 +312,7 @@ fn told_at_start(spec: &SpawnSpec) -> &'static [(&'static str, &'static str)] {
     let bare = [".exe", ".cmd"]
         .iter()
         .find_map(|end| program.strip_suffix(end));
-    let kilo = matches!(bare.unwrap_or(program), "kilo" | "kilocode")
-        // `npx`, or Node itself, runs the package named in its arguments.
-        || spec.args.iter().any(|arg| names_package(arg, "@kilocode/cli"));
-    match kilo {
-        true => &[("KILO_CLIENT", "acp")],
-        false => &[],
-    }
+    matches!(bare.unwrap_or(program), "kilo" | "kilocode")
 }
 
 pub struct SpawnSpec<'a> {

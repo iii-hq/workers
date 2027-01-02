@@ -121,6 +121,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **The list of models shows the context window of each model a chat ran on.**
   It was known only for the model the agent starts with. A model nobody used
   yet still shows none, unless it is your gateway's.
+- **Kilo asks before it acts on Manual and Auto.** The worker checks
+  each of Kilo's agents in the chat's folder, including those you added.
+  On Full, Kilo keeps its own rules.
 - **OpenCode 2 and pi without its adapter offer the models of your own gateway.**
   Set `gateway` to its address and the name of the variable with its key. Each
   model comes with the window and the efforts the gateway says it has, for the

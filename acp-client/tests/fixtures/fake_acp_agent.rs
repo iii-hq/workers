@@ -16,7 +16,7 @@
 //! - `prints`: `{"<arguments>": "<text>"}`: started with those arguments, joined
 //!   by a space, it writes the text to stdout and exits; `null` never ends.
 //! - `prints_given`: the same in place of `prints` where the environment has
-//!   `OPENCODE_CONFIG_CONTENT`.
+//!   `OPENCODE_CONFIG_CONTENT` or Kilo's rules for the chat.
 //! - `prints_gateway`: the same where that one has the gateway's models.
 //! - `answers`: `{"<method>": {"result": ..} | {"error": ..} | {"hang": true}
 //!   | {"exit": <code>}}` replaces the default answer of that request; `hang`
@@ -223,7 +223,11 @@ fn main() {
         std::fs::write(format!("{asks}.loaded"), "").expect("the extension's folder is there");
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let given = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
+    let given = std::env::var("OPENCODE_CONFIG_CONTENT").ok().or_else(|| {
+        std::env::var("KILO_CONFIG_CONTENT")
+            .ok()
+            .filter(|text| text.contains("\"task *\"") || text.contains("iii-gateway"))
+    });
     let gateway = given.as_ref().is_some_and(|g| g.contains("iii-gateway"));
     let prints = script.get("prints_gateway").filter(|_| gateway);
     let prints = prints.or_else(|| script.get("prints_given").filter(|_| given.is_some()));

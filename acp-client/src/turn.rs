@@ -884,7 +884,7 @@ impl Turn {
             };
             let (given, direct) = settings.map_err(|why| self.asks_nobody(&why))?;
             if let Some(given) = given {
-                env.insert(opencode::SETTINGS.to_string(), given.settings.clone());
+                env.insert(given.variable.to_string(), given.settings.clone());
                 once_only = given.once_only;
                 rules = Some(given);
             }
@@ -923,7 +923,7 @@ impl Turn {
                     return Ok(Some(gateway));
                 };
                 tracing::warn!(agent = %self.entry.key, %why, "it starts without the gateway's models");
-                env.insert(opencode::SETTINGS.to_string(), rules.settings.clone());
+                env.insert(rules.variable.to_string(), rules.settings.clone());
                 env.remove(crate::gateway::WORD);
                 Ok(None)
             } => gateway?,

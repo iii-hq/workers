@@ -16,6 +16,7 @@ mod cards;
 mod children;
 mod events;
 mod followups;
+mod kilo;
 mod models;
 mod server;
 mod session;
@@ -140,6 +141,9 @@ struct Rule2 {
 /// shown that it goes by them. `Err` says why it would not: a process started
 /// all the same could act unasked.
 pub(crate) async fn settings(spec: &SpawnSpec<'_>, version: Option<&str>) -> Result<Given, String> {
+    if process::kilo_command(spec.command) {
+        return kilo::settings(spec).await;
+    }
     if matches!(generation(version), Some((1, minor)) if minor < OLDEST) {
         return Err(format!(
             "this version is too old for it, 1.{OLDEST} or a later one isn't"
@@ -166,6 +170,7 @@ pub(crate) async fn settings(spec: &SpawnSpec<'_>, version: Option<&str>) -> Res
     env.push((SETTINGS.to_string(), settings.clone()));
     in_force(&list(spec, &env, second).await?, &given)?;
     Ok(Given {
+        variable: SETTINGS,
         settings,
         once_only: !second,
         agents: given,
@@ -174,6 +179,7 @@ pub(crate) async fn settings(spec: &SpawnSpec<'_>, version: Option<&str>) -> Res
 
 /// What a process of a chat that asks starts with.
 pub(crate) struct Given {
+    pub(crate) variable: &'static str,
     pub(crate) settings: String,
     /// OpenCode 1 checks what a person always allowed after all rules: one yes
     /// to every edit in Build would let Plan edit too. So its cards offer none.
@@ -191,7 +197,11 @@ impl Given {
         if let Some(agent) = self.agents.iter().find(gone) {
             return Err(format!("it no longer lists its agent {}", agent.name));
         }
-        in_force(&now, &self.agents)
+        if self.variable == kilo::SETTINGS {
+            kilo::verified(&now, &self.agents)
+        } else {
+            in_force(&now, &self.agents)
+        }
     }
 }
 
@@ -437,12 +447,7 @@ fn settings_2(agents: &[Agent]) -> String {
 fn settings_1(agents: &[Agent]) -> Result<String, String> {
     let (mut modes, mut others) = (Vec::new(), Vec::new());
     for agent in agents {
-        let keys = own_keys(&agent.rules)?.into_iter().map(|(key, patterns)| {
-            let patterns = patterns.into_iter();
-            let patterns = patterns.map(|(pattern, effect)| (pattern, quoted(word(effect))));
-            (key, object(patterns))
-        });
-        let permission = object([("permission".to_string(), object(keys))]);
+        let permission = object([("permission".to_string(), permissions(agent, None)?)]);
         let kind = match agent.is("primary") {
             true => &mut modes,
             false => &mut others,
@@ -455,6 +460,16 @@ fn settings_1(agents: &[Agent]) -> Result<String, String> {
         ("mode".to_string(), object(modes)),
         ("agent".to_string(), object(others)),
     ]))
+}
+
+fn permissions(agent: &Agent, denied: Option<&str>) -> Result<String, String> {
+    let keys = own_keys(&agent.rules)?.into_iter().map(|(key, patterns)| {
+        let patterns = patterns.into_iter();
+        let patterns = patterns.map(|(pattern, effect)| (pattern, quoted(word(effect))));
+        (key, object(patterns))
+    });
+    let last = denied.map(|tool| (tool.to_string(), quoted("deny")));
+    Ok(object(keys.chain(last)))
 }
 
 type Patterns = Vec<(String, Effect)>;
