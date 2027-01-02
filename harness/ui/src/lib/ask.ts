@@ -46,6 +46,8 @@ export interface AskView {
   turnId: string
   questions: AskQuestionView[]
   about?: { ticket?: string; blocks?: string[]; class?: string; why?: string }
+  /** The card object of a message from another conversation (`held-message.ts`). */
+  held_message?: unknown
 }
 
 /** The only `details.status` an accepted ask records. */
@@ -122,6 +124,7 @@ export function parseAsk(message: Pick<FunctionCallMessage, 'output'>): AskView 
     turnId: turn_id,
     questions: parsed,
     ...(isRecord(details.about) ? { about: details.about as AskView['about'] } : {}),
+    ...(details.held_message == null ? {} : { held_message: details.held_message }),
   }
 }
 
@@ -312,6 +315,8 @@ export interface AskEntry {
   about?: AskView['about']
   by?: { channel: string; user?: string }
   outcome?: string
+  /** The card object of a message from another conversation, with all that waits for the answer by now. */
+  held_message?: unknown
 }
 
 /** A complete successful list is required before using the legacy composer. */

@@ -36,6 +36,8 @@ import {
   turnPositionOf,
   watchAskSession,
 } from '../lib/ask'
+import { canBeRead, declines, parseHeldMessage } from '../lib/held-message'
+import { HeldMessage } from './held-message'
 
 const ASK_ID = 'harness::ask'
 const STATUS_ID = 'harness::status'
@@ -521,7 +523,16 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   // This card's own send is what settled it, so the summary can show what
   // was chosen.
   const sentHere = settled && phase === 'sending'
-  const text = formatAnswer(view, selections)
+  // Nobody says yes to words they can't read: only a no is left then.
+  const heldCard = entry?.held_message ?? view.held_message
+  const held = parseHeldMessage(heldCard)
+  const only = held && !canBeRead(held) ? declines(heldCard) : null
+  const offered = (question: AskQuestionView): AskQuestionView => {
+    const options = only ? question.options.filter(({ label }) => only.has(label)) : []
+    return options.length ? { ...question, options } : question
+  }
+  const closed = only !== null && selections.some(({ picked }) => picked.some((label) => !only.has(label)))
+  const text = closed ? null : formatAnswer(view, selections)
   const answeredSelections =
     entry?.answers?.map((answer) => ({
       picked: answer.choices ?? (answer.choice ? [answer.choice] : []),
@@ -650,12 +661,13 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
           {about.blocks?.length ? `Blocks: ${about.blocks.join(', ')}.` : ''}
         </p>
       ) : null}
+      {held ? <HeldMessage message={held} /> : null}
       {view.questions.map((question, index) => (
         <Fragment key={`${index}:${question.header}`}>
           {index > 0 ? <hr className="harness-ui-ask-divider" /> : null}
           {interactive ? (
             <QuestionFields
-              question={question}
+              question={offered(question)}
               index={index}
               total={view.questions.length}
               kind={view.questions.length > 1 ? undefined : kind}
