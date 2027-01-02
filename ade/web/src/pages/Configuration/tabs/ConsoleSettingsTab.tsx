@@ -1,5 +1,5 @@
 import { ArrowUpRight } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AutocompactDialog } from '@/components/chat/AutocompactDialog'
 import { ClaudeAccountsDialog } from '@/components/chat/ClaudeAccountsDialog'
 import { FullModeConfirmDialog } from '@/components/permissions/FullModeConfirmDialog'
@@ -180,6 +180,9 @@ export function ConsoleSettingsTab({
   // the placeholders would replace the real allowlist with an empty one.
   const [loaded, setLoaded] = useState(false)
   const [unread, setUnread] = useState(false)
+  // The read that the values on screen come from; null at once when the gate
+  // goes away. Nothing is saved without one, nor shown from a save before it.
+  const readRef = useRef<object | null>(null)
   const [pendingFull, setPendingFull] = useState(false)
   const [allowlistOpen, setAllowlistOpen] = useState(false)
   const [completionBellEnabled, setCompletionBellEnabled] = useState(
@@ -228,6 +231,7 @@ export function ConsoleSettingsTab({
         setDefaultMode(cfg.defaultMode)
         setAllowlist(cfg.allowlist)
         setLoaded(true)
+        readRef.current = cfg
       } catch (err) {
         console.error(
           '[console-settings] failed to load approval-gate config',
@@ -238,6 +242,7 @@ export function ConsoleSettingsTab({
     })()
     return () => {
       cancelled = true
+      readRef.current = null
       // What was read from a gate that went away is read again. A dialog that
       // is still open would save it.
       setLoaded(false)
@@ -249,9 +254,11 @@ export function ConsoleSettingsTab({
 
   const persistDefaults = useCallback(
     async (mode: PermissionMode, list: string[]) => {
-      if (!loaded) return
+      const read = readRef.current
+      if (!read) return
       try {
         const next = await saveApprovalGateDefaults(mode, list)
+        if (readRef.current !== read) return
         setDefaultMode(next.default_mode)
         setAllowlist(autoAllowSeedFromRules(next.rules))
       } catch (err) {
@@ -261,7 +268,7 @@ export function ConsoleSettingsTab({
         )
       }
     },
-    [loaded],
+    [],
   )
 
   const commitMode = useCallback(
