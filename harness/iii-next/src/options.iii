@@ -1,0 +1,54 @@
+// What a send says of how its turns run. An option that is not said stays as it was in the conversation.
+
+export type FunctionPolicy = {
+  allow: String[] = [],
+  deny: String[] = [],
+  ask: String[]?,
+  ask_each: String[] = [],
+  allowed_effects: Json[]?,
+  /// How allowed functions reach the model: each as a tool of its own, or all through `agent_call`.
+  expose: String = "agent_call",
+  rev: Int?,
+  unheld: Bool = false,
+  ..
+}
+export type SendOptions = {
+  /// Fail-closed dispatch policy; omitted means deny all on a new session and inherit on an existing one (`{ allow: [] }` strips explicitly).
+  functions: FunctionPolicy?,
+  /// Tracing passthrough.
+  metadata: Json?,
+  /// Per-generation output-token ceiling forwarded to the router.
+  max_output_tokens: Int?,
+  max_turns: Int?,
+  /// Provider-native per-call options, namespaced by provider id.
+  provider_options: Json?,
+  thinking_level: String?,
+  ..
+}
+type Options = SendOptions & { model: String, provider: String? }
+
+fn over(new: SendOptions?, old: Options?, model: String, provider: String?): Options {
+  const n = new.or(SendOptions {})
+  const o = old.map(x => x.read_options()).or(SendOptions {})
+  // The effort and the provider's own options go together: who names one of them replaces both.
+  const effort = if n.thinking_level == None && n.provider_options == None { o } else { n }
+  return Options {
+    model, provider,
+    functions: n.functions ?> { Some(f) => Some(f), None => o.functions },
+    metadata: merged(o.metadata, n.metadata),
+    max_output_tokens: n.max_output_tokens ?> { Some(x) => Some(x), None => o.max_output_tokens },
+    max_turns: n.max_turns ?> { Some(x) => Some(x), None => o.max_turns },
+    provider_options: effort.provider_options,
+    thinking_level: effort.thinking_level,
+  }
+}
+fn read_options(o: Options): SendOptions = SendOptions {
+  functions: o.functions, metadata: o.metadata, max_output_tokens: o.max_output_tokens, max_turns: o.max_turns,
+  provider_options: o.provider_options, thinking_level: o.thinking_level,
+}
+fn merged(old: Json?, new: Json?): Json? = new ?> {
+  None => old
+  Some(n) => old ?> { None => Some(n), Some(o) => Some(n.over(o)) }
+}
+/// The folder that the conversation works in.
+fn folder_of(o: Options): String? = o.metadata.then(m => m.text_at("fs_scope.root"))

@@ -1,0 +1,31 @@
+fn some_talk(): Talk = Talk { session_id: "s", turn_id: "t", status: Running, options: Options { model: "m" }, created_at: 0, updated_at: 0 }
+fn some_call(id: String, stage: Stage): Call = { id, function_id: "a::b", arguments: {}, stage }
+fn some_arrival(id: String): Arrival = Arrival { id, entry_id: id, session_id: "s", message: {}, queued_at: 0 }
+
+test "a turn asks the model, runs its calls in order, and goes on with another step" {
+  expect next(some_talk()) == Generate
+  const one = some_call("1", Done)
+  const two = some_call("2", New)
+  expect next({ ..some_talk(), replied: true, calls: [one, two] }) == Run(two)
+  expect next({ ..some_talk(), replied: true, calls: [one] }) == Advance
+  expect next({ ..some_talk(), replied: true, answered: true }) == End(Completed)
+}
+test "what arrives is taken between two calls of the model, and not in the middle of the calls" {
+  const t = { ..some_talk(), replied: true, answered: true, inbox: [some_arrival("a")] }
+  expect next(t) == Take
+  expect next({ ..t, calls: [some_call("1", New)] }) == Run(some_call("1", New))
+  expect next({ ..t, failure: Some({ code: "x", message: "y" }) }) == End(Failed)
+}
+test "a call that may have run does not run again, unless it may" {
+  const c = some_call("1", Began)
+  expect next({ ..some_talk(), calls: [c] }) == Close { call: c, how: Interrupted }
+  const safe = { ..c, again: true }
+  expect next({ ..some_talk(), calls: [safe] }) == Run(safe)
+}
+test "a stop closes what is open, takes what came before it, and leaves what came after" {
+  const c = some_call("1", Held)
+  const t = { ..some_talk(), stopped: true, calls: [c], inbox: [some_arrival("a")] }
+  expect next(t) == Close { call: c, how: Stopped }
+  expect next({ ..t, calls: [] }) == Take
+  expect next({ ..t, calls: [], inbox: [{ ..some_arrival("b"), after_stop: true }] }) == End(Cancelled)
+}

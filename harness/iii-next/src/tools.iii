@@ -1,0 +1,40 @@
+// The functions that the model is offered, as tools.
+
+fn tools_of(p: FunctionPolicy?): Json[] {
+  const names = allowed_names(p)
+  if names.is_empty() { return [] }
+  const all: Json = call("engine::functions::list", {})
+  const ids = all.items_at("functions").map(f => f.text_at("function_id")).compact().filter(id => id != TODO && may_call(p, id)).unique()
+  let tools: Json[] = []
+  for some in ids.chunks(32) {
+    const found: Json = call("engine::functions::info", { function_ids: some })
+    for f in found.items_at("functions") {
+      if f.get("error") == None { tools.push(tool(f.text_at("function_id").or(""), f.text_at("description").or(""), f.get("request_schema").or({ "type": "object" }))) }
+    }
+  }
+  const own = if may_call(p, TODO) { [tool(TODO, "Keep the list of the steps of your work. Send the whole list each time; it replaces the one before.", todo_shape())] } else { [] }
+  return own.concat(tools.sorted_by(t => t.text_at("name").or("")))
+}
+fn tool(name: String, description: String, parameters: Json): Json = { name, description, parameters, execution_mode: "sequential" }
+
+fn todo_shape(): Json = {
+  "type": "object",
+  required: ["items"],
+  properties: {
+    items: {
+      "type": "array",
+      description: "The whole list, in order, up to 50 items; it replaces the previous one.",
+      maxItems: 50,
+      items: {
+        "type": "object",
+        required: ["label", "status"],
+        properties: {
+          label: { "type": "string", maxLength: 120, description: "The step, one line, up to 120 characters." },
+          status: { "type": "string", "enum": ["pending", "in_progress", "completed"] },
+          detail: { "type": "string", maxLength: 300, description: "What to do in the step and how to tell it is done, one line, up to 300 characters." },
+          group: { "type": "string", maxLength: 40, description: "The phase the step belongs to, one line, up to 40 characters." },
+        },
+      },
+    },
+  },
+}

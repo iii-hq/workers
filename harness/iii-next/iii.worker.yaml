@@ -1,0 +1,16 @@
+iii: v1
+name: harness
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [agent, harness, loop, autonomous]
+description: Thin durable turn loop that wires session-manager, context-manager, and llm-router into an agent loop; spawns sub-agents as child sessions.
+scripts:
+  build: sh build.sh
+dependencies:
+  state: "latest"
+  queue: "latest"
+  configuration: "latest"
+  llm-router: "latest"
+  session-manager: "latest"
+  context-manager: "latest"

@@ -1,0 +1,104 @@
+// One reply of the model: what it is asked, and its words as they come.
+
+/// What a step that runs hears from outside: what came of its call, or that the person stopped the turn.
+enum Word { Answered(Came), Halt }
+fn words_for(turn_id: String): Mailbox<Word> = mailbox("turn ${turn_id}")
+
+type Frame = { "type": String, partial: Json?, delta: String?, message: Json?, error: Json?, .. }
+type Request = { model: String, provider: String?, system_prompt: String, messages: Json[], tools: Json[] }
+/// How a reply ended. `calls` is what the model wants called.
+type Reply = { calls: Call[], text: String, failure: TurnFailure? }
+
+/// The words in between are written down at most this often.
+const WRITE_EVERY = 120
+
+fn request_of(t: Talk, rows: Row[]): Request {
+  const p = t.prompt.or({ text: "", context: "", told: "" })
+  const tools = tools_of(t.options.functions)
+  const system = "${p.text}\n\n${p.context}"
+  const fit: Json = call("context::assemble", {
+    messages: rows.map(r => seen(r)).compact(),
+    model: { id: t.options.model, provider: t.options.provider },
+    system_prompt: system,
+    tools,
+    options: { lease_key: t.session_id },
+  }) with { timeout: config.router_timeout_ms }
+  return { model: t.options.model, provider: t.options.provider, system_prompt: fit.text_at("system_prompt").or(system), messages: fit.items_at("messages"), tools }
+}
+
+/// Asks the model, writes its reply into the conversation while it comes, and says how it ended.
+fn generate(t: Talk, r: Request): Reply {
+  const entry_id = reply_id(t.turn_id, t.step)
+  add_message(t.session_id, entry_id, { role: "assistant", content: [], stop_reason: "end", streaming: true, model: r.model, provider: r.provider.or(""), timestamp: now() }, origin_of(t, r))
+  const c: Channel<Json> = channel()
+  const asked = spawn ask(t, r, c.writer)
+  const heard = words_for(t.turn_id)
+  const frames = c.reader.stream()
+  let last: Json = {}
+  let written = 0
+  let halted = false
+  while !halted {
+    const f = frames.next(within: 300) ?> {
+      Ok(Some(f)) => f.read<Frame>().or({ "type": "" })
+      Ok(None) => { break }
+      Err(NothingYet) => { halted = heard.take(0) == Some(Halt); continue }
+      Err(StreamBroke) => { break }
+    }
+    f.partial ?> { Some(p) => { last = p }, None => { f.delta ?> { Some(d) => { last = with_more(last, d) }, None => {} } } }
+    if f.type == "done" { last = f.message.or(last) }
+    if f.type == "error" { last = f.error.or(last) }
+    if uptime() - written > WRITE_EVERY && f.partial != None {
+      written = uptime()
+      write_reply(t.session_id, entry_id, { content: last.items_at("content"), streaming: true })
+    }
+    halted = heard.take(0) == Some(Halt)
+  }
+  const failure = if halted { None } else { asked.join() }
+  const ended = if halted { "aborted" } else { if failure != None { "error" } else { last.text_at("stop_reason").or("end") } }
+  const content = last.items_at("content").filter(b => ended != "aborted" && ended != "error" || b.text_at("type") == Some("text"))
+  write_reply(t.session_id, entry_id, { content, streaming: false, stop_reason: ended, usage: last.get("usage"), model: last.text_at("model").or(r.model), provider: last.text_at("provider").or(r.provider.or("")) })
+  return { calls: if halted || failure != None { [] } else { calls_in(content) }, text: text_of(content), failure }
+}
+/// Gives None when the model answered, and why it did not otherwise. The stream is over when this is.
+fn ask(t: Talk, r: Request, to: Sink<Json>): TurnFailure? {
+  using out = to then out.close()
+  const text = "${t.prompt.map(p => p.text).or("")}"
+  const sections: Json = if text != "" && r.system_prompt.starts_with(text) {
+    { system_sections: [{ text, cache_boundary: true }, { text: r.system_prompt.slice(text.len(), r.system_prompt.len()) }], cache_intent: { surface_digest: "sha256:${text.sha256().hex()}" } }
+  } else { {} }
+  const o = t.options
+  const body: Json = {
+    request_id: "${t.turn_id}:${t.step}", session_id: t.session_id,
+    model: r.model, provider: r.provider, system_prompt: r.system_prompt, messages: r.messages, tools: r.tools,
+    max_output_tokens: o.max_output_tokens, thinking_level: o.thinking_level, provider_options: o.provider_options,
+  }
+  const whole = sections.over(body).and("writer_ref", out)
+  const a: Json = call("router::chat", whole) with { timeout: config.router_timeout_ms } ?> {
+    Ok(a) => a
+    Err(e) => { return Some({ code: e.code, message: e.message }) }
+  }
+  if a.bool_at("ok") != Some(false) { return None }
+  return Some({ code: a.text_at("error.code").or("llm.failed"), message: a.text_at("error.message").or("the model gave no answer"), retryable: a.bool_at("error.retryable").or(false) })
+}
+/// Which request a reply answers: a digest of each part, and the build that asked.
+fn origin_of(t: Talk, r: Request): Json {
+  const system: Json = r.system_prompt
+  const tools: Json = r.tools
+  const messages: Json = r.messages
+  return { turn_id: t.turn_id, step: t.step, build: embed("dist/commit.txt"), req: { system_sha: digest(system), tools_sha: digest(tools), messages_sha: digest(messages), n: r.messages.len() } }
+}
+fn digest(j: Json): String = j.canonical().sha256().hex()
+fn write_reply(session_id: String, entry_id: String, what: Json) {
+  call("session::update-message", what.and("session_id", session_id).and("entry_id", entry_id))
+}
+/// The words go on in the last block.
+fn with_more(m: Json, more: String): Json {
+  let blocks = m.items_at("content")
+  const b = blocks.pop() ?> { Some(b) => b, None => { return m } }
+  b.text_at("text") ?> { Some(t) => blocks.push(b.and("text", "${t}${more}")), None => blocks.push(b) }
+  return m.and("content", blocks)
+}
+fn calls_in(content: Json[]): Call[] = content.filter(b => b.text_at("type") == Some("function_call")).map(b => Call {
+  id: b.text_at("id").or(""), function_id: b.text_at("function_id").or(""), arguments: b.get("arguments").or({}),
+})
+fn text_of(content: Json[]): String = content.filter(b => b.text_at("type") == Some("text")).map(b => b.text_at("text").or("")).join("")

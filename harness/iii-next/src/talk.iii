@@ -1,0 +1,57 @@
+// The record of a conversation: all that the harness keeps of it. What was said is in session-manager.
+
+enum Status { Running "running", Waiting "awaiting_functions", Completed "completed", Cancelled "cancelled", Failed "failed" }
+/// How far a call is. `Began` is written before it runs, so that whoever comes after a crash knows that it may have.
+enum Stage { New, Began, Held, Done }
+type Call = { id: String, function_id: String, arguments: Json, stage: Stage = New, again: Bool = false }
+
+/// A message that waits until the loop takes it, in the form in which `harness::status` shows it.
+type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, .. }
+
+type TurnFailure = { code: String, message: String, retryable: Bool = false }
+/// What the model is told in its system prompt. It stays as it is for the whole conversation, so that the provider's cache holds:
+/// what changes later is told in a notice, and `told` is what was said last.
+type Prompt = { text: String, context: String, told: String, language: String? }
+
+type Talk = {
+  session_id: String,
+  turn_id: String,
+  status: Status,
+  step: Int = 0,
+  turn_count: Int = 0,
+  depth: Int = 0,
+  options: Options,
+  prompt: Prompt?,
+  calls: Call[] = [],
+  inbox: Arrival[] = [],
+  /// This step has its reply, so the next one is another step.
+  replied: Bool = false,
+  /// The last reply asked for nothing more.
+  answered: Bool = false,
+  stopped: Bool = false,
+  failure: TurnFailure?,
+  /// The turn is over, and not everybody was told yet.
+  owed: Bool = false,
+  started: Bool = false,
+  result: Json?,
+  created_at: Int,
+  updated_at: Int,
+  ..
+}
+
+const TALKS = "harness_turn"
+
+fn load(session_id: String): Talk? = call("state::get", { scope: TALKS, key: session_id }).read<Talk>()
+fn save(t: Talk) { call("state::set", { scope: TALKS, key: t.session_id, value: { ..t, updated_at: now() } }) }
+
+/// Changes the record of a conversation, one writer at a time. `by` sees the newest one, and None leaves it as it is.
+fn change(session_id: String, by: (Talk) => Talk?): Talk? {
+  using mine = turn("talk ${session_id}") then mine.give()
+  const t = load(session_id)?
+  return by(t) ?> {
+    Some(n) => { save(n); return Some(n) }
+    None => Some(t)
+  }
+}
+
+fn is_running(t: Talk): Bool = t.status == Running || t.status == Waiting

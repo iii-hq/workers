@@ -1,0 +1,47 @@
+// The one path of every call: it is judged, it runs, and what came of it goes into the conversation.
+
+type Came = { content: Json, is_error: Bool, details: Json }
+
+enum Verdict { Goes, Refused { code: String, why: String } }
+
+fn judge(p: FunctionPolicy?, id: String): Verdict {
+  if may_call(p, id) { return Goes }
+  return Refused { code: "policy_denied", why: "`${id}` is not allowed in this conversation. It was not called. Go on with what you may call, or say what you need." }
+}
+fn failed(text: String, error: Json): Came = { content: said(text), is_error: true, details: { error } }
+
+/// Runs a call and leaves what came of it where the step waits.
+fn run_call(c: Call, p: FunctionPolicy?, to: Mailbox<Word>) {
+  const came = judge(p, c.function_id) ?> {
+    Refused { code, why } => failed(why, code)
+    Goes => reach(c, p)
+  }
+  to.put(Answered(came))
+}
+fn reach(c: Call, p: FunctionPolicy?): Came {
+  const sets = p.then(p => p.allowed_effects).or([])
+  // The engine holds the call to the limits, with every call that comes from it.
+  const answer = if sets.is_empty() {
+    call(c.function_id, c.arguments) with { timeout: config.function_timeout_ms } ?> { Ok(v) => came_of(v), Err(e) => went_wrong(e.code, e.message) }
+  } else {
+    call("engine::fx::call", { function_id: c.function_id, data: c.arguments, allowed_effects: sets }) with { timeout: config.function_timeout_ms } ?> { Ok(v) => came_of(v), Err(e) => went_wrong(e.code, e.message) }
+  }
+  return answer
+}
+fn went_wrong(code: String, message: String): Came {
+  if code == "engine_lost" { return failed("execution interrupted by engine restart; it may have run", { code: "engine_restart", message }) }
+  return failed("${code}: ${message}", { code, message })
+}
+/// An answer that is made for a model has `content`. Any other is shown as it is.
+fn came_of(v: Json): Came {
+  const made = v.items_at("content")
+  if !made.is_empty() && made.all(b => b.text_at("type") != None) { return { content: made, is_error: v.bool_at("is_error").or(false), details: v } }
+  return { content: said(v.string() ?> { Some(s) => s, None => v.text() }), is_error: false, details: v }
+}
+fn closed(how: How): Came = how ?> {
+  Interrupted => failed("interrupted: executed at most once, result unknown (restart during execution)", "interrupted")
+  Stopped => failed("cancelled: stopped by the user; the call may have run", "cancelled")
+}
+fn write_result(t: Talk, c: Call, came: Came) {
+  add_message(t.session_id, result_id(t.turn_id, c.id), { role: "function_result", function_call_id: c.id, function_id: c.function_id, content: came.content, details: came.details, is_error: came.is_error, timestamp: now() }, { turn_id: t.turn_id, step: t.step })
+}

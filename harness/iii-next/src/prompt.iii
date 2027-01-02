@@ -1,0 +1,31 @@
+// What the model is told of itself and of this conversation.
+
+const CHANGED = "NOTE: the session context changed since the system prompt was written. It now reads as follows and replaces the session context there:\n"
+
+fn identity(): String {
+  const t = embed("dist/default-prompt.txt")
+  return if t.ends_with("\n") { t.slice(0, t.len() - 1) } else { t }
+}
+/// What holds for this conversation, and can change between two turns.
+fn context_of(session_id: String, o: Options, language: String?): String {
+  let lines = ["Your session id is ${session_id}."]
+  folder_of(o) ?> { Some(f) => lines.push("Your working directory is ${f}."), None => {} }
+  language ?> {
+    Some(l) => lines.push("Response language: ${l} (from the user's first message). Write every user-facing text in it — progress messages, every agent_call `description`, harness::ask questions and the final answer — unless the user explicitly asks for another language. Never infer it from names, paths or the locale.")
+    None => {}
+  }
+  lines.push(policy_line(o.functions))
+  if config.co_author { lines.push("End every git commit message you write with a blank line, then the trailer `Co-authored-by: iii harness (${o.model}) <noreply@iii.dev>`.") }
+  return lines.join("\n")
+}
+fn policy_line(p: FunctionPolicy?): String {
+  const names = allowed_names(p)
+  if names.is_empty() { return "Function dispatch is entirely disabled this turn — do not call any function." }
+  const only = "Your dispatch policy allows ONLY these functions: ${names.join(", ")}. This narrowed-policy instruction OVERRIDES the general discovery requirement for this turn: call the listed target ids directly when the task already supplies their arguments. Anything else — including discovery (engine::functions::list / ::info) unless listed above — is denied. Do not probe: if the task genuinely needs an unlisted function or an unknown contract, report that blocker and finish."
+  return if may_call(p, "harness::observe") { only } else { "${only} harness::observe is not available in this turn, so the guidance to observe future work and not to poll does not apply: if an outcome depends on future events, wait for it inside your allowed calls before you end the turn." }
+}
+fn new_prompt(session_id: String, o: Options, first_words: String): Prompt {
+  const language = language_of(first_words).map(l => l.name)
+  const context = context_of(session_id, o, language)
+  return { text: identity(), context, told: context, language }
+}

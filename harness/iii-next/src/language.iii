@@ -1,0 +1,128 @@
+// Which language a text is in: by its script, then by the letters and the groups of three letters that each language uses.
+// The method and the numbers are those of whatlang (MIT, github.com/greyblake/whatlang-rs); `languages.json` has them.
+
+type Alphabet = { name: String, ranges: Int[][], languages: String[] }
+/// `trigrams`: the 300 most usual groups of three letters, one behind the other. Languages with a script of their own need none.
+type Tongue = { name: String, alphabet: String?, trigrams: String? }
+type Tongues = { scripts: Alphabet[], languages: Map<String, Tongue> }
+type Guess = { code: String, script: String, confidence: Float }
+
+/// Digits, signs and blanks say nothing.
+fn is_stop_sign(code: Int): Bool = code <= 64 || code >= 91 && code <= 96 || code >= 123 && code <= 126
+fn script_of(code: Int, scripts: Alphabet[]): String? = scripts.find(s => s.ranges.any(r => code >= r[0] && code <= r[1])).map(s => s.name)
+/// Chinese is written in signs that Japanese has too.
+fn chinese_or_japanese(scripts: String[]): Guess {
+  const kana = float(scripts.count(s => s == "Katakana" || s == "Hiragana"))
+  const part = kana / (kana + float(scripts.count(s => s == "Mandarin")))
+  return { code: if part > 0.05 { "jpn" } else { "cmn" }, script: "Mandarin", confidence: if part > 0.2 || part <= 0.02 { 1.0 } else { 0.5 } }
+}
+type Scored = { code: String, score: Float }
+fn guess_language(text: String): Guess? {
+  const known = embed("languages.json").json().then(j => j.read<Tongues>())?
+  const written = text.chars().filter(c => !is_stop_sign(c.code())).map(c => script_of(c.code(), known.scripts)).compact()
+  const script = known.scripts.filter(s => written.contains(s.name)).max_by(s => written.count(w => w == s.name))?
+  if script.name == "Mandarin" { return Some(chinese_or_japanese(written)) }
+  if script.languages.len() == 1 { return Some({ code: script.languages[0], script: script.name, confidence: 1.0 }) }
+  const letters = text.lower().chars().filter(c => !is_stop_sign(c.code()))
+  const places = trigram_places(text.lower())
+  // The letters count most in a short text. Not every script has a list of them for its languages.
+  const counted = if script.name == "Latin" || script.name == "Cyrillic" { letters.len() } else { 1 }
+  const weight = max(1.0 / 3.0, 2.0 / 3.0 - float(counted) / 300.0)
+  const scores = script.languages.map(code => {
+    const t = known.languages.get(code).or({ name: code })
+    Scored { code, score: letter_score(t, letters) * weight + trigram_score(t, places) * (1.0 - weight) }
+  }).sorted_by(s => -s.score)
+  return Some({ code: scores[0].code, script: script.name, confidence: confidence(scores[0].score, scores[1].score, places.len()) })
+}
+/// How many more letters are in its alphabet than are not, of all.
+fn letter_score(t: Tongue, letters: String[]): Float {
+  const own = (t.alphabet ?> { Some(a) => a, None => { return 1.0 } }).chars().set()
+  return float(max(letters.filter(c => own.has(c)).len() * 2 - letters.len(), 0)) / float(letters.len())
+}
+const MOST_APART = 300
+/// The place of each group of three in a list with the most frequent in front.
+fn trigram_places(text: String): Map<String, Int> {
+  const all = " ${text} ".chars().map(c => if is_stop_sign(c.code()) { " " } else { c })
+  let counts: Map<String, Int> = map()
+  for i in 1..all.len() - 1 {
+    if all[i] == " " && (all[i - 1] == " " || all[i + 1] == " ") { continue }
+    const three = all.slice(i - 1, i + 2).join("")
+    counts.set(three, counts.get(three).or(0) + 1)
+  }
+  const ranked = counts.entries().sorted_by(e => e.key).reverse().sorted_by(e => -e.value).take(MOST_APART * 2)
+  let places: Map<String, Int> = map()
+  for e in ranked.indexed() { places.set(e.value.key, e.index) }
+  return places
+}
+fn trigram_score(t: Tongue, places: Map<String, Int>): Float {
+  const own = t.trigrams.or("").chars().chunks(3).map(c => c.join(""))
+  let apart = 0
+  for e in own.indexed() { apart += places.get(e.value).map(p => (p - e.index).abs()).or(MOST_APART) }
+  apart = max(min(apart - max(MOST_APART - places.len(), 0) * MOST_APART, MOST_APART * MOST_APART), 0)
+  const most = places.len() * MOST_APART
+  return float(most - apart) / float(most)
+}
+fn confidence(best: Float, second: Float, trigrams: Int): Float {
+  if best == 0.0 || second == 0.0 { return best }
+  return min((best - second) / second / (3.0 / float(trigrams) + 0.015), 1.0)
+}
+
+// ── the person's own prose
+
+const UNSPACED = ["Mandarin", "Hiragana", "Katakana", "Thai", "Khmer", "Myanmar"]
+/// A wrong language stays for a whole session, and one that is not found waits for the next message only.
+const SURE_ENOUGH = 0.8
+const NOT_PROSE = r"`+[^`]+`+|[#@][A-Za-z][\w-]*\([^)\n]*\)|\x22[^\x22\n]*\x22|“[^”\n]*”|„[^“”\n]*[“”]|«[^»\n]*»|(https?://|www\.)\S+"
+const CODE_SIGNS = r"[/\\_=<>{}\[\]|$@#`~]|::|\w\.\w|[a-zß-öø-ÿ][A-ZÀ-ÖØ-Þ]"
+
+type ResponseLanguage = { code: String, name: String }
+/// The language that a conversation is answered in, from the first words of the person. None when they are too few to tell.
+fn language_of(text: String): ResponseLanguage? {
+  const own = own_prose(text)
+  const letters = own.match_all(r"\p{L}").len()
+  const words = own.words().filter(w => w.matches(r"\p{L}")).len()
+  const g = guess_language(own)?
+  const enough = if UNSPACED.contains(g.script) { letters >= 6 } else { words >= 3 && letters >= 12 }
+  if !enough || g.confidence < SURE_ENOUGH { return None }
+  return Some({ code: g.code, name: language_name(g.code) })
+}
+fn language_name(code: String): String = embed("languages.json").json().then(j => j.text_at("languages.${code}.name")).or(code)
+/// Without code, quotes, links, paths, and the skills that came with the message.
+fn own_prose(text: String): String {
+  let kept: String[] = []
+  let until: String? = None
+  for line in text.lines() {
+    const t = line.trim_start()
+    until ?> {
+      Some(end) => {
+        if t.starts_with(end) { until = None }
+        continue
+      }
+      None => {}
+    }
+    until = ["```", "~~~"].find(f => t.starts_with(f))
+    if t.starts_with("<skill id=\"") { until = Some("</skill>") }
+    if until == None && !t.starts_with(">") { kept.push(line) }
+  }
+  return kept.join("\n").replace_match(NOT_PROSE, _ => " ").words().filter(w => !w.matches(CODE_SIGNS)).join(" ")
+}
+
+fn named_language(text: String): String? = language_of(text).map(l => l.name)
+test "the language of ordinary prompts" {
+  expect named_language("Create a small app to track my daily tasks, with a notes field on each task.") == Some("English")
+  expect named_language("Crie um aplicativo para controlar minhas tarefas diárias, com um campo de notas.") == Some("Portuguese")
+  expect named_language("Crea una aplicación para gestionar mis tareas diarias. Cada tarea debe tener un campo de notas y una fecha límite.") == Some("Spanish")
+  expect named_language("Erstelle eine kleine App, um meine täglichen Aufgaben zu verwalten.") == Some("German")
+  expect named_language("帮我创建一个管理日常任务的应用") == Some("Chinese")
+  expect language_of("Explain this project and help me decide what to work on next.") == Some({ code: "eng", name: "English" })
+}
+test "a short text says nothing, and code is no prose" {
+  for t in ["Create a todo app with a notes field", "hello", "ok", "hola", "obrigado!", "fix the bug", "", "   ", "👍", "/home/sergio/Documents/workspaces/iii", "`comprobar contenedores existentes` #file(src/añadir_campo.rs) https://ejemplo.es"] {
+    expect language_of(t) == None
+  }
+  const mixed = "Please fix this function so the tests pass again\n```rust\nfn añadir_campo() { /* añadir campo notas al modelo */ }\n```\n> Añadir campo notes al modelo y comprobar contenedores existentes\nSee #file(src/añadir.rs:1-9) and @fn(coder::read-file), \"comprobar contenedores existentes\", https://ejemplo.es/añadir-campo and /home/sergio/proyectos/aplicación `añadir campo`"
+  expect language_of(mixed).map(l => l.name) == Some("English")
+  const skill = "<skill id=\"impeccable\">\nDesign every screen with a clear point of view and finish the job without shortcuts.\n</skill>"
+  expect language_of("Crie um aplicativo para controlar minhas tarefas diárias, com um campo de notas. Usar /skill:impeccable\n${skill}").map(l => l.name) == Some("Portuguese")
+  expect language_of(skill) == None
+}

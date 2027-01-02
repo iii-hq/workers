@@ -1,0 +1,42 @@
+// What is said goes into session-manager, each entry under an id that follows from what it is. So writing it again changes nothing.
+
+type Row = { entry_id: String, message: Json?, custom: Json?, .. }
+
+fn reply_id(turn_id: String, step: Int): String = "e_${turn_id}_${step}_assistant"
+fn result_id(turn_id: String, call_id: String): String = "e_${turn_id}_${call_id.url_encode()}"
+
+/// The whole conversation in its order.
+fn rows_of(session_id: String): Row[] {
+  let all: Row[] = []
+  let ask: Json = { session_id, limit: 500, include_custom: true }
+  while true {
+    const page: Json = call("session::messages", ask)
+    all = all.concat(page.items_at("messages").map(m => m.read<Row>()).compact())
+    page.text_at("next_cursor") ?> {
+      Some(c) => { ask = ask.and("cursor", c) }
+      None => { return all }
+    }
+  }
+}
+/// What the model sees of a row: messages as they are, and notices as words of the user. A reply that failed before its first word is nothing.
+fn seen(r: Row): Json? {
+  const m = r.message ?> {
+    Some(m) => m
+    None => {
+      const text = r.custom.filter(c => c.text_at("custom_type") == Some("model_notice")).then(c => c.text_at("data.text"))?
+      return Some({ role: "user", content: [{ "type": "text", text }], timestamp: r.custom.then(c => c.int_at("data.at")).or(0) })
+    }
+  }
+  return if m.text_at("role") == Some("assistant") && m.items_at("content").is_empty() { None } else { Some(m) }
+}
+fn add_message(session_id: String, entry_id: String, message: Json, origin: Json) {
+  call("session::append", { session_id, entry_id, message, origin })
+}
+fn add_custom(session_id: String, entry_id: String, kind: String, data: Json) {
+  call("session::append", { session_id, entry_id, custom: { custom_type: kind, data } })
+}
+fn show_status(session_id: String, status: String, reason: String?) {
+  const ask: Json = { session_id, status }
+  call("session::set-status", ask.also("reason", reason))
+}
+fn said(text: String): Json = [{ "type": "text", text }]

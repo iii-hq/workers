@@ -1,0 +1,15 @@
+/// How the turn loop works.
+config {
+  /// The folder of a conversation that names none; `off` for no folder.
+  default_filesystem_root: String = "off",
+  /// Asks the model to end commit messages with a trailer that names it.
+  co_author: Bool = true,
+  /// How many steps run at once, across all conversations. One conversation's steps stay in order.
+  turn_concurrency: Int = 64,
+  /// How long one reply of the model may take.
+  router_timeout_ms: Int = 1500000,
+  /// How long one call may take.
+  function_timeout_ms: Int = 1800000,
+  /// Model calls in one turn.
+  max_turns: Int = 1000,
+}

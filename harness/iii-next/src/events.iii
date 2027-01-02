@@ -1,0 +1,25 @@
+// What the harness tells of its turns. Observers see each as a call of the function.
+
+resource Ready = memory<Int>() aside
+
+/// The harness is ready. Whoever observes it later hears so at once.
+export event on_ready as "on-ready"(status: String, timestamp: Int)
+joins (id, _asked) => { Ready.get("") ?> { Some(at) => on_ready("ready", at) with { only: id }, None => {} } }
+
+/// A turn began: its first step runs.
+export event on_turn_started as "on-turn-started"(session_id: String, turn_id: String, timestamp: Int, depth: Int, message_preview: String?)
+
+/// A turn is over. `terminal` is false when the conversation goes on by itself, in another turn.
+export event on_turn_completed as "on-turn-completed"(
+  session_id: String,
+  turn_id: String,
+  status: Status,
+  terminal: Bool,
+  open_asks: Int,
+  timestamp: Int,
+  result: Json?,
+  reason: String?,
+)
+
+/// A message waits in the queue of a conversation while its turn runs.
+export event on_message_queued as "on-message-queued"(session_id: String, entry_id: String, queued_at: Int, timestamp: Int)
