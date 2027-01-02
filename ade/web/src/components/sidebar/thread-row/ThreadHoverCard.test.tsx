@@ -11,7 +11,7 @@ let root: Root
 let host: HTMLElement
 const draw = (props: Partial<SidebarThreadRowProps> = {}) =>
   act(() => root.render(<SidebarThreadRow {...base} {...props} />))
-const row = () => host.querySelector('[role="button"]') as HTMLElement
+const row = () => host.querySelector('[data-row-variant]') as HTMLElement
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW })
@@ -35,10 +35,11 @@ describe('the hover card', () => {
     await settle()
   }
 
-  it('opens for the row', async () => {
-    draw()
+  it('opens for the row, with its pull requests at the foot', async () => {
+    draw({ pullRequestList: <ul>#482 Fix the parser</ul> })
     await open(row())
     expect(card()?.textContent).toContain('Port the parser')
+    expect(card()?.textContent).toContain('#482 Fix the parser')
   })
 
   it('stays away when one of the row’s own controls has the focus', async () => {
@@ -46,8 +47,9 @@ describe('the hover card', () => {
       isPinned: true,
       onUnpin: vi.fn(),
       controls: <button type="button">more</button>,
+      pullRequestBadge: <a href="https://example.com/12">12</a>,
     })
-    for (const control of host.querySelectorAll('button')) {
+    for (const control of host.querySelectorAll('button, a')) {
       await open(control)
       expect(card()).toBeNull()
     }
@@ -112,6 +114,12 @@ describe('the hover card', () => {
     expect(card()?.textContent).toMatch(/Resets .*\d+:\d\d/)
     draw({ thread: limited(NOW - MIN) })
     expect(card()?.textContent).toContain('The limit has reset')
+  })
+
+  it('has none as a preview', async () => {
+    draw({ preview: true })
+    await open(row())
+    expect(card()).toBeNull()
   })
 })
 

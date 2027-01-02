@@ -18,7 +18,7 @@ import {
 import { flushSync } from 'react-dom'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import {
   Tooltip,
@@ -49,6 +49,7 @@ import {
   isChatBlockedByHarness,
   isHarnessAvailable,
 } from '@/hooks/use-harness-status'
+import { useLinkedItems } from '@/hooks/use-linked-items'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
   DESKTOP_POINTER_QUERY,
@@ -174,7 +175,8 @@ import {
   limitCardModel,
   limitDismissed,
 } from '@/lib/limit-card'
-import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
+import { linkedExtra, linkHolder } from '@/lib/linked-items'
+import { tellListFailure } from '@/lib/list-failure'
 import { onDraftReplaced } from '@/lib/live-drafts'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
@@ -295,6 +297,7 @@ import {
   QuoteChip,
   SelectionToolbar,
 } from './ChatAside'
+import { type ChatTitleActions, ChatTitleMenu } from './ChatTitleMenu'
 import {
   Composer,
   type ComposerSubmitPayload,
@@ -312,10 +315,12 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
+import { FollowLinkedChecks } from './FollowLinkedChecks'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
+import { LinkedItemsContext } from './linked-item-look'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
@@ -325,6 +330,7 @@ import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
+import { SettlesWhen } from './SettlesWhen'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
 import {
   beginStop,
@@ -430,6 +436,9 @@ interface ChatViewProps {
   density?: 'route' | 'dock'
   /** The chat's title, the header's label ('Chat' when absent). */
   panelTitle?: string
+  titleActions?: ChatTitleActions
+  /** What the list says of this chat, on a line above the composer. */
+  statusLine?: ReactNode
   /** Close the hosting pane — the header's standard ✕ when present. */
   onRequestClose?: () => void
   /** The pane's command registrar: chat's keys and palette rows. */
@@ -576,6 +585,8 @@ export function ChatView({
   catalogLoading: contextCatalogLoading,
   density = 'route',
   panelTitle,
+  titleActions,
+  statusLine,
   onRequestClose,
   commands,
   onBack,
@@ -834,9 +845,11 @@ export function ChatView({
     [conversationMetadata],
   )
   const gathered = contextItems.items
-  const { sessionMetadata: linkMetadata } = linkHolder(
-    conversation,
-    conversationsCtx?.conversations ?? [],
+  // The chat on screen: its text says how what is linked stands.
+  const linked = useLinkedItems(
+    linkHolder(conversation, conversationsCtx?.conversations ?? []),
+    realBackend,
+    conversation.status,
   )
   const contextCount = useMemo(() => {
     if (!gathered) return 0
@@ -845,12 +858,13 @@ export function ChatView({
     )
     return (
       contextItemCount(gathered, dismissedPrKeys) +
-      linkedExtra(linkedItems({ sessionMetadata: linkMetadata }), {
+      linkedExtra(linked, {
         pullRequests,
         links: gathered.links,
       })
     )
-  }, [gathered, dismissedPrKeys, linkMetadata])
+  }, [gathered, dismissedPrKeys, linked])
+  const titleTrigger = useRef<HTMLButtonElement>(null)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [detailsSection, setDetailsSection] = useState<
     ConversationDetailsSection | undefined
@@ -892,7 +906,7 @@ export function ChatView({
     if (phoneViewport) setAsideSheetOpen(false)
     else setAsideHideSeq((seq) => seq + 1)
   }, [phoneViewport])
-  // The name opens Conversation details (§1.3.5).
+  // The title and the account and auto-compact chips share the details dialog.
   const canEditDetails =
     conversationsCtx !== null &&
     !side &&
@@ -1816,12 +1830,11 @@ export function ChatView({
   // created here). Matches iii.session.id on every span so the traces UI can
   // group by it.
   const sessionId = conversation.id
-  const approvalConversationsRef = useRef(
-    conversationsCtx?.conversations ?? [conversation],
-  )
-  approvalConversationsRef.current = conversationsCtx?.conversations ?? [
-    conversation,
-  ]
+  // An archived chat's sub-agents are not listed, and still ask in it.
+  const approvalConversations = conversationsCtx?.conversationRecords ??
+    conversationsCtx?.conversations ?? [conversation]
+  const approvalConversationsRef = useRef(approvalConversations)
+  approvalConversationsRef.current = approvalConversations
   const approvalSessionMatcher = useCallback(
     (approval: {
       session_id: string
@@ -1834,9 +1847,7 @@ export function ChatView({
       ),
     [sessionId],
   )
-  const approvalTreeRevision = (
-    conversationsCtx?.conversations ?? [conversation]
-  )
+  const approvalTreeRevision = approvalConversations
     .map((item) => `${item.id}:${item.parentId ?? ''}`)
     .join('|')
 
@@ -2858,6 +2869,7 @@ export function ChatView({
   /** Tells the composer that the send being prepared is with the harness. */
   const handedOverRef = useRef<() => void>(() => {})
   const beginFirstSend = conversationsCtx?.beginFirstSend
+  const archive = conversationsCtx?.archivedConversations
   const submit = useCallback(
     async (submitted: ComposerSubmitPayload) => {
       const handedOver = handedOverRef.current
@@ -3032,6 +3044,17 @@ export function ChatView({
         }
         workingDirForSend = reconciled
       }
+
+      // Writing in an archived chat takes it out of the archive: from then on
+      // it is a chat like any other. The message waits for nothing, and when
+      // that fails the list says where the chat still is.
+      if (archive?.chats.some((chat) => chat.id === conversationId))
+        void archive.set(conversationId, false).then((result) => {
+          if (result?.error !== undefined)
+            tellListFailure(
+              `The chat you wrote in is still archived: ${errText(result.error)}`,
+            )
+        })
 
       // `harness::send` carries `idempotency_key: messageId`, so the harness
       // appends the user message with the deterministic entry id
@@ -3875,6 +3898,7 @@ export function ChatView({
       sideLockedModel,
       harnessSwitch.followMove,
       beginFirstSend,
+      archive,
       conversation.draft,
     ],
   )
@@ -5227,14 +5251,23 @@ export function ChatView({
             ) : null}
             <h2
               className={cn(
-                'min-w-0 truncate font-medium text-ink',
+                'min-w-0 font-medium text-ink',
+                // The menu truncates the name inside the button, clear of its focus ring.
+                !(titleActions && canEditDetails) && 'truncate',
                 // Phone: the chat's name is the screen's title.
                 phoneViewport && 'text-base font-semibold',
               )}
               title={panelTitle ?? 'Chat'}
             >
-              {canEditDetails ? (
-                /* The name opens Conversation details (§1.3.4). */
+              {titleActions && canEditDetails ? (
+                <ChatTitleMenu
+                  title={panelTitle ?? 'Chat'}
+                  conversation={conversation}
+                  actions={titleActions}
+                  triggerRef={titleTrigger}
+                  onDetails={() => openDetails()}
+                />
+              ) : canEditDetails ? (
                 <Pressable
                   onClick={() => openDetails()}
                   className="max-w-full truncate rounded-sm text-left hover:text-ink"
@@ -5262,8 +5295,7 @@ export function ChatView({
       )}
       {!side && (chatProject || chipAccount || chipAutocompact !== null) ? (
         /* The chips row under the header (chat-projects §1.3.4): the
-           project and folder chips. The description is not shown here; it
-           lives in Conversation details. */
+           project, account and auto-compact chips. */
         <div
           data-chat-header-details=""
           className={cn(
@@ -5286,7 +5318,7 @@ export function ChatView({
                   }
                   className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink hover:bg-surface-hover"
                 >
-                  <ProjectDot color={chatProject.color} />
+                  <ProjectIcon project={chatProject} />
                   <span className="truncate">{chatProject.name}</span>
                 </Pressable>
               ) : null}
@@ -5348,6 +5380,9 @@ export function ChatView({
           conversation={conversation}
           onOpenChange={setDetailsOpen}
           initialSection={detailsSection}
+          returnFocusTo={
+            titleActions && !detailsSection ? titleTrigger : undefined
+          }
           onSave={(draft) =>
             conversationsCtx.saveDetails(conversation.id, draft)
           }
@@ -5361,6 +5396,16 @@ export function ChatView({
         className="chat-conversation-body flex min-h-0 flex-1 flex-col"
         data-welcome={welcome || undefined}
       >
+        {conversationsCtx ? (
+          <FollowLinkedChecks
+            linked={linked}
+            status={conversation.status}
+            chatRef={conversationBodyRef}
+            githubAvailable={conversationsCtx.githubAvailable}
+            shellAvailable={conversationsCtx.shellAvailable}
+            workingDir={conversation.workingDir ?? null}
+          />
+        ) : null}
         <WelcomeHandoff
           bodyRef={conversationBodyRef}
           welcome={welcome}
@@ -5386,79 +5431,81 @@ export function ChatView({
                   <LockedAccountContext.Provider value={lockedAccount}>
                     <ReplyHarnessContext.Provider value={replyHarness}>
                       <BackgroundStoreContext.Provider value={backgroundStore}>
-                        <MessageList
-                          messages={shownMessages}
-                          header={
-                            side && shownMessages.length === 0
-                              ? side.empty
-                              : continuedEmpty
-                                ? continuedLine
+                        <LinkedItemsContext.Provider value={linked}>
+                          <MessageList
+                            messages={shownMessages}
+                            header={
+                              side && shownMessages.length === 0
+                                ? side.empty
+                                : continuedEmpty
+                                  ? continuedLine
+                                  : undefined
+                            }
+                            startedBy={startedByLine(
+                              conversation.sessionMetadata,
+                            )}
+                            agentName={conversation.agentProfile?.name}
+                            sessionId={conversation.id}
+                            spawnContext={{
+                              title: conversation.title,
+                              model: effectiveModel,
+                              appearance: conversation.subagentAppearance && {
+                                ...conversation.subagentAppearance,
+                                name:
+                                  subagentName(conversation) ??
+                                  conversation.subagentAppearance.name,
+                              },
+                            }}
+                            transcriptHydrated={conversation.hydrated !== false}
+                            isThinking={isThinking || showWaitingOnAnswer}
+                            waitingOnPerson={showWaitingOnAnswer}
+                            turnVisualPhase={turnVisualState.phase}
+                            turnKey={turnVisualState.turnKey}
+                            thinkingDetail={
+                              showWaitingOnAnswer
+                                ? WAITING_ON_ANSWER_LABEL
+                                : conversation.status === 'working' &&
+                                    conversation.statusReason
+                                  ? conversation.statusReason
+                                  : (phaseDetail ?? waitingFallback)
+                            }
+                            density={density}
+                            onResolveApproval={resolveApproval}
+                            onAlwaysAllow={handleAlwaysAllow}
+                            onResolveFilesystemAccess={handleFilesystemResolve}
+                            onManageFilesystemAccess={
+                              handleManageFilesystemAccess
+                            }
+                            onConfigureProvider={handleConfigureProvider}
+                            ownModelList={ownModelList}
+                            workingDir={conversation.workingDir ?? null}
+                            onWorkingDirChange={
+                              workingDirEnabled
+                                ? handleWorkingDirChange
                                 : undefined
-                          }
-                          startedBy={startedByLine(
-                            conversation.sessionMetadata,
-                          )}
-                          agentName={conversation.agentProfile?.name}
-                          sessionId={conversation.id}
-                          spawnContext={{
-                            title: conversation.title,
-                            model: effectiveModel,
-                            appearance: conversation.subagentAppearance && {
-                              ...conversation.subagentAppearance,
-                              name:
-                                subagentName(conversation) ??
-                                conversation.subagentAppearance.name,
-                            },
-                          }}
-                          transcriptHydrated={conversation.hydrated !== false}
-                          isThinking={isThinking || showWaitingOnAnswer}
-                          waitingOnPerson={showWaitingOnAnswer}
-                          turnVisualPhase={turnVisualState.phase}
-                          turnKey={turnVisualState.turnKey}
-                          thinkingDetail={
-                            showWaitingOnAnswer
-                              ? WAITING_ON_ANSWER_LABEL
-                              : conversation.status === 'working' &&
-                                  conversation.statusReason
-                                ? conversation.statusReason
-                                : (phaseDetail ?? waitingFallback)
-                          }
-                          density={density}
-                          onResolveApproval={resolveApproval}
-                          onAlwaysAllow={handleAlwaysAllow}
-                          onResolveFilesystemAccess={handleFilesystemResolve}
-                          onManageFilesystemAccess={
-                            handleManageFilesystemAccess
-                          }
-                          onConfigureProvider={handleConfigureProvider}
-                          ownModelList={ownModelList}
-                          workingDir={conversation.workingDir ?? null}
-                          onWorkingDirChange={
-                            workingDirEnabled
-                              ? handleWorkingDirChange
-                              : undefined
-                          }
-                          defaultWorkingDir={defaultWorkingDir}
-                          worktreePicker={
-                            worktreeEnabled
-                              ? { enabled: true, onPick: handlePickWorktree }
-                              : undefined
-                          }
-                          observersById={observersById}
-                          awaitingQuestionIds={awaitingQuestionIds}
-                          onQuestionsOffscreen={handleQuestionsOffscreen}
-                          focusMessageId={quoteFocusId ?? focusMessageId}
-                          onFocusMessageHandled={() => {
-                            setQuoteFocusId(null)
-                            handleFocusMessageHandled()
-                          }}
-                          history={side ? undefined : conversation.history}
-                          onLoadOlder={side ? undefined : handleLoadOlder}
-                          onLoadActivityEntries={handleLoadActivityEntries}
-                          onShowObservers={
-                            asideEnabled ? showObservers : undefined
-                          }
-                        />
+                            }
+                            defaultWorkingDir={defaultWorkingDir}
+                            worktreePicker={
+                              worktreeEnabled
+                                ? { enabled: true, onPick: handlePickWorktree }
+                                : undefined
+                            }
+                            observersById={observersById}
+                            awaitingQuestionIds={awaitingQuestionIds}
+                            onQuestionsOffscreen={handleQuestionsOffscreen}
+                            focusMessageId={quoteFocusId ?? focusMessageId}
+                            onFocusMessageHandled={() => {
+                              setQuoteFocusId(null)
+                              handleFocusMessageHandled()
+                            }}
+                            history={side ? undefined : conversation.history}
+                            onLoadOlder={side ? undefined : handleLoadOlder}
+                            onLoadActivityEntries={handleLoadActivityEntries}
+                            onShowObservers={
+                              asideEnabled ? showObservers : undefined
+                            }
+                          />
+                        </LinkedItemsContext.Provider>
                       </BackgroundStoreContext.Provider>
                     </ReplyHarnessContext.Provider>
                   </LockedAccountContext.Provider>
@@ -5582,6 +5629,24 @@ export function ChatView({
                     ' The working-directory picker requires the shell worker.'}
                 </p>
               )}
+              {/* A settled one says so, and an archived one can't be. */}
+              {conversation.settled ||
+              archive?.chats.some(({ id }) => id === conversation.id) ? null : (
+                <SettlesWhen
+                  observers={mergedObservers}
+                  onRemove={async (id) => {
+                    await backend.disposeObserver?.(id, conversation.id)
+                    setSessionObservers((rows) =>
+                      rows.filter((row) => row.id !== id),
+                    )
+                    refreshObservers()
+                  }}
+                  onRemoved={(keyboard) => {
+                    if (keyboard) requestComposerFocus(composerId)
+                  }}
+                />
+              )}
+              {statusLine}
               {/* The harness holds the session to the functions it was opened
                   with, so nothing typed here brings back another. A fork
                   carries the id of the chat it came from: it isn't held. */}

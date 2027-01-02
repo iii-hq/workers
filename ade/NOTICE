@@ -34,6 +34,22 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+The project icon picker is T3 Code's too, under the same license (commit
+d43d9ad183ea79ce10ec74cb86e14270cdf854f7), without its colour list and its
+translations: web/src/components/projects/ProjectIcon.tsx
+(ProjectFavicon.tsx), web/src/components/projects/ProjectIconPickerDialog.tsx
+(the file of the same name) and web/src/lib/project-icon-options.ts
+(projectIconOptions.ts). The symbols it offers are this repository's own icons.
+A project's letters are T3 Code's as well (commit
+8fb9f6273b833ca7644292281049bc3e554ec811), in the project's colour:
+web/src/components/projects/ProjectMonogram.tsx (the file of the same name),
+web/src/components/projects/ProjectLettersPane.tsx (from
+ProjectIconPickerDialog.tsx) and web/src/lib/project-monogram.ts with its tests
+(projectMonogram.ts, isValidProjectMonogram of projectIconOptions.ts). Where
+the ide worker looks for the icon in a project's repository is T3 Code's too, of
+the same commit: ide/src/functions/workspace_icon.rs (ProjectFaviconResolver.ts); the worker
+has the notice of its own (`ide --notice`).
+
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at
 https://cdn.agentclientprotocol.com/registry/v1/latest on 23 December 2026),
@@ -49,11 +65,26 @@ judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
 1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
 TypeSafe's from its site's icon.
 
-The rows of the chat list are adapted from T3 Code too (commit
-72387102edd43fd1b85f61a2d8bd8946b0d04e16), under the MIT License above. Each
-file says what was changed:
+The rows of the chat list, the editor for what they show, snoozing and groups of
+chats are adapted from T3 Code too (commit
+72387102edd43fd1b85f61a2d8bd8946b0d04e16), under the MIT License above. Each file says what was changed:
 
 - web/src/components/sidebar/thread-row/: a chat's row, its status, its hover
   card, the harness logos, files dropped on it, and the row of an unsent draft.
+- web/src/components/sidebar/LinkedItemBadges.tsx, LinkedItemLists.tsx and
+  linked-item-badge.ts: the badges for linked pull requests and issues, their
+  lists, and how pull requests are grouped into stacks.
+- web/src/components/sidebar/row-layout/: the editor, its preview and its
+  sample chats.
+- web/src/components/sidebar/RowSettle.tsx: settling a chat from its row
+  (commit 9f4b2136750).
+- web/src/components/sidebar/RowSnooze.tsx, web/src/components/chat/
+  SnoozeMenu.tsx and CustomSnoozeDialog.tsx, web/src/lib/snooze-times.ts and
+  chat-snooze.ts: putting a chat to sleep, the times offered, and when it wakes.
+- web/src/lib/working-chats.ts: which chats stand in the Working section.
+- web/src/components/sidebar/groups/ and web/src/lib/chat-groups.ts: groups of
+  chats, their heading, menu and dialog.
 - web/src/lib/sidebar-row-layout.ts: which line of a row holds what.
+- web/src/lib/sidebar-pointer-sensor.ts and web/src/lib/press-pointer.ts: a
+  drag with the mouse, a finger or a pen.
 - web/src/lib/text-direction.ts: which way a title reads.

@@ -13,9 +13,33 @@
   );
 }
 
-/* On the open chat's darker row the grey needs more ink to be read. */
-[data-row-variant][aria-current="page"] [data-status="waiting"] {
+/* On the open chat's darker row the grey needs more ink to be read, and so
+   does the purple of a badge: 4.5:1 there with the pointer on it too. */
+[data-row-variant][aria-current="page"]
+  :is([data-status="waiting"], [data-linked-badge].text-ink-faint) {
   color: var(--color-ink);
+}
+[data-row-variant][aria-current="page"] [data-linked-badge].text-merged {
+  color: color-mix(in oklab, var(--color-merged) 85%, var(--color-ink));
+}
+
+/* A badge is a line of small text and a finger needs more. What it takes
+   beside it is half the gap to its neighbour, so two never overlap. On a card
+   it stays under the letters of the title, whose tap opens the chat. */
+[data-linked-badge] {
+  position: relative;
+}
+@media (pointer: coarse) {
+  [data-row-variant] [data-linked-badge]::before {
+    position: absolute;
+    inset: -0.5rem -0.1875rem;
+    content: "";
+  }
+  /* A one-line row is a finger high, all of it. */
+  :is([data-row-variant="slim"], [data-row-variant="folder"])
+    [data-linked-badge]::before {
+    inset: -0.875rem -0.3125rem;
+  }
 }
 
 /* In a very narrow list the name beside them needs the room more than the
@@ -26,6 +50,17 @@
 
 @container conversation-list (max-width: 11rem) {
   .thread-row__duration {
+    display: none;
+  }
+}
+
+/* The count behind a badge. Its dot always stays. */
+[data-row-variant]:not([data-row-variant="card"]) .linked-badge__checks {
+  display: none;
+}
+
+@container conversation-list (max-width: 11rem) {
+  .linked-badge__checks {
     display: none;
   }
 }

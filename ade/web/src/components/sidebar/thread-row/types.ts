@@ -9,6 +9,7 @@
  * attributes. No props for groups, settling, jump hints or several selected.
  */
 import type { ComponentProps, MouseEvent, ReactNode, Ref } from 'react'
+import type { IconProject } from '@/components/projects/ProjectIcon'
 import type { ProjectColor } from '@/lib/backend/projects'
 import type { SidebarRowLayout } from '@/lib/sidebar-row-layout'
 import type { SidebarProviderEntry } from './SidebarProviderStack'
@@ -22,6 +23,8 @@ export interface SidebarRowProject {
   readonly color?: ProjectColor
   /** The folder the chat works in; absent when it has none. */
   readonly path?: string
+  /** The chat project it is, for its icon; absent for a plain folder. */
+  readonly chatProject?: IconProject
 }
 
 export interface SidebarThreadRowProps {
@@ -37,8 +40,17 @@ export interface SidebarThreadRowProps {
   environmentLabel?: string | null
   /** The thread's running terminals; nothing without any. */
   terminals?: ReactNode
+  /** Its linked pull requests and issues; nothing without any. */
+  pullRequestBadge?: ReactNode
+  issueBadge?: ReactNode
+  /** The pull requests by name, at the foot of the hover card. */
+  pullRequestList?: ReactNode
   isActive?: boolean
   isPinned?: boolean
+  /** Asleep: how long it still sleeps takes the time's place, whatever it does. */
+  snooze?: { readonly until?: number }
+  /** It woke from a snooze and wasn't opened since. */
+  hasWoken?: boolean
   /** Filed away: it steps back until it is pointed at. */
   isSettled?: boolean
   /** What waits unsent in its composer: the first words, or its files. */
@@ -51,6 +63,8 @@ export interface SidebarThreadRowProps {
   onDiscardDraft?: (keyboard: boolean) => void
   onContextMenu?: (event: MouseEvent) => void
   onFileDropThreads?: (files: File[]) => void
+  /** A sample row in the layout editor: no hover card, and it takes no files. */
+  preview?: boolean
 
   /** What the hover card adds: the model, the agent, the status in full. */
   modelLabel?: string | null

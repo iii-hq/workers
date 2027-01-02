@@ -14,6 +14,7 @@
  * T3's "folder-multiline" is not here.
  */
 import {
+  offeredSidebarRowLayout,
   resolveSidebarRowLines,
   type SidebarRowItemId,
   type SidebarRowLayout,
@@ -179,7 +180,9 @@ export function resolveSidebarRowShape(input: {
   /** One-line rows are finger-sized. */
   readonly touch?: boolean
 }): SidebarRowShape {
-  const { variant, layout, content } = input
+  const { variant, content } = input
+  // An item nobody can see or move keeps no line: it would stand there blank.
+  const layout = offeredSidebarRowLayout(input.layout)
   const onTitleLine = (check: (line: SidebarRowVisibleLine) => boolean) =>
     VISIBLE_LINES.some(
       (line) =>

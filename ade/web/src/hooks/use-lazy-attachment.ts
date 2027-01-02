@@ -69,6 +69,26 @@ export function observeFirstIntersection(
   return () => observer.disconnect()
 }
 
+/**
+ * Call `onVisible` each time `element` comes on screen, the first time
+ * included. Returns the disconnect; without an observer it runs once, now.
+ */
+export function observeIntersections(
+  element: Element,
+  onVisible: () => void,
+): () => void {
+  if (typeof globalThis.IntersectionObserver !== 'function') {
+    onVisible()
+    return () => {}
+  }
+  const observer = new IntersectionObserver((records) => {
+    // Several are one move each; the last one says where it is now.
+    if (records.at(-1)?.isIntersecting) onVisible()
+  })
+  observer.observe(element)
+  return () => observer.disconnect()
+}
+
 export function useLazyAttachment(
   sessionId: string | undefined,
   attachmentId: string | undefined,

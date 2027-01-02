@@ -1,0 +1,174 @@
+{
+  "about": "Which pull request, issue or ticket an address names. `page` is its own page, `id` and `label` are how the harness calls it; `none` name no item. The harness and the console read addresses each by itself, and both run these cases.",
+  "items": [
+    {
+      "address": "https://github.com/Acme/Shop/pull/482/files#diff-1",
+      "kind": "pull_request",
+      "provider": "github",
+      "id": "pull_request:github.com/acme/shop#482",
+      "label": "#482",
+      "page": "https://github.com/Acme/Shop/pull/482"
+    },
+    {
+      "address": "https://github.com/acme/shop/issues/7?x=1",
+      "kind": "issue",
+      "provider": "github",
+      "id": "issue:github.com/acme/shop#7",
+      "label": "#7",
+      "page": "https://github.com/acme/shop/issues/7"
+    },
+    {
+      "address": "https://code.example.com:8443/acme/shop/pull/3",
+      "kind": "pull_request",
+      "provider": "github",
+      "id": "pull_request:code.example.com:8443/acme/shop#3",
+      "label": "#3",
+      "page": "https://code.example.com:8443/acme/shop/pull/3"
+    },
+    {
+      "address": "https://gitlab.example.com/a/b/shop/-/merge_requests/12/diffs",
+      "kind": "pull_request",
+      "provider": "gitlab",
+      "id": "pull_request:gitlab.example.com/a/b/shop#12",
+      "label": "!12",
+      "page": "https://gitlab.example.com/a/b/shop/-/merge_requests/12"
+    },
+    {
+      "address": "https://code.example.com/a/shop/-/issues/incident/5",
+      "kind": "issue",
+      "provider": "gitlab",
+      "id": "issue:code.example.com/a/shop#5",
+      "label": "#5",
+      "page": "https://code.example.com/a/shop/-/issues/5"
+    },
+    {
+      "address": "https://gitlab.com/a/shop/-/work_items/5",
+      "kind": "issue",
+      "provider": "gitlab",
+      "id": "issue:gitlab.com/a/shop#5",
+      "label": "#5",
+      "page": "https://gitlab.com/a/shop/-/work_items/5"
+    },
+    {
+      "address": "https://bitbucket.org/acme/shop/pull-requests/9/diff",
+      "kind": "pull_request",
+      "provider": "bitbucket",
+      "id": "pull_request:bitbucket.org/acme/shop#9",
+      "label": "#9",
+      "page": "https://bitbucket.org/acme/shop/pull-requests/9"
+    },
+    {
+      "address": "https://code.example.com/git/projects/SHOP/repos/till/pull-requests/12/overview",
+      "kind": "pull_request",
+      "provider": "bitbucket",
+      "id": "pull_request:code.example.com/git/shop/till#12",
+      "label": "#12",
+      "page": "https://code.example.com/git/projects/SHOP/repos/till/pull-requests/12"
+    },
+    {
+      "address": "https://code.example.com/repos/projects/SHOP/repos/till/pull-requests/12",
+      "kind": "pull_request",
+      "provider": "bitbucket",
+      "id": "pull_request:code.example.com/repos/shop/till#12",
+      "label": "#12",
+      "page": "https://code.example.com/repos/projects/SHOP/repos/till/pull-requests/12"
+    },
+    {
+      "address": "https://code.example.com/users/ada/repos/till/pull-requests/3",
+      "kind": "pull_request",
+      "provider": "bitbucket",
+      "id": "pull_request:code.example.com/~ada/till#3",
+      "label": "#3",
+      "page": "https://code.example.com/users/ada/repos/till/pull-requests/3"
+    },
+    {
+      "address": "https://codeberg.org/acme/shop/issues/4",
+      "kind": "issue",
+      "provider": "forgejo",
+      "id": "issue:codeberg.org/acme/shop#4",
+      "label": "#4",
+      "page": "https://codeberg.org/acme/shop/issues/4"
+    },
+    {
+      "address": "https://acme.atlassian.net/browse/shop-7?focusedCommentId=1",
+      "kind": "issue",
+      "provider": "jira",
+      "id": "issue:acme.atlassian.net/shop#shop-7",
+      "label": "SHOP-7",
+      "page": "https://acme.atlassian.net/browse/SHOP-7"
+    },
+    {
+      "address": "https://acme.atlassian.net/jira/software/projects/SHOP/boards/1?selectedIssue=SHOP-7",
+      "kind": "issue",
+      "provider": "jira",
+      "id": "issue:acme.atlassian.net/shop#shop-7",
+      "label": "SHOP-7",
+      "page": "https://acme.atlassian.net/browse/SHOP-7"
+    },
+    {
+      "address": "https://acme.atlassian.net/jira/software/c/projects/SHOP/issues/SHOP-7",
+      "kind": "issue",
+      "provider": "jira",
+      "id": "issue:acme.atlassian.net/shop#shop-7",
+      "label": "SHOP-7",
+      "page": "https://acme.atlassian.net/browse/SHOP-7"
+    },
+    {
+      "address": "https://acme.atlassian.net/jira/core/projects/SHOP/issues/?selectedIssue=shop-7",
+      "kind": "issue",
+      "provider": "jira",
+      "id": "issue:acme.atlassian.net/shop#shop-7",
+      "label": "SHOP-7",
+      "page": "https://acme.atlassian.net/browse/SHOP-7"
+    },
+    {
+      "address": "http://jira.example.com/jira/browse/SHOP-7",
+      "kind": "issue",
+      "provider": "jira",
+      "id": "issue:jira.example.com/jira/shop#shop-7",
+      "label": "SHOP-7",
+      "page": "http://jira.example.com/jira/browse/SHOP-7"
+    },
+    {
+      "address": "https://linear.app/acme/issue/ENG-123/fix-the-till",
+      "kind": "issue",
+      "provider": "linear",
+      "id": "issue:linear.app/acme#eng-123",
+      "label": "ENG-123",
+      "page": "https://linear.app/acme/issue/ENG-123"
+    },
+    {
+      "address": "http://gitea:3000/acme/shop/issues/7",
+      "kind": "issue",
+      "provider": "gitea",
+      "id": "issue:gitea:3000/acme/shop#7",
+      "label": "#7",
+      "page": "http://gitea:3000/acme/shop/issues/7"
+    }
+  ],
+  "none": [
+    "https://github.com/acme/shop",
+    "https://github.com/acme/shop/pulls",
+    "https://github.com/acme/shop/pull/0",
+    "https://github.com/acme/shop/pull/7a",
+    "https://example.com/acme/shop/issues/7",
+    "https://gitlab.com/groups/acme/shop/-/work_items/5",
+    "https://github.com/acme/shop/pulls/7",
+    "https://code.example.com/projects/SHOP/repos/till/browse/release-7",
+    "https://notlinear.app/acme/issue/ENG-1",
+    "https://example.com/browse/main",
+    "https://example.com/?selectedIssue=SHOP-7",
+    "https://example.com/jira/software/c/projects/SHOP/issues/SHOP-7",
+    "https://acme.atlassian.net/jira/software/c/projects/SHOP/issues",
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+    "acme/shop#7",
+    "https://github.com/acme/shop/issues",
+    "https://github.com/acme/shop/pull/new/fix",
+    "https://notgithub.com/acme/shop/issues/7",
+    "https://pages.codeberg.example/acme/shop/issues/7",
+    "https://gitlab.com/groups/acme/-/issues/7",
+    "mailto:a@example.com",
+    "#482"
+  ]
+}

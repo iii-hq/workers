@@ -92,10 +92,11 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b))
   })
 
-  it('heads a project with its coloured folder and name; the folders are in its hover card', () => {
+  it('heads a project with its letters and name; the folders are in its hover card', () => {
     const html = render()
-    expect(html).toContain('data-project-color="teal"')
-    expect(html).toContain('--folder-top:var(--color-project-teal-top)')
+    expect(html).toContain('data-project-icon="letters"')
+    expect(html).toContain('--project-letters:var(--color-project-teal-bottom)')
+    expect(html).toContain('>AW</text>')
     // The name gets the row's width: no "3 folders" beside it.
     expect(html).not.toContain('3 folders')
     // The folders show on hover, in a card, not in the list.

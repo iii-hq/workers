@@ -9,6 +9,7 @@ import {
   linkedItems,
   linkHolder,
   readLinkInput,
+  withReadings,
 } from './linked-items'
 
 const pr = {
@@ -42,6 +43,33 @@ describe('linkedItems', () => {
     expect(linkedItems(null)).toEqual([])
   })
 
+  it('puts what was read over the items, and links nothing by it', () => {
+    const state = { category: 'open', name: 'In review' }
+    const stack = { id: 'acme/shop:till', size: 3, position: 2 }
+    const old = { ...pr, id: 'old', title: 'Old', state, stack }
+    const named = read(pr, { ...pr, id: 'mine', title: 'Mine' }, old)
+    expect(withReadings(named, [])).toBe(named)
+    const [first, mine, last, ...more] = withReadings(
+      named,
+      read(
+        { ...pr, title: 'Fix the till', state, stack },
+        { ...pr, id: 'mine', state },
+        { ...pr, id: 'unlinked', state },
+      ),
+    )
+    expect(first).toEqual({ ...named[0], title: 'Fix the till', state, stack })
+    // Nobody read a title there: the one given by hand stays.
+    expect(mine).toEqual({ ...named[1], state })
+    // Nothing was read of it: it stays as it is.
+    expect(last).toEqual(named[2])
+    expect(more).toEqual([])
+  })
+
+  it('reads when an item was linked, and read last', () => {
+    const [item] = read({ ...pr, linked_at_ms: 5, read_at_ms: 7 })
+    expect(item).toMatchObject({ linkedAtMs: 5, readAtMs: 7 })
+  })
+
   it('gives an item once, however often the metadata has it', () => {
     const again = { ...pr, title: 'Another title' }
     const items = read(pr, { ...pr, id: 'x' }, again)
@@ -55,6 +83,25 @@ describe('linkedItems', () => {
     for (const broken of [null, 'x', { size: 3 }, { id: 'a', size: 0 }]) {
       expect(read({ ...pr, stack: broken })[0].stack).toBeUndefined()
     }
+  })
+
+  it('reads how the checks stand, and no numbers that make no sense', () => {
+    const read = (checks: unknown) =>
+      linkedItems({
+        sessionMetadata: {
+          linked_items: [{ id: 'a', kind: 'pull_request', key: '1', checks }],
+        },
+      })[0].checks
+    const all = { total: 22, passed: 13, failed: 0, running: 9 }
+    expect(read(all)).toEqual(all)
+    for (const wrong of [
+      undefined,
+      'green',
+      { ...all, total: 21 },
+      { ...all, running: -9 },
+      { total: 0, passed: 0, failed: 0, running: 0 },
+    ])
+      expect(read(wrong)).toBeUndefined()
   })
 
   it('never opens anything but a web page', () => {

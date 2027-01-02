@@ -21,6 +21,14 @@
   one these four show nothing, and `harness::stop` ends the session's jobs as
   before: the two workers update in any order.
 
+- **The icon in a project's repository.** The new, internal
+  `shell::workspace::icon { folders, version? }` answers the favicon, the app
+  icon or the one an `index.html` names, from the first folder that has one, as
+  `{ version, data, path }`. It takes a PNG, JPEG, WebP, ICO or an SVG that is
+  safe in an `<img>`, of at most 256 KB, and pictures of pixels of at most 2048
+  a side, only from inside the folder, and never asks the internet. When no
+  folder has an icon and one didn't answer in time, that is an error, not "no
+  icon". Agents can't call it.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
