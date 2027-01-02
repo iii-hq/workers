@@ -107,6 +107,65 @@ async fn a_batch_counts_once_and_the_last_one_ends_the_observer() {
     assert_eq!((last, counted.fires), (true, 2));
 }
 
+/// Prevents: one notification more than `max_fires`, when another event came
+/// while the last one was on its way. A batch on its way still arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_the_last_fire_nothing_collected_goes_out() {
+    for (on_its_way, more) in [(false, 0), (true, 1)] {
+        let stack = stack().await;
+        a_turn_ran(&stack).await;
+        let first = sending(&stack, json!({ "max_fires": 1 })).await;
+        let mut spent = first.clone();
+        spent.fires = 1;
+        let brake = spent.brake.as_mut().unwrap();
+        if !on_its_way {
+            brake.sending = None;
+        }
+        brake.held = Some(crate::bindings::brake::Held {
+            events: vec!["{\"n\":2}".into()],
+            count: 1,
+            release_at: 1,
+        });
+        crate::state::cas_binding(&stack.deps.iii, Some(&first), &spent, 1000)
+            .await
+            .unwrap();
+        let before = turns(&stack);
+        try_release(&stack.deps, "sub_1").await.unwrap();
+        assert_eq!(turns(&stack), before + more, "{on_its_way}");
+    }
+}
+
+/// Prevents: a pass over all observers that puts off what goes out soon.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pass_over_the_observers_leaves_a_set_timer() {
+    let stack = stack().await;
+    let first = sending(&stack, json!({})).await;
+    let mut later = first.clone();
+    later
+        .brake
+        .as_mut()
+        .unwrap()
+        .sending
+        .as_mut()
+        .unwrap()
+        .next_at = i64::MAX / 2;
+    crate::state::cas_binding(&stack.deps.iii, Some(&first), &later, 1000)
+        .await
+        .unwrap();
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let soon = AgentMessage::now_ms() + 500;
+    let timers = &stack.deps.collect_timers;
+    timers.arm("sub_1", soon, async move {
+        let _ = tell.send(());
+    });
+    crate::bindings::expiry::sweep(&stack.deps).await;
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(10), told).await;
+    waited.expect("the timer that was set").unwrap();
+    // Without one it sets its own.
+    crate::bindings::expiry::sweep(&stack.deps).await;
+    assert!(timers.is_armed("sub_1"));
+}
+
 /// Prevents: a delivery that drops the rule, or writes it into the event's own
 /// text.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

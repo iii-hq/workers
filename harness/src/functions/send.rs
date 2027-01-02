@@ -2465,6 +2465,28 @@ where
     operation().await
 }
 
+/// Hold the turn that is about to read this message to what the message brings
+/// along, before the message is there to read: a write that fails leaves
+/// neither. Under the session's lock.
+async fn limit_live_turn(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    session_id: &str,
+    d: &Delivery<'_>,
+) -> Result<(), HarnessError> {
+    let Some(at_most) = d.held.known() else {
+        return Ok(());
+    };
+    let timeout_ms = cfg.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await?;
+    if let Some(mut turn) = turn.filter(|turn| !turn.status.is_terminal())
+        && turn.limit(Some(at_most))
+    {
+        crate::state::put_turn(&deps.iii, &turn, timeout_ms).await?;
+    }
+    Ok(())
+}
+
 // Record the route's final transcript identity before append or durable parking.
 // Forwarded origin and metadata never participate in channel classification.
 async fn record_recall_delivery(
@@ -2541,6 +2563,7 @@ pub(crate) async fn deliver(
                     refuse_other_ledger(previous, d.budget_ledger)?;
                     check_hold(previous, &options)?;
                 }
+                boxed(|| limit_live_turn(deps, cfg, session_id, &d)).await?;
                 let session = deps.session().await;
                 let append = || {
                     session.append_from(session_id, d.message, d.entry_id, None, d.origin, d.sender)
@@ -2566,6 +2589,12 @@ pub(crate) async fn deliver(
             },
         )
         .await;
+    }
+    if d.held.known().is_some() {
+        with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
+            boxed(|| limit_live_turn(deps, cfg, session_id, &d))
+        })
+        .await?;
     }
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;

@@ -403,6 +403,28 @@ async fn a_card_holds_the_call_and_a_yes_for_this_side_chat_stays_in_it() {
     assert_eq!(asked.last().unwrap()["allow"], json!(["Bash(npm test)"]));
 }
 
+/// A turn that asks first is asked about each call, so nothing lasting is offered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chats_turn_that_asks_first_is_offered_no_always() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let mut turn = running(&fake, &sid).await;
+    turn.at_most = Some(crate::types::turn::AtMost::Ask);
+    fake.put_turn(&turn).await;
+    let held = judged(
+        &fake,
+        &turn,
+        "shell::exec",
+        json!({ "command": "npm test" }),
+    )
+    .await;
+    assert!(matches!(held, PreCallOutcome::Hold { .. }), "{held:?}");
+    let card = cards(&fake).await.remove(0);
+    let options = card.questions[0].options.iter();
+    let labels: Vec<&str> = options.map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["Allow once", "Deny"]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_no_reaches_the_model_and_the_call_never_runs() {
     let fake = claude_code(true).await;

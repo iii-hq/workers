@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import type { HeldCall } from '@/lib/backend/types'
@@ -157,6 +157,32 @@ it('once the card is settled, in any client, the call runs on', async () => {
   // What the approval gate holds goes there, as before.
   await settled(() => props().onResolveApproval?.('s1', 'fc_1', 'allow'))
   expect(backend.resolveApproval).toHaveBeenCalledOnce()
+})
+
+describe('a read that fails', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    open = new Map()
+    backend.heldCalls.mockRejectedValueOnce(new Error('the harness is away'))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('is tried again, and until then the card stays', async () => {
+    await act(async () => ring())
+    expect(shown()).toMatchObject({ heldCall: held })
+    await act(async () => vi.advanceTimersByTimeAsync(1_000))
+    expect(shown()).toBe(call)
+  })
+
+  it('is not tried again once the chat is closed', async () => {
+    await act(async () => ring())
+    const reads = backend.heldCalls.mock.calls.length
+    await act(async () => root.render(null))
+    await act(async () => vi.advanceTimersByTimeAsync(60_000))
+    expect(backend.heldCalls).toHaveBeenCalledTimes(reads)
+  })
 })
 
 it('a card is shown once, also when the page holds two rows for its call', () => {

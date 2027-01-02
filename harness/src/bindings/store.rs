@@ -365,6 +365,26 @@ impl BindingStore {
             .await
     }
 
+    /// What `binding` collected goes out now, or why not. Nothing new does once
+    /// its last fire is taken; a batch on its way still arrives. `None` when
+    /// the binding is gone.
+    pub async fn release_collected(
+        &self,
+        binding: &Binding,
+        now: i64,
+        ending: bool,
+    ) -> Result<Option<(super::brake::Verdict, Binding)>, HarnessError> {
+        self.update(binding, |next| {
+            let spent = next.is_spent();
+            let brake = next.brake.get_or_insert_default();
+            match spent && brake.sending.is_none() {
+                true => super::brake::Verdict::Nothing,
+                false => brake.on_release(now, ending),
+            }
+        })
+        .await
+    }
+
     /// Batch `number` of `binding` arrived at `now`: one fire, stored in one
     /// write with that, so a batch is never told and not counted. True when
     /// it was the last one. `None` when the binding is gone.

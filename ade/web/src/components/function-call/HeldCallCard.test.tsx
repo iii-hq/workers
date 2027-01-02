@@ -67,8 +67,13 @@ it('shows the function, where it runs and the whole request, open', async () => 
 it('has "always" only when the card has it', async () => {
   await show(call)
   expect(host.querySelectorAll('button')).toHaveLength(2)
+  // The chat's own commands find the choices by this.
+  const command = () =>
+    host.querySelector('[data-message-action="always-allow"]')
+  expect(command()).toBeNull()
   await show({ ...call, always: 'Always allow this here' })
   expect(button(/^Always allow this here$/)).toBeDefined()
+  expect(command()).toBe(button(/^Always allow this here$/))
 })
 
 it('cannot be approved when the request is not whole', async () => {

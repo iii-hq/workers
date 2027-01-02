@@ -7,6 +7,10 @@ import type {
 import { isCallSettled } from '@/lib/sessions/entry-mapper'
 import type { FunctionCallMessage, Message } from '@/types/chat'
 
+/** A read that fails is tried this often: after 1 s, 2 s, 4 s and so on. Then
+ *  the next card, or a reconnect, reads again. */
+const READ_TRIES = 6
+
 const NONE: ReadonlyMap<string, HeldCall> = new Map()
 
 /**
@@ -85,20 +89,28 @@ export function useHeldCalls(
     if (!heldCalls) return
     let live = true
     let request = 0
-    const refresh = () => {
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const readHeld = (tries: number) => {
       const mine = ++request
+      clearTimeout(retry)
       heldCalls(sessionId).then(
         (held) => {
           if (live && mine === request) setRead({ sessionId, held })
         },
         // An older harness, or one that is away: what was read stands.
-        () => undefined,
+        () => {
+          if (!live || mine !== request || tries === READ_TRIES) return
+          const wait = 1000 * 2 ** (tries - 1)
+          retry = setTimeout(() => readHeld(tries + 1), wait)
+        },
       )
     }
+    const refresh = () => readHeld(1)
     refresh()
     const off = onAskChanged?.(sessionId, refresh)
     return () => {
       live = false
+      clearTimeout(retry)
       off?.()
     }
   }, [heldCalls, onAskChanged, sessionId])

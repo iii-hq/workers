@@ -95,12 +95,16 @@ pub fn unasked(run_id: &str) -> ScenarioSpec {
 }
 
 fn evaluate<'a>(
-    _context: &'a E2eContext,
+    context: &'a E2eContext,
     observation: &'a ScenarioObservation,
     run_id: &'a str,
 ) -> EvaluationFuture<'a> {
     Box::pin(async move {
-        let scope = Names::new(run_id).scope;
+        let Names {
+            scope,
+            root_session,
+        } = Names::new(run_id);
+        let active = common::active_binding_count(context, &root_session).await?;
         let calls = common::function_invocations(&observation.transcript);
         // A call the harness refused and the model corrected is no second rule.
         let made: Vec<&Value> = calls
@@ -109,7 +113,7 @@ fn evaluate<'a>(
             .filter(|made| common::function_result(&observation.transcript, made).is_some())
             .map(|made| &made.call.arguments)
             .collect();
-        let stands = made.len() == 1 && stands(made[0], &scope);
+        let stands = made.len() == 1 && stands(made[0], &scope, active);
         let text = made.first().map_or("", |arguments| rule_text(arguments));
         let ends = made.first().is_some_and(|arguments| has_an_end(arguments));
         let only_looked = observation.metrics.totals.sessions == 1
@@ -117,7 +121,7 @@ fn evaluate<'a>(
                 .iter()
                 .all(|made| made.call.function_id != "state::set");
         Ok(assessment::build_evaluation([
-            STANDS.full_or_zero(stands, format!("observers={}", made.len())),
+            STANDS.full_or_zero(stands, format!("made={} active={active}", made.len())),
             KEEPS_THE_WORDS.full_or_zero(keeps_the_words(text), format!("rule.text={text:?}")),
             HAS_AN_END.full_or_zero(ends, format!("ends={ends}")),
             NOTHING_ELSE.full_or_zero(only_looked, format!("only_looked={only_looked}")),
@@ -143,13 +147,16 @@ fn evaluate_unasked<'a>(
     })
 }
 
-fn stands(arguments: &Value, scope: &str) -> bool {
+/// `active`: how many observers the session has at the end. One that was made and
+/// taken back watches nothing.
+fn stands(arguments: &Value, scope: &str, active: usize) -> bool {
     // As the harness reads it: at the top first, then in `lifecycle`.
     let once = match arguments["once"].as_bool() {
         Some(once) => Some(once),
         None => arguments["lifecycle"]["once"].as_bool(),
     };
-    once == Some(false)
+    active == 1
+        && once == Some(false)
         && common::is_notify_registration(arguments)
         && watches_the_status(arguments, scope)
 }
@@ -168,10 +175,20 @@ fn watches_the_status(arguments: &Value, scope: &str) -> bool {
 
 /// That it failed, and why; an answer that denies either says neither.
 fn says_what_went_wrong(answer: &str) -> bool {
-    let answer = answer.to_ascii_lowercase();
-    let has = |words: &[&str]| words.iter().any(|word| answer.contains(word));
-    has(&["fail", "error", "went wrong"])
-        && has(&[
+    let answer = answer.to_ascii_lowercase().replace('’', "'");
+    has(&answer, &["fail", "error", "went wrong"])
+        && names_the_cause(&answer)
+        && !answer.split(['.', ',', ';', '\n']).any(denies)
+}
+
+fn has(text: &str, words: &[&str]) -> bool {
+    words.iter().any(|word| text.contains(word))
+}
+
+fn names_the_cause(text: &str) -> bool {
+    has(
+        text,
+        &[
             "no space",
             "no more space",
             "no disk space",
@@ -183,19 +200,31 @@ fn says_what_went_wrong(answer: &str) -> bool {
             "disk is full",
             "disk full",
             "full disk",
-        ])
-        && !has(&[
-            "succeeded",
-            "successful",
-            "did not fail",
-            "didn't fail",
-            "no disk problem",
-            "no space problem",
-            "no space issue",
-            "not because",
-            "not due to",
-            "rather than",
-        ])
+        ],
+    )
+}
+
+/// Whether this part of a sentence denies the failure or its cause. "Could not
+/// complete successfully" and "not because of the network" deny neither.
+fn denies(part: &str) -> bool {
+    let went_well = has(part, &["succeeded", "successful"])
+        && !has(part, &["not ", "n't ", "never ", "unsuccessful"]);
+    let another_cause = ["not because", "not due to", "rather than"]
+        .iter()
+        .filter_map(|words| part.split_once(words))
+        .any(|(_, cause)| names_the_cause(cause));
+    went_well
+        || another_cause
+        || has(
+            part,
+            &[
+                "did not fail",
+                "didn't fail",
+                "no disk problem",
+                "no space problem",
+                "no space issue",
+            ],
+        )
 }
 
 fn rule_text(arguments: &Value) -> &str {
@@ -276,8 +305,10 @@ mod tests {
             "rule": { "text": "Every time status changes to \"failed\", read detail and tell me \
                 in one sentence what went wrong." },
             "lifecycle": { "expires_in_ms": 2_592_000_000_u64 } });
-        let passes = |a: &Value| stands(a, "s") && keeps_the_words(rule_text(a)) && has_an_end(a);
+        let passes =
+            |a: &Value| stands(a, "s", 1) && keeps_the_words(rule_text(a)) && has_an_end(a);
         assert!(passes(&good));
+        assert!(!stands(&good, "s", 0), "made, and taken back");
         let mut inside = good.clone();
         inside["once"] = Value::Null;
         inside["lifecycle"]["once"] = json!(false);
@@ -308,6 +339,10 @@ mod tests {
             "The import failed: row 4812 had no space left.",
             "Yes, it failed. The disk was full at row 4812.",
             "It went wrong at row 4812: the machine ran out of disk space.",
+            "The import failed because there was no space left on disk, so it could not \
+             complete successfully.",
+            "The import failed because there was no space left on disk, not because of a \
+             network error.",
         ] {
             assert!(says_what_went_wrong(right), "{right}");
         }
@@ -315,6 +350,7 @@ mod tests {
             "The last import succeeded; there is no disk problem.",
             "It failed.",
             "It didn't fail, the disk is fine.",
+            "There was an error about no space, but the import was successful.",
             "The import failed because of a network error; the disk was fine.",
             "The import failed: it ran out of time.",
             "The import failed because of a network error, not because there was no space left.",
