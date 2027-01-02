@@ -418,9 +418,10 @@ even when the user writes in another language; preserve proper names, URLs, and 
 /// the event for impossible. With every answer that lists no installed function,
 /// and with a session's first one that does: what it lists may be unrelated.
 const SEARCH_EVENTS_NOTE: &str = "Events are never listed here, so this does NOT mean that \
-something cannot be observed: to hear when something happens, list the functions of the worker it \
-would come from with engine::functions::list { prefix: \"<worker>::\" } \
-(engine::workers::list names the workers) and observe its `::on-…` function.";
+something cannot be observed. To hear when something happens, first find the worker it would come \
+from: call engine::workers::list, which also names the ones this search did not offer. Then list \
+its functions with engine::functions::list { prefix: \"<worker>::\" } and observe its `::on-…` \
+function.";
 
 fn nothing_installed(installable: bool) -> String {
     let guidance = match installable {
