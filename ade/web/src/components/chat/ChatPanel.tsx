@@ -504,11 +504,13 @@ export function ChatPanel({
       if (!discarded) return
       const { replacement } = discarded
       // A blank chat takes the open one's place, and gives it back on undo: a
-      // phone stays on the list through both.
-      stayOnListRef.current = replacement !== null
-      // Nor is it a choice in a pane that waits for its own chat.
-      if (replacement !== null && waitingRef.current)
-        givenIdRef.current = replacement
+      // phone stays on the list through both. Only ever set here: several are
+      // undone at once, and not each of them was the open one.
+      if (replacement !== null) {
+        stayOnListRef.current = true
+        // Nor is it a choice in a pane that waits for its own chat.
+        if (waitingRef.current) givenIdRef.current = replacement
+      }
       offerUndo({
         kind: 'discard-draft',
         summary: (count) =>
@@ -516,7 +518,7 @@ export function ChatPanel({
         undo: () => {
           const isBack =
             replacement !== null && displayedIdRef.current === replacement
-          stayOnListRef.current = isBack
+          if (isBack) stayOnListRef.current = true
           discarded.undo()
           // After it: until then the blank chat is the active one.
           if (isBack && waitingRef.current) givenIdRef.current = id
