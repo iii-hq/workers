@@ -78,6 +78,8 @@
 - An open command row can read the newest lines of a host `shell::exec`
   through `iii::background::running` (internal).
   While a hook may still change a command's result, its row waits for the end.
+  After an IDE or approval gate update, restart the harness once if it still
+  remembers the older hook.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.

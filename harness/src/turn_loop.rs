@@ -5749,8 +5749,7 @@ pub(crate) fn invoke_unless_stopped<'a>(
             call.namespace.as_deref(),
             arguments,
             Some(record),
-        )
-        .await;
+        );
         let dispatch = {
             let (deps, engine, policy) = (
                 deps.clone(),

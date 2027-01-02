@@ -89,8 +89,23 @@ impl Masking {
 impl HookRegistry {
     /// One initial snapshot, after registration on the same connection. The
     /// added hook covers subsequent changes, including reconnects.
-    pub async fn start_masking(&self, mode: MaskingHooks) {
+    pub fn start_masking(&self, mode: MaskingHooks) {
+        let off = matches!(mode, MaskingHooks::Off);
         self.masking.0.lock().unwrap().mode = mode;
+        if off {
+            return;
+        }
+        let registry = self.clone();
+        tokio::spawn(async move {
+            let mut delay = Duration::from_secs(1);
+            while !registry.initial_observers().await {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(60));
+            }
+        });
+    }
+
+    async fn initial_observers(&self) -> bool {
         let reply = self
             .iii
             .call(iii_sdk::CallRequest {
@@ -105,8 +120,8 @@ impl HookRegistry {
             .ok()
             .and_then(|value| value["observers"].as_array())
         else {
-            tracing::warn!("could not read the initial post-call observers; watch mode will wait");
-            return;
+            tracing::warn!("could not read post-call observers; will try again");
+            return false;
         };
         for row in rows {
             let binding = HookBinding::parse(
@@ -118,6 +133,7 @@ impl HookRegistry {
             self.masking.added(binding.as_ref().ok());
         }
         self.masking.0.lock().unwrap().since = Some(Instant::now());
+        true
     }
 
     #[cfg(test)]
@@ -135,7 +151,8 @@ impl HookRegistry {
                 && runner::sessions_match(b, session)
                 && runner::functions_match(b, namespace, "shell::exec")
         };
-        if rules.unknown
+        if rules.since.is_none()
+            || rules.unknown
             || rules.remembered.iter().any(masks)
             || active.iter().any(|obs| {
                 HookBinding::from_observer(HookPoint::PostCall, obs).map_or(true, |b| masks(&b))
@@ -154,5 +171,55 @@ impl HookRegistry {
                 .all(|name| active.iter().any(|obs| obs.target() == name)),
         };
         ready.then_some(rules.generation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn watch_counts_from_the_first_successful_list() {
+        let fake = crate::side_chat::tests::Fake::new().await;
+        let hooks = &fake.deps.hooks;
+        let id = "engine::observers::list";
+        fake.data.lock().unwrap().silent.insert(id.into());
+        hooks.start_masking(MaskingHooks::Watch);
+        let ready = || hooks.output_generation("s", "default").is_some();
+        for attempt in 0..2 {
+            let request = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Some(req) = fake.data.lock().unwrap().unanswered.take() {
+                        break req;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(request["function_id"], id);
+            assert!(!ready());
+            let result = if attempt == 0 {
+                Value::Null
+            } else {
+                json!({"observers":[]})
+            };
+            fake.notices
+                .send(json!({"type":"invocationresult","function_id":id,
+                "invocation_id":request["invocation_id"],"result":result}))
+                .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while hooks.masking.0.lock().unwrap().since.is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!ready());
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        assert!(ready());
     }
 }

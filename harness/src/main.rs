@@ -144,7 +144,7 @@ async fn main() -> Result<()> {
     // hooks by id before it registers.
     let events = TurnEvents::register(&iii);
     let hooks = HookRegistry::register(&iii);
-    hooks.start_masking(cli.masking_hooks).await;
+    hooks.start_masking(cli.masking_hooks);
 
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg.clone())));
     let functions_cell = discovery::new_cell();

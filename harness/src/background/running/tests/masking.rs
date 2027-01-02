@@ -142,6 +142,7 @@ async fn check(case: &str) {
             "removed" | "new" => notice(&fake, 1001, Some(false)).await,
             _ => {}
         }
+        checked(deps).await;
         let visible = matches!(case, "control" | "deny" | "rewrite");
         for i in 0..3 {
             if i == 1 && case == "removed" {
@@ -243,4 +244,94 @@ async fn opting_out_after_a_restart_does_not_erase_a_masking_hook() {
     notice(&fake, 1002, None).await;
     notice(&fake, 1003, Some(true)).await;
     assert!(begin(&fake.deps).await.is_none());
+}
+
+#[tokio::test]
+async fn the_command_runs_while_the_row_waits_for_secrets() {
+    for stored in [false, true] {
+        let fake = fixture().await;
+        let deps = &fake.deps;
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.silent.insert("shell::exec".into());
+            data.silent.insert("secrets::form::scrub".into());
+            data.shell = Some(vec![json!({"output":{
+                "text":TEXT,"next":27,"started_at_ms":1,"now_ms":9
+            }})]);
+        }
+        let mut record = crate::side_chat::tests::main_record();
+        record.session_id = "s".into();
+        let call = crate::policy::PlannedCall {
+            id: "c".into(),
+            function_id: "shell::exec".into(),
+            kind: crate::policy::CallKind::Call,
+            namespace: None,
+            arguments: json!({"command":"pwd"}),
+        };
+        let policy = crate::policy::CompiledPolicy::from(record.options.functions.as_ref());
+        let engine = deps.engine().await.for_agent_call();
+        let dispatch = crate::turn_loop::invoke_unless_stopped(
+            deps,
+            &engine,
+            &policy,
+            &record,
+            &call,
+            &call.arguments,
+        );
+        let during = async {
+            let asked = unanswered(&fake).await;
+            assert_eq!(asked["function_id"], "shell::exec");
+            assert_eq!(asked["metadata"]["__harness_call"], "c");
+            let probe = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    if let Some(probe) = fake.data.lock().unwrap().pending_scrub.take() {
+                        break probe;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(probe["data"]["value"].is_null());
+            assert!(
+                fake.deps
+                    .background
+                    .world()
+                    .running
+                    .values()
+                    .all(|run| run.confirmed.get().is_none())
+            );
+            for _ in 0..3 {
+                assert!(read(deps).await.is_none());
+            }
+            assert!(fake.calls_to(SHELL_RUNNING).is_empty());
+            fake.data
+                .lock()
+                .unwrap()
+                .silent
+                .remove("secrets::form::scrub");
+            fake.notices
+                .send(
+                    json!({"type":"invocationresult","invocation_id":probe["invocation_id"],
+                "function_id":"secrets::form::scrub","result":{"any":stored,"value":null,"cut":0}}),
+                )
+                .unwrap();
+            checked(deps).await;
+            for _ in 0..2 {
+                assert_eq!(read(deps).await.as_deref(), (!stored).then_some(TEXT));
+            }
+            if stored {
+                assert!(fake.calls_to(SHELL_RUNNING).is_empty());
+            }
+            fake.notices
+                .send(
+                    json!({"type":"invocationresult","invocation_id":asked["invocation_id"],
+                "function_id":"shell::exec","result":{"stdout":"finished","exit_code":0}}),
+                )
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(dispatch, during);
+        assert!(!result.unwrap().is_error);
+        assert!(read(deps).await.is_none());
+    }
 }

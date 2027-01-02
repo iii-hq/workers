@@ -3788,7 +3788,9 @@ promise is broken, the harness remembers the hook as a masking hook.
 `--masking-hooks watch` (the default) waits one minute after the first list
 of post-call observers. A hook seen for the first time later cannot hide
 lines already shown. The harness remembers masking hooks until restart,
-including while a worker is away. Use `--masking-hooks ''` to disable live
+including while a worker is away. After an update, the harness may remember
+an older IDE or approval gate hook and wait for commands to finish until
+you restart the harness once. Use `--masking-hooks ''` to disable live
 output, `none` to skip the wait, or comma-separated hook function ids to
 require all of them to be present. With `none` or a list, add each new hook
 that masks command output to the list before installing it. No setting

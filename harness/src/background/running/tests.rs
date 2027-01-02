@@ -10,8 +10,27 @@ fn request() -> RunningRequest {
     }
 }
 
+async fn checked(deps: &Deps) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let pending = deps
+                .background
+                .world()
+                .running
+                .values()
+                .any(|run| run.confirmed.get().is_none());
+            if !pending {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 async fn begin(deps: &Deps) -> Option<Dispatch> {
-    start(
+    let row = start(
         deps,
         "s",
         "c",
@@ -19,8 +38,9 @@ async fn begin(deps: &Deps) -> Option<Dispatch> {
         Some("shop"),
         &json!({}),
         None,
-    )
-    .await
+    );
+    checked(deps).await;
+    row
 }
 
 async fn add(fake: &Fake, count: usize, args: Value) {
@@ -60,7 +80,6 @@ async fn a_row_consults_the_current_observers_on_every_read() {
             &json!({"target":{"kind":"sandbox"}}),
             None
         )
-        .await
         .is_none()
     );
     // Flush the function registrations before adding the observers.
@@ -261,7 +280,6 @@ async fn private_values_and_secret_environment_keep_the_row_closed() {
             &json!({"secret_env":{"KEY":"example"}}),
             None
         )
-        .await
         .is_none()
     );
     let row = begin(deps).await.unwrap();

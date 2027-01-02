@@ -37,6 +37,7 @@ type Key = (String, String);
 pub(super) struct Run {
     namespace: String,
     generation: (u64, u64),
+    confirmed: Arc<std::sync::OnceLock<bool>>,
     closed: Arc<std::sync::atomic::AtomicBool>,
     id: String,
 }
@@ -45,11 +46,13 @@ pub(crate) struct Dispatch {
     background: Background,
     key: Key,
     run: Run,
+    check: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for Dispatch {
     fn drop(&mut self) {
         self.background.world().running.remove(&self.key);
+        self.check.abort();
     }
 }
 
@@ -66,7 +69,7 @@ fn generation(deps: &Deps, session: &str, namespace: &str) -> Option<(u64, u64)>
     ))
 }
 
-pub(crate) async fn start(
+pub(crate) fn start(
     deps: &Deps,
     session: &str,
     call: &str,
@@ -86,7 +89,7 @@ pub(crate) async fn start(
     }
     let namespace = resolve_namespace(function, namespace);
     let hooks = deps.hooks.output_generation(session, &namespace)?;
-    let forms = crate::private_form::command_output(deps).await?;
+    let forms = deps.private_forms.output_generation()?;
     let generation = (hooks, forms);
     let key = (session.to_string(), call.to_string());
     let mut world = deps.background.world();
@@ -95,12 +98,22 @@ pub(crate) async fn start(
     };
     let run = Run {
         generation,
+        confirmed: Default::default(),
         closed: Default::default(),
         namespace,
         id: uuid::Uuid::new_v4().to_string(),
     };
     slot.insert(run.clone());
+    // Stamp the command now so the first bytes are kept. Only the page
+    // waits for confirmation, and a late answer belongs to this run alone.
+    let confirmed = run.confirmed.clone();
+    let worker = deps.clone();
+    let check = tokio::spawn(async move {
+        let clear = crate::private_form::command_output(&worker).await == Some(forms);
+        let _ = confirmed.set(clear);
+    });
     Some(Dispatch {
+        check,
         background: deps.background.clone(),
         key,
         run,
@@ -133,6 +146,9 @@ async fn running(deps: &Deps, req: RunningRequest) -> RunningAnswer {
     let Some(run) = deps.background.world().running.get(&key).cloned() else {
         return RunningAnswer::default();
     };
+    if run.confirmed.get() != Some(&true) {
+        return RunningAnswer::default();
+    }
     let allowed = || {
         use std::sync::atomic::Ordering;
         if generation(deps, &key.0, &run.namespace) != Some(run.generation) {

@@ -48,6 +48,7 @@ pub(crate) struct Data {
     /// Functions that never answer.
     pub(crate) silent: std::collections::BTreeSet<String>,
     pub(crate) unanswered: Option<Value>,
+    pub(crate) pending_scrub: Option<Value>,
     /// The background jobs the shell worker has; `None`: it is not there, or
     /// too old to answer.
     pub(crate) shell: Option<Vec<Value>>,
@@ -656,7 +657,11 @@ impl Fake {
                         long || data.silent.contains(function)
                     };
                     if silent {
-                        shared.lock().unwrap().unanswered = Some(request);
+                        if function == "secrets::form::scrub" {
+                            shared.lock().unwrap().pending_scrub = Some(request);
+                        } else {
+                            shared.lock().unwrap().unanswered = Some(request);
+                        }
                         continue;
                     }
                     if request["invocation_id"].is_null() {

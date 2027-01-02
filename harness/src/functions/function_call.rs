@@ -223,8 +223,7 @@ pub async fn handle(
         None,
         &arguments,
         record.as_ref(),
-    )
-    .await;
+    );
     let raw = crate::functions::observe::invoke(
         deps,
         &engine.for_exec(running.as_ref()),
