@@ -197,9 +197,30 @@ async fn a_key_typed_into_the_wrong_line_of_the_settings_stays_out_of_the_log() 
     assert!(!said.contains(TYPED), "{said}");
 }
 
+/// In a process of its own: the SDK sends all spans of a process to one engine, and the sign-in above looks for its own.
+#[test]
+fn with_id_tokens_only_another_worker_keeps_answering_for_access_tokens() {
+    const ALONE: &str = "OAUTH_TEST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let own = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("with_id_tokens_only_another_worker_keeps_answering_for_access_tokens")
+            .args(["--exact", "--nocapture"])
+            .env(ALONE, "1")
+            .status()
+            .unwrap();
+        assert!(own.success());
+        return;
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(another_worker_keeps_answering_for_access_tokens());
+}
+
 /// The workers that answer `auth::get_token`, by what comes back: here only another one's words.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn with_id_tokens_only_another_worker_keeps_answering_for_access_tokens() {
+async fn another_worker_keeps_answering_for_access_tokens() {
     let Some(mut live) = Live::start().await else {
         return;
     };
