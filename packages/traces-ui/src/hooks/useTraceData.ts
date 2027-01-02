@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TracesFilterParams, TracesResponse } from '../api/traces'
-import { useTraceSource } from '../host'
+import { useOnVisibilityChange, useTraceSource } from '../host'
 import { createRefetchCoalescer } from '../lib/refetchCoalescer'
 import { withHiddenFunctionExclusions } from '../lib/traceFilters'
 import {
@@ -340,6 +340,7 @@ export function useTraceData({
   attributeProjection,
 }: UseTraceDataOptions): UseTraceDataReturn {
   const source = useTraceSource()
+  const onVisibilityChange = useOnVisibilityChange()
   const [traceGroups, setTraceListItems] = useState<TraceListItem[]>([])
   const [totalTraceCount, setTotalTraceCount] = useState(0)
   const [hasOtelConfigured, setHasOtelConfigured] = useState<boolean | null>(
@@ -666,21 +667,13 @@ export function useTraceData({
         },
       )
 
-      let offVisibility: (() => void) | undefined
-      if (typeof document !== 'undefined') {
-        const onVisible = () => {
-          if (document.visibilityState === 'visible' && !isPausedRef.current) {
-            refetchAll()
-          }
-        }
-        document.addEventListener('visibilitychange', onVisible)
-        offVisibility = () =>
-          document.removeEventListener('visibilitychange', onVisible)
-      }
+      const offVisibility = onVisibilityChange(() => {
+        if (!isHidden() && !isPausedRef.current) refetchAll()
+      })
 
       stop = () => {
         offActivity?.()
-        offVisibility?.()
+        offVisibility()
       }
     }
 
@@ -690,7 +683,7 @@ export function useTraceData({
       traces.dispose()
       groups.dispose()
     }
-  }, [qc, source])
+  }, [qc, source, onVisibilityChange])
 
   const flushPendingTraces = useCallback(() => {
     const pending = pendingTracesRef.current

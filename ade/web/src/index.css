@@ -1570,28 +1570,36 @@
    sets it to the warn amber: running is amber, finished is ok). */
 @keyframes live-dot {
   0% {
-    box-shadow: 0 0 0 0
-      color-mix(
-        in oklab,
-        var(--live-dot-color, var(--color-ok)) 45%,
-        transparent
-      );
+    opacity: 0.45;
+    transform: scale(1);
   }
-  70% {
-    box-shadow: 0 0 0 6px transparent;
-  }
+  70%,
   100% {
-    box-shadow: 0 0 0 6px transparent;
+    opacity: 0;
+    transform: scale(3);
   }
 }
 
+/* The ring is a layer of its own that only grows and fades: the browser runs
+   that without styling or painting the page again, for as long as it is live.
+   `will-change` also makes the dot what the ring is placed in. */
 @utility live-dot {
-  animation: live-dot 2s var(--motion-ease-exit) infinite;
+  will-change: transform;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--live-dot-color, var(--color-ok));
+    pointer-events: none;
+    animation: live-dot 2s var(--motion-ease-exit) infinite;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .live-dot {
+  .live-dot::after {
     animation: none;
+    opacity: 0;
   }
 }
 

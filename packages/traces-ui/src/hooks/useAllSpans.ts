@@ -27,7 +27,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { StoredSpan, TraceSummary } from '../api/traces'
-import { type TraceSource, useTraceSource } from '../host'
+import {
+  type TraceSource,
+  useOnVisibilityChange,
+  useTraceSource,
+} from '../host'
 import { createRefetchCoalescer } from '../lib/refetchCoalescer'
 import { isPendingSpan, toMs } from '../lib/traceTransform'
 
@@ -75,8 +79,6 @@ const ACTIVE_TRACE_HOLD = 5_000
 /** Traces per floor-less read, so one long trace can't crowd out the rest
  *  of the read's `SEED_SPAN_CHUNK`. */
 const REREAD_CHUNK = 20
-/** Let focus/visibility churn settle before the expensive seed read. */
-const VISIBILITY_RESEED_DELAY_MS = 1_000
 
 function effectiveEndMs(span: StoredSpan, now: number): number {
   return isPendingSpan(span) ? now : toMs(span.end_time_unix_nano)
@@ -303,6 +305,7 @@ export interface AllSpansFeed {
 
 export function useAllSpans(isPaused: boolean): AllSpansFeed {
   const source = useTraceSource()
+  const onVisibilityChange = useOnVisibilityChange()
   const [spans, setSpans] = useState<ReadonlyMap<string, HeldSpan>>(new Map())
   const [seeded, setSeeded] = useState(false)
   const lastActivityRef = useRef(0)
@@ -417,32 +420,13 @@ export function useAllSpans(isPaused: boolean): AllSpansFeed {
       // Hidden-tab ticks are ignored above, so the map is stale after a
       // tab switch — re-seed on return, mirroring the list's recovery in
       // `useTraceData`. (MERGE semantics, see the module docstring.)
-      let offVisibility: (() => void) | undefined
-      if (typeof document !== 'undefined') {
-        let visibilitySeedTimer: ReturnType<typeof setTimeout> | undefined
-        const onVisible = () => {
-          if (visibilitySeedTimer !== undefined) {
-            clearTimeout(visibilitySeedTimer)
-            visibilitySeedTimer = undefined
-          }
-          if (document.visibilityState === 'visible' && !isPausedRef.current) {
-            visibilitySeedTimer = setTimeout(() => {
-              visibilitySeedTimer = undefined
-              if (!isPausedRef.current) void seedRef.current()
-            }, VISIBILITY_RESEED_DELAY_MS)
-          }
-        }
-        document.addEventListener('visibilitychange', onVisible)
-        offVisibility = () => {
-          document.removeEventListener('visibilitychange', onVisible)
-          if (visibilitySeedTimer !== undefined) {
-            clearTimeout(visibilitySeedTimer)
-          }
-        }
-      }
+      // Through the coalescer: a seed under way may not hold what changed.
+      const offVisibility = onVisibilityChange(() => {
+        if (!isHidden() && !isPausedRef.current) reseed.request()
+      })
       stop = () => {
         offFeed?.()
-        offVisibility?.()
+        offVisibility()
         reseed.dispose()
       }
     }
@@ -451,7 +435,7 @@ export function useAllSpans(isPaused: boolean): AllSpansFeed {
       disposed = true
       stop?.()
     }
-  }, [source])
+  }, [source, onVisibilityChange])
 
   const list = useMemo(() => [...spans.values()].map((h) => h.span), [spans])
   return useMemo(

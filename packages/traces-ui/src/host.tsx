@@ -6,7 +6,13 @@
  * `TracesProvider`; `TracesView` mounts one itself from its own props.
  */
 
-import { createContext, type ReactNode, useContext, useMemo } from 'react'
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useMemo,
+} from 'react'
 import type { OtelLogsFilterParams, OtelLogsResponse } from './api/otel-logs'
 import type {
   TraceSpansResponse,
@@ -15,6 +21,7 @@ import type {
   TracesGroupByResponse,
   TracesResponse,
 } from './api/traces'
+import { type OnVisibilityChange, onVisibilityChange } from './lib/heldFeed'
 
 /**
  * The read side of a trace store. `createEngineTraceSource` implements it
@@ -148,6 +155,27 @@ function useTracesHost(): TracesHost {
 
 export function useTraceSource(): TraceSource {
   return useTracesHost().source
+}
+
+/** How the page hears of the browser tab: `TracesView` holds it with the feed. */
+export const VisibilityChangeContext =
+  createContext<OnVisibilityChange>(onVisibilityChange)
+
+export function useOnVisibilityChange(): OnVisibilityChange {
+  return useContext(VisibilityChangeContext)
+}
+
+const inHiddenTab = () => typeof document !== 'undefined' && document.hidden
+
+/** Whether the host has covered the page (`TracesViewProps.visible`), asked and
+    not pushed: a covered page does not render for it. */
+export const PageHeldContext = createContext<() => boolean>(() => false)
+
+/** Asked before something is drawn that only moves: `true` while nobody sees
+    the page, in a hidden browser tab or behind another page. */
+export function useIsOutOfSight(): () => boolean {
+  const isHeld = useContext(PageHeldContext)
+  return useCallback(() => inHiddenTab() || isHeld(), [isHeld])
 }
 
 export function useTracesSettings(): TracesSettingsStore | undefined {
