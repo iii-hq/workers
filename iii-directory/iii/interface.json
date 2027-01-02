@@ -30,7 +30,7 @@
     "src/prompts.iii": "sha256:eebb9ac8e254d594d31a93512b2511e6dcf72ed1ec681cbab1b72a1c3525cf5f",
     "src/pull.iii": "sha256:c9c1790c8d25f3a3e2390bffeef31e9b8124b30f0cc421df12a7aa0f35dd8273",
     "src/rank.iii": "sha256:c02f604d3ea5e93f3336a1947e4fc3fb1fe6e33b5553a9ce8e404a21b6a7fd6f",
-    "src/registry.iii": "sha256:07360bedf8095e345a98b5be75b994c24ec0c49d2c89d6761791c40c8acbc2ea",
+    "src/registry.iii": "sha256:4a7205fede7bab1f84a3227980d89772a8f6449df1292baf3298fd78621ed12f",
     "src/search.iii": "sha256:37a5c20b2603770468e138c489617c1ee1974deddab728c55ac30c0b769be21c",
     "src/semver.iii": "sha256:8ed1ad63acf110a958da460729963adeb8c6a5ce7933f4c967487668390d111d",
     "src/settings.iii": "sha256:81d398a3d2b7db6a2ebaf90b82316b4bade9255a209352ec10502caecc1866b4",

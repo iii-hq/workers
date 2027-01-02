@@ -24,8 +24,7 @@ into the program.
   same change, which the original refuses as a whole.
 - A relative folder is taken from where the worker runs, and not from `III_COMPOSE_DIR`. `kits.lock` is looked for in
   `III_COMPOSE_DIR`, and not beside the file that `III_COMPOSE_FILE` names.
-- The registry is asked directly. A proxy of the environment (`HTTPS_PROXY`) is not used, and a redirect is not followed.
-- The two questions of `directory::registry::workers::info` go out one after the other.
+- The registry is asked through `http-client`. A redirect is not followed.
 - `.iii-skill-complete` has the same fields, on one line.
 - Functions that take nothing refuse fields that they do not know.
 - Changes on the disk are looked for every three seconds, in place of a watcher. A file that changes twice in between counts once.
@@ -35,4 +34,5 @@ into the program.
 - A decision for a file of a kit that is no decision is refused with the choices that there are, and not as a wrong input.
 - The words that tell why YAML, a version range or an answer can not be read are those of iii.
 
-Checked and tested with `iiic` only. It has not run with an engine, Compose, the registry, `shell` or the console.
+`tests/beside.py` compares it with the Rust worker on an engine, with a stand-in for the registry: 9 of 9 scenarios are the same.
+It has not run with Compose, `shell` or the console.

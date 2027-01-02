@@ -138,9 +138,8 @@ fn whole_worker(w: Wanted): WorkerCard throws DirectoryError {
   const before: WorkerCard? = kept(key)
   before ?> { Some(c) => { return c }, None => {} }
   const query = [Param { name: "version", value: w.value }]
-  const detail = fetched("/w/${w.name}", query, w)
-  const skills = fetched("/w/${w.name}/skills", query, w)
-  const card = worker_card(w.name, detail, skills)
+  const both = ["", "/skills"].at_once(p => fetched("/w/${w.name}${p}", query, w))
+  const card = worker_card(w.name, both[0], both[1])
   keep(key, card)
   return card
 }
