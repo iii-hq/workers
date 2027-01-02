@@ -161,7 +161,7 @@ fn group_of(data: Json, field: String): String throws GroupError = data.get(fiel
 fn run_once(queue: String, j: Job, e: Envelope, r: QueueRules): String? {
   let restarts = 0
   while true {
-    const fault = call(e.function_id, e.data) with { timeout: int(r.timeout_ms.or(DELIVERY_TIMEOUT)), namespace: namespace_of(e), trace: trace_of(e.traceparent), baggage: carried(e.baggage) } ?> { Ok(_) => { return None }, Err(f) => f }
+    const fault = call(e.function_id, e.data) with { timeout: int(r.timeout_ms.or(DELIVERY_TIMEOUT)), namespace: namespace_of(e), trace: trace_of(e.traceparent), baggage: of_job(carried(e.baggage), j.attempts + 1) } ?> { Ok(_) => { return None }, Err(f) => f }
     if fault.code != "engine_lost" || r.redeliver_on_engine_restart != Some(true) { return Some(error_text(fault.code, fault.message)) }
     if restarts >= MOST_RESTARTS { return Some("${e.function_id} crossed more than ${MOST_RESTARTS} engine restarts in one queue attempt") }
     restarts += 1
@@ -256,6 +256,13 @@ fn carried(baggage: Json): Map<String, String> {
   let all = baggage_in(baggage.string().or(""))
   all.delete("iii.tag.kind")
   all.delete("iii.tag.display_name")
+  return all
+}
+/// The engine gives a durable job its number there, and hears which try this is.
+fn of_job(baggage: Map<String, String>, attempt: Int): Map<String, String> {
+  if !baggage.has("iii.job") { return baggage }
+  let all = baggage
+  all.set("iii.job.attempt", "${attempt}")
   return all
 }
 test "what goes along with a call from a queue" {
