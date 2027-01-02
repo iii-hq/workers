@@ -15,7 +15,12 @@ const SHAPES = [
   r"()\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{16,}|xox[abeprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,})",
   r"()\b(?:A(?:KI|SI)A[0-9A-Z]{16}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}|[sr]k_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{16,}|ya29\.[A-Za-z0-9_-]{16,}|GOCSPX-[A-Za-z0-9_-]{16,})",
   r"()\b(?:npm_[A-Za-z0-9]{24,}|hf_[A-Za-z0-9]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|do[opr]_v1_[A-Za-z0-9]{16,}|shp(?:at|ca|pa|ss)_[A-Za-z0-9]{16,}|SK[0-9a-f]{32}|AGE-SECRET-KEY-[0-9A-Z]{20,})",
+  r"()\b(?:xai-[A-Za-z0-9]{32,}|gsk_[A-Za-z0-9]{20,}|r8_[A-Za-z0-9]{30,}|pplx-[A-Za-z0-9]{32,}|dapi[a-f0-9]{32}|pypi-[A-Za-z0-9_-]{32,}|sq0[a-z]{3}-[A-Za-z0-9_-]{22,}|[MNO][A-Za-z0-9_-]{23,25}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,38})",
   r"()\b[0-9]{8,10}:[A-Za-z0-9_-]{32,}",
+  r"(?i)(\b(?:password|identified\s+by)\s+)'[^'\r\n]+'",
+  r"(?i)(<[a-z0-9:._-]*(?:password|passwd|passphrase|secret|token|api_?key)>)[^<]+",
+  r"([^\s:/@\x22']+:)[^\s@\x22']+@(?:tcp|unix)\(",
+  r"(?i)(\x22name\x22\s*:\s*\x22[a-z0-9_-]*(?:password|passwd|secret|token|key)\x22\s*,\s*\x22value\x22\s*:\s*)\x22[^\x22]+\x22",
   r"(?i)(\bcurl\b[^\r\n]*?\s(?:-u|--user)[\s=]*[\x22']?[^\s:\x22']+:)[^\s\x22']+",
   r"(?i)(\bmysql[a-z]*\b[^\r\n]*?\s-p)[\x22']?[^\s\x22']+",
 ]
@@ -52,6 +57,8 @@ test "a secret that shows is masked" {
     ["postgres://shop:pa55@db.example.com/shop", "pa55"], ["git clone https://a1b2c3d4@example.com/shop.git", "a1b2"], ["origin https://correcthorse:@example.com/shop", "horse"], ["redis://a1b2c3d4e5f6a7b8c9d0e1f2@cache.example.com:6379", "a1b2"],
     ["https://x.example.com/a?X-Amz-Signature=deadbeef01&b=1", "deadbeef"], ["https://hooks.slack.com/services/T0/B0/abcDEF", "abcDEF"], ["eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl", "c2ln"], ["curl -u ana:s3nh4 https://x", "s3nh4"],
     ["mysqldump -h db -ps3nh4 shop", "s3nh4"], ["-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nabc\n", "MIIE"], ["a\n-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\nb", "MIIE"],
+    ["ALTER USER app PASSWORD 'correct horse'", "horse"], ["<db_password>horse</db_password>", "horse"], ["shop:pa55@tcp(db:3306)/shop", "pa55"], ["{\"name\": \"DB_PASSWORD\", \"value\": \"correct horse\"}", "horse"],
+    ["gsk_${"a1b2".repeat(6)}", "a1b2"], ["xai-${"a1b2".repeat(10)}", "a1b2"], ["dapi${"a1b2".repeat(8)}", "a1b2"], ["pypi-${"a1b2".repeat(10)}", "a1b2"], ["M${"a1b2".repeat(6)}.a1b2c3.${"a1b2".repeat(7)}", "a1b2"],
   ]
   expect all.filter(a => masked(a[0]).contains(a[1]) || !masked(a[0]).contains(MASK) || masked(masked(a[0])) != masked(a[0])).map(a => masked(a[0])) == []
 }

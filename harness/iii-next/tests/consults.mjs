@@ -81,10 +81,12 @@ run({
     const r = (await results()).map((r) => [r.is_error, words(r)]);
     same(JSON.parse(r[0][1]), { hits: [{ id: '#2', who: 'Fake', text: 'With backoff. Exponential.' }] }, 'search'); same(JSON.parse(r[1][1]), { id: '#1', who: 'person', text: 'Why? My password is [masked] here' }, 'read');
     same([JSON.parse(r[2][1]).id, r[3][0], JSON.parse(r[4][1])], ['#2', true, { hits: [] }], 'the others');
-    await more('And now?', 'Capped at a minute.'); await s.t.fn('shell::exec', async () => ({ content: [{ type: 'text', text: 'API_KEY=k3y-IN-RESULT' }] })); await there(s, 'shell::exec'); f.may = () => ({ decision: 'allow', reads: true }); await ask('More?');
+    await more('And now?', 'Capped at a minute.'); let inside; const from = (session) => s.t.call('harness::side-chat::source::search', { query: 'exponential' }, { metadata: { __harness_session: session } });
+    await s.t.fn('shell::exec', async () => { inside = [await from(id), await from('s_other')]; return { content: [{ type: 'text', text: 'API_KEY=k3y-IN-RESULT' }] }; }); await there(s, 'shell::exec'); f.may = () => ({ decision: 'allow', reads: true }); await ask('More?');
     await s.end(id); const later = JSON.stringify(s.asked[2].messages.at(-1)); assert(later.includes('[person] #3') && later.includes('Capped at a minute.') && !later.includes('Exponential'), later);
     const all = s.asked.flatMap((d) => d.messages).map(words).join(); for (const x of ['hunter2', 'k3y-IN']) assert(!all.includes(x), x);
-    assert((await s.t.call('harness::side-chat::source::search', { session_id: id, query: 'x' })).error, 'only in its own turn');
+    assert((await s.t.call('harness::side-chat::source::search', { session_id: id, query: 'x' })).error && (await from(id)).error, 'only in its own turn');
+    if (!process.env.HARNESS) { same(inside[0].result, { hits: [{ id: '#2', who: 'Fake', text: 'With backoff. Exponential.' }] }, 'a function that the turn runs asks too'); assert(inside[1].error, 'of no other conversation'); }
     return told.split('\n').at(-1).split(' (')[0];
   },
 

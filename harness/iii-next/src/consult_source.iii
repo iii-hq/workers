@@ -128,11 +128,16 @@ fn around(text: String, at: Int): String {
   return "${if from > 0 { "…" } else { "" }}${text.slice(from, to)}${if to < text.len() { "…" } else { "" }}"
 }
 
-/// Search all of the conversation that a side chat is about.
-export fn source_search as "side-chat::source::search"(query: String, ..): { hits: SourceHit[] } throws SendError metadata { internal: true } { throw InvalidRequest { why: ONLY_IN_TURN } }
-/// Read one message of the conversation that a side chat is about.
-export fn source_read as "side-chat::source::read"(id: String, from: Int?, ..): SourceText throws SendError metadata { internal: true } { throw InvalidRequest { why: ONLY_IN_TURN } }
-const ONLY_IN_TURN = "this function only works inside a turn of a side chat: the harness answers it for the conversation that side chat is about"
+/// Search all of the conversation that a side chat is about. Called from a turn of that side chat.
+export fn source_search as "side-chat::source::search"(query: String, ..): { hits: SourceHit[] } throws SendError metadata { internal: true } = { hits: source_answer(SEARCH, { query })?.items_at("hits").map(h => h.read<SourceHit>()).compact() }
+/// Read one message of the conversation that a side chat is about. Called from a turn of that side chat.
+export fn source_read as "side-chat::source::read"(id: String, from: Int?, ..): SourceText throws SendError metadata { internal: true } = source_answer(READ, { id, from })?.read<SourceText>().or(SourceText { id, who: "", text: "" })
+/// For who calls it by itself, as a pipe of functions does.
+fn source_answer(function_id: String, arguments: Json): Json throws SendError {
+  const t = turn_that_asks(function_id)?
+  const x = consults_of(t) ?> { Some(x) => x, None => throw InvalidRequest { why: "${function_id} only works in a side chat of another harness's conversation" } }
+  return plain_answer(looked_up(call_of(uuid(), function_id, arguments), x, t.side.map(s => s.of).or("")))
+}
 
 // For a voice, which can not hold the conversation whole.
 
