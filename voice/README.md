@@ -134,7 +134,9 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
 
 `voice::on-choice` says when a choice was made, how a download goes, and when the
 options changed because a provider came, went, or got its key, or because a model
-was removed. A provider that restarts goes and comes: `needs` says so in between,
+was removed. It also says `options` when llm-router's settings change, so the
+page can show who tidies a dictation now. A provider that restarts goes and
+comes: `needs` says so in between,
 and `options` comes again when it is back or gives up.
 
 ### The country of the voice

@@ -1398,8 +1398,8 @@ pub(super) async fn say_options(emitter: &Emitter) {
     emitter.emit(EventKind::Choice, &event).await;
 }
 
-/// Follow the router: a provider that came, went or got its key changes the
-/// list. The observers stay pending while there is no router.
+/// A provider or the model chosen for texts can change the list.
+/// The observers stay pending while there is no router.
 pub fn watch(iii: &IIIClient, state: &AppState) -> OptionsChanged {
     let changed = state.desk.changed.clone();
     let (heard, emitter) = (changed.clone(), state.emitter.clone());
@@ -1425,6 +1425,7 @@ pub fn watch(iii: &IIIClient, state: &AppState) -> OptionsChanged {
     for event in [
         "router::provider::on-changed",
         "router::models::on-changed",
+        "router::on_config_changed",
         "router::on-ready",
     ] {
         iii.observe(

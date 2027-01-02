@@ -24,6 +24,8 @@
   cannot confirm you saved the provider too, only a model on the engine may
   tidy a dictation. To use a remote one, save `writing.model` as
   `provider::model` or choose the model in Voice.
+- **The Voice page hears when the model for texts changes.** It looks again
+  at who tidies a dictation when llm-router reloads its settings.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what

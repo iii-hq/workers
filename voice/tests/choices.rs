@@ -363,6 +363,19 @@ impl World {
     }
 }
 
+#[tokio::test]
+async fn the_page_hears_when_the_router_changes_its_settings() {
+    let world = World::new(json!({})).await;
+    choices::watch(&world.state.iii, &world.state);
+    let event = "router::on_config_changed";
+    soon("the router observer", || world.bus.observes(event)).await;
+    assert_eq!(world.bus.happened(event, json!({ "ok": true })).await, 1);
+    soon("the word to read the options again", || {
+        world.events().iter().any(|(state, _)| state == "options")
+    })
+    .await;
+}
+
 fn option<'a>(side: &'a Value, id: &str) -> &'a Value {
     let mut options = side["options"].as_array().unwrap().iter();
     options
