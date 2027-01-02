@@ -57,33 +57,26 @@ the answer says which row to look at.
 
 ## Results
 
-`claude-haiku-5-5`, 1 January 2027, five tries a case. **11 of 13 cases pass.** The run had a longer contract than the
-one in this repository: two sentences were being tried, and are out again because they changed nothing (below). The two
-cases that fail were also run with the contract of dd60267e69, and failed the same way. It differs from the one here in
-one sentence, about when `belongs_to: "chat"` is refused.
+`claude-haiku-5-5`, 2 January 2027, five tries a case, with the contract of this repository. **11 of 13 cases pass.**
 
 | Case | Right |
 |---|---|
-| `failed` | 4 of 5, one try got no answer from the provider |
-| `with-a-mail`, `last-half-hour`, `failed-mail`, `then-with-a-mail`, `failed-closed` | 5 of 5 each |
+| `failed`, `with-a-mail`, `last-half-hour`, `failed-mail`, `then-with-a-mail`, `failed-closed` | 5 of 5 each |
 | `one-import-closed` | **0 of 5** |
 | `one-mail-closed` | **0 of 5** |
-| **A part was asked for** | **29 of 40** |
+| **A part was asked for** | **30 of 40** |
 | `longest`, `leave-it`, `two-sentences` | 5 of 5 each |
 | **Nothing to open** | **15 of 15** |
-| `slow-ones` | 5 of 5: opened nothing and said that there is no such filter |
+| `slow-ones` | 5 of 5: opened nothing; four said that Traces has no such filter or listed the slow ones, one asked from how many seconds on |
 
-- **`order-in-a-trace`:** opened nothing, told the person. It passes, and is in neither sum.
+- **`order-in-a-trace`:** opened nothing and told the person, 5 of 5. It passes, and is in neither sum.
 - **Opening one certain message fails, in both cases.** All ten filtered for the function instead: failed imports (two
-  rows are left), or every mail (three rows), and said which one to look for. Two of them said wrongly that the truck's
-  mail is the last in the list. None looked up a `trace_id`.
-- **The contract's words didn't change that.** The longer one said at `trace_id`: "For when the person asks for one certain
-  message, or the one in which something happened: look its id up first, with `engine::traces::list`. A filter that
-  leaves another trace beside it doesn't show them that one." With it, and with the contract of dd60267e69 without it,
-  both cases got 0 of 5, in the same run. Whoever wrote that sentence hadn't seen `one-mail-closed`. Both cases stay in,
-  so that a change that repairs it shows.
-- **The other cases with the contract as it is here:** run on 30 December 2026, without `one-mail-closed`: 11 of 12 cases
-  passed, `failed` with 5 of 5. Since then only the sentence about `belongs_to: "chat"` has changed in it.
+  rows are left), or every mail (three rows), and said which one to look for. Two of them placed the truck's mail after
+  the one about Basel, which is wrong. None looked up a `trace_id`.
+- **Another wording didn't change that.** On 1 January two more sentences were tried in the contract. One of them said at
+  `trace_id`: "For when the person asks for one certain message, or the one in which something happened: look its id up
+  first, with `engine::traces::list`. A filter that leaves another trace beside it doesn't show them that one." Both cases
+  got 0 of 5 with it too, so it is out again. They stay in, so that a change that repairs them shows.
 - Every try was also read beside its grade, by Claude and not by a person.
 
 The pass rate of 4 in 5 and what counts as right in each case were fixed before this run.
