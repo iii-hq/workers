@@ -24,7 +24,7 @@ fn glob(pattern: String): Pattern? {
       }
       "," if depth > 0 => { out = "${out}|" }
       "\\" => {
-        out = "${out}${plain(rest.get(0)?)}"
+        out = "${out}${as_is(rest.get(0)?)}"
         rest = rest.skip(1)
       }
       "[" => {
@@ -32,15 +32,15 @@ fn glob(pattern: String): Pattern? {
         if not { rest = rest.skip(1) }
         // A `]` that comes first is one of the set.
         const end = rest.indexed().find(x => x.value == "]" && x.index > 0).map(x => x.index)?
-        out = "${out}[${if not { "^" } else { "" }}${rest.take(end).map(s => if s == "-" { s } else { plain(s) }).join("")}]"
+        out = "${out}[${if not { "^" } else { "" }}${rest.take(end).map(s => if s == "-" { s } else { as_is(s) }).join("")}]"
         rest = rest.skip(end + 1)
       }
-      _ => { out = "${out}${plain(c)}" }
+      _ => { out = "${out}${as_is(c)}" }
     }
   }
   return if depth == 0 { "^(?:${out})$".pattern() } else { None }
 }
-fn plain(c: String): String = if c.matches("^[A-Za-z0-9_: ]$") { c } else { "\\${c}" }
+fn as_is(c: String): String = if c.matches("^[A-Za-z0-9_: ]$") { c } else { "\\${c}" }
 fn fits(pattern: String, id: String): Bool = if has_signs(pattern) { glob(pattern).map(p => !p.places(id).is_empty()).or(false) } else { pattern == id }
 
 /// Whether `wide` has all that `narrow` has. It says no when that is not plain to see.

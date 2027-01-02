@@ -7,7 +7,7 @@ What is here: `harness::send`, `status`, `stop`, `edit_queued`, `unqueue`, `todo
 `needs-you::list`, `filesystem::info`, `grants`, `grant` and `revoke`,
 `spawn`, `session-tree`, `observe`, `unobserve`, `observers::list`, `agent::extend`, `system-prompt::get`, `function::call`, `function::resolve`, `limits::get`, `always` and `forget`, `hooks::list`, the internal `harness::turn`, the six hook points, and the events
 `on-ready`, `on-turn-started`, `on-turn-completed`, `on-message-queued`, `on-compaction`, `on-ask`, `on-ask-settled`, `on-ask-relay` and `on-needs-you`. Options of `send` that belong to later parts are not read yet.
-INT-046 waits for side chats.
+All 61 integration scenarios pass.
 
 How it holds together:
 
@@ -51,12 +51,19 @@ How it holds together:
   the approval gate lets through opens a folder for that call alone, and `filesystem::grant` opens one for the conversation.
 - A sub-agent is a conversation of its own (`src/spawn.iii`), held to the limits of all that lead to it: what its parent is asked about,
   the person is asked about there too. It ends with a report that wakes its parent.
+  One that names no profile goes on as its parent's, with those that joined it. Its name, look and effort come from the spawn first and
+  then from its profile. Its prompt has the contracts of the functions that its task names.
 - `harness::observe` begins an engine observer that belongs to a conversation (`src/observe.iii`). It is in the record of that conversation,
   so what it brings (`src/fire.iii`) is counted and put in line in one write, and a harness that starts again observes again.
 - A long conversation goes on from a summary of its older part. `src/window.iii` reads from the latest summary on and nothing before it.
   `src/compact.iii` makes one: when somebody asks (`/compact`), when a turn ends past its threshold, or in a step that would not fit. Once the
   reply is there, nothing that goes wrong with a summary fails the turn, and a stop ends only the summary.
 - The names of attached files, the list of steps and the description stay when their messages are summarised.
+- A conversation compacts by its own setting, else by that of its project, else by the global one. A sub-agent has none of its own.
+- After its first turn a conversation gets a title and a description from the model of that turn (`src/titles.iii`), and one more description when
+  its sub-agents have worked. Nobody waits for that, and what a person wrote stays.
+- The sizes that people see are estimates until the provider has counted the prompt and the functions (`src/counts.iii`). That happens beside the
+  step, once for the same content, and from the next step on they are exact.
 - Locks and mailboxes inside the process only save waiting. Nothing relies on them for order.
 
 `sh build.sh` builds it, and `iiic test .` runs the tests of the parts. `node tests/limits.mjs <engine> <workers>` tests what a
@@ -68,9 +75,8 @@ lets the provider fail, and ends the harness, stops the turn or sends a message 
 folders. Both need `approval-gate` among the workers, and the second one also `ide`.
 `node tests/watch.mjs <engine> <workers>` kills the harness while a conversation waits for an observer or a sub-agent.
 `node tests/compact.mjs <engine> <workers>` tests compaction there: on command, stopped, with the harness killed, with a summary that fails, and in
-the middle of a turn. These need `effects/build/effects`.
+the middle of a turn. `node tests/projects.mjs <engine> <workers>` tests projects, titles and token counts. These need `effects/build/effects`.
 
-Not here yet: the autocompact setting of a project (the conversation's own and the global one are), titles that the harness gives after the first
-turn, and the exact token counts of a provider for each part of the context (the total that decides is the billed one).
+Not here yet, of titles: what a title costs is not in the usage of its day.
 
 `src/language.iii` finds the language of a text. It is the port of the `whatlang` library from `harness/iii`, with its data.

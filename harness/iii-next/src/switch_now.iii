@@ -88,9 +88,9 @@ fn without_waiting(account: String, waits: Switched, now_: Bool): Switched throw
   }
   return { ..last, waiting_for_sessions: holders_in(last.waiting_for_sessions).map(h => h.row) }
 }
-fn name_in(t: Json, id: String): String = t.items_at("accounts").find(a => a.text_at("id") == Some(id)).then(a => a.text_at("name")).or(id)
+fn account_name(t: Json, id: String): String = t.items_at("accounts").find(a => a.text_at("id") == Some(id)).then(a => a.text_at("name")).or(id)
 fn replaced(t: Json, default: String, pending: String?): Refusal {
-  const why = pending ?> { Some(p) => "the switch waits to make ${name_in(t, p)} the default account now", None => "${name_in(t, default)} is the default account now" }
+  const why = pending ?> { Some(p) => "the switch waits to make ${account_name(t, p)} the default account now", None => "${account_name(t, default)} is the default account now" }
   const more: Json = { default, pending }
   return refused("replaced", "Somebody chose another default account meanwhile: ${why}.", more)
 }

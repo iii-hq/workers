@@ -1,0 +1,123 @@
+// The name of a conversation. After its first turn the harness asks the turn's model for a title and a description, in the background.
+
+const NAMING = "Write a conversation title and description for a conversation between a person and an AI agent. Read the person's first message and the agent's reply, then answer with one JSON object and nothing else: {\"title\": \"...\", \"description\": \"...\"}. The title names the task in at most 60 characters, in sentence case, without quotes or a trailing period, and is not a copy of the first message. The description says in one line of at most 200 characters what the conversation is about. Write both in the language of the person's first message."
+type Named = { title: String, description: String? }
+/// The person's first message, and the reply that ended a turn.
+type Exchange = { first: String, reply: String }
+
+/// When a turn of a conversation that a person started is over. `quiet`: no other turn follows by itself.
+fn name_conversation(t: Talk, quiet: Bool) {
+  const meta = about_of(t.session_id) ?> { Some(m) => m, None => { return } }
+  if t.turn_count == 1 && wants_title(meta) {
+    const named = exchange(rows_from(t.session_id), t.turn_id, true).then(x => asked_name(t, x)) ?> { Some(n) => n, None => { return } }
+    // A person may have named it meanwhile.
+    about_of(t.session_id).filter(m => wants_title(m)) ?> { Some(m) => write_name(t.session_id, name_patch(named, m, agents_describe(), now())), None => {} }
+    return
+  }
+  // What the harness wrote after the first turn is old when sub-agents have worked since. It is written once more, when none works.
+  if !quiet || !agents_describe() || !is_ours(meta) { return }
+  const children = conversations(Some({ parent_session_id: t.session_id }))
+  if children.is_empty() || children.any(c => c.status == Some("working")) { return }
+  const text = exchange(rows_from(t.session_id), t.turn_id, false).filter(x => x.reply != "").then(x => asked_name(t, x)).then(n => n.description) ?> { Some(d) => d, None => { return } }
+  about_of(t.session_id).filter(m => is_ours(m) && m.text_at("description") != Some(text)) ?> {
+    Some(m) => write_name(t.session_id, { description: text, set: noted_by_agent(m, now()) })
+    None => {}
+  }
+}
+fn about_of(session_id: String): Json? = call("session::get", { session_id }) ?> { Ok(s) => s.get("meta"), Err(_) => None }
+fn write_name(session_id: String, patch: Json) {
+  call("session::patch-meta", patch.and("session_id", session_id)) ?> { Ok(_) => {}, Err(e) => log.warn("the conversation was not named", { session_id, code: e.code }) }
+}
+
+/// Nobody named it, or only a client did, to have something at the start. Side chats, sub-agents and what no person started get none.
+fn wants_title(meta: Json): Bool {
+  const m = meta.get("metadata").or({})
+  if ["side_chat_of", "parent_session_id", "external_source"].any(k => m.get(k) != None) || meta.text_at("kind") == Some("automation") || m.bool_at("title_manual") == Some(true) { return false }
+  return m.get("title_by") ?> { Some(by) => by == "client", None => meta.text_at("title").or("").trim() == "" }
+}
+/// The description is the one that the harness wrote with the title, and nobody wrote another since.
+fn is_ours(meta: Json): Bool {
+  const m = meta.get("metadata").or({})
+  const at = m.int_at("description_at_ms")
+  return at != None && at == m.int_at("harness_description_at_ms") && m.text_at("title_by") == Some("harness") && m.text_at("description_by") == Some("agent") && m.bool_at("description_manual") != Some(true)
+}
+
+/// None when there are no words to name it by, or when another turn replied before and this has to be the `first` one.
+fn exchange(rows: Row[], turn_id: String, first: Bool): Exchange? {
+  const replies = rows.filter(r => r.message.then(m => m.text_at("role")) == Some("assistant"))
+  const own = replies.filter(r => r.entry_id.starts_with("e_${turn_id}_"))
+  if first && own.len() < replies.len() { return None }
+  // What another agent sent is not what the conversation is about.
+  const asked = rows.find(r => r.message.then(m => m.text_at("role")) == Some("user") && r.origin.then(o => o.get("peer_message")) == None)
+  const words = start_of(words_of(asked.then(r => r.message).then(m => m.get("content")).or([])))
+  const reply = own.map(r => text_of(r.message.map(m => m.items_at("content")).or([]))).filter(s => s.trim() != "").last().or("")
+  return if words == "" { None } else { Some({ first: words, reply: start_of(reply) }) }
+}
+fn start_of(text: String): String {
+  const s = text.trim()
+  return if s.char_count() <= 4000 { s } else { s.chars().take(4000).join("") }
+}
+
+fn asked_name(t: Talk, x: Exchange): Named? {
+  const text = "First message:\n<<<\n${x.first}\n>>>\n\nFinal reply:\n<<<\n${x.reply}\n>>>"
+  const body: Json = { model: t.options.model, session_id: t.session_id, system_prompt: NAMING, messages: [{ role: "user", content: said(text), timestamp: now() }], max_output_tokens: 300 }
+  // Of the options only the account goes along: a title needs no effort.
+  const account = t.options.provider_options.then(o => o.get("claude-code")).then(o => o.get("account")).map(account => { "claude-code": { account } })
+  const whole = body.also("provider", t.options.provider).also("provider_options", account)
+  for _ in 0..2 {
+    call("router::complete", whole) with { timeout: 120000 } ?> {
+      Ok(a) => {
+        const answer = text_of(a.items_at("message.content"))
+        name_in(answer) ?> {
+          Some(n) => { return Some(n) }
+          // Not what it said: that can be what the person pasted.
+          None => log.warn("the answer has no title", { session_id: t.session_id, stop_reason: a.text_at("message.stop_reason"), characters: answer.char_count() })
+        }
+      }
+      Err(e) => log.warn("no title was given", { session_id: t.session_id, code: e.code })
+    }
+  }
+  return None
+}
+/// The JSON object in an answer, whatever stands around it.
+fn name_in(answer: String): Named? {
+  const from = answer.index_of("{")?
+  const to = answer.last_index_of("}").filter(i => i > from)?
+  const j = answer.slice(from, to + 1).json()?
+  const title = short_line(one_line(j.text_at("title")?).replace_match(r"^[\x22“”]+|[\x22“”]+$", _ => "").replace_match(r"[.\s]+$", _ => ""), 60)
+  return if title == "" { None } else { Some({ title, description: j.text_at("description").map(d => short_line(d, 200)).filter(d => d != "") }) }
+}
+/// The title, and the description when agents keep it and there is none.
+fn name_patch(n: Named, meta: Json, agents: Bool, at: Int): Json {
+  const named: Json = { title: n.title, set: { title_by: "harness" } }
+  if !agents || meta.bool_at("metadata.description_manual") == Some(true) || meta.text_at("description").or("").trim() != "" { return named }
+  return n.description ?> {
+    Some(d) => { title: n.title, description: d, set: { title_by: "harness", description_by: "agent", description_at_ms: at, harness_description_at_ms: at } }
+    None => named
+  }
+}
+
+test "a title is found in what the model says around it" {
+  expect name_in("Sure: {\"title\": \" “Fix the  login.” \", \"description\": \"a\\nb\"} Done.") == Some({ title: "Fix the login", description: "a b" })
+  expect name_in("{\"title\": \"..\"}") == None && name_in("no title") == None && name_in("} {") == None
+  expect name_in("{\"title\": \"${"é".repeat(70)}\"}").map(n => n.title.char_count()) == Some(60)
+}
+test "only a conversation that a person started and nobody named gets a title" {
+  expect wants_title({ title: "" }) && wants_title({ title: "New chat", metadata: { title_by: "client" } })
+  expect !wants_title({ title: "Mine" }) && !wants_title({ title: "", metadata: { title_by: "agent" } }) && !wants_title({ metadata: { title_by: "client", title_manual: true } })
+  expect !wants_title({ metadata: { side_chat_of: "s" } }) && !wants_title({ metadata: { parent_session_id: "s" } }) && !wants_title({ metadata: { external_source: {} } }) && !wants_title({ kind: "automation" })
+}
+test "the description goes along when there is none" {
+  const n = Named { title: "T", description: "D" }
+  const written = name_patch(n, { description: "" }, true, 5)
+  expect written.text_at("description") == Some("D") && is_ours({ metadata: written.get("set") })
+  expect [name_patch(n, { description: "Mine" }, true, 5), name_patch(n, {}, false, 5), name_patch(n, { metadata: { description_manual: true } }, true, 5)].all(p => p.get("description") == None)
+}
+test "the first exchange is of the first turn alone" {
+  const user = Row { entry_id: "e_q", message: Some({ role: "user", content: said("Fix it") }) }
+  const peer = Row { ..user, origin: Some({ peer_message: {} }) }
+  const reply = Row { entry_id: "e_t1_0_assistant", message: Some({ role: "assistant", content: said("Done") }) }
+  expect exchange([peer, user, reply], "t1", true) == Some({ first: "Fix it", reply: "Done" })
+  expect exchange([user, reply], "t2", true) == None && exchange([peer, reply], "t1", true) == None
+  expect exchange([user, reply, { ..reply, entry_id: "e_t2_0_assistant", message: Some({ role: "assistant", content: said("More") }) }], "t2", false) == Some({ first: "Fix it", reply: "More" })
+}

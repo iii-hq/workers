@@ -85,9 +85,8 @@ fn measured(t: Talk, w: Window): Snapshot? = fitted(t, w, lines_of(t.session_id,
 }
 /// The tokens that the next step starts from: what was billed for the last request where the provider said it, and its reply.
 fn weight(s: Snapshot): Int {
-  const used = s.usage.or({})
-  const billed = number_at(used, "input") + number_at(used, "cache_read") + number_at(used, "cache_write")
-  return (if billed > 0 { billed } else { s.total }) + number_at(used, "output")
+  const sent = billed(s.usage)
+  return (if sent > 0 { sent } else { s.total }) + number_at(s.usage.or({}), "output")
 }
 /// The clients read it from `state`, so it is written there too.
 fn show_context(s: Snapshot) { call("state::set", { scope: "harness_context", key: s.session_id, value: s }) ?> { Ok(_) => {}, Err(e) => log.warn("the context was not shown", { code: e.code }) } }

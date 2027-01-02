@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::client::Client;
 use crate::deadline::Deadline;
+use crate::fixtures::{StandInAnswer, StandInFunction};
 use crate::types::probe::{ControlledTargetV1, LifecycleAcceptedV1, LifecycleEventV1};
 use crate::types::trace::strip_engine_fields;
 
@@ -62,6 +63,15 @@ pub struct ScenarioProbe {
     target_response_notify: Arc<tokio::sync::Notify>,
     /// Every `session::on-meta-updated` event of the run's session.
     meta_updates: Arc<Mutex<Vec<Value>>>,
+    /// Every call of a stand-in function, in arrival order.
+    stand_in_calls: Arc<Mutex<Vec<StandInCall>>>,
+}
+
+/// One call of a stand-in function.
+#[derive(Debug, Clone)]
+pub struct StandInCall {
+    pub function_id: String,
+    pub payload: Value,
 }
 
 impl ScenarioProbe {
@@ -80,6 +90,7 @@ impl ScenarioProbe {
             target_response_released: Arc::new(AtomicBool::new(false)),
             target_response_notify: Arc::new(tokio::sync::Notify::new()),
             meta_updates: Arc::new(Mutex::new(Vec::new())),
+            stand_in_calls: Arc::new(Mutex::new(Vec::new())),
         };
         probe.register_sinks();
         Ok(probe)
@@ -115,6 +126,40 @@ impl ScenarioProbe {
         self.meta_updates
             .lock()
             .map(|updates| updates.clone())
+            .unwrap_or_default()
+    }
+
+    /// Wait until a `session::on-meta-updated` event contains `expected`.
+    pub async fn wait_for_meta_update(
+        &self,
+        expected: &Value,
+        deadline: Deadline,
+    ) -> anyhow::Result<()> {
+        let matcher = crate::types::script::JsonMatcherV1::Subset {
+            expected: expected.clone(),
+            normalize: None,
+        };
+        let arrived = || {
+            self.meta_updates().iter().any(|update| {
+                crate::matcher::evaluate("meta update", &matcher, Some(update)).passed
+            })
+        };
+        while !arrived() {
+            deadline
+                .timeout(
+                    "session metadata update",
+                    tokio::time::sleep(std::time::Duration::from_millis(50)),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Every call of a stand-in function so far, in arrival order.
+    pub fn stand_in_calls(&self) -> Vec<StandInCall> {
+        self.stand_in_calls
+            .lock()
+            .map(|calls| calls.clone())
             .unwrap_or_default()
     }
 
@@ -211,19 +256,29 @@ impl ScenarioProbe {
         Ok(())
     }
 
-    /// Register stand-ins for workers the stack does not run: each answers
-    /// every call with its fixed response.
-    pub fn register_stand_ins(&self, functions: &[crate::fixtures::StandInFunction]) {
+    /// Register stand-ins for workers the stack does not run.
+    pub fn register_stand_ins(&self, functions: &[StandInFunction]) {
         for function in functions {
-            let response = function.response.clone();
+            let (function_id, answer) = (function.function_id.clone(), function.answer.clone());
+            let calls = Arc::clone(&self.stand_in_calls);
             self.client.inner().register_function(
                 &function.function_id,
-                RegisterFunction::new_async(move |_payload: Value| {
-                    let response = response.clone();
+                RegisterFunction::new_async(move |mut payload: Value| {
+                    strip_engine_fields(&mut payload);
+                    let response = match &answer {
+                        StandInAnswer::Fixed(value) => value.clone(),
+                        StandInAnswer::Of(answer) => answer(&payload),
+                    };
+                    if let Ok(mut calls) = calls.lock() {
+                        calls.push(StandInCall {
+                            function_id: function_id.clone(),
+                            payload,
+                        });
+                    }
                     async move { Ok::<Value, Error>(response) }
                 })
                 .description(format!(
-                    "Integration stand-in for {}: a fixed answer.",
+                    "Integration stand-in for {}.",
                     function.function_id
                 )),
             );

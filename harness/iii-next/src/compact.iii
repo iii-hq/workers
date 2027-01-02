@@ -1,7 +1,7 @@
 // Compaction: a summary takes the place of the older part of a conversation. context-manager writes it. Here is when, and what people
 // see of it: a notice when it starts, then the record, from which every later step goes on, or a notice that says why there is none.
 
-export enum Trigger {
+export enum Cause {
   /// A person or a caller asked.
   Command "command"
   /// The end of a turn past the threshold.
@@ -16,7 +16,7 @@ export type Outcome = {
   session_id: String, compaction_id: String, status: CompactStatus,
   /// The outcome as every client shows it.
   message: String,
-  trigger: Trigger, source: String, threshold_tokens: Int?, rule: Rule?,
+  trigger: Cause, source: String, threshold_tokens: Int?, rule: Rule?,
   tokens_before: Int?, tokens_after: Int?,
   /// The whole context's tokens before and after.
   context_before: Int?, context_after: Int?,
@@ -26,7 +26,7 @@ export type Outcome = {
 }
 /// One compaction that somebody wants.
 type Wanted = {
-  id: String, session_id: String, model: String, provider: String?, trigger: Trigger = Command, force: Bool = false,
+  id: String, session_id: String, model: String, provider: String?, cause: Cause = Command, force: Bool = false,
   instructions: String?, provider_options: Json?, threshold: Int?, rule: Rule?, before: Int?,
   /// The entries that it wrote so far.
   entries: String[] = [],
@@ -109,7 +109,7 @@ fn begun(w: Wanted): Wanted {
 }
 fn notice_of(w: Wanted, reason: String, message: String, tone: String): Json {
   const n: Json = { reason, message, tone, compaction_id: w.id }
-  return if w.trigger == Command { n } else { n.and("trigger", w.trigger).and("source", source_of(w.trigger)).also("threshold_tokens", w.threshold).also("rule", w.rule) }
+  return if w.cause == Command { n } else { n.and("trigger", w.cause).and("source", source_of(w.cause)).also("threshold_tokens", w.threshold).also("rule", w.rule) }
 }
 
 /// Asks for the summary. It writes nothing, so whoever asked may give up on it.
@@ -141,30 +141,30 @@ fn concluded(t: Talk, w: Wanted, window: Window, s: Summed): Concluded = s ?> {
     const record = recorded(w, next, from, before, after, size)
     const id = record_id(w.id)
     add_custom(w.session_id, id, COMPACTION, record)
-    const o = { ..outcome_of(w, Made, marker(w.trigger, w.threshold, w.before, size, w.rule)), tokens_before: before, tokens_after: after, context_after: size, summary: Some(text), entry_ids: w.entries.concat([id]) }
+    const o = { ..outcome_of(w, Made, marker(w.cause, w.threshold, w.before, size, w.rule)), tokens_before: before, tokens_after: after, context_after: size, summary: Some(text), entry_ids: w.entries.concat([id]) }
     tell_compaction(w, "completed", o)
     context ?> { Some(c) => show_context(c), None => {} }
-    if w.trigger == Auto { log_outcome(o) }
+    if w.cause == Auto { log_outcome(o) }
     { outcome: o, context }
   }
-  Taken => { outcome: told_outcome(w, Busy, if w.trigger == Auto { "Auto-compact skipped: another compaction of this conversation is in progress." } else { "compaction skipped — another compaction of this conversation is in progress; try /compact again when it finishes." }, None) }
+  Taken => { outcome: told_outcome(w, Busy, if w.cause == Auto { "Auto-compact skipped: another compaction of this conversation is in progress." } else { "compaction skipped — another compaction of this conversation is in progress; try /compact again when it finishes." }, None) }
   Small => { outcome: told_outcome(w, Nothing, "nothing to compact yet — the conversation still fits word for word.", None) }
   GivenUp => { outcome: told_outcome(w, Halted, "Auto-compact stopped. The conversation goes on and compacts again after a later turn.", None) }
   NotMade { failure } => {
     const why = why_not(w, failure)
     const after = if hit_a_limit(failure) { "The conversation goes on and compacts again after its next turn." } else { "The conversation goes on and compacts at the model's limit." }
-    const o = told_outcome({ ..w }, Unmade, if w.trigger == Auto { "Auto-compact failed: ${why}. ${after}" } else { "compaction failed — ${why}" }, None, failure)
+    const o = told_outcome({ ..w }, Unmade, if w.cause == Auto { "Auto-compact failed: ${why}. ${after}" } else { "compaction failed — ${why}" }, None, failure)
     { outcome: o }
   }
 }
 fn record_id(compaction_id: String): String = "e_${compaction_id}"
 fn recorded(w: Wanted, next: Window, from: String?, before: Int?, after: Int?, size: Int?): Json {
-  const r: Json = { summary: next.summary, tail_start_entry_id: from, tokens_before: before, tokens_after: after, summarized_head_tokens: before, timestamp: now(), compaction_id: w.id, model: w.model, source: source_of(w.trigger), trigger: w.trigger }
+  const r: Json = { summary: next.summary, tail_start_entry_id: from, tokens_before: before, tokens_after: after, summarized_head_tokens: before, timestamp: now(), compaction_id: w.id, model: w.model, source: source_of(w.cause), trigger: w.cause }
   const files: NamedFile[]? = Some(next.files).filter(f => !f.is_empty())
   return r.also("threshold_tokens", w.threshold).also("rule", w.rule).also("context_before", w.before).also("context_after", size).also("file_names", files)
 }
 fn outcome_of(w: Wanted, status: CompactStatus, message: String): Outcome = Outcome {
-  session_id: w.session_id, compaction_id: w.id, status, message, trigger: w.trigger, source: source_of(w.trigger),
+  session_id: w.session_id, compaction_id: w.id, status, message, trigger: w.cause, source: source_of(w.cause),
   threshold_tokens: w.threshold, rule: w.rule, context_before: w.before, entry_ids: w.entries,
 }
 /// An end without a summary: a notice says why.
@@ -177,12 +177,12 @@ fn told_outcome(w: Wanted, status: CompactStatus, message: String, entry_id: Str
   return o
 }
 fn tell_compaction(w: Wanted, phase: String, o: Outcome?) {
-  on_compaction(w.session_id, w.id, phase, now(), w.trigger, source_of(w.trigger), w.threshold, w.rule, o.map(o => o.status), o.map(o => o.message),
+  on_compaction(w.session_id, w.id, phase, now(), w.cause, source_of(w.cause), w.threshold, w.rule, o.map(o => o.status), o.map(o => o.message),
     o.map(o => o.entry_ids), o.then(o => o.tokens_before), o.then(o => o.tokens_after), o.then(o => o.context_before), o.then(o => o.context_after), o.then(o => o.failure))
 }
 /// A compaction started (`phase: started`) or finished (`phase: completed`). One inside a step tells only its end.
 export event on_compaction as "on-compaction"(
-  session_id: String, compaction_id: String, phase: String, timestamp: Int, trigger: Trigger, source: String, threshold_tokens: Int?, rule: Rule?,
+  session_id: String, compaction_id: String, phase: String, timestamp: Int, trigger: Cause, source: String, threshold_tokens: Int?, rule: Rule?,
   status: CompactStatus?, message: String?, entry_ids: String[]?, tokens_before: Int?, tokens_after: Int?, context_before: Int?, context_after: Int?, failure: Json?,
 )
 fn log_outcome(o: Outcome) {
@@ -198,7 +198,7 @@ fn compact_at_end(t: Talk): Talk throws Lost {
   const from = threshold_of(setting, was.usable).effective_tokens ?> { Some(n) => n, None => { return settled(t, None, None) } }
   if weight(was) < from { return settled(t, None, None) }
   const on = now_as(t, n => Some({ ..n, compacting: Some(id), setting: Some(setting) }))?
-  const done = compact_with(on, { ..wanted_by_hand(on, id), trigger: Auto, threshold: Some(from), rule: Some(setting.rule), instructions: to_keep() }) ?> {
+  const done = compact_with(on, { ..wanted_by_hand(on, id), cause: Auto, threshold: Some(from), rule: Some(setting.rule), instructions: to_keep() }) ?> {
     Ok(d) => d
     Err(TakenOver) => throw TakenOver
     Err(e) => {
@@ -253,13 +253,13 @@ fn note_inline(t: Talk, r: Request): Window {
   const next = cut_at(r.window, from, fit.text_at("applied.summary").or(""), before)
   const w: Wanted = {
     ..wanted_by_hand(t, "cmp_${t.turn_id}_${t.step}"),
-    trigger: (if at_limit { Limit } else { Inline }), before: fit.int_at("applied.initial_token_count"),
+    cause: (if at_limit { Limit } else { Inline }), before: fit.int_at("applied.initial_token_count"),
     threshold: (if at_limit { None } else { t.setting.then(s => s.tokens) }), rule: (if at_limit { None } else { t.setting.map(s => s.rule) }),
   }
   const size = fit.int_at("token_count")
   const id = "e_${t.turn_id}_${t.step}_compaction"
   add_custom(t.session_id, id, COMPACTION, recorded(w, next, from, before, None, size))
-  const o = { ..outcome_of(w, Made, marker(w.trigger, w.threshold, w.before, size, w.rule)), tokens_before: before, context_after: size, entry_ids: [id] }
+  const o = { ..outcome_of(w, Made, marker(w.cause, w.threshold, w.before, size, w.rule)), tokens_before: before, context_after: size, entry_ids: [id] }
   tell_compaction(w, "completed", o)
   if !at_limit { log_outcome(o) }
   return next
@@ -271,10 +271,10 @@ fn gives_up_inline(fit: Json): Bool = fit.text_at("compaction.status").or("") ?>
   _ => false
 }
 
-fn source_of(t: Trigger): String = t ?> { Command => "command", Auto => "auto", Inline => "auto_inline", Limit => "limit" }
-fn started_text(w: Wanted): String = if w.trigger == Command { "compacting the conversation…" } else { w.threshold ?> { Some(n) => "Auto-compacting at ${short_tokens(n)}…", None => "Auto-compacting…" } }
+fn source_of(t: Cause): String = t ?> { Command => "command", Auto => "auto", Inline => "auto_inline", Limit => "limit" }
+fn started_text(w: Wanted): String = if w.cause == Command { "compacting the conversation…" } else { w.threshold ?> { Some(n) => "Auto-compacting at ${short_tokens(n)}…", None => "Auto-compacting…" } }
 /// What every client shows at the place of the summary.
-fn marker(t: Trigger, threshold: Int?, before: Int?, after: Int?, rule: Rule?): String {
+fn marker(t: Cause, threshold: Int?, before: Int?, after: Int?, rule: Rule?): String {
   const sizes = before.then(b => after.map(a => " · ${short_tokens(b)} → ${short_tokens(a)} tokens")).or("")
   const at = threshold.map(n => " at ${short_tokens(n)}").or("")
   const by = rule.map(r => " · ${rule_name(r)}").or("")

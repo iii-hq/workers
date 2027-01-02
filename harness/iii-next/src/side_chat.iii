@@ -108,6 +108,9 @@ const MOST_SUMMARIES = 20
 
 /// Sum up a side chat for its conversation, in a turn of its own. With `items` it waits for the lines, up to a minute.
 export fn side_chat_summarize as "side-chat::summarize"(session_id: String, items: Bool = false, ..): SideChatSummary throws Refusal metadata { internal: true } {
+  const until_told = uptime() + 2000
+  // A turn that ended is still told to who waits for it: that is soon over.
+  while uptime() < until_told && load(session_id).map(t => t.owed && !is_running(t)).or(false) { sleep(30) }
   const t = side_chat_at(session_id)?
   if is_running(t) || t.owed { throw refused("side_chat_busy", "The side chat is still working. Try again when it stops.", { session_id }) }
   if t.turn_count == 0 { return { items: [] } }

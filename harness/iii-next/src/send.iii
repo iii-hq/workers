@@ -85,7 +85,10 @@ fn text_sent(message: Json): Json throws SendError = message ?> {
 }
 fn preview_of(content: Json): String = words_of(content).take(200)
 
-type Parentage = { link: ParentLink?, depth: Int, leaf: Bool }
+/// The profile that a sub-agent is, and those that joined it.
+type Self = { profile: Profile, more: Profile[] }
+/// `who`: what it becomes with this task. None when it has no profile or stays what it is.
+type Parentage = { link: ParentLink?, depth: Int, leaf: Bool, who: Self?, task: String }
 fn entry_of_key(key: String): String = "e_idem_${key.url_encode()}"
 /// `person`: a person wrote it, so it answers an open question.
 fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, person: Bool, child: Parentage?, harness: String?): Sent throws SendError | Refusal {
@@ -100,7 +103,7 @@ fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: 
   unfit(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
   const limits = policy_after(old.then(o => o.functions), wants.functions)
   runner.then(r => not_held(limits, r, child != None)) ?> { Some(no) => throw no, None => {} }
-  const profile = wants.agent ?> { Some(a) => Some(profile_of(a)?), None => None }
+  const profile = wants.agent ?> { Some(a) => Some(profile_of(a)?), None => child.then(c => c.who).map(w => w.profile) }
   const agent = profile.map(p => p.agent)
   // Another harness has a model of its own when nobody names one.
   const route = if runner != None && either(model, old.map(o => o.model)) == None { Route { model: "", provider } } else { route_of(agent, model, provider, old)? }
@@ -110,7 +113,7 @@ fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: 
   const about = if before == None { Some(new_session(id, in_its_folder(session.or(SessionInit {}), options, runner), shown, runner)) } else { settings_of(id, old) }
   const language = if before == None || consults != None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
   const first = with_picks(over(own, old, route, agent), about)
-  const prompt = if runner == None && (before.then(t => t.prompt) == None || names_prompt(wants)) { Some(new_prompt(id, first, wants, profile, language)) } else { None }
+  const prompt = if runner == None && (before.then(t => t.prompt) == None || names_prompt(wants) || agent != None) { Some(new_prompt(id, first, wants, profile, language, child)) } else { None }
   options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")) ?> { Some(root) => join_project(id, root), None => {} }
   // The first limits wait for a turn that has them.
   if before.filter(t => asks(t.options.functions) || !asks(limits)).map(t => steered({ ..t, options: { ..t.options, functions: limits } }, a)).or(false) {
@@ -121,7 +124,7 @@ fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: 
   let waits = false
   const t = change_or_new(id, now_there => {
     waits = now_there.map(t => is_running(t) || t.owed).or(false)
-    const o = with_picks(over(own, now_there.map(t => t.options), route, if now_there == None { agent } else { None }), about)
+    const o = with_picks(over(own, now_there.map(t => t.options), route, if waits { None } else { agent }), about)
     const late = { ..a, after_stop: waits && now_there.map(t => t.stopped).or(false), turn_opts: runner.map(_ => o) }
     if now_there.map(t => !waits && keeps_waiting(t)).or(false) && !runner.map(r => from_worker(r)).or(false) {
       waits = true

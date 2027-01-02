@@ -79,6 +79,36 @@ run({
     assert((await s.rows(plain)).some((r) => r.is_error), 'only an agent takes another');
     return 'added, known already, refused';
   },
+  async child(begin) {
+    const spawn = (d) => calls(['s' + Math.random(), 'harness::spawn', d]), last = (d) => notices(d).at(-1) ?? '', results = (d) => d.messages.filter((m) => m.role === 'function_result');
+    const task = 'Count with `shop::count`, not `no::no`.'; let kid;
+    const reply = (d) => {
+      if (last(d).includes('[notification]')) return text('thanks');
+      if (last(d) === task || last(d) === 'Once more.') return text('counted');
+      if (last(d) === 'lead') return [calls(['x', 'agent_call', { function: 'harness::agent::extend', payload: { profile: 'tester' } }]), spawn({ task })][results(d).length] ?? text('waiting');
+      if (last(d) === 'again') return results(d).at(-1).content[0].text.includes('child_session_id') && results(d).length > 2 ? text('waiting') : spawn({ task: 'Once more.', session_id: kid, agent: 'tester', display: { name: 'Other' } });
+      return results(d).some((r) => r.is_error) ? text('no') : spawn({ task: 'x', agent: 'gone' });
+    };
+    const s = await begin(Array(20).fill(reply)); for (const f of ['shop::order', 'shop::test', 'shop::count']) await s.t.fn(f, async () => ({}), schema('sku'));
+    const d = await directory(s, { lead: { ...lead, name: 'Lead', icon: 'code', color: 'orange', reasoning_effort: 'high' }, tester: { system_prompt: 'You test.', functions: ['shop::order', 'shop::test'] } }, { greet: 'Say hello.' });
+    const child = (said, n = 1) => until('the child', () => { const all = s.asked.filter((q) => last(q) === said); return all.length >= n && all[n - 1]; });
+    const id = await turn(s, { message: 'lead', options: { agent: 'lead', thinking_level: 'low' } }), q = await child(task);
+    const sections = q.system_sections.map((x) => x.text); assert(sections.length === 3, JSON.stringify(sections));
+    for (const part of ['You lead.', 'You test.', '### `shop::test`', '<skill id="greet">']) assert(sections[0].includes(part), 'the child lacks ' + part);
+    assert(sections[0].split('### `shop::order`').length === 2, 'no contract twice');
+    assert(sections[1].includes('preloaded for this sub-agent task') && sections[1].includes('### `shop::count`') && !sections[1].includes('shop::order') && !sections[1].includes('no::no'), sections[1]);
+    assert(q.thinking_level === 'high', 'the effort of its profile counts before that of its parent: ' + q.thinking_level);
+    const tree = async (x) => (await s.ask('harness::session-tree', { root_session_id: x })).sessions; kid = (await tree(id))[1].session_id;
+    const { meta } = await s.ask('session::get', { session_id: kid });
+    assert(meta.title === 'Lead' && JSON.stringify(meta.metadata.subagent_display) === '{"color":"neutral","icon":"code","name":"Lead"}' && meta.metadata.agent_profile.id === 'lead', JSON.stringify(meta));
+    await until('the report', () => s.asked.some((x) => last(x).includes('[notification] child Lead finished'))); await s.end(kid); await s.end(id);
+    await turn(s, { message: 'again', session_id: id }); const then = await child('Once more.');
+    assert(then.system_prompt.startsWith('You test.') && !then.system_prompt.includes('You lead.') && then.messages.length > 1, 'a child that is done takes another profile with its next task');
+    assert((await s.ask('session::get', { session_id: kid })).meta.title === 'Lead', 'and keeps its name');
+    const other = await turn(s, { message: 'x', options: { agent: 'lead' } });
+    assert((await s.rows(other)).some((r) => r.is_error && r.content[0].text.includes('D410')) && (await tree(other)).length === 1, 'a profile that is not there starts no child');
+    return 'its parent\'s profiles, its look, its contracts';
+  },
   async picked(begin) {
     const s = await begin(Array(4).fill(text('ok'))); await directory(s, { lead: { system_prompt: 'You lead.', reasoning_effort: 'high' } });
     const row = { id: 'm', provider: 'p', context_window: 200000, max_output_tokens: 8000, reasoning_efforts: [{ effort: 'none' }, { effort: 'low' }, { effort: 'high' }] };

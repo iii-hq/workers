@@ -51,7 +51,7 @@ fn profile_text(p: Profile, o: Options, functions: String[], index: Bool): Profi
 }
 /// The prompt that a conversation keeps. What depends only on the profile comes first and is the same for all of its conversations, so that
 /// they share the provider's cache: `text`, then `preloaded`. What depends on this conversation comes last.
-fn new_prompt(session_id: String, o: Options, sent: SendOptions, profile: Profile?, language: String?): Prompt {
+fn new_prompt(session_id: String, o: Options, sent: SendOptions, profile: Profile?, language: String?, child: Parentage?): Prompt {
   const context = context_of(session_id, o, language)
   if sent.system_prompt_strategy == Some(Disabled) { return { text: "", context: "", told: "", language, off: true } }
   const skills = skills_for(o)
@@ -60,11 +60,18 @@ fn new_prompt(session_id: String, o: Options, sent: SendOptions, profile: Profil
     Some(p) => profile_text(p, o, p.agent.functions, index)
     None => { text: identity_with(sent.system_prompt, sent.system_prompt_strategy), contracts: contracts_of([], None) }
   }
-  const folder = folder_contracts(o, own.contracts.digests)
+  let known = own.contracts.digests
+  let joined: String[] = []
+  for p in child.then(c => c.who).map(w => w.more).or([]) {
+    const more = profile_text(p, o, p.agent.functions.filter(f => !known.has(f)), index)
+    known = with_all(known, more.contracts.digests)
+    joined.push(more.text)
+  }
+  const first = child ?> { Some(c) => task_contracts(o, known, c.task), None => folder_contracts(o, known) }
   return {
-    text: blocks([own.text, skills_index(skills.or([]))]), context, told: context, language,
-    preloaded: if folder.found.is_empty() { None } else { Some(functions_block(folder, FOLDER)) },
-    contracts: with_all(own.contracts.digests, folder.digests), skills,
+    text: blocks([own.text, skills_index(skills.or([]))].concat(joined)), context, told: context, language,
+    preloaded: if first.found.is_empty() { None } else { Some(functions_block(first, if child == None { FOLDER } else { TASK })) },
+    contracts: with_all(known, first.digests), skills,
   }
 }
 fn identity_with(text: String?, how: PromptStrategy?): String {

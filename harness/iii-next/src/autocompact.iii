@@ -27,17 +27,30 @@ export type Threshold = {
 const LEAST = 20000
 const MOST = 2000000
 
-/// The conversation's own setting, else the global one. A sub-agent has none of its own.
-fn setting_of(t: Talk): Setting {
-  const own = if t.depth > 0 { None } else { call("session::get", { session_id: t.session_id }) ?> { Ok(s) => s.dig("meta.metadata.autocompact"), Err(_) => None } }
-  const mode = own.then(o => o.text_at("mode")).or("inherit")
-  const tokens = own.then(o => o.int_at("tokens")).filter(n => in_range(n))
-  const session = Rule { scope: Session }
-  if mode == "off" { return { tokens: None, rule: session } }
-  if mode == "tokens" && tokens != None { return { tokens, rule: session } }
-  const c = autocompact_now()
-  return { tokens: (if c.mode == Tokens { c.tokens.filter(n => in_range(n)) } else { None }), rule: Rule { scope: Global } }
+/// What one level says. A value that nobody can read says nothing.
+enum Level { Follows, Never, From(Int) }
+fn level_of(v: Json?): Level = v.then(v => v.text_at("mode")) ?> {
+  Some("off") => Never
+  Some("tokens") => v.then(v => v.int_at("tokens")).filter(n => in_range(n)) ?> { Some(n) => From(n), None => Follows }
+  _ => Follows
 }
+/// The conversation's own setting, else its project's, else the global one. A sub-agent has none of its own.
+fn setting_of(t: Talk): Setting {
+  const metadata = call("session::get", { session_id: t.session_id }) ?> { Ok(s) => s.dig("meta.metadata").or({}), Err(_) => no_fields() }
+  const own = if t.depth > 0 { Follows } else { level_of(metadata.get("autocompact")) }
+  return first_said(own, project_of(metadata.text_at("project_id")), autocompact_now())
+}
+fn first_said(own: Level, project: Project?, global: AutocompactConfig): Setting {
+  const rule = project.map(p => Rule { scope: Project, project_id: p.id, project_name: p.name })
+  return said_by(own, Rule { scope: Session }) ?> {
+    Some(s) => s
+    None => rule.then(r => said_by(level_of(project.then(p => p.autocompact)), r)) ?> {
+      Some(s) => s
+      None => { tokens: (if global.mode == Tokens { global.tokens.filter(n => in_range(n)) } else { None }), rule: Rule { scope: Global } }
+    }
+  }
+}
+fn said_by(l: Level, rule: Rule): Setting? = l ?> { Follows => None, Never => Some({ tokens: None, rule }), From(n) => Some({ tokens: Some(n), rule }) }
 fn in_range(n: Int): Bool = n >= LEAST && n <= MOST
 fn threshold_of(s: Setting?, usable: Int): Threshold = Threshold {
   setting_tokens: s.then(s => s.tokens),
@@ -76,7 +89,7 @@ fn rule_name(r: Rule): String = r.scope ?> {
 
 const LOG = "harness_autocompact_log"
 const LOG_KEPT = 50
-export type Compacted = { session_id: String, title: String, at_ms: Int, trigger: Trigger, threshold_tokens: Int?, context_before: Int?, context_after: Int?, rule: Rule? }
+export type Compacted = { session_id: String, title: String, at_ms: Int, trigger: Cause, threshold_tokens: Int?, context_before: Int?, context_after: Int?, rule: Rule? }
 /// Internal control-plane: the engine's last automatic compactions, newest first.
 export fn autocompact_log as "autocompact::log"(
   /// How many, newest first (default 20, at most 50).
@@ -124,4 +137,13 @@ test "a setting beyond the model leaves it to the limit of the model" {
   expect threshold_of(s, 40000).effective_tokens == None
   expect threshold_of(s, 90000) == Threshold { setting_tokens: 50000, effective_tokens: 50000, cap_tokens: 70000, rule: Rule { scope: Global } }
   expect threshold_of(Setting { tokens: Some(500000), rule: Rule { scope: Global } }, 900000).cap_tokens == Some(550000)
+}
+test "the conversation decides before its project, and the project before all" {
+  const p = Project { id: "prj_1", name: "Acme", color: "teal", folders: ["/a"], autocompact: Some({ mode: "tokens", tokens: 30000 }), created_at_ms: 1, updated_at_ms: 1 }
+  const global = AutocompactConfig { mode: Tokens, tokens: 90000 }
+  expect first_said(From(40000), Some(p), global) == Setting { tokens: 40000, rule: Rule { scope: Session } }
+  expect first_said(Follows, Some(p), global) == Setting { tokens: 30000, rule: Rule { scope: Project, project_id: "prj_1", project_name: "Acme" } }
+  expect first_said(Follows, Some({ ..p, autocompact: Some({ mode: "off" }) }), global).tokens == None
+  expect first_said(Follows, Some({ ..p, autocompact: Some({ mode: "inherit" }) }), global) == Setting { tokens: 90000, rule: Rule { scope: Global } }
+  expect first_said(Never, None, global).tokens == None
 }
