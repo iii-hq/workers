@@ -1,0 +1,194 @@
+// What waits on a person, across all conversations: the open cards, and the calls that the approval gate holds. It is one record, so every
+// process gives the same list, and each change of it has a number that only grows.
+
+enum ItemKind { PermissionItem "permission", QuestionItem "question", TrustItem "trust", TerminalItem "terminal", MessageItem "message", RelayItem "relay_failed", ApprovalItem "approval" }
+enum Risk { Normal "normal", High "high" }
+type QuickCall = { function_id: String, payload: Json }
+type NeedsItem = {
+  /// `ny_q_<n>_<session_id>.<question_id>` for a card and `ny_a_<n>_<session_id>.<function_call_id>` for a held call, `<n>` being the session id's length in bytes: no two items share an id.
+  id: String,
+  /// The index revision of this item's last change.
+  revision: Int = 0,
+  kind: ItemKind, session_id: String, root_session_id: String, parent_session_id: String?,
+  ref: { question_id: String?, function_call_id: String? },
+  /// Since when it waits (epoch ms).
+  since_ms: Int,
+  /// The harness the session runs in (`iii`, `claude-code`, …).
+  harness: String,
+  /// The conversation's (root session's) title.
+  title: String?,
+  summary: String, risk: Risk, subagent: { name: String, session_id: String }?,
+  quick: { allow: QuickCall, deny: QuickCall }?,
+}
+type Needs = { revision: Int, items: NeedsItem[] }
+const NEEDS = "harness_needs_you"
+const INDEX = "index"
+const OURS_ID = "iii"
+
+enum NeedsOp { ItemSet "set", ItemClear "clear" }
+/// Something began or ceased to wait on a person, or changed. Events may come out of order: read `harness::needs-you::list` again.
+export event on_needs_you as "on-needs-you"(item_id: String, op: NeedsOp, revision: Int, root_session_id: String)
+
+/// Everything that waits on a person, what waits longest first.
+export fn needs_you_list as "needs-you::list"(
+  /// Only the items of this conversation tree.
+  root_session_id: String?,
+  /// Only the items of this session.
+  session_id: String?,
+): {
+  items: NeedsItem[],
+  /// Compare it with the `revision` of `harness::on-needs-you`.
+  revision: Int,
+} metadata { internal: true } {
+  const n = needs()
+  return { items: n.items.filter(i => root_session_id.or(i.root_session_id) == i.root_session_id && session_id.or(i.session_id) == i.session_id).sorted_by(i => i.since_ms), revision: n.revision }
+}
+fn read_needs(j: Json): Needs = j.read<Needs>().or({ revision: now(), items: [] })
+fn needs(): Needs = read_needs(kept(NEEDS, INDEX))
+
+/// Writes what `by` makes of the items, gives what changed the next number, and tells of it.
+fn need(by: (NeedsItem[]) => NeedsItem[]) {
+  let old = kept(NEEDS, INDEX)
+  while true {
+    const was = read_needs(old)
+    const revision = was.revision + 1
+    const items = by(was.items).map(i => was.items.find(o => same_item(o, i)).or({ ..i, revision }))
+    const gone = was.items.filter(o => !items.any(i => i.id == o.id))
+    const fresh = items.filter(i => i.revision == revision)
+    if gone.is_empty() && fresh.is_empty() { return }
+    const s = swap(NEEDS, INDEX, old, Needs { revision, items })
+    if s.swapped {
+      for i in gone { on_needs_you(i.id, ItemClear, revision, i.root_session_id) }
+      for i in fresh { on_needs_you(i.id, ItemSet, revision, i.root_session_id) }
+      return
+    }
+    old = s.current.or(null)
+  }
+}
+fn same_item(a: NeedsItem, b: NeedsItem): Bool = { ..a, revision: 0 } == { ..b, revision: 0 }
+fn item_id(kind: String, session_id: String, ref: String): String = "ny_${kind}_${session_id.bytes().len()}_${session_id}.${ref}"
+
+// The conversation that an item belongs to.
+
+type Tree = { root: String, title: String?, parent: String?, harness: String?, name: String? }
+/// Goes up from a conversation to the one that a person began. None for what is not known.
+fn tree_of(session_id: String, most: Int = 32): Tree {
+  let at = session_id
+  let t = Tree { root: session_id }
+  for hop in 0..most + 1 {
+    const meta: Json = call("session::get", { session_id: at }) with { timeout: 5000 } ?> { Ok(v) => v.get("meta").or({}), Err(_) => { return t } }
+    const up = ["metadata.parent_session_id", "metadata.side_chat_of"].map(p => meta.text_at(p)).compact().get(0)
+    const title = meta.text_at("title").filter(s => s != "")
+    if hop == 0 { t = { ..t, parent: up, harness: meta.text_at("harness"), name: title } }
+    t = { ..t, root: at, title }
+    at = up ?> { Some(p) => p, None => { return t } }
+  }
+  return t
+}
+fn root_of(session_id: String): String? = Some(tree_of(session_id).root)
+
+// Cards.
+
+/// Brings the item of a card in line with the card. Two that do so at once end on the newer one, as each looks again after it wrote.
+fn note_card(session_id: String, question_id: String) execution { in_order } {
+  const id = item_id("q", session_id, question_id)
+  let tree: Tree? = None
+  let a = filed(session_id, question_id)
+  while true {
+    const waits = a.filter(a => a.state == Open || a.state == Answering || relay_failed(a))
+    if waits != None && tree == None { tree = Some(tree_of(session_id)) }
+    const item = waits.then(a => tree.map(t => card_item(id, a, t)))
+    need(all => if item == None && !all.any(i => i.id == id) { all } else { all.filter(i => i.id != id).concat([item].compact()) })
+    const again = filed(session_id, question_id)
+    if again == a { return }
+    a = again
+  }
+}
+fn relay_failed(a: Ask): Bool = a.state == Replied && a.relay.map(r => r.state == RelayFailed).or(false)
+const RISKY = ["outside_project", "others_content", "network", "folder_trust", "fresh_clone"]
+type Shown = { kind: ItemKind, summary: String, risk: Risk }
+/// What an item says of a card.
+fn shown_as(a: Ask): Shown {
+  if relay_failed(a) { return { kind: RelayItem, summary: "${agent_name(a.deliver_to)} didn't take your answer", risk: Normal } }
+  a.permission ?> {
+    Some(p) => {
+      const marks = p.items_at("risk.marks").map(m => m.string() ?> { Some(s) => s, None => m.text_at("id").or("") })
+      return { kind: PermissionItem, summary: p.text_at("plain").or("Permission"), risk: if p.text_at("risk.level") == Some("normal") && !marks.any(m => RISKY.contains(m)) { Normal } else { High } }
+    }
+    None => {}
+  }
+  a.trust ?> { Some(t) => { return { kind: TrustItem, summary: "Trust ${t.text_at("display").or("this folder")}", risk: High } }, None => {} }
+  if a.terminal != None { return { kind: TerminalItem, summary: "Needs you in the terminal", risk: Normal } }
+  a.held_message ?> { Some(m) => { return { kind: MessageItem, summary: "Message from ${m.text_at("sender.name").or("another conversation")}", risk: High } }, None => {} }
+  return { kind: QuestionItem, summary: a.questions.get(0).map(q => first_question(q.question)).or("A question"), risk: Normal }
+}
+fn agent_name(harness: String?): String = harness ?> { Some("claude-code") => "Claude Code", Some("codex") => "Codex", _ => "The agent" }
+fn card_item(id: String, a: Ask, t: Tree): NeedsItem {
+  const { kind, summary, risk } = shown_as(a)
+  const named = a.permission.then(p => p.get("subagent")).then(s => s.read<{ name: String, session_id: String }>())
+  return {
+    id, kind, session_id: a.session_id, root_session_id: t.root, parent_session_id: t.parent, ref: { question_id: Some(a.question_id) }, since_ms: a.asked_at,
+    harness: t.harness ?> { Some(h) => h, None => a.deliver_to.or(OURS_ID) }, title: t.title, summary, risk,
+    subagent: named ?> { Some(s) => Some(s), None => as_subagent(a.session_id, t) }, quick: if kind == PermissionItem && risk == Normal { quick_of(a) } else { None },
+  }
+}
+fn as_subagent(session_id: String, t: Tree): { name: String, session_id: String }? = if t.root == session_id { None } else { Some({ name: t.name.or("Sub-agent"), session_id }) }
+/// Two calls with which a notification answers the card. The app adds who answered.
+fn quick_of(a: Ask): { allow: QuickCall, deny: QuickCall }? {
+  const q = a.questions.get(0)?
+  if a.state != Open || a.questions.len() != 1 || q.multi_select { return None }
+  const choices = a.permission.map(p => p.items_at("choices")).or([])
+  const calls = ["allow_once", "deny"].map(id => choices.find(c => c.text_at("id") == Some(id)).then(c => c.text_at("label")).filter(l => q.options.any(o => o.label == l))).compact().map(choice => QuickCall { function_id: "harness::ask::answer", payload: { session_id: a.session_id, question_id: a.question_id, answers: [{ header: q.header, choice }] } })
+  return if calls.len() == 2 { Some({ allow: calls[0], deny: calls[1] }) } else { None }
+}
+
+// The approval gate. What it holds is asked of it anew each time something changes there, and every minute, so nothing stays by mistake.
+
+const GATE_PAGES = 20
+fn look_at_gate() execution { in_order } {
+  using one = turn("needs-you gate") then one.give()
+  let held: Json[] = []
+  let cursor: String? = None
+  let whole = false
+  for _ in 0..GATE_PAGES {
+    const q: Json = { limit: 500 }
+    const page: Json = call("approval::list-pending", q.also("cursor", cursor)) with { timeout: 5000 } ?> {
+      Ok(v) => v
+      // No gate holds nothing.
+      Err(e) if e.code == "function_not_found" => { pending: [] }
+      Err(e) => { log.warn("the approval gate did not say what it holds", { code: e.code, message: e.message }); return }
+    }
+    held = held.concat(page.items_at("pending"))
+    cursor = page.text_at("next_cursor")
+    if cursor == None { whole = true; break }
+  }
+  const before = needs().items
+  const now_held = held.filter(r => r.bool_at("approved") != Some(true)).map(r => approval_item(r, before))
+  need(all => all.filter(i => !now_held.any(n => n.id == i.id) && (i.kind != ApprovalItem || !whole)).concat(now_held))
+}
+fn approval_item(r: Json, before: NeedsItem[]): NeedsItem {
+  const session_id = r.text_at("session_id").or("")
+  const call_id = r.text_at("function_call_id").or("")
+  const id = item_id("a", session_id, call_id)
+  return before.find(i => i.id == id) ?> {
+    Some(i) => i
+    None => {
+      const t = tree_of(session_id)
+      const ordinary = r.bool_at("ordinary") == Some(true)
+      const decide: Json = { session_id, function_call_id: call_id, namespace: r.get("namespace").or(null) }
+      NeedsItem {
+        id, kind: ApprovalItem, session_id, root_session_id: t.root, parent_session_id: t.parent, ref: { function_call_id: Some(call_id) }, since_ms: r.int_at("pending_at").or(now()),
+        harness: t.harness.or(OURS_ID), title: t.title, subagent: as_subagent(session_id, t),
+        summary: r.text_at("access_request.requested_root") ?> { Some(root) => "Allow access to ${root}", None => "Call ${r.text_at("function_id").or("")}" },
+        risk: if ordinary { Normal } else { High }, quick: if ordinary { Some({ allow: QuickCall { function_id: "approval::resolve", payload: decide.and("decision", "allow") }, deny: QuickCall { function_id: "approval::resolve", payload: decide.and("decision", "deny") } }) } else { None },
+      }
+    }
+  }
+}
+/// The gate is a worker that need not be there, so its events are observed by name.
+fn watch_gate() {
+  observe("harness-needs-you-created", "approval::on-pending-created", to: gate_changed)
+  observe("harness-needs-you-resolved", "approval::on-pending-resolved", to: gate_changed)
+  look_at_gate()
+}
+fn gate_changed() { look_at_gate() }

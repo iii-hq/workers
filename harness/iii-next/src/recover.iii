@@ -95,19 +95,18 @@ fn alarm_key(a: Alarm): String = "${a.session_id}:${a.turn_id}:${a.step}:${a.at}
 
 /// Do it before the record says that the step waits, as with `go_on`.
 fn wake_at(a: Alarm) {
-  ask("state::set", { scope: ALARMS, key: alarm_key(a), value: a })
+  put(ALARMS, alarm_key(a), a)
   ring(a) with { wait: false }
 }
 /// A second ring does no harm: the step is over by then.
 fn ring(a: Alarm) {
   sleep(max(a.at - now(), 0))
   turn_step(a.session_id, a.turn_id, a.step, a.depth, None) with { queue: TURNS, baggage: { "iii.session.id": a.session_id, "iii.message.id": a.turn_id } }
-  ask("state::delete", { scope: ALARMS, key: alarm_key(a) })
+  put(ALARMS, alarm_key(a), null)
 }
 fn ring_forgotten() {
   while true {
-    const all: Json = call("state::list", { scope: ALARMS }) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => [] }
-    for a in all.items().map(a => a.read<Alarm>()).compact() {
+    for a in all_kept(ALARMS).map(a => a.read<Alarm>()).compact() {
       if now() - a.at > LATE { ring(a) ?> { Ok(_) => {}, Err(e) => log.warn("a step that waits could not be started", { session_id: a.session_id, code: e.code }) } }
     }
     sleep(LOOK_EVERY)

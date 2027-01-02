@@ -14,8 +14,9 @@ fn allowed(c: Call, t: Talk): Pass {
     call = { ..c, arguments: heard.input.dig("call.arguments").or(c.arguments) }
     if heard.held_by != None && is_there(c) { return Holds { call, hold: { by: heard.held_by } } }
   }
-  const p = t.options.functions ?> { Some(p) if asks(Some(p)) => p, _ => { return Runs(call) } }
   const all = parts(call)
+  all.map(x => private_to(x)).compact().get(0) ?> { Some(why) => { return Stops(failed("${why} Nothing ran.", "policy_denied")) }, None => {} }
+  const p = t.options.functions ?> { Some(p) if asks(Some(p)) => p, _ => { return Runs(call) } }
   const words = all.map(x => word_on(p, x, t.always))
   all.indexed().find(x => words[x.index] == Barred) ?> { Some(x) => { return Stops(failed("`${x.value.function_id}` is not allowed in this conversation. Nothing ran.", "policy_denied")) }, None => {} }
   if c.hold != None || words.all(w => w == Yes) || !is_there(c) { return Runs(call) }
@@ -78,21 +79,18 @@ fn part(function_id: String, arguments: Json): Call = { id: "", function_id, arg
 fn typed(command: String): Call[] {
   const words = ["\"", "'", " ", "\\n", "\\t", "/", "\\", "(", ")", ";", "|", "&", "=", ",", "[", "]", "`", "$", "{", "}", "<", ">"].fold([command], (all, by) => all.flat_map(w => w.split(by)))
   if !words.contains("iii") { return [] }
-  return [part(UNREAD, {})].concat(words.filter(w => w.contains("::")).map(w => part(w, {})))
+  // A command that only looks for the name of an accessor does not call it.
+  const calls_it = ["call", "trigger", "t"].any(v => words.contains(v))
+  return [part(UNREAD, {})].concat(words.filter(w => w.contains("::") && (calls_it || !is_accessor(w))).map(w => part(w, {})))
 }
 /// The strictest word counts: that of its own limits, or of the conversations that started it.
 fn word_on(p: FunctionPolicy, c: Call, always: Allowed[]): Says throws Never {
   const id = c.function_id
   if id == UNREAD { return AsksEach }
-  if is_private(c) || !may_call(Some(p), id, c.namespace) { return Barred }
+  if private_to(c) != None || !may_call(Some(p), id, c.namespace) { return Barred }
   const own = if named(p.ask_each, id, c.namespace) { AsksEach } else if !named(p.ask.or([]), id, c.namespace) || named(p.allow, id, c.namespace) || always.contains({ function_id: id, namespace: c.namespace }) { Yes } else { Asks }
   const all = p.within.map(w => word_on(w, c, always)).concat([own])
   return [Barred, AsksEach, Asks].find(w => all.contains(w)).or(Yes)
-}
-/// What the harness and the approval gate keep is not for an agent to write.
-fn is_private(c: Call): Bool {
-  const scope = c.arguments.text_at("scope").or("")
-  return ["state::set", "state::update", "state::delete", "state::compare-and-set"].contains(c.function_id) && (scope.starts_with("harness_") || scope.starts_with("approval_"))
 }
 
 // The card of a call.
@@ -143,7 +141,7 @@ fn answered_call(t: Talk, a: Ask): Talk {
   return released(t, id, c => { ..c, came: Some(failed("The person said no to this call, so it did not run. Do not try it again in another way. Go on without it, or say what you need and why.", "denied_by_person")) })
 }
 /// A call that is over waits for nobody.
-fn without_card(t: Talk, id: String): Talk = { ..t, cards: t.cards.map(a => if is_open(a) && a.permission != None && a.turn_id == t.turn_id && call_of_card(a) == id { { ..withdrawn(a, Some("turn_stopped"), None), settled_at: Some(now()) } } else { a }) }
+fn without_card(t: Talk, id: String): Talk = { ..t, cards: t.cards.map(a => if is_open(a) && a.permission != None && a.deliver_to == None && a.turn_id == t.turn_id && call_of_card(a) == id { { ..withdrawn(a, Some("turn_stopped"), None), settled_at: Some(now()) } } else { a }) }
 
 /// Settle a call that a hook holds: `execute` lets it go on through the rest of the hooks and the limits, and `deliver` gives what came of it. The person's own card is answered with `harness::ask::answer`.
 export fn resolve_call as "function::resolve"(

@@ -29,3 +29,9 @@ test "a sub-agent asks where the conversation that started it would" {
   expect ["home::on", "shop::list", "shop::wipe"].map(id => word_on(child, part(id, {}), [])) == [Yes, Asks, Barred]
   expect asks(Some(child)) && !asks(Some(FunctionPolicy { allow: ["*"] }))
 }
+fn by(id: String, scope: String): Bool = private_to(part(id, { scope })) != None
+test "no agent changes what the harness keeps" {
+  expect by("state::set", "harness_turn") && by("state::delete", "approval_rules") && by("harness::state::get", "x") && by("approval::state::compare-and-set", "x")
+  expect !by("state::get", "harness_turn") && !by("state::set", "notes")
+  expect typed("grep -r harness::state::get /src/iii").len() == 1 && typed("iii trigger harness::state::get").len() == 2
+}

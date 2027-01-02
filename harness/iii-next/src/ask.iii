@@ -42,33 +42,33 @@ export type Ask = {
   session_id: String, question_id: String, turn_id: String, questions: AskQuestion[], about: AskAbout,
   asked_at: Int, asked_by: String?, state: AskState, on_expiry: Json, expires_in_min: Int?, expires_at: Int?,
   answers: Answer[]?, answer_text: String?, by: AnswerBy?, outcome: String?, settled_at: Int?,
-  permission: Json?, trust: Json?, terminal: Json?, held_message: Json?, deliver_to: String?, relay: Json?, withdraw: Withdrawal?, ..
+  permission: Json?, trust: Json?, terminal: Json?, held_message: Json?, deliver_to: String?, relay: Relay?, withdraw: Withdrawal?, ..
 }
 
 const ASK = "harness::ask"
 const WITHDRAW = "harness::ask::withdraw"
 const ASKS = "harness_ask"
-/// Cards with a time at which they expire, in the order of that time.
+/// Cards with a time at which they expire.
 const DUE = "harness_ask_due"
 
 /// A question waits on a person: the card as it is shown.
 export event on_ask as "on-ask"(
   session_id: String, question_id: String, turn_id: String, questions: AskQuestion[], about: AskAbout, asked_at: Int, asked_by: String?,
-  state: AskState, on_expiry: Json, expires_in_min: Int?, expires_at: Int?, permission: Json?, deliver_to: String?, root_session_id: String?,
+  state: AskState, on_expiry: Json, expires_in_min: Int?, expires_at: Int?, permission: Json?, trust: Json?, terminal: Json?, held_message: Json?, deliver_to: String?, root_session_id: String?,
 )
 /// A card is over: the person answered or dismissed it, nobody needs it any more, or its time came.
 export event on_ask_settled as "on-ask-settled"(
   session_id: String, question_id: String, turn_id: String, questions: AskQuestion[], about: AskAbout, asked_at: Int, asked_by: String?,
-  state: AskState, on_expiry: Json, expires_in_min: Int?, expires_at: Int?, permission: Json?, deliver_to: String?, root_session_id: String?,
+  state: AskState, on_expiry: Json, expires_in_min: Int?, expires_at: Int?, permission: Json?, trust: Json?, terminal: Json?, held_message: Json?, deliver_to: String?, root_session_id: String?,
   answers: Answer[]?, answer_text: String?, by: AnswerBy?, outcome: String?, settled_at: Int?, withdraw: Withdrawal?,
 )
-/// The root of a conversation that no other started is itself.
-fn root_of(t: Talk): String? = if t.depth == 0 { Some(t.session_id) } else { None }
-
 fn is_open(a: Ask): Bool = a.state == Open || a.state == Expired
+/// It waits neither for the person nor for the worker that takes its answer.
+fn is_over(a: Ask): Bool = !is_open(a) && a.state != Answering
 fn open_asks(t: Talk): Int = t.cards.filter(a => is_open(a)).len()
 /// A question of the agent, and not whether a call may run.
-fn is_question(a: Ask): Bool = a.permission == None && a.trust == None && a.terminal == None && a.held_message == None && a.deliver_to == None
+fn is_question(a: Ask): Bool = is_plain(a) && a.deliver_to == None
+fn is_plain(a: Ask): Bool = a.permission == None && a.trust == None && a.terminal == None && a.held_message == None
 
 // Asking.
 
@@ -88,9 +88,9 @@ export fn ask_person as "ask"(
 
 /// The harness answers `harness::ask` itself: the card is the answer, and the turn ends on it.
 fn keep_ask(c: Call, t: Talk): Came {
-  if t.depth > 0 { return unasked("harness::ask needs a human to answer and none is attached to this turn (sub-agent or structured-output turn); report blocked with your question instead") }
+  if t.depth > 0 || t.options.output.then(o => o.text_at("type")) == Some("json") { return unasked("harness::ask needs a human to answer and none is attached to this turn (sub-agent or structured-output turn); report blocked with your question instead") }
   const r = c.arguments.read<AskRequest>() ?> { Some(r) => r, None => { return unasked("invalid harness::ask arguments: ${c.arguments.misread<AskRequest>().or("not what it takes")}") } }
-  fault_of(r) ?> { Some(why) => { return unasked(why) }, None => {} }
+  fault_of(r, 2, 4) ?> { Some(why) => { return unasked(why) }, None => {} }
   const at = now()
   const card = Ask {
     session_id: t.session_id, question_id: c.id, turn_id: t.turn_id, questions: r.questions, about: r.about.or(AskAbout {}),
@@ -108,14 +108,14 @@ fn keep_ask(c: Call, t: Talk): Came {
   }
 }
 fn unasked(why: String): Came = failed(why, "invalid_arguments")
-fn fault_of(r: AskRequest): String? {
+fn fault_of(r: AskRequest, least: Int, most: Int): String? {
   if r.questions.is_empty() || r.questions.len() > 4 { return Some("questions must have 1 to 4 items (got ${r.questions.len()})") }
   for q in r.questions.indexed() {
     const at = "questions[${q.index}]"
     for x in [{ name: "header", text: q.value.header }, { name: "question", text: q.value.question }] { if x.text.trim() == "" { return Some("${at}.${x.name} must not be empty") } }
     if q.value.header.contains("\n") { return Some("${at}.header must not contain line breaks") }
     const n = q.value.options.len()
-    if n < 2 || n > 4 { return Some("${at}.options must have 2 to 4 items (got ${n})") }
+    if n < least || n > most { return Some("${at}.options must have ${least} to ${most} items (got ${n})") }
     let seen: String[] = []
     for o in q.value.options.indexed() {
       const label = o.value.label.trim()
@@ -143,25 +143,32 @@ fn fault_of(r: AskRequest): String? {
 fn place(a: Ask): String = "${a.session_id}/${a.question_id}"
 /// Shows an open card. Nothing happens when it is shown already, or when it is over by now.
 fn show(a: Ask, t: Talk) {
-  a.expires_at ?> { Some(at) => { ask("state::set", { scope: DUE, key: "${at}/${place(a)}", value: { at, session_id: a.session_id, question_id: a.question_id } }) }, None => {} }
-  if ask("state::compare-and-set", { scope: ASKS, key: place(a), value: a }).bool_at("swapped") != Some(true) { return }
-  on_ask(a.session_id, a.question_id, a.turn_id, a.questions, a.about, a.asked_at, a.asked_by, a.state, a.on_expiry, a.expires_in_min, a.expires_at, a.permission, a.deliver_to, root_of(t))
+  a.expires_at ?> { Some(at) => due(a, "expiry", at), None => {} }
+  let fresh = false
+  if kept(ASKS, place(a)) == null {
+    rewrite(ASKS, a.session_id, ids => if ids.items().contains(a.question_id) { ids } else { ids.items().concat([a.question_id]) })
+    fresh = swap(ASKS, place(a), null, a).swapped
+  }
+  note_card(a.session_id, a.question_id)
+  if fresh { on_ask(a.session_id, a.question_id, a.turn_id, a.questions, a.about, a.asked_at, a.asked_by, a.state, a.on_expiry, a.expires_in_min, a.expires_at, a.permission, a.trust, a.terminal, a.held_message, a.deliver_to, root_of(a.session_id)) }
 }
 /// Takes the cards that are over out of the record, shows them as they ended, and tells so. Who settles a card does it, and after a
 /// crash the next step or answer.
 fn file_cards(session_id: String) execution { in_order } {
-  const t = load(session_id) ?> { Some(t) => t, None => { return } }
-  for a in t.cards.filter(a => !is_open(a)) {
-    ask("state::set", { scope: ASKS, key: place(a), value: a })
+  while true {
+    const a = load(session_id).then(t => t.cards.find(a => is_over(a))) ?> { Some(a) => a, None => { return } }
+    put(ASKS, place(a), a)
+    note_card(session_id, a.question_id)
     let mine = false
+    // A card that changed meanwhile, as its worker said how the answer fares, is written once more.
     change(session_id, n => {
-      mine = n.cards.any(c => c.question_id == a.question_id)
-      return if mine { Some({ ..n, cards: n.cards.filter(c => c.question_id != a.question_id) }) } else { None }
+      mine = n.cards.contains(a)
+      return if mine { Some({ ..n, cards: n.cards.filter(c => c != a) }) } else { None }
     })
-    if mine { on_ask_settled(a.session_id, a.question_id, a.turn_id, a.questions, a.about, a.asked_at, a.asked_by, a.state, a.on_expiry, a.expires_in_min, a.expires_at, a.permission, a.deliver_to, root_of(t), a.answers, a.answer_text, a.by, a.outcome, a.settled_at, a.withdraw) }
+    if mine { on_ask_settled(a.session_id, a.question_id, a.turn_id, a.questions, a.about, a.asked_at, a.asked_by, a.state, a.on_expiry, a.expires_in_min, a.expires_at, a.permission, a.trust, a.terminal, a.held_message, a.deliver_to, root_of(session_id), a.answers, a.answer_text, a.by, a.outcome, a.settled_at, a.withdraw) }
   }
 }
-fn filed(session_id: String, question_id: String): Ask? = ask("state::get", { scope: ASKS, key: "${session_id}/${question_id}" }).read<Ask>()
+fn filed(session_id: String, question_id: String): Ask? = kept(ASKS, "${session_id}/${question_id}").read<Ask>()
 
 /// The cards of a conversation, or of all, also those that are over.
 export fn ask_list as "ask::list"(
@@ -169,22 +176,25 @@ export fn ask_list as "ask::list"(
   /// The last key returned by the previous page (exclusive).
   cursor: String?,
 ): { entries: Ask[], cursor: String? } {
-  const most = max(1, min(limit.or(100), 200))
+  const most = limit.or(100).clamp(1, 200)
   let found: Ask[] = []
-  let after = cursor
-  while true {
-    const q: Json = { scope: ASKS, limit: most }
-    const page = ask("state::entries", q.also("prefix", session_id.map(s => "${s}/")).also("cursor", after))
-    for e in page.items_at("entries") {
-      after = e.text_at("key")
-      const a = e.get("value").then(v => v.read<Ask>()) ?> { Some(a) => a, None => { continue } }
-      if state != None && state != Some(a.state) { continue }
-      found.push(a)
-      if found.len() == most { return { entries: found, cursor: after } }
-    }
-    if page.text_at("next_cursor") == None { return { entries: found } }
+  if session_id == None {
+    const all = all_kept(ASKS).map(v => v.read<Ask>()).compact().filter(a => state == None || state == Some(a.state)).sorted_by(a => place(a))
+    found = all.filter(a => cursor.map(c => place(a) > c).or(true)).take(most + 1)
   }
+  for s in [session_id].compact() {
+    const ids = ids_of(s)
+    const from = cursor.then(c => ids.indexed().find(i => "${s}/${i.value}" == c)).map(i => i.index + 1).or(0)
+    for some in ids.skip(from).chunks(32) {
+      found = found.concat(some.map(id => spawn filed(s, id)).map(f => f.join()).compact().filter(a => state == None || state == Some(a.state)))
+      if found.len() > most { break }
+    }
+  }
+  const page = found.take(most)
+  return { entries: page, cursor: if found.len() > most { page.get(most - 1).map(a => place(a)) } else { None } }
 }
+/// The cards of a conversation in the order in which they were asked, so that nobody has to go over those of all others.
+fn ids_of(session_id: String): String[] = kept(ASKS, session_id).items().map(i => i.string()).compact()
 
 // What a person does with a card.
 
@@ -197,7 +207,7 @@ export fn ask_answer as "ask::answer"(session_id: String, question_id: String, a
   if by.channel == ByMessage { throw InvalidRequest { why: "`message` is the harness's own channel" } }
   return settle_card(session_id, question_id, a => {
     if dismissed {
-      if !is_question(a) || ![Scope, Routine, RunHealth].contains(a.about.class) { return Stays(if is_question(a) { "a ${a.about.class} question cannot be left to the agent" } else { "this card takes only its choices" }) }
+      if !is_plain(a) || ![Scope, Routine, RunHealth].contains(a.about.class) { return Stays(if is_plain(a) { "a ${a.about.class} question cannot be left to the agent" } else { "this card takes only its choices" }) }
       const words = left_to_you(a)
       return Settled { card: { ..a, state: Dismissed, outcome: Some("dismissed"), answer_text: Some(words), by: Some(by) }, words: Some(words) }
     }
@@ -210,7 +220,7 @@ export fn ask_answer as "ask::answer"(session_id: String, question_id: String, a
 /// Clear a question that is out of date. The agent is not told. Only for people.
 export fn ask_dismiss as "ask::dismiss"(session_id: String, question_id: String, by: AnswerBy): Ask throws SendError {
   not_an_agent()?
-  const a = settle_card(session_id, question_id, a => if is_question(a) { Settled { card: { ..a, state: Dismissed, outcome: Some("dismissed"), by: Some(by) } } } else { Stays("a call waits for this card; answer it") })?
+  const a = settle_card(session_id, question_id, a => if is_plain(a) { Settled { card: { ..a, state: Dismissed, outcome: Some("dismissed"), by: Some(by) } } } else { Stays("a call waits for this card; answer it") })?
   no_longer_waits(session_id)
   return a
 }
@@ -224,7 +234,8 @@ export fn ask_withdraw as "ask::withdraw"(
   const from = baggage("iii.session.id")
   const id = if session_id == "" { from.or("") } else { session_id }
   if from != None && from != Some(id) { throw InvalidRequest { why: "an agent takes back only the questions of its own conversation" } }
-  const a = settle_card(id, question_id, a => if is_question(a) { Settled { card: withdrawn(a, reason, detail) } } else { Stays("only the person answers this card") })?
+  // The worker of another harness takes back its own cards of every kind.
+  const a = settle_card(id, question_id, a => if is_question(a) || from == None && a.deliver_to != None { Settled { card: withdrawn(a, reason, detail) } } else { Stays("only the person answers this card") })?
   no_longer_waits(id)
   return a
 }
@@ -256,20 +267,34 @@ fn settle_card(session_id: String, question_id: String, how: (Ask) => Settling):
     how(a) ?> {
       Stays(w) => { why = w; return None }
       Settled { card, words } => {
-        const ended = if is_open(card) { card } else { { ..card, settled_at: Some(now()) } }
+        // An answer for another harness is over once its worker has it.
+        const goes = a.deliver_to != None && words != None && !is_open(card)
+        if goes { due(a, "deliver", now() + 2 * DELIVERY) }
+        const ended = if goes { { ..card, state: Answering } } else { if is_open(card) { card } else { { ..card, settled_at: Some(now()) } } }
         done = Some(ended)
         const n = { ..t, cards: t.cards.map(c => if c.question_id == question_id { ended } else { c }) }
+        if a.deliver_to != None { return Some(n) }
         if ended.permission != None { return Some(answered_call(n, ended)) }
         return Some(words ?> { Some(w) => with_words(n, "ask${if is_open(ended) { "-expiry" } else { "" }}:${place(ended)}", w), None => n })
       }
     }
   })
-  file_cards(session_id)
-  done ?> { Some(a) => { return a }, None => {} }
+  done ?> {
+    Some(a) => {
+      if a.state == Answering { show_answering(a); hand_over(session_id, question_id); return filed(session_id, question_id).or(a) }
+      file_cards(session_id)
+      return a
+    }
+    None => file_cards(session_id)
+  }
   if why == "" { why = filed(session_id, question_id) ?> { Some(a) => over_already(a), None => "no question `${question_id}` in this conversation" } }
   throw InvalidRequest { why }
 }
-fn over_already(a: Ask): String = if a.state == Replied { "already answered by ${a.by.map(b => "${b.channel}").or("someone")}" } else { "already ${a.state}" }
+fn show_answering(a: Ask) {
+  rewrite(ASKS, place(a), was => if ["open", "expired"].contains(was.text_at("state").or("")) { a } else { was })
+  note_card(a.session_id, a.question_id)
+}
+fn over_already(a: Ask): String = if a.state == Replied || a.state == Answering { "already answered by ${a.by.map(b => "${b.channel}").or("someone")}" } else { "already ${a.state}" }
 
 /// Words that come from a card, as the next message. The same words come once.
 fn with_words(t: Talk, key: String, text: String): Talk {
@@ -318,17 +343,24 @@ fn answered_by(t: Talk, text: String, at: Int): Talk = {
 const SENDERS = ["a2ui", "acp-client", "code-runner", "control-plane", "eval", "iii-cloud", "kanban", "security-scan", "sentinel", "workflow"]
 fn is_person(key: String?): Bool = key != None && baggage("iii.session.id") == None && !SENDERS.contains(caller().then(c => c.worker_name).or(""))
 
-// Expiry. A tick looks at what is due, so it does not matter which process asked.
+// What is due at a time: a card that expires, an answer that did not arrive yet, an agent that says nothing more. A tick looks at
+// it, so it does not matter which process asked.
 
-cron::on-tick { expression: "0 * * * * *" } ~> () => { expire_cards() }
+cron::on-tick { expression: "*/15 * * * * *" } ~> () => { look_at_clock() }
+cron::on-tick { expression: "0 * * * * *" } ~> () => { look_at_gate() }
 
-fn expire_cards() execution { in_order } {
-  const page = ask("state::entries", { scope: DUE, limit: 100 })
-  for e in page.items_at("entries") {
-    const v = e.get("value").or({})
-    if v.int_at("at").or(0) > now() { return }
-    expire_card(v.text_at("session_id").or(""), v.text_at("question_id").or(""))
-    ask("state::delete", { scope: DUE, key: e.text_at("key") })
+fn due(a: Ask, what: String, at: Int) { put(DUE, "${place(a)}/${what}", { at, what, session_id: a.session_id, question_id: a.question_id }) }
+fn look_at_clock() execution { in_order } {
+  for v in all_kept(DUE).filter(v => v.int_at("at").or(0) <= now()).sorted_by(v => v.int_at("at").or(0)) {
+    const session_id = v.text_at("session_id").or("")
+    const question_id = v.text_at("question_id").or("")
+    const what = v.text_at("what").or("")
+    what ?> {
+      "deliver" => hand_over(session_id, question_id)
+      "relay" => no_update(session_id, question_id, now())
+      _ => expire_card(session_id, question_id)
+    }
+    swap(DUE, "${session_id}/${question_id}/${what}", v, null)
   }
 }
 fn expire_card(session_id: String, question_id: String) {
@@ -347,6 +379,8 @@ fn expire_card(session_id: String, question_id: String) {
 }
 /// The card stays open for a late answer, and is shown as expired as long as nobody gave one.
 fn show_expired(session_id: String, question_id: String) {
-  const was = ask("state::get", { scope: ASKS, key: "${session_id}/${question_id}" })
-  if was.text_at("state") == Some("open") { ask("state::compare-and-set", { scope: ASKS, key: "${session_id}/${question_id}", expected: was, value: was.and("state", "expired") }) }
+  const key = "${session_id}/${question_id}"
+  const was = kept(ASKS, key)
+  if was.text_at("state") == Some("open") { swap(ASKS, key, was, was.and("state", "expired"))
+    note_card(session_id, question_id) }
 }

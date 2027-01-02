@@ -94,7 +94,7 @@ export fn switch_harness as "switch"(session_id: String, harness: String, ..): {
     if released == "busy" { throw not_switched("agent_busy", "The agent is still working. Switch when it stops.", session_id, from, harness) }
     if released != "released" { throw not_switched("release_failed", "${from} did not give the chat up. Try again.", session_id, from, harness) }
   }
-  ask("state::delete", { scope: TALKS, key: session_id })
+  put(TALKS, session_id, null)
   ask("session::set-harness", { session_id, harness, unset: ["model", "thinking_level", "speed", "account_in_use"] })
   add_custom(session_id, "e_switch_${uuid()}", "harness_switch", { from, to: harness })
   return { session_id, from, to: harness }

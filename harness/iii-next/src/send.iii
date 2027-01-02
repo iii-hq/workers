@@ -6,6 +6,7 @@ export type Sent = { session_id: String, turn_id: String, accepted: Bool = true,
 export type CompactionStarted = { compaction_id: String, entry_id: String }
 enum SendError {
   Forbidden "invocation_failed" { code: String, why: String } says "harness/${code}: ${why}"
+  Rejected "invocation_failed" { more: String } says "harness/rejected ${more}"
   InvalidRequest "invocation_failed" { why: String } says "harness/invalid_request: ${why}"
   Dependency "invocation_failed" { why: String } says "harness/dependency: ${why}"
 }
@@ -42,20 +43,20 @@ export fn send(
   }
   const entry_id = idempotency_key ?> { Some(k) => "e_idem_${k.url_encode()}", None => "e_q_${uuid().replace("-", "")}" }
   compact_command(text) ?> {
-    Some(command) => {
+    Some(command) if runner_for(id, harness, preview_of(text))? == None => {
       const t = load(id) ?> { Some(t) => t, None => throw InvalidRequest { why: "there is nothing to compact: no turn ran in this session yet" } }
       const compaction_id = new_compaction_id()
       const sent = Sent { session_id: id, turn_id: t.turn_id, compaction: CompactionStarted { compaction_id, entry_id } }
-      idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
+      idempotency_key ?> { Some(k) => { put(SENT, k, sent) }, None => {} }
       compact_later(t, command, compaction_id, entry_id) with { wait: false }
       return sent
     }
-    None => {}
+    _ => {}
   }
   const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
   const said = preview_of(text)
   const sent = arrive(id, arrival, said, model, provider, session, options, is_person(idempotency_key), None, harness)?
-  idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
+  idempotency_key ?> { Some(k) => { put(SENT, k, sent) }, None => {} }
   return sent
 }
 /// What a send with this key gave before. The first one claims the key, so that another process can not send the same meanwhile. A claim
@@ -64,12 +65,12 @@ const CLAIM = 15000
 type Claim = { claimed: Int }
 fn sent_before(key: String, id: String): Sent? {
   const claim: Json = { claimed: now() }
-  const first = call("state::compare-and-set", { scope: SENT, key, value: claim })
-  if first.bool_at("swapped") == Some(true) { return None }
+  const first = swap(SENT, key, null, claim)
+  if first.swapped { return None }
   for _ in 0..40 {
-    const there = call("state::get", { scope: SENT, key })
+    const there = kept(SENT, key)
     there.read<Sent>() ?> { Some(s) => { return Some(s) }, None => {} }
-    if now() - there.int_at("claimed").or(0) > CLAIM && call("state::compare-and-set", { scope: SENT, key, expected: there, value: claim }).bool_at("swapped") == Some(true) { return None }
+    if now() - there.int_at("claimed").or(0) > CLAIM && swap(SENT, key, there, claim).swapped { return None }
     sleep(250)
   }
   return Some({ session_id: id, turn_id: "" })
@@ -106,30 +107,30 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   let waits = false
   const t = change_or_new(id, now_there => {
     waits = now_there.map(t => is_running(t) || t.owed).or(false)
-      const o = with_picks(over(own, now_there.map(t => t.options), route, if now_there == None { agent } else { None }), about)
-      const late = { ..a, after_stop: now_there.map(t => t.stopped).or(false) && waits, turn_opts: runner.map(_ => o) }
-      const t = now_there ?> {
-        Some(t) => {
-          const told = if !waits && names_prompt(wants) { { ..t, prompt } } else { t }
-          // New limits hold for the turn that runs, too.
-          const held = if asks(wants.functions) { { ..told, options: { ..told.options, functions: o.functions } } } else { told }
-          const heard = if person { answered_by(held, text_of(a.message.items_at("content")), a.queued_at) } else { held }
-          if !waits && keeps_waiting(t) && !runner.map(r => from_worker(r)).or(false) {
-            waits = true
-            const again = retried_elsewhere({ ..heard, inbox: heard.inbox.concat([late]) })
-            go_on(again, None)
-            return Some(again)
-          }
-          return Some(came_in(as_child(if waits { heard } else { { ..heard, runner } }, child), late, o, preview))
+    const o = with_picks(over(own, now_there.map(t => t.options), route, if now_there == None { agent } else { None }), about)
+    const late = { ..a, after_stop: now_there.map(t => t.stopped).or(false) && waits, turn_opts: runner.map(_ => o) }
+    const t = now_there ?> {
+      Some(t) => {
+        const told = if !waits && names_prompt(wants) { { ..t, prompt } } else { t }
+        // New limits hold for the turn that runs, too.
+        const held = if asks(wants.functions) { { ..told, options: { ..told.options, functions: o.functions } } } else { told }
+        const heard = if person { answered_by(held, text_of(a.message.items_at("content")), a.queued_at) } else { held }
+        if !waits && keeps_waiting(t) && !runner.map(r => from_worker(r)).or(false) {
+          waits = true
+          const again = retried_elsewhere({ ..heard, inbox: heard.inbox.concat([late]) })
+          go_on(again, None)
+          return Some(again)
         }
-        None => as_child(Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, runner, prompt, inbox: [late], created_at: now(), updated_at: now() }, child)
+        return Some(came_in(as_child(if waits { heard } else { { ..heard, runner } }, child), late, o, preview))
+      }
+      None => as_child(Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, runner, prompt, inbox: [late], created_at: now(), updated_at: now() }, child)
     }
     go_on(t, Some(preview))
     return Some(t)
   })
   const turn_id = t.map(t => t.turn_id).or("")
   const effort = pick.map(p => p.effort)
-  if t.map(t => t.cards.any(c => !is_open(c))).or(false) { file_cards(id) with { wait: false } }
+  if t.map(t => t.cards.any(c => is_over(c))).or(false) { file_cards(id) with { wait: false } }
   if !waits { return { session_id: id, turn_id, reasoning: effort } }
   on_message_queued(id, a.entry_id, a.queued_at, now())
   return { session_id: id, turn_id, queued: true, merged: true, reasoning: effort }
