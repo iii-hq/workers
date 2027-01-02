@@ -7,7 +7,7 @@ type KitUpdate = {
   deprecation: Deprecation?, not_found: Bool?, ..
 }
 type UpdatesCache = { checked_at: String?, kits: Map<String, KitUpdate>, error: String?, .. }
-fn updates_file(): File = Project.at(".iii/directory/kit-updates.json")
+fn updates_file(): File = Own.at("kit-updates.json")
 fn known_updates(): UpdatesCache = (updates_file().read_text() ?> { Ok(t) => t.json().then(j => j.read<UpdatesCache>()), Err(_) => None }).or({ checked_at: None, kits: map(), error: None })
 fn keep_updates(c: UpdatesCache) {
   const whole: Json = c
@@ -119,7 +119,7 @@ export fn kits_list as "kits::list"(): {
   const news = known_updates()
   const kits = kits_of(lock_to_change()).entries().sorted_by(e => e.key).map(e => kit_here(e.key, e.value, files_here(e.key, e.value), waiting, news))
   const newer = kits.count(k => k.update.then(u => u.available) != None && !waiting.any(r => r.plan.kit == k.kit && r.plan.kind == PlanKind::Update))
-  return { kits, pending: waiting.map(r => summary_of(r.plan)), updates_checked_at: news.checked_at, updates_error: news.error, attention: waiting.len() + newer, lock_path: Project.at("kits.lock").path, claude_code: NO_TARGET, agents_skills: NO_TARGET }
+  return { kits, pending: waiting.map(r => summary_of(r.plan)), updates_checked_at: news.checked_at, updates_error: news.error, attention: waiting.len() + newer, lock_path: Kits.at("kits.lock").path, claude_code: NO_TARGET, agents_skills: NO_TARGET }
 }
 type WorkerStatus = { name: String, range: String, declared: String?, installed: String?, satisfied: Bool?, path: Bool, registry_url: String }
 fn worker_status(name: String, range: String, d: Declared?): WorkerStatus {
@@ -142,6 +142,7 @@ export fn kits_get as "kits::get"(
   const i = kit_here(kit, k, file_list, waiting_plans(), known_updates())
   const more = registry.or(false)
   const detail = if more { detail_or_none(kit, k.version) } else { None }
+  ask_compose()
   const declared = declared_workers()
   return {
     kit, version: i.version, requested: i.requested, installed_at: i.installed_at, workers: i.workers, files: i.files, update: i.update, registry_url: i.registry_url, pending: i.pending,
@@ -220,7 +221,7 @@ fn sample_record(files: PlanFile[]): PlanRecord = { plan: new_plan(Install, "acm
 fn sample_lock(): KitsLock {
   let files: Map<String, LockedFile> = map()
   for p in ["agents/team.md", "skills/acme/t/a/SKILL.md", "skills/acme/t/b.md"] {
-    put(place_of(p).or(Project), p)
+    put(place_of(p).or(Own), p)
     files.set(p, { sha256: hex_of(p), skipped: None })
   }
   files.set("claude-skills/x/SKILL.md", { sha256: hex_of("x"), skipped: None })
@@ -230,20 +231,20 @@ fn sample_lock(): KitsLock {
 }
 test "a removed kit leaves what was edited" {
   write_lock(sample_lock())
-  put(place_of("skills/acme/t/b.md").or(Project), "mine")
+  put(place_of("skills/acme/t/b.md").or(Own), "mine")
   const p = kits_remove(kit: "acme/t").plan
   const id = p.map(p => p.plan_id).or("")
   expect p.map(p => p.files.map(f => f.default)) == Some([Some(Delete), Some(Delete), Some(Keep)]) && p.map(p => p.warnings.len()) == Some(1)
   expect kits_list().attention == 1 && kits_get(kit: "acme/t").files.edited == 1
   const done = kits_apply(plan_id: id)
   expect done.status == Applied && done.report.map(r => r.files_removed.len()) == Some(2) && done.report.map(r => r.files_kept) == Some(["skills/acme/t/b.md"])
-  expect !skills_root().at("acme/t/a").exists() && skills_root().at("acme/t/b.md").exists() && !Project.at("kits.lock").exists()
+  expect !skills_root().at("acme/t/a").exists() && skills_root().at("acme/t/b.md").exists() && !Kits.at("kits.lock").exists()
   expect kits_apply(plan_id: id) throws Refused
 }
 test "a plan that no longer fits is made again" {
   write_lock(sample_lock())
   const id = kits_remove(kit: "acme/t").plan.map(p => p.plan_id).or("")
-  put(place_of("agents/team.md").or(Project), "mine")
+  put(place_of("agents/team.md").or(Own), "mine")
   const again = kits_apply(plan_id: id)
   expect again.status == Replanned && again.plan.map(p => p.plan_id) != Some(id) && agents_root().at("team.md").exists()
   expect kits_apply(plan_id: "kp_../../x") throws Refused

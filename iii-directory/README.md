@@ -101,8 +101,9 @@ An acceptance response does not mean the worker is ready. See the
 [container settings example and completion flow](https://github.com/iii-hq/workers/blob/main/harness/README.md#adding-workers-with-container-settings)
 for field behavior, path resolution, and recovery.
 
-This worker does not start sealed (`FX_SEAL_NOT_COMPILED`): it works in the project
-folder, and a seal cannot read `III_COMPOSE_DIR`, which Compose sets.
+The Rust build does not start sealed (`FX_SEAL_NOT_COMPILED`): it works in the project
+folder, and a seal cannot read `III_COMPOSE_DIR`, which Compose sets. The build in `iii/`
+does, as it has folders of its own.
 
 ---
 

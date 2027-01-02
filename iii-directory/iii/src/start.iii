@@ -27,7 +27,7 @@ fn start() {
   spawn keep_current()
   spawn keep_looking()
   if config.auto_download { spawn bring_at_start() }
-  if config.auto_download && is_file(compose_file()) { spawn keep_base() }
+  spawn settle_in()
   spawn keep_checking()
   log.info("iii-directory ready")
 }

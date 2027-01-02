@@ -1,0 +1,54 @@
+// An older build kept `kits.lock`, its plans and its last update check in the project folder itself. This worker does not reach
+// that folder, so it asks `shell` to move them into its own.
+
+const MOVES_MAY_TAKE = 10000
+fn moved_here(): File = Own.at("before")
+
+/// The base kit waits until the kits of before are known.
+fn settle_in() {
+  for attempt in 1..6 {
+    if fetch_old() { break }
+    if attempt == 5 && !is_file(Kits.at("kits.lock")) { log.warn("shell does not answer. If this project has a kits.lock beside its compose file, move it into the folder kits") }
+    sleep(attempt * 2000)
+  }
+  if config.auto_download && of_env(env("III_COMPOSE_FILE")) != None { keep_base() }
+}
+/// Whether somebody looked. A file that is not there is the usual case, and `mv` only says so.
+fn fetch_old(): Bool {
+  const project = Kits.folder()
+  const old = ["kits.lock", ".iii/directory/kit-plans", ".iii/directory/kit-updates.json"].map(p => project.at(p).path)
+  moved_here().make_folder() ?> { Ok(_) => {}, Err(e) => { log.warn("no folder for what an older build wrote", { error: e.message }); return false } }
+  const looked = call("shell::exec", { command: "mv", args: ["-n"].concat(old).concat([moved_here().path]), timeout_ms: MOVES_MAY_TAKE }) with { timeout: MOVES_MAY_TAKE + 5000 } ?> { Ok(_) => true, Err(_) => false }
+  take_in() ?> { Ok(_) => {}, Err(e) => log.error("what an older build wrote can not be used", { folder: moved_here().path, error: e.message }) }
+  return looked
+}
+fn take_in() throws DirectoryError | FileError {
+  const lock = moved_here().at("kits.lock")
+  if is_file(lock) {
+    const old = lock_from(lock.read_text())
+    const now = lock_to_change()
+    let kits = kits_of(old)
+    for k in kits_of(now).entries() { kits.set(k.key, k.value) }
+    write_lock({ ..now, kits: Some(kits), removed: Some(old.removed.or([]).concat(now.removed.or([])).unique()) })
+    log.info("kits.lock is in the folder kits now. Commit it there", { kits: kits.keys() })
+  }
+  for f in listed(moved_here().at("kit-plans")) { put(plans_folder().at(f.name()), f.read_text()) }
+  const updates = moved_here().at("kit-updates.json")
+  if is_file(updates) && !is_file(updates_file()) { put(updates_file(), updates.read_text()) }
+  moved_here().remove()
+}
+
+test "the kits of an older build" {
+  write_lock(sample_lock())
+  const id = kits_remove(kit: "acme/t").plan.map(p => p.plan_id).or("")
+  const text = raw_of(Kits.at("kits.lock")).replace("acme/t:", "acme/old:")
+  const plan = raw_of(plans_folder().at("${id}.json"))
+  drop_plan(id)
+  with shell::exec = () => {
+    put(moved_here().at("kits.lock"), "${text}removed:\n- iii/base\n")
+    put(moved_here().at("kit-plans/${id}.json"), plan)
+    return { exit_code: 1, stderr: "mv: cannot stat" }
+  }
+  expect fetch_old() && kit_names() == ["acme/old", "acme/t"] && kits_lock().removed == Some(["iii/base"])
+  expect waiting_plans().map(p => p.plan.plan_id) == [id] && !moved_here().at("kits.lock").exists()
+}

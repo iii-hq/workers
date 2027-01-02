@@ -1,7 +1,7 @@
 // The workers that are installed, as `compose::status` last said. Functions only read this. It is asked at the start, from
 // time to time, and when a worker connects or goes away. An old answer stays until the next one.
 
-type Answer = { request: Int, at: Int, workers: String[] }
+type Answer = { request: Int, at: Int, workers: String[], declared: Map<String, Declared> }
 resource Installed = memory<Answer>() aside
 /// `requests`: how many started. `no_answer`: 1 after one that gave neither an answer nor `PROJECT_BUSY`.
 resource Asking = memory<Int>() aside
@@ -40,8 +40,8 @@ fn worker_names(status: Json): String[]? = status.get("containers") ?> {
 fn ask_compose(): Asked {
   const request = Asking.get("requests").or(0) + 1
   Asking.set("requests", request)
-  const names = compose_status() ?> {
-    Ok(status) => worker_names(status)
+  const status = compose_status() ?> {
+    Ok(status) => status
     Err(Refused { why }) => {
       const code = why.before("\n")
       if code == "PROJECT_BUSY" { return Busy }
@@ -49,10 +49,10 @@ fn ask_compose(): Asked {
       return if code == "FORBIDDEN" { Closed } else { NoAnswer }
     }
   }
-  const workers = names ?> { Some(w) => w, None => { tell_no_answer("the reply has no `containers` array"); return NoAnswer } }
+  const workers = worker_names(status) ?> { Some(w) => w, None => { tell_no_answer("the reply has no `containers` array"); return NoAnswer } }
   const last = Installed.get("")
   if last.map(l => l.request > request).or(false) { return Answered }
-  Installed.set("", Answer { request, at: uptime(), workers })
+  Installed.set("", Answer { request, at: uptime(), workers, declared: declared_in(status) })
   Asking.set("no_answer", 0)
   if last.map(l => l.workers) != Some(workers) { skills_changed(op: "workers") }
   return Answered

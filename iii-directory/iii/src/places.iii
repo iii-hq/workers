@@ -5,14 +5,16 @@ resource Skills = folder(setting "skills_folder", "skills")
 /// Skills and system prompts that stand in front of those.
 resource LocalSkills = folder(setting "local_skills_folder", "skills/iii")
 resource Agents = folder(setting "agents_folder", "agents")
-resource GlobalAgents = folder(setting "global_agents_folder", ".iii/agents")
+resource GlobalAgents = folder(setting "global_agents_folder", "data/iii-directory/nowhere")
 /// Skills of other programs: this worker only reads them.
 resource AgentsSkills = folder(setting "agents_skills_folder", ".agents/skills") read
 resource GlobalAgentsSkills = folder(setting "global_agents_skills_folder", ".agents/skills") read
 /// For the settings that start with `~/`, as those for all projects do by default.
 resource Home = folder(env "HOME", "data/iii-directory/nowhere")
-/// `kits.lock` is here.
-resource Project = folder(env "III_COMPOSE_DIR", ".")
+/// `kits.lock` is here, and is committed with the project.
+resource Kits = folder("kits")
+/// What belongs to this machine alone.
+resource Own = folder("data/iii-directory")
 
 const MOST_BYTES = 262144
 

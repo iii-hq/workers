@@ -269,7 +269,9 @@ def held(worker, policy):
         put(b"#!/bin/sh\ntouch " + m.root.encode() + b"/evil\n"); r = m.change("again"); check(f"{who} another program is refused", not os.path.exists(m.root + "/evil") and "FX_SEAL" in r, r); put(was)
         i = mine + "/interface.json"; text = open(i).read(); more = json.loads(text); more["places"] = more.get("places", []) + [{"name": worker + ":Evil", "place": {"folder": "."}, "access": "all"}]
         open(i, "w").write(json.dumps(more, indent=2)); r = m.change("again"); check(f"{who} another interface is refused", "FX_SEAL" in r, r); open(i, "w").write(text)
-        r = m.change("again"); why = m.settled(); one = m.one(); check(f"{who} its own comes back, and answers", one is True and status().get("boundary") == "process", (r, why, one, status(), m.logs()))
+        r = m.change("again"); why = m.settled(); end = time.time() + 5
+        while (one := m.one()) is not True and "function_not_found" in str(one) and time.time() < end: time.sleep(.1) # ready is when it has registered, just before its functions
+        check(f"{who} its own comes back, and answers", one is True and status().get("boundary") == "process", (r, why, one, status(), m.logs()))
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1].startswith("-") or not (iii and iiic): sys.exit(__doc__ if len(sys.argv) < 2 or iii and iiic else "set III and IIIC")
     worker, parts = sys.argv[1], sys.argv[2:] or ["live", "strict", "open"]
