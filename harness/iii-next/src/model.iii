@@ -4,7 +4,7 @@
 enum Word { Answered { id: String, came: Came }, Waits { call: Call, hold: Hold, card: Ask? }, Summarised { id: String, summed: Summed }, Halt }
 fn words_for(turn_id: String): Mailbox<Word> = mailbox("turn ${turn_id}")
 
-type Frame = { "type": String, partial: Json?, delta: String?, message: Json?, error: Json?, .. }
+type Frame = { "type": String, partial: Json?, delta: String?, message: Json?, error: Json?, id: String?, arguments_preview: Json?, .. }
 type Request = { model: String, provider: String?, system_prompt: String, messages: Json[], tools: Json[], notes: Json?, window: Window, lines: Line[], fit: Json }
 /// How a reply ended. `calls` is what the model wants called, and `context` how full it was.
 type Reply = { calls: Call[], text: String, failure: TurnFailure?, halted: Bool = false, message: Json?, context: Snapshot?, no_inline: Bool = false }
@@ -36,6 +36,7 @@ fn generate(t: Talk, r: Request): Reply {
   const heard = words_for(t.turn_id)
   const frames = c.reader.stream()
   let last: Json = {}
+  let writing: Writing = {}
   let written = 0
   let halted = false
   let whole = false
@@ -46,13 +47,14 @@ fn generate(t: Talk, r: Request): Reply {
       Err(NothingYet) => { halted = heard.take(0) == Some(Halt); continue }
       Err(StreamBroke) => { break }
     }
-    f.partial ?> { Some(p) => { last = p }, None => { f.delta ?> { Some(d) => { last = with_more(last, d) }, None => {} } } }
+    f.partial ?> { Some(p) => { last = p }, None => { f.delta ?> { Some(d) => { last = with_more(last, f.type, d) }, None => {} } } }
+    writing = written_on(writing, f, last)
     if f.type == "done" { last = f.message.or(last) }
     if f.type == "error" { last = f.error.or(last) }
     whole = whole || f.type == "done" || f.type == "error"
     if uptime() - written > WRITE_EVERY && (f.partial != None || f.delta != None) {
       written = uptime()
-      write_reply(t.session_id, entry_id, { content: last.items_at("content"), streaming: true })
+      write_reply(t.session_id, entry_id, { content: last.items_at("content").map(b => as_written(b, writing)), streaming: true })
     }
     halted = heard.take(0) == Some(Halt)
   }
@@ -105,11 +107,53 @@ fn digest(j: Json): String = j.canonical().sha256().hex()
 fn write_reply(session_id: String, entry_id: String, what: Json) {
   ask("session::update-message", what.and("session_id", session_id).and("entry_id", entry_id))
 }
-/// The words go on in the last block.
-fn with_more(m: Json, more: String): Json {
-  let blocks = m.items_at("content")
-  const b = blocks.pop() ?> { Some(b) => b, None => { return m } }
-  b.text_at("text") ?> { Some(t) => blocks.push(b.and("text", "${t}${more}")), None => blocks.push(b) }
-  return m.and("content", blocks)
+/// The words go on in the last block when it is of their kind, and begin one otherwise. Arguments of a call are no words.
+fn with_more(m: Json, frame: String, more: String): Json {
+  const kind = frame.split("_").first().or("")
+  if kind != "text" && kind != "thinking" { return m }
+  const blocks = m.items_at("content")
+  const open = blocks.last().filter(b => b.text_at("type") == Some(kind))
+  const before = if open == None { blocks } else { blocks.take(blocks.len() - 1) }
+  const b = open.or({ "type": kind })
+  return m.and("content", before.concat([b.and("text", "${b.text_at("text").or("")}${more}")]))
+}
+test "words begin a block of their kind, and arguments are none" {
+  const thought = with_more(with_more({}, "thinking_delta", "h"), "thinking_delta", "m")
+  const said = with_more(thought, "text_delta", "Hi")
+  expect said.items_at("content") == [{ "type": "thinking", text: "hm" }, { "type": "text", text: "Hi" }]
+  expect with_more(said, "functioncall_delta", "{") == said
+}
+
+/// The call whose arguments the model is writing.
+type Writing = { id: String = "", raw: String = "", preview: Json? }
+/// How much of the end of them the person sees.
+const SHOWN_ARGUMENTS = 1500
+
+/// An older router does not say whose arguments these are: then they are the last call's.
+fn written_on(w: Writing, f: Frame, m: Json): Writing {
+  if f.type != "functioncall_delta" { return w }
+  const id = f.id.filter(i => i != "").or(m.items_at("content").filter(b => b.text_at("type") == Some("function_call")).last().then(b => b.text_at("id")).or(""))
+  const before = if w.id == id { w } else { Writing { id } }
+  return { id, raw: "${before.raw}${f.delta.or("")}", preview: if f.arguments_preview != None { f.arguments_preview } else { before.preview } }
+}
+/// The call with what is known of its arguments. `_partial` says that they are not whole.
+fn as_written(b: Json, w: Writing): Json {
+  if w.raw == "" || b.text_at("type") != Some("function_call") || b.text_at("id") != Some(w.id) { return b }
+  const known = b.get("arguments").filter(a => a.is_object()).or({})
+  const whole = if w.raw.trim_end().ends_with("}") { w.raw.json().filter(j => j.is_object()) } else { None }
+  const shown = whole.or(w.preview.filter(p => p.is_object()).or({}).over(known).and("_partial", true).and("_streaming", end_of(w.raw, SHOWN_ARGUMENTS)))
+  return b.and("arguments", shown)
+}
+/// The last bytes of a text, and never half of a character.
+fn end_of(s: String, most: Int): String {
+  let from = max(0, s.len() - most)
+  while from < s.len() && s.byte(from) >= 128 && s.byte(from) < 192 { from += 1 }
+  return s.slice(from, s.len())
+}
+test "the arguments of a call are shown while the model writes them" {
+  const m: Json = { content: [{ "type": "function_call", id: "c", function_id: "agent_call" }] }
+  const w = written_on({}, Frame { "type": "functioncall_delta", delta: Some("{\"function\":\"a::"), arguments_preview: Some({ function: "a::b" }) }, m)
+  expect as_written(m.items_at("content")[0], w).get("arguments") == Some({ function: "a::b", _partial: true, _streaming: "{\"function\":\"a::" })
+  expect as_written(m.items_at("content")[0], written_on(w, Frame { "type": "functioncall_delta", id: Some("c"), delta: Some("b\"}") }, m)).get("arguments") == Some({ function: "a::b" })
 }
 fn text_of(content: Json[]): String = content.filter(b => b.text_at("type") == Some("text")).map(b => b.text_at("text").or("")).join("")
