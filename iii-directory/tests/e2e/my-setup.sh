@@ -35,10 +35,13 @@ startup_timeout: 300s
 stop_timeout: 5s
 engine: { url: "ws://127.0.0.1:$PORT" }
 containers:
-  state: { worker: "package://state" }
-  queue: { worker: "package://queue" }
-  memory: { worker: "package://memory" }
-  secrets: { worker: "package://secrets" }
+  # memory needs the first four.
+  state: { worker: "package://state", version: "0.24.6" }
+  queue: { worker: "package://queue", version: "0.22.11" }
+  session-manager: { worker: "package://session-manager", version: "1.7.6" }
+  llm-router: { worker: "package://llm-router", version: "1.8.0" }
+  memory: { worker: "package://memory", version: "0.3.36" }
+  secrets: { worker: "package://secrets", version: "0.2.9" }
   iii-directory:
     worker: path://./worker
     working_dir: .
@@ -46,11 +49,19 @@ containers:
     config_override: { registry_search: false, auto_download: false }
 YAML
 
-call() { timeout 15 "$III" call --engine "ws://127.0.0.1:$PORT" "$1" --json "$2"; }
+call() { timeout "${WITHIN:-15}" "$III" call --engine "ws://127.0.0.1:$PORT" "$1" --json "$2"; }
 (cd "$S" && exec "$III" compose --up -f worker-compose.yaml) >"$T/log" 2>&1 </dev/null & COMPOSE=$!
-up() { call directory::mine::list '{}' && call memory::bank::list '{}' && call secrets::list '{}'; }
-for _ in $(seq 180); do up >/dev/null 2>&1 && break; sleep 2; done
-up >/dev/null || { tail -n 60 "$T/log"; echo "the workers did not come up"; exit 1; }
+# The first time it downloads the workers.
+up() { WITHIN=4 call "$1" '{}' >/dev/null 2>&1; }
+missing() { for f in directory::mine::list memory::bank::list secrets::list configuration::list; do up "$f" || { echo "$f"; return; }; done; }
+SECONDS=0; WAITS="$(missing)"
+while [ -n "$WAITS" ]; do
+  if [ "$SECONDS" -gt 240 ] || ! kill -0 "$COMPOSE" 2>/dev/null; then
+    tail -n 60 "$T/log"; echo "after $SECONDS s still no answer from $WAITS"; exit 1
+  fi
+  sleep 1; WAITS="$(missing)"
+done
+echo "up after $SECONDS s"
 
 FAILED=0
 right() { if jq -e "$2" <<<"$LIST" >/dev/null; then echo "ok   $1"; else echo "FAIL $1"; FAILED=1; fi; }
