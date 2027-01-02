@@ -116,7 +116,7 @@ impl Choice {
 pub struct GetRequest {}
 
 /// A field that is there and null, apart from one that isn't.
-fn given<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn given<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

@@ -91,13 +91,14 @@ pub struct OpenResponse {
 
 async fn open(worker: Arc<Worker>, _: Caller, req: OpenRequest) -> Res<OpenResponse> {
     let opened = worker.open(req.widget_id, req.place).await?;
+    let pushed = worker.pushed(&opened.widget.id);
     Ok(OpenResponse {
         pass: opened.pass,
         bundle: Bundle::of(opened.widget.now()),
         catalog: opened.widget.now().catalog,
         can: opened.can,
         archived: opened.archived,
-        widget: opened.widget.into(),
+        widget: Row::of(opened.widget, pushed.map(|pushed| pushed.told())),
     })
 }
 

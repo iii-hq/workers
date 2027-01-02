@@ -14,9 +14,11 @@ claude::harness::adopt
 claude::harness::cancel
 claude::harness::release
 cockpit::state::compare-and-set
+cockpit::widgets::context
 cockpit::widgets::kept
 cockpit::widgets::on-conversation-deleted
 cockpit::widgets::on-event
+cockpit::widgets::on-push
 cockpit::widgets::open
 cockpit::widgets::report
 cron::state::compare-and-set

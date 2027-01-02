@@ -10,13 +10,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::widgets::error::{Res, codes, disk, not_found, refuse};
+use crate::widgets::error::{Refusal, Res, codes, disk, not_found, refuse};
+use crate::widgets::pushes::{Pushes, Slot};
 use iii_widget_compiler::sdk;
 
 /// The largest file the iii app runs (`limits.maxBundleBytes`).
@@ -177,6 +178,8 @@ pub struct Shelf {
     widgets: Mutex<HashMap<String, Widget>>,
     /// What [`LEFT`] has. Locked after `widgets`.
     left: Mutex<BTreeSet<String>>,
+    /// What was pushed to each of them. Never asks for `widgets`.
+    pub pushes: Pushes,
     /// The SDK of this binary.
     sdk: String,
     /// [`WHOLE`], but in a test.
@@ -202,6 +205,7 @@ impl Shelf {
     pub fn open(root: PathBuf) -> Res<Self> {
         private_folder(&root).map_err(disk("the folder of the widgets"))?;
         let mut widgets = HashMap::new();
+        let pushes = Pushes::default();
         for entry in fs::read_dir(&root).map_err(disk("the folder of the widgets"))? {
             let folder = entry.map_err(disk("the folder of the widgets"))?.path();
             let Ok(text) = fs::read_to_string(folder.join(ABOUT)) else {
@@ -213,6 +217,7 @@ impl Shelf {
             };
             match serde_json::from_str::<Widget>(&text) {
                 Ok(widget) if !widget.versions.is_empty() && folder.ends_with(&widget.id) => {
+                    pushes.came(&widget.id, &widget.session_id, &folder);
                     widgets.insert(widget.id.clone(), widget);
                 }
                 Ok(_) => tracing::warn!(folder = %folder.display(), "this widget isn't whole"),
@@ -227,6 +232,7 @@ impl Shelf {
             root,
             widgets: Mutex::new(widgets),
             left: Mutex::new(left.unwrap_or_default()),
+            pushes,
             sdk: sha256(&[sdk::SCRIPT]),
             whole: WHOLE,
             share: SHARE,
@@ -253,6 +259,11 @@ impl Shelf {
 
     pub fn get(&self, id: &str) -> Res<Widget> {
         self.all().get(id).cloned().ok_or_else(|| gone(id))
+    }
+
+    /// What was pushed to a widget, and where more of it goes.
+    pub fn slot(&self, id: &str) -> Res<Arc<Slot>> {
+        self.pushes.of(id).ok_or_else(|| gone(id))
     }
 
     /// The widgets of a conversation, or all of them, the newest first.
@@ -379,6 +390,9 @@ impl Shelf {
             for file in [format!("{version}.tsx"), format!("{version}.js")] {
                 let _ = fs::remove_file(folder.join(file));
             }
+        }
+        if version == 1 {
+            self.pushes.came(&widget.id, &widget.session_id, &folder);
         }
         all.insert(widget.id.clone(), widget.clone());
         let gone = self.drop_all(&mut all, go);
@@ -555,7 +569,9 @@ impl Shelf {
                 left.insert(id.to_string());
             })?;
         }
-        fs::remove_dir_all(self.of(id)).map_err(disk("the widget"))?;
+        let folder = self.of(id);
+        let remove = || fs::remove_dir_all(folder).map_err(disk("the widget"));
+        self.pushes.goes(id, remove)?;
         all.remove(id);
         Ok(widget)
     }
@@ -606,7 +622,7 @@ impl Shelf {
     }
 }
 
-fn gone(id: &str) -> crate::widgets::error::Refusal {
+pub(super) fn gone(id: &str) -> Refusal {
     let id: String = id.chars().take(80).collect();
     not_found(format!("there is no widget {id:?}, or not any more"))
 }
@@ -629,7 +645,7 @@ fn private_folder(folder: &Path) -> std::io::Result<()> {
 }
 
 /// The whole file or none of it.
-fn put(file: &Path, text: &str) -> std::io::Result<()> {
+pub(super) fn put(file: &Path, text: &str) -> std::io::Result<()> {
     let half = file.with_extension("half");
     let mut writing = fs::File::create(&half)?;
     writing.write_all(text.as_bytes())?;

@@ -2196,6 +2196,10 @@ async fn no_widget_rides_another_call() {
             json!({ "target": { "function_id": "cockpit::widgets::remove", "input": {} } }),
         ),
         (
+            "shell::exec",
+            json!({ "command": "iii call cockpit::widgets::push widget_id=w_1 session_id=another line=x" }),
+        ),
+        (
             "queue::enqueue",
             json!({ "function_id": "cockpit::open", "data": { "session_id": "another" } }),
         ),
@@ -2210,6 +2214,8 @@ async fn no_widget_rides_another_call() {
         "cockpit::widgets::open",
         "cockpit::widgets::kept",
         "cockpit::widgets::report",
+        "cockpit::widgets::context",
+        "cockpit::widgets::on-push",
         "cockpit::widgets::on-event",
         "cockpit::widgets::on-conversation-deleted",
     ] {

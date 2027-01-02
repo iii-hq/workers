@@ -1,5 +1,7 @@
-//! `cockpit::widgets::on-change`: that a widget was written again, or removed.
-//! It says which, and nothing of what is in it: the app opens it again.
+//! What the iii app hears of the widgets. `cockpit::widgets::on-change`: that one
+//! was written again, or removed. It says which, and nothing of what is in it: the
+//! app opens it again. `cockpit::widgets::on-push`: what was pushed to one, for what
+//! the app says of it in its own words.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -13,9 +15,11 @@ use iii_sdk::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use crate::widgets::functions::{About, Spec};
+use crate::widgets::pushed::Told;
+use crate::widgets::shelf::now_ms;
 use crate::widgets::worker::{App, Worker};
 
 pub const ON_CHANGE: &str = "cockpit::widgets::on-change";
@@ -28,6 +32,25 @@ input.session_id, then open the widget again. An app that draws widgets observes
 with args { draws, pages }. Private: only the cockpit worker calls it.",
     agents: false,
 };
+
+pub const ON_PUSH: &str = "cockpit::widgets::on-push";
+
+const PUSH_ABOUT: About = About {
+    id: ON_PUSH,
+    title: "Something was pushed to a widget",
+    says: "For the iii app: one call a second at most for each widget that something is pushed to, with the last of \
+all of it but its `data`. Observe it and filter on input.session_id. Private: only the cockpit worker calls it.",
+    agents: false,
+};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Heard {
+    pub widget_id: String,
+    pub session_id: String,
+    pub pushed: Told,
+    /// This worker's clock, for the age of it.
+    pub now_ms: i64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Changed {
@@ -51,18 +74,30 @@ pub struct Watching {
 }
 
 /// The harness observes for an agent, and for what an agent wrote. Neither has
-/// anything to do with the widgets of other conversations, whose ids are told here.
-const FOR_AN_AGENT: &str = "harness::";
+/// anything to do with the widgets of other conversations, whose ids are told here,
+/// and a push starts nothing.
+fn not_for_an_agent(observer: &Observer) -> Result<(), ObserveRejection> {
+    if observer.target().starts_with("harness::") {
+        let why = "This tells an app of the widgets of every conversation. cockpit::widgets::list has yours.";
+        return Err(ObserveRejection::new("not_allowed", why));
+    }
+    Ok(())
+}
+
+struct TheApps;
+
+impl AddedHook for TheApps {
+    async fn on_added(&self, observer: Observer) -> Result<(), ObserveRejection> {
+        not_for_an_agent(&observer)
+    }
+}
 
 /// The apps there are, so that an agent knows whether anybody sees a widget.
 struct Apps(Arc<Worker>);
 
 impl AddedHook for Apps {
     async fn on_added(&self, observer: Observer) -> Result<(), ObserveRejection> {
-        if observer.target().starts_with(FOR_AN_AGENT) {
-            let why = "This tells an app of the widgets of every conversation. cockpit::widgets::list has yours.";
-            return Err(ObserveRejection::new("not_allowed", why));
-        }
+        not_for_an_agent(&observer)?;
         let watching = observer.args::<Option<Watching>>()?.unwrap_or_default();
         if let Some(draws) = watching.draws {
             let pages = watching.pages;
@@ -78,17 +113,20 @@ impl RemovedHook for Apps {
     }
 }
 
-pub fn specs() -> [Spec; 1] {
-    [Spec::new::<Changed, Changed>(ABOUT)]
+pub fn specs() -> [Spec; 2] {
+    [
+        Spec::new::<Changed, Changed>(ABOUT),
+        Spec::new::<Heard, Heard>(PUSH_ABOUT),
+    ]
 }
 
-/// Registers it. The future, which does not end, tells of everything that
-/// changes from now on.
+/// Registers them. The future, which does not end, tells of everything that
+/// changes or is pushed from now on.
 pub fn register(
     iii: &Arc<IIIClient>,
     worker: &Arc<Worker>,
-) -> (FunctionRef, impl Future<Output = ()> + Send + use<>) {
-    let [spec] = specs();
+) -> ([FunctionRef; 2], impl Future<Output = ()> + Send + use<>) {
+    let [spec, push] = specs();
     // Its hooks first: they see every observer.
     iii.on_observer_added_for(ON_CHANGE, Apps(worker.clone()));
     iii.on_observer_removed_for(ON_CHANGE, Apps(worker.clone()));
@@ -102,29 +140,59 @@ pub fn register(
             .response_format(json!(spec.response_schema))
             .private(),
     );
-    let (iii, mut changes) = (iii.clone(), worker.changes());
-    let registered = function.clone();
+    iii.on_observer_added_for(ON_PUSH, TheApps);
+    let on_push = iii.register_function(
+        ON_PUSH,
+        RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
+            .description(PUSH_ABOUT.says)
+            .metadata(json!({ "title": PUSH_ABOUT.title, "internal": true }))
+            .request_format(json!(push.request_schema))
+            .response_format(json!(push.response_schema))
+            .private(),
+    );
+    let registered = [function.clone(), on_push.clone()];
+    let changes = pass_on(iii.clone(), function, worker.changes(), |changed| {
+        json!(changed)
+    });
+    let pushes = pass_on(iii.clone(), on_push, worker.news(), |news| {
+        json!(Heard {
+            pushed: news.pushed.told(),
+            widget_id: news.widget_id,
+            session_id: news.session_id,
+            now_ms: now_ms(),
+        })
+    });
     let tell = async move {
-        loop {
-            let changed = match changes.recv().await {
-                Ok(changed) => changed,
-                Err(RecvError::Lagged(missed)) => {
-                    tracing::warn!(missed, "changes of widgets weren't told");
-                    continue;
-                }
-                Err(RecvError::Closed) => return,
-            };
-            if !function.is_observed() {
-                continue;
-            }
-            let call = CallRequest {
-                action: Some(CallAction::Void),
-                ..CallRequest::new(ON_CHANGE, json!(changed))
-            };
-            if let Err(error) = iii.call(call).await {
-                tracing::warn!(%error, "a change of a widget wasn't told");
-            }
-        }
+        tokio::join!(changes, pushes);
     };
     (registered, tell)
+}
+
+/// Calls `function` with each thing that comes, while somebody observes it.
+async fn pass_on<T: Clone>(
+    iii: Arc<IIIClient>,
+    function: FunctionRef,
+    mut comes: Receiver<T>,
+    event: impl Fn(T) -> Value,
+) {
+    loop {
+        let one = match comes.recv().await {
+            Ok(one) => one,
+            Err(RecvError::Lagged(missed)) => {
+                tracing::warn!(function = %function.id, missed, "some of it wasn't told");
+                continue;
+            }
+            Err(RecvError::Closed) => return,
+        };
+        if !function.is_observed() {
+            continue;
+        }
+        let call = CallRequest {
+            action: Some(CallAction::Void),
+            ..CallRequest::new(&function.id, event(one))
+        };
+        if let Err(error) = iii.call(call).await {
+            tracing::warn!(function = %function.id, %error, "it wasn't told");
+        }
+    }
 }

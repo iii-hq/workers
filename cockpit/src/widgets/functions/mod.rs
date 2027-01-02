@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::widgets::caller::Caller;
+use crate::widgets::caller::{Caller, SAYS};
 use crate::widgets::error::{Res, bad, codes, refuse};
 use crate::widgets::worker::Worker;
 
@@ -83,10 +83,16 @@ impl Book for Engine<'_> {
 }
 
 fn metadata(about: &About) -> Value {
-    match about.agents {
-        true => json!({ "title": about.title }),
-        false => json!({ "title": about.title, "internal": true }),
+    let mut metadata = json!({ "title": about.title });
+    if !about.agents {
+        metadata["internal"] = json!(true);
     }
+    // The harnesses fill it in for the scripts that an agent starts, which don't
+    // know their conversation.
+    if about.id == agents::PUSH {
+        metadata["caller_session_field"] = json!(SAYS);
+    }
+    metadata
 }
 
 /// Serves one call: what came over the wire, and what goes back.

@@ -719,13 +719,17 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
         || function_id == crate::titles::regenerate::ID
-        // The person's app draws and reports a widget with these, and asks what
-        // is on the Dashboard, by its id alone; the last two take what the engine tells their worker.
+        // The person's app draws and reports a widget with these, asks what is
+        // on the Dashboard, by its id alone, keeps what the person chose for the
+        // Context, and is told what was pushed; the last two take what the
+        // engine tells their worker.
         || matches!(
             function_id,
             "cockpit::widgets::open"
                 | "cockpit::widgets::kept"
                 | "cockpit::widgets::report"
+                | "cockpit::widgets::context"
+                | "cockpit::widgets::on-push"
                 | "cockpit::widgets::on-event"
                 | "cockpit::widgets::on-conversation-deleted"
         )
@@ -3669,6 +3673,8 @@ pub(crate) mod tests {
         "cockpit::widgets::open",
         "cockpit::widgets::kept",
         "cockpit::widgets::report",
+        "cockpit::widgets::context",
+        "cockpit::widgets::on-push",
         "cockpit::widgets::on-event",
         "cockpit::widgets::on-conversation-deleted",
         "provider::openai-codex::login::start",

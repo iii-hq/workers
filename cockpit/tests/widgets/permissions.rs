@@ -29,6 +29,9 @@ fn agents_write_widgets_and_do_nothing_else_with_them() {
             let expected = match id {
                 // A deny would keep agents from observing it.
                 "cockpit::widgets::on-change" => None,
+                // The harness and approval-gate have it go by `write`. A rule here
+                // would count for itself, also where a person refuses `write`.
+                "cockpit::widgets::push" => None,
                 _ => Some(spec.about.agents),
             };
             assert_eq!(free(file, id), expected, "{id}");

@@ -46,9 +46,10 @@ pub fn start(iii: &Arc<IIIClient>, folder: PathBuf, compiler: Compiler) -> Res<W
     let others = Arc::new(Engine::new(iii.clone()));
     let worker = Worker::new(folder, compiler, others)?;
     let mut tasks = JoinSet::new();
-    let (on_change, telling) = events::register(iii, &worker);
+    let (events, telling) = events::register(iii, &worker);
     tasks.spawn(telling);
-    let mut functions = vec![on_change, bundles::register(iii, &worker)];
+    let mut functions = vec![bundles::register(iii, &worker)];
+    functions.extend(events);
     functions.extend(functions::register(iii, &worker));
     let (feeds, of_feeds) = feed::register(iii, &worker);
     functions.extend(of_feeds);
@@ -78,6 +79,7 @@ impl Widgets {
         for function in &self.functions {
             function.unregister();
         }
+        self.worker.stop().await;
         for observer in &self.observers {
             if let Err(error) = observer.dispose().await {
                 tracing::debug!(%error, "an observer of the widgets that are off stays");

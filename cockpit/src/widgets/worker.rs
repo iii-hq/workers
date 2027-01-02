@@ -7,14 +7,18 @@ use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Serialize;
-use tokio::sync::{Notify, broadcast};
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::Instant;
 
 use crate::widgets::broker::{Asked, At, Broker, No, Opened, codes as why, no, pass_gone, seen};
-use crate::widgets::error::{Res, bad, codes, not_found, refuse};
+use crate::widgets::error::{Refusal, Res, bad, codes, not_found, refuse};
 use crate::widgets::events::Changed;
+use crate::widgets::lines::{Line, Lines};
 use crate::widgets::lists::{is_an_id, never, not_told, only_reads};
 use crate::widgets::others::{Called, Decision, Harness, Kept, Others};
+use crate::widgets::pushed::{Push, Pushed, plain};
+use crate::widgets::pushes::{News, Slot};
 use crate::widgets::shelf::{Draft, Place, Saw, Shelf, Widget, Wrote, now_ms};
 use iii_widget_compiler::child::{Broken, Compiler};
 use iii_widget_compiler::{Built, Diag, Options};
@@ -32,12 +36,17 @@ const SAME_HARNESS: Duration = Duration::from_secs(10);
 /// Of what a script threw: its words and the first lines of its stack.
 const LONGEST_ERROR: usize = 2_000;
 
+/// Read at once of what is pushed line by line.
+const PIECE: usize = 16 << 10;
+
 pub struct Worker {
     shelf: Arc<Shelf>,
     compiler: Compiler,
     others: Arc<dyn Others>,
     broker: Broker,
     changes: broadcast::Sender<Changed>,
+    /// The widgets were turned off: calls that stay open end.
+    off: watch::Sender<bool>,
     /// The apps on the engine that draw widgets, by their observer, and the
     /// catalogue each draws.
     apps: Mutex<HashMap<String, App>>,
@@ -115,6 +124,67 @@ pub struct Open {
     pub archived: Option<String>,
 }
 
+/// What became of the lines of a call that stayed open.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Counted {
+    pub taken: u64,
+    pub refused: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_refused: Option<FirstRefused>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct FirstRefused {
+    /// Which line it was, from 1.
+    pub line: u64,
+    pub code: &'static str,
+    pub message: String,
+}
+
+/// The lines of one call, as they are joined.
+struct Taking<'a> {
+    slot: &'a Slot,
+    counted: Counted,
+    /// How many came.
+    line: u64,
+    /// The last push that was joined.
+    nth: u64,
+    /// One of them said that something is over.
+    ends: bool,
+}
+
+impl Taking<'_> {
+    /// Refused only when none after it can be taken either.
+    fn line(&mut self, line: Line) -> Res<()> {
+        self.line += 1;
+        let joined = match line {
+            // An empty one says nothing, and isn't counted.
+            Ok(line) if line.trim_ascii().is_empty() => return Ok(()),
+            Ok(line) => Push::of_line(line).and_then(|push| self.slot.join(push)),
+            Err(wrong) => Err(refuse(codes::TOO_BIG, wrong.why())),
+        };
+        match joined {
+            Ok(joined) => {
+                self.counted.taken += 1;
+                self.nth = joined.nth;
+                self.ends |= joined.ends;
+            }
+            Err(refusal) if refusal.code == codes::NOT_FOUND => return Err(refusal),
+            Err(Refusal { code, message }) => {
+                self.counted.refused += 1;
+                let line = self.line;
+                let first = &mut self.counted.first_refused;
+                first.get_or_insert(FirstRefused {
+                    line,
+                    code,
+                    message,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
 /// An app that draws widgets, as it says of itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct App {
@@ -132,6 +202,7 @@ impl Worker {
             broker: Broker::new(others.clone()),
             others,
             changes: broadcast::channel(256).0,
+            off: watch::channel(false).0,
             apps: Mutex::default(),
             kept_out: Mutex::default(),
             learning: tokio::sync::Mutex::default(),
@@ -161,7 +232,7 @@ impl Worker {
             }
             (Harness::Older, _) => {
                 "the harness of this engine is older than the cockpit worker, and may let an agent's call come here as \
-yours: update it (`iii call compose::update worker=harness`)"
+yours: update it (`iii call compose::update worker=harness@latest`)"
             }
         };
         *kept_out() = None;
@@ -218,6 +289,16 @@ which takes no touch. Unless they asked for a page, write it again with `places:
 
     pub fn changes(&self) -> broadcast::Receiver<Changed> {
         self.changes.subscribe()
+    }
+
+    /// The last of what was pushed to a widget.
+    pub fn pushed(&self, id: &str) -> Option<Arc<Pushed>> {
+        self.shelf.pushes.of(id)?.pushed()
+    }
+
+    /// What is pushed to any widget, once a second for each.
+    pub fn news(&self) -> broadcast::Receiver<News> {
+        self.shelf.pushes.news()
     }
 
     /// Does `work` with the disk, off the threads that serve calls.
@@ -286,6 +367,94 @@ which takes no touch. Unless they asked for a page, write it again with `places:
             widget,
             warnings,
         })
+    }
+
+    /// One push in one call. Returns when it is on the disk.
+    pub async fn push(&self, slot: &Arc<Slot>, push: Push) -> Res<i64> {
+        let joined = slot.join(push)?;
+        self.save(slot, joined.nth).await?;
+        slot.tell();
+        Ok(joined.at_ms)
+    }
+
+    async fn save(&self, slot: &Arc<Slot>, nth: u64) -> Res<()> {
+        let slot = slot.clone();
+        self.shelf(move |_| slot.save(nth)).await
+    }
+
+    /// A push in each line of `bytes`, until they end. That says nothing of the
+    /// work: what was pushed last stands.
+    pub async fn push_lines(
+        &self,
+        slot: &Arc<Slot>,
+        bytes: impl AsyncRead + Unpin,
+    ) -> Res<Counted> {
+        let mut off = self.off.subscribe();
+        tokio::select! {
+            counted = self.take_lines(slot, bytes) => counted,
+            _ = off.wait_for(|off| *off) => {
+                Err(refuse(codes::OFFLINE, "the widgets were turned off"))
+            }
+        }
+    }
+
+    async fn take_lines(
+        &self,
+        slot: &Arc<Slot>,
+        mut bytes: impl AsyncRead + Unpin,
+    ) -> Res<Counted> {
+        let mut lines = Lines::default();
+        let mut taking = Taking {
+            slot,
+            counted: Counted::default(),
+            line: 0,
+            nth: 0,
+            ends: false,
+        };
+        let mut piece = vec![0; PIECE];
+        loop {
+            let size = match bytes.read(&mut piece).await {
+                Ok(size) => size,
+                Err(error) => {
+                    tracing::debug!(%error, "a call that pushed broke off");
+                    break;
+                }
+            };
+            let (line, nth) = (taking.line, taking.nth);
+            match size {
+                0 => lines.last(|line| taking.line(line))?,
+                size => lines.cut(&piece[..size], |line| taking.line(line))?,
+            }
+            if taking.nth > nth {
+                slot.tell();
+                slot.save_later();
+            }
+            if size == 0 {
+                break;
+            }
+            if std::mem::take(&mut taking.ends)
+                && let Err(refusal) = self.save(slot, taking.nth).await
+            {
+                tracing::warn!("what was pushed isn't on the disk yet: {refusal}");
+            }
+            tokio::time::sleep(slot.pay(taking.line - line, size)).await;
+        }
+        self.save(slot, taking.nth).await?;
+        Ok(taking.counted)
+    }
+
+    /// The widgets are turned off: what is open ends, and what was pushed is on
+    /// the disk.
+    pub async fn stop(&self) {
+        self.off.send_replace(true);
+        let saved = self.shelf(|shelf| {
+            shelf.pushes.save_all();
+            Ok(())
+        });
+        let saved = saved.await;
+        if let Err(refusal) = saved {
+            tracing::warn!("what was pushed isn't all on the disk: {refusal}");
+        }
     }
 
     /// What the conversation says of the functions of `draft`. Refused, when
@@ -642,9 +811,9 @@ fn draft(writing: Writing, before: Option<&Widget>) -> Res<Draft> {
             ),
         ));
     }
-    let line = |text: String| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let words = |name: &str, given: Option<String>, before: Option<&String>, longest: usize| {
-        let given = given.map(line).or_else(|| before.cloned());
+        let given = given.map(|given| plain(&given));
+        let given = given.or_else(|| before.cloned());
         let given = given.filter(|given| !given.is_empty());
         let given = given.ok_or_else(|| bad(format!("`{name}` is missing")))?;
         match given.chars().count() > longest {
