@@ -104,6 +104,26 @@ describe('harness::context-items parsing (§1.2.4)', () => {
     expect(items.links[1]).not.toHaveProperty('session_id')
   })
 
+  it('lists what opens in a browser tab, and leaves out the rest', () => {
+    const items = parseContextItems({
+      links: [
+        { url: 'http://localhost:3000/', entry_id: 'e1', count: 1 },
+        { url: 'mailto:ada@example.com', entry_id: 'e2', count: 1 },
+        { url: 'docs/readme.md', entry_id: 'e3', count: 1 },
+      ],
+      pull_requests: [
+        {
+          repo: 'acme/web',
+          number: 1,
+          url: 'https://github.com/acme/web/pull/1',
+        },
+        { repo: 'acme/web', number: 2, url: 'acme/web#2' },
+      ],
+    })
+    expect(items.links.map((l) => l.url)).toEqual(['http://localhost:3000/'])
+    expect(items.pull_requests.map((p) => p.number)).toEqual([1])
+  })
+
   it('survives an empty or malformed answer', () => {
     expect(parseContextItems(null)).toMatchObject({ links: [], images: [] })
   })

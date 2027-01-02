@@ -155,6 +155,7 @@ import {
   newestOpenFirst,
   unlinkItem,
 } from '@/lib/linked-items'
+import { isWebUrl, openWebPage } from '@/lib/open-web-page'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { checksLabel } from '@/lib/pull-request-checks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
@@ -351,10 +352,6 @@ const PR_STATE_COLOR: Record<PullRequestRow['state'], string | undefined> = {
 
 function openSourceControl(cwd: string) {
   requestPanelOpen({ pageId: 'ide', context: { type: 'source-control', cwd } })
-}
-
-function openExternal(url: string) {
-  window.open(url, '_blank', 'noopener,noreferrer')
 }
 
 function basename(path: string): string {
@@ -1277,9 +1274,7 @@ export function ChatContextPanel({
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
-                      onSelect={() =>
-                        openExternal(`https://github.com/${repo}`)
-                      }
+                      onSelect={() => openWebPage(`https://github.com/${repo}`)}
                     >
                       <ExternalLink
                         aria-hidden
@@ -1327,7 +1322,7 @@ export function ChatContextPanel({
                   {repo ? (
                     <DropdownMenuItem
                       onSelect={() =>
-                        openExternal(
+                        openWebPage(
                           `https://github.com/${repo}/tree/${encodeURIComponent(branch)}`,
                         )
                       }
@@ -1537,7 +1532,7 @@ export function ChatContextPanel({
                 ]
                   .filter(Boolean)
                   .join(', ')}
-                onActivate={() => openExternal(pr.url)}
+                onActivate={() => openWebPage(pr.url)}
                 description={
                   stateRead ? (
                     <PullRequestFacts
@@ -1586,7 +1581,7 @@ export function ChatContextPanel({
                     onViewChanges={() =>
                       workingDir && pr.headRefName === branch
                         ? openSourceControl(workingDir)
-                        : openExternal(`${pr.url}/files`)
+                        : openWebPage(`${pr.url}/files`)
                     }
                     onAction={(action) => void actOnPr(pr, action)}
                     onAutoFix={(on) => void setAutoFix(pr, on)}
@@ -1614,7 +1609,8 @@ export function ChatContextPanel({
           />
           {linkedRows.shown.map((item) => {
             const { url } = item
-            const open = url ? () => openExternal(url) : undefined
+            const open =
+              url && isWebUrl(url) ? () => openWebPage(url) : undefined
             const pr = githubPullRequest(item)
             const named = namedLinks.filter((link) => isPageOf(item, link.url))
             // A link to one of its comments has a text about the comment.
@@ -2087,7 +2083,7 @@ export function ChatContextPanel({
               icon={<Globe aria-hidden />}
               label={link.title ?? link.host}
               title={link.url}
-              onActivate={() => openExternal(link.url)}
+              onActivate={() => openWebPage(link.url)}
               description={
                 <span className="truncate font-mono text-ink-ghost">
                   {link.url}
@@ -2100,7 +2096,7 @@ export function ChatContextPanel({
                     {
                       label: 'Open',
                       icon: menuIcons.open,
-                      onSelect: () => openExternal(link.url),
+                      onSelect: () => openWebPage(link.url),
                     },
                     copyLinkEntry(link.url),
                     ...showEntry({
@@ -2526,7 +2522,7 @@ function PullRequestMenu({
         <TooltipContent side="bottom">More actions</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => openExternal(pr.url)}>
+        <DropdownMenuItem onSelect={() => openWebPage(pr.url)}>
           <ExternalLink aria-hidden className="size-4 text-ink-faint" />
           Open on GitHub
         </DropdownMenuItem>

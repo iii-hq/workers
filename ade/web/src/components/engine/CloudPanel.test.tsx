@@ -331,4 +331,22 @@ describe('CloudPanel', () => {
     ).toEqual(['Small2 GiB', 'Medium4 GiB', 'Large6 GiB'])
     expect(host.querySelector('[role="alert"]')).toBeNull()
   })
+
+  it('says so when iii Cloud gives no web page to sign in at', async () => {
+    routes = {
+      'GET /cloud/session': () => ({
+        signed_in: false,
+        pending: {
+          user_code: 'QWRT-7KX2',
+          verification_uri: 'cloud.iii.dev/device',
+          expires_in: 600,
+        },
+      }),
+    }
+    render(<CloudPanel onDone={() => undefined} />)
+    await settle()
+    expect(host.textContent).toContain('which isn’t a web address')
+    expect(() => button('Open iii Cloud')).toThrow()
+    expect(button('Cancel')).toBeTruthy()
+  })
 })

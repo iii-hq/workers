@@ -13,6 +13,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { getIiiClient } from '@/lib/iii-client'
+import { isWebUrl } from '@/lib/open-web-page'
 
 export const CONTEXT_ITEMS_FUNCTION_ID = 'harness::context-items'
 const TURN_COMPLETED_FUNCTION_ID = 'harness::on-turn-completed'
@@ -149,7 +150,7 @@ export function parseContextItems(raw: unknown): ContextItems {
       const repo = str(p.repo)
       const number = num(p.number)
       const url = str(p.url)
-      if (!repo || number === undefined || !url) return []
+      if (!repo || number === undefined || !url || !isWebUrl(url)) return []
       return [
         {
           repo,
@@ -165,7 +166,7 @@ export function parseContextItems(raw: unknown): ContextItems {
     }),
     links: list(r.links).flatMap((l) => {
       const url = str(l.url)
-      if (!url) return []
+      if (!url || !isWebUrl(url)) return []
       let host = str(l.host)
       if (!host) {
         try {

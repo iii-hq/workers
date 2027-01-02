@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { openMentionSession } from '@/lib/mentions/open-session'
 import type { MentionOpen } from '@/lib/mentions/types'
+import { openWebPage } from '@/lib/open-web-page'
 import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
 import { requestTraceFocus } from '@/lib/trace-focus'
 import { isValidScreen } from '@/lib/workspace-tabs'
@@ -23,11 +24,7 @@ function contextString(context: unknown, key: string): string | null {
  * Returns whether anything opened.
  */
 export function openMentionTarget(open: MentionOpen): boolean {
-  if ('url' in open) {
-    if (!/^https?:\/\//i.test(open.url)) return false
-    window.open(open.url, '_blank', 'noopener,noreferrer')
-    return true
-  }
+  if ('url' in open) return openWebPage(open.url)
   if ('session' in open) return openMentionSession(open.session)
   if (isValidScreen(open.page) && !open.page.startsWith('ext:')) {
     requestScreenOpen({ screen: open.page })

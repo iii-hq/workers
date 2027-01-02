@@ -9,12 +9,13 @@ const copyText = vi.fn(async (_text: string) => true)
 vi.mock('@/lib/clipboard', () => ({
   copyTextToClipboard: (text: string) => copyText(text),
 }))
+const page = vi.hoisted(() => ({ uri: 'https://github.com/login/device' }))
 vi.mock('@/lib/onboarding/device-login', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/onboarding/device-login')>()),
   startDeviceLogin: async () => ({
     device_code: 'device-1',
     user_code: 'B45D-2A43',
-    verification_uri: 'https://github.com/login/device',
+    verification_uri: page.uri,
     expires_in: 900,
     interval: 5,
   }),
@@ -75,5 +76,32 @@ describe('DeviceSignIn copy', () => {
     )
     expect(container.textContent).not.toContain('Sign in with GitHub')
     expect(container.textContent).toContain('Copy code & open GitHub')
+  })
+
+  it('says so instead of waiting when the address is no web page', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    page.uri = 'github.com/login/device'
+    try {
+      await act(async () => root.render(<DeviceSignIn provider={copilot} />))
+      const press = async (label: string) => {
+        const found = [...container.querySelectorAll('button')].find((b) =>
+          b.textContent?.startsWith(label),
+        )
+        if (!found) throw new Error(`no button ${label}`)
+        await act(async () => found.click())
+      }
+      // The tests before this one left a code with a good address.
+      await press('New code')
+      expect(open).not.toHaveBeenCalled()
+      expect(container.textContent).toContain(
+        '“github.com/login/device” to sign in at, which isn’t a web address',
+      )
+      expect(container.textContent).toContain('Retry')
+      expect(container.textContent).not.toContain('Copy code')
+      expect(container.querySelector('a')).toBeNull()
+    } finally {
+      page.uri = 'https://github.com/login/device'
+      open.mockRestore()
+    }
   })
 })

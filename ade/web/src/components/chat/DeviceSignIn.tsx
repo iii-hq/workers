@@ -23,6 +23,7 @@ import {
   pollDeviceLogin,
   startDeviceLogin,
 } from '@/lib/onboarding/device-login'
+import { isWebUrl, openWebPage } from '@/lib/open-web-page'
 import { cn } from '@/lib/utils'
 
 type Phase = 'idle' | 'fetching' | 'code' | 'waiting' | 'connected' | 'stopped'
@@ -134,6 +135,12 @@ export function DeviceSignIn({
         if (note && generation.current === mine) setMessage(note)
       })
       if (generation.current !== mine) return null
+      if (!isWebUrl(next.verification_uri)) {
+        // No code to enter anywhere: say so instead of showing one.
+        throw new Error(
+          `${provider.site} gave “${next.verification_uri}” to sign in at, which isn’t a web address. Retry, or update ${provider.worker}.`,
+        )
+      }
       issued.set(provider.providerId, {
         code: next,
         expiresAt: Date.now() + (next.expires_in ?? 900) * 1_000,
@@ -144,6 +151,7 @@ export function DeviceSignIn({
       return next
     } catch (error) {
       if (generation.current !== mine) return null
+      setCode(null)
       setMessage(readableError(error))
       setPhase('stopped')
       return null
@@ -248,7 +256,7 @@ export function DeviceSignIn({
 
   const authenticate = (current: DeviceCode) => {
     void copy(current)
-    window.open(current.verification_uri, '_blank', 'noopener')
+    openWebPage(current.verification_uri)
     watch(current)
   }
 
