@@ -106,18 +106,22 @@ const FOLDER = "this conversation's folder"
 fn tokens_in(text: String): Int = (text.char_count() + 2) / 3
 /// What the model can read at once. Of several providers that serve it, the smallest counts.
 fn window_of(id: String, provider: String?): Int? {
+  model_row(id, provider) ?> { Some(m) => { return Some(window_in(m)) }, None => {} }
+  if provider != None { return None }
+  const all: Json = call("router::models::list", { modality: "any" }) with { timeout: 10000 } ?> { Ok(v) => v, Err(_) => { return None } }
+  return all.items_at("models").filter(m => m.text_at("id") == Some(id)).map(m => window_in(m)).sorted().get(0)
+}
+/// What the router's catalog says of a model.
+fn model_row(id: String, provider: String?): Json? {
   const one: Json = { id }
   const got: Json = call("router::models::get", one.also("provider", provider)) with { timeout: 10000 } ?> {
     Ok(v) => v
     Err(e) => {
-      log.warn("the model's window is not known, so no contracts are preloaded", { model: id, error: e.message })
+      log.warn("the catalog did not say what this model can do", { model: id, error: e.message })
       return None
     }
   }
-  got.get("model").filter(m => m.is_object()) ?> { Some(m) => { return Some(window_in(m)) }, None => {} }
-  if provider != None { return None }
-  const all: Json = call("router::models::list", { modality: "any" }) with { timeout: 10000 } ?> { Ok(v) => v, Err(_) => { return None } }
-  return all.items_at("models").filter(m => m.text_at("id") == Some(id)).map(m => window_in(m)).sorted().get(0)
+  return got.get("model").filter(m => m.is_object())
 }
 fn window_in(m: Json): Int = m.int_at("input_limit").or(max(m.int_at("context_window").or(0) - m.int_at("max_output_tokens").or(0), 0))
 

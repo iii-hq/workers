@@ -1,7 +1,7 @@
 // How words come in, and how a person sees and stops what runs.
 
 type SessionInit = { title: String?, metadata: Json?, kind: String?, .. }
-export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool? }
+export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool?, reasoning: Effort? }
 enum SendError {
   InvalidRequest "invocation_failed" { why: String } says "harness/invalid_request: ${why}"
   Dependency "invocation_failed" { why: String } says "harness/dependency: ${why}"
@@ -72,20 +72,18 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   const profile = wants.agent ?> { Some(a) => Some(profile_of(a)?), None => None }
   const agent = profile.map(p => p.agent)
   const route = route_of(agent, model, provider, old)?
+  const pick = picked(wants, route)?
+  const own = pick ?> { Some(p) => Some(p.options), None => options }
+  const shown: Json? = agent.map(a => { agent_profile: card_of(a) })
+  const about = if before == None { Some(new_session(id, session.or(SessionInit {}), shown)) } else { metadata_of(id, old) }
   const language = if before == None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
-  const prompt = if before == None || names_prompt(wants) { Some(new_prompt(id, over(options, old, route, agent), wants, profile, language)) } else { None }
-  if before == None {
-    const s = session.or(SessionInit {})
-    const shown: Json? = agent.map(a => { agent_profile: card_of(a) })
-    const made: Json = call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: merged(s.metadata, shown) })
-    // A session that was there before the harness knew it keeps its own metadata, and the agent is added.
-    shown.filter(_ => made.bool_at("created") != Some(true)) ?> { Some(set) => { call("session::patch-meta", { session_id: id, set }) }, None => {} }
-  }
+  const first = with_picks(over(own, old, route, agent), about)
+  const prompt = if before == None || names_prompt(wants) { Some(new_prompt(id, first, wants, profile, language)) } else { None }
   let waits = false
   const t = change_or_new(id, now_there => {
     waits = now_there.map(t => is_running(t) || t.owed).or(false)
     if waits { return now_there.map(t => { ..t, inbox: t.inbox.concat([{ ..a, after_stop: t.stopped }]) }) }
-    const o = over(options, now_there.map(t => t.options), route, if now_there == None { agent } else { None })
+    const o = with_picks(over(own, now_there.map(t => t.options), route, if now_there == None { agent } else { None }), about)
     const t = now_there ?> {
       Some(t) => { ..fresh(t, o, [a]), prompt: if names_prompt(wants) { prompt } else { t.prompt } }
       None => Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, prompt, inbox: [a], created_at: now(), updated_at: now() }
@@ -94,11 +92,25 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
     return Some(t)
   })
   const turn_id = t.map(t => t.turn_id).or("")
-  if !waits { return { session_id: id, turn_id } }
+  const effort = pick.map(p => p.effort)
+  if !waits { return { session_id: id, turn_id, reasoning: effort } }
   on_message_queued(id, a.entry_id, a.queued_at, now())
-  return { session_id: id, turn_id, queued: true, merged: true }
+  return { session_id: id, turn_id, queued: true, merged: true, reasoning: effort }
 }
 
+/// Makes the session, and gives its metadata. One that was there before keeps its own, and the agent is added.
+fn new_session(id: String, s: SessionInit, shown: Json?): Json {
+  const made: Json = call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: merged(s.metadata, shown) })
+  shown.filter(_ => made.bool_at("created") != Some(true)) ?> { Some(set) => { call("session::patch-meta", { session_id: id, set }) }, None => {} }
+  return made.get("meta").then(m => m.get("metadata")).or({})
+}
+/// Only an agent profile has settings there, so nobody else waits for it.
+fn metadata_of(id: String, o: Options?): Json? = o.then(o => o.profile).then(_ => call("session::get", { session_id: id }) ?> {
+  Ok(s) => Some(s.get("meta").then(m => m.get("metadata")).or({}))
+  Err(_) => None
+})
+/// Without an answer from the session, what was picked before stands.
+fn with_picks(o: Options, metadata: Json?): Options = metadata ?> { Some(m) => { ..o, picks: o.profile.then(a => picks_in(m, a.id)) }, None => o }
 /// What can not be asked of this conversation, or not now.
 fn unfit(o: SendOptions, t: Talk?): String? {
   if o.agent != None && names_prompt(o) { return Some("options.agent is the whole system prompt: it does not go with options.system_prompt or options.system_prompt_strategy") }
